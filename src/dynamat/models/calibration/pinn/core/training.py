@@ -20,8 +20,9 @@ Curriculum phases (controlled by lambda schedules in
   to their full ``cfg`` values.  ``L_bound`` becomes active at
   constant strength.
 - **Phase 3** ``[phase3_start, max_epochs)`` — full-weight + cosine
-  LR annealing on both NN (``lr_initial → lr_final``) and JC
-  parameters (``jc_lr → jc_lr_final``) optimizers.
+  LR annealing on both NN (``lr_initial → lr_final``) and
+  constitutive parameters (``constitutive_lr → constitutive_lr_final``)
+  optimizers.
 
 Two separate optimizers run in parallel — Adam on the NN weights, SGD
 (default) or Adam on the JC delta parameters — to keep momentum
@@ -202,7 +203,7 @@ class PINNTrainer:
         accepted — missing keys fall back to midpoint
         (``sigmoid(δ)=0.5``).  Values must be inside
         ``dataset.jc_bounds``.  Mutually exclusive with
-        ``config.random_jc_init``.
+        ``config.random_constitutive_init``.
     model : ConstitutiveModel, default JOHNSON_COOK
         The constitutive model to calibrate.  Drives the bounded-parameter
         layer's parameter set + stress backend.  Defaults to Johnson-Cook;
@@ -221,7 +222,7 @@ class PINNTrainer:
         Stored config (alias for the constructor argument).
     opt_nn, opt_jc : torch.optim.Optimizer
         Separate optimizers for NN weights (Adam) and JC delta
-        (SGD or Adam, controlled by ``config.jc_optimizer``).
+        (SGD or Adam, controlled by ``config.constitutive_optimizer``).
     ema : EMANormalizer
         5-loss EMA loss balancer (data, phys, jc_direct, phys_off, bound).
     logger : TrainingLogger
@@ -246,7 +247,7 @@ class PINNTrainer:
     JC initialisation: by default the JC layer's δ starts at zero
     (midpoint of every bound).  Two opt-in alternatives:
 
-    - ``config.random_jc_init=True`` — sample within bounds
+    - ``config.random_constitutive_init=True`` — sample within bounds
       (``sigmoid(δ) ~ U(0, 1)``); per-seed deterministic.  Enables
       genuine per-seed init variability in ensemble runs.
     - ``init_params={"A": ..., ...}`` constructor kwarg — warm-start
@@ -269,9 +270,9 @@ class PINNTrainer:
         init_params: dict[str, float] | None = None,
         model: ConstitutiveModel = JOHNSON_COOK,
     ) -> None:
-        if init_params is not None and config.random_jc_init:
+        if init_params is not None and config.random_constitutive_init:
             raise ValueError(
-                "init_params (warm-start) and config.random_jc_init "
+                "init_params (warm-start) and config.random_constitutive_init "
                 "(random within bounds) are mutually exclusive — choose one"
             )
 
@@ -316,7 +317,7 @@ class PINNTrainer:
         self.parameter_layer = ParameterLayer(
             bounds_dict,
             init_params=init_params,
-            random_init=config.random_jc_init,
+            random_init=config.random_constitutive_init,
             model=model,
             ctx=ctx,
         ).to(self.device)
@@ -331,14 +332,14 @@ class PINNTrainer:
         self.opt_nn = torch.optim.Adam(
             self.network.parameters(), lr=config.lr_initial,
         )
-        if config.jc_optimizer == "sgd":
+        if config.constitutive_optimizer == "sgd":
             self.opt_jc = torch.optim.SGD(
-                self.parameter_layer.parameters(), lr=config.jc_lr,
-                momentum=config.jc_momentum,
+                self.parameter_layer.parameters(), lr=config.constitutive_lr,
+                momentum=config.constitutive_momentum,
             )
         else:
             self.opt_jc = torch.optim.Adam(
-                self.parameter_layer.parameters(), lr=config.jc_lr,
+                self.parameter_layer.parameters(), lr=config.constitutive_lr,
             )
 
         # Cosine LR annealing in Phase 3 is applied manually inside the
@@ -521,9 +522,9 @@ class PINNTrainer:
             total_loss.backward()
 
             # Clip JC parameter gradients to prevent moment explosion
-            if self.cfg.jc_grad_clip > 0:
+            if self.cfg.constitutive_grad_clip > 0:
                 nn.utils.clip_grad_norm_(
-                    self.parameter_layer.parameters(), self.cfg.jc_grad_clip,
+                    self.parameter_layer.parameters(), self.cfg.constitutive_grad_clip,
                 )
 
             # Gradient norms + health only on log epochs (saves ~15ms/epoch)

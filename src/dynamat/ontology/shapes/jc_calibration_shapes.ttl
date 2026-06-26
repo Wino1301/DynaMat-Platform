@@ -628,7 +628,7 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
 
     # Constitutive Optimizer
     sh:property [
-        sh:path dyn:hasJCOptimizer ;
+        sh:path dyn:hasConstitutiveOptimizer ;
         sh:class dyn:Optimizer ;
         sh:nodeKind sh:IRI ;
         sh:maxCount 1 ;
@@ -636,7 +636,7 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
     ] ;
 
     sh:property [
-        sh:path dyn:hasJCLearningRate ;
+        sh:path dyn:hasConstitutiveLearningRate ;
         sh:datatype xsd:double ;
         sh:maxCount 1 ;
         sh:minExclusive 0 ;
@@ -644,7 +644,7 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
     ] ;
 
     sh:property [
-        sh:path dyn:hasJCLearningRateFinal ;
+        sh:path dyn:hasConstitutiveLearningRateFinal ;
         sh:datatype xsd:double ;
         sh:maxCount 1 ;
         sh:minExclusive 0 ;
@@ -652,7 +652,7 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
     ] ;
 
     sh:property [
-        sh:path dyn:hasJCMomentum ;
+        sh:path dyn:hasConstitutiveMomentum ;
         sh:datatype xsd:double ;
         sh:maxCount 1 ;
         sh:minInclusive 0 ;
@@ -662,7 +662,7 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
 
     # Loss Weights
     sh:property [
-        sh:path dyn:hasLambdaJCDirect ;
+        sh:path dyn:hasLambdaConstitutiveDirect ;
         sh:datatype xsd:double ;
         sh:maxCount 1 ;
         sh:minInclusive 0 ;
@@ -696,7 +696,7 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
     ] ;
 
     sh:property [
-        sh:path dyn:hasJCGradientClip ;
+        sh:path dyn:hasConstitutiveGradientClip ;
         sh:datatype xsd:double ;
         sh:maxCount 1 ;
         sh:minExclusive 0 ;
@@ -793,7 +793,7 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
     ] ;
 
     sh:property [
-        sh:path dyn:hasRandomJCInit ;
+        sh:path dyn:hasRandomConstitutiveInit ;
         sh:datatype xsd:boolean ;
         sh:maxCount 1 ;
         sh:name "Random Constitutive Init" ;

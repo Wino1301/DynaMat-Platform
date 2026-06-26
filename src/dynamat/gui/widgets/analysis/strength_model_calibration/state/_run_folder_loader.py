@@ -856,6 +856,17 @@ def _reconstruct_training_config(
 
 
 # Property local-name -> TrainingConfig dataclass field name.
+#
+# The constitutive-optimizer + lambda-direct + random-init knobs were
+# renamed from the JC-specific vocabulary (``hasJC*`` / ``jc_*``) to the
+# model-agnostic ``hasConstitutive*`` / ``constitutive_*`` in the
+# method/model deconflation sweep.  Both the new names AND the original
+# ``hasJC*`` names are mapped (the latter -> the *new* field names) so
+# run folders written before the data migration still reload.  Note the
+# old name for grad-clip is ``hasJCGradientClip`` (matching the ontology
+# property + writer) — the earlier map keyed ``hasJCGradClip``, which
+# never matched what was actually written, so reloaded runs silently
+# fell back to the default clip; using the correct name fixes that.
 _PINN_PROPERTY_TO_FIELD = {
     "hasBranchDims": "branch_dims",
     "hasCouplingDims": "coupling_dims",
@@ -869,14 +880,14 @@ _PINN_PROPERTY_TO_FIELD = {
     "hasLearningRateFinal": "lr_final",
     "hasEMAAlpha": "ema_alpha",
     "hasLambdaPhys": "lambda_phys",
-    "hasLambdaJCDirect": "lambda_jc_direct",
+    "hasLambdaConstitutiveDirect": "lambda_constitutive_direct",
     "hasLambdaPhysOff": "lambda_phys_off",
     "hasLambdaBound": "lambda_bound",
-    "hasJCOptimizer": "jc_optimizer",
-    "hasJCLearningRate": "jc_lr",
-    "hasJCLearningRateFinal": "jc_lr_final",
-    "hasJCMomentum": "jc_momentum",
-    "hasJCGradClip": "jc_grad_clip",
+    "hasConstitutiveOptimizer": "constitutive_optimizer",
+    "hasConstitutiveLearningRate": "constitutive_lr",
+    "hasConstitutiveLearningRateFinal": "constitutive_lr_final",
+    "hasConstitutiveMomentum": "constitutive_momentum",
+    "hasConstitutiveGradientClip": "constitutive_grad_clip",
     "hasCollocationRatio": "collocation_ratio",
     "hasCollocationEarlyStrain": "collocation_early_strain",
     "hasCollocationEarlyFrac": "collocation_early_frac",
@@ -888,8 +899,16 @@ _PINN_PROPERTY_TO_FIELD = {
     "hasDataLossRelTol": "data_loss_rel_tol",
     "hasPhysLossRelTol": "phys_loss_rel_tol",
     "hasParamRelTol": "param_rel_tol",
-    "hasRandomJCInit": "random_jc_init",
+    "hasRandomConstitutiveInit": "random_constitutive_init",
     "hasSeed": "seed",
+    # --- Dual-read: pre-migration JC-named predicates -> new fields ---
+    "hasLambdaJCDirect": "lambda_constitutive_direct",
+    "hasJCOptimizer": "constitutive_optimizer",
+    "hasJCLearningRate": "constitutive_lr",
+    "hasJCLearningRateFinal": "constitutive_lr_final",
+    "hasJCMomentum": "constitutive_momentum",
+    "hasJCGradientClip": "constitutive_grad_clip",
+    "hasRandomJCInit": "random_constitutive_init",
 }
 
 
@@ -913,7 +932,7 @@ def _reconstruct_pinn_training_config(form_data, json_data):
                 value = tuple(int(p) for p in parts2)
             if (
                 field_name in (
-                    "activation", "output_activation", "jc_optimizer"
+                    "activation", "output_activation", "constitutive_optimizer"
                 )
                 and isinstance(value, str)
                 and ("#" in value or "/" in value)

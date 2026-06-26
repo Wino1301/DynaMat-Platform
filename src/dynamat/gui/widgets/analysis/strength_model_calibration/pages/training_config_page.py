@@ -688,14 +688,14 @@ class TrainingConfigPage(BaseWizardPage):
             max_epochs=_get("hasMaxEpochs", 5000, int),
             lr_initial=_get("hasLearningRateInitial", 1e-3),
             lr_final=_get("hasLearningRateFinal", 1e-5),
-            jc_optimizer=_resolve_choice("hasJCOptimizer", "sgd"),
-            jc_lr=_get("hasJCLearningRate", 1e-1),
-            jc_lr_final=_get("hasJCLearningRateFinal", 1e-4),
-            jc_momentum=_get("hasJCMomentum", 0.0),
-            jc_grad_clip=_get("hasJCGradientClip", 10.0),
+            constitutive_optimizer=_resolve_choice("hasConstitutiveOptimizer", "sgd"),
+            constitutive_lr=_get("hasConstitutiveLearningRate", 1e-1),
+            constitutive_lr_final=_get("hasConstitutiveLearningRateFinal", 1e-4),
+            constitutive_momentum=_get("hasConstitutiveMomentum", 0.0),
+            constitutive_grad_clip=_get("hasConstitutiveGradientClip", 10.0),
             ema_alpha=_get("hasEMAAlpha", 0.01),
             lambda_phys=_get("hasLambdaPhysics", 0.3),
-            lambda_jc_direct=_get("hasLambdaJCDirect", 1.0),
+            lambda_constitutive_direct=_get("hasLambdaConstitutiveDirect", 1.0),
             lambda_phys_off=_get("hasLambdaPhysicsOff", 0.1),
             lambda_bound=_get("hasLambdaBound", 1.0),
             collocation_ratio=_get("hasCollocationRatio", 1.0),
@@ -710,7 +710,7 @@ class TrainingConfigPage(BaseWizardPage):
                 _get("hasSigmoidCorridorLow", 0.10),
                 _get("hasSigmoidCorridorHigh", 0.90),
             ),
-            random_jc_init=_get("hasRandomJCInit", False, bool),
+            random_constitutive_init=_get("hasRandomConstitutiveInit", False, bool),
             seed=_get("hasSeed", 42, int),
             log_interval=_get("hasLogInterval", 100, int),
         )
@@ -719,7 +719,7 @@ class TrainingConfigPage(BaseWizardPage):
         """Translate a dropdown individual URI → its ``dyn:hasTorchName`` literal.
 
         The enumerated-choice dropdowns (PINN ``hasActivation`` /
-        ``hasOutputActivation`` / ``hasJCOptimizer`` and SimplifiedFit
+        ``hasOutputActivation`` / ``hasConstitutiveOptimizer`` and SimplifiedFit
         ``hasOptimizerMethod``) store the URI of a choice individual
         (``dyn:Activation_SiLU``, ``dyn:OptimizerMethod_TRF``, …).  The
         runtime configs want the plain backend token the individual

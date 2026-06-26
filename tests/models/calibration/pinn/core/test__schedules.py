@@ -21,8 +21,8 @@ Validates that:
   from ``lr_initial`` to ``lr_final`` across Phase 3.
 - ``get_lr`` cosine endpoints: at phase3_start returns ``lr_initial``;
   at max_epochs returns ``lr_final``.
-- ``get_model_lr`` mirrors ``get_lr`` with the JC LR bounds
-  (``jc_lr`` → ``jc_lr_final``).
+- ``get_model_lr`` mirrors ``get_lr`` with the constitutive LR bounds
+  (``constitutive_lr`` → ``constitutive_lr_final``).
 - ``lambda_data = 1.0`` invariant across all phases (documented in
   the source — not configurable in ``TrainingConfig``).
 """
@@ -51,10 +51,10 @@ def cfg():
         max_epochs=5000,
         lr_initial=1e-3,
         lr_final=1e-5,
-        jc_lr=1e-1,
-        jc_lr_final=1e-4,
+        constitutive_lr=1e-1,
+        constitutive_lr_final=1e-4,
         lambda_phys=0.3,
-        lambda_jc_direct=1.0,
+        lambda_constitutive_direct=1.0,
         lambda_phys_off=0.1,
         lambda_bound=1.0,
     )
@@ -114,7 +114,7 @@ class TestGetLambdas:
         # Ramp fraction = 0.5.
         assert lam["phys"] == pytest.approx(0.5 * cfg.lambda_phys, rel=1e-9)
         assert lam["jc_direct"] == pytest.approx(
-            0.5 * cfg.lambda_jc_direct, rel=1e-9,
+            0.5 * cfg.lambda_constitutive_direct, rel=1e-9,
         )
         assert lam["phys_off"] == pytest.approx(
             0.5 * cfg.lambda_phys_off, rel=1e-9,
@@ -124,7 +124,7 @@ class TestGetLambdas:
         lam = get_lambdas(epoch=cfg.phase3_start, phase=3, config=cfg)
         assert lam["data"] == 1.0
         assert lam["phys"] == pytest.approx(cfg.lambda_phys, rel=1e-9)
-        assert lam["jc_direct"] == pytest.approx(cfg.lambda_jc_direct, rel=1e-9)
+        assert lam["jc_direct"] == pytest.approx(cfg.lambda_constitutive_direct, rel=1e-9)
         assert lam["phys_off"] == pytest.approx(cfg.lambda_phys_off, rel=1e-9)
         assert lam["bound"] == cfg.lambda_bound
 
@@ -187,22 +187,22 @@ class TestGetJcLR:
     """Mirror ``get_lr`` with the JC LR bounds."""
 
     def test_phase_1_constant_at_jc_lr(self, cfg):
-        assert get_model_lr(epoch=0, phase=1, config=cfg) == cfg.jc_lr
+        assert get_model_lr(epoch=0, phase=1, config=cfg) == cfg.constitutive_lr
 
     def test_phase_2_constant_at_jc_lr(self, cfg):
         assert get_model_lr(
             epoch=cfg.phase2_start, phase=2, config=cfg,
-        ) == cfg.jc_lr
+        ) == cfg.constitutive_lr
 
     def test_phase_3_start_returns_jc_lr(self, cfg):
         assert get_model_lr(
             epoch=cfg.phase3_start, phase=3, config=cfg,
-        ) == pytest.approx(cfg.jc_lr, rel=1e-9)
+        ) == pytest.approx(cfg.constitutive_lr, rel=1e-9)
 
     def test_phase_3_end_returns_jc_lr_final(self, cfg):
         assert get_model_lr(
             epoch=cfg.max_epochs, phase=3, config=cfg,
-        ) == pytest.approx(cfg.jc_lr_final, rel=1e-9)
+        ) == pytest.approx(cfg.constitutive_lr_final, rel=1e-9)
 
     def test_independent_of_nn_lr(self, cfg):
         # Different bounds + symbol separation: at the same epoch the

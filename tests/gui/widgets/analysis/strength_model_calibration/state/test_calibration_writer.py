@@ -575,8 +575,8 @@ class TestBuildOptimizerBlock:
             phase3_start=4000,
             lr_initial=1e-3,
             lr_final=1e-5,
-            jc_optimizer="adam",
-            jc_lr=1e-3,
+            constitutive_optimizer="adam",
+            constitutive_lr=1e-3,
         )
         s = CalibrationState(
             training_config=cfg,

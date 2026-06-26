@@ -1,0 +1,102 @@
+"""Tests for the PINN hyperparameter round-trip in ``_run_folder_loader``.
+
+``_reconstruct_pinn_training_config`` rebuilds a :class:`TrainingConfig`
+from a run folder's ``dyn:PINNHyperparameterConfig`` BNode, mapping each
+property local-name to a dataclass field via ``_PINN_PROPERTY_TO_FIELD``.
+
+The constitutive-optimizer / lambda-direct / random-init knobs were
+renamed from the JC-specific vocabulary (``hasJC*`` / ``jc_*``) to the
+model-agnostic ``hasConstitutive*`` / ``constitutive_*``.  The loader
+DUAL-READS: both the new names and the original ``hasJC*`` names resolve
+onto the *new* dataclass fields, so run folders written before the data
+migration still reload.
+
+Validates that:
+- New ``hasConstitutive*`` predicates load onto the renamed fields.
+- Legacy ``hasJC*`` predicates (pre-migration folders) load onto the
+  same renamed fields (dual-read).
+- ``hasConstitutiveGradientClip`` / ``hasJCGradientClip`` both load onto
+  ``constitutive_grad_clip`` — regression for the prior map keying the
+  non-existent ``hasJCGradClip`` (which silently dropped the value).
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+    DYN_NS,
+)
+from dynamat.gui.widgets.analysis.strength_model_calibration.state._run_folder_loader import (
+    _reconstruct_pinn_training_config,
+)
+
+
+def _reconstruct(props: dict[str, object]):
+    """Build a TrainingConfig from {property_local_name: value}."""
+    form_data = {f"{DYN_NS}{k}": v for k, v in props.items()}
+    return _reconstruct_pinn_training_config(form_data, json_data={})
+
+
+class TestNewConstitutiveNames:
+
+    def test_learning_rate_and_final(self):
+        cfg = _reconstruct({
+            "hasConstitutiveLearningRate": 0.05,
+            "hasConstitutiveLearningRateFinal": 5e-5,
+        })
+        assert cfg.constitutive_lr == 0.05
+        assert cfg.constitutive_lr_final == 5e-5
+
+    def test_momentum_and_grad_clip(self):
+        cfg = _reconstruct({
+            "hasConstitutiveMomentum": 0.9,
+            "hasConstitutiveGradientClip": 7.0,
+        })
+        assert cfg.constitutive_momentum == 0.9
+        assert cfg.constitutive_grad_clip == 7.0
+
+    def test_lambda_direct_and_random_init(self):
+        cfg = _reconstruct({
+            "hasLambdaConstitutiveDirect": 0.5,
+            "hasRandomConstitutiveInit": True,
+        })
+        assert cfg.lambda_constitutive_direct == 0.5
+        assert cfg.random_constitutive_init is True
+
+
+class TestLegacyJCNamesDualRead:
+
+    def test_legacy_learning_rate(self):
+        cfg = _reconstruct({"hasJCLearningRate": 0.05})
+        assert cfg.constitutive_lr == 0.05
+
+    def test_legacy_lambda_direct(self):
+        cfg = _reconstruct({"hasLambdaJCDirect": 0.5})
+        assert cfg.lambda_constitutive_direct == 0.5
+
+    def test_legacy_random_init(self):
+        cfg = _reconstruct({"hasRandomJCInit": True})
+        assert cfg.random_constitutive_init is True
+
+    def test_legacy_momentum(self):
+        cfg = _reconstruct({"hasJCMomentum": 0.9})
+        assert cfg.constitutive_momentum == 0.9
+
+
+class TestGradientClipRegression:
+    """The prior map keyed ``hasJCGradClip``, which never matched the
+    ``hasJCGradientClip`` that was actually written — so the clip value
+    was silently lost on reload.  Both the new and the correct legacy
+    name must now resolve."""
+
+    @pytest.mark.parametrize("prop", ["hasConstitutiveGradientClip", "hasJCGradientClip"])
+    def test_grad_clip_loads(self, prop):
+        cfg = _reconstruct({prop: 3.0})
+        assert cfg.constitutive_grad_clip == 3.0
+
+    def test_buggy_old_name_no_longer_used(self):
+        # The misspelled property never appears in real folders; it must
+        # NOT resolve (guards against re-introducing the alias).
+        cfg = _reconstruct({"hasJCGradClip": 3.0})
+        assert cfg.constitutive_grad_clip == 10.0  # untouched default

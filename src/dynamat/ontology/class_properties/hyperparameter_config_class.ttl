@@ -203,10 +203,10 @@ dyn:hasLearningRateFinal rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
 #    PINNHyperparameterConfig — Constitutive Optimizer (groupOrder 4)
 #################################################################
 
-dyn:hasJCOptimizer rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+dyn:hasConstitutiveOptimizer rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range dyn:Optimizer ;
-    gui:hasFieldName "jc_optimizer" ;
+    gui:hasFieldName "constitutive_optimizer" ;
     rdfs:label "Constitutive Optimizer"@en ;
     gui:hasDisplayName "Constitutive Optimizer" ;
     gui:hasFormGroup "ConstitutiveOptimizer" ;
@@ -215,10 +215,10 @@ dyn:hasJCOptimizer rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDefaultValue "dyn:Optimizer_SGD" ;
     rdfs:comment "Optimizer for the constitutive parameter layer.  Dropdown sourced from dyn:Optimizer individuals (SGD recommended — avoids oscillation; Adam available for investigation)."@en .
 
-dyn:hasJCLearningRate rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+dyn:hasConstitutiveLearningRate rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:double ;
-    gui:hasFieldName "jc_lr" ;
+    gui:hasFieldName "constitutive_lr" ;
     rdfs:label "Constitutive Learning Rate"@en ;
     gui:hasDisplayName "Constitutive Learning Rate" ;
     gui:hasFormGroup "ConstitutiveOptimizer" ;
@@ -227,10 +227,10 @@ dyn:hasJCLearningRate rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDefaultValue 0.1 ;
     rdfs:comment "Initial learning rate for the constitutive parameter optimizer (independent of NN lr)."@en .
 
-dyn:hasJCLearningRateFinal rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+dyn:hasConstitutiveLearningRateFinal rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:double ;
-    gui:hasFieldName "jc_lr_final" ;
+    gui:hasFieldName "constitutive_lr_final" ;
     rdfs:label "Constitutive Learning Rate Final"@en ;
     gui:hasDisplayName "Constitutive LR Final" ;
     gui:hasFormGroup "ConstitutiveOptimizer" ;
@@ -239,10 +239,10 @@ dyn:hasJCLearningRateFinal rdf:type owl:DatatypeProperty, owl:FunctionalProperty
     gui:hasDefaultValue 0.0001 ;
     rdfs:comment "Final constitutive-parameter learning rate for cosine annealing in Phase 3."@en .
 
-dyn:hasJCMomentum rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+dyn:hasConstitutiveMomentum rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:double ;
-    gui:hasFieldName "jc_momentum" ;
+    gui:hasFieldName "constitutive_momentum" ;
     rdfs:label "Constitutive Momentum"@en ;
     gui:hasDisplayName "Constitutive Momentum" ;
     gui:hasFormGroup "ConstitutiveOptimizer" ;
@@ -251,10 +251,10 @@ dyn:hasJCMomentum rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDefaultValue 0.0 ;
     rdfs:comment "SGD momentum for the constitutive parameter optimizer. 0.0 recommended to avoid oscillation from collocation noise."@en .
 
-dyn:hasJCGradientClip rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+dyn:hasConstitutiveGradientClip rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:double ;
-    gui:hasFieldName "jc_grad_clip" ;
+    gui:hasFieldName "constitutive_grad_clip" ;
     rdfs:label "Constitutive Gradient Clip"@en ;
     gui:hasDisplayName "Constitutive Gradient Clip" ;
     gui:hasFormGroup "ConstitutiveOptimizer" ;
@@ -291,10 +291,10 @@ dyn:hasLambdaPhysics rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDefaultValue 0.3 ;
     rdfs:comment "Weight for on-trajectory physics coupling loss (NN to constitutive-model agreement)."@en .
 
-dyn:hasLambdaJCDirect rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+dyn:hasLambdaConstitutiveDirect rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:double ;
-    gui:hasFieldName "lambda_jc_direct" ;
+    gui:hasFieldName "lambda_constitutive_direct" ;
     rdfs:label "Lambda Constitutive Direct"@en ;
     gui:hasDisplayName "Lambda Constitutive Direct" ;
     gui:hasFormGroup "LossWeights" ;
@@ -479,10 +479,10 @@ dyn:hasSigmoidCorridorHigh rdf:type owl:DatatypeProperty, owl:FunctionalProperty
     gui:hasDefaultValue 0.90 ;
     rdfs:comment "Upper bound of the unified sigmoid corridor consumed by both the soft-wall bound penalty and the convergence-healthy check. Parameters with sigmoid above this value receive a quadratic push back inward AND fail the convergence-healthy test."@en .
 
-dyn:hasRandomJCInit rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+dyn:hasRandomConstitutiveInit rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:boolean ;
-    gui:hasFieldName "random_jc_init" ;
+    gui:hasFieldName "random_constitutive_init" ;
     rdfs:label "Random Constitutive Init"@en ;
     gui:hasDisplayName "Random Constitutive Init" ;
     gui:hasFormGroup "Convergence" ;

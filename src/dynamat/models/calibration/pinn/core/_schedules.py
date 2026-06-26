@@ -107,13 +107,13 @@ def get_lambdas(epoch: int, phase: int, config: TrainingConfig) -> dict[str, flo
             1.0,
         )
         lam["phys"] = progress * config.lambda_phys
-        lam["jc_direct"] = progress * config.lambda_jc_direct
+        lam["jc_direct"] = progress * config.lambda_constitutive_direct
         lam["phys_off"] = progress * config.lambda_phys_off
         # Soft-wall bound penalty (active from Phase 2)
         lam["bound"] = config.lambda_bound
     if phase >= 3:
         lam["phys"] = config.lambda_phys
-        lam["jc_direct"] = config.lambda_jc_direct
+        lam["jc_direct"] = config.lambda_constitutive_direct
         lam["phys_off"] = config.lambda_phys_off
     return lam
 
@@ -153,7 +153,7 @@ def get_model_lr(epoch: int, phase: int, config: TrainingConfig) -> float:
     """Return the JC-parameter learning rate for the given epoch + phase.
 
     Mirrors :func:`get_lr` but with the JC LR bounds
-    (``cfg.jc_lr`` → ``cfg.jc_lr_final``).  Independent schedule from
+    (``cfg.constitutive_lr`` → ``cfg.constitutive_lr_final``).  Independent schedule from
     the NN LR — different optimizer (typically SGD vs Adam), different
     gradient magnitudes.
 
@@ -164,7 +164,7 @@ def get_model_lr(epoch: int, phase: int, config: TrainingConfig) -> float:
     phase : int
         Curriculum phase tag.
     config : TrainingConfig
-        Provides ``jc_lr`` / ``jc_lr_final`` / ``phase3_start`` /
+        Provides ``constitutive_lr`` / ``constitutive_lr_final`` / ``phase3_start`` /
         ``max_epochs``.
 
     Returns
@@ -173,8 +173,8 @@ def get_model_lr(epoch: int, phase: int, config: TrainingConfig) -> float:
         JC learning rate to apply on this epoch.
     """
     if phase < 3:
-        return config.jc_lr
+        return config.constitutive_lr
     phase3_epoch = epoch - config.phase3_start
     phase3_total = config.max_epochs - config.phase3_start
     cosine_decay = 0.5 * (1.0 + math.cos(math.pi * phase3_epoch / max(phase3_total, 1)))
-    return config.jc_lr_final + (config.jc_lr - config.jc_lr_final) * cosine_decay
+    return config.constitutive_lr_final + (config.constitutive_lr - config.constitutive_lr_final) * cosine_decay

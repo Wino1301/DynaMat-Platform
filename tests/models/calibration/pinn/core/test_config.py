@@ -15,12 +15,12 @@ Validates that:
   invariant violation:
   - phase ordering broken in any of 4 ways.
   - ``lr_initial < lr_final`` (cosine annealing direction backward).
-  - ``jc_lr < jc_lr_final``.
+  - ``constitutive_lr < constitutive_lr_final``.
   - ``ema_alpha`` outside ``(0, 1]``.
   - empty ``branch_dims`` tuple.
   - empty ``coupling_dims`` tuple (must be either non-empty or None).
   - ``collocation_early_frac`` outside ``[0, 1]``.
-  - ``jc_optimizer`` not in ``{"sgd", "adam"}``.
+  - ``constitutive_optimizer`` not in ``{"sgd", "adam"}``.
   - ``sigmoid_corridor`` not a 2-tuple.
   - ``sigmoid_corridor`` violates ``0 < low < high < 1``.
 - ``coupling_dims=None`` is accepted (documented "disable coupling"
@@ -61,7 +61,7 @@ class TestDefaultsValidate:
 
     def test_default_jc_optimizer_sgd(self):
         cfg = TrainingConfig()
-        assert cfg.jc_optimizer == "sgd"
+        assert cfg.constitutive_optimizer == "sgd"
 
     def test_default_seed_42(self):
         cfg = TrainingConfig()
@@ -113,7 +113,7 @@ class TestLearningRateValidation:
 
     def test_jc_lr_below_jc_lr_final_raises(self):
         with pytest.raises(ValueError):
-            TrainingConfig(jc_lr=1e-4, jc_lr_final=1e-1)
+            TrainingConfig(constitutive_lr=1e-4, constitutive_lr_final=1e-1)
 
     def test_equal_lr_bounds_accepted(self):
         # Boundary: no cosine annealing (constant LR), but valid.
@@ -189,14 +189,14 @@ class TestCollocationEarlyFracValidation:
 class TestJcOptimizerValidation:
 
     def test_adam_accepted(self):
-        TrainingConfig(jc_optimizer="adam")
+        TrainingConfig(constitutive_optimizer="adam")
 
     def test_sgd_accepted(self):
-        TrainingConfig(jc_optimizer="sgd")
+        TrainingConfig(constitutive_optimizer="sgd")
 
     def test_unknown_raises(self):
         with pytest.raises(ValueError):
-            TrainingConfig(jc_optimizer="lbfgs")
+            TrainingConfig(constitutive_optimizer="lbfgs")
 
 
 # ============================================================================

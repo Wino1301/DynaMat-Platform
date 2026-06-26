@@ -63,7 +63,7 @@ emitted:
 - ``dyn:hasSigmoidCorridorLow`` / ``dyn:hasSigmoidCorridorHigh`` —
   unified penalty + convergence band threaded from
   :class:`TrainingConfig` through the trainer + uncertainty diagnostic
-- ``dyn:hasRandomJCInit`` — JC parameter initialisation mode
+- ``dyn:hasRandomConstitutiveInit`` — constitutive parameter initialisation mode
 
 Related Modules
 ---------------

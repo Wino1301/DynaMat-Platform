@@ -893,8 +893,8 @@ def _build_optimizer_block(
         "phase3_start": getattr(cfg, "phase3_start", None),
         "lr_initial": getattr(cfg, "lr_initial", None),
         "lr_final": getattr(cfg, "lr_final", None),
-        "jc_optimizer": getattr(cfg, "jc_optimizer", None),
-        "jc_lr": getattr(cfg, "jc_lr", None),
+        "constitutive_optimizer": getattr(cfg, "constitutive_optimizer", None),
+        "constitutive_lr": getattr(cfg, "constitutive_lr", None),
         "ensemble_enabled": state.ensemble_enabled,
         "ensemble_size": state.ensemble_size if state.ensemble_enabled else None,
     }

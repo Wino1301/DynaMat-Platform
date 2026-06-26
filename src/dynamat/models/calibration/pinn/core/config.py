@@ -11,11 +11,11 @@ checkpoint reconstruction when the checkpoint omits arch fields).
 Parameters are grouped by phase of the 3-phase curriculum:
 
 - **Phase 1** (epochs ``[0, phase1_epochs)``) — data-only warm-up,
-  ``lambda_phys = lambda_jc_direct = lambda_phys_off = 0``.  Network
+  ``lambda_phys = lambda_constitutive_direct = lambda_phys_off = 0``.  Network
   fits observed stress; JC parameters drift only via the bound
   penalty.
 - **Phase 2** (epochs ``[phase2_start, phase3_start)``) — physics
-  ramp.  ``lambda_phys`` / ``lambda_jc_direct`` / ``lambda_phys_off``
+  ramp.  ``lambda_phys`` / ``lambda_constitutive_direct`` / ``lambda_phys_off``
   ramp linearly from 0 to their ``cfg`` values.  Both NN and JC
   parameters now learn from collocation + valid-window data.
 - **Phase 3** (epochs ``[phase3_start, max_epochs)``) — full-weight
@@ -91,22 +91,22 @@ class TrainingConfig:
     ema_alpha : float
         Smoothing factor for the EMA loss normalizer
         (:class:`EMANormalizer`).
-    lambda_phys, lambda_jc_direct, lambda_phys_off, lambda_bound : float
+    lambda_phys, lambda_constitutive_direct, lambda_phys_off, lambda_bound : float
         Loss-term weights at full strength (Phase 3).  ``lambda_data``
         is always 1.0 and not configurable.  Phase 2 ramps the first
         three from 0 to these values linearly; ``lambda_bound`` is
         constant from Phase 2 onward.
-    jc_optimizer : str
+    constitutive_optimizer : str
         ``"sgd"`` or ``"adam"`` for the JC-parameter optimizer.  SGD
         is recommended (default) — Adam's moment buffers can explode
         when fed the noisy collocation gradients.
-    jc_lr, jc_lr_final : float
+    constitutive_lr, constitutive_lr_final : float
         JC parameter learning rate bounds (cosine annealing in Phase 3).
         Independent of NN ``lr_initial`` / ``lr_final``.
-    jc_momentum : float
+    constitutive_momentum : float
         SGD momentum for the JC optimizer.  Default 0 to avoid
         oscillation amplification from collocation noise.
-    jc_grad_clip : float
+    constitutive_grad_clip : float
         Max gradient norm for JC parameters (delta).  Bounds the
         per-step update magnitude even under occasional outlier
         gradients.
@@ -156,7 +156,7 @@ class TrainingConfig:
         toward ``(0.05, 0.95)`` to let parameters settle nearer their
         physical bounds; narrow toward ``(0.20, 0.80)`` for a more
         aggressive midpoint bias.
-    random_jc_init : bool, default False
+    random_constitutive_init : bool, default False
         If True, the trainer constructs :class:`ParameterLayer` with
         ``random_init=True`` — JC parameters start at a random point
         uniformly sampled within bounds (``sigmoid(δ) ~ U(0, 1)``).
@@ -201,16 +201,16 @@ class TrainingConfig:
     # Loss weights
     ema_alpha: float = 0.01
     lambda_phys: float = 0.3        # Physics coupling weight (NN↔JC) — on-trajectory
-    lambda_jc_direct: float = 1.0    # Direct JC-to-data loss weight
+    lambda_constitutive_direct: float = 1.0    # Direct JC-to-data loss weight
     lambda_phys_off: float = 0.1     # Off-trajectory NN→JC regularization (Phase 3 only)
     lambda_bound: float = 1.0        # Soft-wall penalty on JC params near bounds (Phase 2+)
 
     # JC parameter optimizer
-    jc_optimizer: str = "sgd"       # "sgd" or "adam"
-    jc_lr: float = 1e-1             # JC learning rate (independent of NN lr)
-    jc_lr_final: float = 1e-4       # JC LR for cosine annealing in Phase 3
-    jc_momentum: float = 0.0        # SGD momentum (0 avoids oscillation from collocation noise)
-    jc_grad_clip: float = 10.0      # Max gradient norm for JC delta params
+    constitutive_optimizer: str = "sgd"       # "sgd" or "adam"
+    constitutive_lr: float = 1e-1             # JC learning rate (independent of NN lr)
+    constitutive_lr_final: float = 1e-4       # JC LR for cosine annealing in Phase 3
+    constitutive_momentum: float = 0.0        # SGD momentum (0 avoids oscillation from collocation noise)
+    constitutive_grad_clip: float = 10.0      # Max gradient norm for JC delta params
 
     # On-trajectory collocation — sampling within the loading window
     collocation_ratio: float = 1.0   # Points per test relative to test length
@@ -234,7 +234,7 @@ class TrainingConfig:
 
     # JC parameter initialisation strategy (mutually exclusive with
     # PINNTrainer's ``init_params`` warm-start kwarg)
-    random_jc_init: bool = False
+    random_constitutive_init: bool = False
 
     # Reproducibility
     seed: int = 42
@@ -265,10 +265,10 @@ class TrainingConfig:
                 f"lr_initial ({self.lr_initial}) must be >= lr_final "
                 f"({self.lr_final}) for cosine annealing to make sense"
             )
-        if self.jc_lr < self.jc_lr_final:
+        if self.constitutive_lr < self.constitutive_lr_final:
             raise ValueError(
-                f"jc_lr ({self.jc_lr}) must be >= jc_lr_final "
-                f"({self.jc_lr_final}) for cosine annealing to make sense"
+                f"constitutive_lr ({self.constitutive_lr}) must be >= constitutive_lr_final "
+                f"({self.constitutive_lr_final}) for cosine annealing to make sense"
             )
         if not (0.0 < self.ema_alpha <= 1.0):
             raise ValueError(
@@ -285,9 +285,9 @@ class TrainingConfig:
                 f"collocation_early_frac must be in [0, 1]; "
                 f"got {self.collocation_early_frac}"
             )
-        if self.jc_optimizer not in ("sgd", "adam"):
+        if self.constitutive_optimizer not in ("sgd", "adam"):
             raise ValueError(
-                f"jc_optimizer must be 'sgd' or 'adam'; got {self.jc_optimizer!r}"
+                f"constitutive_optimizer must be 'sgd' or 'adam'; got {self.constitutive_optimizer!r}"
             )
         if (not isinstance(self.sigmoid_corridor, tuple)
                 or len(self.sigmoid_corridor) != 2):
