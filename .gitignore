@@ -107,6 +107,9 @@ src/dynamat/ontology/qudt/cache/
 notebooks/JC-PINN/output/
 notebooks/JC-PINN/_ens_figs/
 notebooks/JC-PINN/_eval_figs/
+notebooks/JC-PINN/_surface_explorer_out/
+notebooks/JC-PINN/_surface_figs/
+notebooks/JC-PINN/_curriculum_figs/
 
 # Lattice generation notebook outputs (voxel grids, meshes, figures)
 notebooks/lattice/output/
