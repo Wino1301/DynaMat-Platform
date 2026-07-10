@@ -794,12 +794,22 @@ class PINNTrainer:
         skewed early sampling (uniform in early region, normal-centered later).
         Tensors are assigned to self._col_eps/edot/Tstar.
 
+        A test whose loading window peaks *below*
+        ``cfg.collocation_early_strain`` has no later region at all — its whole
+        window is early — so its entire budget is drawn uniformly across the
+        window rather than split.  Without that branch the later draw collapses
+        to ``N(t_end, 0)`` and stacks half the test's points on the final state;
+        on the SS316 campaign that degenerated 7 of 24 tests (the low-rate
+        striker group) and piled 18% of all on-trajectory points onto their
+        window maxima.
+
         Args:
             log: If True, emit an INFO log line (used at init only).
         """
         all_col_eps, all_col_edot, all_col_Tstar = [], [], []
         early_strain = self.cfg.collocation_early_strain
         early_frac = self.cfg.collocation_early_frac
+        n_whole_window = 0  # tests whose window never reaches early_strain
 
         for i, td in enumerate(self._test_tensors):
             test = self.dataset.tests[i]
@@ -825,17 +835,27 @@ class PINNTrainer:
             else:
                 t_early = t_start + (t_end - t_start) * 0.3
 
-            n_early = max(1, int(early_frac * n_col))
-            n_later = max(1, n_col - n_early)
-            t_early_samples = np.random.uniform(t_start, t_early, n_early)
+            if t_early >= t_end:
+                # The loading window never leaves the early region: the test
+                # peaks below collocation_early_strain, so early_target is the
+                # window maximum and t_early lands on t_end.  Draw the whole
+                # budget uniformly across the window.  The split branch below
+                # would otherwise centre a zero-width normal on t_end and stack
+                # every "later" point on the final state.
+                n_whole_window += 1
+                t_samples = np.random.uniform(t_start, t_end, n_col)
+            else:
+                n_early = max(1, int(early_frac * n_col))
+                n_later = max(1, n_col - n_early)
+                t_early_samples = np.random.uniform(t_start, t_early, n_early)
 
-            t_mid = (t_early + t_end) / 2
-            t_std = max((t_end - t_early) / 3, 1e-10)
-            t_later_samples = np.clip(
-                np.random.normal(t_mid, t_std, n_later), t_early, t_end,
-            )
+                t_mid = (t_early + t_end) / 2
+                t_std = (t_end - t_early) / 3
+                t_later_samples = np.clip(
+                    np.random.normal(t_mid, t_std, n_later), t_early, t_end,
+                )
 
-            t_samples = np.concatenate([t_early_samples, t_later_samples])
+                t_samples = np.concatenate([t_early_samples, t_later_samples])
 
             col_eps = np.interp(t_samples, time_np, strain_np)
             col_edot = np.interp(t_samples, time_np, edot_np)
@@ -852,11 +872,15 @@ class PINNTrainer:
         if log:
             interval = self.cfg.on_trajectory_resample_interval
             mode = f"resample every {interval} epochs" if interval > 0 else "fixed"
+            whole = (
+                f", {n_whole_window} test(s) peak below {early_strain} "
+                f"(uniform draw, no split)" if n_whole_window else ""
+            )
             logger.info(
                 f"On-trajectory collocation: {len(self._col_eps)} points, "
                 f"loading window, "
                 f"early [0–{early_strain}] {early_frac:.0%}, "
-                f"{len(self._test_tensors)} tests, mode={mode}"
+                f"{len(self._test_tensors)} tests, mode={mode}{whole}"
             )
 
     def _sample_off_trajectory(self, log: bool = False):
