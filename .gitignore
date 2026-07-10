@@ -111,6 +111,8 @@ notebooks/JC-PINN/_surface_explorer_out/
 notebooks/JC-PINN/_surface_figs/
 notebooks/JC-PINN/_curriculum_figs/
 notebooks/JC-PINN/_param_layer_figs/
+notebooks/JC-PINN/_collocation_figs/
+notebooks/JC-PINN/_collocation_out/
 
 # Lattice generation notebook outputs (voxel grids, meshes, figures)
 notebooks/lattice/output/
