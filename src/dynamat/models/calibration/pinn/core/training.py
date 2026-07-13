@@ -117,6 +117,12 @@ from . import _grad_utils, _schedules
 
 logger = logging.getLogger(__name__)
 
+# Pure numerical guard on the off-trajectory rate box (/s) — mirrors the
+# johnson_cook._EDOT_FLOOR magnitude.  NOT a physical floor: the box's
+# lower edge is the campaign's sustained-rate envelope (per-test median
+# in-window |rate|), so quasi-static tests lower it naturally.
+_OFF_RATE_NUMERICAL_FLOOR = 1e-3
+
 
 @dataclass
 class TrainingResult:
@@ -779,9 +785,30 @@ class PINNTrainer:
         all_Ts = np.concatenate([t.T_star[t.w_point > 0] for t in self.dataset.tests])
 
         self._off_eps_range = (float(all_eps.min()), float(all_eps.max()))
+
+        # Rate-box lower edge: the campaign's sustained-rate envelope.
+        # Per test, the sustained rate is the median in-window |rate| —
+        # robust to the ramp-through tail at window start, whose
+        # instantaneous rates pass through near-zero.  The old pooled
+        # minimum was dominated by those ramp rates and a 1 /s floor
+        # became the de facto edge, putting most of the log-uniform
+        # budget below any sustained test condition.
+        sustained = np.array([
+            float(np.median(np.abs(t.strain_rate[t.w_point > 0])))
+            for t in self.dataset.tests
+        ])
+        rate_lo = max(float(sustained.min()), _OFF_RATE_NUMERICAL_FLOOR)
+        rate_hi = max(float(np.abs(all_edot).max()), rate_lo * (1.0 + 1e-8))
         self._off_log_edot_range = (
-            float(np.log(max(np.abs(all_edot[all_edot != 0]).min(), 1.0))),
-            float(np.log(max(np.abs(all_edot).max(), 1.0 + 1e-8))),
+            float(np.log(rate_lo)),
+            float(np.log(rate_hi)),
+        )
+        logger.info(
+            "Off-trajectory rate box: [%.4g, %.4g] /s — lower edge from "
+            "the sustained-rate envelope (per-test window medians, "
+            "%d tests, range [%.4g, %.4g] /s)",
+            rate_lo, rate_hi, len(sustained),
+            float(sustained.min()), float(sustained.max()),
         )
         self._off_Tstar_range = (float(all_Ts.min()), float(all_Ts.max()))
 
