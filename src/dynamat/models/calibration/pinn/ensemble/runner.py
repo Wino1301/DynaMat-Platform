@@ -94,7 +94,7 @@ import numpy as np
 from dynamat.ontology.core.namespace_manager import NamespaceManager
 
 from ..core.config import TrainingConfig
-from ._aggregation import PARAM_NAMES, aggregate_params
+from ._aggregation import aggregate_params
 
 if TYPE_CHECKING:
     from dynamat.models.calibration.pinn.assessment import (
@@ -601,10 +601,13 @@ class EnsembleRunner:
                 result = self._run_single_seed(seed, seed_index, cfg, label)
                 seed_results.append(result)
                 logger.info(
-                    "[%s] (%d/%d, seed=%d) completed (%.0fs): A=%.1f",
+                    "[%s] (%d/%d, seed=%d) completed (%.0fs): %s",
                     label, seed_index, n_runs, seed,
                     result.elapsed_seconds,
-                    result.training_result.jc_params['A'],
+                    ", ".join(
+                        f"{p}={v:.4g}"
+                        for p, v in result.training_result.jc_params.items()
+                    ),
                 )
             except (RuntimeError, ValueError, np.linalg.LinAlgError) as e:
                 logger.exception(
@@ -830,9 +833,9 @@ class EnsembleRunner:
         per_seed = [sr.training_result.jc_params for sr in seed_results]
         consensus_params, param_iqr, median_seed_index = aggregate_params(per_seed)
 
-        # Param spread = max coefficient of variation across the 5 JC params
+        # Param spread = max coefficient of variation across the model's params
         param_cv = {}
-        for p in PARAM_NAMES:
+        for p in consensus_params:
             arr = np.array([s[p] for s in per_seed])
             std = float(np.std(arr))
             mean = float(np.mean(arr))
@@ -1009,7 +1012,7 @@ class EnsembleRunner:
         with open(path, "w", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(header)
-            for p in PARAM_NAMES:
+            for p in result.consensus_params:
                 row = [
                     p,
                     result.consensus_params[p],
@@ -1161,6 +1164,13 @@ class EnsembleRunner:
             "material_name": self.dataset.material_name,
             "n_seeds": len(result.seed_results),
             "seeds": [sr.seed for sr in result.seed_results],
+            # Audit manifest: every discovered test, included or excluded,
+            # with the DQV gate's exclusion reasons.  Recorded once at
+            # ensemble level — the dataset is identical across seeds.
+            "test_manifest": (
+                self.dataset.manifest_records()
+                if hasattr(self.dataset, "manifest_records") else []
+            ),
             "consensus_params": result.consensus_params,
             "consensus_se": result.consensus_se,
             "edot_ref": self.dataset.edot_ref,
@@ -1233,10 +1243,14 @@ class EnsembleRunner:
             print("No results to compare.")
             return
 
+        # Param columns from the first seed's dict — insertion order is
+        # the model's canonical param_names order (JC 5, ZA 6/7).
+        param_names = list(result.seed_results[0].training_result.jc_params)
+
         header = (
-            f"{'Label':<16} {'Seed':>5} {'RMSE':>8} {'CCC':>7} "
-            f"{'Adeq':>7} {'A':>8} {'B':>8} {'n':>7} {'C':>7} "
-            f"{'m':>7} {'Conv':>6} {'Time':>6}"
+            f"{'Label':<16} {'Seed':>5} {'RMSE':>8} {'CCC':>7} {'Adeq':>7} "
+            + " ".join(f"{p:>9}" for p in param_names)
+            + f" {'Conv':>6} {'Time':>6}"
         )
         print(header)
         print("-" * len(header))
@@ -1252,8 +1266,7 @@ class EnsembleRunner:
 
             print(
                 f"{sr.label:<16} {sr.seed:>5} {rmse:>8.2f} {ccc:>7.3f} "
-                f"{adeq:>7.3f} {p['A']:>8.1f} "
-                f"{p['B']:>8.1f} {p['n']:>7.3f} "
-                f"{p['C']:>7.4f} {p['m']:>7.3f} "
-                f"{conv + ep:>6} {sr.elapsed_seconds:>5.0f}s"
+                f"{adeq:>7.3f} "
+                + " ".join(f"{p[name]:>9.4g}" for name in param_names)
+                + f" {conv + ep:>6} {sr.elapsed_seconds:>5.0f}s"
             )

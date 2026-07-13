@@ -515,21 +515,70 @@ class ForwardPredictionsPage(BaseWizardPage):
           forward solves via :class:`EnsemblePredictor` are parked
           as a follow-up; the median seed gives a good first cut
           without rewriting the per-rate ODE loop).
+
+        Whatever the selection resolves to, the run folder's
+        ``checkpoint_best_data.pt`` is preferred over the resolved
+        (final-epoch) network when it exists on disk: this page's
+        sweep feeds the tabulated (MAT_224 / surrogate) deliverable,
+        which exports the NN surface from the best-data checkpoint
+        rather than the final one — the state closest to the data
+        before the anneal smooths the high-strain tail toward the
+        analytic head.  Runs predating the best-data tag fall back
+        to the resolved network unchanged.
         """
         result = self.state.training_result
         if result is None:
             return None
         if not self.state.is_ensemble():
-            return getattr(result, "network", None)
-        seed_idx = self.state.active_seed_index()
-        if seed_idx is None:
-            return None
+            network = getattr(result, "network", None)
+            run_dir = getattr(result, "output_dir", None)
+        else:
+            seed_idx = self.state.active_seed_index()
+            if seed_idx is None:
+                return None
+            try:
+                sr = result.seed_results[seed_idx]
+            except (IndexError, AttributeError):
+                return None
+            tr = getattr(sr, "training_result", None)
+            network = getattr(tr, "network", None) if tr else None
+            run_dir = getattr(tr, "output_dir", None) if tr else None
+        return self._prefer_best_data(network, run_dir)
+
+    def _prefer_best_data(self, network, run_dir):
+        """Swap in the best-data checkpoint's network when it exists.
+
+        Falls back to ``network`` (the final-epoch state) when the run
+        folder is unknown, the checkpoint is absent, or the rebuild
+        fails — degradation is logged, never raised, so an older run
+        keeps working exactly as before.
+        """
+        if run_dir is None:
+            return network
+
+        from pathlib import Path
+
+        from ..state._run_folder_loader import resolve_run_artefact
+
+        ckpt = resolve_run_artefact(Path(run_dir), "checkpoint_best_data.pt")
+        if ckpt is None:
+            return network
         try:
-            sr = result.seed_results[seed_idx]
-        except (IndexError, AttributeError):
-            return None
-        tr = getattr(sr, "training_result", None)
-        return getattr(tr, "network", None) if tr else None
+            from dynamat.models.calibration.pinn.forward.checkpoint import (
+                load_constitutive_model,
+            )
+            net, _ = load_constitutive_model(
+                ckpt, device="cpu",
+                model=self.state.model, ctx=self.state.model_context(),
+            )
+        except Exception as e:
+            logger.warning(
+                "Best-data checkpoint %s failed to load (%s); "
+                "using the final-epoch network instead.", ckpt, e,
+            )
+            return network
+        logger.info("Forward sweep uses best-data checkpoint: %s", ckpt)
+        return net
 
     def _on_model_selected(self, model_id) -> None:
         """Reset the cached predictions when the user picks a different model.

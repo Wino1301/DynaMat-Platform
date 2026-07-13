@@ -217,16 +217,29 @@ class EnsemblePredictor:
         property consumed by Mode 1's vectorised elastic cap.
     checkpoint_dirs : list[Path]
         Paths to seed output directories.  Each must contain a
-        ``checkpoint_final.pt`` file (or specify ``checkpoint_name``).
+        resolvable checkpoint (see ``checkpoint_name``).
     config : TrainingConfig or None, default None
         Optional architecture seed for :func:`load_constitutive_model`.
         When ``None``, architecture metadata is read from each
         checkpoint.
     device : str, default "cpu"
         Torch device identifier.
-    checkpoint_name : str, default "checkpoint_final.pt"
-        Filename of the checkpoint inside each directory.
+    checkpoint_name : str or None, default None
+        Filename of the checkpoint inside each directory.  ``None``
+        resolves per directory: ``checkpoint_best_data.pt`` when
+        present, else ``checkpoint_final.pt``.  The best-data
+        checkpoint is the deliberate choice for the tabulated
+        (MAT_224) surface — it is the network state closest to the
+        data before the final anneal smooths the high-strain tail
+        toward the analytic head.  Pass an explicit filename to pin
+        a specific checkpoint instead.
     """
+
+    #: Per-directory resolution order when ``checkpoint_name`` is None.
+    _CHECKPOINT_PREFERENCE: tuple[str, ...] = (
+        "checkpoint_best_data.pt",
+        "checkpoint_final.pt",
+    )
 
     def __init__(
         self,
@@ -234,7 +247,7 @@ class EnsemblePredictor:
         checkpoint_dirs: list[Path],
         config: TrainingConfig | None = None,
         device: str = "cpu",
-        checkpoint_name: str = "checkpoint_final.pt",
+        checkpoint_name: str | None = None,
     ) -> None:
         self.dataset = dataset
         self.checkpoint_dirs = [Path(d) for d in checkpoint_dirs]
@@ -341,15 +354,25 @@ class EnsemblePredictor:
         if self._models:
             return  # already loaded
 
+        from dynamat.models.constitutive import JOHNSON_COOK
+
         from ..forward.checkpoint import load_constitutive_model
 
+        # The dataset's resolved model drives the ParameterLayer's
+        # δ length (JC 5, ZA 6/7) when rebuilding from checkpoint.
+        model = getattr(self.dataset, "model", None) or JOHNSON_COOK
+
         for d in self.checkpoint_dirs:
-            ckpt = d / self.checkpoint_name
-            if not ckpt.exists():
-                logger.warning("Checkpoint not found: %s, skipping", ckpt)
+            ckpt = self._resolve_checkpoint(d)
+            if ckpt is None:
+                logger.warning(
+                    "No checkpoint found in %s (looked for %s), skipping",
+                    d,
+                    self.checkpoint_name or "/".join(self._CHECKPOINT_PREFERENCE),
+                )
                 continue
             network, parameter_layer = load_constitutive_model(
-                ckpt, config=self.config, device=self.device,
+                ckpt, config=self.config, device=self.device, model=model,
             )
             self._models.append((network, parameter_layer))
             logger.info("Loaded checkpoint: %s", ckpt)
@@ -359,6 +382,22 @@ class EnsemblePredictor:
                 f"Need at least 2 checkpoints, found {len(self._models)}"
             )
         logger.info("Loaded %d seed models", len(self._models))
+
+    def _resolve_checkpoint(self, seed_dir: Path) -> Path | None:
+        """Pick the checkpoint file to load from ``seed_dir``.
+
+        An explicit ``checkpoint_name`` wins; otherwise best-data is
+        preferred with final as the fallback, so runs predating the
+        best-data tag load unchanged.
+        """
+        if self.checkpoint_name is not None:
+            ckpt = seed_dir / self.checkpoint_name
+            return ckpt if ckpt.exists() else None
+        for name in self._CHECKPOINT_PREFERENCE:
+            ckpt = seed_dir / name
+            if ckpt.exists():
+                return ckpt
+        return None
 
     # ------------------------------------------------------------------
     # JC parameter extraction
@@ -552,7 +591,6 @@ class EnsemblePredictor:
     def _export_jc_params(result: EnsemblePrediction, output_dir: Path) -> None:
         """jc_params_ensemble.csv: param, median, iqr, per-seed values."""
         path = output_dir / "jc_params_ensemble.csv"
-        param_names = ("A", "B", "n", "C", "m")
 
         header = ["param", "median", "iqr"]
         for i in range(result.n_seeds):
@@ -561,7 +599,8 @@ class EnsemblePredictor:
         with open(path, "w", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(header)
-            for p in param_names:
+            # Keys carry the model's canonical param order (JC 5, ZA 6/7)
+            for p in result.jc_params_median:
                 row = [p, result.jc_params_median[p], result.jc_params_iqr[p]]
                 for seed_params in result.per_seed_params:
                     row.append(seed_params[p])
