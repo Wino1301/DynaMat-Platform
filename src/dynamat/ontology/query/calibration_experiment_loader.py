@@ -82,7 +82,7 @@ Related Modules
 """
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -321,6 +321,17 @@ class CalibrationDataset:
     # Criteria config actually applied (for recording on activity TTL)
     quality_measurement_criteria: Optional[Dict[str, tuple]] = None
     quality_assessment_criteria: Optional[Dict[str, bool]] = None
+
+    def manifest_records(self) -> List[Dict[str, Any]]:
+        """Serialize the audit manifest to plain dicts for persistence.
+
+        One record per discovered test (included and excluded alike),
+        in discovery order.  This is the JSON-ready form of
+        :attr:`manifest`; writers embed it in ``training_card.json`` so
+        the DQV gate's exclusion decisions survive the session instead
+        of living only in the loader's memory and the wizard table.
+        """
+        return [asdict(e) for e in self.manifest]
 
 
 # ---------------------------------------------------------------------------

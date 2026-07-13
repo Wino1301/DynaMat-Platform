@@ -85,6 +85,10 @@ class TrainingCardWriter:
             - ``material_uri``, ``material_name`` — identifying URIs.
             - ``tests`` : ``list[dict]`` — per-test minimal records:
               ``{test_id, specimen_id, n_points, strain_rate_mean}``.
+            - ``test_manifest`` : ``list[dict]`` — audit manifest of
+              every *discovered* test (included and excluded), the
+              serialized :class:`TestManifestEntry` records with
+              ``included`` / ``exclusion_reason`` / ``dqv_metrics``.
             - ``bounds`` : ``dict[str, tuple[float, float]]`` —
               JC parameter bounds with keys A/B/n/C/m.
             - ``bounds_source``, ``bounds_level`` — provenance.

@@ -803,8 +803,12 @@ def _build_json_data(
     bounds_source: str | None = None
     bounds_level: Any = None
     if dataset is not None:
-        from dynamat.models.calibration.fit.core.jc_model import PARAM_NAMES
-        for p in PARAM_NAMES:
+        # The corridor's own names() carry the resolved model's
+        # parameter set (JC 5, ZA 6/7); the former hardcoded JC list
+        # silently produced an empty payload for a ZA run.
+        names_fn = getattr(dataset.jc_bounds, "names", None)
+        param_names = list(names_fn()) if callable(names_fn) else list(dataset.jc_bounds)
+        for p in param_names:
             try:
                 lo, hi = dataset.jc_bounds[p]
                 bounds_payload[p] = (lo, hi)
@@ -828,6 +832,14 @@ def _build_json_data(
         "material_uri": state.material_uri or "",
         "material_name": state.material_name or "",
         "tests": tests_payload,
+        # Audit manifest: every discovered test, included or excluded,
+        # with the DQV gate's exclusion reasons.  hasattr-guarded so a
+        # dataset double without the helper stays valid.
+        "test_manifest": (
+            dataset.manifest_records()
+            if dataset is not None and hasattr(dataset, "manifest_records")
+            else []
+        ),
         "bounds": bounds_payload,
         "bounds_source": bounds_source,
         "bounds_level": bounds_level,

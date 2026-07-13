@@ -70,8 +70,6 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from ..core.jc_model import PARAM_NAMES
-
 if TYPE_CHECKING:
     from dynamat.ontology import OntologyManager
     from dynamat.ontology.query.calibration_experiment_loader import (
@@ -145,8 +143,13 @@ def write_outputs(
     timestamp = datetime.now().isoformat()
 
     material_name = dataset.material_name.replace(" ", "_")
-    activity_id = f"JCFit_{material_name}"
-    card_id = f"JCCard_{material_name}_fit"
+    # Resolved model drives the ID prefix ("JC" for Johnson-Cook,
+    # "ZA" for Zerilli-Armstrong) — JC output is byte-identical to
+    # the former hardcoded JCFit_/JCCard_ scheme.
+    model = getattr(dataset, "model", None)
+    abbrev = getattr(model, "abbrev", None) or "JC"
+    activity_id = f"{abbrev}Fit_{material_name}"
+    card_id = f"{abbrev}Card_{material_name}_fit"
 
     # --- Activity TTL ---
     activity_data: dict[str, Any] = {
@@ -191,9 +194,11 @@ def write_outputs(
     ttl_writer.write_parameter_card(card_data, card_path)
 
     # --- JSON Training Card ---
+    # The corridor's own names() carry the resolved model's parameter
+    # set (JC 5, ZA 6/7) in canonical order.
     bounds_dict = {
         p: (dataset.jc_bounds[p][0], dataset.jc_bounds[p][1])
-        for p in PARAM_NAMES
+        for p in dataset.jc_bounds.names()
     }
 
     json_data = {
@@ -209,6 +214,13 @@ def write_outputs(
             }
             for t in dataset.tests
         ],
+        # Audit manifest: every discovered test, included or excluded,
+        # with the DQV gate's exclusion reasons.  hasattr-guarded like
+        # the model/edot_ref reads so dataset doubles stay valid.
+        "test_manifest": (
+            dataset.manifest_records()
+            if hasattr(dataset, "manifest_records") else []
+        ),
         "bounds": bounds_dict,
         "bounds_source": dataset.jc_bounds.source_uri,
         "bounds_level": dataset.jc_bounds.level,
