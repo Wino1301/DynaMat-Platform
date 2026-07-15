@@ -8,11 +8,15 @@ plus the canonical "median seed" selection (the seed whose parameter
 vector has the smallest IQR-weighted L1 distance from the per-param
 median).  Single audit point for the aggregation algorithm.
 
-Median seed = ``argmin_i Σ_p |p_i − median_p| / max(iqr_p, 1.0)`` —
-the seed whose parameter vector has the smallest IQR-weighted
-L1 distance from the per-param median.  The ``1.0`` fallback when
-IQR collapses keeps the score stable in degenerate cases (all seeds
-agree to numerical precision on a parameter).
+Median seed = ``argmin_i Σ_p |p_i − median_p| / iqr_safe_p`` — the
+seed whose parameter vector has the smallest IQR-weighted L1 distance
+from the per-param median.  ``iqr_safe_p`` is the raw ``iqr_p`` (which
+is what makes the parameters commensurable), falling back to ``1.0``
+only when that IQR collapses to numerical zero (``iqr_p <= 1e-10``,
+i.e. all seeds agree on the parameter to numerical precision) so the
+score divides by ~0 nowhere.  This is a near-collapse guard, *not* a
+``max(iqr, 1.0)`` floor — the latter would flatten every sub-unit IQR
+to 1 and defeat the commensurability the division is for.
 
 Model-agnostic: parameter names are taken from the per-seed dicts
 themselves (insertion order — the callers build them by iterating
@@ -65,17 +69,21 @@ def aggregate_params(
         Per-parameter inter-quartile range (Q3 − Q1) across seeds.
     median_seed_index : int
         0-based index of the seed minimizing
-        ``Σ_p |p_i − median_p| / max(iqr_p, 1.0)``.
+        ``Σ_p |p_i − median_p| / iqr_safe_p`` (the raw ``iqr_p``, or
+        ``1.0`` where ``iqr_p <= 1e-10``).
 
     Notes
     -----
     The IQR-weighted L1 distance is normalised so different
     parameters contribute commensurably (an A-deviation of 50 MPa
     and an n-deviation of 0.1 are weighted by their respective
-    IQRs).  The ``max(iqr, 1.0)`` floor handles the degenerate case
-    of an IQR that collapses to numerical zero — without it, any
-    non-zero deviation in that parameter would dominate the score
-    via division by ~1e-15.
+    IQRs).  The ``iqr_p if iqr_p > 1e-10 else 1.0`` guard handles the
+    degenerate case of an IQR that collapses to numerical zero —
+    without it, any non-zero deviation in that parameter would
+    dominate the score via division by ~1e-15.  It is deliberately a
+    near-collapse guard, *not* a ``max(iqr, 1.0)`` floor: flooring
+    every sub-unit IQR to 1 would de-weight the small-spread
+    parameters (n, C, m) and let A/B dominate the seed selection.
     """
     n_seeds = len(per_seed)
     if n_seeds == 0:
