@@ -334,7 +334,11 @@ class PINNTrainer:
         # Prepare test-level data tensors
         self._prepare_data()
 
-        # Separate optimizers for NN and JC layer to avoid Adam moment explosion
+        # Separate optimizers for NN and JC layer. Adam's step is invariant to gradient
+        # rescaling (Kingma & Ba 2015, sec 2.1), so how far a parameter moves is set by the
+        # learning rate, not by the gradient's magnitude. That is fine for network weights
+        # and wrong for bounded physical constants: an all-Adam design was tried and the JC
+        # params ran away when losses were high, or collapsed to zero and stopped learning.
         self.opt_nn = torch.optim.Adam(
             self.network.parameters(), lr=config.lr_initial,
         )
@@ -527,7 +531,10 @@ class PINNTrainer:
             self.opt_jc.zero_grad()
             total_loss.backward()
 
-            # Clip JC parameter gradients to prevent moment explosion
+            # Clip JC parameter gradients: rescale back to the threshold when the norm
+            # exceeds it, leaving the direction untouched (Pascanu et al. 2013, alg 1), so
+            # the tail is bounded without turning the step. Note opt_jc is momentum-free
+            # SGD by default and carries no moment buffers; this caps the gradient itself.
             if self.cfg.constitutive_grad_clip > 0:
                 nn.utils.clip_grad_norm_(
                     self.parameter_layer.parameters(), self.cfg.constitutive_grad_clip,
