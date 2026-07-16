@@ -111,9 +111,13 @@ class TrainingConfig:
         per-step update magnitude even under occasional outlier
         gradients.
     collocation_ratio : float
-        On-trajectory collocation points per test, as a fraction of
-        the test's loading-window length.  ``1.0`` = one collocation
-        point per data point.
+        On-trajectory collocation points per test, as a fraction of the
+        test's *full record* length — not the loading window, though the
+        points themselves are drawn inside that window (see
+        :meth:`PINNTrainer._sample_on_trajectory`, which counts against
+        ``td["strain"].shape[0]``).  ``1.0`` = one collocation point per
+        record sample, which realises ~1.9 points per in-window sample
+        on the SS316 campaign.
     collocation_early_strain : float
         Upper bound of the "early dense-sampling" region in strain
         space.  On-trajectory collocation samples uniformly in time
