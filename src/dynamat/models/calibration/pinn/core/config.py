@@ -206,7 +206,7 @@ class TrainingConfig:
     ema_alpha: float = 0.01
     lambda_phys: float = 0.3        # Physics coupling weight (NN↔JC) — on-trajectory
     lambda_constitutive_direct: float = 1.0    # Direct JC-to-data loss weight
-    lambda_phys_off: float = 0.1     # Off-trajectory NN→JC regularization (Phase 3 only)
+    lambda_phys_off: float = 0.1     # Off-trajectory NN→JC regularization (ramps in Phase 2)
     lambda_bound: float = 1.0        # Soft-wall penalty on JC params near bounds (Phase 2+)
 
     # JC parameter optimizer
