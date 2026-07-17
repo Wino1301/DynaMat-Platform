@@ -14,8 +14,8 @@ ensemble-level consensus parameters with quality metrics:
   training end-to-end (train → assess → uncertainty → surfaces →
   per-seed TTL + JSON) and aggregates the per-seed results into an
   :class:`EnsembleResult` with three DQV metrics
-  (:data:`dyn:Metric_ParamSpread`, :data:`dyn:Metric_SurfaceUncertainty`,
-  :data:`dyn:Metric_AdequacyConcordance`).  Supports an **Ensemble**
+  (:data:`dyn:ParamSpreadMetric`, :data:`dyn:SurfaceUncertaintyMetric`,
+  :data:`dyn:AdequacyConcordanceMetric`).  Supports an **Ensemble**
   mode (same config, varying seed) and a **Sweep** mode (varying
   ``TrainingConfig`` per run via ``config_overrides``).
 - :mod:`.predictor` — :class:`EnsemblePredictor` loads N already-
@@ -48,10 +48,10 @@ in :mod:`calibration.io.ttl_writer` / :mod:`calibration.io.ensemble_writer`):
 - ``dyn:EnsembleCalibrationActivity`` — one per ensemble.
 - ``dyn:JCParameterCard`` — one per seed (``is_active=False``).
 - ``dyn:EnsembleParameterCard`` — one per ensemble (``is_active=True``).
-- ``dyn:Metric_ParamSpread`` — max CV across the 5 JC parameters.
-- ``dyn:Metric_SurfaceUncertainty`` — median IQR of ``σ̂`` across
+- ``dyn:ParamSpreadMetric`` — max CV across the 5 JC parameters.
+- ``dyn:SurfaceUncertaintyMetric`` — median IQR of ``σ̂`` across
   seeds over a 50×20 ``(ε, ε̇)`` grid at ``T*=0``.
-- ``dyn:Metric_AdequacyConcordance`` — fraction of seeds whose
+- ``dyn:AdequacyConcordanceMetric`` — fraction of seeds whose
   median per-test ``|ρ_r|`` falls below
   :data:`runner.ADEQUACY_RHO_R_THRESHOLD` (default 0.3).
 - Plus ``qudt:QuantityValue`` BNodes for each JC parameter on the

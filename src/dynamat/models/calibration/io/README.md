@@ -19,7 +19,7 @@ RDF (Turtle) + JSON persistence bridge — turns a calibration run's in-memory d
 
 2. **`ensemble_writer.py`** — `EnsembleTTLWriter` **inherits from** `CalibrationTTLWriter` (Decision 7 + Tier-C B of the doc pass).  Inheritance gives the ensemble writer free access to the parent's URI resolution (`_uri`), QV builder (`_jc_param_qv`), calibration-config writer, applicability-condition writer, DQV-measurement writer, and analysis-files writer.  The only ensemble-specific code is the two `write_ensemble_*` driver methods that:
    - Emit `dyn:EnsembleCalibrationActivity` with `dyn:hasEnsembleSize` + `prov:wasInformedBy` links to each per-seed activity + `prov:generated` link to the ensemble card.
-   - Emit `dyn:EnsembleParameterCard` whose JC parameter QV BNodes carry **both** `qudt:standardUncertainty` (Hessian SE from the median seed) **and** `dyn:hasEnsembleIQR` (across-seed inter-quartile range).  Plus `prov:hadMember` links to each per-seed card and three DQV metrics (`Metric_ParamSpread` / `Metric_SurfaceUncertainty` / `Metric_AdequacyConcordance`).
+   - Emit `dyn:EnsembleParameterCard` whose JC parameter QV BNodes carry **both** `qudt:standardUncertainty` (Hessian SE from the median seed) **and** `dyn:hasEnsembleIQR` (across-seed inter-quartile range).  Plus `prov:hadMember` links to each per-seed card and three DQV metrics (`ParamSpreadMetric` / `SurfaceUncertaintyMetric` / `AdequacyConcordanceMetric`).
 
 3. **`json_writer.py`** — `TrainingCardWriter` produces `training_card.json`, a pure-JSON reproducibility record.  Same data the TTL writers capture, but serialised for tools that don't speak RDF (notebooks, plotting, MAT_224 pipelines).  Numpy types in the input dict are deep-converted to native Python types via `_sanitize` (recursive walk over dicts + lists) and `_json_default` (fallback for the few types the recursive walk doesn't reach, e.g. `np.ndarray` nested inside another `np.ndarray`).  No ontology coupling.
 
@@ -44,7 +44,7 @@ Both TTL writers **require** an `OntologyManager` at construction (Decision 8 of
 - `dyn:forMaterial`, `dyn:isActive`, `dyn:hasIdentifiabilityFlag_M`, `dyn:hasApplicabilityCondition`, `dyn:hasJCYieldStrength`, `dyn:hasHardeningConstant`, `dyn:hasJCHardeningExponent`, `dyn:hasStrainRateCoefficient`, `dyn:hasThermalSofteningCoefficient` (A/n are gray-zone JC subproperties of the shared material parents).
 
 **Properties** (ensemble-only):
-- `dyn:hasEnsembleSize`, `dyn:hasEnsembleIQR` (on each JC parameter QV BNode), `dyn:Metric_ParamSpread`, `dyn:Metric_SurfaceUncertainty`, `dyn:Metric_AdequacyConcordance`.
+- `dyn:hasEnsembleSize`, `dyn:hasEnsembleIQR` (on each JC parameter QV BNode), `dyn:ParamSpreadMetric`, `dyn:SurfaceUncertaintyMetric`, `dyn:AdequacyConcordanceMetric`.
 
 **PROV-O**:
 - `prov:startedAtTime`, `prov:endedAtTime`, `prov:used`, `prov:generated`, `prov:wasGeneratedBy`, `prov:wasInformedBy`, `prov:hadMember`.

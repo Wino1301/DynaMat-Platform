@@ -54,8 +54,8 @@ emitted:
   properties — 34 domain-bound + ``dyn:hasSeed``)
 - ``dyn:CalibrationConfig`` (BNode carrying DQV gating + loader
   data-window knobs)
-- ``dyn:Metric_ParamSpread`` / ``dyn:Metric_SurfaceUncertainty`` /
-  ``dyn:Metric_AdequacyConcordance`` (ensemble DQV)
+- ``dyn:ParamSpreadMetric`` / ``dyn:SurfaceUncertaintyMetric`` /
+  ``dyn:AdequacyConcordanceMetric`` (ensemble DQV)
 - ``dyn:hasEnsembleIQR`` on each ensemble-card JC parameter QV BNode
 - ``dyn:hasIdentifiabilityFlag_M`` on every parameter card
 - ``qudt:QuantityValue`` for every measurement (JC parameter values,

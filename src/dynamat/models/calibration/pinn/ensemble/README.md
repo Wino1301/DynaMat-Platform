@@ -18,9 +18,9 @@ Multi-seed training orchestration + prediction aggregation for the PINN — prod
    After all seeds complete, `_aggregate()` computes:
    - **Consensus parameters** = per-param median across seeds (via `aggregate_jc_params`).
    - **Consensus SE** = the median seed's Hessian SE (rather than averaging SE across seeds — averaging biases the estimate toward the more-identifiable seeds).
-   - **Param spread** = max coefficient of variation across the 5 JC parameters → `dyn:Metric_ParamSpread`.
-   - **Surface uncertainty** = median IQR of `σ̂` across seeds on a 50×20 `(ε, ε̇)` grid at `T*=0` → `dyn:Metric_SurfaceUncertainty`.
-   - **Adequacy concordance** = fraction of seeds whose median per-test `|ρ_r|` falls below `ADEQUACY_RHO_R_THRESHOLD` (default 0.3) → `dyn:Metric_AdequacyConcordance`.
+   - **Param spread** = max coefficient of variation across the 5 JC parameters → `dyn:ParamSpreadMetric`.
+   - **Surface uncertainty** = median IQR of `σ̂` across seeds on a 50×20 `(ε, ε̇)` grid at `T*=0` → `dyn:SurfaceUncertaintyMetric`.
+   - **Adequacy concordance** = fraction of seeds whose median per-test `|ρ_r|` falls below `ADEQUACY_RHO_R_THRESHOLD` (default 0.3) → `dyn:AdequacyConcordanceMetric`.
 
    Two modes:
    - **Ensemble** (default) — same `TrainingConfig` per seed, varying the random seed only.  Quantifies optimiser / init epistemic uncertainty.
@@ -42,9 +42,9 @@ Multi-seed training orchestration + prediction aggregation for the PINN — prod
 - **`dyn:EnsembleCalibrationActivity`** — one per ensemble; aggregates all seed activity URIs via `prov:hadMember`.
 - **`dyn:JCParameterCard`** — one per seed (`is_active=False`); carries the seed's JC parameters + Hessian SE.
 - **`dyn:EnsembleParameterCard`** — one per ensemble (`is_active=True`); carries consensus parameters + median-seed SE + ensemble IQR + the three DQV metrics.
-- **`dyn:Metric_ParamSpread`** — max CV across the 5 JC params (via `dqv:QualityMeasurement`).
-- **`dyn:Metric_SurfaceUncertainty`** — median IQR of `σ̂` over a 50×20 grid (MPa).
-- **`dyn:Metric_AdequacyConcordance`** — fraction of adequate seeds.
+- **`dyn:ParamSpreadMetric`** — max CV across the 5 JC params (via `dqv:QualityMeasurement`).
+- **`dyn:SurfaceUncertaintyMetric`** — median IQR of `σ̂` over a 50×20 grid (MPa).
+- **`dyn:AdequacyConcordanceMetric`** — fraction of adequate seeds.
 - **`qudt:QuantityValue`** — JC parameter values; carry `qudt:standardUncertainty` (median-seed Hessian SE) and `dyn:hasEnsembleIQR` (cross-seed IQR) on the ensemble card.
 
 Upstream the runner reads:

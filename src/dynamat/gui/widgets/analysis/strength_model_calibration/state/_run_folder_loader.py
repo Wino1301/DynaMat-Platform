@@ -548,21 +548,35 @@ def _reconstruct_seed_results(seed_run_dirs, training_config, method_uri, model,
 
 
 def _reconstruct_ensemble_result(card_graph, card_uri, run_dir, seed_results, model):
-    """Build an EnsembleResult from the ensemble card + seed results."""
-    from dynamat.models.calibration.pinn.ensemble.runner import EnsembleResult
+    """Build an EnsembleResult from the ensemble card + seed results.
+
+    The three ensemble DQV metrics are looked up by the local names of
+    the metric URIs the runner emits (``dyn:ParamSpreadMetric`` etc.,
+    shared via :data:`ENSEMBLE_DQV_METRIC_URIS`) so the writer and this
+    loader cannot drift apart.
+    """
+    from dynamat.models.calibration.pinn.ensemble.runner import (
+        ENSEMBLE_DQV_METRIC_URIS,
+        EnsembleResult,
+    )
+    from dynamat.ontology.core.namespace_manager import NamespaceManager
 
     consensus_params, consensus_se, param_iqr = _read_jc_params_with_iqr(
         card_graph, card_uri, model,
     )
     dqv = _read_dqv_metrics(card_graph, card_uri)
+    metric_keys = {
+        field: NamespaceManager.extract_local_name(uri)
+        for field, uri in ENSEMBLE_DQV_METRIC_URIS.items()
+    }
     return EnsembleResult(
         seed_results=seed_results,
         consensus_params=consensus_params,
         consensus_se=consensus_se,
         param_iqr=param_iqr,
-        param_spread=dqv.get("Metric_ParamSpread", 0.0),
-        surface_uncertainty=dqv.get("Metric_SurfaceUncertainty", 0.0),
-        adequacy_concordance=dqv.get("Metric_AdequacyConcordance", 0.0),
+        param_spread=dqv.get(metric_keys["param_spread"], 0.0),
+        surface_uncertainty=dqv.get(metric_keys["surface_uncertainty"], 0.0),
+        adequacy_concordance=dqv.get(metric_keys["adequacy_concordance"], 0.0),
         median_seed_index=0,
         output_dir=run_dir,
         activity_id=f"{run_dir.name}_CalibActivity",

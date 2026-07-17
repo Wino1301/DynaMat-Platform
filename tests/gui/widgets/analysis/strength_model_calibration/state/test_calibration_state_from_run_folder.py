@@ -511,10 +511,15 @@ def _build_ensemble_card_ttl(path, *, run_name, material_uri, seed_card_uris):
         g.add((qv, URIRef(DYN_NS + "hasEnsembleIQR"),
                Literal(iqr_val, datatype=XSD.double)))
 
+    # Metric local names must match the dqv:Metric individuals the
+    # runner emits (ENSEMBLE_DQV_METRIC_URIS, declared in
+    # jc_calibration_individuals.ttl).  Kept as literals deliberately:
+    # they pin the on-disk contract, so renaming the individuals
+    # breaks this fixture loudly instead of silently.
     for metric_local, value in (
-        ("Metric_ParamSpread", 0.05),
-        ("Metric_SurfaceUncertainty", 12.0),
-        ("Metric_AdequacyConcordance", 0.80),
+        ("ParamSpreadMetric", 0.05),
+        ("SurfaceUncertaintyMetric", 12.0),
+        ("AdequacyConcordanceMetric", 0.80),
     ):
         meas = BNode()
         g.add((card, URIRef(DQV + "hasQualityMeasurement"), meas))
@@ -653,6 +658,72 @@ class TestEnsembleHappyPath:
         assert state.pinn_form_data is not None
         assert state.pinn_form_data[f"{DYN_NS}hasLearningRate"] == pytest.approx(0.001)
 
+
+class TestEnsembleDqvMetricNameContract:
+    """Ensemble DQV metric names: writer, ontology, and loader stay in sync.
+
+    Regression for the pre-fix bug where ``_reconstruct_ensemble_result``
+    looked up ``"Metric_ParamSpread"`` (etc.) while ``EnsembleRunner``
+    emitted ``dyn:ParamSpreadMetric`` — the lookup always missed, so all
+    three ensemble metrics silently reloaded as 0.0.  Torch-free: only
+    the shared URI constant and the loader helper are exercised.
+    """
+
+    def test_metric_uris_declared_in_ontology(self):
+        """Each shared metric URI is a dqv:Metric individual in the T-Box TTL."""
+        from dynamat.models.calibration.pinn.ensemble.runner import (
+            ENSEMBLE_DQV_METRIC_URIS,
+        )
+        import dynamat.ontology as ontology_pkg
+
+        ttl_path = (
+            Path(ontology_pkg.__file__).parent
+            / "class_individuals" / "jc_calibration_individuals.ttl"
+        )
+        g = Graph()
+        g.parse(str(ttl_path), format="turtle")
+        declared = {
+            str(s).rsplit("#", 1)[-1]
+            for s in g.subjects(RDF.type, URIRef(f"{DQV}Metric"))
+        }
+        for prefixed_uri in ENSEMBLE_DQV_METRIC_URIS.values():
+            local_name = prefixed_uri.split(":", 1)[1]
+            assert local_name in declared, (
+                f"{prefixed_uri} emitted by EnsembleRunner is not declared "
+                f"as a dqv:Metric individual in {ttl_path.name}"
+            )
+
+    def test_loader_reads_writer_emitted_metric_names(self):
+        """A card carrying the runner's metric URIs reloads with non-zero values."""
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
+            _run_folder_loader,
+        )
+        from dynamat.models.calibration.pinn.ensemble.runner import (
+            ENSEMBLE_DQV_METRIC_URIS,
+        )
+
+        g = Graph()
+        card = URIRef(f"{DYN_NS}EnsembleCard_Contract")
+        values = {
+            "param_spread": 0.07,
+            "surface_uncertainty": 9.5,
+            "adequacy_concordance": 0.66,
+        }
+        for field, prefixed_uri in ENSEMBLE_DQV_METRIC_URIS.items():
+            meas = BNode()
+            g.add((card, URIRef(f"{DQV}hasQualityMeasurement"), meas))
+            g.add((meas, URIRef(f"{DQV}isMeasurementOf"),
+                   URIRef(DYN_NS + prefixed_uri.split(":", 1)[1])))
+            g.add((meas, URIRef(f"{DQV}value"),
+                   Literal(values[field], datatype=XSD.double)))
+
+        fake_model = SimpleNamespace(param_map={})
+        result = _run_folder_loader._reconstruct_ensemble_result(
+            g, card, Path("unused_run_dir"), [], fake_model,
+        )
+        assert result.param_spread == pytest.approx(0.07)
+        assert result.surface_uncertainty == pytest.approx(9.5)
+        assert result.adequacy_concordance == pytest.approx(0.66)
 
 
 # ===========================================================================

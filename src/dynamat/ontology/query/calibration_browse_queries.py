@@ -436,8 +436,8 @@ def _ensemble_cohort_ccc(
 
     Ensemble parameter cards don't carry ``dyn:CCCMetric`` directly
     (their DQV slot holds the three ensemble-specific metrics:
-    ``Metric_ParamSpread`` / ``Metric_SurfaceUncertainty`` /
-    ``Metric_AdequacyConcordance``).  This walks ``prov:hadMember`` on
+    ``ParamSpreadMetric`` / ``SurfaceUncertaintyMetric`` /
+    ``AdequacyConcordanceMetric``).  This walks ``prov:hadMember`` on
     the ensemble card to recover the seed-card URIs, then locates
     each on disk by URI-local-name match under the sibling
     ``single_seed/`` directory and reads each seed's ``CCCMetric``.

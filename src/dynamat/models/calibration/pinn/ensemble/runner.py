@@ -52,8 +52,8 @@ Outputs flow through :mod:`dynamat.models.calibration.io.ttl_writer`
 and :mod:`dynamat.models.calibration.io.ensemble_writer`; see those
 modules' docstrings for the URI inventory (``dyn:JCCalibrationActivity``,
 ``dyn:EnsembleCalibrationActivity``, ``dyn:JCParameterCard``,
-``dyn:EnsembleParameterCard``, ``dyn:Metric_ParamSpread``,
-``dyn:Metric_SurfaceUncertainty``, ``dyn:Metric_AdequacyConcordance``,
+``dyn:EnsembleParameterCard``, ``dyn:ParamSpreadMetric``,
+``dyn:SurfaceUncertaintyMetric``, ``dyn:AdequacyConcordanceMetric``,
 + the QV BNodes for each JC parameter).
 
 Related Modules
@@ -166,6 +166,20 @@ def _seed_dqv_metrics(summary: dict[str, Any]) -> list[dict[str, Any]]:
         if val is not None:
             out.append({"metric_uri": uri, "value": val})
     return out
+
+
+# Ensemble-level DQV metric URIs — the three dqv:Metric individuals
+# declared in `jc_calibration_individuals.ttl` and emitted on the
+# EnsembleParameterCard by `_write_ensemble_ttl`.  Keys are the
+# corresponding :class:`EnsembleResult` field names.  Run-folder
+# reloading (`gui...state._run_folder_loader`) looks up these URIs'
+# local names in the reloaded card, so writer and loader share this
+# single source of truth and cannot drift apart.
+ENSEMBLE_DQV_METRIC_URIS: dict[str, str] = {
+    "param_spread": "dyn:ParamSpreadMetric",
+    "surface_uncertainty": "dyn:SurfaceUncertaintyMetric",
+    "adequacy_concordance": "dyn:AdequacyConcordanceMetric",
+}
 
 
 def _seed_analysis_files(
@@ -380,15 +394,15 @@ class EnsembleResult:
         Per-parameter inter-quartile range across seeds.
     param_spread : float
         Maximum coefficient of variation across the 5 JC
-        parameters (``dyn:Metric_ParamSpread``).
+        parameters (``dyn:ParamSpreadMetric``).
     surface_uncertainty : float
         Median IQR of ``σ̂`` across seeds over a 50×20 ``(ε, ε̇)``
         grid at ``T*=0``, in MPa
-        (``dyn:Metric_SurfaceUncertainty``).
+        (``dyn:SurfaceUncertaintyMetric``).
     adequacy_concordance : float
         Fraction of seeds whose median per-test ``|ρ_r|`` falls
         below :data:`ADEQUACY_RHO_R_THRESHOLD`
-        (``dyn:Metric_AdequacyConcordance``).
+        (``dyn:AdequacyConcordanceMetric``).
     median_seed_index : int
         0-based index of the seed in ``seed_results`` whose JC
         parameter vector has the smallest IQR-weighted L1 distance
@@ -1116,9 +1130,8 @@ class EnsembleRunner:
             "edot_ref": self.dataset.edot_ref,
             "ensemble_iqr": result.param_iqr,
             "dqv_metrics": [
-                {"metric_uri": "dyn:ParamSpreadMetric", "value": result.param_spread},
-                {"metric_uri": "dyn:SurfaceUncertaintyMetric", "value": result.surface_uncertainty},
-                {"metric_uri": "dyn:AdequacyConcordanceMetric", "value": result.adequacy_concordance},
+                {"metric_uri": uri, "value": getattr(result, field)}
+                for field, uri in ENSEMBLE_DQV_METRIC_URIS.items()
             ],
             "identifiability_flags": median_sr.uncertainty.get("identifiability_flags", {}),
             "identifiability_flag_m": median_sr.uncertainty.get("identifiability_flag_m", "unknown"),

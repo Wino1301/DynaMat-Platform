@@ -57,8 +57,8 @@ Key URIs:
 - ``dyn:JCCalibrationActivity`` / ``dyn:EnsembleCalibrationActivity``
 - ``dyn:JCParameterCard`` / ``dyn:EnsembleParameterCard``
 - ``dyn:CalibrationConfig`` / ``dyn:PINNHyperparameterConfig`` BNodes
-- ``dyn:Metric_ParamSpread`` / ``dyn:Metric_SurfaceUncertainty`` /
-  ``dyn:Metric_AdequacyConcordance`` (ensemble DQV)
+- ``dyn:ParamSpreadMetric`` / ``dyn:SurfaceUncertaintyMetric`` /
+  ``dyn:AdequacyConcordanceMetric`` (ensemble DQV)
 - ``dyn:hasEnsembleIQR`` on each ensemble-card JC parameter QV BNode
 - ``dyn:hasIdentifiabilityFlag_M`` on every parameter card
 - ``qudt:QuantityValue`` / ``qudt:standardUncertainty`` /

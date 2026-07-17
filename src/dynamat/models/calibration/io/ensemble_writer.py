@@ -17,8 +17,8 @@ artifacts produced after an N-seed ensemble run completes:
   ``dyn:hasEnsembleIQR`` (across-seed inter-quartile range).
   ``prov:hadMember`` links each per-seed parameter card.  Three DQV
   metrics are emitted:
-  ``dyn:Metric_ParamSpread`` / ``dyn:Metric_SurfaceUncertainty`` /
-  ``dyn:Metric_AdequacyConcordance``.
+  ``dyn:ParamSpreadMetric`` / ``dyn:SurfaceUncertaintyMetric`` /
+  ``dyn:AdequacyConcordanceMetric``.
 
 Inherits from :class:`CalibrationTTLWriter` to reuse :meth:`_uri`,
 :meth:`_jc_param_qv`, :meth:`_write_calibration_config`,

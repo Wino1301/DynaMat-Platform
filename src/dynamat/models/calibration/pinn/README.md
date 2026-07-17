@@ -59,9 +59,9 @@ The package is the source of truth for the PINN ontology coupling.  Direct write
 - `dyn:forMaterial`, `dyn:isActive`, `dyn:hasIdentifiabilityFlag_M`, `dyn:hasApplicabilityCondition`, `dyn:hasEnsembleIQR`.
 
 **DQV metrics** (ensemble cards):
-- `dyn:Metric_ParamSpread` — max CV across the 5 JC parameters.
-- `dyn:Metric_SurfaceUncertainty` — median IQR of `σ̂` across seeds.
-- `dyn:Metric_AdequacyConcordance` — fraction of seeds with `|ρ_r| < 0.3`.
+- `dyn:ParamSpreadMetric` — max CV across the 5 JC parameters.
+- `dyn:SurfaceUncertaintyMetric` — median IQR of `σ̂` across seeds.
+- `dyn:AdequacyConcordanceMetric` — fraction of seeds with `|ρ_r| < 0.3`.
 
 **PROV-O**:
 - `prov:startedAtTime`, `prov:endedAtTime`, `prov:used`, `prov:generated`, `prov:wasGeneratedBy`, `prov:wasInformedBy`, `prov:hadMember`.

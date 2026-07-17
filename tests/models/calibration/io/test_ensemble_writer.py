@@ -362,9 +362,9 @@ class TestWriteEnsembleParameterCard:
             "ensemble_size": 3,
             "material_uri": "dyn:A356",
             "dqv_metrics": [
-                {"metric_uri": "dyn:Metric_ParamSpread", "value": 0.05},
-                {"metric_uri": "dyn:Metric_SurfaceUncertainty", "value": 0.10},
-                {"metric_uri": "dyn:Metric_AdequacyConcordance", "value": 0.95},
+                {"metric_uri": "dyn:ParamSpreadMetric", "value": 0.05},
+                {"metric_uri": "dyn:SurfaceUncertaintyMetric", "value": 0.10},
+                {"metric_uri": "dyn:AdequacyConcordanceMetric", "value": 0.95},
             ],
         }
         writer.write_ensemble_parameter_card(data, out)
