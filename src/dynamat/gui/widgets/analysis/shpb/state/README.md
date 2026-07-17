@@ -25,7 +25,7 @@ Properties:
 
 Patterns:
 - `qudt:QuantityValue` — measurement values flow into and out of state as QV-shaped dicts
-- `dyn:hasSampleInterval` recorded in microseconds (`unit:MicroSEC`) — see commit `0f1c8e9`
+- `dyn:hasSamplingInterval` recorded in microseconds (`unit:MicroSEC`) — see commit `0f1c8e9`
 
 ## Public API
 

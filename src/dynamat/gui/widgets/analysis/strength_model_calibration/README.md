@@ -1,6 +1,6 @@
 # Strength-Model Calibration Wizard
 
-11-page QWizard for Johnson-Cook constitutive-model calibration via the PINN or simplified-fit methods. The core four pages (DQV → dataset exploration → training → evaluation) drive the workflow; pages 5-11 mirror `notebooks/JC-PINN/JC_PINN_Evaluation.ipynb` §5 – §8.1 (model assessor → residual overlay → model browser → in-distribution surfaces → out-of-distribution surfaces → forward predictions → forward validation). Sister wizard to `analysis/shpb/`; both share the `analysis/shared/` primitives (state, page base, components, gates, SHACL contract).
+11-page QWizard for constitutive-model calibration — Johnson-Cook or Zerilli-Armstrong via the model registry — using the PINN or simplified-fit methods. The core four pages (DQV → dataset exploration → training → evaluation) drive the workflow; pages 5-11 mirror `notebooks/JC-PINN/JC_PINN_Evaluation.ipynb` §5 – §8.1 (model assessor → residual overlay → model browser → in-distribution surfaces → out-of-distribution surfaces → forward predictions → forward validation). Sister wizard to `analysis/shpb/`; both share the `analysis/shared/` primitives (state, page base, components, gates, SHACL contract).
 
 ## Role in the Platform
 

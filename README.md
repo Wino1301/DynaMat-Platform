@@ -10,7 +10,7 @@ The platform is built around three loosely-coupled pillars that can be used inde
 
 - **Ontology engine** (`src/dynamat/ontology/`) — RDFLib-based loader, SPARQL query layer, QUDT unit handling, SHACL validation, and a metadata cache feeding the GUI.
 - **Form-generating GUI** (`src/dynamat/gui/`) — PyQt6 widgets, builders, and dependency engine that read ontology annotations and synthesise forms at runtime.
-- **Analysis modules** (`src/dynamat/mechanical/shpb/`, `src/dynamat/models/`) — SHPB signal-processing pipeline (pulse detection, alignment, stress-strain reconstruction, metric assessment) and constitutive-model calibration (Johnson-Cook PINN, classical JC-fit).
+- **Analysis modules** (`src/dynamat/mechanical/shpb/`, `src/dynamat/models/`) — SHPB signal-processing pipeline (pulse detection, alignment, stress-strain reconstruction, metric assessment) and constitutive-model calibration (Johnson-Cook and Zerilli-Armstrong via a model registry, calibrated by PINN or classical least-squares fit).
 
 ## Ontology Highlights
 
@@ -119,7 +119,7 @@ DynaMat-Platform/
 │   ├── ontology/                 # RDFLib + SPARQL + QUDT + SHACL
 │   ├── gui/                      # PyQt6 form-generating UI
 │   ├── mechanical/shpb/          # SHPB signal-processing pipeline
-│   ├── models/                   # JC-PINN, JC-fit, calibration I/O
+│   ├── models/                   # Constitutive models (JC, ZA) + calibration (PINN, fit, I/O)
 │   ├── lattice_generation/       # Voxel-based lattice structures
 │   ├── config.py                 # Paths, cache toggles, plot backend
 │   └── __main__.py               # CLI entry point
@@ -136,7 +136,7 @@ Every Python subpackage under `src/dynamat/` carries its own `README.md` written
 - `src/dynamat/ontology/README.md` — OntologyManager, query helpers, namespace conventions
 - `src/dynamat/gui/README.md` — widget factory, form builders, dependency engine
 - `src/dynamat/mechanical/shpb/core/README.md` — pulse detection, alignment, stress-strain
-- `src/dynamat/models/JC_PINN/README.md` — physics-informed Johnson-Cook calibration
+- `src/dynamat/models/calibration/pinn/README.md` — physics-informed constitutive-model calibration
 
 ## Documentation
 
@@ -146,7 +146,7 @@ Every Python subpackage under `src/dynamat/` carries its own `README.md` written
 | Internal developer | `CLAUDE.md` |
 | Per-module API | `src/dynamat/<module>/README.md` |
 | Docstring + README standard | `docs/DOCUMENTATION_STANDARDS.md` |
-| JC-PINN concepts (architecture, losses, curriculum) | `docs/JC_PINN_WORKFLOW.md` |
+| PINN calibration concepts (architecture, losses, curriculum) | `docs/JC_PINN_WORKFLOW.md` |
 | Ontology curation workflow | `.claude/agents/ontology-semantic-validator.md` |
 | Tutorial notebooks | `guides/` |
 | Knowledge-graph build | `tools/kg/README.md` |

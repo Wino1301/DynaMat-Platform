@@ -277,7 +277,7 @@ dyn:MetalJCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
 #################################################################
 #
 # Each carries dyn:hasTorchName, the literal the trainer passes to
-# torch.nn (see _ACT_MAP in models/JC_PINN/core/network.py).  Adding
+# torch.nn (see _ACT_MAP in models/calibration/pinn/core/network.py).  Adding
 # a new activation = drop in another individual here and a matching
 # entry in _ACT_MAP; the GUI form picks it up automatically.
 

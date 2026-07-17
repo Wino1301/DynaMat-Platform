@@ -30,7 +30,7 @@ dyn:HyperparameterConfig rdf:type owl:Class ;
 dyn:PINNHyperparameterConfig rdf:type owl:Class ;
     rdfs:subClassOf dyn:HyperparameterConfig ;
     rdfs:label "PINN Hyperparameter Config"@en ;
-    rdfs:comment "Training hyperparameters for Physics-Informed Neural Network calibration. Maps 1:1 to TrainingConfig dataclass in models/JC_PINN/config.py."@en .
+    rdfs:comment "Training hyperparameters for Physics-Informed Neural Network calibration. Maps 1:1 to TrainingConfig dataclass in models/calibration/pinn/core/config.py."@en .
 
 dyn:SimplifiedFitHyperparameterConfig rdf:type owl:Class ;
     rdfs:subClassOf dyn:HyperparameterConfig ;

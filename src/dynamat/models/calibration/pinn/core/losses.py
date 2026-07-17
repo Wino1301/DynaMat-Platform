@@ -12,7 +12,7 @@ Function          Gradient flows to      Trainer phase
 ================  =====================  ==================================
 data              NN weights φ only      Phase 1+ (always active)
 physics           NN φ AND JC params δ   Phase 2+ (lambda ramps from 0)
-jc_direct         JC params δ only       Phase 2+ (lambda ramps from 0)
+model_direct      JC params δ only       Phase 2+ (lambda ramps from 0)
 bound (penalty)   JC params δ only       Phase 2+ (constant lambda)
 ================  =====================  ==================================
 
