@@ -51,7 +51,7 @@ Ontology Terms
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any, Dict, Iterable
+from typing import Any, Dict
 
 from rdflib import Graph, URIRef
 from rdflib.namespace import RDF
@@ -200,12 +200,3 @@ def merge_batch_inherited(
         data[pred_str] = values[0] if len(values) == 1 else values
 
     return data
-
-
-def batch_owned_uris() -> Iterable[str]:
-    """Return :data:`BATCH_OWNED_PREDICATE_URIS` as a stable iterable.
-
-    Convenience for callers that want to iterate without importing the
-    frozenset directly (e.g. constructing SPARQL ``VALUES`` clauses).
-    """
-    return iter(BATCH_OWNED_PREDICATE_URIS)

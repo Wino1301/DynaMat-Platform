@@ -3,10 +3,16 @@ Abstract base class for rendering form groups from ontology property metadata.
 
 Role
 ----
-TODO: 2-3 sentences on what this module does and why it exists. Describe
-the contract between ``GroupBuilder`` subclasses and the
-``CustomizableFormBuilder`` that drives them, and where custom builders
-sit in the form-generation pipeline.
+Defines :class:`GroupBuilder`, the per-group rendering seam in the
+ontology-driven form pipeline: ``CustomizableFormBuilder`` resolves a
+builder for each ``gui:hasFormGroup`` name and calls
+:meth:`GroupBuilder.build_group` with that group's already-sorted
+``PropertyMetadata`` entries. Each builder returns a fully laid-out
+group container plus a property-URI to ``FormField`` dict, which the
+consumer merges across groups and attaches to the top-level form
+widget. Custom subclasses replace the default layout with
+group-specific arrangements (intermediate calculations, section
+headers) while widget creation stays with the shared ``WidgetFactory``.
 
 Ontology Terms
 --------------

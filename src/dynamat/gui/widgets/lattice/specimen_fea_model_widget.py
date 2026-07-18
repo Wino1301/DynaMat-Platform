@@ -626,24 +626,6 @@ class _SpecimenPickerStep(QWidget):
                     self.query_builder,
                 )
 
-    def preselect(self, specimen_uri: str) -> None:
-        """API for Phase-4 cross-activity hand-off — pre-fills the table cursor.
-
-        No-op until the index is built; the caller typically invokes
-        :meth:`refresh` first.  When the selector cannot find the URI,
-        leaves the table unselected and logs a debug note.
-        """
-        if self.entity_selector is None:
-            return
-        try:
-            # EntitySelectorWidget exposes a generic select_by_uri API
-            # when present; otherwise no-op (the user reselects manually).
-            select_fn = getattr(self.entity_selector, "select_by_uri", None)
-            if callable(select_fn):
-                select_fn(specimen_uri)
-        except Exception as exc:
-            logger.debug("Preselect failed for %s: %s", specimen_uri, exc)
-
     # ------------------------------------------------------------------
 
     def _on_selection_changed(self, data: dict) -> None:
@@ -1998,14 +1980,6 @@ class SpecimenFEAModelWidget(QWidget):
         """Re-scan specimens.  Called on activity re-entry."""
         if self.picker_step is not None:
             self.picker_step.refresh()
-
-    def preselect_specimen(self, specimen_uri: str) -> None:
-        """Phase-4 hand-off: jump into the picker pre-targeted at a URI."""
-        if self.picker_step is not None:
-            self.picker_step.refresh()
-            self.picker_step.preselect(specimen_uri)
-        if self.stack is not None:
-            self.stack.setCurrentWidget(self.picker_step)
 
     # ------------------------------------------------------------------
     # Internal navigation

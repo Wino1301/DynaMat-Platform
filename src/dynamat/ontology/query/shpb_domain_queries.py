@@ -554,10 +554,12 @@ class SHPBDomainQueries:
         """Return the equipment URIs linked from an SHPB test instance.
 
         Single-query batch resolution of all equipment links on an
-        ``SHPBCompression`` test — replaces the multi-OPTIONAL SPARQL
-        block previously inlined in
-        :func:`dynamat.mechanical.shpb.utils.reanalysis.SHPBReanalyzer
-        ._extract_parameters` (now deleted).
+        ``SHPBCompression`` test — replaces a multi-OPTIONAL SPARQL
+        block previously inlined in the deleted
+        ``shpb.utils.reanalysis`` module.  Headless recomputation now
+        lives in :func:`dynamat.mechanical.shpb.reprocess
+        .reprocess_specimen`, which resolves equipment through this
+        method's sibling batch queries.
 
         Parameters
         ----------

@@ -281,10 +281,6 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
             self.contributor_label.setText("(no contributor)")
             self.contributor_label.setStyleSheet("color: gray;")
 
-    def getContributor(self) -> str | None:
-        """Return the currently stamped contributor URI."""
-        return self._contributor_uri
-
     # ------------------------------------------------------------------
     # Data access — extends parent
     # ------------------------------------------------------------------

@@ -67,7 +67,7 @@ from ....config import config
 from ....ontology import OntologyManager
 from ....ontology.qudt import QUDTManager
 from ....ontology.query import InstanceQueryBuilder, specimens_root_for_material
-from ...builders import LayoutStyle, OntologyFormBuilder
+from ...builders import OntologyFormBuilder
 from ...core.form_validator import ValidationResult
 from ...parsers import InstanceWriter
 from ...sync_ui import push_saved_paths, start_background_sync
@@ -1256,46 +1256,6 @@ class SpecimenFormWidget(QWidget):
         except Exception as e:
             self.logger.error(f"Failed to analyze form complexity: {e}")
             return {}
-    
-    def change_layout_style(self, layout_style: LayoutStyle):
-        """Change the form layout style"""
-        try:
-            self.status_label.setText("Changing layout...")
-            self.progress_bar.setVisible(True)
-            self.progress_bar.setRange(0, 0)
-            
-            # Get current data
-            current_data = self.form_builder.get_form_data(self.form_widget)
-            
-            # Rebuild form (layout_style argument was a no-op; see ontology_form_builder commit 2026-04-24)
-            new_form = self.form_builder.build_form("Specimen", self.content_frame)
-            
-            # Replace form widget
-            self._clear_content_layout()
-            self.content_layout.addWidget(new_form)
-            self.form_widget = new_form
-            
-            # Restore data
-            self.form_builder.set_form_data(self.form_widget, current_data)
-            
-            self.status_label.setText(f"Layout changed to {layout_style.value}")
-            self.progress_bar.setVisible(False)
-            
-        except Exception as e:
-            self.logger.error(f"Failed to change layout: {e}")
-            QMessageBox.critical(self, "Error", f"Failed to change layout: {str(e)}")
-            self.status_label.setText("Error changing layout")
-            self.progress_bar.setVisible(False)
-    
-    def refresh_form(self):
-        """Refresh the form from ontology"""
-        try:
-            self.status_label.setText("Refreshing form...")
-            self.form_builder.refresh_ontology()
-            self._create_specimen_form()
-        except Exception as e:
-            self.logger.error(f"Failed to refresh form: {e}")
-            QMessageBox.critical(self, "Error", f"Failed to refresh form: {str(e)}")
     
     def get_statistics(self) -> Dict[str, Any]:
         """Get widget statistics"""

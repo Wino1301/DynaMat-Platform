@@ -707,20 +707,6 @@ class OntologyFormBuilder:
             self.dependency_manager.reload_constraints()
             logger.info("Constraints reloaded")
 
-    def get_constraint_statistics(self) -> dict[str, Any]:
-        """
-        Return the attached :class:`DependencyManager` statistics.
-
-        Returns
-        -------
-        dict of str to Any
-            Whatever :meth:`DependencyManager.get_statistics` returns,
-            or an empty dict when no dependency manager is attached.
-        """
-        if self.dependency_manager:
-            return self.dependency_manager.get_statistics()
-        return {}
-
     def _has_default_constraints(self) -> bool:
         """Probe :attr:`Config.ONTOLOGY_DIR` ``/constraints`` for ``gui_*_rules.ttl`` files."""
         default_dir = Config.ONTOLOGY_DIR / "constraints"

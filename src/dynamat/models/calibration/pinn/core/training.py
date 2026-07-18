@@ -719,12 +719,6 @@ class PINNTrainer:
             # min_strain_threshold).  Consumed as-is here — no re-gating.
             w = test.w_point.copy()
 
-            # Specimen volume (for energy loss V_s scaling)
-            V_s = test.specimen_volume_m3 if test.specimen_volume_m3 else 1.0
-
-            # Energy balance gating weight: g(E_bal) = exp(-((E_bal - 1) / 0.03)^2)
-            g_ebal = math.exp(-((test.E_bal - 1.0) / 0.03) ** 2)
-
             td = {
                 "stress": torch.tensor(test.stress, dtype=torch.float32, device=self.device),
                 "strain": torch.tensor(test.strain, dtype=torch.float32, device=self.device),
@@ -733,9 +727,6 @@ class PINNTrainer:
                 "time": torch.tensor(test.time, dtype=torch.float32, device=self.device),
                 "w_point": torch.tensor(w, dtype=torch.float32, device=self.device),
                 "w_test": test.w_test,
-                "W_spec": torch.tensor(test.W_spec, dtype=torch.float32, device=self.device),
-                "V_s": V_s,
-                "g_ebal": g_ebal,
             }
             self._test_tensors.append(td)
             self._total_data_points += len(test.stress)
@@ -745,14 +736,6 @@ class PINNTrainer:
         self._batch_strain_rate = torch.cat([td["strain_rate"] for td in self._test_tensors])
         self._batch_T_star = torch.cat([td["T_star"] for td in self._test_tensors])
         self._batch_stress = torch.cat([td["stress"] for td in self._test_tensors])
-
-        # Per-test slice boundaries for energy loss (Phase 3)
-        offset = 0
-        self._test_slices = []
-        for td in self._test_tensors:
-            n = td["strain"].shape[0]
-            self._test_slices.append((offset, offset + n))
-            offset += n
 
         # Pre-compute normalized weights for fully vectorized data loss:
         # w_norm_j = w_j * w_test / (denom * N_tests) so that
