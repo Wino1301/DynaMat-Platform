@@ -127,21 +127,17 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     # CARDINALITY CONSTRAINTS (Single-value properties)
     # =========================================================================
 
-    # Test conditions
-    sh:property [ sh:path dyn:hasStrikerLength ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
-    sh:property [ sh:path dyn:hasIncidentBarLength ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
-    sh:property [ sh:path dyn:hasTransmissionBarLength ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
+    # Test conditions.  Bar geometry / strain-gauge distances / pulse-shaper
+    # dimensions are no longer per-test literals: they live on the bar and
+    # pulse-shaper equipment individuals linked from the test, so the stale
+    # per-test property shapes (hasStrikerLength, hasIncidentBarLength,
+    # hasTransmissionBarLength, hasIncidentStrainGaugeDistance,
+    # hasTransmissionStrainGaugeDistance, hasPulseShaping,
+    # hasPulseShaperDiameter, hasPulseShaperThickness) were removed.
     sh:property [ sh:path dyn:hasBarrelOffset ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
-    sh:property [ sh:path dyn:hasIncidentStrainGaugeDistance ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
-    sh:property [ sh:path dyn:hasTransmissionStrainGaugeDistance ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
     sh:property [ sh:path dyn:hasStrikerLaunchPressure ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
     sh:property [ sh:path dyn:hasLubrication ; sh:maxCount 1 ; sh:datatype xsd:boolean ] ;
     sh:property [ sh:path dyn:hasMomentumTrapTailoredDistance ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
-
-    # Pulse shaping
-    sh:property [ sh:path dyn:hasPulseShaping ; sh:maxCount 1 ; sh:datatype xsd:boolean ] ;
-    sh:property [ sh:path dyn:hasPulseShaperDiameter ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
-    sh:property [ sh:path dyn:hasPulseShaperThickness ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
 
     # Pulse characteristics (calculated from equipment — Warning severity)
     sh:property [
@@ -228,10 +224,11 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasFrontIndex ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     sh:property [ sh:path dyn:hasDetectionLowerBound ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     sh:property [ sh:path dyn:hasDetectionUpperBound ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
-    sh:property [ sh:path dyn:hasDetectionPolarity ; sh:maxCount 1 ; sh:class dyn:PolarityType ] ;
+    sh:property [ sh:path dyn:hasDetectionPolarity ; sh:maxCount 1 ; sh:class dyn:PolarityType ] .
 
-    # Qualitative assessment
-    sh:property [ sh:path dyn:hasWaveDispersion ; sh:maxCount 1 ; sh:datatype xsd:string ] .
+    # (hasWaveDispersion qualitative-assessment shape removed — the
+    # property was never declared or written; dispersion assessment
+    # is covered by the DQV metric pipeline.)
 
 
 #################################################################

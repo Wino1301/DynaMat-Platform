@@ -110,7 +110,7 @@ dyn:SpecimenShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasBuildAngle ; sh:maxCount 1 ] ;
     sh:property [ sh:path dyn:hasLayerThickness ; sh:maxCount 1 ] ;
     sh:property [ sh:path dyn:hasMachiningTolerance ; sh:maxCount 1 ] ;
-    sh:property [ sh:path dyn:hasMetalTemperature ; sh:maxCount 1 ] ;
+    sh:property [ sh:path dyn:hasMoltenMetalTemperature ; sh:maxCount 1 ] ;
     sh:property [ sh:path dyn:hasMoldTemperature ; sh:maxCount 1 ] ;
     sh:property [ sh:path dyn:hasCastCoolingDuration ; sh:maxCount 1 ] ;
 

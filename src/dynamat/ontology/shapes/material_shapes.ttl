@@ -236,17 +236,10 @@ dyn:MaterialShape a sh:NodeShape ;
         sh:description "Additional description or notes about the material" ;
         sh:group "Notes" ;
         sh:order 1 ;
-    ] ;
-
-    sh:property [
-        sh:path dyn:hasSpecialNotes ;
-        sh:datatype xsd:string ;
-        sh:maxCount 1 ;
-        sh:name "Special Notes" ;
-        sh:description "Special considerations or observations about the material" ;
-        sh:group "Notes" ;
-        sh:order 2 ;
     ] .
+
+    # (hasSpecialNotes shape removed — the property was never declared
+    # or written; free-text notes are carried by dyn:hasDescription.)
 
 #################################################################
 #    Validation Rules and Constraints

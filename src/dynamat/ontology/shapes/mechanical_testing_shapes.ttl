@@ -79,12 +79,14 @@ dyn:MechanicalTestShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasTestTemperature ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
     sh:property [ sh:path dyn:hasHeatingRate ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
     sh:property [ sh:path dyn:hasTemperatureStabilizationTime ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
-    sh:property [ sh:path dyn:hasLoadFrame ; sh:maxCount 1 ] ;
+    # (Stale property shapes removed: hasLoadFrame — superseded by
+    # dyn:hasTestingMachine; hasDeformationMode — never declared or
+    # written; hasTestValidity — validity is now expressed through the
+    # DQV ScienceTrustCard, the predicate survives only as a legacy
+    # read-only path in test_ttl_loader.py.)
     sh:property [ sh:path dyn:hasSamplingInterval ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
     sh:property [ sh:path dyn:hasFilterFrequency ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
-    sh:property [ sh:path dyn:hasDeformationMode ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
     sh:property [ sh:path dyn:hasFailureMode ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
-    sh:property [ sh:path dyn:hasTestValidity ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
     sh:property [ sh:path dyn:hasCompressionSign ; sh:maxCount 1 ; sh:datatype xsd:string ] .
 
 

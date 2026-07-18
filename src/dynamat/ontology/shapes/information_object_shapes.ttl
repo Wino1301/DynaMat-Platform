@@ -20,39 +20,12 @@
 
 dyn:InformationObjectShape a sh:NodeShape ;
     sh:targetClass dyn:InformationObject ;
-    
-    # Basic information object properties (from core shapes)
-    sh:property [
-        sh:path dyn:hasFormat ;
-        sh:datatype xsd:string ;
-        sh:maxCount 1 ;
-        sh:name "Format" ;
-        sh:description "File format or data format" ;
-        sh:group "FileMetadata" ;
-        sh:order 1 ;
-    ] ;
-    
-    sh:property [
-        sh:path dyn:hasSize ;
-        sh:datatype xsd:long ;
-        sh:maxCount 1 ;
-        sh:name "Size" ;
-        sh:description "Size in bytes" ;
-        sh:group "FileMetadata" ;
-        sh:order 2 ;
-        sh:minInclusive 0 ;
-    ] ;
-    
-    sh:property [
-        sh:path dyn:hasChecksum ;
-        sh:datatype xsd:string ;
-        sh:maxCount 1 ;
-        sh:name "Checksum" ;
-        sh:description "File checksum for integrity verification" ;
-        sh:group "FileMetadata" ;
-        sh:order 3 ;
-    ] ;
-    
+
+    # Basic information object properties.  (Stale property shapes
+    # removed: hasFormat / hasSize / hasChecksum were never declared or
+    # written — format and size are validated on DataFile via the
+    # declared hasFileFormat / hasFileSize; no checksum predicate is
+    # emitted by any writer.)
     sh:property [
         sh:path dyn:hasFilePath ;
         sh:datatype xsd:string ;
@@ -82,27 +55,9 @@ dyn:DataFileShape a sh:NodeShape ;
         sh:order 1 ;
     ] ;
     
-    sh:property [
-        sh:path dyn:hasRelativePath ;
-        sh:datatype xsd:string ;
-        sh:maxCount 1 ;
-        sh:name "Relative Path" ;
-        sh:description "Path relative to specimen folder (e.g., raw/)" ;
-        sh:group "FileMetadata" ;
-        sh:order 2 ;
-    ] ;
-    
-    sh:property [
-        sh:path dyn:hasFileEncoding ;
-        sh:datatype xsd:string ;
-        sh:maxCount 1 ;
-        sh:name "File Encoding" ;
-        sh:description "Character encoding of the file (e.g., UTF-8)" ;
-        sh:group "FileMetadata" ;
-        sh:order 3 ;
-        sh:in ("UTF-8" "ASCII" "ISO-8859-1") ;
-    ] ;
-    
+    # (Stale property shapes removed: hasRelativePath / hasFileEncoding
+    # were never declared or written — file location is validated via
+    # the declared hasFilePath on InformationObjectShape.)
     sh:property [
         sh:path dyn:hasFileSize ;
         sh:datatype xsd:integer ;
@@ -134,28 +89,11 @@ dyn:DataFileShape a sh:NodeShape ;
         sh:description "Whether CSV file contains column headers" ;
         sh:group "FileFormat" ;
         sh:order 2 ;
-    ] ;
-    
-    sh:property [
-        sh:path dyn:hasSkipRows ;
-        sh:datatype xsd:integer ;
-        sh:maxCount 1 ;
-        sh:name "Rows to Skip" ;
-        sh:description "Number of initial rows to skip when reading" ;
-        sh:group "FileFormat" ;
-        sh:order 3 ;
-        sh:minInclusive 0 ;
-    ] ;
-    
-    # Data series relationships
-    sh:property [
-        sh:path dyn:hasDataColumn ;
-        sh:class dyn:DataSeries ;
-        sh:name "Data Column" ;
-        sh:description "Data columns available in this CSV file" ;
-        sh:group "DataStructure" ;
-        sh:order 1 ;
     ] .
+
+    # (Stale property shapes removed: hasSkipRows — never declared or
+    # written; hasDataColumn — the live file/test -> series link is the
+    # declared dyn:hasDataSeries, no writer ever emitted hasDataColumn.)
 
 #################################################################
 #    DataSeries Shape — canonical definition lives in
@@ -179,57 +117,13 @@ dyn:DataFileShape a sh:NodeShape ;
 
 dyn:TestConfigurationShape a sh:NodeShape ;
     sh:targetClass dyn:TestConfiguration ;
-    
-    # Configuration identification
-    sh:property [
-        sh:path dyn:hasConfigurationName ;
-        sh:datatype xsd:string ;
-        sh:minCount 1 ;
-        sh:maxCount 1 ;
-        sh:name "Configuration Name" ;
-        sh:description "Name of this test configuration" ;
-        sh:group "ConfigurationInfo" ;
-        sh:order 1 ;
-    ] ;
-    
-    sh:property [
-        sh:path dyn:hasConfigurationVersion ;
-        sh:datatype xsd:string ;
-        sh:maxCount 1 ;
-        sh:name "Version" ;
-        sh:description "Version number of this configuration" ;
-        sh:group "ConfigurationInfo" ;
-        sh:order 2 ;
-    ] ;
-    
-    # Column mapping and requirements
-    sh:property [
-        sh:path dyn:hasRequiredColumns ;
-        sh:datatype xsd:string ;
-        sh:name "Required Columns" ;
-        sh:description "CSV column names that must be present" ;
-        sh:group "ColumnMapping" ;
-        sh:order 1 ;
-    ] ;
-    
-    sh:property [
-        sh:path dyn:hasOptionalColumns ;
-        sh:datatype xsd:string ;
-        sh:name "Optional Columns" ;
-        sh:description "CSV column names that may be present" ;
-        sh:group "ColumnMapping" ;
-        sh:order 2 ;
-    ] ;
-    
-    sh:property [
-        sh:path dyn:hasStandardColumnNames ;
-        sh:datatype xsd:string ;
-        sh:name "Standard Columns" ;
-        sh:description "Recommended standard column naming" ;
-        sh:group "ColumnMapping" ;
-        sh:order 3 ;
-    ] ;
-    
+
+    # (Stale property shapes removed: hasConfigurationName /
+    # hasConfigurationVersion / hasRequiredColumns / hasOptionalColumns /
+    # hasStandardColumnNames / hasConfigurationTemplate were never
+    # declared in the T-Box and no code writes TestConfiguration
+    # instances.  The declared isTemplate / isActive shapes are kept.)
+
     # Configuration metadata
     sh:property [
         sh:path dyn:isTemplate ;
@@ -240,7 +134,7 @@ dyn:TestConfigurationShape a sh:NodeShape ;
         sh:group "ConfigurationInfo" ;
         sh:order 3 ;
     ] ;
-    
+
     sh:property [
         sh:path dyn:isActive ;
         sh:datatype xsd:boolean ;
@@ -249,17 +143,6 @@ dyn:TestConfigurationShape a sh:NodeShape ;
         sh:description "Whether this configuration is currently active/enabled" ;
         sh:group "ConfigurationInfo" ;
         sh:order 4 ;
-    ] ;
-    
-    # Template relationships
-    sh:property [
-        sh:path dyn:hasConfigurationTemplate ;
-        sh:class dyn:TestConfiguration ;
-        sh:maxCount 1 ;
-        sh:name "Based on Template" ;
-        sh:description "Parent template this configuration extends" ;
-        sh:group "Configuration" ;
-        sh:order 1 ;
     ] .
 
 #################################################################
@@ -458,12 +341,14 @@ dyn:ColumnIndexConstraint a sh:NodeShape ;
     sh:message "Column index must be a reasonable value (0-1000)" .
 
 # Ensure Tukey window length is reasonable for data points
+# (path renamed from the never-declared dyn:hasDataPoints to the
+# declared dyn:hasDataPointCount that results_graph_builder emits)
 dyn:TukeyWindowConstraint a sh:NodeShape ;
     sh:targetClass dyn:DataSeries ;
     sh:if [
         sh:and (
             [ sh:property [ sh:path dyn:hasTukeyWindowLength ; sh:minCount 1 ] ]
-            [ sh:property [ sh:path dyn:hasDataPoints ; sh:minCount 1 ] ]
+            [ sh:property [ sh:path dyn:hasDataPointCount ; sh:minCount 1 ] ]
         )
     ] ;
     sh:then [
@@ -479,7 +364,7 @@ dyn:TukeyWindowConstraint a sh:NodeShape ;
             sh:select """
                 SELECT ?this WHERE {
                     ?this dyn:hasTukeyWindowLength ?windowLength .
-                    ?this dyn:hasDataPoints ?dataPoints .
+                    ?this dyn:hasDataPointCount ?dataPoints .
                     FILTER(?windowLength > ?dataPoints)
                 }
             """ ;
@@ -809,19 +694,10 @@ dyn:UniqueConfigurationNameConstraint a sh:NodeShape ;
         """ ;
     ] .
 
-# Ensure template configurations are not based on other templates (prevent deep nesting)
-dyn:TemplateNestingConstraint a sh:NodeShape ;
-    sh:targetClass dyn:TestConfiguration ;
-    sh:if [
-        sh:property [
-            sh:path dyn:isTemplate ;
-            sh:hasValue true ;
-        ]
-    ] ;
-    sh:then [
-        sh:property [
-            sh:path dyn:hasConfigurationTemplate ;
-            sh:maxCount 0 ;
-        ]
-    ] ;
-    sh:message "Template configurations cannot be based on other templates (prevents deep nesting)" .
+# (TemplateNestingConstraint removed — its sh:then constrained the
+# never-declared dyn:hasConfigurationTemplate, so the rule could never
+# fire.  Several remaining SPARQL-only constraints in this file still
+# reference retired predicates inside query strings
+# (hasDataColumn, hasDataPoints, hasRelativePath,
+# hasConfigurationName, hasConfigurationTemplate); they are inert and
+# flagged for a follow-up cleanup verdict.)
