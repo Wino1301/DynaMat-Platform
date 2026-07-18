@@ -20,7 +20,7 @@ import numpy as np
 
 def test_series_metadata_resolver(ontology_manager, qudt_manager, verbose: bool = False):
     """Test SeriesMetadataResolver functionality."""
-    from dynamat.gui.widgets.base import SeriesMetadataResolver
+    from dynamat.gui.widgets.plotting import SeriesMetadataResolver
 
     print("\n=== Testing SeriesMetadataResolver ===")
     resolver = SeriesMetadataResolver(ontology_manager, qudt_manager)
@@ -86,14 +86,14 @@ def test_series_metadata_resolver(ontology_manager, qudt_manager, verbose: bool 
 
 def test_data_series_widget(verbose: bool = False):
     """Test DataSeriesWidget functionality."""
-    from dynamat.gui.widgets.base import DataSeriesWidget
+    from dynamat.gui.widgets.plotting import DataSeriesWidget
     from rdflib import URIRef
 
     print("\n=== Testing DataSeriesWidget ===")
 
     # Need QApplication for signal handling
     from PyQt6.QtWidgets import QApplication
-    app = QApplication.instance() or QApplication([])
+    app = QApplication.instance() or QApplication(sys.argv)
 
     container = DataSeriesWidget()
 
@@ -225,7 +225,7 @@ def test_data_series_widget(verbose: bool = False):
 
 def test_plot_widget_factory(verbose: bool = False):
     """Test the plot widget factory and backend detection."""
-    from dynamat.gui.widgets.base import (
+    from dynamat.gui.widgets.plotting import (
         create_plot_widget, get_available_backends, is_backend_available,
         BasePlotWidget, MatplotlibPlotWidget
     )
@@ -265,12 +265,12 @@ def test_plot_widget_factory(verbose: bool = False):
 
 def test_matplotlib_plot_widget(ontology_manager, qudt_manager, visual: bool = False, verbose: bool = False):
     """Test MatplotlibPlotWidget functionality."""
-    from dynamat.gui.widgets.base import MatplotlibPlotWidget, DataSeriesWidget
+    from dynamat.gui.widgets.plotting import MatplotlibPlotWidget, DataSeriesWidget
 
     print("\n=== Testing MatplotlibPlotWidget ===")
 
     from PyQt6.QtWidgets import QApplication
-    app = QApplication.instance() or QApplication([])
+    app = QApplication.instance() or QApplication(sys.argv)
 
     passed = 0
     failed = 0
@@ -434,7 +434,7 @@ def test_matplotlib_plot_widget(ontology_manager, qudt_manager, visual: bool = F
 
 def test_plotly_plot_widget(ontology_manager, qudt_manager, visual: bool = False, verbose: bool = False):
     """Test PlotlyPlotWidget functionality."""
-    from dynamat.gui.widgets.base import is_backend_available
+    from dynamat.gui.widgets.plotting import is_backend_available
 
     print("\n=== Testing PlotlyPlotWidget ===")
 
@@ -442,10 +442,10 @@ def test_plotly_plot_widget(ontology_manager, qudt_manager, visual: bool = False
         print("  [SKIP] Plotly backend not available (install plotly and PyQtWebEngine)")
         return True  # Not a failure, just skipped
 
-    from dynamat.gui.widgets.base import PlotlyPlotWidget, DataSeriesWidget
+    from dynamat.gui.widgets.plotting import PlotlyPlotWidget, DataSeriesWidget
 
     from PyQt6.QtWidgets import QApplication
-    app = QApplication.instance() or QApplication([])
+    app = QApplication.instance() or QApplication(sys.argv)
 
     passed = 0
     failed = 0
@@ -601,7 +601,7 @@ def test_plotly_plot_widget(ontology_manager, qudt_manager, visual: bool = False
 
 def test_factory_creates_correct_widget(ontology_manager, qudt_manager, verbose: bool = False):
     """Test that the factory creates the correct widget based on backend."""
-    from dynamat.gui.widgets.base import (
+    from dynamat.gui.widgets.plotting import (
         create_plot_widget, MatplotlibPlotWidget, is_backend_available
     )
     from dynamat.config import Config
@@ -609,7 +609,7 @@ def test_factory_creates_correct_widget(ontology_manager, qudt_manager, verbose:
     print("\n=== Testing Factory Widget Creation ===")
 
     from PyQt6.QtWidgets import QApplication
-    app = QApplication.instance() or QApplication([])
+    app = QApplication.instance() or QApplication(sys.argv)
 
     passed = 0
     failed = 0
@@ -631,7 +631,7 @@ def test_factory_creates_correct_widget(ontology_manager, qudt_manager, verbose:
     # Test explicit plotly backend (if available)
     if is_backend_available('plotly'):
         try:
-            from dynamat.gui.widgets.base import PlotlyPlotWidget
+            from dynamat.gui.widgets.plotting import PlotlyPlotWidget
             plot = create_plot_widget(ontology_manager, qudt_manager, backend='plotly')
             if isinstance(plot, PlotlyPlotWidget):
                 if verbose:
