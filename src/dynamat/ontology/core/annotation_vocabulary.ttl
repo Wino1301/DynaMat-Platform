@@ -110,6 +110,12 @@ gui:hasSelectorOrder rdf:type owl:AnnotationProperty ;
                      rdfs:label "Selector Order"@en ;
                      rdfs:range xsd:integer .
 
+###  https://dynamat.utep.edu/ontology/gui#hasFieldName
+gui:hasFieldName rdf:type owl:AnnotationProperty ;
+                 rdfs:comment "Python dataclass field name bound to an ontology property (e.g. 'seed', 'learning_rate'). The calibration TTL writers resolve each hyperparameter-config property to its TrainingConfig / JCFitConfig field through this annotation at write time, so a new hyperparameter is added by declaring the property + annotation — no writer edit required."@en ;
+                 rdfs:label "Field Name"@en ;
+                 rdfs:range xsd:string .
+
 ###  https://dynamat.utep.edu/ontology/gui#requiresProvenance
 gui:requiresProvenance rdf:type owl:AnnotationProperty ;
                        rdfs:comment "Marks a qudt:QuantityValue property whose form input should capture provenance (dc:source category, dc:bibliographicCitation, dc:contributor, dc:created). Triggers ProvenancedQuantityValueWidget dispatch in the widget factory. Currently used on catalog classes (Material, StrainGauge); experimental/derived values acquire provenance automatically through wizard flows rather than form annotation."@en ;
@@ -131,6 +137,24 @@ dyn:hasWidgetType rdf:type owl:AnnotationProperty ;
                   rdfs:comment "Explicit widget-type override for a property's form field, bypassing type-based inference (e.g., 'specimen_id'). Consumed by the GUI schema builder."@en ;
                   rdfs:label "Widget Type"@en ;
                   rdfs:range xsd:string .
+
+###  https://dynamat.utep.edu/ontology#isRequired
+dyn:isRequired rdf:type owl:AnnotationProperty ;
+               rdfs:comment "Marks a property's form field as required. Read by the GUI schema builder; form-level validation blocks save while a required field is empty."@en ;
+               rdfs:label "Required"@en ;
+               rdfs:range xsd:boolean .
+
+###  https://dynamat.utep.edu/ontology#hasMinValue
+dyn:hasMinValue rdf:type owl:AnnotationProperty ;
+                rdfs:comment "Minimum allowed value for a numeric form field (spinbox lower bound). Read by the GUI schema builder alongside dyn:hasMaxValue."@en ;
+                rdfs:label "Minimum Value"@en ;
+                rdfs:range rdfs:Literal .
+
+###  https://dynamat.utep.edu/ontology#hasMaxValue
+dyn:hasMaxValue rdf:type owl:AnnotationProperty ;
+                rdfs:comment "Maximum allowed value for a numeric form field (spinbox upper bound). Read by the GUI schema builder alongside dyn:hasMinValue."@en ;
+                rdfs:label "Maximum Value"@en ;
+                rdfs:range rdfs:Literal .
 
 ###  http://qudt.org/schema/qudt/hasQuantityKind
 qudt:hasQuantityKind rdf:type owl:AnnotationProperty ;

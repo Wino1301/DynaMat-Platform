@@ -31,10 +31,9 @@ dc:creator rdf:type owl:AnnotationProperty .
 dc:license rdf:type owl:AnnotationProperty .
 
 
-###  https://dynamat.utep.edu/ontology#hasUnit
-dyn:hasUnit rdf:type owl:AnnotationProperty ;
-                   rdfs:comment "QUDT unit for measurement properties"@en ;
-                   rdfs:label "Unit"@en .
+###  dyn:hasUnit is declared once, in core/annotation_vocabulary.ttl
+###  (the single source of truth for annotation properties) — the
+###  duplicate declaration that used to live here was removed.
 
 
 ###  https://dynamat.utep.edu/ontology/gui#hasDisplayName
@@ -152,6 +151,12 @@ dyn:hasModifiedBy rdf:type owl:ObjectProperty ,
                   rdfs:label "Modified By"@en .
 
 
+###  https://dynamat.utep.edu/ontology#hasOperator
+dyn:hasOperator rdf:type rdf:Property ;
+                rdfs:comment "Shared predicate with two runtime value shapes. (1) On activity records (ModelGenerationActivity, SHPBSimulationActivity): the dyn:User individual who ran the activity — IRI-valued, enforced by sh:nodeKind sh:IRI in the activity shapes; part of the provenance-stamp family alongside dyn:hasCreatedBy / dyn:hasModifiedBy. (2) On anonymous measurement-criterion nodes under dyn:hasMeasurementCriterion (jc_calibration_class.ttl): the comparison-operator string ('<', '<=', '>', '>=') applied between the metric value and dyn:hasThreshold. Declared as plain rdf:Property because the value space is mixed (the platform is SHACL/SPARQL-driven, not OWL-reasoned). Splitting usage (2) onto its own predicate (e.g. dyn:hasComparisonOperator) is a candidate rename pending a data-migration verdict."@en ;
+                rdfs:label "Operator"@en .
+
+
 ###  https://dynamat.utep.edu/ontology#isPartOf
 dyn:isPartOf rdf:type owl:ObjectProperty ,
                       owl:TransitiveProperty ;
@@ -226,6 +231,15 @@ dyn:hasDimension rdf:type owl:DatatypeProperty ;
                  rdfs:range xsd:double ;
                  rdfs:comment "Physical dimension measurement"@en ;
                  rdfs:label "Dimension"@en .
+
+###  https://dynamat.utep.edu/ontology#hasManufacturer
+dyn:hasManufacturer rdf:type owl:DatatypeProperty ,
+                             owl:FunctionalProperty ;
+                    rdfs:domain dyn:Equipment ;
+                    rdfs:range xsd:string ;
+                    rdfs:comment "Equipment manufacturer name (e.g. 'Instron', 'Carl Zeiss'). Used on catalog equipment individuals (universal testing machines, imaging equipment)."@en ;
+                    rdfs:label "Manufacturer"@en .
+
 
 ###  https://dynamat.utep.edu/ontology#hasName
 dyn:hasName rdf:type owl:DatatypeProperty ,

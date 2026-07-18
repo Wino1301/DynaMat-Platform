@@ -297,6 +297,26 @@ dyn:hasSimulationStatus rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasValidValues "Planned,Running,Completed,Failed,Cancelled" ;
     rdfs:comment "Current status of simulation"@en .
 
+# Catalog metadata on SoftwareModel / MaterialModel individuals
+# (simulation_individuals.ttl) — data-facing, no GUI annotations.
+dyn:hasSoftwareType rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SoftwareModel ;
+    rdfs:range xsd:string ;
+    rdfs:label "Software Type"@en ;
+    rdfs:comment "Solver family of a SoftwareModel individual (e.g. 'Explicit FEA')."@en .
+
+dyn:hasModelType rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:MaterialModel ;
+    rdfs:range xsd:string ;
+    rdfs:label "Model Type"@en ;
+    rdfs:comment "Constitutive family of a MaterialModel individual (e.g. 'Johnson-Cook', 'Linear Elastic'). Selects the simulation card builder."@en .
+
+dyn:hasValidationStatus rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:MaterialModel ;
+    rdfs:range xsd:string ;
+    rdfs:label "Validation Status"@en ;
+    rdfs:comment "Free-text validation state of a MaterialModel individual (e.g. 'Validated'). Distinct from the dyn:ValidationStatus catalog class in information_object_class.ttl."@en .
+
 dyn:isValidated rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Simulation ;
     rdfs:range xsd:boolean ;

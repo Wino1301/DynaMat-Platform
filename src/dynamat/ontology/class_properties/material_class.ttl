@@ -47,6 +47,14 @@ dyn:hasPoissonsRatio rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:requiresProvenance true ;
     rdfs:comment "Poisson's ratio"@en .
 
+dyn:hasPoissonRatio rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:Material ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+    dyn:hasUnit "unit:UNITLESS" ;
+    rdfs:label "Poisson Ratio"@en ;
+    rdfs:comment "Poisson's ratio (data-facing spelling twin of dyn:hasPoissonsRatio). The material form and the SHPB metric queries read hasPoissonsRatio, while the FEA k-file exporter (gui/widgets/lattice/specimen_fea_model_widget.py) and the SHPB sim resolver (mechanical/shpb/sim/resolver.py) read hasPoissonRatio. Declared so the runtime predicate is visible to the T-Box; intentionally NOT GUI-annotated so the material form does not grow a duplicate field. Converging the two spellings onto one predicate (code + data migration) is a pending cleanup."@en .
+
 dyn:hasShearModulus rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
@@ -243,7 +251,7 @@ dyn:hasSupplier rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Supplier"@en ;
     gui:hasDisplayName "Supplier" ;
     gui:hasFormGroup "Identification" ;
-    gui:hasDisplayOrder 4 ;
+    gui:hasDisplayOrder 5 ;
     rdfs:comment "Material supplier or source"@en .
 
 dyn:isExportControlled rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -252,13 +260,18 @@ dyn:isExportControlled rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Export Controlled"@en ;
     gui:hasDisplayName "Export Controlled (local-only)" ;
     gui:hasFormGroup "Identification" ;
-    gui:hasDisplayOrder 5 ;
+    gui:hasDisplayOrder 6 ;
     rdfs:comment "When true, this material and everything derived from it (specimens, tests, calibration runs, consensus values) is written to the local-only restricted data tree and excluded from lab-hub synchronization. Set at material creation; the flag is the routing root for the platform's export-control boundary."@en .
 
 # dyn:hasLotNumber removed (supplier-batch traceability not used by the
 # lab; can be reintroduced if a compliance workflow ever needs it).
 
-# Extend domain of hasDescription to include Material (defined in core for Specimen)
+# Extend domain of hasDescription to include Material (defined in core for
+# Specimen).  hasDescription carries gui:hasDisplayOrder 4 in the shared
+# "Identification" group, which is why hasSupplier / isExportControlled sit
+# at 5 / 6 above — orders must stay unique within a form group (collisions
+# tiebreak alphabetically by URI and can push fields out of view; see the
+# hasStructure precedent in commit 91d75e0).
 dyn:hasDescription rdfs:domain dyn:Material .
 
 #################################################################

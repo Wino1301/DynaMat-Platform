@@ -149,6 +149,24 @@ dyn:hasLoadingRate rdf:type owl:DatatypeProperty ;
                    gui:hasFormGroup "TestConditions" .
 
 
+###  https://dynamat.utep.edu/ontology#hasLoadResolution
+dyn:hasLoadResolution rdf:type owl:DatatypeProperty ,
+                               owl:FunctionalProperty ;
+                      rdfs:domain dyn:Equipment ;
+                      rdfs:range xsd:double ;
+                      rdfs:comment "Load-cell resolution of a testing machine in newtons. Catalog metadata on equipment individuals (e.g. dyn:UTM_Instron_5982), not a per-test measurement."@en ;
+                      rdfs:label "Load Resolution"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasMaxLoad
+dyn:hasMaxLoad rdf:type owl:DatatypeProperty ,
+                        owl:FunctionalProperty ;
+               rdfs:domain dyn:Equipment ;
+               rdfs:range xsd:double ;
+               rdfs:comment "Maximum load capacity of a testing machine in newtons. Catalog metadata on equipment individuals (e.g. dyn:UTM_Instron_5982). Distinct from dyn:hasMaximumLoad, the load applied during a specific quasistatic test."@en ;
+               rdfs:label "Max Load Capacity"@en .
+
+
 ###  https://dynamat.utep.edu/ontology#hasMaximumLoad
 dyn:hasMaximumLoad rdf:type owl:DatatypeProperty ;
                    rdfs:subPropertyOf dyn:hasTestCondition ;
@@ -184,13 +202,22 @@ dyn:hasTemperatureStabilizationTime rdf:type owl:DatatypeProperty ;
 dyn:hasTestCondition rdf:type owl:DatatypeProperty .
 
 
+###  https://dynamat.utep.edu/ontology#hasTrapState
+dyn:hasTrapState rdf:type owl:DatatypeProperty ,
+                          owl:FunctionalProperty ;
+                 rdfs:domain dyn:MomentumTrap ;
+                 rdfs:range xsd:string ;
+                 rdfs:comment "Engagement state of a momentum trap configuration (e.g. 'Fully Engaged', 'Tailored Gap'). Catalog metadata on MomentumTrap individuals."@en ;
+                 rdfs:label "Trap State"@en .
+
+
 ###  https://dynamat.utep.edu/ontology#hasTestTemperature
 dyn:hasTestTemperature rdf:type owl:DatatypeProperty ;
                        rdfs:subPropertyOf dyn:hasTestCondition ;
                        rdf:type owl:FunctionalProperty ;
                        rdfs:domain dyn:MechanicalTest ;
                        rdfs:range xsd:double ;
-                       qudt:hasQuantityKind qkdv:MeltingPoint ;
+                       qudt:hasQuantityKind qkdv:Temperature ;
                        rdfs:comment "Temperature during testing"@en ;
                        rdfs:label "Test Temperature"@en ;
                        dyn:hasUnit "unit:DEG_C" ;

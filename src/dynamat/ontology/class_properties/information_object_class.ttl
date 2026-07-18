@@ -23,3 +23,93 @@ dyn:isTemplate rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Is Template"@en ;
     gui:hasDisplayName "Is Template" ;
     rdfs:comment "Whether this entity is a reusable template configuration. Domain-free — SHACL shapes enforce per-class usage." .
+
+# ══════════════════════════════════════════════════════════════════
+# Data-collection catalog classes
+# ══════════════════════════════════════════════════════════════════
+# Backing classes for the catalog individuals shipped in
+# class_individuals/information_object_individuals.ttl (imaging
+# equipment, data-quality tiers, validation statuses, checksum
+# algorithms, provenance activity categories).  Declared here so the
+# individuals' rdf:type targets resolve; none of these classes is
+# user-creatable through the GUI.
+# ══════════════════════════════════════════════════════════════════
+
+dyn:ImagingEquipment rdf:type owl:Class ;
+    rdfs:subClassOf dyn:Equipment ;
+    rdfs:label "Imaging Equipment"@en ;
+    rdfs:comment "Microscopy / imaging instrument used for characterization data collection (e.g. optical microscope, SEM)."@en .
+
+dyn:DataQuality rdf:type owl:Class ;
+    rdfs:label "Data Quality"@en ;
+    rdfs:comment "Qualitative data-quality tier (Excellent / Good / Acceptable / Poor) with an associated numeric score. Catalog enumeration referenced from data files."@en .
+
+dyn:ValidationStatus rdf:type owl:Class ;
+    rdfs:label "Validation Status"@en ;
+    rdfs:comment "Review state of a data resource (Validated / Pending / Rejected / In Review). Catalog enumeration. Distinct from the dyn:hasValidationStatus string on MaterialModel individuals (simulation_class.ttl)."@en .
+
+dyn:ChecksumAlgorithm rdf:type owl:Class ;
+    rdfs:label "Checksum Algorithm"@en ;
+    rdfs:comment "File-integrity hash algorithm (SHA-256, MD5, CRC32) that a stored checksum was computed with."@en .
+
+dyn:ProvenanceActivity rdf:type owl:Class ;
+    rdfs:label "Provenance Activity"@en ;
+    rdfs:comment "Generic data-lifecycle activity category (collection, processing, validation, conversion, archival) for coarse provenance tagging. Not a dyn:Activity subclass — these individuals are reusable category markers, not per-run activity records."@en .
+
+# ══════════════════════════════════════════════════════════════════
+# Data-collection catalog properties
+# ══════════════════════════════════════════════════════════════════
+
+dyn:hasMaxMagnification rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ImagingEquipment ;
+    rdfs:range xsd:double ;
+    rdfs:label "Max Magnification"@en ;
+    rdfs:comment "Maximum optical/electron magnification of the instrument (dimensionless, e.g. 1000x)."@en .
+
+dyn:hasResolution rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ImagingEquipment ;
+    rdfs:range xsd:double ;
+    rdfs:label "Resolution"@en ;
+    rdfs:comment "Spatial resolution of the instrument in micrometers (catalog metadata, flat double — not a measured QuantityValue)."@en .
+
+dyn:hasCameraResolution rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ImagingEquipment ;
+    rdfs:range xsd:string ;
+    rdfs:label "Camera Resolution"@en ;
+    rdfs:comment "Detector pixel resolution as a WxH string (e.g. '4096x4096')."@en .
+
+dyn:hasAcceleratingVoltage rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ImagingEquipment ;
+    rdfs:range xsd:double ;
+    rdfs:label "Accelerating Voltage"@en ;
+    rdfs:comment "Maximum accelerating voltage in volts (electron microscopes)."@en .
+
+dyn:hasQualityScore rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:DataQuality ;
+    rdfs:range xsd:double ;
+    rdfs:label "Quality Score"@en ;
+    rdfs:comment "Numeric score in [0, 1] attached to a DataQuality tier."@en .
+
+dyn:hasValidationDate rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ValidationStatus ;
+    rdfs:range xsd:date ;
+    rdfs:label "Validation Date"@en ;
+    rdfs:comment "Date a validation status was granted."@en .
+
+dyn:hasAlgorithmType rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ChecksumAlgorithm ;
+    rdfs:range xsd:string ;
+    rdfs:label "Algorithm Type"@en ;
+    rdfs:comment "Family of the checksum algorithm (e.g. 'Cryptographic Hash', 'Cyclic Redundancy Check')."@en .
+
+dyn:hasHashLength rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ChecksumAlgorithm ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Hash Length"@en ;
+    rdfs:comment "Digest length in bits (e.g. 256 for SHA-256)."@en .
+
+dyn:hasActivityType rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ProvenanceActivity ;
+    rdfs:range xsd:string ;
+    rdfs:label "Activity Type"@en ;
+    rdfs:comment "Category label of a ProvenanceActivity (e.g. 'Data Collection', 'Data Processing')."@en .

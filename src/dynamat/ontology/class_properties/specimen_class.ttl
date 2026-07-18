@@ -317,6 +317,10 @@ dyn:hasFinalMass rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
 #################################################################
 
 # Characterization grouping and representativeness
+dyn:CharacterizationGroup rdf:type owl:Class ;
+    rdfs:label "Characterization Group"@en ;
+    rdfs:comment "Group of specimens sharing manufacturing / processing conditions closely enough to share characterization data. Referenced by dyn:hasCharacterizationGroupID; individuals live in class_individuals/specimen_individuals.ttl."@en .
+
 dyn:hasCharacterizationGroupID rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Specimen ;
     rdfs:range dyn:CharacterizationGroup ;
@@ -446,7 +450,7 @@ dyn:hasMoltenMetalTemperature rdf:type owl:ObjectProperty, owl:FunctionalPropert
     rdfs:domain dyn:Specimen ;
     rdfs:domain dyn:SpecimenBatchID ;
     rdfs:range qudt:QuantityValue ;
-    qudt:hasQuantityKind qkdv:MeltingPoint ;
+    qudt:hasQuantityKind qkdv:Temperature ;
     rdfs:label "Molten Metal Temperature"@en ;
     gui:hasDisplayName "Molten Metal Temperature" ;
     gui:hasFormGroup "ProcessingHistory" ;
@@ -460,7 +464,7 @@ dyn:hasMoldTemperature rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Specimen ;
     rdfs:domain dyn:SpecimenBatchID ;
     rdfs:range qudt:QuantityValue ;
-    qudt:hasQuantityKind qkdv:MeltingPoint ;
+    qudt:hasQuantityKind qkdv:Temperature ;
     rdfs:label "Mold Temperature"@en ;
     gui:hasDisplayName "Mold Temperature" ;
     gui:hasFormGroup "ProcessingHistory" ;
@@ -491,7 +495,7 @@ dyn:hasCastCoolingDuration rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
 dyn:hasHeatTreatmentTemperature rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Specimen ;
     rdfs:range qudt:QuantityValue ;
-    qudt:hasQuantityKind qkdv:MeltingPoint ;
+    qudt:hasQuantityKind qkdv:Temperature ;
     rdfs:label "Heat Treatment Temperature"@en ;
     gui:hasDisplayName "Heat Treatment Temperature" ;
     gui:hasFormGroup "HeatTreatment" ;

@@ -322,6 +322,7 @@ dyn:hasMeasuredWaveSpeed rdf:type owl:ObjectProperty ,
                          rdfs:comment "Experimentally measured bar wave speed from raw signal 10% threshold timing and strain gauge distances. Only computed for elastic bar-to-bar tests."@en ;
                          rdfs:label "Measured Wave Speed"@en ;
                          dyn:hasUnit "unit:M-PER-SEC" ;
+                         gui:hasDisplayName "Measured Wave Speed" ;
                          gui:hasFormGroup "PulseCharacteristics" ;
                          gui:hasGroupOrder 6 ;
                          gui:hasDisplayOrder 7 ;

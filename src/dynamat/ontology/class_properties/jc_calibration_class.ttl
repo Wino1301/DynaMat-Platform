@@ -10,11 +10,12 @@
 @prefix dc: <http://purl.org/dc/terms/> .
 @prefix prov: <http://www.w3.org/ns/prov#> .
 @prefix dqv: <http://www.w3.org/ns/dqv#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
 
 # =============================================================================
 # JC CALIBRATION CLASS PROPERTIES
 # For DynaMat Platform - JC-PINN Calibration Ontology
-# 8 classes + 26 properties for Johnson-Cook constitutive model calibration
+# Classes + properties for Johnson-Cook constitutive model calibration
 #
 # Classes: CalibrationActivity, JCCalibrationActivity, JCParameterCard,
 #          JCParameterBounds, CalibrationConfig, EnsembleCalibrationActivity,
@@ -257,6 +258,51 @@ dyn:hasForwardEvalPoints rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:range xsd:integer ;
     rdfs:label "Forward Evaluation Points"@en ;
     rdfs:comment "Number of dense-output evaluation points per forward-solver rate curve.  Drives MAT_224 row count: total rows in mat224_table1.csv = N_rates × this value.  Default 1000.  Both Page 10 (synthetic-rate sweep) and Page 11 (per-test forward validation) use this value.  GUI annotations are intentionally omitted so the CustomizableFormBuilder skips this property on the auto-built CalibrationConfig form (Page 1, DQV Setup) — n_eval is owned by Page 11's bespoke QSpinBox to keep the forward-solver knobs colocated with the per-test Compute button.  The writer's _CFG_PROPERTY_TYPES registry still emits this triple on the CalibrationConfig BNode at export time, so the round-trip survives the form-absence."@en .
+
+# ── Quality Gate Criteria (metric thresholds + assessment labels) ──
+#
+# Runtime-emitted vocabulary: the calibration TTL writer
+# (models/calibration/io/ttl_writer.py, _write_calibration_config)
+# attaches one anonymous criterion node per gated metric / fitness
+# label to the CalibrationConfig BNode, and the wizard's run-folder
+# loader parses them back into the MetricGateWidget /
+# AssessmentGateWidget dict shapes.  These are data-facing properties
+# (no GUI annotations — the criteria are authored through the gate
+# widgets, not the auto-built CalibrationConfig form) and SHACL does
+# not validate the anonymous nodes; the declarations document the
+# data contract.  The criterion nodes also carry dyn:hasOperator
+# (declared in core/DynaMat_core.ttl) as the comparison-operator
+# string.
+
+dyn:hasMeasurementCriterion rdf:type owl:ObjectProperty ;
+    rdfs:domain dyn:CalibrationConfig ;
+    rdfs:label "Measurement Criterion"@en ;
+    rdfs:comment "Links a CalibrationConfig to one quality-measurement gate: an anonymous node carrying dyn:hasMetric (the dqv:Metric gated on), dyn:hasOperator (comparison-operator string) and dyn:hasThreshold (numeric cut). One criterion per gated metric; tests failing any criterion are excluded from training."@en .
+
+dyn:hasAssessmentCriterion rdf:type owl:ObjectProperty ;
+    rdfs:domain dyn:CalibrationConfig ;
+    rdfs:label "Assessment Criterion"@en ;
+    rdfs:comment "Links a CalibrationConfig to one quality-assessment gate: an anonymous node carrying dyn:hasAnnotation (the skos:Concept fitness label gated on) and dyn:hasRequired (true = label required, false = label excluded). Labels with no criterion are ignored."@en .
+
+dyn:hasMetric rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:range dqv:Metric ;
+    rdfs:label "Metric"@en ;
+    rdfs:comment "The dqv:Metric a measurement criterion gates on (e.g. dyn:Metric_FBC_Plateau). Domain-free — used on anonymous criterion nodes under dyn:hasMeasurementCriterion."@en .
+
+dyn:hasThreshold rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:range xsd:double ;
+    rdfs:label "Threshold"@en ;
+    rdfs:comment "Numeric threshold a measurement criterion compares the metric value against, using the comparison-operator string in dyn:hasOperator. Domain-free — used on anonymous criterion nodes under dyn:hasMeasurementCriterion."@en .
+
+dyn:hasAnnotation rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:range skos:Concept ;
+    rdfs:label "Annotation"@en ;
+    rdfs:comment "The skos:Concept fitness label an assessment criterion gates on (e.g. dyn:ValidForPlasticFlow, see metrics_individuals.ttl). Domain-free — used on anonymous criterion nodes under dyn:hasAssessmentCriterion."@en .
+
+dyn:hasRequired rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:range xsd:boolean ;
+    rdfs:label "Required"@en ;
+    rdfs:comment "Gate flag on an assessment criterion: true = the referenced fitness label must be present on a test's trust card; false = the label must be absent (excluded). Distinct from the dyn:isRequired form annotation (annotation_vocabulary.ttl)."@en .
 
 #################################################################
 #    Properties — JCParameterBounds
