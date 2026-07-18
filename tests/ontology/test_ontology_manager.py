@@ -111,8 +111,19 @@ class TestInstanceIndexRegistry:
     recursive) key, with invalidation driven by disk_reload_count
     bumps from writers."""
 
-    def test_disk_reload_count_starts_at_zero(self, ontology_manager):
-        assert ontology_manager.disk_reload_count == 0
+    def test_disk_reload_count_starts_at_zero(self):
+        """A freshly constructed manager starts its disk epoch at 0.
+
+        Deliberately builds its own instance: the shared session-scoped
+        ``ontology_manager`` fixture accumulates ``bump_disk_reload_count``
+        calls from writer tests elsewhere in the suite, so asserting 0 on
+        it is order-dependent (it passed file-local runs and failed the
+        full suite).
+        """
+        from dynamat.ontology import OntologyManager
+
+        om = OntologyManager()
+        assert om.disk_reload_count == 0
 
     def test_bump_disk_reload_count_increments(self, ontology_manager):
         before = ontology_manager.disk_reload_count

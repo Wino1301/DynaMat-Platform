@@ -127,77 +127,31 @@ INSTANCE_URI_PATTERNS = (
 # entry from this baseline; the test will then catch any
 # regression that reintroduces a reference.
 DOCUMENTED_ORPHAN_OBJECT_LOCAL_NAMES = frozenset({
-    # Classes
+    # Classes.  The 2026-07-17 pre-publication T-Box pass (d688d255 +
+    # 9141d49a) declared the six previously-orphaned individual-file
+    # classes and resolved every stale sh:path target (renamed,
+    # deleted, or declared — incl. hasOperator), shrinking this
+    # baseline from 40 entries to the three below.
     "CenteredPulseSeries",
-    "CharacterizationGroup",
-    "ChecksumAlgorithm",
-    "DataQuality",
-    "ImagingEquipment",
     "PropertyValue",
-    "ProvenanceActivity",
     "TukeyProcessedSeries",
-    "ValidationStatus",
-    # Properties referenced as objects (sh:path, etc.)
-    "hasChecksum",
-    "hasConfigurationName",
-    "hasConfigurationTemplate",
-    "hasConfigurationVersion",
-    "hasDataColumn",
-    "hasDataPoints",
-    "hasDeformationMode",
-    "hasFileEncoding",
-    "hasFormat",
-    "hasIncidentBarLength",
-    "hasIncidentStrainGaugeDistance",
-    "hasLoadFrame",
-    "hasMetalTemperature",
-    "hasOperator",
-    "hasOptionalColumns",
-    "hasProcessingDate",
-    "hasPulseShaperDiameter",
-    "hasPulseShaperThickness",
-    "hasPulseShaping",
-    "hasRelativePath",
-    "hasRequiredColumns",
-    "hasSize",
-    "hasSkipRows",
-    "hasSpecialNotes",
-    "hasStandardColumnNames",
-    "hasStrikerLength",
-    "hasTestValidity",
-    "hasTransmissionBarLength",
-    "hasTransmissionStrainGaugeDistance",
-    "hasWaveDispersion",
 })
 
 
 DOCUMENTED_ORPHAN_PREDICATE_LOCAL_NAMES = frozenset({
     # Properties used on instance data but missing from the ontology's
     # owl:*Property declarations.  Tolerated by open-world semantics
-    # but surface as a documented authoring gap here.  Captured by
-    # walking the loaded graph as of 2026-05-20.
-    "hasAcceleratingVoltage",
-    "hasActivityType",
-    "hasAlgorithmType",
-    "hasCameraResolution",
-    "hasHashLength",
+    # but surface as a documented authoring gap here.  The 2026-07-17
+    # pre-publication T-Box pass (d688d255) declared the 17 equipment /
+    # info-object / simulation predicates; only the flat Johnson-Cook
+    # doubles on the legacy MaterialModel individuals remain — their
+    # migration to the gray-zone hasJC* QuantityValue predicates is an
+    # explicitly deferred data-migration verdict.
     "hasJC_A",
     "hasJC_B",
     "hasJC_C",
     "hasJC_m",
     "hasJC_n",
-    "hasLoadResolution",
-    "hasManufacturer",
-    "hasMaxLoad",
-    "hasMaxMagnification",
-    "hasMinValue",
-    "hasModelType",
-    "hasQualityScore",
-    "hasResolution",
-    "hasSoftwareType",
-    "hasTrapState",
-    "hasValidationDate",
-    "hasValidationStatus",
 })
 
 
