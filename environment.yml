@@ -50,8 +50,6 @@ dependencies:
   # --- Ontology / config ---
   - rdflib>=7.0
   - platformdirs>=4.0
-  - pydantic>=2.0
-  - pyyaml>=6.0
 
   # --- PyTorch + CUDA (GPU on Linux/Win, CPU on macOS) ---
   - pytorch>=2.5

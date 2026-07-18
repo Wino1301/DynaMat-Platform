@@ -1,0 +1,39 @@
+# DynaMat Platform runtime dependencies
+#
+# Mirrors [project.dependencies] in pyproject.toml. Prefer
+#     pip install -e .
+# (which reads pyproject.toml and registers the `dynamat` console
+# script) over plain `pip install -r requirements.txt`; this file is
+# kept for users who want a flat dep list without an editable install.
+#
+# For the conda path, see environment.yml.
+
+# --- GUI ---
+PyQt6>=6.7.0
+PyQt6-WebEngine>=6.7.0        # PlotlyPlotWidget host
+
+# --- Ontology / RDF ---
+rdflib>=7.0.0
+pyshacl>=0.23.0
+
+# --- Numerics / data ---
+numpy>=2.0.0
+scipy>=1.15.0
+pandas>=2.0.0
+
+# --- Plotting ---
+matplotlib>=3.10.0
+plotly>=6.0.0
+
+# --- Platform / config ---
+platformdirs>=4.0.0
+
+# --- PINN calibration (models/calibration/{pinn,fit,io}, forward solver, ensemble) ---
+# Plain CPU torch from PyPI. For CUDA, install via conda
+# (see environment.yml) or:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu121
+torch>=2.5.0
+
+# --- Lattice generation (STL export, mesh decimation) ---
+scikit-image>=0.24.0
+trimesh>=4.0.0

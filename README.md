@@ -153,8 +153,8 @@ Every Python subpackage under `src/dynamat/` carries its own `README.md` written
 
 ## Citation
 
-If you use DynaMat Platform in research, please cite the UTEP Dynamic Materials Lab. A formal citation file will be added at first public release; for now, contact `research@utep.edu`.
+If you use DynaMat Platform in research, please cite it using the metadata in [`CITATION.cff`](CITATION.cff) (GitHub renders a "Cite this repository" button from it). For questions, contact `research@utep.edu`.
 
 ## License
 
-MIT. See `LICENSE` (when added) or `pyproject.toml::classifiers`.
+MIT. See [`LICENSE`](LICENSE).

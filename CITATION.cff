@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "DynaMat Platform"
+version: 0.1.0
+authors:
+  - given-names: Erwin
+    family-names: Cazares
+    affiliation: "University of Texas at El Paso"
+    email: research@utep.edu
+repository-code: "https://github.com/utep-research/DynaMat-Platform"
+license: MIT
+date-released: "2026-07-17"
