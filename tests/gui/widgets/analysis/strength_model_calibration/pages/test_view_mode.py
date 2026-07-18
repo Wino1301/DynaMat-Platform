@@ -1,4 +1,4 @@
-﻿"""Tests for the page-level view-mode primitive on the calibration wizard.
+"""Tests for the page-level view-mode primitive on the calibration wizard.
 
 The Wave 3 model-browser Load action calls
 BaseWizardPage.set_view_mode on each calibration wizard page to lock

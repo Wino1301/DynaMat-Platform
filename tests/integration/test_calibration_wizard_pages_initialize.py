@@ -102,6 +102,8 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
     PAGE_DQV_SETUP,
     PAGE_EVALUATION,
     PAGE_EXPORT,
+    PAGE_FIT_ASSESSMENT,
+    PAGE_FIT_SUMMARY,
     PAGE_FORWARD_PREDICTIONS,
     PAGE_FORWARD_VALIDATION,
     PAGE_LAUNCHER,
@@ -113,14 +115,16 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
 )
 
 
-# Documented set of 12 page IDs (ID 8 vacant — formerly PAGE_SURFACES
-# at 7 pre-launcher, shifted +1 by the 2026-05-22 launcher insertion).
+# Documented set of 14 page IDs (ID 8 vacant — formerly PAGE_SURFACES
+# at 7 pre-launcher, shifted +1 by the 2026-05-22 launcher insertion;
+# the two SimplifiedFit pages sit at the tail).
 EXPECTED_PAGE_IDS = sorted([
     PAGE_LAUNCHER,
     PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
     PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
     PAGE_MODEL_BROWSER, PAGE_OOD_SURFACES,
     PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION, PAGE_EXPORT,
+    PAGE_FIT_SUMMARY, PAGE_FIT_ASSESSMENT,
 ])
 
 
@@ -130,7 +134,7 @@ EXPECTED_PAGE_IDS = sorted([
 
 @pytest.fixture
 def wizard(qtbot, ontology_manager, qudt_manager):
-    """Real calibration wizard with all 11 pages instantiated."""
+    """Real calibration wizard with all 14 pages instantiated."""
     w = CalibrationWizard(
         ontology_manager=ontology_manager,
         qudt_manager=qudt_manager,
@@ -144,7 +148,7 @@ def wizard(qtbot, ontology_manager, qudt_manager):
 # ============================================================================
 
 def test_step_1_wizard_constructs_with_real_pages(wizard):
-    """Wizard composes the 11 page IDs (ID 7 vacant) and exposes the
+    """Wizard composes the 14 page IDs (ID 8 vacant) and exposes the
     documented named-attribute alias for each page.  If a page
     class's import chain or constructor signature broke, this test
     fails at fixture time."""
@@ -161,6 +165,8 @@ def test_step_1_wizard_constructs_with_real_pages(wizard):
         "forward_predictions_page",
         "forward_validation_page",
         "export_page",
+        "fit_summary_page",
+        "fit_assessment_page",
     ):
         assert hasattr(wizard, name), f"Wizard missing attribute {name}"
 
@@ -316,7 +322,7 @@ class TestStateSharedAcrossPages:
 
 class TestRestartPreservesComposition:
     """After ``_restart_for_new_calibration`` the wizard must still
-    expose 11 pages, each pointing at the FRESH state instance."""
+    expose all 14 pages, each pointing at the FRESH state instance."""
 
     def test_restart_replaces_state_but_keeps_page_count(self, wizard):
         wizard._restart_for_new_calibration()
