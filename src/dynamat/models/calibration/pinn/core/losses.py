@@ -37,52 +37,136 @@ Related Modules
 
 Public API
 ----------
+- :func:`build_window_weights`
 - :func:`compute_data_loss`
 - :func:`compute_physics_loss`
 - :func:`compute_model_direct_loss`
 - :func:`compute_bound_penalty`
 """
 
+from __future__ import annotations
+
+from typing import Sequence
+
 import torch
+
+#: Floor on a test's in-window weight sum.  Without it a test whose
+#: window is almost entirely masked out divides by a near-zero
+#: denominator and its few surviving residuals dominate the campaign.
+_WEIGHT_SUM_FLOOR = 1.0
+
+#: Per-test trust scalar.  Declared placeholder pinned at 1.0 — the
+#: weighting hook exists so a calibration trust card can drive it, but
+#: no card supplies one yet, so every test enters the data loss with
+#: equal trust.  Duration balancing is done by the per-test
+#: normalization in :func:`build_window_weights`, not by this scalar.
+_W_TEST_PLACEHOLDER = 1.0
+
+
+def build_window_weights(
+    w_points: Sequence[torch.Tensor],
+    w_tests: Sequence[float] | None = None,
+) -> torch.Tensor:
+    r"""Normalize per-test window masks into batched data-loss weights.
+
+    Implements
+
+    .. math::
+        w^{\mathrm{norm}}_i =
+            \frac{w_i \, w^{\mathrm{test}}_k}
+                 {\max\left(\sum_{i \in k} w_i,\ 1\right)\, N_{\mathrm{tests}}}
+
+    where :math:`w_i \in \{0, 1\}` is the loader's binary loading-window
+    mask at point :math:`i` and :math:`k` is the test that point belongs
+    to.  The in-window points of any one test therefore sum to
+    :math:`1/N_{\mathrm{tests}}`: a long pulse records more samples inside
+    its own window than a short one, and without the per-test division
+    the longest tests would take over the data loss.  A longer loading
+    duration buys resolution along a curve, not influence over the fit.
+
+    Parameters
+    ----------
+    w_points : sequence of torch.Tensor
+        One binary window mask per test, each shape ``(N_k,)``, in the
+        order the caller concatenates its data tensors.  Authored
+        upstream by
+        :class:`~dynamat.ontology.query.calibration_experiment_loader.CalibrationExperimentLoader`
+        and consumed as-is — no re-gating here.
+    w_tests : sequence of float, optional
+        Per-test trust scalars aligned with ``w_points``.  Defaults to
+        ``1.0`` for every test; see ``_W_TEST_PLACEHOLDER``.
+
+    Returns
+    -------
+    torch.Tensor
+        Concatenated normalized weights, shape ``(sum(N_k),)``, ready to
+        pass to :func:`compute_data_loss` alongside the batched
+        prediction and observation tensors.
+
+    Raises
+    ------
+    ValueError
+        If ``w_points`` is empty, or ``w_tests`` is supplied with a
+        different length.
+    """
+    n_tests = len(w_points)
+    if n_tests == 0:
+        raise ValueError("build_window_weights requires at least one test")
+    if w_tests is None:
+        w_tests = [_W_TEST_PLACEHOLDER] * n_tests
+    elif len(w_tests) != n_tests:
+        raise ValueError(
+            f"w_tests has {len(w_tests)} entries but w_points has {n_tests}"
+        )
+
+    parts = []
+    for w, w_test in zip(w_points, w_tests):
+        denom = torch.clamp(w.sum(), min=_WEIGHT_SUM_FLOOR)
+        parts.append(w * float(w_test) / (denom * n_tests))
+    return torch.cat(parts)
 
 
 def compute_data_loss(
     sigma_nn: torch.Tensor,
     sigma_obs: torch.Tensor,
-    w_point: torch.Tensor,
-    w_test: float = 1.0,
+    w_norm: torch.Tensor,
 ) -> torch.Tensor:
-    """Weighted MSE between NN prediction and observed stress.
+    r"""Weighted squared error between NN prediction and observed stress.
 
-    Gradient flows to NN weights φ only — the trainer uses this loss
-    to teach the network to fit observed data without contaminating
-    the JC parameter δ updates with data-fit signal.
+    .. math::
+        L_{\mathrm{data}} = \sum_i w^{\mathrm{norm}}_i
+            \left(\hat\sigma_i - \sigma_{\mathrm{obs},i}\right)^2
+
+    evaluated over every data point of every test at once.  The weights
+    already carry the per-test normalization, so this is a plain
+    weighted sum, not a further-averaged mean; build them with
+    :func:`build_window_weights`.
+
+    Gradient flows to NN weights φ only — ``sigma_obs`` and ``w_norm``
+    are constants, so the trainer uses this loss to teach the network to
+    fit observed data without contaminating the JC parameter δ updates
+    with data-fit signal.
 
     Parameters
     ----------
     sigma_nn : torch.Tensor
-        NN predicted stress, shape ``(N,)``.
+        NN predicted stress for the concatenated campaign, shape ``(N,)``.
     sigma_obs : torch.Tensor
-        Observed stress, shape ``(N,)``.
-    w_point : torch.Tensor
-        Per-point weight (typically a science-window mask blended
-        with a smooth ramp), shape ``(N,)``.
-    w_test : float, default 1.0
-        Per-test weight scalar — used by the trainer to balance tests
-        of unequal length.
+        Observed stress, same shape and point order.
+    w_norm : torch.Tensor
+        Per-point normalized weights from :func:`build_window_weights`,
+        same shape.  Zero outside each test's loading window, so masked
+        points contribute nothing.
 
     Returns
     -------
     torch.Tensor
-        Scalar loss tensor.  Normalized by ``max(w_point.sum(), 1.0)``
-        so the loss does not collapse to zero when all per-point
-        weights are tiny (clamping to 1.0 also prevents division
-        amplification when most points are masked out).
+        Scalar loss tensor.  This is the only one of the five loss terms
+        that is weighted, because it is the only one evaluated on tests
+        that do not share a common length.
     """
-    residual = (sigma_nn - sigma_obs) ** 2
-    weighted = residual * w_point * w_test
-    denom = torch.clamp(w_point.sum(), min=1.0)
-    return weighted.sum() / denom
+    residual_sq = (sigma_nn - sigma_obs) ** 2
+    return (residual_sq * w_norm).sum()
 
 
 def compute_physics_loss(

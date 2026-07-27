@@ -108,8 +108,8 @@ from .config import TrainingConfig
 from .network import SeparableNetwork
 from .parameter_layer import ParameterLayer
 from .losses import (
-    compute_data_loss, compute_physics_loss, compute_model_direct_loss,
-    compute_bound_penalty,
+    build_window_weights, compute_data_loss, compute_physics_loss,
+    compute_model_direct_loss, compute_bound_penalty,
 )
 from .ema_normalizer import EMANormalizer
 from .logger import TrainingLogger
@@ -464,8 +464,9 @@ class PINNTrainer:
             sigma_nn_all = self.network(
                 self._batch_strain, self._batch_strain_rate, self._batch_T_star
             )
-            residual_sq = (sigma_nn_all - self._batch_stress) ** 2
-            L_data_mean = (residual_sq * self._batch_w_norm).sum()
+            L_data_mean = compute_data_loss(
+                sigma_nn_all, self._batch_stress, self._batch_w_norm,
+            )
 
             # --- Collocation physics loss (on-trajectory, pre-computed) ---
             L_phys = torch.tensor(0.0, device=self.device)
@@ -737,15 +738,13 @@ class PINNTrainer:
         self._batch_T_star = torch.cat([td["T_star"] for td in self._test_tensors])
         self._batch_stress = torch.cat([td["stress"] for td in self._test_tensors])
 
-        # Pre-compute normalized weights for fully vectorized data loss:
-        # w_norm_j = w_j * w_test / (denom * N_tests) so that
-        # L_data_mean = sum(residual² * w_norm)  — single dot product, no loop
-        n_tests = len(self._test_tensors)
-        batch_w_parts = []
-        for td in self._test_tensors:
-            denom = torch.clamp(td["w_point"].sum(), min=1.0)
-            batch_w_parts.append(td["w_point"] * td["w_test"] / (denom * n_tests))
-        self._batch_w_norm = torch.cat(batch_w_parts)
+        # Pre-compute normalized weights for the fully vectorized data
+        # loss.  The formula lives in losses.build_window_weights so the
+        # weight and the loss that consumes it have one definition.
+        self._batch_w_norm = build_window_weights(
+            [td["w_point"] for td in self._test_tensors],
+            [td["w_test"] for td in self._test_tensors],
+        )
 
         # Valid-window data tensors for L_jc_direct — uses loading window
         # (w_point > 0 marks the loading window set by the loader)

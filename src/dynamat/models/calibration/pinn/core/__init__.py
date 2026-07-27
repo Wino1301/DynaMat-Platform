@@ -99,6 +99,7 @@ Torch-dependent (lazy):
 - :class:`EMANormalizer`
 - :class:`PINNTrainer`
 - :class:`TrainingResult`
+- :func:`build_window_weights`
 - :func:`compute_data_loss`
 - :func:`compute_physics_loss`
 - :func:`compute_model_direct_loss`
@@ -126,6 +127,7 @@ __all__ = [
     "EMANormalizer",
     "PINNTrainer",
     "TrainingResult",
+    "build_window_weights",
     "compute_data_loss",
     "compute_physics_loss",
     "compute_model_direct_loss",
@@ -142,6 +144,7 @@ _LAZY = {
     "EMANormalizer": ".ema_normalizer",
     "PINNTrainer": ".training",
     "TrainingResult": ".training",
+    "build_window_weights": ".losses",
     "compute_data_loss": ".losses",
     "compute_physics_loss": ".losses",
     "compute_model_direct_loss": ".losses",

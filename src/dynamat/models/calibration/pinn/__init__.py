@@ -103,8 +103,9 @@ Core training:
 - :class:`SeparableNetwork`, :class:`ParameterLayer`,
   :class:`EMANormalizer`
 - :class:`PINNTrainer`, :class:`TrainingResult`
-- :func:`compute_data_loss`, :func:`compute_physics_loss`,
-  :func:`compute_model_direct_loss`, :func:`compute_bound_penalty`
+- :func:`build_window_weights`, :func:`compute_data_loss`,
+  :func:`compute_physics_loss`, :func:`compute_model_direct_loss`,
+  :func:`compute_bound_penalty`
 - :func:`grad_norm`, :func:`grad_max`, :func:`per_layer_grad_norms`
 
 Assessment:
@@ -168,6 +169,7 @@ _LAZY = {
     "EMANormalizer":                 ".core.ema_normalizer",
     "PINNTrainer":                 ".core.training",
     "TrainingResult":                ".core.training",
+    "build_window_weights":          ".core.losses",
     "compute_data_loss":             ".core.losses",
     "compute_physics_loss":          ".core.losses",
     "compute_model_direct_loss":        ".core.losses",

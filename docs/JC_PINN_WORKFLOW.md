@@ -131,7 +131,7 @@ The training objective is a weighted sum of five terms. Each one has a **distinc
 
 | Loss term | Symbol | Active in | Gradient flows to | What it enforces |
 |---|---|---|---|---|
-| **Data loss** | `L_data` | Phase 1+ | NN weights φ only | NN must reproduce observed stress on the experimental trajectories. |
+| **Data loss** | `L_data` | Phase 1+ | NN weights φ only | NN must reproduce observed stress on the experimental trajectories. The only weighted term: points outside the loading window are masked to zero, and each test is normalized by its own in-window count so tests of unequal length carry equal say. |
 | **Physics loss (on-trajectory)** | `L_phys` | Phase 2+ | NN φ **and** JC δ | `σ̂(ε, ε̇, T*) ≈ σ_JC(ε, ε̇, T*; θ)` along the experimental curves. |
 | **JC-direct loss** | `L_jc_direct` | Phase 2+ | JC δ only | `σ_JC` directly fits observed stress on the experimental curves — the classical NLS objective. |
 | **Physics loss (off-trajectory)** | `L_phys_off` | Phase 2+ | NN φ only (JC detached) | NN must agree with `σ_JC` at random `(ε, ε̇, T*)` collocation points *outside* the experimental trajectories. |
@@ -329,7 +329,7 @@ If you want to actually open the code and follow what a single training step doe
 
 1. **`models/calibration/pinn/core/training.py::PINNTrainer.train`** — the epoch loop. Pay attention to the `.detach()` calls; they're how gradients are routed.
 2. **`models/calibration/pinn/core/_schedules.py`** — `get_phase`, `get_lambdas`, `get_lr`. Four short pure functions; the whole curriculum lives here.
-3. **`models/calibration/pinn/core/losses.py`** — `compute_data_loss`, `compute_physics_loss`, `compute_model_direct_loss`, `compute_bound_penalty`. Each ~30 lines.
+3. **`models/calibration/pinn/core/losses.py`** — `compute_data_loss`, `compute_physics_loss`, `compute_model_direct_loss`, `compute_bound_penalty`, each ~30 lines, plus `build_window_weights` — the per-test normalization that makes a long pulse and a short one carry equal say in `L_data`.
 4. **`models/calibration/pinn/core/parameter_layer.py::ParameterLayer.forward`** — the constitutive equation in a few lines of torch, plus the sigmoid bounding.
 5. **`models/calibration/pinn/core/network.py::SeparableNetwork.forward`** — three branches multiplied + optional coupling + output activation.
 
