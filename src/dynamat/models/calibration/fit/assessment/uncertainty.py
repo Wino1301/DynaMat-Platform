@@ -6,7 +6,9 @@ Standard nonlinear-regression uncertainty estimate.  Given a
 :class:`FitResult` from :mod:`dynamat.models.calibration.fit.core.fit`,
 computes:
 
-- **Residual variance** ``s² = Σ r² / (N − p)``.
+- **Residual variance** ``s² = Σ r² / (N − p)``, where ``N`` is
+  ``FitResult.n_effective`` — the points inside their test's loading
+  window, not the full array length (see Notes).
 - **Covariance matrix** ``Cov = s² · (JᵀJ)⁻¹`` with a pseudo-inverse
   fallback when ``JᵀJ`` is singular.
 - **Standard errors** ``SE = √diag(Cov)``.
@@ -57,6 +59,20 @@ parameter with negligible cost change.  It's "poorly_identified" when
 determined by the data.  Otherwise "identified".  These thresholds
 match the PINN's same flag computation so the cross-method comparison
 agrees on what counts as a problem.
+
+**Degrees of freedom count weighted observations, not array length.**
+The fit's residual vector spans every point of every test, but
+``w_point`` is a binary loading-window mask, so points outside the
+window carry weight zero and contribute exactly nothing to ``Σ r²``.
+Dividing by ``len(residuals) − p`` would therefore deflate ``s²`` by the
+in-window fraction and shrink every standard error by its square root.
+On the 24-test SS316 campaign, 50.8 % of samples are in-window, so every
+reported SE came out a factor 0.713 too small.  That is a direct error in
+the published error bar, and because the middle identifiability tier is
+the relative-SE test ``SE/|θ| > 0.5``, a deflation of this size can also
+flip a flag — on SS316 it does not, since the four flagged parameters
+trip the 0.95 correlation route instead.  ``FitResult.n_effective``
+carries the honest count.
 """
 
 import logging
@@ -144,7 +160,13 @@ def compute_uncertainty(result: "FitResult") -> UncertaintyResult:
     # malformed/empty result.
     param_names = list(result.params.keys()) or list(PARAM_NAMES)
     p = len(param_names)
-    N = result.n_points
+
+    # Observation count for the residual variance is the number of points
+    # that actually entered the objective, NOT the array length.  w_point
+    # is a binary loading-window mask, so out-of-window residuals are
+    # identically zero: counting them adds nothing to Σr² while inflating
+    # the denominator, which deflates s² and every SE derived from it.
+    N = result.n_effective or result.n_points
 
     # Residual variance
     dof = max(N - p, 1)

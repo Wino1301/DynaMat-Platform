@@ -246,6 +246,8 @@ def write_outputs(
         "assessment_summary": diagnostics_result.summary,
         "n_tests": fit_result.n_tests,
         "n_points": fit_result.n_points,
+        # In-window points — the observation count behind the SEs above.
+        "n_effective": fit_result.n_effective,
         "generator": "JC-SimplifiedFit v1.0 (DynaMat Platform)",
     }
 

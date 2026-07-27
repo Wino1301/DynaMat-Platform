@@ -104,6 +104,7 @@ def _make_fit_result():
         message="converged",
         n_tests=2,
         n_points=60,
+        n_effective=48,
     )
 
 
@@ -291,9 +292,23 @@ class TestTrainingCardJsonContents:
             "bounds_source", "bounds_level", "optimizer", "jc_params",
             "standard_errors", "covariance_matrix", "correlation_matrix",
             "residual_variance", "identifiability_flag_m", "timestamp",
-            "n_tests", "n_points", "generator", "assessment_summary",
+            "n_tests", "n_points", "n_effective", "generator",
+            "assessment_summary",
         ):
             assert key in loaded
+
+    def test_n_effective_persisted_as_the_se_observation_count(self, tmp_path,
+                                                               ontology_manager):
+        # The in-window count is the denominator behind the standard
+        # errors, so the run artifact has to record it alongside n_points.
+        result = write_outputs(
+            _make_fit_result(), _make_uncertainty_result(),
+            _make_diagnostics_result(), _make_dataset(),
+            output_dir=tmp_path, ontology_manager=ontology_manager,
+        )
+        loaded = json.loads(result["training_card_json"].read_text())
+        assert loaded["n_points"] == 60
+        assert loaded["n_effective"] == 48
 
     def test_method_is_simplified_fit(self, tmp_path, ontology_manager):
         result = write_outputs(

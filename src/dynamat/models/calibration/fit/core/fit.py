@@ -153,6 +153,13 @@ class FitResult:
         Number of tests in the source :class:`CalibrationDataset`.
     n_points : int
         Total point count across all tests (``= len(residuals)``).
+    n_effective : int
+        Points that actually enter the objective — those with a non-zero
+        combined weight, i.e. inside their test's loading window.  The
+        binary mask forces every other residual to exactly zero, so this,
+        not ``n_points``, is the observation count the residual variance
+        must be divided by.  See
+        :func:`~dynamat.models.calibration.fit.assessment.uncertainty.compute_uncertainty`.
     """
 
     params: dict[str, float]
@@ -167,6 +174,7 @@ class FitResult:
     message: str
     n_tests: int
     n_points: int
+    n_effective: int = 0
 
 
 def fit_parameters(
@@ -303,4 +311,5 @@ def fit_parameters(
         message=result.message,
         n_tests=len(dataset.tests),
         n_points=len(stress_cat),
+        n_effective=int(np.count_nonzero(w_combined)),
     )

@@ -181,6 +181,24 @@ class TestRecoveryContract:
         result = fit_parameters(ds)
         assert result.residuals.shape == (result.n_points,)
 
+    def test_n_effective_counts_only_weighted_points(self):
+        # All-ones masks -> every point enters the objective.
+        theta_true = np.array([250.0, 200.0, 0.3, 0.014, 1.1])
+        ds = self._make_recovery_dataset(theta_true)
+        result = fit_parameters(ds)
+        assert result.n_effective == result.n_points == 360
+
+    def test_n_effective_drops_masked_points(self):
+        # Mask the first half of every test: n_points is unchanged, but the
+        # observation count behind the residual variance halves.
+        theta_true = np.array([250.0, 200.0, 0.3, 0.014, 1.1])
+        ds = self._make_recovery_dataset(theta_true)
+        for t in ds.tests:
+            t.w_point = np.concatenate([np.zeros(30), np.ones(30)])
+        result = fit_parameters(ds)
+        assert result.n_points == 360
+        assert result.n_effective == 180
+
     def test_jacobian_shape(self):
         theta_true = np.array([250.0, 200.0, 0.3, 0.014, 1.1])
         ds = self._make_recovery_dataset(theta_true)

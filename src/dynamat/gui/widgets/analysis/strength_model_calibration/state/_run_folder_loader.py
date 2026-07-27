@@ -1143,6 +1143,7 @@ def _reconstruct_fit_result(json_data, model):
         message=opt.get("message", "") or "",
         n_tests=json_data.get("n_tests") or 0,
         n_points=json_data.get("n_points") or 0,
+        n_effective=json_data.get("n_effective") or 0,
     )
 
 

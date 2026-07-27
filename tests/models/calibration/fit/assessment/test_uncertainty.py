@@ -9,6 +9,9 @@ Validates that:
 - ``compute_uncertainty`` returns standard errors keyed by every
   ``PARAM_NAMES`` entry.
 - Residual variance equals ``Σ r² / (N - 5)``.
+- ``N`` is ``n_effective`` (in-window points) when the fit supplies it,
+  falling back to ``n_points`` when it does not — masked points must
+  not inflate the denominator and shrink every SE.
 - Standard errors match ``√diag(Cov)`` for non-degenerate Jacobians.
 - Correlation matrix diagonal is exactly 1.0 (numerical-noise guard
   documented in the source).
@@ -39,11 +42,14 @@ from dynamat.models.calibration.fit.assessment.uncertainty import (
 from dynamat.models.calibration.fit.core.jc_model import PARAM_NAMES
 
 
-def _make_fit_result(jacobian, residuals, n_points, params=None):
+def _make_fit_result(jacobian, residuals, n_points, params=None, n_effective=0):
     return SimpleNamespace(
         jacobian=np.asarray(jacobian, dtype=float),
         residuals=np.asarray(residuals, dtype=float),
         n_points=int(n_points),
+        # 0 means "not supplied" — compute_uncertainty then falls back to
+        # n_points, which is what a pre-n_effective FitResult looks like.
+        n_effective=int(n_effective),
         params=(params or {"A": 200.0, "B": 100.0, "n": 0.3, "C": 0.014, "m": 1.0}),
     )
 
@@ -124,6 +130,67 @@ class TestStandardErrors:
         r = compute_uncertainty(_make_fit_result(J, residuals, N))
         expected = float(np.sum(residuals ** 2) / (N - 5))
         assert r.residual_variance == pytest.approx(expected, rel=1e-9)
+
+
+# ============================================================================
+# Degrees of freedom
+# ============================================================================
+
+class TestDegreesOfFreedom:
+    """The denominator counts weighted observations, not array length.
+
+    ``w_point`` is a binary loading-window mask, so out-of-window points
+    have an identically-zero residual.  Dividing by the full array length
+    adds nothing to the numerator while inflating the denominator, which
+    deflates s² and shrinks every SE by the square root of the in-window
+    fraction.
+    """
+
+    def _masked_case(self, n_in_window, n_masked):
+        rng = np.random.default_rng(7)
+        residuals = np.concatenate([
+            rng.standard_normal(size=n_in_window) * 0.1,
+            np.zeros(n_masked),                     # outside the window
+        ])
+        J = np.vstack([
+            rng.standard_normal(size=(n_in_window, 5)),
+            np.zeros((n_masked, 5)),                # zero weight -> zero row
+        ])
+        return residuals, J
+
+    def test_masked_points_excluded_from_dof(self):
+        residuals, J = self._masked_case(60, 40)
+        r = compute_uncertainty(
+            _make_fit_result(J, residuals, n_points=100, n_effective=60)
+        )
+        expected = float(np.sum(residuals ** 2) / (60 - 5))
+        assert r.residual_variance == pytest.approx(expected, rel=1e-9)
+
+    def test_falls_back_to_n_points_when_not_supplied(self):
+        # A FitResult predating n_effective reports 0; the old behaviour
+        # is preserved rather than dividing by max(0 - p, 1).
+        residuals, J = self._masked_case(60, 40)
+        r = compute_uncertainty(
+            _make_fit_result(J, residuals, n_points=100, n_effective=0)
+        )
+        expected = float(np.sum(residuals ** 2) / (100 - 5))
+        assert r.residual_variance == pytest.approx(expected, rel=1e-9)
+
+    def test_counting_masked_points_would_shrink_every_se(self):
+        # Pins the direction and size of the bug this replaced: with half
+        # the campaign outside the window, the old denominator understated
+        # every SE by ~sqrt(0.5).
+        residuals, J = self._masked_case(50, 50)
+        honest = compute_uncertainty(
+            _make_fit_result(J, residuals, n_points=100, n_effective=50)
+        )
+        inflated = compute_uncertainty(
+            _make_fit_result(J, residuals, n_points=100, n_effective=0)
+        )
+        for name in PARAM_NAMES:
+            ratio = inflated.standard_errors[name] / honest.standard_errors[name]
+            assert ratio == pytest.approx(np.sqrt((50 - 5) / (100 - 5)), rel=1e-6)
+            assert ratio < 1.0
 
 
 # ============================================================================
