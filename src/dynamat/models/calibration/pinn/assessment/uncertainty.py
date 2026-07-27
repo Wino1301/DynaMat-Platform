@@ -146,9 +146,14 @@ class HessianUncertainty:
 
     Variance / covariance / SE in δ-space::
 
-        s² = L(δ*) / (N − 5)            # 5 parameters: A B n C m
+        s² = 2 · L(δ*) / (N − p)        # p parameters: A B n C m for JC
         Cov_δ = s² · (H_GN + λI)⁻¹      # ridge-regularized
         SE_δ  = √diag(Cov_δ)
+
+    The factor 2 reconciles the mean-loss normalization: the textbook
+    estimator is ``Cov = SSR/(N − p) · (JᵀJ)⁻¹``, and since
+    ``H_GN = (2/N)·JᵀJ`` and ``SSR = N·L(δ*)``, routing it through
+    ``H_GN`` picks up that 2.  Omitting it understates every SE by √2.
 
     Chain rule to θ-space (the bounded parameter values reported to
     users) through the sigmoid bound transform::
@@ -376,10 +381,19 @@ class HessianUncertainty:
             sigma_model_star = self.parameter_layer(eps, edot, Tstar)
             L_star = torch.mean((target - sigma_model_star) ** 2).item()
 
-        # Variance estimate: s² = L* / (N - p)
+        # Variance estimate.  The textbook nonlinear-least-squares
+        # covariance is Cov = s²·(JᵀJ)⁻¹ with s² = SSR/(N − p).  H here is
+        # the Gauss-Newton Hessian of the MEAN loss, H = (2/N)·JᵀJ, and
+        # L_star is likewise a mean, so expressing the same covariance
+        # through H carries a factor 2:
+        #     (JᵀJ)⁻¹ = (2/N)·H⁻¹   and   SSR = N·L_star
+        #     => Cov = [2·L_star/(N − p)]·H⁻¹
+        # Dropping that 2 understates every SE by √2.  Because H is a mean
+        # Hessian it estimates the full-data curvature even when the
+        # Jacobian was subsampled, so no N_h correction belongs here.
         p = len(param_names)  # number of parameters (model-driven)
         dof = max(n_pts - p, 1)
-        s2 = L_star / dof
+        s2 = 2.0 * L_star / dof
 
         # Covariance = s² · H⁻¹.  For unidentifiable directions (near-null
         # eigenvalues of J^T J), naive pinv crushes SE to zero — the
