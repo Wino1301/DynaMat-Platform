@@ -50,6 +50,19 @@ Validates that:
 - ``initializePage`` refreshes the gate summary; renders the
   cached dataset when present so Back+Next without changes
   preserves the manifest view.
+- ``_trace_style`` returns the per-tab base styling when no row is
+  selected, the thick/opaque pair for the highlighted test, and the
+  dim pair for every other test.
+- ``_on_manifest_row_changed`` ignores column-only moves, resolves
+  the ``test_id`` from the row-parallel manifest cache, redraws from
+  ``_rendered_dataset`` (not ``state.dataset``), and clears the
+  highlight on a -1 row.
+- ``_render_plots`` drops a highlight naming a test absent from
+  ``dataset.tests`` (an excluded row) so the population renders
+  un-dimmed, and emits the highlighted test last since ``add_trace``
+  has no ``zorder``.
+- ``_render_dataset`` drops a stale highlight and refreshes the
+  manifest cache / rendered-dataset handle.
 """
 
 from __future__ import annotations
@@ -105,6 +118,7 @@ def _seed_manifest_widgets(page):
         "Test ID", "Specimen", "Strain Rate", "FBC", "Included", "Reason",
     ])
     page._summary_label = QLabel()
+    page._selection_label = QLabel()
     # Empty plot dict so _render_plots / _clear_display loops are no-ops.
     page._plots = {}
     page._legends = {}
@@ -131,6 +145,22 @@ def _make_dataset(manifest_entries, tests=None):
     )
 
 
+def _make_test_data(test_id="T1", rate=1000.0, n=50):
+    """Duck-typed ``TestData`` with the fields _render_plots reads."""
+    w_point = np.zeros(n)
+    w_point[5:n - 5] = 1.0
+    return SimpleNamespace(
+        test_id=test_id,
+        strain=np.linspace(0.0, 0.2, n),
+        stress=np.linspace(300.0, 500.0, n),
+        strain_rate=np.full(n, rate),
+        T_star=np.linspace(0.05, 0.2, n),
+        w_point=w_point,
+        loading_start=5,
+        loading_end=n - 6,
+    )
+
+
 # ============================================================================
 # Construction
 # ============================================================================
@@ -147,8 +177,15 @@ class TestConstruction:
         assert page._load_btn is None
         assert page._manifest_table is None
         assert page._summary_label is None
+        assert page._selection_label is None
         assert page._gate_summary_label is None
         assert page._worker is None
+
+    def test_selection_state_starts_empty(self, page):
+        assert page._highlight_test_id is None
+        assert page._manifest_cache == []
+        assert page._rendered_dataset is None
+        assert page._populating is False
 
     def test_plot_and_legend_dicts_empty(self, page):
         assert page._plots == {}
@@ -452,6 +489,225 @@ class TestRenderDataset:
 
 
 # ============================================================================
+# Manifest selection → plot highlight
+# ============================================================================
+
+class TestTraceStyle:
+
+    def test_base_styling_when_nothing_selected(self, page):
+        assert page._trace_style("T1", 1.2, 0.85) == (1.2, 0.85)
+
+    def test_selected_test_thick_and_opaque(self, page):
+        page._highlight_test_id = "T1"
+        lw, alpha = page._trace_style("T1", 1.2, 0.85)
+        assert alpha == 1.0
+        assert lw > 1.2
+
+    def test_other_tests_dimmed(self, page):
+        page._highlight_test_id = "T1"
+        lw, alpha = page._trace_style("T2", 1.2, 0.85)
+        assert alpha < 0.85
+        assert lw < 1.2
+
+    def test_dim_keeps_rate_colour_out_of_scope(self, page):
+        # The helper returns geometry only — colour stays the caller's
+        # plasma mapping so the ColormapLegend keeps its meaning while
+        # a row is selected.
+        page._highlight_test_id = "T1"
+        assert len(page._trace_style("T2", 1.0, 0.9)) == 2
+
+
+class TestOnManifestRowChanged:
+
+    def _prime(self, page, monkeypatch, included=True):
+        _seed_manifest_widgets(page)
+        page._manifest_cache = [
+            _make_manifest_entry(test_id="T1"),
+            _make_manifest_entry(
+                test_id="T2", included=included,
+                exclusion_reason=None if included else "FBC below gate",
+            ),
+        ]
+        page._rendered_dataset = _make_dataset(
+            manifest_entries=page._manifest_cache,
+            tests=[_make_test_data("T1"), _make_test_data("T2")],
+        )
+        rendered: list = []
+        monkeypatch.setattr(
+            page, "_render_plots", lambda ds: rendered.append(ds),
+        )
+        return rendered
+
+    def test_column_only_move_is_ignored(self, page, monkeypatch):
+        rendered = self._prime(page, monkeypatch)
+        page._highlight_test_id = "T1"
+        page._on_manifest_row_changed(0, 3, 0, 0)
+        assert page._highlight_test_id == "T1"
+        assert rendered == []
+
+    def test_populating_guard_blocks_redraw(self, page, monkeypatch):
+        # setRowCount(0) emits currentCellChanged mid-populate; the
+        # guard keeps that from re-rendering against a half-built table.
+        rendered = self._prime(page, monkeypatch)
+        page._populating = True
+        page._on_manifest_row_changed(1, 0, 0, 0)
+        assert rendered == []
+        assert page._highlight_test_id is None
+
+    def test_row_change_sets_highlight_and_redraws(self, page, monkeypatch):
+        rendered = self._prime(page, monkeypatch)
+        page._on_manifest_row_changed(1, 0, 0, 0)
+        assert page._highlight_test_id == "T2"
+        assert rendered == [page._rendered_dataset]
+
+    def test_redraws_from_rendered_dataset_not_state(
+        self, page, fresh_state, monkeypatch,
+    ):
+        # state.dataset can lag the table (e.g. a page never wired to
+        # the loader); the handler must use what it actually drew.
+        rendered = self._prime(page, monkeypatch)
+        fresh_state.dataset = _make_dataset(manifest_entries=[], tests=[])
+        page._on_manifest_row_changed(0, 0, 1, 0)
+        assert rendered == [page._rendered_dataset]
+        assert rendered[0] is not fresh_state.dataset
+
+    def test_cleared_selection_resets_highlight(self, page, monkeypatch):
+        rendered = self._prime(page, monkeypatch)
+        page._highlight_test_id = "T1"
+        page._on_manifest_row_changed(-1, -1, 0, 0)
+        assert page._highlight_test_id is None
+        assert "Selected: —" in page._selection_label.text()
+        assert rendered == [page._rendered_dataset]
+
+    def test_out_of_range_row_is_a_no_op(self, page, monkeypatch):
+        rendered = self._prime(page, monkeypatch)
+        page._on_manifest_row_changed(99, 0, 0, 0)
+        assert page._highlight_test_id is None
+        assert rendered == []
+
+    def test_included_row_label(self, page, monkeypatch):
+        self._prime(page, monkeypatch)
+        page._on_manifest_row_changed(0, 0, -1, -1)
+        text = page._selection_label.text()
+        assert "T1" in text
+        assert "included" in text
+        # White (not the idle gray italic) once a row lands.
+        assert "white" in page._selection_label.styleSheet()
+
+    def test_excluded_row_label_explains_missing_curve(
+        self, page, monkeypatch,
+    ):
+        self._prime(page, monkeypatch, included=False)
+        page._on_manifest_row_changed(1, 0, 0, 0)
+        text = page._selection_label.text()
+        assert "not plotted" in text
+        assert "FBC below gate" in text
+
+
+class TestRenderPlotsHighlight:
+
+    def _plots(self, page):
+        page._plots = {
+            "stress_strain": MagicMock(),
+            "adiabatic": MagicMock(),
+            "loading_windows": MagicMock(),
+        }
+        page._legends = {}
+        return page._plots
+
+    def test_excluded_selection_clears_highlight(self, page):
+        # T_excluded has no entry in dataset.tests — leaving the
+        # highlight set would dim every curve with nothing lit.
+        self._plots(page)
+        page._highlight_test_id = "T_excluded"
+        page._render_plots(_make_dataset([], tests=[_make_test_data("T1")]))
+        assert page._highlight_test_id is None
+
+    def test_highlighted_test_drawn_last(self, page):
+        plots = self._plots(page)
+        page._highlight_test_id = "T1"
+        page._render_plots(
+            _make_dataset(
+                [],
+                tests=[
+                    _make_test_data("T1", rate=500.0),
+                    _make_test_data("T2", rate=1500.0),
+                    _make_test_data("T3", rate=3000.0),
+                ],
+            )
+        )
+        # add_trace has no zorder — call order is draw order, so the
+        # selected test must be the final labelled trace.
+        labels = [
+            call.kwargs.get("label")
+            for call in plots["stress_strain"].add_trace.call_args_list
+        ]
+        assert labels == ["T2", "T3", "T1"]
+
+    def test_dimmed_and_highlighted_widths_differ(self, page):
+        plots = self._plots(page)
+        page._highlight_test_id = "T2"
+        page._render_plots(
+            _make_dataset(
+                [],
+                tests=[_make_test_data("T1", 500.0), _make_test_data("T2", 1500.0)],
+            )
+        )
+        by_label = {
+            call.kwargs["label"]: call.kwargs
+            for call in plots["stress_strain"].add_trace.call_args_list
+        }
+        assert by_label["T2"]["alpha"] == 1.0
+        assert by_label["T1"]["alpha"] < by_label["T2"]["alpha"]
+        assert by_label["T1"]["linewidth"] < by_label["T2"]["linewidth"]
+        # Rate colour survives the dimming.
+        assert by_label["T1"]["color"] != by_label["T2"]["color"]
+
+    def test_no_highlight_keeps_original_order_and_base_style(self, page):
+        plots = self._plots(page)
+        page._render_plots(
+            _make_dataset(
+                [],
+                tests=[_make_test_data("T1", 500.0), _make_test_data("T2", 1500.0)],
+            )
+        )
+        calls = plots["stress_strain"].add_trace.call_args_list
+        assert [c.kwargs["label"] for c in calls] == ["T1", "T2"]
+        assert {c.kwargs["alpha"] for c in calls} == {0.85}
+
+
+class TestRenderDatasetSelectionReset:
+
+    def test_drops_stale_highlight_and_caches_manifest(
+        self, page, monkeypatch,
+    ):
+        _seed_manifest_widgets(page)
+        monkeypatch.setattr(page, "_render_plots", lambda ds: None)
+        page._highlight_test_id = "T_from_previous_load"
+        dataset = _make_dataset(
+            manifest_entries=[
+                _make_manifest_entry(test_id="T1"),
+                _make_manifest_entry(test_id="T2"),
+            ],
+            tests=[_make_test_data("T1"), _make_test_data("T2")],
+        )
+        page._render_dataset(dataset)
+        assert page._highlight_test_id is None
+        assert page._rendered_dataset is dataset
+        assert [e.test_id for e in page._manifest_cache] == ["T1", "T2"]
+        assert page._populating is False
+
+    def test_selection_label_returns_to_idle(self, page, monkeypatch):
+        _seed_manifest_widgets(page)
+        monkeypatch.setattr(page, "_render_plots", lambda ds: None)
+        page._selection_label.setText("Selected: T_old")
+        page._selection_label.setStyleSheet("color: white; padding: 4px;")
+        page._render_dataset(_make_dataset([_make_manifest_entry()], tests=[]))
+        assert "Selected: —" in page._selection_label.text()
+        assert "italic" in page._selection_label.styleSheet()
+
+
+# ============================================================================
 # _clear_display
 # ============================================================================
 
@@ -473,11 +729,23 @@ class TestClearDisplay:
         page._plots["stress_strain"].clear.assert_called_once()
         page._plots["adiabatic"].clear.assert_called_once()
 
+    def test_drops_selection_state(self, page):
+        _seed_manifest_widgets(page)
+        page._highlight_test_id = "T1"
+        page._manifest_cache = [_make_manifest_entry()]
+        page._rendered_dataset = _make_dataset([_make_manifest_entry()])
+        page._clear_display()
+        assert page._highlight_test_id is None
+        assert page._manifest_cache == []
+        assert page._rendered_dataset is None
+        assert "italic" in page._selection_label.styleSheet()
+
     def test_defensive_against_missing_widgets(self, page):
         # Pre-_setup_ui — every slot is None / empty dict.  Method must
         # tolerate the falsy guards.
         page._manifest_table = None
         page._summary_label = None
+        page._selection_label = None
         page._plots = {}
         page._clear_display()  # must not raise
 

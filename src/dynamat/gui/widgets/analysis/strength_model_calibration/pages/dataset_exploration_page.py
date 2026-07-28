@@ -11,6 +11,14 @@ rate-encoding is visible without inflating the plot title.  Going
 Back to Page 1 preserves all gate / filter selections; clicking Load
 Data re-runs the loader with whatever Page 1 currently holds.
 
+Selecting a manifest row highlights that test across all three
+preview tabs — the selected curve is drawn last at full opacity and
+every other test dims to :data:`_DIM_ALPHA` while keeping its
+strain-rate colour, so the colormap legend stays meaningful during
+inspection.  This mirrors the table-plot pair idiom established on
+Page 6 (:mod:`.residual_overlay_page`), except the plot keeps the
+full population rather than re-rendering a single test.
+
 Reads from :class:`CalibrationState`:
 
 - ``material_uri``
@@ -39,6 +47,14 @@ from ..workers.data_loader_worker import DataLoaderWorker
 
 logger = logging.getLogger(__name__)
 
+# Trace styling for the manifest-selection highlight.  Applied only
+# while a row is selected; with no selection every test keeps the
+# per-plot base linewidth / alpha.
+_HIGHLIGHT_LINEWIDTH = 2.5   # selected test — thick enough to read over the population
+_DIM_LINEWIDTH = 0.8         # every other test
+_DIM_ALPHA = 0.20            # low enough to recede, high enough to keep the rate colour legible
+_DIM_GRAY_ALPHA = 0.12       # excluded preamble / tail on a dimmed test (Loading Windows tab)
+
 
 class DatasetExplorationPage(BaseWizardPage):
     """Loads the calibration dataset and previews it.
@@ -60,7 +76,24 @@ class DatasetExplorationPage(BaseWizardPage):
         self._load_btn: QPushButton | None = None
         self._manifest_table: QTableWidget | None = None
         self._summary_label: QLabel | None = None
+        self._selection_label: QLabel | None = None
         self._gate_summary_label: QLabel | None = None
+        # Manifest entries parallel to table rows, so the selection
+        # handler resolves a row index without re-reading cell text.
+        # Valid only while sorting stays disabled on the table.
+        self._manifest_cache: list = []
+        # Dataset the current table + plots were rendered from.  The
+        # selection handler redraws from this rather than
+        # ``state.dataset`` so the plots can never disagree with the
+        # manifest rows the user is clicking.
+        self._rendered_dataset = None
+        # ``test_id`` of the manifest row currently selected, or None.
+        # Consumed by :meth:`_render_plots` to pick per-trace styling.
+        self._highlight_test_id: str | None = None
+        # Guards the selection handler while the table is being
+        # repopulated — ``setRowCount(0)`` emits ``currentCellChanged``
+        # with a -1 row, which would otherwise re-render mid-populate.
+        self._populating = False
         # Three preview plots keyed by purpose; populated by
         # :meth:`_render_plots` once a dataset loads.
         self._plots: dict = {}
@@ -129,7 +162,21 @@ class DatasetExplorationPage(BaseWizardPage):
         self._manifest_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._manifest_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._manifest_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._manifest_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        # ``currentCellChanged`` also fires for column-only moves; the
+        # handler filters those out (same guard as Pages 6 and 11).
+        self._manifest_table.currentCellChanged.connect(self._on_manifest_row_changed)
         tg.addWidget(self._manifest_table, stretch=1)
+
+        # Selection info strip — Page 6 idiom.  Light gray italic while
+        # nothing is selected, plain white once a row lands (the wizard
+        # runs against a dark panel where black text washes out).
+        self._selection_label = QLabel("Selected: —")
+        self._selection_label.setStyleSheet(
+            "color: #cccccc; font-style: italic; padding: 4px;"
+        )
+        self._selection_label.setWordWrap(True)
+        tg.addWidget(self._selection_label)
 
         self._summary_label = QLabel("No data loaded")
         self._summary_label.setStyleSheet("color: gray;")
@@ -264,7 +311,16 @@ class DatasetExplorationPage(BaseWizardPage):
         self.show_error("Data Loading Error", "Failed to load calibration data.", error_msg)
 
     def _render_dataset(self, dataset) -> None:
-        """Populate the manifest table + stress-strain preview from a dataset."""
+        """Populate the manifest table + stress-strain preview from a dataset.
+
+        Drops any previous row highlight — the incoming manifest may
+        not contain the previously selected test (the user typically
+        arrives here after changing gates on Page 1).
+        """
+        self._reset_selection()
+        self._rendered_dataset = dataset
+        self._manifest_cache = list(dataset.manifest)
+        self._populating = True
         self._manifest_table.setRowCount(0)
         for entry in dataset.manifest:
             row = self._manifest_table.rowCount()
@@ -282,6 +338,7 @@ class DatasetExplorationPage(BaseWizardPage):
             self._manifest_table.setItem(row, 4, included_item)
             self._manifest_table.setItem(row, 5, QTableWidgetItem(entry.exclusion_reason or ""))
         self._manifest_table.resizeColumnsToContents()
+        self._populating = False
 
         n_included = len(dataset.tests)
         n_total = len(dataset.manifest)
@@ -292,6 +349,108 @@ class DatasetExplorationPage(BaseWizardPage):
         self._summary_label.setStyleSheet("color: green;" if n_included > 0 else "color: red;")
 
         self._render_plots(dataset)
+
+    # ------------------------------------------------------------------
+    # Selection → highlight
+    # ------------------------------------------------------------------
+
+    def _on_manifest_row_changed(
+        self,
+        current_row: int,
+        current_col: int,
+        previous_row: int,
+        previous_col: int,
+    ) -> None:
+        """Highlight the selected test across all three preview tabs.
+
+        ``currentCellChanged`` fires for column-only moves too; those
+        are ignored so header clicks and left/right arrow navigation
+        within a row don't trigger a redraw.  Excluded tests are
+        absent from ``dataset.tests``, so selecting one clears the
+        highlight rather than dimming every curve with nothing lit —
+        the info strip says why.
+
+        Parameters
+        ----------
+        current_row, current_col : int
+            Cell the selection moved to; ``-1`` when the table cleared.
+        previous_row, previous_col : int
+            Cell the selection moved from.
+        """
+        if self._populating or current_row == previous_row:
+            return
+        if current_row < 0:
+            self._reset_selection()
+        else:
+            try:
+                entry = self._manifest_cache[current_row]
+            except IndexError:
+                return
+            self._highlight_test_id = entry.test_id
+            self._update_selection_label(entry)
+        if self._rendered_dataset is not None:
+            self._render_plots(self._rendered_dataset)
+
+    def _reset_selection(self) -> None:
+        """Drop the active highlight and return the info strip to its idle look."""
+        self._highlight_test_id = None
+        if self._selection_label is not None:
+            self._selection_label.setText("Selected: —")
+            self._selection_label.setStyleSheet(
+                "color: #cccccc; font-style: italic; padding: 4px;"
+            )
+
+    def _update_selection_label(self, entry) -> None:
+        """Describe the selected manifest row beneath the table.
+
+        Parameters
+        ----------
+        entry : ManifestEntry
+            Row the user just selected.  Excluded entries append the
+            loader's exclusion reason so a dead highlight is explained
+            rather than silent.
+        """
+        if self._selection_label is None:
+            return
+        bits = [f"Selected: {entry.test_id}"]
+        if entry.strain_rate_mean:
+            bits.append(f"rate={entry.strain_rate_mean:.0f}/s")
+        if entry.included:
+            bits.append("included")
+        else:
+            reason = entry.exclusion_reason or "gate failure"
+            bits.append(f"excluded — not plotted ({reason})")
+        self._selection_label.setText("  •  ".join(bits))
+        self._selection_label.setStyleSheet("color: white; padding: 4px;")
+
+    def _trace_style(
+        self,
+        test_id: str,
+        base_linewidth: float,
+        base_alpha: float,
+    ) -> tuple[float, float]:
+        """Resolve linewidth / alpha for one trace under the active highlight.
+
+        Parameters
+        ----------
+        test_id : str
+            Test the trace belongs to.
+        base_linewidth, base_alpha : float
+            Styling the tab uses when no row is selected.
+
+        Returns
+        -------
+        tuple of float
+            ``(linewidth, alpha)`` — the base pair when nothing is
+            highlighted, thickened at full opacity for the selected
+            test, dimmed otherwise.  Colour is left to the caller so
+            the strain-rate encoding survives dimming.
+        """
+        if self._highlight_test_id is None:
+            return base_linewidth, base_alpha
+        if test_id == self._highlight_test_id:
+            return _HIGHLIGHT_LINEWIDTH, 1.0
+        return _DIM_LINEWIDTH, _DIM_ALPHA
 
     def _add_plot_tab(
         self,
@@ -357,7 +516,15 @@ class DatasetExplorationPage(BaseWizardPage):
         return [to_hex(cmap((float(r) - r_min) / span)) for r in rates]
 
     def _render_plots(self, dataset) -> None:
-        """Populate the three preview tabs from a loaded dataset."""
+        """Populate the three preview tabs from a loaded dataset.
+
+        Re-run in full on every manifest-row change: the plot widgets
+        expose no per-trace restyle across both backends, so the
+        highlight is applied by clearing and re-adding with different
+        linewidth / alpha.  Traces are emitted in
+        :attr:`_highlight_test_id`-last order because ``add_trace``
+        takes no ``zorder`` — call order is draw order.
+        """
         import numpy as np
 
         tests = dataset.tests
@@ -367,9 +534,23 @@ class DatasetExplorationPage(BaseWizardPage):
         if not tests:
             return
 
+        # An excluded test can be selected in the manifest but has no
+        # curve here; treat that as "no highlight" so the population
+        # renders normally instead of dimming every trace at once.
+        if self._highlight_test_id is not None:
+            if self._highlight_test_id not in {t.test_id for t in tests}:
+                self._highlight_test_id = None
+
         mean_rates = [float(np.mean(np.abs(t.strain_rate))) for t in tests]
         colors = self._rate_colors(mean_rates)
         r_min, r_max = min(mean_rates), max(mean_rates)
+
+        # Stable sort on a False/True key: dimmed tests keep their
+        # original order and the highlighted one moves to the end.
+        draw_order = sorted(
+            range(len(tests)),
+            key=lambda i: tests[i].test_id == self._highlight_test_id,
+        )
 
         # Update colormap legend endpoints — all three tabs use the
         # same strain-rate encoding so the same range applies.
@@ -380,11 +561,13 @@ class DatasetExplorationPage(BaseWizardPage):
         # 1. Stress-Strain by Strain Rate
         p1 = self._plots.get("stress_strain")
         if p1:
-            for test, c in zip(tests, colors):
+            for i in draw_order:
+                test, c = tests[i], colors[i]
+                lw, alpha = self._trace_style(test.test_id, 1.2, 0.85)
                 p1.add_trace(
                     test.strain, test.stress,
                     label=test.test_id, color=c,
-                    linewidth=1.2, alpha=0.85,
+                    linewidth=lw, alpha=alpha,
                 )
             p1.set_xlabel("True Strain")
             p1.set_ylabel("True Stress (MPa)")
@@ -395,13 +578,15 @@ class DatasetExplorationPage(BaseWizardPage):
         # 2. Adiabatic Heating Coverage (T* vs strain)
         p2 = self._plots.get("adiabatic")
         if p2:
-            for test, c in zip(tests, colors):
+            for i in draw_order:
+                test, c = tests[i], colors[i]
                 if getattr(test, "T_star", None) is None:
                     continue
+                lw, alpha = self._trace_style(test.test_id, 1.0, 0.85)
                 p2.add_trace(
                     test.strain, test.T_star,
                     label=test.test_id, color=c,
-                    linewidth=1.0, alpha=0.85,
+                    linewidth=lw, alpha=alpha,
                 )
             p2.set_xlabel("True Strain")
             p2.set_ylabel("T* (homologous temperature)")
@@ -413,7 +598,8 @@ class DatasetExplorationPage(BaseWizardPage):
         # :class:`ColormapLegend` caption beneath the plot.
         p3 = self._plots.get("loading_windows")
         if p3:
-            for test, c in zip(tests, colors):
+            for i in draw_order:
+                test, c = tests[i], colors[i]
                 strain = test.strain
                 stress = test.stress
                 n = len(stress)
@@ -434,24 +620,35 @@ class DatasetExplorationPage(BaseWizardPage):
                     i_s = max(int(getattr(test, "loading_start", 0)), 0)
                     i_e = min(int(getattr(test, "loading_end", n - 1)), n - 1)
 
+                lw, alpha = self._trace_style(test.test_id, 1.3, 0.9)
+                # The gray preamble / tail dims with its own test so a
+                # highlighted window isn't buried under the excluded
+                # segments of every other curve.
+                gray_alpha = (
+                    _DIM_GRAY_ALPHA
+                    if (self._highlight_test_id is not None
+                        and test.test_id != self._highlight_test_id)
+                    else 0.6
+                )
+
                 # Excluded preamble + tail in gray (drawn first so the
                 # loading window slice paints on top)
                 if i_s > 0:
                     p3.add_trace(
                         strain[: i_s + 1], stress[: i_s + 1],
-                        color="lightgrey", linewidth=0.8, alpha=0.6,
+                        color="lightgrey", linewidth=0.8, alpha=gray_alpha,
                     )
                 if i_e < n - 1:
                     p3.add_trace(
                         strain[i_e:], stress[i_e:],
-                        color="lightgrey", linewidth=0.8, alpha=0.6,
+                        color="lightgrey", linewidth=0.8, alpha=gray_alpha,
                     )
 
                 # Loading-window slice in the rate-mapped colour
                 p3.add_trace(
                     strain[i_s : i_e + 1], stress[i_s : i_e + 1],
                     label=test.test_id, color=c,
-                    linewidth=1.3, alpha=0.9,
+                    linewidth=lw, alpha=alpha,
                 )
             p3.set_xlabel("True Strain")
             p3.set_ylabel("True Stress (MPa)")
@@ -461,8 +658,13 @@ class DatasetExplorationPage(BaseWizardPage):
 
     def _clear_display(self) -> None:
         """Reset display when the wizard restarts."""
+        self._reset_selection()
+        self._manifest_cache = []
+        self._rendered_dataset = None
         if self._manifest_table:
+            self._populating = True
             self._manifest_table.setRowCount(0)
+            self._populating = False
         if self._summary_label:
             self._summary_label.setText("No data loaded")
             self._summary_label.setStyleSheet("color: gray;")
