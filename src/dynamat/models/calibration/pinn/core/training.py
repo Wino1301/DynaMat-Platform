@@ -836,10 +836,21 @@ class PINNTrainer:
             edot_np = td["strain_rate"].cpu().numpy()
             Tstar_np = td["T_star"].cpu().numpy()
 
-            i_start = test.loading_start
-            i_end = test.loading_end
-            if i_end - i_start < 2:
+            # Draw from the mask the losses actually use, not the raw
+            # loading window.  The loader's amplitude gates
+            # (min_stress_threshold / min_strain_threshold) zero the
+            # sub-yield head of the window in w_point but leave
+            # loading_start / loading_end untouched, so sampling from the
+            # raw bounds places collocation points in a band where L_data
+            # supplies no supervision — the network is unconstrained
+            # there and the JC head would be pulled toward it by L_phys.
+            # With the gates disabled the two are identical.
+            w_np = td["w_point"].cpu().numpy()
+            in_window = np.flatnonzero(w_np > 0)
+            if len(in_window) < 3:
                 continue
+            i_start = int(in_window[0])
+            i_end = int(in_window[-1])
             t_start = time_np[i_start]
             t_end = time_np[i_end]
 
@@ -894,7 +905,7 @@ class PINNTrainer:
             )
             logger.info(
                 f"On-trajectory collocation: {len(self._col_eps)} points, "
-                f"loading window, "
+                f"gated learning window (w_point > 0), "
                 f"early [0–{early_strain}] {early_frac:.0%}, "
                 f"{len(self._test_tensors)} tests, mode={mode}{whole}"
             )

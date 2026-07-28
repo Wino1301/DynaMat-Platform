@@ -417,8 +417,22 @@ class DatasetExplorationPage(BaseWizardPage):
                 strain = test.strain
                 stress = test.stress
                 n = len(stress)
-                i_s = max(int(getattr(test, "loading_start", 0)), 0)
-                i_e = min(int(getattr(test, "loading_end", n - 1)), n - 1)
+                # Bound the highlighted slice by w_point, the mask the
+                # trainer and fit actually consume — not loading_start /
+                # loading_end, which the loader fixes before applying the
+                # min-stress / min-strain gates and never updates.  Using
+                # the raw bounds drew the window as if the gates were not
+                # set.  Falls back to the raw bounds only when no mask is
+                # present; with the gates disabled the two coincide.
+                w_point = getattr(test, "w_point", None)
+                w = np.asarray(w_point) if w_point is not None else np.empty(0)
+                in_window = np.flatnonzero(w > 0)
+                if in_window.size:
+                    i_s = int(in_window[0])
+                    i_e = int(in_window[-1])
+                else:
+                    i_s = max(int(getattr(test, "loading_start", 0)), 0)
+                    i_e = min(int(getattr(test, "loading_end", n - 1)), n - 1)
 
                 # Excluded preamble + tail in gray (drawn first so the
                 # loading window slice paints on top)

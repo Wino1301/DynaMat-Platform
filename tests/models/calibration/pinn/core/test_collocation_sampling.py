@@ -40,10 +40,20 @@ from dynamat.ontology.query.calibration_experiment_loader import (  # noqa: E402
 N_POINTS = 200
 
 
-def _make_test(peak_strain: float, seed: int = 0) -> CalibTestData:
-    """Synthetic test whose strain ramps linearly from 0 to ``peak_strain``."""
+def _make_test(
+    peak_strain: float, seed: int = 0, gate_below: float | None = None,
+) -> CalibTestData:
+    """Synthetic test whose strain ramps linearly from 0 to ``peak_strain``.
+
+    ``gate_below`` mimics the loader's amplitude gates: points under that
+    strain are zeroed in ``w_point`` while ``loading_start`` / ``loading_end``
+    still span the whole record, exactly as the loader leaves them.
+    """
     time = np.linspace(0.0, 1e-4, N_POINTS)
     strain = np.linspace(0.0, peak_strain, N_POINTS)
+    w_point = np.ones(N_POINTS)
+    if gate_below is not None:
+        w_point[strain < gate_below] = 0.0
     return CalibTestData(
         test_uri=f"http://example.org/test/{seed}",
         specimen_uri=f"http://example.org/spec/{seed}",
@@ -54,7 +64,7 @@ def _make_test(peak_strain: float, seed: int = 0) -> CalibTestData:
         strain=strain,
         strain_rate=np.full(N_POINTS, 3000.0),
         T_star=np.zeros(N_POINTS),
-        w_point=np.ones(N_POINTS),
+        w_point=w_point,
         loading_start=0,
         loading_end=N_POINTS - 1,
         assessment_start=0,
@@ -135,6 +145,72 @@ class TestLongTestKeepsTheEarlyDenseSplit:
         assert later.size > 0
         # The later draw is a clipped normal, not a spike on the final state.
         assert (later >= self.PEAK - 1e-3 * self.PEAK).mean() < 0.20
+
+
+class TestAmplitudeGatesAreRespected:
+    """Sampling follows ``w_point``, not the ungated loading bounds.
+
+    The loader zeroes the sub-yield head of the window in ``w_point`` when
+    ``min_stress_threshold`` / ``min_strain_threshold`` are set, but leaves
+    ``loading_start`` / ``loading_end`` spanning the raw window.  Drawing from
+    the raw bounds put collocation points in a band where ``L_data`` supplies
+    no supervision at all — the network is unconstrained there, and ``L_phys``
+    would pull the parametric head toward that unconstrained extrapolation.
+    On the 23-test SS316 campaign it placed 21,689 of 575,000 points (3.8%)
+    below a 0.005 strain gate, down to a minimum sampled strain of 1e-6.
+    """
+
+    PEAK = 0.30
+    GATE = 0.05
+
+    def test_no_points_below_the_gate(self, tmp_path):
+        dataset = _dataset(_make_test(self.PEAK, gate_below=self.GATE))
+        col = _collocation_strains(dataset, tmp_path)
+        assert col.min() >= self.GATE - 1e-9, (
+            f"{(col < self.GATE).mean():.1%} of points fell below the gate"
+        )
+
+    def test_ungated_test_still_spans_the_whole_window(self, tmp_path):
+        # Same test without gates: w_point > 0 everywhere, so the bounds
+        # coincide with loading_start / loading_end and nothing changes.
+        col = _collocation_strains(_dataset(_make_test(self.PEAK)), tmp_path)
+        assert col.min() < self.GATE
+
+    def test_early_dense_split_still_applies_above_the_gate(self, tmp_path):
+        # The gate must shift where the early region starts, not disable it.
+        cfg = TrainingConfig()
+        dataset = _dataset(_make_test(self.PEAK, gate_below=self.GATE))
+        col = _collocation_strains(dataset, tmp_path)
+        early = (col <= cfg.collocation_early_strain).mean()
+        assert early == pytest.approx(cfg.collocation_early_frac, abs=0.10)
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason=(
+            "Latent, pre-dates the w_point sampling fix and lives in a "
+            "different method. _prepare_data's off-trajectory rate box takes "
+            "np.median(|edot|[w_point > 0]) per test; a fully-masked test "
+            "makes that an empty slice -> nan -> log(nan) -> "
+            "_sample_off_trajectory raises OverflowError: Range exceeds "
+            "valid bounds. The on-trajectory sampler under test here already "
+            "skips such a test correctly. Trigger: a test whose stress never "
+            "reaches min_stress_threshold or whose strain never reaches "
+            "min_strain_threshold, so its whole window is gated away. Not "
+            "reachable on the 23-test AM SS316 campaign (smallest in-window "
+            "count is 8,787 points). Fix is to drop fully-masked tests from "
+            "the sustained-rate envelope; deferred deliberately."
+        ),
+    )
+    def test_fully_masked_test_is_skipped_not_crashed(self, tmp_path):
+        # A test gated out entirely contributes no collocation points, and
+        # must not take the whole campaign down with an empty-slice error.
+        dataset = _dataset(
+            _make_test(0.30, seed=0, gate_below=1.0),   # every point masked
+            _make_test(0.30, seed=1),
+        )
+        col = _collocation_strains(dataset, tmp_path)
+        cfg = TrainingConfig()
+        assert col.size == max(1, int(cfg.collocation_ratio * N_POINTS))
 
 
 class TestCollocationCount:
