@@ -386,6 +386,11 @@ class CalibrationState:
           (``{annotation_uri: bool}``) — DQV assessment flags set by
           the AssessmentGate widget; captured into
           :attr:`quality_assessment_criteria`.
+        - ``"batch_uris"`` (``[batch_uri, …]``) — the specimen-batch
+          filter the DQV Setup page resolved from the manufacturing-method
+          and batch checklists; captured into :attr:`batch_uris`.  Omitted
+          when empty, which the writer and the loader both read as "every
+          batch for this material".
 
         Earlier code passed only ``calibration_config_form_data`` to
         the writer, which silently dropped both criteria dicts —
@@ -408,6 +413,8 @@ class CalibrationState:
             cfg["quality_measurement_criteria"] = dict(self.quality_measurement_criteria)
         if self.quality_assessment_criteria:
             cfg["quality_assessment_criteria"] = dict(self.quality_assessment_criteria)
+        if self.batch_uris:
+            cfg["batch_uris"] = list(self.batch_uris)
         return cfg
 
     def is_ensemble(self) -> bool:
@@ -590,12 +597,19 @@ class CalibrationState:
         GUI state):
 
         - ``selected_method_uris`` — manufacturing-method filter on
-          Page 1; the activity TTL's ``hasCalibrationConfig`` BNode
-          carries the quality-metric / quality-assessment gates but
-          not the method filter (the resolved ``batch_uris`` are
-          what feed the loader downstream).
-        - ``batch_uris`` — re-resolved by the loader from the parsed
-          config if any criteria were stored; otherwise ``None``.
+          Page 1.  The methods themselves are not recorded: they are a
+          means of picking batches, and it is the resolved
+          ``batch_uris`` that feed the loader, so that is what the
+          activity TTL pins.  Page 1 re-checks the methods implied by
+          the restored batches on re-entry.
+
+        Fields restored from the activity TTL alongside the rest:
+
+        - ``batch_uris`` — parsed from ``dyn:hasSpecimenBatchFilter`` on
+          the ``dyn:hasCalibrationConfig`` BNode and re-applied when the
+          dataset is reloaded, so a loaded run rediscovers the same test
+          set.  ``None`` for runs written before the predicate existed,
+          which reads as "every batch".
         - ``quality_measurement_criteria`` /
           ``quality_assessment_criteria`` — re-extracted from the
           activity TTL's ``dyn:hasCalibrationConfig`` BNode (one of

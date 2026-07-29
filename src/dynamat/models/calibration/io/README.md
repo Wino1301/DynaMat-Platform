@@ -38,7 +38,7 @@ Both TTL writers **require** an `OntologyManager` at construction (Decision 8 of
 - `qudt:QuantityValue` — every measurement (parameter values, applicability bounds).
 
 **Properties** (per-seed activity):
-- `dyn:hasMethod`, `dyn:hasSeed`, `dyn:usedJCBounds`, `dyn:hasCalibrationConfig`, `dyn:hasHyperparameterConfig`, `dyn:hasMeasurementCriterion`, `dyn:hasAssessmentCriterion`, `dyn:hasMetric`, `dyn:hasOperator`, `dyn:hasThreshold`, `dyn:hasAnnotation`, `dyn:hasRequired`, `dyn:hasMinStressThreshold`, `dyn:hasMinStrainThreshold`, `dyn:hasStressDropFraction`.
+- `dyn:hasMethod`, `dyn:hasSeed`, `dyn:usedJCBounds`, `dyn:hasCalibrationConfig`, `dyn:hasHyperparameterConfig`, `dyn:hasMeasurementCriterion`, `dyn:hasAssessmentCriterion`, `dyn:hasMetric`, `dyn:hasOperator`, `dyn:hasThreshold`, `dyn:hasAnnotation`, `dyn:hasRequired`, `dyn:hasMinStressThreshold`, `dyn:hasMinStrainThreshold`, `dyn:hasStressDropFraction`, `dyn:hasSpecimenBatchFilter`.
 
 **Properties** (parameter card):
 - `dyn:forMaterial`, `dyn:isActive`, `dyn:hasIdentifiabilityFlag_M`, `dyn:hasApplicabilityCondition`, `dyn:hasJCYieldStrength`, `dyn:hasHardeningConstant`, `dyn:hasJCHardeningExponent`, `dyn:hasStrainRateCoefficient`, `dyn:hasThermalSofteningCoefficient` (A/n are gray-zone JC subproperties of the shared material parents).

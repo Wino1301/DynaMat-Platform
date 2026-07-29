@@ -38,7 +38,7 @@ Reads only -- no triples are emitted:
   ``dyn:hasHyperparameterConfig`` / ``dyn:forMaterial`` /
   ``dyn:hasEnsembleSize`` / ``dyn:hasSeed`` /
   ``dyn:hasForwardEvalPoints`` / ``dyn:hasMeasurementCriterion`` /
-  ``dyn:hasAssessmentCriterion``.
+  ``dyn:hasAssessmentCriterion`` / ``dyn:hasSpecimenBatchFilter``.
 - ``prov:hadMember`` for ensemble->seed card linkage.
 
 Related Modules
@@ -100,6 +100,15 @@ _CFG_PROPERTY_TYPES: dict[str, type] = {
     f"{_DYN}hasMinStressThreshold": float,
     f"{_DYN}hasMinStrainThreshold": float,
     f"{_DYN}hasStressDropFraction": float,
+}
+
+# Data-window URI -> CalibrationExperimentLoader.load() keyword.  Used to
+# re-apply a loaded run's own window when rebuilding its dataset; keys
+# absent from the TTL fall through to the loader's defaults.
+_CFG_WINDOW_KWARGS: dict[str, str] = {
+    f"{_DYN}hasStressDropFraction": "stress_drop_fraction",
+    f"{_DYN}hasMinStressThreshold": "min_stress_threshold",
+    f"{_DYN}hasMinStrainThreshold": "min_strain_threshold",
 }
 
 # Inverse of the writer's ``_XSD_DEFAULT_PY`` mapping -- used when
@@ -302,6 +311,7 @@ def _load_single_seed(
     config_form_data = _parse_calibration_config(activity_graph, activity_uri)
     qm_criteria = _parse_quality_measurement_criteria(activity_graph, activity_uri)
     qa_criteria = _parse_quality_assessment_criteria(activity_graph, activity_uri)
+    batch_uris = _parse_batch_filter(activity_graph, activity_uri)
     pinn_form_data, simplified_form_data = _parse_hyperparameter_config(
         activity_graph, activity_uri, method_uri,
     )
@@ -312,6 +322,7 @@ def _load_single_seed(
     dataset = _reload_dataset(
         ontology_manager, material_uri, config_form_data,
         qm_criteria, qa_criteria, model_family=run_model.family,
+        batch_uris=batch_uris,
     )
     # dataset.model is the crystal-structure-resolved variant — the canonical
     # model for the activity; fall back to the card-detected model when the
@@ -341,7 +352,7 @@ def _load_single_seed(
         selected_method_uris=[],
         quality_measurement_criteria=qm_criteria,
         quality_assessment_criteria=qa_criteria,
-        batch_uris=None,
+        batch_uris=batch_uris,
         calibration_config_form_data=config_form_data,
         dataset=dataset,
         ensemble_enabled=False,
@@ -413,6 +424,7 @@ def _load_ensemble(
     config_form_data = _parse_calibration_config(activity_graph, activity_uri)
     qm_criteria = _parse_quality_measurement_criteria(activity_graph, activity_uri)
     qa_criteria = _parse_quality_assessment_criteria(activity_graph, activity_uri)
+    batch_uris = _parse_batch_filter(activity_graph, activity_uri)
     pinn_form_data = None
     simplified_form_data = None
     if seed_activity_graph is not None and seed_activity_uri is not None:
@@ -423,6 +435,7 @@ def _load_ensemble(
     dataset = _reload_dataset(
         ontology_manager, material_uri, config_form_data,
         qm_criteria, qa_criteria, model_family=run_model.family,
+        batch_uris=batch_uris,
     )
     model = getattr(dataset, "model", None) or run_model
     ctx = _ctx_from_dataset(dataset)
@@ -445,7 +458,7 @@ def _load_ensemble(
         selected_method_uris=[],
         quality_measurement_criteria=qm_criteria,
         quality_assessment_criteria=qa_criteria,
-        batch_uris=None,
+        batch_uris=batch_uris,
         calibration_config_form_data=config_form_data,
         dataset=dataset,
         ensemble_enabled=True,
@@ -694,6 +707,25 @@ def _parse_quality_measurement_criteria(g, activity_uri):
     return out or None
 
 
+def _parse_batch_filter(g, activity_uri):
+    """Parse dyn:hasSpecimenBatchFilter into the state's ``batch_uris`` shape.
+
+    Returns a sorted list of batch URIs, or ``None`` when the config
+    carries no filter — which is both "every batch" and what every run
+    written before the predicate existed looks like.  Sorted so a
+    reloaded state compares equal regardless of triple order.
+    """
+    cfg_bnode = g.value(activity_uri, URIRef(f"{_DYN}hasCalibrationConfig"))
+    if cfg_bnode is None:
+        return None
+    uris = [
+        str(batch) for _s, _p, batch in g.triples(
+            (cfg_bnode, URIRef(f"{_DYN}hasSpecimenBatchFilter"), None)
+        )
+    ]
+    return sorted(uris) or None
+
+
 def _parse_quality_assessment_criteria(g, activity_uri):
     """Parse dyn:hasAssessmentCriterion BNodes into the wizards dict shape."""
     cfg_bnode = g.value(activity_uri, URIRef(f"{_DYN}hasCalibrationConfig"))
@@ -840,6 +872,7 @@ def _read_dqv_metrics(g, card_uri):
 def _reload_dataset(
     ontology_manager, material_uri, config_form_data,
     qm_criteria, qa_criteria, model_family="johnson_cook",
+    batch_uris=None,
 ):
     """Reload the CalibrationDataset for material_uri under ``model_family``.
 
@@ -847,6 +880,20 @@ def _reload_dataset(
     the run's parameter card so ``dataset.model`` matches the model the run
     was trained with (and ZA bounds resolve via the material's crystal
     structure).
+
+    Every gate the activity TTL records is re-applied here, so a loaded run
+    renders the dataset it was trained on rather than a default-windowed
+    re-discovery:
+
+    - *config_form_data* supplies the three data-window knobs
+      (``hasStressDropFraction`` / ``hasMinStressThreshold`` /
+      ``hasMinStrainThreshold``).  The argument was previously accepted and
+      dropped, which silently re-windowed every reloaded run at the loader
+      defaults (0.80 / 0.0 / 0.0) — visible as a manifest and a Page-2 plot
+      that disagreed with the run's own figures.
+    - *batch_uris* restricts discovery to the batches recorded on
+      ``dyn:hasSpecimenBatchFilter``.  ``None`` = every batch, matching both
+      the loader's default and a run written before the predicate existed.
     """
     from dynamat.ontology.query.calibration_experiment_loader import (
         CalibrationExperimentLoader,
@@ -857,6 +904,12 @@ def _reload_dataset(
         kwargs["quality_measurement_criteria"] = qm_criteria
     if qa_criteria:
         kwargs["quality_assessment_criteria"] = qa_criteria
+    if batch_uris:
+        kwargs["batch_uris"] = batch_uris
+    for uri_key, kwarg in _CFG_WINDOW_KWARGS.items():
+        value = (config_form_data or {}).get(uri_key)
+        if value is not None:
+            kwargs[kwarg] = value
     return loader.load(material_uri, model=model_family, **kwargs)
 
 

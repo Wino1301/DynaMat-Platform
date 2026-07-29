@@ -8,7 +8,7 @@ Each page corresponds to one stage of the user-facing workflow. The four-page co
 
 | Page | File | Stage |
 |---|---|---|
-| 1 — DQV Setup | `dqv_setup_page.py` | Material + manufacturing filter, DQV metric gates, assessment label gates, JC bounds preview, CalibrationConfig form. **No data loading yet.** |
+| 1 — DQV Setup | `dqv_setup_page.py` | Material + manufacturing-method + specimen-batch filters, DQV metric gates, assessment label gates, JC bounds preview, CalibrationConfig form. **No data loading yet.** |
 | 2 — Dataset Exploration | `dataset_exploration_page.py` | Horizontal split: Load Data button + manifest table on the left (scrollable both axes), three preview tabs on the right — Stress-Strain by Strain Rate, Adiabatic Heating Coverage, Loading Windows (excluded segments greyed). Each tab carries a `ColormapLegend` so the rate-encoding is shown as a labelled gradient strip rather than crammed into the plot title. Selecting a manifest row highlights that test across all three tabs — the selected curve is drawn last at full opacity, every other test dims to alpha 0.2 while keeping its strain-rate colour, and a selection-info strip below the table names the test (excluded rows say so instead of leaving a dead highlight). Back navigation preserves Page 1's gate config. |
 | 3 — Training Configuration | `training_config_page.py` | Method selector (PINN / SimplifiedFit), hyperparameter form auto-built from the ontology, ensemble toggle, live progress via CSV poll. |
 | 4 — Evaluation | `evaluation_page.py` | Parameter card (values + SE + identifiability) + Assessment Summary header + six diagnostic tabs: Loss Curves, JC Trajectories, RMSE Tracking, Parameter Position, Aggregate σ-ε (notebook cell 11), Parameter Uncertainty (cell 14 left). Save Parameter Card button moved to a future dedicated Export page. |
@@ -26,7 +26,8 @@ Pages 1 and 3 are the ontology-heavy ones; Pages 4 – 12 are display-only or wr
 
 - **Page 1 (DQV Setup)** —
   - `dyn:Material` — material combo populated via `om.domain_queries.get_instances_of_class`.
-  - `dyn:SpecimenBatchID` + `dyn:hasManufacturingMethod` — SPARQL-queried to populate the method checklist.
+  - `dyn:SpecimenBatchID` + `dyn:hasManufacturingMethod` — SPARQL-queried to populate the method checklist and the batch checklist below it. Checking methods narrows the batch list; the resolved filter is the intersection of the two (`_resolve_batch_filter`). An empty intersection blocks Next rather than reaching the loader, where a falsy filter would silently widen back to every batch.
+  - `dyn:hasSpecimenBatchFilter` — the resolved filter, written on the run's `dyn:CalibrationConfig` and read back by `_run_folder_loader._parse_batch_filter`.
   - `dyn:JCBoundsIndividual` (Level 1 / Level 2) — read via `CalibrationExperimentLoader._resolve_jc_bounds` for the bounds preview.
   - `dyn:CalibrationConfig` — auto-built form via `CustomizableFormBuilder`.
 - **Page 2 (Dataset Exploration)** — none directly; consumes the gates Page 1 saved to state and passes them to the loader worker.

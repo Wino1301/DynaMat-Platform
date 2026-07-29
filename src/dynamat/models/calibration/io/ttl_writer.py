@@ -619,9 +619,10 @@ class CalibrationTTLWriter:
     ) -> None:
         """Attach a :class:`dyn:CalibrationConfig` BNode to the activity.
 
-        Emits the quality measurement / assessment criteria sub-dicts
-        (when present) plus the per-property triples for any keys in
-        ``cfg`` that match a full ``dyn:`` URI in :attr:`_CFG_PROPERTY_TYPES`.
+        Emits the quality measurement / assessment criteria sub-dicts and
+        the specimen-batch filter (when present) plus the per-property
+        triples for any keys in ``cfg`` that match a full ``dyn:`` URI in
+        :attr:`_CFG_PROPERTY_TYPES`.
         Form-data values keyed by full URI flow through the typed
         emission path — this is how the wizard's Page 9
         ``dyn:hasForwardEvalPoints`` (Compute time) lands in the
@@ -651,6 +652,12 @@ class CalibrationTTLWriter:
                        Literal(op, datatype=XSD.string)))
             graph.add((crit_bnode, DYN.hasThreshold,
                        Literal(float(threshold), datatype=XSD.double)))
+
+        # Specimen-batch filter: [batch_uri, ...].  One triple per batch;
+        # an empty / absent list writes nothing, which reads back as
+        # "every batch for the material" — the loader's own default.
+        for batch_uri in cfg.get("batch_uris") or ():
+            graph.add((config_bnode, DYN.hasSpecimenBatchFilter, self._uri(batch_uri)))
 
         # Assessment criteria: {annotation_uri: True/False}
         for ann_uri, required in cfg.get("quality_assessment_criteria", {}).items():

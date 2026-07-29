@@ -1,7 +1,9 @@
 """DQV Setup Page — Filter, quality gates, parameter-bounds preview, calibration config.
 
 Page 1 of the Strength-Model Calibration Wizard.  The user picks a
-material, optionally filters by manufacturing method, configures DQV
+material, optionally narrows the specimens by manufacturing method
+and/or by specimen batch (the two intersect — see
+``_resolve_batch_filter``), configures DQV
 gates (metric + assessment-label), previews the parameter bounds the
 ontology will resolve at fit time for either constitutive family
 (Johnson-Cook or Zerilli-Armstrong, via the bounds-preview toggle), and
@@ -15,7 +17,11 @@ Outputs persisted to :class:`CalibrationState` for the
 - ``selected_method_uris``
 - ``quality_measurement_criteria``
 - ``quality_assessment_criteria``
-- ``batch_uris``
+- ``batch_uris`` — the intersection of the two filters; ``None`` when
+  neither constrains anything.  Written to the run's
+  ``dyn:CalibrationConfig`` as ``dyn:hasSpecimenBatchFilter``, so
+  Load / Fork restores the checklist and a reloaded run rediscovers the
+  same test set.
 - ``calibration_config_form_data``
 """
 
@@ -60,6 +66,7 @@ class DQVSetupPage(BaseWizardPage):
 
         self._material_combo: QComboBox | None = None
         self._mfg_method_list: QListWidget | None = None
+        self._batch_list: QListWidget | None = None
         self._metric_gate: MetricGateWidget | None = None
         self._assessment_gate: AssessmentGateWidget | None = None
         self._bounds_table: QTableWidget | None = None
@@ -113,10 +120,22 @@ class DQVSetupPage(BaseWizardPage):
         self._mfg_method_list = QListWidget()
         self._mfg_method_list.setMaximumHeight(120)
         self._mfg_method_list.setToolTip(
-            "Check one or more methods to filter by batch.\n"
-            "Leave all unchecked to include all batches."
+            "Check one or more methods to narrow the batch list below.\n"
+            "Leave all unchecked to consider every batch."
         )
+        self._mfg_method_list.itemChanged.connect(self._on_method_checked)
         gl.addWidget(self._mfg_method_list)
+
+        gl.addWidget(QLabel("Specimen Batch:"))
+        self._batch_list = QListWidget()
+        self._batch_list.setMaximumHeight(120)
+        self._batch_list.setToolTip(
+            "Check one or more batches to restrict the calibration to them.\n"
+            "Leave all unchecked to include every batch allowed by the "
+            "method filter.\n"
+            "The two filters intersect: a batch must satisfy both to be used."
+        )
+        gl.addWidget(self._batch_list)
 
         parent_layout.addWidget(group)
 
@@ -250,6 +269,23 @@ class DQVSetupPage(BaseWizardPage):
                 state = Qt.CheckState.Checked if uri in selected else Qt.CheckState.Unchecked
                 item.setCheckState(state)
 
+        # Restore the batch checklist from the resolved filter.  A run
+        # loaded from disk carries batch_uris but no method selection —
+        # the methods were only ever a way to pick batches, and the
+        # activity TTL pins the batches — so the batch list is restored
+        # against the full (unnarrowed) roster and the checks land on
+        # exactly the batches the run used.
+        if self._batch_list is not None and self.state.material_uri:
+            restored = set(self.state.batch_uris or [])
+            for i in range(self._batch_list.count()):
+                item = self._batch_list.item(i)
+                uri = item.data(Qt.ItemDataRole.UserRole)
+                if uri:
+                    item.setCheckState(
+                        Qt.CheckState.Checked if uri in restored
+                        else Qt.CheckState.Unchecked
+                    )
+
         # Restore the CalibrationConfig form data.
         if self.state.calibration_config_form_data and self._calib_config_builder and self._calib_config_form:
             self._calib_config_builder.set_form_data(
@@ -271,12 +307,15 @@ class DQVSetupPage(BaseWizardPage):
         uri = self._material_combo.currentData()
         if uri is None:
             self._mfg_method_list.clear()
+            if self._batch_list is not None:
+                self._batch_list.clear()
             self._clear_bounds()
             return
 
         self.state.material_uri = uri
         self.state.material_name = self._material_combo.currentText()
         self._populate_manufacturing_methods(uri)
+        self._populate_batches(uri)
         self._update_bounds_display(uri)
 
     def _query_batches_for_material(self, material_uri: str) -> list[dict[str, Any]]:
@@ -354,6 +393,105 @@ class DQVSetupPage(BaseWizardPage):
             item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Unchecked)
             self._mfg_method_list.addItem(item)
+
+    def _populate_batches(self, material_uri: str) -> None:
+        """Fill the batch checklist, narrowed to the checked methods.
+
+        Called on material change and whenever a method checkbox moves.
+        Check states of batches that survive the method filter are
+        preserved, so narrowing and re-widening the method list does not
+        silently drop a batch the user had picked.
+        """
+        if self._batch_list is None:
+            return
+
+        previously_checked = set(self._get_selected_batch_uris())
+        allowed = self._resolve_batch_uris_for_methods(
+            material_uri, self._get_selected_method_uris(),
+        )
+
+        # Repopulating fires itemChanged per row; block it so the method
+        # handler does not re-enter through the batch list's own signal.
+        self._batch_list.blockSignals(True)
+        try:
+            self._batch_list.clear()
+            batches = self._query_batches_for_material(material_uri)
+            visible = [
+                b for b in batches
+                if allowed is None or b["uri"] in set(allowed)
+            ]
+            if not visible:
+                item = QListWidgetItem("No batches found")
+                item.setFlags(Qt.ItemFlag.NoItemFlags)
+                self._batch_list.addItem(item)
+                return
+
+            for batch in sorted(visible, key=lambda b: b["label"]):
+                item = QListWidgetItem(batch["label"])
+                item.setData(Qt.ItemDataRole.UserRole, batch["uri"])
+                item.setFlags(
+                    Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable
+                )
+                item.setCheckState(
+                    Qt.CheckState.Checked if batch["uri"] in previously_checked
+                    else Qt.CheckState.Unchecked
+                )
+                self._batch_list.addItem(item)
+        finally:
+            self._batch_list.blockSignals(False)
+
+    def _on_method_checked(self, _item: QListWidgetItem) -> None:
+        """A manufacturing method was (un)checked — renarrow the batch list."""
+        if self.state.material_uri:
+            self._populate_batches(self.state.material_uri)
+
+    def _get_selected_batch_uris(self) -> list[str]:
+        """Return URIs of checked batches (empty = no explicit batch filter)."""
+        if self._batch_list is None:
+            return []
+        selected = []
+        for i in range(self._batch_list.count()):
+            item = self._batch_list.item(i)
+            if item.checkState() == Qt.CheckState.Checked:
+                uri = item.data(Qt.ItemDataRole.UserRole)
+                if uri:
+                    selected.append(uri)
+        return selected
+
+    def _resolve_batch_filter(
+        self, material_uri: str, method_uris: list[str], batch_uris: list[str]
+    ) -> list[str] | None:
+        """Intersect the method-derived batches with the explicitly checked ones.
+
+        Both controls narrow: a batch is used only if it satisfies the
+        method filter *and* the batch filter, with an empty control
+        meaning "no constraint from me".
+
+        Parameters
+        ----------
+        material_uri : str
+            Material whose batches are being filtered.
+        method_uris : list of str
+            Checked manufacturing methods; empty = every method.
+        batch_uris : list of str
+            Checked batches; empty = every batch the methods allow.
+
+        Returns
+        -------
+        list of str or None
+            ``None`` when neither control constrains anything, which the
+            loader reads as "every batch for this material".  An empty
+            **list** is different: it means the two filters contradict
+            each other, and :meth:`validatePage` blocks on it rather than
+            letting it reach the loader, where a falsy value would widen
+            back to every batch.
+        """
+        from_methods = self._resolve_batch_uris_for_methods(material_uri, method_uris)
+        if not batch_uris:
+            return from_methods
+        if from_methods is None:
+            return sorted(batch_uris)
+        return sorted(set(batch_uris) & set(from_methods))
 
     def _get_selected_method_uris(self) -> list[str]:
         """Return URIs of checked manufacturing methods (empty = no filter)."""
@@ -459,8 +597,10 @@ class DQVSetupPage(BaseWizardPage):
             return
 
         self.state.selected_method_uris = self._get_selected_method_uris()
-        self.state.batch_uris = self._resolve_batch_uris_for_methods(
-            self.state.material_uri, self.state.selected_method_uris,
+        self.state.batch_uris = self._resolve_batch_filter(
+            self.state.material_uri,
+            self.state.selected_method_uris,
+            self._get_selected_batch_uris(),
         )
 
         self.state.quality_measurement_criteria = (
@@ -480,7 +620,7 @@ class DQVSetupPage(BaseWizardPage):
                 logger.warning("Failed to read CalibrationConfig form: %s", e)
 
     def validatePage(self) -> bool:
-        """Require material selection before advancing to the loader page."""
+        """Require a material, and a filter that selects at least one batch."""
         if not self.state.material_uri:
             self.show_warning(
                 "No Material",
@@ -489,6 +629,21 @@ class DQVSetupPage(BaseWizardPage):
             return False
 
         self._save_state()
+
+        # An empty list (as opposed to None) means the method and batch
+        # filters intersect to nothing.  Letting it through would reach
+        # the loader as a falsy value and silently widen to every batch —
+        # the opposite of what the user asked for.
+        if self.state.batch_uris is not None and not self.state.batch_uris:
+            self.show_warning(
+                "No Batches Selected",
+                "The manufacturing-method and specimen-batch filters have "
+                "no batch in common, so no tests would be loaded.\n\n"
+                "Widen either filter, or uncheck one of them entirely to "
+                "stop it constraining the selection.",
+            )
+            return False
+
         return True
 
     def cleanupPage(self) -> None:

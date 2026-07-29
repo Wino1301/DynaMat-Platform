@@ -28,7 +28,8 @@ Plus:
 - **`dyn:ActivationFunction`** / **`dyn:OutputActivation`** / **`dyn:Optimizer`** — enumerated choice classes; each has named individuals (`dyn:Activation_SiLU`, `dyn:OutputActivation_Softplus`, `dyn:Optimizer_SGD`, …) carrying a `dyn:hasTorchName` literal. Back the three dropdowns on Page 3's PINN form (`hasActivation` / `hasOutputActivation` / `hasJCOptimizer`).  `_build_pinn_training_config` resolves the chosen URI → `dyn:hasTorchName` string before constructing `TrainingConfig`; the writer reverses the lookup on emit so the activity TTL carries the URI (`prov:used dyn:Activation_SiLU`) rather than an opaque string.
 - **`dyn:JCCalibrationActivity`** / **`dyn:JCParameterCard`** — emitted at export time by the unified writer pipeline (`state/calibration_writer.py`).
 - **DQV gates** — `MetricGateWidget` and `AssessmentGateWidget` (from `analysis/shared/gates/`) build the dicts the loader consumes.
-- **`dyn:hasManufacturingMethod`** / **`dyn:SpecimenBatchID`** — SPARQL-queried on Page 1 to populate the manufacturing-method checklist + resolve batch URIs.
+- **`dyn:hasManufacturingMethod`** / **`dyn:SpecimenBatchID`** — SPARQL-queried on Page 1 to populate the manufacturing-method and specimen-batch checklists. The two filters intersect into one `batch_uris` list.
+- **`dyn:hasSpecimenBatchFilter`** — written on the run's `dyn:CalibrationConfig` so the resolved batch filter round-trips: Load / Fork restores the checklist, and the reloaded dataset rediscovers the same tests. Absent = every batch.
 
 ## Public API
 

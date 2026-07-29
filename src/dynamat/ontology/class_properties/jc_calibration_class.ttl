@@ -243,6 +243,23 @@ dyn:hasStressDropFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty 
     gui:hasDisplayOrder 3 ;
     rdfs:comment "Loading window end point: fraction of peak stress where unloading begins. Forward search from peak to where stress drops to this fraction. Default 0.80."@en .
 
+# ── Specimen Batch Filter (dataset selection) ──
+#
+# The batch subset the calibration drew its tests from.  Page 1 of the
+# wizard intersects the checked manufacturing methods with the checked
+# batches into one list, and the writer pins the result here so
+# Load/Fork restores the same filter and a re-run reproduces the same
+# discovery query.  GUI annotations are intentionally omitted so the
+# CustomizableFormBuilder skips this property on the auto-built
+# CalibrationConfig form — the filter is authored through the Specimen
+# Filters checklists, same precedent as dyn:hasForwardEvalPoints.
+
+dyn:hasSpecimenBatchFilter rdf:type owl:ObjectProperty ;
+    rdfs:domain dyn:CalibrationConfig ;
+    rdfs:range dyn:SpecimenBatchID ;
+    rdfs:label "Specimen Batch Filter"@en ;
+    rdfs:comment "One specimen batch the calibration's test discovery was restricted to. Repeatable — the full set of triples is the filter, and no triple at all means every batch for the material was eligible. Mirrors the batch_uris argument CalibrationExperimentLoader.load() applies as FILTER(?batch IN (…)) over dyn:hasSpecimenBatchID, so a run's recorded filter re-runs to the same discovery result."@en .
+
 # ── Forward Prediction Parameters ──
 #
 # Post-training synthetic-rate forward solve.  Page 9 of the

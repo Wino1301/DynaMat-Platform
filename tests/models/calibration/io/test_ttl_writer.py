@@ -285,6 +285,31 @@ class TestWriteCalibrationConfig:
         required = list(g.objects(crits[0], DYN.hasRequired))[0]
         assert bool(required) is True
 
+    def test_emits_specimen_batch_filter(self, writer):
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        cfg = {"batch_uris": ["dyn:BatchA", "dyn:BatchB"]}
+        writer._write_calibration_config(g, activity, cfg)
+
+        config_bnode = list(g.objects(activity, DYN.hasCalibrationConfig))[0]
+        batches = list(g.objects(config_bnode, DYN.hasSpecimenBatchFilter))
+        assert {str(b) for b in batches} == {str(DYN.BatchA), str(DYN.BatchB)}
+
+    def test_absent_batch_filter_emits_no_triple(self, writer):
+        # No filter is how "every batch for this material" is recorded —
+        # the loader reads a missing predicate and an empty list the same
+        # way, so the writer must not emit a placeholder.
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        writer._write_calibration_config(g, activity, {"batch_uris": []})
+
+        config_bnode = list(g.objects(activity, DYN.hasCalibrationConfig))[0]
+        assert list(g.objects(config_bnode, DYN.hasSpecimenBatchFilter)) == []
+
     def test_empty_config_still_emits_bnode(self, writer):
         g = Graph()
         writer._ns.setup_graph_namespaces(g)

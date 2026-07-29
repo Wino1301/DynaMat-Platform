@@ -304,6 +304,18 @@ dyn:CalibrationConfigShape a sh:NodeShape ;
         sh:maxInclusive 10000 ;
         sh:name "Forward Evaluation Points" ;
         sh:description "Dense-output points per MAT_224 curve (50-10000)" ;
+    ] ;
+
+    # ── Specimen Batch Filter (optional, repeatable) ──
+    # No sh:maxCount: the filter is the whole set of triples.  Absent
+    # means the discovery query was unrestricted.
+
+    sh:property [
+        sh:path dyn:hasSpecimenBatchFilter ;
+        sh:class dyn:SpecimenBatchID ;
+        sh:nodeKind sh:IRI ;
+        sh:name "Specimen Batch Filter" ;
+        sh:description "Batches the test discovery was restricted to (absent = every batch)" ;
     ] .
 
 

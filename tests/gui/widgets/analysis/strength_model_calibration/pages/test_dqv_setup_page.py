@@ -43,6 +43,17 @@ Validates that:
 - ``_on_material_changed`` with URI=None clears the method list and
   bounds; with valid URI updates state attrs and triggers the
   downstream populate / bounds calls.
+- The specimen-batch filter: ``_get_selected_batch_uris`` reads checked
+  rows (and tolerates the widget being absent), ``_populate_batches``
+  narrows the roster to the checked methods while preserving existing
+  checks, and ``_resolve_batch_filter`` intersects the two controls —
+  ``None`` when neither constrains anything, and an empty **list**
+  (not ``None``) when they contradict, which ``validatePage`` turns
+  into a blocking warning so a falsy filter never reaches the loader
+  and widens back to every batch.
+- ``_restore_state`` re-checks the batch rows named by
+  ``state.batch_uris`` and clears stale checks, so a run loaded from
+  disk shows the filter it was trained with.
 """
 
 from __future__ import annotations
@@ -576,3 +587,207 @@ class TestOnMaterialChanged:
         assert fresh_state.material_name == "Al6061"
         assert populated == ["dyn:Al6061"]
         assert bounds_updated == ["dyn:Al6061"]
+
+
+# ============================================================================
+# Specimen-batch filter — checklist, intersection, validation
+# ============================================================================
+
+def _checklist(entries: list[tuple[str, str, bool]]) -> QListWidget:
+    """Build a checkable list of ``(label, uri, checked)`` rows."""
+    widget = QListWidget()
+    for label, uri, checked in entries:
+        item = QListWidgetItem(label)
+        item.setData(Qt.ItemDataRole.UserRole, uri)
+        item.setFlags(
+            Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable
+        )
+        item.setCheckState(
+            Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        )
+        widget.addItem(item)
+    return widget
+
+
+_BATCHES = [
+    {"uri": "dyn:Batch1", "label": "B1",
+     "methods": [{"uri": "dyn:MethodA", "label": "A"}]},
+    {"uri": "dyn:Batch2", "label": "B2",
+     "methods": [{"uri": "dyn:MethodB", "label": "B"}]},
+    {"uri": "dyn:Batch3", "label": "B3",
+     "methods": [{"uri": "dyn:MethodA", "label": "A"},
+                 {"uri": "dyn:MethodB", "label": "B"}]},
+]
+
+
+@pytest.fixture
+def batch_page(page, monkeypatch):
+    """Page with the batch roster stubbed and both checklists present."""
+    monkeypatch.setattr(
+        page, "_query_batches_for_material", lambda uri: _BATCHES,
+    )
+    page._mfg_method_list = _checklist([
+        ("A", "dyn:MethodA", False), ("B", "dyn:MethodB", False),
+    ])
+    page._batch_list = QListWidget()
+    return page
+
+
+class TestGetSelectedBatchUris:
+
+    def test_none_widget_returns_empty(self, page):
+        assert page._batch_list is None
+        assert page._get_selected_batch_uris() == []
+
+    def test_reads_checked_rows_only(self, page):
+        page._batch_list = _checklist([
+            ("B1", "dyn:Batch1", True),
+            ("B2", "dyn:Batch2", False),
+            ("B3", "dyn:Batch3", True),
+        ])
+        assert page._get_selected_batch_uris() == ["dyn:Batch1", "dyn:Batch3"]
+
+    def test_skips_rows_without_uri(self, page):
+        page._batch_list = _checklist([("No batches found", None, True)])
+        assert page._get_selected_batch_uris() == []
+
+
+class TestResolveBatchFilter:
+    """AND semantics: each control narrows, empty control = no constraint."""
+
+    def test_neither_filter_returns_none(self, batch_page):
+        assert batch_page._resolve_batch_filter("dyn:Mat", [], []) is None
+
+    def test_methods_only_uses_method_derived_batches(self, batch_page):
+        result = batch_page._resolve_batch_filter("dyn:Mat", ["dyn:MethodA"], [])
+        assert set(result) == {"dyn:Batch1", "dyn:Batch3"}
+
+    def test_batches_only_uses_checked_batches(self, batch_page):
+        result = batch_page._resolve_batch_filter(
+            "dyn:Mat", [], ["dyn:Batch2", "dyn:Batch1"],
+        )
+        assert result == ["dyn:Batch1", "dyn:Batch2"]  # sorted
+
+    def test_both_filters_intersect(self, batch_page):
+        # MethodA -> {Batch1, Batch3}; checked {Batch3, Batch2} -> {Batch3}.
+        result = batch_page._resolve_batch_filter(
+            "dyn:Mat", ["dyn:MethodA"], ["dyn:Batch3", "dyn:Batch2"],
+        )
+        assert result == ["dyn:Batch3"]
+
+    def test_contradiction_returns_empty_list_not_none(self, batch_page):
+        # Distinct from None on purpose: None means "no constraint" and
+        # would widen to every batch at the loader.  validatePage blocks
+        # on the empty list instead.
+        result = batch_page._resolve_batch_filter(
+            "dyn:Mat", ["dyn:MethodA"], ["dyn:Batch2"],
+        )
+        assert result == []
+
+
+class TestPopulateBatches:
+
+    def test_lists_every_batch_without_a_method_filter(self, batch_page):
+        batch_page._populate_batches("dyn:Mat")
+        labels = [
+            batch_page._batch_list.item(i).text()
+            for i in range(batch_page._batch_list.count())
+        ]
+        assert labels == ["B1", "B2", "B3"]
+
+    def test_narrows_to_the_checked_methods(self, batch_page):
+        batch_page._mfg_method_list.item(0).setCheckState(Qt.CheckState.Checked)
+        batch_page._populate_batches("dyn:Mat")
+        uris = [
+            batch_page._batch_list.item(i).data(Qt.ItemDataRole.UserRole)
+            for i in range(batch_page._batch_list.count())
+        ]
+        assert uris == ["dyn:Batch1", "dyn:Batch3"]
+
+    def test_preserves_checks_across_renarrowing(self, batch_page):
+        batch_page._populate_batches("dyn:Mat")
+        # User checks B3, then narrows to MethodA (which still allows B3).
+        batch_page._batch_list.item(2).setCheckState(Qt.CheckState.Checked)
+        batch_page._mfg_method_list.item(0).setCheckState(Qt.CheckState.Checked)
+        batch_page._populate_batches("dyn:Mat")
+        assert batch_page._get_selected_batch_uris() == ["dyn:Batch3"]
+
+    def test_empty_roster_shows_disabled_placeholder(self, page, monkeypatch):
+        monkeypatch.setattr(page, "_query_batches_for_material", lambda uri: [])
+        page._mfg_method_list = _checklist([])
+        page._batch_list = QListWidget()
+        page._populate_batches("dyn:Mat")
+        assert page._batch_list.count() == 1
+        assert page._batch_list.item(0).flags() == Qt.ItemFlag.NoItemFlags
+
+
+class TestBatchFilterSaveAndValidate:
+
+    def test_save_state_stores_the_intersection(self, batch_page, fresh_state):
+        fresh_state.material_uri = "dyn:Mat"
+        batch_page._mfg_method_list.item(0).setCheckState(Qt.CheckState.Checked)
+        batch_page._batch_list = _checklist([
+            ("B1", "dyn:Batch1", False), ("B3", "dyn:Batch3", True),
+        ])
+        batch_page._metric_gate = None
+        batch_page._assessment_gate = None
+        batch_page._calib_config_builder = None
+        batch_page._calib_config_form = None
+
+        batch_page._save_state()
+
+        assert fresh_state.selected_method_uris == ["dyn:MethodA"]
+        assert fresh_state.batch_uris == ["dyn:Batch3"]
+
+    def test_validate_blocks_on_contradictory_filters(
+        self, batch_page, fresh_state, monkeypatch,
+    ):
+        fresh_state.material_uri = "dyn:Mat"
+        batch_page._mfg_method_list.item(0).setCheckState(Qt.CheckState.Checked)
+        batch_page._batch_list = _checklist([("B2", "dyn:Batch2", True)])
+        batch_page._metric_gate = None
+        batch_page._assessment_gate = None
+        batch_page._calib_config_builder = None
+        batch_page._calib_config_form = None
+        warnings: list = []
+        monkeypatch.setattr(
+            batch_page, "show_warning",
+            lambda title, msg: warnings.append(title),
+        )
+
+        assert batch_page.validatePage() is False
+        assert warnings == ["No Batches Selected"]
+
+    def test_validate_passes_with_no_filter_at_all(
+        self, batch_page, fresh_state, monkeypatch,
+    ):
+        fresh_state.material_uri = "dyn:Mat"
+        batch_page._metric_gate = None
+        batch_page._assessment_gate = None
+        batch_page._calib_config_builder = None
+        batch_page._calib_config_form = None
+        monkeypatch.setattr(
+            batch_page, "show_warning",
+            lambda title, msg: pytest.fail(f"unexpected warning: {title}"),
+        )
+
+        assert batch_page.validatePage() is True
+        assert fresh_state.batch_uris is None
+
+
+class TestRestoreBatchChecklist:
+
+    def test_restores_checks_from_state(self, batch_page, fresh_state):
+        fresh_state.material_uri = "dyn:Mat"
+        fresh_state.batch_uris = ["dyn:Batch3"]
+        batch_page._material_combo = QComboBox()
+        batch_page._material_combo.addItem("Mat", "dyn:Mat")
+        batch_page._batch_list = _checklist([
+            ("B1", "dyn:Batch1", False),
+            ("B2", "dyn:Batch2", True),      # stale check must be cleared
+            ("B3", "dyn:Batch3", False),
+        ])
+
+        batch_page._restore_state()
+
+        assert batch_page._get_selected_batch_uris() == ["dyn:Batch3"]
