@@ -673,6 +673,37 @@ class TestBuildPinnTrainingConfig:
         assert cfg.lr_initial == pytest.approx(5e-4)
         assert cfg.log_interval == 50
 
+    def test_collocation_resample_intervals_are_threaded(
+        self, page, fresh_state,
+    ):
+        """Both resample intervals reach the TrainingConfig.
+
+        Regression: the two fields render on the ontology-driven
+        Collocation form group and ``_run_folder_loader`` already mapped
+        them back on reload, but ``_build_pinn_training_config`` never
+        read them -- so a user-set interval was silently discarded and
+        every run trained at the dataclass default of 0 (fixed
+        collocation).  Write-broken / read-wired round trip.
+        """
+        _seed_method_combo(page, METHOD_PINN)
+        fresh_state.pinn_form_data = {
+            f"{DYN_NS}hasOnTrajectoryResampleInterval": "100",
+            f"{DYN_NS}hasOffTrajectoryResampleInterval": "250",
+        }
+        cfg = page._build_pinn_training_config()
+        assert cfg.on_trajectory_resample_interval == 100
+        assert cfg.off_trajectory_resample_interval == 250
+
+    def test_collocation_resample_intervals_default_to_fixed(
+        self, page, fresh_state,
+    ):
+        """Absent form data keeps the documented 0 (= fixed at init)."""
+        _seed_method_combo(page, METHOD_PINN)
+        fresh_state.pinn_form_data = {}
+        cfg = page._build_pinn_training_config()
+        assert cfg.on_trajectory_resample_interval == 0
+        assert cfg.off_trajectory_resample_interval == 0
+
     def test_tuple_csv_parser_parses_comma_separated_ints(
         self, page, fresh_state,
     ):

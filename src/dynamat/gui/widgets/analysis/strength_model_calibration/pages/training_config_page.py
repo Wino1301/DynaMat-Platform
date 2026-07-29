@@ -706,6 +706,18 @@ class TrainingConfigPage(BaseWizardPage):
             collocation_early_strain=_get("hasCollocationEarlyStrain", 0.20),
             collocation_early_frac=_get("hasCollocationEarlyFraction", 0.50),
             off_trajectory_n_points=_get("hasOffTrajectoryNPoints", 5000, int),
+            # Both resample intervals render on the Collocation form group
+            # (gui:hasFormGroup "Collocation") but were absent here, so the
+            # user's setting was silently discarded and every run trained on
+            # the TrainingConfig default of 0 (fixed at init).  The reverse
+            # map in ``_run_folder_loader`` already carried them, so the
+            # round-trip was write-broken / read-wired.
+            on_trajectory_resample_interval=_get(
+                "hasOnTrajectoryResampleInterval", 0, int,
+            ),
+            off_trajectory_resample_interval=_get(
+                "hasOffTrajectoryResampleInterval", 0, int,
+            ),
             convergence_check_interval=_get("hasConvergenceCheckInterval", 100, int),
             data_loss_rel_tol=_get("hasDataLossRelTol", 0.01),
             phys_loss_rel_tol=_get("hasPhysicsLossRelTol", 0.01),
