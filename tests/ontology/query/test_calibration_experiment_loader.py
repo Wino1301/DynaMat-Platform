@@ -128,6 +128,71 @@ class TestTestData:
         assert td.specimen_volume_m3 is None
 
 
+class TestAssessmentMask:
+    """``TestData.assessment_mask`` — the shared per-test window rule.
+
+    One definition of "which points describe this test", so every
+    consumer that reduces a per-point array to a per-test scalar agrees.
+    Regression: the training-card writers averaged strain rate over the
+    *whole* record (baseline + elastic ramp + ring-down, where the rate
+    is ~0), understating every SS316 test by 1.7-2.7x versus the
+    assessment CSV.
+    """
+
+    def _make(self, n=10, a_start=0, a_end=0, w=None) -> SHPBTestData:
+        arr = np.arange(float(n))
+        w_point = np.ones(n) if w is None else np.asarray(w, dtype=float)
+        return SHPBTestData(
+            test_uri="http://x/t", specimen_uri="http://x/s",
+            test_id="T1", specimen_id="S1",
+            time=arr, stress=arr, strain=arr, strain_rate=arr,
+            T_star=arr, w_point=w_point,
+            assessment_start=a_start, assessment_end=a_end,
+        )
+
+    def test_tier1_uses_assessment_window_inclusive(self):
+        td = self._make(n=10, a_start=2, a_end=5)
+        assert list(np.flatnonzero(td.assessment_mask)) == [2, 3, 4, 5]
+
+    def test_tier2_falls_back_to_w_point_when_no_span(self):
+        """Degenerate 0/0 bounds must not select a single point."""
+        w = [0, 0, 1, 1, 1, 0]
+        td = self._make(n=6, a_start=0, a_end=0, w=w)
+        assert list(np.flatnonzero(td.assessment_mask)) == [2, 3, 4]
+
+    def test_tier3_falls_back_to_all_points(self):
+        td = self._make(n=4, a_start=0, a_end=0, w=[0, 0, 0, 0])
+        assert td.assessment_mask.all()
+
+    def test_assessment_window_wins_over_w_point(self):
+        """Tier 1 is preferred even when w_point is wider."""
+        td = self._make(n=8, a_start=3, a_end=4, w=[1] * 8)
+        assert list(np.flatnonzero(td.assessment_mask)) == [3, 4]
+
+    def test_mask_is_boolean_and_aligned(self):
+        td = self._make(n=7, a_start=1, a_end=3)
+        mask = td.assessment_mask
+        assert mask.dtype == bool
+        assert mask.shape == (7,)
+
+    def test_reducing_over_mask_excludes_zero_rate_tail(self):
+        """The behaviour the writers depend on: tails are excluded."""
+        n = 100
+        arr = np.zeros(n)
+        arr[40:60] = 2000.0          # plastic window
+        td = SHPBTestData(
+            test_uri="http://x/t", specimen_uri="http://x/s",
+            test_id="T1", specimen_id="S1",
+            time=np.arange(float(n)), stress=arr, strain=arr,
+            strain_rate=arr, T_star=arr, w_point=(arr > 0).astype(float),
+            assessment_start=40, assessment_end=59,
+        )
+        masked = float(np.mean(np.abs(td.strain_rate[td.assessment_mask])))
+        unmasked = float(np.mean(np.abs(td.strain_rate)))
+        assert masked == pytest.approx(2000.0)
+        assert unmasked == pytest.approx(400.0)  # diluted 5x by the tails
+
+
 class TestTestManifestEntry:
 
     def test_included_record(self):
