@@ -286,7 +286,6 @@ class ModelAssessor:
             edot = torch.tensor(test.strain_rate, dtype=torch.float32, device=self.device)
             Ts = torch.tensor(test.T_star, dtype=torch.float32, device=self.device)
             sigma_obs = test.stress  # numpy, MPa
-            w = test.w_point
 
             sigma_nn = self.network(eps, edot, Ts).cpu().numpy()
             sigma_model = self.parameter_layer(eps, edot, Ts).cpu().numpy()
@@ -296,15 +295,10 @@ class ModelAssessor:
             sigma_nn = elastic_cap_array(sigma_nn, test.strain, self.E_mpa)
             sigma_model = elastic_cap_array(sigma_model, test.strain, self.E_mpa)
 
-            # Apply assessment window (science window from DQV, or loading window)
-            a_start = getattr(test, "assessment_start", 0)
-            a_end = getattr(test, "assessment_end", len(sigma_obs) - 1)
-            mask = np.zeros(len(sigma_obs), dtype=bool)
-            mask[a_start:a_end + 1] = True
-            if not np.any(mask):
-                mask = w > 0
-            if not np.any(mask):
-                mask = np.ones(len(sigma_obs), dtype=bool)
+            # Assessment window -> w_point > 0 -> all points.  The rule
+            # lives on TestData so the writers that report a per-test
+            # strain rate reduce over exactly this window too.
+            mask = test.assessment_mask
 
             obs = sigma_obs[mask]
             nn_pred = sigma_nn[mask]

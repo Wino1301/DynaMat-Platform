@@ -670,6 +670,55 @@ class TestBuildActivityData:
 
 
 # ============================================================================
+# _build_json_data
+# ============================================================================
+
+class TestBuildJsonDataTestsBlock:
+
+    def test_strain_rate_mean_reduced_over_the_assessment_window(self):
+        """Regression: the card averaged strain rate over the whole record.
+
+        A real SHPB record is ~25k points of which only the loading
+        window carries flow; the rest is pre-trigger baseline, elastic
+        ramp and ring-down at ~0 /s.  Averaging unmasked understated
+        every SS316 test by 1.7-2.7x versus ``per_test_metrics.csv``,
+        which reduces over ``TestData.assessment_mask``.  The card must
+        now agree with the assessment CSV exactly.
+
+        ``n_points`` deliberately stays the full record length — it
+        describes the stored series, not the assessment window.
+        """
+        import numpy as np
+
+        n = 100
+        rate = np.zeros(n)
+        rate[40:60] = 2000.0
+        mask = np.zeros(n, dtype=bool)
+        mask[40:60] = True
+        state = CalibrationState(
+            material_uri=DYN_NS + "SS316",
+            method_uri=METHOD_PINN,
+            training_config=SimpleNamespace(seed=1),
+            dataset=SimpleNamespace(
+                jc_bounds=SimpleNamespace(source_uri="dyn:B", names=lambda: []),
+                tests=[SimpleNamespace(
+                    test_uri="dyn:T1", test_id="T1", specimen_id="S1",
+                    stress=np.zeros(n), strain_rate=rate,
+                    w_point=mask.astype(float), assessment_mask=mask,
+                )],
+            ),
+        )
+        data = cw._build_json_data(
+            state=state, method_label="PINN", timestamp="ts",
+        )
+        entry = data["tests"][0]
+        assert entry["n_points"] == n
+        assert entry["strain_rate_mean"] == pytest.approx(2000.0)
+        # The old unmasked mean would have been 400.0 (diluted 5x).
+        assert entry["strain_rate_mean"] != pytest.approx(400.0)
+
+
+# ============================================================================
 # _build_card_data
 # ============================================================================
 

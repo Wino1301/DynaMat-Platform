@@ -148,10 +148,13 @@ def assess_fit(
             params_array, test.strain, test.strain_rate, test.T_star, edot_ref
         )
 
-        # Apply science window mask
-        mask = test.w_point > 0
-        if not np.any(mask):
-            mask = np.ones(len(test.stress), dtype=bool)
+        # Science window -> w_point > 0 -> all points, via the shared
+        # TestData rule.  This block previously said "science window"
+        # but applied ``w_point > 0``, the *fitting* window, so FIT
+        # metrics were reduced over a window ~25% wider than the one
+        # ModelAssessor uses for PINN runs -- the two methods' RMSE /
+        # CCC / bias were not comparable.
+        mask = test.assessment_mask
 
         obs = test.stress[mask]
         pred = sigma_model[mask]

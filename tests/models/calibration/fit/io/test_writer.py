@@ -77,6 +77,11 @@ def _make_dataset(material_uri="dyn:A356", material_name="A356",
             w_point=np.ones_like(eps),
             w_test=1.0,
             time=np.arange(30, dtype=float),
+            # Mirrors TestData.assessment_mask: no science window and an
+            # all-ones w_point resolve to every point.  The writer
+            # reduces strain rate over this window, so a double that
+            # omits it no longer stands in for a real TestData.
+            assessment_mask=np.ones_like(eps, dtype=bool),
         ))
     ds = SimpleNamespace(
         material_uri=material_uri,
@@ -351,6 +356,27 @@ class TestTrainingCardJsonContents:
         first = loaded["tests"][0]
         for key in ("test_id", "specimen_id", "n_points", "strain_rate_mean"):
             assert key in first
+
+    def test_strain_rate_mean_is_reduced_over_the_assessment_window(
+        self, tmp_path, ontology_manager,
+    ):
+        """Regression: the rate was averaged over the whole record.
+
+        The double's rate is a flat 1000/2000/3000 per test inside an
+        all-points window, so the reported value must equal it exactly.
+        Averaging unmasked (the old behaviour) folds in every point
+        outside the loading window, where the rate is ~0, and understated
+        real SS316 tests by 1.7-2.7x.  Asserting the *value* — key
+        presence alone let a silent 0.0 through.
+        """
+        result = write_outputs(
+            _make_fit_result(), _make_uncertainty_result(),
+            _make_diagnostics_result(), _make_dataset(n_tests=3),
+            output_dir=tmp_path, ontology_manager=ontology_manager,
+        )
+        loaded = json.loads(result["training_card_json"].read_text())
+        rates = [t["strain_rate_mean"] for t in loaded["tests"]]
+        assert rates == pytest.approx([1000.0, 2000.0, 3000.0])
 
     def test_edot_ref_defaults_to_one_when_dataset_lacks_it(
         self, tmp_path, ontology_manager,

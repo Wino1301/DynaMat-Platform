@@ -367,6 +367,15 @@ class ForwardPredictionsPage(BaseWizardPage):
             f"{DYN_NS}hasForwardEvalPoints"
         ] = n_eval
 
+        # Deliberately the fitting window, not ``assessment_mask``.
+        # These rates only set the MAT_224 sweep bounds (rate_lo /
+        # rate_hi below), so the question is "what rates is the
+        # calibration meant to cover", not "what rate characterises
+        # this test".  The assessment window trims the ramp tails and
+        # so raises every per-test mean, which would shift the table
+        # upward and drop coverage at the low-rate end -- the opposite
+        # of what a material table wants.  Reporting sites (cards,
+        # manifest, per-test metrics) all use ``assessment_mask``.
         per_test_rates = np.array([
             float(np.mean(np.abs(t.strain_rate[t.w_point > 0])))
             for t in self.state.dataset.tests

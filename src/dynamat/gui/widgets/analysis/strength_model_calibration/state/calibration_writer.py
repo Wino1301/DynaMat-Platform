@@ -822,9 +822,14 @@ def _build_json_data(
                 "test_id": getattr(t, "test_id", ""),
                 "specimen_id": getattr(t, "specimen_id", ""),
                 "n_points": int(len(getattr(t, "stress", []))),
+                # Masked to the assessment window, matching
+                # ``ModelAssessor``'s per-test rows.  The unmasked mean
+                # this replaced averaged over the whole 25k-point record
+                # -- baseline, elastic ramp and ring-down included --
+                # and so understated every SS316 test by 1.7-2.7x.
                 "strain_rate_mean": float(
-                    np.mean(np.abs(t.strain_rate))
-                ) if hasattr(t, "strain_rate") else 0.0,
+                    np.mean(np.abs(t.strain_rate[t.assessment_mask]))
+                ) if hasattr(t, "assessment_mask") else 0.0,
             })
 
     return {

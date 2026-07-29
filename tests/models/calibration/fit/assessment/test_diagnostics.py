@@ -47,6 +47,11 @@ from dynamat.models.calibration.fit.assessment.diagnostics import (
     write_assessment_csvs,
 )
 from dynamat.models.calibration.fit.core.jc_model import jc_stress
+# Renamed on import: pytest collects module-level classes named ``Test*``.
+# Same idiom as tests/models/calibration/pinn/core/test_warm_start.py.
+from dynamat.ontology.query.calibration_experiment_loader import (
+    TestData as CalibTestData,
+)
 
 
 def _make_test_node(
@@ -54,19 +59,30 @@ def _make_test_node(
     strain=None, strain_rate=None, T_star=None, stress=None,
     w_point=None, w_test=1.0, time=None,
 ):
+    """Build a real :class:`TestData` rather than a namespace double.
+
+    ``assess_fit`` reduces over ``TestData.assessment_mask``, which is a
+    live property derived from the assessment bounds and ``w_point``.
+    A double carrying a *precomputed* mask silently goes stale the
+    moment a test reassigns ``w_point`` (several below do exactly that),
+    re-widening the window and quietly passing.  Using the real
+    dataclass keeps the double honest by construction.
+    """
     strain = np.asarray(strain, dtype=float)
-    return SimpleNamespace(
+    return CalibTestData(
+        test_uri=f"dyn:{test_id}",
+        specimen_uri=f"dyn:{specimen_id}",
         test_id=test_id,
         specimen_id=specimen_id,
+        time=(np.arange(len(strain), dtype=float) if time is None
+              else np.asarray(time, dtype=float)),
+        stress=np.asarray(stress, dtype=float),
         strain=strain,
         strain_rate=np.asarray(strain_rate, dtype=float),
         T_star=np.asarray(T_star, dtype=float),
-        stress=np.asarray(stress, dtype=float),
         w_point=(np.ones_like(strain) if w_point is None
                  else np.asarray(w_point, dtype=float)),
         w_test=float(w_test),
-        time=(np.arange(len(strain), dtype=float) if time is None
-              else np.asarray(time, dtype=float)),
     )
 
 

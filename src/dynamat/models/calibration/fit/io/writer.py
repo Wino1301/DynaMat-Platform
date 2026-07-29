@@ -210,7 +210,13 @@ def write_outputs(
                 "test_id": t.test_id,
                 "specimen_id": t.specimen_id,
                 "n_points": len(t.stress),
-                "strain_rate_mean": float(np.mean(np.abs(t.strain_rate))),
+                # Masked to the assessment window.  Averaging over the
+                # whole record folds in the pre-trigger baseline, the
+                # elastic ramp and the ring-down, where the rate is near
+                # zero -- it understated every SS316 test by 1.7-2.7x.
+                "strain_rate_mean": float(
+                    np.mean(np.abs(t.strain_rate[t.assessment_mask]))
+                ),
             }
             for t in dataset.tests
         ],
