@@ -16,7 +16,10 @@ Ontology Terms
   form data
 - ``dyn:PulseDetectionParams`` / ``dyn:SegmentationParams`` /
   ``dyn:AlignmentParams`` — sub-instance classes; one BNode each in
-  the loaded TTL
+  the loaded TTL.  ``dyn:SegmentationParams`` carries
+  ``dyn:hasSegmentPoints`` / ``dyn:hasSegmentThreshold`` /
+  ``dyn:hasSegmentSignTolerance``; the last is absent from TTLs
+  written before the parameter existed and reads as 0.0 there.
 - ``dyn:DAQChannelConfig`` — per-channel DAQ instance carrying
   ``dyn:hasADCFullScale`` / ``dyn:hasADCBits`` /
   ``dyn:hasTriggerThreshold``; linked from the test via
@@ -60,6 +63,7 @@ _SAMPLING_INTERVAL_TARGET_UNIT = str(UNIT.MicroSEC)
 # Properties on SHPBCompression that link to sub-instances (not equipment form data)
 _SUB_INSTANCE_PREDICATES = {
     f"{DYN_NS}hasAlignmentParams",
+    f"{DYN_NS}hasSegmentationParams",
     f"{DYN_NS}hasScienceTrustCard",
     f"{DYN_NS}hasDataSeries",
     f"{DYN_NS}hasPulseDetectionParams",
@@ -128,6 +132,7 @@ class TestTTLLoader:
             self._load_daq_config(state)
             self._load_equipment_form_data(state)
             self._load_detection_form_data(state)
+            self._load_segmentation_form_data(state)
             self._load_alignment_form_data(state)
             self._load_trust_card_form_data(state)
             self._load_tukey_form_data(state)
@@ -337,6 +342,12 @@ class TestTTLLoader:
                     state.detection_form_data["transmitted"] = props
                 elif polarity == "tensile":
                     state.detection_form_data["reflected"] = props
+
+    def _load_segmentation_form_data(self, state: SHPBAnalysisState) -> None:
+        """Extract SegmentationParams into state.segmentation_form_data."""
+        for seg_uri in self._graph.subjects(RDF.type, DYN.SegmentationParams):
+            state.segmentation_form_data = self._extract_properties(seg_uri)
+            break  # Only one expected
 
     def _load_alignment_form_data(self, state: SHPBAnalysisState) -> None:
         """Extract AlignmentParams into state.alignment_form_data."""

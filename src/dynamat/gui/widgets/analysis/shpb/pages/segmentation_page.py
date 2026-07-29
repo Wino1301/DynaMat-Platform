@@ -6,16 +6,17 @@ Role
 For each detected pulse window, runs :meth:`PulseDetector.segment_and_center`
 to slice and centre a fixed-length pulse segment on the centre of
 mass. Produces ``dyn:SegmentationParams`` form data
-(``hasSegmentPoints`` + ``hasSegmentThreshold``) and stores the
-resulting numpy arrays on :attr:`state.segmented_pulses` keyed by
-pulse type. Centering shift offsets are tracked separately for
-diagnostics.
+(``hasSegmentPoints`` + ``hasSegmentThreshold`` +
+``hasSegmentSignTolerance``) and stores the resulting numpy arrays
+on :attr:`state.segmented_pulses` keyed by pulse type. Centering
+shift offsets are tracked separately for diagnostics.
 
 Ontology Terms
 --------------
 - ``dyn:SegmentationParams`` — class targeted by the form
-- ``dyn:hasSegmentPoints`` / ``dyn:hasSegmentThreshold`` —
-  user-tuned segmentation parameters
+- ``dyn:hasSegmentPoints`` / ``dyn:hasSegmentThreshold`` /
+  ``dyn:hasSegmentSignTolerance`` — user-tuned segmentation
+  parameters
 
 Related Modules
 ---------------
@@ -113,7 +114,11 @@ class SegmentationPage(BaseSHPBPage):
         info_label = QLabel(
             "Threshold ratio controls noise suppression.\n"
             "Lower values preserve more signal detail.\n"
-            "Typical range: 0.005 - 0.05"
+            "Typical range: 0.005 - 0.05\n"
+            "\n"
+            "Sign tolerance admits opposite-sign samples up to that\n"
+            "fraction of the peak. 0.0 zeroes all of them; raise it\n"
+            "to keep the pulse toe. Typical range: 0.0 - 0.05"
         )
         info_label.setStyleSheet("color: gray; font-size: 10px;")
         params_layout.addWidget(info_label)
@@ -149,7 +154,13 @@ class SegmentationPage(BaseSHPBPage):
         self._add_status_area()
 
     def _on_page_ready(self) -> None:
-        """Restore results display if pulses were already segmented."""
+        """Restore saved parameters and results display.
+
+        The form is repopulated first so a re-opened analysis shows
+        the parameters the pulses were actually segmented with,
+        rather than silently reverting to the ontology defaults.
+        """
+        self._restore_params()
         if self.state.has_segmented_pulses():
             self._update_results_display()
             self._update_plot()
@@ -215,6 +226,16 @@ class SegmentationPage(BaseSHPBPage):
         form_data = self.form_builder.get_form_data(self._form_widget)
         return form_data.get(f"{DYN_NS}hasSegmentThreshold", 0.01)
 
+    def _get_sign_tolerance(self) -> float:
+        """Get opposite-sign tolerance from form data.
+
+        Absent (older TTLs, or a form built before the property
+        existed) falls back to 0.0 — the strict sign floor.
+        """
+        form_data = self.form_builder.get_form_data(self._form_widget)
+        value = form_data.get(f"{DYN_NS}hasSegmentSignTolerance")
+        return 0.0 if value is None else float(value)
+
     def _segment_pulses(self) -> None:
         """Segment all detected pulses."""
         self.show_progress()
@@ -224,6 +245,7 @@ class SegmentationPage(BaseSHPBPage):
             # Get parameters from form
             n_points = self._get_n_points()
             thresh_ratio = self._get_thresh_ratio()
+            sign_tolerance = self._get_sign_tolerance()
 
             # Get raw signals
             incident_signal = self.state.get_raw_signal('incident')
@@ -264,6 +286,7 @@ class SegmentationPage(BaseSHPBPage):
                     n_points,
                     polarity=polarity,
                     thresh_ratio=thresh_ratio,
+                    sign_tolerance=sign_tolerance,
                     debug=True
                 )
 
