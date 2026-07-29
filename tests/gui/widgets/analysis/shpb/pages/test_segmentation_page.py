@@ -44,6 +44,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+from decimal import Decimal
+
 import pytest
 from rdflib import Graph
 
@@ -313,3 +315,52 @@ class TestResolvePolarity:
             page.ontology_manager, "sparql_executor", stub_executor,
         )
         assert page._resolve_polarity("dyn:Polarity_X") == "compressive"
+
+
+# ============================================================================
+# Sign tolerance + parameter restore
+# ============================================================================
+
+class TestGetSignTolerance:
+
+    def test_absent_falls_back_to_strict_floor(self, page, monkeypatch):
+        monkeypatch.setattr(
+            page.form_builder, "get_form_data", lambda _w: {}
+        )
+        assert page._get_sign_tolerance() == 0.0
+
+    def test_explicit_none_falls_back_to_strict_floor(self, page, monkeypatch):
+        monkeypatch.setattr(
+            page.form_builder, "get_form_data",
+            lambda _w: {f"{DYN_NS}hasSegmentSignTolerance": None},
+        )
+        assert page._get_sign_tolerance() == 0.0
+
+    def test_reads_value_from_form(self, page, monkeypatch):
+        monkeypatch.setattr(
+            page.form_builder, "get_form_data",
+            lambda _w: {f"{DYN_NS}hasSegmentSignTolerance": 0.05},
+        )
+        assert page._get_sign_tolerance() == pytest.approx(0.05)
+
+    def test_coerces_decimal_to_float(self, page, monkeypatch):
+        # The ontology default arrives as Decimal; it is multiplied
+        # against a numpy float downstream, which raises on Decimal.
+        monkeypatch.setattr(
+            page.form_builder, "get_form_data",
+            lambda _w: {f"{DYN_NS}hasSegmentSignTolerance": Decimal("0.02")},
+        )
+        value = page._get_sign_tolerance()
+        assert isinstance(value, float)
+        assert value == pytest.approx(0.02)
+
+
+class TestOnPageReadyRestoresParams:
+
+    def test_restores_params(self, page, monkeypatch):
+        # The loader populating segmentation_form_data is useless if the
+        # form never reads it back.
+        called: list[bool] = []
+        monkeypatch.setattr(page, "_restore_params", lambda: called.append(True))
+        page._on_page_ready()
+        assert called == [True]

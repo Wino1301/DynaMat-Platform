@@ -146,6 +146,7 @@ class TestEquipmentFormData:
         excluded = {
             "https://dynamat.utep.edu/ontology#hasPulseDetectionParams",
             "https://dynamat.utep.edu/ontology#hasAlignmentParams",
+            "https://dynamat.utep.edu/ontology#hasSegmentationParams",
             "https://dynamat.utep.edu/ontology#hasScienceTrustCard",
             "https://dynamat.utep.edu/ontology#hasDataSeries",
             "https://dynamat.utep.edu/ontology#performedOn",
@@ -154,6 +155,53 @@ class TestEquipmentFormData:
             assert key not in loaded_state.equipment_form_data, (
                 f"Sub-instance link {key} leaked into equipment_form_data"
             )
+
+
+class TestSegmentationFormData:
+    """SegmentationParams was written to the TTL but never read back.
+
+    Before `_load_segmentation_form_data` existed, reopening a test
+    left `state.segmentation_form_data` at None, so the wizard
+    silently reverted segment length / threshold to the ontology
+    defaults, and the hasSegmentationParams BNode leaked into
+    equipment_form_data.
+    """
+
+    def test_segmentation_form_data_populated(self, loaded_state):
+        assert loaded_state.segmentation_form_data is not None
+        assert len(loaded_state.segmentation_form_data) > 0
+
+    def test_segment_points_round_trips(self, loaded_state):
+        # Fixture has dyn:hasSegmentPoints 25000
+        assert loaded_state.segmentation_form_data[
+            "https://dynamat.utep.edu/ontology#hasSegmentPoints"
+        ] == 25000
+
+    def test_segment_threshold_round_trips(self, loaded_state):
+        # Fixture has dyn:hasSegmentThreshold 1e-03
+        assert loaded_state.segmentation_form_data[
+            "https://dynamat.utep.edu/ontology#hasSegmentThreshold"
+        ] == pytest.approx(0.001)
+
+    def test_sign_tolerance_absent_in_pre_existing_ttl(self, loaded_state):
+        # The fixture predates dyn:hasSegmentSignTolerance.  Absent is
+        # the documented signal for "strict sign floor"; the page maps
+        # it to 0.0 rather than the loader inventing a value.
+        assert (
+            "https://dynamat.utep.edu/ontology#hasSegmentSignTolerance"
+            not in loaded_state.segmentation_form_data
+        )
+
+
+class TestAlignmentFormData:
+
+    def test_front_threshold_round_trips(self, loaded_state):
+        # Fixture has dyn:hasFrontThreshold 8e-02.  Now that the field
+        # is a user input rather than a read-only record, the reload
+        # path is what makes a re-run reproduce the original t=0.
+        assert loaded_state.alignment_form_data[
+            "https://dynamat.utep.edu/ontology#hasFrontThreshold"
+        ] == pytest.approx(0.08)
 
 
 class TestTukeyFormData:
