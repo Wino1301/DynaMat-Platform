@@ -285,7 +285,7 @@ dyn:FileNameExtensionConstraint a sh:NodeShape ;
             sh:select """
                 SELECT ?this WHERE {
                     ?this dyn:hasFileName ?filename .
-                    FILTER(!REGEX(?filename, "\\.(csv|txt|dat)$", "i"))
+                    FILTER(!REGEX(?filename, "[.](csv|txt|dat)$", "i"))
                 }
             """ ;
         ]

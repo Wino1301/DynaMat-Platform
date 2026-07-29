@@ -625,7 +625,7 @@ dyn:MeshFileExtensionConstraint a sh:NodeShape ;
                 SELECT ?this WHERE {
                     ?this dyn:hasMeshFile ?file .
                     ?file dyn:hasFileName ?filename .
-                    FILTER(!REGEX(?filename, "\\.(k|inp|msh|e)$", "i"))
+                    FILTER(!REGEX(?filename, "[.](k|inp|msh|e)$", "i"))
                 }
             """ ;
         ]
@@ -651,7 +651,7 @@ dyn:KeywordFileExtensionConstraint a sh:NodeShape ;
                 SELECT ?this WHERE {
                     ?this dyn:hasKeywordFile ?file .
                     ?file dyn:hasFileName ?filename .
-                    FILTER(!REGEX(?filename, "\\.(k|inp|i)$", "i"))
+                    FILTER(!REGEX(?filename, "[.](k|inp|i)$", "i"))
                 }
             """ ;
         ]
