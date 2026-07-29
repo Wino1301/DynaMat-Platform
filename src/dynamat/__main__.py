@@ -30,9 +30,38 @@ import logging
 import sys
 from pathlib import Path
 
-from dynamat.config import Config, config
-from dynamat.gui.app import main as gui_main
-from dynamat.ontology import OntologyManager
+from pyparsing import ParserElement
+
+# Claim pyparsing's packrat cache with an *unbounded* backing store.
+# ``matplotlib._mathtext`` calls
+# ``ParserElement.enablePackrat()`` at import time, which installs a
+# size-128 ``_FifoCache``.  That cache is process-global and shared with
+# rdflib's SPARQL parser, and its eviction path
+# (``cache_pop(next(iter(cache)))``) iterates the dict without a lock — so
+# two threads parsing SPARQL concurrently raise
+# ``RuntimeError: dictionary changed size during iteration``.  Observed
+# 2026-07-29: the calibration Export page runs SHACL validation on a
+# QThread (``ValidationWorker``); navigating pages meanwhile issues
+# ontology SPARQL on the GUI thread, and the export died mid-validation.
+#
+# ``_UnboundedCache.set_`` is a bare ``cache[key] = value`` (atomic under
+# the GIL) with no eviction scan, so the race disappears while memoisation
+# is kept.  Growth is bounded because ``parse_string`` resets the cache on
+# every top-level parse.
+#
+# ``force=True`` because we cannot rely on winning the import race:
+# ``enable_packrat`` early-returns once the cache is enabled, so whoever
+# imports first would otherwise pin their choice.  Under ``python -m
+# dynamat`` we do come first, but under pytest (and any embedding that
+# imports matplotlib early) matplotlib does — and would leave the racy
+# ``_FifoCache`` installed.  ``force`` resets memoisation first, making
+# the outcome independent of import order.  Safe here: startup is
+# single-threaded, well before any QThread exists.
+ParserElement.enable_packrat(None, force=True)
+
+from dynamat.config import Config, config  # noqa: E402
+from dynamat.gui.app import main as gui_main  # noqa: E402
+from dynamat.ontology import OntologyManager  # noqa: E402
 
 PROJECT_ROOT: Path = Path(__file__).parent.parent.parent
 

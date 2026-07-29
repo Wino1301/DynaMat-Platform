@@ -391,3 +391,68 @@ class TestDataPathCommands:
         result = main()
         assert result == 0
         assert "DynaMat data locations" in capsys.readouterr().out
+
+
+class TestPackratCacheHardening:
+    """``dynamat.__main__`` claims pyparsing's packrat cache unbounded.
+
+    ``matplotlib._mathtext`` calls ``ParserElement.enablePackrat()`` at
+    import time, installing a process-global size-128 ``_FifoCache``.
+    rdflib's SPARQL parser shares that cache, and ``_FifoCache.set_``
+    evicts via ``cache_pop(next(iter(cache)))`` — an unsynchronised dict
+    iteration.  Two threads parsing SPARQL at once (calibration Export
+    runs SHACL on a ``ValidationWorker`` QThread while page navigation
+    issues ontology SPARQL on the GUI thread) then raise
+    ``RuntimeError: dictionary changed size during iteration`` and kill
+    the export.
+
+    Importing ``dynamat.__main__`` must therefore win the race for the
+    cache with ``enable_packrat(None)``, whose ``_UnboundedCache.set_``
+    is a bare item assignment with no eviction scan.
+    """
+
+    def test_packrat_cache_is_unbounded(self):
+        from pyparsing import ParserElement
+        from pyparsing.util import _UnboundedCache
+
+        assert ParserElement._packratEnabled is True
+        assert isinstance(ParserElement.packrat_cache, _UnboundedCache)
+        assert ParserElement.packrat_cache.size is None
+
+    def test_matplotlib_cannot_downgrade_the_cache(self):
+        """A later ``enablePackrat()`` is a no-op, not a downgrade."""
+        from pyparsing import ParserElement
+        from pyparsing.util import _UnboundedCache
+
+        ParserElement.enablePackrat()  # what matplotlib does on import
+        assert isinstance(ParserElement.packrat_cache, _UnboundedCache)
+
+    def test_concurrent_sparql_parsing_does_not_raise(self):
+        """The regression itself: two threads parsing SPARQL at once."""
+        import threading
+
+        from rdflib.plugins.sparql.parser import parseQuery
+
+        DYN = "https://dynamat.utep.edu/ontology#"
+        queries = [
+            f'PREFIX dyn: <{DYN}>\nSELECT ?this WHERE {{ ?this dyn:p{i} ?v . '
+            f'FILTER(!REGEX(?v, "[.](csv|txt)$", "i")) }}'
+            for i in range(40)
+        ]
+        errors: list[BaseException] = []
+
+        def worker() -> None:
+            try:
+                for _ in range(15):
+                    for q in queries:
+                        parseQuery(q)
+            except BaseException as exc:  # noqa: BLE001 - recorded, re-raised below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        assert not errors, f"concurrent SPARQL parse raised: {errors[0]!r}"
