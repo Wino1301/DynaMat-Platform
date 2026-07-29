@@ -296,6 +296,72 @@ def walk_to_pulses(
     return tuple(sorted(seen))
 
 
+def _strain_origin_index(time: np.ndarray) -> int:
+    """Index at which strain accumulation starts — the ``t = 0`` sample.
+
+    ``PulseAligner.compute_aligned_time`` centres the time vector on the
+    incident-pulse front, so ``t = 0`` marks the sample where loading
+    begins and every earlier sample is pre-pulse baseline.
+
+    Parameters
+    ----------
+    time : np.ndarray
+        Time vector, ascending.
+
+    Returns
+    -------
+    int
+        First index with ``time >= 0``.  Returns 0 when the vector never
+        goes negative, which is the case for callers that pass a plain
+        ``np.arange(n) * dt`` axis — those keep integrating from sample
+        zero exactly as before.
+
+    Notes
+    -----
+    Integrating from sample zero instead of ``t = 0`` lets pre-pulse
+    baseline residue accumulate into the strain.  The polarity mask in
+    :meth:`PulseDetector.segment_and_center` makes the reflected segment
+    single-signed, so ``cumulative_trapezoid`` over it is monotonic and
+    that residue can never cancel — it shows up as a stress-strain curve
+    that sits flat at zero stress out to some finite strain and then
+    rises almost vertically once the transmitted pulse arrives.
+    """
+    if time.size == 0 or time[0] >= 0:
+        return 0
+    return int(np.searchsorted(time, 0.0, side='left'))
+
+
+def _integrate_from_origin(y: np.ndarray, time: np.ndarray) -> np.ndarray:
+    """Cumulative trapezoid of *y* accumulated from ``t = 0`` onward.
+
+    Samples before ``t = 0`` contribute nothing and read back as exactly
+    zero, so the integral starts at the pulse front rather than at the
+    start of the segment buffer.
+
+    Parameters
+    ----------
+    y : np.ndarray
+        Integrand sampled on *time*.
+    time : np.ndarray
+        Time vector, ascending.
+
+    Returns
+    -------
+    np.ndarray
+        Signed integral, same length as *y*, zero for ``t < 0``.
+
+    See Also
+    --------
+    _strain_origin_index : Locates the ``t = 0`` sample.
+    """
+    integral = cumulative_trapezoid(y, time, initial=0)
+    start = _strain_origin_index(time)
+    if start > 0:
+        integral = integral - integral[start]
+        integral[:start] = 0.0
+    return integral
+
+
 class StressStrainCalculator:
     """Calculate stress-strain curves from aligned SHPB pulses.
 
@@ -703,6 +769,19 @@ class StressStrainCalculator:
         ``total_absorbed_energy_*``) is anchored at zero via
         ``cumulative_trapezoid(..., initial=0)``.
 
+        ``strain_1w`` / ``strain_3w`` additionally accumulate from
+        ``t = 0`` rather than from the first sample of the segment
+        buffer, so pre-pulse baseline does not integrate into the
+        strain (see :func:`_integrate_from_origin`).  ``t = 0`` is the
+        zero crossing of *time_vector*, placed by
+        ``PulseAligner.compute_aligned_time`` at the incident-pulse
+        front — which makes ``dyn:hasFrontThreshold`` an input that
+        moves the stress-strain curve, not just the time axis.  A
+        caller passing a non-negative axis (``np.arange(n) * dt``)
+        integrates from sample zero exactly as before.  The
+        ``bar_displacement_*`` integrals are unchanged: they take
+        ``dx=dt`` and never see the shifted axis.
+
         **Uncertainty.**  Relative uncertainties propagate through
         the RSS chains documented per scalar in the Returns dict
         (``relative_uncertainty_stress`` includes
@@ -983,10 +1062,15 @@ class StressStrainCalculator:
         return np.abs((2 * self.bar_wave_speed * reflected_norm) / self.specimen_height)
 
     def strain_1w(self, reflected_norm: np.ndarray, time: np.ndarray) -> np.ndarray:
-        """Engineering strain (1-wave). Unit: unitless."""
+        """Engineering strain (1-wave). Unit: unitless.
+
+        Accumulates from ``t = 0`` (the incident-pulse front) rather
+        than from the first sample of the segment buffer — see
+        :func:`_integrate_from_origin`.
+        """
         return np.abs(
             (2 * self.bar_wave_speed / self.specimen_height)
-            * cumulative_trapezoid(reflected_norm, time, initial=0)
+            * _integrate_from_origin(reflected_norm, time)
         )
 
     def stress_1w(self, transmitted_norm: np.ndarray) -> np.ndarray:
@@ -1045,12 +1129,17 @@ class StressStrainCalculator:
         )
 
     def strain_3w(self, incident_norm: np.ndarray, reflected_norm: np.ndarray, transmitted_norm: np.ndarray, time: np.ndarray) -> np.ndarray:
-        """Engineering strain (3-wave). Unit: unitless."""
+        """Engineering strain (3-wave). Unit: unitless.
+
+        Accumulates from ``t = 0`` (the incident-pulse front) rather
+        than from the first sample of the segment buffer — see
+        :func:`_integrate_from_origin`.
+        """
         return np.abs(
             (self.bar_wave_speed / self.specimen_height)
-            * cumulative_trapezoid(
+            * _integrate_from_origin(
                 incident_norm - reflected_norm - transmitted_norm,
-                time, initial=0
+                time,
             )
         )
 

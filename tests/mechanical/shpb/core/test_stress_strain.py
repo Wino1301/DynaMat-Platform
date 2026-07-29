@@ -27,8 +27,10 @@ import math
 
 import numpy as np
 import pytest
+from scipy.integrate import cumulative_trapezoid
 
 from dynamat.mechanical.shpb.core.stress_strain import (
+    _strain_origin_index,
     ProvenanceRule,
     SHPB_PROVENANCE_RULES,
     StressStrainCalculator,
@@ -638,3 +640,96 @@ class TestGeometryMethods:
         A = calc.instantaneous_area(eps)
         # Should be finite even for ε very close to 1
         assert np.all(np.isfinite(A))
+
+
+# ============================================================================
+# Strain integration origin
+# ============================================================================
+
+class TestStrainIntegrationOrigin:
+    """Strain accumulates from t=0, not from the segment buffer start.
+
+    `PulseAligner.compute_aligned_time` puts t=0 at the incident-pulse
+    front, so samples with t < 0 are pre-pulse baseline.  Integrating
+    them produced a curve that sat flat at zero stress out to a finite
+    strain and then rose almost vertically, because the polarity mask
+    makes the reflected segment single-signed and the residue is
+    therefore monotonic — it can never cancel.
+    """
+
+    def test_origin_index_zero_for_non_negative_axis(self):
+        # Back-compat: callers passing arange(n)*dt keep integrating
+        # from sample zero.
+        t = np.arange(100) * 1e-7
+        assert _strain_origin_index(t) == 0
+
+    def test_origin_index_locates_zero_crossing(self):
+        t = (np.arange(100) - 40) * 1e-7
+        assert _strain_origin_index(t) == 40
+
+    def test_origin_index_empty_array(self):
+        assert _strain_origin_index(np.array([])) == 0
+
+    @pytest.fixture
+    def calc(self):
+        return StressStrainCalculator(
+            bar_area=_BAR_AREA, bar_wave_speed=_BAR_C,
+            bar_elastic_modulus=_BAR_E,
+            specimen_area=_SPEC_AREA, specimen_height=_SPEC_H,
+        )
+
+    def test_pre_pulse_baseline_excluded_from_strain(self, calc):
+        # Constant baseline before t=0, real pulse after.  Only the
+        # post-t0 part may contribute.
+        n = 200
+        front = 100
+        t = (np.arange(n) - front) * 1e-6
+        ref = np.zeros(n)
+        ref[:front] = 1e-5      # pre-pulse residue
+        ref[front:] = 1e-4      # the actual pulse
+
+        eps = calc.strain_1w(ref, t)
+        assert eps[front] == pytest.approx(0.0, abs=1e-15)
+        assert np.all(eps[:front] == 0.0)
+        # Final strain reflects only the post-t0 integral.
+        expected = (2 * _BAR_C / _SPEC_H) * 1e-4 * (n - 1 - front) * 1e-6
+        assert eps[-1] == pytest.approx(expected, rel=0.01)
+
+    def test_baseline_residue_no_longer_offsets_final_strain(self, calc):
+        # Same pulse, two baselines.  Final strain must not depend on
+        # what sat in the buffer before t=0.
+        n = 200
+        front = 100
+        t = (np.arange(n) - front) * 1e-6
+        pulse = np.zeros(n)
+        pulse[front:] = 1e-4
+
+        clean = pulse.copy()
+        dirty = pulse.copy()
+        dirty[:front] = 5e-5
+
+        assert calc.strain_1w(clean, t)[-1] == pytest.approx(
+            calc.strain_1w(dirty, t)[-1], rel=1e-9
+        )
+
+    def test_non_negative_axis_matches_legacy_integration(self, calc):
+        # Explicit back-compat pin: on a 0-based axis the result equals
+        # a plain cumulative_trapezoid from sample zero.
+        n = 100
+        t = np.linspace(0.0, 1e-3, n)
+        ref = np.ones(n) * 1e-4
+        legacy = np.abs(
+            (2 * _BAR_C / _SPEC_H) * cumulative_trapezoid(ref, t, initial=0)
+        )
+        np.testing.assert_allclose(calc.strain_1w(ref, t), legacy)
+
+    def test_strain_3w_also_starts_at_origin(self, calc):
+        n = 200
+        front = 100
+        t = (np.arange(n) - front) * 1e-6
+        inc = np.zeros(n); inc[:front] = 1e-5
+        ref = np.zeros(n); ref[:front] = -1e-5
+        trs = np.zeros(n)
+        eps = calc.strain_3w(inc, ref, trs, t)
+        assert np.all(eps[:front] == 0.0)
+        assert eps[-1] == pytest.approx(0.0, abs=1e-12)
