@@ -294,6 +294,82 @@ class TestSegmentAndCenter:
         # The noise band should be zeroed; main pulse preserved.
         assert np.all(seg[seg != 0] != 0)  # only non-zero where pulse is
 
+    def test_sign_tolerance_admits_small_opposite_sign_samples(self):
+        # Peak magnitude 1.0.  A +0.05 excursion is above the 0.01
+        # amplitude gate, so under the strict sign floor it is zeroed;
+        # a sign_tolerance of 0.10 (= 0.10 * peak) lets it survive.
+        signal = np.zeros(5000)
+        signal[2000:3000] = -np.sin(np.linspace(0.0, np.pi, 1000))
+        signal[3500] = 0.05
+
+        d = PulseDetector(pulse_points=1000, polarity="compressive")
+        strict = d.segment_and_center(signal, (2000, 3000), n_points=4000)
+        loose = d.segment_and_center(
+            signal, (2000, 3000), n_points=4000, sign_tolerance=0.10,
+        )
+
+        assert np.all(strict <= 0)
+        assert np.any(loose > 0)
+        # Only the tolerated excursion is added back; every other
+        # sample, including the whole negative pulse body, is identical.
+        changed = np.flatnonzero(loose != strict)
+        assert np.all(loose[changed] > 0)
+        assert np.all(strict[changed] == 0)
+
+    def test_sign_tolerance_still_rejects_large_opposite_sign_samples(self):
+        # A +0.5 excursion exceeds a 0.10 tolerance and stays zeroed,
+        # so a neighbouring pulse bleeding into the window is still
+        # rejected.
+        signal = np.zeros(5000)
+        signal[2000:3000] = -np.sin(np.linspace(0.0, np.pi, 1000))
+        signal[3500] = 0.5
+
+        d = PulseDetector(pulse_points=1000, polarity="compressive")
+        seg = d.segment_and_center(
+            signal, (2000, 3000), n_points=4000, sign_tolerance=0.10,
+        )
+        assert np.all(seg <= 0)
+
+    def test_sign_tolerance_default_is_behaviour_preserving(self):
+        # Explicit 0.0 and the default must agree sample-for-sample
+        # with the historical hard sign floor.
+        signal = np.zeros(5000)
+        signal[2000:3000] = -np.sin(np.linspace(0.0, np.pi, 1000))
+        signal[3500] = 0.05
+
+        d = PulseDetector(pulse_points=1000, polarity="compressive")
+        default = d.segment_and_center(signal, (2000, 3000), n_points=4000)
+        explicit = d.segment_and_center(
+            signal, (2000, 3000), n_points=4000, sign_tolerance=0.0,
+        )
+        assert np.array_equal(default, explicit)
+
+    def test_sign_tolerance_one_disables_sign_mask(self):
+        # At tolerance 1.0 nothing can exceed the peak, so only the
+        # thresh_ratio amplitude gate remains.
+        signal = np.zeros(5000)
+        signal[2000:3000] = -np.sin(np.linspace(0.0, np.pi, 1000))
+        signal[3500] = 0.5
+
+        d = PulseDetector(pulse_points=1000, polarity="compressive")
+        seg = d.segment_and_center(
+            signal, (2000, 3000), n_points=4000, sign_tolerance=1.0,
+        )
+        assert np.any(seg > 0)
+
+    def test_sign_tolerance_applies_mirrored_for_tensile(self):
+        signal = np.zeros(5000)
+        signal[2000:3000] = +np.sin(np.linspace(0.0, np.pi, 1000))
+        signal[3500] = -0.05
+
+        d = PulseDetector(pulse_points=1000, polarity="tensile")
+        strict = d.segment_and_center(signal, (2000, 3000), n_points=4000)
+        loose = d.segment_and_center(
+            signal, (2000, 3000), n_points=4000, sign_tolerance=0.10,
+        )
+        assert np.all(strict >= 0)
+        assert np.any(loose < 0)
+
     def test_polarity_override_arg(self):
         # Class polarity compressive but call asks for tensile —
         # the sign mask should treat positive samples as the pulse.

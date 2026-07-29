@@ -67,6 +67,12 @@ _DEFAULT_MIN_SEPARATION_FRAC: float = 0.8
 # the noise std for the threshold = k_sigma * std calculation.
 _NOISE_ESTIMATION_FRAC: float = 0.1
 
+# Default opposite-sign tolerance for `segment_and_center`'s polarity mask,
+# as a fraction of peak magnitude.  0.0 is a hard sign floor (every
+# opposite-sign sample zeroed) and is the historical behaviour; 1.0 lets
+# the amplitude gate act alone.
+_DEFAULT_SIGN_TOLERANCE: float = 0.0
+
 # Half-sine template shape — the template runs from -pi*0.2 to pi*0.8 so
 # the template's energy peak sits at sample (n_points/2 + n_points*0.1),
 # matching the typical leading-edge offset of an SHPB pulse.
@@ -356,6 +362,7 @@ class PulseDetector:
         n_points: int,
         polarity: Literal["compressive", "tensile"] | None = None,
         thresh_ratio: float = 0.01,
+        sign_tolerance: float = _DEFAULT_SIGN_TOLERANCE,
         debug: bool = False,
     ) -> np.ndarray:
         """Expand window, center on energy median, and clean noise.
@@ -377,6 +384,12 @@ class PulseDetector:
             Override class polarity for this segment.
         thresh_ratio : float, default 0.01
             Zero samples with |ε| < thresh_ratio * max(|ε|).
+        sign_tolerance : float, default 0.0
+            Fraction of peak magnitude by which opposite-sign samples
+            are allowed to survive the polarity mask.  ``0.0``
+            reproduces the strict behaviour (every opposite-sign
+            sample zeroed); ``1.0`` disables the sign mask entirely,
+            leaving only the ``thresh_ratio`` amplitude gate.
         debug : bool
             Print shift information.
 
@@ -396,6 +409,16 @@ class PulseDetector:
         ``polarity``.  The polarity sign mask is the noise-cleaning
         step — without it, opposite-sign noise survives the
         amplitude threshold.
+
+        ``sign_tolerance`` softens step (3) from a hard sign floor
+        into a one-sided bound: an opposite-sign sample survives when
+        its magnitude stays below ``sign_tolerance * max(|seg|)``.
+        This keeps small opposite-sign excursions near the pulse toe
+        and baseline (which the strict mask clips to exactly zero,
+        biasing any downstream integration) while still rejecting
+        large opposite-sign excursions such as a neighbouring pulse
+        bleeding into the window.  The default ``0.0`` is
+        behaviour-preserving.
         """
         if polarity is None:
             polarity = self.polarity
@@ -436,8 +459,14 @@ class PulseDetector:
         # Amplitude mask
         mask = np.abs(seg) >= thresh_ratio * mag_max
 
-        # Sign mask
-        mask &= seg < 0 if polarity == "compressive" else seg > 0
+        # Sign mask.  `sign_limit` is how far the signal may stray into
+        # the opposite sign before it is treated as noise; at the
+        # default tolerance of 0.0 this collapses to a hard sign floor.
+        sign_limit = max(0.0, sign_tolerance) * mag_max
+        mask &= (
+            seg <= sign_limit if polarity == "compressive"
+            else seg >= -sign_limit
+        )
 
         seg = seg * mask
 
