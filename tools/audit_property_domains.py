@@ -153,6 +153,7 @@ DOMAIN_MAP = {
     # === SegmentationParams ===
     str(DYN.hasSegmentPoints): {"SegmentationParams"},
     str(DYN.hasSegmentThreshold): {"SegmentationParams"},
+    str(DYN.hasSegmentSignTolerance): {"SegmentationParams"},
     # === AnalysisFile ===
     str(DYN.hasFilePath): {"AnalysisFile"},
     str(DYN.hasFileName): {"AnalysisFile"},

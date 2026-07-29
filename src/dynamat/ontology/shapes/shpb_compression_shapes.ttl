@@ -381,6 +381,18 @@ dyn:SegmentationParamsShape a sh:NodeShape ;
         sh:maxExclusive 1.0 ;
         sh:message "Segment threshold must be between 0 and 1 (exclusive)" ;
         sh:severity sh:Violation ;
+    ] ;
+    # Optional (no sh:minCount): TTLs written before the sign-tolerance
+    # parameter existed must still validate.  Absent is read as 0.0, the
+    # strict sign floor those files were processed with.
+    sh:property [
+        sh:path dyn:hasSegmentSignTolerance ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:double ;
+        sh:minInclusive 0.0 ;
+        sh:maxInclusive 1.0 ;
+        sh:message "Segment sign tolerance must be between 0 and 1 (inclusive)" ;
+        sh:severity sh:Violation ;
     ] .
 
 

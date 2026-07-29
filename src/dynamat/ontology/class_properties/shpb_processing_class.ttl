@@ -512,6 +512,20 @@ dyn:hasSegmentThreshold rdf:type owl:DatatypeProperty ,
                         gui:hasDefaultValue 0.01 .
 
 
+###  https://dynamat.utep.edu/ontology#hasSegmentSignTolerance
+dyn:hasSegmentSignTolerance rdf:type owl:DatatypeProperty ,
+                                     owl:FunctionalProperty ;
+                            rdfs:domain dyn:SegmentationParams ;
+                            rdfs:range xsd:double ;
+                            rdfs:comment "Fraction of peak magnitude by which samples may stray into the polarity-opposite sign and still be retained during segmentation. 0.0 zeroes every opposite-sign sample (strict sign floor); 1.0 disables the sign mask so only the threshold ratio applies. Raise it to preserve small opposite-sign excursions at the pulse toe and baseline. Typical range: 0.0-0.05"@en ;
+                            rdfs:label "Segment Sign Tolerance"@en ;
+                            gui:hasDisplayName "Sign Tolerance" ;
+                            gui:hasFormGroup "SegmentationConfig" ;
+                            gui:hasGroupOrder 1 ;
+                            gui:hasDisplayOrder 3 ;
+                            gui:hasDefaultValue 0.0 .
+
+
 #################################################################
 #    Data Properties - TukeyWindowParams
 #################################################################
