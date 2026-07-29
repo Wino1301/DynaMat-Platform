@@ -19,8 +19,11 @@ Ontology Terms
   / ``dyn:hasNRMSEWeight`` — user-tuned alignment weights
 - ``dyn:hasReflectedShiftValue`` / ``dyn:hasTransmittedShiftValue``
   — alignment outputs (sample-index shifts)
-- ``dyn:hasFrontIndex`` / ``dyn:hasFrontThreshold`` —
-  front-detection configuration
+- ``dyn:hasFrontThreshold`` — user-tuned fraction of peak
+  |incident| that defines t=0; read from the form by
+  :meth:`_get_front_threshold`
+- ``dyn:hasFrontIndex`` — the resulting t=0 sample index
+  (read-only output)
 
 Related Modules
 ---------------
@@ -49,7 +52,10 @@ from rdflib import Graph
 
 from .base_page import BaseSHPBPage
 from ...shared.components import SignalSpec, multi_signal_specs
-from ......mechanical.shpb.core.pulse_alignment import PulseAligner
+from ......mechanical.shpb.core.pulse_alignment import (
+    PulseAligner,
+    DEFAULT_FRONT_THRESHOLD,
+)
 from ......ontology.query import extract_numeric_value
 from .....builders.customizable_form_builder import CustomizableFormBuilder
 
@@ -165,6 +171,11 @@ class AlignmentPage(BaseSHPBPage):
         self._add_status_area()
 
     def _on_page_ready(self) -> None:
+        # Repopulate the form first so a re-opened analysis shows the
+        # parameters the alignment actually ran with — most importantly
+        # hasFrontThreshold, which is now an input and would otherwise
+        # silently revert to the ontology default.
+        self._restore_params()
         if self.state.has_aligned_pulses():
             self._update_results_display()
             self._restore_log_display()
@@ -267,6 +278,27 @@ class AlignmentPage(BaseSHPBPage):
 
         self.log_display.setPlainText("\n".join(lines))
 
+    def _get_front_threshold(self, form_data: Dict) -> float:
+        """Read the t=0 front threshold from form data.
+
+        Absent (a TTL written while the field was read-only, or a
+        cleared widget) falls back to
+        :data:`~dynamat.mechanical.shpb.core.pulse_alignment.DEFAULT_FRONT_THRESHOLD`,
+        which is the value such tests were actually processed with.
+
+        Parameters
+        ----------
+        form_data : dict
+            Property-URI keyed form data for ``dyn:AlignmentParams``.
+
+        Returns
+        -------
+        float
+            Fraction of peak |incident| that defines t=0.
+        """
+        value = form_data.get(f"{DYN_NS}hasFrontThreshold")
+        return DEFAULT_FRONT_THRESHOLD if value is None else float(value)
+
     def _run_alignment(self) -> None:
         """Run pulse alignment optimization."""
         self.show_progress()
@@ -281,6 +313,7 @@ class AlignmentPage(BaseSHPBPage):
             form_data = self.form_builder.get_form_data(self._form_widget)
 
             k_linear = form_data.get(f"{DYN_NS}hasKLinear", 0.35)
+            front_thresh = self._get_front_threshold(form_data)
             weights = {
                 'fbc': form_data.get(f"{DYN_NS}hasFBCWeight", 0.35),
                 'ccc': form_data.get(f"{DYN_NS}hasCCCWeight", 0.25),
@@ -298,6 +331,7 @@ class AlignmentPage(BaseSHPBPage):
 
             self._append_log(f"\n=== Parameters ===")
             self._append_log(f"k_linear:      {k_linear}")
+            self._append_log(f"front_thresh:  {front_thresh}")
             self._append_log(
                 f"Weights:       fbc={weights['fbc']:.2f}  ccc={weights['ccc']:.2f}"
                 f"  srcv={weights['srcv']:.2f}  nrmse={weights['nrmse']:.2f}"
@@ -418,21 +452,21 @@ class AlignmentPage(BaseSHPBPage):
                     self._append_log(line)
 
             # Compute aligned time axis (t=0 at incident pulse rise)
-            FRONT_THRESH = 0.08
             aligned_inc_arr = self.state.aligned_pulses['incident']
             time_aligned, front_idx = PulseAligner.compute_aligned_time(
-                aligned_inc_arr, dt_ms, front_thresh=FRONT_THRESH
+                aligned_inc_arr, dt_ms, front_thresh=front_thresh
             )
             self.state.time_vector = time_aligned
 
             # Linear region from front index
             linear_end = int(front_idx + k_linear * len(aligned_inc_arr))
 
-            # Save form data with injected computed values
+            # Save form data with injected computed values.  hasFrontThreshold
+            # is no longer injected here — it is a user input now, so
+            # get_form_data already carries the value the run used.
             form_data = self.form_builder.get_form_data(self._form_widget)
             form_data[f"{DYN_NS}hasTransmittedShiftValue"] = shift_t
             form_data[f"{DYN_NS}hasReflectedShiftValue"] = shift_r
-            form_data[f"{DYN_NS}hasFrontThreshold"] = FRONT_THRESH
             form_data[f"{DYN_NS}hasFrontIndex"] = front_idx
             form_data[f"{DYN_NS}hasCenteredSegmentPoints"] = self.state.get_segmentation_param('hasSegmentPoints')
             self.state.alignment_form_data = form_data
@@ -440,7 +474,6 @@ class AlignmentPage(BaseSHPBPage):
             # Update read-only fields in form display
             result_data = {
                 f"{DYN_NS}hasTransmittedShiftValue": shift_t,
-                f"{DYN_NS}hasFrontThreshold": FRONT_THRESH,
                 f"{DYN_NS}hasFrontIndex": front_idx,
             }
             if not self.state.is_elastic:

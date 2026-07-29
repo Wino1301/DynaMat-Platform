@@ -276,7 +276,7 @@ dyn:hasKLinear rdf:type owl:DatatypeProperty ,
                gui:hasDisplayName "K Linear" ;
                gui:hasFormGroup "AlignmentConfig" ;
                gui:hasGroupOrder 1 ;
-               gui:hasDisplayOrder 1 ;
+               gui:hasDisplayOrder 2 ;
                gui:hasDefaultValue 0.35 .
 
 
@@ -407,7 +407,9 @@ dyn:hasTransmittedShiftValue rdf:type owl:DatatypeProperty ,
                              gui:hasFormGroup "AlignmentResults" ;
                              gui:hasGroupOrder 4 ;
                              gui:hasDisplayOrder 1 ;
-                             gui:isReadOnly true .
+                             gui:isReadOnly true ;
+                             dyn:hasMinValue -10000 ;
+                             dyn:hasMaxValue 10000 .
 
 
 ###  https://dynamat.utep.edu/ontology#hasReflectedShiftValue
@@ -421,7 +423,9 @@ dyn:hasReflectedShiftValue rdf:type owl:DatatypeProperty ,
                            gui:hasFormGroup "AlignmentResults" ;
                            gui:hasGroupOrder 4 ;
                            gui:hasDisplayOrder 2 ;
-                           gui:isReadOnly true .
+                           gui:isReadOnly true ;
+                           dyn:hasMinValue -10000 ;
+                           dyn:hasMaxValue 10000 .
 
 
 ###  https://dynamat.utep.edu/ontology#hasCenteredSegmentPoints
@@ -434,7 +438,7 @@ dyn:hasCenteredSegmentPoints rdf:type owl:DatatypeProperty ,
                              gui:hasDisplayName "Segment Points" ;
                              gui:hasFormGroup "AlignmentConfig" ;
                              gui:hasGroupOrder 1 ;
-                             gui:hasDisplayOrder 2 ;
+                             gui:hasDisplayOrder 3 ;
                              gui:hasDefaultValue 25000 .
 
 
@@ -443,13 +447,12 @@ dyn:hasFrontThreshold rdf:type owl:DatatypeProperty ,
                                owl:FunctionalProperty ;
                       rdfs:domain dyn:AlignmentParams ;
                       rdfs:range xsd:double ;
-                      rdfs:comment "Fraction of max |incident| amplitude used to locate the pulse front for t=0 centering (typically 0.08)"@en ;
+                      rdfs:comment "Fraction of max |incident| amplitude used to locate the pulse front for t=0 centering. The first sample exceeding this fraction of the peak becomes t=0, so raising it moves t=0 later up the rising edge and lowering it moves t=0 earlier, closer to the noise floor. Typical range: 0.02-0.15, default 0.08"@en ;
                       rdfs:label "Front Threshold"@en ;
                       gui:hasDisplayName "Front Threshold" ;
-                      gui:hasFormGroup "AlignmentResults" ;
-                      gui:hasGroupOrder 4 ;
-                      gui:hasDisplayOrder 3 ;
-                      gui:isReadOnly true ;
+                      gui:hasFormGroup "AlignmentConfig" ;
+                      gui:hasGroupOrder 1 ;
+                      gui:hasDisplayOrder 1 ;
                       gui:hasDefaultValue 0.08 .
 
 
@@ -463,7 +466,7 @@ dyn:hasFrontIndex rdf:type owl:DatatypeProperty ,
                   gui:hasDisplayName "Front Index (t=0)" ;
                   gui:hasFormGroup "AlignmentResults" ;
                   gui:hasGroupOrder 4 ;
-                  gui:hasDisplayOrder 4 ;
+                  gui:hasDisplayOrder 3 ;
                   gui:isReadOnly true .
 
 

@@ -353,7 +353,17 @@ dyn:AlignmentParamsShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasNRMSEWeight ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
     sh:property [ sh:path dyn:hasReflectedShiftValue ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     sh:property [ sh:path dyn:hasTransmittedShiftValue ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
-    sh:property [ sh:path dyn:hasFrontThreshold ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
+    # Bounded like the other fraction-of-peak parameters now that it is a
+    # user-editable input rather than a read-only record of a constant.
+    sh:property [
+        sh:path dyn:hasFrontThreshold ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:double ;
+        sh:minExclusive 0.0 ;
+        sh:maxExclusive 1.0 ;
+        sh:message "Front threshold must be between 0 and 1 (exclusive)" ;
+        sh:severity sh:Violation ;
+    ] ;
     sh:property [ sh:path dyn:hasFrontIndex ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     sh:property [ sh:path dyn:hasCenteredSegmentPoints ; sh:maxCount 1 ; sh:datatype xsd:integer ] .
 

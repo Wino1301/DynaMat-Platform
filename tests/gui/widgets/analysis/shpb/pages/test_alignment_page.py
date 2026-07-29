@@ -50,6 +50,7 @@ Validates that:
 from __future__ import annotations
 
 import logging
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
@@ -65,6 +66,9 @@ from dynamat.gui.widgets.analysis.shpb.constants import DYN_NS
 from dynamat.gui.widgets.analysis.shpb.pages.alignment_page import (
     AlignmentPage,
     _TextWidgetLogHandler,
+)
+from dynamat.mechanical.shpb.core.pulse_alignment import (
+    DEFAULT_FRONT_THRESHOLD,
 )
 
 
@@ -507,3 +511,152 @@ class TestRestoreLogDisplay:
         # Shifts still appear, but front-index lines are skipped.
         assert "+12" in text
         assert "Front index:" not in text
+
+
+# ============================================================================
+# _get_front_threshold
+# ============================================================================
+
+class TestGetFrontThreshold:
+    """The t=0 front threshold is a user input read from the form.
+
+    It was previously a `FRONT_THRESH = 0.08` literal inside
+    `_run_alignment` and a `gui:isReadOnly` field in the
+    AlignmentResults group, so the ontology default was unreachable
+    and the user could not change it.  These pin the promoted
+    behaviour: form value wins, absent falls back to the shared
+    module constant.
+    """
+
+    def test_reads_value_from_form_data(self, page):
+        assert page._get_front_threshold(
+            {f"{DYN_NS}hasFrontThreshold": 0.03}
+        ) == pytest.approx(0.03)
+
+    def test_absent_falls_back_to_module_default(self, page):
+        assert page._get_front_threshold({}) == pytest.approx(
+            DEFAULT_FRONT_THRESHOLD
+        )
+
+    def test_explicit_none_falls_back_to_module_default(self, page):
+        assert page._get_front_threshold(
+            {f"{DYN_NS}hasFrontThreshold": None}
+        ) == pytest.approx(DEFAULT_FRONT_THRESHOLD)
+
+    def test_coerces_decimal_to_float(self, page):
+        # The ontology default arrives as Decimal; compute_aligned_time
+        # multiplies it against a numpy float, which raises on Decimal.
+        value = page._get_front_threshold(
+            {f"{DYN_NS}hasFrontThreshold": Decimal("0.05")}
+        )
+        assert isinstance(value, float)
+        assert value == pytest.approx(0.05)
+
+    def test_module_default_matches_ontology_default(self, ontology_manager):
+        # Single source of truth: the constant the page falls back to
+        # and the ontology default the form seeds must not drift.
+        md = ontology_manager.get_class_metadata_for_form("dyn:AlignmentParams")
+        prop = next(
+            p for p in md.properties
+            if p.uri.endswith("hasFrontThreshold")
+        )
+        assert float(prop.default_value) == pytest.approx(
+            DEFAULT_FRONT_THRESHOLD
+        )
+
+
+# ============================================================================
+# Front threshold form placement + restore
+# ============================================================================
+
+class TestFrontThresholdFormContract:
+
+    def test_is_editable_input_at_top_of_config_group(self, ontology_manager):
+        # Promoted out of the read-only AlignmentResults group to the
+        # first slot of the first group on the page.
+        md = ontology_manager.get_class_metadata_for_form("dyn:AlignmentParams")
+        prop = next(
+            p for p in md.properties
+            if p.uri.endswith("hasFrontThreshold")
+        )
+        assert prop.is_read_only is False
+        assert prop.form_group == "AlignmentConfig"
+        assert prop.group_order == 1
+        assert prop.display_order == 1
+
+    def test_config_group_display_orders_unique(self, ontology_manager):
+        # Renumbering hasKLinear / hasCenteredSegmentPoints to make room
+        # must not collide.
+        md = ontology_manager.get_class_metadata_for_form("dyn:AlignmentParams")
+        orders = [
+            p.display_order for p in md.properties
+            if p.form_group == "AlignmentConfig"
+        ]
+        assert sorted(orders) == [1, 2, 3]
+
+    def test_on_page_ready_restores_params(self, page, monkeypatch):
+        # The loader populating alignment_form_data is useless if the
+        # form never reads it back; _on_page_ready must call the hook.
+        called: list[bool] = []
+        monkeypatch.setattr(page, "_restore_params", lambda: called.append(True))
+        page._on_page_ready()
+        assert called == [True]
+
+    def test_on_page_ready_restores_params_even_when_not_aligned(
+        self, page, fresh_state, monkeypatch,
+    ):
+        # Parameters are inputs — they must come back before a re-run,
+        # not only after aligned pulses exist.
+        fresh_state._aligned_flag = False
+        called: list[bool] = []
+        monkeypatch.setattr(page, "_restore_params", lambda: called.append(True))
+        page._on_page_ready()
+        assert called == [True]
+
+
+# ============================================================================
+# Shift-value sign contract
+# ============================================================================
+
+class TestShiftValueSignContract:
+    """Alignment shift values are signed and must survive the form.
+
+    `_create_spinbox_widget` applies `setMinimum(0)` unless the
+    property declares `dyn:hasMinValue`.  Neither shift property did,
+    so Qt clamped every negative shift to 0 and the extractor's
+    "value == minimum means empty" rule then reported it as None.
+    Reflected shifts are typically negative, so the reflected field
+    read blank while the transmitted one appeared to work.
+    """
+
+    @pytest.mark.parametrize("prop", [
+        "hasTransmittedShiftValue",
+        "hasReflectedShiftValue",
+    ])
+    def test_declares_negative_min_value(self, ontology_manager, prop):
+        md = ontology_manager.get_class_metadata_for_form("dyn:AlignmentParams")
+        meta = next(p for p in md.properties if p.uri.endswith(prop))
+        assert meta.min_value is not None, (
+            f"{prop} needs dyn:hasMinValue or the spinbox floors at 0"
+        )
+        assert float(meta.min_value) < 0
+
+    @pytest.mark.parametrize("prop", [
+        "hasTransmittedShiftValue",
+        "hasReflectedShiftValue",
+    ])
+    @pytest.mark.parametrize("value", [-9999, -100, -37, -1, 0, 37, 9999])
+    def test_shift_value_round_trips_through_form(
+        self, qtbot, ontology_manager, prop, value,
+    ):
+        builder = CustomizableFormBuilder(ontology_manager)
+        widget = builder.build_form(
+            "https://dynamat.utep.edu/ontology#AlignmentParams"
+        )
+        qtbot.addWidget(widget)
+        widget.show()
+        builder.set_form_data(widget, {f"{DYN_NS}{prop}": value})
+        got = builder.get_form_data(widget, ignore_visibility=True).get(
+            f"{DYN_NS}{prop}"
+        )
+        assert got == value
