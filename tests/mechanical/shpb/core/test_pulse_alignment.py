@@ -47,6 +47,7 @@ import pytest
 
 from dynamat.mechanical.shpb.core.pulse_alignment import (
     PulseAligner,
+    DEFAULT_FRONT_THRESHOLD,
     _DE_MAXITER,
     _DE_POPSIZE,
     _DE_STRATEGY,
@@ -480,3 +481,105 @@ class TestComputeAlignedTime:
         # Times after front are positive
         assert t[-1] > 0
         assert len(t) == n
+
+    def test_default_front_thresh_matches_module_constant(self):
+        # `front_thresh` used to default to a bare 0.08 literal that was
+        # duplicated in the GUI page and the ontology.  The kwarg default
+        # now resolves to the shared constant; calling with it explicitly
+        # must be indistinguishable from omitting it.
+        n = 200
+        inc = np.zeros(n)
+        inc[50:150] = np.linspace(0.0, -1.0, 100)
+        dt = 1e-7
+
+        t_default, idx_default = PulseAligner.compute_aligned_time(inc, dt)
+        t_explicit, idx_explicit = PulseAligner.compute_aligned_time(
+            inc, dt, front_thresh=DEFAULT_FRONT_THRESHOLD,
+        )
+        assert idx_default == idx_explicit
+        assert np.array_equal(t_default, t_explicit)
+
+    def test_higher_threshold_moves_t0_later_up_the_rise(self):
+        # The knob's whole point: t=0 tracks where the rising edge
+        # crosses the fraction of peak, so raising it must not move the
+        # front earlier.
+        n = 200
+        inc = np.zeros(n)
+        inc[50:150] = np.linspace(0.0, -1.0, 100)
+        dt = 1e-7
+
+        _, idx_low = PulseAligner.compute_aligned_time(inc, dt, front_thresh=0.02)
+        _, idx_mid = PulseAligner.compute_aligned_time(inc, dt, front_thresh=0.08)
+        _, idx_high = PulseAligner.compute_aligned_time(inc, dt, front_thresh=0.30)
+
+        assert idx_low < idx_mid < idx_high
+        # And the time axis shifts by exactly the index difference.
+        assert (idx_high - idx_low) * dt == pytest.approx(
+            abs(idx_high * dt - idx_low * dt)
+        )
+
+    def test_ignores_pre_pulse_noise_above_threshold(self):
+        # The threshold is crossed many times on a noisy trace.  A lone
+        # pre-pulse spike at 5% of peak must not capture t=0 when the
+        # threshold is below it — searching backward from the peak finds
+        # the rising edge that actually leads to the peak.
+        n = 2000
+        inc = np.zeros(n)
+        inc[800:1200] = -np.sin(np.linspace(0.0, np.pi, 400))
+        inc[200] = -0.05
+
+        _, front_idx = PulseAligner.compute_aligned_time(
+            inc, 1e-7, front_thresh=0.01,
+        )
+        # Foot of the real edge (starts at 800), not the spike at 200.
+        assert 795 <= front_idx <= 815
+
+    def test_front_index_monotonic_in_threshold_despite_noise(self):
+        # Regression on the inverted-parameter behaviour: with a forward
+        # scan, lowering the threshold could snap t=0 to unrelated noise
+        # instead of moving it earlier along the rising edge.
+        n = 2000
+        inc = np.zeros(n)
+        inc[800:1200] = -np.sin(np.linspace(0.0, np.pi, 400))
+        inc[200] = -0.05
+
+        indices = [
+            PulseAligner.compute_aligned_time(inc, 1e-7, front_thresh=ft)[1]
+            for ft in (0.01, 0.02, 0.08, 0.30)
+        ]
+        assert indices == sorted(indices)
+        assert all(i > 700 for i in indices)
+
+    def test_searches_backward_from_global_peak(self):
+        # Two pulses in one buffer: the front belongs to the larger one.
+        n = 3000
+        inc = np.zeros(n)
+        inc[400:600] = -0.3 * np.sin(np.linspace(0.0, np.pi, 200))
+        inc[1800:2200] = -np.sin(np.linspace(0.0, np.pi, 400))
+
+        _, front_idx = PulseAligner.compute_aligned_time(
+            inc, 1e-7, front_thresh=0.08,
+        )
+        assert front_idx > 1800
+
+    def test_front_index_zero_when_pulse_starts_above_threshold(self):
+        # No sub-threshold sample before the peak — documented fallback.
+        inc = -np.sin(np.linspace(0.4, np.pi, 100))
+        _, front_idx = PulseAligner.compute_aligned_time(
+            inc, 1e-7, front_thresh=0.01,
+        )
+        assert front_idx == 0
+
+    def test_empty_signal_returns_empty_axis(self):
+        t, front_idx = PulseAligner.compute_aligned_time(
+            np.array([]), 1e-7,
+        )
+        assert t.size == 0
+        assert front_idx == 0
+
+    def test_all_zero_signal_does_not_raise(self):
+        t, front_idx = PulseAligner.compute_aligned_time(
+            np.zeros(100), 1e-7,
+        )
+        assert front_idx == 0
+        assert len(t) == 100

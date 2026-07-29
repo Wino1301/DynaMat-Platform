@@ -74,6 +74,13 @@ _DE_POPSIZE: int = 50
 _DE_MAXITER: int = 250
 _DE_TOL: float = 5e-5
 
+# Fraction of peak |incident| at which `compute_aligned_time` places t=0.
+# Public because it is the single source of truth shared with the ontology
+# default on `dyn:hasFrontThreshold` and with the fallback in
+# `dynamat.gui.widgets.analysis.shpb.pages.alignment_page`, which reads the
+# user-supplied value from the form and lands here when the field is absent.
+DEFAULT_FRONT_THRESHOLD: float = 0.08
+
 
 class PulseAligner:
     """Align transmitted and reflected pulses using multi-criteria optimisation.
@@ -796,7 +803,7 @@ class PulseAligner:
     def compute_aligned_time(
         incident: np.ndarray,
         dt: float,
-        front_thresh: float = 0.08,
+        front_thresh: float = DEFAULT_FRONT_THRESHOLD,
     ) -> tuple[np.ndarray, int]:
         """Center time axis on incident pulse rise (t=0 at threshold crossing).
 
@@ -806,8 +813,12 @@ class PulseAligner:
             Aligned incident pulse.
         dt : float
             Sampling interval (ms).
-        front_thresh : float, default 0.08
+        front_thresh : float, default `DEFAULT_FRONT_THRESHOLD` (0.08)
             Fraction of max |incident| used to locate the pulse front.
+            A larger value moves t=0 later up the rising edge and a
+            smaller one moves it earlier, toward the noise floor.
+            Surfaced to the user as ``dyn:hasFrontThreshold`` on the
+            wizard's alignment page.
 
         Returns
         -------
@@ -815,8 +826,42 @@ class PulseAligner:
             Time vector with t=0 at the pulse front.
         front_idx : int
             Sample index where the pulse front was detected.
+
+        Notes
+        -----
+        The threshold is crossed many times across a noisy trace, so
+        which crossing counts is the whole question.  The search runs
+        **backwards from the peak**: starting at ``argmax(|incident|)``
+        it walks toward index 0 and stops at the last sample that falls
+        below the threshold, returning the sample after it.  ``front_idx``
+        is therefore the foot of the rising edge that actually leads to
+        the peak.
+
+        Scanning forward from index 0 instead — ``argmax(|inc| > thresh)``
+        — returns the *first* crossing anywhere in the trace, so a
+        single pre-pulse noise sample above the threshold captures t=0
+        and drags it far ahead of the real front.  The lower the
+        threshold, the more likely that is, which inverted the
+        parameter's meaning: reducing ``front_thresh`` to move t=0
+        earlier could instead snap it to unrelated noise.  Because
+        strain accumulates from t=0 (see
+        :func:`~dynamat.mechanical.shpb.core.stress_strain._integrate_from_origin`),
+        an early t=0 let pre-pulse baseline integrate into the strain.
+
+        When no sample before the peak falls below the threshold — a
+        pulse already above it at index 0 — ``front_idx`` is 0.
         """
         inc_abs = np.abs(incident)
-        front_idx = int(np.argmax(inc_abs > front_thresh * inc_abs.max()))
+        if inc_abs.size == 0:
+            return np.zeros(0), 0
+
+        peak_idx = int(np.argmax(inc_abs))
+        threshold = front_thresh * inc_abs[peak_idx]
+
+        # Walk back from the peak: the last sub-threshold sample before
+        # it is the foot of the rising edge, so the front is the next one.
+        below = np.flatnonzero(inc_abs[:peak_idx + 1] < threshold)
+        front_idx = int(below[-1]) + 1 if below.size else 0
+
         time_aligned = (np.arange(len(incident)) - front_idx) * dt
         return time_aligned, front_idx
