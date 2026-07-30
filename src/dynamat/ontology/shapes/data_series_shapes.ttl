@@ -77,8 +77,6 @@ dyn:DataSeriesShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasFilterApplied ; sh:maxCount 1 ; sh:datatype xsd:boolean ] ;
     sh:property [ sh:path dyn:hasFilterType ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
     sh:property [ sh:path dyn:hasFilterFrequency ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
-    sh:property [ sh:path dyn:hasTukeyAlpha ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
-    sh:property [ sh:path dyn:hasTukeyWindowLength ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     sh:property [ sh:path dyn:hasSamplingInterval ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
     sh:property [ sh:path dyn:isCenteredPulse ; sh:maxCount 1 ; sh:datatype xsd:boolean ] ;
     sh:property [ sh:path dyn:isAlignedPulse ; sh:maxCount 1 ; sh:datatype xsd:boolean ] ;

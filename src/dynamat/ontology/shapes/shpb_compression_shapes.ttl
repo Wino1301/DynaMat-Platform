@@ -19,8 +19,7 @@
 # 3. AlignmentParams (alignment configuration and results)
 # 4. ScienceTrustCard link (contextual validity — shapes in dqv_shapes.ttl)
 # 5. SegmentationParams (segment extraction parameters)
-# 6. Tukey parameters (signal tapering - directly on SHPBCompression)
-# 7. Business rules (pulse shaper, lubrication, dimensions)
+# 6. Business rules (pulse shaper, lubrication, dimensions)
 # =============================================================================
 
 
@@ -215,7 +214,6 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasAnalysisTimestamp ; sh:maxCount 1 ; sh:datatype xsd:dateTime ] ;
     sh:property [ sh:path dyn:hasCenteredSegmentPoints ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     sh:property [ sh:path dyn:hasSamplingInterval ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
-    sh:property [ sh:path dyn:hasTukeyAlpha ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
     sh:property [ sh:path dyn:hasShiftValue ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     sh:property [ sh:path dyn:hasSelectionMetric ; sh:maxCount 1 ; sh:class dyn:DetectionMetric ] ;
     sh:property [ sh:path dyn:hasKLinear ; sh:maxCount 1 ; sh:datatype xsd:double ] ;

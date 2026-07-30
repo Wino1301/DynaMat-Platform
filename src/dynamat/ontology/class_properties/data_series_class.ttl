@@ -389,33 +389,6 @@ dyn:hasFilterFrequency rdf:type owl:ObjectProperty ,
 #    Data Properties - SHPB Pulse Processing
 #################################################################
 
-###  https://dynamat.utep.edu/ontology#hasTukeyFactor
-dyn:hasTukeyFactor rdf:type owl:DatatypeProperty ,
-                            owl:FunctionalProperty ;
-                   rdfs:domain dyn:DataSeries ;
-                   rdfs:range xsd:double ;
-                   rdfs:comment "Tukey windowing factor used for pulse processing (deprecated, use hasTukeyAlpha)"@en ;
-                   rdfs:label "Tukey Factor"@en .
-
-
-###  https://dynamat.utep.edu/ontology#hasTukeyAlpha
-dyn:hasTukeyAlpha rdf:type owl:DatatypeProperty ,
-                           owl:FunctionalProperty ;
-                  rdfs:domain dyn:DataSeries ;
-                  rdfs:range xsd:double ;
-                  rdfs:comment "Tukey window alpha parameter (0.0-1.0). 0.0=rectangular, 0.5=half-tapered, 1.0=Hann"@en ;
-                  rdfs:label "Tukey Alpha"@en .
-
-
-###  https://dynamat.utep.edu/ontology#hasTukeyWindowLength
-dyn:hasTukeyWindowLength rdf:type owl:DatatypeProperty ,
-                                  owl:FunctionalProperty ;
-                         rdfs:domain dyn:DataSeries ;
-                         rdfs:range xsd:integer ;
-                         rdfs:comment "Length of Tukey window applied to pulse data"@en ;
-                         rdfs:label "Tukey Window Length"@en .
-
-
 ###  https://dynamat.utep.edu/ontology#isCenteredPulse
 dyn:isCenteredPulse rdf:type owl:DatatypeProperty ,
                              owl:FunctionalProperty ;

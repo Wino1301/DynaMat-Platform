@@ -132,9 +132,11 @@ DOCUMENTED_ORPHAN_OBJECT_LOCAL_NAMES = frozenset({
     # classes and resolved every stale sh:path target (renamed,
     # deleted, or declared — incl. hasOperator), shrinking this
     # baseline from 40 entries to the three below.
+    # TukeyProcessedSeries dropped from this baseline when the retired
+    # Tukey subsystem was removed: the shape that referenced the
+    # never-declared class went with it, so there is no orphan left.
     "CenteredPulseSeries",
     "PropertyValue",
-    "TukeyProcessedSeries",
 })
 
 

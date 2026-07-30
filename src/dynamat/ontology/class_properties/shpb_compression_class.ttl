@@ -356,8 +356,6 @@ dyn:hasSegmentThreshRatio rdf:type owl:DatatypeProperty ,
 
 # NOTE: Old validity properties (hasTestValidity, hasValidityCriteria) have been replaced
 # by the DQV-compliant ScienceTrustCard with contextual fitness annotations.
-# NOTE: hasTukeyAlpha is defined in shpb_processing_class.ttl with domain TukeyWindowParams.
-# The export page writes it directly on the test node; no SHPBCompression domain needed.
 
 
 #################################################################
