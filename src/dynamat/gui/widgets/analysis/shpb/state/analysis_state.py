@@ -165,10 +165,6 @@ class SHPBAnalysisState(AnalysisStateBase):
     metrics_form_data: Optional[Dict[str, Any]] = None  # dyn:ScienceTrustCard (DQV)
     metrics_result: Optional[Any] = None  # MetricsResult (for GUI display without re-parsing)
 
-    # ==================== TUKEY (alpha stored directly on SHPBCompression) =====
-    tukey_form_data: Optional[Dict[str, Any]] = None
-    tapered_pulses: Dict[str, np.ndarray] = field(default_factory=dict)
-
     # Windowed + processed series URIs (populated by results page)
     windowed_series_uris: Dict[str, str] = field(default_factory=dict)
     processed_series_uris: Dict[str, str] = field(default_factory=dict)
@@ -255,12 +251,6 @@ class SHPBAnalysisState(AnalysisStateBase):
     def has_metrics(self) -> bool:
         """Check if contextual validity metrics have been computed."""
         return self.metrics_result is not None
-
-    def get_tukey_param(self, property_name: str) -> Any:
-        """Read Tukey window param from form data."""
-        if not self.tukey_form_data:
-            return None
-        return self.tukey_form_data.get(f"{DYN_NS}{property_name}")
 
     # ==================== CHECK METHODS ====================
 
@@ -387,10 +377,6 @@ class SHPBAnalysisState(AnalysisStateBase):
             self.windowed_series_uris = {}
             self.processed_series_uris = {}
             self.processed_file_uri = None
-
-        if stage <= 10:
-            self.tukey_form_data = None
-            self.tapered_pulses = {}
 
         if stage <= 12:
             self.test_id = None

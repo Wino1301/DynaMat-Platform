@@ -733,6 +733,10 @@ dyn:DYNML_SS316_0040_SHPBTest_true_stress_3w a dyn:DataSeries,
 
 dyn:DYNML_SS316_0040_SHPBTest_trust_card a dyn:ScienceTrustCard ;
     dqv:hasQualityAnnotation [ a dqv:QualityCertificate ;
+            oa:hasBody dyn:PowerDensityDisagreement ;
+            oa:hasTarget dyn:DYNML_SS316_0040_SHPBTest ;
+            oa:motivatedBy dqv:qualityAssessment ],
+        [ a dqv:QualityCertificate ;
             oa:hasBody dyn:HardeningRateDisagreement ;
             oa:hasTarget dyn:DYNML_SS316_0040_SHPBTest ;
             oa:motivatedBy dqv:qualityAssessment ],
@@ -750,10 +754,6 @@ dyn:DYNML_SS316_0040_SHPBTest_trust_card a dyn:ScienceTrustCard ;
             oa:motivatedBy dqv:qualityAssessment ],
         [ a dqv:QualityCertificate ;
             oa:hasBody dyn:SignificantThermalSoftening ;
-            oa:hasTarget dyn:DYNML_SS316_0040_SHPBTest ;
-            oa:motivatedBy dqv:qualityAssessment ],
-        [ a dqv:QualityCertificate ;
-            oa:hasBody dyn:PowerDensityDisagreement ;
             oa:hasTarget dyn:DYNML_SS316_0040_SHPBTest ;
             oa:motivatedBy dqv:qualityAssessment ] ;
     dqv:hasQualityMeasurement [ a dqv:QualityMeasurement ;
@@ -1233,7 +1233,6 @@ dyn:DYNML_SS316_0040_SHPBTest a dyn:SHPBCompression ;
     dyn:hasTransmissionDAQConfig dyn:DYNML_SS316_0040_SHPBTest_transmitted_daq ;
     dyn:hasTransmissionStrainGauge dyn:StrainGauge_SHPB_002 ;
     dyn:hasTransmittedDetectionParams dyn:DYNML_SS316_0040_SHPBTest_transmitted_detect ;
-    dyn:hasTukeyAlpha 5.8e-01 ;
     dyn:hasUser dyn:User_ErwinCazares ;
     dyn:isAssessmentOverridden false ;
     dyn:performedOn dyn:DYNML_SS316_0040 .

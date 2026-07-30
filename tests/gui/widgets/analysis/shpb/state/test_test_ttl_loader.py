@@ -20,8 +20,9 @@ Validates that:
 - ``state._loaded_from_previous`` flips to ``True`` on success.
 - ``state.equipment_form_data`` excludes sub-instance link
   predicates (``dyn:hasPulseDetectionParams`` etc.).
-- ``state.tukey_form_data`` carries ``dyn:hasTukeyAlpha`` when the
-  TTL has it.
+- The retired Tukey vocabulary does not resurface: no Tukey key
+  reaches ``equipment_form_data`` and the state carries no
+  ``tukey_form_data`` / ``tapered_pulses`` attribute.
 - Helper extractors (``_is_quantity_value``,
   ``_extract_quantity_value``, ``_is_quality_measurement``)
   classify BNodes by their rdf:type triples.
@@ -131,7 +132,7 @@ class TestTestIdAndRawData:
 
 
 # ============================================================================
-# Equipment / Tukey / Export form data
+# Equipment / Export form data
 # ============================================================================
 
 class TestEquipmentFormData:
@@ -204,15 +205,25 @@ class TestAlignmentFormData:
         ] == pytest.approx(0.08)
 
 
-class TestTukeyFormData:
+class TestRetiredTukeyVocabulary:
+    """The Tukey subsystem is gone; its vocabulary must not resurface.
 
-    def test_tukey_alpha_extracted(self, loaded_state):
-        # Fixture has dyn:hasTukeyAlpha 5.8e-01
-        assert loaded_state.tukey_form_data is not None
-        alpha = loaded_state.tukey_form_data.get(
-            "https://dynamat.utep.edu/ontology#hasTukeyAlpha"
-        )
-        assert alpha == pytest.approx(0.58)
+    The taper was written to ``state.tapered_pulses``, which nothing
+    read, so no analysis output depended on it.  The fixture was
+    migrated by ``tools/migrate_drop_tukey.py``; this pins that the
+    loader neither looks for the predicate nor leaks it into another
+    form-data dict if an un-migrated file still carries it.
+    """
+
+    def test_no_tukey_key_in_equipment_form_data(self, loaded_state):
+        assert not [
+            k for k in (loaded_state.equipment_form_data or {})
+            if "Tukey" in k
+        ]
+
+    def test_state_has_no_tukey_attributes(self, loaded_state):
+        assert not hasattr(loaded_state, "tukey_form_data")
+        assert not hasattr(loaded_state, "tapered_pulses")
 
 
 # ============================================================================

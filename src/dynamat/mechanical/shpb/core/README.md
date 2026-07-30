@@ -104,7 +104,7 @@ For the production round-trip (display unit → SI → calculator → SI → dis
 - `dynamat.mechanical.shpb.io.calculator_builder` — bridges the wizard's analysis state to a configured `StressStrainCalculator` (handles the SI / display-unit round-trip).
 - `dynamat.mechanical.shpb.io.results_graph_builder` — consumes `calculate()` output (via the wizard's results page) to build the `dyn:DataSeries` RDF graph.
 - `dynamat.mechanical.shpb.metrics.bridge` — consumes calculator output (including the propagated `relative_uncertainty_*` scalars) to seed `evaluate_all` for DQV trust-card scoring.
-- `dynamat.gui.widgets.analysis.shpb.pages.{pulse_detection,alignment,tukey_window,results,export}_page` — wizard pages drive every class in this package.
+- `dynamat.gui.widgets.analysis.shpb.pages.{pulse_detection,alignment,results,export}_page` — wizard pages drive every class in this package except `TukeyWindow`, which is now used only by the notebooks under `notebooks/shpb/` (the wizard's Tukey page was retired as inert — its taper was written to state and never read).
 - `dynamat.gui.dependencies.calculation_engine` — wraps `PulseCharacteristics` for the dependency-driven pulse-calc methods exposed to the wizard.
 - Notebooks under `notebooks/shpb/` — direct calculator usage for ad-hoc analysis.
 

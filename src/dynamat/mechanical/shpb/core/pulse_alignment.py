@@ -38,14 +38,14 @@ Related Modules
 ---------------
 - :mod:`dynamat.mechanical.shpb.core.pulse_windows` — supplies the
   segmented input pulses.
-- :mod:`dynamat.mechanical.shpb.core.tukey_window` — common
-  pre-alignment taper applied to the segments.
+- :mod:`dynamat.mechanical.shpb.core.tukey_window` — optional taper
+  for the segments; standalone since the wizard's Tukey page was
+  retired, and no longer part of the alignment path.
 - :mod:`dynamat.mechanical.shpb.core.stress_strain` — final
   consumer of aligned pulses; the equilibrium metrics this aligner
   optimises are mirrored in ``StressStrainCalculator``'s output.
-- :mod:`dynamat.gui.widgets.analysis.shpb.pages.alignment_page`
-  and ``pages.tukey_window_page`` — wizard pages that drive
-  :class:`PulseAligner`.
+- :mod:`dynamat.gui.widgets.analysis.shpb.pages.alignment_page` —
+  wizard page that drives :class:`PulseAligner`.
 
 References
 ----------

@@ -223,8 +223,8 @@ class EquipmentPage(BaseSHPBPage):
         Only includes properties from the equipment page form groups:
         Identification, BarConfiguration, and TestConditions.
         Downstream properties (alignment, equilibrium, detection params,
-        segmentation, tukey, data series, strain gauges, pulse
-        characteristics) are excluded so their shapes don't fire here.
+        segmentation, data series, strain gauges, pulse characteristics)
+        are excluded so their shapes don't fire here.
 
         Returns:
             RDF graph with SHPBCompression instance, or None on error.

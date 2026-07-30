@@ -18,7 +18,6 @@ Page → ontology class:
 | `pulse_detection_page.py` | `dyn:PulseDetectionParams` | DetectionConfig / SearchBounds |
 | `segmentation_page.py` | `dyn:SegmentationParams` | SegmentationConfig |
 | `alignment_page.py` | `dyn:AlignmentParams` | AlignmentConfig / FitnessWeights / ShiftSearchBounds / AlignmentResults |
-| `tukey_window_page.py` | (`dyn:hasTukeyAlpha` on `dyn:SHPBCompression`) | WindowConfig |
 | `results_page.py` | `dyn:ScienceTrustCard` + 29 `dqv:Metric` individuals | DQV contextual validity (8 stages) |
 | `export_page.py` | `dyn:SHPBCompression` (final assembly) | Identification / Fitness Assessment |
 
@@ -37,7 +36,6 @@ Common terms across pages:
 - `SegmentationPage` — extract + centre segments
 - `AlignmentPage` — multi-criterion alignment
 - `ResultsPage` — stress-strain calculation + science trust card (1434 LOC; Phase 5e splits)
-- `TukeyWindowPage` — optional ML-friendly tapering
 - `ExportPage` — SHACL-validated TTL export (1023 LOC; Phase 5f splits + InputContract gate)
 
 ## Usage
@@ -96,7 +94,7 @@ def _save_params(self):
   - `dynamat.gui.widgets.plotting` — `create_plot_widget` for every page that shows charts
   - `dynamat.gui.builders.customizable_form_builder` — generates each page's main form
   - `dynamat.gui.dependencies.dependency_manager` — equipment page constraint wiring
-  - `dynamat.mechanical.shpb.core` — `PulseDetector`, `PulseAligner`, `StressStrainCalculator`, `TukeyWindow`, `PulseCharacteristics`
+  - `dynamat.mechanical.shpb.core` — `PulseDetector`, `PulseAligner`, `StressStrainCalculator`, `PulseCharacteristics`
   - `dynamat.mechanical.shpb.io` — `CSVDataHandler`, `SpecimenLoader`
   - `dynamat.ontology.query` — `extract_numeric_value`, `extract_uncertainty_value`, `InstanceQueryBuilder`, `discover_elastic_tests`
   - `dynamat.ontology.qudt` — `QUDTConverter` for direct unit conversions

@@ -15,7 +15,6 @@ Classes:
 - `dyn:SHPBCompression` — equipment form data target class
 - `dyn:PulseDetectionParams` — three instances per non-elastic test (incident / transmitted / reflected); two for elastic
 - `dyn:SegmentationParams` / `dyn:AlignmentParams` — single instance each
-- `dyn:TukeyWindowParams` — optional ML-friendly tapering parameters
 - `dyn:ScienceTrustCard` — populated by the results page
 
 Properties:

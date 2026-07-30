@@ -4,7 +4,7 @@ Multi-page :class:`QWizard` for Split Hopkinson Pressure Bar test analysis — m
 
 ## Role in the Platform
 
-The platform's primary surface for processing SHPB experimental data: walks the user from specimen selection through raw-CSV ingestion, equipment configuration, pulse detection / segmentation / alignment, stress-strain calculation, science-trust-card metrics, optional Tukey windowing, and SHACL-validated TTL export. Both pathways (material specimen tests and elastic calibration with no specimen) flow through the same nine pages; the elastic case skips reflected-pulse processing.
+The platform's primary surface for processing SHPB experimental data: walks the user from specimen selection through raw-CSV ingestion, equipment configuration, pulse detection / segmentation / alignment, stress-strain calculation, science-trust-card metrics, and SHACL-validated TTL export. Both pathways (material specimen tests and elastic calibration with no specimen) flow through the same eight pages; the elastic case skips reflected-pulse processing.
 
 Located at `widgets/analysis/shpb/` since Phase 5a (was previously `widgets/shpb/`). Subsequent Phase 5 sub-phases continue the refactor:
 
@@ -31,7 +31,7 @@ Classes:
 Properties:
 - `dyn:hasIncidentBar` / `dyn:hasTransmissionBar` / `dyn:hasStrikerBar` — equipment refs
 - `dyn:hasIncidentDetectionParams` / `dyn:hasTransmittedDetectionParams` / `dyn:hasReflectedDetectionParams` — three named link properties, conditional on pathway
-- `dyn:hasTukeyAlpha` / `dyn:hasSamplingInterval` / `dyn:hasPulsePoints` — measurement properties
+- `dyn:hasSamplingInterval` / `dyn:hasPulsePoints` — measurement properties
 - `qudt:QuantityValue` — every measurement is a BNode with `numericValue` / `unit` / `quantityKind` / optional `standardUncertainty`
 
 ## Public API
@@ -51,7 +51,6 @@ Page classes (`shpb.pages`):
 - `SegmentationPage` — extract and centre segmented pulses
 - `AlignmentPage` — multi-criterion pulse alignment
 - `ResultsPage` — stress-strain calculation + science-trust-card metrics
-- `TukeyWindowPage` — optional ML-friendly window pre-pass
 - `ExportPage` — SHACL-validate and write TTL
 
 State class (`shpb.state`):

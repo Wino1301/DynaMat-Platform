@@ -70,14 +70,11 @@ from dynamat.gui.widgets.analysis.shpb.pages.segmentation_page import (
 from dynamat.gui.widgets.analysis.shpb.pages.specimen_selection_page import (
     SpecimenSelectionPage,
 )
-from dynamat.gui.widgets.analysis.shpb.pages.tukey_window_page import (
-    TukeyWindowPage,
-)
 from dynamat.gui.widgets.base.base_wizard_page import BaseWizardPage
 
 
 # ----------------------------------------------------------------------
-# All 9 SHPB wizard pages.  ID strings used in parametrize so failing
+# All 8 SHPB wizard pages.  ID strings used in parametrize so failing
 # rows name the page directly.
 # ----------------------------------------------------------------------
 
@@ -88,7 +85,6 @@ _ALL_PAGES = [
     pytest.param(PulseDetectionPage, id="PulseDetectionPage"),
     pytest.param(SegmentationPage, id="SegmentationPage"),
     pytest.param(AlignmentPage, id="AlignmentPage"),
-    pytest.param(TukeyWindowPage, id="TukeyWindowPage"),
     pytest.param(ResultsPage, id="ResultsPage"),
     pytest.param(ExportPage, id="ExportPage"),
 ]
@@ -104,7 +100,6 @@ _SHPB_BASE_SUBCLASSES = [
     pytest.param(PulseDetectionPage, id="PulseDetectionPage"),
     pytest.param(SegmentationPage, id="SegmentationPage"),
     pytest.param(AlignmentPage, id="AlignmentPage"),
-    pytest.param(TukeyWindowPage, id="TukeyWindowPage"),
     pytest.param(ResultsPage, id="ResultsPage"),
     pytest.param(ExportPage, id="ExportPage"),
 ]
@@ -258,9 +253,3 @@ class TestBridgeAnchors:
 
     def test_pulse_detection_requires_data_series(self):
         assert "dyn:hasDataSeries" in PulseDetectionPage.REQUIRES
-
-    def test_tukey_window_provides_alpha_and_length(self):
-        # Documented: TukeyWindowPage emits the alpha + window length
-        # on the test instance (not a sub-instance).
-        assert "dyn:hasTukeyAlpha" in TukeyWindowPage.PROVIDES
-        assert "dyn:hasTukeyWindowLength" in TukeyWindowPage.PROVIDES

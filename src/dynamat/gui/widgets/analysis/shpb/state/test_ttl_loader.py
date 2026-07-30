@@ -135,7 +135,6 @@ class TestTTLLoader:
             self._load_segmentation_form_data(state)
             self._load_alignment_form_data(state)
             self._load_trust_card_form_data(state)
-            self._load_tukey_form_data(state)
             self._load_export_form_data(state)
 
             state._loaded_from_previous = True
@@ -295,10 +294,14 @@ class TestTTLLoader:
             ):
                 continue
 
-            # Also skip hasTestID, hasTukeyAlpha, export-related fields
+            # Also skip hasTestID and the export-related fields
             # (they go into their own form data dicts)
             if pred_str in (
                 f"{DYN_NS}hasTestID",
+                # Retired Tukey vocabulary.  tools/migrate_drop_tukey.py
+                # strips it, but a TTL authored elsewhere or restored
+                # from a pre-migration copy can still carry it; skipping
+                # keeps the stray triple out of equipment_form_data.
                 f"{DYN_NS}hasTukeyAlpha",
                 # Legacy validity fields (kept for backward compat with old TTL files)
                 f"{DYN_NS}hasTestValidity",
@@ -368,15 +371,6 @@ class TestTTLLoader:
         for eq_uri in self._graph.subjects(RDF.type, DYN.EquilibriumMetrics):
             state.equilibrium_form_data = self._extract_properties(eq_uri)
             return
-
-    def _load_tukey_form_data(self, state: SHPBAnalysisState) -> None:
-        """Extract hasTukeyAlpha from main test instance into state.tukey_form_data."""
-        alpha = self._get_literal(self._test_uri, DYN.hasTukeyAlpha)
-        if alpha is not None:
-            state.tukey_form_data = {
-                f"{DYN_NS}isTukeyEnabled": True,
-                f"{DYN_NS}hasTukeyAlpha": float(alpha),
-            }
 
     def _load_export_form_data(self, state: SHPBAnalysisState) -> None:
         """Extract export metadata into state.export_form_data.

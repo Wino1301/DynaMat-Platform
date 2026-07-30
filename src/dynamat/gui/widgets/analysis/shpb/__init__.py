@@ -7,9 +7,9 @@ Multi-page :class:`QWizard` that walks the user through the platform's
 SHPB analysis workflow: pick a specimen (or "no-specimen" for elastic
 calibration), load raw oscilloscope traces, configure equipment,
 detect / segment / align pulses, compute stress-strain curves and
-science-trust-card metrics, optionally apply Tukey windowing, and
-export to a SHACL-validated TTL under ``Config.SPECIMENS_DIR`` (or
-``Config.ELASTIC_DIR`` for calibration runs).
+science-trust-card metrics, and export to a SHACL-validated TTL under
+``Config.SPECIMENS_DIR`` (or ``Config.ELASTIC_DIR`` for calibration
+runs).
 
 Was located at ``widgets/shpb/`` until Phase 5a relocated it under
 ``widgets/analysis/shpb/`` so SHPB and strength-model calibration share
@@ -30,8 +30,7 @@ Pages (in current order):
 6. :class:`AlignmentPage` — multi-criterion pulse alignment.
 7. :class:`ResultsPage` — stress-strain calculation + science-trust-
    card metrics.
-8. :class:`TukeyWindowPage` — optional ML-friendly window pre-pass.
-9. :class:`ExportPage` — SHACL-validate and write TTL.
+8. :class:`ExportPage` — SHACL-validate and write TTL.
 
 Ontology Terms
 --------------

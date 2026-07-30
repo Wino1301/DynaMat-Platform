@@ -77,7 +77,7 @@ def patch_pages(monkeypatch):
     for name in (
         "SpecimenSelectionPage", "RawDataPage", "EquipmentPage",
         "PulseDetectionPage", "SegmentationPage", "AlignmentPage",
-        "ResultsPage", "TukeyWindowPage", "ExportPage",
+        "ResultsPage", "ExportPage",
     ):
         monkeypatch.setattr(wizard_mod, name, _StubPage)
 
@@ -115,10 +115,9 @@ class TestPageIds:
             SHPBAnalysisWizard.PAGE_SEGMENTATION,
             SHPBAnalysisWizard.PAGE_ALIGNMENT,
             SHPBAnalysisWizard.PAGE_RESULTS,
-            SHPBAnalysisWizard.PAGE_TUKEY,
             SHPBAnalysisWizard.PAGE_EXPORT,
         ]
-        assert ids == list(range(9))
+        assert ids == list(range(8))
 
     def test_no_duplicate_page_ids(self):
         ids = [
@@ -129,7 +128,6 @@ class TestPageIds:
             SHPBAnalysisWizard.PAGE_SEGMENTATION,
             SHPBAnalysisWizard.PAGE_ALIGNMENT,
             SHPBAnalysisWizard.PAGE_RESULTS,
-            SHPBAnalysisWizard.PAGE_TUKEY,
             SHPBAnalysisWizard.PAGE_EXPORT,
         ]
         assert len(ids) == len(set(ids))
@@ -189,9 +187,9 @@ class TestConstruction:
 
 class TestPageRegistration:
 
-    def test_nine_pages_registered(self, wizard):
+    def test_eight_pages_registered(self, wizard):
         ids = wizard.pageIds()
-        assert sorted(ids) == list(range(9))
+        assert sorted(ids) == list(range(8))
 
     def test_each_page_received_state(self, wizard):
         for page_id in wizard.pageIds():
@@ -209,7 +207,7 @@ class TestPageRegistration:
         for name in (
             "specimen_page", "raw_data_page", "equipment_page",
             "detection_page", "segmentation_page", "alignment_page",
-            "results_page", "tukey_page", "export_page",
+            "results_page", "export_page",
         ):
             assert hasattr(wizard, name)
             assert isinstance(getattr(wizard, name), QWizardPage)

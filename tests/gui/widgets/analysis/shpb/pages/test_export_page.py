@@ -77,7 +77,6 @@ def fresh_state():
         page_graphs={},
         metrics_form_data={},
         metrics_result=None,
-        tukey_form_data={},
         raw_series_uris={},
         windowed_series_uris={},
         processed_series_uris={},

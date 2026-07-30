@@ -100,7 +100,7 @@ form = custom.build_form(
   - `dynamat.gui` (package `__init__`) — re-exports `OntologyFormBuilder` / `LayoutManager` / `LayoutStyle`
   - `dynamat.gui.widgets.forms.specimen_form` — uses `OntologyFormBuilder` + `LayoutStyle` for the specimen-form pane
   - `dynamat.gui.widgets.forms.individual_manager` — uses `OntologyFormBuilder` for catalog-individual editing
-  - `dynamat.gui.widgets.analysis.shpb.pages.*` — six SHPB wizard pages (`segmentation`, `pulse_detection`, `alignment`, `tukey_window`, `equipment`, `export`) each instantiate `CustomizableFormBuilder` despite registering zero custom group builders today (see Notes)
+  - `dynamat.gui.widgets.analysis.shpb.pages.*` — five SHPB wizard pages (`segmentation`, `pulse_detection`, `alignment`, `equipment`, `export`) each instantiate `CustomizableFormBuilder` despite registering zero custom group builders today (see Notes)
   - `dynamat.gui.widgets.analysis.strength_model_calibration.pages.training_config_page` — PINN training configuration page; instantiates two `CustomizableFormBuilder`s (one per training-mode subform)
   - `dynamat.gui.core.form_manager` — lazy reverse-dependency: `FormManager.__init__` and `FormManager._create_fallback_form` lazily import `LayoutManager` and `build_field_label_text` to avoid the load-order cycle
 

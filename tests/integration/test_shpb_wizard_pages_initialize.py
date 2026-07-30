@@ -31,11 +31,9 @@ Workflow steps:
      form + plot widget for the aligned-pulse preview.
   8. PAGE_RESULTS ``initializePage`` — stress-strain plot
      placeholder + ScienceTrustCard fitness panel.
-  9. PAGE_TUKEY ``initializePage`` — TukeyWindowParams form +
-     before/after plot widget.
- 10. PAGE_EXPORT ``initializePage`` — final SHACL gate preview +
+  9. PAGE_EXPORT ``initializePage`` — final SHACL gate preview +
      export-form widget.
- 11. State propagation: setting ``state.specimen_uri`` survives
+ 10. State propagation: setting ``state.specimen_uri`` survives
      navigation across pages; the page graphs accumulator
      (``state.page_graphs``) is shared across pages.
 
@@ -114,17 +112,17 @@ def test_step_1_wizard_constructs_with_real_pages(wizard):
     named-attribute alias for each page. If a page class's import
     chain or constructor signature broke, this test fails at fixture
     time."""
-    assert sorted(wizard.pageIds()) == list(range(9))
+    assert sorted(wizard.pageIds()) == list(range(8))
     for name in (
         "specimen_page", "raw_data_page", "equipment_page",
         "detection_page", "segmentation_page", "alignment_page",
-        "results_page", "tukey_page", "export_page",
+        "results_page", "export_page",
     ):
         assert hasattr(wizard, name)
 
 
 # ============================================================================
-# Steps 2-10: Each page's _setup_ui executes
+# Steps 2-9: Each page's _setup_ui executes
 # ============================================================================
 # These exist as individual test functions so failures localize to the
 # specific page whose UI broke.  Each calls wizard.setCurrentId(...) which
@@ -194,14 +192,7 @@ def test_step_8_results_page_initializes(wizard):
     assert page._initialized is True
 
 
-def test_step_9_tukey_page_initializes(wizard):
-    """dyn:TukeyWindowParams form + before/after pulse plot."""
-    page = wizard.page(SHPBAnalysisWizard.PAGE_TUKEY)
-    page.initializePage()
-    assert page._initialized is True
-
-
-def test_step_10_export_page_initializes(wizard):
+def test_step_9_export_page_initializes(wizard):
     """Final SHACL gate preview + dyn:hasIsValid + the export
     button. Heaviest page after results."""
     page = wizard.page(SHPBAnalysisWizard.PAGE_EXPORT)
@@ -210,7 +201,7 @@ def test_step_10_export_page_initializes(wizard):
 
 
 # ============================================================================
-# Step 11: State propagation across pages
+# Step 10: State propagation across pages
 # ============================================================================
 
 class TestStateSharedAcrossPages:
@@ -265,7 +256,7 @@ class TestRestartPreservesComposition:
 
     def test_restart_replaces_state_but_keeps_page_count(self, wizard):
         wizard._restart_for_new_analysis()
-        assert sorted(wizard.pageIds()) == list(range(9))
+        assert sorted(wizard.pageIds()) == list(range(8))
 
     def test_restart_propagates_new_state_to_every_page(self, wizard):
         old_state = wizard.state

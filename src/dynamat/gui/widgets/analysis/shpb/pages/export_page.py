@@ -359,14 +359,6 @@ class ExportPage(BaseSHPBPage):
                     target = rdf_core.create_instance_uri(inst_id, ns)
                     graph.add((test_node, DYN[prop_name], target))
 
-            # Tukey alpha stored directly on test node
-            tukey = self.state.tukey_form_data or {}
-            if tukey.get(f"{DYN_NS}isTukeyEnabled"):
-                alpha = tukey.get(f"{DYN_NS}hasTukeyAlpha")
-                if alpha is not None:
-                    graph.add((test_node, DYN.hasTukeyAlpha,
-                               rdf_core.convert_to_rdf_value(alpha, ns)))
-
             # Link detection params using typed properties
             if "pulse_detection" in self.state.page_graphs:
                 DETECTION_PROPERTY_MAP = {

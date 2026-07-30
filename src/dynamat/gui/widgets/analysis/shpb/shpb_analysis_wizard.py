@@ -40,7 +40,6 @@ from .pages import (
     SegmentationPage,
     AlignmentPage,
     ResultsPage,
-    TukeyWindowPage,
     ExportPage,
 )
 
@@ -65,8 +64,7 @@ class SHPBAnalysisWizard(QWizard):
     5. Pulse segmentation
     6. Pulse alignment
     7. Stress-strain + metrics
-    8. Tukey window
-    9. Export to RDF
+    8. Export to RDF
 
     Parameters
     ----------
@@ -89,7 +87,7 @@ class SHPBAnalysisWizard(QWizard):
         Shared state instance; replaced wholesale on
         :meth:`reset_analysis`.
     PAGE_SPECIMEN, PAGE_RAW_DATA, PAGE_EQUIPMENT, PAGE_DETECTION,
-    PAGE_SEGMENTATION, PAGE_ALIGNMENT, PAGE_RESULTS, PAGE_TUKEY,
+    PAGE_SEGMENTATION, PAGE_ALIGNMENT, PAGE_RESULTS,
     PAGE_EXPORT : int
         Page-id constants used by :meth:`setPage` / :meth:`page`.
     analysis_completed : pyqtSignal[Path]
@@ -106,8 +104,7 @@ class SHPBAnalysisWizard(QWizard):
     PAGE_SEGMENTATION = 4
     PAGE_ALIGNMENT = 5
     PAGE_RESULTS = 6
-    PAGE_TUKEY = 7
-    PAGE_EXPORT = 8
+    PAGE_EXPORT = 7
 
     # Signals
     analysis_completed = pyqtSignal(Path)
@@ -212,13 +209,7 @@ class SHPBAnalysisWizard(QWizard):
         )
         self.setPage(self.PAGE_RESULTS, self.results_page)
 
-        # Page 8: Tukey Window
-        self.tukey_page = TukeyWindowPage(
-            self.state, self.ontology_manager, self.qudt_manager, self
-        )
-        self.setPage(self.PAGE_TUKEY, self.tukey_page)
-
-        # Page 9: Export
+        # Page 8: Export
         self.export_page = ExportPage(
             self.state, self.ontology_manager, self.qudt_manager, self
         )
@@ -267,7 +258,6 @@ class SHPBAnalysisWizard(QWizard):
             self.PAGE_SEGMENTATION: "Segmentation",
             self.PAGE_ALIGNMENT: "Alignment",
             self.PAGE_RESULTS: "Results",
-            self.PAGE_TUKEY: "Tukey Window",
             self.PAGE_EXPORT: "Export",
         }
         self.logger.info(f"Navigated to page: {page_names.get(page_id, page_id)}")

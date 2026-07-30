@@ -14,7 +14,7 @@ Validates that:
   ``_slots`` URI-keyed dict for Phase 5e/5f wire-through.
 - Accessor helpers (``get_equipment_value``,
   ``get_detection_param``, ``get_segmentation_param``,
-  ``get_alignment_param``, ``get_tukey_param``,
+  ``get_alignment_param``,
   ``get_metric``) read with the full ``DYN_NS`` prefix concat
   applied internally, returning ``None`` when the corresponding
   form-data dict is empty / missing the key.
@@ -88,7 +88,6 @@ class TestConstructionDefaults:
         assert s.pulse_windows == {}
         assert s.segmented_pulses == {}
         assert s.aligned_pulses == {}
-        assert s.tapered_pulses == {}
 
     def test_inheritance_exposes_slots(self):
         s = SHPBAnalysisState()
@@ -166,10 +165,6 @@ class TestSegmentationAndAlignment:
 
     def test_alignment_param_none_when_empty(self):
         assert SHPBAnalysisState().get_alignment_param("hasFoo") is None
-
-    def test_tukey_param(self):
-        s = SHPBAnalysisState(tukey_form_data={f"{DYN_NS}hasTukeyAlpha": 0.1})
-        assert s.get_tukey_param("hasTukeyAlpha") == pytest.approx(0.1)
 
 
 # ============================================================================
@@ -341,8 +336,6 @@ class TestResetFromStage:
             enriched_results={"stress": {"data": np.zeros(5)}},
             calculation_results={"stress": np.zeros(5)},
             calculation_results_si={"stress": np.zeros(5)},
-            tukey_form_data={"k": "v"},
-            tapered_pulses={"incident": np.zeros(5)},
             test_id="DYNML-X-0001",
             export_form_data={"k": "v"},
             exported_file_path=Path("/tmp/x.ttl"),
@@ -386,5 +379,4 @@ class TestResetFromStage:
         assert s.export_form_data is None
         assert s.exported_file_path is None
         # Earlier-stage state untouched
-        assert s.tukey_form_data == {"k": "v"}
         assert s.enriched_results is not None
