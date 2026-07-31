@@ -69,7 +69,6 @@ from PyQt6.QtWidgets import (
 from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import ColormapLegend, TraceSpec
 from ..constants import DYN_NS
-from ..state.calibration_state import SELECTED_MODEL_ENSEMBLE
 from ..widgets.model_browser_widget import ModelBrowserWidget
 
 logger = logging.getLogger(__name__)

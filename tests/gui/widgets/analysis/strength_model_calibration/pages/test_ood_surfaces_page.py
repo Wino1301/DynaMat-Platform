@@ -19,6 +19,12 @@ Validates that:
   ``surfaces/`` subdir → returns root; ensemble fallback walks to
   median seed's output_dir; ensemble + missing seed → None;
   fallback root returned when neither path resolves.
+- ``_info_text`` breadcrumb: single-seed plain form; ensemble
+  aggregate row via the sentinel and via the ``None`` default both
+  report the median seed; per-seed selection reports a 1-based seed
+  number.  The aggregate-row test goes through
+  ``CalibrationState.is_ensemble_row_selected`` rather than an
+  inline sentinel comparison.
 - ``_read_rate_indexed_csv`` parses a wide CSV with NN / JC column
   pairs: returns ``(x_array, nn_by_key, jc_by_key)`` keyed by the
   trailing float in each column header; non-numeric trailing values
@@ -48,6 +54,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.pages.ood_surfaces_
     OODSurfacesPage,
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
+    SELECTED_MODEL_ENSEMBLE,
     CalibrationState,
 )
 
@@ -164,6 +171,49 @@ class TestResolveArtefactDir:
         fresh_state.output_dir = tmp_path
         fresh_state.training_result = SimpleNamespace()
         assert page._resolve_artefact_dir() is None
+
+
+# ============================================================================
+# _info_text — selection-aware breadcrumb
+# ============================================================================
+
+class TestInfoText:
+    """The ensemble-row test routes through ``is_ensemble_row_selected``.
+
+    Pinned because the page used to hand-roll
+    ``sel == SELECTED_MODEL_ENSEMBLE or sel is None`` here, one of
+    four copies of that predicate across the wizard.
+    """
+
+    def _ensemble(self, fresh_state, selected):
+        fresh_state.training_result = SimpleNamespace(
+            consensus_params={"A": 200.0},  # marks is_ensemble True
+            median_seed_index=0,
+            seed_results=[SimpleNamespace(output_dir=None)],
+        )
+        fresh_state.selected_model_id = selected
+
+    def test_single_seed_plain_breadcrumb(self, page, fresh_state, tmp_path):
+        assert page._info_text(tmp_path) == f"Reading surfaces from: {tmp_path}"
+
+    def test_ensemble_row_sentinel_reports_median_seed(
+        self, page, fresh_state, tmp_path,
+    ):
+        self._ensemble(fresh_state, SELECTED_MODEL_ENSEMBLE)
+        assert "Ensemble (median seed)" in page._info_text(tmp_path)
+
+    def test_ensemble_row_default_none_reports_median_seed(
+        self, page, fresh_state, tmp_path,
+    ):
+        """None is the initial selection and defaults to the aggregate row."""
+        self._ensemble(fresh_state, None)
+        assert "Ensemble (median seed)" in page._info_text(tmp_path)
+
+    def test_per_seed_selection_reports_one_based_seed(
+        self, page, fresh_state, tmp_path,
+    ):
+        self._ensemble(fresh_state, 2)
+        assert "Per-seed view (seed 03)" in page._info_text(tmp_path)
 
 
 # ============================================================================

@@ -69,7 +69,6 @@ from PyQt6.QtWidgets import (
 
 from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import ColormapLegend, TraceSpec
-from ..state.calibration_state import SELECTED_MODEL_ENSEMBLE
 from ..widgets.model_browser_widget import ModelBrowserWidget
 
 logger = logging.getLogger(__name__)
@@ -292,16 +291,21 @@ class OODSurfacesPage(BaseWizardPage):
         self._plot_strain_hardening(surf_dir)
 
     def _info_text(self, surf_dir: Path) -> str:
-        """Selection-aware breadcrumb for the info strip."""
+        """Selection-aware breadcrumb for the info strip.
+
+        Ensemble-row detection goes through
+        :meth:`CalibrationState.is_ensemble_row_selected` so the
+        sentinel rule stays in one place.
+        """
         if not self.state.is_ensemble():
             return f"Reading surfaces from: {surf_dir}"
-        sel = self.state.selected_model_id
-        if sel == SELECTED_MODEL_ENSEMBLE or sel is None:
+        if self.state.is_ensemble_row_selected():
             return (
                 f"Ensemble (median seed) — reading surfaces from {surf_dir}.  "
                 "Cross-seed surface aggregation is a planned follow-up; "
                 "the median seed is the canonical representative for now."
             )
+        sel = self.state.selected_model_id
         return f"Per-seed view (seed {sel + 1:02d}) — surfaces from {surf_dir}"
 
     def _resolve_artefact_dir(self) -> Path | None:

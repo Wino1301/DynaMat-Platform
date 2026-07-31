@@ -13,8 +13,12 @@ table + row-selection + cache + dispatch surface.
 Validates that:
 - Construction wires title / subtitle, widget slots None, both
   caches empty.
-- ``_resolve_assessment`` 5 paths: single-seed; no-data; ensemble
-  median; missing ensemble attrs; IndexError on out-of-range.
+- ``_resolve_assessment`` 7 paths: single-seed; no-data; ensemble
+  per-seed; ensemble aggregate row via the sentinel; ensemble
+  aggregate row via the ``None`` default; missing ensemble attrs;
+  IndexError on out-of-range.  The aggregate-row test goes through
+  ``CalibrationState.is_ensemble_row_selected`` rather than an
+  inline sentinel comparison.
 - ``_resolve_network`` 4 paths: None; single-run .network direct;
   ensemble seed walk; missing-attrs / IndexError → None.
 - ``_populate_table`` caches per_test in populate order and stamps
@@ -64,6 +68,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.pages.forward_valid
     ForwardValidationPage,
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
+    SELECTED_MODEL_ENSEMBLE,
     CalibrationState,
 )
 
@@ -204,6 +209,44 @@ class TestResolveAssessment:
         )
         fresh_state.selected_model_id = 0
         assert page._resolve_assessment() is seed_a
+
+    def test_ensemble_row_sentinel_returns_cross_seed_assessment(
+        self, page, fresh_state, monkeypatch,
+    ):
+        """Aggregate row → ``get_ensemble_assessment()``.
+
+        The ensemble-row test routes through
+        ``is_ensemble_row_selected`` rather than comparing the
+        sentinel inline — pinned so the accessor stays the single
+        source of that rule.
+        """
+        agg = {"per_test": [{"test_id": "M1", "RMSE_median": 1.0}]}
+        fresh_state.training_result = SimpleNamespace(
+            consensus_params={"A": 200.0},  # marks is_ensemble True
+            median_seed_index=0,
+            seed_results=[SimpleNamespace(assessment={"per_test": []})],
+        )
+        fresh_state.selected_model_id = SELECTED_MODEL_ENSEMBLE
+        monkeypatch.setattr(
+            fresh_state, "get_ensemble_assessment", lambda: agg,
+        )
+        assert page._resolve_assessment() is agg
+
+    def test_ensemble_row_default_none_returns_cross_seed_assessment(
+        self, page, fresh_state, monkeypatch,
+    ):
+        """None is the initial selection and defaults to the aggregate row."""
+        agg = {"per_test": []}
+        fresh_state.training_result = SimpleNamespace(
+            consensus_params={"A": 200.0},
+            median_seed_index=0,
+            seed_results=[SimpleNamespace(assessment={"per_test": [{}]})],
+        )
+        fresh_state.selected_model_id = None
+        monkeypatch.setattr(
+            fresh_state, "get_ensemble_assessment", lambda: agg,
+        )
+        assert page._resolve_assessment() is agg
 
     def test_missing_ensemble_attrs_returns_none(self, page, fresh_state):
         fresh_state.training_result = SimpleNamespace(jc_params={})

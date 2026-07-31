@@ -64,7 +64,6 @@ from PyQt6.QtWidgets import (
 
 from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import TraceSpec
-from ..state.calibration_state import SELECTED_MODEL_ENSEMBLE
 from ..widgets.model_browser_widget import ModelBrowserWidget
 from ._metric_table import TABLE_METRICS, central_value, metric_cell_item
 

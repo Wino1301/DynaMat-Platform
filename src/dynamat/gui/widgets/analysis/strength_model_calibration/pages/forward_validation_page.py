@@ -56,7 +56,6 @@ from PyQt6.QtWidgets import (
 
 from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import TraceSpec
-from ..state.calibration_state import SELECTED_MODEL_ENSEMBLE
 from ..widgets.model_browser_widget import ModelBrowserWidget
 from ._metric_table import (
     TABLE_METRICS, metric_cell_item, metrics_at, tag_row_index,
@@ -305,12 +304,16 @@ class ForwardValidationPage(BaseWizardPage):
         - Ensemble + per-seed row: that seed's assessment.
         - Ensemble + Ensemble (median) row: cross-seed median + IQR
           from :class:`EnsembleAssessor`.
+
+        The ensemble-row test goes through
+        :meth:`CalibrationState.is_ensemble_row_selected` rather than
+        comparing the sentinel here, so the rule lives in one place.
         """
         if not self.state.is_ensemble():
             return self.state.assessment
-        sel = self.state.selected_model_id
-        if sel == SELECTED_MODEL_ENSEMBLE or sel is None:
+        if self.state.is_ensemble_row_selected():
             return self.state.get_ensemble_assessment()
+        sel = self.state.selected_model_id
         if isinstance(sel, int):
             try:
                 return self.state.training_result.seed_results[sel].assessment

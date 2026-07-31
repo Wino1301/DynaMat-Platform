@@ -314,7 +314,7 @@ class ModelBrowserPage(BaseWizardPage):
             if not seed_results:
                 return None
             sel = self.state.selected_model_id
-            if sel == SELECTED_MODEL_ENSEMBLE or sel is None:
+            if self.state.is_ensemble_row_selected():
                 # Ensemble row → median seed.  This is the
                 # IQR-weighted-L1-nearest seed to the per-param median,
                 # already computed by EnsembleRunner._aggregate.

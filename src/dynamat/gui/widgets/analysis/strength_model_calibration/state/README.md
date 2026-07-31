@@ -34,7 +34,7 @@
 | Method | Purpose |
 |---|---|
 | `is_ensemble()` | `True` when the training result carries `consensus_params` (i.e. came from `EnsembleResult`). |
-| `is_ensemble_row_selected()` | `True` when the model browser's aggregate row is the active model.  Pages 4 / 5 / 6 / 11 use this to switch between bare-value and median±IQR cell rendering. |
+| `is_ensemble_row_selected()` | `True` when the model browser's aggregate row is the active model.  The single source of that rule: Pages 4 / 5 / 6 / 11 use it to switch between bare-value and median±IQR cell rendering, Pages 7 / 9 to pick the artefact source.  Code reading `state.selected_model_id` must call this rather than compare `SELECTED_MODEL_ENSEMBLE` itself; the sentinel is only compared directly when inspecting a `model_selected` signal payload before state is read. |
 | `active_seed_index()` | Resolves `selected_model_id` to a concrete int.  Returns `None` for single-seed; the selected seed index for per-seed; the median-seed fallback for the ensemble row.  Pages 4 / 9 / 10 / 11 use this for views that can't render an aggregate (single-network forward solves, surface CSV reads). |
 | `get_ensemble_assessment()` | Lazy-computed (and cached on `state.ensemble_assessment`) cross-seed assessment via `EnsembleAssessor`.  Cleared by `reset_from_training`.  Shared across pages so the median + IQR computation runs at most once per training session. |
 | `get_jc_params()` / `get_standard_errors()` | Method-aware accessors (PINN / SimplifiedFit / ensemble). |

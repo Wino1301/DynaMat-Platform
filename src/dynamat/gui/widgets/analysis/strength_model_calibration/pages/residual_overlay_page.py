@@ -65,7 +65,6 @@ Public API
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 import numpy as np
 from PyQt6.QtCore import Qt

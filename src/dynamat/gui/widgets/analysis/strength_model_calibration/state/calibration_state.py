@@ -446,11 +446,22 @@ class CalibrationState:
         to-aggregate semantics).  Per-seed integer selections return
         ``False``.
 
-        Used by Pages 4 / 5 / 6 / 11 to switch between median±IQR cell
-        rendering (ensemble row) and bare-value cell rendering
-        (per-seed / single-seed).  Hoisted onto state so the rule
-        stays consistent across pages — previously inlined three
-        different ways with subtle semantic drift on Page 6.
+        The single source of truth for "is the aggregate row active?".
+        Every selection-aware page routes through it — Pages 4 / 5 /
+        6 / 11 to switch between median±IQR and bare-value cell
+        rendering, Pages 7 / 9 to pick the artefact source.  Hoisted
+        onto state because it was previously inlined several
+        different ways with subtle semantic drift; the last inline
+        ``sel == SELECTED_MODEL_ENSEMBLE or sel is None`` copies on
+        Pages 7 / 9 / 11 were converged here in the same pass that
+        fixed the Page 6 row-selection bug.
+
+        Note the asymmetry with the ``model_selected`` signal:
+        handlers that inspect the *emitted payload* before state is
+        read (e.g. :meth:`ModelBrowserPage._on_model_selected`)
+        legitimately compare :data:`SELECTED_MODEL_ENSEMBLE`
+        directly — that is the widget's vocabulary, not this
+        predicate.
         """
         if not self.is_ensemble():
             return False
