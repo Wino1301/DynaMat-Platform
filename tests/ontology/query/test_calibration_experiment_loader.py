@@ -137,6 +137,14 @@ class TestAssessmentMask:
     *whole* record (baseline + elastic ramp + ring-down, where the rate
     is ~0), understating every SS316 test by 1.7-2.7x versus the
     assessment CSV.
+
+    The rule is the **training window** (``w_point > 0``): a model is
+    scored over exactly the points it was fitted on.  The DQV science
+    window (``assessment_start`` / ``assessment_end``) drove this mask
+    until 2026-07-31 and is now metadata only — it is independently
+    authored from the calibration's ``stress_drop_fraction`` and admitted
+    post-peak points that inflated per-test error (SS316 test 0041:
+    RMSE 63.3 on the science window vs 9.5 on the trained points).
     """
 
     def _make(self, n=10, a_start=0, a_end=0, w=None) -> SHPBTestData:
@@ -150,24 +158,34 @@ class TestAssessmentMask:
             assessment_start=a_start, assessment_end=a_end,
         )
 
-    def test_tier1_uses_assessment_window_inclusive(self):
-        td = self._make(n=10, a_start=2, a_end=5)
-        assert list(np.flatnonzero(td.assessment_mask)) == [2, 3, 4, 5]
-
-    def test_tier2_falls_back_to_w_point_when_no_span(self):
-        """Degenerate 0/0 bounds must not select a single point."""
+    def test_tier1_is_the_training_window(self):
         w = [0, 0, 1, 1, 1, 0]
         td = self._make(n=6, a_start=0, a_end=0, w=w)
         assert list(np.flatnonzero(td.assessment_mask)) == [2, 3, 4]
 
-    def test_tier3_falls_back_to_all_points(self):
+    def test_tier2_falls_back_to_all_points(self):
         td = self._make(n=4, a_start=0, a_end=0, w=[0, 0, 0, 0])
         assert td.assessment_mask.all()
 
-    def test_assessment_window_wins_over_w_point(self):
-        """Tier 1 is preferred even when w_point is wider."""
+    def test_training_window_wins_over_science_window(self):
+        """The DQV science window no longer selects scored points.
+
+        Pins the 2026-07-31 decision.  A narrower science window used to
+        win here; admitting it let post-peak points into per-test metrics
+        for roughly half the SS316 campaign.
+        """
         td = self._make(n=8, a_start=3, a_end=4, w=[1] * 8)
-        assert list(np.flatnonzero(td.assessment_mask)) == [3, 4]
+        assert td.assessment_mask.all()
+
+    def test_science_window_cannot_widen_past_the_training_window(self):
+        """A science window reaching past ``w_point`` is ignored.
+
+        The post-peak leak in concrete form: the science window runs to
+        index 7, the trained span ends at 4.  Only the trained points may
+        be scored.
+        """
+        td = self._make(n=8, a_start=1, a_end=7, w=[0, 1, 1, 1, 1, 0, 0, 0])
+        assert list(np.flatnonzero(td.assessment_mask)) == [1, 2, 3, 4]
 
     def test_mask_is_boolean_and_aligned(self):
         td = self._make(n=7, a_start=1, a_end=3)

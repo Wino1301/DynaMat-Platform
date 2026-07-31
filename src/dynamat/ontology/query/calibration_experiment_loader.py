@@ -171,7 +171,9 @@ class TestData:
     loading_start: int = 0
     loading_end: int = 0
 
-    # Assessment window (science window from DQV, or loading window fallback)
+    # Experiment science window (from DQV, or loading window fallback).
+    # Metadata only — does NOT select the points a calibration is scored
+    # on; see :attr:`assessment_mask` for why.
     assessment_start: int = 0
     assessment_end: int = 0
 
@@ -197,26 +199,47 @@ class TestData:
 
         The single definition of "which points describe this test",
         shared by every consumer that reduces a per-point array to a
-        per-test scalar.  Three tiers, in order:
+        per-test scalar.  Two tiers, in order:
 
-        1. ``assessment_start:assessment_end`` inclusive — the DQV
-           science window when the trust card carries one, else the
-           detected loading window (the loader falls back to
-           ``loading_start``/``loading_end``).  Measured on SS316 this
-           is 20-25% tighter than ``w_point > 0`` on every test,
-           because the science window trims the ramp tails.
-        2. ``w_point > 0`` — the plastic-flow loading window, used when
-           the assessment bounds describe no real span.
-        3. Every point — last resort, so callers always get a usable
+        1. ``w_point > 0`` — the training window: the detected loading
+           span, minus the points the configured amplitude gates zeroed.
+           A model is scored over exactly the points it was fitted on.
+        2. Every point — last resort, so callers always get a usable
            mask instead of an empty selection.
 
-        Tier 1 requires ``assessment_end > assessment_start`` rather
-        than merely selecting a non-empty slice: both fields default to
-        ``0``, and ``mask[0:1]`` would otherwise mark a single point and
-        satisfy a naive emptiness check, silently characterising a whole
-        test from one sample.  Not reachable through the loader today
-        (it always writes a real span) but reachable for hand-built
-        :class:`TestData` in tests and notebooks.
+        Why not the DQV science window
+        ------------------------------
+        ``assessment_start`` / ``assessment_end`` carry the experiment's
+        science window (``dyn:hasScienceWindowStart`` / ``End`` on the
+        trust card, falling back to the detected loading span when the
+        card has none).  That window drove this mask until 2026-07-31.
+        It is retained as **metadata** — it describes the experiment's
+        own data-quality assessment — but it no longer selects the
+        points a *calibration* is scored on, because the two are
+        independently authored and neither contains the other.
+
+        Measured on the 24-test SS316 set: 10 103 points sit in the
+        science window but outside the training window, and 44 426 sit
+        the other way round.  The science-only points are entirely
+        **post-peak** — stress falling while strain still increases —
+        a region ``stress_drop_fraction`` deliberately cuts from
+        training.  Scoring a flow-stress model there inflated its error
+        badly and unevenly: test 0041 read RMSE 63.3 / CCC 0.609 on the
+        science window versus 9.5 / 0.989 on the trained points, a
+        failure that was purely an artefact of the window.
+
+        The post-peak region cannot be recovered by a monotonicity rule:
+        ``strain_rate < 0`` never occurs in any SS316 trace (the 1-wave
+        rate is single-signed over the window by construction), so
+        strain rises monotonically straight through the softening.  Only
+        the stress-drop criterion catches it, and that is already what
+        bounds ``w_point``.
+
+        Nor does the cut cost the thermal-softening term any leverage:
+        ``T*`` p95 is 0.0766 post-peak against 0.0652 in the flow
+        region, and the thermal term explains 1.7-5% of the observed
+        post-peak stress drop.  That rollover is damage / localisation,
+        not adiabatic heating.
 
         Returns
         -------
@@ -224,11 +247,7 @@ class TestData:
             Boolean array aligned on the per-test arrays.
         """
         n = len(self.stress)
-        mask = np.zeros(n, dtype=bool)
-        if self.assessment_end > self.assessment_start:
-            mask[self.assessment_start:self.assessment_end + 1] = True
-        if not mask.any():
-            mask = np.asarray(self.w_point) > 0
+        mask = np.asarray(self.w_point) > 0
         if not mask.any():
             mask = np.ones(n, dtype=bool)
         return mask
