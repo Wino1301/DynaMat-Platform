@@ -114,8 +114,15 @@ notebooks/JC-PINN/_surface_explorer_out/
 notebooks/JC-PINN/_surface_figs/
 notebooks/JC-PINN/_curriculum_figs/
 notebooks/JC-PINN/_param_layer_figs/
-notebooks/JC-PINN/_collocation_figs/
 notebooks/JC-PINN/_collocation_out/
+
+# notebooks/JC-PINN/figures/ is deliberately NOT ignored: exported figures are
+# tracked so they survive a fresh clone and stay versioned with the code that
+# produced them.  collocation_cloud.ipynb writes there (it used to write to
+# _collocation_figs/, now removed).
+# The repo-wide *.csv rule above would otherwise drop the exported campaign
+# table while keeping the images from the same notebook, so re-admit it.
+!notebooks/JC-PINN/figures/*.csv
 
 # Lattice generation notebook outputs (voxel grids, meshes, figures)
 notebooks/lattice/output/
