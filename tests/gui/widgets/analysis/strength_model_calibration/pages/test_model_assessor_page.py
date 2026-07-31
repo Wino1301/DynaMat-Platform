@@ -24,6 +24,9 @@ Validates that:
   one row per test, formats every numeric column to the documented
   precision, defaults missing keys to 0 via ``.get(key, 0)``, and
   re-enables sorting after the insert loop.
+- ``_populate_assessment`` builds metric cells that sort
+  numerically — a plain-text cell would order "9.50" after
+  "12.30".
 - ``_on_compute_metrics`` short-circuits with a warning when no
   training result; short-circuits with a different warning when
   the resolver returns None (ensemble still aggregating); otherwise
@@ -47,6 +50,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QLabel,
     QPushButton,
@@ -209,6 +213,22 @@ class TestPopulateSummary:
 # ============================================================================
 
 class TestPopulateAssessment:
+
+    def test_metric_cells_sort_numerically(self, page):
+        """Wiring guard: metric columns carry a numeric sort key.
+
+        Plain ``QTableWidgetItem`` sorts the formatted text, which
+        puts "9.50" after "12.30".
+        """
+        _seed_assessment_table(page)
+        page._populate_assessment([
+            {"test_id": "T1", "RMSE": 12.3},
+            {"test_id": "T2", "RMSE": 9.5},
+        ])
+        page._assessment_table.sortItems(1, Qt.SortOrder.AscendingOrder)
+        assert [page._assessment_table.item(r, 1).text() for r in range(2)] == [
+            "9.50", "12.30",
+        ]
 
     def test_inserts_one_row_per_test(self, page):
         _seed_assessment_table(page)

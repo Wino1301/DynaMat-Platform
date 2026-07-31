@@ -77,7 +77,9 @@ from PyQt6.QtWidgets import (
 
 from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import plot_residual_overlay_arrays
-from ._metric_table import TABLE_METRICS, format_metric_cell
+from ._metric_table import (
+    TABLE_METRICS, metric_cell_item, metrics_at, tag_row_index,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -103,9 +105,10 @@ class ResidualOverlayPage(BaseWizardPage):
         self._selection_label: QLabel | None = None
         self._plot = None
         self._regen_btn: QPushButton | None = None
-        # Cached per_test list parallel to table rows so the selection
-        # handler can look up the metrics row by index without
-        # re-parsing the table cells.
+        # Cached per_test list in populate order.  Rows point back
+        # into it through the ``METRICS_ROLE`` index stamped on each
+        # column-0 item — *not* through the row number, which stops
+        # matching the moment the table sorts.
         self._per_test_cache: list[dict] = []
 
     # ------------------------------------------------------------------
@@ -227,11 +230,30 @@ class ResidualOverlayPage(BaseWizardPage):
         per_test = assessment.get("per_test", [])
         self._populate_table(per_test)
         if per_test:
-            # Trigger the row-change handler to render the first
-            # test.  setCurrentCell fires currentCellChanged with
-            # (0, 0, -1, -1).
-            self._table.setCurrentCell(0, 0)
+            self._select_row(0)
         self._update_regenerate_enabled()
+
+    def _select_row(self, row: int) -> None:
+        """Highlight ``row`` and render it, in one pass.
+
+        Renders directly instead of leaning on ``setCurrentCell`` to
+        emit ``currentCellChanged``: the view can already have made
+        row 0 current on its own while the populate loop ran, in
+        which case the signal never fires and the landing state
+        would show a selected row with an empty plot.  Signals are
+        blocked over the selection call so the explicit render below
+        is the only one that happens.
+        """
+        metrics = metrics_at(self._table, row, self._per_test_cache)
+        if metrics is None:
+            return
+        blocked = self._table.blockSignals(True)
+        try:
+            self._table.setCurrentCell(row, 0)
+        finally:
+            self._table.blockSignals(blocked)
+        self._update_selection_label(metrics)
+        self._render_overlay(metrics)
 
     # ------------------------------------------------------------------
     # Population
@@ -257,11 +279,20 @@ class ResidualOverlayPage(BaseWizardPage):
     def _populate_table(self, per_test: list[dict]) -> None:
         """Fill the table — cells switch shape based on assessment source.
 
-        Caches the per-test list on ``self._per_test_cache`` parallel
-        to row index for the selection handler.  Sorting is disabled
-        during insert (Qt resorts on every ``insertRow``) and
-        re-enabled afterwards.  CCC highlights run after the rows
-        land; ensemble path uses ``CCC_median`` for the ranking.
+        Caches the per-test list on ``self._per_test_cache`` and
+        stamps each row's cache index onto its Test ID cell via
+        :func:`tag_row_index`, which is what the selection handler
+        resolves against.  Sorting is disabled during insert (Qt
+        resorts on every ``insertRow``) and re-enabled afterwards,
+        then the table is explicitly sorted by Test ID so it lands
+        in the same order as Page 5's table instead of relying on
+        Qt's implicit "sort by the indicator column when sorting is
+        switched on" behaviour.  CCC highlights run before the sort;
+        the tints are item-backed so they travel with their rows.
+        Ensemble path uses ``CCC_median`` for the ranking.  Metric
+        cells are :class:`NumericTableItem`s via
+        :func:`metric_cell_item`, so header sorts on RMSE / CCC /
+        … compare floats rather than the formatted strings.
 
         Page 6 doesn't host a model browser (per UX call — the page's
         value is comparing seeds visually).  ``ensemble_mode`` is True
@@ -273,22 +304,23 @@ class ResidualOverlayPage(BaseWizardPage):
         self._table.setSortingEnabled(False)
         self._table.setRowCount(0)
         ensemble_mode = self.state.is_ensemble()
-        for test_metrics in per_test:
+        for idx, test_metrics in enumerate(per_test):
             row = self._table.rowCount()
             self._table.insertRow(row)
             self._table.setItem(
-                row, 0, QTableWidgetItem(test_metrics.get("test_id", "")),
+                row, 0, tag_row_index(
+                    QTableWidgetItem(test_metrics.get("test_id", "")), idx,
+                ),
             )
             for col_offset, (field, fmt) in enumerate(TABLE_METRICS):
-                cell_text = format_metric_cell(
-                    test_metrics, field, fmt, ensemble_mode,
-                )
                 self._table.setItem(
-                    row, col_offset + 1, QTableWidgetItem(cell_text),
+                    row, col_offset + 1,
+                    metric_cell_item(test_metrics, field, fmt, ensemble_mode),
                 )
         self._apply_ccc_highlights(per_test)
         self._table.resizeColumnsToContents()
         self._table.setSortingEnabled(True)
+        self._table.sortItems(0, Qt.SortOrder.AscendingOrder)
 
     def _apply_ccc_highlights(self, per_test: list[dict]) -> None:
         """Tint top / bottom CCC rows green / red for fast visual scan.
@@ -357,14 +389,16 @@ class ResidualOverlayPage(BaseWizardPage):
         ``currentCellChanged`` fires for both row *and* column moves;
         we ignore column-only moves to avoid re-rendering on header
         clicks or arrow-key navigation within the same row.
+
+        The metrics row is resolved through :func:`metrics_at` (the
+        column-0 user-role index), never through ``current_row`` —
+        the table sorts, so the row number and the cache position
+        are two different things.
         """
         if current_row == previous_row:
             return
-        if current_row < 0:
-            return
-        try:
-            metrics = self._per_test_cache[current_row]
-        except IndexError:
+        metrics = metrics_at(self._table, current_row, self._per_test_cache)
+        if metrics is None:
             return
         self._update_selection_label(metrics)
         self._render_overlay(metrics)

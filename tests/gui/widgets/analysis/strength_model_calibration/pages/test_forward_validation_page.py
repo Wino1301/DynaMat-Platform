@@ -17,21 +17,25 @@ Validates that:
   median; missing ensemble attrs; IndexError on out-of-range.
 - ``_resolve_network`` 4 paths: None; single-run .network direct;
   ensemble seed walk; missing-attrs / IndexError → None.
-- ``_populate_table`` caches per_test parallel to rows, inserts the
-  documented %.2f / %.4f / %.3f cell formats, re-enables sorting.
+- ``_populate_table`` caches per_test in populate order and stamps
+  each row's cache index onto its Test ID cell, inserts the
+  documented %.2f / %.4f / %.3f cell formats, re-enables sorting,
+  and builds metric cells that sort numerically (plain-text cells
+  would order "9.50" after "12.30").
 - ``_find_test`` returns the matching ``TestData`` by id, ``None``
   when dataset absent or id not in tests.
 - ``_update_selection_label`` builds the bullet-separated info
   strip + optional suffix; missing CCC / RMSE dropped; switches the
   stylesheet from placeholder italic-gray to white.
 - ``_on_row_changed`` ignores same-row column moves; disables
-  Compute button on negative row; disables on IndexError underflow;
-  enables Compute when a valid row is selected; hits the cached
-  branch (renders directly from cache + "(cached)" suffix) when
-  the prediction is present.
-- ``_on_compute_clicked`` no-ops when _table is None or row index
-  is out of range; otherwise dispatches to ``_solve_and_render``
-  with the cache-resolved metrics dict.
+  Compute button on negative row; disables when the row doesn't
+  resolve to a cache entry; enables Compute when a valid row is
+  selected; hits the cached branch (renders directly from cache +
+  "(cached)" suffix) when the prediction is present.
+- ``_on_compute_clicked`` no-ops when _table is None or no row
+  resolves; otherwise dispatches to ``_solve_and_render`` with the
+  cache-resolved metrics dict — the *visible* row's test, which
+  holds after a sort (row index alone did not).
 - ``validatePage`` returns True unconditionally.
 - ``_clear_display`` resets table, label, compute button, both
   plots, both caches; defensive against missing widgets.
@@ -44,6 +48,7 @@ from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QLabel,
@@ -52,6 +57,9 @@ from PyQt6.QtWidgets import (
     QTableWidgetItem,
 )
 
+from dynamat.gui.widgets.analysis.strength_model_calibration.pages._metric_table import (
+    tag_row_index,
+)
 from dynamat.gui.widgets.analysis.strength_model_calibration.pages.forward_validation_page import (
     ForwardValidationPage,
 )
@@ -84,6 +92,28 @@ def _make_table(page):
     page._table.setSelectionBehavior(
         QAbstractItemView.SelectionBehavior.SelectRows
     )
+    return page._table
+
+
+def _seed_selectable_rows(page, per_test):
+    """Build a table whose rows resolve back to ``per_test`` on selection.
+
+    Reproduces what ``_populate_table`` stamps: the row → metrics
+    mapping travels in the ``METRICS_ROLE`` user-role index on each
+    column-0 item, *not* in the row number (the table sorts).  Tests
+    driving ``_on_row_changed`` / ``_on_compute_clicked`` must seed
+    rows this way — a bare ``_per_test_cache`` assignment leaves the
+    table unresolvable.
+    """
+    _make_table(page)
+    page._per_test_cache = list(per_test)
+    for idx, metrics in enumerate(per_test):
+        row = page._table.rowCount()
+        page._table.insertRow(row)
+        page._table.setItem(
+            row, 0,
+            tag_row_index(QTableWidgetItem(metrics.get("test_id", "")), idx),
+        )
     return page._table
 
 
@@ -231,6 +261,22 @@ class TestResolveNetwork:
 
 class TestPopulateTable:
 
+    def test_metric_cells_sort_numerically(self, page):
+        """Wiring guard: metric columns carry a numeric sort key.
+
+        Plain ``QTableWidgetItem`` sorts the formatted text, which
+        puts "9.50" after "12.30".
+        """
+        _make_table(page)
+        page._populate_table([
+            {"test_id": "T1", "RMSE": 12.3},
+            {"test_id": "T2", "RMSE": 9.5},
+        ])
+        page._table.sortItems(1, Qt.SortOrder.AscendingOrder)
+        assert [page._table.item(r, 1).text() for r in range(2)] == [
+            "9.50", "12.30",
+        ]
+
     def test_caches_per_test_parallel_to_rows(self, page):
         _make_table(page)
         per_test = [{"test_id": "T1"}, {"test_id": "T2"}]
@@ -329,10 +375,10 @@ class TestOnRowChanged:
         page._on_row_changed(-1, 0, 0, 0)
         assert page._compute_btn.isEnabled() is False
 
-    def test_index_error_disables_compute(self, page):
+    def test_unresolvable_row_disables_compute(self, page):
         page._compute_btn = QPushButton()
         page._compute_btn.setEnabled(True)
-        page._per_test_cache = []
+        _seed_selectable_rows(page, [])
         page._on_row_changed(5, 0, 0, 0)
         assert page._compute_btn.isEnabled() is False
 
@@ -342,7 +388,7 @@ class TestOnRowChanged:
         page._selection_label = QLabel()
         page._sigma_plot = MagicMock()
         page._tstar_plot = MagicMock()
-        page._per_test_cache = [{"test_id": "T1"}]
+        _seed_selectable_rows(page, [{"test_id": "T1"}])
         page._on_row_changed(0, 0, -1, 0)
         assert page._compute_btn.isEnabled() is True
         # Plots cleared + refreshed (the documented uncached branch).
@@ -360,7 +406,7 @@ class TestOnRowChanged:
         page._selection_label = QLabel()
         page._sigma_plot = MagicMock()
         page._tstar_plot = MagicMock()
-        page._per_test_cache = [{"test_id": "T1"}]
+        _seed_selectable_rows(page, [{"test_id": "T1"}])
         page._prediction_cache = {"T1": "cached_pred"}
         fresh_state.dataset = SimpleNamespace(tests=[
             SimpleNamespace(test_id="T1", w_point=np.array([1.0, 1.0])),
@@ -411,10 +457,7 @@ class TestOnComputeClicked:
         assert called == []
 
     def test_dispatches_to_solve_and_render(self, page, monkeypatch):
-        _make_table(page)
-        page._per_test_cache = [{"test_id": "T1"}]
-        page._table.insertRow(0)
-        page._table.setItem(0, 0, QTableWidgetItem("T1"))
+        _seed_selectable_rows(page, [{"test_id": "T1"}])
         page._table.setCurrentCell(0, 0)
         called: list = []
         monkeypatch.setattr(
@@ -422,6 +465,31 @@ class TestOnComputeClicked:
         )
         page._on_compute_clicked()
         assert called == [{"test_id": "T1"}]
+
+    def test_solves_the_visible_row_after_sorting(self, page, monkeypatch):
+        """Regression: Compute must solve the test the user selected.
+
+        Row number and cache position diverge as soon as the table
+        sorts — which it does on populate.  Resolving by row index
+        sent the solver at whichever test sat at that offset in the
+        assessor's output instead of the highlighted one.
+        """
+        _seed_selectable_rows(
+            page,
+            [{"test_id": "T_charlie"}, {"test_id": "T_alpha"},
+             {"test_id": "T_bravo"}],
+        )
+        page._table.setSortingEnabled(True)
+        page._table.sortItems(0, Qt.SortOrder.AscendingOrder)
+        called: list = []
+        monkeypatch.setattr(
+            page, "_solve_and_render", lambda m: called.append(m),
+        )
+        for row in range(page._table.rowCount()):
+            called.clear()
+            page._table.setCurrentCell(row, 0)
+            page._on_compute_clicked()
+            assert called[0]["test_id"] == page._table.item(row, 0).text()
 
 
 # ============================================================================

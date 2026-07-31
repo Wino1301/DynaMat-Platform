@@ -33,10 +33,12 @@ Validates that:
   ``median_seed_index`` is out of range (defensive fallback for
   malformed ensemble results).
 - ``_populate_table`` caches ``per_test`` on ``_per_test_cache``
-  (parallel to table rows so the selection handler can look up the
-  active dict by index), inserts one row per test with the
-  documented numeric formats, and handles missing keys via ``.get
-  (..., 0)`` defaults.
+  (in populate order, with each row's cache index stamped onto its
+  Test ID cell so the selection handler can resolve it after a
+  sort), inserts one row per test with the documented numeric
+  formats, and handles missing keys via ``.get(..., 0)`` defaults.
+- ``_populate_table`` builds metric cells that sort numerically —
+  a plain-text cell would order "9.50" after "12.30".
 - ``_apply_ccc_highlights`` no-ops for cohorts under 2 tests
   (single test → no comparative signal), skips entries with
   ``CCC=None`` or non-coercible CCC values, applies the
@@ -45,10 +47,14 @@ Validates that:
   (very small cohorts).
 - ``_on_row_changed`` ignores column-only moves (when
   ``current_row == previous_row``), ignores negative rows (no
-  selection), and swallows IndexError when the cache is shorter
-  than expected.
+  selection), and ignores rows that don't resolve to a cache entry
+  (row past the end of the table, or an untagged row).
 - ``_on_row_changed`` triggers both ``_update_selection_label`` and
-  ``_render_overlay`` with the cache-resolved metrics dict.
+  ``_render_overlay`` with the cache-resolved metrics dict, and
+  keeps resolving to the *visible* row's test after the table is
+  sorted — the regression this page's row-index lookup used to
+  have, where the plot showed a different test than the one
+  highlighted.
 - ``_update_selection_label`` builds the bullet-separated info
   strip with only the non-None headline metrics (CCC / RMSE /
   Adequacy), and switches the stylesheet from the placeholder
@@ -86,6 +92,9 @@ from PyQt6.QtWidgets import (
 
 from dynamat.gui.widgets.analysis.strength_model_calibration.pages import (
     residual_overlay_page as page_mod,
+)
+from dynamat.gui.widgets.analysis.strength_model_calibration.pages._metric_table import (
+    tag_row_index,
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.pages.residual_overlay_page import (
     ResidualOverlayPage,
@@ -141,6 +150,27 @@ def _seed_table_with_test_ids(page, test_ids):
         # an item for the tint to apply uniformly across the row.
         for col in range(1, 7):
             page._table.setItem(row, col, QTableWidgetItem("0"))
+    return page._table
+
+
+def _seed_selectable_rows(page, per_test):
+    """Build a table whose rows resolve back to ``per_test`` on selection.
+
+    Reproduces what ``_populate_table`` stamps: the row → metrics
+    mapping travels in the ``METRICS_ROLE`` user-role index on each
+    column-0 item, *not* in the row number.  Tests that drive
+    ``_on_row_changed`` must seed rows this way — a bare
+    ``_per_test_cache`` assignment is no longer a resolvable table.
+    """
+    _make_table(page)
+    page._per_test_cache = list(per_test)
+    for idx, metrics in enumerate(per_test):
+        row = page._table.rowCount()
+        page._table.insertRow(row)
+        page._table.setItem(
+            row, 0,
+            tag_row_index(QTableWidgetItem(metrics.get("test_id", "")), idx),
+        )
     return page._table
 
 
@@ -219,6 +249,22 @@ class TestResolveAssessment:
 # ============================================================================
 
 class TestPopulateTable:
+
+    def test_metric_cells_sort_numerically(self, page):
+        """Wiring guard: metric columns carry a numeric sort key.
+
+        Plain ``QTableWidgetItem`` sorts the formatted text, which
+        puts "9.50" after "12.30".
+        """
+        _make_table(page)
+        page._populate_table([
+            {"test_id": "T1", "RMSE": 12.3},
+            {"test_id": "T2", "RMSE": 9.5},
+        ])
+        page._table.sortItems(1, Qt.SortOrder.AscendingOrder)
+        assert [page._table.item(r, 1).text() for r in range(2)] == [
+            "9.50", "12.30",
+        ]
 
     def test_caches_per_test_parallel_to_rows(self, page):
         _make_table(page)
@@ -403,16 +449,30 @@ class TestOnRowChanged:
         page._on_row_changed(-1, 0, 0, 0)
         assert called == []
 
-    def test_swallows_index_error(self, page, monkeypatch):
-        # If the cache is shorter than the table (shouldn't happen,
-        # but defensive), the IndexError from the cache lookup is
-        # swallowed.
+    def test_unresolvable_row_is_ignored(self, page, monkeypatch):
+        # Row past the end of the table (stale selection against a
+        # freshly repopulated table) resolves to no metrics.
         called: list = []
         monkeypatch.setattr(
             page, "_render_overlay", lambda m: called.append(m),
         )
-        page._per_test_cache = []  # empty
-        page._on_row_changed(5, 0, 0, 0)  # row 5 but cache empty
+        _seed_selectable_rows(page, [])
+        page._on_row_changed(5, 0, 0, 0)
+        assert called == []
+
+    def test_untagged_row_is_ignored(self, page, monkeypatch):
+        # A row inserted without the METRICS_ROLE stamp carries no
+        # cache pointer — better to render nothing than to guess by
+        # row number and plot the wrong test.
+        called: list = []
+        monkeypatch.setattr(
+            page, "_render_overlay", lambda m: called.append(m),
+        )
+        _make_table(page)
+        page._per_test_cache = [{"test_id": "T0"}]
+        page._table.insertRow(0)
+        page._table.setItem(0, 0, QTableWidgetItem("T0"))
+        page._on_row_changed(0, 0, -1, 0)
         assert called == []
 
     def test_dispatches_label_and_render(self, page, monkeypatch):
@@ -425,13 +485,107 @@ class TestOnRowChanged:
         monkeypatch.setattr(
             page, "_render_overlay", lambda m: render_calls.append(m),
         )
-        page._per_test_cache = [
-            {"test_id": "T0"}, {"test_id": "T1", "CCC": 0.9},
-        ]
+        _seed_selectable_rows(
+            page, [{"test_id": "T0"}, {"test_id": "T1", "CCC": 0.9}],
+        )
         page._on_row_changed(1, 0, 0, 0)
         # Both branches dispatch with the same cached dict.
         assert label_calls == [{"test_id": "T1", "CCC": 0.9}]
         assert render_calls == [{"test_id": "T1", "CCC": 0.9}]
+
+    def test_selection_follows_the_visible_row_after_sorting(
+        self, page, monkeypatch,
+    ):
+        """Regression: the plotted test must be the highlighted test.
+
+        The table sorts, so row N and cache position N are different
+        things.  Before the ``METRICS_ROLE`` lookup landed, the page
+        indexed the cache by row number and rendered whichever test
+        happened to sit at that position in the assessor's output —
+        including on landing, where ``setSortingEnabled(True)`` had
+        already re-sorted the rows out from under the auto-selection
+        of row 0.
+        """
+        render_calls: list = []
+        monkeypatch.setattr(
+            page, "_update_selection_label", lambda m: None,
+        )
+        monkeypatch.setattr(
+            page, "_render_overlay", lambda m: render_calls.append(m),
+        )
+        # Cache order (assessor order) is deliberately not sorted.
+        _seed_selectable_rows(
+            page,
+            [{"test_id": "T_charlie"}, {"test_id": "T_alpha"},
+             {"test_id": "T_bravo"}],
+        )
+        page._table.setSortingEnabled(True)
+        page._table.sortItems(0, Qt.SortOrder.AscendingOrder)
+
+        for row in range(page._table.rowCount()):
+            render_calls.clear()
+            page._on_row_changed(row, 0, -1, 0)
+            assert render_calls[0]["test_id"] == page._table.item(row, 0).text()
+
+
+# ============================================================================
+# _on_page_ready — landing state
+# ============================================================================
+
+class TestOnPageReadyLandingState:
+    """The page auto-selects row 0 on arrival; the plot must agree.
+
+    This is the user-visible bug the ``METRICS_ROLE`` lookup fixes:
+    ``_populate_table`` re-sorts the rows when it re-enables sorting,
+    so the row the page highlights on landing is not the first entry
+    of the assessor's ``per_test`` list.
+    """
+
+    @pytest.fixture
+    def ready_page(self, page, fresh_state, monkeypatch):
+        _make_table(page)
+        page._selection_label = QLabel()
+        monkeypatch.setattr(page, "_update_regenerate_enabled", lambda: None)
+        monkeypatch.setattr(fresh_state, "has_training_result", lambda: True)
+        monkeypatch.setattr(fresh_state, "is_ensemble", lambda: False)
+        # Assessor order deliberately starts on the *middle* test ID:
+        # row 0 then differs from cache[0] whichever direction the
+        # table ends up sorted, so the guard can't pass by luck.
+        monkeypatch.setattr(
+            page, "_resolve_assessment",
+            lambda: {"per_test": [
+                {"test_id": "T_bravo"}, {"test_id": "T_charlie"},
+                {"test_id": "T_alpha"},
+            ]},
+        )
+        return page
+
+    def test_rendered_test_matches_the_highlighted_row(
+        self, ready_page, monkeypatch,
+    ):
+        rendered: list = []
+        monkeypatch.setattr(
+            ready_page, "_render_overlay", lambda m: rendered.append(m),
+        )
+        ready_page._on_page_ready()
+        row = ready_page._table.currentRow()
+        assert row == 0
+        assert rendered[0]["test_id"] == ready_page._table.item(row, 0).text()
+
+    def test_renders_exactly_once(self, ready_page, monkeypatch):
+        """``_select_row`` blocks signals so the explicit render is the only one."""
+        rendered: list = []
+        monkeypatch.setattr(
+            ready_page, "_render_overlay", lambda m: rendered.append(m),
+        )
+        ready_page._on_page_ready()
+        assert len(rendered) == 1
+
+    def test_label_matches_the_highlighted_row(self, ready_page, monkeypatch):
+        monkeypatch.setattr(ready_page, "_render_overlay", lambda m: None)
+        ready_page._on_page_ready()
+        expected = ready_page._table.item(ready_page._table.currentRow(), 0)
+        assert expected.text() in ready_page._selection_label.text()
 
 
 # ============================================================================

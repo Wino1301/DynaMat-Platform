@@ -66,7 +66,7 @@ from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import TraceSpec
 from ..state.calibration_state import SELECTED_MODEL_ENSEMBLE
 from ..widgets.model_browser_widget import ModelBrowserWidget
-from ._metric_table import TABLE_METRICS, format_metric_cell
+from ._metric_table import TABLE_METRICS, central_value, metric_cell_item
 
 logger = logging.getLogger(__name__)
 
@@ -330,9 +330,16 @@ class ModelAssessorPage(BaseWizardPage):
         Cell schema + format spec come from :data:`TABLE_METRICS`
         in :mod:`._metric_table` (shared with Pages 6 / 11).
         Ensemble-row selections render ``"<median> ± <iqr>"`` per
-        numeric cell via :func:`format_metric_cell`; single-seed /
-        per-seed rows render bare values.  Sorting is toggled around
-        the insert loop to dodge Qt's only-1-row-survives bug.
+        numeric cell via :func:`metric_cell_item`; single-seed /
+        per-seed rows render bare values.  That helper also attaches
+        the numeric sort key, so header sorts on RMSE / CCC / …
+        compare floats instead of the formatted strings.  Sorting is
+        toggled around the insert loop to dodge Qt's
+        only-1-row-survives bug.
+
+        This table is a read-only data view — no row selection
+        drives anything — so it needs no ``METRICS_ROLE`` row
+        tagging, unlike the same table on Pages 6 / 11.
         """
         self._assessment_table.setSortingEnabled(False)
         self._assessment_table.setRowCount(0)
@@ -344,31 +351,12 @@ class ModelAssessorPage(BaseWizardPage):
                 row, 0, QTableWidgetItem(test_metrics.get("test_id", "")),
             )
             for col_offset, (field, fmt) in enumerate(TABLE_METRICS):
-                cell_text = format_metric_cell(
-                    test_metrics, field, fmt, ensemble_mode,
-                )
                 self._assessment_table.setItem(
-                    row, col_offset + 1, QTableWidgetItem(cell_text),
+                    row, col_offset + 1,
+                    metric_cell_item(test_metrics, field, fmt, ensemble_mode),
                 )
         self._assessment_table.resizeColumnsToContents()
         self._assessment_table.setSortingEnabled(True)
-
-    @staticmethod
-    def _row_central_value(row: dict, field: str) -> float | None:
-        """Pick the right central value for a per-test field.
-
-        Ensemble rows expose ``{field}_median``; per-seed / single-seed
-        rows expose the bare ``field``.  Single accessor keeps the
-        three plotting methods agnostic of the underlying schema.
-        """
-        if f"{field}_median" in row:
-            v = row.get(f"{field}_median")
-        else:
-            v = row.get(field)
-        try:
-            return float(v) if v is not None else None
-        except (TypeError, ValueError):
-            return None
 
     # ------------------------------------------------------------------
     # Plots
@@ -408,7 +396,7 @@ class ModelAssessorPage(BaseWizardPage):
                 float(t.get("strain_rate_mean", 0.0)) for t in per_test
             ])
             rmses = np.asarray([
-                v if (v := self._row_central_value(t, "RMSE")) is not None else 0.0
+                v if (v := central_value(t, "RMSE")) is not None else 0.0
                 for t in per_test
             ])
             median_rmse = float(np.median(rmses))
@@ -463,7 +451,7 @@ class ModelAssessorPage(BaseWizardPage):
                 float(t.get("strain_rate_mean", 0.0)) for t in per_test
             ])
             cccs = np.asarray([
-                v if (v := self._row_central_value(t, "CCC")) is not None else 0.0
+                v if (v := central_value(t, "CCC")) is not None else 0.0
                 for t in per_test
             ])
 
@@ -516,7 +504,7 @@ class ModelAssessorPage(BaseWizardPage):
 
         try:
             values = np.asarray([
-                v if (v := self._row_central_value(t, "adequacy_ratio")) is not None else 0.0
+                v if (v := central_value(t, "adequacy_ratio")) is not None else 0.0
                 for t in per_test
             ])
             if len(values) == 0:

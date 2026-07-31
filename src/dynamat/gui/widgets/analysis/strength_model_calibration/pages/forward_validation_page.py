@@ -58,7 +58,9 @@ from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import TraceSpec
 from ..state.calibration_state import SELECTED_MODEL_ENSEMBLE
 from ..widgets.model_browser_widget import ModelBrowserWidget
-from ._metric_table import TABLE_METRICS, format_metric_cell
+from ._metric_table import (
+    TABLE_METRICS, metric_cell_item, metrics_at, tag_row_index,
+)
 
 # Per-test forward-solver dense-output grid size.  Hardcoded
 # constant — the per-test forward solve is a plot-only consumer
@@ -350,31 +352,39 @@ class ForwardValidationPage(BaseWizardPage):
     def _populate_table(self, per_test: list[dict]) -> None:
         """Fill the table — cells switch shape based on assessment source.
 
-        Caches the per-test list parallel to the rows.  Ensemble +
-        Ensemble-row selection formats each cell as
-        ``"<median> ± <iqr>"``; single-seed / per-seed rows use
-        bare values.  Cell schema + format dispatch live in
-        :mod:`._metric_table` (shared with Pages 5 / 6).
+        Caches the per-test list in populate order and stamps each
+        row's cache index onto its Test ID cell via
+        :func:`tag_row_index` — the table sorts, so row number is
+        not a usable cache key.  Ensemble + Ensemble-row selection
+        formats each cell as ``"<median> ± <iqr>"``; single-seed /
+        per-seed rows use bare values.  Cell schema + format
+        dispatch live in :mod:`._metric_table` (shared with Pages
+        5 / 6), which also attaches the numeric sort key so header
+        sorts compare floats and not the formatted strings.
         """
         self._per_test_cache = list(per_test)
         self._table.setSortingEnabled(False)
         self._table.setRowCount(0)
         ensemble_mode = self.state.is_ensemble_row_selected()
-        for test_metrics in per_test:
+        for idx, test_metrics in enumerate(per_test):
             row = self._table.rowCount()
             self._table.insertRow(row)
             self._table.setItem(
-                row, 0, QTableWidgetItem(test_metrics.get("test_id", "")),
+                row, 0, tag_row_index(
+                    QTableWidgetItem(test_metrics.get("test_id", "")), idx,
+                ),
             )
             for col_offset, (field, fmt) in enumerate(TABLE_METRICS):
                 self._table.setItem(
                     row, col_offset + 1,
-                    QTableWidgetItem(format_metric_cell(
-                        test_metrics, field, fmt, ensemble_mode,
-                    )),
+                    metric_cell_item(test_metrics, field, fmt, ensemble_mode),
                 )
         self._table.resizeColumnsToContents()
         self._table.setSortingEnabled(True)
+        # Explicit, so the landing order is a stated choice (and
+        # matches Pages 5 / 6) rather than Qt's implicit sort by the
+        # indicator column when sorting flips on.
+        self._table.sortItems(0, Qt.SortOrder.AscendingOrder)
 
     # ------------------------------------------------------------------
     # Selection → solve + render
@@ -399,16 +409,15 @@ class ForwardValidationPage(BaseWizardPage):
         - Cached test → render immediately from cache + label as
           "(cached)".
         - Uncached test → clear plots, prompt to click Compute.
+
+        The metrics row comes from :func:`metrics_at`, not from
+        ``current_row`` — the table sorts, so the row number is not
+        the cache position.
         """
         if current_row == previous_row:
             return
-        if current_row < 0:
-            if self._compute_btn is not None:
-                self._compute_btn.setEnabled(False)
-            return
-        try:
-            metrics = self._per_test_cache[current_row]
-        except IndexError:
+        metrics = metrics_at(self._table, current_row, self._per_test_cache)
+        if metrics is None:
             if self._compute_btn is not None:
                 self._compute_btn.setEnabled(False)
             return
@@ -451,10 +460,11 @@ class ForwardValidationPage(BaseWizardPage):
         """
         if self._table is None:
             return
-        row = self._table.currentRow()
-        if row < 0 or row >= len(self._per_test_cache):
+        metrics = metrics_at(
+            self._table, self._table.currentRow(), self._per_test_cache,
+        )
+        if metrics is None:
             return
-        metrics = self._per_test_cache[row]
         self._solve_and_render(metrics)
 
     def _solve_and_render(self, metrics: dict) -> None:

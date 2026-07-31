@@ -17,7 +17,7 @@ Validates that:
 - The Type column renders "Single" for is_ensemble=False and
   "Ensemble" for is_ensemble=True.
 - Sorting the Seeds column orders rows numerically, not lexically (3
-  sorts before 10 - the documented _NumericTableItem.__lt__ contract).
+  sorts before 10 - the documented NumericTableItem.__lt__ contract).
 - The run_selected signal fires with the correct
   CalibrationRunSummary payload when a row is selected.
 - Empty result lists swap the table out for the

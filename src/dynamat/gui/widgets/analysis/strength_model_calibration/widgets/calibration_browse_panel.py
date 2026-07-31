@@ -32,6 +32,10 @@ Related Modules
 - :mod:`dynamat.gui.widgets.forms.individual_manager` - precedent for
   ``QPlainTextEdit`` monospaced TTL preview (no QSyntaxHighlighter is
   used in the project today; this widget follows the same shape).
+- :mod:`dynamat.gui.widgets.analysis.strength_model_calibration._table_items`
+  - home of ``NumericTableItem``, this module's numeric-sort cell.
+  It lived here privately until the per-test metric tables on Pages
+  5 / 6 / 11 needed the same behaviour.
 - :mod:`dynamat.gui.widgets.plotting.matplotlib_plot_widget` - full
   ``FigureCanvasQTAgg``-backed plot widget.  This module embeds a
   small ``FigureCanvasQTAgg`` directly because a 3x2-inch
@@ -65,6 +69,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from .._table_items import NumericTableItem
 
 logger = logging.getLogger(__name__)
 
@@ -171,35 +177,6 @@ class CalibrationRunSummary:
     card_uri: str = ""
     activity_uri: str = ""
     log_csv_path: Path | None = None
-
-
-class _NumericTableItem(QTableWidgetItem):
-    """Table cell that sorts by an attached numeric key.
-
-    Qt default ``QTableWidgetItem`` sorts lexically - ``"10"``
-    sorts before ``"3"`` because ``"1" < "3"``.  Overriding
-    ``__lt__`` to compare a stored ``_sort_key`` float restores
-    numeric ordering for the Seeds / JC-param / CCC / Tests columns.
-    Cells with ``None`` keys sort to the end in ascending order
-    (matches the em-dash placeholder semantics).
-    """
-
-    def __init__(self, text: str, sort_key: float | None):
-        super().__init__(text)
-        self._sort_key: float | None = sort_key
-
-    def __lt__(self, other: object) -> bool:  # type: ignore[override]
-        if isinstance(other, _NumericTableItem):
-            mine = self._sort_key
-            theirs = other._sort_key
-            if mine is None and theirs is None:
-                return False
-            if mine is None:
-                return False  # None sinks to bottom on ascending sort
-            if theirs is None:
-                return True
-            return mine < theirs
-        return super().__lt__(other)
 
 
 class _LogThumbnail(QWidget):
@@ -579,7 +556,7 @@ class CalibrationBrowsePanel(QWidget):
     ) -> list[QTableWidgetItem]:
         """Build the 13 column items for one summary.
 
-        Numeric columns use :class:`_NumericTableItem` so header
+        Numeric columns use :class:`NumericTableItem` so header
         sorts compare floats instead of strings.  ``None`` /
         missing-key values render as em-dash and sort to the end.
         """
@@ -601,14 +578,14 @@ class CalibrationBrowsePanel(QWidget):
             QTableWidgetItem(summary.run_name),
             QTableWidgetItem(summary.method),
             QTableWidgetItem(type_label),
-            _NumericTableItem(str(summary.n_seeds), float(summary.n_seeds)),
+            NumericTableItem(str(summary.n_seeds), float(summary.n_seeds)),
             self._jc_item(jc.get("A")),
             self._jc_item(jc.get("B")),
             self._jc_item(jc.get("n")),
             self._jc_item(jc.get("C")),
             self._jc_item(jc.get("m")),
-            _NumericTableItem(ccc_text, summary.mean_ccc),
-            _NumericTableItem(str(summary.n_tests), float(summary.n_tests)),
+            NumericTableItem(ccc_text, summary.mean_ccc),
+            NumericTableItem(str(summary.n_tests), float(summary.n_tests)),
             QTableWidgetItem(active_glyph),
             QTableWidgetItem(ts_display),
         ]
@@ -617,18 +594,18 @@ class CalibrationBrowsePanel(QWidget):
         return items
 
     @staticmethod
-    def _jc_item(value: float | None) -> _NumericTableItem:
+    def _jc_item(value: float | None) -> NumericTableItem:
         """Format a JC parameter cell - em-dash when missing.
 
         Three decimal places matches the user-facing precision used
         on Page 4 (Evaluation) for the same five parameters.
         """
         if value is None:
-            return _NumericTableItem("—", None)
+            return NumericTableItem("—", None)
         try:
-            return _NumericTableItem(f"{float(value):.3f}", float(value))
+            return NumericTableItem(f"{float(value):.3f}", float(value))
         except (TypeError, ValueError):
-            return _NumericTableItem(str(value), None)
+            return NumericTableItem(str(value), None)
 
     # ------------------------------------------------------------------
     # Selection / detail population
