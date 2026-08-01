@@ -188,7 +188,10 @@ class SeparableNetwork(nn.Module):
     _input_min, _input_range : torch.Tensor or None
         Normalization buffers; set by :meth:`set_normalization` from
         the data bounding box.  Forward passes raise if these are
-        not set.
+        not set.  Read them back through :meth:`get_normalization`
+        rather than touching the buffers — the rate axis is stored
+        in ``ln`` space, so the raw values are not the box that was
+        passed in.
 
     Notes
     -----
@@ -263,6 +266,54 @@ class SeparableNetwork(nn.Module):
                                              Tstar_range, device)
         self.register_buffer("_input_min", mins)
         self.register_buffer("_input_range", ranges)
+
+    def get_normalization(
+        self,
+    ) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float]]:
+        """Return the ``(ε, ε̇, T*)`` box this network normalizes over.
+
+        Inverse of :meth:`set_normalization`, in the same units it
+        accepts — the rate axis is stored in ``ln`` space internally
+        and is exponentiated back to per-second here.
+
+        What comes back is the *effective* box after
+        :func:`_compute_norm_buffers` applied its clamps, not
+        necessarily the tuple originally passed in: a rate lower
+        bound below ``1.0`` reads back as ``1.0``, and a degenerate
+        (zero-width) axis reads back with its ``1e-8`` floor.  For a
+        network restored by
+        :func:`~dynamat.models.calibration.pinn.forward.checkpoint.load_constitutive_model`
+        this is the training domain recovered from the checkpoint —
+        evaluating outside it extrapolates the branches beyond the
+        range their inputs were scaled against.
+
+        Returns
+        -------
+        tuple of tuple of float
+            ``(eps_range, edot_range, Tstar_range)``, each a
+            ``(min, max)`` pair.
+
+        Raises
+        ------
+        RuntimeError
+            If :meth:`set_normalization` has not been called.
+
+        See Also
+        --------
+        set_normalization : Stores the box.
+        """
+        if self._input_min is None:
+            raise RuntimeError(
+                "SeparableNetwork.set_normalization() must be called before "
+                "get_normalization(). Input ranges are not set."
+            )
+        lo = self._input_min.detach().cpu()
+        hi = lo + self._input_range.detach().cpu()
+        return (
+            (float(lo[0]), float(hi[0])),
+            (math.exp(float(lo[1])), math.exp(float(hi[1]))),
+            (float(lo[2]), float(hi[2])),
+        )
 
     def forward(self, eps, edot, Tstar) -> torch.Tensor:
         """Forward pass: ``(ε, ε̇, T*) → σ̂``.
