@@ -1,0 +1,16 @@
+[Unit]
+Description=Nightly DynaMat Gitea hub backup
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+# If the machine was off/asleep at 02:00, run as soon as it is back — the
+# Windows hub relied on the same catch-up behaviour after a missed 02:00.
+Persistent=true
+# Wake the machine from suspend to run (the Windows task needed WakeToRun for
+# exactly this). Harmless on a box that never sleeps.
+WakeSystem=true
+# Spread load / avoid an exact-second thundering herd.
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

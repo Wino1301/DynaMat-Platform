@@ -1,0 +1,5 @@
+# Everything here is consumed by Linux: bash scripts, systemd units, and an
+# app.ini parsed by Gitea. A stray CR breaks all three — a systemd `ExecStart`
+# path with a trailing \r fails as "No such file or directory". Keep LF even in
+# a Windows working copy, so hand-copying these files to the hub works too.
+* text eol=lf

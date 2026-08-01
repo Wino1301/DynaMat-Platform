@@ -46,6 +46,11 @@ Substitute from there when running the commands. Adjust if the hub moves.
 
 ## Hub network — lower the MTU for VPN clients ⚠️ one-time hub config
 
+> **Linux hub:** the commands below are for the original **Windows** hub. On the
+> Linux hub the same fix is applied via `nmcli`/`netplan` — see Phase 1 of
+> [`LINUX-HUB-MIGRATION.md`](LINUX-HUB-MIGRATION.md). The *reason* (below) is
+> identical and worth reading either way.
+
 Set the **hub's** campus-facing adapter MTU to **1300** (persistent). This is a
 one-time server-side change that every client benefits from; **no client or
 per-user configuration is needed**, and there is nothing to ship in the code

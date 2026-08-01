@@ -10,6 +10,11 @@ landing on a freshly-cloned code checkout on a new machine, read this first.
 > **gitignored** (it never enters the repo). Get that file from the hub admin
 > and substitute its values when running the commands below.
 
+> **Setting up the hub itself?** This file is the *client* side. To provision
+> the server on the permanent Linux machine — static IP, Gitea install, TLS,
+> backups, and the cutover from the old Windows hub — follow
+> [`LINUX-HUB-MIGRATION.md`](LINUX-HUB-MIGRATION.md).
+
 ## Mental model: two repositories
 
 | Repo | Lives where | Holds | Synced via |
@@ -140,7 +145,14 @@ human reconciliation. See `src/dynamat/sync/README.md`.
 > sticks despite the hub being reachable (it pings, the web UI loads), this is a
 > **hub-side** fix, not a client one — the hub needs its adapter MTU lowered to
 > 1300 so its packets fit the VPN tunnel. See the "Hub network" section in
-> `tools/gitea/PERSONAL-MACHINE-PUSH.md`. No per-client configuration is needed.
+> `tools/gitea/PERSONAL-MACHINE-PUSH.md` (Windows hub) or Phase 1 of
+> `tools/gitea/LINUX-HUB-MIGRATION.md` (Linux hub). No per-client configuration
+> is needed.
+>
+> **Hub unreachable entirely** (times out, does not even handshake)? Check what
+> the hostname resolves to before assuming the service is down — the hub has
+> twice been healthy while a DHCP lease moved it to an address clients could not
+> route to. The Linux hub is on a static IP specifically to end this.
 
 ## Not yet built (do not assume these exist)
 
