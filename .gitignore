@@ -125,6 +125,14 @@ notebooks/JC-PINN/_collocation_out/
 # table while keeping the images from the same notebook, so re-admit it.
 !notebooks/JC-PINN/figures/*.csv
 
+# ...but not the "-manual" exports.  dataset_preparation runs with
+# CONFIG_SOURCE = "manual" by default, and that path builds its dataset from the
+# hand-edited MANUAL_* dicts (methods, batches, metric + assessment gates).  Its
+# output is therefore a snapshot of whatever someone last typed into those dicts,
+# which is why it carries a distinct suffix in the first place -- exploring must
+# never overwrite the canonical run-sourced exports.  Keep the exploration local.
+notebooks/JC-PINN/figures/*-manual.*
+
 # Lattice generation notebook outputs (voxel grids, meshes, figures)
 notebooks/lattice/output/
 
