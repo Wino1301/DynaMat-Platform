@@ -64,7 +64,14 @@ from PyQt6.QtWidgets import (
 )
 
 from .quantity_value_widget import QuantityValueWidget
-from ...dependencies.widget_values import set_widget_enabled
+# ``dependencies.widget_values`` is imported inside ``_lock_one_widget``
+# rather than here: it imports BoundsQuantityValueWidget from this very
+# package, so a module-level import closes a cycle
+# (dependencies.widget_values -> widgets.base -> base_wizard_page ->
+# dependencies.widget_values).  The eager facade in ``dynamat.gui``
+# used to mask it by loading widgets before dependencies; now that the
+# facade is lazy, importing ``dynamat.gui.dependencies`` first would
+# hit the half-initialised module.
 
 from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF
@@ -484,6 +491,10 @@ class BaseWizardPage(QWizardPage):
             The widget to inspect.  No-op when the widget's type
             isn't in the dispatch table.
         """
+        # Deferred to call time to break a module-level import cycle —
+        # see the note beside the imports at the top of this module.
+        from ...dependencies.widget_values import set_widget_enabled
+
         if isinstance(widget, QuantityValueWidget):
             self._snapshot_read_only(widget)
             widget.setReadOnly(True)

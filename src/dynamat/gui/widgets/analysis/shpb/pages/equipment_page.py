@@ -49,8 +49,10 @@ Related Modules
   the per-class form builder
 """
 
+from __future__ import annotations
+
 import logging
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from PyQt6.QtWidgets import QVBoxLayout, QLabel, QWidget, QComboBox, QLineEdit
 from rdflib import Graph, Namespace, URIRef
@@ -64,8 +66,17 @@ from ......mechanical.shpb.core.pulse_characteristics import PulseCharacteristic
 from ......mechanical.shpb.io.specimen_loader import SpecimenLoader
 from ......config import config
 from .....builders.customizable_form_builder import CustomizableFormBuilder
-from .....dependencies import DependencyManager
 from ..constants import DYN_NS
+
+if TYPE_CHECKING:
+    # Type-only: importing ``dependencies`` at module scope closes a cycle.
+    # ``dependencies.widget_values`` imports the base widgets, which pulls
+    # this whole widgets tree, which lands back here before
+    # ``dependencies/__init__`` has bound DependencyManager.  The eager
+    # facade in ``dynamat.gui`` used to mask it by loading widgets first;
+    # with that facade now lazy, the runtime import is deferred to
+    # :meth:`_load_form` instead.
+    from .....dependencies import DependencyManager
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +150,9 @@ class EquipmentPage(BaseSHPBPage):
                 # Setup dependency manager for constraints
                 # (unit conversion is now handled inside
                 # ontology_manager.domain_queries — no qudt_manager kwarg needed)
+                # Deferred import: see the TYPE_CHECKING note at the top.
+                from .....dependencies import DependencyManager
+
                 self.dependency_manager = DependencyManager(self.ontology_manager)
                 self.dependency_manager.setup_dependencies(
                     self.form_widget,

@@ -69,16 +69,48 @@ Notes
   trip downstream numeric shapes.
 """
 
-from .instance_writer import InstanceWriter
-from .individual_writer import IndividualWriter
-from .geometry_design_writer import GeometryDesignWriter
-from .model_writer import (
-    FEAModelWriter,
-    GenerationResult,
-    ManufacturingModelWriter,
-)
-from . import rdf_core
-from . import lattice_writer_helpers
+from __future__ import annotations
+
+import importlib
+from typing import Any
+
+#: Re-exported symbol -> the submodule that defines it.  Materialised
+#: lazily (:pep:`562`) because the writers reach into
+#: :mod:`dynamat.gui.core` for :class:`SHACLValidator`, which pulls
+#: ``widget_factory`` and therefore PyQt6.  ``rdf_core`` itself is
+#: pure rdflib, and headless consumers
+#: (:mod:`dynamat.models.calibration.io.ttl_writer`,
+#: :mod:`dynamat.mechanical.shpb.io.results_graph_builder`,
+#: :mod:`dynamat.ontology.query.reference_check`) import only that —
+#: an eager facade here made them pay for the whole writer stack.
+_SYMBOL_MODULES = {
+    "InstanceWriter": ".instance_writer",
+    "IndividualWriter": ".individual_writer",
+    "GeometryDesignWriter": ".geometry_design_writer",
+    "ManufacturingModelWriter": ".model_writer",
+    "FEAModelWriter": ".model_writer",
+    "GenerationResult": ".model_writer",
+}
+
+_SUBMODULES = frozenset({"rdf_core", "lattice_writer_helpers"})
+
+
+def __getattr__(name: str) -> Any:
+    """Materialise a writer or submodule on first access."""
+    if name in _SYMBOL_MODULES:
+        value = getattr(importlib.import_module(_SYMBOL_MODULES[name], __name__), name)
+        globals()[name] = value
+        return value
+    if name in _SUBMODULES:
+        module = importlib.import_module(f".{name}", __name__)
+        globals()[name] = module
+        return module
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(__all__)
+
 
 __all__ = [
     'InstanceWriter',

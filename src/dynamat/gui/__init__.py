@@ -10,6 +10,22 @@ subpackages (``core``, ``builders``, ``dependencies``, ``widgets``)
 that drive the ontology-to-form pipeline; ``app.py`` and
 ``main_window.py`` host the chrome that wires them together.
 
+Every re-export is materialised **lazily** through :pep:`562`
+``__getattr__``.  Importing this package costs nothing on its own —
+PyQt6 and the plotting widgets load on first attribute access, not at
+import time.  That matters because Python executes a package's
+``__init__`` before any of its submodules: an eager facade here meant
+``from dynamat.gui.parsers.rdf_core import create_quantity_value`` — a
+pure-rdflib helper with no Qt anywhere in its own import graph — pulled
+in the entire desktop application, ~3 s and 140+ modules, and flipped
+matplotlib's backend to ``QtAgg`` as a side effect of
+:mod:`dynamat.gui.widgets.plotting.matplotlib_plot_widget`.  Headless
+consumers (:mod:`dynamat.models.calibration.io.ttl_writer`,
+:mod:`dynamat.mechanical.shpb.io.results_graph_builder`,
+:mod:`dynamat.ontology.query.reference_check`) and the JC-PINN
+notebooks paid that cost for a facade they never touch.  Mirrors the
+lazy pattern in :mod:`dynamat.models.calibration.pinn`.
+
 Related Modules
 ---------------
 - :mod:`dynamat.gui.core` — widget factory, form manager, data handler,
@@ -20,23 +36,102 @@ Related Modules
   calculation engine, generation engine
 - :mod:`dynamat.gui.widgets` — base primitives, plotting, forms,
   analysis-pathway wizards
+- :mod:`dynamat.gui.parsers` — RDF writers; Qt-free, and the main
+  reason this facade is lazy
+
+Notes
+-----
+``__getattr__`` runs :func:`_bootstrap` before resolving anything, so
+the subpackages always load in the one order known to work (see
+``_EAGER_ORDER``).  Accessing any single symbol therefore materialises
+the whole GUI, exactly as the previous eager facade did — the win is
+that non-GUI importers never trigger it at all.
 """
+
+from __future__ import annotations
+
+import importlib
+from typing import Any
 
 # Order matters: .app -> .main_window pulls in the widgets package
 # (via .widgets.analysis.shpb) before .dependencies tries to import
 # QuantityValueWidget from a half-loaded widgets package. Keep this
 # ordering when adding new top-level imports.
-from .app import DynaMatApp
-from .main_window import MainWindow
-from .builders import LayoutManager, LayoutStyle, OntologyFormBuilder
-from .core import FormDataHandler, FormField, FormManager, WidgetFactory
-from .dependencies import CalculationEngine, DependencyManager
-from .widgets import (
-    QuantityValueWidget,
-    SpecimenFormWidget,
+_EAGER_ORDER = (
+    ".app",
+    ".main_window",
+    ".builders",
+    ".core",
+    ".dependencies",
+    ".widgets",
 )
 
-from . import builders, core, dependencies, widgets
+#: Re-exported symbol -> the submodule that defines it.
+_SYMBOL_MODULES = {
+    # Application chrome
+    "DynaMatApp": ".app",
+    "MainWindow": ".main_window",
+
+    # Form-building façade
+    "OntologyFormBuilder": ".builders",
+    "LayoutManager": ".builders",
+    "LayoutStyle": ".builders",
+
+    # Core form primitives
+    "WidgetFactory": ".core",
+    "FormManager": ".core",
+    "FormField": ".core",
+    "FormDataHandler": ".core",
+
+    # Dependency / calculation engines
+    "DependencyManager": ".dependencies",
+    "CalculationEngine": ".dependencies",
+
+    # Widgets
+    "SpecimenFormWidget": ".widgets",
+    "QuantityValueWidget": ".widgets",
+}
+
+#: Subpackages re-exported as attributes of this package.
+_SUBMODULES = frozenset({"core", "builders", "dependencies", "widgets"})
+
+_bootstrapped = False
+
+
+def _bootstrap() -> None:
+    """Import the GUI subpackages once, in the order that works.
+
+    Idempotent.  The guard is set before the loop so that a submodule
+    importing back through this facade cannot recurse — no submodule
+    does today, and this keeps that from becoming a stack overflow if
+    one ever starts.
+    """
+    global _bootstrapped
+    if _bootstrapped:
+        return
+    _bootstrapped = True
+    for module in _EAGER_ORDER:
+        importlib.import_module(module, __name__)
+
+
+def __getattr__(name: str) -> Any:
+    """Materialise a re-exported symbol or subpackage on first access."""
+    if name in _SYMBOL_MODULES:
+        _bootstrap()
+        value = getattr(importlib.import_module(_SYMBOL_MODULES[name], __name__), name)
+        globals()[name] = value          # cache: __getattr__ runs once per name
+        return value
+    if name in _SUBMODULES:
+        _bootstrap()
+        module = importlib.import_module(f".{name}", __name__)
+        globals()[name] = module
+        return module
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(__all__)
+
 
 __all__ = [
     # Application chrome
