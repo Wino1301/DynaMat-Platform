@@ -47,7 +47,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ...ontology.core.namespace_manager import NamespaceManager
-from ..core import ValidationIssue, ValidationResult
+from ...ontology.validation import ValidationIssue, ValidationResult
 
 logger = logging.getLogger(__name__)
 

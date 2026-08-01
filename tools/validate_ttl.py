@@ -21,7 +21,7 @@ from typing import Optional
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 # Import dynamat modules directly now that it's an installable package
-from dynamat.gui.core import SHACLValidator, ValidationResult, ValidationSeverity
+from dynamat.ontology import SHACLValidator, ValidationResult, ValidationSeverity
 from dynamat.ontology import OntologyManager
 from rdflib import Graph
 

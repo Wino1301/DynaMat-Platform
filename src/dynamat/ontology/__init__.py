@@ -14,7 +14,7 @@ one short public path::
 Also surfaces the three factory helpers used by legacy callers:
 :func:`create_validator`, :func:`create_query_builder`,
 :func:`create_instance_query_builder`. SHACL validation classes are
-re-exported from :mod:`dynamat.gui.core.form_validator` (the single
+re-exported from :mod:`dynamat.ontology.validation` (the single
 source of truth), so consumers can import everything they need for
 form-building, querying, and validation from this one package.
 
@@ -47,7 +47,7 @@ Related Modules
   ``from dynamat.ontology.consensus import ConsensusRunner``)
 - :mod:`dynamat.ontology.types` — canonical cross-cutting TypedDicts
   (``QuantityValueDict``, ``InstanceResult``)
-- :mod:`dynamat.gui.core.form_validator` — SHACL validation classes
+- :mod:`dynamat.ontology.validation` — SHACL validation classes
   re-exported here
 """
 
@@ -65,8 +65,8 @@ from .core import NamespaceManager, OntologyLoader
 from .query import DomainQueries, InstanceQueryBuilder, SPARQLExecutor
 from .cache import MetadataCache
 
-# Re-export validation classes from gui.core.form_validator (single source of truth)
-from ..gui.core.form_validator import (
+# SHACL validation lives here, in the layer that owns the shapes.
+from .validation import (
     SHACLValidator, ValidationResult, ValidationIssue, ValidationSeverity
 )
 

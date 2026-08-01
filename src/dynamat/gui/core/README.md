@@ -1,13 +1,13 @@
 # GUI Core
 
-Ontology-driven form generation — widget factory, form orchestration, value I/O, SHACL validation.
+Ontology-driven form generation — widget factory, form orchestration, value I/O.
 
 ## Role in the Platform
 
 Top-of-flow for every form the platform renders.  Reads a class URI,
 pulls `ClassMetadata` / `PropertyMetadata` from the ontology schema
 layer, and turns them into a live PyQt6 form the user fills in.  Holds
-four components that concern only the form itself — the sibling
+three components that concern only the form itself — the sibling
 `gui/builders` owns layout composition, `gui/dependencies` owns
 inter-field reactivity, and `gui/widgets` owns the custom widgets.
 
@@ -28,27 +28,27 @@ inter-field reactivity, and `gui/widgets` owns the custom widgets.
    dict, resets every widget type to its empty state (compound
    `QuantityValueWidget` included), and runs a required-fields
    tripwire before SHACL takes over.
-4. **`SHACLValidator`** loads every `*_shapes.ttl` from
-   `dynamat/ontology/shapes/` via pyshacl and parses the result graph
-   into `ValidationResult` / `ValidationIssue` with severity split —
-   only `sh:Violation` blocks a save; `sh:Warning` and `sh:Info` are
-   surfaced to the caller as advisory.
+
+SHACL validation is **no longer part of this package.**  `SHACLValidator`,
+`ValidationResult`, `ValidationIssue` and `ValidationSeverity` moved to
+`dynamat.ontology.validation` — nothing in them needs Qt, and the shapes they
+load live under `dynamat/ontology/shapes/`, so the ontology layer owns them.
+Import from there:
+
+```python
+from dynamat.ontology import SHACLValidator, ValidationSeverity
+```
 
 ## Ontology Terms Used
 
 Classes:
 - `qudt:QuantityValue` — pattern recognised by `WidgetFactory` to mint a `QuantityValueWidget` for any property annotated with that range.
-- `sh:ValidationResult` — per-issue node produced by pyshacl; `SHACLValidator` queries this graph to build `ValidationIssue` objects.
 
 Properties:
 - `qudt:hasQuantityKind` — property annotation read by `WidgetFactory` to pre-select the unit family on measurement widgets.
 - `dyn:hasUnit` — property annotation read by `WidgetFactory` to pre-select the default unit on measurement widgets.
-- `sh:resultSeverity`, `sh:resultMessage`, `sh:focusNode`, `sh:resultPath`, `sh:value`, `sh:sourceShape` — predicates on `sh:ValidationResult`; mapped into `ValidationIssue` fields.
 
-Severity vocabulary:
-- `sh:Violation` — blocks the save; enumerated as `ValidationSeverity.VIOLATION`.
-- `sh:Warning` — advisory; `ValidationSeverity.WARNING`.
-- `sh:Info` — informational; `ValidationSeverity.INFO`.
+The `sh:` result and severity vocabulary is documented with the code that reads it, in `src/dynamat/ontology/README.md`.
 
 The module itself does not declare or query any `dyn:` class URIs —
 every class URI is supplied by the caller.  Form-annotation
@@ -63,10 +63,8 @@ Classes:
 - `FormStyle` — layout-style enum (`GROUPED`, `SIMPLE`, `TWO_COLUMN`, `TABBED`) passed through to the builders
 - `FormField` — dataclass binding a PyQt widget to its property metadata (URI, label, group, required flag, label widget reference)
 - `FormDataHandler` — extract / populate / reset / validate per widget type (see `reset_widget_value` for the full widget-type matrix)
-- `SHACLValidator` — pyshacl wrapper loading `dynamat/ontology/shapes/*_shapes.ttl`
-- `ValidationResult` — container with `violations` / `warnings` / `infos` and the `has_blocking_issues()` gate
-- `ValidationIssue` — one SHACL result node with severity, message, focus node, path, value, source shape
-- `ValidationSeverity` — enum mirroring `sh:Violation` / `sh:Warning` / `sh:Info`
+
+The four SHACL types (`SHACLValidator`, `ValidationResult`, `ValidationIssue`, `ValidationSeverity`) are **not** exported here — see `dynamat.ontology.validation`.
 
 Functions:
 - `resolve_widget_type(data_type, suggested, is_readonly, has_units, is_object)` — pure helper exposing `WidgetFactory`'s widget-type decision; exported so the schema layer can mirror the logic when it needs to know the target widget ahead of construction
@@ -74,8 +72,8 @@ Functions:
 ## Usage
 
 ```python
-from dynamat.ontology import OntologyManager
-from dynamat.gui.core import FormManager, FormStyle, FormDataHandler, SHACLValidator
+from dynamat.ontology import OntologyManager, SHACLValidator
+from dynamat.gui.core import FormManager, FormStyle, FormDataHandler
 
 om = OntologyManager()
 fm = FormManager(om)
@@ -109,12 +107,11 @@ if result.has_blocking_issues():
   - `dynamat.ontology.schema` — the `ClassMetadata` / `PropertyMetadata` dataclasses consumed by every component here
   - `dynamat.ontology.core.NamespaceManager` — `extract_local_name(uri)` for combo-default resolution and validation-issue display
   - `dynamat.ontology.types.InstanceResult` — the `{uri, name, label}` payload `WidgetFactory` consumes from `DomainQueries.get_instances_of_class`
-  - `PyQt6.QtWidgets` — widget classes; `rdflib` + `pyshacl` — SHACL validation
+  - `PyQt6.QtWidgets` — widget classes; `rdflib` — RDF terms.  `pyshacl` is **not** a dependency of this package any more; it moved with `SHACLValidator` to `dynamat.ontology.validation`
 - **Downstream** (what imports this module):
   - `dynamat.gui.builders.*` — `FormManager`, `FormField` consumed by `ontology_form_builder`, `layout_manager`, `group_builder`, `customizable_form_builder`
-  - `dynamat.gui.parsers.instance_writer` — `SHACLValidator` + `ValidationResult` used to gate saves
-  - `dynamat.gui.widgets.validation_results_dialog` — renders `ValidationResult` / `ValidationIssue` / `ValidationSeverity` into a GUI dialog
-  - `dynamat.ontology` (package `__init__`) — re-exports `SHACLValidator` / `ValidationResult` / `ValidationIssue` at the ontology root for convenience (one-way cross-layer re-export; no cycle because the imports are deferred)
+
+  `dynamat.ontology` no longer imports anything from this package.  It used to re-export `SHACLValidator` from here, which inverted the layering and meant every headless ontology consumer loaded PyQt6
 
 ## Notes / Gotchas
 
@@ -126,11 +123,11 @@ if result.has_blocking_issues():
 - **QListWidget reset removes load-time-injected items.**  `_set_list_widget_value` falls back to injecting a `QListWidgetItem` when a loaded value (e.g. `dyn:hasSHPBCompressionTest` / `dyn:hasModel`) refers to an instance not in the widget's catalog-populated set.  Injected items are tagged with `_INJECTED_ITEM_ROLE` (`Qt.ItemDataRole.UserRole + 1`); `reset_widget_value` strips them on reset so the previous specimen's test / model links don't leak onto the next form.  Catalog items survive the reset.  Added 2026-05-24 — without it, "New specimen" left the loaded specimen's test files visible on the list.
 - **`WidgetFactory(provenance_enabled=False)` is the default; only `IndividualManagerWidget` opts in.**  QV properties annotated `gui:requiresProvenance true` (catalog Material / StrainGauge / etc.) render as the cousin `ProvenancedQuantityValueWidget` (with `dc:source` combo + citation + contributor row) only when the factory was constructed with `provenance_enabled=True`.  Every other form (Specimen, tests, lattice) gets plain `QuantityValueWidget` for the same properties — the catalog editor authors values, other forms reference them.  Flag threads through `OntologyFormBuilder(..., provenance_enabled=...)` → `FormManager(..., provenance_enabled=...)` → `WidgetFactory(..., provenance_enabled=...)`.  Added 2026-05-24.
 - **`LayoutManager` is imported lazily inside `FormManager.__init__`.**  `gui.builders` depends on `gui.core` at module load; the lazy import at construction time avoids the cycle.  Every other `gui.builders` reach into `gui.core` is resolved at import time without issue.
-- **SHACL shape loading is eager, not lazy.**  Constructing `SHACLValidator` reads every `*_shapes.ttl` under `dynamat/ontology/shapes/` once.  Reuse one validator per session.
+- **SHACL validation lives in `dynamat.ontology.validation`, not here.**  It moved out of `gui/core/form_validator.py` because nothing in it needs Qt and the shapes it loads are ontology assets; `ontology/__init__` re-exporting it from the GUI was a layering inversion that forced PyQt6 into every headless import.  Shape loading is still eager — constructing `SHACLValidator` reads every `*_shapes.ttl` under `dynamat/ontology/shapes/` once — so reuse one validator per session.
 
 ## See Also
 
-- `src/dynamat/gui/parsers/README.md` — sibling package providing the write side (`InstanceWriter` / `IndividualWriter` / `rdf_core`); consumes `SHACLValidator`
+- `src/dynamat/gui/parsers/README.md` — sibling package providing the write side (`InstanceWriter` / `IndividualWriter` / `rdf_core`); consumes `SHACLValidator` from `dynamat.ontology`
 - `src/dynamat/gui/builders/` — layout composition layer that consumes `FormManager` + `FormField` (README pending pass refresh)
 - `src/dynamat/gui/dependencies/` — inter-field reactivity; consumes `FormDataHandler` for hide / show
 - `src/dynamat/gui/widgets/` — custom widgets used by `WidgetFactory` (notably `QuantityValueWidget`)

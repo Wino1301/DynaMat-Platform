@@ -27,7 +27,7 @@ Related Modules
 ---------------
 - :mod:`dynamat.ontology.manager.OntologyManager` — upstream; supplies
   the ontology graph, namespace registry, and SHACL shapes.
-- :mod:`dynamat.gui.core.form_validator.SHACLValidator` — used by
+- :mod:`dynamat.ontology.validation.SHACLValidator` — used by
   :class:`InstanceWriter` to gate saves on blocking violations.
 - :mod:`dynamat.ontology.query.instance_query_builder` — reader
   counterpart; round-tripping is covered by

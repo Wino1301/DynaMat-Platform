@@ -1,5 +1,5 @@
 """
-SHACL validation of RDF instance data produced by the form layer.
+SHACL validation of RDF instance data.
 
 Role
 ----
@@ -10,6 +10,15 @@ caller-supplied data graph and returns a
 :class:`ValidationResult` whose issues are pre-sorted into
 violations / warnings / infos so the GUI can colour-code them and the
 persistence layer can decide whether to block the save.
+
+This module used to live at ``dynamat.gui.core.form_validator``, which
+inverted the platform's layering: ``ontology/__init__`` re-exported
+these four names, so importing anything from :mod:`dynamat.ontology`
+executed the GUI package and dragged in PyQt6.  Nothing here needs Qt —
+the shapes live under ``ontology/shapes/`` and the only project
+dependency is :class:`~dynamat.ontology.core.NamespaceManager` — so the
+code moved to the layer that owns it and the GUI now imports *down*
+into the ontology instead of the ontology importing *up* into the GUI.
 
 Ontology Terms
 --------------
@@ -23,12 +32,15 @@ Ontology Terms
 
 Related Modules
 ---------------
+- :mod:`dynamat.ontology.core.NamespaceManager` — used to extract
+  display-friendly local names from result URIs.  The only project
+  dependency, and the reason this module sits beside it.
 - :mod:`dynamat.gui.parsers.instance_writer` — sole runtime caller;
   invokes :meth:`SHACLValidator.validate` after building the data graph.
+- :mod:`dynamat.gui.parsers.rdf_core` — ``validate_graph`` wraps
+  :class:`SHACLValidator` for callers that already hold a graph.
 - :mod:`dynamat.gui.widgets.validation_results_dialog` — renders
   :class:`ValidationResult` to the user.
-- :mod:`dynamat.ontology.core.NamespaceManager` — used to extract
-  display-friendly local names from result URIs.
 
 References
 ----------
@@ -53,7 +65,7 @@ except ImportError:
     PYSHACL_AVAILABLE = False
     logging.warning("pyshacl not available - SHACL validation will be skipped")
 
-from ...ontology.core import NamespaceManager
+from .core import NamespaceManager
 
 logger = logging.getLogger(__name__)
 
@@ -276,9 +288,11 @@ class SHACLValidator:
                 shapes_dir = Path(self.ontology_manager.ontology_dir) / "shapes"
             else:
                 # Fallback for scripts/notebooks constructed without an
-                # OntologyManager; resolves to src/dynamat/ontology/shapes.
-                current_file = Path(__file__).parent.parent.parent
-                shapes_dir = current_file / "ontology" / "shapes"
+                # OntologyManager.  This module lives in the ontology
+                # package, so the shapes are a direct sibling — no
+                # walking up and back down, which is what made the old
+                # ``gui/core`` location's three-parent hop fragile.
+                shapes_dir = Path(__file__).parent / "shapes"
 
             if not shapes_dir.exists():
                 logger.error(f"Shapes directory not found: {shapes_dir}")

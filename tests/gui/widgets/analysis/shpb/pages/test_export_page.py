@@ -366,7 +366,7 @@ class TestReportToValidationResult:
         assert result.conforms is True
 
     def test_errors_map_to_violation_severity(self):
-        from dynamat.gui.core.form_validator import ValidationSeverity
+        from dynamat.ontology import ValidationSeverity
 
         report = SimpleNamespace(
             conforms=False,
@@ -384,7 +384,7 @@ class TestReportToValidationResult:
         assert result.violations[0].message == "err1"
 
     def test_warnings_map_to_warning_severity(self):
-        from dynamat.gui.core.form_validator import ValidationSeverity
+        from dynamat.ontology import ValidationSeverity
 
         report = SimpleNamespace(
             conforms=True,
@@ -397,7 +397,7 @@ class TestReportToValidationResult:
         assert result.warnings[0].severity == ValidationSeverity.WARNING
 
     def test_infos_map_to_info_severity(self):
-        from dynamat.gui.core.form_validator import ValidationSeverity
+        from dynamat.ontology import ValidationSeverity
 
         report = SimpleNamespace(
             conforms=True,

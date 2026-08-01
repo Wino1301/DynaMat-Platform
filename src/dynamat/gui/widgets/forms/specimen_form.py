@@ -68,7 +68,7 @@ from ....ontology import OntologyManager
 from ....ontology.qudt import QUDTManager
 from ....ontology.query import InstanceQueryBuilder, specimens_root_for_material
 from ...builders import OntologyFormBuilder
-from ...core.form_validator import ValidationResult
+from ....ontology.validation import ValidationResult
 from ...parsers import InstanceWriter
 from ...sync_ui import push_saved_paths, start_background_sync
 from ...widgets.base.entity_selector import (

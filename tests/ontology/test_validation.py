@@ -1,10 +1,10 @@
-"""Unit tests for dynamat.gui.core.form_validator.
+"""Unit tests for dynamat.ontology.validation.
 
-form_validator hosts the SHACL-based validation stack used by every
-GUI save path: ``ValidationSeverity`` enum, ``ValidationIssue`` and
+This module hosts the SHACL-based validation stack used by every GUI
+save path: ``ValidationSeverity`` enum, ``ValidationIssue`` and
 ``ValidationResult`` dataclasses, and the ``SHACLValidator`` class
 that wraps ``pyshacl``. SHPB-specific business-rule tests live in
-``test_form_validator_shpb.py``.
+``test_validation_shpb.py``.
 
 Validates that:
 - ``ValidationSeverity`` exposes the three SHACL severities by their
@@ -24,13 +24,13 @@ Validates that:
 import pytest
 from rdflib import Graph, URIRef, Literal, RDF, RDFS, XSD
 
-from dynamat.gui.core import ValidationSeverity
-from dynamat.gui.core.form_validator import (
+from dynamat.ontology import (
     SHACLValidator,
     ValidationIssue,
     ValidationResult,
+    ValidationSeverity,
+    create_validator,
 )
-from dynamat.ontology import create_validator
 
 
 # ============================================================================

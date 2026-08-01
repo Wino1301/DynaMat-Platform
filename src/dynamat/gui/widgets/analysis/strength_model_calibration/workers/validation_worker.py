@@ -135,8 +135,8 @@ class ValidationWorker(QThread):
         """
         from rdflib import BNode, URIRef
 
-        from dynamat.gui.core import ValidationIssue, ValidationResult
-        from dynamat.gui.core.form_validator import ValidationSeverity
+        from dynamat.ontology import ValidationIssue, ValidationResult
+        from dynamat.ontology import ValidationSeverity
 
         t_parse = time.perf_counter()
         per_file_subjects: dict[Path, set[URIRef]] = {}

@@ -1178,7 +1178,7 @@ def validate_graph(
     cycle on ``gui.core`` (which itself depends on
     :mod:`gui.parsers.rdf_core` for several helpers).
     """
-    from ..core import SHACLValidator, ValidationResult  # lazy: cycle break
+    from ...ontology.validation import SHACLValidator, ValidationResult  # lazy: cycle break
 
     if skip_validation:
         logger.debug("SHACL validation skipped")
@@ -1229,7 +1229,7 @@ def _scope_result_to_subjects(result, scope_subjects: set[str]):
     pyshacl preserves their identifiers), so real violations on them
     survive.
     """
-    from ..core import ValidationResult  # lazy: cycle break
+    from ...ontology.validation import ValidationResult  # lazy: cycle break
 
     def keep(issue) -> bool:
         fn = issue.focus_node

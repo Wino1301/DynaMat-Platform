@@ -38,7 +38,7 @@ from PyQt6.QtCore import QSize
 from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import QDialog, QGroupBox
 
-from dynamat.gui.core.form_validator import (
+from dynamat.ontology import (
     ValidationIssue,
     ValidationResult,
     ValidationSeverity,

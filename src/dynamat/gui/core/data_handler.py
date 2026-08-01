@@ -299,7 +299,7 @@ class FormDataHandler:
         it does not implement any constraint logic beyond emptiness
         checks.  All real validation (types, ranges, patterns, cross-
         field rules, cardinality) is performed by
-        :class:`dynamat.gui.core.form_validator.SHACLValidator` against
+        :class:`dynamat.ontology.validation.SHACLValidator` against
         the serialised RDF graph, which is the single source of truth
         for validation rules.  Do not extend this method with per-
         property constraints — add the SHACL shape instead.

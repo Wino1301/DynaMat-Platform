@@ -99,7 +99,7 @@ catalog.write_individual(
 
 - **Upstream** (what this module imports from):
   - `dynamat.ontology.manager.OntologyManager` — supplies the ontology graph, `NamespaceManager`, and SHACL shapes consumed on every call.
-  - `dynamat.gui.core.form_validator.SHACLValidator` / `ValidationResult` — used by `InstanceWriter._validate_instance_graph` to gate saves.
+  - `dynamat.ontology.validation.SHACLValidator` / `ValidationResult` — used by `InstanceWriter._validate_instance_graph` to gate saves.
   - `dynamat.ontology.qudt.qudt_converter` — backs the cached unit-normalisation singleton inside `rdf_core.create_quantity_value`.
   - `dynamat.ontology.types.QuantityValueDict` — input shape accepted by `rdf_core.create_quantity_value`.
 - **Downstream** (what imports this module):

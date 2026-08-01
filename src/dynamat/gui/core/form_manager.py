@@ -374,7 +374,7 @@ class FormManager:
         -----
         This is *only* a required-fields tripwire — full constraint
         validation lives in
-        :class:`dynamat.gui.core.form_validator.SHACLValidator`.  See
+        :class:`dynamat.ontology.validation.SHACLValidator`.  See
         :meth:`FormDataHandler.validate_form_data` for the scope
         contract.
         """

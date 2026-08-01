@@ -60,21 +60,19 @@ Public API
 ...     WidgetFactory, resolve_widget_type,
 ...     FormManager, FormStyle, FormField,
 ...     FormDataHandler,
-...     SHACLValidator, ValidationResult, ValidationIssue,
-...     ValidationSeverity,
 ... )
+
+SHACL validation is **not** re-exported here.  It moved to
+:mod:`dynamat.ontology.validation`, which is the layer that owns the
+shape TTLs; import it from there:
+
+>>> from dynamat.ontology import SHACLValidator, ValidationSeverity
 """
 
 from .widget_factory import WidgetFactory, resolve_widget_type
 from .form_field import FormField
 from .form_manager import FormManager, FormStyle
 from .data_handler import FormDataHandler
-from .form_validator import (
-    SHACLValidator,
-    ValidationResult,
-    ValidationIssue,
-    ValidationSeverity,
-)
 
 __all__ = [
     # Widget construction
@@ -86,9 +84,4 @@ __all__ = [
     'FormField',
     # Value I/O
     'FormDataHandler',
-    # SHACL validation
-    'SHACLValidator',
-    'ValidationResult',
-    'ValidationIssue',
-    'ValidationSeverity',
 ]

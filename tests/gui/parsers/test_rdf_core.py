@@ -761,7 +761,7 @@ class TestScopeResultToSubjects:
     violations whose focus node is not a subject the caller owns."""
 
     def _make_issue(self, focus_node, severity_kind="violation"):
-        from dynamat.gui.core import ValidationIssue, ValidationSeverity
+        from dynamat.ontology import ValidationIssue, ValidationSeverity
         sev = {
             "violation": ValidationSeverity.VIOLATION,
             "warning": ValidationSeverity.WARNING,
@@ -770,7 +770,7 @@ class TestScopeResultToSubjects:
         return ValidationIssue(severity=sev, message="m", focus_node=focus_node)
 
     def _make_result(self, violations=(), warnings=(), infos=()):
-        from dynamat.gui.core import ValidationResult
+        from dynamat.ontology import ValidationResult
         return ValidationResult(
             conforms=not violations,
             violations=list(violations),

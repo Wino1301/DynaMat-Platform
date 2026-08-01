@@ -55,7 +55,7 @@ from dynamat.ontology import (
     QuantityValueDict,
     InstanceResult,
 
-    # SHACL validation (re-exported from gui.core.form_validator)
+    # SHACL validation (re-exported from ontology.validation)
     SHACLValidator,
     ValidationResult,
     ValidationIssue,
@@ -173,7 +173,7 @@ External consumers of the ontology layer:
 - dynamat.models.calibration.pinn (calibration pipeline via CalibrationExperimentLoader)
 
 Side-loaded utilities:
-- SHACLValidator — defined in dynamat.gui.core.form_validator, re-exported here
+- SHACLValidator — defined in dynamat.ontology.validation, re-exported here
 - ConsensusRunner — ontology/consensus, aggregates measured QV values
 ```
 

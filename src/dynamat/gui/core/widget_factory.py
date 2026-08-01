@@ -674,7 +674,7 @@ class WidgetFactory:
         ``gui.widgets`` in :mod:`dynamat.gui` — a top-level import
         here would force the entire widgets subpackage (including
         ``validation_results_dialog`` which in turn imports
-        :mod:`dynamat.gui.core.form_validator`) to load partway
+        :mod:`dynamat.ontology.validation`) to load partway
         through ``gui.core`` loading.  The lazy import keeps the
         ordering invariant intact.
 

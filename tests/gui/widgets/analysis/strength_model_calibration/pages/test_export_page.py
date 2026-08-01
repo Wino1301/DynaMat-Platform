@@ -498,7 +498,7 @@ class TestPlannedArtefacts:
 class TestPrefixIssue:
 
     def test_prepends_prefix_to_message(self):
-        from dynamat.gui.core import ValidationIssue, ValidationSeverity
+        from dynamat.ontology import ValidationIssue, ValidationSeverity
         issue = ValidationIssue(
             severity=ValidationSeverity.VIOLATION,
             message="missing dyn:hasA",
@@ -517,7 +517,7 @@ class TestPrefixIssue:
 
     def test_handles_none_message(self):
         # The `or ''` short-circuit handles issues with no message.
-        from dynamat.gui.core import ValidationIssue, ValidationSeverity
+        from dynamat.ontology import ValidationIssue, ValidationSeverity
         issue = ValidationIssue(
             severity=ValidationSeverity.WARNING,
             message=None,

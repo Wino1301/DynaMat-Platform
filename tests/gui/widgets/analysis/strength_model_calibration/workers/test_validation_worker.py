@@ -129,7 +129,7 @@ class TestRunHappyPath:
         )
 
         # Patch get_cached_contract to return a stub that always conforms.
-        from dynamat.gui.core import ValidationResult
+        from dynamat.ontology import ValidationResult
 
         stub_report = SimpleNamespace(
             conforms=True, errors=[], warnings=[], infos=[],

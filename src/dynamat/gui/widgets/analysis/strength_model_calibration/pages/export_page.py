@@ -90,7 +90,7 @@ from rdflib import Graph
 from ....base.base_wizard_page import BaseWizardPage
 from .....sync_ui import push_saved_paths
 from ...shared.input_contract import InputContract, get_cached_contract
-from .....core import ValidationSeverity
+from ......ontology.validation import ValidationSeverity
 from ..constants import METHOD_SIMPLIFIED_FIT
 
 logger = logging.getLogger(__name__)
@@ -1389,8 +1389,8 @@ class ExportPage(BaseWizardPage):
         dict[Path, ValidationResult]
             Per-file SHACL results.  Empty when no TTL files were found.
         """
-        from dynamat.gui.core import ValidationIssue, ValidationResult
-        from dynamat.gui.core.form_validator import ValidationSeverity
+        from dynamat.ontology import ValidationIssue, ValidationResult
+        from dynamat.ontology import ValidationSeverity
 
         per_file_graphs: dict[Path, Graph] = {}
         for ttl in sorted(destination.rglob("*.ttl")):
@@ -1448,8 +1448,8 @@ class ExportPage(BaseWizardPage):
         severity in one list, the legacy :class:`ValidationResult`
         (which the dialog speaks) wants them pre-split by severity.
         """
-        from dynamat.gui.core import ValidationIssue, ValidationResult
-        from dynamat.gui.core.form_validator import ValidationSeverity
+        from dynamat.ontology import ValidationIssue, ValidationResult
+        from dynamat.ontology import ValidationSeverity
 
         def _as_issue(v, severity):
             return ValidationIssue(
@@ -1562,7 +1562,7 @@ class ExportPage(BaseWizardPage):
         """
         if not self._last_validation:
             return
-        from dynamat.gui.core import ValidationIssue, ValidationResult
+        from dynamat.ontology import ValidationIssue, ValidationResult
         from dynamat.gui.widgets.validation_results_dialog import (
             ValidationResultsDialog,
         )
@@ -1594,7 +1594,7 @@ class ExportPage(BaseWizardPage):
     @staticmethod
     def _prefix_issue(issue: Any, prefix: str) -> Any:
         """Return a copy of ``issue`` with ``prefix`` prepended to its message."""
-        from dynamat.gui.core import ValidationIssue
+        from dynamat.ontology import ValidationIssue
         return ValidationIssue(
             severity=issue.severity,
             message=f"{prefix}{issue.message or ''}",

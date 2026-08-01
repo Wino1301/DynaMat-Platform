@@ -18,8 +18,8 @@ in-process assertion would be meaningless.
 
 Validates that:
 - Importing ``dynamat.gui.parsers.rdf_core`` does not flip matplotlib's
-  backend, does not import the plotting widget, and loads only a small
-  number of ``dynamat.gui`` modules.
+  backend, does not import the plotting widget or PyQt6 at all, and
+  loads only a small number of ``dynamat.gui`` modules.
 - The same holds for the three headless entry points the notebooks use
   (``models.calibration.pinn``, ``models.calibration.fit``,
   ``ontology``).
@@ -114,6 +114,23 @@ class TestHeadlessImportsStayHeadless:
             import sys
             {import_stmt}
             print("dynamat.gui.widgets.plotting.matplotlib_plot_widget" in sys.modules)
+        """)
+        assert out == "False"
+
+    @pytest.mark.parametrize("import_stmt", _HEADLESS_IMPORTS)
+    def test_pyqt_is_not_imported(self, import_stmt):
+        """No headless path may need a GUI toolkit installed at all.
+
+        Stricter than the backend check, and only achievable after
+        SHACL validation moved out of ``gui.core.form_validator`` into
+        ``ontology.validation``: while ``ontology/__init__`` re-exported
+        the validator from the GUI package, importing anything from
+        ``dynamat.ontology`` loaded ``gui.core`` and therefore PyQt6.
+        """
+        out = _run_ok(f"""
+            import sys
+            {import_stmt}
+            print(any(m.startswith("PyQt6") for m in sys.modules))
         """)
         assert out == "False"
 

@@ -3,7 +3,7 @@
 The SHACL-driven write-time validation gate is exercised against
 **minimal synthetic graphs** rather than the full production ontology —
 mirrors the per-rule message-assertion approach pinned by
-``tests/gui/core/test_form_validator_shpb.py``. Each test builds the
+``tests/ontology/test_validation_shpb.py``. Each test builds the
 smallest shape + data pair needed to drive one behavior of the
 ``InputContract`` / ``ValidationReport`` / ``ValidationViolation``
 contract.

@@ -28,7 +28,7 @@ Related Modules
   primitive.
 - :mod:`dynamat.gui.parsers.individual_writer` — append-mode sibling
   for reusable catalog :class:`owl:NamedIndividual` entries.
-- :mod:`dynamat.gui.core.form_validator` — runs a lighter widget-level
+- :mod:`dynamat.ontology.validation` — runs a lighter widget-level
   pass before the workflow hits SHACL.
 - :mod:`dynamat.ontology.query.instance_query_builder` — reader
   counterpart; round-tripping is covered by
@@ -56,7 +56,7 @@ from rdflib import BNode, Graph, URIRef
 from rdflib.namespace import RDF
 
 from . import rdf_core
-from ..core import SHACLValidator, ValidationResult
+from ...ontology.validation import SHACLValidator, ValidationResult
 
 logger = logging.getLogger(__name__)
 

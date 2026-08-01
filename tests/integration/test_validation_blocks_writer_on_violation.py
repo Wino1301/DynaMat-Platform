@@ -1,10 +1,10 @@
-"""Integration test: form_validator_blocks_writer_on_violation.
+"""Integration test: validation_blocks_writer_on_violation.
 
 Closes the **fail-path counterpart** to
 ``test_specimen_write_validate_reread.py`` (which covers the happy
 path).  Spans :mod:`dynamat.gui.parsers.instance_writer` +
 :mod:`dynamat.gui.parsers.rdf_core` (SHACL validation hook) +
-:mod:`dynamat.gui.core.form_validator` (validator implementation)
+:mod:`dynamat.ontology.validation` (validator implementation)
 + the platform's SHACL shape graph.
 
 The platform's documented save-time contract: every TTL written by
@@ -62,7 +62,7 @@ Validates that:
 What this test proves end-to-end:
 The write-time SHACL gate that protects every TTL save in the
 platform actually blocks invalid writes against real shape graphs.
-Regressions in :mod:`form_validator` (severity mapping,
+Regressions in :mod:`~dynamat.ontology.validation` (severity mapping,
 violation-message extraction), :func:`rdf_core.validate_graph`
 (the writer's validation entry point), or the shape graph itself
 (an accidentally-removed ``sh:minCount`` constraint) surface here
