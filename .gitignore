@@ -111,14 +111,15 @@ notebooks/JC-PINN/output/
 notebooks/JC-PINN/_ens_figs/
 notebooks/JC-PINN/_eval_figs/
 notebooks/JC-PINN/_surface_explorer_out/
-notebooks/JC-PINN/_surface_figs/
 notebooks/JC-PINN/_curriculum_figs/
 notebooks/JC-PINN/_collocation_out/
 
 # notebooks/JC-PINN/figures/ is deliberately NOT ignored: exported figures are
 # tracked so they survive a fresh clone and stay versioned with the code that
-# produced them.  dataset_preparation, collocation_cloud and parameter_layer
-# all write there; their retired per-notebook _*_figs/ folders are gone.
+# produced them.  dataset_preparation, collocation_cloud, parameter_layer and
+# surface_explorer all write there; their retired per-notebook _*_figs/ folders
+# are gone.  The _*_out/ scratch dirs above stay ignored -- those hold
+# regenerated CSVs, not exported artifacts.
 # The repo-wide *.csv rule above would otherwise drop the exported campaign
 # table while keeping the images from the same notebook, so re-admit it.
 !notebooks/JC-PINN/figures/*.csv
