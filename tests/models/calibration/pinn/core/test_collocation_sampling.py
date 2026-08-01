@@ -147,6 +147,55 @@ class TestLongTestKeepsTheEarlyDenseSplit:
         assert (later >= self.PEAK - 1e-3 * self.PEAK).mean() < 0.20
 
 
+class TestNearMissAboveEarlyStrainAlsoDrawsUniform:
+    """A window clearing ``collocation_early_strain`` only just before it ends.
+
+    The guard is on the later region's *duration*, not on whether the window
+    reaches the early strain at all — a binary "peaks below" test misses this
+    case.  Measured on SS316 with ``collocation_early_strain = 0.15``: test
+    0031 peaks at eps = 0.151, leaving a later region 2.3% of the window
+    duration that still received 60% of the test's budget.
+    """
+
+    PEAK = 0.21  # early_strain 0.20 -> later region is 4.8% of the window
+
+    def test_falls_back_to_the_uniform_draw(self, tmp_path):
+        cfg = TrainingConfig()
+        col = _collocation_strains(_dataset(_make_test(self.PEAK)), tmp_path)
+        early = (col <= cfg.collocation_early_strain).mean()
+        # Split branch would put `collocation_early_frac` here; a uniform draw
+        # over [0, PEAK] puts early_strain / PEAK = 95%.
+        assert early == pytest.approx(cfg.collocation_early_strain / self.PEAK,
+                                      abs=0.05)
+        assert early > cfg.collocation_early_frac + 0.3
+
+    def test_no_density_spike_in_the_later_sliver(self, tmp_path):
+        cfg = TrainingConfig()
+        col = _collocation_strains(_dataset(_make_test(self.PEAK)), tmp_path)
+        later = (col > cfg.collocation_early_strain).mean()
+        # Under the split branch this sliver held 1 - collocation_early_frac.
+        assert later < 0.15, f"{later:.1%} of points crowded into the sliver"
+
+
+class TestLaterRegionFractionBoundary:
+    """The split is kept whenever the later region carries its share."""
+
+    def test_just_below_the_threshold_draws_uniform(self, tmp_path):
+        cfg = TrainingConfig()
+        peak = 0.263  # later region ~24% of the window
+        col = _collocation_strains(_dataset(_make_test(peak)), tmp_path)
+        early = (col <= cfg.collocation_early_strain).mean()
+        assert early == pytest.approx(cfg.collocation_early_strain / peak,
+                                      abs=0.06)
+
+    def test_just_above_the_threshold_keeps_the_split(self, tmp_path):
+        cfg = TrainingConfig()
+        peak = 0.30  # later region ~33% of the window
+        col = _collocation_strains(_dataset(_make_test(peak)), tmp_path)
+        early = (col <= cfg.collocation_early_strain).mean()
+        assert early == pytest.approx(cfg.collocation_early_frac, abs=0.08)
+
+
 class TestAmplitudeGatesAreRespected:
     """Sampling follows ``w_point``, not the ungated loading bounds.
 

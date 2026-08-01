@@ -123,6 +123,14 @@ logger = logging.getLogger(__name__)
 # in-window |rate|), so quasi-static tests lower it naturally.
 _OFF_RATE_NUMERICAL_FLOOR = 1e-3
 
+# Minimum share of a test's loading-window *duration* that the later
+# collocation region must occupy before the early/later split is used.
+# Below this the later draw — a normal of std ``later_span / 3`` — piles
+# ``1 - collocation_early_frac`` of the budget onto a sliver at the window
+# end.  0.25 caps the resulting later-vs-early point-density ratio at
+# ~4.5x (ratio = (1 - f)/f * (1 - lf)/lf at f = 0.4).
+_MIN_LATER_WINDOW_FRAC = 0.25
+
 
 @dataclass
 class TrainingResult:
@@ -810,14 +818,25 @@ class PINNTrainer:
         skewed early sampling (uniform in early region, normal-centered later).
         Tensors are assigned to self._col_eps/edot/Tstar.
 
-        A test whose loading window peaks *below*
-        ``cfg.collocation_early_strain`` has no later region at all — its whole
-        window is early — so its entire budget is drawn uniformly across the
-        window rather than split.  Without that branch the later draw collapses
-        to ``N(t_end, 0)`` and stacks half the test's points on the final state;
-        on the SS316 campaign that degenerated 7 of 24 tests (the low-rate
-        striker group) and piled 18% of all on-trajectory points onto their
-        window maxima.
+        A test whose later region is too thin to carry its share of the budget
+        is drawn uniformly across its whole window instead of being split.  The
+        guard is on the later region's *duration* — it must be at least
+        :data:`_MIN_LATER_WINDOW_FRAC` of the window — which covers two cases:
+
+        - the window peaks *below* ``cfg.collocation_early_strain``, so
+          ``early_target`` is the window maximum and ``t_early`` lands on
+          ``t_end``.  The later draw would collapse to ``N(t_end, 0)`` and
+          stack ``1 - collocation_early_frac`` of the points on the final
+          state.  On SS316 this degenerated 7 of 24 tests (the low-rate
+          striker group) and piled 18% of all on-trajectory points onto their
+          window maxima.
+        - the window clears that strain only just before it ends, leaving a
+          later region a few percent of the window wide.  Measured on the
+          SS316 campaign with ``collocation_early_strain = 0.15``: test 0031
+          peaks at ε = 0.151 and its later region is **2.3%** of the window
+          duration, test 0032 at ε = 0.153 gives **5.0%** — each still
+          receiving 60% of its budget, a ~64x and ~29x density spike against
+          the early region.  A binary "peaks below" test misses both.
 
         Args:
             log: If True, emit an INFO log line (used at init only).
@@ -862,13 +881,16 @@ class PINNTrainer:
             else:
                 t_early = t_start + (t_end - t_start) * 0.3
 
-            if t_early >= t_end:
-                # The loading window never leaves the early region: the test
-                # peaks below collocation_early_strain, so early_target is the
-                # window maximum and t_early lands on t_end.  Draw the whole
-                # budget uniformly across the window.  The split branch below
-                # would otherwise centre a zero-width normal on t_end and stack
-                # every "later" point on the final state.
+            later_span = t_end - t_early
+            if later_span < _MIN_LATER_WINDOW_FRAC * (t_end - t_start):
+                # Two cases, one remedy.  Either the loading window never
+                # leaves the early region (the test peaks below
+                # collocation_early_strain, so early_target is the window
+                # maximum and t_early lands on t_end), or it clears that
+                # strain so late that the later region is a sliver.  In both
+                # the split branch would centre a near-zero-width normal near
+                # t_end and stack the "later" points on the final state.
+                # Draw the whole budget uniformly across the window instead.
                 n_whole_window += 1
                 t_samples = np.random.uniform(t_start, t_end, n_col)
             else:
@@ -900,7 +922,8 @@ class PINNTrainer:
             interval = self.cfg.on_trajectory_resample_interval
             mode = f"resample every {interval} epochs" if interval > 0 else "fixed"
             whole = (
-                f", {n_whole_window} test(s) peak below {early_strain} "
+                f", {n_whole_window} test(s) with a later region under "
+                f"{_MIN_LATER_WINDOW_FRAC:.0%} of the window "
                 f"(uniform draw, no split)" if n_whole_window else ""
             )
             logger.info(
