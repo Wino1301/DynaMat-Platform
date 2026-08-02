@@ -286,6 +286,12 @@ dyn:hasForwardEvalPoints rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Forward Evaluation Points"@en ;
     rdfs:comment "Number of dense-output evaluation points per forward-solver rate curve.  Drives MAT_224 row count: total rows in mat224_table1.csv = N_rates × this value.  Default 1000.  Both Page 10 (synthetic-rate sweep) and Page 11 (per-test forward validation) use this value.  GUI annotations are intentionally omitted so the CustomizableFormBuilder skips this property on the auto-built CalibrationConfig form (Page 1, DQV Setup) — n_eval is owned by Page 11's bespoke QSpinBox to keep the forward-solver knobs colocated with the per-test Compute button.  The writer's _CFG_PROPERTY_TYPES registry still emits this triple on the CalibrationConfig BNode at export time, so the round-trip survives the form-absence."@en .
 
+dyn:hasForwardCheckpoint rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:CalibrationConfig ;
+    rdfs:range xsd:string ;
+    rdfs:label "Forward Checkpoint"@en ;
+    rdfs:comment "Short tag of the training checkpoint the forward-solver sweep (Page 10) evaluated, and therefore the snapshot behind the MAT_224 export: 'best_data', 'final', 'best_phys', 'phase1_end', 'phase2_mid', or 'phase3_start'.  Default 'best_data' (the pre-selector behaviour).  Recorded because the choice is a per-run judgment: a best-data snapshot can latch mid-curriculum before the physics losses are ramped (run JCPINN_SS316_014), leaving 'final' as the deliverable-quality surface.  GUI annotations are intentionally omitted, same as dyn:hasForwardEvalPoints — the control is owned by Page 10's bespoke QComboBox, and the writer's _CFG_PROPERTY_TYPES registry emits the triple on the CalibrationConfig BNode at export time."@en .
+
 # ── Quality Gate Criteria (metric thresholds + assessment labels) ──
 #
 # Runtime-emitted vocabulary: the calibration TTL writer

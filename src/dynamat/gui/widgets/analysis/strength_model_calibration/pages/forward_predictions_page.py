@@ -61,7 +61,7 @@ import numpy as np
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel,
+    QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel,
     QProgressDialog, QPushButton, QSpinBox, QSplitter, QTabWidget,
     QVBoxLayout, QWidget,
 )
@@ -72,6 +72,23 @@ from ..constants import DYN_NS
 from ..widgets.model_browser_widget import ModelBrowserWidget
 
 logger = logging.getLogger(__name__)
+
+#: (display label, checkpoint filename) choices for the forward sweep.
+#: First entry is the default and preserves the page's historical
+#: behaviour (best_data preferred).  Run 014 showed why the choice must
+#: be user-visible: its best_data latched mid-Phase-2 in a degenerate
+#: state (dead ε-branch, non-monotone rate dip) while its final
+#: checkpoint was the campaign's first fully rate-monotone surface —
+#: comparing runs requires sweeping a *chosen* checkpoint, not a
+#: hardcoded one.
+_CHECKPOINT_CHOICES: tuple[tuple[str, str], ...] = (
+    ("Best data (default)",         "checkpoint_best_data.pt"),
+    ("Final (LR annealed)",         "checkpoint_final.pt"),
+    ("Best physics",                "checkpoint_best_phys.pt"),
+    ("Phase 1 end (data only)",     "checkpoint_phase1_end.pt"),
+    ("Phase 2 mid (ramp 50%)",      "checkpoint_phase2_mid.pt"),
+    ("Phase 3 start (full weight)", "checkpoint_phase3_start.pt"),
+)
 
 
 class ForwardPredictionsPage(BaseWizardPage):
@@ -111,6 +128,15 @@ class ForwardPredictionsPage(BaseWizardPage):
         the RDF-linked control; Page 11 (Forward Validation) uses
         a separate **hardcoded** ``n_eval`` for the per-test ODE
         solver since it's plot-only and not pinned in the ontology.
+    _checkpoint_combo : QComboBox
+        Which training snapshot the sweep evaluates
+        (:data:`_CHECKPOINT_CHOICES`; default ``best_data``, the
+        historical behaviour).  Pinned to
+        ``state.calibration_config_form_data`` as
+        ``dyn:hasForwardCheckpoint`` at Compute time, so the activity
+        TTL records which checkpoint produced the MAT_224 export.
+        Changing the selection clears the cached predictions — the
+        sweep must be recomputed explicitly.
     _rate_range_label : QLabel
         Read-only echo of the detected rates list after Compute.
     _compute_btn : QPushButton
@@ -237,6 +263,26 @@ class ForwardPredictionsPage(BaseWizardPage):
             "re-export reproduces the same card."
         )
         pg.addRow("Evaluation points (n_eval):", self._n_eval_input)
+
+        # dyn:hasForwardCheckpoint — which training snapshot the sweep
+        # (and therefore the MAT_224 export) evaluates.  Pinned on the
+        # activity TTL at Compute time, same round-trip as n_eval.
+        self._checkpoint_combo = QComboBox()
+        for label, fname in _CHECKPOINT_CHOICES:
+            self._checkpoint_combo.addItem(label, fname)
+        self._checkpoint_combo.setToolTip(
+            "Training snapshot to evaluate.  'Best data' is the "
+            "historical default but can latch mid-curriculum before "
+            "the physics losses are ramped (see run 014); 'Final' is "
+            "the fully annealed state.  A missing checkpoint file "
+            "falls back to the in-memory (final-epoch) network with "
+            "a status warning.  Pinned in the calibration activity "
+            "TTL (dyn:hasForwardCheckpoint) at Compute time."
+        )
+        self._checkpoint_combo.currentIndexChanged.connect(
+            self._on_checkpoint_changed
+        )
+        pg.addRow("Checkpoint:", self._checkpoint_combo)
         lp.addWidget(param_group)
 
         echo_group = self._create_group_box("Detected Rates")
@@ -365,6 +411,14 @@ class ForwardPredictionsPage(BaseWizardPage):
         self.state.calibration_config_form_data[
             f"{DYN_NS}hasForwardEvalPoints"
         ] = n_eval
+        # Pin the checkpoint choice alongside n_eval — stored as the
+        # short tag ("best_data", "final", ...) rather than the
+        # filename, so the TTL stays readable and the tag survives a
+        # filename-prefix change on the run folder.
+        self.state.calibration_config_form_data[
+            f"{DYN_NS}hasForwardCheckpoint"
+        ] = self._selected_checkpoint_name().removeprefix(
+            "checkpoint_").removesuffix(".pt")
 
         # Deliberately the fitting window, not ``assessment_mask``.
         # These rates only set the MAT_224 sweep bounds (rate_lo /
@@ -524,15 +578,17 @@ class ForwardPredictionsPage(BaseWizardPage):
           as a follow-up; the median seed gives a good first cut
           without rewriting the per-rate ODE loop).
 
-        Whatever the selection resolves to, the run folder's
-        ``checkpoint_best_data.pt`` is preferred over the resolved
-        (final-epoch) network when it exists on disk: this page's
-        sweep feeds the tabulated (MAT_224 / surrogate) deliverable,
-        which exports the NN surface from the best-data checkpoint
-        rather than the final one — the state closest to the data
-        before the anneal smooths the high-strain tail toward the
-        analytic head.  Runs predating the best-data tag fall back
-        to the resolved network unchanged.
+        Whatever the selection resolves to, the checkpoint chosen in
+        ``_checkpoint_combo`` is loaded from the run folder when it
+        exists on disk (default ``checkpoint_best_data.pt``, the
+        page's historical behaviour).  This page's sweep feeds the
+        tabulated (MAT_224 / surrogate) deliverable, so the choice is
+        user-visible and pinned on the activity TTL: run 014's
+        best_data latched mid-Phase-2 in a degenerate state while its
+        final checkpoint carried the monotone surface — which snapshot
+        to export is a per-run judgment, not a constant.  A missing
+        file falls back to the resolved (in-memory, final-epoch)
+        network with a status warning.
         """
         result = self.state.training_result
         if result is None:
@@ -551,16 +607,23 @@ class ForwardPredictionsPage(BaseWizardPage):
             tr = getattr(sr, "training_result", None)
             network = getattr(tr, "network", None) if tr else None
             run_dir = getattr(tr, "output_dir", None) if tr else None
-        return self._prefer_best_data(network, run_dir)
+        return self._load_selected_checkpoint(network, run_dir)
 
-    def _prefer_best_data(self, network, run_dir):
-        """Swap in the best-data checkpoint's network when it exists.
+    def _selected_checkpoint_name(self) -> str:
+        """Filename of the checkpoint chosen in the combo."""
+        return str(self._checkpoint_combo.currentData())
 
-        Falls back to ``network`` (the final-epoch state) when the run
-        folder is unknown, the checkpoint is absent, or the rebuild
-        fails — degradation is logged, never raised, so an older run
-        keeps working exactly as before.
+    def _load_selected_checkpoint(self, network, run_dir):
+        """Load the combo-selected checkpoint's network from the run folder.
+
+        Falls back to ``network`` (the in-memory final-epoch state) when
+        the run folder is unknown, the chosen checkpoint is absent, or
+        the rebuild fails.  Because the checkpoint is now an explicit
+        user choice, the absent / failed cases surface in the status
+        area rather than only in the log — a silent substitution would
+        defeat the point of the selector.
         """
+        ckpt_name = self._selected_checkpoint_name()
         if run_dir is None:
             return network
 
@@ -568,8 +631,12 @@ class ForwardPredictionsPage(BaseWizardPage):
 
         from ..state._run_folder_loader import resolve_run_artefact
 
-        ckpt = resolve_run_artefact(Path(run_dir), "checkpoint_best_data.pt")
+        ckpt = resolve_run_artefact(Path(run_dir), ckpt_name)
         if ckpt is None:
+            self.set_status(
+                f"{ckpt_name} not found in the run folder — using the "
+                "in-memory (final-epoch) network instead."
+            )
             return network
         try:
             from dynamat.models.calibration.pinn.forward.checkpoint import (
@@ -581,12 +648,36 @@ class ForwardPredictionsPage(BaseWizardPage):
             )
         except Exception as e:
             logger.warning(
-                "Best-data checkpoint %s failed to load (%s); "
+                "Checkpoint %s failed to load (%s); "
                 "using the final-epoch network instead.", ckpt, e,
             )
+            self.set_status(
+                f"{ckpt_name} failed to load — using the in-memory "
+                "(final-epoch) network instead."
+            )
             return network
-        logger.info("Forward sweep uses best-data checkpoint: %s", ckpt)
+        logger.info("Forward sweep uses checkpoint: %s", ckpt)
         return net
+
+    def _on_checkpoint_changed(self, index: int) -> None:
+        """Invalidate cached predictions when the checkpoint choice changes.
+
+        Same contract as :meth:`_on_model_selected` — the ODE sweep is
+        too heavy to auto-recompute, so clear the cache and plots and
+        ask for an explicit Compute click.
+        """
+        del index  # the combo itself is the read source
+        self._predictions = {}
+        self.state.forward_predictions = None
+        for plot in self._plots.values():
+            if plot:
+                plot.clear()
+                plot.refresh()
+        self._rate_range_label.setText(
+            f"Checkpoint '{self._checkpoint_combo.currentText()}' "
+            "selected — click Compute Predictions to re-run the "
+            "forward solver."
+        )
 
     def _on_model_selected(self, model_id) -> None:
         """Reset the cached predictions when the user picks a different model.

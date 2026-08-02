@@ -314,6 +314,16 @@ dyn:CalibrationConfigShape a sh:NodeShape ;
         sh:description "Dense-output points per MAT_224 curve (50-10000)" ;
     ] ;
 
+    sh:property [
+        sh:path dyn:hasForwardCheckpoint ;
+        sh:datatype xsd:string ;
+        sh:maxCount 1 ;
+        sh:in ( "best_data" "final" "best_phys"
+                "phase1_end" "phase2_mid" "phase3_start" ) ;
+        sh:name "Forward Checkpoint" ;
+        sh:description "Training snapshot the forward sweep / MAT_224 export evaluated" ;
+    ] ;
+
     # ── Specimen Batch Filter (optional, repeatable) ──
     # No sh:maxCount: the filter is the whole set of triples.  Absent
     # means the discovery query was unrestricted.
@@ -703,6 +713,15 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
         sh:maxCount 1 ;
         sh:minInclusive 0 ;
         sh:name "Lambda Bound" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasLambdaTempFlat ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Lambda Temp Flat" ;
+        sh:description "Flat-temperature prior weight on the NN f_temp branch (0 disables)" ;
     ] ;
 
     sh:property [
