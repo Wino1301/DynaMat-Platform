@@ -211,6 +211,12 @@ class CalibrationTTLWriter:
     #: ``class_properties/jc_calibration_class.ttl``.
     _CFG_PROPERTY_TYPES: dict[str, URIRef] = {
         "https://dynamat.utep.edu/ontology#hasForwardEvalPoints": XSD.integer,
+        # Which training snapshot the forward sweep / MAT_224 export
+        # evaluated ("best_data", "final", ...).  Pinned by Page 10 at
+        # Compute time; without it a re-export cannot know which
+        # checkpoint produced the shipped tables (run 014's best_data
+        # was degenerate while its final was the monotone surface).
+        "https://dynamat.utep.edu/ontology#hasForwardCheckpoint": XSD.string,
         # Data-window knobs — set by the DQV Setup page's auto-built
         # CalibrationConfig form, consumed by
         # :meth:`CalibrationExperimentLoader.load` to gate
@@ -709,7 +715,7 @@ class CalibrationTTLWriter:
         :class:`dyn:*HyperparameterConfig` subclass + ontology schema:
 
         - ``"PINN"`` → :class:`dyn:PINNHyperparameterConfig` driven by
-          ``_SCHEMA_SPECS["PINN"]`` (35 properties; 34 domain-bound +
+          ``_SCHEMA_SPECS["PINN"]`` (36 properties; 35 domain-bound +
           the ``hasSeed`` addendum).
         - ``"SimplifiedFit"`` → :class:`dyn:SimplifiedFitHyperparameterConfig`
           driven by ``_SCHEMA_SPECS["SimplifiedFit"]`` (5 properties).
@@ -720,7 +726,9 @@ class CalibrationTTLWriter:
         by the range (:data:`_XSD_DEFAULT_PY`) unless a
         :data:`_CONVERTER_OVERRIDES` entry replaces it.  Fields with
         ``None`` values are skipped (the ``getattr(..., None)``
-        fallback lets callers pass partial configs without raising).
+        fallback lets callers pass partial configs without raising) —
+        except ``hasCouplingDims``, whose ``None`` is an authored
+        value (pure separable) serialized as the ``"none"`` sentinel.
         """
         spec = _SCHEMA_SPECS.get(method)
         if spec is None:
@@ -737,7 +745,12 @@ class CalibrationTTLWriter:
 
         for prop_local, field_name, range_uri in self._load_hyperparameter_schema(spec):
             value = getattr(training_config, field_name, None)
-            if value is None:
+            if value is None and prop_local != "hasCouplingDims":
+                # None normally means "field absent" (partial configs).
+                # coupling_dims is the one field where None is an
+                # *authored* value (pure separable); it must serialize
+                # (as the "none" sentinel) or Fork/Continue silently
+                # restores the (16, 16) default.
                 continue
             # Enumerated-choice properties (range is a class outside the
             # XSD namespace, e.g. dyn:ActivationFunction) — the

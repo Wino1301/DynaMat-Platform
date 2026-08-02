@@ -315,6 +315,23 @@ class TestWriteCalibrationConfig:
         config_bnode = list(g.objects(activity, DYN.hasCalibrationConfig))[0]
         assert list(g.objects(config_bnode, DYN.hasSpecimenBatchFilter)) == []
 
+    def test_emits_forward_checkpoint_tag(self, writer):
+        """dyn:hasForwardCheckpoint round-trips through the generic
+        _CFG_PROPERTY_TYPES loop — Page 10 pins the short tag of the
+        checkpoint the MAT_224 export evaluated (run 014's best_data
+        was degenerate while final was the monotone surface, so the
+        card must record which one shipped)."""
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        cfg = {f"{DYN}hasForwardCheckpoint": "final"}
+        writer._write_calibration_config(g, activity, cfg)
+
+        config_bnode = list(g.objects(activity, DYN.hasCalibrationConfig))[0]
+        vals = list(g.objects(config_bnode, DYN.hasForwardCheckpoint))
+        assert [str(v) for v in vals] == ["final"]
+
     def test_empty_config_still_emits_bnode(self, writer):
         g = Graph()
         writer._ns.setup_graph_namespaces(g)
@@ -570,6 +587,37 @@ class TestHyperparameterConfigDispatch:
         assert any(
             "UnknownMethod" in r.message for r in caplog.records
         )
+
+    def test_lambda_temp_flat_emits_via_schema(self, writer):
+        """dyn:hasLambdaTempFlat rides the ontology-driven schema —
+        pins the T-Box gui:hasFieldName -> TrainingConfig.lambda_temp_flat
+        linkage for the flat-temperature prior weight."""
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        cfg = TrainingConfig(lambda_temp_flat=0.3)
+        writer._write_hyperparameter_config(g, activity, cfg, method="PINN")
+        bnode = next(g.objects(activity, DYN.hasHyperparameterConfig))
+        vals = list(g.objects(bnode, DYN.hasLambdaTempFlat))
+        assert len(vals) == 1 and float(vals[0]) == pytest.approx(0.3)
+
+    def test_coupling_dims_none_survives_none_skip(self, writer):
+        """coupling_dims=None is an authored value (pure separable) and
+        must emit the "none" sentinel — the generic None-skip for
+        partial configs dropped it on run 014's activity card, breaking
+        the Fork restore (absence re-defaults to (16, 16))."""
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        cfg = TrainingConfig(coupling_dims=None)
+        writer._write_hyperparameter_config(g, activity, cfg, method="PINN")
+        bnode = next(g.objects(activity, DYN.hasHyperparameterConfig))
+        vals = list(g.objects(bnode, DYN.hasCouplingDims))
+        assert [str(v) for v in vals] == ["none"]
 
 
 # ============================================================================
