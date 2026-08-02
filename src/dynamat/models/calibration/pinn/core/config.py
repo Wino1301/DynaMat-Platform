@@ -96,6 +96,17 @@ class TrainingConfig:
         is always 1.0 and not configurable.  Phase 2 ramps the first
         three from 0 to these values linearly; ``lambda_bound`` is
         constant from Phase 2 onward.
+    lambda_temp_flat : float
+        Weight of the flat-temperature prior on the NN's ``f_temp``
+        branch (:func:`compute_temp_flat_penalty`).  ``0.0`` (default)
+        disables it.  Unlike the physics weights it is **constant from
+        epoch 0, unramped** — the T*-impersonates-strain degeneracy it
+        exists to prevent forms early, while the physics losses are
+        still weak, which is exactly when the ``best_data`` checkpoint
+        tends to latch (run JCPINN_SS316_014).  The penalty is
+        dimensionless and bypasses EMA normalization, so its
+        contribution vanishes as the branch flattens instead of being
+        renormalized back to O(1).
     constitutive_optimizer : str
         ``"sgd"`` or ``"adam"`` for the JC-parameter optimizer.  SGD
         is recommended (default) — Adam's moment buffers can explode
@@ -208,6 +219,7 @@ class TrainingConfig:
     lambda_constitutive_direct: float = 1.0    # Direct JC-to-data loss weight
     lambda_phys_off: float = 0.1     # Off-trajectory NN→JC regularization (ramps in Phase 2)
     lambda_bound: float = 1.0        # Soft-wall penalty on JC params near bounds (Phase 2+)
+    lambda_temp_flat: float = 0.0    # Flat-T* prior on the NN temperature branch (0 = off)
 
     # JC parameter optimizer
     constitutive_optimizer: str = "sgd"       # "sgd" or "adam"

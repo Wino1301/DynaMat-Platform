@@ -42,6 +42,7 @@ Public API
 - :func:`compute_physics_loss`
 - :func:`compute_model_direct_loss`
 - :func:`compute_bound_penalty`
+- :func:`compute_temp_flat_penalty`
 """
 
 from __future__ import annotations
@@ -272,3 +273,54 @@ def compute_bound_penalty(
     penalty_low = torch.clamp(inner_low - sig, min=0.0) ** 2
     penalty_high = torch.clamp(sig - inner_high, min=0.0) ** 2
     return torch.sum(penalty_low + penalty_high)
+
+
+def compute_temp_flat_penalty(
+    f_temp: torch.Tensor,
+    f_temp_ref: torch.Tensor,
+) -> torch.Tensor:
+    """Flat-temperature prior: penalize ``f_temp`` deviating from its T*=0 value.
+
+    ``mean((f_temp / f_temp_ref - 1)²)`` — the mean squared *fractional*
+    deviation of the temperature branch from its reference (cold) value.
+    A perfectly flat branch costs zero; a branch drifting x% from its
+    cold value costs ~(x/100)² per point, so pathological excursions
+    (x1.3-x1.7, the T*-leakage regime) cost 15-45x more than a
+    physically plausible thermal trend (<= x1.085 over the SS316
+    campaign's T* range).
+
+    The ratio form makes the penalty invariant to the arbitrary scale
+    split between the separable branches (the product ``6 x 10`` and
+    ``12 x 5`` describe the same surface); only the branch's *shape*
+    is penalized.  It is a *prior*, not a constraint: on a dataset
+    where T* varies independently, the data-loss gradient from a real
+    thermal trend dwarfs the penalty on a few-percent deviation and
+    wins.  On the SS316 campaign data — where T* is >99% explained by
+    strain and the data loss is indifferent to which branch carries
+    the shared variance — the penalty breaks the tie toward the strain
+    branch at zero data-fit cost.
+
+    Dimensionless by construction, so callers add it to the total loss
+    **without** EMA normalization: renormalizing a satisfiable penalty
+    back to O(1) would apply constant flattening pressure regardless of
+    how flat the branch already is.
+
+    Parameters
+    ----------
+    f_temp : torch.Tensor
+        Temperature-branch outputs on a T* evaluation grid, shape
+        ``(N,)``.  The PINN trainer evaluates
+        ``network.branch_Tstar`` on a fixed grid spanning the
+        dataset's T* range.
+    f_temp_ref : torch.Tensor
+        Branch output at the reference temperature, shape ``(1,)`` or
+        scalar.  The trainer uses physical ``T* = 0`` (room
+        temperature), matching the constitutive convention that the
+        thermal factor is 1 there (JC: ``1 - T*^m = 1``).
+
+    Returns
+    -------
+    torch.Tensor
+        Scalar penalty, ``>= 0``; exactly 0 for a flat branch.
+    """
+    return torch.mean((f_temp / f_temp_ref - 1.0) ** 2)

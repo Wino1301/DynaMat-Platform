@@ -327,6 +327,18 @@ dyn:hasLambdaBound rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDefaultValue 1.0 ;
     rdfs:comment "Weight for soft-wall penalty on the constitutive params near sigmoid bounds (Phase 2+)."@en .
 
+dyn:hasLambdaTempFlat rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    gui:hasFieldName "lambda_temp_flat" ;
+    rdfs:label "Lambda Temp Flat"@en ;
+    gui:hasDisplayName "Lambda Temp-Flat Prior" ;
+    gui:hasFormGroup "LossWeights" ;
+    gui:hasGroupOrder 5 ;
+    gui:hasDisplayOrder 6 ;
+    gui:hasDefaultValue 0.0 ;
+    rdfs:comment "Weight of the flat-temperature prior on the NN's f_temp branch: mean squared fractional deviation of the branch from its T*=0 value over the dataset's T* range. 0.0 (default) disables it. Constant from epoch 0, unramped, and outside the EMA loss normalization — see TrainingConfig.lambda_temp_flat. Intended for datasets whose T* is collinear with strain (adiabatic SHPB reconstruction): the prior breaks the strain/temperature attribution tie toward the strain branch at zero data-fit cost, preventing the T*-impersonates-strain degeneracy observed in run JCPINN_SS316_014."@en .
+
 #################################################################
 #    PINNHyperparameterConfig — Collocation (groupOrder 6)
 #################################################################

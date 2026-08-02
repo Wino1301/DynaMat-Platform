@@ -137,6 +137,12 @@ The training objective is a weighted sum of five terms. Each one has a **distinc
 | **Physics loss (off-trajectory)** | `L_phys_off` | Phase 2+ | NN φ only (JC detached) | NN must agree with `σ_JC` at random `(ε, ε̇, T*)` collocation points *outside* the experimental trajectories. |
 | **Bound penalty** | `L_bound` | Phase 2+ | JC δ only | Soft wall keeping `σ(δ)` inside the sigmoid corridor — discourages parameter pinning. |
 
+A sixth, **opt-in** term exists for datasets whose T* is reconstructed adiabatically and therefore rides along with strain:
+
+| Loss term | Symbol | Active in | Gradient flows to | What it enforces |
+|---|---|---|---|---|
+| **Flat-temperature prior** | `L_temp_flat` | epoch 0+, unramped (opt-in: `lambda_temp_flat > 0`) | NN φ (temperature branch) only | `mean((f_temp(T*)/f_temp(0) − 1)²)` over a fixed T* grid — the temperature branch stays flat unless the data provides evidence. On adiabatic SHPB data T* is >99% explained by strain, so the data loss cannot decide whether shared variance belongs to `f_eps` or `f_temp`; the prior breaks that tie toward the strain branch at zero data-fit cost, preventing the T*-impersonates-strain degeneracy (run JCPINN_SS316_014's mid-curriculum `best_data` had a dead `f_eps` with `f_temp` carrying all hardening). Deliberately **outside** the EMA normalization: a satisfiable penalty renormalized to O(1) would keep full flattening pressure no matter how flat the branch already is, turning the prior into a constraint. Ratio form makes it invariant to the arbitrary scale split between branches. It never ramps because the degeneracy forms early, while the physics losses are still weak — exactly when `best_data` latches. |
+
 ### 3.1 Why both `L_phys` and `L_jc_direct`?
 
 They look redundant — both ask JC to fit the data — but the gradient routing makes them complementary:
@@ -329,7 +335,7 @@ If you want to actually open the code and follow what a single training step doe
 
 1. **`models/calibration/pinn/core/training.py::PINNTrainer.train`** — the epoch loop. Pay attention to the `.detach()` calls; they're how gradients are routed.
 2. **`models/calibration/pinn/core/_schedules.py`** — `get_phase`, `get_lambdas`, `get_lr`. Four short pure functions; the whole curriculum lives here.
-3. **`models/calibration/pinn/core/losses.py`** — `compute_data_loss`, `compute_physics_loss`, `compute_model_direct_loss`, `compute_bound_penalty`, each ~30 lines, plus `build_window_weights` — the per-test normalization that makes a long pulse and a short one carry equal say in `L_data`.
+3. **`models/calibration/pinn/core/losses.py`** — `compute_data_loss`, `compute_physics_loss`, `compute_model_direct_loss`, `compute_bound_penalty`, `compute_temp_flat_penalty`, each ~30 lines, plus `build_window_weights` — the per-test normalization that makes a long pulse and a short one carry equal say in `L_data`.
 4. **`models/calibration/pinn/core/parameter_layer.py::ParameterLayer.forward`** — the constitutive equation in a few lines of torch, plus the sigmoid bounding.
 5. **`models/calibration/pinn/core/network.py::SeparableNetwork.forward`** — three branches multiplied + optional coupling + output activation.
 

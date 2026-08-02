@@ -9,7 +9,7 @@ Numerical + orchestration core of the Johnson-Cook PINN calibration pipeline —
 1. **`config.py`** — `TrainingConfig` is the dataclass single-source-of-truth for every hyperparameter the trainer reads.  Every field is also shadowed by an ontology property under `dyn:PINNHyperparameterConfig`; each property carries `gui:hasFieldName "<TrainingConfig field>"` and the writer's `CalibrationTTLWriter._load_hyperparameter_schema` resolves the mapping at write time, so a `TrainingConfig` round-trips losslessly into the calibration activity TTL.
 2. **`network.py`** — `SeparableNetwork` is the data-driven half of the PINN.  Architecture: `σ̂ = output_act(f_ε(ε) · f_rate(ε̇) · f_temp(T*) + δ(ε, ε̇, T*))`.  Three 1D branches each see their variable's full range across all tests, so the separable backbone generalises well to unseen `(ε, ε̇, T*)` combinations when training data is on-trajectory only.  Optional coupling head captures non-separable deviations.
 3. **`parameter_layer.py`** — `ParameterLayer` wraps the standard JC flow-stress equation `σ_JC = (A + B·ε^n) · (1 + C·ln(ε̇/ε̇₀)) · (1 − T*^m)` in a torch module.  The 5 raw parameters δ ∈ ℝ⁵ are sigmoid-mapped onto the bounded θ corridor `θ = θ_min + (θ_max − θ_min) · σ(δ)`, so the optimizer sees an unconstrained problem while the physical parameters stay inside their loader-resolved bounds.  `ε̇₀` comes from `CalibrationDataset.edot_ref` (bounds-card-declared via `dyn:hasReferenceStrainRate`, default 1.0 /s); rates below `ε̇₀` are NOT clamped up — `|ε̇|` is floored at `_EDOT_FLOOR = 1e-3` for the log and the rate factor is floored at `_RATE_FACTOR_FLOOR = 0.05`, so sub-reference rates keep their lever arm on C under dynamic-convention cards (e.g. SS316 at 2000 /s).  Three init modes: **midpoint** (default — `δ=0` → `σ=0.5`); **random within bounds** (`random_init=True` → `sigmoid(δ) ~ U(0, 1)` clamped, deterministic per seed via the current torch RNG state — enables genuine per-seed init variability in ensemble runs); **warm-start** (`init_params={"A": ..., ...}` → invert the sigmoid mapping to recover δ from each physical θ value; partial dicts allowed, missing keys default to midpoint).  The trainer chooses between random and warm-start via `TrainingConfig.random_jc_init` vs the `init_params` kwarg on `PINNTrainer.__init__` (mutually exclusive).
-4. **`losses.py`** — four pure-function loss primitives plus the weight builder that feeds the first one.  Each loss has a different gradient-flow signature that the trainer relies on to keep the NN weights φ and the JC parameters δ learning from the right signals at the right phase:
+4. **`losses.py`** — five pure-function loss primitives plus the weight builder that feeds the first one.  Each loss has a different gradient-flow signature that the trainer relies on to keep the NN weights φ and the JC parameters δ learning from the right signals at the right phase:
 
    | Loss | Gradient flows to | Active in |
    |---|---|---|
@@ -17,6 +17,7 @@ Numerical + orchestration core of the Johnson-Cook PINN calibration pipeline —
    | `compute_physics_loss` | NN φ **and** JC params δ | Phase 2+ (lambda ramps) |
    | `compute_model_direct_loss` | JC params δ only | Phase 2+ (lambda ramps) |
    | `compute_bound_penalty` | JC params δ only | Phase 2+ (constant lambda) |
+   | `compute_temp_flat_penalty` | NN φ (temperature branch) only | epoch 0+, unramped (opt-in: `lambda_temp_flat > 0`) |
 
    The off-trajectory variant of the physics loss is applied by the trainer with the JC tensor detached, giving NN-only gradient flow.  Loss primitives themselves are gradient-flow-agnostic; the trainer chooses what to detach.
 
@@ -71,6 +72,7 @@ Lazy-loaded on first attribute access (requires `torch`):
 | `compute_physics_loss` | function | NN ↔ JC consistency (NN φ + JC δ) |
 | `compute_model_direct_loss` | function | JC fit to data (JC δ only) |
 | `compute_bound_penalty` | function | Soft-wall corridor on a sigmoid-bounded parameter tensor (takes `delta` directly) |
+| `compute_temp_flat_penalty` | function | Flat-T* prior: mean squared fractional deviation of the f_temp branch from its T*=0 value (dimensionless; bypasses EMA normalization) |
 | `grad_norm` / `grad_max` / `per_layer_grad_norms` | functions | Parameter-iterator gradient diagnostics |
 
 ## Usage

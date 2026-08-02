@@ -181,9 +181,9 @@ class TrainingLogger:
     _EPOCH_PREFIX_COLS = [
         "epoch", "phase", "lr",
         "lambda_data", "lambda_phys", "lambda_model_direct",
-        "lambda_phys_off", "lambda_bound",
+        "lambda_phys_off", "lambda_bound", "lambda_temp_flat",
         "L_data_raw", "L_phys_raw", "L_model_direct_raw",
-        "L_phys_off_raw", "L_bound_raw",
+        "L_phys_off_raw", "L_bound_raw", "L_temp_flat_raw",
         "RMSE_NN", "RMSE_PHYS", "RMSE_MODEL", "RMSE_PHYS_OFF",
         "EMA_data", "EMA_phys", "EMA_model_direct",
         "EMA_phys_off", "EMA_bound",

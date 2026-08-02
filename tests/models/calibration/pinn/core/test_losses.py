@@ -49,6 +49,7 @@ from dynamat.models.calibration.pinn.core.losses import (  # noqa: E402
     compute_data_loss,
     compute_model_direct_loss,
     compute_physics_loss,
+    compute_temp_flat_penalty,
 )
 
 
@@ -315,3 +316,51 @@ class TestBoundPenalty:
         p_large = compute_bound_penalty(d_large).item()
         # Quadratic: p_large should be ~4x p_small.
         assert p_large == pytest.approx(4.0 * p_small, rel=1e-3)
+
+
+# ============================================================================
+# compute_temp_flat_penalty
+# ============================================================================
+
+class TestTempFlatPenalty:
+    """Flat-temperature prior on the separable f_temp branch."""
+
+    def test_flat_branch_costs_zero(self):
+        f = torch.full((64,), 9.9)
+        ref = torch.tensor([9.9])
+        assert compute_temp_flat_penalty(f, ref).item() == pytest.approx(0.0)
+
+    def test_uniform_fractional_deviation(self):
+        # Branch sitting 10% above its cold value everywhere -> (0.10)^2.
+        f = torch.full((64,), 11.0)
+        ref = torch.tensor([10.0])
+        assert compute_temp_flat_penalty(f, ref).item() == pytest.approx(
+            0.01, rel=1e-6,
+        )
+
+    def test_scale_invariance(self):
+        # The same *shape* at a different absolute branch scale must cost
+        # the same — the separable product's scale split is arbitrary.
+        shape = torch.linspace(1.0, 1.34, 64)
+        p_small = compute_temp_flat_penalty(shape * 2.0, torch.tensor([2.0]))
+        p_large = compute_temp_flat_penalty(shape * 50.0, torch.tensor([50.0]))
+        assert p_small.item() == pytest.approx(p_large.item(), rel=1e-6)
+
+    def test_pathological_costs_more_than_plausible(self):
+        # Run-013-style x1.34 excursion vs the largest physically
+        # plausible thermal trend over the campaign's T* range (x1.085):
+        # quadratic scaling should separate them by an order of magnitude.
+        ref = torch.tensor([1.0])
+        leak = compute_temp_flat_penalty(torch.linspace(1.0, 1.34, 64), ref)
+        plausible = compute_temp_flat_penalty(
+            torch.linspace(1.0, 0.915, 64), ref,
+        )
+        assert leak.item() > 10 * plausible.item()
+
+    def test_gradient_flows_to_branch_values(self):
+        f = torch.linspace(1.0, 1.5, 8, requires_grad=True)
+        ref = torch.tensor([1.0])
+        compute_temp_flat_penalty(f, ref).backward()
+        assert f.grad is not None
+        # Deviation is positive everywhere, so the gradient pushes down.
+        assert (f.grad[1:] > 0).all()

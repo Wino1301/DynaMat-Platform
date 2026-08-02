@@ -708,6 +708,7 @@ class TrainingConfigPage(BaseWizardPage):
             lambda_constitutive_direct=_get("hasLambdaConstitutiveDirect", 1.0),
             lambda_phys_off=_get("hasLambdaPhysicsOff", 0.1),
             lambda_bound=_get("hasLambdaBound", 1.0),
+            lambda_temp_flat=_get("hasLambdaTempFlat", 0.0),
             collocation_ratio=_get("hasCollocationRatio", 1.0),
             collocation_early_strain=_get("hasCollocationEarlyStrain", 0.20),
             collocation_early_frac=_get("hasCollocationEarlyFraction", 0.50),

@@ -104,6 +104,7 @@ Torch-dependent (lazy):
 - :func:`compute_physics_loss`
 - :func:`compute_model_direct_loss`
 - :func:`compute_bound_penalty`
+- :func:`compute_temp_flat_penalty`
 - :func:`grad_norm`
 - :func:`grad_max`
 - :func:`per_layer_grad_norms`
@@ -132,6 +133,7 @@ __all__ = [
     "compute_physics_loss",
     "compute_model_direct_loss",
     "compute_bound_penalty",
+    "compute_temp_flat_penalty",
     "grad_norm",
     "grad_max",
     "per_layer_grad_norms",
@@ -149,6 +151,7 @@ _LAZY = {
     "compute_physics_loss": ".losses",
     "compute_model_direct_loss": ".losses",
     "compute_bound_penalty": ".losses",
+    "compute_temp_flat_penalty": ".losses",
     "grad_norm": "._grad_utils",
     "grad_max": "._grad_utils",
     "per_layer_grad_norms": "._grad_utils",

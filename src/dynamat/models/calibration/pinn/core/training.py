@@ -110,6 +110,7 @@ from .parameter_layer import ParameterLayer
 from .losses import (
     build_window_weights, compute_data_loss, compute_physics_loss,
     compute_model_direct_loss, compute_bound_penalty,
+    compute_temp_flat_penalty,
 )
 from .ema_normalizer import EMANormalizer
 from .logger import TrainingLogger
@@ -339,6 +340,9 @@ class PINNTrainer:
         # Set input normalization from data bounding box
         self._set_normalization()
 
+        # Fixed T* evaluation grid for the flat-temperature prior
+        self._prepare_temp_flat_grid()
+
         # Prepare test-level data tensors
         self._prepare_data()
 
@@ -511,6 +515,20 @@ class PINNTrainer:
                     self.parameter_layer.delta, inner_low=low, inner_high=high,
                 )
 
+            # --- Flat-temperature prior (constant from epoch 0, unramped) ---
+            # The T*-impersonates-strain degeneracy forms early, while
+            # the physics losses are still ramping — exactly when
+            # best_data latches (run 014) — so this prior is never
+            # scheduled.  Dimensionless and deliberately outside the
+            # EMA normalization: renormalizing it to O(1) would keep
+            # the flattening pressure constant no matter how flat the
+            # branch already is, turning the prior into a constraint.
+            L_treg = torch.tensor(0.0, device=self.device)
+            if self.cfg.lambda_temp_flat > 0:
+                f_temp = self.network.branch_Tstar(self._treg_x).squeeze(-1)
+                f_temp_ref = self.network.branch_Tstar(self._treg_ref_x).squeeze(-1)
+                L_treg = compute_temp_flat_penalty(f_temp, f_temp_ref)
+
             # --- EMA normalization ---
             L_data_norm = self.ema.normalize(0, L_data_mean)
             L_phys_norm = self.ema.normalize(1, L_phys)
@@ -525,6 +543,7 @@ class PINNTrainer:
                 + lambdas["jc_direct"] * L_jc_direct_norm
                 + lambdas["phys_off"] * L_phys_off_norm
                 + lambdas["bound"] * L_bound_norm
+                + self.cfg.lambda_temp_flat * L_treg
             )
 
             # --- Per-loss diagnostic gradients (only on log epochs) ---
@@ -591,11 +610,13 @@ class PINNTrainer:
                 "lambda_model_direct": lambdas["jc_direct"],
                 "lambda_phys_off": lambdas["phys_off"],
                 "lambda_bound": lambdas["bound"],
+                "lambda_temp_flat": self.cfg.lambda_temp_flat,
                 "L_data_raw": L_data_mean.item(),
                 "L_phys_raw": L_phys.item(),
                 "L_model_direct_raw": L_jc_direct.item(),
                 "L_phys_off_raw": L_phys_off.item(),
                 "L_bound_raw": L_bound.item(),
+                "L_temp_flat_raw": L_treg.item(),
                 "RMSE_NN": rmse_nn,
                 "RMSE_PHYS": rmse_phys,
                 "RMSE_MODEL": rmse_jc,
@@ -976,6 +997,41 @@ class PINNTrainer:
             edot_range=(float(all_edot.min()), float(all_edot.max())),
             Tstar_range=(float(all_Ts.min()), float(all_Ts.max())),
         )
+
+    #: Evaluation-grid size for the flat-temperature prior.  64 points
+    #: over a 1D range resolves any shape a (16, 16) branch can express;
+    #: the sweep is two tiny forward passes per epoch, so cost is noise.
+    _TEMP_FLAT_GRID_POINTS = 64
+
+    def _prepare_temp_flat_grid(self):
+        """Precompute the normalized T* grid for the flat-temperature prior.
+
+        Builds two constant tensors consumed by
+        :func:`compute_temp_flat_penalty` each epoch when
+        ``cfg.lambda_temp_flat > 0``:
+
+        - ``self._treg_x`` — ``(N, 1)`` normalized inputs spanning the
+          dataset's T* range, fed straight to ``network.branch_Tstar``.
+        - ``self._treg_ref_x`` — ``(1, 1)`` normalized input at
+          *physical* ``T* = 0`` (room temperature), the reference the
+          branch is regularized toward.  Physical zero rather than the
+          dataset minimum, matching the constitutive convention that
+          the thermal factor is 1 there (JC: ``1 - T*^m = 1``).
+
+        Must run after :meth:`_set_normalization` — the grid is mapped
+        through the network's input buffers so the branch sees the same
+        coordinates as in a full forward pass.
+        """
+        t_min, t_range = self.network._input_min[2], self.network._input_range[2]
+        t_lo = float(t_min)
+        t_hi = t_lo + float(t_range)
+        grid = torch.linspace(
+            t_lo, t_hi, self._TEMP_FLAT_GRID_POINTS,
+            dtype=torch.float32, device=self.device,
+        )
+        self._treg_x = ((grid - t_min) / t_range).unsqueeze(-1)
+        ref = torch.tensor([0.0], dtype=torch.float32, device=self.device)
+        self._treg_ref_x = ((ref - t_min) / t_range).unsqueeze(-1)
 
     # ------------------------------------------------------------------
     # Checkpoints
