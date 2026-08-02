@@ -129,3 +129,41 @@ class TestCouplingDimsNoneSentinel:
         # "none" is unparseable and must fall back to the default.
         cfg = _reconstruct({"hasBranchDims": "none"})
         assert cfg.branch_dims == (16, 16)
+
+
+class TestTBoxSpellingDualRead:
+    """The activity cards write the T-Box property names
+    (``hasLambdaPhysics``, ``hasLambdaPhysicsOff``,
+    ``hasLearningRateInitial``, ``hasCollocationEarlyFraction``,
+    ``hasPhysicsLossRelTol``) but the map originally keyed shorter
+    spellings that never matched — so reconstruction silently fell
+    back to the dataclass defaults.  Both spellings must now resolve
+    (same failure class as ``hasJCGradClip``)."""
+
+    @pytest.mark.parametrize("prop,field,value", [
+        ("hasLambdaPhysics", "lambda_phys", 0.45),
+        ("hasLambdaPhys", "lambda_phys", 0.45),
+        ("hasLambdaPhysicsOff", "lambda_phys_off", 0.6),
+        ("hasLambdaPhysOff", "lambda_phys_off", 0.6),
+        ("hasLearningRateInitial", "lr_initial", 5e-4),
+        ("hasLearningRate", "lr_initial", 5e-4),
+        ("hasCollocationEarlyFraction", "collocation_early_frac", 0.15),
+        ("hasCollocationEarlyFrac", "collocation_early_frac", 0.15),
+        ("hasPhysicsLossRelTol", "phys_loss_rel_tol", 0.02),
+        ("hasPhysLossRelTol", "phys_loss_rel_tol", 0.02),
+    ])
+    def test_both_spellings_resolve(self, prop, field, value):
+        cfg = _reconstruct({prop: value})
+        assert getattr(cfg, field) == value
+
+
+class TestLambdaTempFlat:
+    """New flat-temperature-prior weight round-trips like every other λ."""
+
+    def test_restores_value(self):
+        cfg = _reconstruct({"hasLambdaTempFlat": 0.3})
+        assert cfg.lambda_temp_flat == 0.3
+
+    def test_absent_keeps_default_off(self):
+        cfg = _reconstruct({})
+        assert cfg.lambda_temp_flat == 0.0

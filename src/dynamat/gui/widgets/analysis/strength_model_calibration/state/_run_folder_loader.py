@@ -92,6 +92,9 @@ _QUDT = "http://qudt.org/schema/qudt/"
 # picks them up.
 _CFG_PROPERTY_TYPES: dict[str, type] = {
     f"{_DYN}hasForwardEvalPoints": int,
+    # Short tag of the checkpoint the forward sweep / MAT_224 export
+    # evaluated ("best_data", "final", ...); written by Page 10.
+    f"{_DYN}hasForwardCheckpoint": str,
     # Data-window thresholds — added writer-side in commit a8b6416;
     # mirroring here so Fork / Continue Training restore them on the
     # DQV Setup page's auto-built CalibrationConfig form.  Writer uses
@@ -946,11 +949,21 @@ _PINN_PROPERTY_TO_FIELD = {
     "hasPhase3Start": "phase3_start",
     "hasMaxEpochs": "max_epochs",
     "hasLearningRate": "lr_initial",
+    "hasLearningRateInitial": "lr_initial",   # T-Box spelling on every card
     "hasLearningRateFinal": "lr_final",
     "hasEMAAlpha": "ema_alpha",
+    # The T-Box spells these hasLambdaPhysics / hasLambdaPhysicsOff —
+    # the short keys never matched a written card, so reconstruction
+    # silently fell back to the dataclass defaults (0.3 / 0.1).  Both
+    # spellings are kept: long = what every card actually carries,
+    # short = defensive dual-read, same pattern as the hasJC* legacy
+    # block below.
     "hasLambdaPhys": "lambda_phys",
+    "hasLambdaPhysics": "lambda_phys",
     "hasLambdaConstitutiveDirect": "lambda_constitutive_direct",
     "hasLambdaPhysOff": "lambda_phys_off",
+    "hasLambdaPhysicsOff": "lambda_phys_off",
+    "hasLambdaTempFlat": "lambda_temp_flat",
     "hasLambdaBound": "lambda_bound",
     "hasConstitutiveOptimizer": "constitutive_optimizer",
     "hasConstitutiveLearningRate": "constitutive_lr",
@@ -960,6 +973,7 @@ _PINN_PROPERTY_TO_FIELD = {
     "hasCollocationRatio": "collocation_ratio",
     "hasCollocationEarlyStrain": "collocation_early_strain",
     "hasCollocationEarlyFrac": "collocation_early_frac",
+    "hasCollocationEarlyFraction": "collocation_early_frac",  # T-Box spelling
     "hasOnTrajectoryResampleInterval": "on_trajectory_resample_interval",
     "hasOffTrajectoryNPoints": "off_trajectory_n_points",
     "hasOffTrajectoryResampleInterval": "off_trajectory_resample_interval",
@@ -967,6 +981,7 @@ _PINN_PROPERTY_TO_FIELD = {
     "hasConvergenceCheckInterval": "convergence_check_interval",
     "hasDataLossRelTol": "data_loss_rel_tol",
     "hasPhysLossRelTol": "phys_loss_rel_tol",
+    "hasPhysicsLossRelTol": "phys_loss_rel_tol",  # T-Box spelling
     "hasParamRelTol": "param_rel_tol",
     "hasRandomConstitutiveInit": "random_constitutive_init",
     "hasSeed": "seed",
