@@ -100,6 +100,7 @@ _CFG_PROPERTY_TYPES: dict[str, type] = {
     f"{_DYN}hasMinStressThreshold": float,
     f"{_DYN}hasMinStrainThreshold": float,
     f"{_DYN}hasStressDropFraction": float,
+    f"{_DYN}hasEquilibriumGatedStart": bool,
 }
 
 # Data-window URI -> CalibrationExperimentLoader.load() keyword.  Used to
@@ -109,6 +110,7 @@ _CFG_WINDOW_KWARGS: dict[str, str] = {
     f"{_DYN}hasStressDropFraction": "stress_drop_fraction",
     f"{_DYN}hasMinStressThreshold": "min_stress_threshold",
     f"{_DYN}hasMinStrainThreshold": "min_strain_threshold",
+    f"{_DYN}hasEquilibriumGatedStart": "equilibrium_gated_start",
 }
 
 # Inverse of the writer's ``_XSD_DEFAULT_PY`` mapping -- used when
@@ -995,8 +997,19 @@ def _reconstruct_pinn_training_config(form_data, json_data):
                 field_name in ("branch_dims", "coupling_dims")
                 and isinstance(value, str)
             ):
-                parts2 = [p.strip() for p in value.split(",") if p.strip()]
-                value = tuple(int(p) for p in parts2)
+                if (
+                    field_name == "coupling_dims"
+                    and value.strip().lower() == "none"
+                ):
+                    # "none" sentinel from the TTL writer: pure separable.
+                    value = None
+                else:
+                    parts2 = [p.strip() for p in value.split(",") if p.strip()]
+                    if not parts2:
+                        # Empty string would coerce to (), which
+                        # TrainingConfig forbids; keep the default.
+                        continue
+                    value = tuple(int(p) for p in parts2)
             if (
                 field_name in (
                     "activation", "output_activation", "constitutive_optimizer"

@@ -243,6 +243,16 @@ dyn:hasStressDropFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty 
     gui:hasDisplayOrder 3 ;
     rdfs:comment "Loading window end point: fraction of peak stress where unloading begins. Forward search from peak to where stress drops to this fraction. Default 0.80."@en .
 
+dyn:hasEquilibriumGatedStart rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:CalibrationConfig ;
+    rdfs:range xsd:boolean ;
+    rdfs:label "Equilibrium Gated Start"@en ;
+    gui:hasDisplayName "Start at Equilibrium (Science Window)" ;
+    gui:hasFormGroup "DataWindow" ;
+    gui:hasGroupOrder 3 ;
+    gui:hasDisplayOrder 4 ;
+    rdfs:comment "When true, each test's training window opens at its own DQV science-window start (the stress-equilibrium criterion) instead of the detected loading start. The window end is unaffected and stays on hasStressDropFraction. Tests without a trust card are unaffected. Default false."@en .
+
 # ── Specimen Batch Filter (dataset selection) ──
 #
 # The batch subset the calibration drew its tests from.  Page 1 of the

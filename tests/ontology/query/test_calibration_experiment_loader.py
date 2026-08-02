@@ -36,6 +36,7 @@ Validates that:
 
 from __future__ import annotations
 
+import logging
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -48,6 +49,7 @@ from dynamat.ontology.core import NamespaceManager
 # physical tests, but pytest tries to collect anything named ``Test*`` as
 # a test class. Aliasing dodges the PytestCollectionWarning cleanly.
 from dynamat.ontology.query.calibration_experiment_loader import (
+    _MIN_EQUILIBRIUM_GATED_POINTS,
     CalibrationDataset,
     CalibrationExperimentLoader,
     TestData as SHPBTestData,
@@ -373,6 +375,67 @@ class TestResolveUri:
 # ============================================================================
 # _detect_loading_window — pure numpy logic
 # ============================================================================
+
+class TestEquilibriumGatedStart:
+    """``_equilibrium_gated_start`` — the opt-in window-start policy.
+
+    The detected loading start is not an equilibrium criterion; the DQV
+    science-window start is.  How much strain elapses before equilibrium
+    scales with rate, so a flat start admits pre-equilibrium points
+    *preferentially from the fast tests*, where 1-wave stress under-reads.
+    On the 24-test AM SS316 campaign the science window opens at
+    eps = 0.006 at 559 /s and eps = 0.075 at 2650 /s,
+    ``corr(rate, start strain) = +0.73`` — a rate-correlated bias in the
+    exact quantity the network's rate branch has to learn.
+
+    Only the start moves.  The science window's *end* was rejected on
+    2026-07-31 for admitting post-peak points; see
+    :class:`TestAssessmentMask`.
+    """
+
+    # ``staticmethod`` wrapper: a bare function assigned to a class
+    # attribute would rebind as a method and pass ``self`` as ``i_start``.
+    _CALL = staticmethod(CalibrationExperimentLoader._equilibrium_gated_start)
+
+    def test_no_trust_card_leaves_start_untouched(self):
+        """A test with no science window is unaffected by the flag."""
+        assert self._CALL(10, 20_000, None, "T1") == 10
+
+    def test_start_moves_to_science_window_start(self):
+        assert self._CALL(10, 20_000, (4_000, 18_000), "T1") == 4_000
+
+    def test_end_is_never_consulted(self):
+        """The science window's end must not narrow the window.
+
+        Its end runs past peak into softening — the whole reason the
+        assessment mask stopped using it.  Passing an end far short of
+        ``i_end`` must not change the returned start.
+        """
+        assert self._CALL(10, 20_000, (4_000, 5_000), "T1") == 4_000
+
+    def test_gate_may_only_narrow(self):
+        """A science start *earlier* than the loading start is ignored.
+
+        The loading window already excludes pre-trigger samples; the gate
+        is a narrowing policy, never a widening one.
+        """
+        assert self._CALL(500, 20_000, (10, 18_000), "T1") == 500
+
+    def test_too_few_points_falls_back_and_warns(self, caplog):
+        """A test too short to survive the gate degrades, never drops."""
+        with caplog.at_level(logging.WARNING):
+            got = self._CALL(10, 1_000, (900, 990), "T_SHORT")
+        assert got == 10
+        assert "T_SHORT" in caplog.text
+        assert "keeping the detected loading start" in caplog.text
+
+    def test_floor_boundary_is_inclusive(self):
+        """Exactly ``_MIN_EQUILIBRIUM_GATED_POINTS`` survivors is accepted."""
+        i_end = 20_000
+        gated = i_end - _MIN_EQUILIBRIUM_GATED_POINTS + 1
+        assert self._CALL(10, i_end, (gated, i_end), "T1") == gated
+        assert self._CALL(10, i_end, (gated + 1, i_end), "T1") == 10
+
 
 class TestDetectLoadingWindow:
 

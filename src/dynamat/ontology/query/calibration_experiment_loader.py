@@ -102,6 +102,13 @@ from dynamat.models.constitutive import (
 
 logger = logging.getLogger(__name__)
 
+# Floor on the training window under ``equilibrium_gated_start``.  Below
+# this the gated window is too short to carry a flow curve and the test
+# keeps its detected loading start instead, degraded rather than dropped.
+# The shortest AM SS316 test (0028) retains 8,073 points under the gate,
+# so this only fires on data far outside the campaign's shape.
+_MIN_EQUILIBRIUM_GATED_POINTS = 500
+
 
 # ---------------------------------------------------------------------------
 # Dataclasses
@@ -478,6 +485,7 @@ class CalibrationExperimentLoader:
         stress_drop_fraction: Optional[float] = None,
         min_stress_threshold: float = 0.0,
         min_strain_threshold: float = 0.0,
+        equilibrium_gated_start: bool = False,
     ) -> CalibrationDataset:
         """
         Load every SHPB test for *material_uri* and assemble a :class:`CalibrationDataset`.
@@ -534,6 +542,33 @@ class CalibrationExperimentLoader:
         min_strain_threshold : float, optional
             Points with strain below this are zeroed in ``w_point``
             (excludes the elastic regime).  ``0.0`` disables.
+        equilibrium_gated_start : bool, optional
+            When ``True``, open each test's training window at its own
+            DQV science-window start instead of the detected loading
+            start.  The window *end* is unaffected — it stays on
+            ``stress_drop_fraction``.  Default ``False``.
+
+            The science-window start is the stress-equilibrium
+            criterion (15% of pulse), and how much strain elapses
+            before it opens scales with rate: on the 24-test AM SS316
+            campaign it is ε = 0.006 at 559 /s and ε = 0.075 at
+            2650 /s, ``corr(rate, start strain) = +0.73``.  A flat
+            training start therefore admits pre-equilibrium points
+            *preferentially from the fast tests*, where 1-wave stress
+            under-reads.  That is a rate-correlated bias, not noise:
+            regressing σ on ``ln(ε̇)`` across tests gives an
+            **inverted** rate sensitivity below ε ≈ 0.08
+            (``C_equiv = -0.049`` at ε = 0.02) against a clean
+            ``+0.075`` / ``r = 0.83`` at ε = 0.15.  A separable
+            network cannot represent a rate factor whose sign depends
+            on strain, so its rate branch averages the two regimes to
+            near-flat — ×1.06 over [500, 4000] /s on run 013.
+
+            A test whose gated window would fall below
+            :data:`_MIN_EQUILIBRIUM_GATED_POINTS` keeps its detected
+            loading start and logs a warning, so a short test is
+            degraded rather than dropped.  Tests with no trust card
+            are unaffected.
 
         Returns
         -------
@@ -700,6 +735,14 @@ class CalibrationExperimentLoader:
                 i_start, i_end = self._detect_loading_window(
                     stress, time_s, drop_frac,
                 )
+
+                sw = self._get_science_window(test_uri)
+
+                if equilibrium_gated_start:
+                    i_start = self._equilibrium_gated_start(
+                        i_start, i_end, sw, test_id,
+                    )
+
                 w_point = np.zeros(len(stress), dtype=np.float64)
                 w_point[i_start:i_end + 1] = 1.0
 
@@ -713,7 +756,6 @@ class CalibrationExperimentLoader:
 
                 # Assessment window: science window from DQV if available,
                 # otherwise fall back to the loading window
-                sw = self._get_science_window(test_uri)
                 if sw is not None:
                     a_start, a_end = sw
                 else:
@@ -1351,6 +1393,61 @@ class CalibrationExperimentLoader:
             i_end = n - 1
 
         return (i_start, i_end)
+
+    @staticmethod
+    def _equilibrium_gated_start(
+        i_start: int,
+        i_end: int,
+        science_window: Optional[Tuple[int, int]],
+        test_id: str,
+    ) -> int:
+        """Move the training-window start to the science window's.
+
+        The science-window start is the stress-equilibrium criterion; the
+        detected loading start is not.  Only the *start* moves — the end
+        stays on ``stress_drop_fraction``, because the science window's
+        end runs past peak into softening (see
+        :attr:`TestData.assessment_mask`).
+
+        Parameters
+        ----------
+        i_start, i_end : int
+            Inclusive bounds from :meth:`_detect_loading_window`.
+        science_window : tuple of (int, int) or None
+            Trust-card window from :meth:`_get_science_window`.  ``None``
+            (no trust card) returns *i_start* unchanged.
+        test_id : str
+            Used only in the warning message.
+
+        Returns
+        -------
+        int
+            The gated start, or *i_start* when there is no trust card or
+            the gated window would fall below
+            :data:`_MIN_EQUILIBRIUM_GATED_POINTS`.  Never earlier than
+            *i_start*: the gate may only narrow the window.
+
+        Notes
+        -----
+        Degrades rather than drops.  A test too short to survive the gate
+        keeps its detected start and logs a warning, so the campaign never
+        silently loses a specimen to a window policy.
+        """
+        if science_window is None:
+            return i_start
+
+        gated = max(i_start, science_window[0])
+        n_kept = i_end - gated + 1
+        if n_kept >= _MIN_EQUILIBRIUM_GATED_POINTS:
+            return gated
+
+        logger.warning(
+            f"{test_id}: equilibrium-gated start (index {science_window[0]}) "
+            f"would leave {n_kept} points before the drop-fraction end "
+            f"(index {i_end}), under the {_MIN_EQUILIBRIUM_GATED_POINTS}-point "
+            f"floor; keeping the detected loading start (index {i_start})"
+        )
+        return i_start
 
     def _get_science_window(self, test_uri: str) -> Optional[Tuple[int, int]]:
         """

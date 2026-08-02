@@ -273,6 +273,7 @@ class DatasetExplorationPage(BaseWizardPage):
         stress_drop = cfg.get(f"{DYN_PREFIX}hasStressDropFraction")
         min_stress = cfg.get(f"{DYN_PREFIX}hasMinStressThreshold")
         min_strain = cfg.get(f"{DYN_PREFIX}hasMinStrainThreshold")
+        eq_start = cfg.get(f"{DYN_PREFIX}hasEquilibriumGatedStart")
 
         self._worker = DataLoaderWorker(
             self.ontology_manager,
@@ -283,6 +284,7 @@ class DatasetExplorationPage(BaseWizardPage):
             stress_drop_fraction=stress_drop,
             min_stress_threshold=min_stress,
             min_strain_threshold=min_strain,
+            equilibrium_gated_start=eq_start,
             batch_uris=self.state.batch_uris,
             parent=self,
         )

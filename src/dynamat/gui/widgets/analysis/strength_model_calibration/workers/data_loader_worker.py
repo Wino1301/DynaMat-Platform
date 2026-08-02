@@ -101,6 +101,7 @@ class DataLoaderWorker(QThread):
         stress_drop_fraction: float | None = None,
         min_stress_threshold: float | None = None,
         min_strain_threshold: float | None = None,
+        equilibrium_gated_start: bool | None = None,
         batch_uris: list[str] | None = None,
         parent: Any = None,
     ) -> None:
@@ -113,6 +114,7 @@ class DataLoaderWorker(QThread):
         self._stress_drop_fraction = stress_drop_fraction
         self._min_stress_threshold = min_stress_threshold
         self._min_strain_threshold = min_strain_threshold
+        self._equilibrium_gated_start = equilibrium_gated_start
         self._batch_uris = batch_uris
 
     def run(self) -> None:
@@ -138,6 +140,10 @@ class DataLoaderWorker(QThread):
                 load_kwargs["min_stress_threshold"] = self._min_stress_threshold
             if self._min_strain_threshold is not None:
                 load_kwargs["min_strain_threshold"] = self._min_strain_threshold
+            if self._equilibrium_gated_start is not None:
+                load_kwargs["equilibrium_gated_start"] = bool(
+                    self._equilibrium_gated_start
+                )
             dataset = loader.load(self._material_uri, **load_kwargs)
 
             n_tests = len(dataset.tests)

@@ -297,6 +297,14 @@ dyn:CalibrationConfigShape a sh:NodeShape ;
     ] ;
 
     sh:property [
+        sh:path dyn:hasEquilibriumGatedStart ;
+        sh:datatype xsd:boolean ;
+        sh:maxCount 1 ;
+        sh:name "Equilibrium Gated Start" ;
+        sh:description "Open the training window at the DQV science-window start" ;
+    ] ;
+
+    sh:property [
         sh:path dyn:hasForwardEvalPoints ;
         sh:datatype xsd:integer ;
         sh:maxCount 1 ;

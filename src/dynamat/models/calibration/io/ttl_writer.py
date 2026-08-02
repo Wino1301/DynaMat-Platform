@@ -220,6 +220,12 @@ class CalibrationTTLWriter:
         "https://dynamat.utep.edu/ontology#hasMinStressThreshold": XSD.double,
         "https://dynamat.utep.edu/ontology#hasMinStrainThreshold": XSD.double,
         "https://dynamat.utep.edu/ontology#hasStressDropFraction": XSD.double,
+        # Window *start* policy: when true the training window opens at
+        # each test's DQV science-window start rather than its detected
+        # loading start.  Round-tripped alongside the thresholds because
+        # it changes which points w_point marks, so a run cannot be
+        # reproduced without it.
+        "https://dynamat.utep.edu/ontology#hasEquilibriumGatedStart": XSD.boolean,
     }
 
     def __init__(self, ontology_manager: "OntologyManager") -> None:
@@ -1155,7 +1161,11 @@ JC_PARAM_MAP: dict[str, tuple[str, str, str]] = JOHNSON_COOK.param_map
 #    range URI, used when no override applies.
 _CONVERTER_OVERRIDES: dict[str, Any] = {
     "hasBranchDims":          lambda v: ",".join(str(x) for x in v),
-    "hasCouplingDims":        lambda v: ",".join(str(x) for x in v),
+    # coupling_dims=None (pure separable) serializes as the literal "none"
+    # so the Fork/Continue round-trip can restore it; absence would silently
+    # restore the (16, 16) default instead.
+    "hasCouplingDims":        lambda v: "none" if v is None
+                                        else ",".join(str(x) for x in v),
     "hasSigmoidCorridorLow":  lambda v: float(v[0]),
     "hasSigmoidCorridorHigh": lambda v: float(v[1]),
 }
