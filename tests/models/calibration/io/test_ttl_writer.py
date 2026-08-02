@@ -122,6 +122,11 @@ class TestConverterOverrides:
     def test_coupling_dims_csv_joins(self):
         assert _CONVERTER_OVERRIDES["hasCouplingDims"]([4, 8]) == "4,8"
 
+    def test_coupling_dims_none_serializes_sentinel(self):
+        # coupling_dims=None (pure separable) must write the literal
+        # "none" so Fork/Continue restores None instead of the default.
+        assert _CONVERTER_OVERRIDES["hasCouplingDims"](None) == "none"
+
     def test_sigmoid_corridor_low_picks_first(self):
         assert _CONVERTER_OVERRIDES["hasSigmoidCorridorLow"]([0.2, 0.8]) == 0.2
 

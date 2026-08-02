@@ -100,3 +100,32 @@ class TestGradientClipRegression:
         # NOT resolve (guards against re-introducing the alias).
         cfg = _reconstruct({"hasJCGradClip": 3.0})
         assert cfg.constitutive_grad_clip == 10.0  # untouched default
+
+
+class TestCouplingDimsNoneSentinel:
+    """The literal ``"none"`` (written by the TTL writer for
+    ``coupling_dims=None``, pure-separable) must restore as ``None``;
+    an empty string must keep the dataclass default rather than
+    coercing to ``()``, which ``TrainingConfig`` forbids."""
+
+    def test_none_sentinel_restores_none(self):
+        cfg = _reconstruct({"hasCouplingDims": "none"})
+        assert cfg.coupling_dims is None
+
+    def test_none_sentinel_case_insensitive(self):
+        cfg = _reconstruct({"hasCouplingDims": " None "})
+        assert cfg.coupling_dims is None
+
+    def test_tuple_still_parses(self):
+        cfg = _reconstruct({"hasCouplingDims": "8,8"})
+        assert cfg.coupling_dims == (8, 8)
+
+    def test_empty_string_keeps_default(self):
+        cfg = _reconstruct({"hasCouplingDims": ""})
+        assert cfg.coupling_dims == (16, 16)
+
+    def test_branch_dims_has_no_none_sentinel(self):
+        # "none" is only meaningful for coupling; a branch_dims of
+        # "none" is unparseable and must fall back to the default.
+        cfg = _reconstruct({"hasBranchDims": "none"})
+        assert cfg.branch_dims == (16, 16)

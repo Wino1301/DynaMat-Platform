@@ -93,7 +93,7 @@ dyn:hasCouplingDims rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 2 ;
     gui:hasDefaultValue "16,16" ;
-    rdfs:comment "Comma-separated hidden dimensions for the coupling network (e.g., '16,16')."@en .
+    rdfs:comment "Comma-separated hidden dimensions for the coupling network (e.g., '16,16'), or the literal 'none' to disable coupling entirely (pure-separable network). An empty field keeps the default."@en .
 
 dyn:hasActivation rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;

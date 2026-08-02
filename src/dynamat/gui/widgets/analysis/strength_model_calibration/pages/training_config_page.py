@@ -661,10 +661,15 @@ class TrainingConfigPage(BaseWizardPage):
             val = form_data.get(f"{DYN_NS}{prop_name}", default)
             return str(val) if val else default
 
-        def _get_tuple(prop_name, default):
+        def _get_tuple(prop_name, default, none_sentinel=False):
+            # none_sentinel: the literal "none" maps to None (pure-separable
+            # coupling_dims); an *empty* field still means "use the default",
+            # consistent with every other form field.
             val = form_data.get(f"{DYN_NS}{prop_name}", "")
             if not val:
                 return default
+            if none_sentinel and str(val).strip().lower() == "none":
+                return None
             try:
                 return tuple(int(x.strip()) for x in str(val).split(","))
             except (ValueError, TypeError):
@@ -683,7 +688,8 @@ class TrainingConfigPage(BaseWizardPage):
 
         return TrainingConfig(
             branch_dims=_get_tuple("hasBranchDims", (16, 16)),
-            coupling_dims=_get_tuple("hasCouplingDims", (16, 16)),
+            coupling_dims=_get_tuple("hasCouplingDims", (16, 16),
+                                     none_sentinel=True),
             activation=_resolve_choice("hasActivation", "silu"),
             output_activation=_resolve_choice("hasOutputActivation", "softplus"),
             phase1_epochs=_get("hasPhase1Epochs", 500, int),
