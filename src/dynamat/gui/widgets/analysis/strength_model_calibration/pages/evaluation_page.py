@@ -12,12 +12,29 @@ Correlation).  Mirrors the
 convergence figure block of
 ``notebooks/JC-PINN/JC_PINN_Calibration.ipynb`` (cell ``32bd5925``).
 
-The Loss Curves tab is a composite: the figure, a read-only
-loss-trajectory table mirroring the logger columns at every
-curriculum-phase boundary plus the final epoch, and a status line
-naming the epoch ``best_data`` latched at with its ``lambda_phys``
-ramp fraction.  The figure alone cannot show that the snapshot the
-export path prefers was taken at a fraction of the target physics
+The page is two columns, never three: every read-only summary reads
+down the left pane — parameter card, assessment summary, then the
+loss-trajectory table — and the right pane is nothing but the tab
+stack.  The loss-trajectory table is the training log itself, one row
+per logged epoch at the run's own ``log_interval`` cadence — epoch,
+phase, the five raw loss terms the figure plots (``L_data``,
+``L_phys``, ``L_model_direct``, ``L_phys_off``, ``L_bound``), and the
+model's parameter values at that epoch — with a status line under it
+naming the epoch ``best_data`` latched at and its ``lambda_phys`` ramp
+fraction.  Reading the whole run rather than four boundary rows is the
+point: once a run is reloaded there is no training-progress page to go
+back to, and this table is the only view of what the log said.  Its
+parameter columns are read off the log's own column order rather than
+from the GUI's active model, for the same reason — a reloaded
+Zerilli-Armstrong run has no dataset attached, so ``state.model``
+would answer Johnson-Cook and the table would show five empty
+columns.  Losses are shown in the figure's own raw units and no
+others: an ``sqrt(L_phys_off)``-in-MPa column and the live lambda
+weights used to sit here and read as quantities unrelated to anything
+plotted.  It sits beside the tabs rather than
+inside the Loss Curves tab because it is a run summary, not a view of
+one figure: the figure alone cannot show that the snapshot the export
+path prefers was taken at a fraction of the target physics
 weight — a live defect, see ``docs/SS316_PINN_CAMPAIGN.md`` §4.6.
 Both the table and the status line are rendered from the headless
 :mod:`dynamat.models.calibration.pinn.assessment.latch` module.
@@ -47,8 +64,8 @@ Related Modules
   Export page (Save Parameter Card button no longer lives here).
 - :mod:`dynamat.models.calibration.pinn.assessment.latch` —
   :func:`read_epoch_metrics` / :func:`loss_trajectory` /
-  :func:`latch_report` / :func:`format_latch_line` back the Loss
-  Curves tab's table + status line.
+  :func:`latch_report` / :func:`format_latch_line` back the left
+  pane's loss-trajectory table + status line.
 - :mod:`dynamat.models.calibration.pinn.assessment.run_battery` —
   :func:`checkpoint_epochs` supplies the per-stage epochs the latch
   report needs.
@@ -60,13 +77,15 @@ Public API
 
 import csv
 import logging
+import math
 from pathlib import Path
+from collections.abc import Sequence
 from typing import Any
 
 from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QComboBox, QLabel, QPushButton, QDialog,
-    QGroupBox, QGridLayout, QTableWidget, QTableWidgetItem,
-    QTabWidget, QWidget, QHeaderView, QAbstractItemView, QSplitter,
+    QGridLayout, QTableWidget, QTableWidgetItem,
+    QTabWidget, QWidget, QAbstractItemView, QSplitter,
 )
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor
@@ -123,23 +142,47 @@ def _param_color(index: int) -> str:
     return _PARAM_PALETTE[index % len(_PARAM_PALETTE)]
 
 
-# Loss-trajectory table schema for the Loss Curves tab: (header,
-# TrajectoryRow key, format spec).  ``None`` values render as an
-# em-dash — pre-016 runs never logged the flat-temperature columns.
-# The raw (un-normalised) losses are deliberate: the EMA normalizer
-# makes the ``*_norm`` columns scale-free, so only the raw ones
-# compare across runs.
-_LOSS_TRAJECTORY_COLUMNS: tuple[tuple[str, str, str], ...] = (
-    ("Stage",                  "label",              "{}"),
-    ("Epoch",                  "epoch",              "{:d}"),
-    ("Phase",                  "phase",              "{:d}"),
-    ("L_data_raw",             "L_data_raw",         "{:.4g}"),
-    ("off-manifold RMS (MPa)", "phys_off_rms_mpa",   "{:.4g}"),
-    ("L_temp_flat_raw",        "L_temp_flat_raw",    "{:.4g}"),
-    ("λ_phys",                 "lambda_phys",        "{:.4g}"),
-    ("λ_phys_off",             "lambda_phys_off",    "{:.4g}"),
-    ("λ_temp_flat",            "lambda_temp_flat",   "{:.4g}"),
+# Loss-trajectory table schema for the left pane's summary: (header,
+# TrajectoryRow key, format spec).  Identifies the row; the loss and
+# parameter columns follow, built per-model by
+# ``EvaluationPage._loss_trajectory_columns``.
+_LOSS_TRAJECTORY_PREFIX: tuple[tuple[str, str, str], ...] = (
+    ("Stage", "label", "{}"),
+    ("Epoch", "epoch", "{:d}"),
+    ("Phase", "phase", "{:d}"),
 )
+
+# Display headers for the five raw loss terms, keyed by their
+# ``latch.TRAJECTORY_LOSS_COLUMNS`` name.  The table mirrors the
+# figure: same five series, same raw (un-normalised) units, same
+# order, so a row reads as a slice through the plotted curves.  The
+# EMA normalizer makes the ``*_norm`` columns scale-free, which is why
+# only the raw ones are shown.  Any column added to the latch constant
+# without a header here renders under its canonical name.
+#: Group-box title for the trajectory table before a run is read; the
+#: populate path appends the cadence actually on screen.
+_LOSS_GROUP_TITLE = "Loss Trajectory"
+
+#: Row-count ceiling for the trajectory table.  The trainer logs every
+#: epoch, so a 20k-epoch run is a 20k-row CSV; a QTableWidget of that
+#: size costs seconds to build and to auto-size.  When the run's own
+#: ``log_interval`` cadence still exceeds this, the stride widens
+#: further and the group-box title says which cadence is on screen —
+#: a silently truncated log would read as a short run.
+_MAX_TRAJECTORY_ROWS = 1000
+
+#: Console-progress cadence assumed when the run's config is not in
+#: state (a reloaded run whose config was not restored).  Matches
+#: ``PINNConfig.log_interval``'s default.
+_DEFAULT_LOG_INTERVAL = 100
+
+_LOSS_TRAJECTORY_HEADERS: dict[str, str] = {
+    "L_data_raw": "L_data",
+    "L_phys_raw": "L_phys",
+    "L_model_direct_raw": "L_model_direct",
+    "L_phys_off_raw": "L_phys_off",
+    "L_bound_raw": "L_bound",
+}
 
 # Checkpoint stages the latch status line reports on, in the order
 # ``latch_report`` returns them.  ``best_data`` leads because it is
@@ -251,8 +294,10 @@ class EvaluationPage(BaseWizardPage):
         # across the 4 diagnostic-plot methods within a single
         # render hit the cache.  See :meth:`_load_epoch_metrics_cached`.
         self._epoch_metrics_cache: dict[tuple[str, int], dict] = {}
-        # Loss-trajectory table + latch status line under the Loss
-        # Curves figure.  Built in :meth:`_build_viz_tabs`.
+        # Loss-trajectory group + its table and latch status line, foot
+        # of the left pane.  Built in :meth:`_build_loss_trajectory`;
+        # the group's title carries the sampled cadence.
+        self._loss_group: Any = None
         self._loss_table: QTableWidget | None = None
         self._latch_label: QLabel | None = None
         # Checkpoint-epoch memo for the latch line — reading three
@@ -265,11 +310,15 @@ class EvaluationPage(BaseWizardPage):
         """Build the left summary pane + right 7-tab diagnostic pane."""
         layout = self._create_base_layout()
 
-        # Horizontal split: parameter card + assessment tables + action
-        # buttons on the left, visualization tabs on the right.  Same
-        # pattern as the dataset-exploration page (Page 2) so the plots
-        # get full vertical real estate instead of being clamped under
-        # the tables.
+        # Horizontal split: every read-only summary on the left,
+        # visualization tabs on the right.  Two columns exactly — the
+        # loss-trajectory table used to open a third inside the Loss
+        # Curves tab, which made the page read as summary / table /
+        # figure with no obvious reason why one table sat in the tab
+        # stack and the rest did not.  Same pattern as the
+        # dataset-exploration page (Page 2) so the plots get full
+        # vertical real estate instead of being clamped under the
+        # tables.
         splitter = QSplitter(Qt.Orientation.Horizontal)
         layout.addWidget(splitter, stretch=1)
 
@@ -300,12 +349,13 @@ class EvaluationPage(BaseWizardPage):
         self._build_summary(summary_layout)
         lp.addWidget(summary_group)
 
-        # Vertical stretch fills the space the per-test table used to
-        # occupy — the table moved to Page 5 (ModelAssessorPage) along
-        # with the Compute Metrics button.  No action buttons on this
-        # page either: Save Parameter Card moved to the dedicated
-        # Export page.
-        lp.addStretch(1)
+        # Loss trajectory closes the column and takes the slack the
+        # per-test table used to occupy (that table moved to Page 5,
+        # ModelAssessorPage, with the Compute Metrics button).  It is
+        # the only variable-height block here, so it gets the stretch
+        # instead of a trailing spacer.  No action buttons on this page
+        # either: Save Parameter Card moved to the Export page.
+        lp.addWidget(self._build_loss_trajectory(), stretch=1)
 
         splitter.addWidget(left_pane)
 
@@ -320,14 +370,14 @@ class EvaluationPage(BaseWizardPage):
 
         splitter.addWidget(right_pane)
 
-        # 30 / 70 split — the 4 diagnostic plots benefit from a wider
-        # canvas than the param card + summary header on the left.
-        # Page 2 stays at 40/60 because its left pane holds the
-        # manifest table (lots of columns); this page's left pane is
-        # information-dense in height, not width.
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 7)
-        splitter.setSizes([300, 700])
+        # 40 / 60 split — the left pane was 30% while it held only the
+        # param card and the summary header; the nine-column loss
+        # trajectory needs the same width Page 2's manifest table gets.
+        # Still plot-favouring, and the splitter is draggable when a
+        # run's stage labels push the table wider.
+        splitter.setStretchFactor(0, 4)
+        splitter.setStretchFactor(1, 6)
+        splitter.setSizes([440, 660])
 
         self._add_status_area()
 
@@ -372,6 +422,89 @@ class EvaluationPage(BaseWizardPage):
             self._summary_labels[key] = value_label
             layout.addWidget(value_label, 0, col * 2 + 1)
 
+    def _loss_trajectory_columns(
+        self, param_names: Sequence[str] | None = None,
+    ) -> list[tuple[str, str, str, str]]:
+        """Table schema as ``(header, section, key, format)`` tuples.
+
+        ``section`` is ``"row"`` / ``"loss"`` / ``"param"``, naming
+        which part of a :class:`latch.TrajectoryRow` the key indexes.
+
+        Parameters
+        ----------
+        param_names : sequence of str, optional
+            Parameter columns to append.  The populate path passes the
+            names read off the log itself
+            (:func:`latch.param_columns`), which is the only source
+            that survives a reload: ``state.model`` resolves through
+            ``dataset.model`` and falls back to Johnson-Cook when no
+            dataset is attached, so a reloaded Zerilli-Armstrong run
+            would otherwise be given ``A``/``B``/``n``/``C``/``m`` and
+            render five em-dashes.  Default falls back to the active
+            model, which is all that is known at build time.
+        """
+        from dynamat.models.calibration.pinn.assessment import latch as latch_mod
+
+        names = (
+            tuple(param_names)
+            if param_names is not None
+            else self.state.param_names()
+        )
+        columns = [
+            (header, "row", key, fmt)
+            for header, key, fmt in _LOSS_TRAJECTORY_PREFIX
+        ]
+        columns += [
+            (_LOSS_TRAJECTORY_HEADERS.get(key, key), "loss", key, "{:.4g}")
+            for key in latch_mod.TRAJECTORY_LOSS_COLUMNS
+        ]
+        columns += [(name, "param", name, "{:.4g}") for name in names]
+        return columns
+
+    def _build_loss_trajectory(self) -> Any:
+        """Build the Loss Trajectory group: table + latch status line.
+
+        The table is the logger's own view of the run — epoch, phase,
+        the five raw loss terms the figure plots, and the parameter
+        values at that epoch — and the line under it names which epoch
+        each checkpoint stage latched at.  Both are run-level facts, so
+        they live in the left summary column rather than inside the
+        Loss Curves tab.
+
+        Returns
+        -------
+        QGroupBox
+            The assembled group, for the caller to place.  Its title
+            carries the sampled cadence once a run is read.
+        """
+        self._loss_group = self._create_group_box(_LOSS_GROUP_TITLE)
+        layout = QVBoxLayout(self._loss_group)
+
+        columns = self._loss_trajectory_columns()
+        self._loss_table = QTableWidget(0, len(columns))
+        self._loss_table.setHorizontalHeaderLabels(
+            [header for header, _, _, _ in columns],
+        )
+        self._loss_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers,
+        )
+        self._loss_table.horizontalHeader().setStretchLastSection(True)
+        self._loss_table.setToolTip(
+            "The training log itself, one row per logged epoch at the "
+            "cadence named in the group title: the same five raw loss "
+            "terms the Loss Curves figure plots, in the same units, "
+            "and the model parameters at that epoch.  Phase starts "
+            "and the final epoch are always included and labelled."
+        )
+        layout.addWidget(self._loss_table, stretch=1)
+
+        self._latch_label = QLabel("")
+        self._latch_label.setWordWrap(True)
+        self._latch_label.setStyleSheet(_LATCH_STYLE_OK)
+        layout.addWidget(self._latch_label)
+
+        return self._loss_group
+
     def _build_viz_tabs(self) -> None:
         """Build the seven visualization tabs (4 training + 3 snapshot).
 
@@ -386,39 +519,14 @@ class EvaluationPage(BaseWizardPage):
         (or will move) to dedicated downstream pages in the
         evaluation workflow.
         """
-        # Loss Curves is a composite tab: the figure answers "did the
-        # losses come down", the table under it answers "at what
-        # curriculum weights", and the status line under that names
-        # which epoch each checkpoint stage latched at.  The figure
-        # alone hides a best_data snapshot taken at 6% of the target
-        # physics weight (campaign §4.6).
-        loss_tab = QWidget()
-        loss_layout = QVBoxLayout(loss_tab)
-        loss_layout.setContentsMargins(0, 0, 0, 0)
+        # Loss Curves is a plain figure tab — the trajectory table and
+        # the latch line that used to sit beside it here moved to the
+        # left summary column (:meth:`_build_loss_trajectory`), which
+        # is where the rest of the page's run-level numbers already
+        # read.
         self._plots["losses"] = self._create_plot(
-            layout=loss_layout, label="Loss Curves",
+            tab_widget=self._viz_tabs, tab_name="Loss Curves",
         )
-        self._loss_table = QTableWidget(0, len(_LOSS_TRAJECTORY_COLUMNS))
-        self._loss_table.setHorizontalHeaderLabels(
-            [header for header, _, _ in _LOSS_TRAJECTORY_COLUMNS],
-        )
-        self._loss_table.setEditTriggers(
-            QAbstractItemView.EditTrigger.NoEditTriggers,
-        )
-        self._loss_table.horizontalHeader().setStretchLastSection(True)
-        self._loss_table.setMaximumHeight(170)
-        self._loss_table.setToolTip(
-            "Training log at each curriculum-phase boundary plus the "
-            "final epoch.  Raw losses (not EMA-normalised) so the "
-            "magnitudes compare across runs."
-        )
-        loss_layout.addWidget(self._loss_table)
-        self._latch_label = QLabel("")
-        self._latch_label.setWordWrap(True)
-        self._latch_label.setStyleSheet(_LATCH_STYLE_OK)
-        loss_layout.addWidget(self._latch_label)
-        self._viz_tabs.addTab(loss_tab, "Loss Curves")
-
         self._plots["jc_trajectories"] = self._create_plot(
             tab_widget=self._viz_tabs, tab_name="Parameter Trajectories",
         )
@@ -945,9 +1053,31 @@ class EvaluationPage(BaseWizardPage):
         """Empty the trajectory table and reset the latch status line."""
         if self._loss_table is not None:
             self._loss_table.setRowCount(0)
+        if self._loss_group is not None:
+            self._loss_group.setTitle(_LOSS_GROUP_TITLE)
         if self._latch_label is not None:
             self._latch_label.setText(message)
             self._latch_label.setStyleSheet(_LATCH_STYLE_OK)
+
+    def _trajectory_stride(self, n_rows: int) -> int:
+        """Epoch cadence to sample the log at, for ``n_rows`` logged epochs.
+
+        Starts from the run's own ``log_interval`` — the cadence its
+        console progress line used, so the table reads like the log the
+        user watched — and widens it only if that would still exceed
+        :data:`_MAX_TRAJECTORY_ROWS`.  Falls back to
+        :data:`_DEFAULT_LOG_INTERVAL` when the config is not in state,
+        which is the reloaded-run case this table exists to serve.
+        """
+        cfg = self.state.training_config
+        interval = getattr(cfg, "log_interval", None) if cfg is not None else None
+        try:
+            stride = max(1, int(interval))
+        except (TypeError, ValueError):
+            stride = _DEFAULT_LOG_INTERVAL
+        if n_rows > stride * _MAX_TRAJECTORY_ROWS:
+            stride = math.ceil(n_rows / _MAX_TRAJECTORY_ROWS)
+        return stride
 
     @staticmethod
     def _format_trajectory_cell(value, fmt: str) -> str:
@@ -977,7 +1107,7 @@ class EvaluationPage(BaseWizardPage):
         return epochs
 
     def _populate_loss_trajectory(self) -> None:
-        """Fill the phase-boundary table + the ``best_data`` latch line.
+        """Fill the epoch table + the ``best_data`` latch line.
 
         Reads the active model's ``logs/epoch_metrics.csv`` through the
         headless
@@ -1004,12 +1134,39 @@ class EvaluationPage(BaseWizardPage):
             )
             return
 
-        trajectory = latch_mod.loss_trajectory(rows)
+        # The log names the model that actually trained; the GUI's
+        # model resolution only agrees while a dataset is attached.
+        param_names = latch_mod.param_columns(rows) or self.state.param_names()
+        columns = self._loss_trajectory_columns(param_names)
+        stride = self._trajectory_stride(len(rows))
+        trajectory = latch_mod.loss_trajectory(rows, param_names, stride)
+        if self._loss_group is not None:
+            self._loss_group.setTitle(
+                f"{_LOSS_GROUP_TITLE} — every logged epoch"
+                if stride == 1
+                else f"{_LOSS_GROUP_TITLE} — every {stride} epochs"
+            )
+
+        # Re-apply the header every populate: the parameter columns are
+        # the resolved model's, and the widget was built before any
+        # model was known (Johnson-Cook's five by default).
+        if self._loss_table.columnCount() != len(columns):
+            self._loss_table.setColumnCount(len(columns))
+        self._loss_table.setHorizontalHeaderLabels(
+            [header for header, _, _, _ in columns],
+        )
+
         self._loss_table.setRowCount(len(trajectory))
         for row_idx, entry in enumerate(trajectory):
-            for col_idx, (_, key, fmt) in enumerate(_LOSS_TRAJECTORY_COLUMNS):
+            for col_idx, (_, section, key, fmt) in enumerate(columns):
+                if section == "row":
+                    value = entry.get(key)
+                elif section == "loss":
+                    value = entry["losses"].get(key)
+                else:
+                    value = entry["params"].get(key)
                 item = QTableWidgetItem(
-                    self._format_trajectory_cell(entry.get(key), fmt),
+                    self._format_trajectory_cell(value, fmt),
                 )
                 self._loss_table.setItem(row_idx, col_idx, item)
         self._loss_table.resizeColumnsToContents()

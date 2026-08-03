@@ -6,12 +6,19 @@ Pure, torch-free companion to :mod:`.run_battery`.  Parses a run's
 ``logs/epoch_metrics.csv`` and answers two questions the wizard's
 evaluation page surfaces beside the loss figure:
 
-1. **What did the run look like at each phase boundary?**
-   (:func:`loss_trajectory`) — one row per curriculum-phase start plus
-   the final epoch, carrying the raw losses and the live lambda
-   weights.  Reading the raw columns keeps magnitudes comparable
+1. **What did the run look like over its epochs?**
+   (:func:`loss_trajectory`) — either the phase-boundary summary or,
+   under a ``stride``, the whole log at the trainer's own console
+   cadence, carrying the five raw loss terms
+   (:data:`TRAJECTORY_LOSS_COLUMNS`) and the model's parameter values
+   at that epoch.  Reading the raw columns keeps magnitudes comparable
    across runs; the EMA normalizer makes the ``*_norm`` columns
-   scale-free and therefore useless for that comparison.
+   scale-free and therefore useless for that comparison.  The loss set
+   is exactly the set the wizard's loss figure plots, in the same
+   units, so a table row is a slice through the curves rather than a
+   separate quantity — a transform such as ``sqrt(L_phys_off)`` in MPa
+   reads as an unrelated number next to the plot and is not applied
+   here.
 
 2. **Which network did each stage checkpoint capture?**
    (:func:`latch_report`) — ``best_data`` updates whenever the raw
@@ -24,10 +31,14 @@ evaluation page surfaces beside the loss figure:
    the signal, and this module computes it.
 
 Column-name note: ``epoch_metrics.csv`` carries model-keyed columns
-(``RMSE_JC`` vs ``RMSE_ZA``), but everything read here — ``epoch``,
-``phase``, ``lambda_*``, ``L_*_raw`` — is model-invariant.  Pre-016
-runs lack ``lambda_temp_flat`` / ``L_temp_flat_raw`` entirely; those
-fields come back ``None`` rather than raising.
+(``RMSE_JC`` vs ``RMSE_ZA``, ``L_jc_direct_raw`` vs
+``L_za_direct_raw``).  The direct-loss column is resolved through
+:data:`_DIRECT_LOSS_ALIASES`; everything else read here — ``epoch``,
+``phase``, ``lambda_*``, the remaining ``L_*_raw`` — is
+model-invariant.  Parameter columns are named by the caller
+(``A``/``B``/``n``/``C``/``m`` for Johnson-Cook, ``C1``… for
+Zerilli-Armstrong), so this module never has to know the model.
+Columns a run predates come back ``None`` rather than raising.
 
 Ontology Terms
 --------------
@@ -41,24 +52,25 @@ Related Modules
 - :mod:`dynamat.models.calibration.pinn.core.training` — writes the
   CSV this module reads (one row per logged epoch).
 - :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.pages.evaluation_page`
-  — renders :func:`loss_trajectory` as a table under the Loss Curves
-  figure and :func:`format_latch_line` as the status line below it.
+  — renders :func:`loss_trajectory` as the left pane's Loss Trajectory
+  table and :func:`format_latch_line` as the status line below it.
 
 Public API
 ----------
 - :func:`read_epoch_metrics`
 - :func:`phase_start_epochs`
+- :func:`param_columns`
 - :func:`loss_trajectory`
 - :func:`latch_report`
 - :func:`format_latch_line`
 - :data:`LATCH_STAGES`
+- :data:`TRAJECTORY_LOSS_COLUMNS`
 """
 
 from __future__ import annotations
 
 import csv
 import logging
-import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TypedDict
@@ -69,26 +81,52 @@ logger = logging.getLogger(__name__)
 #: Checkpoint stages the latch report covers, in report order.
 LATCH_STAGES: tuple[str, ...] = ("best_data", "best_phys", "final")
 
-#: Lambda columns mirrored into every trajectory / latch row.  These
-#: are the three weights whose ramp state determines how anchored a
-#: snapshot is; ``lambda_temp_flat`` is absent before run 016.
+#: Lambda columns mirrored into every latch row.  These are the three
+#: weights whose ramp state determines how anchored a snapshot is;
+#: ``lambda_temp_flat`` is absent before run 016.  They belong to the
+#: latch report, which is about *how ramped* a checkpoint was — the
+#: trajectory table carries losses and parameters only.
 _LAMBDA_COLUMNS: tuple[str, ...] = (
     "lambda_phys", "lambda_phys_off", "lambda_temp_flat",
 )
 
+#: Raw loss columns carried by every trajectory row, in the order the
+#: wizard's loss figure plots them.  Canonical (model-agnostic) names;
+#: ``L_model_direct_raw`` is model-keyed on disk and resolved through
+#: :data:`_DIRECT_LOSS_ALIASES`.
+TRAJECTORY_LOSS_COLUMNS: tuple[str, ...] = (
+    "L_data_raw",
+    "L_phys_raw",
+    "L_model_direct_raw",
+    "L_phys_off_raw",
+    "L_bound_raw",
+)
+
+#: On-disk spellings of the direct-loss column, newest first.  The
+#: logger keys it per model (``TrainingLogger._model_keyed``), so a JC
+#: run writes ``L_jc_direct_raw`` and a ZA run ``L_za_direct_raw``;
+#: the canonical name is accepted first for any writer that stops
+#: renaming.
+_DIRECT_LOSS_ALIASES: tuple[str, ...] = (
+    "L_model_direct_raw", "L_jc_direct_raw", "L_za_direct_raw",
+)
+
 
 class TrajectoryRow(TypedDict):
-    """One phase-boundary (or final) snapshot of the training log."""
+    """One phase-boundary (or final) snapshot of the training log.
+
+    ``losses`` is keyed by :data:`TRAJECTORY_LOSS_COLUMNS` and
+    ``params`` by the ``param_names`` passed to
+    :func:`loss_trajectory`; both carry ``None`` for a column the run
+    predates rather than omitting the key, so a consumer can render a
+    fixed column set without membership tests.
+    """
 
     epoch: int
     phase: int
     label: str
-    L_data_raw: float | None
-    phys_off_rms_mpa: float | None
-    L_temp_flat_raw: float | None
-    lambda_phys: float | None
-    lambda_phys_off: float | None
-    lambda_temp_flat: float | None
+    losses: dict[str, float | None]
+    params: dict[str, float | None]
 
 
 class LatchEntry(TypedDict):
@@ -178,62 +216,147 @@ def _pick(row: Mapping[str, float], key: str) -> float | None:
     return None if value is None else float(value)
 
 
-def _trajectory_row(row: Mapping[str, float], label: str) -> TrajectoryRow:
+def param_columns(rows: Sequence[Mapping[str, float]]) -> tuple[str, ...]:
+    """Parameter column names read off the log's own column order.
+
+    ``TrainingLogger.epoch_columns`` lays the CSV out as prefix +
+    ``param_names`` + ``delta_0 … delta_{p-1}`` + ``converged``, and
+    writes one ``delta`` per parameter.  So the ``p`` columns
+    immediately before ``delta_0`` are the model's parameters —
+    ``A``/``B``/``n``/``C``/``m`` for a Johnson-Cook run, ``C1``… for
+    Zerilli-Armstrong — with no schema table to keep in sync here.
+
+    This is what makes a reloaded run render under its own model:
+    the GUI's model resolution needs an attached dataset, but the log
+    always names the model that actually trained.
+
+    Parameters
+    ----------
+    rows : sequence of mapping
+        Rows from :func:`read_epoch_metrics`.  The first row carrying
+        ``delta_0`` decides; key order is the CSV's column order.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Parameter names in column order, or empty when no row carries
+        a ``delta_0`` column (a log written by something other than
+        :class:`TrainingLogger`).
+    """
+    for row in rows:
+        keys = list(row)
+        if "delta_0" not in keys:
+            continue
+        cut = keys.index("delta_0")
+        count = sum(1 for key in keys if key.startswith("delta_"))
+        return tuple(keys[max(0, cut - count):cut])
+    return ()
+
+
+def _pick_direct_loss(row: Mapping[str, float]) -> float | None:
+    """Read the direct-loss column under whichever name the run used."""
+    for name in _DIRECT_LOSS_ALIASES:
+        if name in row:
+            return _pick(row, name)
+    return None
+
+
+def _trajectory_row(
+    row: Mapping[str, float],
+    label: str,
+    param_names: Sequence[str],
+) -> TrajectoryRow:
     """Package one CSV row into a :class:`TrajectoryRow`."""
-    phys_off = _pick(row, "L_phys_off_raw")
     return {
         "epoch": int(row.get("epoch", 0)),
         "phase": int(row.get("phase", 0)),
         "label": label,
-        "L_data_raw": _pick(row, "L_data_raw"),
-        # Reported as an RMS in MPa: the off-manifold physics loss is a
-        # mean square of stress residuals, so its square root is the
-        # number a user can compare against a stress level.
-        "phys_off_rms_mpa": (
-            math.sqrt(phys_off)
-            if phys_off is not None and phys_off >= 0.0
-            else None
-        ),
-        "L_temp_flat_raw": _pick(row, "L_temp_flat_raw"),
-        "lambda_phys": _pick(row, "lambda_phys"),
-        "lambda_phys_off": _pick(row, "lambda_phys_off"),
-        "lambda_temp_flat": _pick(row, "lambda_temp_flat"),
+        "losses": {
+            name: (
+                _pick_direct_loss(row)
+                if name == "L_model_direct_raw"
+                else _pick(row, name)
+            )
+            for name in TRAJECTORY_LOSS_COLUMNS
+        },
+        "params": {name: _pick(row, name) for name in param_names},
     }
 
 
-def loss_trajectory(rows: Sequence[Mapping[str, float]]) -> list[TrajectoryRow]:
-    """One row per phase boundary plus the final epoch.
+def loss_trajectory(
+    rows: Sequence[Mapping[str, float]],
+    param_names: Sequence[str] = (),
+    stride: int | None = None,
+) -> list[TrajectoryRow]:
+    """The run's log, either summarised or sampled at a cadence.
 
     Parameters
     ----------
     rows : sequence of mapping
         Rows from :func:`read_epoch_metrics`.
+    param_names : sequence of str, optional
+        Constitutive-parameter columns to carry alongside the losses,
+        in display order — ``("A", "B", "n", "C", "m")`` for
+        Johnson-Cook, the ZA names for Zerilli-Armstrong.  The caller
+        supplies them because the CSV names them per model and this
+        module stays model-agnostic.  Default carries no parameters.
+    stride : int, optional
+        When given, emit one row per ``stride`` epochs
+        (``epoch % stride == 0``, the same rule the trainer's console
+        progress line uses with ``cfg.log_interval``) plus every phase
+        start and the final epoch.  Default (``None``) emits the
+        phase-boundary summary only: one row per phase start plus the
+        final epoch.
 
     Returns
     -------
     list[TrajectoryRow]
-        Ascending in epoch.  The final epoch is appended as a
-        ``"Final"`` row unless it coincides with a phase start (a
-        single-phase run), in which case the phase label is kept.
-        Empty input yields an empty list.
+        Ascending in epoch.  ``label`` names the phase starts and the
+        final epoch; under a ``stride`` the rows in between carry an
+        empty label, so the boundaries stay legible in a long listing.
+        The final epoch keeps its phase label when it coincides with a
+        phase start (a single-phase run).  Empty input yields an empty
+        list.
+
+    Notes
+    -----
+    The trainer writes one row per epoch — ``log_epoch`` is not gated
+    by ``log_interval``, only the flush and the console line are — so
+    a 20k-epoch run is a 20k-row CSV.  ``stride`` exists because the
+    evaluation page is the only view of that log once a run is
+    reloaded (there is no training-progress page to go back to) and it
+    has to render the whole run without materialising every row.
     """
     usable = [r for r in rows if "epoch" in r and "phase" in r]
     if not usable:
         return []
 
     starts = phase_start_epochs(usable)
-    by_epoch = {int(r["epoch"]): r for r in usable}
+    labels = {epoch: f"Phase {phase} start" for phase, epoch in starts.items()}
+    last_epoch = int(usable[-1]["epoch"])
 
-    out: list[TrajectoryRow] = []
-    for phase in sorted(starts):
-        row = by_epoch.get(starts[phase])
-        if row is not None:
-            out.append(_trajectory_row(row, f"Phase {phase} start"))
+    if stride is None:
+        by_epoch = {int(r["epoch"]): r for r in usable}
+        out: list[TrajectoryRow] = []
+        for phase in sorted(starts):
+            row = by_epoch.get(starts[phase])
+            if row is not None:
+                out.append(
+                    _trajectory_row(row, f"Phase {phase} start", param_names),
+                )
+        if last_epoch not in {int(o["epoch"]) for o in out}:
+            out.append(_trajectory_row(usable[-1], "Final", param_names))
+        return out
 
-    last = usable[-1]
-    if int(last["epoch"]) not in {int(o["epoch"]) for o in out}:
-        out.append(_trajectory_row(last, "Final"))
-    return out
+    step = max(1, int(stride))
+    sampled: list[TrajectoryRow] = []
+    for row in usable:
+        epoch = int(row["epoch"])
+        if epoch % step and epoch not in labels and epoch != last_epoch:
+            continue
+        label = labels.get(epoch, "Final" if epoch == last_epoch else "")
+        sampled.append(_trajectory_row(row, label, param_names))
+    return sampled
 
 
 def latch_report(

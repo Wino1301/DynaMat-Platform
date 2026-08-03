@@ -42,6 +42,12 @@ Validates that:
 - ``validatePage`` returns True unconditionally.
 - ``_clear_display`` resets param table, ident label, summary
   labels, every plot; defensive against missing widgets.
+- The loss-trajectory table mirrors the logger — Stage / Epoch /
+  Phase, the five raw loss terms the figure plots, then the active
+  model's parameter columns — reads the whole log at the run's own
+  cadence with untransformed values, follows the log's model (a ZA
+  run renders ZA columns even with no dataset attached), and clears
+  with an explanatory line when no run log is reachable.
 """
 
 from __future__ import annotations
@@ -495,3 +501,155 @@ class TestClearDisplay:
         page._summary_labels = {}
         page._plots = {}
         page._clear_display()  # must not raise
+
+
+# ============================================================================
+# Loss-trajectory table
+# ============================================================================
+
+# One phase boundary per row, JC-keyed direct loss + JC parameter
+# columns followed by one delta per parameter — the shape the
+# trainer's logger writes (``TrainingLogger.epoch_columns``).
+_EPOCH_CSV = (
+    "epoch,phase,lambda_phys,L_data_raw,L_phys_raw,L_jc_direct_raw,"
+    "L_phys_off_raw,L_bound_raw,A,B,n,C,m,"
+    "delta_0,delta_1,delta_2,delta_3,delta_4,converged\n"
+    "0,1,0.0,1000.0,50.0,80.0,0.0,0.0,300.0,1000.0,0.5,0.02,1.0,"
+    "0.01,0.01,0.01,0.01,0.01,False\n"
+    "100,2,0.1,400.0,40.0,70.0,9000.0,1.5,310.0,1010.0,0.51,0.021,1.01,"
+    "0.01,0.01,0.01,0.01,0.01,False\n"
+    "200,3,0.3,320.0,10.0,40.0,400.0,0.25,340.0,1040.0,0.54,0.024,1.04,"
+    "0.01,0.01,0.01,0.01,0.01,True\n"
+)
+
+# Same shape for a Zerilli-Armstrong run: ZA-keyed direct loss, six ZA
+# parameter columns, six deltas.
+_ZA_EPOCH_CSV = (
+    "epoch,phase,L_data_raw,L_phys_raw,L_za_direct_raw,L_phys_off_raw,"
+    "L_bound_raw,C1,C2,C3,C4,C5,n,"
+    "delta_0,delta_1,delta_2,delta_3,delta_4,delta_5,converged\n"
+    "0,1,900.0,45.0,75.0,0.0,0.0,120.0,900.0,0.004,0.0002,0.3,0.5,"
+    "0.01,0.01,0.01,0.01,0.01,0.01,False\n"
+    "50,2,300.0,25.0,55.0,600.0,0.8,125.0,910.0,0.0041,0.00021,0.31,0.52,"
+    "0.01,0.01,0.01,0.01,0.01,0.01,True\n"
+)
+
+
+def _write_run(tmp_path, csv: str = _EPOCH_CSV) -> None:
+    """Minimal single-seed run folder: just the epoch log."""
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "epoch_metrics.csv").write_text(csv)
+
+
+class TestLossTrajectoryTable:
+
+    @pytest.fixture
+    def page(self, page):
+        """``page`` with only the loss-trajectory block built.
+
+        ``_setup_ui`` is lazy (``initializePage``) and would drag in
+        all seven plot widgets; the group is self-contained.  It is
+        parented to the page so Qt keeps it alive for the test.
+        """
+        page._build_loss_trajectory().setParent(page)
+        return page
+
+    def test_columns_are_stage_epoch_phase_five_losses_then_parameters(
+        self, page,
+    ):
+        """The table mirrors the logger, not a derived summary."""
+        headers = [
+            page._loss_table.horizontalHeaderItem(c).text()
+            for c in range(page._loss_table.columnCount())
+        ]
+        assert headers == [
+            "Stage", "Epoch", "Phase",
+            "L_data", "L_phys", "L_model_direct", "L_phys_off", "L_bound",
+            *JC_PARAM_NAMES,
+        ]
+
+    def test_populates_one_row_per_phase_boundary_with_raw_values(
+        self, page, fresh_state, tmp_path,
+    ):
+        _write_run(tmp_path)
+        fresh_state.output_dir = tmp_path
+
+        page._populate_loss_trajectory()
+
+        assert page._loss_table.rowCount() == 3
+        assert page._loss_table.item(0, 0).text() == "Phase 1 start"
+        assert page._loss_table.item(1, 1).text() == "100"
+        assert page._loss_table.item(1, 2).text() == "2"
+        # Raw loss, not a transform of it — the figure plots this number.
+        assert page._loss_table.item(1, 3).text() == "400"
+        assert page._loss_table.item(1, 6).text() == "9000"
+        # Parameter values at that epoch, in param_names order.
+        assert page._loss_table.item(1, 8).text() == "310"
+        assert page._loss_table.item(2, 12).text() == "1.04"
+
+    def test_missing_log_clears_the_table_and_says_so(
+        self, page, fresh_state, tmp_path,
+    ):
+        fresh_state.output_dir = tmp_path  # no logs/ subdirectory
+        page._populate_loss_trajectory()
+        assert page._loss_table.rowCount() == 0
+        assert "No artefact directory" in page._latch_label.text()
+
+    def test_reads_the_whole_log_at_the_runs_own_cadence(
+        self, page, fresh_state, tmp_path,
+    ):
+        """A reloaded run has no progress page — this table is the log."""
+        header = (
+            "epoch,phase,L_data_raw,L_phys_raw,L_jc_direct_raw,"
+            "L_phys_off_raw,L_bound_raw,A,B,n,C,m,converged\n"
+        )
+        body = "".join(
+            f"{e},{1 if e < 60 else 2},{1000.0 - e},40.0,70.0,9000.0,1.5,"
+            f"{300.0 + e},1010.0,0.51,0.021,1.01,False\n"
+            for e in range(120)
+        )
+        (tmp_path / "logs").mkdir()
+        (tmp_path / "logs" / "epoch_metrics.csv").write_text(header + body)
+        fresh_state.output_dir = tmp_path
+        fresh_state.training_config = SimpleNamespace(log_interval=10)
+
+        page._populate_loss_trajectory()
+
+        # 0,10,…,110 by cadence + the phase-2 start at 60 (already on
+        # the cadence here) + the final row at 119.
+        assert page._loss_table.rowCount() == 13
+        assert page._loss_table.item(0, 1).text() == "0"
+        assert page._loss_table.item(12, 1).text() == "119"
+        assert page._loss_table.item(12, 0).text() == "Final"
+        # Rows between boundaries carry no stage label.
+        assert page._loss_table.item(1, 0).text() == ""
+        assert "every 10 epochs" in page._loss_group.title()
+
+    def test_za_run_renders_za_parameter_columns(
+        self, page, fresh_state, tmp_path,
+    ):
+        """Reload case: no dataset, so ``state.model`` says Johnson-Cook.
+
+        The log is the only record of which model trained, and the
+        table has to follow it — otherwise a ZA run renders five JC
+        headers over five em-dashes.
+        """
+        _write_run(tmp_path, _ZA_EPOCH_CSV)
+        fresh_state.output_dir = tmp_path
+        assert fresh_state.param_names() == tuple(JC_PARAM_NAMES)
+
+        page._populate_loss_trajectory()
+
+        headers = [
+            page._loss_table.horizontalHeaderItem(c).text()
+            for c in range(page._loss_table.columnCount())
+        ]
+        assert headers[-6:] == ["C1", "C2", "C3", "C4", "C5", "n"]
+        assert page._loss_table.item(1, 8).text() == "125"
+        assert page._loss_table.item(1, 13).text() == "0.52"
+
+    def test_stride_widens_when_the_cadence_would_overrun_the_table(
+        self, page, fresh_state,
+    ):
+        # 5M logged epochs at log_interval 10 would be 500k rows.
+        assert page._trajectory_stride(5_000_000) > 10
