@@ -12,7 +12,8 @@ These govern the **data** repo, not this code repo.
 | Category | Files | Disposition | Rationale |
 |----------|-------|-------------|-----------|
 | FAIR metadata | `*.ttl`, `*.json` | **plain git** | Small (~8 MB), diffable, the source of truth |
-| Calibration logs/surfaces | `calibration/**/*.csv` (logs, surfaces, assessment) | **plain git** | Small text, part of run provenance |
+| Calibration training logs | `calibration/**/logs/*.csv` (`epoch_metrics`, `gradient_norms`, `network_health`, `per_layer_gradient_norms`) | **Git LFS** | Per-epoch telemetry, 11-13 MB per run and one more with every run. Too large for the web UI to diff usefully, so plain git bought nothing and grew the pack without bound |
+| Calibration surfaces/assessment | `calibration/**/surfaces/*.csv`, `calibration/**/assessment/*.csv` | **plain git** | Genuinely small text, diffable, part of run provenance |
 | Raw signals | `**/raw/**` (`*.csv`, ~4.6 MB each) | **Git LFS** | Irreplaceable experimental source |
 | Checkpoints | `*.pt` (~31 MB) | **Git LFS** | Expensive to retrain, not bit-reproducible |
 | SimRun artifact | `specimens/<ID>/<ID>_SimRun_NNN/processed/*_stress_strain.csv` | **plain git** | Small derived run artifact, kept as FAIR provenance |
