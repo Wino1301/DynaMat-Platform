@@ -1,8 +1,8 @@
 # === DynaMat data repository -- Git LFS routing ===
 # Dropped into the data-tree root (USER_DATA_DIR) at `git init` time.
 # Irreplaceable bulk goes to LFS; everything else (*.ttl, *.json, and the
-# small calibration *.csv logs/surfaces/assessment files) stays in plain
-# git so it diffs reviewably in Gitea.
+# small calibration *.csv surfaces/assessment files) stays in plain git so
+# it diffs reviewably in Gitea.
 
 # Raw experimental signals (~4.6 MB each) -- the un-regenerable source.
 # Scoped to the raw/ directory so small calibration CSVs stay in plain git.
@@ -11,3 +11,8 @@
 # Trained calibration checkpoints -- expensive to retrain, not
 # bit-reproducible, so they are kept rather than regenerated.
 *.pt        filter=lfs diff=lfs merge=lfs -text
+
+# Bulk training logs (epoch metrics, gradient norms) -- machine-generated,
+# 10+ MB per run and growing with every calibration, not reviewably
+# diffable. Added 2026-08-03; surfaces/ and assessment/ CSVs stay plain.
+calibration/**/logs/**   filter=lfs diff=lfs merge=lfs -text

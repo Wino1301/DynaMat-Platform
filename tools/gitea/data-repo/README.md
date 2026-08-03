@@ -12,7 +12,8 @@ These govern the **data** repo, not this code repo.
 | Category | Files | Disposition | Rationale |
 |----------|-------|-------------|-----------|
 | FAIR metadata | `*.ttl`, `*.json` | **plain git** | Small (~8 MB), diffable, the source of truth |
-| Calibration logs/surfaces | `calibration/**/*.csv` (logs, surfaces, assessment) | **plain git** | Small text, part of run provenance |
+| Calibration surfaces/assessment | `calibration/**/surfaces/*.csv`, `calibration/**/assessment/*.csv` | **plain git** | Small text (~6 MB total), part of run provenance |
+| Calibration training logs | `calibration/**/logs/**` (epoch metrics, gradient norms) | **Git LFS** | Machine-generated, 10+ MB per run and growing with every calibration, not reviewably diffable (rule added 2026-08-03 — logs had reached 229 MB of plain-git pack) |
 | Raw signals | `**/raw/**` (`*.csv`, ~4.6 MB each) | **Git LFS** | Irreplaceable experimental source |
 | Checkpoints | `*.pt` (~31 MB) | **Git LFS** | Expensive to retrain, not bit-reproducible |
 | SimRun artifact | `specimens/<ID>/<ID>_SimRun_NNN/processed/*_stress_strain.csv` | **plain git** | Small derived run artifact, kept as FAIR provenance |
@@ -23,6 +24,16 @@ These govern the **data** repo, not this code repo.
 
 Net effect on the current tree: ~3.6 GB -> well under 1 GB, with plain-git
 history reduced to reviewable metadata.
+
+> **Rule changes never retroactively convert tracked files.** A
+> `.gitattributes` rule applies at `git add` time only — files committed
+> before the rule keep their plain-blob form even in later commits that
+> reuse the tree. After adding or widening an LFS rule, run
+> `git add --renormalize .` and commit: it re-runs the LFS clean filter and
+> converts existing plain blobs to pointers. (Used 2026-08-03 to convert
+> the 229 MB of calibration logs plus 8 pre-rule `.pt` checkpoints and 10
+> pre-rule raw CSVs that had ridden along as plain blobs since before their
+> rules existed.)
 
 ## Regeneration caveat (processed signals)
 
