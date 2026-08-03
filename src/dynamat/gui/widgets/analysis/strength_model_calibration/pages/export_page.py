@@ -58,7 +58,12 @@ Related Modules
   ``pyshacl`` on each per-file augmented graph.
 - :mod:`..pages.forward_predictions_page` — Page 10 caches
   predictions on ``state.forward_predictions`` for the MAT_224
-  emission this page performs.
+  emission this page performs, and pins the checkpoint tag those
+  predictions came from.
+- :mod:`..state._artefact_preflight` — two pre-export guards run from
+  :meth:`ExportPage._on_export`: a blocking card-vs-checkpoint
+  comparison and a confirm-only check for a pinned forward checkpoint
+  whose predictions were cleared.
 - :mod:`..workers.validation_worker` — :class:`ValidationWorker`
   runs :meth:`ExportPage._run_shacl_validation` off the GUI thread.
 
@@ -945,6 +950,10 @@ class ExportPage(BaseWizardPage):
         Steps, in order:
 
         1. Resolve the destination + confirm overwrite if non-empty.
+        1b. Confirm any wizard-state contradiction that would ship a
+           misleading card — currently
+           :func:`..state._artefact_preflight.missing_tabulated_export`
+           (a pinned forward checkpoint with no cached predictions).
         2. Call :func:`prepare_calibration_artefacts` — writes TTL +
            JSON into ``state.output_dir`` (temp area beside the
            trainer artefacts).  Nothing leaves the temp area yet.
@@ -1018,6 +1027,57 @@ class ExportPage(BaseWizardPage):
                 "dyn:Entity provenance stamps will be omitted.",
             )
 
+        # 0b) Wizard-state pre-flight — no staged files needed, so it
+        # runs before anything is written.  Page 10 pins
+        # dyn:hasForwardCheckpoint at Compute time and clears the
+        # cached predictions whenever the checkpoint combo changes, so
+        # browsing a second snapshot without recomputing leaves the pin
+        # behind with nothing to write (run ZAPINN_SS316_001,
+        # 2026-08-03).  Confirm rather than block: a deliberate
+        # metadata-only re-export is legitimate — what was wrong before
+        # is that _write_mat224 returned 0 and said nothing.
+        from ..state._artefact_preflight import missing_tabulated_export
+
+        pinned_checkpoint = missing_tabulated_export(
+            self.state.calibration_config_form_data,
+            self.state.forward_predictions,
+        )
+        if pinned_checkpoint is not None:
+            curve_dir = (
+                "mat224/" if self.state.model.tabulated_card
+                else "tabulated_surrogate/"
+            )
+            if not self.confirm_action(
+                "Forward Predictions Not Computed",
+                f"The activity card will record "
+                f"dyn:hasForwardCheckpoint = \"{pinned_checkpoint}\", but "
+                f"no forward predictions are cached — {curve_dir} will "
+                "be omitted from the export.\n\n"
+                "This happens when the checkpoint selector is changed "
+                "after computing: the change clears the cached sweep "
+                "but leaves the pinned tag.\n\n"
+                "Cancel, then go back to the Forward Predictions page, "
+                f"select \"{pinned_checkpoint}\" and press Compute — or "
+                "continue and export the card without the tabulated "
+                "curves.",
+            ):
+                logger.warning(
+                    "Export cancelled: dyn:hasForwardCheckpoint=%r pinned "
+                    "with no cached forward predictions.", pinned_checkpoint,
+                )
+                self.set_status(
+                    "Export cancelled: recompute the forward predictions "
+                    f"with checkpoint \"{pinned_checkpoint}\".",
+                    is_error=True,
+                )
+                self._export_btn.setEnabled(True)
+                return
+            logger.warning(
+                "Exporting with dyn:hasForwardCheckpoint=%r and no cached "
+                "forward predictions — %s will be omitted (user confirmed).",
+                pinned_checkpoint, curve_dir,
+            )
+
         try:
             self.set_status("Staging artefacts for validation …")
             staged_dir = prepare_calibration_artefacts(
@@ -1032,6 +1092,36 @@ class ExportPage(BaseWizardPage):
             return
 
         self._pending_staged_dir = staged_dir
+
+        # 1b) Card-vs-checkpoint pre-flight.  SHACL validates that the
+        # graph is well formed; it cannot see that the architecture
+        # block disagrees with the ``.pt`` file beside it (run 014
+        # shipped exactly that).  Block before the SHACL pass so a
+        # drifted card never reaches the destination.
+        from ..state._artefact_preflight import verify_staged_artefacts
+
+        discrepancies = verify_staged_artefacts(
+            staged_dir, destination.name,
+        )
+        if discrepancies:
+            logger.error(
+                "Artefact pre-flight blocked the export of %s: %s",
+                destination.name, "; ".join(discrepancies),
+            )
+            self.show_error(
+                "Artefact Pre-Flight Failed",
+                "The staged activity card does not describe the staged "
+                "checkpoint.  Export blocked before SHACL validation — "
+                "fix the run's artefacts (or re-train) before exporting.",
+                details="\n\n".join(discrepancies),
+            )
+            self.set_status(
+                f"Export blocked: {len(discrepancies)} card/checkpoint "
+                "discrepancy(ies).",
+                is_error=True,
+            )
+            self._export_btn.setEnabled(True)
+            return
 
         # Populate the TTL Preview tab from the staged artefacts so the
         # user can eyeball what's about to be validated.  Runs before
