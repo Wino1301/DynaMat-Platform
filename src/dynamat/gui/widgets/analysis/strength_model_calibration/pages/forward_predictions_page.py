@@ -24,15 +24,19 @@ rounded to a configurable ``RATE_STEP`` (default 500/s).  The user
 can override the step and the target plastic strain via the form
 fields up top before clicking Compute.
 
-A fourth **Diagnostics** tab runs on the same cached predictions: a
-per-strain-band rate-monotonicity table (with the max inversion depth
-in MPa, because counts alone conflate a 100 MPa defect with a
-rounding-level one), the rate spread at ε ≈ 0.15, and — only when
-something inverted — a counterfactual verdict naming the component
-carrying it.  A MAT_224 table that inverts in rate is physically
-nonsensical for LS-DYNA to read, and the σ-ε plot hides it: runs
-008-013 inverted at 3-7 of 6-7 strain levels with nothing visible on
-the first three tabs (``docs/SS316_PINN_CAMPAIGN.md`` §3).
+**Diagnostics** run on the same cached predictions and fill the block
+directly under the Compute button, in the left pane: a per-strain-band
+rate-monotonicity table (with the max inversion depth in MPa, because
+counts alone conflate a 100 MPa defect with a rounding-level one), the
+rate spread at ε ≈ 0.15, and — only when something inverted — a
+counterfactual verdict naming the component carrying it.  A MAT_224
+table that inverts in rate is physically nonsensical for LS-DYNA to
+read, and the σ-ε plot hides it: runs 008-013 inverted at 3-7 of 6-7
+strain levels with nothing visible on the plots
+(``docs/SS316_PINN_CAMPAIGN.md`` §3).  They were a fourth tab beside
+those plots, which framed them as one more view to go and look at;
+under the button that produces them they are the button's result, and
+stay readable while a plot is on screen.
 
 Ontology Terms
 --------------
@@ -57,8 +61,8 @@ Related Modules
   tab.
 - :mod:`dynamat.models.calibration.pinn.assessment.run_battery` —
   :func:`band_monotonicity` / :func:`rate_spread` /
-  :func:`counterfactual_attribution` compute every number on the
-  Diagnostics tab.
+  :func:`counterfactual_attribution` compute every number in the
+  Diagnostics block.
 
 Public API
 ----------
@@ -75,7 +79,7 @@ import numpy as np
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
+    QAbstractItemView, QComboBox, QDoubleSpinBox, QFormLayout,
     QLabel, QProgressDialog, QPushButton, QSpinBox, QSplitter, QTableWidget,
     QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
@@ -105,7 +109,7 @@ _CHECKPOINT_CHOICES: tuple[tuple[str, str], ...] = (
 )
 
 #: Column headers of the per-band monotonicity table on the
-#: Diagnostics tab.  Depth in MPa is not optional: counts alone
+#: Diagnostics block.  Depth in MPa is not optional: counts alone
 #: conflate a 100 MPa defect with a rounding-level one, which is how
 #: run 013's inversions were first under-read
 #: (``docs/SS316_PINN_CAMPAIGN.md`` §3).
@@ -172,11 +176,12 @@ class ForwardPredictionsPage(BaseWizardPage):
         Read-only echo of the detected rates list after Compute.
     _compute_btn : QPushButton
         Compute predictions (synchronous; ~seconds for ~7 rates).
+        Spans the left pane — the page's one action.
     _plots : dict[str, BasePlotWidget]
-        Three plot tabs keyed by plot id.  A fourth tab
-        ("Diagnostics") is a table, not a plot, and lives on
+        Three plot tabs keyed by plot id.  The diagnostics are tables
+        and labels, not plots, and live in the left pane on
         :attr:`_band_table` / :attr:`_spread_label` /
-        :attr:`_attribution_label` instead.
+        :attr:`_attribution_label`.
     _legends : dict[str, ColormapLegend]
         Plasma-colormap rate legend under each plot tab.
     _band_table : QTableWidget
@@ -235,7 +240,7 @@ class ForwardPredictionsPage(BaseWizardPage):
         self._forward_per_test_rates: Any = None
         self._forward_rates: list[int] = []
         self._forward_target_strain: float = 0.0
-        # Diagnostics tab widgets + the network the last sweep ran
+        # Diagnostics widgets + the network the last sweep ran
         # against (kept so the post-sweep monotonicity / attribution
         # pass doesn't re-load the checkpoint from disk).
         self._band_table: QTableWidget | None = None
@@ -353,7 +358,10 @@ class ForwardPredictionsPage(BaseWizardPage):
         eg.addWidget(self._rate_range_label)
         lp.addWidget(echo_group)
 
-        btn_layout = QHBoxLayout()
+        # Full pane width: it is the only action on the page, and the
+        # diagnostics it fills sit directly underneath, so a
+        # half-width button with dead space beside it read as one
+        # control among several rather than the page's single verb.
         self._compute_btn = QPushButton("Compute Predictions")
         self._compute_btn.setToolTip(
             "Detect the dataset rate range, snap to the configured "
@@ -362,10 +370,41 @@ class ForwardPredictionsPage(BaseWizardPage):
             "for the Export page's MAT_224 write."
         )
         self._compute_btn.clicked.connect(self._on_compute_predictions)
-        btn_layout.addWidget(self._compute_btn)
-        btn_layout.addStretch()
-        lp.addLayout(btn_layout)
-        lp.addStretch()
+        lp.addWidget(self._compute_btn)
+
+        # ── Rate-monotonicity diagnostics, under the button ──
+        # The MAT_224 tabulation this sweep feeds is read by LS-DYNA as
+        # a material table; a rate inversion in it is a physical
+        # nonsense the σ-ε plot hides (the curves overlap at the scale
+        # the eye reads).  Runs 008-013 inverted at 3-7 of 6-7 strain
+        # levels, always at low strain, and none of it was visible on
+        # the plots.  It sat in a fourth tab beside them and read as a
+        # peer view of the same sweep; on the left it reads as what it
+        # is — the result of the button above it, in view while the
+        # plots are.
+        diag_group = self._create_group_box("Diagnostics")
+        dl = QVBoxLayout(diag_group)
+        self._band_table = QTableWidget(0, len(_BAND_HEADERS))
+        self._band_table.setHorizontalHeaderLabels(list(_BAND_HEADERS))
+        self._band_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers,
+        )
+        self._band_table.horizontalHeader().setStretchLastSection(True)
+        self._band_table.setToolTip(
+            "Per-strain-band rate monotonicity of the computed curves. "
+            "A level is inverted when stress fails to rise with rate; "
+            "depth is the largest drop below the running maximum."
+        )
+        dl.addWidget(self._band_table, stretch=1)
+        self._spread_label = QLabel("Compute predictions to populate.")
+        self._spread_label.setWordWrap(True)
+        self._spread_label.setStyleSheet(_DIAG_OK_STYLE)
+        dl.addWidget(self._spread_label)
+        self._attribution_label = QLabel("")
+        self._attribution_label.setWordWrap(True)
+        self._attribution_label.setStyleSheet(_DIAG_OK_STYLE)
+        dl.addWidget(self._attribution_label)
+        lp.addWidget(diag_group, stretch=1)
 
         splitter.addWidget(left_pane)
 
@@ -394,47 +433,16 @@ class ForwardPredictionsPage(BaseWizardPage):
             tl.addWidget(legend)
             tabs.addTab(tab, tab_label)
 
-        # ── Fourth tab: rate-monotonicity diagnostics ──
-        # The MAT_224 tabulation this sweep feeds is read by LS-DYNA as
-        # a material table; a rate inversion in it is a physical
-        # nonsense the σ-ε plot hides (the curves overlap at the scale
-        # the eye reads).  Runs 008-013 inverted at 3-7 of 6-7 strain
-        # levels, always at low strain, and none of it was visible on
-        # the first three tabs.
-        diag_tab = QWidget()
-        dl = QVBoxLayout(diag_tab)
-        dl.setContentsMargins(4, 4, 4, 4)
-        self._band_table = QTableWidget(0, len(_BAND_HEADERS))
-        self._band_table.setHorizontalHeaderLabels(list(_BAND_HEADERS))
-        self._band_table.setEditTriggers(
-            QAbstractItemView.EditTrigger.NoEditTriggers,
-        )
-        self._band_table.horizontalHeader().setStretchLastSection(True)
-        self._band_table.setToolTip(
-            "Per-strain-band rate monotonicity of the computed curves. "
-            "A level is inverted when stress fails to rise with rate; "
-            "depth is the largest drop below the running maximum."
-        )
-        dl.addWidget(self._band_table, stretch=1)
-        self._spread_label = QLabel("Compute predictions to populate.")
-        self._spread_label.setWordWrap(True)
-        self._spread_label.setStyleSheet(_DIAG_OK_STYLE)
-        dl.addWidget(self._spread_label)
-        self._attribution_label = QLabel("")
-        self._attribution_label.setWordWrap(True)
-        self._attribution_label.setStyleSheet(_DIAG_OK_STYLE)
-        dl.addWidget(self._attribution_label)
-        tabs.addTab(diag_tab, "Diagnostics")
-
         rp.addWidget(tabs, stretch=1)
 
         splitter.addWidget(right_pane)
 
-        # 35 / 65 split — parameters + buttons fit in a narrow strip;
-        # the three rate-coded plots benefit from the wider canvas.
-        splitter.setStretchFactor(0, 35)
-        splitter.setStretchFactor(1, 65)
-        splitter.setSizes([390, 710])
+        # 40 / 60 split — the left pane now carries the four-column
+        # band table under the controls, where 35% clipped it; the
+        # three rate-coded plots still get the wider canvas.
+        splitter.setStretchFactor(0, 40)
+        splitter.setStretchFactor(1, 60)
+        splitter.setSizes([440, 660])
 
         self._add_status_area()
 
@@ -927,7 +935,7 @@ class ForwardPredictionsPage(BaseWizardPage):
         return f"[{lo:g}, {hi_text})"
 
     def _clear_diagnostics(self, message: str = "") -> None:
-        """Empty the Diagnostics tab back to its pre-Compute state."""
+        """Empty the Diagnostics block back to its pre-Compute state."""
         if self._band_table is not None:
             self._band_table.setRowCount(0)
         if self._spread_label is not None:
