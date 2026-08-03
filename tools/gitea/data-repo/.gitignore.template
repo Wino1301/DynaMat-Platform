@@ -54,6 +54,12 @@ lspost.*
 # dyn:hasAnalysisFile link. Matches single-seed + ensemble per-seed.
 calibration/**/assessment/residuals/
 
+# Editor / tool backup copies, e.g. the pre-serialization *.ttl.bak written
+# beside a card before it is rewritten. The canonical file sits next to them,
+# so these are pure noise -- and they shadow a tracked file, which makes them
+# especially confusing to find in a diff.
+*.bak
+
 # OS / tooling noise.
 .DS_Store
 Thumbs.db

@@ -1,6 +1,10 @@
 tests/fixtures/**/*.parquet filter=lfs diff=lfs merge=lfs -text
 tests/fixtures/**/*.csv filter=lfs diff=lfs merge=lfs -text
 
+# Shell scripts must land with LF even when checked out on Windows — a stray CR
+# makes the interpreter line fail as "No such file or directory".
+*.sh text eol=lf
+
 *.ipynb filter=nbstripout
 *.zpln filter=nbstripout
 *.ipynb diff=ipynb

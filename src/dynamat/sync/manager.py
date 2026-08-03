@@ -19,7 +19,7 @@ every git command here — the sync boundary is the filesystem boundary
 
 Credential and TLS configuration (the self-signed hub cert, the push
 token) live in the machine's ambient git config, established once during
-workstation setup (``tools/gitea/PERSONAL-MACHINE-PUSH.md``).  This class
+workstation setup (``tools/gitea/README.md``).  This class
 shells out to ``git`` and inherits that configuration; it never handles
 secrets itself.
 
