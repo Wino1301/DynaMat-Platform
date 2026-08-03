@@ -8,16 +8,24 @@ a single picked model.  The model-picking responsibility moved out
 into the shared :class:`ModelBrowserWidget` (now embedded on the left
 panel for ensemble runs; omitted on single-seed runs since there's
 only one model to look at).  The right pane keeps its unique
-contribution: four side-by-side σ_obs / σ_NN / σ_JC overlays — one
-per training checkpoint (Phase 1 end → Phase 2 mid → Phase 3 start →
-Final) — letting the user see how the model converged across the
-PINN curriculum.
+contribution: six side-by-side σ_obs / σ_NN / σ_JC overlays — four
+curriculum checkpoints (Phase 1 end → Phase 2 mid → Phase 3 start →
+Final) plus the two selection snapshots (``best_data``,
+``best_phys``) — letting the user see how the model converged across
+the PINN curriculum *and* which network each "best" tag actually
+captured.
+
+Each tab title carries the checkpoint's stored epoch, so a
+``best_data`` that latched mid-curriculum ("Best data (ep 7092)"
+beside "Final (ep 19999)") is visible without opening the training
+logs.  That latch is a live defect, not a hypothetical — see
+``docs/SS316_PINN_CAMPAIGN.md`` §4.6.
 
 Layout — two halves of the same idiom that's used across pages 4-11:
 
 - **Left**: model-browser widget (ensemble only) + test selector +
   Compute button + JC-params-by-checkpoint strip.
-- **Right**: four-tab checkpoint overlay pane.
+- **Right**: six-tab checkpoint overlay pane.
 
 Model selection semantics:
 
@@ -82,15 +90,24 @@ from ..widgets.model_browser_widget import ModelBrowserWidget
 logger = logging.getLogger(__name__)
 
 
-#: (display label, checkpoint filename) for the four progression
+#: (display label, checkpoint filename) for the six progression
 #: panels.  Order matters — left-to-right tab order reflects training
-#: progression.  Match the notebook cell ``10`` definition exactly so
-#: the GUI and notebook stay visually comparable.
+#: progression, with the two *selection* snapshots last: they are not
+#: points on the curriculum but the epochs at which the trainer
+#: happened to see its best raw data / physics loss.  ``best_data``
+#: routinely latches mid-Phase-2, before the physics weights are
+#: ramped (campaign §4.6 — 014 at epoch 7092 of 20k, 015 at 9999,
+#: 016 at 9499), which can make it a qualitatively different network
+#: from ``final``.  That is exactly why they belong on this page: the
+#: overlay plus the epoch in each tab title makes the divergence
+#: visible at a glance.
 CHECKPOINT_STAGES: tuple[tuple[str, str], ...] = (
     ("Phase 1 End (data only)",      "checkpoint_phase1_end.pt"),
     ("Phase 2 Mid (ramp 50%)",       "checkpoint_phase2_mid.pt"),
     ("Phase 3 Start (full weight)",  "checkpoint_phase3_start.pt"),
     ("Final (LR annealed)",          "checkpoint_final.pt"),
+    ("Best data",                    "checkpoint_best_data.pt"),
+    ("Best physics",                 "checkpoint_best_phys.pt"),
 )
 
 
@@ -121,14 +138,17 @@ class ModelBrowserPage(BaseWizardPage):
         Test selector — populated from ``state.dataset.tests``.
     _compute_btn : QPushButton
         Explicit trigger for the load + predict + render cascade.
-        Required because loading four ``.pt`` checkpoints isn't
+        Required because loading six ``.pt`` checkpoints isn't
         instant and the cost shouldn't be eaten silently on every
         row click.
     _tab_widget : QTabWidget
-        Four tabs — one per :data:`CHECKPOINT_STAGES` entry.
+        Six tabs — one per :data:`CHECKPOINT_STAGES` entry.
     _plots : dict[str, BasePlotWidget]
         Keyed by checkpoint filename so the render handler can look
         up the right plot per stage.
+    _tab_indices : dict[str, int]
+        Checkpoint filename -> tab position, so the render handler
+        can append each snapshot's stored epoch to its tab title.
     _param_labels : dict[str, QLabel]
         Per-stage label showing ``A / B / n / C / m`` for that
         checkpoint — populated alongside the plots.
@@ -141,7 +161,8 @@ class ModelBrowserPage(BaseWizardPage):
         self.setSubTitle(
             "Per-model checkpoint progression — pick a model "
             "(ensemble runs only), then a test, then Compute "
-            "Predictions to render the four training-stage overlays."
+            "Predictions to render the six training-stage overlays "
+            "(four curriculum stages + best data / best physics)."
         )
 
         self._browser: ModelBrowserWidget | None = None
@@ -150,6 +171,7 @@ class ModelBrowserPage(BaseWizardPage):
         self._compute_btn: QPushButton | None = None
         self._tab_widget: QTabWidget | None = None
         self._plots: dict[str, Any] = {}
+        self._tab_indices: dict[str, int] = {}
         self._param_labels: dict[str, QLabel] = {}
 
     def _view_mode_protected_buttons(self) -> list[QPushButton]:
@@ -202,9 +224,10 @@ class ModelBrowserPage(BaseWizardPage):
         btn_layout = QHBoxLayout()
         self._compute_btn = QPushButton("Compute Predictions")
         self._compute_btn.setToolTip(
-            "Load the four training checkpoints for the selected "
+            "Load the six training checkpoints for the selected "
             "model, run the network + constitutive layer on the selected test, "
-            "and render each progression panel.  Ensemble (median) "
+            "and render each progression panel.  Each tab title gains "
+            "the checkpoint's stored epoch.  Ensemble (median) "
             "row uses the median seed's checkpoints as the canonical "
             "ensemble representative."
         )
@@ -234,6 +257,7 @@ class ModelBrowserPage(BaseWizardPage):
             self._plots[filename] = self._create_plot(
                 tab_widget=self._tab_widget, tab_name=label,
             )
+            self._tab_indices[filename] = self._tab_widget.count() - 1
         rp.addWidget(self._tab_widget, stretch=1)
 
         splitter.addWidget(right_pane)
@@ -358,6 +382,7 @@ class ModelBrowserPage(BaseWizardPage):
                 plot.refresh()
         for label in self._param_labels.values():
             label.setText("—")
+        self._reset_tab_titles()
         active = self._resolve_active_seed()
         active_label = active.get("label", "?") if active else "?"
         if model_id == SELECTED_MODEL_ENSEMBLE:
@@ -380,11 +405,12 @@ class ModelBrowserPage(BaseWizardPage):
         """Load checkpoints + predict + render — one call per checkpoint.
 
         Walks :data:`CHECKPOINT_STAGES` in order, loading each
-        checkpoint from the active seed's ``output_dir`` and
-        rendering the resulting σ_obs / σ_NN / σ_JC overlay into the
-        matching tab.  Missing checkpoint files surface as a "not
-        found" title on the corresponding tab; load / predict errors
-        log a warning and leave the cleared canvas.
+        checkpoint from the active seed's ``output_dir``, stamping its
+        stored epoch onto the tab title, and rendering the resulting
+        σ_obs / σ_NN / σ_JC overlay into the matching tab.  Missing
+        checkpoint files surface as a "not found" title on the
+        corresponding tab (with the epoch suffix dropped); load /
+        predict errors log a warning and leave the cleared canvas.
         """
         if not self.state.has_training_result():
             self.show_warning("No Results", "No training results in state yet.")
@@ -445,6 +471,7 @@ class ModelBrowserPage(BaseWizardPage):
                 plot.set_title(f"{label} — not found")
                 plot.refresh()
                 self._param_labels[filename].setText("(not found)")
+                self._set_tab_title(filename, label, None)
                 continue
 
             try:
@@ -467,6 +494,16 @@ class ModelBrowserPage(BaseWizardPage):
                 jc_p = ckpt.get("jc_params", {}) or {}
                 self._param_labels[filename].setText(self._format_model_params(jc_p))
 
+                # Stamp the snapshot's stored epoch onto the tab title.
+                # A run is many networks: ``best_data`` can latch
+                # mid-curriculum, and "Best data (ep 7092)" beside
+                # "Final (ep 19999)" says so without opening the logs.
+                epoch = ckpt.get("epoch")
+                self._set_tab_title(
+                    filename, label,
+                    int(epoch) if epoch is not None else None,
+                )
+
                 # Strip the parenthesized suffix ("(data only)",
                 # "(LR annealed)", …) from the stage label when used
                 # in-plot — the tab title already carries the full
@@ -476,6 +513,8 @@ class ModelBrowserPage(BaseWizardPage):
                 # …) is what the user actually needs to identify
                 # which checkpoint the canvas is showing.
                 short_label = label.split("(", 1)[0].strip()
+                if epoch is not None:
+                    short_label = f"{short_label} (ep {int(epoch)})"
                 plot_residual_overlay_arrays(
                     plot,
                     strain=test.strain,
@@ -496,11 +535,40 @@ class ModelBrowserPage(BaseWizardPage):
                 plot.set_title(f"{label} — error: {e}")
                 plot.refresh()
                 self._param_labels[filename].setText("(error)")
+                self._set_tab_title(filename, label, None)
 
         self.set_status(
             f"{active.get('label', '?')} · {test.test_id}: "
             f"rendered {rendered} / {len(CHECKPOINT_STAGES)} checkpoints"
         )
+
+    def _set_tab_title(
+        self, filename: str, label: str, epoch: int | None,
+    ) -> None:
+        """Re-title one checkpoint tab, appending its stored epoch.
+
+        Parameters
+        ----------
+        filename : str
+            Checkpoint basename — the key into :attr:`_tab_indices`.
+        label : str
+            Base stage label from :data:`CHECKPOINT_STAGES`.
+        epoch : int or None
+            Epoch recorded in the checkpoint, or ``None`` to restore
+            the bare label (file absent, or failed to load).
+        """
+        if self._tab_widget is None:
+            return
+        index = self._tab_indices.get(filename)
+        if index is None:
+            return
+        text = label if epoch is None else f"{label} (ep {epoch})"
+        self._tab_widget.setTabText(index, text)
+
+    def _reset_tab_titles(self) -> None:
+        """Drop every epoch suffix back to the bare stage labels."""
+        for label, filename in CHECKPOINT_STAGES:
+            self._set_tab_title(filename, label, None)
 
     def _format_model_params(self, params: dict) -> str:
         """One-line summary of the active model's parameters for the strip.
@@ -545,3 +613,4 @@ class ModelBrowserPage(BaseWizardPage):
                 plot.clear()
         for label in self._param_labels.values():
             label.setText("—")
+        self._reset_tab_titles()

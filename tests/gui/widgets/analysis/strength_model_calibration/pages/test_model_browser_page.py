@@ -102,19 +102,27 @@ class TestConstruction:
 
 class TestModuleConstants:
 
-    def test_checkpoint_stages_four_entries_in_order(self):
+    def test_checkpoint_stages_six_entries_in_order(self):
+        # Four curriculum stages then the two *selection* snapshots.
+        # best_data / best_phys are not curriculum points — they latch
+        # wherever the raw loss bottomed, which for best_data is
+        # routinely mid-Phase-2 (campaign §4.6) — so they trail the
+        # progression rather than interleaving with it.
         labels = [lab for lab, _ in CHECKPOINT_STAGES]
         filenames = [fn for _, fn in CHECKPOINT_STAGES]
-        assert len(CHECKPOINT_STAGES) == 4
-        # Order matters — phase 1 → phase 2 → phase 3 → final.
+        assert len(CHECKPOINT_STAGES) == 6
         assert filenames == [
             "checkpoint_phase1_end.pt",
             "checkpoint_phase2_mid.pt",
             "checkpoint_phase3_start.pt",
             "checkpoint_final.pt",
+            "checkpoint_best_data.pt",
+            "checkpoint_best_phys.pt",
         ]
         assert "Phase 1" in labels[0]
         assert "Final" in labels[3]
+        assert "Best data" in labels[4]
+        assert "Best physics" in labels[5]
 
 
 # ============================================================================

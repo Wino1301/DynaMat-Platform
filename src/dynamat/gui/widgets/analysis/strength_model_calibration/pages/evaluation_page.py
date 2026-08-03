@@ -12,6 +12,16 @@ Correlation).  Mirrors the
 convergence figure block of
 ``notebooks/JC-PINN/JC_PINN_Calibration.ipynb`` (cell ``32bd5925``).
 
+The Loss Curves tab is a composite: the figure, a read-only
+loss-trajectory table mirroring the logger columns at every
+curriculum-phase boundary plus the final epoch, and a status line
+naming the epoch ``best_data`` latched at with its ``lambda_phys``
+ramp fraction.  The figure alone cannot show that the snapshot the
+export path prefers was taken at a fraction of the target physics
+weight — a live defect, see ``docs/SS316_PINN_CAMPAIGN.md`` §4.6.
+Both the table and the status line are rendered from the headless
+:mod:`dynamat.models.calibration.pinn.assessment.latch` module.
+
 The per-test metrics table + assessor scatter plots used to live
 here; they moved to :class:`ModelAssessorPage` (Page 5) so this page
 stays focused on "did training converge?" while Page 5 owns "how does
@@ -35,6 +45,13 @@ Related Modules
 - :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_writer`
   — :func:`export_calibration_session` invoked from the dedicated
   Export page (Save Parameter Card button no longer lives here).
+- :mod:`dynamat.models.calibration.pinn.assessment.latch` —
+  :func:`read_epoch_metrics` / :func:`loss_trajectory` /
+  :func:`latch_report` / :func:`format_latch_line` back the Loss
+  Curves tab's table + status line.
+- :mod:`dynamat.models.calibration.pinn.assessment.run_battery` —
+  :func:`checkpoint_epochs` supplies the per-stage epochs the latch
+  report needs.
 
 Public API
 ----------
@@ -104,6 +121,43 @@ _PARAM_PALETTE: tuple[str, ...] = (
 def _param_color(index: int) -> str:
     """Plot colour for the parameter at ``index`` (wraps the palette)."""
     return _PARAM_PALETTE[index % len(_PARAM_PALETTE)]
+
+
+# Loss-trajectory table schema for the Loss Curves tab: (header,
+# TrajectoryRow key, format spec).  ``None`` values render as an
+# em-dash — pre-016 runs never logged the flat-temperature columns.
+# The raw (un-normalised) losses are deliberate: the EMA normalizer
+# makes the ``*_norm`` columns scale-free, so only the raw ones
+# compare across runs.
+_LOSS_TRAJECTORY_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("Stage",                  "label",              "{}"),
+    ("Epoch",                  "epoch",              "{:d}"),
+    ("Phase",                  "phase",              "{:d}"),
+    ("L_data_raw",             "L_data_raw",         "{:.4g}"),
+    ("off-manifold RMS (MPa)", "phys_off_rms_mpa",   "{:.4g}"),
+    ("L_temp_flat_raw",        "L_temp_flat_raw",    "{:.4g}"),
+    ("λ_phys",                 "lambda_phys",        "{:.4g}"),
+    ("λ_phys_off",             "lambda_phys_off",    "{:.4g}"),
+    ("λ_temp_flat",            "lambda_temp_flat",   "{:.4g}"),
+)
+
+# Checkpoint stages the latch status line reports on, in the order
+# ``latch_report`` returns them.  ``best_data`` leads because it is
+# the stage that latches mid-curriculum (campaign §4.6) and the one
+# the forward-export path prefers by default.
+_LATCH_STAGE_FILES: tuple[tuple[str, str], ...] = (
+    ("best_data", "checkpoint_best_data.pt"),
+    ("best_phys", "checkpoint_best_phys.pt"),
+    ("final",     "checkpoint_final.pt"),
+)
+
+# Status-line styling for the latch report.  A mid-curriculum latch is
+# a real defect signal, not a note.
+_LATCH_STYLE_OK = "color: #cccccc; font-style: italic; padding: 4px;"
+_LATCH_STYLE_WARN = (
+    "color: #ffb300; font-weight: bold; padding: 4px; "
+    "border: 1px solid #ef6c00;"
+)
 
 
 # Per-parameter identifiability flag -> table-cell foreground colour.
@@ -197,6 +251,15 @@ class EvaluationPage(BaseWizardPage):
         # across the 4 diagnostic-plot methods within a single
         # render hit the cache.  See :meth:`_load_epoch_metrics_cached`.
         self._epoch_metrics_cache: dict[tuple[str, int], dict] = {}
+        # Loss-trajectory table + latch status line under the Loss
+        # Curves figure.  Built in :meth:`_build_viz_tabs`.
+        self._loss_table: QTableWidget | None = None
+        self._latch_label: QLabel | None = None
+        # Checkpoint-epoch memo for the latch line — reading three
+        # ``.pt`` files (~20 MB) on every ``_refresh_all_views`` would
+        # be pure waste.  Keyed by ``(artefact_dir, csv_mtime_ns)`` so
+        # a live training run still re-reads.
+        self._latch_epoch_cache: dict[tuple[str, int], dict[str, int | None]] = {}
 
     def _setup_ui(self) -> None:
         """Build the left summary pane + right 7-tab diagnostic pane."""
@@ -323,9 +386,39 @@ class EvaluationPage(BaseWizardPage):
         (or will move) to dedicated downstream pages in the
         evaluation workflow.
         """
+        # Loss Curves is a composite tab: the figure answers "did the
+        # losses come down", the table under it answers "at what
+        # curriculum weights", and the status line under that names
+        # which epoch each checkpoint stage latched at.  The figure
+        # alone hides a best_data snapshot taken at 6% of the target
+        # physics weight (campaign §4.6).
+        loss_tab = QWidget()
+        loss_layout = QVBoxLayout(loss_tab)
+        loss_layout.setContentsMargins(0, 0, 0, 0)
         self._plots["losses"] = self._create_plot(
-            tab_widget=self._viz_tabs, tab_name="Loss Curves",
+            layout=loss_layout, label="Loss Curves",
         )
+        self._loss_table = QTableWidget(0, len(_LOSS_TRAJECTORY_COLUMNS))
+        self._loss_table.setHorizontalHeaderLabels(
+            [header for header, _, _ in _LOSS_TRAJECTORY_COLUMNS],
+        )
+        self._loss_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers,
+        )
+        self._loss_table.horizontalHeader().setStretchLastSection(True)
+        self._loss_table.setMaximumHeight(170)
+        self._loss_table.setToolTip(
+            "Training log at each curriculum-phase boundary plus the "
+            "final epoch.  Raw losses (not EMA-normalised) so the "
+            "magnitudes compare across runs."
+        )
+        loss_layout.addWidget(self._loss_table)
+        self._latch_label = QLabel("")
+        self._latch_label.setWordWrap(True)
+        self._latch_label.setStyleSheet(_LATCH_STYLE_OK)
+        loss_layout.addWidget(self._latch_label)
+        self._viz_tabs.addTab(loss_tab, "Loss Curves")
+
         self._plots["jc_trajectories"] = self._create_plot(
             tab_widget=self._viz_tabs, tab_name="Parameter Trajectories",
         )
@@ -832,14 +925,113 @@ class EvaluationPage(BaseWizardPage):
         scale drops zero / negative values silently.
         """
         plot = self._plots.get("losses")
-        if not plot:
-            return
-        plot.clear()
+        if plot:
+            plot.clear()
+            if self.state.is_ensemble_row_selected():
+                self._plot_losses_ensemble(plot)
+            else:
+                self._plot_losses_single(plot)
 
-        if self.state.is_ensemble_row_selected():
-            self._plot_losses_ensemble(plot)
-        else:
-            self._plot_losses_single(plot)
+        # Always populated, even when the plot backend is unavailable —
+        # the table and latch line are the part of this tab that
+        # carries the curriculum-weight information.
+        self._populate_loss_trajectory()
+
+    # ------------------------------------------------------------------
+    # Loss-trajectory table + latch status line
+    # ------------------------------------------------------------------
+
+    def _clear_loss_trajectory(self, message: str = "") -> None:
+        """Empty the trajectory table and reset the latch status line."""
+        if self._loss_table is not None:
+            self._loss_table.setRowCount(0)
+        if self._latch_label is not None:
+            self._latch_label.setText(message)
+            self._latch_label.setStyleSheet(_LATCH_STYLE_OK)
+
+    @staticmethod
+    def _format_trajectory_cell(value, fmt: str) -> str:
+        """Render one trajectory cell; ``None`` becomes an em-dash."""
+        if value is None:
+            return "—"
+        try:
+            return fmt.format(value)
+        except (TypeError, ValueError):
+            return str(value)
+
+    def _checkpoint_epochs_cached(self, artefact_dir: Path, csv_path: Path):
+        """Memoised ``checkpoint_epochs`` for the latch status line."""
+        try:
+            mtime = csv_path.stat().st_mtime_ns
+        except OSError:
+            mtime = 0
+        key = (str(artefact_dir), mtime)
+        cached = self._latch_epoch_cache.get(key)
+        if cached is not None:
+            return cached
+        from dynamat.models.calibration.pinn.assessment.run_battery import (
+            checkpoint_epochs,
+        )
+        epochs = checkpoint_epochs(artefact_dir, stages=_LATCH_STAGE_FILES)
+        self._latch_epoch_cache[key] = epochs
+        return epochs
+
+    def _populate_loss_trajectory(self) -> None:
+        """Fill the phase-boundary table + the ``best_data`` latch line.
+
+        Reads the active model's ``logs/epoch_metrics.csv`` through the
+        headless
+        :mod:`dynamat.models.calibration.pinn.assessment.latch` module —
+        the page holds no parsing logic of its own.  Both the table and
+        the status line degrade to an explanatory message when the log
+        is absent (a loaded run whose ``logs/`` was not synced, for
+        instance) rather than leaving a stale view.
+        """
+        if self._loss_table is None:
+            return
+        artefact_dir = self._resolve_artefact_dir()
+        if artefact_dir is None:
+            self._clear_loss_trajectory("No artefact directory in state.")
+            return
+        csv_path = artefact_dir / "logs" / "epoch_metrics.csv"
+
+        from dynamat.models.calibration.pinn.assessment import latch as latch_mod
+
+        rows = latch_mod.read_epoch_metrics(csv_path)
+        if not rows:
+            self._clear_loss_trajectory(
+                f"No readable epoch_metrics.csv under {artefact_dir}."
+            )
+            return
+
+        trajectory = latch_mod.loss_trajectory(rows)
+        self._loss_table.setRowCount(len(trajectory))
+        for row_idx, entry in enumerate(trajectory):
+            for col_idx, (_, key, fmt) in enumerate(_LOSS_TRAJECTORY_COLUMNS):
+                item = QTableWidgetItem(
+                    self._format_trajectory_cell(entry.get(key), fmt),
+                )
+                self._loss_table.setItem(row_idx, col_idx, item)
+        self._loss_table.resizeColumnsToContents()
+
+        try:
+            epochs = self._checkpoint_epochs_cached(artefact_dir, csv_path)
+        except Exception as e:
+            logger.warning("Could not read checkpoint epochs: %s", e)
+            self._latch_label.setText(
+                "Checkpoint epochs unavailable — latch state unknown."
+            )
+            self._latch_label.setStyleSheet(_LATCH_STYLE_OK)
+            return
+
+        report = latch_mod.latch_report(
+            rows, epochs, stages=[tag for tag, _ in _LATCH_STAGE_FILES],
+        )
+        best = report["best_data"]
+        self._latch_label.setText(latch_mod.format_latch_line(best))
+        self._latch_label.setStyleSheet(
+            _LATCH_STYLE_WARN if best["mid_curriculum"] else _LATCH_STYLE_OK
+        )
 
     def _plot_losses_single(self, plot) -> None:
         """Single-trace render — used for per-seed and single-seed runs."""
@@ -1687,4 +1879,6 @@ class EvaluationPage(BaseWizardPage):
         # would self-invalidate, but clearing on full restart keeps
         # the in-memory footprint bounded.
         self._epoch_metrics_cache.clear()
+        self._latch_epoch_cache.clear()
+        self._clear_loss_trajectory()
         self._param_correlation_cbar = None
