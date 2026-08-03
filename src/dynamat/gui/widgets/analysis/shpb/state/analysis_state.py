@@ -36,9 +36,10 @@ Related Modules
   0 :class:`AnalysisStateBase` (future inheritance target)
 - :mod:`dynamat.gui.widgets.analysis.shpb.shpb_analysis_wizard` —
   owns the singleton instance
-- :mod:`dynamat.gui.widgets.analysis.shpb.state.test_ttl_loader` —
-  rebuilds an :class:`SHPBAnalysisState` from an existing TTL for
-  re-analysis
+- :mod:`dynamat.mechanical.shpb.io.ttl_loader` — rebuilds an
+  :class:`SHPBAnalysisState` from an existing TTL for re-analysis; this
+  class is the wizard's implementation of its :class:`SHPBStateLike`
+  protocol
 """
 
 from dataclasses import dataclass, field

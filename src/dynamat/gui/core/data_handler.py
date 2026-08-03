@@ -778,7 +778,7 @@ class FormDataHandler:
         """Apply *value* to *widget* — accepts ISO string, ``datetime.date``,
         ``datetime.datetime``, or :class:`QDate`.
 
-        ``test_ttl_loader._python_value`` returns ``datetime.date`` /
+        ``mechanical.shpb.io.ttl_loader._python_value`` returns ``datetime.date`` /
         ``datetime`` objects (from ``Literal.toPython()`` on xsd:date /
         xsd:dateTime literals); the previous string-only branch silently
         dropped those payloads, leaving the widget at today's default and

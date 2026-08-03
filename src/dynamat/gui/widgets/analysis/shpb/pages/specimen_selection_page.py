@@ -27,8 +27,8 @@ Related Modules
   reusable :class:`SpecimenSelectionPageBase`
 - :mod:`dynamat.ontology.query` — supplies
   :func:`discover_elastic_tests`
-- :mod:`dynamat.gui.widgets.analysis.shpb.state.test_ttl_loader` —
-  rebuilds :class:`SHPBAnalysisState` from a prior test TTL
+- :mod:`dynamat.mechanical.shpb.io.ttl_loader` — the single SHPB TTL→params
+  parser; rebuilds :class:`SHPBAnalysisState` from a prior test TTL
 """
 
 import logging
@@ -42,7 +42,7 @@ from ...shared.pages import SpecimenSelectionPageBase
 from ......config import config
 from ......ontology.query import discover_elastic_tests
 from ..constants import DYN_NS
-from ..state.test_ttl_loader import TestTTLLoader
+from ......mechanical.shpb.io import TestTTLLoader
 
 logger = logging.getLogger(__name__)
 
