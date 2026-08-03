@@ -33,6 +33,11 @@ launcher insertion shifted every downstream ID by +1.
   row for single-run, one per seed for ensembles) linked to three
   fit-quality plots that re-scope to the selected model on row click.
   Top / bottom CCC seeds tinted green / red for visual triage.
+- :mod:`.branch_decomposition_page` — Page 8: per-factor view of the
+  network (``f_eps`` / ``f_edot`` / ``f_temp`` profiles + ``max/min``
+  ratios over the data range, plus the coupling swing across rates).
+  Chains explicitly to :mod:`.manifold_probes_page` (Page 15) and from
+  there back into Page 9.
 - :mod:`.ood_surfaces_page` — Page 9: out-of-distribution
   constitutive surfaces — three tabs covering σ vs ε (rate-coded,
   plasma), σ vs ε̇ (strain-coded, viridis, log-x), and the NN − JC
@@ -56,6 +61,16 @@ launcher insertion shifted every downstream ID by +1.
 - :mod:`.fit_assessment_page` — Page 14 (SimplifiedFit branch only):
   per-test fit-quality table driving RMSE/CCC-vs-rate plots and a
   row-linked observed-vs-JC residual overlay.
+- :mod:`.manifold_probes_page` — Page 15: hardening attribution along
+  the median-rate trajectory, on-manifold NN-vs-analytic comparison at
+  low strain, and three off-manifold corner probes.  Reached from
+  Page 8, not from Page 14 — the id is appended, the navigation is
+  explicit.
+
+Two helper modules back the pages rather than being pages themselves:
+:mod:`._metric_table` (shared per-test metric schema for Pages 5 / 6 /
+11) and :mod:`._diagnostics_source` (checkpoint resolution + data-range
+envelope shared by Pages 8 and 15).
 
 Public API
 ----------
@@ -67,10 +82,12 @@ Public API
 - :class:`ModelAssessorPage`
 - :class:`ResidualOverlayPage`
 - :class:`ModelBrowserPage`
+- :class:`BranchDecompositionPage`
 - :class:`OODSurfacesPage`
 - :class:`ForwardPredictionsPage`
 - :class:`ForwardValidationPage`
 - :class:`ExportPage`
+- :class:`ManifoldProbesPage`
 """
 
 from .calibration_launcher_page import CalibrationLauncherPage
@@ -81,6 +98,8 @@ from .evaluation_page import EvaluationPage
 from .model_assessor_page import ModelAssessorPage
 from .residual_overlay_page import ResidualOverlayPage
 from .model_browser_page import ModelBrowserPage
+from .branch_decomposition_page import BranchDecompositionPage
+from .manifold_probes_page import ManifoldProbesPage
 from .ood_surfaces_page import OODSurfacesPage
 from .forward_predictions_page import ForwardPredictionsPage
 from .forward_validation_page import ForwardValidationPage
@@ -97,6 +116,8 @@ __all__ = [
     "ModelAssessorPage",
     "ResidualOverlayPage",
     "ModelBrowserPage",
+    "BranchDecompositionPage",
+    "ManifoldProbesPage",
     "OODSurfacesPage",
     "ForwardPredictionsPage",
     "ForwardValidationPage",

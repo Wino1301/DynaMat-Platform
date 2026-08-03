@@ -18,9 +18,10 @@ with ``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb``:
   7. Model Browser — per-model summary table (1 row for single-run,
      N rows for ensemble seeds) linked to three fit-quality plots
      that re-scope to the selected model on row click.
-  8. Surfaces — per-test trajectory predictions from
-     ``surfaces/trajectory_predictions.csv``; two side-by-side
-     plots (NN vs Data, JC vs Data) re-render on row click.
+  8. Branch Decomposition — per-factor view of the network: profile
+     plots + ``max/min`` ratios for each 1D branch over the data
+     range, plus the coupling swing across rates.  Chains to
+     Manifold Probes (page 15) and from there to page 9.
   9. OOD Surfaces — out-of-distribution constitutive surfaces:
      σ vs ε (rate-coded), σ vs ε̇ (strain-coded, log-x), and the
      NN − JC residual heatmap.  Mirrors notebook §7.2-7.4.
@@ -46,6 +47,13 @@ pair of evaluation pages and on to Export —
 
 ``ExportPage.nextId`` returns -1 so the PINN flow never falls through
 into pages 13/14.
+
+ 15. Manifold Probes — trajectory half of the per-run diagnostic
+     battery (hardening attribution, on-manifold NN-vs-analytic
+     comparison, off-manifold corner probes).  Its id is appended per
+     the stable-ids convention, so it is reached by an explicit
+     ``nextId`` from page 8 rather than by workflow order, and chains
+     back to page 9.
 """
 
 import logging
@@ -62,7 +70,8 @@ from .constants import (
     PAGE_LAUNCHER,
     PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
     PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
-    PAGE_MODEL_BROWSER, PAGE_OOD_SURFACES,
+    PAGE_MODEL_BROWSER, PAGE_BRANCH_DECOMPOSITION, PAGE_MANIFOLD_PROBES,
+    PAGE_OOD_SURFACES,
     PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION, PAGE_EXPORT,
     PAGE_FIT_SUMMARY, PAGE_FIT_ASSESSMENT,
     view_target_page,
@@ -71,7 +80,8 @@ from .pages import (
     CalibrationLauncherPage,
     DQVSetupPage, DatasetExplorationPage, TrainingConfigPage,
     EvaluationPage, ModelAssessorPage, ResidualOverlayPage,
-    ModelBrowserPage, OODSurfacesPage,
+    ModelBrowserPage, BranchDecompositionPage, ManifoldProbesPage,
+    OODSurfacesPage,
     ForwardPredictionsPage, ForwardValidationPage, ExportPage,
     FitSummaryPage, FitAssessmentPage,
 )
@@ -94,7 +104,8 @@ class CalibrationWizard(QWizard):
     5. Model Assessor: per-test metrics + fit-quality figures
     6. Residual Overlay: row-linked observed/NN/JC overlay per test
     7. Model Browser: per-model summary table linked to three plots
-    8. Surfaces: per-test trajectory predictions, NN vs Data | JC vs Data
+    8. Branch Decomposition: per-branch profiles + ratios + δ swing
+       (chains to Manifold Probes, page 15, then on to page 9)
     9. OOD Surfaces: σ vs ε, σ vs ε̇, NN − JC residual heatmap
     10. Forward Predictions: synthetic-rate trajectories (cached on state)
     11. Forward Validation: per-test forward solver, table-plot pattern
@@ -283,12 +294,22 @@ class CalibrationWizard(QWizard):
         )
         self.setPage(PAGE_MODEL_BROWSER, self.model_browser_page)
 
-        # Page ID 8 (formerly SurfacesPage at 7 pre-launcher) is
-        # intentionally vacant — the in-distribution trajectory-
-        # predictions surfaces page was consolidated into
-        # PAGE_RESIDUAL_OVERLAY (both surfaced the same observed/NN/JC
-        # data from parallel CSVs).  See constants.PAGE_OOD_SURFACES
-        # comment for the stable-IDs convention.
+        # Page ID 8 (vacated when the in-distribution surfaces page was
+        # consolidated into PAGE_RESIDUAL_OVERLAY) now carries the
+        # per-run diagnostic battery's factor half.  Its nextId chains
+        # to PAGE_MANIFOLD_PROBES, which chains back to
+        # PAGE_OOD_SURFACES — see constants.PAGE_MANIFOLD_PROBES for
+        # why the second page has an appended id.
+        self.branch_decomposition_page = BranchDecompositionPage(
+            self.state, self.ontology_manager, self.qudt_manager, self,
+        )
+        self.setPage(PAGE_BRANCH_DECOMPOSITION, self.branch_decomposition_page)
+
+        self.manifold_probes_page = ManifoldProbesPage(
+            self.state, self.ontology_manager, self.qudt_manager, self,
+        )
+        self.setPage(PAGE_MANIFOLD_PROBES, self.manifold_probes_page)
+
         self.ood_surfaces_page = OODSurfacesPage(
             self.state, self.ontology_manager, self.qudt_manager, self,
         )
@@ -354,6 +375,8 @@ class CalibrationWizard(QWizard):
             PAGE_MODEL_ASSESSOR: "Model Assessor",
             PAGE_RESIDUAL_OVERLAY: "Residual Overlay",
             PAGE_MODEL_BROWSER: "Model Browser",
+            PAGE_BRANCH_DECOMPOSITION: "Branch Decomposition",
+            PAGE_MANIFOLD_PROBES: "Manifold Probes",
             PAGE_OOD_SURFACES: "OOD Surfaces",
             PAGE_FORWARD_PREDICTIONS: "Forward Predictions",
             PAGE_FORWARD_VALIDATION: "Forward Validation",

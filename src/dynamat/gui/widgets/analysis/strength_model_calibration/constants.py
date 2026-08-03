@@ -42,6 +42,8 @@ Public API
 - :data:`PAGE_MODEL_ASSESSOR`
 - :data:`PAGE_RESIDUAL_OVERLAY`
 - :data:`PAGE_MODEL_BROWSER`
+- :data:`PAGE_BRANCH_DECOMPOSITION`
+- :data:`PAGE_MANIFOLD_PROBES`
 - :data:`PAGE_OOD_SURFACES`
 - :data:`PAGE_FORWARD_PREDICTIONS`
 - :data:`PAGE_FORWARD_VALIDATION`
@@ -95,11 +97,13 @@ PAGE_EVALUATION = 4
 PAGE_MODEL_ASSESSOR = 5
 PAGE_RESIDUAL_OVERLAY = 6
 PAGE_MODEL_BROWSER = 7
-# Page ID 8 (formerly PAGE_SURFACES at 7 pre-launcher) is intentionally
-# vacant — the in-distribution trajectory-predictions page was
-# consolidated into PAGE_RESIDUAL_OVERLAY since both surfaced the same
-# observed/NN/JC data.  Downstream IDs continue past the gap so they
-# match the user-facing page numbering.
+# Page ID 8 was vacated when the in-distribution trajectory-predictions
+# page (formerly PAGE_SURFACES at 7 pre-launcher) was consolidated into
+# PAGE_RESIDUAL_OVERLAY.  The per-run diagnostic battery reclaimed the
+# slot in 2026-08: Branch Decomposition sits immediately before the OOD
+# surfaces because both are model-global views of the same network —
+# one by factor, one as a composed surface.
+PAGE_BRANCH_DECOMPOSITION = 8
 PAGE_OOD_SURFACES = 9
 PAGE_FORWARD_PREDICTIONS = 10
 PAGE_FORWARD_VALIDATION = 11
@@ -117,6 +121,17 @@ PAGE_EXPORT = 12
 # assessment + observed/JC residual overlay.
 PAGE_FIT_SUMMARY = 13
 PAGE_FIT_ASSESSMENT = 14
+
+# Manifold Probes — the trajectory half of the per-run diagnostic
+# battery whose factor half is PAGE_BRANCH_DECOMPOSITION.  Appended at
+# the right of the integer set per the stable-ids convention ("append,
+# don't renumber"), which means the default "next larger id" navigation
+# rule cannot reach it in workflow order.  The pair therefore chains
+# explicitly: PAGE_BRANCH_DECOMPOSITION.nextId() -> here, and
+# ManifoldProbesPage.nextId() -> PAGE_OOD_SURFACES.  The SimplifiedFit
+# branch never reaches either page (it routes from TrainingConfigPage
+# straight to PAGE_FIT_SUMMARY).
+PAGE_MANIFOLD_PROBES = 15
 
 
 def view_target_page(method_uri: str | None) -> int:

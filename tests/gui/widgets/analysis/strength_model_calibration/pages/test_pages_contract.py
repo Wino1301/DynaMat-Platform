@@ -62,6 +62,8 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.pages import (
     ModelAssessorPage,
     ResidualOverlayPage,
     ModelBrowserPage,
+    BranchDecompositionPage,
+    ManifoldProbesPage,
     OODSurfacesPage,
     ForwardPredictionsPage,
     ForwardValidationPage,
@@ -75,6 +77,8 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
     PAGE_MODEL_ASSESSOR,
     PAGE_RESIDUAL_OVERLAY,
     PAGE_MODEL_BROWSER,
+    PAGE_BRANCH_DECOMPOSITION,
+    PAGE_MANIFOLD_PROBES,
     PAGE_OOD_SURFACES,
     PAGE_FORWARD_PREDICTIONS,
     PAGE_FORWARD_VALIDATION,
@@ -84,8 +88,9 @@ from dynamat.gui.widgets.base.base_wizard_page import BaseWizardPage
 
 
 # ----------------------------------------------------------------------
-# All 11 calibration pages.  ID strings used in parametrize so failing
-# rows name the page directly.
+# All 13 calibration pages (the launcher and the two SimplifiedFit
+# pages are covered by their own modules).  ID strings used in
+# parametrize so failing rows name the page directly.
 # ----------------------------------------------------------------------
 
 _ALL_PAGES = [
@@ -96,6 +101,8 @@ _ALL_PAGES = [
     pytest.param(ModelAssessorPage, id="ModelAssessorPage"),
     pytest.param(ResidualOverlayPage, id="ResidualOverlayPage"),
     pytest.param(ModelBrowserPage, id="ModelBrowserPage"),
+    pytest.param(BranchDecompositionPage, id="BranchDecompositionPage"),
+    pytest.param(ManifoldProbesPage, id="ManifoldProbesPage"),
     pytest.param(OODSurfacesPage, id="OODSurfacesPage"),
     pytest.param(ForwardPredictionsPage, id="ForwardPredictionsPage"),
     pytest.param(ForwardValidationPage, id="ForwardValidationPage"),
@@ -202,42 +209,45 @@ class TestDocstrings:
 # ============================================================================
 
 class TestPageIdConstants:
-    """The 11 page-id integers in constants.py form a stable contract
-    with external consumers that hardcode them.  This block pins the
-    set: ID 7 is intentionally vacant after the 0fb43e5 SurfacesPage
-    consolidation; the remaining 11 IDs cover the page lineup.
+    """The page-id integers in constants.py form a stable contract with
+    external consumers that hardcode them.  This block pins the set for
+    the 13 pages covered by this module: 1..12 contiguous (ID 8 was
+    vacated by the 0fb43e5 SurfacesPage consolidation and reclaimed in
+    2026-08 by PAGE_BRANCH_DECOMPOSITION), plus PAGE_MANIFOLD_PROBES
+    appended at 15.
     """
 
-    def test_eleven_distinct_ids(self):
-        ids = {
+    def _ids(self):
+        return {
             PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
             PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
-            PAGE_MODEL_BROWSER, PAGE_OOD_SURFACES,
+            PAGE_MODEL_BROWSER, PAGE_BRANCH_DECOMPOSITION,
+            PAGE_MANIFOLD_PROBES, PAGE_OOD_SURFACES,
             PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION, PAGE_EXPORT,
         }
-        assert len(ids) == 11
 
-    def test_id_8_not_used(self):
+    def test_thirteen_distinct_ids(self):
+        assert len(self._ids()) == 13
+
+    def test_id_8_carries_branch_decomposition(self):
         # 8 was PAGE_SURFACES before the launcher insertion shifted
-        # every ID by +1; the trajectory-predictions page itself was
-        # consolidated into PAGE_RESIDUAL_OVERLAY (=6 post-shift, =5
-        # pre-shift).  Kept vacant so downstream integers stay stable.
-        ids = {
-            PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
-            PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
-            PAGE_MODEL_BROWSER, PAGE_OOD_SURFACES,
-            PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION, PAGE_EXPORT,
-        }
-        assert 8 not in ids
+        # every ID by +1; that page was consolidated into
+        # PAGE_RESIDUAL_OVERLAY and the slot stayed vacant until the
+        # per-run diagnostic battery took it — deliberately adjacent to
+        # PAGE_OOD_SURFACES, since both are model-global views of the
+        # same network.
+        assert PAGE_BRANCH_DECOMPOSITION == 8
+        assert 8 in self._ids()
 
-    def test_ids_span_one_through_twelve(self):
-        # Post-launcher contract: contiguous 1..12 except for the 8
-        # hole (PAGE_LAUNCHER itself sits at 0, tested separately in
-        # test_constants.py::test_launcher_is_page_zero).
-        ids = sorted([
-            PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
-            PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
-            PAGE_MODEL_BROWSER, PAGE_OOD_SURFACES,
-            PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION, PAGE_EXPORT,
-        ])
-        assert ids == [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12]
+    def test_workflow_ids_are_contiguous_one_through_twelve(self):
+        # PAGE_LAUNCHER sits at 0 (tested in test_constants.py); the
+        # SimplifiedFit pair (13 / 14) and PAGE_MANIFOLD_PROBES (15)
+        # are appended out of workflow order and excluded here.
+        ids = sorted(self._ids() - {PAGE_MANIFOLD_PROBES})
+        assert ids == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+
+    def test_manifold_probes_is_appended_not_inserted(self):
+        # Reached by an explicit nextId from PAGE_BRANCH_DECOMPOSITION,
+        # so its integer only has to be unique — appending preserves
+        # every downstream consumer's hardcoded id.
+        assert PAGE_MANIFOLD_PROBES == 15

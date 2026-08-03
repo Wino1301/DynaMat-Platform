@@ -54,7 +54,8 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
     PAGE_LAUNCHER,
     PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
     PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
-    PAGE_MODEL_BROWSER, PAGE_OOD_SURFACES,
+    PAGE_MODEL_BROWSER, PAGE_BRANCH_DECOMPOSITION, PAGE_MANIFOLD_PROBES,
+    PAGE_OOD_SURFACES,
     PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION, PAGE_EXPORT,
     PAGE_FIT_SUMMARY, PAGE_FIT_ASSESSMENT,
 )
@@ -82,7 +83,8 @@ _PAGE_CLASS_NAMES = (
     "CalibrationLauncherPage",
     "DQVSetupPage", "DatasetExplorationPage", "TrainingConfigPage",
     "EvaluationPage", "ModelAssessorPage", "ResidualOverlayPage",
-    "ModelBrowserPage", "OODSurfacesPage",
+    "ModelBrowserPage", "BranchDecompositionPage", "ManifoldProbesPage",
+    "OODSurfacesPage",
     "ForwardPredictionsPage", "ForwardValidationPage", "ExportPage",
     "FitSummaryPage", "FitAssessmentPage",
 )
@@ -164,14 +166,15 @@ class TestConstruction:
 
 class TestPageRegistration:
 
-    def test_pages_registered_with_id_8_vacant(self, wizard):
-        # Page ID 8 (formerly PAGE_SURFACES at 7 pre-launcher) is
-        # intentionally vacant per constants.py — the trajectory-
-        # predictions page was consolidated into PAGE_RESIDUAL_OVERLAY.
-        # The launcher insertion (Wave 3.1) shifted every ID +1 so the
-        # vacant slot moved from 7 to 8.  Wave 3.2 added the launcher
-        # page itself at PAGE_LAUNCHER (=0).  The SimplifiedFit
-        # evaluation pages (13 / 14) append at the right of the set.
+    def test_pages_registered_including_the_diagnostic_pair(self, wizard):
+        # Page ID 8 was vacated when the trajectory-predictions page was
+        # consolidated into PAGE_RESIDUAL_OVERLAY; the per-run
+        # diagnostic battery reclaimed it in 2026-08 for Branch
+        # Decomposition, which sits next to the OOD surfaces because
+        # both are model-global views of the same network.  Its
+        # trajectory-side companion (Manifold Probes) had no free slot
+        # in workflow order and so appends at 15 per the stable-ids
+        # convention, reached by an explicit nextId from page 8.
         ids = sorted(wizard.pageIds())
         assert ids == [
             PAGE_LAUNCHER,
@@ -182,19 +185,22 @@ class TestPageRegistration:
             PAGE_MODEL_ASSESSOR,
             PAGE_RESIDUAL_OVERLAY,
             PAGE_MODEL_BROWSER,
+            PAGE_BRANCH_DECOMPOSITION,
             PAGE_OOD_SURFACES,
             PAGE_FORWARD_PREDICTIONS,
             PAGE_FORWARD_VALIDATION,
             PAGE_EXPORT,
             PAGE_FIT_SUMMARY,
             PAGE_FIT_ASSESSMENT,
+            PAGE_MANIFOLD_PROBES,
         ]
-        assert 8 not in ids
+        assert PAGE_BRANCH_DECOMPOSITION == 8
+        assert PAGE_MANIFOLD_PROBES == 15
 
     def test_documented_page_id_mapping(self, wizard):
-        # Twelve IDs after the 2026-05-22 launcher insertion (former
-        # PAGE_SURFACES=8 left vacant per the stable-IDs convention
-        # in constants.py).
+        # Sixteen IDs: the 2026-05-22 launcher insertion, the
+        # SimplifiedFit pair at 13 / 14, and the 2026-08 per-run
+        # diagnostic battery (8 reclaimed + 15 appended).
         mapping = [
             (PAGE_LAUNCHER, "launcher_page"),
             (PAGE_DQV_SETUP, "dqv_page"),
@@ -204,6 +210,8 @@ class TestPageRegistration:
             (PAGE_MODEL_ASSESSOR, "model_assessor_page"),
             (PAGE_RESIDUAL_OVERLAY, "residual_overlay_page"),
             (PAGE_MODEL_BROWSER, "model_browser_page"),
+            (PAGE_BRANCH_DECOMPOSITION, "branch_decomposition_page"),
+            (PAGE_MANIFOLD_PROBES, "manifold_probes_page"),
             (PAGE_OOD_SURFACES, "ood_surfaces_page"),
             (PAGE_FORWARD_PREDICTIONS, "forward_predictions_page"),
             (PAGE_FORWARD_VALIDATION, "forward_validation_page"),
