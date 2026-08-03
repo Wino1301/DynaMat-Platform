@@ -7,7 +7,7 @@ diagnostics.  Every function here takes a trained
 :class:`~dynamat.models.calibration.pinn.core.network.SeparableNetwork`
 (plus caller-supplied evaluation grids) and returns plain
 dictionaries — no Qt, no file writing, no plotting.  The wizard pages
-(Branch Decomposition, Manifold Probes, Forward Predictions) are thin
+(Branch Decomposition, Trajectory Probes, Forward Predictions) are thin
 presenters over these results.
 
 The battery answers five questions that the SS316 campaign

@@ -122,7 +122,8 @@ PAGE_EXPORT = 12
 PAGE_FIT_SUMMARY = 13
 PAGE_FIT_ASSESSMENT = 14
 
-# Manifold Probes — the trajectory half of the per-run diagnostic
+# Trajectory Probes (PAGE_MANIFOLD_PROBES, name kept under the
+# stable-ids rule) — the trajectory half of the per-run diagnostic
 # battery whose factor half is PAGE_BRANCH_DECOMPOSITION.  Appended at
 # the right of the integer set per the stable-ids convention ("append,
 # don't renumber"), which means the default "next larger id" navigation

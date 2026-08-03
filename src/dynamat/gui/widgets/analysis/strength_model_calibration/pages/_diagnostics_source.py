@@ -2,7 +2,7 @@
 
 Role
 ----
-Pages 8 (Branch Decomposition) and 15 (Manifold Probes) evaluate the
+Pages 8 (Branch Decomposition) and 15 (Trajectory Probes) evaluate the
 *same* thing — one chosen checkpoint of the active model — against the
 *same* envelope: the strain / rate / T\\* ranges the data actually
 covers.  This module is the single source of truth for both, so the

@@ -7,10 +7,12 @@ Page 8 of the Strength-Model Calibration Wizard.  The network is::
     sigma = out_act( f_eps(eps) * f_rate(edot) * f_temp(T*) + delta )
 
 and every aggregate metric on Pages 4-7 sums over that structure.  This
-page takes it apart: one profile plot per 1D branch, a ratio table
-summarising each branch's ``max/min`` over the **data** range, and a
-coupling-swing table for ``delta``.  Together they are the cheapest
-complete descriptor of a run's surface
+page takes it apart: one profile plot per 1D branch on the right, and
+on the left a ratio table summarising each branch's ``max/min`` over
+the **data** range plus a coupling-swing table for ``delta``.  Both
+tables read down the left column beside the plots rather than stacked
+under them, where the numbers were footnote-sized.  Together they are
+the cheapest complete descriptor of a run's surface
 (``docs/SS316_PINN_CAMPAIGN.md`` §3), and the pair of things that a
 good RMSE can hide: a dead strain branch with temperature carrying the
 hardening, and a ±130 MPa coupling term reordering the rate curves at
@@ -25,8 +27,8 @@ Two conventions this page exists to enforce:
   ``[220, 4736]``.  When no dataset is loaded the page falls back to
   the box and says so in the header, verbatim.
 - **The three ratios describe only the separable part.**  The delta
-  table is shown beside them, not behind a toggle — a run summary
-  without it is incomplete.
+  table sits directly under them in the same pane, not behind a
+  toggle — a run summary without it is incomplete.
 
 Compute is button-gated: it loads a ``.pt`` checkpoint and evaluates
 several hundred network points, which is not something to fire on page
@@ -47,8 +49,9 @@ Related Modules
   this page; the page is presentation only.
 - :mod:`.ood_surfaces_page` — Page 9; the adjacent view of the same
   network as a composed surface rather than as factors.
-- :mod:`.manifold_probes_page` — Page 15; the trajectory-side
-  companion (hardening attribution, NN-vs-analytic probes).
+- :mod:`.manifold_probes_page` — Page 15 ("Trajectory Probes"); the
+  trajectory-side companion: where the hardening comes from, and
+  NN-vs-analytic probes inside and outside the tested range.
 
 Public API
 ----------
@@ -90,21 +93,24 @@ _DELTA_STRAINS: tuple[float, ...] = (0.005, 0.01, 0.02, 0.04)
 #: Rates (/s) of the coupling-swing table columns.
 _DELTA_RATES: tuple[float, ...] = (500.0, 1000.0, 1500.0, 2000.0, 2500.0, 3000.0)
 
-#: Per-branch expectations, as ``(key, display, low, high, want_monotone,
-#: target text)``.  Targets are campaign-derived: ``f_eps`` should carry
-#: the hardening (×2-3 rising); ``f_rate`` should land near the measured
-#: rate sensitivity (×1.1-1.2, monotone); ``f_temp`` should be nearly
-#: flat because T\* is structurally unidentifiable from this dataset
-#: (§4.5) — a large ``f_temp`` means the branch absorbed something
-#: else's variance.
-_BRANCH_SPECS: tuple[tuple[str, str, float, float, bool, str], ...] = (
-    ("eps",  "f_eps (strain)",       2.0, 3.0, True,  "healthy 2-3x, rising"),
-    ("rate", "f_edot (strain rate)", 1.1, 1.2, True,  "target ~1.1-1.2x, monotone"),
-    ("temp", "f_temp (T*)",          0.0, 1.1, False, "target <= 1.1x"),
+#: The three separable branches, as ``(key, display)``.  Order is the
+#: reading order of the ratio table and the plot tabs.
+#:
+#: No expectation bands here on purpose: the page reports what each
+#: branch does and leaves the reading to the user.  A verdict column
+#: used to compare the ratios against SS316-campaign targets (×2-3
+#: rising for ``f_eps``, ×1.1-1.2 monotone for ``f_rate``, ≤×1.1 for
+#: ``f_temp``); those bands are material-specific and nothing here
+#: knows which material is loaded, so they were removed pending a
+#: decision on where per-material expectations should live.
+_BRANCHES: tuple[tuple[str, str], ...] = (
+    ("eps",  "f_eps (strain)"),
+    ("rate", "f_edot (strain rate)"),
+    ("temp", "f_temp (T*)"),
 )
 
 #: Ratio table column headers.
-_RATIO_HEADERS: tuple[str, ...] = ("Branch", "max/min", "Monotone", "Verdict")
+_RATIO_HEADERS: tuple[str, ...] = ("Branch", "max/min", "Monotone")
 
 _STATUS_STYLE = "color: #cccccc; font-style: italic; padding: 4px;"
 _WARN_STYLE = "color: #ffb300; font-weight: bold; padding: 4px;"
@@ -135,7 +141,7 @@ class BranchDecompositionPage(BaseWizardPage):
         Header echo of the swept envelope and whether it came from the
         dataset or the normalization box.
     _ratio_table : QTableWidget
-        One row per branch: ratio, monotonicity, verdict.
+        One row per branch: ratio and monotonicity, unjudged.
     _delta_table : QTableWidget
         Strain rows × rate columns of ``delta``, plus a swing column.
     _plots : dict[str, BasePlotWidget]
@@ -177,13 +183,13 @@ class BranchDecompositionPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _setup_ui(self) -> None:
-        """Build the left control + ratio pane and the right plot pane."""
+        """Build the left control + tables pane and the right plot pane."""
         layout = self._create_base_layout()
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         layout.addWidget(splitter, stretch=1)
 
-        # ── Left pane: checkpoint picker + envelope echo + ratios ──
+        # ── Left pane: picker + envelope echo + both result tables ──
         left_pane = QWidget()
         lp = QVBoxLayout(left_pane)
         lp.setContentsMargins(0, 0, 0, 0)
@@ -224,38 +230,19 @@ class BranchDecompositionPage(BaseWizardPage):
 
         ratio_group = self._create_group_box("Branch Ratios (data range)")
         rg = QVBoxLayout(ratio_group)
-        self._ratio_table = QTableWidget(len(_BRANCH_SPECS), len(_RATIO_HEADERS))
+        self._ratio_table = QTableWidget(len(_BRANCHES), len(_RATIO_HEADERS))
         self._ratio_table.setHorizontalHeaderLabels(list(_RATIO_HEADERS))
         self._ratio_table.setEditTriggers(
             QAbstractItemView.EditTrigger.NoEditTriggers,
         )
         self._ratio_table.horizontalHeader().setStretchLastSection(True)
         self._ratio_table.setMaximumHeight(140)
-        for row, (_, display, *_rest) in enumerate(_BRANCH_SPECS):
+        for row, (_key, display) in enumerate(_BRANCHES):
             self._ratio_table.setItem(row, 0, QTableWidgetItem(display))
             for col in range(1, len(_RATIO_HEADERS)):
                 self._ratio_table.setItem(row, col, QTableWidgetItem("—"))
         rg.addWidget(self._ratio_table)
         lp.addWidget(ratio_group)
-        lp.addStretch()
-
-        splitter.addWidget(left_pane)
-
-        # ── Right pane: three branch plots + the coupling table ──
-        right_pane = QWidget()
-        rp = QVBoxLayout(right_pane)
-        rp.setContentsMargins(0, 0, 0, 0)
-
-        tabs = QTabWidget()
-        for key, tab_label in (
-            ("eps",  "f_eps vs ε"),
-            ("rate", "f_edot vs ε̇"),
-            ("temp", "f_temp vs T*"),
-        ):
-            self._plots[key] = self._create_plot(
-                tab_widget=tabs, tab_name=tab_label,
-            )
-        rp.addWidget(tabs, stretch=1)
 
         delta_group = self._create_group_box("Coupling Swing (δ, MPa)")
         dg = QVBoxLayout(delta_group)
@@ -279,13 +266,37 @@ class BranchDecompositionPage(BaseWizardPage):
             for col in range(1, self._delta_table.columnCount()):
                 self._delta_table.setItem(row, col, QTableWidgetItem("—"))
         dg.addWidget(self._delta_table)
-        rp.addWidget(delta_group)
+        lp.addWidget(delta_group)
+        lp.addStretch()
+
+        splitter.addWidget(left_pane)
+
+        # ── Right pane: the three branch plots ──
+        right_pane = QWidget()
+        rp = QVBoxLayout(right_pane)
+        rp.setContentsMargins(0, 0, 0, 0)
+
+        tabs = QTabWidget()
+        for key, tab_label in (
+            ("eps",  "f_eps vs ε"),
+            ("rate", "f_edot vs ε̇"),
+            ("temp", "f_temp vs T*"),
+        ):
+            self._plots[key] = self._create_plot(
+                tab_widget=tabs, tab_name=tab_label,
+            )
+        rp.addWidget(tabs, stretch=1)
 
         splitter.addWidget(right_pane)
 
-        splitter.setStretchFactor(0, 33)
-        splitter.setStretchFactor(1, 67)
-        splitter.setSizes([370, 730])
+        # 40 / 60 — wider than the wizard's usual 35/65 because the
+        # left pane now carries both tables, the coupling one being
+        # eight columns across.  Under the plots the delta table read
+        # as a footnote; beside them it reads as the second half of
+        # the decomposition, which is what it is.
+        splitter.setStretchFactor(0, 40)
+        splitter.setStretchFactor(1, 60)
+        splitter.setSizes([440, 660])
 
         self._add_status_area()
 
@@ -394,7 +405,7 @@ class BranchDecompositionPage(BaseWizardPage):
 
     def _render_profiles(self, profiles) -> None:
         """Draw one line per branch into its tab."""
-        for key, display, *_rest in _BRANCH_SPECS:
+        for key, display in _BRANCHES:
             plot = self._plots.get(key)
             if plot is None:
                 continue
@@ -420,36 +431,17 @@ class BranchDecompositionPage(BaseWizardPage):
                     logger.debug("Could not set log-x on the rate plot: %s", e)
             plot.refresh()
 
-    @staticmethod
-    def _verdict(ratio: float, monotone: bool, spec) -> str:
-        """Compare one branch against its campaign-derived expectation."""
-        _key, _display, low, high, want_monotone, target = spec
-        if not np.isfinite(ratio):
-            return f"unreadable ({target})"
-        if ratio < low:
-            state = "below target"
-        elif ratio > high:
-            state = "above target"
-        else:
-            state = "in range"
-        if want_monotone and not monotone:
-            state += ", NON-MONOTONE"
-        return f"{state} — {target}"
-
     def _populate_ratio_table(self, profiles) -> None:
         """Fill the three-row ratio table."""
         if self._ratio_table is None:
             return
-        for row, spec in enumerate(_BRANCH_SPECS):
-            profile = profiles[spec[0]]
+        for row, (key, _display) in enumerate(_BRANCHES):
+            profile = profiles[key]
             ratio = float(profile["ratio"])
             monotone = bool(profile["monotone"])
             self._ratio_table.setItem(row, 1, QTableWidgetItem(f"{ratio:.3f}"))
             self._ratio_table.setItem(
                 row, 2, QTableWidgetItem("yes" if monotone else "no"),
-            )
-            self._ratio_table.setItem(
-                row, 3, QTableWidgetItem(self._verdict(ratio, monotone, spec)),
             )
         self._ratio_table.resizeColumnsToContents()
 
@@ -485,10 +477,10 @@ class BranchDecompositionPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def nextId(self) -> int:
-        """Chain to the Manifold Probes page.
+        """Chain to the Trajectory Probes page.
 
         The two diagnostic pages are a pair — factors first, then
-        trajectories — and Manifold Probes carries an appended page id
+        trajectories — and Trajectory Probes carries an appended page id
         (the wizard's stable-ids convention forbids renumbering), so
         the link has to be explicit rather than falling through to the
         next larger id.

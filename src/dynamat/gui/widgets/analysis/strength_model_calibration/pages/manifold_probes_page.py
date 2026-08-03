@@ -1,30 +1,39 @@
-"""Manifold Probes Page — on- and off-trajectory behaviour.
+"""Trajectory Probes Page — inside the tested range, and outside it.
 
 Role
 ----
 Page 15 of the Strength-Model Calibration Wizard (reached from Page 8,
-Branch Decomposition, which chains here explicitly).  Where Page 8 takes
-the network apart by factor, this page walks it along and off the data
-manifold and asks three questions the aggregate metrics cannot:
+Branch Decomposition, which chains here explicitly).  Where Page 8
+takes the network apart by factor, this page walks it along a measured
+test and then past the end of what any test covered, asking three
+questions the aggregate metrics cannot — one per column of a single
+row, read left to right:
 
-1. **Which branch is carrying the hardening?**  Along the
-   median-rate trajectory, the cumulative ``ln`` gains of ``f_eps`` and
-   ``f_temp`` are compared point by point.  T\\* is over 99% explained
-   by strain alone on an SHPB dataset (``docs/SS316_PINN_CAMPAIGN.md``
-   §4.5), which lets the temperature branch absorb strain hardening
-   without any penalty from the data loss.  Run 014's ``best_data``
-   snapshot was exactly that degenerate state — a dead ``f_eps`` with
+1. **Where does the hardening come from?**  Along the median-rate
+   test, the cumulative ``ln`` gains of ``f_eps`` and ``f_temp`` are
+   compared point by point.  T\\* is over 99% explained by strain
+   alone on an SHPB dataset (``docs/SS316_PINN_CAMPAIGN.md`` §4.5),
+   which lets the temperature branch absorb strain hardening without
+   any penalty from the data loss.  Run 014's ``best_data`` snapshot
+   was exactly that degenerate state — a dead ``f_eps`` with
    ``f_temp`` doing the work — while its ``final`` was healthy.
-2. **Does the network agree with its own analytic head at low
+2. **Does the network agree with its own analytic model at low
    strain?**  The equilibrium-gated window opens a data hole below
    ε ≈ 0.05; a free NN overshoots there by hundreds of MPa (§4.4).
-   The on-manifold table reads NN against the analytic model across
-   exactly that region.
-3. **What happens off the ribbon?**  Because T\\* tracks strain, every
-   training point lies on a thin ribbon in the ``(ε, T*)`` plane.  The
-   corner probes step deliberately off it — high strain at low
-   temperature, low strain at high temperature — where nothing
-   constrains the network.
+   The inside-the-range table reads NN against the analytic model
+   across exactly that region.
+3. **What does it predict where no test went?**  Because T\\* tracks
+   strain, every training point sits on a thin ribbon through the
+   ``(ε, T*)`` plane — high strain only ever comes with high
+   temperature, because the strain is what heated the specimen.  The
+   corner probes step deliberately off that ribbon (high strain held
+   cold, low strain held hot), where nothing in the data constrains
+   the network and the two cards can disagree freely.
+
+That ribbon is the "manifold" the page id still carries
+(``PAGE_MANIFOLD_PROBES``, kept under the wizard's stable-ids rule);
+nothing user-facing uses the word — a table column has to say what it
+holds without a glossary.
 
 Compute is button-gated; every number comes from
 :mod:`dynamat.models.calibration.pinn.assessment.run_battery`.
@@ -57,7 +66,7 @@ import logging
 import numpy as np
 
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QComboBox, QFormLayout, QHBoxLayout, QLabel,
+    QAbstractItemView, QComboBox, QHBoxLayout, QLabel,
     QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
@@ -70,32 +79,35 @@ from ._diagnostics_source import (
 logger = logging.getLogger(__name__)
 
 
-#: Strains sampled by the hardening-attribution table.  Dense below
-#: 0.05 because that is where the T\*-leakage verdict is decided, then
-#: spread out to show whether the strain branch ever takes over.
+#: Strains sampled by the hardening-source table.  Dense below 0.05
+#: because that is where the temperature branch takes over when it
+#: does, then spread out to show whether the strain branch ever wins
+#: it back.
 _HARDENING_STRAINS: tuple[float, ...] = (
     0.004, 0.01, 0.03, 0.06, 0.1, 0.15, 0.25, 0.35,
 )
 
-#: Low-strain strains for the on-manifold NN-vs-analytic table — the
-#: equilibrium-gated data hole.
-_ON_MANIFOLD_STRAINS: tuple[float, ...] = (
+#: Strains for the inside-the-range NN-vs-model table — the
+#: equilibrium-gated data hole at low strain.
+_IN_RANGE_STRAINS: tuple[float, ...] = (
     0.004, 0.008, 0.012, 0.016, 0.02, 0.025, 0.03,
 )
 
-#: NN-vs-analytic disagreement (MPa) above which the off-manifold probe
-#: is called out.  Below this the two surfaces are close enough that a
-#: MAT_015 / MAT_224 pair tell the same story; above it they do not.
-_OFF_MANIFOLD_WARN_MPA = 150.0
-
+#: Headers name the quantity, not the symbol it has in the loss
+#: formulation: ``cum ln-gain f_eps`` said nothing to anyone who had
+#: not read the trainer.  The values are unchanged — cumulative ``ln``
+#: gain of each branch since the first strain point, so the larger
+#: number is the branch carrying the stress rise.
 _HARDENING_HEADERS: tuple[str, ...] = (
-    "ε", "σ_NN (MPa)", "cum ln-gain f_eps", "cum ln-gain f_temp",
+    "Strain ε", "σ NN (MPa)",
+    "Strain branch gain (ln)", "Temperature branch gain (ln)",
 )
 _COMPARISON_HEADERS: tuple[str, ...] = (
-    "ε", "T*", "σ_NN (MPa)", "σ_model (MPa)", "|diff| (MPa)",
+    "Strain ε", "T* (homologous)",
+    "σ NN (MPa)", "σ model (MPa)", "Gap (MPa)",
 )
 _CORNER_LABELS: tuple[str, ...] = (
-    "ε_max, T*_low", "ε_min, T*_high", "mid, mid",
+    "High strain, cold", "Low strain, hot", "Mid strain, mid T*",
 )
 
 _STATUS_STYLE = "color: #cccccc; font-style: italic; padding: 4px;"
@@ -103,7 +115,10 @@ _WARN_STYLE = "color: #ffb300; font-weight: bold; padding: 4px;"
 
 
 class ManifoldProbesPage(BaseWizardPage):
-    """Hardening attribution + on/off-manifold NN-vs-analytic probes.
+    """Hardening source + NN-vs-model probes, inside the range and out.
+
+    Class name and page id keep ``Manifold`` under the wizard's
+    stable-ids rule; the title the user reads is "Trajectory Probes".
 
     Parameters
     ----------
@@ -122,31 +137,29 @@ class ManifoldProbesPage(BaseWizardPage):
         Runs all three probes against the selected snapshot.
     _context_label : QLabel
         Echo of the trajectory (test id + rate) and envelope source.
-    _hardening_table, _on_manifold_table, _corner_table : QTableWidget
-        The three result tables.
-    _hardening_verdict, _corner_verdict : QLabel
-        One-line verdicts under the tables they describe, styled as a
-        warning when the probe fails.
+    _hardening_table, _in_range_table, _corner_table : QTableWidget
+        The three result tables, one per column of the probe row.
+        Numbers only — the pass/fail lines that used to sit under the
+        first and third are gone (see :meth:`_populate_hardening`).
     """
 
     def __init__(self, state, ontology_manager, qudt_manager=None, parent=None):
         super().__init__(state, ontology_manager, qudt_manager, parent)
 
-        self.setTitle("Manifold Probes")
+        self.setTitle("Trajectory Probes")
         self.setSubTitle(
-            "Which branch carries the hardening, how the network "
-            "compares to its analytic head at low strain, and what "
-            "happens off the (ε, T*) ribbon."
+            "Where the hardening comes from along a measured test, how "
+            "the network compares with its analytic model at low "
+            "strain, and what it predicts at strain / temperature "
+            "combinations no test reached."
         )
 
         self._checkpoint_combo: QComboBox | None = None
         self._compute_btn: QPushButton | None = None
         self._context_label: QLabel | None = None
         self._hardening_table: QTableWidget | None = None
-        self._on_manifold_table: QTableWidget | None = None
+        self._in_range_table: QTableWidget | None = None
         self._corner_table: QTableWidget | None = None
-        self._hardening_verdict: QLabel | None = None
-        self._corner_verdict: QLabel | None = None
 
     def _view_mode_protected_buttons(self) -> list[QPushButton]:
         """Keep Run Probes available in view mode.
@@ -164,101 +177,128 @@ class ManifoldProbesPage(BaseWizardPage):
     # Layout
     # ------------------------------------------------------------------
 
-    def _build_table(self, headers, rows: int, max_height: int) -> QTableWidget:
+    def _build_table(self, headers, rows: int) -> QTableWidget:
         """Build a read-only table with ``headers`` and blank cells."""
         table = QTableWidget(rows, len(headers))
         table.setHorizontalHeaderLabels(list(headers))
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.horizontalHeader().setStretchLastSection(True)
-        table.setMaximumHeight(max_height)
         for row in range(rows):
             for col in range(len(headers)):
                 table.setItem(row, col, QTableWidgetItem("—"))
         return table
 
     def _setup_ui(self) -> None:
-        """Stack the control strip and the three probe blocks."""
+        """Slim control bar above three side-by-side probe columns.
+
+        The three probes are read together — a dead strain branch on
+        the left is what makes the low-strain gap in the middle and the
+        corner disagreement on the right mean anything — so they share
+        one row rather than stacking down a scroll.  Each column is a
+        group box holding its table; the pass/fail lines that used to
+        sit under two of them are gone, pending a decision on where
+        per-material expectations belong.
+
+        Group titles say inside / outside the tested range rather than
+        on- / off-manifold: the distinction the user needs is whether
+        a number is backed by data, which is what those words mean
+        here.
+        """
         layout = self._create_base_layout()
 
-        picker_group = self._create_group_box("Checkpoint")
-        pg = QFormLayout(picker_group)
+        # Control bar: snapshot picker and the compute button on one
+        # line, so the three columns below start near the top of the
+        # page instead of a third of the way down it.
+        control_group = self._create_group_box("Checkpoint")
+        cbar = QHBoxLayout(control_group)
+        cbar.addWidget(QLabel("Snapshot:"))
         self._checkpoint_combo = QComboBox()
         for label, filename in CHECKPOINT_CHOICES:
             self._checkpoint_combo.addItem(label, filename)
         self._checkpoint_combo.setToolTip(
-            "Training snapshot to probe.  Hardening attribution is the "
-            "check that separates a healthy 'final' from a degenerate "
-            "'best data' — run both."
+            "Training snapshot to probe.  Where the hardening comes "
+            "from is the check that separates a healthy 'final' from a "
+            "degenerate 'best data' — run both."
         )
         self._checkpoint_combo.currentIndexChanged.connect(
             self._on_checkpoint_changed,
         )
-        pg.addRow("Snapshot:", self._checkpoint_combo)
-        layout.addWidget(picker_group)
-
-        btn_row = QHBoxLayout()
+        cbar.addWidget(self._checkpoint_combo)
         self._compute_btn = QPushButton("Run Probes")
         self._compute_btn.setToolTip(
             "Evaluate the selected checkpoint along the dataset's "
-            "median-rate trajectory and at three off-manifold corners."
+            "median-rate test and at three strain / temperature "
+            "corners no test reached."
         )
         self._compute_btn.clicked.connect(self._on_compute)
-        btn_row.addWidget(self._compute_btn)
-        btn_row.addStretch()
-        layout.addLayout(btn_row)
+        cbar.addWidget(self._compute_btn)
+        cbar.addStretch()
+        layout.addWidget(control_group)
 
         self._context_label = QLabel("Click Run Probes to populate.")
         self._context_label.setWordWrap(True)
         self._context_label.setStyleSheet(_STATUS_STYLE)
         layout.addWidget(self._context_label)
 
+        # ── Three probe columns, one row ──  Stretch weights track
+        # column counts (4 / 5 / 6) so no table is squeezed into a
+        # horizontal scroll while a narrower neighbour has slack.
+        columns = QHBoxLayout()
+        layout.addLayout(columns, stretch=1)
+
         hardening_group = self._create_group_box(
-            "Hardening Attribution (median-rate trajectory)",
+            "Where the hardening comes from (along a measured test)",
         )
         hg = QVBoxLayout(hardening_group)
         self._hardening_table = self._build_table(
-            _HARDENING_HEADERS, len(_HARDENING_STRAINS), 230,
+            _HARDENING_HEADERS, len(_HARDENING_STRAINS),
         )
         self._hardening_table.setToolTip(
-            "Cumulative ln-gain of each branch from the first strain "
-            "point.  f_temp out-gaining f_eps below ε 0.05 means the "
-            "temperature branch is carrying strain hardening."
+            "How much each branch has multiplied the stress since the "
+            "first strain point, as a cumulative ln gain.  The larger "
+            "number is the branch doing the hardening — if that is the "
+            "temperature branch below ε 0.05, the fit is attributing "
+            "strain hardening to heating."
         )
-        hg.addWidget(self._hardening_table)
-        self._hardening_verdict = QLabel("")
-        self._hardening_verdict.setWordWrap(True)
-        self._hardening_verdict.setStyleSheet(_STATUS_STYLE)
-        hg.addWidget(self._hardening_verdict)
-        layout.addWidget(hardening_group)
+        hg.addWidget(self._hardening_table, stretch=1)
+        columns.addWidget(hardening_group, stretch=len(_HARDENING_HEADERS))
 
-        on_group = self._create_group_box("On-Manifold NN vs Model (low strain)")
-        og = QVBoxLayout(on_group)
-        self._on_manifold_table = self._build_table(
-            _COMPARISON_HEADERS, len(_ON_MANIFOLD_STRAINS), 210,
+        in_range_group = self._create_group_box(
+            "NN vs model — inside the tested range (low strain)",
         )
-        self._on_manifold_table.setToolTip(
-            "Trajectory-consistent T* at each strain, mid rate.  The "
+        og = QVBoxLayout(in_range_group)
+        self._in_range_table = self._build_table(
+            _COMPARISON_HEADERS, len(_IN_RANGE_STRAINS),
+        )
+        self._in_range_table.setToolTip(
+            "Both cards evaluated at the temperature the measured test "
+            "actually had at each strain, mid rate.  The "
             "equilibrium-gated window opens a data hole here, so a "
-            "free NN can overshoot the head by hundreds of MPa."
+            "free NN can overshoot the analytic model by hundreds of "
+            "MPa."
         )
-        og.addWidget(self._on_manifold_table)
-        layout.addWidget(on_group)
+        og.addWidget(self._in_range_table, stretch=1)
+        columns.addWidget(in_range_group, stretch=len(_COMPARISON_HEADERS))
 
-        corner_group = self._create_group_box("Off-Manifold Corner Probes")
+        corner_group = self._create_group_box(
+            "NN vs model — outside the tested range (corners)",
+        )
         cg = QVBoxLayout(corner_group)
         self._corner_table = self._build_table(
-            ("Corner", *_COMPARISON_HEADERS), len(_CORNER_LABELS), 130,
+            ("Condition", *_COMPARISON_HEADERS), len(_CORNER_LABELS),
+        )
+        self._corner_table.setToolTip(
+            "Strain and temperature combinations no test produced — "
+            "high strain held cold, low strain held hot.  Nothing in "
+            "the data constrains either card here, so a large gap "
+            "means the tabulated and analytic exports describe "
+            "different materials away from the measured conditions."
         )
         for row, label in enumerate(_CORNER_LABELS):
             self._corner_table.setItem(row, 0, QTableWidgetItem(label))
-        cg.addWidget(self._corner_table)
-        self._corner_verdict = QLabel("")
-        self._corner_verdict.setWordWrap(True)
-        self._corner_verdict.setStyleSheet(_STATUS_STYLE)
-        cg.addWidget(self._corner_verdict)
-        layout.addWidget(corner_group)
+        cg.addWidget(self._corner_table, stretch=1)
+        columns.addWidget(corner_group, stretch=len(_COMPARISON_HEADERS) + 1)
 
-        layout.addStretch()
         self._add_status_area()
 
     # ------------------------------------------------------------------
@@ -316,31 +356,30 @@ class ManifoldProbesPage(BaseWizardPage):
             rate = FALLBACK_RATE
             trajectory_label = f"no dataset — {rate:.0f} /s, T* = 0"
             hardening_tstar = np.zeros(len(_HARDENING_STRAINS))
-            on_manifold_tstar = np.zeros(len(_ON_MANIFOLD_STRAINS))
+            in_range_tstar = np.zeros(len(_IN_RANGE_STRAINS))
         else:
             test, rate = picked
             trajectory_label = f"{test.test_id} at {rate:.0f} /s"
             hardening_tstar = tstar_along(test, _HARDENING_STRAINS)
-            on_manifold_tstar = tstar_along(test, _ON_MANIFOLD_STRAINS)
+            in_range_tstar = tstar_along(test, _IN_RANGE_STRAINS)
 
         hardening = hardening_attribution(
             network, _HARDENING_STRAINS, hardening_tstar, rate,
         )
-        on_manifold = model_comparison(
-            network, layer, _ON_MANIFOLD_STRAINS, rate, on_manifold_tstar,
+        in_range = model_comparison(
+            network, layer, _IN_RANGE_STRAINS, rate, in_range_tstar,
         )
         corners = corner_probes(
             network, layer, ranges.eps, ranges.tstar, rate,
         )
 
         self._populate_hardening(hardening)
-        self._populate_comparison(self._on_manifold_table, on_manifold, offset=0)
+        self._populate_comparison(self._in_range_table, in_range, offset=0)
         self._populate_comparison(self._corner_table, corners, offset=1)
-        self._populate_corner_verdict(corners)
 
         self._context_label.setText(
-            f"Trajectory: {trajectory_label}.  Corner probes swept over "
-            f"the {ranges.source} envelope — ε [{ranges.eps[0]:.4g}, "
+            f"Measured test: {trajectory_label}.  Corners taken from "
+            f"the {ranges.source} range — ε [{ranges.eps[0]:.4g}, "
             f"{ranges.eps[1]:.4g}], T* [{ranges.tstar[0]:.4g}, "
             f"{ranges.tstar[1]:.4g}]."
         )
@@ -354,7 +393,15 @@ class ManifoldProbesPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _populate_hardening(self, hardening) -> None:
-        """Fill the attribution table + its T*-leakage verdict."""
+        """Fill the hardening-source table.
+
+        ``hardening['leakage']`` — the battery's T\\*-leakage flag,
+        raised when ``f_temp``'s cumulative ln-gain passes ``f_eps``'s
+        below strain 0.05 — is deliberately not rendered.  The two
+        ln-gain columns show the same thing without fixing a cutoff;
+        the flag stays available in the battery for whatever the
+        expectation layer turns out to be.
+        """
         table = self._hardening_table
         if table is None:
             return
@@ -369,21 +416,6 @@ class ManifoldProbesPage(BaseWizardPage):
             )):
                 table.setItem(row_idx, col, QTableWidgetItem(text))
         table.resizeColumnsToContents()
-
-        if hardening["leakage"]:
-            self._hardening_verdict.setText(
-                "T*-leakage: temperature branch carrying strain "
-                f"hardening (f_temp out-gains f_eps at ε "
-                f"{hardening['leakage_strain']:.4g}).  This snapshot's "
-                "hardening is not attributable to strain."
-            )
-            self._hardening_verdict.setStyleSheet(_WARN_STYLE)
-        else:
-            self._hardening_verdict.setText(
-                "Strain branch leads the cumulative gain below ε 0.05 — "
-                "no T*-leakage on this trajectory."
-            )
-            self._hardening_verdict.setStyleSheet(_STATUS_STYLE)
 
     @staticmethod
     def _populate_comparison(table, rows, *, offset: int) -> None:
@@ -402,27 +434,6 @@ class ManifoldProbesPage(BaseWizardPage):
             ), start=offset):
                 table.setItem(row_idx, col, QTableWidgetItem(text))
         table.resizeColumnsToContents()
-
-    def _populate_corner_verdict(self, corners) -> None:
-        """Warn when any corner disagreement clears the MPa threshold."""
-        if self._corner_verdict is None:
-            return
-        worst = max((row["abs_diff_mpa"] for row in corners), default=0.0)
-        if worst > _OFF_MANIFOLD_WARN_MPA:
-            self._corner_verdict.setText(
-                f"Off-manifold disagreement reaches {worst:.0f} MPa "
-                f"(> {_OFF_MANIFOLD_WARN_MPA:.0f} MPa): the tabulated "
-                "and analytic cards describe different materials away "
-                "from the data ribbon."
-            )
-            self._corner_verdict.setStyleSheet(_WARN_STYLE)
-        else:
-            self._corner_verdict.setText(
-                f"Worst off-manifold disagreement {worst:.0f} MPa — "
-                f"within the {_OFF_MANIFOLD_WARN_MPA:.0f} MPa "
-                "expectation."
-            )
-            self._corner_verdict.setStyleSheet(_STATUS_STYLE)
 
     # ------------------------------------------------------------------
     # BaseWizardPage hooks
@@ -444,10 +455,10 @@ class ManifoldProbesPage(BaseWizardPage):
         return True
 
     def _clear_results(self) -> None:
-        """Blank the three tables and both verdict lines."""
+        """Blank the three tables."""
         for table, rows in (
             (self._hardening_table, len(_HARDENING_STRAINS)),
-            (self._on_manifold_table, len(_ON_MANIFOLD_STRAINS)),
+            (self._in_range_table, len(_IN_RANGE_STRAINS)),
             (self._corner_table, len(_CORNER_LABELS)),
         ):
             if table is None:
@@ -460,10 +471,6 @@ class ManifoldProbesPage(BaseWizardPage):
         if self._corner_table is not None:
             for row, label in enumerate(_CORNER_LABELS):
                 self._corner_table.setItem(row, 0, QTableWidgetItem(label))
-        for verdict in (self._hardening_verdict, self._corner_verdict):
-            if verdict is not None:
-                verdict.setText("")
-                verdict.setStyleSheet(_STATUS_STYLE)
 
     def _clear_display(self) -> None:
         """Reset everything after a wizard restart."""

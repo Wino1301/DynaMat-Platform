@@ -21,7 +21,7 @@ with ``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb``:
   8. Branch Decomposition — per-factor view of the network: profile
      plots + ``max/min`` ratios for each 1D branch over the data
      range, plus the coupling swing across rates.  Chains to
-     Manifold Probes (page 15) and from there to page 9.
+     Trajectory Probes (page 15) and from there to page 9.
   9. OOD Surfaces — out-of-distribution constitutive surfaces:
      σ vs ε (rate-coded), σ vs ε̇ (strain-coded, log-x), and the
      NN − JC residual heatmap.  Mirrors notebook §7.2-7.4.
@@ -48,9 +48,9 @@ pair of evaluation pages and on to Export —
 ``ExportPage.nextId`` returns -1 so the PINN flow never falls through
 into pages 13/14.
 
- 15. Manifold Probes — trajectory half of the per-run diagnostic
-     battery (hardening attribution, on-manifold NN-vs-analytic
-     comparison, off-manifold corner probes).  Its id is appended per
+ 15. Trajectory Probes — trajectory half of the per-run diagnostic
+     battery (where the hardening comes from, NN-vs-analytic
+     comparison inside the tested range, corner probes outside it).  Its id is appended per
      the stable-ids convention, so it is reached by an explicit
      ``nextId`` from page 8 rather than by workflow order, and chains
      back to page 9.
@@ -105,7 +105,7 @@ class CalibrationWizard(QWizard):
     6. Residual Overlay: row-linked observed/NN/JC overlay per test
     7. Model Browser: per-model summary table linked to three plots
     8. Branch Decomposition: per-branch profiles + ratios + δ swing
-       (chains to Manifold Probes, page 15, then on to page 9)
+       (chains to Trajectory Probes, page 15, then on to page 9)
     9. OOD Surfaces: σ vs ε, σ vs ε̇, NN − JC residual heatmap
     10. Forward Predictions: synthetic-rate trajectories (cached on state)
     11. Forward Validation: per-test forward solver, table-plot pattern
@@ -376,7 +376,7 @@ class CalibrationWizard(QWizard):
             PAGE_RESIDUAL_OVERLAY: "Residual Overlay",
             PAGE_MODEL_BROWSER: "Model Browser",
             PAGE_BRANCH_DECOMPOSITION: "Branch Decomposition",
-            PAGE_MANIFOLD_PROBES: "Manifold Probes",
+            PAGE_MANIFOLD_PROBES: "Trajectory Probes",
             PAGE_OOD_SURFACES: "OOD Surfaces",
             PAGE_FORWARD_PREDICTIONS: "Forward Predictions",
             PAGE_FORWARD_VALIDATION: "Forward Validation",

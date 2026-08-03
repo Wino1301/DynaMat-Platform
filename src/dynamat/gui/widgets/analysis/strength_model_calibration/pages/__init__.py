@@ -61,11 +61,11 @@ launcher insertion shifted every downstream ID by +1.
 - :mod:`.fit_assessment_page` — Page 14 (SimplifiedFit branch only):
   per-test fit-quality table driving RMSE/CCC-vs-rate plots and a
   row-linked observed-vs-JC residual overlay.
-- :mod:`.manifold_probes_page` — Page 15: hardening attribution along
-  the median-rate trajectory, on-manifold NN-vs-analytic comparison at
-  low strain, and three off-manifold corner probes.  Reached from
-  Page 8, not from Page 14 — the id is appended, the navigation is
-  explicit.
+- :mod:`.manifold_probes_page` — Page 15, titled "Trajectory Probes":
+  where the hardening comes from along the median-rate test, an
+  NN-vs-analytic comparison at low strain inside the tested range, and
+  three corner probes outside it.  Reached from Page 8, not from Page
+  14 — the id is appended, the navigation is explicit.
 
 Two helper modules back the pages rather than being pages themselves:
 :mod:`._metric_table` (shared per-test metric schema for Pages 5 / 6 /
