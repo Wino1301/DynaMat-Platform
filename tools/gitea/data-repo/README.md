@@ -21,6 +21,7 @@ These govern the **data** repo, not this code repo.
 | FEA geometry | `*.k` (up to 218 MB), `*.npz` | **ignored** | Regenerable from design TTL + generator |
 | LS-DYNA results | `d3plot*`, `binout*`, `d3hsp`, `nodout`, … (extensionless) | **ignored** | Regenerable from design TTL + deck |
 | Tool junk | `lspost.*` | **ignored** | LS-DYNA post-processor session/log files |
+| Backup files | `*.bak` (e.g. parameter-card `.ttl.bak`) | **ignored** | Tool-written pre-overwrite backups; the live file is the record (rule added 2026-08-03 — six had reached the hub) |
 
 Net effect on the current tree: ~3.6 GB -> well under 1 GB, with plain-git
 history reduced to reviewable metadata.

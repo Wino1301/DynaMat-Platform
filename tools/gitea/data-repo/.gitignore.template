@@ -54,6 +54,10 @@ lspost.*
 # dyn:hasAnalysisFile link. Matches single-seed + ensemble per-seed.
 calibration/**/assessment/residuals/
 
+# Editor / tool backup files (e.g. parameter-card .ttl.bak written before
+# an overwrite). The live file is the record; backups stay local.
+*.bak
+
 # OS / tooling noise.
 .DS_Store
 Thumbs.db
