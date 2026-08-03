@@ -16,10 +16,13 @@ pulling **down**.
 
 ## The hub (target) — environment-specific facts
 
-These describe the hub as provisioned on 2026-06-10. The `<PLACEHOLDER>`
+These describe the hub as provisioned on 2026-06-10 (Windows workstation)
+and **migrated to a Linux server on 2026-08-03** — hub-side commands in this
+file are shown for both where they differ. The `<PLACEHOLDER>`
 values are this lab's actual host / user / IP / paths; they live **only** in
 the gitignored `tools/gitea/DEPLOYMENT.local.md`, not in this committed file.
-Substitute from there when running the commands. Adjust if the hub moves.
+Substitute from there when running the commands. Adjust if the hub moves —
+and when it does, follow "Hub migration — re-point an existing clone" below.
 
 | Item | Value |
 |------|-------|
@@ -50,6 +53,19 @@ Set the **hub's** campus-facing adapter MTU to **1300** (persistent). This is a
 one-time server-side change that every client benefits from; **no client or
 per-user configuration is needed**, and there is nothing to ship in the code
 repo for it.
+
+On a **Linux hub** (current deployment):
+
+```bash
+# 1. find the adapter that carries client traffic
+ip -4 addr show
+
+# 2. lower its MTU (immediate; persist via the distro's network config —
+#    netplan / NetworkManager connection profile / systemd-networkd)
+sudo ip link set dev <IFACE> mtu 1300
+```
+
+On a **Windows hub** (the pre-2026-08 deployment):
 
 ```powershell
 # On the HUB, in an Administrator PowerShell:
@@ -220,6 +236,7 @@ the multi-GB `processed/` tree.
 | Push is huge / slow | Confirm `.gitattributes` is present **before** `git add` so raw signals go to LFS, and `.gitignore` is excluding `processed/`. If you committed before adding them, re-do `git add` after fixing, or reset the initial commit. |
 | `LFS: Client error` on push | The hub has `LFS_START_SERVER = true`; confirm `git lfs install` ran on this machine and the remote URL is HTTPS (not SSH). |
 | Sync **times out over VPN** but the hub pings fine and the web UI eventually loads; TLS handshake takes ~10 s | PMTU black hole on the VPN path — the hub is sending packets too large for the tunnel. Lower the **hub's** adapter MTU to 1300 (see "Hub network — lower the MTU for VPN clients" above). No client change needed. |
+| Fresh clone **404s on `git lfs pull`** (objects missing server-side) after a hub migration | The canonical machine's post-migration push skipped historical LFS objects (stale `origin/*` tracking refs). Run `git lfs push --all origin main` from the canonical machine — see "Hub migration" below. |
 
 ## After seeding — ongoing sync is automatic
 
@@ -232,6 +249,46 @@ session with `dynamat --no-sync` if you want to work fully offline.
 This runbook remains the **one-time seeding** path (turning the canonical tree
 into the repo and pushing it up). A `dynamat --init-data-repo` that automates
 Steps 2–4 (template drop + init + first push) is still not built.
+
+## Hub migration — re-point an existing clone at a new hub
+
+When the hub moves to a new machine (new hostname + rotated self-signed
+cert), each existing clone re-points rather than re-seeding. Done for the
+2026-08-03 Windows → Linux migration; the steps generalize:
+
+1. **Verify + trust the new cert.** Hash the new `.pem` with `Get-FileHash`
+   against the `<CERT-SHA256>` the hub admin provides, then set the
+   host-scoped `sslCAInfo` for the **new** host URL (Step 1 syntax). The old
+   host's config entries are harmless; remove them at leisure.
+2. **Re-wire silent auth** for the new host scope (Step 1 syntax — empty
+   helper to skip GCM, then the token-file helper). A token generated on the
+   new hub goes in the same token file.
+3. **Smoke-test:** `git ls-remote https://<HUB-HOST>:3000/<YOUR-USER>/dynamat-data.git`
+   must print refs (or nothing, for an empty just-created repo) with **no
+   prompt and no TLS error**.
+4. **Re-point and push:**
+   ```
+   git remote set-url origin https://<HUB-HOST>:3000/<YOUR-USER>/dynamat-data.git
+   git push -u origin main
+   ```
+5. **Push ALL LFS objects — the plain push above is not enough.** ⚠️ After
+   `remote set-url`, the stale `origin/*` remote-tracking refs make git-lfs
+   think the old history is already on the (actually empty) new hub, so the
+   push uploads only objects referenced by commits *ahead of* the old
+   tracking ref. In the 2026-08-03 migration this silently sent 6 of 204
+   objects; a fresh clone would then 404 on `git lfs pull`. Backfill and
+   verify:
+   ```
+   git lfs push --all origin main
+   # verify: re-run it — must complete instantly with 0 B transferred,
+   # reporting the full object count (all objects already on the server)
+   git lfs push --all origin main
+   ```
+6. **Update `DEPLOYMENT.local.md`** on each machine with the new
+   host / IP / cert hash / hub paths.
+
+Other clones (second workstations) repeat steps 1–4 and 6 only — they pull,
+not push, and LFS fetch works ref-by-ref.
 
 ## Remediation — untrack `processed/` signal CSVs that slipped into the repo
 
