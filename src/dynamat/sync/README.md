@@ -66,14 +66,13 @@ if report.conflict:                       # overlapping edit — needs human rec
 
 - **Qt-free + fail-soft.** No PyQt import. Every method returns a `SyncReport`; a missing `git`, an unreachable hub, or a rejected fast-forward becomes `ok=False`, never an exception. An offline hub must not interrupt lab work — "saved locally" is a normal outcome.
 - **Divergence is reconciled by rebase, never merge.** A diverged `pull --ff-only` returns `conflict=True`; `reconcile()` replays local commits onto the hub tip (`pull --rebase`) and republishes. Clean non-overlapping divergence resolves with no human involvement; only an **overlapping edit** (same file both sides) aborts (working tree left clean) and returns `conflict=True`. Detection keys on git's divergence *message* (`"not possible to fast-forward"`), never a loose token a repo path could contain.
-- **Credential/TLS-agnostic.** The self-signed hub cert and the push token live in the machine's ambient git config (set up once per `tools/gitea/PERSONAL-MACHINE-PUSH.md`); this module shells out to `git` and inherits them. **It never handles secrets.**
+- **Credential/TLS-agnostic.** The self-signed hub cert and the push token live in the machine's ambient git config (set up once per `tools/gitea/README.md`); this module shells out to `git` and inherits them. **It never handles secrets.**
 - **Export-controlled data** (`Config.RESTRICTED_DATA_DIR`) is a sibling *outside* `USER_DATA_DIR` and is structurally invisible to every git command here — the sync boundary is the filesystem boundary.
 - **New-specimen detection** keys off the `specimens/<ID>/<ID>_specimen.ttl` filename convention, not an ontology query.
 - **Push triggers live in the GUI, not here** (`MainWindow` / `sync_ui.py`): pull-on-launch (+ retry stranded pushes / auto-reconcile), push-on-save (synchronous forms + async generator success slots + SimRun bundles + completed calibrations), and a blocking push-on-exit flush. Gated by `Config.SYNC_ENABLED` / `DYNAMAT_NO_SYNC` / `--no-sync`.
 
 ## See Also
 
-- `tools/gitea/README.md` — second-workstation clone + setup guide
-- `tools/gitea/PERSONAL-MACHINE-PUSH.md` — one-time hub-seeding runbook
+- `tools/gitea/README.md` — workstation clone + setup guide
 - `src/dynamat/config.py` — data-tree root + export-control relocation
 - `tests/sync/test_manager.py` — pull/commit/push/sync_out + conflict path against a real bare hub

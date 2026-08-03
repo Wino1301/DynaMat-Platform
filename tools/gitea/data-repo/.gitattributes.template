@@ -1,8 +1,8 @@
 # === DynaMat data repository -- Git LFS routing ===
 # Dropped into the data-tree root (USER_DATA_DIR) at `git init` time.
-# Irreplaceable bulk goes to LFS; everything else (*.ttl, *.json, and the
-# small calibration *.csv surfaces/assessment files) stays in plain git so
-# it diffs reviewably in Gitea.
+# Irreplaceable bulk and oversized machine-generated logs go to LFS;
+# everything else (*.ttl, *.json, and the small calibration surfaces/ and
+# assessment/ CSVs) stays in plain git so it diffs reviewably in Gitea.
 
 # Raw experimental signals (~4.6 MB each) -- the un-regenerable source.
 # Scoped to the raw/ directory so small calibration CSVs stay in plain git.
@@ -12,7 +12,12 @@
 # bit-reproducible, so they are kept rather than regenerated.
 *.pt        filter=lfs diff=lfs merge=lfs -text
 
-# Bulk training logs (epoch metrics, gradient norms) -- machine-generated,
-# 10+ MB per run and growing with every calibration, not reviewably
-# diffable. Added 2026-08-03; surfaces/ and assessment/ CSVs stay plain.
+# Calibration training logs -- per-epoch telemetry (epoch_metrics,
+# gradient_norms, network_health, per_layer_gradient_norms), 11-13 MB per run
+# and one more set with every run. At this size plain git bought no reviewable
+# diff and grew the pack without bound: the logs were 93 MiB of the first
+# seed's 93 MiB pack, 229 MB accumulated by the time the rule was added
+# (2026-08-03). Matched at any depth under logs/ so non-CSV telemetry is
+# covered too; scoped to logs/ so the genuinely small surfaces/ and
+# assessment/ CSVs stay in plain git and keep diffing in Gitea.
 calibration/**/logs/**   filter=lfs diff=lfs merge=lfs -text

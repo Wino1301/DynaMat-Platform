@@ -54,8 +54,10 @@ lspost.*
 # dyn:hasAnalysisFile link. Matches single-seed + ensemble per-seed.
 calibration/**/assessment/residuals/
 
-# Editor / tool backup files (e.g. parameter-card .ttl.bak written before
-# an overwrite). The live file is the record; backups stay local.
+# Editor / tool backup copies, e.g. the pre-serialization *.ttl.bak written
+# beside a parameter card before it is rewritten. The live file is the record
+# and sits right next to them, so these are pure noise -- and they shadow a
+# tracked file, which makes them especially confusing to find in a diff.
 *.bak
 
 # OS / tooling noise.
