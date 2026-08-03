@@ -61,7 +61,15 @@ done
 mkdir -p "$STAGE/etc"
 cp -a /etc/gitea/app.ini "$STAGE/etc/"
 [ -d "$DATA_ROOT/custom" ] && cp -a "$DATA_ROOT/custom" "$STAGE/"
-cp -a "$DATA_ROOT/data/gitea-repositories" "$STAGE/"
+# Gitea creates the repository root lazily, on first repo creation, so it is
+# legitimately absent on a freshly provisioned hub. Warn rather than abort:
+# aborting leaves a new hub with no backup history at all until someone
+# notices the timer has been failing.
+if [ -d "$DATA_ROOT/data/gitea-repositories" ]; then
+  cp -a "$DATA_ROOT/data/gitea-repositories" "$STAGE/"
+else
+  log "  warn: gitea-repositories missing (no repos created yet?)"
+fi
 # The TLS keypair is small and painful to lose (every client re-trusts a new
 # one), so unlike the Windows hub this backup DOES include it.
 [ -d "$DATA_ROOT/data/https" ] && cp -a "$DATA_ROOT/data/https" "$STAGE/"
@@ -89,10 +97,24 @@ ls -1t "$BACKUP_DIR"/gitea-backup-*.tar.gz 2>/dev/null \
   | while read -r old; do log "  removing $(basename "$old")"; rm -f "$old"; done
 
 # Report the hub is actually back up, rather than assuming it.
-if curl -sS -k -o /dev/null --max-time 15 "https://localhost:$PORT/api/healthz"; then
+#
+# Poll rather than probing once: the unit is Type=simple, so `systemctl start`
+# returns as soon as the process is forked, seconds before Gitea binds the
+# port. A single probe races that startup and reports a false failure -- and it
+# loses the race precisely when the archive step is fast, i.e. on a hub with
+# little data. A backup that cries wolf every night trains you to ignore it.
+HEALTH_OK=0
+for _ in $(seq 1 30); do
+  if curl -sS -k -o /dev/null --max-time 5 "https://localhost:$PORT/api/healthz" 2>/dev/null; then
+    HEALTH_OK=1
+    break
+  fi
+  sleep 1
+done
+if [ "$HEALTH_OK" -eq 1 ]; then
   log "post-backup healthz OK"
 else
-  log "post-backup healthz FAILED — check 'systemctl status gitea'"
+  log "post-backup healthz FAILED after 30s — check 'systemctl status gitea'"
 fi
 
 log "=== backup done ==="
