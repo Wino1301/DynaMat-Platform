@@ -24,6 +24,16 @@ rounded to a configurable ``RATE_STEP`` (default 500/s).  The user
 can override the step and the target plastic strain via the form
 fields up top before clicking Compute.
 
+A fourth **Diagnostics** tab runs on the same cached predictions: a
+per-strain-band rate-monotonicity table (with the max inversion depth
+in MPa, because counts alone conflate a 100 MPa defect with a
+rounding-level one), the rate spread at ε ≈ 0.15, and — only when
+something inverted — a counterfactual verdict naming the component
+carrying it.  A MAT_224 table that inverts in rate is physically
+nonsensical for LS-DYNA to read, and the σ-ε plot hides it: runs
+008-013 inverted at 3-7 of 6-7 strain levels with nothing visible on
+the first three tabs (``docs/SS316_PINN_CAMPAIGN.md`` §3).
+
 Ontology Terms
 --------------
 None directly read or written.  Inputs are pure in-memory state
@@ -45,6 +55,10 @@ Related Modules
 - :mod:`dynamat.gui.widgets.plotting.colormap_legend` —
   :class:`ColormapLegend` strip drives the rate encoding under each
   tab.
+- :mod:`dynamat.models.calibration.pinn.assessment.run_battery` —
+  :func:`band_monotonicity` / :func:`rate_spread` /
+  :func:`counterfactual_attribution` compute every number on the
+  Diagnostics tab.
 
 Public API
 ----------
@@ -61,9 +75,9 @@ import numpy as np
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel,
-    QProgressDialog, QPushButton, QSpinBox, QSplitter, QTabWidget,
-    QVBoxLayout, QWidget,
+    QAbstractItemView, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
+    QLabel, QProgressDialog, QPushButton, QSpinBox, QSplitter, QTableWidget,
+    QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from ....base.base_wizard_page import BaseWizardPage
@@ -89,6 +103,23 @@ _CHECKPOINT_CHOICES: tuple[tuple[str, str], ...] = (
     ("Phase 2 mid (ramp 50%)",      "checkpoint_phase2_mid.pt"),
     ("Phase 3 start (full weight)", "checkpoint_phase3_start.pt"),
 )
+
+#: Column headers of the per-band monotonicity table on the
+#: Diagnostics tab.  Depth in MPa is not optional: counts alone
+#: conflate a 100 MPa defect with a rounding-level one, which is how
+#: run 013's inversions were first under-read
+#: (``docs/SS316_PINN_CAMPAIGN.md`` §3).
+_BAND_HEADERS: tuple[str, ...] = (
+    "Strain band", "Inverted / levels", "Max depth (MPa)", "at ε",
+)
+
+#: Strain at which the rate-spread line is read.  Mid-range, past the
+#: equilibrium-gated data hole, and inside every rate curve the sweep
+#: produces at the default target strain.
+_SPREAD_STRAIN = 0.15
+
+_DIAG_OK_STYLE = "color: #cccccc; padding: 4px;"
+_DIAG_WARN_STYLE = "color: #ffb300; font-weight: bold; padding: 4px;"
 
 
 class ForwardPredictionsPage(BaseWizardPage):
@@ -142,9 +173,24 @@ class ForwardPredictionsPage(BaseWizardPage):
     _compute_btn : QPushButton
         Compute predictions (synchronous; ~seconds for ~7 rates).
     _plots : dict[str, BasePlotWidget]
-        Three tabs keyed by plot id.
+        Three plot tabs keyed by plot id.  A fourth tab
+        ("Diagnostics") is a table, not a plot, and lives on
+        :attr:`_band_table` / :attr:`_spread_label` /
+        :attr:`_attribution_label` instead.
     _legends : dict[str, ColormapLegend]
-        Plasma-colormap rate legend under each tab.
+        Plasma-colormap rate legend under each plot tab.
+    _band_table : QTableWidget
+        Per-strain-band rate-monotonicity verdict on the computed
+        curves, with max inversion depth in MPa.
+    _spread_label : QLabel
+        One-line rate-ordering summary at ε ≈ 0.15.
+    _attribution_label : QLabel
+        Counterfactual verdict naming the component carrying each
+        band's inversions; populated only when something inverted.
+    _forward_network : SeparableNetwork or None
+        Network the last sweep ran against, kept so the diagnostics
+        pass describes the curves on screen without re-loading the
+        checkpoint.
     _predictions : dict[int, Any]
         Local cache, kept in sync with
         ``state.forward_predictions``.  Populated by Compute; the
@@ -165,6 +211,11 @@ class ForwardPredictionsPage(BaseWizardPage):
         self._rate_step_input: QSpinBox | None = None
         self._T0_input: QDoubleSpinBox | None = None
         self._n_eval_input: QSpinBox | None = None
+        # Declared here as well as built in ``_setup_ui`` so
+        # ``_selected_checkpoint_name`` has something to read on a page
+        # whose UI has not been built yet.  QWizard builds page UIs
+        # lazily, so ``_resolve_network`` could be reached first.
+        self._checkpoint_combo: QComboBox | None = None
         self._rate_range_label: QLabel | None = None
         self._compute_btn: QPushButton | None = None
         self._plots: dict[str, Any] = {}
@@ -184,6 +235,13 @@ class ForwardPredictionsPage(BaseWizardPage):
         self._forward_per_test_rates: Any = None
         self._forward_rates: list[int] = []
         self._forward_target_strain: float = 0.0
+        # Diagnostics tab widgets + the network the last sweep ran
+        # against (kept so the post-sweep monotonicity / attribution
+        # pass doesn't re-load the checkpoint from disk).
+        self._band_table: QTableWidget | None = None
+        self._spread_label: QLabel | None = None
+        self._attribution_label: QLabel | None = None
+        self._forward_network: Any = None
 
     def _view_mode_protected_buttons(self) -> list[QPushButton]:
         """Hide Compute Predictions when browsing a past run.
@@ -335,6 +393,39 @@ class ForwardPredictionsPage(BaseWizardPage):
             self._legends[plot_id] = legend
             tl.addWidget(legend)
             tabs.addTab(tab, tab_label)
+
+        # ── Fourth tab: rate-monotonicity diagnostics ──
+        # The MAT_224 tabulation this sweep feeds is read by LS-DYNA as
+        # a material table; a rate inversion in it is a physical
+        # nonsense the σ-ε plot hides (the curves overlap at the scale
+        # the eye reads).  Runs 008-013 inverted at 3-7 of 6-7 strain
+        # levels, always at low strain, and none of it was visible on
+        # the first three tabs.
+        diag_tab = QWidget()
+        dl = QVBoxLayout(diag_tab)
+        dl.setContentsMargins(4, 4, 4, 4)
+        self._band_table = QTableWidget(0, len(_BAND_HEADERS))
+        self._band_table.setHorizontalHeaderLabels(list(_BAND_HEADERS))
+        self._band_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers,
+        )
+        self._band_table.horizontalHeader().setStretchLastSection(True)
+        self._band_table.setToolTip(
+            "Per-strain-band rate monotonicity of the computed curves. "
+            "A level is inverted when stress fails to rise with rate; "
+            "depth is the largest drop below the running maximum."
+        )
+        dl.addWidget(self._band_table, stretch=1)
+        self._spread_label = QLabel("Compute predictions to populate.")
+        self._spread_label.setWordWrap(True)
+        self._spread_label.setStyleSheet(_DIAG_OK_STYLE)
+        dl.addWidget(self._spread_label)
+        self._attribution_label = QLabel("")
+        self._attribution_label.setWordWrap(True)
+        self._attribution_label.setStyleSheet(_DIAG_OK_STYLE)
+        dl.addWidget(self._attribution_label)
+        tabs.addTab(diag_tab, "Diagnostics")
+
         rp.addWidget(tabs, stretch=1)
 
         splitter.addWidget(right_pane)
@@ -496,6 +587,7 @@ class ForwardPredictionsPage(BaseWizardPage):
         self._forward_per_test_rates = per_test_rates
         self._forward_rates = rates
         self._forward_target_strain = target_strain
+        self._forward_network = network
 
         progress.canceled.connect(worker.cancel)
         worker.progress.connect(self._on_forward_progress)
@@ -545,11 +637,13 @@ class ForwardPredictionsPage(BaseWizardPage):
         if cancelled and not self._predictions:
             self._rate_range_label.setText("Cancelled before any rate completed.")
             self.state.forward_predictions = None
+            self._clear_diagnostics("No predictions to diagnose.")
             self.set_status("Forward predictions cancelled.")
             return
         if not self._predictions:
             self._rate_range_label.setText("No rates solved successfully.")
             self.state.forward_predictions = None
+            self._clear_diagnostics("No predictions to diagnose.")
             return
 
         # Mirror the cache onto the wizard state so the Export page
@@ -562,6 +656,7 @@ class ForwardPredictionsPage(BaseWizardPage):
             f"Prediction rates: {sorted(self._predictions.keys())} /s"
         )
         self._render_plots()
+        self._render_diagnostics()
         self.set_status(
             f"Solved {len(self._predictions)} / {len(rates)} rates "
             f"to ε={target_strain:.3f}"
@@ -610,7 +705,15 @@ class ForwardPredictionsPage(BaseWizardPage):
         return self._load_selected_checkpoint(network, run_dir)
 
     def _selected_checkpoint_name(self) -> str:
-        """Filename of the checkpoint chosen in the combo."""
+        """Filename of the checkpoint chosen in the combo.
+
+        Falls back to the first :data:`_CHECKPOINT_CHOICES` entry (the
+        historical ``best_data`` default) when the combo has not been
+        built — QWizard constructs page UIs lazily, so a resolver call
+        can land before ``_setup_ui`` has run.
+        """
+        if self._checkpoint_combo is None:
+            return _CHECKPOINT_CHOICES[0][1]
         return str(self._checkpoint_combo.currentData())
 
     def _load_selected_checkpoint(self, network, run_dir):
@@ -668,11 +771,13 @@ class ForwardPredictionsPage(BaseWizardPage):
         """
         del index  # the combo itself is the read source
         self._predictions = {}
+        self._forward_network = None
         self.state.forward_predictions = None
         for plot in self._plots.values():
             if plot:
                 plot.clear()
                 plot.refresh()
+        self._clear_diagnostics("Compute predictions to populate.")
         self._rate_range_label.setText(
             f"Checkpoint '{self._checkpoint_combo.currentText()}' "
             "selected — click Compute Predictions to re-run the "
@@ -688,11 +793,13 @@ class ForwardPredictionsPage(BaseWizardPage):
         """
         del model_id  # state.selected_model_id is the read source
         self._predictions = {}
+        self._forward_network = None
         self.state.forward_predictions = None
         for plot in self._plots.values():
             if plot:
                 plot.clear()
                 plot.refresh()
+        self._clear_diagnostics("Compute predictions to populate.")
         sel = self.state.selected_model_id
         if isinstance(sel, int):
             self._rate_range_label.setText(
@@ -809,6 +916,147 @@ class ForwardPredictionsPage(BaseWizardPage):
             legend.set_range(float(rates[0]), float(rates[-1]))
 
     # ------------------------------------------------------------------
+    # Diagnostics
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _band_text(band: tuple[float, float]) -> str:
+        """Render a half-open strain band; the open top reads "max"."""
+        lo, hi = band
+        hi_text = "max" if not math.isfinite(hi) else f"{hi:g}"
+        return f"[{lo:g}, {hi_text})"
+
+    def _clear_diagnostics(self, message: str = "") -> None:
+        """Empty the Diagnostics tab back to its pre-Compute state."""
+        if self._band_table is not None:
+            self._band_table.setRowCount(0)
+        if self._spread_label is not None:
+            self._spread_label.setText(message)
+            self._spread_label.setStyleSheet(_DIAG_OK_STYLE)
+        if self._attribution_label is not None:
+            self._attribution_label.setText("")
+            self._attribution_label.setStyleSheet(_DIAG_OK_STYLE)
+
+    def _render_diagnostics(self) -> None:
+        """Per-band monotonicity, rate spread, and inversion attribution.
+
+        Runs on the cached predictions — no re-solve — and on the
+        network the sweep actually used, so the verdict describes the
+        curves on screen rather than a re-resolved checkpoint.  The
+        counterfactual pass only fires when something inverted;
+        attributing a clean sweep would be three evaluations for a
+        guaranteed "nothing to explain".
+        """
+        if self._band_table is None:
+            return
+        if not self._predictions or self._forward_network is None:
+            self._clear_diagnostics("No predictions to diagnose.")
+            return
+
+        try:
+            from dynamat.models.calibration.pinn.assessment.run_battery import (
+                band_monotonicity, counterfactual_attribution, rate_spread,
+            )
+        except ImportError as e:
+            self._clear_diagnostics(f"Assessment battery unavailable: {e}")
+            return
+
+        stress_curves = {
+            float(rate): (pred.strain, pred.stress)
+            for rate, pred in self._predictions.items()
+        }
+        try:
+            bands = band_monotonicity(stress_curves)
+        except (ValueError, KeyError) as e:
+            logger.warning("Band monotonicity failed: %s", e)
+            self._clear_diagnostics(f"Could not diagnose the sweep: {e}")
+            return
+
+        self._band_table.setRowCount(len(bands))
+        total_inverted = 0
+        for row, band in enumerate(bands):
+            depth_strain = band["max_depth_strain"]
+            total_inverted += band["inverted"]
+            for col, text in enumerate((
+                self._band_text(band["band"]),
+                f"{band['inverted']} / {band['levels']}",
+                f"{band['max_depth_mpa']:.1f}",
+                "—" if depth_strain is None else f"{depth_strain:.4g}",
+            )):
+                self._band_table.setItem(row, col, QTableWidgetItem(text))
+        self._band_table.resizeColumnsToContents()
+
+        self._render_rate_spread(stress_curves, rate_spread)
+
+        if total_inverted == 0:
+            self._attribution_label.setText(
+                "No inverted levels — no component to attribute."
+            )
+            self._attribution_label.setStyleSheet(_DIAG_OK_STYLE)
+            return
+
+        tstar_curves = {
+            float(rate): (pred.strain, pred.T_star)
+            for rate, pred in self._predictions.items()
+        }
+        try:
+            attribution = counterfactual_attribution(
+                self._forward_network, tstar_curves,
+            )
+        except Exception as e:
+            logger.warning("Counterfactual attribution failed: %s", e)
+            self._attribution_label.setText(
+                f"Inversions present; attribution unavailable ({e})."
+            )
+            self._attribution_label.setStyleSheet(_DIAG_WARN_STYLE)
+            return
+
+        carriers = [
+            f"{self._band_text(entry['band'])} → {entry['carrier']}"
+            for entry in attribution
+            if entry["carrier"] is not None
+        ]
+        self._attribution_label.setText(
+            "Inversion carrier by band: " + "; ".join(carriers)
+            + ".  Freezing that component at the reference rate "
+            "restores monotonicity."
+        )
+        self._attribution_label.setStyleSheet(_DIAG_WARN_STYLE)
+
+    def _render_rate_spread(self, stress_curves, rate_spread_fn) -> None:
+        """Fill the one-line rate-ordering summary at :data:`_SPREAD_STRAIN`."""
+        if self._spread_label is None:
+            return
+        max_strain = min(
+            float(np.max(pred.strain)) for pred in self._predictions.values()
+        )
+        strain = min(_SPREAD_STRAIN, 0.9 * max_strain)
+        try:
+            spread = rate_spread_fn(stress_curves, strain)
+        except (ValueError, KeyError) as e:
+            logger.warning("Rate spread failed: %s", e)
+            self._spread_label.setText(f"Rate spread unavailable ({e}).")
+            self._spread_label.setStyleSheet(_DIAG_OK_STYLE)
+            return
+
+        if spread["ordered"]:
+            self._spread_label.setText(
+                f"ε≈{strain:.3g}: ordered {spread['pct_change']:+.1f}% over "
+                f"{spread['rate_lo']:.0f} → {spread['rate_hi']:.0f} /s "
+                f"({spread['sigma_lo']:.1f} → {spread['sigma_hi']:.1f} MPa)."
+            )
+            self._spread_label.setStyleSheet(_DIAG_OK_STYLE)
+        else:
+            self._spread_label.setText(
+                f"ε≈{strain:.3g}: INVERTED at "
+                f"{spread['first_inversion_rate']:.0f} /s — stress falls "
+                f"with rate ({spread['sigma_lo']:.1f} → "
+                f"{spread['sigma_hi']:.1f} MPa over "
+                f"{spread['rate_lo']:.0f} → {spread['rate_hi']:.0f} /s)."
+            )
+            self._spread_label.setStyleSheet(_DIAG_WARN_STYLE)
+
+    # ------------------------------------------------------------------
     # BaseWizardPage hooks
     # ------------------------------------------------------------------
 
@@ -843,5 +1091,7 @@ class ForwardPredictionsPage(BaseWizardPage):
             self._rate_range_label.setText(
                 "Click Compute Predictions to populate."
             )
+        self._clear_diagnostics("Compute predictions to populate.")
         self._predictions = {}
+        self._forward_network = None
         self.state.forward_predictions = None
