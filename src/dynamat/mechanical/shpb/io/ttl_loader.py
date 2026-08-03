@@ -89,6 +89,19 @@ _SERIES_TYPE_TO_KEY = {
     "TransmittedPulse": "transmitted",
 }
 
+# PulseDetectionParams URI suffix → detection_form_data key.  The exporter
+# writes the long spelling (`..._SHPBTest_incident_detect`); the abbreviated
+# forms are kept for TTLs that may predate it.  Checked longest-first so a
+# suffix can never shadow another.
+_DETECT_URI_SUFFIXES = {
+    "_incident_detect": "incident",
+    "_transmitted_detect": "transmitted",
+    "_reflected_detect": "reflected",
+    "_inc_detect": "incident",
+    "_trs_detect": "transmitted",
+    "_ref_detect": "reflected",
+}
+
 
 class SHPBStateLike(Protocol):
     """The attribute surface :class:`TestTTLLoader` writes to.
@@ -368,30 +381,68 @@ class TestTTLLoader:
             state.equipment_form_data = form_data
 
     def _load_detection_form_data(self, state: SHPBStateLike) -> None:
-        """Extract 3x PulseDetectionParams into state.detection_form_data."""
+        """Extract the 3 PulseDetectionParams into state.detection_form_data.
+
+        Classified by URI suffix, falling back to the pulse's polarity and
+        the series it was applied to.  Both routes must cope with values
+        stored as **URIs** (``dyn:CompressivePolarity``), not bare strings.
+        """
         state.detection_form_data = {}
 
         for det_uri in self._graph.subjects(RDF.type, DYN.PulseDetectionParams):
-            uri_str = str(det_uri)
             props = self._extract_properties(det_uri)
+            key = self._classify_detection(str(det_uri), props)
+            if key is None:
+                logger.warning(
+                    "Could not classify PulseDetectionParams %s — its "
+                    "parameters will fall back to defaults", det_uri,
+                )
+                continue
+            state.detection_form_data[key] = props
 
-            # Classify by URI suffix
-            if uri_str.endswith("_inc_detect"):
-                state.detection_form_data["incident"] = props
-            elif uri_str.endswith("_trs_detect"):
-                state.detection_form_data["transmitted"] = props
-            elif uri_str.endswith("_ref_detect"):
-                state.detection_form_data["reflected"] = props
-            else:
-                # Fallback: try to classify by polarity
-                polarity = props.get(f"{DYN_NS}hasDetectionPolarity", "")
-                applied = props.get(f"{DYN_NS}appliedToSeries", "")
-                if "incident" in str(applied).lower() and polarity == "compressive":
-                    state.detection_form_data["incident"] = props
-                elif "transmitted" in str(applied).lower():
-                    state.detection_form_data["transmitted"] = props
-                elif polarity == "tensile":
-                    state.detection_form_data["reflected"] = props
+        missing = {"incident", "transmitted", "reflected"} - set(
+            state.detection_form_data
+        )
+        # Elastic (bar-to-bar) tests legitimately carry no reflected pulse;
+        # anything else missing means parameters silently reverting.
+        if missing - {"reflected"}:
+            logger.warning(
+                "Detection parameters missing for %s — these stages will "
+                "re-derive rather than restore their saved values",
+                ", ".join(sorted(missing)),
+            )
+
+    @staticmethod
+    def _local_name(value: Any) -> str:
+        """Local name of a URI-ish value (``...#CompressivePolarity`` → the tail)."""
+        text = str(value or "")
+        return text.rsplit("#", 1)[-1].rsplit("/", 1)[-1]
+
+    @classmethod
+    def _classify_detection(
+        cls, uri_str: str, props: Dict[str, Any]
+    ) -> Optional[str]:
+        """Map one PulseDetectionParams to ``incident`` / ``transmitted`` /
+        ``reflected``, or ``None`` when it cannot be placed.
+
+        Suffix match wins.  The fallback keys on polarity *before* the applied
+        series, because the reflected pulse is recorded on the **incident**
+        bar — matching on the series name alone would file it as incident.
+        """
+        for suffix in sorted(_DETECT_URI_SUFFIXES, key=len, reverse=True):
+            if uri_str.endswith(suffix):
+                return _DETECT_URI_SUFFIXES[suffix]
+
+        polarity = cls._local_name(props.get(f"{DYN_NS}hasDetectionPolarity")).lower()
+        applied = cls._local_name(props.get(f"{DYN_NS}appliedToSeries")).lower()
+
+        if "transmitted" in applied:
+            return "transmitted"
+        if "tensile" in polarity:
+            return "reflected"
+        if "incident" in applied:
+            return "incident"
+        return None
 
     def _load_segmentation_form_data(self, state: SHPBStateLike) -> None:
         """Extract SegmentationParams into state.segmentation_form_data."""
