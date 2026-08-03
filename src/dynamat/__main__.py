@@ -329,6 +329,56 @@ def _run_reprocess(specimen_ids: list[str], *, apply: bool) -> int:
     return 1 if skipped else 0
 
 
+def _run_regenerate(
+    specimen_ids: list[str], *, apply: bool, force: bool,
+) -> int:
+    """Rebuild SHPB ``processed/`` signal files from ``raw/`` + TTL headlessly.
+
+    The counterpart to :func:`_run_reprocess`: that one *reads* ``processed/``
+    to refresh uncertainties, this one *writes* ``processed/`` and touches no
+    triples.  Stored alignment shifts are applied; the stochastic search is
+    never re-run.  Returns non-zero if any specimen was skipped.
+    """
+    from .mechanical.shpb.regenerate import regenerate_specimen
+    from .ontology import OntologyManager
+
+    mode = "APPLY" if apply else "DRY RUN"
+    print(f"SHPB processed/ regenerate [{mode}] — {len(specimen_ids)} specimen(s)\n")
+    om = OntologyManager()
+
+    skipped = 0
+    written = 0
+    for specimen_id in specimen_ids:
+        result = regenerate_specimen(
+            specimen_id, om, apply=apply, force=force,
+        )
+        if result.skipped:
+            skipped += 1
+            print(f"  SKIP  {specimen_id}: {result.skipped}")
+            continue
+        gate = (
+            f", gate {result.gate_max_rel_error:.1e}"
+            if result.gate_max_rel_error is not None else ""
+        )
+        tag = (
+            f"wrote {len(result.written)} file(s)" if result.written
+            else "would write 2 file(s)"
+        )
+        print(
+            f"  OK    {specimen_id}: {result.rows} rows x "
+            f"{result.columns} cols{gate}, {tag}"
+        )
+        if result.written:
+            written += 1
+
+    print(
+        f"\nDone: {len(specimen_ids) - skipped} ok, {skipped} skipped"
+        + (f", {written} specimen(s) written" if apply
+           else " (dry run — no files written)")
+    )
+    return 1 if skipped else 0
+
+
 def main() -> int:
     """
     Parse argv, set up logging, and dispatch to GUI / validate / info.
@@ -416,15 +466,35 @@ Examples:
         help=(
             'Headlessly recompute saved SHPB series uncertainties for one or '
             'more specimens from their current dimensions, reusing the saved '
-            'aligned pulses (no GUI, no alignment re-run).  Dry run by '
+            'aligned pulses (no GUI, no alignment re-run).  Reads existing '
+            'processed/ files and rewrites TTL uncertainty literals only — it '
+            'does NOT regenerate processed/ (see --regenerate).  Dry run by '
             'default — reports the per-series old->new deltas; add --apply to '
             'rewrite each test TTL (only if the reproduction gate passes).'
         ),
     )
     parser.add_argument(
+        '--regenerate', nargs='+', metavar='SPECIMEN',
+        help=(
+            'Headlessly rebuild one or more specimens\' processed/ signal '
+            'files from raw/ plus the parameters stored on the test TTL — the '
+            'inverse of --reprocess, and what makes a fresh clone usable '
+            '(processed/ is gitignored as regenerable).  Stored alignment '
+            'shifts are applied; the stochastic search is never re-run.  Dry '
+            'run by default; add --apply to write.  Where a processed/ file '
+            'already exists it is compared, not overwritten, unless --force.'
+        ),
+    )
+    parser.add_argument(
         '--apply', action='store_true',
-        help='With --reprocess, write the recomputed uncertainties to disk '
+        help='With --reprocess or --regenerate, write to disk '
              '(default is a dry run).',
+    )
+    parser.add_argument(
+        '--force', action='store_true',
+        help='With --regenerate, write even when the regenerated data '
+             'disagrees with an existing processed/ file — needed when that '
+             'reference predates a deliberate analysis change.',
     )
 
     args = parser.parse_args()
@@ -465,6 +535,11 @@ Examples:
     try:
         if args.reprocess:
             return _run_reprocess(args.reprocess, apply=args.apply)
+
+        if args.regenerate:
+            return _run_regenerate(
+                args.regenerate, apply=args.apply, force=args.force,
+            )
 
         if args.info:
             show_system_info()

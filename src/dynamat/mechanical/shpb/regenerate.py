@@ -1,0 +1,560 @@
+"""
+Headless SHPB ``processed/`` regenerator.
+
+Role
+----
+Rebuild a saved SHPB test's ``processed/`` signal files from ``raw/`` plus the
+parameters persisted on its test TTL — without the GUI, and **without
+re-running the stochastic alignment search**.  This is what makes a fresh
+clone of the data repo usable: ``processed/`` is deliberately gitignored as
+regenerable (see ``tools/gitea/data-repo/README.md``), so every specimen
+arrives with TTLs referencing signal files that do not yet exist.
+
+Not to be confused with :mod:`dynamat.mechanical.shpb.reprocess`, which does
+the opposite: it *reads* ``processed/`` and rewrites per-series
+``qudt:relativeStandardUncertainty`` literals onto the TTL.  This module
+*writes* ``processed/`` and touches no triples at all.
+
+How it stays faithful
+---------------------
+- **Stored shifts are applied, never re-derived.**
+  :meth:`PulseAligner.apply_shifts` re-applies the integer shifts persisted on
+  ``dyn:AlignmentParams`` (``hasTransmittedShiftValue`` /
+  ``hasReflectedShiftValue``).  :meth:`PulseAligner.align` — an unseeded
+  ``scipy.optimize.differential_evolution`` search — is never called:
+  re-running it yields different shifts and drifts every derived metric.
+- **Every other parameter comes off the TTL too**, through the one
+  :class:`TestTTLLoader` the wizard uses, so a regenerated file reflects the
+  analysis that was actually performed rather than current defaults.
+- **Equipment resolves through the one :func:`resolve_equipment`** the
+  equipment page uses.
+- **Nothing is written unless the whole chain succeeds**, and never without
+  ``apply=True``.
+
+Reproducibility gate
+--------------------
+When a ``processed/`` file is already present, ``--regenerate`` compares
+against it rather than overwriting blind, and refuses to write on mismatch.
+That comparison is only as good as the reference: see
+:data:`GATE_TOLERANCE` and the caveat in :func:`compare_to_existing`.
+
+Ontology Terms
+--------------
+- ``dyn:SHPBCompression`` — the test instance carrying every parameter
+- ``dyn:PulseDetectionParams`` / ``dyn:SegmentationParams`` /
+  ``dyn:AlignmentParams`` — the per-stage parameters replayed
+- ``dyn:performedOn`` — links the test to its specimen
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.io.ttl_loader` — the single TTL→params parser
+- :mod:`dynamat.mechanical.shpb.io.equipment_resolver` — the single equipment
+  resolver
+- :mod:`dynamat.mechanical.shpb.core.pulse_alignment` — ``apply_shifts``
+- :mod:`dynamat.mechanical.shpb.reprocess` — the uncertainty reprocessor
+- :mod:`dynamat.__main__` — exposes this via ``dynamat --regenerate``
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+import numpy as np
+import pandas as pd
+from rdflib import Graph, Namespace
+from rdflib.namespace import RDF
+
+from .core import PulseDetector, PulseAligner
+from .io import TestTTLLoader, build_calculator, resolve_equipment
+from .io.specimen_loader import SpecimenLoader
+
+logger = logging.getLogger(__name__)
+
+_DYN_NS = "https://dynamat.utep.edu/ontology#"
+_DYN = Namespace(_DYN_NS)
+
+# Max tolerated relative error against an existing processed file before a
+# rewrite is refused.  Mirrors `reprocess._GATE_TOLERANCE`.
+GATE_TOLERANCE = 1e-4
+
+# Column checked by the gate — the headline derived array.
+GATE_COLUMN = "stress_1w"
+
+# Calculator output keys → the semantic names written to `processed/`.
+# Must match `results_page._calculate_results`, which is what wrote every
+# existing file and what `reprocess` reads back.
+_WINDOWED_RENAME = {
+    'time': 'time_windowed',
+    'incident': 'incident_windowed',
+    'transmitted': 'transmitted_windowed',
+    'reflected': 'reflected_windowed',
+}
+
+# Which raw channel each pulse is detected on.  The reflected wave travels
+# back up the incident bar, so it is recorded by the incident gauge.
+_PULSE_SOURCE_CHANNEL = {
+    'incident': 'incident',
+    'reflected': 'incident',
+    'transmitted': 'transmitted',
+}
+
+_DEFAULT_PULSE_POINTS = 15000
+_DEFAULT_K_TRIALS = "6000,4000,2000"
+
+
+@dataclass
+class RegenState:
+    """Headless :class:`SHPBStateLike` container plus the pipeline's scratch.
+
+    The parser populates the first block; the stages below fill the rest.
+    Deliberately not the wizard's ``SHPBAnalysisState`` — that lives in the
+    GUI package, and importing it here would invert the layering.
+    """
+
+    # -- written by TestTTLLoader ---------------------------------------
+    raw_df: Optional[pd.DataFrame] = None
+    csv_file_path: Optional[Path] = None
+    total_samples: Optional[int] = None
+    column_mapping: Dict[str, str] = field(default_factory=dict)
+    gauge_mapping: Dict[str, Optional[str]] = field(default_factory=dict)
+    sampling_interval: Optional[float] = None       # microseconds (μs)
+    raw_file_metadata: Optional[Dict[str, Any]] = None
+    daq_config: Optional[Dict[str, Dict[str, Any]]] = None
+    equipment_form_data: Optional[Dict[str, Any]] = None
+    detection_form_data: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    segmentation_form_data: Optional[Dict[str, Any]] = None
+    alignment_form_data: Optional[Dict[str, Any]] = None
+    metrics_form_data: Optional[Dict[str, Any]] = None
+    equilibrium_form_data: Optional[Dict[str, Any]] = None
+    export_form_data: Optional[Dict[str, Any]] = None
+    test_id: Optional[str] = None
+    _loaded_from_previous: bool = False
+
+    # -- filled by the regeneration stages -------------------------------
+    is_elastic: bool = False
+    specimen_uri: Optional[str] = None
+    specimen_data: Optional[Dict[str, Any]] = None
+    equipment_properties: Optional[Dict[str, Any]] = None
+    pulse_windows: Dict[str, tuple] = field(default_factory=dict)
+    segmented_pulses: Dict[str, np.ndarray] = field(default_factory=dict)
+    aligned_pulses: Dict[str, Optional[np.ndarray]] = field(default_factory=dict)
+    time_vector: Optional[np.ndarray] = None
+
+
+@dataclass
+class RegenerateResult:
+    """Outcome for one specimen."""
+
+    specimen_id: str
+    written: list = field(default_factory=list)
+    rows: Optional[int] = None
+    columns: Optional[int] = None
+    gate_max_rel_error: Optional[float] = None
+    skipped: Optional[str] = None
+    """Reason the specimen was skipped, or ``None`` when it was processed."""
+
+    @property
+    def ok(self) -> bool:
+        return self.skipped is None
+
+
+# ----------------------------------------------------------------------
+# Parameter extraction
+# ----------------------------------------------------------------------
+
+def _local(value: Any) -> str:
+    """Local name of a URI-ish value; ``''`` for None."""
+    return str(value or "").rsplit("#", 1)[-1].rsplit("/", 1)[-1]
+
+
+def _polarity(value: Any) -> str:
+    """``dyn:TensilePolarity`` / ``'tensile'`` → ``'tensile'``."""
+    return "tensile" if "tensile" in _local(value).lower() else "compressive"
+
+
+def _metric(value: Any) -> str:
+    """``dyn:PeakMetric`` / ``'peak'`` → ``'peak'``, else ``'median'``."""
+    return "peak" if "peak" in _local(value).lower() else "median"
+
+
+def _k_trials(value: Any) -> tuple:
+    """Parse the stored k-trial list (``"6000,4000,2000"``)."""
+    if isinstance(value, (list, tuple)):
+        return tuple(float(v) for v in value)
+    text = str(value or _DEFAULT_K_TRIALS)
+    out = []
+    for part in text.replace(";", ",").split(","):
+        part = part.strip()
+        if part:
+            try:
+                out.append(float(part))
+            except ValueError:
+                logger.warning("Unparseable k-trial %r — ignored", part)
+    return tuple(out) or tuple(
+        float(v) for v in _DEFAULT_K_TRIALS.split(",")
+    )
+
+
+def _num(props: Dict[str, Any], name: str, default=None):
+    """Read a numeric parameter, unwrapping a QuantityValue dict."""
+    value = props.get(f"{_DYN_NS}{name}", default)
+    if isinstance(value, dict):
+        value = value.get("value", default)
+    return value
+
+
+# ----------------------------------------------------------------------
+# Stages
+# ----------------------------------------------------------------------
+
+def _detect_and_segment(state: RegenState, pulse_types) -> None:
+    """Replay detection + segmentation using the TTL's stored parameters."""
+    seg = state.segmentation_form_data or {}
+    n_points = int(_num(seg, "hasSegmentPoints", _DEFAULT_PULSE_POINTS))
+    thresh_ratio = float(_num(seg, "hasSegmentThreshold", 0.01))
+    sign_tolerance = float(_num(seg, "hasSegmentSignTolerance", 0.0) or 0.0)
+
+    for pulse in pulse_types:
+        det = state.detection_form_data.get(pulse)
+        if not det:
+            raise ValueError(f"no detection parameters for the {pulse} pulse")
+
+        channel = _PULSE_SOURCE_CHANNEL[pulse]
+        column = state.column_mapping.get(channel)
+        if not column or column not in state.raw_df.columns:
+            raise ValueError(f"raw column for {channel!r} missing from the CSV")
+        signal = state.raw_df[column].to_numpy()
+
+        pulse_points = int(_num(det, "hasPulsePoints", _DEFAULT_PULSE_POINTS))
+        polarity = _polarity(det.get(f"{_DYN_NS}hasDetectionPolarity"))
+        min_sep = _num(det, "hasMinSeparation")
+
+        detector = PulseDetector(
+            pulse_points=pulse_points,
+            k_trials=_k_trials(det.get(f"{_DYN_NS}hasKTrials")),
+            polarity=polarity,
+            min_separation=int(min_sep) if min_sep is not None else None,
+        )
+        window = detector.find_window(
+            signal,
+            lower_bound=_as_int(_num(det, "hasDetectionLowerBound")),
+            upper_bound=_as_int(_num(det, "hasDetectionUpperBound")),
+            metric=_metric(det.get(f"{_DYN_NS}hasSelectionMetric")),
+        )
+        state.pulse_windows[pulse] = window
+        state.segmented_pulses[pulse] = detector.segment_and_center(
+            signal, window, n_points,
+            polarity=polarity,
+            thresh_ratio=thresh_ratio,
+            sign_tolerance=sign_tolerance,
+        )
+
+
+def _as_int(value):
+    return int(value) if value is not None else None
+
+
+def _align(state: RegenState) -> None:
+    """Apply the **stored** shifts and rebuild the aligned time axis.
+
+    :meth:`PulseAligner.align` is never called here — that is the whole point
+    of the module.  See the module docstring.
+    """
+    align_form = state.alignment_form_data or {}
+    shift_t = _as_int(_num(align_form, "hasTransmittedShiftValue"))
+    shift_r = _as_int(_num(align_form, "hasReflectedShiftValue")) or 0
+    if shift_t is None:
+        raise ValueError(
+            "no stored dyn:hasTransmittedShiftValue — refusing to re-run the "
+            "stochastic alignment search"
+        )
+
+    incident = state.segmented_pulses['incident']
+    transmitted = state.segmented_pulses['transmitted']
+    reflected = state.segmented_pulses.get('reflected')
+
+    inc, trs, ref = PulseAligner.apply_shifts(
+        incident, transmitted, reflected, shift_t=shift_t, shift_r=shift_r,
+    )
+    state.aligned_pulses = {'incident': inc, 'transmitted': trs}
+    if not state.is_elastic:
+        state.aligned_pulses['reflected'] = ref
+
+    # Sampling interval is stored in μs; PulseAligner works in ms.
+    if not state.sampling_interval:
+        raise ValueError("no sampling interval on the test TTL")
+    dt_ms = float(state.sampling_interval) * 1e-3
+
+    front_thresh = _num(align_form, "hasFrontThreshold")
+    kwargs = {} if front_thresh is None else {'front_thresh': float(front_thresh)}
+    time_aligned, _front_idx = PulseAligner.compute_aligned_time(
+        inc, dt_ms, **kwargs
+    )
+    state.time_vector = time_aligned
+
+
+def _calculate(state: RegenState, ontology_manager) -> Dict[str, Any]:
+    """Run the stress/strain calculation and convert to the stored units.
+
+    Mirrors ``results_page._calculate_results``: the calculator returns SI,
+    and each array is converted back to its series-metadata display unit
+    under the semantic ``*_windowed`` names.  Existing ``processed/`` files
+    and :mod:`~dynamat.mechanical.shpb.reprocess` both assume that shape.
+    """
+    from .io.series_config import (
+        get_series_metadata, get_windowed_series_metadata,
+    )
+
+    calculator, incident, transmitted, reflected, time_si, converter = (
+        build_calculator(
+            equipment=state.equipment_properties,
+            specimen_data=state.specimen_data,
+            aligned_pulses=state.aligned_pulses,
+            time_vector=state.time_vector,
+            ontology_manager=ontology_manager,
+            is_elastic=state.is_elastic,
+        )
+    )
+    results_si = calculator.calculate(incident, transmitted, reflected, time_si)
+
+    series_meta = get_series_metadata(ontology_manager)
+    windowed_meta = get_windowed_series_metadata(ontology_manager)
+    rename = dict(_WINDOWED_RENAME)
+    if state.is_elastic:
+        rename.pop('reflected', None)
+
+    results: Dict[str, Any] = {}
+    for key, arr in results_si.items():
+        out_key = rename.get(key, key)
+        meta = series_meta.get(key) or windowed_meta.get(out_key)
+        if meta and meta.get('unit') and hasattr(arr, '__len__'):
+            results[out_key] = converter.array_from_si(arr, meta['unit'])
+        else:
+            results[out_key] = arr
+    return results
+
+
+def compare_to_existing(
+    frame: pd.DataFrame, existing: Path, column: str = GATE_COLUMN,
+) -> Optional[float]:
+    """Max relative error of *column* against an existing processed file.
+
+    Returns ``None`` when the comparison cannot be made (file unreadable,
+    column absent, lengths differ) — the caller decides whether that is
+    fatal.
+
+    .. warning::
+       This is only a reproducibility check against **that file**.  A
+       reference written by a superseded version of the analysis will
+       disagree with a correct regeneration; a mismatch means "these two
+       disagree", not "the regeneration is wrong".
+    """
+    try:
+        ref = (
+            pd.read_parquet(existing) if existing.suffix == ".parquet"
+            else pd.read_csv(existing)
+        )
+    except Exception as exc:
+        logger.warning("Could not read %s for comparison: %s", existing, exc)
+        return None
+
+    if column not in ref.columns or column not in frame.columns:
+        logger.warning("Gate column %r absent — comparison skipped", column)
+        return None
+    a, b = ref[column].to_numpy(), frame[column].to_numpy()
+    if a.shape != b.shape:
+        logger.warning(
+            "Gate column length differs (%s vs %s) — comparison skipped",
+            a.shape, b.shape,
+        )
+        return None
+
+    scale = np.maximum(np.abs(a), np.finfo(float).tiny)
+    return float(np.max(np.abs(a - b) / scale))
+
+
+# ----------------------------------------------------------------------
+# Entry point
+# ----------------------------------------------------------------------
+
+def regenerate_specimen(
+    specimen_id: str,
+    ontology_manager,
+    *,
+    apply: bool = False,
+    specimens_dir: Optional[Path] = None,
+    force: bool = False,
+) -> RegenerateResult:
+    """Regenerate one specimen's ``processed/`` files from ``raw/`` + TTL.
+
+    Parameters
+    ----------
+    specimen_id : str
+        Specimen folder name, e.g. ``DYNML-SS316-0040``.
+    ontology_manager : OntologyManager
+        Supplies equipment / specimen queries and series-unit metadata.
+    apply : bool, default False
+        Write the files.  When ``False`` everything is computed and gated,
+        and nothing touches disk.
+    specimens_dir : Path, optional
+        Root holding specimen folders.  Defaults to ``Config.SPECIMENS_DIR``.
+    force : bool, default False
+        Write even when the reproducibility gate reports a mismatch against
+        an existing file.  Needed when the reference predates a deliberate
+        analysis change.
+
+    Returns
+    -------
+    RegenerateResult
+    """
+    result = RegenerateResult(specimen_id=specimen_id)
+
+    if specimens_dir is None:
+        from ...config import Config
+        specimens_dir = Path(Config.SPECIMENS_DIR)
+    specimen_dir = Path(specimens_dir) / specimen_id
+    if not specimen_dir.is_dir():
+        result.skipped = "specimen folder not found"
+        return result
+
+    test_ttls = sorted(specimen_dir.glob("*SHPBTest*.ttl"))
+    if not test_ttls:
+        result.skipped = "no SHPB test TTL"
+        return result
+    test_ttl = test_ttls[0]
+
+    try:
+        state = RegenState()
+        loader = TestTTLLoader(qudt_manager=getattr(ontology_manager, "qudt_manager", None))
+        if not loader.load(test_ttl, state):
+            result.skipped = "test TTL failed to parse"
+            return result
+        if state.raw_df is None:
+            result.skipped = "raw signal CSV not found"
+            return result
+
+        graph = Graph()
+        graph.parse(str(test_ttl), format="turtle")
+        state.is_elastic = _is_elastic(graph)
+        state.specimen_uri = _specimen_uri(graph)
+
+        specimen_loader = SpecimenLoader(ontology_manager)
+        specimen_loader.load_specimen_files()
+        if state.specimen_uri and not state.is_elastic:
+            state.specimen_data = _load_specimen_data(
+                state.specimen_uri, ontology_manager
+            )
+            if not state.specimen_data:
+                result.skipped = (
+                    f"specimen {state.specimen_uri.rsplit('#', 1)[-1]} not "
+                    f"found in the instance index"
+                )
+                return result
+
+        state.equipment_properties = resolve_equipment(
+            equipment_form_data=state.equipment_form_data,
+            gauge_mapping=state.gauge_mapping,
+            specimen_loader=specimen_loader,
+        )
+        if state.equipment_properties is None:
+            result.skipped = "equipment could not be resolved"
+            return result
+
+        pulses = ('incident', 'transmitted') if state.is_elastic else (
+            'incident', 'transmitted', 'reflected'
+        )
+        _detect_and_segment(state, pulses)
+        _align(state)
+        results = _calculate(state, ontology_manager)
+
+    except Exception as exc:
+        logger.exception("Regeneration failed for %s", specimen_id)
+        result.skipped = f"{type(exc).__name__}: {exc}"
+        return result
+
+    series = {k: v for k, v in results.items() if hasattr(v, '__len__')}
+    frame = pd.DataFrame(series)
+    result.rows, result.columns = len(frame), len(frame.columns)
+
+    test_id = state.test_id or test_ttl.stem
+    processed_dir = specimen_dir / "processed"
+    csv_path = processed_dir / f"{test_id}_processed.csv"
+    parquet_path = processed_dir / f"{test_id}_processed.parquet"
+
+    reference = parquet_path if parquet_path.exists() else (
+        csv_path if csv_path.exists() else None
+    )
+    if reference is not None:
+        result.gate_max_rel_error = compare_to_existing(frame, reference)
+        drifted = (
+            result.gate_max_rel_error is not None
+            and result.gate_max_rel_error > GATE_TOLERANCE
+        )
+        if drifted and not force:
+            result.skipped = (
+                f"gate: max relative error {result.gate_max_rel_error:.3e} vs "
+                f"{reference.name} exceeds {GATE_TOLERANCE:.0e} — refusing to "
+                f"overwrite (pass force to override)"
+            )
+            return result
+
+    if not apply:
+        return result
+
+    processed_dir.mkdir(parents=True, exist_ok=True)
+    frame.to_csv(csv_path, index=False, float_format='%.6e')
+    result.written.append(csv_path)
+    try:
+        frame.to_parquet(
+            parquet_path, engine="pyarrow", compression="snappy",
+            row_group_size=10000, index=False,
+        )
+        result.written.append(parquet_path)
+    except ImportError:
+        logger.warning("pyarrow not installed — Parquet twin skipped")
+    return result
+
+
+def _is_elastic(graph: Graph) -> bool:
+    """True for a bar-on-bar calibration test (no specimen in the load path)."""
+    for _ in graph.subjects(RDF.type, _DYN.SHPBElastic):
+        return True
+    for obj in graph.objects(None, _DYN.hasTestType):
+        if "elastic" in _local(obj).lower():
+            return True
+    return False
+
+
+def _load_specimen_data(specimen_uri: str, ontology_manager) -> Optional[Dict[str, Any]]:
+    """Specimen properties, flat-keyed by full ``dyn:`` URI.
+
+    :func:`build_calculator` reads ``dyn:hasOriginalCrossSection`` /
+    ``dyn:hasOriginalHeight`` / ``dyn:hasMaterial`` off this dict, so it needs
+    the flat shape from :meth:`InstanceQueryBuilder.load_full_instance_data` —
+    the same source the specimen-selection page uses.  ``SpecimenLoader``'s
+    ``get_specimen_data`` returns a *bucketed* dict
+    (``dimensions`` / ``material`` / …) and is not interchangeable here.
+    """
+    from ...config import config
+
+    builder = ontology_manager.get_instance_index(
+        config.specimen_roots(), f"{_DYN_NS}Specimen", "*_specimen.ttl",
+    )
+    if builder is None:
+        logger.error("No specimen instance index available")
+        return None
+    data = builder.load_full_instance_data(specimen_uri)
+    if not data:
+        return None
+    data = dict(data)
+    data.setdefault("uri", specimen_uri)
+    return data
+
+
+def _specimen_uri(graph: Graph) -> Optional[str]:
+    """The ``dyn:performedOn`` specimen, if the test names one."""
+    for obj in graph.objects(None, _DYN.performedOn):
+        return str(obj)
+    return None
