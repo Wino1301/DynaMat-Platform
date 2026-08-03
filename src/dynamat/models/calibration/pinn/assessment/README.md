@@ -12,7 +12,13 @@ Post-training diagnostics for a trained PINN model: per-test fit quality + JC ad
 
 3. **`surfaces.py`** — `SurfaceGenerator.generate_all()` writes four grid-based surface CSVs (σ vs ε at fixed rates, σ vs ε̇ at fixed strains, NN-vs-JC residual surface at T*=0, ∂σ/∂{ε, ε̇, T*} sensitivity along the strain axis) plus one trajectory-based CSV (per-test NN+JC predictions along the actual time series).  Every grid method is vectorised: single forward pass for σ surfaces; O(2) backward passes total for the sensitivity surface via batched `grad(σ.sum(), [eps, edot, Tstar])` — pointwise correct because both `SeparableNetwork` and `ParameterLayer` are elementwise-in-batch.
 
-All three classes accept an optional `elastic_modulus: float | None` (MPa); when provided, σ values are capped at `E · max(ε, 0)` so post-yield diagnostics don't get contaminated by sub-elastic NN over-predictions.  `SurfaceGenerator.generate_sensitivity` deliberately skips the cap — the cap is a `min()` operator on σ, not on its derivative.
+Two further modules are function-level rather than class-level and back the wizard's **per-run diagnostic battery** — the checks that answer "what did this run actually learn", as opposed to "how well does it fit".  Both are pure: they take a loaded network (or a CSV path) and return plain dicts, with no file writing and no Qt.  The rationale for every number is recorded in `docs/SS316_PINN_CAMPAIGN.md` §3-4, which is where the failure modes they detect were first diagnosed.
+
+4. **`run_battery.py`** — decomposes `sigma = out_act(f_eps · f_rate · f_temp + delta)` and reports on the pieces.  Torch-dependent.
+
+5. **`latch.py`** — reads `logs/epoch_metrics.csv` and answers where in the curriculum each checkpoint stage was taken.  Torch-free; the only stdlib-plus-nothing module in the package.
+
+All three assessor classes accept an optional `elastic_modulus: float | None` (MPa); when provided, σ values are capped at `E · max(ε, 0)` so post-yield diagnostics don't get contaminated by sub-elastic NN over-predictions.  `SurfaceGenerator.generate_sensitivity` deliberately skips the cap — the cap is a `min()` operator on σ, not on its derivative.
 
 The Hessian SE diagnostic threads `TrainingConfig.sigmoid_corridor` through `compute(..., sigmoid_corridor=cfg.sigmoid_corridor)` so the `prior_dominated` flag uses the same `(low, high)` band as the trainer's convergence-healthy check.  Default `(0.10, 0.90)` matches the trainer default; widening / narrowing both is a single-knob operation.
 
@@ -37,6 +43,34 @@ The Hessian SE diagnostic threads `TrainingConfig.sigmoid_corridor` through `com
 | `HessianUncertainty` | class | Gauss-Newton SE + covariance + correlation + `m` identifiability flag |
 | `UncertaintyResult` | TypedDict | Shape of `HessianUncertainty.compute()` return; same keys present in both success and failure paths |
 | `SurfaceGenerator` | class | Five constitutive-surface CSV writers (four grid-based + one trajectory-based) |
+| `run_battery` | module | Per-run diagnostic battery over a loaded network (see below) |
+| `latch` | module | `epoch_metrics.csv` reader: phase-boundary trajectory + checkpoint latch report (see below) |
+
+### `run_battery` functions
+
+| Symbol | Purpose |
+|---|---|
+| `evaluate_components` | Broadcasts `(eps, rate, T*)` through the network and returns all four components plus the backbone product and the activated `sigma`.  Every other function here is built on it.  `delta` is all-zero on the pure-separable path, so callers never branch on `coupling is None`. |
+| `branch_profiles` | Sweeps each 1D branch over a **caller-supplied** grid and reports `max/min`, min, max, and monotonicity.  The grid is the caller's responsibility on purpose: the trainer's normalization box reaches down to 1 /s where no test lives, so a box sweep reports extrapolation — the same run-013 checkpoint reads ×21838 over the box and ×1.134 over the data range `[220, 4736]`.  The GUI passes the dataset's own ranges and labels the box fallback "box (no dataset loaded)". |
+| `delta_swings` | Coupling output across rates at each fixed strain, plus the `max - min` swing in MPa.  The three branch ratios describe only the separable part, and δ carried ±130 MPa on run 013 — 15-20% of the stress level, and where that run's rate inversions hid.  A pure-separable network returns an all-zero table with `coupling_enabled=False` rather than raising. |
+| `band_monotonicity` | Per-strain-band count of levels where stress fails to rise with rate, **with the max drop below the running maximum in MPa**.  Depth is not optional: counts alone conflate a 100 MPa defect with a rounding-level one.  Curves are interpolated onto the lowest rate's strain grid, so per-rate ODE grids need not align. |
+| `rate_spread` | The one-line version: stress at the lowest and highest rate for a given strain, the percentage change, and the first rate at which stress drops. |
+| `counterfactual_attribution` | Names the component carrying each band's inversions.  At fixed strain `f_eps` is common to every rate curve, so an inversion can only come from `f_rate`, from `f_temp` via the per-curve T\*, or from δ.  Each is frozen at its reference-rate value in turn; whichever freeze restores monotonicity is the carrier.  Reports `"unattributed"` when no single freeze restores anything rather than picking a false carrier. |
+| `hardening_attribution` | Cumulative `ln` gains of `f_eps` and `f_temp` along a fixed-rate trajectory, and a `leakage` flag when the temperature branch out-gains the strain branch below ε 0.05.  T\* is over 99% explained by strain alone on an SHPB dataset, so the temperature branch can absorb strain hardening with no penalty from the data loss — run 014's `best_data` snapshot was exactly that state. |
+| `model_comparison` | Network vs the analytic parameter layer along a trajectory, with `abs_diff` in MPa. |
+| `corner_probes` | The same comparison at three deliberate off-manifold corners — `(eps_max, T*_min)`, `(eps_min, T*_max)`, and the mid-mid control.  Because T\* tracks strain, every training point lies on a thin ribbon in the `(ε, T*)` plane; the corners step off it, where nothing constrains the network. |
+| `checkpoint_epochs` | Stored `epoch` of each stage checkpoint in a run folder.  Degrades to `None` per stage for absent or unreadable files. |
+| `resolve_run_file` | Resolves `<run_name>_<basename>` or the bare `<basename>` — finalized runs are prefix-renamed, staged temp trees are not.  Mirrors the GUI's `resolve_run_artefact` without importing the GUI package. |
+
+### `latch` functions
+
+| Symbol | Purpose |
+|---|---|
+| `read_epoch_metrics` | Parses `epoch_metrics.csv` into numeric row dicts.  Non-numeric cells are dropped rather than raising, so a key's presence means a usable number; a missing file yields `[]`. |
+| `phase_start_epochs` | First logged epoch of each curriculum phase, inferred from `phase`-column transitions rather than from the training config — a loaded run reports what it ran, not what the current form says. |
+| `loss_trajectory` | One row per phase boundary plus the final epoch, carrying the **raw** losses (the EMA normalizer makes the `*_norm` columns scale-free and therefore incomparable across runs), `L_phys_off_raw` converted to an RMS in MPa, and the three lambda weights.  Pre-016 runs never logged `lambda_temp_flat` / `L_temp_flat_raw`; those come back `None`. |
+| `latch_report` | For each of `best_data` / `best_phys` / `final`: the epoch, the phase and lambda values at that epoch, `lambda_phys` as a fraction of the run's maximum, and a `mid_curriculum` flag when the latch fell before the Phase-3 start.  That flag is the live defect signal — `best_data` bottoms mid-Phase-2 under the gated window (014 at epoch 7092, 015 at 9999, 016 at 9499), so the snapshot the export path prefers is weakly anchored. |
+| `format_latch_line` | Renders one `LatchEntry` as the status line the GUI shows under the loss figure. |
 
 ## Usage
 
@@ -87,6 +121,36 @@ surfaces.generate_all(
 
 For multi-seed runs the ensemble runner (`ensemble.runner.EnsembleRunner`) invokes all three per seed in the order above, then aggregates `uncertainty.standard_errors` from the median seed for the `dyn:EnsembleParameterCard`.
 
+The diagnostic battery is not part of that sequence — it runs on demand, against one *chosen* checkpoint, because a run is many networks and the interesting question is usually "how do two snapshots of the same run differ":
+
+```python
+import numpy as np
+from pathlib import Path
+from dynamat.models.calibration.pinn.assessment import latch, run_battery as rb
+from dynamat.models.calibration.pinn.forward.checkpoint import load_constitutive_model
+
+run_dir = Path("runs/SS316_014")
+network, layer = load_constitutive_model(
+    rb.resolve_run_file(run_dir, "checkpoint_best_data.pt"),
+)
+
+# Ratios over the DATA range — never the normalization box.
+profiles = rb.branch_profiles(
+    network,
+    np.linspace(*dataset.strain_range, 240),
+    np.geomspace(*dataset.strain_rate_range, 240),
+    np.linspace(*dataset.T_star_range, 240),
+)
+print(profiles["eps"]["ratio"], profiles["rate"]["ratio"], profiles["temp"]["ratio"])
+
+# Where did this snapshot come from in the curriculum?
+rows = latch.read_epoch_metrics(run_dir / "logs" / "epoch_metrics.csv")
+report = latch.latch_report(rows, rb.checkpoint_epochs(run_dir))
+print(latch.format_latch_line(report["best_data"]))
+```
+
+On run 014 that prints an `f_eps` ratio of 1.000 against an `f_temp` of 1.67 — a dead strain branch with the temperature branch carrying the hardening — and a latch at epoch 7092 of 20 000, which is the whole diagnosis in two lines.
+
 ## Dependencies
 
 **Upstream** (imports from):
@@ -102,6 +166,7 @@ For multi-seed runs the ensemble runner (`ensemble.runner.EnsembleRunner`) invok
 - `dynamat.models.calibration.io.ttl_writer.CalibrationTTLWriter` — consumes `ModelAssessor.assess()` summary + `HessianUncertainty.compute()` SE for the parameter card.
 - `dynamat.models.calibration.io.json_writer.TrainingCardWriter` — consumes the same dicts for JSON output.
 - `dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker` — GUI worker driving a single-seed calibration via the wizard.
+- `dynamat.gui.widgets.analysis.strength_model_calibration.pages.branch_decomposition_page` / `.manifold_probes_page` / `.forward_predictions_page` / `.evaluation_page` — the four wizard pages presenting `run_battery` / `latch` results.  All four import lazily inside methods so the page modules stay importable without torch.
 - Notebooks under `notebooks/JC-PINN/` — `JC_PINN_Calibration.ipynb`, `JC_PINN_Evaluation.ipynb`, `JC_PINN_Ensemble.ipynb` all read the CSV outputs for plotting + post-hoc analysis.
 
 ## Notes / Gotchas
@@ -119,6 +184,10 @@ For multi-seed runs the ensemble runner (`ensemble.runner.EnsembleRunner`) invok
 - **Assessment window = the training window.**  `TestData.assessment_mask` is `w_point > 0`, falling back to all points only when that is empty.  A model is scored over exactly the points it was fitted on.  The rule lives on `TestData`, not inside `assess()`, so every consumer that reduces a per-point array to a per-test scalar agrees: `ModelAssessor`, the fit's `assess_fit`, and the training-card writers on both methods.  The per-test residual CSV always captures the *full* time series with the active window flagged in the `in_window` column.
 
   Until 2026-07-31 the loader's DQV science window (`assessment_start` / `assessment_end`) took priority, and the model was fitted wide but evaluated on that tighter window.  It was retired as the scoring rule because the science window is authored per *experiment* (15–85% of pulse, see `mechanical/shpb/metrics/METRICS_REFERENCE.md`) and is independent of the calibration's `stress_drop_fraction` — neither window contains the other.  On the 24-test SS316 set it admitted 10 103 **post-peak** points that training deliberately cuts, inflating per-test error unevenly: test 0041 read RMSE 63.3 / CCC 0.609 on the science window against 9.5 / 0.989 on the trained points.  The fields remain on `TestData` as experiment metadata.  Consequence: per-test `strain_rate_mean` shifts by a median +3.1% (range −7.5% to +17.9%) versus cards written before the change, so those cards do not reproduce.
+- **`run_battery` imports `core.network._normalize_inputs` by name.**  Reaching a 1D branch in isolation means reproducing exactly the normalization the forward pass applies — the rate axis is log-transformed *before* scaling — and a second implementation of that transform would be a second source of truth for the one thing that must agree with training.  The import is intra-package and deliberate; it is the only private cross-module import in the assessment layer.
+- **Branch ratios are only meaningful with their grid.**  `branch_profiles` has no opinion about what it is handed, so a ratio quoted without naming its sweep range is unfalsifiable.  The convention (data range, not box) lives with the caller; the GUI labels its box fallback `"box (no dataset loaded)"` verbatim for that reason.  Campaign entries written before 2026-08 that describe `f_rate` as "identified" were reading the box number and are superseded.
+- **`counterfactual_attribution` takes T\* curves, not stress curves**, unlike `band_monotonicity` next to it.  The counterfactuals need the temperature each rate curve actually walked in order to freeze it; stress is recomputed from the network.  Passing stress where T\* is expected produces plausible-looking nonsense, so the parameter is documented on both functions.
+- **`latch_report`'s `lambda_phys_fraction` is against the run's own maximum**, i.e. the ramp's observed plateau, not against a configured target.  A run stopped mid-ramp therefore reports a fraction near 1.0 at its last epoch; read it together with `mid_curriculum`, which is the phase-based signal and does not depend on the ramp ever completing.
 - **The Hessian computation subsamples to `MAX_HESSIAN_PTS = 20000`.**  Curvature estimation converges well below the cap; additional samples cost memory + time without changing the result.  The profile-loss evaluation (used for the variance scale `s² = 2·L*/dof`) uses the **full** input.  Subsampling needs no compensating factor: `H_GN` is a *mean* Hessian, so a subsample estimates full-data curvature directly — verified to within sampling noise by `TestSubsampling`.
 
 ## See Also

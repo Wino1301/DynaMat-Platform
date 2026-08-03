@@ -18,6 +18,17 @@ metrics) and ``output_dir/surfaces/`` (constitutive surface grids):
   σ vs ε̇, NN-vs-JC residual surface, ∂σ-sensitivity grid, per-test
   trajectory predictions).
 
+Two further modules are function-level rather than class-level and
+serve the wizard's per-run diagnostic battery:
+
+- :mod:`.run_battery` — branch profiles + ratios, coupling swing,
+  per-band rate monotonicity with depth in MPa, counterfactual
+  attribution of inversions, hardening attribution, and NN-vs-analytic
+  probes.  Pure functions over a loaded network.
+- :mod:`.latch` — torch-free ``logs/epoch_metrics.csv`` reader: the
+  phase-boundary loss trajectory and the ``best_data`` /
+  ``best_phys`` / ``final`` latch report.
+
 All three are torch-dependent and accept the same ``elastic_modulus``
 kwarg (in MPa); when provided, σ outputs are capped at the elastic
 limit ``E · max(ε, 0)`` so CSVs reflect post-yield behaviour only.
@@ -67,8 +78,11 @@ Public API
 - :class:`HessianUncertainty`
 - :class:`UncertaintyResult`
 - :class:`SurfaceGenerator`
+- :mod:`run_battery` (module — see its own ``Public API`` section)
+- :mod:`latch` (module — see its own ``Public API`` section)
 """
 
+from . import latch, run_battery
 from .ensemble_assessor import (
     EnsembleAssessmentResult,
     EnsembleAssessor,
@@ -88,4 +102,6 @@ __all__ = [
     "HessianUncertainty",
     "UncertaintyResult",
     "SurfaceGenerator",
+    "latch",
+    "run_battery",
 ]
