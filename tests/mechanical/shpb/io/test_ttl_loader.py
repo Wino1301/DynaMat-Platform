@@ -41,6 +41,9 @@ Validates that:
   ``SHPBStateLike`` exactly as it does the wizard's state.
 - The compatibility re-export at the old GUI path still resolves to
   the same class.
+- All three ``PulseDetectionParams`` are classified — by URI suffix,
+  and by the polarity / applied-series fallback, both of which read
+  values stored as URIs rather than bare strings.
 """
 
 from __future__ import annotations
@@ -463,3 +466,90 @@ class TestCompatibilityReExport:
     def test_package_export_is_the_same_class(self):
         from dynamat.mechanical.shpb.io import TestTTLLoader as ViaPackage
         assert ViaPackage is TestTTLLoader
+
+
+# ============================================================================
+# PulseDetectionParams classification
+# ============================================================================
+
+def _detect_graph(uri_local: str, polarity: str, applied: str) -> Graph:
+    """One PulseDetectionParams node, spelled the way the exporter writes it."""
+    g = Graph()
+    node = URIRef(f"{DYN}{uri_local}")
+    g.add((node, RDF.type, DYN.PulseDetectionParams))
+    g.add((node, DYN.hasDetectionPolarity, DYN[polarity]))
+    g.add((node, DYN.appliedToSeries, DYN[applied]))
+    return g
+
+
+class TestDetectionParamsClassification:
+    """All three sets must be recovered.
+
+    Regression: the suffix match looked for `_inc_detect` while the
+    exporter writes `_incident_detect`, and the polarity fallback compared
+    against `"compressive"` while the TTL stores `dyn:CompressivePolarity`.
+    Both always failed, so only the transmitted set survived and the other
+    two silently reverted to ontology defaults on re-analysis.
+    """
+
+    def test_golden_fixture_yields_all_three(self, loaded_state):
+        assert set(loaded_state.detection_form_data) == {
+            "incident", "transmitted", "reflected",
+        }
+
+    @pytest.mark.parametrize("suffix,expected", [
+        ("_incident_detect", "incident"),
+        ("_transmitted_detect", "transmitted"),
+        ("_reflected_detect", "reflected"),
+        # Abbreviated spellings kept for TTLs predating the long form.
+        ("_inc_detect", "incident"),
+        ("_trs_detect", "transmitted"),
+        ("_ref_detect", "reflected"),
+    ])
+    def test_uri_suffix_routes(self, loader_no_qudt, suffix, expected):
+        assert loader_no_qudt._classify_detection(
+            f"https://dynamat.utep.edu/ontology#SomeTest{suffix}", {},
+        ) == expected
+
+    def test_long_suffix_is_not_shadowed_by_abbreviated(self, loader_no_qudt):
+        # `_incident_detect` must not be captured by the `_inc_detect` rule.
+        assert loader_no_qudt._classify_detection(
+            "https://dynamat.utep.edu/ontology#T_incident_detect", {},
+        ) == "incident"
+
+    @pytest.mark.parametrize("polarity,applied,expected", [
+        ("CompressivePolarity", "T_incident", "incident"),
+        ("CompressivePolarity", "T_transmitted", "transmitted"),
+        # The reflected wave is tensile and recorded on the INCIDENT bar,
+        # so polarity must be consulted before the applied series.
+        ("TensilePolarity", "T_incident", "reflected"),
+    ])
+    def test_polarity_fallback_reads_uris(
+        self, loader_no_qudt, polarity, applied, expected,
+    ):
+        props = {
+            f"{DYN}hasDetectionPolarity": str(DYN[polarity]),
+            f"{DYN}appliedToSeries": str(DYN[applied]),
+        }
+        # No recognisable suffix — force the fallback path.
+        assert loader_no_qudt._classify_detection(
+            "https://dynamat.utep.edu/ontology#T_unrecognised", props,
+        ) == expected
+
+    def test_unclassifiable_returns_none(self, loader_no_qudt):
+        assert loader_no_qudt._classify_detection(
+            "https://dynamat.utep.edu/ontology#T_mystery", {},
+        ) is None
+
+    def test_unclassifiable_node_is_skipped_not_fatal(self, loader_no_qudt):
+        state = _HeadlessState()
+        loader_no_qudt._graph = _detect_graph("T_mystery", "OddPolarity", "T_odd")
+        loader_no_qudt._load_detection_form_data(state)
+        assert state.detection_form_data == {}
+
+    def test_local_name_handles_uri_and_plain_string(self, loader_no_qudt):
+        assert loader_no_qudt._local_name(
+            "https://dynamat.utep.edu/ontology#CompressivePolarity"
+        ) == "CompressivePolarity"
+        assert loader_no_qudt._local_name("compressive") == "compressive"
+        assert loader_no_qudt._local_name(None) == ""
