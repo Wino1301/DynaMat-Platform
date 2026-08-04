@@ -336,12 +336,37 @@ trained under produces silently wrong numbers (a 50.18-vs-24.84 discrepancy was
 traced to exactly this). Every recomputation reads its gates from the run's own
 `_calibration_activity.ttl`.
 
-### "Converged at epoch K" is a latch, not a state
+### "Converged at epoch K" is a latch, not a state — FIXED
 
-`training.py:638` guards `_check_convergence()` with `not converged`, so the
-first pass sets it and it is never re-evaluated. Run 007 latched at epoch 7601 —
-10,400 epochs before the end — and `C` moved afterwards. The message is not
+`training.py` guarded `_check_convergence()` with `not converged`, so the
+first pass set it and it was never re-evaluated. Run 007 latched at epoch 7601 —
+10,400 epochs before the end — and `C` moved afterwards. The message was not
 evidence of convergence.
+
+`converged` is now re-evaluated on every check epoch and reports the state at
+the *end* of the run; `convergence_epoch` marks where the current uninterrupted
+stretch began, so the pair reads as "still converged, since epoch K", and a run
+that drifts back out reports `False` / `None`.
+
+A second, larger defect was found underneath it: **the verdict passed on absent
+signal.** Both loss comparisons were wrapped in `if prev > 0`, so a term with
+nothing to read was silently *skipped* rather than vetoing. Across phase 1 the
+physics term is never computed (the ramp weight is 0, so `L_phys` logs a
+structural `0.0`) and the constitutive parameters receive no gradient at all —
+so the physics test was skipped and the parameter test compared frozen values
+against themselves. The only live test was the data loss, which by the end of a
+long data-only warm-up has plateaued by construction.
+
+Every run therefore latched at its first check epoch. Three of the four runs
+still on disk report convergence at epoch 4001 against `phase2_start=4000`; the
+fourth at 4901. Same trivial-zero trap as the `best_phys` latch fixed in
+`213d42d`, at a second site.
+
+The check now vetoes unless the physics ramp weight was non-zero across the
+whole comparison span, reading the weight rather than the loss (a `0.0` loss is
+ambiguous between "inactive" and "perfectly satisfied"; the weight is not).
+Recorded convergence epochs from runs before this fix should be treated as
+meaningless, not merely early.
 
 ---
 

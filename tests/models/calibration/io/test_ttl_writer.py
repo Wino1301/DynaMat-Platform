@@ -1156,13 +1156,27 @@ class TestMetricsIntervalSerialization:
         assert len(vals) == 1 and int(vals[0]) == 20
 
     def test_none_is_skipped(self, writer):
+        """An explicit None (follow log_interval) has no on-disk spelling."""
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        cfg = TrainingConfig(metrics_interval=None)
+        writer._write_hyperparameter_config(g, activity, cfg, method="PINN")
+        bnode = next(g.objects(activity, DYN.hasHyperparameterConfig))
+        assert list(g.objects(bnode, DYN.hasMetricsInterval)) == []
+
+    def test_default_is_recorded(self, writer):
+        """The default is a real value (20), so every new run records it."""
         from dynamat.models.calibration.pinn.core.config import TrainingConfig
         g = Graph()
         writer._ns.setup_graph_namespaces(g)
         DYN = writer._ns.DYN
         activity = DYN["TestActivity"]
         cfg = TrainingConfig()
-        assert cfg.metrics_interval is None
+        assert cfg.metrics_interval == 20
         writer._write_hyperparameter_config(g, activity, cfg, method="PINN")
         bnode = next(g.objects(activity, DYN.hasHyperparameterConfig))
-        assert list(g.objects(bnode, DYN.hasMetricsInterval)) == []
+        vals = list(g.objects(bnode, DYN.hasMetricsInterval))
+        assert len(vals) == 1 and int(vals[0]) == 20

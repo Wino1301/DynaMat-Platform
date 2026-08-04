@@ -133,6 +133,24 @@ _OFF_RATE_NUMERICAL_FLOOR = 1e-3
 _MIN_LATER_WINDOW_FRAC = 0.25
 
 
+def _window_means(window, keys) -> dict[str, float]:
+    """Mean of each key in ``keys`` over the history rows in ``window``.
+
+    One traversal for all keys, rather than the per-key
+    ``np.mean([h[k] for h in window])`` this replaces — that built a
+    fresh intermediate list and paid numpy's dispatch overhead once per
+    key per window, so a 7-key check over two windows walked the history
+    fourteen times to compute fourteen averages of a hundred floats.
+    Plain float accumulation is the cheaper tool at this size.
+    """
+    sums = dict.fromkeys(keys, 0.0)
+    for row in window:
+        for key in keys:
+            sums[key] += row[key]
+    n = len(window) or 1
+    return {key: total / n for key, total in sums.items()}
+
+
 @dataclass
 class TrainingResult:
     """Result returned by :meth:`PINNTrainer.train`.
@@ -159,10 +177,14 @@ class TrainingResult:
         ``stop_event`` was triggered early).
     converged : bool
         Whether the trainer's stable-loss + parameter-stability +
-        sigmoid-corridor convergence test passed.
+        sigmoid-corridor convergence test passed **at the end of the
+        run** — a state, not a latch.  A run that satisfied the test
+        mid-training and then drifted back out reports ``False``.
     convergence_epoch : int or None
-        Epoch at which convergence was first detected; ``None`` if
-        the run terminated without converging.
+        Epoch at which the *current* uninterrupted converged stretch
+        began, so ``(converged, convergence_epoch)`` reads as "still
+        converged, since epoch K".  ``None`` when ``converged`` is
+        ``False`` — including when an earlier stretch was left behind.
     best_data_loss, best_phys_loss : float
         Lowest loss values seen across the run; used to choose
         ``best_data`` and ``best_phys`` checkpoints.
@@ -742,6 +764,11 @@ class PINNTrainer:
                 "epoch": epoch,
                 "L_data_raw": dl,
                 "L_phys_raw": pl,
+                # The ramp weight, not the loss, is what says whether the
+                # physics term was live this epoch — ``L_phys`` logs a
+                # structural 0.0 whenever the weight is 0, which
+                # ``_check_convergence`` must not read as "stable".
+                "lambda_phys": lambdas["phys"],
                 **jc_params,
             })
 
@@ -771,13 +798,28 @@ class PINNTrainer:
             if epoch == self.cfg.phase3_start:
                 self._save_checkpoint("phase3_start", epoch)
 
-            # Convergence check
+            # Convergence check.  Re-evaluated on every check epoch rather
+            # than latching on the first pass: the old ``not converged``
+            # guard meant one early True was never revisited, so a run that
+            # drifted back out — run 007 latched at 7601 and ``C`` moved for
+            # the remaining 10,400 epochs — still reported that epoch as its
+            # convergence point.  ``converged`` is now the state at the end
+            # of training and ``convergence_epoch`` marks where the current
+            # uninterrupted stretch began, so the pair reads as "still
+            # converged, since epoch K".
             if (epoch > 0 and epoch % self.cfg.convergence_check_interval == 0
-                    and phase >= 2 and not converged):
-                if self._check_convergence():
-                    converged = True
+                    and phase >= 2):
+                now_converged = self._check_convergence()
+                if now_converged and not converged:
                     convergence_epoch = epoch
                     logger.info(f"Converged at epoch {epoch}")
+                elif converged and not now_converged:
+                    logger.info(
+                        "Left the convergence corridor at epoch %d "
+                        "(had held since %s)", epoch, convergence_epoch,
+                    )
+                    convergence_epoch = None
+                converged = now_converged
 
             # Progress logging — gated by `is_log_epoch` so the cadence
             # matches `cfg.log_interval` (and the trainer's other
@@ -1475,40 +1517,69 @@ class PINNTrainer:
     # ------------------------------------------------------------------
 
     def _check_convergence(self) -> bool:
-        """Check if training has converged (stable losses and params)."""
+        """Check if training has converged (stable losses and params).
+
+        Judges the mean of the last ``convergence_check_interval`` epochs
+        against the mean of the ``interval`` before it.  Every test is a
+        veto: any one of them failing means "not converged".
+
+        A test that has *no signal to read* is also a veto.  It previously
+        was not — the loss comparisons were wrapped in ``if prev > 0``,
+        which turned an absent signal into a silent pass — and that is how
+        a run latched "converged" at exactly ``phase2_start``.  Across
+        phase 1 the physics term is never computed (the ramp weight is 0,
+        so ``L_phys`` logs a structural 0.0) and the constitutive
+        parameters receive no gradient at all, so the physics test was
+        skipped and the parameter test compared frozen values against
+        themselves.  The only live test was the data loss, which by the
+        end of a long data-only warm-up has plateaued by construction.
+        Three of the four SS316 runs on disk latched at epoch 4001 with
+        ``phase2_start=4000``.  Same trivial-zero trap as the ``best_phys``
+        latch fixed in 213d42d.
+        """
         N = self.cfg.convergence_check_interval
         if len(self._history) < 2 * N:
             return False
 
-        recent = self._history[-N:]
-        prev = self._history[-2 * N:-N]
+        window = self._history[-2 * N:]
+        prev, recent = window[:N], window[N:]
 
-        # Data loss relative change
-        dl_recent = np.mean([h["L_data_raw"] for h in recent])
-        dl_prev = np.mean([h["L_data_raw"] for h in prev])
-        if dl_prev > 0:
-            dl_change = abs(dl_recent - dl_prev) / (dl_prev + 1e-10)
-            if dl_change > self.cfg.data_loss_rel_tol:
+        # The physics term must have been weighted across the WHOLE
+        # comparison span, else there is nothing to judge stability of.
+        # Read the ramp weight rather than the loss: a 0.0 loss is
+        # ambiguous between "inactive" and "perfectly satisfied", the
+        # weight is not.  Histories restored from checkpoints written
+        # before this key existed report 0.0 and simply re-earn the
+        # verdict over the next 2N epochs.
+        if any(h.get("lambda_phys", 0.0) <= 0.0 for h in window):
+            return False
+
+        keys = ("L_data_raw", "L_phys_raw", *self.model.param_names)
+        prev_mean = _window_means(prev, keys)
+        recent_mean = _window_means(recent, keys)
+
+        # Loss stability.  A non-positive baseline is degenerate, not
+        # stable — refuse rather than fall through.
+        for key, tol in (
+            ("L_data_raw", self.cfg.data_loss_rel_tol),
+            ("L_phys_raw", self.cfg.phys_loss_rel_tol),
+        ):
+            base = prev_mean[key]
+            if base <= 0.0:
                 return False
-
-        # Physics loss relative change
-        pl_recent = np.mean([h["L_phys_raw"] for h in recent])
-        pl_prev = np.mean([h["L_phys_raw"] for h in prev])
-        if pl_prev > 0:
-            pl_change = abs(pl_recent - pl_prev) / (pl_prev + 1e-10)
-            if pl_change > self.cfg.phys_loss_rel_tol:
+            if abs(recent_mean[key] - base) / (base + 1e-10) > tol:
                 return False
 
         # Parameter stability — iterate the active model's parameter names
         # (JC's A/B/n/C/m or ZA's C1..C6/m) so ZA's 6th/7th parameters are
         # not silently skipped, which would let a run converge before they
-        # stabilise.
+        # stabilise.  A parameter whose mean sits at 0 has no meaningful
+        # relative change (ZA's C5 pinned to 0 is the real case), so it is
+        # exempt rather than a veto.
         for p in self.model.param_names:
-            p_recent = np.mean([h[p] for h in recent])
-            p_prev = np.mean([h[p] for h in prev])
-            if abs(p_prev) > 1e-10:
-                p_change = abs(p_recent - p_prev) / (abs(p_prev) + 1e-10)
-                if p_change > self.cfg.param_rel_tol:
+            base = prev_mean[p]
+            if abs(base) > 1e-10:
+                if abs(recent_mean[p] - base) / (abs(base) + 1e-10) > self.cfg.param_rel_tol:
                     return False
 
         # Sigmoid health: all params must be inside the configured

@@ -741,9 +741,10 @@ class TrainingConfigPage(BaseWizardPage):
             random_constitutive_init=_get("hasRandomConstitutiveInit", False, bool),
             seed=_get("hasSeed", 42, int),
             log_interval=_get("hasLogInterval", 100, int),
-            # 0 (and an empty / absent field) is the "follow log_interval"
-            # sentinel, which the config expresses as None.
-            metrics_interval=_get("hasMetricsInterval", 0, int) or None,
+            # 0 is the "follow log_interval" sentinel, which the config
+            # expresses as None.  An empty / absent field falls back to the
+            # dataclass default rather than the sentinel.
+            metrics_interval=_get("hasMetricsInterval", 20, int) or None,
         )
 
     def _resolve_backend_name(self, raw: str, default: str) -> str:

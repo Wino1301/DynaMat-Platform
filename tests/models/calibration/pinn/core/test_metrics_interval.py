@@ -103,9 +103,22 @@ def _epochs_in_csv(run_dir) -> list[int]:
 
 class TestCadence:
 
-    def test_default_follows_log_interval(self, dataset, tmp_path):
+    def test_default_is_twenty(self, dataset, tmp_path):
         cfg = _cfg()
-        assert cfg.metrics_interval is None
+        assert cfg.metrics_interval == 20
+        PINNTrainer(dataset=dataset, config=cfg, output_dir=tmp_path,
+                    device="cpu", seed=cfg.seed).train()
+
+        epochs = _epochs_in_csv(tmp_path)
+        expected = sorted({
+            *range(0, cfg.max_epochs, 20),
+            *range(0, cfg.max_epochs, cfg.log_interval),
+            cfg.max_epochs - 1, PHASE1, PHASE3,
+        })
+        assert epochs == expected
+
+    def test_explicit_none_follows_log_interval(self, dataset, tmp_path):
+        cfg = _cfg(metrics_interval=None)
         PINNTrainer(dataset=dataset, config=cfg, output_dir=tmp_path,
                     device="cpu", seed=cfg.seed).train()
 

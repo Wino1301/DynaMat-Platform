@@ -187,8 +187,8 @@ class TrainingConfig:
         Epoch interval for gradient norms, health rows, and CSV
         flushes.  Convergence checks reuse this cadence.
     metrics_interval : int or None
-        Epoch interval between ``logs/epoch_metrics.csv`` rows.
-        ``None`` (default) follows ``log_interval``.
+        Epoch interval between ``logs/epoch_metrics.csv`` rows.  Default
+        ``20``; ``None`` follows ``log_interval``.
 
         A row costs ~19 blocking GPU syncs to assemble (one ``.item()``
         per loss term plus the parameter-vector transfer), so writing
@@ -297,9 +297,11 @@ class TrainingConfig:
     # Logging interval — gradient norms, health rows, and CSV flush every N epochs
     log_interval: int = 100
 
-    # Epoch-metrics CSV row cadence; None follows log_interval.  Log
-    # epochs and phase boundaries are always written on top of this.
-    metrics_interval: int | None = None
+    # Epoch-metrics CSV row cadence.  20 keeps the loss curve visually
+    # indistinguishable from a per-epoch log at ~1/20th the rows; None
+    # follows log_interval.  Log epochs and phase boundaries are always
+    # written on top of this.
+    metrics_interval: int | None = 20
 
     # Convergence criteria (checked every 100 epochs)
     convergence_check_interval: int = 100
