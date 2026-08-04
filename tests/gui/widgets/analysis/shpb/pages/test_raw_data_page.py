@@ -192,20 +192,45 @@ class TestComputeSamplingIntervalUs:
         result = page._compute_sampling_interval_us(df, {"time": "t"})
         assert result == pytest.approx(500.0, rel=1e-6)
 
-    def test_uses_at_most_1000_samples(self, page):
-        # Huge DataFrame; documented contract truncates to 1000 samples.
-        # As long as the first 1000 samples have a clean dt, we get the
-        # documented result regardless of the rest.
+    def test_a_corrupt_tail_is_refused_not_silently_truncated(self, page):
+        """Supersedes ``test_uses_at_most_1000_samples``.
+
+        That truncation was itself the defect.  A re-analysed test reads its
+        time column back from a ``%.6f`` raw CSV, where a 1.25e-05 ms spacing
+        is quantised into an alternating 1.2e-05 / 1.3e-05 dither; ``median``
+        over a 1000-sample slice returns whichever side holds one extra
+        point, so the persisted interval came out 0.012 or 0.013 μs and never
+        0.0125 — a ±4% error in every time-integrated result.
+
+        The estimator now reads the whole column, and the robustness that
+        truncation bought is bought instead by cross-checking the precise
+        (span) estimator against the robust (median) one.  A record this
+        malformed yields no single ``dt``, so it is refused rather than
+        guessed at: the caller can fall back, but only if it is told.
+        """
         n = 100_000
-        good = np.linspace(0.0, 1.0, 1000)  # dt ≈ 1/999 ms
-        bad = np.full(n - 1000, 99.9)  # garbage in the tail
-        time = np.concatenate([good, bad])
-        df = self._make_df(time, time_col="t")
+        good = np.linspace(0.0, 1.0, 1000)      # dt ≈ 1/999 ms
+        bad = np.full(n - 1000, 99.9)           # garbage in the tail
+        df = self._make_df(np.concatenate([good, bad]), time_col="t")
+        assert page._compute_sampling_interval_us(df, {"time": "t"}) is None
+
+    def test_the_whole_column_is_used(self, page):
+        """Not just a leading slice — that is what the quantisation exploited."""
+        df = self._make_df(np.arange(50_000) * 0.002, time_col="t")
         result = page._compute_sampling_interval_us(df, {"time": "t"})
-        # The first 1000 samples drove dt = 1/999 ms ≈ 0.001001 ms,
-        # giving ~1.001 μs.  Garbage tail is ignored.
-        expected_us = (1.0 / 999.0) * 1e3
-        assert result == pytest.approx(expected_us, rel=1e-3)
+        assert result == pytest.approx(2.0, rel=1e-9)
+
+    def test_quantised_column_recovers_the_true_interval(self, page):
+        """The regression this change exists for.
+
+        A 0.0125 μs spacing written through ``%.6f`` must read back as
+        0.0125 μs, not the 0.012 / 0.013 the median returned.
+        """
+        time_ms = np.round(np.arange(160_004) * 1.25e-05, 6)
+        df = self._make_df(time_ms, time_col="t")
+        result = page._compute_sampling_interval_us(df, {"time": "t"})
+        assert result == pytest.approx(0.0125)
+        assert result not in (0.012, 0.013)
 
     def test_returns_none_on_computation_error(self, page):
         # Non-numeric column -> astype(float) raises -> try/except -> None.

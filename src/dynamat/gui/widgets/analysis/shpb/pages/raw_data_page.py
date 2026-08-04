@@ -611,6 +611,18 @@ class RawDataPage(BaseSHPBPage):
         into its ontology default unit (MilliSEC).  Converts to μs for
         consistent state storage.
 
+        Uses the **whole** column through
+        :func:`~dynamat.mechanical.shpb.io.sampling.measure_sampling_interval`,
+        not ``median(diff(...))`` over the first 1000 samples.  A re-analysed
+        test reads its raw CSV back from disk, where ``%.6f`` formatting has
+        quantised the time column: the median then returns whichever side of
+        the resulting dither holds one extra sample, so a true 0.0125 μs
+        spacing was persisted as 0.012 or 0.013 μs — a ±4% error in every
+        time-integrated result, and the value this page writes to
+        ``dyn:hasSamplingInterval`` is the one the alignment page later
+        builds its time axis from.  See that module and
+        ``tools/backfill_sampling_interval.py``.
+
         Returns:
             Sampling interval in μs, or None if the time column is missing.
         """
@@ -618,14 +630,15 @@ class RawDataPage(BaseSHPBPage):
         if not time_col or df is None or time_col not in df.columns:
             return None
         try:
-            import numpy as np
-            time_arr = df[time_col].values[: min(len(df), 1000)].astype(float)
-            if len(time_arr) < 2:
+            from dynamat.mechanical.shpb.io.sampling import (
+                measure_sampling_interval, round_significant,
+            )
+            dt_ms = measure_sampling_interval(df[time_col].values)
+            if dt_ms is None:
                 return None
-            dt_ms = float(np.median(np.abs(np.diff(time_arr))))
-            if dt_ms <= 0:
-                return None
-            return dt_ms * 1e3  # ms → μs
+            # Re-round after the unit change so the stored literal is the
+            # clean 0.0125, not 0.012500000000000002.
+            return round_significant(dt_ms * 1e3)  # ms → μs
         except Exception as exc:
             self.logger.warning(f"Could not compute sampling interval: {exc}")
             return None
