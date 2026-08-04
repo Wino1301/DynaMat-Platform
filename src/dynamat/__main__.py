@@ -339,8 +339,18 @@ def _run_regenerate(
     triples.  Stored alignment shifts are applied; the stochastic search is
     never re-run.  Returns non-zero if any specimen was skipped.
     """
-    from .mechanical.shpb.regenerate import regenerate_specimen
+    from .mechanical.shpb.regenerate import (
+        discover_specimens, regenerate_specimen,
+    )
     from .ontology import OntologyManager
+
+    # `all` sweeps the tree — the fresh-clone case, where naming every
+    # specimen by hand is not a workflow.
+    if len(specimen_ids) == 1 and specimen_ids[0].lower() == "all":
+        specimen_ids = discover_specimens()
+        if not specimen_ids:
+            print("No specimens with an SHPB test TTL found.")
+            return 1
 
     mode = "APPLY" if apply else "DRY RUN"
     print(f"SHPB processed/ regenerate [{mode}] — {len(specimen_ids)} specimen(s)\n")
@@ -348,18 +358,18 @@ def _run_regenerate(
 
     skipped = 0
     written = 0
+    gated = 0
     for specimen_id in specimen_ids:
         result = regenerate_specimen(
             specimen_id, om, apply=apply, force=force,
         )
         if result.skipped:
             skipped += 1
+            if result.gate is not None and result.gate.drifted():
+                gated += 1
             print(f"  SKIP  {specimen_id}: {result.skipped}")
             continue
-        gate = (
-            f", gate {result.gate_max_rel_error:.1e}"
-            if result.gate_max_rel_error is not None else ""
-        )
+        gate = f", gate: {result.gate.summary()}" if result.gate else ""
         tag = (
             f"wrote {len(result.written)} file(s)" if result.written
             else "would write 2 file(s)"
@@ -373,6 +383,7 @@ def _run_regenerate(
 
     print(
         f"\nDone: {len(specimen_ids) - skipped} ok, {skipped} skipped"
+        + (f" ({gated} on gate drift)" if gated else "")
         + (f", {written} specimen(s) written" if apply
            else " (dry run — no files written)")
     )
@@ -479,10 +490,12 @@ Examples:
             'Headlessly rebuild one or more specimens\' processed/ signal '
             'files from raw/ plus the parameters stored on the test TTL — the '
             'inverse of --reprocess, and what makes a fresh clone usable '
-            '(processed/ is gitignored as regenerable).  Stored alignment '
-            'shifts are applied; the stochastic search is never re-run.  Dry '
-            'run by default; add --apply to write.  Where a processed/ file '
-            'already exists it is compared, not overwritten, unless --force.'
+            '(processed/ is gitignored as regenerable).  Pass "all" to sweep '
+            'every specimen with an SHPB test TTL.  Stored alignment shifts '
+            'are applied; the stochastic search is never re-run.  Dry run by '
+            'default; add --apply to write.  Where a processed/ file already '
+            'exists every shared column is compared, not overwritten, unless '
+            '--force.'
         ),
     )
     parser.add_argument(

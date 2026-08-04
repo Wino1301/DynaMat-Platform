@@ -79,7 +79,8 @@ _DYN = Namespace(_DYN_NS)
 # rewrite is refused.  Mirrors `reprocess._GATE_TOLERANCE`.
 GATE_TOLERANCE = 1e-4
 
-# Column checked by the gate — the headline derived array.
+# Headline derived array — reported first and used as the single-column
+# summary, but the gate compares every shared column, not just this one.
 GATE_COLUMN = "stress_1w"
 
 # Calculator output keys → the semantic names written to `processed/`.
@@ -151,13 +152,18 @@ class RegenerateResult:
     written: list = field(default_factory=list)
     rows: Optional[int] = None
     columns: Optional[int] = None
-    gate_max_rel_error: Optional[float] = None
+    gate: Optional["GateReport"] = None
     skipped: Optional[str] = None
     """Reason the specimen was skipped, or ``None`` when it was processed."""
 
     @property
     def ok(self) -> bool:
         return self.skipped is None
+
+    @property
+    def gate_max_rel_error(self) -> Optional[float]:
+        """Worst relative error across compared columns, if a gate ran."""
+        return self.gate.max_error if self.gate else None
 
 
 # ----------------------------------------------------------------------
@@ -336,21 +342,98 @@ def _calculate(state: RegenState, ontology_manager) -> Dict[str, Any]:
     return results
 
 
-def compare_to_existing(
-    frame: pd.DataFrame, existing: Path, column: str = GATE_COLUMN,
-) -> Optional[float]:
-    """Max relative error of *column* against an existing processed file.
+@dataclass
+class GateReport:
+    """Column-by-column comparison against an existing ``processed/`` file.
 
-    Returns ``None`` when the comparison cannot be made (file unreadable,
-    column absent, lengths differ) — the caller decides whether that is
-    fatal.
+    ``decided`` distinguishes "compared and agreed" from "could not
+    compare" — the caller reads a clean report as clearance to write, so
+    the two must never collapse into the same value.
+    """
+
+    reference: Optional[Path] = None
+    per_column: Dict[str, float] = field(default_factory=dict)
+    """Max relative error per shared column."""
+    only_in_reference: list = field(default_factory=list)
+    only_in_regenerated: list = field(default_factory=list)
+    length_mismatch: Optional[tuple] = None
+    unreadable: Optional[str] = None
+
+    @property
+    def decided(self) -> bool:
+        """True when at least one column was actually compared."""
+        return bool(self.per_column)
+
+    @property
+    def max_error(self) -> Optional[float]:
+        return max(self.per_column.values()) if self.per_column else None
+
+    @property
+    def worst_column(self) -> Optional[str]:
+        if not self.per_column:
+            return None
+        return max(self.per_column, key=self.per_column.get)
+
+    def drifted(self, tolerance: float = GATE_TOLERANCE) -> Dict[str, float]:
+        """Columns exceeding *tolerance*, worst first."""
+        over = {k: v for k, v in self.per_column.items() if v > tolerance}
+        return dict(sorted(over.items(), key=lambda kv: kv[1], reverse=True))
+
+    def summary(self, tolerance: float = GATE_TOLERANCE) -> str:
+        """One-line human summary."""
+        if self.unreadable:
+            return f"reference unreadable ({self.unreadable})"
+        if self.length_mismatch:
+            return (
+                f"row count differs (reference {self.length_mismatch[0]} vs "
+                f"regenerated {self.length_mismatch[1]})"
+            )
+        if not self.decided:
+            return "no shared columns to compare"
+        over = self.drifted(tolerance)
+        if not over:
+            return (
+                f"{len(self.per_column)} columns agree "
+                f"(max {self.max_error:.1e} on {self.worst_column})"
+            )
+        head = ", ".join(f"{k} {v:.1e}" for k, v in list(over.items())[:3])
+        more = f" (+{len(over) - 3} more)" if len(over) > 3 else ""
+        return f"{len(over)}/{len(self.per_column)} columns drifted: {head}{more}"
+
+
+def _max_rel_error(a: np.ndarray, b: np.ndarray) -> float:
+    """Max relative error, ignoring positions where both sides are NaN.
+
+    NaN appears legitimately in derived columns (a true-strain log domain,
+    for instance), so a shared NaN is agreement, not a mismatch — but a NaN
+    on only one side is a real difference and must not be silently dropped.
+    """
+    a = np.asarray(a, dtype=float)
+    b = np.asarray(b, dtype=float)
+    both_nan = np.isnan(a) & np.isnan(b)
+    one_nan = np.isnan(a) ^ np.isnan(b)
+    if one_nan.any():
+        return float("inf")
+    keep = ~both_nan
+    if not keep.any():
+        return 0.0
+    a, b = a[keep], b[keep]
+    scale = np.maximum(np.abs(a), np.finfo(float).tiny)
+    return float(np.max(np.abs(a - b) / scale))
+
+
+def compare_to_existing(frame: pd.DataFrame, existing: Path) -> GateReport:
+    """Compare every shared column against an existing processed file.
 
     .. warning::
-       This is only a reproducibility check against **that file**.  A
-       reference written by a superseded version of the analysis will
-       disagree with a correct regeneration; a mismatch means "these two
-       disagree", not "the regeneration is wrong".
+       This is a reproducibility check against **that file**, nothing more.
+       A reference written by a superseded version of the analysis will
+       disagree with a correct regeneration; a drift means "these two
+       disagree", not "the regeneration is wrong".  Interpreting it the
+       other way round is how a stale golden set silently becomes the
+       specification.
     """
+    report = GateReport(reference=existing)
     try:
         ref = (
             pd.read_parquet(existing) if existing.suffix == ".parquet"
@@ -358,21 +441,33 @@ def compare_to_existing(
         )
     except Exception as exc:
         logger.warning("Could not read %s for comparison: %s", existing, exc)
-        return None
+        report.unreadable = str(exc).splitlines()[0]
+        return report
 
-    if column not in ref.columns or column not in frame.columns:
-        logger.warning("Gate column %r absent — comparison skipped", column)
-        return None
-    a, b = ref[column].to_numpy(), frame[column].to_numpy()
-    if a.shape != b.shape:
+    if len(ref) != len(frame):
+        report.length_mismatch = (len(ref), len(frame))
         logger.warning(
-            "Gate column length differs (%s vs %s) — comparison skipped",
-            a.shape, b.shape,
+            "Row count differs (%s vs %s) — comparison skipped",
+            len(ref), len(frame),
         )
-        return None
+        return report
 
-    scale = np.maximum(np.abs(a), np.finfo(float).tiny)
-    return float(np.max(np.abs(a - b) / scale))
+    shared = [c for c in ref.columns if c in frame.columns]
+    report.only_in_reference = [c for c in ref.columns if c not in frame.columns]
+    report.only_in_regenerated = [c for c in frame.columns if c not in ref.columns]
+
+    for column in shared:
+        try:
+            report.per_column[column] = _max_rel_error(
+                ref[column].to_numpy(), frame[column].to_numpy(),
+            )
+        except (TypeError, ValueError):
+            # Non-numeric column — nothing meaningful to diff.
+            continue
+
+    if not report.decided:
+        logger.warning("No comparable columns in %s", existing)
+    return report
 
 
 # ----------------------------------------------------------------------
@@ -487,16 +582,12 @@ def regenerate_specimen(
         csv_path if csv_path.exists() else None
     )
     if reference is not None:
-        result.gate_max_rel_error = compare_to_existing(frame, reference)
-        drifted = (
-            result.gate_max_rel_error is not None
-            and result.gate_max_rel_error > GATE_TOLERANCE
-        )
+        result.gate = compare_to_existing(frame, reference)
+        drifted = result.gate.drifted(GATE_TOLERANCE)
         if drifted and not force:
             result.skipped = (
-                f"gate: max relative error {result.gate_max_rel_error:.3e} vs "
-                f"{reference.name} exceeds {GATE_TOLERANCE:.0e} — refusing to "
-                f"overwrite (pass force to override)"
+                f"gate vs {reference.name}: {result.gate.summary()} — refusing "
+                f"to overwrite (pass --force if the reference is the stale one)"
             )
             return result
 
@@ -525,6 +616,24 @@ def _is_elastic(graph: Graph) -> bool:
         if "elastic" in _local(obj).lower():
             return True
     return False
+
+
+def discover_specimens(specimens_dir: Optional[Path] = None) -> list:
+    """Every specimen folder holding an SHPB test TTL, sorted.
+
+    Backs ``--regenerate all``: a fresh clone needs the whole tree rebuilt,
+    and naming 184 specimens by hand is not a workflow.
+    """
+    if specimens_dir is None:
+        from ...config import Config
+        specimens_dir = Path(Config.SPECIMENS_DIR)
+    specimens_dir = Path(specimens_dir)
+    if not specimens_dir.is_dir():
+        return []
+    return sorted(
+        d.name for d in specimens_dir.iterdir()
+        if d.is_dir() and any(d.glob("*SHPBTest*.ttl"))
+    )
 
 
 def _load_specimen_data(specimen_uri: str, ontology_manager) -> Optional[Dict[str, Any]]:
