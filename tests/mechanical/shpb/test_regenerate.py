@@ -20,11 +20,19 @@ Validates that:
   crossing zero does not report spurious 1.0 / 1e308 disagreements.
 - NaN is compared as data: matching positions agree, a one-sided NaN is
   an infinite error rather than being silently dropped.
-- The time base comes from the raw time column, not the TTL's
-  ``hasSamplingInterval``, which has been observed to disagree with its
-  own raw data by ~1000x.
-- ``discover_specimens`` backs ``--regenerate all``, listing only folders
-  that actually hold an SHPB test TTL.
+- The time base is the stored ``hasSamplingInterval`` — what the wizard
+  aligned with, and therefore what the archive reproduces — except when it
+  disagrees with the raw column by more than 100x, which marks a
+  wrong-unit literal rather than a rounding.
+- ``measure_raw_dt_ms`` estimates from the endpoint span, not the median:
+  the raw CSV's ``%.6f`` quantisation dithers the time column, and the
+  median of that dither carries a -4% bias.
+- The gate refuses on "could not compare" as firmly as on "compared and
+  disagreed" — a row-count mismatch is not clearance to write.
+- Raw channels resolve by canonical name; ``hasColumnName`` records what
+  the operator's DAQ called the column, not what the stored file uses.
+- ``discover_specimens`` / ``discover_missing`` back ``--regenerate --all``
+  and ``--missing``, listing only folders that hold an SHPB test TTL.
 - A specimen with no test TTL, no raw CSV, or unresolvable equipment is
   skipped with a reason rather than raising.
 
@@ -316,13 +324,19 @@ class TestNaNSemantics:
 
 
 class TestTimeBaseResolution:
-    """The raw time column is ground truth, not `dyn:hasSamplingInterval`.
+    """Unit conversion and the fallback chain for the time base.
 
-    Regression: DYNML-SS316-0040's TTL records 13 MicroSEC against a raw
-    spacing of 1.2e-05 ms — a 1083x disagreement.  Trusting the literal
-    inflated every time-integrated column by ~1000x (strain peaked at 272.9
-    instead of 0.25) while stress and strain *rate*, which do not integrate
-    over dt, matched exactly.  That asymmetry is why it hid.
+    Regression: a TTL recording 13 MicroSEC against a raw spacing of
+    1.2e-05 ms — a 1083x disagreement — inflates every time-integrated
+    column by ~1000x (strain peaking at 272.9 instead of 0.25) while stress
+    and strain *rate*, which do not integrate over dt, match exactly.  That
+    asymmetry is why it hid.
+
+    Measured on the synced tree: 21 specimens carry such a literal, among
+    them DYNML-A356-0012 and DYNML-SS316-0002.  **Not** DYNML-SS316-0040,
+    whose stored value is 0.013 μs against a 1.25e-05 ms spacing — a 1.083x
+    rounding, three orders of magnitude smaller, and handled by
+    :class:`TestStoredIntervalIsTheReproductionTarget` instead.
     """
 
     def _raw(self, dt, n=8, column="time"):
@@ -380,6 +394,211 @@ class TestTimeBaseResolution:
         state.sampling_interval = None
         with pytest.raises(ValueError, match="no usable time base"):
             R._resolve_dt_ms(state)
+
+
+class TestGateRefusal:
+    """"Could not compare" must never read as "compared and agreed"."""
+
+    _REF = Path("DYNML_X_0001_SHPBTest_processed.parquet")
+
+    def test_agreement_allows_the_write(self):
+        gate = R.GateReport(per_column={"stress_1w": 1e-9})
+        assert R.gate_refusal(gate, self._REF, force=False) is None
+
+    def test_drift_refuses(self):
+        gate = R.GateReport(per_column={"stress_1w": 0.5})
+        refusal = R.gate_refusal(gate, self._REF, force=False)
+        assert refusal is not None and "refusing to overwrite" in refusal
+
+    def test_row_count_mismatch_refuses(self):
+        """The 15000-vs-25000 case that previously reported OK."""
+        gate = R.GateReport(length_mismatch=(25000, 15000))
+        refusal = R.gate_refusal(gate, self._REF, force=False)
+        assert refusal is not None and "did not run" in refusal
+
+    def test_unreadable_reference_refuses(self):
+        gate = R.GateReport(unreadable="bad magic bytes")
+        refusal = R.gate_refusal(gate, self._REF, force=False)
+        assert refusal is not None and "did not run" in refusal
+
+    def test_no_shared_columns_refuses(self):
+        gate = R.GateReport(only_in_reference=["a"], only_in_regenerated=["b"])
+        refusal = R.gate_refusal(gate, self._REF, force=False)
+        assert refusal is not None and "did not run" in refusal
+
+    @pytest.mark.parametrize("gate", [
+        R.GateReport(per_column={"stress_1w": 0.5}),
+        R.GateReport(length_mismatch=(25000, 15000)),
+        R.GateReport(unreadable="bad magic bytes"),
+    ])
+    def test_force_overrides_every_refusal(self, gate):
+        assert R.gate_refusal(gate, Path("ref.parquet"), force=True) is None
+
+
+class TestResolveRawColumn:
+    """Canonical names win; ``hasColumnName`` is provenance, not a key.
+
+    ``export_page`` renames the imported frame to the canonical names before
+    writing ``raw/``, so the stored copy never carries the DAQ's own labels —
+    but the TTL records those labels.  Keying off the TTL failed on 53 of 157
+    specimens in the synced tree, all 24 AL6061T6 among them.
+    """
+
+    def _raw(self, *columns):
+        return pd.DataFrame({c: [0.0, 1.0] for c in columns})
+
+    def test_canonical_name_is_used_directly(self):
+        raw = self._raw("time", "incident", "transmitted")
+        assert R.resolve_raw_column(raw, "incident", {}) == "incident"
+
+    def test_canonical_wins_over_a_stale_mapping(self):
+        """The real AL6061T6 / A356 shape: the TTL says 'Channel A'."""
+        raw = self._raw("time", "incident", "transmitted")
+        mapping = {
+            "time": "Time", "incident": "Channel A", "transmitted": "Channel B",
+        }
+        assert R.resolve_raw_column(raw, "incident", mapping) == "incident"
+        assert R.resolve_raw_column(raw, "time", mapping) == "time"
+
+    def test_case_insensitive_match(self):
+        raw = self._raw("Time", "Incident", "Transmitted")
+        assert R.resolve_raw_column(raw, "incident", {}) == "Incident"
+
+    def test_mapping_is_the_last_resort(self):
+        """A genuinely non-canonical file still resolves through the TTL."""
+        raw = self._raw("t", "chan_a", "chan_b")
+        mapping = {"time": "t", "incident": "chan_a", "transmitted": "chan_b"}
+        assert R.resolve_raw_column(raw, "incident", mapping) == "chan_a"
+
+    def test_unresolvable_returns_none(self):
+        raw = self._raw("alpha", "beta")
+        assert R.resolve_raw_column(raw, "incident", {}) is None
+
+    def test_no_frame_returns_none(self):
+        assert R.resolve_raw_column(None, "incident", {}) is None
+
+
+class TestQuantisedTimeColumn:
+    """The raw CSV is written ``%.6f``, so its time column is quantised.
+
+    A true 1.25e-05 ms spacing lands on disk as an alternating
+    1.2e-05 / 1.3e-05 dither.  ``median`` picks whichever side holds one
+    extra sample — a -4% error decided by a single tie-break — while the
+    endpoint span averages it out.  Observed on every SHPB specimen in the
+    synced tree; this is the regression test for that estimator choice.
+    """
+
+    def _dithered(self, n=2000, true_dt=1.25e-05):
+        """A uniform grid rounded to 6 decimals, as ``save_to_csv`` writes it.
+
+        *n* is even, so ``diff`` yields an odd count and the median is a real
+        sample rather than the mean of the two dither values — matching the
+        160004-sample records on disk.  An even diff count would average the
+        bias away and hide the very defect under test.
+        """
+        exact = np.arange(n) * true_dt
+        return pd.DataFrame({"time": np.round(exact, 6)}), true_dt
+
+    def test_recovers_the_true_spacing_despite_quantisation(self):
+        raw, true_dt = self._dithered()
+        measured = R.measure_raw_dt_ms(raw, "time", None)
+        assert measured == pytest.approx(true_dt, rel=1e-4)
+
+    def test_the_median_estimator_would_have_been_wrong(self):
+        """Guards the estimator choice, not merely the value."""
+        raw, true_dt = self._dithered()
+        median = float(np.median(np.diff(raw["time"].to_numpy())))
+        assert abs(median / true_dt - 1.0) > 0.02          # the -4% bias
+        assert R.measure_raw_dt_ms(raw, "time", None) != pytest.approx(median)
+
+    def test_an_exact_grid_is_unaffected(self):
+        raw = pd.DataFrame({"time": np.arange(10) * 2.0})
+        assert R.measure_raw_dt_ms(raw, "time", None) == pytest.approx(2.0)
+
+
+class TestStoredIntervalIsTheReproductionTarget:
+    """Sub-1000x, the stored literal wins — it is what the archive used.
+
+    ``alignment_page`` builds its time axis from ``state.sampling_interval``,
+    which on the re-analysis path comes straight off
+    ``dyn:hasSamplingInterval``.  A rounded literal therefore *is* what
+    produced the stored ``processed/`` files; substituting a more accurate
+    measurement makes the output more correct and less reproducible, which
+    is a re-export decision rather than a regeneration one.
+    """
+
+    def _state(self, stored_us, measured_ms):
+        state = R.RegenState()
+        state.sampling_interval = stored_us
+        state.raw_dt_ms = measured_ms
+        return state
+
+    def test_rounding_disagreement_keeps_the_stored_literal(self):
+        """DYNML-SS316-0040: 0.013 μs stored against 1.25e-05 ms measured."""
+        state = self._state(0.013, 1.2499997e-05)
+        assert R._resolve_dt_ms(state) == pytest.approx(1.3e-05)
+
+    def test_exact_agreement_is_unremarkable(self):
+        state = self._state(0.012, 1.2e-05)
+        assert R._resolve_dt_ms(state) == pytest.approx(1.2e-05)
+
+    def test_wrong_unit_literal_is_overridden(self):
+        """A ~1000x gap is a unit artefact, not a rounding — measurement wins."""
+        state = self._state(12.5, 1.25e-05)
+        assert R._resolve_dt_ms(state) == pytest.approx(1.25e-05)
+
+    def test_below_the_unusable_ratio_the_literal_still_wins(self):
+        state = self._state(1.0, 1e-03 / 50)               # 50x
+        assert R._resolve_dt_ms(state) == pytest.approx(1e-03)
+
+
+class TestHasProcessedOutput:
+    """Backs ``--missing``: has this specimen been processed *at all*?"""
+
+    def _specimen(self, tmp_path, name="DYNML-A-0001", filename=None):
+        d = tmp_path / name
+        (d / "processed").mkdir(parents=True)
+        d.joinpath("X_SHPBTest.ttl").touch()
+        if filename:
+            (d / "processed" / filename).touch()
+        return d
+
+    def test_absent_processed_dir_is_missing(self, tmp_path):
+        (tmp_path / "DYNML-A-0001").mkdir()
+        assert not R.has_processed_output("DYNML-A-0001", tmp_path)
+
+    def test_empty_processed_dir_is_missing(self, tmp_path):
+        self._specimen(tmp_path)
+        assert not R.has_processed_output("DYNML-A-0001", tmp_path)
+
+    @pytest.mark.parametrize("filename", [
+        "X_SHPBTest_processed.csv", "X_SHPBTest_processed.parquet",
+    ])
+    def test_either_format_counts(self, tmp_path, filename):
+        self._specimen(tmp_path, filename=filename)
+        assert R.has_processed_output("DYNML-A-0001", tmp_path)
+
+    def test_a_hyphenated_test_id_still_counts(self, tmp_path):
+        """The name the writer *would* use differs; the work is still done.
+
+        16 specimens carry a hyphenated ``dyn:hasTestID``.  Matching the
+        exact write name would re-run every one of them and file the result
+        under a second name beside the original.
+        """
+        self._specimen(tmp_path, filename="DYNML_A_0001_SHPBTest_processed.csv")
+        assert R.has_processed_output("DYNML-A-0001", tmp_path)
+
+    def test_unrelated_files_do_not_count(self, tmp_path):
+        self._specimen(tmp_path, filename="notes.csv")
+        assert not R.has_processed_output("DYNML-A-0001", tmp_path)
+
+    def test_discover_missing_is_the_complement(self, tmp_path):
+        for name in ("DYNML-A-0001", "DYNML-A-0002"):
+            d = tmp_path / name
+            (d / "processed").mkdir(parents=True)
+            d.joinpath("X_SHPBTest.ttl").touch()
+        (tmp_path / "DYNML-A-0002" / "processed" / "x_processed.csv").touch()
+        assert R.discover_missing(tmp_path) == ["DYNML-A-0001"]
 
 
 class TestDiscoverSpecimens:

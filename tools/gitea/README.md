@@ -200,18 +200,29 @@ geometry (`*.k`, `*.npz`), and other regenerable artifacts — see
 `data-repo/.gitignore.template`. Test TTLs will reference processed files that
 do not exist yet; regenerate them from `raw/` + TTL.
 
-Regenerate them headlessly:
+Regenerate them headlessly. `--regenerate` takes exactly one of three
+selection modes:
 
 ```
-python -m dynamat --regenerate all              # dry run over every specimen
-python -m dynamat --regenerate all --apply      # write processed/
-python -m dynamat --regenerate DYNML-SS316-0040 # one specimen
+python -m dynamat --regenerate --missing            # only what is absent  <-- fresh clone
+python -m dynamat --regenerate --missing --apply    # write it
+python -m dynamat --regenerate --all                # dry run over every specimen
+python -m dynamat --regenerate --single-runs DYNML-SS316-0040 DYNML-SS316-0033
 ```
+
+`--missing` is the fresh-clone mode and the one you almost always want: it
+targets only specimens with no `processed/` output, so it neither re-derives
+work already on disk nor re-opens the gate on archives nobody asked to touch.
+`--all` re-runs the whole tree, which is a re-validation sweep, not a setup
+step.
 
 Dry run by default. Where a `processed/` file already exists it is **compared,
-not overwritten** — every shared column, refusing the write past a 1e-4
-relative error. Pass `--force` only when you know the *existing* file is the
-stale side (e.g. it predates a deliberate analysis change).
+not overwritten** — every shared column, normalised by the reference's peak,
+refusing the write past a 1e-4 error. The write is refused just as firmly when
+the comparison *could not run* (unreadable reference, differing row count):
+"could not compare" is not clearance to write. Pass `--force` only when you
+know the *existing* file is the stale side (e.g. it predates a deliberate
+analysis change).
 
 > **CRITICAL.** Regeneration must **apply the stored alignment shift values**
 > from each test TTL (`AlignmentParams.hasTransmittedShiftValue` /
@@ -225,11 +236,27 @@ stale side (e.g. it predates a deliberate analysis change).
 > `PulseAligner.apply_shifts(...)`, never `align(...)`, and refuses a test
 > whose TTL carries no stored shift rather than re-deriving one.
 
-> ⚠️ **`--regenerate` is not yet validated.** It runs end to end, but its
-> output has a known implausibility (`strain_1w` far outside a physical
-> range on a compression test). Treat its output as unverified until that is
-> resolved against a re-exported reference, and prefer the SHPB wizard's
-> reload-existing-test path for anything you intend to publish.
+> **Validation status.** Verified against the 35 specimens re-exported
+> 2026-07-29..31 (SS316 x24, A356 x11): **35/35 reproduce their archives**,
+> worst-column error 2.9e-05, most below 1e-08.
+>
+> The rest of the tree is **not** cleared. Those archives predate the current
+> analysis and carry two known defects, both to be settled by re-export rather
+> than by regeneration:
+>
+> - **Sampling-interval literals.** `dyn:hasSamplingInterval` is persisted at
+>   ~2 significant figures, so a true 1.25e-05 ms spacing stores as `0.013` μs
+>   and biases every *time-integrated* column (strain, displacement, absorbed
+>   energy, adiabatic temperature rise) by ~4%. Stress and strain *rate* do not
+>   integrate over `dt` and are unaffected, which is why it hides. A further
+>   21 specimens carry a pre-migration literal in the wrong unit (~1000x);
+>   `--regenerate` overrides those from the raw column automatically.
+> - **Hyphenated `dyn:hasTestID`.** 16 specimens store the id with hyphens
+>   while `export_page` writes `processed/` with underscores. Handled now, but
+>   it means their archives were never gate-compared before.
+>
+> Prefer the SHPB wizard's reload-existing-test path for anything outside the
+> validated cohort until those are re-exported.
 
 **Not to be confused with `--reprocess`**, which does the opposite: it *reads*
 `processed/` and rewrites per-series `qudt:relativeStandardUncertainty`

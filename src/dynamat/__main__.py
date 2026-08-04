@@ -329,8 +329,44 @@ def _run_reprocess(specimen_ids: list[str], *, apply: bool) -> int:
     return 1 if skipped else 0
 
 
+def _select_regenerate_targets(
+    *, all_: bool, missing: bool, single_runs: list[str] | None,
+) -> tuple[list[str], str] | None:
+    """Resolve the three selection modes to a specimen list plus a label.
+
+    Returns ``None`` when no mode was given or the selection is empty; the
+    caller reports and exits.  Exactly one mode is expected — argparse
+    enforces mutual exclusion.
+    """
+    from .mechanical.shpb.regenerate import discover_missing, discover_specimens
+
+    if single_runs:
+        return list(single_runs), "single-runs"
+    if all_:
+        found = discover_specimens()
+        if not found:
+            print("No specimens with an SHPB test TTL found.")
+            return None
+        return found, "all"
+    if missing:
+        found = discover_missing()
+        if not found:
+            print(
+                "Nothing missing — every specimen with an SHPB test TTL "
+                "already has processed/ output."
+            )
+            return None
+        return found, "missing"
+    print(
+        "--regenerate needs one of --all, --missing, or "
+        "--single-runs ID [ID ...]."
+    )
+    return None
+
+
 def _run_regenerate(
-    specimen_ids: list[str], *, apply: bool, force: bool,
+    *, all_: bool, missing: bool, single_runs: list[str] | None,
+    apply: bool, force: bool,
 ) -> int:
     """Rebuild SHPB ``processed/`` signal files from ``raw/`` + TTL headlessly.
 
@@ -338,23 +374,34 @@ def _run_regenerate(
     to refresh uncertainties, this one *writes* ``processed/`` and touches no
     triples.  Stored alignment shifts are applied; the stochastic search is
     never re-run.  Returns non-zero if any specimen was skipped.
+
+    Three selection modes, because sweeping the whole tree on every run
+    re-derives work already on disk and re-opens the gate on archives nobody
+    asked to touch: ``--all``, ``--missing`` (the fresh-clone case), and
+    ``--single-runs`` (named specimens).
     """
-    from .mechanical.shpb.regenerate import (
-        discover_specimens, regenerate_specimen,
-    )
+    from .mechanical.shpb.io import SpecimenLoader
+    from .mechanical.shpb.regenerate import regenerate_specimen
     from .ontology import OntologyManager
 
-    # `all` sweeps the tree — the fresh-clone case, where naming every
-    # specimen by hand is not a workflow.
-    if len(specimen_ids) == 1 and specimen_ids[0].lower() == "all":
-        specimen_ids = discover_specimens()
-        if not specimen_ids:
-            print("No specimens with an SHPB test TTL found.")
-            return 1
+    selection = _select_regenerate_targets(
+        all_=all_, missing=missing, single_runs=single_runs,
+    )
+    if selection is None:
+        return 1
+    specimen_ids, selector = selection
 
     mode = "APPLY" if apply else "DRY RUN"
-    print(f"SHPB processed/ regenerate [{mode}] — {len(specimen_ids)} specimen(s)\n")
+    print(
+        f"SHPB processed/ regenerate [{mode}] [--{selector}] — "
+        f"{len(specimen_ids)} specimen(s)\n"
+    )
     om = OntologyManager()
+
+    # Built once: the specimen tree is the same for every target, and
+    # re-parsing it per specimen made a sweep quadratic in tree size.
+    specimen_loader = SpecimenLoader(om)
+    specimen_loader.load_specimen_files()
 
     skipped = 0
     written = 0
@@ -362,6 +409,7 @@ def _run_regenerate(
     for specimen_id in specimen_ids:
         result = regenerate_specimen(
             specimen_id, om, apply=apply, force=force,
+            specimen_loader=specimen_loader,
         )
         if result.skipped:
             skipped += 1
@@ -485,18 +533,35 @@ Examples:
         ),
     )
     parser.add_argument(
-        '--regenerate', nargs='+', metavar='SPECIMEN',
+        '--regenerate', action='store_true',
         help=(
-            'Headlessly rebuild one or more specimens\' processed/ signal '
-            'files from raw/ plus the parameters stored on the test TTL — the '
-            'inverse of --reprocess, and what makes a fresh clone usable '
-            '(processed/ is gitignored as regenerable).  Pass "all" to sweep '
-            'every specimen with an SHPB test TTL.  Stored alignment shifts '
-            'are applied; the stochastic search is never re-run.  Dry run by '
+            'Headlessly rebuild specimens\' processed/ signal files from raw/ '
+            'plus the parameters stored on the test TTL — the inverse of '
+            '--reprocess, and what makes a fresh clone usable (processed/ is '
+            'gitignored as regenerable).  Select targets with exactly one of '
+            '--all, --missing, or --single-runs.  Stored alignment shifts are '
+            'applied; the stochastic search is never re-run.  Dry run by '
             'default; add --apply to write.  Where a processed/ file already '
             'exists every shared column is compared, not overwritten, unless '
             '--force.'
         ),
+    )
+    regen_mode = parser.add_mutually_exclusive_group()
+    regen_mode.add_argument(
+        '--all', dest='regen_all', action='store_true',
+        help='With --regenerate, target every specimen holding an SHPB test '
+             'TTL.',
+    )
+    regen_mode.add_argument(
+        '--missing', dest='regen_missing', action='store_true',
+        help='With --regenerate, target only specimens whose processed/ '
+             'output is absent — the fresh-clone case.  Leaves existing '
+             'archives untouched.',
+    )
+    regen_mode.add_argument(
+        '--single-runs', dest='regen_single', nargs='+', metavar='SPECIMEN',
+        help='With --regenerate, target the named specimens, e.g. '
+             '--single-runs DYNML-SS316-0040 DYNML-SS316-0033.',
     )
     parser.add_argument(
         '--apply', action='store_true',
@@ -506,8 +571,9 @@ Examples:
     parser.add_argument(
         '--force', action='store_true',
         help='With --regenerate, write even when the regenerated data '
-             'disagrees with an existing processed/ file — needed when that '
-             'reference predates a deliberate analysis change.',
+             'disagrees with an existing processed/ file, or when the '
+             'comparison could not run at all — needed when that reference '
+             'predates a deliberate analysis change.',
     )
 
     args = parser.parse_args()
@@ -551,7 +617,10 @@ Examples:
 
         if args.regenerate:
             return _run_regenerate(
-                args.regenerate, apply=args.apply, force=args.force,
+                all_=args.regen_all,
+                missing=args.regen_missing,
+                single_runs=args.regen_single,
+                apply=args.apply, force=args.force,
             )
 
         if args.info:

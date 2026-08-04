@@ -26,10 +26,23 @@ How it stays faithful
 - **Every other parameter comes off the TTL too**, through the one
   :class:`TestTTLLoader` the wizard uses, so a regenerated file reflects the
   analysis that was actually performed rather than current defaults.
+- **The time base is the stored ``dyn:hasSamplingInterval``**, because that
+  is what the wizard aligned with — see :func:`_resolve_dt_ms` for when the
+  raw column overrides it, and for the +4% bias the literal's rounding bakes
+  into every time-integrated column.
+- **Raw channels resolve by canonical name**, not by the TTL's
+  ``dyn:hasColumnName`` — see :func:`resolve_raw_column`.
 - **Equipment resolves through the one :func:`resolve_equipment`** the
   equipment page uses.
 - **Nothing is written unless the whole chain succeeds**, and never without
   ``apply=True``.
+
+Selection modes
+---------------
+``--regenerate`` takes exactly one of ``--all``, ``--missing`` (specimens
+with no ``processed/`` output — the fresh-clone case), or ``--single-runs
+ID [ID ...]``.  Sweeping everything on every invocation re-derives work
+already on disk and re-opens the gate on archives nobody asked to touch.
 
 Reproducibility gate
 --------------------
@@ -68,6 +81,7 @@ from rdflib.namespace import RDF
 
 from .core import PulseDetector, PulseAligner
 from .io import TestTTLLoader, build_calculator, resolve_equipment
+from .io.sampling import measure_sampling_interval
 from .io.specimen_loader import SpecimenLoader
 
 logger = logging.getLogger(__name__)
@@ -109,9 +123,21 @@ _TO_MS = {
     'SEC': 1e3, 'MilliSEC': 1.0, 'MicroSEC': 1e-3, 'NanoSEC': 1e-6,
 }
 
-# `hasSamplingInterval` and the raw time column may disagree by more than
-# rounding; past this ratio the stored value is treated as untrustworthy.
+# Past this ratio the stored `hasSamplingInterval` is not a rounding of the
+# real spacing but a different quantity — in practice a pre-migration literal
+# recorded in the wrong unit (12.5 μs where 0.0125 μs was meant, a factor of
+# 1000).  Below it, the stored value is a lossy copy of the same number and is
+# what the archive was computed from, so it wins.  See `_resolve_dt_ms`.
+_DT_UNUSABLE_RATIO = 100.0
+
+# Warn — but still prefer the stored literal — past this much disagreement.
 _DT_DISAGREEMENT_RATIO = 1.01
+
+# The canonical raw-CSV columns.  `CSVDataHandler.REQUIRED_COLUMNS` is the
+# same list: `export_page` renames the imported frame to these names before
+# writing `raw/`, so the stored copy is always canonical regardless of what
+# the DAQ called its channels.
+_CANONICAL_COLUMNS = ('time', 'incident', 'transmitted')
 
 
 @dataclass
@@ -226,6 +252,46 @@ def _num(props: Dict[str, Any], name: str, default=None):
 # Stages
 # ----------------------------------------------------------------------
 
+def resolve_raw_column(
+    raw_df: pd.DataFrame, channel: str, column_mapping: Dict[str, str],
+) -> Optional[str]:
+    """The column in ``raw_df`` holding *channel*, or ``None``.
+
+    Resolution order — **canonical name first**:
+
+    1. The canonical name itself (``time`` / ``incident`` / ``transmitted``).
+       ``export_page`` renames the imported frame to these before writing
+       ``raw/``, and ``CSVDataHandler.validate_structure`` rejects anything
+       else, so every stored raw CSV uses them.
+    2. A case-insensitive match, for hand-edited files.
+    3. ``dyn:hasColumnName`` from the TTL, as a last resort.
+
+    ``column_mapping`` records what the column was called **in the operator's
+    original DAQ export** (``Channel A``, ``Time``) — it is provenance about
+    the source file, not a key into the normalised copy.  Treating it as a
+    lookup key fails on every test imported from a DAQ that did not already
+    use the canonical names: 53 of 157 specimens in the synced tree, among
+    them all 24 AL6061T6.
+    """
+    if raw_df is None:
+        return None
+    columns = list(raw_df.columns)
+
+    if channel in columns:
+        return channel
+
+    lowered = {str(c).strip().lower(): c for c in columns}
+    if channel in lowered:
+        return lowered[channel]
+
+    mapped = (column_mapping or {}).get(channel)
+    if mapped and mapped in columns:
+        return mapped
+    if mapped and str(mapped).strip().lower() in lowered:
+        return lowered[str(mapped).strip().lower()]
+    return None
+
+
 def _detect_and_segment(state: RegenState, pulse_types) -> None:
     """Replay detection + segmentation using the TTL's stored parameters."""
     seg = state.segmentation_form_data or {}
@@ -239,9 +305,12 @@ def _detect_and_segment(state: RegenState, pulse_types) -> None:
             raise ValueError(f"no detection parameters for the {pulse} pulse")
 
         channel = _PULSE_SOURCE_CHANNEL[pulse]
-        column = state.column_mapping.get(channel)
-        if not column or column not in state.raw_df.columns:
-            raise ValueError(f"raw column for {channel!r} missing from the CSV")
+        column = resolve_raw_column(state.raw_df, channel, state.column_mapping)
+        if column is None:
+            raise ValueError(
+                f"raw column for {channel!r} missing from the CSV "
+                f"(columns: {list(state.raw_df.columns)})"
+            )
         signal = state.raw_df[column].to_numpy()
 
         pulse_points = int(_num(det, "hasPulsePoints", _DEFAULT_PULSE_POINTS))
@@ -278,18 +347,22 @@ def measure_raw_dt_ms(
 ) -> Optional[float]:
     """Sample spacing measured off the raw time column, in milliseconds.
 
-    The raw column is ground truth for the time base.  ``series_unit`` is the
-    ``dyn:hasSeriesUnit`` declared for that column; an unrecognised or absent
-    unit falls back to milliseconds, the wizard's convention.
+    Delegates to
+    :func:`~dynamat.mechanical.shpb.io.sampling.measure_sampling_interval` —
+    the one estimator the wizard also writes through, so the value persisted
+    to ``dyn:hasSamplingInterval`` and the value replayed from it cannot
+    diverge.  See that module for why it is the endpoint span rather than
+    ``median(diff(t))``.
+
+    ``series_unit`` is the ``dyn:hasSeriesUnit`` declared for that column; an
+    unrecognised or absent unit falls back to milliseconds, the wizard's
+    convention.
     """
     if raw_df is None or not time_column or time_column not in raw_df.columns:
         return None
     time = pd.to_numeric(raw_df[time_column], errors="coerce").to_numpy()
-    time = time[~np.isnan(time)]
-    if time.size < 2:
-        return None
-    step = float(np.median(np.diff(time)))
-    if not np.isfinite(step) or step <= 0:
+    step = measure_sampling_interval(time)
+    if step is None:
         return None
 
     local = _local(series_unit)
@@ -306,14 +379,34 @@ def measure_raw_dt_ms(
 def _resolve_dt_ms(state: RegenState) -> float:
     """Sample spacing for the aligned time axis, in milliseconds.
 
-    Prefers the value **measured off the raw time column** over
-    ``dyn:hasSamplingInterval``.  The stored literal has been observed to
-    disagree with the raw data it describes by ~1000x (DYNML-SS316-0040
-    records 13 MicroSEC against a 1.2e-05 ms raw spacing), and every
-    time-integrated output — strain, displacement, absorbed energy,
-    adiabatic temperature rise — scales linearly with it.  Stress and
-    strain *rate* do not, which is why such an error hides until an
-    integral is checked.
+    Prefers ``dyn:hasSamplingInterval``, with the raw time column as a
+    **guard** rather than as the primary source.
+
+    This module reproduces an archive, and the archive is what the wizard
+    computed.  On the re-analysis path the wizard reads its time base from
+    ``state.sampling_interval`` (``alignment_page`` line 366), which on a
+    reload comes straight off this literal — so the literal, rounding and
+    all, is precisely what produced the stored ``processed/`` files.
+    Substituting a more accurate value makes the output *more correct* and
+    *less reproducible*; regenerating the archive is not the place to make
+    that trade, and doing it silently would rewrite history.
+
+    The measured value still decides two cases:
+
+    - **No literal.**  Nothing else to use.
+    - **Disagreement past** :data:`_DT_UNUSABLE_RATIO`.  A ~1000x gap is not
+      a rounding of the same number but a pre-migration literal recorded in
+      the wrong unit; 21 specimens in the synced tree carry one.  Those
+      archives were written before the literal was (mis)persisted, so the
+      measurement is both the correct and the reproducing choice.
+
+    A smaller disagreement is logged and left alone.  It is real — the stored
+    literal is a 2-significant-figure copy, so a 1.25e-05 ms spacing persists
+    as 0.013 μs and biases every time-integrated column (strain,
+    displacement, absorbed energy, adiabatic temperature rise) by +4% —
+    but it is baked into the archive and correcting it is a re-export, not a
+    regeneration.  Stress and strain *rate* do not integrate over ``dt`` and
+    are unaffected, which is why the bias hides.
     """
     stored_ms = (
         float(state.sampling_interval) * 1e-3
@@ -321,28 +414,43 @@ def _resolve_dt_ms(state: RegenState) -> float:
     )
     measured_ms = state.raw_dt_ms
 
-    if measured_ms is None:
-        if stored_ms is None:
+    if stored_ms is None:
+        if measured_ms is None:
             raise ValueError(
                 "no usable time base: the raw time column is unreadable and "
                 "the TTL carries no dyn:hasSamplingInterval"
             )
+        logger.info(
+            "No dyn:hasSamplingInterval — using the raw time column "
+            "(%.6g ms)", measured_ms,
+        )
+        return measured_ms
+
+    if measured_ms is None:
         logger.warning(
-            "Raw time column unavailable — falling back to the stored "
-            "sampling interval (%.6g ms), which is unverified", stored_ms,
+            "Raw time column unmeasurable — using the stored sampling "
+            "interval (%.6g ms) unverified", stored_ms,
         )
         return stored_ms
 
-    if stored_ms:
-        ratio = max(stored_ms, measured_ms) / min(stored_ms, measured_ms)
-        if ratio > _DT_DISAGREEMENT_RATIO:
-            logger.warning(
-                "dyn:hasSamplingInterval (%.6g ms) disagrees with the raw "
-                "time column (%.6g ms) by %.4gx — using the raw column. "
-                "The stored literal is wrong for this test.",
-                stored_ms, measured_ms, ratio,
-            )
-    return measured_ms
+    ratio = max(stored_ms, measured_ms) / min(stored_ms, measured_ms)
+    if ratio > _DT_UNUSABLE_RATIO:
+        logger.warning(
+            "dyn:hasSamplingInterval (%.6g ms) disagrees with the raw time "
+            "column (%.6g ms) by %.4gx — too large to be rounding, treating "
+            "the literal as a wrong-unit artefact and using the raw column",
+            stored_ms, measured_ms, ratio,
+        )
+        return measured_ms
+    if ratio > _DT_DISAGREEMENT_RATIO:
+        logger.warning(
+            "dyn:hasSamplingInterval (%.6g ms) differs from the raw time "
+            "column (%.6g ms) by %.4gx — using the stored literal, which is "
+            "what the archive was computed from.  Time-integrated columns "
+            "carry this %.1f%% bias; fix by re-exporting, not regenerating.",
+            stored_ms, measured_ms, ratio, 100.0 * (ratio - 1.0),
+        )
+    return stored_ms
 
 
 def _align(state: RegenState) -> None:
@@ -513,6 +621,40 @@ def _max_rel_error(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.max(np.abs(a - b)) / peak)
 
 
+def gate_refusal(
+    gate: "GateReport", reference: Path, *, force: bool,
+    tolerance: float = GATE_TOLERANCE,
+) -> Optional[str]:
+    """Why the write is refused, or ``None`` to allow it.
+
+    Two distinct refusals, and collapsing them is how a stale reference
+    becomes an unnoticed overwrite:
+
+    - **Undecided.**  Unreadable reference, no shared columns, or a
+      different row count — the comparison never ran, so nothing cleared the
+      write.  "Could not compare" must not read as "compared and agreed";
+      before this check a 15000-row regeneration sailed past a 25000-row
+      archive reporting ``OK``.
+    - **Drifted.**  The comparison ran and disagreed past *tolerance*.
+
+    ``force`` overrides both, for when the reference is the stale side.
+    """
+    if force:
+        return None
+    if not gate.decided:
+        return (
+            f"gate vs {reference.name}: {gate.summary()} — the comparison "
+            f"did not run, refusing to overwrite (pass --force to write "
+            f"anyway)"
+        )
+    if gate.drifted(tolerance):
+        return (
+            f"gate vs {reference.name}: {gate.summary()} — refusing to "
+            f"overwrite (pass --force if the reference is the stale one)"
+        )
+    return None
+
+
 def compare_to_existing(frame: pd.DataFrame, existing: Path) -> GateReport:
     """Compare every shared column against an existing processed file.
 
@@ -572,6 +714,7 @@ def regenerate_specimen(
     apply: bool = False,
     specimens_dir: Optional[Path] = None,
     force: bool = False,
+    specimen_loader=None,
 ) -> RegenerateResult:
     """Regenerate one specimen's ``processed/`` files from ``raw/`` + TTL.
 
@@ -588,8 +731,15 @@ def regenerate_specimen(
         Root holding specimen folders.  Defaults to ``Config.SPECIMENS_DIR``.
     force : bool, default False
         Write even when the reproducibility gate reports a mismatch against
-        an existing file.  Needed when the reference predates a deliberate
-        analysis change.
+        an existing file, or could not run at all.  Needed when the reference
+        predates a deliberate analysis change.
+    specimen_loader : SpecimenLoader, optional
+        A pre-loaded loader to reuse.  Building one parses every specimen TTL
+        in the tree (341 files, ~7.5 s), which is invariant across specimens —
+        constructing it per call made a sweep quadratic in tree size and
+        accounted for roughly two thirds of ``--regenerate --all``'s runtime.
+        Omit it and one is built per call, which is right for a single
+        specimen.
 
     Returns
     -------
@@ -597,9 +747,7 @@ def regenerate_specimen(
     """
     result = RegenerateResult(specimen_id=specimen_id)
 
-    if specimens_dir is None:
-        from ...config import Config
-        specimens_dir = Path(Config.SPECIMENS_DIR)
+    specimens_dir = _specimens_root(specimens_dir)
     specimen_dir = Path(specimens_dir) / specimen_id
     if not specimen_dir.is_dir():
         result.skipped = "specimen folder not found"
@@ -627,12 +775,13 @@ def regenerate_specimen(
         state.specimen_uri = _specimen_uri(graph)
         state.raw_dt_ms = measure_raw_dt_ms(
             state.raw_df,
-            state.column_mapping.get('time'),
+            resolve_raw_column(state.raw_df, 'time', state.column_mapping),
             _time_series_unit(graph),
         )
 
-        specimen_loader = SpecimenLoader(ontology_manager)
-        specimen_loader.load_specimen_files()
+        if specimen_loader is None:
+            specimen_loader = SpecimenLoader(ontology_manager)
+            specimen_loader.load_specimen_files()
         if state.specimen_uri and not state.is_elastic:
             state.specimen_data = _load_specimen_data(
                 state.specimen_uri, ontology_manager
@@ -669,7 +818,13 @@ def regenerate_specimen(
     frame = pd.DataFrame(series)
     result.rows, result.columns = len(frame), len(frame.columns)
 
-    test_id = state.test_id or test_ttl.stem
+    # `export_page` writes processed/ under the hyphen-free test id
+    # (`test_id_clean = test_id.replace('-', '_')`).  Matching that is what
+    # makes the gate find its reference: 16 specimens in the synced tree
+    # carry a hyphenated dyn:hasTestID, and against the raw id every one of
+    # them silently found no reference, skipped the gate, reported OK, and
+    # would have written a duplicate under a second name.
+    test_id = (state.test_id or test_ttl.stem).replace('-', '_')
     processed_dir = specimen_dir / "processed"
     csv_path = processed_dir / f"{test_id}_processed.csv"
     parquet_path = processed_dir / f"{test_id}_processed.parquet"
@@ -679,12 +834,9 @@ def regenerate_specimen(
     )
     if reference is not None:
         result.gate = compare_to_existing(frame, reference)
-        drifted = result.gate.drifted(GATE_TOLERANCE)
-        if drifted and not force:
-            result.skipped = (
-                f"gate vs {reference.name}: {result.gate.summary()} — refusing "
-                f"to overwrite (pass --force if the reference is the stale one)"
-            )
+        refusal = gate_refusal(result.gate, reference, force=force)
+        if refusal is not None:
+            result.skipped = refusal
             return result
 
     if not apply:
@@ -714,22 +866,63 @@ def _is_elastic(graph: Graph) -> bool:
     return False
 
 
-def discover_specimens(specimens_dir: Optional[Path] = None) -> list:
-    """Every specimen folder holding an SHPB test TTL, sorted.
-
-    Backs ``--regenerate all``: a fresh clone needs the whole tree rebuilt,
-    and naming 184 specimens by hand is not a workflow.
-    """
+def _specimens_root(specimens_dir: Optional[Path] = None) -> Path:
     if specimens_dir is None:
         from ...config import Config
         specimens_dir = Path(Config.SPECIMENS_DIR)
-    specimens_dir = Path(specimens_dir)
+    return Path(specimens_dir)
+
+
+def discover_specimens(specimens_dir: Optional[Path] = None) -> list:
+    """Every specimen folder holding an SHPB test TTL, sorted.
+
+    Backs ``--regenerate --all``: a fresh clone needs the whole tree rebuilt,
+    and naming 157 specimens by hand is not a workflow.
+    """
+    specimens_dir = _specimens_root(specimens_dir)
     if not specimens_dir.is_dir():
         return []
     return sorted(
         d.name for d in specimens_dir.iterdir()
         if d.is_dir() and any(d.glob("*SHPBTest*.ttl"))
     )
+
+
+def has_processed_output(
+    specimen_id: str, specimens_dir: Optional[Path] = None,
+) -> bool:
+    """True when *specimen_id* already holds a ``processed/`` signal file.
+
+    Any ``*_processed.csv`` / ``*_processed.parquet`` counts, rather than the
+    exact name :func:`regenerate_specimen` would write.  The two differ
+    whenever ``dyn:hasTestID`` is hyphenated, and the question here is "has
+    this specimen been processed at all", not "does the name match" — the
+    stricter check would re-run 16 specimens that are already complete and
+    write them under a second name.
+    """
+    processed = _specimens_root(specimens_dir) / specimen_id / "processed"
+    if not processed.is_dir():
+        return False
+    return any(
+        f.is_file() and f.suffix in ('.csv', '.parquet')
+        and f.stem.endswith('_processed')
+        for f in processed.iterdir()
+    )
+
+
+def discover_missing(specimens_dir: Optional[Path] = None) -> list:
+    """Specimens with an SHPB test TTL but no ``processed/`` output.
+
+    Backs ``--regenerate --missing``, the fresh-clone workflow: ``processed/``
+    is gitignored as regenerable, so a new clone arrives with every TTL
+    referencing signal files that do not exist.  Re-running the whole tree to
+    fill those gaps re-derives work that is already on disk and re-opens the
+    gate on archives nobody asked to touch.
+    """
+    return [
+        s for s in discover_specimens(specimens_dir)
+        if not has_processed_output(s, specimens_dir)
+    ]
 
 
 def _load_specimen_data(specimen_uri: str, ontology_manager) -> Optional[Dict[str, Any]]:
