@@ -1,9 +1,14 @@
-"""Unit tests for dynamat.gui.widgets.analysis.shpb.state.test_ttl_loader.
+"""Unit tests for dynamat.mechanical.shpb.io.ttl_loader.
 
-``TestTTLLoader`` rebuilds an :class:`SHPBAnalysisState` from a
+``TestTTLLoader`` rebuilds an SHPB analysis state from a
 previously-exported SHPB test TTL. Tests load the golden
 ``DYNML-SS316-0040`` fixture and assert the loader populates the
 documented state fields.
+
+It is the **single** TTL→params parser: it lives in the Qt-free
+``mechanical`` layer so the wizard's re-analysis path and headless
+callers cannot drift apart. The suite pins that property directly —
+see :class:`TestLayerDecoupling`.
 
 Validates that:
 - :meth:`load` returns ``True`` for the golden fixture, ``False``
@@ -31,11 +36,23 @@ Validates that:
   URIRef → string.
 - ``_get_literal`` returns the Python value for plain literals and
   the numeric value for QuantityValue BNodes.
+- The parser stays usable without the GUI: importing it pulls in no
+  Qt, and it populates a plain non-GUI object satisfying
+  ``SHPBStateLike`` exactly as it does the wizard's state.
+- The compatibility re-export at the old GUI path still resolves to
+  the same class.
+- All three ``PulseDetectionParams`` are classified — by URI suffix,
+  and by the polarity / applied-series fallback, both of which read
+  values stored as URIs rather than bare strings.
 """
 
 from __future__ import annotations
 
+import subprocess
+import sys
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, Optional
 
 import pytest
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
@@ -44,9 +61,7 @@ from rdflib.namespace import RDF
 from dynamat.gui.widgets.analysis.shpb.state.analysis_state import (
     SHPBAnalysisState,
 )
-from dynamat.gui.widgets.analysis.shpb.state.test_ttl_loader import (
-    TestTTLLoader,
-)
+from dynamat.mechanical.shpb.io.ttl_loader import TestTTLLoader
 
 
 DYN = Namespace("https://dynamat.utep.edu/ontology#")
@@ -363,3 +378,178 @@ class TestGetLiteral:
         assert loader_no_qudt._get_literal(
             URIRef("http://x/s"), URIRef("http://x/p"),
         ) is None
+
+
+# ============================================================================
+# Layer decoupling — the property the move exists to guarantee
+# ============================================================================
+
+@dataclass
+class _HeadlessState:
+    """A non-GUI :class:`SHPBStateLike` implementation.
+
+    Mirrors ``SHPBAnalysisState``'s field defaults without importing it, so
+    a regression that reintroduces a hard dependency on the wizard's state
+    class fails here rather than at the first headless call site.
+    """
+
+    raw_df: Optional[Any] = None
+    csv_file_path: Optional[Path] = None
+    total_samples: Optional[int] = None
+    column_mapping: dict = field(default_factory=dict)
+    gauge_mapping: dict = field(default_factory=dict)
+    sampling_interval: Optional[float] = None
+    raw_file_metadata: Optional[dict] = None
+    daq_config: Optional[dict] = None
+    equipment_form_data: Optional[dict] = None
+    detection_form_data: dict = field(default_factory=dict)
+    segmentation_form_data: Optional[dict] = None
+    alignment_form_data: Optional[dict] = None
+    metrics_form_data: Optional[dict] = None
+    equilibrium_form_data: Optional[dict] = None
+    export_form_data: Optional[dict] = None
+    test_id: Optional[str] = None
+    _loaded_from_previous: bool = False
+
+
+class TestLayerDecoupling:
+    """The parser must stay usable with no GUI in the picture."""
+
+    def test_canonical_import_pulls_in_no_qt(self):
+        # Importing in a subprocess so a Qt import from an earlier test in
+        # the same session cannot mask a regression here.
+        code = (
+            "import sys; "
+            "import dynamat.mechanical.shpb.io.ttl_loader; "
+            "print([m for m in sys.modules if m.startswith('PyQt')])"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True, text=True, check=True,
+        )
+        assert result.stdout.strip().endswith("[]"), (
+            f"canonical parser import pulled in Qt: {result.stdout.strip()}"
+        )
+
+    def test_populates_a_non_gui_state(self, loader, ss316_0040_test_ttl):
+        state = _HeadlessState()
+        assert loader.load(ss316_0040_test_ttl, state) is True
+        assert state._loaded_from_previous is True
+        assert state.test_id
+        assert state.column_mapping
+
+    def test_non_gui_state_matches_wizard_state(self, loader, ss316_0040_test_ttl):
+        """Both implementations must come back with identical parsed values."""
+        headless, wizard = _HeadlessState(), SHPBAnalysisState()
+        assert loader.load(ss316_0040_test_ttl, headless) is True
+        assert loader.load(ss316_0040_test_ttl, wizard) is True
+
+        for attr in (
+            "test_id", "column_mapping", "gauge_mapping", "sampling_interval",
+            "total_samples", "equipment_form_data", "detection_form_data",
+            "segmentation_form_data", "alignment_form_data", "export_form_data",
+        ):
+            assert getattr(headless, attr) == getattr(wizard, attr), (
+                f"{attr} differs between headless and wizard state"
+            )
+
+
+class TestCompatibilityReExport:
+    """The old GUI import path is kept as a re-export."""
+
+    def test_old_path_is_the_same_class(self):
+        from dynamat.gui.widgets.analysis.shpb.state.test_ttl_loader import (
+            TestTTLLoader as ViaOldPath,
+        )
+        assert ViaOldPath is TestTTLLoader
+
+    def test_package_export_is_the_same_class(self):
+        from dynamat.mechanical.shpb.io import TestTTLLoader as ViaPackage
+        assert ViaPackage is TestTTLLoader
+
+
+# ============================================================================
+# PulseDetectionParams classification
+# ============================================================================
+
+def _detect_graph(uri_local: str, polarity: str, applied: str) -> Graph:
+    """One PulseDetectionParams node, spelled the way the exporter writes it."""
+    g = Graph()
+    node = URIRef(f"{DYN}{uri_local}")
+    g.add((node, RDF.type, DYN.PulseDetectionParams))
+    g.add((node, DYN.hasDetectionPolarity, DYN[polarity]))
+    g.add((node, DYN.appliedToSeries, DYN[applied]))
+    return g
+
+
+class TestDetectionParamsClassification:
+    """All three sets must be recovered.
+
+    Regression: the suffix match looked for `_inc_detect` while the
+    exporter writes `_incident_detect`, and the polarity fallback compared
+    against `"compressive"` while the TTL stores `dyn:CompressivePolarity`.
+    Both always failed, so only the transmitted set survived and the other
+    two silently reverted to ontology defaults on re-analysis.
+    """
+
+    def test_golden_fixture_yields_all_three(self, loaded_state):
+        assert set(loaded_state.detection_form_data) == {
+            "incident", "transmitted", "reflected",
+        }
+
+    @pytest.mark.parametrize("suffix,expected", [
+        ("_incident_detect", "incident"),
+        ("_transmitted_detect", "transmitted"),
+        ("_reflected_detect", "reflected"),
+        # Abbreviated spellings kept for TTLs predating the long form.
+        ("_inc_detect", "incident"),
+        ("_trs_detect", "transmitted"),
+        ("_ref_detect", "reflected"),
+    ])
+    def test_uri_suffix_routes(self, loader_no_qudt, suffix, expected):
+        assert loader_no_qudt._classify_detection(
+            f"https://dynamat.utep.edu/ontology#SomeTest{suffix}", {},
+        ) == expected
+
+    def test_long_suffix_is_not_shadowed_by_abbreviated(self, loader_no_qudt):
+        # `_incident_detect` must not be captured by the `_inc_detect` rule.
+        assert loader_no_qudt._classify_detection(
+            "https://dynamat.utep.edu/ontology#T_incident_detect", {},
+        ) == "incident"
+
+    @pytest.mark.parametrize("polarity,applied,expected", [
+        ("CompressivePolarity", "T_incident", "incident"),
+        ("CompressivePolarity", "T_transmitted", "transmitted"),
+        # The reflected wave is tensile and recorded on the INCIDENT bar,
+        # so polarity must be consulted before the applied series.
+        ("TensilePolarity", "T_incident", "reflected"),
+    ])
+    def test_polarity_fallback_reads_uris(
+        self, loader_no_qudt, polarity, applied, expected,
+    ):
+        props = {
+            f"{DYN}hasDetectionPolarity": str(DYN[polarity]),
+            f"{DYN}appliedToSeries": str(DYN[applied]),
+        }
+        # No recognisable suffix — force the fallback path.
+        assert loader_no_qudt._classify_detection(
+            "https://dynamat.utep.edu/ontology#T_unrecognised", props,
+        ) == expected
+
+    def test_unclassifiable_returns_none(self, loader_no_qudt):
+        assert loader_no_qudt._classify_detection(
+            "https://dynamat.utep.edu/ontology#T_mystery", {},
+        ) is None
+
+    def test_unclassifiable_node_is_skipped_not_fatal(self, loader_no_qudt):
+        state = _HeadlessState()
+        loader_no_qudt._graph = _detect_graph("T_mystery", "OddPolarity", "T_odd")
+        loader_no_qudt._load_detection_form_data(state)
+        assert state.detection_form_data == {}
+
+    def test_local_name_handles_uri_and_plain_string(self, loader_no_qudt):
+        assert loader_no_qudt._local_name(
+            "https://dynamat.utep.edu/ontology#CompressivePolarity"
+        ) == "CompressivePolarity"
+        assert loader_no_qudt._local_name("compressive") == "compressive"
+        assert loader_no_qudt._local_name(None) == ""

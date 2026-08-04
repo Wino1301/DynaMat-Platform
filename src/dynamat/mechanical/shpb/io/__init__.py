@@ -2,9 +2,15 @@
 
 Role
 ----
-Five modules wire the SHPB analysis state to and from disk:
+Six modules wire the SHPB analysis state to and from disk:
 
 - :class:`CSVDataHandler` — validate + write raw-signal DataFrames.
+- :class:`TestTTLLoader` — the **single** SHPB TTL→params parser: rebuilds
+  per-stage form data from a previously exported test TTL, for both the
+  wizard's re-analysis path and headless callers.
+- :func:`resolve_equipment` — the **single** bar / gauge / material
+  resolver, turning a test's equipment URIs into the dict
+  :func:`build_calculator` consumes.
 - :class:`SpecimenLoader` — query specimens / individuals from the
   RDF graph (delegates equipment-property reads to
   :class:`SHPBDomainQueries`).
@@ -47,18 +53,25 @@ Public API
 ----------
 - :class:`SpecimenLoader`
 - :class:`CSVDataHandler`
+- :class:`TestTTLLoader` / :class:`SHPBStateLike`
 - :func:`build_calculator`
 - :func:`build_series_graph`
+- :func:`resolve_equipment`
 """
 
 from .calculator_builder import build_calculator
 from .csv_data_handler import CSVDataHandler
+from .equipment_resolver import resolve_equipment
 from .results_graph_builder import build_series_graph
 from .specimen_loader import SpecimenLoader
+from .ttl_loader import SHPBStateLike, TestTTLLoader
 
 __all__ = [
     'SpecimenLoader',
     'CSVDataHandler',
+    'TestTTLLoader',
+    'SHPBStateLike',
     'build_calculator',
     'build_series_graph',
+    'resolve_equipment',
 ]

@@ -52,4 +52,7 @@ otherwise derived metric triplets drift. The same constraint applies to the
 wizard's reload-existing-test path.
 
 A fresh clone's TTLs reference `processed/` files that do not exist until
-regenerated; that is the trigger for the headless reprocessor enabler.
+regenerated. `dynamat --regenerate all --apply` rebuilds them headlessly,
+applying the stored shifts via `PulseAligner.apply_shifts` and never
+re-running the search — see `tools/gitea/README.md` Step 7 for the workflow
+and its current validation caveat.

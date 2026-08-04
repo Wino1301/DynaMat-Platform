@@ -1,0 +1,722 @@
+"""
+Re-load helper — populate an SHPB analysis state from an existing TTL.
+
+Role
+----
+Parses a previously-exported SHPB test TTL (one written by
+:class:`ExportPage`) and rebuilds the per-stage form-data dicts that
+the wizard pages expect, so the user can re-open and re-run an
+analysis with the same parameters. Sets ``state._loaded_from_previous``
+so each page's ``_restore_*`` hook knows to use the loaded values
+rather than re-discovering them.
+
+**This is the single TTL→params parser for SHPB.**  It lives here, in the
+Qt-free ``mechanical`` layer, rather than under ``gui/`` so that the wizard's
+re-analysis path and any headless regenerator share one implementation and
+cannot drift apart.  It never imports Qt and never instantiates the wizard's
+state class — it writes to any object satisfying :class:`SHPBStateLike`.
+
+Ontology Terms
+--------------
+- ``dyn:SHPBCompression`` — root instance; pulled apart into per-stage
+  form data
+- ``dyn:PulseDetectionParams`` / ``dyn:SegmentationParams`` /
+  ``dyn:AlignmentParams`` — sub-instance classes; one BNode each in
+  the loaded TTL.  ``dyn:SegmentationParams`` carries
+  ``dyn:hasSegmentPoints`` / ``dyn:hasSegmentThreshold`` /
+  ``dyn:hasSegmentSignTolerance``; the last is absent from TTLs
+  written before the parameter existed and reads as 0.0 there.
+- ``dyn:DAQChannelConfig`` — per-channel DAQ instance carrying
+  ``dyn:hasADCFullScale`` / ``dyn:hasADCBits`` /
+  ``dyn:hasTriggerThreshold``; linked from the test via
+  ``dyn:hasIncidentDAQConfig`` / ``dyn:hasTransmissionDAQConfig`` and
+  hydrated into ``state.daq_config`` so re-exports preserve the
+  SHACL-required clipping-detection metadata
+- ``dyn:ScienceTrustCard`` + ``dqv:QualityMeasurement`` — DQV trust
+  card extracted into ``state.metrics_form_data``
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.analysis.shpb.state.analysis_state` —
+  :class:`SHPBAnalysisState`, the wizard's concrete implementation of
+  :class:`SHPBStateLike` (imported by the *caller*, never by this module)
+- :mod:`dynamat.gui.widgets.analysis.shpb.pages.specimen_selection_page`
+  — invokes the loader when the user picks "re-analyse" on an
+  existing specimen / elastic test
+- :mod:`dynamat.mechanical.shpb.reprocess` — the uncertainty reprocessor;
+  reads ``processed/`` rather than re-deriving it from ``raw/``
+"""
+
+import logging
+from pathlib import Path
+from typing import Optional, Dict, Any, Protocol
+
+import pandas as pd
+from rdflib import Graph, Namespace, Literal, URIRef, BNode
+from rdflib.namespace import RDF
+
+logger = logging.getLogger(__name__)
+
+# Namespace string, not imported from the GUI constants module this parser
+# used to live beside.  Matches the convention in sibling `mechanical`
+# modules (`reprocess`, `sim._rdf`), which each declare it locally.
+DYN_NS = "https://dynamat.utep.edu/ontology#"
+DYN = Namespace(DYN_NS)
+QUDT = Namespace("http://qudt.org/schema/qudt/")
+UNIT = Namespace("http://qudt.org/vocab/unit/")
+DQV = Namespace("http://www.w3.org/ns/dqv#")
+OA = Namespace("http://www.w3.org/ns/oa#")
+
+# Target unit for state.sampling_interval (SHPB-native timescale)
+_SAMPLING_INTERVAL_TARGET_UNIT = str(UNIT.MicroSEC)
+
+# Properties on SHPBCompression that link to sub-instances (not equipment form data)
+_SUB_INSTANCE_PREDICATES = {
+    f"{DYN_NS}hasAlignmentParams",
+    f"{DYN_NS}hasSegmentationParams",
+    f"{DYN_NS}hasScienceTrustCard",
+    f"{DYN_NS}hasDataSeries",
+    f"{DYN_NS}hasPulseDetectionParams",
+    f"{DYN_NS}hasIncidentDAQConfig",
+    f"{DYN_NS}hasTransmissionDAQConfig",
+    f"{DYN_NS}performedOn",
+}
+
+# Series type local names → column_mapping keys
+_SERIES_TYPE_TO_KEY = {
+    "Time": "time",
+    "IncidentPulse": "incident",
+    "TransmittedPulse": "transmitted",
+}
+
+# PulseDetectionParams URI suffix → detection_form_data key.  The exporter
+# writes the long spelling (`..._SHPBTest_incident_detect`); the abbreviated
+# forms are kept for TTLs that may predate it.  Checked longest-first so a
+# suffix can never shadow another.
+_DETECT_URI_SUFFIXES = {
+    "_incident_detect": "incident",
+    "_transmitted_detect": "transmitted",
+    "_reflected_detect": "reflected",
+    "_inc_detect": "incident",
+    "_trs_detect": "transmitted",
+    "_ref_detect": "reflected",
+}
+
+
+class SHPBStateLike(Protocol):
+    """The attribute surface :class:`TestTTLLoader` writes to.
+
+    Structural (duck) typing only — nothing is instantiated or subclassed
+    from this, and no runtime check is performed.  It exists so the parser
+    can populate the wizard's :class:`SHPBAnalysisState` and a headless
+    container equally, without this Qt-free module importing the GUI layer.
+
+    Field types mirror ``SHPBAnalysisState``'s declarations; every one is
+    optional there, so a headless implementation only needs the attributes
+    to exist.
+    """
+
+    # -- raw signal + its provenance ------------------------------------
+    raw_df: Optional[pd.DataFrame]
+    csv_file_path: Optional[Path]
+    total_samples: Optional[int]
+    column_mapping: Dict[str, str]
+    gauge_mapping: Dict[str, Optional[str]]
+    sampling_interval: Optional[float]        # microseconds (μs)
+    raw_file_metadata: Optional[Dict[str, Any]]
+    daq_config: Optional[Dict[str, Dict[str, Any]]]
+
+    # -- per-stage form data --------------------------------------------
+    equipment_form_data: Optional[Dict[str, Any]]
+    detection_form_data: Dict[str, Dict[str, Any]]
+    segmentation_form_data: Optional[Dict[str, Any]]
+    alignment_form_data: Optional[Dict[str, Any]]
+    metrics_form_data: Optional[Dict[str, Any]]
+    equilibrium_form_data: Optional[Dict[str, Any]]   # legacy
+    export_form_data: Optional[Dict[str, Any]]
+
+    # -- identity + load flag -------------------------------------------
+    test_id: Optional[str]
+    _loaded_from_previous: bool
+
+
+class TestTTLLoader:
+    """Parses a test TTL file and populates :class:`SHPBStateLike` fields."""
+
+    # Opt out of pytest's collection by class-name pattern.  The `Test*`
+    # prefix is meaningful here (the class loads SHPB *Test* TTLs, not
+    # Python test classes), but pytest's default `python_classes = Test*`
+    # tried to collect it as a test class and emitted a
+    # `PytestCollectionWarning: cannot collect test class because it has
+    # an __init__ constructor` on every test run.  This is the official
+    # pytest opt-out for the situation; see
+    # https://docs.pytest.org/en/stable/example/pythoncollection.html
+    # Surfaced 2026-05-18 while writing the test_ttl_loader test pass.
+    __test__ = False
+
+    def __init__(self, qudt_manager=None):
+        """Args:
+            qudt_manager: Optional QUDTManager for ontology-driven unit
+                conversion (e.g. hasSamplingInterval → μs).  If omitted,
+                unit-sensitive extractions fall back to raw numeric values.
+        """
+        self._graph: Optional[Graph] = None
+        self._test_uri: Optional[URIRef] = None
+        self._specimen_dir: Optional[Path] = None
+        self._converter = None
+        if qudt_manager is not None:
+            from dynamat.ontology.qudt import QUDTConverter
+            self._converter = QUDTConverter(qudt_manager)
+
+    def load(self, ttl_path: Path, state: SHPBStateLike) -> bool:
+        """Load a test TTL file into analysis state.
+
+        Args:
+            ttl_path: Path to the test TTL file.
+            state: SHPBStateLike to populate.
+
+        Returns:
+            True if loading succeeded, False otherwise.
+        """
+        try:
+            self._graph = Graph()
+            self._graph.parse(str(ttl_path), format="turtle")
+            self._specimen_dir = ttl_path.parent
+
+            if not self._find_test_uri():
+                logger.error("No SHPBCompression instance found in TTL")
+                return False
+
+            self._load_test_id(state)
+            self._load_raw_data(state)
+            self._load_daq_config(state)
+            self._load_equipment_form_data(state)
+            self._load_detection_form_data(state)
+            self._load_segmentation_form_data(state)
+            self._load_alignment_form_data(state)
+            self._load_trust_card_form_data(state)
+            self._load_export_form_data(state)
+
+            state._loaded_from_previous = True
+            logger.info(f"Loaded previous test from {ttl_path}")
+            return True
+
+        except Exception as e:
+            logger.error(f"Failed to load test TTL: {e}", exc_info=True)
+            return False
+
+    # ------------------------------------------------------------------
+    # Internal extraction methods
+    # ------------------------------------------------------------------
+
+    def _find_test_uri(self) -> bool:
+        """Find the SHPBCompression instance URI in the graph."""
+        for s in self._graph.subjects(RDF.type, DYN.SHPBCompression):
+            self._test_uri = s
+            return True
+        return False
+
+    def _load_test_id(self, state: SHPBStateLike) -> None:
+        """Extract hasTestID → state.test_id."""
+        test_id = self._get_literal(self._test_uri, DYN.hasTestID)
+        if test_id is not None:
+            state.test_id = str(test_id)
+
+    def _load_raw_data(self, state: SHPBStateLike) -> None:
+        """Find raw AnalysisFile, load CSV, build column_mapping and gauge_mapping."""
+        # Find the raw AnalysisFile (file path containing "raw")
+        raw_file_uri = None
+        raw_file_path_str = None
+
+        for file_uri in self._graph.subjects(RDF.type, DYN.AnalysisFile):
+            fp = self._get_literal(file_uri, DYN.hasFilePath)
+            if fp and "raw" in str(fp).lower():
+                raw_file_uri = file_uri
+                raw_file_path_str = str(fp)
+                break
+
+        if not raw_file_path_str:
+            logger.warning("No raw AnalysisFile found in TTL")
+            return
+
+        # Resolve relative path against specimen directory
+        csv_path = self._specimen_dir / raw_file_path_str
+        if not csv_path.exists():
+            # Try normalizing path separators
+            csv_path = self._specimen_dir / raw_file_path_str.replace("\\", "/")
+        if not csv_path.exists():
+            logger.warning(f"Raw CSV not found at {csv_path}")
+            return
+
+        # Load CSV
+        try:
+            state.raw_df = pd.read_csv(csv_path)
+            state.csv_file_path = csv_path
+            state.total_samples = len(state.raw_df)
+        except Exception as e:
+            logger.warning(f"Failed to load raw CSV: {e}")
+            return
+
+        # Build column_mapping and gauge_mapping from RawSignal nodes
+        state.column_mapping = {}
+        state.gauge_mapping = {}
+
+        for signal_uri in self._graph.subjects(RDF.type, DYN.RawSignal):
+            series_type = self._get_object(signal_uri, DYN.hasSeriesType)
+            col_name = self._get_literal(signal_uri, DYN.hasColumnName)
+
+            if series_type is None or col_name is None:
+                continue
+
+            # Map series type to column_mapping key
+            type_local = str(series_type).split("#")[-1]
+            key = _SERIES_TYPE_TO_KEY.get(type_local)
+            if key:
+                state.column_mapping[key] = str(col_name)
+
+            # Extract gauge mapping
+            gauge_uri = self._get_object(signal_uri, DYN.measuredBy)
+            if gauge_uri and key and key != "time":
+                state.gauge_mapping[key] = str(gauge_uri)
+
+            # Extract sampling interval from time signal (normalize to μs)
+            if key == "time":
+                state.sampling_interval = self._read_sampling_interval_us(
+                    signal_uri
+                )
+
+        # Build raw file metadata
+        if raw_file_uri:
+            state.raw_file_metadata = self._extract_properties(raw_file_uri)
+
+    def _load_daq_config(self, state: SHPBStateLike) -> None:
+        """Extract per-channel DAQChannelConfig into state.daq_config.
+
+        Reads ``dyn:hasIncidentDAQConfig`` / ``dyn:hasTransmissionDAQConfig``
+        links from the test instance, then pulls each channel's
+        ``hasADCFullScale`` / ``hasADCBits`` / ``hasTriggerThreshold`` into
+        the dict shape ``raw_data_page._save_daq_config`` produces — so
+        the page can ``_restore_daq_config`` from the loaded state and the
+        export path writes the SHACL-required ``hasADCFullScale`` triples.
+
+        Without this, "Load Previous Test" left ``state.daq_config = None``
+        and the DAQChannelConfig instances were silently dropped on
+        re-export, tripping the "ADC full-scale range is required for
+        signal clipping detection" SHACL violation.
+        """
+        channel_links = (
+            ('incident', DYN.hasIncidentDAQConfig),
+            ('transmitted', DYN.hasTransmissionDAQConfig),
+        )
+        prop_to_key = {
+            f"{DYN_NS}hasADCFullScale": 'adc_full_scale',
+            f"{DYN_NS}hasADCBits": 'adc_bits',
+            f"{DYN_NS}hasTriggerThreshold": 'trigger_threshold',
+        }
+
+        daq: Dict[str, Dict[str, Any]] = {}
+        for channel, link_prop in channel_links:
+            cfg_uri = next(
+                self._graph.objects(self._test_uri, link_prop), None
+            )
+            if cfg_uri is None:
+                continue
+            props = self._extract_properties(cfg_uri)
+            channel_cfg: Dict[str, Any] = {}
+            for prop_uri, value in props.items():
+                key = prop_to_key.get(prop_uri)
+                if key is not None:
+                    channel_cfg[key] = value
+            if channel_cfg:
+                daq[channel] = channel_cfg
+
+        if daq:
+            state.daq_config = daq
+
+    def _load_equipment_form_data(self, state: SHPBStateLike) -> None:
+        """Extract direct properties of SHPBCompression as equipment form data.
+
+        Excludes sub-instance link predicates and rdf:type.
+        """
+        form_data = {}
+        for pred, obj in self._graph.predicate_objects(self._test_uri):
+            pred_str = str(pred)
+
+            # Skip rdf:type and sub-instance links
+            if pred == RDF.type:
+                continue
+            if pred_str in _SUB_INSTANCE_PREDICATES:
+                continue
+            # Skip hasDataSeries, hasPulseDetectionParams links
+            if pred_str.startswith(DYN_NS) and any(
+                pred_str.endswith(suffix)
+                for suffix in ("hasDataSeries", "hasPulseDetectionParams")
+            ):
+                continue
+
+            # Also skip hasTestID and the export-related fields
+            # (they go into their own form data dicts)
+            if pred_str in (
+                f"{DYN_NS}hasTestID",
+                # Retired Tukey vocabulary.  tools/migrate_drop_tukey.py
+                # strips it, but a TTL authored elsewhere or restored
+                # from a pre-migration copy can still carry it; skipping
+                # keeps the stray triple out of equipment_form_data.
+                f"{DYN_NS}hasTukeyAlpha",
+                # Legacy validity fields (kept for backward compat with old TTL files)
+                f"{DYN_NS}hasTestValidity",
+                f"{DYN_NS}hasValidityCriteria",
+                f"{DYN_NS}hasValidityNotes",
+                f"{DYN_NS}hasValidityOverrideReason",
+                f"{DYN_NS}isValidityOverridden",
+                # New DQV fields
+                f"{DYN_NS}isAssessmentOverridden",
+                f"{DYN_NS}hasOverrideReason",
+            ):
+                continue
+
+            form_data[pred_str] = self._python_value(obj)
+
+        if form_data:
+            state.equipment_form_data = form_data
+
+    def _load_detection_form_data(self, state: SHPBStateLike) -> None:
+        """Extract the 3 PulseDetectionParams into state.detection_form_data.
+
+        Classified by URI suffix, falling back to the pulse's polarity and
+        the series it was applied to.  Both routes must cope with values
+        stored as **URIs** (``dyn:CompressivePolarity``), not bare strings.
+        """
+        state.detection_form_data = {}
+
+        for det_uri in self._graph.subjects(RDF.type, DYN.PulseDetectionParams):
+            props = self._extract_properties(det_uri)
+            key = self._classify_detection(str(det_uri), props)
+            if key is None:
+                logger.warning(
+                    "Could not classify PulseDetectionParams %s — its "
+                    "parameters will fall back to defaults", det_uri,
+                )
+                continue
+            state.detection_form_data[key] = props
+
+        missing = {"incident", "transmitted", "reflected"} - set(
+            state.detection_form_data
+        )
+        # Elastic (bar-to-bar) tests legitimately carry no reflected pulse;
+        # anything else missing means parameters silently reverting.
+        if missing - {"reflected"}:
+            logger.warning(
+                "Detection parameters missing for %s — these stages will "
+                "re-derive rather than restore their saved values",
+                ", ".join(sorted(missing)),
+            )
+
+    @staticmethod
+    def _local_name(value: Any) -> str:
+        """Local name of a URI-ish value (``...#CompressivePolarity`` → the tail)."""
+        text = str(value or "")
+        return text.rsplit("#", 1)[-1].rsplit("/", 1)[-1]
+
+    @classmethod
+    def _classify_detection(
+        cls, uri_str: str, props: Dict[str, Any]
+    ) -> Optional[str]:
+        """Map one PulseDetectionParams to ``incident`` / ``transmitted`` /
+        ``reflected``, or ``None`` when it cannot be placed.
+
+        Suffix match wins.  The fallback keys on polarity *before* the applied
+        series, because the reflected pulse is recorded on the **incident**
+        bar — matching on the series name alone would file it as incident.
+        """
+        for suffix in sorted(_DETECT_URI_SUFFIXES, key=len, reverse=True):
+            if uri_str.endswith(suffix):
+                return _DETECT_URI_SUFFIXES[suffix]
+
+        polarity = cls._local_name(props.get(f"{DYN_NS}hasDetectionPolarity")).lower()
+        applied = cls._local_name(props.get(f"{DYN_NS}appliedToSeries")).lower()
+
+        if "transmitted" in applied:
+            return "transmitted"
+        if "tensile" in polarity:
+            return "reflected"
+        if "incident" in applied:
+            return "incident"
+        return None
+
+    def _load_segmentation_form_data(self, state: SHPBStateLike) -> None:
+        """Extract SegmentationParams into state.segmentation_form_data."""
+        for seg_uri in self._graph.subjects(RDF.type, DYN.SegmentationParams):
+            state.segmentation_form_data = self._extract_properties(seg_uri)
+            break  # Only one expected
+
+    def _load_alignment_form_data(self, state: SHPBStateLike) -> None:
+        """Extract AlignmentParams into state.alignment_form_data."""
+        for align_uri in self._graph.subjects(RDF.type, DYN.AlignmentParams):
+            state.alignment_form_data = self._extract_properties(align_uri)
+            break  # Only one expected
+
+    def _load_trust_card_form_data(self, state: SHPBStateLike) -> None:
+        """Extract ScienceTrustCard into state.metrics_form_data.
+
+        For backward compat, also checks for legacy EquilibriumMetrics.
+        """
+        # New DQV format
+        for tc_uri in self._graph.subjects(RDF.type, DYN.ScienceTrustCard):
+            state.metrics_form_data = self._extract_properties(tc_uri)
+            return
+        # Legacy format — load into equilibrium_form_data for old files
+        for eq_uri in self._graph.subjects(RDF.type, DYN.EquilibriumMetrics):
+            state.equilibrium_form_data = self._extract_properties(eq_uri)
+            return
+
+    def _load_export_form_data(self, state: SHPBStateLike) -> None:
+        """Extract export metadata into state.export_form_data.
+
+        Handles both new DQV fields and legacy validity fields for backward compat.
+        """
+        form_data = {}
+
+        test_type = self._get_object(self._test_uri, DYN.hasTestType)
+        if test_type:
+            form_data[f"{DYN_NS}hasTestType"] = str(test_type)
+
+        # New DQV override fields
+        override_flag = self._get_literal(self._test_uri, DYN.isAssessmentOverridden)
+        if override_flag is not None:
+            form_data[f"{DYN_NS}isAssessmentOverridden"] = bool(override_flag)
+
+        override_reason = self._get_literal(self._test_uri, DYN.hasOverrideReason)
+        if override_reason is not None:
+            form_data[f"{DYN_NS}hasOverrideReason"] = str(override_reason)
+
+        # Legacy validity fields (backward compat with old TTL files)
+        if not override_flag:
+            old_flag = self._get_literal(self._test_uri, DYN.isValidityOverridden)
+            if old_flag is not None:
+                form_data[f"{DYN_NS}isAssessmentOverridden"] = bool(old_flag)
+            old_reason = self._get_literal(self._test_uri, DYN.hasValidityOverrideReason)
+            if old_reason is not None:
+                form_data[f"{DYN_NS}hasOverrideReason"] = str(old_reason)
+
+        if form_data:
+            state.export_form_data = form_data
+
+    # ------------------------------------------------------------------
+    # RDF helpers
+    # ------------------------------------------------------------------
+
+    def _extract_properties(self, subject: URIRef) -> Dict[str, Any]:
+        """Extract all properties of a subject into a URI-keyed dict.
+
+        Skips rdf:type triples.  For QuantityValue/DQV BNodes, returns
+        measurement dicts compatible with InstanceWriter patterns.
+        Multi-valued predicates (e.g. dqv:hasQualityMeasurement) are
+        collected into lists.
+        """
+        props = {}
+        for pred, obj in self._graph.predicate_objects(subject):
+            if pred == RDF.type:
+                continue
+            key = str(pred)
+            value = self._python_value(obj)
+            if key in props:
+                # Convert to list for multi-valued predicates
+                existing = props[key]
+                if isinstance(existing, list):
+                    existing.append(value)
+                else:
+                    props[key] = [existing, value]
+            else:
+                props[key] = value
+        return props
+
+    def _read_sampling_interval_us(
+        self, signal_uri: URIRef
+    ) -> Optional[float]:
+        """Extract hasSamplingInterval and normalize to microseconds via
+        :class:`QUDTConverter`.
+
+        Supports both QuantityValue BNodes (new format) and legacy flat
+        literals (assumed to already be in ms for backward compatibility).
+        """
+        for obj in self._graph.objects(signal_uri, DYN.hasSamplingInterval):
+            if self._is_quantity_value(obj):
+                qv = self._extract_quantity_value(obj)
+                value = qv.get('value')
+                unit = qv.get('unit')
+                if value is None or not unit:
+                    continue
+                if self._converter is None:
+                    logger.warning(
+                        "TestTTLLoader has no QUDTManager; cannot normalize "
+                        "hasSamplingInterval unit — returning raw value"
+                    )
+                    return float(value)
+                try:
+                    return self._converter.convert(
+                        float(value), str(unit),
+                        _SAMPLING_INTERVAL_TARGET_UNIT,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        f"Sampling-interval unit conversion failed "
+                        f"({unit} → μs): {exc}"
+                    )
+                    return float(value)
+            if isinstance(obj, Literal):
+                # Legacy flat literal — historically stored as ms
+                if self._converter is not None:
+                    try:
+                        return self._converter.convert(
+                            float(obj.toPython()),
+                            str(UNIT.MilliSEC),
+                            _SAMPLING_INTERVAL_TARGET_UNIT,
+                        )
+                    except Exception as exc:
+                        logger.debug(
+                            f"Legacy sampling-interval ms→μs conversion "
+                            f"failed: {exc}; falling back to literal *1e3"
+                        )
+                return float(obj.toPython()) * 1e3
+        return None
+
+    def _get_literal(self, subject: URIRef, predicate: URIRef) -> Any:
+        """Get a single literal value for subject+predicate.
+
+        For QuantityValue BNodes, extracts and returns the numeric value.
+        """
+        for obj in self._graph.objects(subject, predicate):
+            if isinstance(obj, Literal):
+                return obj.toPython()
+            if self._is_quantity_value(obj):
+                qv = self._extract_quantity_value(obj)
+                return qv.get('value')
+        return None
+
+    def _get_object(self, subject: URIRef, predicate: URIRef) -> Optional[URIRef]:
+        """Get a single object (URI or Literal) for subject+predicate."""
+        for obj in self._graph.objects(subject, predicate):
+            return obj
+        return None
+
+    def _python_value(self, obj) -> Any:
+        """Convert an RDF term to a Python value.
+
+        Handles QuantityValue and DQV BNodes by returning appropriate dicts.
+        """
+        if isinstance(obj, Literal):
+            return obj.toPython()
+        if self._is_quantity_value(obj):
+            return self._extract_quantity_value(obj)
+        if self._is_quality_measurement(obj):
+            return self._extract_quality_measurement(obj)
+        if self._is_quality_annotation(obj):
+            return self._extract_quality_annotation(obj)
+        return str(obj)
+
+    def _is_quantity_value(self, node) -> bool:
+        """Check if an RDF node is a qudt:QuantityValue blank node."""
+        if not isinstance(node, BNode):
+            return False
+        return (node, RDF.type, QUDT.QuantityValue) in self._graph
+
+    def _extract_quantity_value(self, bnode: BNode) -> Dict[str, Any]:
+        """Extract measurement dict from a QuantityValue BNode.
+
+        Returns dict compatible with QuantityValueWidget.getData() format:
+        {'value': float, 'unit': str, 'quantity_kind': str}
+        """
+        result = {}
+
+        for obj in self._graph.objects(bnode, QUDT.numericValue):
+            if isinstance(obj, Literal):
+                result['value'] = float(obj.toPython())
+                break
+
+        for obj in self._graph.objects(bnode, QUDT.unit):
+            result['unit'] = str(obj)
+            result['reference_unit'] = str(obj)
+            break
+
+        for obj in self._graph.objects(bnode, QUDT.hasQuantityKind):
+            result['quantity_kind'] = str(obj)
+            break
+
+        for obj in self._graph.objects(bnode, QUDT.standardUncertainty):
+            if isinstance(obj, Literal):
+                result['uncertainty'] = float(obj.toPython())
+                break
+
+        return result
+
+    # -- DQV BNode helpers -------------------------------------------------
+
+    def _is_quality_measurement(self, node) -> bool:
+        """Check if an RDF node is a dqv:QualityMeasurement blank node."""
+        if not isinstance(node, BNode):
+            return False
+        return (node, RDF.type, DQV.QualityMeasurement) in self._graph
+
+    def _extract_quality_measurement(self, bnode: BNode) -> Dict[str, Any]:
+        """Extract dict from a dqv:QualityMeasurement BNode.
+
+        Returns dict compatible with InstanceWriter's quality_measurement pattern.
+        """
+        result: Dict[str, Any] = {'pattern': 'quality_measurement'}
+
+        for obj in self._graph.objects(bnode, DQV.isMeasurementOf):
+            result['metric'] = str(obj)
+            break
+
+        for obj in self._graph.objects(bnode, DQV.value):
+            if isinstance(obj, Literal):
+                result['value'] = float(obj.toPython())
+            break
+
+        for obj in self._graph.objects(bnode, DQV.computedOn):
+            result['computed_on'] = str(obj)
+            break
+
+        for obj in self._graph.objects(bnode, QUDT.unit):
+            result['unit'] = str(obj)
+            break
+
+        for obj in self._graph.objects(bnode, QUDT.standardUncertainty):
+            if isinstance(obj, Literal):
+                result['uncertainty'] = float(obj.toPython())
+            break
+
+        for obj in self._graph.objects(bnode, DYN.windowSpec):
+            if isinstance(obj, Literal):
+                result['window'] = str(obj)
+            break
+
+        return result
+
+    def _is_quality_annotation(self, node) -> bool:
+        """Check if an RDF node is a dqv:QualityCertificate blank node."""
+        if not isinstance(node, BNode):
+            return False
+        return (node, RDF.type, DQV.QualityCertificate) in self._graph
+
+    def _extract_quality_annotation(self, bnode: BNode) -> Dict[str, Any]:
+        """Extract dict from a dqv:QualityCertificate BNode.
+
+        Returns dict compatible with InstanceWriter's quality_annotation pattern.
+        """
+        result: Dict[str, Any] = {'pattern': 'quality_annotation'}
+
+        for obj in self._graph.objects(bnode, OA.hasTarget):
+            result['target'] = str(obj)
+            break
+
+        for obj in self._graph.objects(bnode, OA.hasBody):
+            result['body'] = str(obj)
+            break
+
+        for obj in self._graph.objects(bnode, OA.motivatedBy):
+            result['motivation'] = str(obj)
+            break
+
+        return result

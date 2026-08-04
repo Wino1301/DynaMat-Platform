@@ -200,6 +200,30 @@ geometry (`*.k`, `*.npz`), and other regenerable artifacts — see
 `data-repo/.gitignore.template`. Test TTLs will reference processed files that
 do not exist yet; regenerate them from `raw/` + TTL.
 
+Regenerate them headlessly. `--regenerate` takes exactly one of three
+selection modes:
+
+```
+python -m dynamat --regenerate --missing            # only what is absent  <-- fresh clone
+python -m dynamat --regenerate --missing --apply    # write it
+python -m dynamat --regenerate --all                # dry run over every specimen
+python -m dynamat --regenerate --single-runs DYNML-SS316-0040 DYNML-SS316-0033
+```
+
+`--missing` is the fresh-clone mode and the one you almost always want: it
+targets only specimens with no `processed/` output, so it neither re-derives
+work already on disk nor re-opens the gate on archives nobody asked to touch.
+`--all` re-runs the whole tree, which is a re-validation sweep, not a setup
+step.
+
+Dry run by default. Where a `processed/` file already exists it is **compared,
+not overwritten** — every shared column, normalised by the reference's peak,
+refusing the write past a 1e-4 error. The write is refused just as firmly when
+the comparison *could not run* (unreadable reference, differing row count):
+"could not compare" is not clearance to write. Pass `--force` only when you
+know the *existing* file is the stale side (e.g. it predates a deliberate
+analysis change).
+
 > **CRITICAL.** Regeneration must **apply the stored alignment shift values**
 > from each test TTL (`AlignmentParams.hasTransmittedShiftValue` /
 > `hasReflectedShiftValue`) and must **never re-run the alignment search**.
@@ -208,8 +232,36 @@ do not exist yet; regenerate them from `raw/` + TTL.
 > stochastic — re-running it drifts and breaks reproducibility of every derived
 > metric triplet. Full contract: `data-repo/README.md`.
 >
-> A headless reprocessor is a pending enabler; until it ships, regeneration goes
-> through the SHPB wizard's reload-existing-test path.
+> `--regenerate` honours this by construction: it calls
+> `PulseAligner.apply_shifts(...)`, never `align(...)`, and refuses a test
+> whose TTL carries no stored shift rather than re-deriving one.
+
+> **Validation status.** Verified against the 35 specimens re-exported
+> 2026-07-29..31 (SS316 x24, A356 x11): **35/35 reproduce their archives**,
+> worst-column error 2.9e-05, most below 1e-08.
+>
+> The rest of the tree is **not** cleared. Those archives predate the current
+> analysis and carry two known defects, both to be settled by re-export rather
+> than by regeneration:
+>
+> - **Sampling-interval literals.** `dyn:hasSamplingInterval` is persisted at
+>   ~2 significant figures, so a true 1.25e-05 ms spacing stores as `0.013` μs
+>   and biases every *time-integrated* column (strain, displacement, absorbed
+>   energy, adiabatic temperature rise) by ~4%. Stress and strain *rate* do not
+>   integrate over `dt` and are unaffected, which is why it hides. A further
+>   21 specimens carry a pre-migration literal in the wrong unit (~1000x);
+>   `--regenerate` overrides those from the raw column automatically.
+> - **Hyphenated `dyn:hasTestID`.** 16 specimens store the id with hyphens
+>   while `export_page` writes `processed/` with underscores. Handled now, but
+>   it means their archives were never gate-compared before.
+>
+> Prefer the SHPB wizard's reload-existing-test path for anything outside the
+> validated cohort until those are re-exported.
+
+**Not to be confused with `--reprocess`**, which does the opposite: it *reads*
+`processed/` and rewrites per-series `qudt:relativeStandardUncertainty`
+literals onto the TTL. It cannot run on a fresh clone, because its input is
+exactly what is missing.
 
 ---
 
@@ -273,5 +325,7 @@ surfaces as a conflict for a human. Details: `src/dynamat/sync/README.md`.
 - **ID reconcile / 3-role PROV** — the suggest/confirm/reconcile *specimen-ID*
   flow builds on `SyncManager` but is not implemented. (Distinct from
   *git-history* divergence reconcile, which `reconcile()` handles today.)
-- **Headless SHPB reprocessor** — `dynamat --reprocess <specimen>` and a public
-  `PulseAligner.apply_shifts(...)`.
+
+> **These two now exist** and were previously listed here as missing:
+> `dynamat --reprocess` (`mechanical/shpb/reprocess.py`) and the public
+> `PulseAligner.apply_shifts(...)`. See Step 7.

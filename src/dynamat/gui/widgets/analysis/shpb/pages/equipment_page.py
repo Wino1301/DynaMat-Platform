@@ -64,6 +64,7 @@ from ......ontology.query import extract_numeric_value, extract_uncertainty_valu
 from ......ontology.qudt import QUDTConverter  # direct unit conversions (e.g. unit:MicroSEC)
 from ......mechanical.shpb.core.pulse_characteristics import PulseCharacteristics
 from ......mechanical.shpb.io.specimen_loader import SpecimenLoader
+from ......mechanical.shpb.io.equipment_resolver import resolve_equipment
 from ......config import config
 from .....builders.customizable_form_builder import CustomizableFormBuilder
 from ..constants import DYN_NS
@@ -499,138 +500,33 @@ class EquipmentPage(BaseSHPBPage):
         self.state.equipment_form_data = self.form_builder.get_form_data(self.form_widget)
 
     def _extract_equipment_properties(self) -> bool:
-        """Extract full equipment properties from ontology.
+        """Extract full equipment properties from the ontology.
 
-        Reads URIs from equipment_form_data and queries ontology for
-        bar/gauge physical properties needed for calculations.
+        Thin wrapper over :func:`resolve_equipment` (in
+        ``mechanical.shpb.io``), which owns the bar / gauge / material
+        resolution so this page and headless callers cannot drift apart.
 
         Returns:
             True if successful, False otherwise
         """
-        if not self.specimen_loader:
-            self.logger.error("Specimen loader not available")
-            return False
-
-        data = self.state.equipment_form_data
-        if not data:
-            self.logger.error("No equipment form data available")
-            return False
-
         try:
-            equipment = {}
-
-            # Extract bar properties using URIs from form data
-            bar_uri_map = {
-                'striker_bar': data.get(f"{DYN_NS}hasStrikerBar"),
-                'incident_bar': data.get(f"{DYN_NS}hasIncidentBar"),
-                'transmission_bar': data.get(f"{DYN_NS}hasTransmissionBar"),
-            }
-
-            # Verify required bars are selected
-            required_bars = ['incident_bar', 'transmission_bar', 'striker_bar']
-            missing = [b for b in required_bars if not bar_uri_map.get(b)]
-            if missing:
-                names = ', '.join(b.replace('_', ' ').title() for b in missing)
-                self.logger.error(f"Missing required bars: {names}")
-                return False
-
-            for bar_type, uri in bar_uri_map.items():
-                if uri:
-                    bar_props = self.specimen_loader.get_multiple_properties(
-                        uri,
-                        ['hasOriginalLength', 'hasOriginalDiameter', 'hasOriginalCrossSection', 'hasMaterial']
-                    )
-
-                    equipment[bar_type] = {
-                        'uri': uri,
-                        'length': bar_props.get('hasOriginalLength'),
-                        'diameter': bar_props.get('hasOriginalDiameter'),
-                        'cross_section': bar_props.get('hasOriginalCrossSection'),
-                        'material_uri': bar_props.get('hasMaterial'),
-                    }
-
-                    # Extract bar dimensional uncertainties from QV BNodes
-                    cross_section_unc = self.specimen_loader.get_property_uncertainty(
-                        uri, 'hasOriginalCrossSection'
-                    )
-                    if cross_section_unc is not None:
-                        equipment[bar_type]['cross_section_unc'] = cross_section_unc
-
-                    length_unc = self.specimen_loader.get_property_uncertainty(
-                        uri, 'hasOriginalLength'
-                    )
-                    if length_unc is not None:
-                        equipment[bar_type]['length_unc'] = length_unc
-
-                    # Get material properties
-                    material_uri = bar_props.get('hasMaterial')
-                    if material_uri:
-                        mat_props = self.specimen_loader.get_multiple_properties(
-                            material_uri,
-                            ['hasWaveSpeed', 'hasElasticModulus', 'hasDensity',
-                             'hasSpecificHeat']
-                        )
-                        equipment[bar_type]['wave_speed'] = mat_props.get('hasWaveSpeed')
-                        equipment[bar_type]['elastic_modulus'] = mat_props.get('hasElasticModulus')
-                        equipment[bar_type]['density'] = mat_props.get('hasDensity')
-                        equipment[bar_type]['specific_heat'] = mat_props.get('hasSpecificHeat')
-
-                        # Extract material property uncertainties from QV BNodes
-                        for prop, key in [
-                            ('hasElasticModulus', 'elastic_modulus_unc'),
-                            ('hasWaveSpeed', 'wave_speed_unc'),
-                            ('hasDensity', 'density_unc'),
-                        ]:
-                            unc = self.specimen_loader.get_property_uncertainty(
-                                material_uri, prop
-                            )
-                            if unc is not None:
-                                equipment[bar_type][key] = unc
-
-            # Extract gauge properties (selected on raw data page)
-            gauge_uri_map = {
-                'incident_gauge': self.state.gauge_mapping.get('incident'),
-                'transmission_gauge': self.state.gauge_mapping.get('transmitted'),
-            }
-
-            for gauge_type, uri in gauge_uri_map.items():
-                if uri:
-                    gauge_props = self.specimen_loader.get_multiple_properties(
-                        uri,
-                        ['hasGaugeFactor', 'hasGaugeResistance',
-                         'hasCalibrationVoltage', 'hasCalibrationResistance',
-                         'hasDistanceFromSpecimen']
-                    )
-
-                    # Extract standard uncertainties from QuantityValue BNodes
-                    uncertainties = {}
-                    for prop_name, unc_key in [
-                        ('hasGaugeFactor', 'gauge_factor_unc'),
-                        ('hasGaugeResistance', 'gauge_resistance_unc'),
-                        ('hasCalibrationVoltage', 'cal_voltage_unc'),
-                        ('hasCalibrationResistance', 'cal_resistance_unc'),
-                    ]:
-                        unc = self.specimen_loader.get_property_uncertainty(uri, prop_name)
-                        if unc is not None:
-                            uncertainties[unc_key] = unc
-
-                    equipment[gauge_type] = {
-                        'uri': uri,
-                        'gauge_factor': gauge_props.get('hasGaugeFactor'),
-                        'gauge_resistance': gauge_props.get('hasGaugeResistance'),
-                        'calibration_voltage': gauge_props.get('hasCalibrationVoltage'),
-                        'calibration_resistance': gauge_props.get('hasCalibrationResistance'),
-                        'distance_from_specimen': gauge_props.get('hasDistanceFromSpecimen'),
-                        'uncertainties': uncertainties,
-                    }
-
-            self.state.equipment_properties = equipment
-            self.logger.info("Equipment properties extracted successfully")
-            return True
-
+            equipment = resolve_equipment(
+                equipment_form_data=self.state.equipment_form_data,
+                gauge_mapping=self.state.gauge_mapping,
+                specimen_loader=self.specimen_loader,
+                dyn_ns=DYN_NS,
+            )
         except Exception as e:
             self.logger.error(f"Failed to extract equipment properties: {e}")
             return False
+
+        if equipment is None:
+            return False
+
+        self.state.equipment_properties = equipment
+        self.logger.info("Equipment properties extracted successfully")
+        return True
+
 
     def _store_pulse_characteristics(self) -> None:
         """Store pulse characteristics in state for cross-page use (detection page).
