@@ -105,13 +105,22 @@ def _build_sequential(in_dim, hidden_dims, act_cls, out_dim=1,
     return nn.Sequential(*layers)
 
 
-def _register_act_hooks(sequential, stats_list, hooks_list, tag_offset=0):
+def _register_act_hooks(sequential, stats_list, hooks_list, tag_offset=0,
+                        enabled=None):
     """Register activation-stat hooks on every activation layer in a Sequential.
 
     Each forward pass appends a per-layer dict to ``stats_list`` with
     keys ``layer_idx``, ``act_mean``, ``act_std``, ``frac_saturated``.
     Hook handles are accumulated in ``hooks_list`` so the trainer can
     remove them later.  Used by the trainer's network-health logging.
+
+    ``enabled`` is an optional predicate consulted at the top of every
+    hook invocation.  Each captured stat costs a ``.item()`` — a blocking
+    GPU sync *mid-forward*, which drains the pipeline once per activation
+    layer.  The trainer only reads these stats on log epochs, so it
+    passes a predicate that is false the rest of the time; skipping the
+    capture then costs one predicate call instead of three syncs.  When
+    ``None``, every forward captures (the standalone / test default).
     """
     layer_idx = tag_offset
     for module in sequential:
@@ -120,6 +129,8 @@ def _register_act_hooks(sequential, stats_list, hooks_list, tag_offset=0):
             layer_idx += 1
 
             def hook_fn(mod, inp, out, _tag=tag):
+                if enabled is not None and not enabled():
+                    return
                 with torch.no_grad():
                     vals = out.detach()
                     # correction=0 (population std, divisor N instead
@@ -275,6 +286,10 @@ class SeparableNetwork(nn.Module):
 
         self._activation_stats: list[dict[str, float]] = []
         self._hooks: list = []
+        # Gate read by the forward hooks; see set_activation_capture.
+        # Defaults on so a network used without the trainer's per-epoch
+        # gating behaves exactly as it did before the gate existed.
+        self._capture_activations: bool = True
 
     def set_normalization(self, eps_range, edot_range, Tstar_range) -> None:
         """Store input ranges as buffers for forward-pass normalization.
@@ -482,16 +497,36 @@ class SeparableNetwork(nn.Module):
         """Register forward hooks on every activation layer.
 
         Stats are accumulated into ``self._activation_stats`` on each
-        forward pass; clear with :meth:`clear_activation_stats` and
-        retrieve with :meth:`get_activation_stats`.  Removes any
-        existing hooks first so the call is idempotent.
+        forward pass *while capture is enabled*; clear with
+        :meth:`clear_activation_stats` and retrieve with
+        :meth:`get_activation_stats`.  Removes any existing hooks first
+        so the call is idempotent.
+
+        Capture starts enabled — see :meth:`set_activation_capture` for
+        the per-epoch gate the trainer drives.
         """
         self.remove_activation_hooks()
         offset = 0
         for seq in self._sub_networks():
             offset = _register_act_hooks(
                 seq, self._activation_stats, self._hooks, tag_offset=offset,
+                enabled=lambda: self._capture_activations,
             )
+
+    def set_activation_capture(self, enabled: bool) -> None:
+        """Enable or disable activation-stat capture in the forward hooks.
+
+        Each captured layer costs three ``.item()`` calls, and every one
+        is a blocking GPU sync in the middle of the forward pass.  On a
+        network with ~30 activation layers that is ~90 pipeline drains
+        per epoch, for numbers the trainer only reads on log epochs.
+        Gating capture to those epochs removes the stalls without
+        changing a single logged value.
+
+        Disabling does not clear already-captured stats; pair with
+        :meth:`clear_activation_stats` as the trainer does.
+        """
+        self._capture_activations = bool(enabled)
 
     def get_activation_stats(self) -> list[dict[str, float]]:
         """Return a snapshot copy of the accumulated activation stats."""

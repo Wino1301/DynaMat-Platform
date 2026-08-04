@@ -82,7 +82,6 @@ is plausible but warrants a separate validation pass — it changes the
 data-layout contract and the trainer's instance-state surface.
 """
 
-import copy
 import dataclasses
 import logging
 import math
@@ -527,8 +526,13 @@ class PINNTrainer:
             is_log_epoch = (epoch % self.cfg.log_interval == 0
                             or epoch == self.cfg.max_epochs - 1)
 
-            # Clear activation stats (hooks only read on log epochs)
+            # Activation stats are read only on log epochs, and each
+            # captured layer costs three blocking GPU syncs inside the
+            # forward pass.  Capture only when the numbers will actually
+            # be logged; the rest of the time the hooks return on a
+            # predicate check.
             self.network.clear_activation_stats()
+            self.network.set_activation_capture(is_log_epoch)
 
             # --- Batched data loss (single forward pass for all tests) ---
             sigma_nn_all = self.network(
@@ -1114,6 +1118,30 @@ class PINNTrainer:
     # Checkpoints
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _clone_state(obj):
+        """Deep-copy a state-dict tree, cloning tensors and sharing scalars.
+
+        ``copy.deepcopy`` handles this correctly but spends most of its time
+        on machinery this data does not need — memo bookkeeping and
+        ``_keep_alive`` across the ~175 tensors in an optimizer state, which
+        profiled as over a million Python calls per run.  A state dict is
+        only ever nested dicts / lists / tuples of tensors and immutable
+        scalars, so walking it directly is equivalent and far cheaper.
+
+        Tensor aliasing is not preserved (``deepcopy`` would collapse two
+        references to one tensor into one copy).  Optimizer, EMA and module
+        state dicts do not share tensors between entries, and cloning
+        separately is still correct where they did.
+        """
+        if torch.is_tensor(obj):
+            return obj.detach().clone()
+        if isinstance(obj, dict):
+            return {k: PINNTrainer._clone_state(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return type(obj)(PINNTrainer._clone_state(v) for v in obj)
+        return obj  # ints / floats / str / None — immutable, safe to share
+
     # Keys whose values alias live training tensors.  A staged (deferred)
     # checkpoint must deep-copy exactly these or the snapshot would track
     # the model forward to whatever state it holds at flush time — the
@@ -1236,7 +1264,7 @@ class PINNTrainer:
         """
         payload = self._ckpt_payload(tag, epoch)
         for key in self._CKPT_LIVE_KEYS:
-            payload[key] = copy.deepcopy(payload[key])
+            payload[key] = self._clone_state(payload[key])
         self._pending_ckpts[tag] = payload
 
     def _flush_checkpoints(self) -> None:
