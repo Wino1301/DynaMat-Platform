@@ -33,6 +33,12 @@ Validates that:
   branch below 5% strain.
 - ``model_comparison`` / ``corner_probes`` pair the network against an
   analytic head and report absolute differences in MPa.
+- ``saturation_profile`` counts saturated activation samples and
+  constant (dead) units per hidden layer, skips the softplus output
+  heads, and probes the coupling network only when one exists.  These
+  tests use *real* ``SeparableNetwork`` sub-modules with hand-set
+  weights — the probe walks ``nn.Sequential`` stacks, which the affine
+  stubs are not.
 - ``resolve_run_file`` prefers the ``<run_name>_`` prefixed form.
 """
 
@@ -440,6 +446,97 @@ class TestCornerProbes:
         )
         assert [r["tstar"] for r in rows] == pytest.approx([0.0, 0.08, 0.04])
         assert all(r["rate"] == 2000.0 for r in rows)
+
+
+# ============================================================================
+# saturation_profile
+# ============================================================================
+
+def _real_network(**kwargs) -> SeparableNetwork:
+    """Real (non-stubbed) network with normalization set — the probe
+    iterates ``nn.Sequential`` stacks, so the affine stubs don't apply."""
+    net = SeparableNetwork(activation="tanh", **kwargs)
+    net.set_normalization(EPS_RANGE, RATE_RANGE, TSTAR_RANGE)
+    net.eval()
+    return net
+
+
+class TestSaturationProfile:
+
+    def test_counts_saturated_samples_and_constant_units(self):
+        # Four hand-set units on the strain branch, swept over the
+        # normalized grid x in {0.0, 0.1, ..., 1.0} (11 points):
+        #   unit 0: tanh(1000x - 500) — saturated at 10/11 points
+        #     (x = 0.5 gives tanh(0) = 0), range 2 -> step feature,
+        #     NOT constant.
+        #   unit 1: tanh(0)            — constant 0, never saturated.
+        #   unit 2: tanh(0.1x)         — healthy: small, range ~0.0997
+        #     which sits above the 0.05 constant threshold.
+        #   unit 3: tanh(1000x)        — saturated at 10/11 points
+        #     (x = 0 gives 0), range 1 -> not constant.
+        net = _real_network(branch_dims=(4,), coupling_dims=None)
+        with torch.no_grad():
+            lin = net.branch_eps[0]
+            lin.weight[:] = torch.tensor([[1000.0], [0.0], [0.1], [1000.0]])
+            lin.bias[:] = torch.tensor([-500.0, 0.0, 0.0, 0.0])
+        prof = rb.saturation_profile(
+            net, np.linspace(0.0, 0.5, 11), [500.0, 3000.0], [0.0, 0.05],
+        )
+        eps = prof["eps"]
+        assert eps["units"] == 4
+        assert len(eps["layers"]) == 1
+        assert eps["layers"][0]["units"] == 4
+        assert eps["constant_units"] == 1
+        assert eps["frac_saturated"] == pytest.approx(20.0 / 44.0)
+
+    def test_softplus_output_head_is_not_probed(self):
+        # branch_dims (4, 3) -> exactly two hidden tanh layers with
+        # 4 + 3 units; the final Linear->Softplus head must not add a
+        # third layer to the report.
+        net = _real_network(branch_dims=(4, 3), coupling_dims=None)
+        prof = rb.saturation_profile(
+            net, np.linspace(0.0, 0.5, 5), [500.0, 3000.0], [0.0, 0.05],
+        )
+        for key in ("eps", "rate", "temp"):
+            assert [lyr["units"] for lyr in prof[key]["layers"]] == [4, 3]
+            assert prof[key]["units"] == 7
+
+    def test_pure_separable_reports_no_coupling(self):
+        net = _real_network(branch_dims=(2,), coupling_dims=None)
+        prof = rb.saturation_profile(
+            net, [0.0, 0.5], [500.0, 3000.0], [0.0, 0.05],
+        )
+        assert prof["coupling"] is None
+
+    def test_coupling_network_is_probed_over_the_mesh(self):
+        net = _real_network(branch_dims=(2,), coupling_dims=(3, 2))
+        prof = rb.saturation_profile(
+            net, np.linspace(0.0, 0.5, 5), np.geomspace(500.0, 3000.0, 5),
+            np.linspace(0.0, 0.05, 5),
+        )
+        coupling = prof["coupling"]
+        assert coupling is not None
+        assert [lyr["units"] for lyr in coupling["layers"]] == [3, 2]
+        assert coupling["units"] == 5
+
+    def test_thresholds_are_echoed_back(self):
+        net = _real_network(branch_dims=(2,), coupling_dims=None)
+        prof = rb.saturation_profile(
+            net, [0.0, 0.5], [500.0, 3000.0], [0.0, 0.05],
+            saturation_tol=0.9, constant_range=0.1,
+        )
+        assert prof["saturation_tol"] == 0.9
+        assert prof["constant_range"] == 0.1
+
+    def test_empty_grid_raises(self):
+        net = _real_network(branch_dims=(2,), coupling_dims=None)
+        with pytest.raises(ValueError, match="rate_grid is empty"):
+            rb.saturation_profile(net, [0.1], [], [0.0])
+
+    def test_missing_normalization_raises(self):
+        net = SeparableNetwork(branch_dims=(2,), coupling_dims=None)
+        with pytest.raises(RuntimeError, match="set_normalization"):
+            rb.saturation_profile(net, [0.1], [500.0], [0.0])
 
 
 # ============================================================================

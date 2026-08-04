@@ -10,7 +10,7 @@ dictionaries — no Qt, no file writing, no plotting.  The wizard pages
 (Branch Decomposition, Trajectory Probes, Forward Predictions) are thin
 presenters over these results.
 
-The battery answers five questions that the SS316 campaign
+The battery answers six questions that the SS316 campaign
 (``docs/SS316_PINN_CAMPAIGN.md`` §3) established as the minimum
 description of a run's surface, given the architecture::
 
@@ -40,6 +40,14 @@ description of a run's surface, given the architecture::
    cumulative ln-gain of ``f_eps`` against ``f_temp`` along a
    trajectory, which surfaces the T\\*-leakage failure mode where the
    temperature branch carries the strain hardening.
+6. **Saturation / dead capacity** (:func:`saturation_profile`) —
+   per-layer fraction of hidden activations operating in the flat
+   ``|out| > 0.95`` regime over the data range, plus constant-unit
+   counts.  Separates "the branch could not express the feature"
+   from "the loss landscape never asked it to": a branch running
+   mostly saturated or carrying dead units says width / activation
+   is binding; healthy occupancy rules capacity out as the
+   constraint (added for the run-022 activation question).
 
 Ontology Terms
 --------------
@@ -75,6 +83,7 @@ Public API
 - :func:`rate_spread`
 - :func:`counterfactual_attribution`
 - :func:`hardening_attribution`
+- :func:`saturation_profile`
 - :func:`model_comparison`
 - :func:`corner_probes`
 - :data:`DEFAULT_STRAIN_BANDS`
@@ -92,6 +101,7 @@ from typing import Any, TypedDict
 
 import numpy as np
 import torch
+import torch.nn as nn
 
 # Private by name, intra-package by scope: each 1D branch consumes a
 # single *normalized* scalar, so reaching a branch in isolation means
@@ -129,6 +139,33 @@ _MONOTONE_TOL_MPA = 1e-3
 #: ln-gain is reported as T*-leakage.  Hardening below 5% strain is
 #: the strain branch's job; T* varies by <1% of its range there.
 _LEAKAGE_STRAIN_CUTOFF = 0.05
+
+#: |activation output| above which a hidden unit counts as saturated.
+#: Matches the trainer's ``frac_saturated`` hook convention
+#: (``core.network._register_act_hooks``) so battery and training-log
+#: numbers are comparable.  Meaningful for tanh (output in [-1, 1]);
+#: for relu/silu the magnitude test is not a saturation measure — the
+#: constant-unit count is the activation-agnostic readout.
+_SATURATION_TOL = 0.95
+
+#: Output range (max - min over the sweep) below which a hidden unit
+#: is constant — dead capacity, since a constant contributes nothing
+#: the next layer's bias couldn't.  Catches both all-points-saturated
+#: same-sign units (range ~0 at +/-1) and zero-weight units (range ~0
+#: near tanh(bias)); a sign-flipping saturated unit (range ~2) is a
+#: step feature, not dead, and is deliberately not counted.
+_CONSTANT_UNIT_RANGE = 0.05
+
+#: Per-axis point cap for the coupling saturation mesh.  The coupling
+#: network needs a 3D sweep; 24^3 = 13824 points bounds memory while
+#: sampling the box densely enough for occupancy statistics.
+_SATURATION_MESH_AXIS_POINTS = 24
+
+#: Hidden activation classes probed by :func:`saturation_profile` —
+#: the classes ``core.network._ACT_MAP`` can instantiate.  Each
+#: branch's softplus *output* head is deliberately excluded: it is a
+#: single unit whose job is positivity, not capacity.
+_HIDDEN_ACT_TYPES = (nn.Tanh, nn.ReLU, nn.SiLU)
 
 #: Checkpoint stage tag -> unprefixed filename, in training order with
 #: the two "best" selection snapshots last.  Callers resolve each
@@ -248,6 +285,35 @@ class HardeningAttribution(TypedDict):
     rows: list[HardeningRow]
     leakage: bool
     leakage_strain: float | None
+
+
+class LayerSaturation(TypedDict):
+    """Occupancy stats for one hidden activation layer."""
+
+    layer: int
+    units: int
+    frac_saturated: float
+    constant_units: int
+
+
+class SubNetworkSaturation(TypedDict):
+    """Per-layer + aggregated occupancy for one sub-network."""
+
+    layers: list[LayerSaturation]
+    units: int
+    frac_saturated: float
+    constant_units: int
+
+
+class SaturationProfile(TypedDict):
+    """Hidden-unit occupancy for the three branches + optional coupling."""
+
+    saturation_tol: float
+    constant_range: float
+    eps: SubNetworkSaturation
+    rate: SubNetworkSaturation
+    temp: SubNetworkSaturation
+    coupling: SubNetworkSaturation | None
 
 
 class ComparisonRow(TypedDict):
@@ -449,8 +515,8 @@ def _apply_out_act(network, values: np.ndarray) -> np.ndarray:
 # 1. Branch profiles
 # ======================================================================
 
-def _branch_values(network, axis: int, grid: np.ndarray) -> np.ndarray:
-    """Evaluate one 1D branch over ``grid``, holding the others inert.
+def _branch_input(network, axis: int, grid: np.ndarray) -> torch.Tensor:
+    """Normalized single-column input for one branch over ``grid``.
 
     Each branch sees only its own normalized column, so the values
     substituted on the other two axes cannot influence the result;
@@ -465,7 +531,6 @@ def _branch_values(network, axis: int, grid: np.ndarray) -> np.ndarray:
         np.zeros(n, dtype=np.float64),
     ]
     columns[axis] = np.asarray(grid, dtype=np.float64)
-    branch = (network.branch_eps, network.branch_edot, network.branch_Tstar)[axis]
     with torch.no_grad():
         x = _normalize_inputs(
             _tensor(columns[0], device),
@@ -474,8 +539,15 @@ def _branch_values(network, axis: int, grid: np.ndarray) -> np.ndarray:
             network._input_min,
             network._input_range,
         )
-        values = branch(x[..., axis:axis + 1]).squeeze(-1)
-    return _numpy(values, (n,))
+    return x[..., axis:axis + 1]
+
+
+def _branch_values(network, axis: int, grid: np.ndarray) -> np.ndarray:
+    """Evaluate one 1D branch over ``grid``, holding the others inert."""
+    branch = (network.branch_eps, network.branch_edot, network.branch_Tstar)[axis]
+    with torch.no_grad():
+        values = branch(_branch_input(network, axis, grid)).squeeze(-1)
+    return _numpy(values, (grid.size,))
 
 
 def _profile(grid: np.ndarray, values: np.ndarray) -> BranchProfile:
@@ -1108,3 +1180,199 @@ def corner_probes(
         }
         for i in range(3)
     ]
+
+
+# ======================================================================
+# 7. Saturation / dead-capacity probe
+# ======================================================================
+
+def _subsample_grid(grid: np.ndarray, max_points: int) -> np.ndarray:
+    """Evenly thin ``grid`` to at most ``max_points`` entries."""
+    if grid.size <= max_points:
+        return grid
+    indices = np.unique(
+        np.linspace(0, grid.size - 1, max_points).round().astype(int),
+    )
+    return grid[indices]
+
+
+def _hidden_activation_outputs(
+    sequential, x: torch.Tensor,
+) -> list[torch.Tensor]:
+    """Forward ``x`` through ``sequential``, capturing hidden-activation outputs.
+
+    Walks the module stack layer by layer instead of registering hooks
+    — the battery needs per-unit values, not the aggregate stats the
+    trainer's hook system accumulates.  Only classes in
+    :data:`_HIDDEN_ACT_TYPES` are captured, so each branch's softplus
+    output head is skipped.
+    """
+    outputs: list[torch.Tensor] = []
+    h = x
+    for module in sequential:
+        h = module(h)
+        if isinstance(module, _HIDDEN_ACT_TYPES):
+            outputs.append(h)
+    return outputs
+
+
+def _sub_network_saturation(
+    sequential,
+    x: torch.Tensor,
+    saturation_tol: float,
+    constant_range: float,
+) -> SubNetworkSaturation:
+    """Occupancy stats for one sub-network over the input sweep ``x``."""
+    with torch.no_grad():
+        captured = _hidden_activation_outputs(sequential, x)
+
+    layers: list[LayerSaturation] = []
+    total_units = 0
+    saturated_samples = 0
+    total_samples = 0
+    constant_units = 0
+    for idx, out in enumerate(captured):
+        values = out.detach().cpu().numpy().astype(np.float64)
+        values = values.reshape(-1, values.shape[-1])
+        units = int(values.shape[1])
+        saturated = np.abs(values) > saturation_tol
+        spans = np.max(values, axis=0) - np.min(values, axis=0)
+        constant = int(np.sum(spans < constant_range))
+        layers.append({
+            "layer": idx,
+            "units": units,
+            "frac_saturated": float(np.mean(saturated)) if values.size else 0.0,
+            "constant_units": constant,
+        })
+        total_units += units
+        saturated_samples += int(np.sum(saturated))
+        total_samples += int(values.size)
+        constant_units += constant
+
+    return {
+        "layers": layers,
+        "units": total_units,
+        "frac_saturated": (
+            saturated_samples / total_samples if total_samples else 0.0
+        ),
+        "constant_units": constant_units,
+    }
+
+
+def saturation_profile(
+    network,
+    eps_grid,
+    rate_grid,
+    tstar_grid,
+    *,
+    saturation_tol: float = _SATURATION_TOL,
+    constant_range: float = _CONSTANT_UNIT_RANGE,
+) -> SaturationProfile:
+    """Hidden-unit occupancy of every sub-network over a data sweep.
+
+    Answers "is capacity binding?" for the run-022 activation
+    question: the campaign's pathologies all moved with data and
+    curriculum while the architecture stayed fixed, and this probe is
+    the measurement that separates the two failure classes.  A branch
+    running mostly saturated — or carrying units that are constant
+    over the whole data range — has width / activation as a live
+    constraint; healthy occupancy means the observed failures are
+    loss-landscape failures, not expressiveness limits.
+
+    Two complementary readouts per layer:
+
+    - ``frac_saturated`` — fraction of (unit, point) samples with
+      ``|out| > saturation_tol``.  Same convention as the trainer's
+      activation-stat hooks, so battery numbers line up with
+      ``logs``-side health tracking.  Tanh-oriented; see
+      :data:`_SATURATION_TOL`.
+    - ``constant_units`` — units whose output range over the sweep is
+      below ``constant_range``: dead capacity regardless of
+      activation choice.  A sign-flipping saturated unit is a step
+      feature, not dead, and is not counted.
+
+    **Pass the data range, not the normalization box** — the same
+    caller convention as :func:`branch_profiles`.  Saturation over
+    the data range means the network runs in the flat regime where
+    the data lives; over the box it merely describes extrapolation.
+
+    Parameters
+    ----------
+    network : SeparableNetwork
+        Trained network with normalization set.  Sub-networks must be
+        real ``nn.Sequential`` stacks (checkpoint-loaded networks
+        are); the probe walks their layers directly.
+    eps_grid, rate_grid, tstar_grid : array_like
+        Sweep points per axis.  Each 1D branch is swept over its own
+        grid; the coupling network (when present) is swept over the
+        3D mesh of all three, thinned to
+        :data:`_SATURATION_MESH_AXIS_POINTS` points per axis.
+    saturation_tol : float, default :data:`_SATURATION_TOL`
+        ``|out|`` threshold for the saturated count.
+    constant_range : float, default :data:`_CONSTANT_UNIT_RANGE`
+        Output-range threshold for the dead-unit count.
+
+    Returns
+    -------
+    SaturationProfile
+        Per-sub-network :class:`SubNetworkSaturation` keyed ``eps`` /
+        ``rate`` / ``temp`` / ``coupling`` (``None`` when the network
+        is pure separable), plus the thresholds used.
+
+    Raises
+    ------
+    RuntimeError
+        If the network has no normalization buffers.
+    ValueError
+        If any grid is empty.
+    """
+    if getattr(network, "_input_min", None) is None:
+        raise RuntimeError(
+            "SeparableNetwork.set_normalization() must be called before "
+            "saturation_profile(); load the network from a checkpoint."
+        )
+    grids = (
+        np.asarray(eps_grid, dtype=np.float64).ravel(),
+        np.asarray(rate_grid, dtype=np.float64).ravel(),
+        np.asarray(tstar_grid, dtype=np.float64).ravel(),
+    )
+    for name, grid in zip(("eps_grid", "rate_grid", "tstar_grid"), grids):
+        if grid.size == 0:
+            raise ValueError(f"{name} is empty; saturation sweep needs >= 1 point.")
+
+    branches = (network.branch_eps, network.branch_edot, network.branch_Tstar)
+    per_branch = [
+        _sub_network_saturation(
+            branches[axis],
+            _branch_input(network, axis, grids[axis]),
+            saturation_tol,
+            constant_range,
+        )
+        for axis in range(3)
+    ]
+
+    coupling_stats: SubNetworkSaturation | None = None
+    if network.coupling is not None:
+        thin = [_subsample_grid(g, _SATURATION_MESH_AXIS_POINTS) for g in grids]
+        mesh = np.meshgrid(*thin, indexing="ij")
+        device = _device(network)
+        with torch.no_grad():
+            x = _normalize_inputs(
+                _tensor(mesh[0].ravel(), device),
+                _tensor(mesh[1].ravel(), device),
+                _tensor(mesh[2].ravel(), device),
+                network._input_min,
+                network._input_range,
+            )
+        coupling_stats = _sub_network_saturation(
+            network.coupling, x, saturation_tol, constant_range,
+        )
+
+    return {
+        "saturation_tol": float(saturation_tol),
+        "constant_range": float(constant_range),
+        "eps": per_branch[0],
+        "rate": per_branch[1],
+        "temp": per_branch[2],
+        "coupling": coupling_stats,
+    }

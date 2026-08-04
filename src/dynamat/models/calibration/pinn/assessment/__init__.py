@@ -23,8 +23,9 @@ serve the wizard's per-run diagnostic battery:
 
 - :mod:`.run_battery` — branch profiles + ratios, coupling swing,
   per-band rate monotonicity with depth in MPa, counterfactual
-  attribution of inversions, hardening attribution, and NN-vs-analytic
-  probes.  Pure functions over a loaded network.
+  attribution of inversions, hardening attribution, NN-vs-analytic
+  probes, and the hidden-unit saturation / dead-capacity profile.
+  Pure functions over a loaded network.
 - :mod:`.latch` — torch-free ``logs/epoch_metrics.csv`` reader: the
   phase-boundary loss trajectory and the ``best_data`` /
   ``best_phys`` / ``final`` latch report.
