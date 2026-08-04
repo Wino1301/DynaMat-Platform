@@ -715,7 +715,7 @@ class CalibrationTTLWriter:
         :class:`dyn:*HyperparameterConfig` subclass + ontology schema:
 
         - ``"PINN"`` → :class:`dyn:PINNHyperparameterConfig` driven by
-          ``_SCHEMA_SPECS["PINN"]`` (36 properties; 35 domain-bound +
+          ``_SCHEMA_SPECS["PINN"]`` (39 properties; 38 domain-bound +
           the ``hasSeed`` addendum).
         - ``"SimplifiedFit"`` → :class:`dyn:SimplifiedFitHyperparameterConfig`
           driven by ``_SCHEMA_SPECS["SimplifiedFit"]`` (5 properties).
@@ -1167,9 +1167,10 @@ JC_PARAM_MAP: dict[str, tuple[str, str, str]] = JOHNSON_COOK.param_map
 #
 # Two code-side tables carry what cannot live in the ontology:
 #
-#  * ``_CONVERTER_OVERRIDES`` — value coercion for the 4 fields that
+#  * ``_CONVERTER_OVERRIDES`` — value coercion for the 5 fields that
 #    aren't a direct ``getattr``-then-cast (the two tuple-valued
-#    architecture sizes + the two ends of ``sigmoid_corridor``).
+#    architecture sizes, the two ends of ``sigmoid_corridor``, and the
+#    dict-valued ``fixed_params``).
 #  * ``_XSD_DEFAULT_PY`` — natural Python type implied by each XSD
 #    range URI, used when no override applies.
 _CONVERTER_OVERRIDES: dict[str, Any] = {
@@ -1181,7 +1182,21 @@ _CONVERTER_OVERRIDES: dict[str, Any] = {
                                         else ",".join(str(x) for x in v),
     "hasSigmoidCorridorLow":  lambda v: float(v[0]),
     "hasSigmoidCorridorHigh": lambda v: float(v[1]),
+    # fixed_params dict → "A=575.0;m=1.0" (None is skipped upstream —
+    # absence means all trainable, matching the parse side's None).
+    "hasFixedParameters":     lambda v: _format_fixed_params(v),
 }
+
+
+def _format_fixed_params(v: Any) -> str:
+    """Lazy delegator to :func:`pinn.core.config.format_fixed_params`.
+
+    The import must stay function-local: ``pinn/__init__`` imports this
+    module, so a top-level import back into ``pinn.core.config`` is a
+    circular-import trap when ``ttl_writer`` loads first.
+    """
+    from dynamat.models.calibration.pinn.core.config import format_fixed_params
+    return format_fixed_params(v)
 
 _XSD_DEFAULT_PY: dict[URIRef, Any] = {
     XSD.integer: int,

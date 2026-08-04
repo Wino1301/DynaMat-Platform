@@ -705,6 +705,9 @@ class TrainingConfigPage(BaseWizardPage):
             constitutive_lr_final=_get("hasConstitutiveLearningRateFinal", 1e-4),
             constitutive_momentum=_get("hasConstitutiveMomentum", 0.0),
             constitutive_grad_clip=_get("hasConstitutiveGradientClip", 10.0),
+            fixed_params=self._parse_fixed_params_field(
+                _get_str("hasFixedParameters", ""),
+            ),
             ema_alpha=_get("hasEMAAlpha", 0.01),
             lambda_phys=_get("hasLambdaPhysics", 0.3),
             lambda_constitutive_direct=_get("hasLambdaConstitutiveDirect", 1.0),
@@ -785,6 +788,27 @@ class TrainingConfigPage(BaseWizardPage):
                 raw, e, default,
             )
         return default
+
+    @staticmethod
+    def _parse_fixed_params_field(raw: str) -> dict[str, float] | None:
+        """Parse the ``hasFixedParameters`` form string into a dict.
+
+        Delegates to :func:`~dynamat.models.calibration.pinn.core.config.parse_fixed_params`;
+        a malformed hand-typed entry falls back to ``None`` (all
+        trainable) with a warning rather than blocking training startup
+        — parameter-name validation against the active model happens at
+        trainer construction, which does surface an error dialog.
+        """
+        from dynamat.models.calibration.pinn.core.config import (
+            parse_fixed_params,
+        )
+        try:
+            return parse_fixed_params(raw)
+        except ValueError as e:
+            logger.warning(
+                "Ignoring malformed fixed-parameters field %r: %s", raw, e,
+            )
+            return None
 
     def _build_simplified_fit_config(self):
         """Build a :class:`JCFitConfig` from SimplifiedFit form data.

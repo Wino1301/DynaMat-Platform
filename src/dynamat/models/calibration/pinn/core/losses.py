@@ -253,8 +253,11 @@ def compute_bound_penalty(
     ----------
     delta : torch.Tensor
         The unbounded sigmoid-space coordinates — typically
-        :attr:`ParameterLayer.delta`, a length-5 :class:`nn.Parameter`.
-        Any shape is accepted; the penalty is summed over all elements.
+        :attr:`ParameterLayer.delta`, a length-5 :class:`nn.Parameter`
+        (the trainer passes :attr:`ParameterLayer.free_delta` so
+        parameters fixed by the user contribute no penalty).  Any shape
+        is accepted — including empty, which costs zero; the penalty is
+        summed over all elements.
     inner_low : float, default 0.10
         Lower sigmoid threshold below which the quadratic penalty
         activates.  Defaults match

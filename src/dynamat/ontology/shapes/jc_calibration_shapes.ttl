@@ -655,6 +655,14 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
     ] ;
 
     sh:property [
+        sh:path dyn:hasFixedParameters ;
+        sh:datatype xsd:string ;
+        sh:maxCount 1 ;
+        sh:name "Fixed Parameters" ;
+        sh:description "Semicolon-separated name=value pairs of constitutive parameters held fixed during training (e.g. 'A=575;m=1.0'); empty/absent = all trainable" ;
+    ] ;
+
+    sh:property [
         sh:path dyn:hasCouplingDims ;
         sh:datatype xsd:string ;
         sh:maxCount 1 ;

@@ -51,8 +51,12 @@ Related Modules
 Public API
 ----------
 - :class:`TrainingConfig`
+- :func:`parse_fixed_params`
+- :func:`format_fixed_params`
 """
 
+import math
+import re
 from dataclasses import dataclass
 
 
@@ -141,6 +145,18 @@ class TrainingConfig:
         Max gradient norm for JC parameters (delta).  Bounds the
         per-step update magnitude even under occasional outlier
         gradients.
+    fixed_params : dict[str, float] | None
+        Constitutive parameters held **fixed** at the given physical
+        value for the whole run, keyed by parameter name — model-
+        agnostic (names are validated against the active model's
+        ``param_names`` at trainer construction; values must lie inside
+        the bounds card's corridor).  Fixed entries are excluded from
+        gradient updates, the bound penalty, and the Hessian SE
+        computation (SE reported as 0 with identifiability flag
+        ``"fixed"``).  ``None`` (default) = all parameters trainable.
+        Serialized to TTL as the semicolon-separated string
+        ``"A=575.0;m=1.0"`` (see :func:`format_fixed_params` /
+        :func:`parse_fixed_params`).
     collocation_ratio : float
         On-trajectory collocation points per test, as a fraction of the
         test's *full record* length — not the loading window, though the
@@ -249,6 +265,7 @@ class TrainingConfig:
     constitutive_lr_final: float = 1e-4       # JC LR for cosine annealing in Phase 3
     constitutive_momentum: float = 0.0        # SGD momentum (0 avoids oscillation from collocation noise)
     constitutive_grad_clip: float = 10.0      # Max gradient norm for JC delta params
+    fixed_params: dict[str, float] | None = None  # {name: value} held fixed (excluded from training); None = all trainable
 
     # On-trajectory collocation — sampling within the loading window
     collocation_ratio: float = 1.0   # Points per test relative to test length
@@ -322,6 +339,31 @@ class TrainingConfig:
             raise ValueError(
                 f"temp_freeze_epochs must be >= 0; got {self.temp_freeze_epochs}"
             )
+        if self.fixed_params is not None:
+            # Names are validated against the active model's param set by
+            # ParameterLayer (the config is model-agnostic); here only the
+            # shape and finiteness are checked.
+            if not isinstance(self.fixed_params, dict):
+                raise ValueError(
+                    "fixed_params must be a dict of {name: value}; "
+                    f"got {type(self.fixed_params).__name__}"
+                )
+            for name, value in self.fixed_params.items():
+                if not isinstance(name, str) or not name.strip():
+                    raise ValueError(
+                        f"fixed_params keys must be non-empty parameter "
+                        f"names; got {name!r}"
+                    )
+                try:
+                    fv = float(value)
+                except (TypeError, ValueError):
+                    raise ValueError(
+                        f"fixed_params[{name!r}]={value!r} is not numeric"
+                    ) from None
+                if not math.isfinite(fv):
+                    raise ValueError(
+                        f"fixed_params[{name!r}]={fv} must be finite"
+                    )
         if not (0.0 <= self.collocation_early_frac <= 1.0):
             raise ValueError(
                 f"collocation_early_frac must be in [0, 1]; "
@@ -343,3 +385,73 @@ class TrainingConfig:
                 "sigmoid_corridor must satisfy 0 < low < high < 1; "
                 f"got {self.sigmoid_corridor}"
             )
+
+
+def format_fixed_params(fixed: dict[str, float] | None) -> str:
+    """Serialize a fixed-parameter dict to its TTL string form.
+
+    ``{"A": 575.0, "m": 1.0}`` → ``"A=575.0;m=1.0"``.  Values are
+    rendered with ``repr`` so the full float precision survives the
+    round-trip.  ``None`` or an empty dict serialize to the empty
+    string (the writer skips ``None`` fields entirely; an empty string
+    parses back to ``None``).
+
+    Parameters
+    ----------
+    fixed : dict[str, float] or None
+        Fixed-parameter mapping (:attr:`TrainingConfig.fixed_params`).
+
+    Returns
+    -------
+    str
+        Semicolon-separated ``name=value`` entries; ``""`` when
+        nothing is fixed.
+    """
+    if not fixed:
+        return ""
+    return ";".join(f"{name}={float(value)!r}" for name, value in fixed.items())
+
+
+def parse_fixed_params(text: str | None) -> dict[str, float] | None:
+    """Parse the TTL / form string form back into a fixed-parameter dict.
+
+    Inverse of :func:`format_fixed_params`.  Accepts ``;`` or ``,`` as
+    entry separators and tolerates whitespace, so hand-typed GUI input
+    like ``"A = 575, m = 1"`` parses.  Empty / whitespace-only input
+    and the literal ``"none"`` return ``None`` (all trainable).
+
+    Parameters
+    ----------
+    text : str or None
+        Serialized fixed-parameter string, e.g. ``"A=575.0;m=1.0"``.
+
+    Returns
+    -------
+    dict[str, float] or None
+        Parsed mapping, or ``None`` when nothing is fixed.
+
+    Raises
+    ------
+    ValueError
+        On a malformed entry (missing ``=``, empty name, or a value
+        that does not parse as a float).
+    """
+    if text is None:
+        return None
+    s = str(text).strip()
+    if not s or s.lower() == "none":
+        return None
+    fixed: dict[str, float] = {}
+    for entry in re.split(r"[;,]", s):
+        entry = entry.strip()
+        if not entry:
+            continue
+        name, sep, value = entry.partition("=")
+        name = name.strip()
+        if not sep or not name:
+            raise ValueError(
+                f"fixed-params entry {entry!r} is not of the form "
+                "'name=value'"
+            )
+        fixed[name] = float(value.strip())
+    return fixed or None

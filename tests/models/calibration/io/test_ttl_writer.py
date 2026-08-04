@@ -603,6 +603,34 @@ class TestHyperparameterConfigDispatch:
         vals = list(g.objects(bnode, DYN.hasLambdaTempFlat))
         assert len(vals) == 1 and float(vals[0]) == pytest.approx(0.3)
 
+    def test_fixed_params_emit_as_string_via_schema(self, writer):
+        """dyn:hasFixedParameters rides the ontology-driven schema —
+        the dict serializes through the _CONVERTER_OVERRIDES entry as
+        the semicolon-separated string the loader's parse side reads.
+        None (default) is skipped: absence = all trainable."""
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        cfg = TrainingConfig(fixed_params={"A": 575.0, "m": 1.0})
+        writer._write_hyperparameter_config(g, activity, cfg, method="PINN")
+        bnode = next(g.objects(activity, DYN.hasHyperparameterConfig))
+        vals = [str(v) for v in g.objects(bnode, DYN.hasFixedParameters)]
+        assert vals == ["A=575.0;m=1.0"]
+
+    def test_fixed_params_none_is_skipped(self, writer):
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        writer._write_hyperparameter_config(
+            g, activity, TrainingConfig(), method="PINN",
+        )
+        bnode = next(g.objects(activity, DYN.hasHyperparameterConfig))
+        assert list(g.objects(bnode, DYN.hasFixedParameters)) == []
+
     def test_coupling_dims_none_survives_none_skip(self, writer):
         """coupling_dims=None is an authored value (pure separable) and
         must emit the "none" sentinel — the generic None-skip for

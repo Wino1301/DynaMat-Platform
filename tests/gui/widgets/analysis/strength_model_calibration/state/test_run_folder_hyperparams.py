@@ -167,3 +167,19 @@ class TestLambdaTempFlat:
     def test_absent_keeps_default_off(self):
         cfg = _reconstruct({})
         assert cfg.lambda_temp_flat == 0.0
+
+
+class TestFixedParameters:
+    """``hasFixedParameters`` string → ``fixed_params`` dict restore."""
+
+    def test_restores_dict(self):
+        cfg = _reconstruct({"hasFixedParameters": "A=575.0;m=1.0"})
+        assert cfg.fixed_params == {"A": 575.0, "m": 1.0}
+
+    def test_absent_and_empty_keep_default_none(self):
+        assert _reconstruct({}).fixed_params is None
+        assert _reconstruct({"hasFixedParameters": ""}).fixed_params is None
+
+    def test_malformed_falls_back_to_default(self):
+        cfg = _reconstruct({"hasFixedParameters": "A:575"})
+        assert cfg.fixed_params is None

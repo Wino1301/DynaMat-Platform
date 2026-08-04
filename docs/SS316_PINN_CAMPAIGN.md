@@ -188,7 +188,9 @@ invert back) shows **fixing `m` alone clears every flag** — B<->n falls from
 0.970 to 0.697, so the apparent hardening ridge is mediated through `m` rather
 than intrinsic. Narrowing `m`'s ontology bounds does *not* clear the flag:
 correlation is scale-invariant per parameter, so only removing `m` from the free
-set would. `ParameterLayer` has no fixed-parameter mechanism today.
+set would. The `ParameterLayer` fixed-parameter mechanism
+(`TrainingConfig.fixed_params`, implemented 2026-08-04) makes that possible;
+no run has exercised it yet.
 
 ---
 
@@ -634,8 +636,10 @@ Two ZA-specific results:
   "post-knee athermal level" as JC's kneeless A ≈ 700). Predicted in the
   bounds card's comment; remedies are report-C1+C5 or pin C5 = 0 via the
   future fixed-parameter mechanism. Cosmetic for MAT_065 — every ridge
-  point yields identical stress. The C2↔C3 ridge (+1.00) is the ZA face
-  of 4.5.
+  point yields identical stress. The fixed-parameter mechanism landed
+  2026-08-04 (`fixed_params={"C5": 0.0}` in the config / `C5=0` in the
+  GUI field), so the pin-C5 remedy is now available. The C2↔C3 ridge
+  (+1.00) is the ZA face of 4.5.
 
 ### The gated-window NLLS floor (2026-08-03) — and the C discrepancy
 
@@ -862,9 +866,11 @@ provenance gap (`dyn:hasForwardCheckpoint`).
    pure-separable run's best_data is a mid-curriculum snapshot.
 3. **Curriculum migration** (4.7): structural; checkpoint choice is
    currently doing equilibrium's job.
-4. **Identifiability flags**: B/m still flagged; head-side; needs the
-   `ParameterLayer` fixed-parameter mechanism (fix `m`, clears all — the
-   conditional-analysis result stands).
+4. **Identifiability flags**: B/m still flagged; head-side. The
+   `ParameterLayer` fixed-parameter mechanism landed 2026-08-04
+   (`TrainingConfig.fixed_params` / GUI *Fixed Parameters* field,
+   model-agnostic, full round-trip); what remains is the run that uses
+   it (fix `m`, clears all — the conditional-analysis result stands).
 5. **Registration-offset residual** (4.4): among equilibrated points,
    higher rate still reads lower stress below eps ~0.08. Untouched by
    everything tried; would contaminate any future attempt to learn
@@ -889,8 +895,9 @@ a deliverable run is the **strain-registration fix** at the
 SHPB-processing level (4.4 residual; a fixed pulse-front timing error
 converting to a rate-scaled strain offset — consequence of the
 accumulate-from-t=0 convention). Remaining program: ensemble pass on
-the final configuration for seed robustness; the fixed-parameter
-mechanism (pins `m` for JC, C5 for ZA, clears the flags).
+the final configuration for seed robustness; a run with `fixed_params`
+pinning `m` for JC (C5 for ZA) to clear the flags — the mechanism
+itself landed 2026-08-04.
 
 **Parked, not blocking.**
 
@@ -898,8 +905,11 @@ mechanism (pins `m` for JC, C5 for ZA, clears the flags).
   as `ensemble/runner.py:730` already does — until then every single-seed
   `surfaces/*.csv` is generated off-manifold.
 - `_discover_tests` should dedupe on `test_uri` (run 007's duplicate).
-- `ParameterLayer` has no fixed-parameter mechanism; needed before `m` can be
-  frozen out of the free set rather than merely bounded.
+- ~~`ParameterLayer` has no fixed-parameter mechanism~~ — implemented
+  2026-08-04 (`TrainingConfig.fixed_params`, exact `torch.where`
+  substitution + δ-gradient hook, excluded from bound penalty /
+  convergence corridor / Hessian SE, full config→TTL→GUI round-trip);
+  `m` can now be frozen out of the free set.
 - ZA thermal-sign guard (the Level-1 fallback card at `edot_ref = 1` inverts it).
 - `stress_strain.py` cites Rittel (2017) next to `beta` default 0.9 in a way that
   misreads the source — citation placement, not a numerical error.

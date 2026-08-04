@@ -362,6 +362,7 @@ class PINNTrainer:
             random_init=config.random_constitutive_init,
             model=model,
             ctx=ctx,
+            fixed_params=config.fixed_params,
         ).to(self.device)
 
         # Set input normalization from data bounding box
@@ -551,8 +552,12 @@ class PINNTrainer:
             L_bound = torch.tensor(0.0, device=self.device)
             if lambdas["bound"] > 0:
                 low, high = self.cfg.sigmoid_corridor
+                # free_delta excludes fixed parameters — a value fixed
+                # near a bound must not contribute a constant penalty
+                # (the gradient hook already guarantees it cannot move).
                 L_bound = compute_bound_penalty(
-                    self.parameter_layer.delta, inner_low=low, inner_high=high,
+                    self.parameter_layer.free_delta,
+                    inner_low=low, inner_high=high,
                 )
 
             # --- Flat-temperature prior (constant from epoch 0, unramped) ---
@@ -1126,6 +1131,11 @@ class PINNTrainer:
             "anchor_edot_ref": self.network.anchor_edot_ref,
             # JC reference rate (attribute, not buffer — not in state_dict)
             "edot_ref": self.parameter_layer.edot_ref,
+            # Fixed constitutive parameters (attribute, not buffer — the
+            # mask/value buffers are non-persistent; reapplied on load
+            # via ParameterLayer.set_fixed_params).  None when nothing
+            # is fixed, so old and unfixed checkpoints look identical.
+            "fixed_params": dict(self.parameter_layer.fixed_params) or None,
             # ---- Warm-start payload (consumed by from_checkpoint) ----
             "opt_nn_state": self.opt_nn.state_dict(),
             "opt_jc_state": self.opt_jc.state_dict(),
@@ -1334,9 +1344,15 @@ class PINNTrainer:
         # Sigmoid health: all params must be inside the configured
         # corridor.  Same band the soft-wall penalty uses — see
         # ``TrainingConfig.sigmoid_corridor`` for the unified design.
+        # Fixed parameters are exempt: their position was authored by
+        # the user, not drifted to a bound, so a value pinned near a
+        # bound must not refuse convergence forever.
         sig = self.parameter_layer.get_sigmoid_values()
         low, high = self.cfg.sigmoid_corridor
+        fixed_names = self.parameter_layer.fixed_params
         for name, val in sig.items():
+            if name in fixed_names:
+                continue
             if val < low or val > high:
                 return False
 

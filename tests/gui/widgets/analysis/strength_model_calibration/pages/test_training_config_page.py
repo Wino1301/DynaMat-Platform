@@ -739,6 +739,27 @@ class TestBuildPinnTrainingConfig:
         assert cfg.anchor_branches is False
         assert cfg.temp_freeze_epochs == 0
 
+    def test_fixed_params_are_threaded(self, page, fresh_state):
+        """``hasFixedParameters`` string parses into the config dict."""
+        _seed_method_combo(page, METHOD_PINN)
+        fresh_state.pinn_form_data = {
+            f"{DYN_NS}hasFixedParameters": "A=575; m = 1.0",
+        }
+        cfg = page._build_pinn_training_config()
+        assert cfg.fixed_params == {"A": 575.0, "m": 1.0}
+
+    def test_fixed_params_default_and_malformed_fall_back(
+        self, page, fresh_state,
+    ):
+        """Absent → None (all trainable); malformed → None with warning."""
+        _seed_method_combo(page, METHOD_PINN)
+        fresh_state.pinn_form_data = {}
+        assert page._build_pinn_training_config().fixed_params is None
+        fresh_state.pinn_form_data = {
+            f"{DYN_NS}hasFixedParameters": "A:575",
+        }
+        assert page._build_pinn_training_config().fixed_params is None
+
     def test_tuple_csv_parser_falls_back_on_bad_input(
         self, page, fresh_state,
     ):

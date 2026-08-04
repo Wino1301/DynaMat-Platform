@@ -110,6 +110,18 @@ class ParameterLayer(nn.Module):
         ``None`` a ``ModelContext(edot_ref=edot_ref)`` is built (the
         Johnson-Cook path).  Zerilli-Armstrong callers pass a ``ctx``
         carrying ``T_room`` / ``T_melt`` / ``mu_coeffs``.
+    fixed_params : dict[str, float] or None, default None
+        Parameters held **fixed** at the given physical θ value for the
+        lifetime of the layer — model-agnostic (keys validated against
+        ``model.param_names``).  Fixed entries are exact at the layer's
+        float32 storage precision: the forward pass substitutes the
+        stored value via ``torch.where`` (bypassing the sigmoid
+        mapping's rounding, so the value is bit-stable across every
+        epoch) and a gradient hook zeroes their δ components, so no
+        consumer — stress losses, bound penalty, or anything else
+        differentiating ``delta`` — can move them.  Values must lie inside the corresponding ``bounds``
+        entry.  Takes precedence over ``init_params`` / ``random_init``
+        for the fixed subset.  See :meth:`set_fixed_params`.
 
     Attributes
     ----------
@@ -132,13 +144,29 @@ class ParameterLayer(nn.Module):
         Three init modes (see ``init_params`` / ``random_init``
         parameters above): midpoint (default), warm-start, or random
         within bounds.
+    fixed_mask : torch.Tensor
+        Length-``len(param_names)`` boolean buffer (non-persistent —
+        NOT part of ``state_dict``); True where the parameter is fixed.
+        Checkpoint round-trips carry the fixed set as the plain-dict
+        :attr:`fixed_params` payload attribute instead (mirrors the
+        ``edot_ref`` attribute convention), reapplied via
+        :meth:`set_fixed_params` after ``load_state_dict``.
+    fixed_theta : torch.Tensor
+        Length-``len(param_names)`` float buffer (non-persistent)
+        holding the exact fixed θ values (0 where free).
+    fixed_params : dict[str, float]
+        The fixed-parameter mapping as provided (empty dict = all
+        trainable).  Serialized into the checkpoint payload by the
+        trainer.
 
     Raises
     ------
     ValueError
         If both ``init_params`` and ``random_init`` are provided,
-        or if any ``init_params`` value is outside the corresponding
-        ``bounds`` entry.
+        if any ``init_params`` value is outside the corresponding
+        ``bounds`` entry, or if ``fixed_params`` carries an unknown
+        name / non-finite value / out-of-bounds value (see
+        :meth:`set_fixed_params`).
 
     Notes
     -----
@@ -174,6 +202,7 @@ class ParameterLayer(nn.Module):
         random_init: bool = False,
         model: ConstitutiveModel = JOHNSON_COOK,
         ctx: ModelContext | None = None,
+        fixed_params: dict[str, float] | None = None,
     ) -> None:
         super().__init__()
         if init_params is not None and random_init:
@@ -202,6 +231,113 @@ class ParameterLayer(nn.Module):
         self.delta = nn.Parameter(
             self._init_delta(self.param_names, bounds, init_params, random_init)
         )
+
+        # Fixed-parameter machinery.  The buffers are non-persistent —
+        # checkpoints carry the fixed set as the plain ``fixed_params``
+        # dict in the trainer payload (edot_ref convention) so old
+        # checkpoints reload unchanged and load_state_dict never sees
+        # the buffers.  The gradient hook is registered once and reads
+        # the current mask at call time; load_state_dict / .to(device)
+        # both preserve the Parameter object, so the hook survives.
+        n = len(self.param_names)
+        self.register_buffer(
+            "fixed_mask", torch.zeros(n, dtype=torch.bool), persistent=False,
+        )
+        self.register_buffer(
+            "fixed_theta", torch.zeros(n, dtype=torch.float32), persistent=False,
+        )
+        self.fixed_params: dict[str, float] = {}
+        self._has_fixed = False
+        self.delta.register_hook(self._mask_fixed_grad)
+        if fixed_params:
+            self.set_fixed_params(fixed_params)
+
+    def set_fixed_params(self, fixed_params: dict[str, float] | None) -> None:
+        """Fix (or re-fix) a subset of parameters at exact θ values.
+
+        Rewrites the fixed mask/value buffers from ``fixed_params`` and
+        pins each fixed entry's δ at the matching sigmoid position, so
+        :meth:`get_raw` / :meth:`get_sigmoid_values` report where the
+        fixed value sits in its corridor.  Passing ``None`` or an empty
+        dict clears every fixed entry (the δ values keep their last
+        state and resume training).
+
+        Called by the constructor when ``fixed_params`` is provided,
+        and by :func:`~dynamat.models.calibration.pinn.forward.checkpoint.load_constitutive_model`
+        *after* ``load_state_dict`` — construction there uses dummy
+        bounds, so validation must run against the restored ones.
+
+        Parameters
+        ----------
+        fixed_params : dict[str, float] or None
+            Mapping parameter name → fixed physical θ value.  Names
+            must belong to ``model.param_names``; values must be finite
+            and inside the layer's ``[theta_min, theta_max]`` corridor.
+
+        Raises
+        ------
+        ValueError
+            On an unknown parameter name, a non-finite value, or a
+            value outside the layer's bounds.
+        """
+        fixed = {k: float(v) for k, v in (fixed_params or {}).items()}
+        n = len(self.param_names)
+        mask = torch.zeros(n, dtype=torch.bool)
+        vals = torch.zeros(n, dtype=torch.float32)
+        for name, value in fixed.items():
+            if name not in self.param_names:
+                raise ValueError(
+                    f"fixed_params key {name!r} is not a parameter of the "
+                    f"active model; expected one of {self.param_names}"
+                )
+            if not math.isfinite(value):
+                raise ValueError(
+                    f"fixed_params[{name!r}]={value} must be finite"
+                )
+            i = self.param_names.index(name)
+            lo, hi = float(self.theta_min[i]), float(self.theta_max[i])
+            if not (lo <= value <= hi):
+                raise ValueError(
+                    f"fixed_params[{name!r}]={value} outside bounds "
+                    f"[{lo}, {hi}]"
+                )
+            mask[i] = True
+            vals[i] = value
+            # Pin δ at the fixed value's sigmoid position — diagnostics
+            # (corridor plots, health CSVs) then show the true location
+            # even though the forward pass reads fixed_theta exactly.
+            sig = (value - lo) / (hi - lo) if hi > lo else 0.5
+            sig = max(min(sig, 1.0 - 1e-7), 1e-7)
+            with torch.no_grad():
+                self.delta[i] = math.log(sig / (1.0 - sig))
+        self.fixed_mask.copy_(mask.to(self.fixed_mask.device))
+        self.fixed_theta.copy_(vals.to(self.fixed_theta.device))
+        self.fixed_params = fixed
+        self._has_fixed = bool(fixed)
+
+    def _mask_fixed_grad(self, grad: torch.Tensor) -> torch.Tensor:
+        """Gradient hook on ``delta``: zero the fixed components.
+
+        Guarantees fixed parameters never move regardless of which loss
+        differentiates ``delta`` (stress path, bound penalty, or any
+        future consumer).  No-op while nothing is fixed.
+        """
+        if self._has_fixed:
+            return grad.masked_fill(self.fixed_mask, 0.0)
+        return grad
+
+    @property
+    def free_delta(self) -> torch.Tensor:
+        """View of ``delta`` restricted to trainable (non-fixed) entries.
+
+        Gradient flows back to the free components only.  Consumers
+        that penalize δ directly (the trainer's bound penalty) use this
+        so a parameter fixed near a bound does not contribute a
+        constant penalty offset.
+        """
+        if self._has_fixed:
+            return self.delta[~self.fixed_mask]
+        return self.delta
 
     @staticmethod
     def _init_delta(
@@ -265,8 +401,13 @@ class ParameterLayer(nn.Module):
         return torch.zeros(n)
 
     def _bounded_params(self) -> torch.Tensor:
-        """Map δ → θ via sigmoid."""
-        return self.theta_min + (self.theta_max - self.theta_min) * torch.sigmoid(self.delta)
+        """Map δ → θ via sigmoid; substitute exact values for fixed entries."""
+        theta = self.theta_min + (self.theta_max - self.theta_min) * torch.sigmoid(self.delta)
+        if self._has_fixed:
+            # torch.where blocks the gradient to δ on fixed entries and
+            # returns the stored value exactly (no sigmoid rounding).
+            theta = torch.where(self.fixed_mask, self.fixed_theta, theta)
+        return theta
 
     def forward(self, eps: torch.Tensor, edot: torch.Tensor,
                 Tstar: torch.Tensor) -> torch.Tensor:

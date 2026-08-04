@@ -137,6 +137,14 @@ This has three useful properties:
 
 This sigmoid mapping is also what makes **the "sigmoid corridor" `(0.10, 0.90)`** meaningful — it's the band of `σ(δ)` values inside which we trust the fit (parameters not pinned to a wall). Outside that band the bound penalty engages; the convergence check refuses to declare success.
 
+#### Fixed parameters (`fixed_params`, opt-in)
+
+Any subset of the constitutive parameters can be **held fixed** at a user-chosen value for the whole run — model-agnostic (names are validated against the active model's parameter set, JC's `A/B/n/C/m` or ZA's `C1..C6/m`; values against the bounds card's corridor). In the GUI it's the semicolon-separated *Fixed Parameters* field on the Constitutive Optimizer group (`A=575; m=1.0`); programmatically it's `TrainingConfig.fixed_params = {"A": 575.0}`.
+
+The mechanism is exact, not a stiff prior: the layer's forward substitutes the stored value via `torch.where` (zero gradient to the fixed `δ` by construction) and a gradient hook on `δ` zeroes the fixed components against every other consumer, so neither the stress losses nor the bound penalty can move them. Fixed entries are also excluded from the bound penalty (a value fixed near a bound contributes no constant offset), exempt from the convergence corridor check, and excluded from the Hessian SE computation — reported with `SE = 0` and identifiability flag `"fixed"`, with the covariance/correlation computed on the free subspace. The fixed set rides in the checkpoint payload (like `edot_ref`), so `load_constitutive_model` and Fork/Continue restore it; pre-feature checkpoints reload fully trainable.
+
+Typical uses: pinning `m` when the adiabatic data cannot identify it, or transplanting a trusted `A` from a quasi-static fit while the dynamic run calibrates the rest.
+
 ---
 
 ## 3. The five losses — what each one enforces

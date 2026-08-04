@@ -278,6 +278,16 @@ class HessianUncertainty:
 
         Notes
         -----
+        Parameters held fixed by the layer
+        (:attr:`ParameterLayer.fixed_params`) are excluded from the
+        Jacobian — the Hessian / covariance / correlation are computed
+        on the free subspace and expanded back to the full parameter
+        set with ``SE = 0``, zero covariance rows, identity correlation
+        entries, and identifiability flag ``"fixed"``.  ``dof`` uses
+        the free parameter count.
+
+        Notes
+        -----
         On Jacobian computation failure (NaN / Inf or autograd
         runtime error) returns :meth:`_empty_result` — same key set
         with NaN values plus ``failed: True`` and ``failure_reason``.
@@ -343,7 +353,55 @@ class HessianUncertainty:
         # the unconstrained delta parameters.  Always PSD, numerically
         # stable, and independent of whether δ* is a stationary point of
         # the profile loss.
-        delta_star = self.parameter_layer.delta.data.cpu().double().clone().requires_grad_(True)
+        #
+        # Fixed parameters (ParameterLayer.fixed_params) are excluded from
+        # the Jacobian: the layer's forward substitutes their exact value
+        # with zero gradient to δ, so perturbing them here would fabricate
+        # curvature the training never saw.  The Hessian / covariance /
+        # correlation are computed on the FREE subspace and expanded back
+        # to the full parameter set with SE = 0 and flag "fixed".
+        model = self.parameter_layer.model
+        ctx = self.parameter_layer.ctx
+        param_names = list(self.parameter_layer.param_names)
+        p = len(param_names)
+
+        fixed_mask_t = getattr(self.parameter_layer, "fixed_mask", None)
+        if fixed_mask_t is not None:
+            fixed_np = fixed_mask_t.detach().cpu().numpy().astype(bool)
+        else:
+            fixed_np = np.zeros(p, dtype=bool)
+        free_idx = np.flatnonzero(~fixed_np)
+
+        # Exact θ values for the fixed entries (via the layer's own
+        # where-override), in float64 for the Jacobian evaluation.
+        with torch.no_grad():
+            theta_full = self.parameter_layer._bounded_params().cpu().double()
+
+        if len(free_idx) == 0:
+            # Every parameter fixed — no free subspace, no curvature to
+            # estimate.  SE = 0 by fiat; profile loss still reported.
+            with torch.no_grad():
+                sigma_model_star = self.parameter_layer(eps, edot, Tstar)
+                L_star = torch.mean((target - sigma_model_star) ** 2).item()
+            return {
+                "standard_errors": {n_: 0.0 for n_ in param_names},
+                "covariance_matrix": np.zeros((p, p)),
+                "correlation_matrix": np.eye(p),
+                "hessian_rank": 0,
+                "hessian_eigvals": [],
+                "profile_loss": L_star,
+                "identifiability_flags": {n_: "fixed" for n_ in param_names},
+                "identifiability_flag_m": (
+                    "fixed" if "m" in param_names else "unidentifiable"
+                ),
+            }
+
+        delta_star = (
+            self.parameter_layer.delta.data[free_idx.tolist()]
+            .cpu().double().clone().requires_grad_(True)
+        )
+        theta_min_free = theta_min[free_idx.tolist()]
+        theta_max_free = theta_max[free_idx.tolist()]
 
         # Model-aware Jacobian: theta keyed by the resolved model's parameter
         # names, evaluated through its differentiable backend (JC or ZA), so
@@ -351,13 +409,19 @@ class HessianUncertainty:
         # Inputs are pre-clamped (eps_safe/edot_safe/Tstar_safe) for second-
         # derivative stability; the backend re-clamps but the tighter floors
         # here dominate.
-        model = self.parameter_layer.model
-        ctx = self.parameter_layer.ctx
-        param_names = list(self.parameter_layer.param_names)
-
-        def predict_fn(d):
-            theta_vec = theta_min + (theta_max - theta_min) * torch.sigmoid(d)
-            theta = {name: theta_vec[i] for i, name in enumerate(param_names)}
+        def predict_fn(d_free):
+            theta_free = (
+                theta_min_free
+                + (theta_max_free - theta_min_free) * torch.sigmoid(d_free)
+            )
+            theta = {}
+            j = 0
+            for i, name in enumerate(param_names):
+                if fixed_np[i]:
+                    theta[name] = theta_full[i]
+                else:
+                    theta[name] = theta_free[j]
+                    j += 1
             return model.stress_torch(theta, eps_safe, edot_safe, Tstar_safe, ctx)
 
         try:
@@ -391,35 +455,36 @@ class HessianUncertainty:
         # Dropping that 2 understates every SE by √2.  Because H is a mean
         # Hessian it estimates the full-data curvature even when the
         # Jacobian was subsampled, so no N_h correction belongs here.
-        p = len(param_names)  # number of parameters (model-driven)
-        dof = max(n_pts - p, 1)
+        p_free = len(free_idx)  # trainable parameters (model-driven, minus fixed)
+        dof = max(n_pts - p_free, 1)
         s2 = 2.0 * L_star / dof
 
-        # Covariance = s² · H⁻¹.  For unidentifiable directions (near-null
-        # eigenvalues of J^T J), naive pinv crushes SE to zero — the
-        # opposite of the desired signal.  Apply ridge regularization
-        # proportional to the largest eigenvalue so null directions become
-        # large finite SEs that loudly flag the unidentifiability.
+        # Covariance = s² · H⁻¹ on the free subspace.  For unidentifiable
+        # directions (near-null eigenvalues of J^T J), naive pinv crushes SE
+        # to zero — the opposite of the desired signal.  Apply ridge
+        # regularization proportional to the largest eigenvalue so null
+        # directions become large finite SEs that loudly flag the
+        # unidentifiability.
         eigvals = np.linalg.eigvalsh(H)          # ascending, all ≥ 0 for PSD H
         lam_max = float(eigvals[-1])
         ridge = self.RIDGE_RCOND * lam_max
         rank = int(np.sum(eigvals > ridge))
         try:
-            H_inv = np.linalg.inv(H + ridge * np.eye(p))
+            H_inv = np.linalg.inv(H + ridge * np.eye(p_free))
         except np.linalg.LinAlgError:
             logger.warning("Ridge-regularized Hessian still singular — using pinv")
-            H_inv = np.linalg.pinv(H + ridge * np.eye(p))
-        Cov = s2 * H_inv
+            H_inv = np.linalg.pinv(H + ridge * np.eye(p_free))
+        Cov_free = s2 * H_inv
 
-        if rank < p:
+        if rank < p_free:
             logger.info(
-                f"Gauss-Newton H rank-deficient: rank={rank}/{p}, "
+                f"Gauss-Newton H rank-deficient: rank={rank}/{p_free}, "
                 f"eigvals={eigvals}, λ_max={lam_max:.3e}. "
                 f"Unidentifiable directions will show large SE."
             )
 
         # Standard errors (all PSD → non-negative by construction; floor as safety)
-        diag_cov = np.diag(Cov)
+        diag_cov = np.diag(Cov_free)
         se_raw = np.sqrt(np.maximum(diag_cov, 0.0))
 
         # Map SE from δ-space to θ-space via chain rule:
@@ -429,14 +494,24 @@ class HessianUncertainty:
         theta_max_np = self.parameter_layer.theta_max.cpu().numpy()
         jacobian = (theta_max_np - theta_min_np) * sig_vals * (1.0 - sig_vals)
 
-        se_theta = se_raw * np.abs(jacobian)
+        se_theta_free = se_raw * np.abs(jacobian[free_idx])
+
+        # Correlation matrix on the free subspace
+        diag_se = np.sqrt(np.maximum(diag_cov, 1e-20))
+        R_free = Cov_free / np.outer(diag_se, diag_se)
+        np.fill_diagonal(R_free, 1.0)
+
+        # Expand back to the full parameter set: SE 0 / zero covariance
+        # rows / identity correlation for fixed entries — held by fiat,
+        # they carry no statistical uncertainty and no coupling.
+        se_theta = np.zeros(p)
+        se_theta[free_idx] = se_theta_free
+        Cov = np.zeros((p, p))
+        Cov[np.ix_(free_idx, free_idx)] = Cov_free
+        R = np.eye(p)
+        R[np.ix_(free_idx, free_idx)] = R_free
 
         standard_errors = {name: float(se_theta[i]) for i, name in enumerate(param_names)}
-
-        # Correlation matrix
-        diag_se = np.sqrt(np.maximum(diag_cov, 1e-20))
-        R = Cov / np.outer(diag_se, diag_se)
-        np.fill_diagonal(R, 1.0)
 
         # Per-parameter identifiability flags (generalises the old m-only
         # flag).  A parameter is "unidentifiable" when highly correlated with
@@ -444,17 +519,24 @@ class HessianUncertainty:
         # outside the sigmoid corridor (the bound, not the data, set it), else
         # "identified".  For Zerilli-Armstrong this surfaces the C3/C4
         # collinearity (and the μ=const C1/C5 degeneracy), not just m.
+        # Computed on the free subspace; fixed parameters are flagged
+        # "fixed" (user-authored, not a data-identifiability statement).
+        free_names = [param_names[i] for i in free_idx]
         identifiability_flags = _per_param_flags(
-            R, sig_vals, param_names,
+            R_free, sig_vals[free_idx], free_names,
             corr_threshold=self.M_UNIDENTIFIABLE_CORR,
             corridor_low=corridor_low, corridor_high=corridor_high,
         )
+        for i, name in enumerate(param_names):
+            if fixed_np[i]:
+                identifiability_flags[name] = "fixed"
         # Back-compat: the JC m-flag is the m entry (absent for ZA-BCC).
         flag_m = identifiability_flags.get("m", "unidentifiable")
 
         logger.info(
-            f"Gauss-Newton H: rank={rank}/{p}, cond={np.linalg.cond(H):.2e}, "
+            f"Gauss-Newton H: rank={rank}/{p_free}, cond={np.linalg.cond(H):.2e}, "
             f"diag={np.diag(H)}, "
+            f"fixed={[param_names[i] for i in np.flatnonzero(fixed_np)] or None}, "
             f"SE(θ)={[f'{v:.4f}' for v in se_theta]}"
         )
 

@@ -228,6 +228,14 @@ def load_constitutive_model(
         dummy_bounds, edot_ref=edot_ref, model=model, ctx=ctx,
     )
     parameter_layer.load_state_dict(checkpoint["jc_layer_state"])
+    # Fixed constitutive parameters: payload attribute, not state_dict
+    # (mirrors edot_ref / anchor_branches).  Applied AFTER load_state_dict
+    # — the constructor above ran with dummy (0, 1) bounds, so in-bounds
+    # validation must see the restored theta_min/theta_max.  Pre-feature
+    # checkpoints lack the key and reconstruct fully trainable.
+    fixed = _resolve_field(checkpoint, config, "fixed_params", None)
+    if fixed:
+        parameter_layer.set_fixed_params(fixed)
     parameter_layer.to(device)
     parameter_layer.eval()
 

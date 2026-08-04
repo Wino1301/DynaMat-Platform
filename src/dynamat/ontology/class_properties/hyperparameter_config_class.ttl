@@ -287,6 +287,17 @@ dyn:hasConstitutiveGradientClip rdf:type owl:DatatypeProperty, owl:FunctionalPro
     gui:hasDefaultValue 10.0 ;
     rdfs:comment "Maximum gradient norm for the constitutive delta parameters."@en .
 
+dyn:hasFixedParameters rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:string ;
+    gui:hasFieldName "fixed_params" ;
+    rdfs:label "Fixed Parameters"@en ;
+    gui:hasDisplayName "Fixed Parameters" ;
+    gui:hasFormGroup "ConstitutiveOptimizer" ;
+    gui:hasGroupOrder 4 ;
+    gui:hasDisplayOrder 6 ;
+    rdfs:comment "Semicolon-separated name=value pairs of constitutive parameters held fixed at the given value during training (e.g. 'A=575;m=1.0').  Model-agnostic: names are validated against the active model's parameter set at trainer construction, values against the bounds card's corridor.  Fixed parameters are excluded from gradient updates, the bound penalty, and the Hessian SE computation (SE 0, identifiability flag 'fixed').  Empty or absent = all parameters trainable."@en .
+
 #################################################################
 #    PINNHyperparameterConfig — Loss Weights (groupOrder 5)
 #################################################################

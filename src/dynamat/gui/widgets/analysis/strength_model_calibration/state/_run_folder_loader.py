@@ -972,6 +972,7 @@ _PINN_PROPERTY_TO_FIELD = {
     "hasConstitutiveLearningRateFinal": "constitutive_lr_final",
     "hasConstitutiveMomentum": "constitutive_momentum",
     "hasConstitutiveGradientClip": "constitutive_grad_clip",
+    "hasFixedParameters": "fixed_params",
     "hasCollocationRatio": "collocation_ratio",
     "hasCollocationEarlyStrain": "collocation_early_strain",
     "hasCollocationEarlyFrac": "collocation_early_frac",
@@ -1027,6 +1028,13 @@ def _reconstruct_pinn_training_config(form_data, json_data):
                         # TrainingConfig forbids; keep the default.
                         continue
                     value = tuple(int(p) for p in parts2)
+            if field_name == "fixed_params" and isinstance(value, str):
+                # "A=575.0;m=1.0" → dict; ""/"none" → None.  A malformed
+                # string raises ValueError → caught below, default kept.
+                from dynamat.models.calibration.pinn.core.config import (
+                    parse_fixed_params,
+                )
+                value = parse_fixed_params(value)
             if (
                 field_name in (
                     "activation", "output_activation", "constitutive_optimizer"
