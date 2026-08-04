@@ -82,6 +82,7 @@ is plausible but warrants a separate validation pass — it changes the
 data-layout contract and the trainer's instance-state surface.
 """
 
+import copy
 import dataclasses
 import logging
 import math
@@ -426,6 +427,22 @@ class PINNTrainer:
         # Fresh-start trainers always begin at 0.
         self._start_epoch = 0
 
+        # Epochs that happened before the retained ``_history`` window.
+        # Checkpoints carry only a bounded tail of the history (see
+        # ``_ckpt_payload``), so ``len(self._history)`` is no longer the
+        # cumulative epoch count after a warm start — that count is
+        # ``_history_offset + len(_history)``.
+        self._history_offset = 0
+
+        # Best-checkpoint write coalescing.  ``best_data`` / ``best_phys``
+        # improve on a large fraction of early epochs; writing the full
+        # payload on each one dominated the run's disk traffic.  The
+        # payload is snapshotted in memory here and flushed to disk on the
+        # ``log_interval`` cadence (and unconditionally at the end of
+        # ``train``), so the *selected* epoch is still exact while the
+        # write count drops by ~``log_interval``x.
+        self._pending_ckpts: dict[str, dict] = {}
+
         # `self.stop_event` set in the body above from the constructor arg.
         # The train() loop polls `self.stop_event.is_set()` between epochs.
 
@@ -694,7 +711,7 @@ class PINNTrainer:
             pl = L_phys.item()
             if dl < self._best_data_loss:
                 self._best_data_loss = dl
-                self._save_checkpoint("best_data", epoch)
+                self._stage_checkpoint("best_data", epoch)
             # `lambdas["phys"] > 0` matters: at exactly `phase2_start`
             # the ramp weight is still 0, L_phys is never computed, and
             # a bare phase guard latches best_phys on that trivial 0.0
@@ -703,7 +720,11 @@ class PINNTrainer:
             if (pl < self._best_phys_loss and phase >= 2
                     and lambdas["phys"] > 0):
                 self._best_phys_loss = pl
-                self._save_checkpoint("best_phys", epoch)
+                self._stage_checkpoint("best_phys", epoch)
+
+            # Publish staged bests on the same cadence as the CSV flush.
+            if is_log_epoch:
+                self._flush_checkpoints()
 
             # Checkpoints at phase boundaries
             if epoch == self.cfg.phase1_epochs:
@@ -746,6 +767,11 @@ class PINNTrainer:
                     f"RMSE_PHYS={rmse_phys:.4f}  RMSE_OFF={rmse_phys_off:.4f} MPa  |  "
                     f"L_bound={L_bound.item():.4f}  |  {params_str}"
                 )
+
+        # Publish any best staged since the last log epoch.  Unconditional
+        # so an early stop (``stop_event``, convergence) still lands the
+        # bests it found in its final partial interval.
+        self._flush_checkpoints()
 
         # Final checkpoint.  ``epoch`` is the last value bound by the
         # ``for`` loop above — either ``cfg.max_epochs - 1`` (normal
@@ -1088,31 +1114,43 @@ class PINNTrainer:
     # Checkpoints
     # ------------------------------------------------------------------
 
-    def _save_checkpoint(self, tag: str, epoch: int) -> None:
-        """Save model checkpoint.
+    # Keys whose values alias live training tensors.  A staged (deferred)
+    # checkpoint must deep-copy exactly these or the snapshot would track
+    # the model forward to whatever state it holds at flush time — the
+    # payload would no longer describe the epoch it is tagged with.  Every
+    # other key is a scalar, a freshly-built dict, or an already-copied
+    # RNG blob.
+    _CKPT_LIVE_KEYS = (
+        "network_state", "jc_layer_state",
+        "opt_nn_state", "opt_jc_state", "ema_state",
+    )
 
-        The checkpoint dict contains everything required to either (a)
-        reconstruct a forward-only model (network + parameter_layer state +
-        architecture metadata) or (b) resume training bit-for-bit via
+    def _ckpt_payload(self, tag: str, epoch: int) -> dict:
+        """Build the checkpoint dict for ``tag`` at ``epoch``.
+
+        The dict contains everything required to either (a) reconstruct a
+        forward-only model (network + parameter_layer state + architecture
+        metadata) or (b) resume training bit-for-bit via
         :meth:`from_checkpoint` — both optimizers' states, the EMA
         normaliser's running averages, the torch / CUDA / numpy RNG
-        states, the full per-epoch history, the seed, and the config
-        as a plain dict.
+        states, a per-epoch history tail, the seed, and the config as a
+        plain dict.
 
-        Parameters
-        ----------
-        tag : str
-            Filename suffix (``checkpoint_{tag}.pt``).  Standard tags:
-            ``best_data`` / ``best_phys`` / ``phase1_end`` /
-            ``phase2_mid`` / ``phase3_start`` / ``final``.
-        epoch : int
-            Current training epoch.  Stored under ``"epoch"`` so
-            downstream consumers (notably the Evaluation notebook's
-            :class:`TrainingResult` stub) can report when the
-            checkpoint was taken.
+        Only a bounded *tail* of ``_history`` is serialised.  The full
+        history was 98% of the on-disk payload and grew every epoch, so
+        rewriting it on each new best made a run's total write volume
+        quadratic in epoch count.  Nothing outside :meth:`from_checkpoint`
+        reads the key, and the only consumer there is
+        :meth:`_check_convergence`, which looks at the last
+        ``2 * convergence_check_interval`` entries; ``history_len`` carries
+        the cumulative count that ``_start_epoch`` needs.  The complete
+        per-epoch record remains on disk in ``logs/epoch_metrics.csv``.
+
+        History entries are appended once and never mutated, so the tail
+        is taken as a shallow slice even for staged checkpoints.
         """
-        path = self.output_dir / f"checkpoint_{tag}.pt"
-        torch.save({
+        tail = max(2 * self.cfg.convergence_check_interval, 0)
+        return {
             "network_state": self.network.state_dict(),
             "jc_layer_state": self.parameter_layer.state_dict(),
             "jc_params": self.parameter_layer.get_params(),
@@ -1145,12 +1183,69 @@ class PINNTrainer:
                 torch.cuda.get_rng_state() if torch.cuda.is_available() else None
             ),
             "numpy_rng": np.random.get_state(),
-            "history": list(self._history),
+            "history": list(self._history[-tail:]) if tail else [],
+            "history_len": self._history_offset + len(self._history),
             "seed": self.seed,
             "config": dataclasses.asdict(self.cfg),
             "best_data_loss": self._best_data_loss,
             "best_phys_loss": self._best_phys_loss,
-        }, path)
+        }
+
+    def _save_checkpoint(self, tag: str, epoch: int) -> None:
+        """Write ``checkpoint_{tag}.pt`` to disk immediately.
+
+        Used for the one-shot checkpoints — the phase boundaries and
+        ``final`` — which fire at most once per run each.  The
+        every-improvement ``best_*`` tags go through
+        :meth:`_stage_checkpoint` instead.
+
+        Parameters
+        ----------
+        tag : str
+            Filename suffix (``checkpoint_{tag}.pt``).  Standard tags:
+            ``best_data`` / ``best_phys`` / ``phase1_end`` /
+            ``phase2_mid`` / ``phase3_start`` / ``final``.
+        epoch : int
+            Current training epoch.  Stored under ``"epoch"`` so
+            downstream consumers (notably the Evaluation notebook's
+            :class:`TrainingResult` stub) can report when the
+            checkpoint was taken.
+        """
+        self._write_ckpt(tag, self._ckpt_payload(tag, epoch))
+
+    def _write_ckpt(self, tag: str, payload: dict) -> None:
+        """Serialise ``payload`` to ``checkpoint_{tag}.pt``.
+
+        Writes to a sibling ``.tmp`` first and then renames.  ``torch.save``
+        truncates in place, so a reader that opens the file mid-write (a
+        parallel run's model browser, an aborted process) would otherwise
+        see a truncated pickle; the rename makes each publish atomic.
+        """
+        path = self.output_dir / f"checkpoint_{tag}.pt"
+        tmp = path.with_suffix(".pt.tmp")
+        torch.save(payload, tmp)
+        tmp.replace(path)
+
+    def _stage_checkpoint(self, tag: str, epoch: int) -> None:
+        """Snapshot the checkpoint for ``tag`` in memory, deferring the write.
+
+        Deep-copies the live-tensor entries so the snapshot describes
+        ``epoch`` exactly even though it lands on disk later.  A newer best
+        simply replaces the pending snapshot — only the last one before
+        each flush reaches disk, which is the one that matters.
+        """
+        payload = self._ckpt_payload(tag, epoch)
+        for key in self._CKPT_LIVE_KEYS:
+            payload[key] = copy.deepcopy(payload[key])
+        self._pending_ckpts[tag] = payload
+
+    def _flush_checkpoints(self) -> None:
+        """Write every staged checkpoint to disk and clear the staging area."""
+        if not self._pending_ckpts:
+            return
+        for tag, payload in self._pending_ckpts.items():
+            self._write_ckpt(tag, payload)
+        self._pending_ckpts.clear()
 
     # ------------------------------------------------------------------
     # Warm-start factory
@@ -1173,9 +1268,9 @@ class PINNTrainer:
         reproducible continuation (modulo CUDA non-determinism): the
         network + JC-layer weights, both optimizer states, the EMA
         running averages, the torch / CUDA / numpy RNG states, the
-        full per-epoch ``_history`` (so the cumulative-timeline
-        convergence check sees the prior run), the best-loss markers,
-        and the original seed.
+        per-epoch ``_history`` tail plus its cumulative length (so the
+        cumulative-timeline convergence check sees the prior run), the
+        best-loss markers, and the original seed.
 
         The :class:`TrainingConfig` is reconstructed from the
         checkpoint's ``config`` dict, so calling code does **not** need
@@ -1205,7 +1300,11 @@ class PINNTrainer:
         isolation).  This gives free post-convergence-drift detection:
         a model that converged at epoch K and is then pushed outside
         tolerance at K+N by the continued run will be re-flagged as
-        non-converged.
+        non-converged.  The checkpointed tail is sized to the
+        ``2 * convergence_check_interval`` window that check reads, so
+        carrying less than the full history costs it nothing — unless the
+        continued session *raises* ``convergence_check_interval``, in which
+        case the check simply abstains until enough new epochs accumulate.
 
         Parameters
         ----------
@@ -1274,7 +1373,17 @@ class PINNTrainer:
         # Per-epoch history (drives convergence checks on the unified
         # cumulative timeline) + best-loss markers (drive best_data /
         # best_phys checkpointing across the resume).
+        #
+        # ``history`` is a bounded tail, long enough for
+        # ``_check_convergence`` (which reads the last
+        # ``2 * convergence_check_interval`` entries) but not the whole
+        # run; ``history_len`` carries the cumulative epoch count the tail
+        # no longer implies.  Checkpoints written before that split have
+        # no ``history_len`` and carry the full history, so falling back to
+        # ``len(history)`` reproduces the old behaviour exactly.
         trainer._history = list(ckpt.get("history", []))
+        history_len = int(ckpt.get("history_len", len(trainer._history)))
+        trainer._history_offset = max(0, history_len - len(trainer._history))
         trainer._best_data_loss = ckpt.get("best_data_loss", float("inf"))
         trainer._best_phys_loss = ckpt.get("best_phys_loss", float("inf"))
 
@@ -1282,12 +1391,12 @@ class PINNTrainer:
         # ``range(_start_epoch, cfg.max_epochs)`` so phase / lambda /
         # LR schedules see the global epoch index.
         #
-        # Use ``len(history)`` rather than ``ckpt["epoch"] + 1`` so an
-        # early-stop checkpoint (stop_event fired at the TOP of epoch
+        # Use the cumulative history length rather than ``ckpt["epoch"] + 1``
+        # so an early-stop checkpoint (stop_event fired at the TOP of epoch
         # K, before its body ran) resumes at epoch K rather than
         # K+1.  Normal-completion checkpoints write ``epoch=K-1``
-        # with ``len(history)=K`` — same start point either way.
-        trainer._start_epoch = len(trainer._history)
+        # with ``history_len=K`` — same start point either way.
+        trainer._start_epoch = history_len
 
         # RNG states — restored LAST so the trainer's own constructor
         # seeding above does not overwrite them.  Numpy / on-trajectory
