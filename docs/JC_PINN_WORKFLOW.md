@@ -101,6 +101,20 @@ The data-driven half of the PINN is a small MLP with a deliberately constrained 
 
 Why separable? Because a fully-coupled MLP fitted on SHPB data — which only covers a handful of strain rates and (effectively) a single starting temperature per test — would overfit the few sampled `(ε̇, T*)` combinations and extrapolate nonsense in between. The separable backbone forces each branch to see its variable across *all* tests, so the strain-rate dependence is learned coherently across rates, not memorised per-test.
 
+#### Branch anchoring (`anchor_branches`, opt-in)
+
+The multiplicative backbone has a three-way **scale gauge**: `(a·f_ε)(b·f_rate)(f_temp/ab)` is the identical network for any `a, b > 0`, so nothing pins any branch's absolute level and symmetric initialisation parks all three near the cube root of the stress scale (~10 for ~1000 MPa) — a number that invites misreading as physics. With `anchor_branches = true` the forward pass divides `f_rate` by its own value at the dataset's `edot_ref` and `f_temp` by its value at `T* = 0`:
+
+```
+σ̂ = output_act( f_ε(ε) · [f_rate(ε̇)/f_rate(ε̇_ref)] · [f_temp(T*)/f_temp(0)] + δ_couple )
+```
+
+Both factors are exactly 1.0 at their reference points — directly comparable to JC's `(1 + C·ln(ε̇/ε̇_ref))` and `(1 − T*^m)` — and the stress scale lives entirely in `f_ε`. The division is inside the autograd graph, so the gauge direction carries zero gradient by construction. Anchor metadata rides in the checkpoint payload (like `edot_ref` on the `ParameterLayer`); pre-anchoring checkpoints reload unanchored.
+
+#### Temperature-branch freeze (`temp_freeze_epochs`, opt-in)
+
+On adiabatic SHPB data T* is >99% explained by strain, so during the data-only phase the temperature branch is an equally cheap home for strain hardening — the T*-impersonates-strain degeneracy (SS316 campaign §4.5), which the flat-temperature prior below counteracts as a penalty. `temp_freeze_epochs = N` attacks it structurally instead: the temperature branch's final layer is zero-initialised (constant output — exactly 1.0 under anchoring) and **all its parameters are excluded from gradient updates until epoch N**, so hardening has nowhere to go but `f_ε`. After release, `f_temp` can only learn what the strain branch does not already explain. Typical values are `phase2_start` (freeze through the data-only phase) or `phase3_start` (through the physics ramp); `0` disables.
+
 The coupling head `δ_couple` is an additive correction that lets the network learn *small* non-separable deviations (for example, rate-temperature coupling that pure JC misses). Default architecture: branch dims `(16, 16)`, coupling dims `(16, 16)`, activation `SiLU`, output activation `softplus`.
 
 ### 2.2 The JC Parameter Layer — sigmoid bounding

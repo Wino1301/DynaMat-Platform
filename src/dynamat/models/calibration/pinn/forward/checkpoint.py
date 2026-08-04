@@ -190,6 +190,12 @@ def load_constitutive_model(
     coupling_dims = _resolve_field(checkpoint, config, "coupling_dims", (16, 16))
     activation = _resolve_field(checkpoint, config, "activation", "silu")
     output_activation = _resolve_field(checkpoint, config, "output_activation", "softplus")
+    # Branch anchoring: attributes, not state_dict entries — pre-anchoring
+    # checkpoints lack both keys and reconstruct with anchoring off.
+    anchor_branches = bool(_resolve_field(
+        checkpoint, config, "anchor_branches", False,
+    ))
+    anchor_edot_ref = checkpoint.get("anchor_edot_ref")
 
     # Ensure tuples (checkpoint may store lists); None stays None
     branch_dims = tuple(branch_dims)
@@ -204,6 +210,8 @@ def load_constitutive_model(
         coupling_dims=coupling_dims,
         activation=activation,
         output_activation=output_activation,
+        anchor_branches=anchor_branches,
+        anchor_edot_ref=anchor_edot_ref,
     )
     network.set_normalization((0.0, 1.0), (1.0, 10.0), (0.0, 1.0))
     network.load_state_dict(checkpoint["network_state"])

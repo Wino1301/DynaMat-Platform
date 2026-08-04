@@ -486,6 +486,14 @@ def evaluate_components(network, eps, rate, tstar) -> ComponentFields:
         f_eps = network.branch_eps(x[..., 0:1]).squeeze(-1)
         f_rate = network.branch_edot(x[..., 1:2]).squeeze(-1)
         f_temp = network.branch_Tstar(x[..., 2:3]).squeeze(-1)
+        # Anchored (gauge-fixed) networks divide the rate / temperature
+        # factors by their reference-point values in forward(); mirror
+        # that here or the reconstructed sigma disagrees with the
+        # network's own output.
+        if getattr(network, "anchor_branches", False):
+            rate_anchor, temp_anchor = network._anchor_outputs()
+            f_rate = f_rate / rate_anchor
+            f_temp = f_temp / temp_anchor
         if network.coupling is not None:
             delta = network.coupling(x).squeeze(-1)
         else:
@@ -543,10 +551,19 @@ def _branch_input(network, axis: int, grid: np.ndarray) -> torch.Tensor:
 
 
 def _branch_values(network, axis: int, grid: np.ndarray) -> np.ndarray:
-    """Evaluate one 1D branch over ``grid``, holding the others inert."""
+    """Evaluate one 1D branch over ``grid``, holding the others inert.
+
+    Anchored networks report the *anchored* factor (raw output divided
+    by the reference-point value) so profile values match what
+    ``forward`` multiplies.  ``max/min`` ratios are invariant either
+    way; the absolute levels are not.
+    """
     branch = (network.branch_eps, network.branch_edot, network.branch_Tstar)[axis]
     with torch.no_grad():
         values = branch(_branch_input(network, axis, grid)).squeeze(-1)
+        if axis in (1, 2) and getattr(network, "anchor_branches", False):
+            anchors = network._anchor_outputs()
+            values = values / anchors[axis - 1]
     return _numpy(values, (grid.size,))
 
 

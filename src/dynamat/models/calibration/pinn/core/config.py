@@ -77,6 +77,26 @@ class TrainingConfig:
     output_activation : str
         Final positivity-enforcing activation; one of
         ``"softplus"``, ``"relu"``.
+    anchor_branches : bool
+        Gauge-fix the separable backbone: ``f_rate`` is divided by its
+        value at the dataset's ``edot_ref`` and ``f_temp`` by its value
+        at ``T* = 0``, so both read as JC-like factors anchored at 1.0
+        and the stress scale lives entirely in ``f_eps``.  Removes the
+        scale gauge freedom that otherwise parks every branch near the
+        cube root of the stress level (~10).  Default ``False``
+        preserves the legacy unanchored forward pass (and every
+        pre-existing checkpoint).
+    temp_freeze_epochs : int
+        Freeze the temperature branch for the first N epochs: its
+        final layer is zero-initialised (constant output — exactly 1.0
+        under ``anchor_branches``) and all its parameters are excluded
+        from gradient updates until epoch N.  Strain hardening is
+        thereby forced into ``f_eps`` while T\\* is collinear with
+        strain (the §4.5 leakage of ``docs/SS316_PINN_CAMPAIGN.md``);
+        after unfreezing, ``f_temp`` can only learn what the strain
+        branch does not already explain.  ``0`` (default) disables the
+        freeze.  Typical values: ``phase2_start`` (freeze through the
+        data-only phase) or ``phase3_start`` (through the ramp).
     phase1_epochs : int
         End of Phase 1 (data-only warm-up).
     phase2_start : int
@@ -202,6 +222,8 @@ class TrainingConfig:
     coupling_dims: tuple[int, ...] | None = (16, 16)  # None = pure separable (no coupling)
     activation: str = "silu"
     output_activation: str = "softplus"
+    anchor_branches: bool = False    # gauge-fix: f_rate(edot_ref) = f_temp(0) = 1
+    temp_freeze_epochs: int = 0      # freeze f_temp (constant) for the first N epochs; 0 = off
 
     # Curriculum phases
     phase1_epochs: int = 500        # data-only warm-up
@@ -295,6 +317,10 @@ class TrainingConfig:
         if self.coupling_dims is not None and not self.coupling_dims:
             raise ValueError(
                 "coupling_dims must be non-empty when set; pass None to disable coupling"
+            )
+        if self.temp_freeze_epochs < 0:
+            raise ValueError(
+                f"temp_freeze_epochs must be >= 0; got {self.temp_freeze_epochs}"
             )
         if not (0.0 <= self.collocation_early_frac <= 1.0):
             raise ValueError(

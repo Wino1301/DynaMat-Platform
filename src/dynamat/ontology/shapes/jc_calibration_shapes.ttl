@@ -568,6 +568,15 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
     ] ;
 
     sh:property [
+        sh:path dyn:hasTempFreezeEpochs ;
+        sh:datatype xsd:integer ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Temp Freeze Epochs" ;
+        sh:description "Epochs the NN temperature branch is held frozen at a constant (0 disables)" ;
+    ] ;
+
+    sh:property [
         sh:path dyn:hasLearningRateInitial ;
         sh:datatype xsd:double ;
         sh:minCount 1 ;
@@ -635,6 +644,14 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
         sh:datatype xsd:string ;
         sh:maxCount 1 ;
         sh:name "Branch Dims" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasAnchorBranches ;
+        sh:datatype xsd:boolean ;
+        sh:maxCount 1 ;
+        sh:name "Anchor Branches" ;
+        sh:description "Gauge-fixed backbone: f_rate(edot_ref) = f_temp(0) = 1" ;
     ] ;
 
     sh:property [

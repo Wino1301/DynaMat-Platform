@@ -309,7 +309,34 @@ class PINNTrainer:
             coupling_dims=config.coupling_dims,
             activation=config.activation,
             output_activation=config.output_activation,
+            anchor_branches=config.anchor_branches,
+            anchor_edot_ref=(
+                dataset.edot_ref if config.anchor_branches else None
+            ),
         ).to(self.device)
+
+        # Temperature-branch freeze: hold f_temp constant for the first
+        # `temp_freeze_epochs` epochs so strain hardening cannot leak
+        # into the T* channel while T* is collinear with strain
+        # (campaign §4.5).  Zero-initialising the final Linear makes the
+        # branch output softplus(0) everywhere — exactly 1.0 once the
+        # anchor divides it out (or an inert constant absorbed by the
+        # other branches' scale when anchoring is off).  requires_grad
+        # is re-enabled by the train loop at the freeze boundary; the
+        # zero-init below runs BEFORE from_checkpoint's load_state_dict,
+        # so resumed weights always win.
+        self._temp_frozen = False
+        if config.temp_freeze_epochs > 0:
+            final_linear = [
+                m for m in self.network.branch_Tstar
+                if isinstance(m, nn.Linear)
+            ][-1]
+            with torch.no_grad():
+                final_linear.weight.zero_()
+                final_linear.bias.zero_()
+            for p in self.network.branch_Tstar.parameters():
+                p.requires_grad_(False)
+            self._temp_frozen = True
 
         # Build the bounds dict by iterating the resolved model's parameter
         # names against the dict-backed ParameterBounds, so Johnson-Cook and
@@ -440,6 +467,19 @@ class PINNTrainer:
             if self.stop_event is not None and self.stop_event.is_set():
                 logger.info(f"Training stopped by user at epoch {epoch}")
                 break
+
+            # Release the temperature branch at the freeze boundary.
+            # Adam skips grad-None params, so the frozen branch simply
+            # never stepped; its optimizer state initialises lazily on
+            # the first post-release backward.
+            if self._temp_frozen and epoch >= self.cfg.temp_freeze_epochs:
+                for p in self.network.branch_Tstar.parameters():
+                    p.requires_grad_(True)
+                self._temp_frozen = False
+                logger.info(
+                    f"Temperature branch unfrozen at epoch {epoch} "
+                    f"(temp_freeze_epochs={self.cfg.temp_freeze_epochs})"
+                )
 
             phase = self._get_phase(epoch)
             lambdas = self._get_lambdas(epoch, phase)
@@ -650,7 +690,13 @@ class PINNTrainer:
             if dl < self._best_data_loss:
                 self._best_data_loss = dl
                 self._save_checkpoint("best_data", epoch)
-            if pl < self._best_phys_loss and phase >= 2:
+            # `lambdas["phys"] > 0` matters: at exactly `phase2_start`
+            # the ramp weight is still 0, L_phys is never computed, and
+            # a bare phase guard latches best_phys on that trivial 0.0
+            # forever (every SS316 run 019-031 carries best_phys ==
+            # phase1_end because of this).
+            if (pl < self._best_phys_loss and phase >= 2
+                    and lambdas["phys"] > 0):
                 self._best_phys_loss = pl
                 self._save_checkpoint("best_phys", epoch)
 
@@ -1073,6 +1119,11 @@ class PINNTrainer:
             "output_activation": self.cfg.output_activation,
             "branch_dims": self.cfg.branch_dims,
             "coupling_dims": self.cfg.coupling_dims,
+            # Branch anchoring (attributes, not buffers — absent from
+            # state_dict; old checkpoints lack these keys and reload
+            # with anchoring off)
+            "anchor_branches": self.network.anchor_branches,
+            "anchor_edot_ref": self.network.anchor_edot_ref,
             # JC reference rate (attribute, not buffer — not in state_dict)
             "edot_ref": self.parameter_layer.edot_ref,
             # ---- Warm-start payload (consumed by from_checkpoint) ----

@@ -119,6 +119,18 @@ dyn:hasOutputActivation rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDefaultValue "dyn:OutputActivation_Softplus" ;
     rdfs:comment "Output layer activation function. Softplus enforces strictly positive stress predictions.  Dropdown sourced from dyn:OutputActivation individuals."@en .
 
+dyn:hasAnchorBranches rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:boolean ;
+    gui:hasFieldName "anchor_branches" ;
+    rdfs:label "Anchor Branches"@en ;
+    gui:hasDisplayName "Anchor Branches" ;
+    gui:hasFormGroup "Architecture" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 5 ;
+    gui:hasDefaultValue "false"^^xsd:boolean ;
+    rdfs:comment "Gauge-fix the separable backbone: f_rate is divided by its value at the dataset's reference strain rate and f_temp by its value at T* = 0, so both factors equal 1.0 at their reference points and the stress scale lives entirely in f_eps. Removes the three-way scale gauge freedom that otherwise parks every branch output near the cube root of the stress level (~10 for ~1000 MPa), making branch factors directly interpretable as JC-like multipliers. False (default) preserves the legacy unanchored forward pass; pre-existing checkpoints always reload unanchored."@en .
+
 #################################################################
 #    PINNHyperparameterConfig — Curriculum (groupOrder 2)
 #################################################################
@@ -170,6 +182,18 @@ dyn:hasMaxEpochs rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 4 ;
     gui:hasDefaultValue 5000 ;
     rdfs:comment "Maximum number of training epochs (total across all phases)."@en .
+
+dyn:hasTempFreezeEpochs rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:integer ;
+    gui:hasFieldName "temp_freeze_epochs" ;
+    rdfs:label "Temp Freeze Epochs"@en ;
+    gui:hasDisplayName "Temp-Branch Freeze Epochs" ;
+    gui:hasFormGroup "Curriculum" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 5 ;
+    gui:hasDefaultValue 0 ;
+    rdfs:comment "Freeze the NN temperature branch for the first N epochs: its final layer is zero-initialised (constant output — exactly 1.0 under Anchor Branches) and excluded from gradient updates until epoch N, forcing strain hardening into f_eps while T* is collinear with strain (adiabatic SHPB reconstruction). After release, f_temp can only learn what the strain branch does not already explain. 0 (default) disables the freeze. Typical values: Phase 2 Start (freeze through the data-only phase) or Phase 3 Start (through the physics ramp)."@en .
 
 #################################################################
 #    PINNHyperparameterConfig — NN Optimizer (groupOrder 3)

@@ -175,6 +175,18 @@ class SeparableNetwork(nn.Module):
     output_activation : str, default "softplus"
         Final positivity-enforcing activation; one of
         ``"softplus"``, ``"relu"``.
+    anchor_branches : bool, default False
+        Gauge-fix the backbone: :meth:`forward` divides ``f_rate`` by
+        its value at ``anchor_edot_ref`` and ``f_temp`` by its value
+        at ``T* = 0``, so both factors are exactly 1.0 at their
+        reference points and the stress scale lives in ``f_eps``.
+        Without it the three-way scale gauge parks every branch near
+        the cube root of the stress level (~10 for ~1000 MPa).
+    anchor_edot_ref : float or None, default None
+        Rate (/s) the ``f_rate`` branch is anchored at.  Required when
+        ``anchor_branches`` is ``True``; typically the dataset's
+        ``edot_ref``.  A plain attribute (not a buffer) — persisted
+        via the trainer's checkpoint payload, not ``state_dict``.
 
     Attributes
     ----------
@@ -211,10 +223,30 @@ class SeparableNetwork(nn.Module):
         coupling_dims: tuple[int, ...] | None = (16, 16),
         activation: str = "silu",
         output_activation: str = "softplus",
+        anchor_branches: bool = False,
+        anchor_edot_ref: float | None = None,
     ):
         super().__init__()
         self.register_buffer("_input_min", None)
         self.register_buffer("_input_range", None)
+
+        # Branch anchoring (gauge fixing).  When enabled, forward()
+        # divides f_rate by its value at `anchor_edot_ref` and f_temp
+        # by its value at T* = 0, so both are 1.0 at their reference
+        # points and the stress scale lives entirely in f_eps.  Plain
+        # attributes, not buffers — persisted through the checkpoint
+        # payload like ParameterLayer.edot_ref, so old checkpoints
+        # (which lack the keys) reload with anchoring off.
+        self.anchor_branches = bool(anchor_branches)
+        self.anchor_edot_ref = (
+            float(anchor_edot_ref) if anchor_edot_ref is not None else None
+        )
+        if self.anchor_branches and self.anchor_edot_ref is None:
+            raise ValueError(
+                "anchor_branches=True requires anchor_edot_ref (the rate "
+                "the f_rate branch is anchored at, typically the dataset's "
+                "edot_ref)."
+            )
 
         act = _ACT_MAP[activation]
         out_act = _OUT_ACT_MAP[output_activation]
@@ -351,6 +383,17 @@ class SeparableNetwork(nn.Module):
         f_edot = self.branch_edot(x[..., 1:2]).squeeze(-1)     # (N,)
         f_Tstar = self.branch_Tstar(x[..., 2:3]).squeeze(-1)   # (N,)
 
+        # Gauge fixing: divide the rate / temperature factors by their
+        # reference-point values so f_rate(edot_ref) = f_temp(0) = 1.
+        # Gradients flow through numerator AND denominator, which is
+        # exactly what kills the scale gauge direction — a uniform
+        # rescaling of either branch leaves the anchored factor (and
+        # hence the loss) unchanged.
+        if self.anchor_branches:
+            rate_anchor, temp_anchor = self._anchor_outputs()
+            f_edot = f_edot / rate_anchor
+            f_Tstar = f_Tstar / temp_anchor
+
         backbone = f_eps * f_edot * f_Tstar
 
         # Coupling correction (when enabled)
@@ -359,6 +402,69 @@ class SeparableNetwork(nn.Module):
             backbone = backbone + delta
 
         return self.out_act(backbone)
+
+    # ------------------------------------------------------------------
+    # Branch anchoring (gauge fixing)
+    # ------------------------------------------------------------------
+
+    def _anchor_outputs(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Branch outputs at the anchor points, differentiably.
+
+        Evaluates ``branch_edot`` at the normalized coordinate of
+        ``anchor_edot_ref`` and ``branch_Tstar`` at ``T* = 0``.  Runs
+        inside the autograd graph — the division in :meth:`forward`
+        must backpropagate through the anchors for the gauge direction
+        to carry zero gradient.  Outputs are clamped to ``1e-6`` so a
+        pathological near-zero softplus head cannot blow up the ratio.
+
+        Note the singleton evaluations also fire any registered
+        activation hooks; the hook system already tolerates
+        ``batch=1`` calls (see :func:`_register_act_hooks`).
+        """
+        device = self._input_min.device
+        ln_ref = math.log(max(self.anchor_edot_ref, 1.0))
+        x_rate = (
+            torch.tensor([[ln_ref]], dtype=torch.float32, device=device)
+            - self._input_min[1]
+        ) / self._input_range[1]
+        x_temp = (
+            torch.tensor([[0.0]], dtype=torch.float32, device=device)
+            - self._input_min[2]
+        ) / self._input_range[2]
+        rate_anchor = self.branch_edot(x_rate).squeeze().clamp_min(1e-6)
+        temp_anchor = self.branch_Tstar(x_temp).squeeze().clamp_min(1e-6)
+        return rate_anchor, temp_anchor
+
+    def branch_anchor_values(self) -> tuple[float, float] | None:
+        """Current anchor divisors as floats, or ``None`` when unanchored.
+
+        For diagnostic consumers (the assessment battery) that read the
+        branch Sequentials directly and must divide raw ``f_rate`` /
+        ``f_temp`` outputs by these values to reproduce the anchored
+        factors :meth:`forward` uses.
+
+        Returns
+        -------
+        tuple[float, float] or None
+            ``(rate_anchor, temp_anchor)`` when ``anchor_branches`` is
+            enabled; ``None`` otherwise.
+
+        Raises
+        ------
+        RuntimeError
+            If anchoring is enabled but :meth:`set_normalization` has
+            not been called.
+        """
+        if not self.anchor_branches:
+            return None
+        if self._input_min is None:
+            raise RuntimeError(
+                "SeparableNetwork.set_normalization() must be called before "
+                "branch_anchor_values()."
+            )
+        with torch.no_grad():
+            rate_anchor, temp_anchor = self._anchor_outputs()
+        return float(rate_anchor), float(temp_anchor)
 
     # ------------------------------------------------------------------
     # Activation hooks

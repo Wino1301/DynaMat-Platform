@@ -692,6 +692,8 @@ class TrainingConfigPage(BaseWizardPage):
                                      none_sentinel=True),
             activation=_resolve_choice("hasActivation", "silu"),
             output_activation=_resolve_choice("hasOutputActivation", "softplus"),
+            anchor_branches=_get("hasAnchorBranches", False, bool),
+            temp_freeze_epochs=_get("hasTempFreezeEpochs", 0, int),
             phase1_epochs=_get("hasPhase1Epochs", 500, int),
             phase2_start=_get("hasPhase2Start", 500, int),
             phase3_start=_get("hasPhase3Start", 2000, int),

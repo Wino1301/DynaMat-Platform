@@ -964,6 +964,8 @@ _PINN_PROPERTY_TO_FIELD = {
     "hasLambdaPhysOff": "lambda_phys_off",
     "hasLambdaPhysicsOff": "lambda_phys_off",
     "hasLambdaTempFlat": "lambda_temp_flat",
+    "hasAnchorBranches": "anchor_branches",
+    "hasTempFreezeEpochs": "temp_freeze_epochs",
     "hasLambdaBound": "lambda_bound",
     "hasConstitutiveOptimizer": "constitutive_optimizer",
     "hasConstitutiveLearningRate": "constitutive_lr",
