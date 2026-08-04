@@ -7,7 +7,10 @@ Owns one :class:`SHPBAnalysisState` instance and a fixed sequence of
 nine pages; each page reads / writes state and transitions are gated
 by the page's own ``validatePage``. Connects the wizard lifecycle
 signals (``finished``, ``currentIdChanged``) to file-export emission
-and main-window logging.
+and main-window logging. Both wizard outcomes — export (Accepted) and
+cancel (Rejected) — tear down and rebuild every page with a fresh
+state so the next visit starts blank; the instance is cached by the
+main window and would otherwise resume mid-flight.
 
 Page sequence currently fixed regardless of pathway. Phase 5c adds
 pathway-aware composition (elastic skips reflected-pulse work) via
@@ -239,6 +242,12 @@ class SHPBAnalysisWizard(QWizard):
         else:
             self.logger.info("Analysis cancelled by user")
             self.analysis_cancelled.emit()
+            # Cancel must land back on a blank specimen page, exactly
+            # like the post-export path — the wizard instance is cached
+            # by the main window, so without this the next visit
+            # resumed mid-flight with every form still filled (same
+            # fix as the calibration wizard, 2026-08-03).
+            QTimer.singleShot(0, self._restart_for_new_analysis)
 
     def _on_page_changed(self, page_id: int) -> None:
         """Handle page navigation.
@@ -282,18 +291,49 @@ class SHPBAnalysisWizard(QWizard):
         self._restart_for_new_analysis()
 
     def _restart_for_new_analysis(self) -> None:
-        """Reset state and restart wizard without confirmation (used after export)."""
+        """Reset state, rebuild every page, and restart at specimen selection.
+
+        Swapping the :class:`SHPBAnalysisState` instance and re-
+        propagating it is not enough for a clean slate: the page
+        *widgets* survive and keep their contents (combos, line edits,
+        plots, the equipment form), so a new analysis started after an
+        export or cancel inherited the previous test's fields.  Tearing
+        the pages down and re-creating them is the only reset that
+        guarantees blank forms; the rebuild is cheap because every page
+        defers its UI construction to its first ``initializePage``.
+        Mirrors ``CalibrationWizard._restart_for_new_calibration``.
+        """
         self.state = SHPBAnalysisState()
-
-        for page_id in self.pageIds():
-            page = self.page(page_id)
-            if hasattr(page, 'state'):
-                page.state = self.state
-
+        self._teardown_pages()
+        self._create_pages()
         self.restart()
-        # QDialog.accept() hides the widget; re-show it so it stays embedded
+        # QDialog.accept()/reject() hides the widget; re-show it so it
+        # stays embedded
         self.show()
-        self.logger.info("Analysis reset to initial state")
+        self.logger.info("Analysis reset: pages rebuilt with fresh state")
+
+    def _teardown_pages(self) -> None:
+        """Stop page workers, then remove + destroy every wizard page.
+
+        Wizard signals are blocked during removal so the
+        ``currentIdChanged`` churn from ``removePage`` never reaches
+        the specimen-reentry hook mid-teardown; ``restart()`` re-emits
+        it once the fresh pages are in place.  ``stop_background_work``
+        is the same duck-typed hook the calibration wizard's teardown
+        honors; no SHPB page owns a QThread today, but any future page
+        that does must implement it — deleting a page whose thread is
+        still running aborts the process.
+        """
+        self.blockSignals(True)
+        try:
+            for page_id in list(self.pageIds()):
+                page = self.page(page_id)
+                if hasattr(page, 'stop_background_work'):
+                    page.stop_background_work()
+                self.removePage(page_id)
+                page.deleteLater()
+        finally:
+            self.blockSignals(False)
 
     def get_current_user(self) -> Optional[str]:
         """Get currently selected user from main window.

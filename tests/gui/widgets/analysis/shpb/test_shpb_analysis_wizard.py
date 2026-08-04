@@ -18,16 +18,19 @@ Validates that:
 - ``_on_wizard_finished`` Accepted path emits
   ``analysis_completed`` with the exported file path; Rejected
   path emits ``analysis_cancelled``.
-- The Accepted path defers the restart via ``QTimer.singleShot``
-  rather than restarting synchronously (avoids competing with
-  QWizard's completion logic).
+- Both paths defer a restart via ``QTimer.singleShot`` rather than
+  restarting synchronously (avoids competing with QWizard's
+  completion logic); the Rejected path restarting too pins the
+  cancel-resets-to-blank fix mirrored from the calibration wizard.
 - ``_on_page_changed`` calls ``specimen_page._reset_for_reentry``
   only when navigating to ``PAGE_SPECIMEN``.
 - ``reset_analysis`` opens a confirmation dialog when raw data
   has been loaded; skips the dialog when no data is present.
 - ``_restart_for_new_analysis`` replaces the state instance,
-  propagates the new state to every page that has a ``state``
-  attribute, and re-shows the wizard.
+  tears down and re-creates every page (fresh widgets, not a
+  state-swap on recycled pages), stops duck-typed
+  ``stop_background_work`` workers pre-delete, lands on the
+  specimen page, and re-shows the wizard.
 - ``get_current_user`` delegates to the main_window when present
   and returns None otherwise.
 - ``log_message`` delegates to the main_window when present and
@@ -258,9 +261,28 @@ class TestOnWizardFinished:
         assert len(calls) == 1
         assert calls[0][0] == 0  # singleShot(0, ...) — defer to next event loop
 
-    def test_rejected_emits_cancelled(self, wizard, qtbot):
+    def test_rejected_emits_cancelled(self, wizard, qtbot, monkeypatch):
+        monkeypatch.setattr(QTimer, "singleShot", lambda ms, fn: None)
         with qtbot.waitSignal(wizard.analysis_cancelled, timeout=1000):
             wizard._on_wizard_finished(QWizard.DialogCode.Rejected)
+
+    def test_rejected_schedules_restart_via_qtimer(self, wizard, monkeypatch):
+        """Cancel resets to a blank specimen page, same as the export path.
+
+        Pins the cancel-path fix mirrored from the calibration wizard
+        (2026-08-03): the wizard instance is cached by the main window,
+        so a cancel that left the pages alive resumed mid-flight — with
+        every form still filled — on the next visit.
+        """
+        calls: list = []
+        monkeypatch.setattr(
+            QTimer, "singleShot",
+            lambda ms, fn: calls.append((ms, fn)),
+        )
+        wizard._on_wizard_finished(QWizard.DialogCode.Rejected)
+        assert len(calls) == 1
+        assert calls[0][0] == 0
+        assert calls[0][1] == wizard._restart_for_new_analysis
 
 
 # ============================================================================
@@ -351,6 +373,48 @@ class TestRestartForNewAnalysis:
             page = wizard.page(page_id)
             if hasattr(page, "state"):
                 assert page.state is new_state
+
+    def test_rebuilds_page_instances(self, wizard):
+        """Every page object is destroyed and re-created, not recycled.
+
+        Pins the teardown-and-rebuild reset mirrored from the
+        calibration wizard: swapping the state object left the old
+        page *widgets* (combos, line edits, plots, the equipment form)
+        holding the previous test's contents.  Fresh instances are the
+        only guaranteed blank slate.
+        """
+        old_pages = {pid: wizard.page(pid) for pid in wizard.pageIds()}
+        wizard._restart_for_new_analysis()
+        assert set(wizard.pageIds()) == set(old_pages)
+        for pid in wizard.pageIds():
+            assert wizard.page(pid) is not old_pages[pid]
+        # Named attributes track the fresh instances.
+        assert wizard.specimen_page is wizard.page(wizard.PAGE_SPECIMEN)
+        assert wizard.export_page is wizard.page(wizard.PAGE_EXPORT)
+
+    def test_restart_lands_on_specimen_page(self, wizard):
+        wizard._restart_for_new_analysis()
+        assert wizard.currentId() == wizard.PAGE_SPECIMEN
+
+    def test_teardown_stops_background_workers(self, wizard):
+        """Pages exposing stop_background_work are stopped pre-delete.
+
+        No SHPB page owns a QThread today; the hook is honored so any
+        future worker-owning page is stopped before ``removePage`` +
+        ``deleteLater`` — deleting a page whose thread is still running
+        aborts the process.
+        """
+        stopped: list[int] = []
+        wizard.page(wizard.PAGE_DETECTION).stop_background_work = (
+            lambda: stopped.append(wizard.PAGE_DETECTION)
+        )
+        wizard.page(wizard.PAGE_EXPORT).stop_background_work = (
+            lambda: stopped.append(wizard.PAGE_EXPORT)
+        )
+        wizard._restart_for_new_analysis()
+        assert sorted(stopped) == [
+            wizard.PAGE_DETECTION, wizard.PAGE_EXPORT,
+        ]
 
 
 # ============================================================================
