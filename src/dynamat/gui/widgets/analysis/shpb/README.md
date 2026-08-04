@@ -12,7 +12,7 @@ Located at `widgets/analysis/shpb/` since Phase 5a (was previously `widgets/shpb
 - **5c** — `REQUIRES`/`PROVIDES` slot dependencies on each page; pathway-aware wizard composer
 - **5d** — `SHPBAnalysisState` inherits from `AnalysisStateBase` (Phase 0 unified state)
 - **5e** — split `results_page.py` (1434 LOC) into helpers + `analysis/shared/components/`
-- **5f** — *partially done.* The validation rip-out and `InputContract` wire-up landed in 5e.5. `FitnessAssessmentPanel` extracted to `analysis/shared/components/` so calibration can reuse it. The remainder (splitting `_export_test`'s 360-LOC orchestration into merge / rename / write-CSV / write-parquet / write-TTL phases) deferred — current code is correct, not debt.
+- **5f** — *partially done.* The validation rip-out and `InputContract` wire-up landed in 5e.5. `FitnessAssessmentPanel` extracted to `analysis/shared/components/` so calibration can reuse it (the export page has since moved to the verdict-header + `render_trust_card` pair, leaving the panel without a production consumer). The remainder (splitting `_export_test`'s 360-LOC orchestration into merge / rename / write-CSV / write-parquet / write-TTL phases) deferred — current code is correct, not debt.
 - **5g** — *done.* `SpecimenSelectionPageBase` lives in `analysis/shared/pages/`; the SHPB `SpecimenSelectionPage` is now a thin subclass that adds elastic-test injection, the calibration button, and previous-test loading via the documented hooks.
 - **5h** — *done.* `MetricGateWidget` and `AssessmentGateWidget` live under `analysis/shared/gates/`. Package root re-exports both for backward compatibility.
 
@@ -51,7 +51,7 @@ Page classes (`shpb.pages`):
 - `SegmentationPage` — extract and centre segmented pulses
 - `AlignmentPage` — multi-criterion pulse alignment
 - `ResultsPage` — stress-strain calculation + science-trust-card metrics
-- `ExportPage` — SHACL-validate and write TTL
+- `ExportPage` — review split (identification / DQV verdict + trust card / key results / output on the left, TTL preview on the right), then SHACL-validate and write TTL
 
 State class (`shpb.state`):
 

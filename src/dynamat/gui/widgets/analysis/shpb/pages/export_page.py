@@ -12,10 +12,18 @@ files under ``Config.SPECIMENS_DIR`` / ``Config.ELASTIC_DIR``. Triggers
 :class:`ConsensusRunner` to refresh the material's consensus parameter
 card if the test passes the trust gate.
 
-Identification section is a read-only mirror of the equipment page.
-Fitness-assessment section shows DQV fitness annotations from the
-science trust card; the override checkbox lets the user force save
-through a failing trust gate (records ``dyn:isAssessmentOverridden``).
+The page is a two-pane split: a scrollable review column on the left
+and a read-only TTL preview of the assembled graph on the right
+(same shape as the calibration browse / export panes).
+
+Identification section is a read-only mirror of the equipment page,
+minus the specimen combo — the specimen comes from
+``state.specimen_id`` and is shown under Key Results.  The assessment
+section rolls the DQV trust card up into a verdict badge plus a
+per-tier metric tally, with the full per-stage card rendered below by
+the shared :func:`render_trust_card`; the override checkbox lets the
+user force save through a failing trust gate (records
+``dyn:isAssessmentOverridden``).
 
 Phase 5f swaps the legacy per-page validation chain for a single
 write-time :class:`InputContract` SHACL gate.
@@ -34,6 +42,9 @@ Ontology Terms
 
 Related Modules
 ---------------
+- :mod:`dynamat.gui.widgets.analysis.shared.components.trust_card_panel`
+  — supplies :func:`render_trust_card`, :func:`summarize_tiers`, and
+  the two ontology loaders shared with the results page
 - :mod:`dynamat.mechanical.shpb.io.csv_data_handler` — supplies
   :class:`CSVDataHandler` for raw / processed CSV output
 - :mod:`dynamat.gui.parsers.rdf_core` — supplies the BNode + URI
@@ -52,12 +63,13 @@ from typing import Optional
 from datetime import datetime, date
 
 from PyQt6.QtWidgets import (
-    QVBoxLayout, QLabel,
-    QGroupBox, QGridLayout, QLineEdit,
+    QVBoxLayout, QHBoxLayout, QLabel,
+    QGroupBox, QGridLayout, QLineEdit, QFormLayout,
     QCheckBox, QScrollArea, QWidget, QFrame,
-    QMessageBox,
+    QMessageBox, QPlainTextEdit, QPushButton,
 )
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QFont
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
@@ -67,12 +79,32 @@ from .....sync_ui import push_saved_paths
 from ......mechanical.shpb.io.csv_data_handler import CSVDataHandler
 from ......config import config
 from .....builders.customizable_form_builder import CustomizableFormBuilder
-from ...shared.components import FitnessAssessmentPanel
+from ...shared.components import (
+    TrustCardConfig,
+    load_metric_tooltips,
+    load_stage_names,
+    render_trust_card,
+    summarize_tiers,
+)
 from ...shared.input_contract import InputContract, augment_with_external_types
 from ..constants import DYN_NS
 
 logger = logging.getLogger(__name__)
 SHPB_COMPRESSION_URI = f"{DYN_NS}SHPBCompression"
+
+# Identification properties dropped from the read-only mirror. The
+# specimen is carried by state.specimen_id (shown under Key Results and
+# in the output path); the ontology form rendered it as a combo box over
+# every specimen in the catalog, which could not be kept in sync with
+# the wizard's selection.
+_SUPPRESSED_ID_PROPERTIES = (f"{DYN_NS}performedOn",)
+
+# Tier order used by the assessment tally, worst-first so a failure is
+# the first thing read.
+_TIER_ORDER = ("Critical", "Failed", "Acceptable", "Skipped", "Informational", "Pass")
+
+# Left / right split of the export page: review column vs TTL preview.
+_SPLITTER_SIZES = [620, 480]
 
 
 class ExportPage(BaseSHPBPage):
@@ -98,13 +130,25 @@ class ExportPage(BaseSHPBPage):
 
     """Export page for SHPB analysis.
 
-    Layout (top → bottom inside scroll):
-      1. Test Identification   – ontology-driven, read-only
-      2. Fitness Assessment    – DQV fitness/diagnostic annotations from
-                                Science Trust Card; override checkbox for
-                                manual annotation changes
-      3. Test Summary          – computed metrics display
-      4. Output                – destination file path
+    Two-pane split (mirrors the calibration browse / export panes):
+
+    * **Left — review column** (scrollable)
+
+      1. Test Identification   – ontology-driven, read-only, specimen
+                                 combo suppressed (see
+                                 ``_SUPPRESSED_ID_PROPERTIES``)
+      2. Assessment            – DQV verdict badge, stages completed,
+                                 per-tier metric tally, override
+                                 checkbox + reason
+      3. Key Results           – computed metrics display
+      4. Science Trust Card    – shared :func:`render_trust_card`
+                                 output: fitness / diagnostic chips
+                                 plus one group per evaluation stage
+      5. Output                – destination file path
+
+    * **Right — TTL preview**: read-only Turtle rendering of the merged
+      page graphs after production-ID renaming, refreshed on page entry
+      and by an explicit button.
     """
 
     def __init__(self, state, ontology_manager, qudt_manager=None, parent=None):
@@ -115,14 +159,29 @@ class ExportPage(BaseSHPBPage):
 
         self.id_form_widget: Optional[QWidget] = None
         self._form_builder: Optional[CustomizableFormBuilder] = None
+        self._trust_card_layout: Optional[QVBoxLayout] = None
+        self._stage_names = load_stage_names(self.ontology_manager.graph)
+        self._metric_tooltips = load_metric_tooltips(self.ontology_manager.graph)
 
     def _setup_ui(self) -> None:
-        """Setup page UI using ontology-driven form builder."""
+        """Build the review / TTL-preview split."""
         layout = self._create_base_layout()
 
         self._form_builder = CustomizableFormBuilder(self.ontology_manager)
 
-        # ── Outer scroll area ────────────────────────────────────────────────
+        splitter, review_layout, preview_layout = self._create_splitter_layout(
+            _SPLITTER_SIZES
+        )
+        self._build_review_pane(review_layout)
+        self._build_preview_pane(preview_layout)
+        layout.addWidget(splitter)
+
+        self._add_status_area()
+
+    def _build_review_pane(self, pane_layout: QVBoxLayout) -> None:
+        """Populate the left pane: identification, assessment, results, output."""
+        pane_layout.setContentsMargins(0, 0, 0, 0)
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -143,6 +202,7 @@ class ExportPage(BaseSHPBPage):
                 include_groups={"Identification"},
                 use_scroll_area=False,
             )
+            self._drop_suppressed_id_fields()
             id_section_layout.addWidget(self.id_form_widget)
         except Exception as e:
             self.logger.error(f"Failed to build identification form: {e}", exc_info=True)
@@ -150,14 +210,21 @@ class ExportPage(BaseSHPBPage):
 
         content_layout.addWidget(id_section)
 
-        # ── 2. Fitness Assessment (DQV annotations) ─────────────────────────
-        fitness_section = self._create_group_box("Fitness Assessment")
+        # ── 2. Assessment verdict (DQV roll-up) ──────────────────────────────
+        fitness_section = self._create_group_box("Assessment")
         fitness_layout = QVBoxLayout(fitness_section)
         fitness_layout.setContentsMargins(4, 4, 4, 4)
         fitness_layout.setSpacing(6)
 
-        self._fitness_panel = FitnessAssessmentPanel()
-        self._fitness_panel.build(fitness_layout)
+        self._verdict_label = QLabel("No metrics available")
+        self._verdict_label.setTextFormat(Qt.TextFormat.RichText)
+        self._verdict_label.setWordWrap(True)
+        fitness_layout.addWidget(self._verdict_label)
+
+        self._tally_label = QLabel("")
+        self._tally_label.setTextFormat(Qt.TextFormat.RichText)
+        self._tally_label.setWordWrap(True)
+        fitness_layout.addWidget(self._tally_label)
 
         # Override checkbox (always visible)
         self.override_check = QCheckBox("Override Fitness Assessment")
@@ -178,8 +245,8 @@ class ExportPage(BaseSHPBPage):
 
         content_layout.addWidget(fitness_section)
 
-        # ── 3. Test Summary ──────────────────────────────────────────────────
-        summary_group = self._create_group_box("Test Summary")
+        # ── 3. Key Results ───────────────────────────────────────────────────
+        summary_group = self._create_group_box("Key Results")
         summary_layout = QGridLayout(summary_group)
 
         # Common items
@@ -220,7 +287,14 @@ class ExportPage(BaseSHPBPage):
 
         content_layout.addWidget(summary_group)
 
-        # ── 4. Output ────────────────────────────────────────────────────────
+        # ── 4. Science Trust Card (per-stage DQV metrics) ────────────────────
+        trust_group = self._create_group_box("Science Trust Card")
+        self._trust_card_layout = QVBoxLayout(trust_group)
+        self._trust_card_layout.setContentsMargins(4, 4, 4, 4)
+        self._trust_card_layout.setSpacing(4)
+        content_layout.addWidget(trust_group)
+
+        # ── 5. Output ────────────────────────────────────────────────────────
         output_group = self._create_group_box("Output")
         output_layout = QGridLayout(output_group)
 
@@ -234,9 +308,73 @@ class ExportPage(BaseSHPBPage):
         content_layout.addStretch()
 
         scroll.setWidget(content)
-        layout.addWidget(scroll)
+        pane_layout.addWidget(scroll)
 
-        self._add_status_area()
+    def _build_preview_pane(self, pane_layout: QVBoxLayout) -> None:
+        """Populate the right pane: TTL preview of the merged page graphs."""
+        pane_layout.setContentsMargins(0, 0, 0, 0)
+
+        header = QHBoxLayout()
+        title = QLabel("TTL Preview")
+        title_font = QFont()
+        title_font.setBold(True)
+        title.setFont(title_font)
+        header.addWidget(title)
+        header.addStretch()
+
+        self._refresh_preview_btn = QPushButton("Refresh")
+        self._refresh_preview_btn.clicked.connect(self._refresh_ttl_preview)
+        header.addWidget(self._refresh_preview_btn)
+        pane_layout.addLayout(header)
+
+        self._ttl_preview = QPlainTextEdit()
+        self._ttl_preview.setReadOnly(True)
+        mono = QFont("Consolas")
+        mono.setStyleHint(QFont.StyleHint.TypeWriter)
+        self._ttl_preview.setFont(mono)
+        self._ttl_preview.setPlaceholderText(
+            "The assembled test graph appears here."
+        )
+        pane_layout.addWidget(self._ttl_preview, stretch=1)
+
+        note = QLabel(
+            "Preview of the merged page graphs after production-ID renaming. "
+            "File metadata (CSV / parquet paths, sizes), provenance stamps, "
+            "measured pulse properties, and the calibration certificate are "
+            "added at export time and are not shown here."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color: gray;")
+        pane_layout.addWidget(note)
+
+    def _drop_suppressed_id_fields(self) -> None:
+        """Remove ``_SUPPRESSED_ID_PROPERTIES`` rows from the identification form.
+
+        The form builder filters by ``gui:hasFormGroup`` only, so a
+        single unwanted property has to be pulled out after the build.
+        Each field's label and widget live in one ``QFormLayout`` row,
+        which is dropped whole; the field is also removed from
+        ``form_fields`` so ``set_form_data`` never targets it.
+        """
+        fields = getattr(self.id_form_widget, "form_fields", None)
+        if not fields:
+            return
+        for uri in _SUPPRESSED_ID_PROPERTIES:
+            field_info = fields.pop(uri, None)
+            if field_info is None:
+                continue
+            widget = field_info.widget
+            parent = widget.parentWidget()
+            row_layout = parent.layout() if parent is not None else None
+            if isinstance(row_layout, QFormLayout):
+                row_layout.removeRow(widget)
+            else:
+                # Unexpected layout class — hide both halves so the
+                # stale combo can never be read or edited.
+                widget.setVisible(False)
+                label = getattr(field_info, "label_widget", None)
+                if label is not None:
+                    label.setVisible(False)
 
     # ── Initialization ────────────────────────────────────────────────────────
 
@@ -286,18 +424,13 @@ class ExportPage(BaseSHPBPage):
         # Update summary and output path
         self._update_summary()
         self._update_output_path()
+        self._refresh_ttl_preview()
 
     # ── Validation / Export ───────────────────────────────────────────────────
 
     def validatePage(self) -> bool:
         """Validate and export test."""
-        export_data = {}
-        is_overriding = self.override_check.isChecked()
-        export_data[f"{DYN_NS}isAssessmentOverridden"] = is_overriding
-        if is_overriding:
-            export_data[f"{DYN_NS}hasOverrideReason"] = self._override_notes.text().strip()
-
-        self.state.export_form_data = export_data
+        self.state.export_form_data = self._collect_export_form_data()
 
         # Record the export page's RDF contribution; SHACL gating runs
         # on the merged final graph inside _export_test (write-time gate).
@@ -309,8 +442,34 @@ class ExportPage(BaseSHPBPage):
 
     # ── Page graph ────────────────────────────────────────────────────────────
 
-    def _build_page_graph(self) -> Optional[Graph]:
-        """Build graph with export metadata, ScienceTrustCard, and sub-instance links."""
+    def _collect_export_form_data(self) -> dict:
+        """Read the override checkbox + reason into the export form dict.
+
+        Returns
+        -------
+        dict
+            ``dyn:isAssessmentOverridden`` always;
+            ``dyn:hasOverrideReason`` only when the box is checked.
+        """
+        export_data = {}
+        is_overriding = self.override_check.isChecked()
+        export_data[f"{DYN_NS}isAssessmentOverridden"] = is_overriding
+        if is_overriding:
+            export_data[f"{DYN_NS}hasOverrideReason"] = self._override_notes.text().strip()
+        return export_data
+
+    def _build_page_graph(self, export_data: Optional[dict] = None) -> Optional[Graph]:
+        """Build graph with export metadata, ScienceTrustCard, and sub-instance links.
+
+        Parameters
+        ----------
+        export_data : dict or None, optional
+            Export-page form values to serialize.  Defaults to
+            ``state.export_form_data`` (the committed value written by
+            :meth:`validatePage`); the TTL preview passes the live
+            widget values instead so the pane reflects an unsaved
+            override.
+        """
         try:
             DYN = Namespace(DYN_NS)
             writer = self._instance_writer
@@ -321,8 +480,10 @@ class ExportPage(BaseSHPBPage):
             test_node = rdf_core.create_instance_uri("_val_equipment", ns)
 
             # Add export metadata
-            if self.state.export_form_data:
-                for uri, value in self.state.export_form_data.items():
+            if export_data is None:
+                export_data = self.state.export_form_data
+            if export_data:
+                for uri, value in export_data.items():
                     if value is None or value == "":
                         continue
                     prop_ref = rdf_core.resolve_uri(uri, ns)
@@ -472,6 +633,57 @@ class ExportPage(BaseSHPBPage):
             final.add((new_s, p, new_o))
 
         return final
+
+    # ── TTL preview ───────────────────────────────────────────────────────────
+
+    def _build_preview_graph(self) -> Graph:
+        """Merge every page graph and rename to production IDs, without writing.
+
+        Same merge → rename sequence :meth:`_export_test` runs, minus
+        every side effect (no staging dir, no CSV / parquet write, no
+        SHACL pass, no provenance stamps).  What the pane shows is the
+        graph the pages have produced so far; the export step adds the
+        file-metadata, provenance, and measured-property triples on top.
+
+        Returns
+        -------
+        rdflib.Graph
+            Merged graph, renamed when a test ID is available.
+        """
+        ns = self._instance_writer.ns_manager
+        merged = Graph()
+        rdf_core.setup_namespaces(merged, ns)
+        for page_graph in self.state.page_graphs.values():
+            for triple in page_graph:
+                merged.add(triple)
+
+        # The export page's own contribution is only recorded at
+        # validatePage time, so build it live from the current widgets.
+        page_graph = self._build_page_graph(self._collect_export_form_data())
+        if page_graph is not None:
+            for triple in page_graph:
+                merged.add(triple)
+
+        test_id = self.state.test_id
+        if not test_id:
+            return merged
+        return self._rename_instance_ids(merged, test_id)
+
+    def _refresh_ttl_preview(self) -> None:
+        """Re-render the TTL preview pane from the current page graphs."""
+        if not hasattr(self, "_ttl_preview"):
+            return
+        if not self.state.page_graphs:
+            self._ttl_preview.setPlainText(
+                "# No page contributions yet — walk the wizard pages first."
+            )
+            return
+        try:
+            graph = self._build_preview_graph()
+            self._ttl_preview.setPlainText(graph.serialize(format="turtle"))
+        except Exception as e:
+            self.logger.warning(f"TTL preview render failed: {e}", exc_info=True)
+            self._ttl_preview.setPlainText(f"# TTL preview failed: {e}")
 
     # ── Export ────────────────────────────────────────────────────────────────
 
@@ -1206,8 +1418,9 @@ class ExportPage(BaseSHPBPage):
                 self,
                 "Override Fitness Assessment",
                 "Are you sure you want to manually override the fitness assessment?\n\n"
-                "The assessment is based on 29 contextual validity metrics evaluated\n"
-                "across 8 stages. Only override if you have expert knowledge that\n"
+                "The assessment is based on the contextual-validity metrics\n"
+                "evaluated across 8 stages, listed per stage in the Science\n"
+                "Trust Card. Only override if you have expert knowledge that\n"
                 "the auto-assessment is incorrect.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
@@ -1230,15 +1443,93 @@ class ExportPage(BaseSHPBPage):
         self.output_label.setText("--")
 
     def _display_fitness_assessment(self) -> None:
-        """Refresh the fitness panel from the current Science Trust Card."""
+        """Refresh the verdict header, tier tally, and trust card.
+
+        The verdict line is the DQV roll-up the user signs off on:
+        critical failure beats a failed metric, which beats an
+        all-clear.  The per-stage detail below it comes from the same
+        shared renderer the results page uses, so the export review
+        shows exactly what was evaluated — no second formatting path.
+        """
+        result = self.state.metrics_result
+        cfg = TrustCardConfig(show_stages_line=False)
+
         try:
-            self._fitness_panel.update(self.state.metrics_result)
+            self._verdict_label.setText(self._verdict_html(result, cfg))
+            self._tally_label.setText(self._tally_html(result, cfg))
+
+            if self._trust_card_layout is None:
+                return
+            if result is None:
+                self._clear_trust_card(
+                    "No metrics available — run the results page to evaluate "
+                    "the trust card."
+                )
+                return
+            render_trust_card(
+                self._trust_card_layout,
+                result=result,
+                stage_names=self._stage_names,
+                metric_tooltips=self._metric_tooltips,
+                config=cfg,
+            )
         except Exception as e:
-            self.logger.error(f"Failed to display fitness assessment: {e}")
-            if self._fitness_panel.fitness_label is not None:
-                self._fitness_panel.fitness_label.setText("Assessment Error")
-            if self._fitness_panel.diagnostics_label is not None:
-                self._fitness_panel.diagnostics_label.setText("")
+            self.logger.error(f"Failed to display fitness assessment: {e}", exc_info=True)
+            self._verdict_label.setText("Assessment Error")
+            self._tally_label.setText("")
+            self._clear_trust_card(f"Trust card render failed: {e}")
+
+    def _clear_trust_card(self, message: str) -> None:
+        """Replace the trust-card contents with a single grey message."""
+        if self._trust_card_layout is None:
+            return
+        while self._trust_card_layout.count():
+            item = self._trust_card_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        placeholder = QLabel(message)
+        placeholder.setWordWrap(True)
+        placeholder.setStyleSheet("color: gray; padding: 8px;")
+        self._trust_card_layout.addWidget(placeholder)
+
+    @staticmethod
+    def _verdict_html(result, cfg: TrustCardConfig) -> str:
+        """Render the one-line verdict badge + stage count as rich text."""
+        if result is None:
+            return "No metrics available"
+
+        counts = summarize_tiers(result)
+        if result.critical_failure:
+            verdict, color = "CRITICAL FAILURE", cfg.tier_colors["Critical"]
+        elif counts.get("Failed"):
+            verdict, color = "NOT FIT FOR PURPOSE", cfg.tier_colors["Failed"]
+        elif counts.get("Acceptable"):
+            verdict, color = "FIT WITH RESERVATIONS", cfg.tier_colors["Acceptable"]
+        else:
+            verdict, color = "FIT FOR PURPOSE", cfg.tier_colors["Pass"]
+
+        return (
+            f'<span style="background-color: {color}; color: white; '
+            f'padding: 2px 8px; border-radius: 3px; font-weight: bold;">'
+            f"{verdict}</span>"
+            f'&nbsp;&nbsp;<span style="color: gray;">'
+            f"stages {result.evaluation_stages_completed}/{cfg.total_stages}"
+            "</span>"
+        )
+
+    @staticmethod
+    def _tally_html(result, cfg: TrustCardConfig) -> str:
+        """Render the per-tier metric counts as coloured rich text."""
+        counts = summarize_tiers(result)
+        if not counts:
+            return ""
+        parts = [
+            f'<span style="color: {cfg.tier_colors.get(tier, "#c62828")};">'
+            f"{counts[tier]} {tier}</span>"
+            for tier in _TIER_ORDER
+            if counts.get(tier)
+        ]
+        return " &middot; ".join(parts)
 
     def _configure_summary_for_test_mode(self) -> None:
         """Show/hide summary labels based on elastic vs specimen test."""

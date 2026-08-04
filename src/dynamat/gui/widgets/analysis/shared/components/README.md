@@ -8,6 +8,8 @@ Each component is a pure builder — takes raw data + ontology URIs + styling an
 
 Phase 5e.2 of the widgets refactor introduced this surface. Phase 5e.3 added `render_trust_card` for the DQV trust-card display. Phase 5f added `FitnessAssessmentPanel` for the fitness / diagnostic chip cluster shown above export-page action controls.
 
+**`FitnessAssessmentPanel` currently has no production consumer.** The SHPB export page — its only caller — moved to the verdict-header + `render_trust_card` pair when the page gained its TTL-preview split, so the export review shows the same per-stage detail as the results page. The panel is kept for the calibration pathway it was extracted for; delete it if that reuse does not materialise.
+
 ## Public API
 
 ### Plot panels

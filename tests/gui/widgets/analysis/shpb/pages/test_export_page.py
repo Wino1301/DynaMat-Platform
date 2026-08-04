@@ -46,6 +46,21 @@ Validates that:
   - Records page graph with ``page_key='export'`` when builder
     returns non-None.
   - Returns the boolean from ``_export_test``.
+- Identification form: ``dyn:performedOn`` is dropped from
+  ``form_fields`` (it rendered as a catalog-wide combo that could
+  not track ``state.specimen_id``), the other three Identification
+  properties survive, and the drop is idempotent.
+- DQV assessment header: verdict precedence
+  (critical > failed > acceptable > pass), the stage count in the
+  verdict line, worst-tier-first tally ordering, empty states for a
+  ``None`` result, and that the rendered card does **not** repeat the
+  stage count owned by the header.
+- TTL preview pane: placeholder without page graphs, ``_val_*`` →
+  production-ID renaming, live (uncommitted) override values, a
+  missing test ID leaving names unrenamed rather than raising, and
+  render failures surfacing as ``# TTL preview failed`` text.
+- ``_collect_export_form_data`` reads the live widgets and strips the
+  override reason.
 """
 
 from __future__ import annotations
@@ -58,9 +73,11 @@ import pytest
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF
 
+from dynamat.gui.widgets.analysis.shared.components import TrustCardConfig
 from dynamat.gui.widgets.analysis.shpb.constants import DYN_NS
 from dynamat.gui.widgets.analysis.shpb.pages.export_page import (
     SHPB_COMPRESSION_URI,
+    _SUPPRESSED_ID_PROPERTIES,
     ExportPage,
 )
 
@@ -94,6 +111,18 @@ def page(qtbot, fresh_state, ontology_manager):
     p = ExportPage(state=fresh_state, ontology_manager=ontology_manager)
     qtbot.addWidget(p)
     return p
+
+
+@pytest.fixture
+def built_page(page):
+    """``ExportPage`` with its two-pane UI constructed.
+
+    Separate from ``page`` because ``_setup_ui`` builds the ontology
+    identification form — the expensive part the pure-logic tests do
+    not need.
+    """
+    page._setup_ui()
+    return page
 
 
 # ============================================================================
@@ -531,3 +560,218 @@ class TestValidatePageAssembly:
         monkeypatch.setattr(page, "_build_page_graph", lambda: None)
         monkeypatch.setattr(page, "_export_test", lambda: False)
         assert page.validatePage() is False
+
+
+# ============================================================================
+# Identification form — suppressed properties
+# ============================================================================
+
+class TestIdentificationFormSuppression:
+
+    def test_specimen_combo_is_not_rendered(self, built_page):
+        # dyn:performedOn is in the ontology's Identification group but
+        # the wizard's specimen comes from state.specimen_id — the
+        # read-only combo could not be kept in sync, so it is dropped.
+        assert f"{DYN_NS}performedOn" not in built_page.id_form_widget.form_fields
+
+    def test_other_identification_fields_survive(self, built_page):
+        fields = built_page.id_form_widget.form_fields
+        for local in ("hasTestID", "hasTestDate", "hasTestType"):
+            assert f"{DYN_NS}{local}" in fields
+
+    def test_suppressed_constant_lists_performed_on(self):
+        assert f"{DYN_NS}performedOn" in _SUPPRESSED_ID_PROPERTIES
+
+    def test_drop_is_idempotent(self, built_page):
+        # Second call must not raise on the already-removed row.
+        built_page._drop_suppressed_id_fields()
+        assert f"{DYN_NS}performedOn" not in built_page.id_form_widget.form_fields
+
+
+# ============================================================================
+# DQV assessment header
+# ============================================================================
+
+class TestAssessmentHeader:
+
+    def _result(self, **kwargs):
+        defaults = dict(
+            metrics={},
+            fitness_annotations=[],
+            diagnostic_annotations=[],
+            critical_failure=False,
+            evaluation_stages_completed=8,
+        )
+        defaults.update(kwargs)
+        return SimpleNamespace(**defaults)
+
+    def _metrics(self, *tiers):
+        return {
+            f"M{i}": SimpleNamespace(tier=t, skipped=(t == "Skipped"))
+            for i, t in enumerate(tiers)
+        }
+
+    def test_none_result_reports_no_metrics(self):
+        html = ExportPage._verdict_html(None, TrustCardConfig())
+        assert html == "No metrics available"
+
+    def test_all_pass_is_fit_for_purpose(self):
+        html = ExportPage._verdict_html(
+            self._result(metrics=self._metrics("Pass", "Pass")), TrustCardConfig(),
+        )
+        assert "FIT FOR PURPOSE" in html
+        assert "NOT FIT" not in html
+
+    def test_acceptable_downgrades_to_reservations(self):
+        html = ExportPage._verdict_html(
+            self._result(metrics=self._metrics("Pass", "Acceptable")),
+            TrustCardConfig(),
+        )
+        assert "FIT WITH RESERVATIONS" in html
+
+    def test_failed_metric_beats_acceptable(self):
+        html = ExportPage._verdict_html(
+            self._result(metrics=self._metrics("Acceptable", "Failed")),
+            TrustCardConfig(),
+        )
+        assert "NOT FIT FOR PURPOSE" in html
+
+    def test_critical_failure_beats_everything(self):
+        html = ExportPage._verdict_html(
+            self._result(metrics=self._metrics("Pass"), critical_failure=True),
+            TrustCardConfig(),
+        )
+        assert "CRITICAL FAILURE" in html
+
+    def test_verdict_carries_stage_count(self):
+        html = ExportPage._verdict_html(
+            self._result(metrics=self._metrics("Pass"), evaluation_stages_completed=3),
+            TrustCardConfig(),
+        )
+        assert "stages 3/8" in html
+
+    def test_tally_lists_worst_tier_first(self):
+        html = ExportPage._tally_html(
+            self._result(metrics=self._metrics("Pass", "Failed", "Acceptable")),
+            TrustCardConfig(),
+        )
+        assert html.index("1 Failed") < html.index("1 Acceptable") < html.index("1 Pass")
+
+    def test_tally_empty_without_metrics(self):
+        assert ExportPage._tally_html(self._result(), TrustCardConfig()) == ""
+
+    def test_tally_empty_for_none_result(self):
+        assert ExportPage._tally_html(None, TrustCardConfig()) == ""
+
+    def test_display_without_metrics_shows_placeholder(self, built_page, fresh_state):
+        fresh_state.metrics_result = None
+        built_page._display_fitness_assessment()
+        assert built_page._verdict_label.text() == "No metrics available"
+        assert built_page._trust_card_layout.count() == 1
+
+    def test_display_with_metrics_renders_stage_groups(self, built_page, fresh_state):
+        fresh_state.metrics_result = self._result(
+            metrics={
+                "A": SimpleNamespace(
+                    name="A", value=1.0, unit=None, stage=0, tier="Pass",
+                    assessment="ok", skipped=False, skip_reason=None,
+                    uncertainty=None,
+                ),
+            },
+            fitness_annotations=["HighTrust"],
+        )
+        built_page._display_fitness_assessment()
+        assert "FIT FOR PURPOSE" in built_page._verdict_label.text()
+        titles = [
+            built_page._trust_card_layout.itemAt(i).widget().title()
+            for i in range(built_page._trust_card_layout.count())
+            if built_page._trust_card_layout.itemAt(i).widget() is not None
+        ]
+        assert any(t.startswith("Stage 0") for t in titles)
+        # The verdict header owns the stage count; the card must not
+        # repeat it.
+        assert not any("stages completed" in t for t in titles)
+
+
+# ============================================================================
+# TTL preview pane
+# ============================================================================
+
+class TestTTLPreview:
+
+    def test_placeholder_when_no_page_graphs(self, built_page, fresh_state):
+        fresh_state.page_graphs = {}
+        built_page._refresh_ttl_preview()
+        assert "No page contributions yet" in built_page._ttl_preview.toPlainText()
+
+    def test_preview_renames_val_uris_to_production_ids(
+        self, built_page, fresh_state,
+    ):
+        DYN = Namespace(DYN_NS)
+        g = Graph()
+        g.add((DYN["_val_equipment"], DYN.hasTestID, Literal("T-0001")))
+        fresh_state.page_graphs = {"equipment": g}
+        fresh_state.test_id = "DYNML-A356-00001_SHPB"
+        built_page._refresh_ttl_preview()
+        ttl = built_page._ttl_preview.toPlainText()
+        assert "DYNML_A356_00001_SHPB" in ttl
+        assert "_val_equipment" not in ttl
+
+    def test_preview_includes_live_override_flag(self, built_page, fresh_state):
+        DYN = Namespace(DYN_NS)
+        fresh_state.page_graphs = {"equipment": Graph()}
+        fresh_state.test_id = "T0001"
+        built_page.override_check.blockSignals(True)
+        built_page.override_check.setChecked(True)
+        built_page.override_check.blockSignals(False)
+        built_page._override_notes.setText("gauge drift accounted for")
+        built_page._refresh_ttl_preview()
+        ttl = built_page._ttl_preview.toPlainText()
+        # Live widget state, not the committed state.export_form_data.
+        assert "isAssessmentOverridden" in ttl
+        assert "gauge drift accounted for" in ttl
+
+    def test_preview_survives_missing_test_id(self, built_page, fresh_state):
+        DYN = Namespace(DYN_NS)
+        g = Graph()
+        g.add((DYN["_val_equipment"], DYN.hasTestID, Literal("T-0001")))
+        fresh_state.page_graphs = {"equipment": g}
+        fresh_state.test_id = None
+        built_page._refresh_ttl_preview()
+        # No rename possible — the merged graph still renders.
+        assert "_val_equipment" in built_page._ttl_preview.toPlainText()
+
+    def test_render_failure_is_reported_in_pane(
+        self, built_page, fresh_state, monkeypatch,
+    ):
+        fresh_state.page_graphs = {"equipment": Graph()}
+        monkeypatch.setattr(
+            built_page, "_build_preview_graph",
+            lambda: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+        built_page._refresh_ttl_preview()
+        assert "TTL preview failed" in built_page._ttl_preview.toPlainText()
+
+
+# ============================================================================
+# _collect_export_form_data
+# ============================================================================
+
+class TestCollectExportFormData:
+
+    def test_flag_only_when_not_overriding(self, built_page):
+        built_page.override_check.blockSignals(True)
+        built_page.override_check.setChecked(False)
+        built_page.override_check.blockSignals(False)
+        assert built_page._collect_export_form_data() == {
+            f"{DYN_NS}isAssessmentOverridden": False,
+        }
+
+    def test_reason_included_when_overriding(self, built_page):
+        built_page.override_check.blockSignals(True)
+        built_page.override_check.setChecked(True)
+        built_page.override_check.blockSignals(False)
+        built_page._override_notes.setText("  expert override  ")
+        data = built_page._collect_export_form_data()
+        assert data[f"{DYN_NS}isAssessmentOverridden"] is True
+        assert data[f"{DYN_NS}hasOverrideReason"] == "expert override"
