@@ -200,6 +200,19 @@ geometry (`*.k`, `*.npz`), and other regenerable artifacts — see
 `data-repo/.gitignore.template`. Test TTLs will reference processed files that
 do not exist yet; regenerate them from `raw/` + TTL.
 
+Regenerate them headlessly:
+
+```
+python -m dynamat --regenerate all              # dry run over every specimen
+python -m dynamat --regenerate all --apply      # write processed/
+python -m dynamat --regenerate DYNML-SS316-0040 # one specimen
+```
+
+Dry run by default. Where a `processed/` file already exists it is **compared,
+not overwritten** — every shared column, refusing the write past a 1e-4
+relative error. Pass `--force` only when you know the *existing* file is the
+stale side (e.g. it predates a deliberate analysis change).
+
 > **CRITICAL.** Regeneration must **apply the stored alignment shift values**
 > from each test TTL (`AlignmentParams.hasTransmittedShiftValue` /
 > `hasReflectedShiftValue`) and must **never re-run the alignment search**.
@@ -208,8 +221,20 @@ do not exist yet; regenerate them from `raw/` + TTL.
 > stochastic — re-running it drifts and breaks reproducibility of every derived
 > metric triplet. Full contract: `data-repo/README.md`.
 >
-> A headless reprocessor is a pending enabler; until it ships, regeneration goes
-> through the SHPB wizard's reload-existing-test path.
+> `--regenerate` honours this by construction: it calls
+> `PulseAligner.apply_shifts(...)`, never `align(...)`, and refuses a test
+> whose TTL carries no stored shift rather than re-deriving one.
+
+> ⚠️ **`--regenerate` is not yet validated.** It runs end to end, but its
+> output has a known implausibility (`strain_1w` far outside a physical
+> range on a compression test). Treat its output as unverified until that is
+> resolved against a re-exported reference, and prefer the SHPB wizard's
+> reload-existing-test path for anything you intend to publish.
+
+**Not to be confused with `--reprocess`**, which does the opposite: it *reads*
+`processed/` and rewrites per-series `qudt:relativeStandardUncertainty`
+literals onto the TTL. It cannot run on a fresh clone, because its input is
+exactly what is missing.
 
 ---
 
@@ -273,5 +298,7 @@ surfaces as a conflict for a human. Details: `src/dynamat/sync/README.md`.
 - **ID reconcile / 3-role PROV** — the suggest/confirm/reconcile *specimen-ID*
   flow builds on `SyncManager` but is not implemented. (Distinct from
   *git-history* divergence reconcile, which `reconcile()` handles today.)
-- **Headless SHPB reprocessor** — `dynamat --reprocess <specimen>` and a public
-  `PulseAligner.apply_shifts(...)`.
+
+> **These two now exist** and were previously listed here as missing:
+> `dynamat --reprocess` (`mechanical/shpb/reprocess.py`) and the public
+> `PulseAligner.apply_shifts(...)`. See Step 7.
