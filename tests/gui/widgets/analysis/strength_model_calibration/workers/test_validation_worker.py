@@ -21,6 +21,9 @@ Validates that:
   destination directory.
 - Cross-reference type stubs: augmented graphs carry ``rdf:type``
   triples for objects referenced from sibling files.
+- Partial-graph fast path: ``validate_graph`` is called exactly once
+  with ``merge_ontology=False`` and staged-subject scoping (the
+  default merge path cost ~600 s against a loaded catalog).
 """
 
 from __future__ import annotations
@@ -140,6 +143,7 @@ class TestRunHappyPath:
             ".workers.validation_worker.get_cached_contract"
         ) as mock_contract_factory:
             stub_contract = MagicMock()
+            stub_contract.ontology_graph = Graph()
             stub_contract.validate_graph.return_value = stub_report
             mock_contract_factory.return_value = stub_contract
 
@@ -197,6 +201,7 @@ class TestRunHappyPath:
             ".workers.validation_worker.get_cached_contract"
         ) as mock_factory:
             stub = MagicMock()
+            stub.ontology_graph = Graph()
             stub.validate_graph.return_value = stub_report
             mock_factory.return_value = stub
 
@@ -213,6 +218,62 @@ class TestRunHappyPath:
                 if w.isRunning():
                     w.quit()
                     w.wait()
+
+    def test_partial_graph_fast_path(self, qtbot, tmp_path, mock_om):
+        """validate_graph runs once with merge_ontology=False + scoped subjects.
+
+        Pins the partial-graph fast path (mirrors the SHPB export page,
+        ac25b7f1): the default ``merge_ontology=True`` path merges the
+        entire loaded ontology into the validation target and SHACL
+        walks every catalog individual as a focus node — measured
+        587 s on a 2-file single-seed export (2026-08-03).  The fast
+        path injects type-only stubs for catalog references via
+        ``augment_with_external_types`` and keeps them out of scope,
+        so a regression to the default kwargs is a ~600 s perf bug.
+        """
+        (tmp_path / "a.ttl").write_text(
+            "@prefix ex: <http://example.org/test#> .\n"
+            "ex:A a ex:Thing ;\n"
+            "     ex:usesCatalogItem ex:CatalogItem .\n",
+            encoding="utf-8",
+        )
+
+        stub_report = SimpleNamespace(
+            conforms=True, errors=[], warnings=[], infos=[],
+        )
+        # Catalog graph types the referenced individual so the
+        # augmentation has a stub to inject.
+        catalog = Graph()
+        catalog.add((EX.CatalogItem, RDF.type, EX.CatalogClass))
+
+        with patch(
+            "dynamat.gui.widgets.analysis.strength_model_calibration"
+            ".workers.validation_worker.get_cached_contract"
+        ) as mock_factory:
+            stub = MagicMock()
+            stub.ontology_graph = catalog
+            stub.validate_graph.return_value = stub_report
+            mock_factory.return_value = stub
+
+            w = ValidationWorker(destination=tmp_path, ontology_manager=mock_om)
+            try:
+                with qtbot.waitSignal(w.finished_ok, timeout=5000):
+                    w.run()
+            finally:
+                if w.isRunning():
+                    w.quit()
+                    w.wait()
+
+            assert stub.validate_graph.call_count == 1
+            call = stub.validate_graph.call_args
+            assert call.kwargs["merge_ontology"] is False
+            # Scope holds the staged subjects only — the catalog URI
+            # stays out even though its type stub was injected.
+            assert str(EX.A) in call.kwargs["scope_subjects"]
+            assert str(EX.CatalogItem) not in call.kwargs["scope_subjects"]
+            # The graph actually validated carries the injected stub.
+            validated = call.args[0]
+            assert (EX.CatalogItem, RDF.type, EX.CatalogClass) in validated
 
 
 # ============================================================================
