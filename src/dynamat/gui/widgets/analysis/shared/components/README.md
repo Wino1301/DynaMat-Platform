@@ -17,8 +17,11 @@ Phase 5e.2 of the widgets refactor introduced this surface. Phase 5e.3 added `re
 
 ### Trust card
 
-- `TrustCardConfig` — style overrides (tier colours, chip backgrounds, critical banner, total stages)
-- `render_trust_card(layout, *, result, stage_names, metric_tooltips, config=None)` — clears a `QVBoxLayout` and populates it from any `MetricsResult`-shaped dataclass: optional critical-failure banner, stages-completed line, fitness/diagnostic chips, per-stage metric groups with tier badges and SKOS tooltips. Pure rendering; the page owns when to call it.
+- `TrustCardConfig` — style overrides (tier colours, chip backgrounds, critical banner, total stages, `show_stages_line`)
+- `render_trust_card(layout, *, result, stage_names, metric_tooltips, config=None)` — clears a `QVBoxLayout` and populates it from any `MetricsResult`-shaped dataclass: optional critical-failure banner, stages-completed line, fitness/diagnostic chips, per-stage metric groups with tier badges and SKOS tooltips. Pure rendering; the page owns when to call it. Set `show_stages_line=False` when the caller's own header already carries the stage count (the SHPB export page does).
+- `effective_tier(metric)` — display tier of one metric; an empty `tier` resolves to `Skipped` for skipped metrics and `Failed` otherwise
+- `summarize_tiers(result)` — `Counter` of tier → metric count through `effective_tier`; empty for `None`
+- `load_stage_names(graph)` / `load_metric_tooltips(graph)` — the two ontology queries the card needs (`gui:hasGroupOrder` / `gui:hasFormGroup`, and `skos:prefLabel` / `rdfs:comment` on `dqv:Metric`). Both return `{}` on query failure so the card degrades to `"Stage N"` titles and untooltipped labels.
 
 ### Fitness assessment panel
 
@@ -93,7 +96,7 @@ render_trust_card(
 )
 ```
 
-The page keeps the SPARQL queries that build `stage_names` and `metric_tooltips` from the ontology; the panel just renders.
+The SPARQL queries behind `stage_names` / `metric_tooltips` live in this module (`load_stage_names` / `load_metric_tooltips`); the SHPB results and export pages both call them, so there is one query per lookup, not one per page.
 
 ## Design Notes
 

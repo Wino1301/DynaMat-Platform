@@ -59,7 +59,13 @@ from rdflib import Graph
 
 from .base_page import BaseSHPBPage
 from .....parsers import rdf_core
-from ...shared.components import SignalSpec, multi_signal_specs, render_trust_card
+from ...shared.components import (
+    SignalSpec,
+    load_metric_tooltips,
+    load_stage_names,
+    multi_signal_specs,
+    render_trust_card,
+)
 from ......mechanical.shpb.core.stress_strain import StressStrainCalculator
 from ......mechanical.shpb.io import build_calculator, build_series_graph
 from ......mechanical.shpb.io.series_config import (
@@ -89,7 +95,7 @@ class ResultsPage(BaseSHPBPage):
 
     Features:
     - Calculate 1-wave and 3-wave stress-strain curves
-    - Evaluate 29 contextual validity metrics across 8 stages
+    - Evaluate the contextual-validity metrics across 8 stages
     - Display Science Trust Card with fitness/diagnostic annotations
     - Visualize stress-strain plots
     """
@@ -106,60 +112,22 @@ class ResultsPage(BaseSHPBPage):
         self._metric_tooltips: Dict[str, str] = self._load_metric_tooltips()
 
     def _load_stage_names(self) -> Dict[int, str]:
-        """Load stage number → display name map from ontology gui annotations.
+        """Stage number → display name map from the ontology gui annotations.
 
-        Queries gui:hasFormGroup and gui:hasGroupOrder on dqv:Metric individuals
-        to build the mapping.  Falls back to "Stage N" if the query fails.
+        See Also
+        --------
+        dynamat.gui.widgets.analysis.shared.components.trust_card_panel.load_stage_names
         """
-        stage_names: Dict[int, str] = {}
-        try:
-            graph = self.ontology_manager.graph
-            results = graph.query("""
-                PREFIX dqv: <http://www.w3.org/ns/dqv#>
-                PREFIX gui: <https://dynamat.utep.edu/ontology/gui#>
-                SELECT DISTINCT ?order ?group WHERE {
-                    ?uri a dqv:Metric ;
-                         gui:hasGroupOrder ?order ;
-                         gui:hasFormGroup ?group .
-                }
-            """)
-            for row in results:
-                stage_names[int(row.order)] = str(row.group)
-        except Exception as e:
-            logger.debug(f"Could not load stage names from ontology: {e}")
-        return stage_names
+        return load_stage_names(self.ontology_manager.graph)
 
     def _load_metric_tooltips(self) -> Dict[str, str]:
-        """Load metric labels and descriptions from ontology dqv:Metric individuals.
+        """Metric name → tooltip map from the ontology dqv:Metric individuals.
 
-        Queries skos:prefLabel and rdfs:comment for all dyn:Metric_* individuals
-        in a single SPARQL call and builds tooltip strings keyed by metric name.
+        See Also
+        --------
+        dynamat.gui.widgets.analysis.shared.components.trust_card_panel.load_metric_tooltips
         """
-        tooltips = {}
-        try:
-            graph = self.ontology_manager.graph
-            results = graph.query("""
-                PREFIX dyn: <https://dynamat.utep.edu/ontology#>
-                PREFIX dqv: <http://www.w3.org/ns/dqv#>
-                PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
-                PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-                SELECT ?uri ?label ?comment WHERE {
-                    ?uri a dqv:Metric .
-                    OPTIONAL { ?uri skos:prefLabel ?label }
-                    OPTIONAL { ?uri rdfs:comment ?comment }
-                }
-            """)
-            for row in results:
-                uri = str(row.uri)
-                # Extract metric name from URI: dyn:Metric_GDI -> GDI
-                if '#Metric_' in uri:
-                    name = uri.split('#Metric_')[1]
-                    label = str(row.label) if row.label else name
-                    comment = str(row.comment) if row.comment else ''
-                    tooltips[name] = f"{label}\n\n{comment}" if comment else label
-        except Exception as e:
-            logger.debug(f"Could not load metric tooltips: {e}")
-        return tooltips
+        return load_metric_tooltips(self.ontology_manager.graph)
 
     def _setup_ui(self) -> None:
         """Setup page UI with Science Trust Card panel."""

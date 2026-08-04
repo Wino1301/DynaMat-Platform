@@ -38,12 +38,16 @@ Related Modules
   primary consumer
 """
 
+from collections import Counter
 from dataclasses import dataclass, field
+import logging
 import math
 from typing import Dict, Optional
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QGridLayout, QGroupBox, QLabel, QVBoxLayout
+
+logger = logging.getLogger(__name__)
 
 
 # Default tier colour palette — matches the historic results-page
@@ -79,6 +83,11 @@ class TrustCardConfig:
     total_stages : int
         Stage count shown next to ``evaluation_stages_completed`` in
         the header line.
+    show_stages_line : bool
+        Whether :func:`render_trust_card` emits the
+        ``"Evaluation: N/M stages completed"`` line. Set ``False``
+        when the caller already shows the stage count in its own
+        header (the SHPB export page does).
     """
 
     tier_colors: Dict[str, str] = field(
@@ -88,10 +97,134 @@ class TrustCardConfig:
     diagnostic_chip_bg: str = "#e65100"
     critical_banner_bg: str = "#c62828"
     total_stages: int = 8
+    show_stages_line: bool = True
 
 
 def _tier_color(config: TrustCardConfig, tier: str) -> str:
     return config.tier_colors.get(tier, config.tier_colors.get("Failed", "#c62828"))
+
+
+def effective_tier(metric) -> str:
+    """
+    Return the display tier of one metric, filling the empty case.
+
+    Parameters
+    ----------
+    metric : MetricValue-like
+        Any object exposing ``tier`` and ``skipped``.
+
+    Returns
+    -------
+    str
+        ``metric.tier`` when set; otherwise ``"Skipped"`` for skipped
+        metrics and ``"Failed"`` for everything else — an unset tier
+        on an evaluated metric means the evaluator could not place it.
+    """
+    return metric.tier or ("Skipped" if metric.skipped else "Failed")
+
+
+def summarize_tiers(result) -> Counter:
+    """
+    Count metrics per display tier.
+
+    Parameters
+    ----------
+    result : MetricsResult-shaped object or None
+        Must expose ``metrics`` (dict of name → ``MetricValue``-like).
+
+    Returns
+    -------
+    collections.Counter
+        Tier name → metric count. Empty when ``result`` is ``None``.
+
+    See Also
+    --------
+    effective_tier : Per-metric tier resolution used here.
+    """
+    if result is None:
+        return Counter()
+    return Counter(effective_tier(m) for m in result.metrics.values())
+
+
+def load_stage_names(graph) -> Dict[int, str]:
+    """
+    Load the stage-number → display-name map from the ontology.
+
+    Queries ``gui:hasGroupOrder`` / ``gui:hasFormGroup`` on every
+    ``dqv:Metric`` individual.
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Ontology graph (``OntologyManager.graph``).
+
+    Returns
+    -------
+    dict of int to str
+        Stage number → group name. Empty dict when the query fails,
+        which makes :func:`render_trust_card` fall back to
+        ``"Stage N"`` titles.
+    """
+    stage_names: Dict[int, str] = {}
+    try:
+        results = graph.query("""
+            PREFIX dqv: <http://www.w3.org/ns/dqv#>
+            PREFIX gui: <https://dynamat.utep.edu/ontology/gui#>
+            SELECT DISTINCT ?order ?group WHERE {
+                ?uri a dqv:Metric ;
+                     gui:hasGroupOrder ?order ;
+                     gui:hasFormGroup ?group .
+            }
+        """)
+        for row in results:
+            stage_names[int(row.order)] = str(row.group)
+    except Exception as e:
+        logger.debug(f"Could not load stage names from ontology: {e}")
+    return stage_names
+
+
+def load_metric_tooltips(graph) -> Dict[str, str]:
+    """
+    Load metric tooltips from the ontology's ``dqv:Metric`` individuals.
+
+    Queries ``skos:prefLabel`` + ``rdfs:comment`` in a single call and
+    keys the result by metric name (the ``Metric_`` URI fragment).
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Ontology graph (``OntologyManager.graph``).
+
+    Returns
+    -------
+    dict of str to str
+        Metric name → ``"label\\n\\ncomment"`` tooltip text. Empty
+        dict when the query fails.
+    """
+    tooltips: Dict[str, str] = {}
+    try:
+        results = graph.query("""
+            PREFIX dyn: <https://dynamat.utep.edu/ontology#>
+            PREFIX dqv: <http://www.w3.org/ns/dqv#>
+            PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+            PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+            SELECT ?uri ?label ?comment WHERE {
+                ?uri a dqv:Metric .
+                OPTIONAL { ?uri skos:prefLabel ?label }
+                OPTIONAL { ?uri rdfs:comment ?comment }
+            }
+        """)
+        for row in results:
+            uri = str(row.uri)
+            # Extract metric name from URI: dyn:Metric_GDI -> GDI
+            if '#Metric_' in uri:
+                name = uri.split('#Metric_')[1]
+                label = str(row.label) if row.label else name
+                comment = str(row.comment) if row.comment else ''
+                tooltips[name] = f"{label}\n\n{comment}" if comment else label
+    except Exception as e:
+        logger.debug(f"Could not load metric tooltips: {e}")
+    return tooltips
 
 
 def _format_value(metric) -> str:
@@ -180,12 +313,13 @@ def render_trust_card(
         banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(banner)
 
-    stages_label = QLabel(
-        f"Evaluation: {result.evaluation_stages_completed}/{cfg.total_stages} "
-        "stages completed"
-    )
-    stages_label.setStyleSheet("color: gray; padding: 2px;")
-    layout.addWidget(stages_label)
+    if cfg.show_stages_line:
+        stages_label = QLabel(
+            f"Evaluation: {result.evaluation_stages_completed}/{cfg.total_stages} "
+            "stages completed"
+        )
+        stages_label.setStyleSheet("color: gray; padding: 2px;")
+        layout.addWidget(stages_label)
 
     if result.fitness_annotations:
         group = QGroupBox("Fitness for Purpose")
@@ -239,7 +373,7 @@ def render_trust_card(
 
             grid.addWidget(QLabel(_format_value(metric)), row, 1)
 
-            tier = metric.tier or ("Skipped" if metric.skipped else "Failed")
+            tier = effective_tier(metric)
             badge = QLabel(tier)
             badge.setStyleSheet(
                 f"color: {_tier_color(cfg, tier)}; font-weight: bold; "

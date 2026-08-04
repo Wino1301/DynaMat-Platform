@@ -45,13 +45,24 @@ from .fitness_assessment_panel import (
     FitnessAssessmentPanel,
 )
 from .multi_signal_panel import SignalSpec, multi_signal_specs
-from .trust_card_panel import TrustCardConfig, render_trust_card
+from .trust_card_panel import (
+    TrustCardConfig,
+    effective_tier,
+    load_metric_tooltips,
+    load_stage_names,
+    render_trust_card,
+    summarize_tiers,
+)
 
 __all__ = [
     "SignalSpec",
     "multi_signal_specs",
     "TrustCardConfig",
+    "effective_tier",
+    "load_metric_tooltips",
+    "load_stage_names",
     "render_trust_card",
+    "summarize_tiers",
     "FitnessAssessmentConfig",
     "FitnessAssessmentPanel",
 ]

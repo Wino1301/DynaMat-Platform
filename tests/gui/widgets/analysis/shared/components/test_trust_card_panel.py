@@ -29,6 +29,14 @@ Validates that:
   (with optional reason), float NaN → ``"N/A"``, the ``unit:SEC``
   millisecond conversion (with and without uncertainty), and the
   catch-all ``str(value)``.
+- ``effective_tier`` fills an empty ``tier`` with ``"Skipped"`` for
+  skipped metrics and ``"Failed"`` otherwise, and ``summarize_tiers``
+  tallies through it (empty ``Counter`` for a ``None`` result).
+- ``TrustCardConfig.show_stages_line=False`` suppresses the
+  stages-completed line — the seam the SHPB export page uses so its
+  own verdict header owns the stage count.
+- ``load_stage_names`` / ``load_metric_tooltips`` return ``{}`` when
+  the graph query raises, and strip the ``Metric_`` URI fragment.
 
 Note: We exercise the rendering via the public ``render_trust_card``
 entry but probe the layout's child widgets to pin the contract — the
@@ -49,7 +57,11 @@ from dynamat.gui.widgets.analysis.shared.components.trust_card_panel import (
     TrustCardConfig,
     _format_value,
     _tier_color,
+    effective_tier,
+    load_metric_tooltips,
+    load_stage_names,
     render_trust_card,
+    summarize_tiers,
 )
 
 
@@ -254,6 +266,86 @@ class TestStagesLine:
         )
         texts = [w.text() for w in _widgets(layout) if isinstance(w, QLabel)]
         assert any("4/10 stages completed" in t for t in texts)
+
+    def test_show_stages_line_false_suppresses_it(self, host_layout):
+        # Seam used by the SHPB export page, whose verdict header
+        # already carries the stage count.
+        _, layout = host_layout
+        render_trust_card(
+            layout,
+            result=FakeResult(evaluation_stages_completed=8),
+            stage_names={},
+            metric_tooltips={},
+            config=TrustCardConfig(show_stages_line=False),
+        )
+        texts = [w.text() for w in _widgets(layout) if isinstance(w, QLabel)]
+        assert not any("stages completed" in t for t in texts)
+
+    def test_show_stages_line_default_is_true(self):
+        assert TrustCardConfig().show_stages_line is True
+
+
+# ============================================================================
+# effective_tier / summarize_tiers
+# ============================================================================
+
+class TestTierSummary:
+
+    def test_explicit_tier_wins(self):
+        assert effective_tier(FakeMetric("A", tier="Acceptable")) == "Acceptable"
+
+    def test_empty_tier_on_skipped_metric_is_skipped(self):
+        assert effective_tier(FakeMetric("A", tier="", skipped=True)) == "Skipped"
+
+    def test_empty_tier_on_evaluated_metric_is_failed(self):
+        # An evaluated metric the evaluator could not place is a
+        # failure, not a silent pass.
+        assert effective_tier(FakeMetric("A", tier="", skipped=False)) == "Failed"
+
+    def test_counts_by_tier(self):
+        result = FakeResult(metrics={
+            "A": FakeMetric("A", tier="Pass"),
+            "B": FakeMetric("B", tier="Pass"),
+            "C": FakeMetric("C", tier="Failed"),
+            "D": FakeMetric("D", tier="", skipped=True),
+        })
+        counts = summarize_tiers(result)
+        assert counts["Pass"] == 2
+        assert counts["Failed"] == 1
+        assert counts["Skipped"] == 1
+
+    def test_none_result_returns_empty_counter(self):
+        assert summarize_tiers(None) == {}
+
+    def test_no_metrics_returns_empty_counter(self):
+        assert summarize_tiers(FakeResult()) == {}
+
+
+# ============================================================================
+# Ontology loaders
+# ============================================================================
+
+class TestOntologyLoaders:
+
+    class _RaisingGraph:
+        def query(self, *_args, **_kwargs):
+            raise RuntimeError("graph unavailable")
+
+    def test_stage_names_fall_back_to_empty(self):
+        assert load_stage_names(self._RaisingGraph()) == {}
+
+    def test_metric_tooltips_fall_back_to_empty(self):
+        assert load_metric_tooltips(self._RaisingGraph()) == {}
+
+    def test_stage_names_from_real_ontology(self, ontology_manager):
+        names = load_stage_names(ontology_manager.graph)
+        assert names, "ontology defines gui:hasGroupOrder on dqv:Metric"
+        assert all(isinstance(k, int) for k in names)
+
+    def test_metric_tooltips_strip_metric_prefix(self, ontology_manager):
+        tooltips = load_metric_tooltips(ontology_manager.graph)
+        assert tooltips, "ontology defines dqv:Metric individuals"
+        assert not any(k.startswith("Metric_") for k in tooltips)
 
 
 # ============================================================================
