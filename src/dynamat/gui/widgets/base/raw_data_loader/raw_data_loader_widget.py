@@ -56,6 +56,10 @@ from .raw_data_loader_config import RawDataLoaderConfig
 
 logger = logging.getLogger(__name__)
 
+# Rows the preview table is sized tall enough to show without scrolling;
+# anything beyond this (up to config.preview_rows) is reachable by scroll.
+_MAX_VISIBLE_PREVIEW_ROWS = 15
+
 
 @dataclass
 class _SeriesMapping:
@@ -101,7 +105,9 @@ class RawDataLoaderWidget(QWidget):
       separator, header-skip
     * **Column Mapping** — one row per required ``dyn:DataSeries`` with
       column dropdown + unit dropdown
-    * **Data Preview** — top-N rows of the loaded DataFrame
+    * **Data Preview** — top-``config.preview_rows`` rows of the loaded
+      DataFrame, in a table sized to show up to 15 of them at once and
+      scrollable past that
 
     Auto-maps columns in two passes: first by case-insensitive match
     against ``dyn:hasDefaultColumnName``, then by position for
@@ -306,8 +312,10 @@ class RawDataLoaderWidget(QWidget):
         preview_layout = QVBoxLayout(preview_group)
 
         self._preview_table = QTableWidget()
-        self._preview_table.setMaximumHeight(200)
         self._preview_table.setAlternatingRowColors(True)
+        self._preview_table.setMinimumHeight(
+            self._preview_table_min_height(self._preview_table)
+        )
         header = self._preview_table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         preview_layout.addWidget(self._preview_table)
@@ -317,6 +325,28 @@ class RawDataLoaderWidget(QWidget):
         preview_layout.addWidget(self._preview_info_label)
 
         main_layout.addWidget(preview_group)
+
+    def _preview_table_min_height(self, table: QTableWidget) -> int:
+        """
+        Pixel height that fits header + up to 15 preview rows.
+
+        Parameters
+        ----------
+        table : QTableWidget
+            Table whose header/row metrics drive the calculation.
+
+        Returns
+        -------
+        int
+            Minimum height in pixels. Rows beyond the visible count stay
+            reachable through the table's own vertical scroll bar.
+        """
+        visible_rows = min(self._config.preview_rows, _MAX_VISIBLE_PREVIEW_ROWS)
+        row_height = table.verticalHeader().defaultSectionSize()
+        # The header reports a zero size hint while the table has no
+        # columns (i.e. at construction), so floor it at one row.
+        header_height = max(table.horizontalHeader().sizeHint().height(), row_height)
+        return header_height + visible_rows * row_height + 2 * table.frameWidth()
 
     def _bold_font(self) -> QFont:
         """Return a bold font for group box titles."""

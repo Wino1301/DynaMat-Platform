@@ -64,6 +64,10 @@ logger = logging.getLogger(__name__)
 # Full URI constant used by the ontology
 _SHPB_CLASS_URI = f"{DYN_NS}SHPBCompression"
 
+# Rows fed to the loader's preview table; the table itself shows 15 at a
+# time and scrolls through the rest.
+_PREVIEW_ROWS = 50
+
 
 class RawDataPage(BaseSHPBPage):
     # KG-bridge slot declarations. Reads the specimen URI; writes the raw
@@ -105,7 +109,9 @@ class RawDataPage(BaseSHPBPage):
         content_layout.setContentsMargins(0, 0, 0, 0)
 
         # --- Raw Data Loader (provides Data File, Column Mapping, Preview) ---
-        cfg = RawDataLoaderConfig(test_class_uri=_SHPB_CLASS_URI)
+        cfg = RawDataLoaderConfig(
+            test_class_uri=_SHPB_CLASS_URI, preview_rows=_PREVIEW_ROWS
+        )
         self._loader = RawDataLoaderWidget(
             cfg, self.ontology_manager, self.qudt_manager, content
         )
