@@ -30,6 +30,12 @@ The two consumers are the bundle-merge CLI (``tools/reconcile_user_data.py``)
 and the sync collision dialog (raised when a ``contested`` ID claim comes
 back from the hub).
 
+The rename engine is shared with **calibration runs**: a
+``JCPINN_<material>_<NNN>`` run folder is the same identity-token shape
+as a specimen bundle (token woven through URIs, filenames, and the
+folder), so :func:`rename_calibration_run` reuses the bundle rewriter
+for the calibration export's contested-slot re-claim.
+
 Ontology Terms
 --------------
 None queried directly — the specimen identity token
@@ -282,9 +288,70 @@ def rename_specimen(bundle_dir: Path, old_id: str, new_id: str) -> Path:
     tree-level companion — call it after this when renumbering within a
     single coherent data tree.
     """
-    replacements = _identity_tokens(old_id, new_id)
+    new_dir = _rename_bundle(bundle_dir, _identity_tokens(old_id, new_id))
+    logger.info("Renamed specimen %s → %s", old_id, new_id)
+    return new_dir
 
-    # 1. Rewrite graph content in place (parse → rewrite terms → serialize).
+
+def rename_calibration_run(run_dir: Path, old_name: str, new_name: str) -> Path:
+    """
+    Rewrite a calibration run folder to a new run name, in content and on disk.
+
+    The run name (``{MODEL}{METHOD}_{material}_{NNN}``, e.g.
+    ``JCPINN_SS316_021``) is a **single-spelling** identity token —
+    unlike specimen IDs there is no hyphen/underscore split: the run
+    folder, every filename prefix, and the activity/card URIs
+    (``dyn:JCPINN_SS316_021_CalibCard``) all use it verbatim, so one
+    replacement pair covers the bundle.  Substring-safe for the same
+    reason the specimen rename is: the zero-padded 3-digit sequence is
+    equal-length and segment-final, so no run name is a prefix of
+    another (and the ``_Ensemble_`` segment keeps the two counters'
+    names disjoint).
+
+    The primary consumer is the export-time contested re-claim: a
+    second workstation already pushed a run under the same slot, so the
+    freshly exported local run renumbers to the next free sequence and
+    re-claims.  For that case the run is brand new and nothing outside
+    the folder references it yet; a Fork/Continue *parent* URI inside
+    the run points outward and is unaffected.  When renaming an older
+    run that ensembles or children may reference, follow with
+    :func:`rewrite_referrers(old_name, new_name, ...)` — same
+    single-coherent-tree caveat as the specimen flow.
+
+    Parameters
+    ----------
+    run_dir : Path
+        The run folder to rewrite
+        (``.../<material>/single_seed/JCPINN_SS316_021/``).
+    old_name, new_name : str
+        Full run names, e.g. ``JCPINN_SS316_021`` → ``JCPINN_SS316_023``.
+
+    Returns
+    -------
+    Path
+        The new run folder path after the rename.
+    """
+    new_dir = _rename_bundle(run_dir, [(old_name, new_name)])
+    logger.info("Renamed calibration run %s → %s", old_name, new_name)
+    return new_dir
+
+
+def _rename_bundle(bundle_dir: Path, replacements: list[tuple[str, str]]) -> Path:
+    """
+    Apply identity-token replacements across a bundle's content and names.
+
+    Shared engine behind :func:`rename_specimen` and
+    :func:`rename_calibration_run`:
+
+    1. every TTL is parsed and each term rewritten
+       (:func:`_rewrite_term` — URIs and literals);
+    2. every JSON is text-rewritten (calibration ``training_card.json``
+       carries no run URIs today, but the blanket pass keeps the engine
+       safe if a future field embeds the token);
+    3. files + nested folders are renamed bottom-up (deepest first), so
+       a parent rename never invalidates a child path mid-walk;
+    4. the bundle folder itself is renamed.
+    """
     for ttl in _rel_files(bundle_dir, pattern=_TTL_GLOB).values():
         graph = Graph()
         graph.parse(str(ttl), format="turtle")
@@ -299,23 +366,31 @@ def rename_specimen(bundle_dir: Path, old_id: str, new_id: str) -> Path:
             ))
         rewritten.serialize(destination=str(ttl), format="turtle")
 
-    # 2. Rename files + nested folders bottom-up (deepest first), so a
-    #    parent rename never invalidates a child path mid-walk.
-    old_u, new_u = old_id.replace("-", "_"), new_id.replace("-", "_")
+    for json_path in sorted(bundle_dir.rglob("*.json")):
+        try:
+            text = json_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            logger.warning("_rename_bundle: could not read %s: %s", json_path, exc)
+            continue
+        new_text = text
+        for old, new in replacements:
+            new_text = new_text.replace(old, new)
+        if new_text != text:
+            json_path.write_text(new_text, encoding="utf-8")
 
     def _renamed(name: str) -> str:
-        return name.replace(old_u, new_u).replace(old_id, new_id)
+        for old, new in replacements:
+            name = name.replace(old, new)
+        return name
 
     for path in sorted(bundle_dir.rglob("*"), key=lambda p: len(p.parts), reverse=True):
         new_name = _renamed(path.name)
         if new_name != path.name:
             path.rename(path.with_name(new_name))
 
-    # 3. Rename the bundle folder itself.
     new_dir = bundle_dir.with_name(_renamed(bundle_dir.name))
     if new_dir != bundle_dir:
         bundle_dir.rename(new_dir)
-    logger.info("Renamed specimen %s → %s", old_id, new_id)
     return new_dir
 
 

@@ -66,6 +66,11 @@ Related Modules
   whose predictions were cleared.
 - :mod:`..workers.validation_worker` — :class:`ValidationWorker`
   runs :meth:`ExportPage._run_shacl_validation` off the GUI thread.
+- :mod:`dynamat.sync.reconcile` / :mod:`.....sync_ui` — multi-writer
+  run-slot scheme (mirrors the specimen ID suggest/confirm layers):
+  page entry pulls the hub before the Run # auto-default is scanned,
+  the post-export push claims the slot, and a contested claim
+  auto-renumbers via :func:`rename_calibration_run`.
 
 Public API
 ----------
@@ -78,6 +83,7 @@ from __future__ import annotations
 
 import csv
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -85,7 +91,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QAbstractItemView, QCheckBox, QGridLayout, QHBoxLayout, QHeaderView,
-    QLabel, QPlainTextEdit, QPushButton, QSplitter, QTabWidget,
+    QLabel, QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QTabWidget,
     QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout, QWidget,
 )
@@ -93,12 +99,18 @@ from PyQt6.QtWidgets import (
 from rdflib import Graph
 
 from ....base.base_wizard_page import BaseWizardPage
-from .....sync_ui import push_saved_paths
+from .....sync_ui import push_saved_paths, start_background_sync
 from ...shared.input_contract import InputContract, get_cached_contract
 from ......ontology.validation import ValidationSeverity
 from ..constants import METHOD_SIMPLIFIED_FIT
 
 logger = logging.getLogger(__name__)
+
+# Contested-slot auto-renumber ceiling — each retry bumps to the next
+# free local sequence, so this many consecutive hub conflicts means the
+# hub is gaining runs faster than this session can claim; stop and
+# leave the run local (it syncs on the next sync-out).
+_MAX_CLAIM_ATTEMPTS = 3
 
 
 def _build_type_index(
@@ -211,11 +223,18 @@ class ExportPage(BaseWizardPage):
         card's applicability triples.
     _destination_label : QLabel
         Read-only echo of the canonical destination path resolved
-        from :func:`resolve_calibration_destination`.  The path is
-        fixed — there is no user override picker — so every export
-        from this wizard lands in the same place under
-        :attr:`Config.CALIBRATION_DIR` for a consistent on-disk
-        layout that downstream tools and audits can rely on.
+        from :func:`resolve_calibration_destination`.  The directory
+        layout is fixed so every export lands under
+        :attr:`Config.CALIBRATION_DIR` in a shape downstream tools
+        and audits can rely on; only the run sequence is adjustable.
+    _run_seq_spin : QSpinBox
+        Run-sequence (``NNN``) selector.  Defaults to the next free
+        slot from the local scan — refreshed by a fail-soft hub pull
+        on page entry so a slot another workstation already exported
+        is skipped ("suggest" layer) — and stays user-overridable for
+        deliberate slot choices.  The export's hub push doubles as the
+        slot claim ("confirm" layer): a conflict auto-renumbers the
+        run to the next free sequence via the sync rename engine.
     _artefact_tree : QTreeWidget
         Planned-then-written artefact list.
     _shacl_table : QTableWidget
@@ -287,6 +306,15 @@ class ExportPage(BaseWizardPage):
         self._pending_destination: Path | None = None
         self._pending_staged_dir: Path | None = None
         self._pending_mark_active: bool = False
+        # Run-slot claim bookkeeping (multi-writer hub sync).  The Run #
+        # spinner overrides the auto-allocated sequence; the claim
+        # fields carry the contested-slot resolution across the
+        # background sync callback.
+        self._run_seq_spin: QSpinBox | None = None
+        self._run_seq_user_set: bool = False
+        self._pending_run_claim: Path | None = None
+        self._claim_attempts: int = 0
+        self._last_export_status: str = ""
 
     def _view_mode_protected_buttons(self) -> list[QPushButton]:
         """Hide the Export button when browsing a past run.
@@ -375,8 +403,29 @@ class ExportPage(BaseWizardPage):
         ag.setColumnStretch(1, 1)
         lp.addWidget(app_group)
 
-        dest_group = self._create_group_box("Destination (Auto)")
+        dest_group = self._create_group_box("Destination")
         dl = QVBoxLayout(dest_group)
+        seq_row = QHBoxLayout()
+        seq_row.addWidget(QLabel("Run #:"))
+        self._run_seq_spin = QSpinBox()
+        # 0 renders as "auto" (special value) until the page syncs the
+        # spinner to the freshly scanned next-free slot on entry; the
+        # user can then bump it to claim a specific slot manually
+        # (e.g. one agreed with another workstation).
+        self._run_seq_spin.setRange(0, 999)
+        self._run_seq_spin.setSpecialValueText("auto")
+        self._run_seq_spin.setToolTip(
+            "Run sequence for this export.  Defaults to the next free "
+            "slot for this material + method (refreshed from the hub "
+            "on page entry when sync is on).  Override it only to "
+            "claim a specific slot — if the hub already holds the "
+            "chosen slot when the export pushes, the run is "
+            "automatically renumbered to the next free one."
+        )
+        self._run_seq_spin.valueChanged.connect(self._on_run_seq_changed)
+        seq_row.addWidget(self._run_seq_spin)
+        seq_row.addStretch(1)
+        dl.addLayout(seq_row)
         self._destination_label = QLabel("—")
         self._destination_label.setWordWrap(True)
         self._destination_label.setStyleSheet(
@@ -384,9 +433,11 @@ class ExportPage(BaseWizardPage):
         )
         self._destination_label.setToolTip(
             "Canonical export path resolved from the calibration "
-            "config; not user-editable so every export from this "
-            "wizard lands in the same place under "
-            "user_data/calibration/<material>/<METHOD>_<DATE>_<NNN>."
+            "config: user_data/calibration/<material>/"
+            "{single_seed,ensemble}/<PREFIX>_<material>_<NNN>.  Only "
+            "the NNN sequence is adjustable (Run # above); the rest "
+            "of the layout is fixed so downstream tools and audits "
+            "can rely on it."
         )
         dl.addWidget(self._destination_label)
         lp.addWidget(dest_group)
@@ -573,9 +624,19 @@ class ExportPage(BaseWizardPage):
         self._populate_param_card()
         self._populate_summary()
         self._populate_applicability()
+        # Fresh visit → the Run # spinner re-defaults to the scanned
+        # auto slot; a manual override only sticks within one visit.
+        self._run_seq_user_set = False
         self._refresh_destination()
         self._populate_artefact_tree(written=False)
         self._reset_validation_view()
+
+        # Layer 1 of the run-slot scheme ("suggest"): fail-soft
+        # background pull so the auto slot reflects runs other
+        # workstations already pushed.  Skipped while browsing a past
+        # run — nothing will be allocated in view mode.
+        if not self._view_mode_active:
+            self._refresh_hub_state()
 
         # Loaded read-only runs already have their TTLs finalized on
         # disk under ``state.output_dir`` (set by
@@ -675,9 +736,27 @@ class ExportPage(BaseWizardPage):
             )
 
     def _refresh_destination(self) -> None:
-        """Resolve the canonical destination unless the user overrode it."""
+        """Re-derive the auto slot, sync the Run # spinner, update the label.
+
+        The spinner is reset to the freshly scanned next-free sequence
+        unless the user has manually overridden it this visit
+        (``_run_seq_user_set``) — so a hub pull completing in the
+        background moves the default forward without clobbering a
+        deliberate manual choice.
+        """
         if self._destination_label is None:
             return
+        try:
+            auto_dest = self._resolve_auto_destination()
+        except Exception as e:
+            self._destination_label.setText(f"(unresolved: {e})")
+            return
+        if self._run_seq_spin is not None and not self._run_seq_user_set:
+            seq = self._sequence_of(auto_dest.name)
+            if seq is not None:
+                self._run_seq_spin.blockSignals(True)
+                self._run_seq_spin.setValue(seq)
+                self._run_seq_spin.blockSignals(False)
         try:
             dest = self._resolve_destination()
         except Exception as e:
@@ -686,16 +765,54 @@ class ExportPage(BaseWizardPage):
         self._destination_label.setText(str(dest))
         self._destination_label.setStyleSheet("color: white; padding: 4px;")
 
-    def _resolve_destination(self) -> Path:
-        """Return the canonical export path under :attr:`Config.CALIBRATION_DIR`.
+    def _on_run_seq_changed(self, _value: int) -> None:
+        """Manual Run # override — re-resolve the destination + planned tree.
 
-        The destination is fixed — no user override — so every export
-        from this wizard lands in the same place, which keeps the on-
-        disk layout predictable for downstream tools and audits.
+        Marks the spinner user-set so background hub refreshes stop
+        resetting it for the rest of this page visit.
+        """
+        self._run_seq_user_set = True
+        if self._destination_label is None:
+            return
+        try:
+            dest = self._resolve_destination()
+        except Exception as e:
+            self._destination_label.setText(f"(unresolved: {e})")
+            return
+        self._destination_label.setText(str(dest))
+        self._populate_artefact_tree(written=False)
+
+    @staticmethod
+    def _sequence_of(run_name: str) -> int | None:
+        """Trailing 3-digit sequence of a run name, or ``None``."""
+        m = re.search(r"_(\d{3})$", run_name)
+        return int(m.group(1)) if m else None
+
+    def _resolve_destination(self) -> Path:
+        """Return the export path, honouring the Run # spinner override.
+
+        The directory layout is fixed
+        (``<root>/<material>/{single_seed,ensemble}/<PREFIX>_<mat>_<NNN>``);
+        only the NNN sequence is user-adjustable via the spinner.  While
+        the spinner still shows "auto" (value 0, before the first page
+        sync), the sequence is auto-allocated from the local scan.
         Runs on an export-controlled material route to
         :attr:`Config.RESTRICTED_CALIBRATION_DIR` instead (local-only,
         never synced).
         """
+        from ..state.calibration_writer import resolve_calibration_destination
+        sequence = (
+            self._run_seq_spin.value()
+            if self._run_seq_spin is not None and self._run_seq_spin.value() > 0
+            else None
+        )
+        return resolve_calibration_destination(
+            self.state, ontology_manager=self.ontology_manager,
+            sequence=sequence,
+        )
+
+    def _resolve_auto_destination(self) -> Path:
+        """Auto-allocated destination (local next-free scan, no override)."""
         from ..state.calibration_writer import resolve_calibration_destination
         return resolve_calibration_destination(
             self.state, ontology_manager=self.ontology_manager,
@@ -1280,23 +1397,24 @@ class ExportPage(BaseWizardPage):
         mat224_prefix = (
             "" if is_simplified else f"{tabulated_label} rates: {mat224_count}, "
         )
-        self.set_status(
+        self._last_export_status = (
             f"Exported to {exported} — {mat224_prefix}"
             f"SHACL: {verdict}{residual_suffix}"
         )
+        self.set_status(self._last_export_status)
         if self._export_btn is not None:
             self._export_btn.setEnabled(True)
 
-        # Push only here: the run is finished, SHACL-validated, and fully
+        # Claim only here: the run is finished, SHACL-validated, and fully
         # written to the user-facing destination. A run that is still
         # training, was cancelled, was merely staged, or failed SHACL never
         # reaches this point (each aborts at an earlier return), so an
-        # incomplete calibration is never pushed. Fail-soft, background.
-        push_saved_paths(
-            self.get_main_window(),
-            f"calibration: export {Path(exported).name}",
-            [exported],
-        )
+        # incomplete calibration is never pushed. Fail-soft, background —
+        # and the push doubles as the run-slot claim (layer 2): a rebase
+        # conflict means another workstation already exported this slot,
+        # and the run auto-renumbers to the next free one.
+        self._claim_attempts = 0
+        self._attempt_run_claim(Path(exported))
 
         # Surface non-blocking warnings / infos after a successful
         # write so the user sees them but isn't gated on them.
@@ -1305,6 +1423,197 @@ class ExportPage(BaseWizardPage):
         )
         if any_non_blocking:
             self._on_view_violations()
+
+    # ------------------------------------------------------------------
+    # Run-slot claim (multi-writer hub sync)
+    # ------------------------------------------------------------------
+
+    def _sync_manager(self) -> Any | None:
+        """The main window's :class:`SyncManager`, or ``None`` when sync is off."""
+        mw = self.get_main_window()
+        return getattr(mw, "sync_manager", None) if mw is not None else None
+
+    def _refresh_hub_state(self) -> None:
+        """Fail-soft background pull so the auto slot sees the hub's runs.
+
+        Layer 1 ("suggest") of the run-slot scheme — mirrors the
+        specimen ID widget's local-max default, hub-informed: after
+        the ff-only pull completes, the destination (and the spinner
+        default, unless manually overridden) is re-derived from the
+        refreshed local tree.  This narrows the collision window to
+        truly simultaneous exports; the claim layer catches those.
+        No-op when sync is off / unwired.  The worker thread parks on
+        the main window, not this page, so a wizard teardown mid-pull
+        never destroys a live thread.
+        """
+        mgr = self._sync_manager()
+        if mgr is None:
+            return
+        start_background_sync(
+            self.get_main_window(), mgr.pull, self._on_hub_refreshed,
+        )
+
+    def _on_hub_refreshed(self, _report: Any) -> None:
+        """Re-derive the auto slot after the background pull settles.
+
+        Runs on the GUI thread (queued signal).  The outcome doesn't
+        matter — offline pull, conflict, or fast-forward all land here
+        and the slot scan simply reads whatever the local tree now
+        holds.
+        """
+        if self._destination_label is None:
+            return
+        self._refresh_destination()
+        self._populate_artefact_tree(written=False)
+
+    def _attempt_run_claim(self, exported: Path) -> None:
+        """Claim the run slot at the hub by pushing the exported folder.
+
+        Layer 2 ("confirm") — mirrors the specimen form's
+        ``_attempt_id_claim``: the push is the atomic counter.
+        Accepted → slot confirmed; rebase-conflict → another
+        workstation already holds the slot → auto-renumber + re-claim
+        via :meth:`_renumber_and_reclaim`; unreachable → provisional
+        (the run syncs on the next sync-out).  Falls back to the plain
+        fail-soft push helper when no :class:`SyncManager` is wired,
+        preserving the pre-claim behaviour; skips runs outside the
+        synced tree (export-controlled materials, restricted root).
+        """
+        mw = self.get_main_window()
+        mgr = getattr(mw, "sync_manager", None) if mw is not None else None
+        message = f"calibration: export {exported.name}"
+        if mgr is None:
+            push_saved_paths(mw, message, [exported])
+            return
+        try:
+            repo = Path(mgr.repo_dir).resolve()
+            if not exported.resolve().is_relative_to(repo):
+                return  # restricted tree — never synced, slot stays local
+        except (OSError, ValueError):
+            return
+        self._pending_run_claim = exported
+        start_background_sync(
+            mw,
+            lambda: mgr.sync_out(message, paths=[exported]),
+            self._on_run_claimed,
+        )
+
+    def _on_run_claimed(self, report: Any) -> None:
+        """Map the claim :class:`SyncReport` onto status + contested handling."""
+        exported = self._pending_run_claim
+        self._pending_run_claim = None
+        if exported is None:
+            return
+        if report is not None and report.ok and report.pushed:
+            self.set_status(f"{self._last_export_status} — hub: slot confirmed")
+            return
+        if report is not None and report.conflict:
+            if self.state.is_ensemble():
+                # An ensemble export spans the ensemble folder plus its
+                # per-seed slots — the family rename is not wired yet,
+                # so surface the contest instead of half-renaming.
+                logger.warning(
+                    "Ensemble run slot %s contested at the hub — kept "
+                    "locally; renumber manually before the next sync.",
+                    exported.name,
+                )
+                self.set_status(
+                    f"{self._last_export_status} — hub: slot "
+                    f"{exported.name} already taken (ensemble renumber "
+                    "is manual; run kept locally)",
+                    is_error=True,
+                )
+                return
+            self._renumber_and_reclaim(exported)
+            return
+        # Offline / push failed — the run is safe locally and the next
+        # sync-out (exit push, later export) retries the claim.
+        self.set_status(
+            f"{self._last_export_status} — hub: unreachable, run saved "
+            "locally (syncs later)"
+        )
+
+    def _renumber_and_reclaim(self, exported: Path) -> None:
+        """Contested slot: rename to the next free sequence and re-claim.
+
+        Auto, no prompt — unlike a specimen ID, a run sequence has no
+        lab-book meaning, so the fastest correct resolution is to take
+        the next free local slot (the contested folder itself is local,
+        so the scan always lands past it).  Each retry that conflicts
+        again bumps one further; bounded by :data:`_MAX_CLAIM_ATTEMPTS`,
+        beyond which the run stays local with a warning.
+
+        The rename engine (:func:`dynamat.sync.reconcile.
+        rename_calibration_run`) rewrites the run-name token through
+        every TTL URI/literal, JSON, filename, and the folder itself;
+        :func:`rewrite_referrers` then sweeps the calibration roots as
+        a safety net (a freshly exported single-seed run normally has
+        no external referrers).
+        """
+        from dynamat.config import config
+        from dynamat.sync.reconcile import (
+            rename_calibration_run, rewrite_referrers,
+        )
+        from ..state.calibration_writer import (
+            _material_slug, _next_run_sequence, _run_prefix,
+        )
+
+        if self._claim_attempts >= _MAX_CLAIM_ATTEMPTS:
+            self.set_status(
+                f"Run slot contested at the hub {self._claim_attempts} "
+                f"times — kept locally as {exported.name}; it will "
+                "sync on the next push.",
+                is_error=True,
+            )
+            return
+        self._claim_attempts += 1
+
+        old_name = exported.name
+        prefix = _run_prefix(self.state)
+        slug = _material_slug(self.state.material_name)
+        seq = _next_run_sequence(
+            exported.parent, prefix, slug, ensemble=False,
+        )
+        new_name = f"{prefix}_{slug}_{seq:03d}"
+        try:
+            new_dir = rename_calibration_run(exported, old_name, new_name)
+            referrers = rewrite_referrers(
+                old_name, new_name, config.calibration_roots(),
+                skip_dir=new_dir,
+            )
+        except Exception as e:
+            logger.error(
+                "Contested-slot rename failed for %s: %s",
+                old_name, e, exc_info=True,
+            )
+            self.show_error("Run Renumber Failed", str(e))
+            return
+        if referrers:
+            logger.info(
+                "Retargeted %d referrer(s) to %s", len(referrers), new_name,
+            )
+
+        self.state.exported_file_path = new_dir
+        logger.warning(
+            "Run slot %s already claimed at the hub — renamed to %s, "
+            "re-claiming.", old_name, new_name,
+        )
+        # Reflect the new identity across the page: spinner, destination
+        # label, artefact tree, TTL preview, and the status base line
+        # future claim outcomes append to.
+        if self._run_seq_spin is not None:
+            self._run_seq_spin.blockSignals(True)
+            self._run_seq_spin.setValue(seq)
+            self._run_seq_spin.blockSignals(False)
+        if self._destination_label is not None:
+            self._destination_label.setText(str(new_dir))
+        self._populate_artefact_tree(written=True)
+        self._populate_ttl_preview(new_dir)
+        self._last_export_status = (
+            f"Slot {old_name} was taken at the hub — exported as {new_name}"
+        )
+        self.set_status(f"{self._last_export_status} — re-claiming …")
+        self._attempt_run_claim(new_dir)
 
     def _write_residual_csvs(self, destination: Path) -> int:
         """Emit per-test residual CSVs under ``destination`` when opted in.

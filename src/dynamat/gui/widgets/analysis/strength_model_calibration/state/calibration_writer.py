@@ -166,6 +166,7 @@ def resolve_calibration_destination(
     base_dir: Path | str | None = None,
     *,
     ontology_manager: "OntologyManager | None" = None,
+    sequence: int | None = None,
 ) -> Path:
     """Compute the canonical destination path for a finished calibration.
 
@@ -205,6 +206,14 @@ def resolve_calibration_destination(
     ontology_manager : OntologyManager or None, default None
         Enables export-control routing of the default root.  When
         ``None`` (legacy callers), the open root is used unchanged.
+    sequence : int or None, default None
+        Explicit run sequence override (the Export page's Run # spin
+        box).  When ``None``, the next free sequence is auto-allocated
+        from the local directory scan (:func:`_next_run_sequence`) —
+        the multi-writer collision window this override exists to
+        escape: two workstations can auto-allocate the same slot, and
+        the manual override (or the contested auto-renumber) picks a
+        different one.
 
     Returns
     -------
@@ -231,7 +240,10 @@ def resolve_calibration_destination(
 
     sub_dir_name = _ENSEMBLE_SUBDIR if is_ensemble else _SINGLE_SEED_SUBDIR
     sub_dir = base / material_slug / sub_dir_name
-    seq = _next_run_sequence(sub_dir, prefix, material_slug, ensemble=is_ensemble)
+    seq = (
+        sequence if sequence is not None
+        else _next_run_sequence(sub_dir, prefix, material_slug, ensemble=is_ensemble)
+    )
 
     if is_ensemble:
         run_name = f"{prefix}_{material_slug}_Ensemble_{seq:03d}"

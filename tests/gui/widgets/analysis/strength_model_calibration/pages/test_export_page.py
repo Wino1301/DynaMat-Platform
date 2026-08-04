@@ -59,6 +59,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -66,6 +67,7 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QLabel,
     QPushButton,
+    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QTreeWidget,
@@ -682,3 +684,208 @@ class TestExportPushesToHub:
         page._on_validation_done(self._validation(conforms=False, violations=["bad"]))
 
         assert pushed == []
+
+
+# ============================================================================
+# Run # spinner (multi-writer slot override)
+# ============================================================================
+
+class TestRunSeqSpinner:
+    """Run-sequence override — layer 1 of the run-slot scheme."""
+
+    def test_sequence_of_parses_run_names(self):
+        assert ExportPage._sequence_of("JCPINN_SS316_021") == 21
+        assert ExportPage._sequence_of("JCPINN_SS316_Ensemble_007") == 7
+        assert ExportPage._sequence_of("no_trailing_seq") is None
+
+    def _capture_resolver(self, monkeypatch):
+        """Patch the writer resolver; record the sequence kwarg per call."""
+        captured: list[Any] = []
+
+        def fake_resolve(state, base_dir=None, *, ontology_manager=None,
+                         sequence=None):
+            captured.append(sequence)
+            seq = sequence if sequence is not None else 5
+            return Path(f"JCPINN_SS316_{seq:03d}")
+
+        monkeypatch.setattr(
+            "dynamat.gui.widgets.analysis.strength_model_calibration"
+            ".state.calibration_writer.resolve_calibration_destination",
+            fake_resolve,
+        )
+        return captured
+
+    def test_resolve_uses_auto_while_spinner_special(self, page, monkeypatch):
+        """Spinner at 0 ("auto") → sequence=None → writer auto-allocates."""
+        captured = self._capture_resolver(monkeypatch)
+        spin = QSpinBox()
+        spin.setRange(0, 999)
+        page._run_seq_spin = spin
+        page._resolve_destination()
+        assert captured == [None]
+
+    def test_resolve_honours_manual_spinner(self, page, monkeypatch):
+        captured = self._capture_resolver(monkeypatch)
+        spin = QSpinBox()
+        spin.setRange(0, 999)
+        spin.setValue(7)
+        page._run_seq_spin = spin
+        dest = page._resolve_destination()
+        assert captured == [7]
+        assert dest.name == "JCPINN_SS316_007"
+
+    def test_refresh_syncs_spinner_to_auto_slot(self, page, monkeypatch):
+        self._capture_resolver(monkeypatch)
+        page._destination_label = QLabel("—")
+        spin = QSpinBox()
+        spin.setRange(0, 999)
+        page._run_seq_spin = spin
+        page._run_seq_user_set = False
+        page._refresh_destination()
+        assert spin.value() == 5  # fake resolver's auto slot
+        assert "JCPINN_SS316_005" in page._destination_label.text()
+
+    def test_refresh_keeps_manual_override(self, page, monkeypatch):
+        """A user-set spinner survives the background hub refresh."""
+        self._capture_resolver(monkeypatch)
+        page._destination_label = QLabel("—")
+        spin = QSpinBox()
+        spin.setRange(0, 999)
+        spin.setValue(9)
+        page._run_seq_spin = spin
+        page._run_seq_user_set = True
+        page._refresh_destination()
+        assert spin.value() == 9
+        assert "JCPINN_SS316_009" in page._destination_label.text()
+
+
+# ============================================================================
+# Run-slot claim (multi-writer hub sync)
+# ============================================================================
+
+class TestRunClaim:
+    """Layer 2 — the export push doubles as the run-slot claim."""
+
+    def test_claim_skips_outside_synced_tree(self, page, monkeypatch, tmp_path):
+        """Restricted-tree exports never claim (nor plain-push)."""
+        started = []
+        monkeypatch.setattr(
+            "dynamat.gui.widgets.analysis.strength_model_calibration"
+            ".pages.export_page.start_background_sync",
+            lambda owner, fn, cb: started.append(fn),
+        )
+        mgr = SimpleNamespace(repo_dir=tmp_path / "repo")
+        (tmp_path / "repo").mkdir()
+        mw = SimpleNamespace(sync_manager=mgr)
+        monkeypatch.setattr(page, "get_main_window", lambda: mw)
+        outside = tmp_path / "restricted" / "JCPINN_SS316_001"
+        outside.mkdir(parents=True)
+        page._attempt_run_claim(outside)
+        assert started == []
+        assert page._pending_run_claim is None
+
+    def test_claim_starts_sync_out_inside_repo(self, page, monkeypatch, tmp_path):
+        started = []
+        monkeypatch.setattr(
+            "dynamat.gui.widgets.analysis.strength_model_calibration"
+            ".pages.export_page.start_background_sync",
+            lambda owner, fn, cb: started.append((owner, fn, cb)),
+        )
+        calls = []
+        mgr = SimpleNamespace(
+            repo_dir=tmp_path,
+            sync_out=lambda message, paths: calls.append((message, paths)),
+        )
+        mw = SimpleNamespace(sync_manager=mgr)
+        monkeypatch.setattr(page, "get_main_window", lambda: mw)
+        exported = tmp_path / "calibration" / "SS316" / "single_seed" / "JCPINN_SS316_001"
+        exported.mkdir(parents=True)
+
+        page._attempt_run_claim(exported)
+
+        assert page._pending_run_claim == exported
+        assert len(started) == 1
+        owner, fn, cb = started[0]
+        assert owner is mw  # thread parks on the window, not the page
+        assert cb == page._on_run_claimed
+        fn()  # the deferred sync_out carries the claim commit
+        assert calls == [(f"calibration: export {exported.name}", [exported])]
+
+    def test_confirmed_claim_appends_status(self, page):
+        page._pending_run_claim = Path("JCPINN_SS316_001")
+        page._last_export_status = "Exported"
+        page._on_run_claimed(SimpleNamespace(ok=True, pushed=True, conflict=False))
+        # base line preserved, claim verdict appended
+        assert page._pending_run_claim is None
+
+    def test_conflict_single_seed_triggers_renumber(self, page, monkeypatch):
+        renumbered = []
+        monkeypatch.setattr(
+            page, "_renumber_and_reclaim", lambda p: renumbered.append(p),
+        )
+        exported = Path("JCPINN_SS316_001")
+        page._pending_run_claim = exported
+        page._on_run_claimed(SimpleNamespace(ok=False, pushed=False, conflict=True))
+        assert renumbered == [exported]
+
+    def test_conflict_ensemble_does_not_auto_renumber(
+        self, page, fresh_state, monkeypatch,
+    ):
+        renumbered = []
+        monkeypatch.setattr(
+            page, "_renumber_and_reclaim", lambda p: renumbered.append(p),
+        )
+        # is_ensemble() detects the ensemble runner by its consensus_params
+        # attribute on the training result.
+        fresh_state.training_result = SimpleNamespace(consensus_params={})
+        page._pending_run_claim = Path("JCPINN_SS316_Ensemble_001")
+        page._on_run_claimed(SimpleNamespace(ok=False, pushed=False, conflict=True))
+        assert renumbered == []
+
+    def test_renumber_renames_and_reclaims(
+        self, page, fresh_state, monkeypatch, tmp_path,
+    ):
+        """Contested slot 001 → renamed to next free 002 → re-claimed."""
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
+            calibration_writer as cw,
+        )
+        monkeypatch.setattr(cw, "_run_prefix", lambda state: "JCPINN")
+        monkeypatch.setattr(cw, "_material_slug", lambda name: "SS316")
+        monkeypatch.setattr(
+            "dynamat.sync.reconcile.rewrite_referrers",
+            lambda *a, **k: [],
+        )
+        reclaimed = []
+        monkeypatch.setattr(
+            page, "_attempt_run_claim", lambda p: reclaimed.append(p),
+        )
+
+        sub = tmp_path / "SS316" / "single_seed"
+        exported = sub / "JCPINN_SS316_001"
+        exported.mkdir(parents=True)
+        (exported / "JCPINN_SS316_001_parameter_card.ttl").write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "dyn:JCPINN_SS316_001_CalibCard a dyn:JCParameterCard .\n",
+            encoding="utf-8",
+        )
+
+        page._claim_attempts = 1  # first conflict already counted the claim
+        page._renumber_and_reclaim(exported)
+
+        new_dir = sub / "JCPINN_SS316_002"
+        assert new_dir.is_dir()
+        assert not exported.exists()
+        assert (new_dir / "JCPINN_SS316_002_parameter_card.ttl").exists()
+        assert fresh_state.exported_file_path == new_dir
+        assert reclaimed == [new_dir]
+        assert page._claim_attempts == 2
+
+    def test_renumber_gives_up_after_max_attempts(self, page, monkeypatch):
+        renamed = []
+        monkeypatch.setattr(
+            "dynamat.sync.reconcile.rename_calibration_run",
+            lambda *a, **k: renamed.append(a),
+        )
+        page._claim_attempts = export_mod._MAX_CLAIM_ATTEMPTS
+        page._renumber_and_reclaim(Path("JCPINN_SS316_001"))
+        assert renamed == []

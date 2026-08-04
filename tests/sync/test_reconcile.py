@@ -11,6 +11,9 @@ model folder, with the identity token embedded in URIs, the
   URIs, literals, filenames, nested folders, and the bundle folder
 - ``rewrite_referrers`` retargets cross-bundle references (a calibration
   run that ``prov:used`` a renamed specimen's test) and skips the bundle
+- ``rename_calibration_run`` applies the shared rename engine to a
+  calibration run folder (single-spelling token: TTL URIs, JSON text,
+  filename prefixes, folder) for the export-time contested re-claim
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from rdflib import Graph, URIRef
 
 from dynamat.sync import (
     classify,
+    rename_calibration_run,
     rename_specimen,
     rewrite_referrers,
     union_into,
@@ -193,6 +197,98 @@ class TestRewriteReferrers:
 
         modified = rewrite_referrers(old, new, (specimens,), skip_dir=new_dir)
         assert modified == []
+
+
+def _make_run(root: Path, run_name: str) -> Path:
+    """Synthetic calibration run folder in the writer's on-disk shape."""
+    d = root / "SS316" / "single_seed" / run_name
+    d.mkdir(parents=True)
+    (d / f"{run_name}_calibration_activity.ttl").write_text(
+        "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+        "@prefix prov: <http://www.w3.org/ns/prov#> .\n\n"
+        f"dyn:{run_name}_CalibActivity a dyn:JCCalibrationActivity ;\n"
+        "    prov:used dyn:DYNML_SS316_0009_SHPBTest .\n",
+        encoding="utf-8",
+    )
+    (d / f"{run_name}_parameter_card.ttl").write_text(
+        "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+        "@prefix prov: <http://www.w3.org/ns/prov#> .\n\n"
+        f"dyn:{run_name}_CalibCard a dyn:JCParameterCard ;\n"
+        f"    prov:wasGeneratedBy dyn:{run_name}_CalibActivity .\n",
+        encoding="utf-8",
+    )
+    (d / f"{run_name}_training_card.json").write_text(
+        f'{{"run": "{run_name}", "material_name": "SS316"}}',
+        encoding="utf-8",
+    )
+    (d / f"{run_name}_checkpoint_final.pt").write_bytes(b"\x00\x01\x02")
+    logs = d / "logs"
+    logs.mkdir()
+    (logs / "epoch_metrics.csv").write_text("epoch,loss\n0,1.0\n", encoding="utf-8")
+    return d
+
+
+class TestRenameCalibrationRun:
+    """Single-spelling token rename for the export-time contested re-claim."""
+
+    def test_rewrites_token_everywhere(self, tmp_path):
+        old, new = "JCPINN_SS316_021", "JCPINN_SS316_023"
+        run = _make_run(tmp_path, old)
+
+        new_dir = rename_calibration_run(run, old, new)
+
+        # Folder + prefixed files renamed.
+        assert new_dir.name == new
+        assert not run.exists()
+        assert (new_dir / f"{new}_calibration_activity.ttl").exists()
+        assert (new_dir / f"{new}_parameter_card.ttl").exists()
+        assert (new_dir / f"{new}_training_card.json").exists()
+        assert (new_dir / f"{new}_checkpoint_final.pt").exists()
+        # Unprefixed artefacts untouched.
+        assert (new_dir / "logs" / "epoch_metrics.csv").exists()
+
+        # Graph content rewritten, including the cross-file activity URI
+        # on the card (prov:wasGeneratedBy).
+        g = Graph()
+        g.parse(str(new_dir / f"{new}_parameter_card.ttl"), format="turtle")
+        subjects = {str(s) for s in g.subjects()}
+        objects = {str(o) for o in g.objects()}
+        assert f"{_DYN}{new}_CalibCard" in subjects
+        assert f"{_DYN}{new}_CalibActivity" in objects
+        assert not any(old in s for s in subjects | objects)
+
+        # JSON text-rewritten; binary checkpoint bytes untouched.
+        json_text = (new_dir / f"{new}_training_card.json").read_text(encoding="utf-8")
+        assert new in json_text and old not in json_text
+        assert (new_dir / f"{new}_checkpoint_final.pt").read_bytes() == b"\x00\x01\x02"
+
+        # No trace of the old token anywhere in names or text content.
+        for path in new_dir.rglob("*"):
+            assert old not in path.name
+            if path.suffix in (".ttl", ".json"):
+                assert old not in path.read_text(encoding="utf-8")
+
+    def test_outbound_specimen_reference_untouched(self, tmp_path):
+        """The activity's prov:used test URI is a foreign token — preserved."""
+        old, new = "JCPINN_SS316_021", "JCPINN_SS316_023"
+        run = _make_run(tmp_path, old)
+        new_dir = rename_calibration_run(run, old, new)
+        g = Graph()
+        g.parse(
+            str(new_dir / f"{new}_calibration_activity.ttl"), format="turtle",
+        )
+        used = {str(o) for o in g.objects(None, _PROV_USED)}
+        assert f"{_DYN}DYNML_SS316_0009_SHPBTest" in used
+
+    def test_token_not_substring_of_ensemble_sibling(self):
+        """Pin the substring-safety assumption the rename relies on.
+
+        The single-seed token never appears inside the ensemble-run
+        name for the same sequence — the ``_Ensemble_`` segment keeps
+        the two counters' names disjoint, so a blanket text replace
+        can't corrupt an ensemble sibling's name.
+        """
+        assert "JCPINN_SS316_021" not in "JCPINN_SS316_Ensemble_021"
 
     def test_no_referrers_is_noop(self, tmp_path):
         old, new = "DYNML-SS316-0009", "DYNML-SS316-0099"

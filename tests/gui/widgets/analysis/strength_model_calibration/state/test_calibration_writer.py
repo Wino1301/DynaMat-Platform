@@ -264,6 +264,30 @@ class TestResolveDestination:
         assert dest.parent.parent.parent == tmp_path
         assert dest.name == "JCPINN_SS316_001"
 
+    def test_sequence_override_bypasses_scan(self, tmp_path):
+        """Explicit sequence (Run # spinner / contested renumber) wins.
+
+        The auto scan would allocate 003 here; the override pins 007
+        regardless of what the local directory holds — the escape
+        hatch from the two-workstation same-slot race.
+        """
+        s = CalibrationState(material_name="SS316", method_uri=METHOD_PINN)
+        sub = tmp_path / "SS316" / "single_seed"
+        (sub / "JCPINN_SS316_001").mkdir(parents=True)
+        (sub / "JCPINN_SS316_002").mkdir()
+        dest = cw.resolve_calibration_destination(
+            s, base_dir=tmp_path, sequence=7,
+        )
+        assert dest.name == "JCPINN_SS316_007"
+
+    def test_sequence_none_still_auto_allocates(self, tmp_path):
+        s = CalibrationState(material_name="SS316", method_uri=METHOD_PINN)
+        sub = tmp_path / "SS316" / "single_seed"
+        (sub / "JCPINN_SS316_001").mkdir(parents=True)
+        (sub / "JCPINN_SS316_002").mkdir()
+        dest = cw.resolve_calibration_destination(s, base_dir=tmp_path)
+        assert dest.name == "JCPINN_SS316_003"
+
     def test_builds_ensemble_layout(self, tmp_path):
         s = CalibrationState(
             material_name="SS316",
