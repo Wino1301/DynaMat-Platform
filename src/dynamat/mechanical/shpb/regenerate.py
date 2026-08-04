@@ -104,6 +104,15 @@ _PULSE_SOURCE_CHANNEL = {
 _DEFAULT_PULSE_POINTS = 15000
 _DEFAULT_K_TRIALS = "6000,4000,2000"
 
+# Time-unit local name → milliseconds, the unit PulseAligner works in.
+_TO_MS = {
+    'SEC': 1e3, 'MilliSEC': 1.0, 'MicroSEC': 1e-3, 'NanoSEC': 1e-6,
+}
+
+# `hasSamplingInterval` and the raw time column may disagree by more than
+# rounding; past this ratio the stored value is treated as untrustworthy.
+_DT_DISAGREEMENT_RATIO = 1.01
+
 
 @dataclass
 class RegenState:
@@ -134,6 +143,8 @@ class RegenState:
     _loaded_from_previous: bool = False
 
     # -- filled by the regeneration stages -------------------------------
+    raw_dt_ms: Optional[float] = None
+    """Sample spacing measured off the raw time column, in milliseconds."""
     is_elastic: bool = False
     specimen_uri: Optional[str] = None
     specimen_data: Optional[Dict[str, Any]] = None
@@ -262,6 +273,78 @@ def _as_int(value):
     return int(value) if value is not None else None
 
 
+def measure_raw_dt_ms(
+    raw_df: pd.DataFrame, time_column: Optional[str], series_unit: Optional[str],
+) -> Optional[float]:
+    """Sample spacing measured off the raw time column, in milliseconds.
+
+    The raw column is ground truth for the time base.  ``series_unit`` is the
+    ``dyn:hasSeriesUnit`` declared for that column; an unrecognised or absent
+    unit falls back to milliseconds, the wizard's convention.
+    """
+    if raw_df is None or not time_column or time_column not in raw_df.columns:
+        return None
+    time = pd.to_numeric(raw_df[time_column], errors="coerce").to_numpy()
+    time = time[~np.isnan(time)]
+    if time.size < 2:
+        return None
+    step = float(np.median(np.diff(time)))
+    if not np.isfinite(step) or step <= 0:
+        return None
+
+    local = _local(series_unit)
+    factor = _TO_MS.get(local)
+    if factor is None:
+        if local:
+            logger.warning(
+                "Unrecognised raw time unit %r — assuming milliseconds", local,
+            )
+        factor = 1.0
+    return step * factor
+
+
+def _resolve_dt_ms(state: RegenState) -> float:
+    """Sample spacing for the aligned time axis, in milliseconds.
+
+    Prefers the value **measured off the raw time column** over
+    ``dyn:hasSamplingInterval``.  The stored literal has been observed to
+    disagree with the raw data it describes by ~1000x (DYNML-SS316-0040
+    records 13 MicroSEC against a 1.2e-05 ms raw spacing), and every
+    time-integrated output — strain, displacement, absorbed energy,
+    adiabatic temperature rise — scales linearly with it.  Stress and
+    strain *rate* do not, which is why such an error hides until an
+    integral is checked.
+    """
+    stored_ms = (
+        float(state.sampling_interval) * 1e-3
+        if state.sampling_interval else None
+    )
+    measured_ms = state.raw_dt_ms
+
+    if measured_ms is None:
+        if stored_ms is None:
+            raise ValueError(
+                "no usable time base: the raw time column is unreadable and "
+                "the TTL carries no dyn:hasSamplingInterval"
+            )
+        logger.warning(
+            "Raw time column unavailable — falling back to the stored "
+            "sampling interval (%.6g ms), which is unverified", stored_ms,
+        )
+        return stored_ms
+
+    if stored_ms:
+        ratio = max(stored_ms, measured_ms) / min(stored_ms, measured_ms)
+        if ratio > _DT_DISAGREEMENT_RATIO:
+            logger.warning(
+                "dyn:hasSamplingInterval (%.6g ms) disagrees with the raw "
+                "time column (%.6g ms) by %.4gx — using the raw column. "
+                "The stored literal is wrong for this test.",
+                stored_ms, measured_ms, ratio,
+            )
+    return measured_ms
+
+
 def _align(state: RegenState) -> None:
     """Apply the **stored** shifts and rebuild the aligned time axis.
 
@@ -288,10 +371,7 @@ def _align(state: RegenState) -> None:
     if not state.is_elastic:
         state.aligned_pulses['reflected'] = ref
 
-    # Sampling interval is stored in μs; PulseAligner works in ms.
-    if not state.sampling_interval:
-        raise ValueError("no sampling interval on the test TTL")
-    dt_ms = float(state.sampling_interval) * 1e-3
+    dt_ms = _resolve_dt_ms(state)
 
     front_thresh = _num(align_form, "hasFrontThreshold")
     kwargs = {} if front_thresh is None else {'front_thresh': float(front_thresh)}
@@ -402,24 +482,35 @@ class GateReport:
 
 
 def _max_rel_error(a: np.ndarray, b: np.ndarray) -> float:
-    """Max relative error, ignoring positions where both sides are NaN.
+    """Max deviation between two signals, normalised by the reference's peak.
+
+    Normalised **per column, by ``max|a|``** rather than pointwise.  These are
+    signals that start at zero and cross zero: a pointwise ``|a-b|/|a|``
+    reports 1.0 wherever the reference is small and the regenerated value is
+    0, and explodes to ~1e308 next to a denormal — swamping the real
+    discrepancy with noise from the quiet part of the trace.  Peak
+    normalisation asks the question that matters: how large is the worst
+    disagreement relative to the size of the signal?
 
     NaN appears legitimately in derived columns (a true-strain log domain,
-    for instance), so a shared NaN is agreement, not a mismatch — but a NaN
-    on only one side is a real difference and must not be silently dropped.
+    for instance), so a shared NaN is agreement — but a NaN on only one side
+    is a real difference and reports ``inf`` rather than being dropped.
     """
     a = np.asarray(a, dtype=float)
     b = np.asarray(b, dtype=float)
-    both_nan = np.isnan(a) & np.isnan(b)
-    one_nan = np.isnan(a) ^ np.isnan(b)
-    if one_nan.any():
+    if (np.isnan(a) ^ np.isnan(b)).any():
         return float("inf")
-    keep = ~both_nan
+    keep = ~(np.isnan(a) & np.isnan(b))
     if not keep.any():
         return 0.0
     a, b = a[keep], b[keep]
-    scale = np.maximum(np.abs(a), np.finfo(float).tiny)
-    return float(np.max(np.abs(a - b) / scale))
+
+    peak = float(np.max(np.abs(a))) if a.size else 0.0
+    if peak == 0.0:
+        # An all-zero reference: any nonzero regenerated value is total
+        # disagreement, matching zeros are agreement.
+        return 0.0 if np.allclose(b, 0.0) else float("inf")
+    return float(np.max(np.abs(a - b)) / peak)
 
 
 def compare_to_existing(frame: pd.DataFrame, existing: Path) -> GateReport:
@@ -534,6 +625,11 @@ def regenerate_specimen(
         graph.parse(str(test_ttl), format="turtle")
         state.is_elastic = _is_elastic(graph)
         state.specimen_uri = _specimen_uri(graph)
+        state.raw_dt_ms = measure_raw_dt_ms(
+            state.raw_df,
+            state.column_mapping.get('time'),
+            _time_series_unit(graph),
+        )
 
         specimen_loader = SpecimenLoader(ontology_manager)
         specimen_loader.load_specimen_files()
@@ -660,6 +756,17 @@ def _load_specimen_data(specimen_uri: str, ontology_manager) -> Optional[Dict[st
     data = dict(data)
     data.setdefault("uri", specimen_uri)
     return data
+
+
+def _time_series_unit(graph: Graph) -> Optional[str]:
+    """``dyn:hasSeriesUnit`` of the raw Time signal, if declared."""
+    for signal in graph.subjects(RDF.type, _DYN.RawSignal):
+        for series_type in graph.objects(signal, _DYN.hasSeriesType):
+            if _local(series_type) != "Time":
+                continue
+            for unit in graph.objects(signal, _DYN.hasSeriesUnit):
+                return str(unit)
+    return None
 
 
 def _specimen_uri(graph: Graph) -> Optional[str]:
