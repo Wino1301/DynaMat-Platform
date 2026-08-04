@@ -38,7 +38,6 @@ Related Modules
   primary consumer
 """
 
-from collections import Counter
 from dataclasses import dataclass, field
 import logging
 import math
@@ -83,11 +82,6 @@ class TrustCardConfig:
     total_stages : int
         Stage count shown next to ``evaluation_stages_completed`` in
         the header line.
-    show_stages_line : bool
-        Whether :func:`render_trust_card` emits the
-        ``"Evaluation: N/M stages completed"`` line. Set ``False``
-        when the caller already shows the stage count in its own
-        header (the SHPB export page does).
     """
 
     tier_colors: Dict[str, str] = field(
@@ -97,7 +91,6 @@ class TrustCardConfig:
     diagnostic_chip_bg: str = "#e65100"
     critical_banner_bg: str = "#c62828"
     total_stages: int = 8
-    show_stages_line: bool = True
 
 
 def _tier_color(config: TrustCardConfig, tier: str) -> str:
@@ -121,29 +114,6 @@ def effective_tier(metric) -> str:
         on an evaluated metric means the evaluator could not place it.
     """
     return metric.tier or ("Skipped" if metric.skipped else "Failed")
-
-
-def summarize_tiers(result) -> Counter:
-    """
-    Count metrics per display tier.
-
-    Parameters
-    ----------
-    result : MetricsResult-shaped object or None
-        Must expose ``metrics`` (dict of name → ``MetricValue``-like).
-
-    Returns
-    -------
-    collections.Counter
-        Tier name → metric count. Empty when ``result`` is ``None``.
-
-    See Also
-    --------
-    effective_tier : Per-metric tier resolution used here.
-    """
-    if result is None:
-        return Counter()
-    return Counter(effective_tier(m) for m in result.metrics.values())
 
 
 def load_stage_names(graph) -> Dict[int, str]:
@@ -313,13 +283,12 @@ def render_trust_card(
         banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(banner)
 
-    if cfg.show_stages_line:
-        stages_label = QLabel(
-            f"Evaluation: {result.evaluation_stages_completed}/{cfg.total_stages} "
-            "stages completed"
-        )
-        stages_label.setStyleSheet("color: gray; padding: 2px;")
-        layout.addWidget(stages_label)
+    stages_label = QLabel(
+        f"Evaluation: {result.evaluation_stages_completed}/{cfg.total_stages} "
+        "stages completed"
+    )
+    stages_label.setStyleSheet("color: gray; padding: 2px;")
+    layout.addWidget(stages_label)
 
     if result.fitness_annotations:
         group = QGroupBox("Fitness for Purpose")

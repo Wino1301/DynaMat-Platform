@@ -8,7 +8,7 @@ Each component is a pure builder — takes raw data + ontology URIs + styling an
 
 Phase 5e.2 of the widgets refactor introduced this surface. Phase 5e.3 added `render_trust_card` for the DQV trust-card display. Phase 5f added `FitnessAssessmentPanel` for the fitness / diagnostic chip cluster shown above export-page action controls.
 
-**`FitnessAssessmentPanel` currently has no production consumer.** The SHPB export page — its only caller — moved to the verdict-header + `render_trust_card` pair when the page gained its TTL-preview split, so the export review shows the same per-stage detail as the results page. The panel is kept for the calibration pathway it was extracted for; delete it if that reuse does not materialise.
+**`FitnessAssessmentPanel` currently has no production consumer.** The SHPB export page — its only caller — moved to `render_trust_card` when the page gained its TTL-preview split, so the export review shows the same card as the results page instead of a lighter summary of it. The panel is kept for the calibration pathway it was extracted for; delete it if that reuse does not materialise.
 
 ## Public API
 
@@ -19,10 +19,9 @@ Phase 5e.2 of the widgets refactor introduced this surface. Phase 5e.3 added `re
 
 ### Trust card
 
-- `TrustCardConfig` — style overrides (tier colours, chip backgrounds, critical banner, total stages, `show_stages_line`)
-- `render_trust_card(layout, *, result, stage_names, metric_tooltips, config=None)` — clears a `QVBoxLayout` and populates it from any `MetricsResult`-shaped dataclass: optional critical-failure banner, stages-completed line, fitness/diagnostic chips, per-stage metric groups with tier badges and SKOS tooltips. Pure rendering; the page owns when to call it. Set `show_stages_line=False` when the caller's own header already carries the stage count (the SHPB export page does).
+- `TrustCardConfig` — style overrides (tier colours, chip backgrounds, critical banner, total stages)
+- `render_trust_card(layout, *, result, stage_names, metric_tooltips, config=None)` — clears a `QVBoxLayout` and populates it from any `MetricsResult`-shaped dataclass: optional critical-failure banner, stages-completed line, fitness/diagnostic chips, per-stage metric groups with tier badges and SKOS tooltips. Pure rendering; the page owns when to call it. Both SHPB pages that display an assessment (results, export) call this — there is no summarised second view that could disagree with the annotations.
 - `effective_tier(metric)` — display tier of one metric; an empty `tier` resolves to `Skipped` for skipped metrics and `Failed` otherwise
-- `summarize_tiers(result)` — `Counter` of tier → metric count through `effective_tier`; empty for `None`
 - `load_stage_names(graph)` / `load_metric_tooltips(graph)` — the two ontology queries the card needs (`gui:hasGroupOrder` / `gui:hasFormGroup`, and `skos:prefLabel` / `rdfs:comment` on `dqv:Metric`). Both return `{}` on query failure so the card degrades to `"Stage N"` titles and untooltipped labels.
 
 ### Fitness assessment panel

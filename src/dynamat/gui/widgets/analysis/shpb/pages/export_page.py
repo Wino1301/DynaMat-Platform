@@ -18,11 +18,13 @@ and a read-only TTL preview of the assembled graph on the right
 
 Identification section is a read-only mirror of the equipment page,
 minus the specimen combo — the specimen comes from
-``state.specimen_id`` and is shown under Key Results.  The assessment
-section rolls the DQV trust card up into a verdict badge plus a
-per-tier metric tally, with the full per-stage card rendered below by
-the shared :func:`render_trust_card`; the override checkbox lets the
-user force save through a failing trust gate (records
+``state.specimen_id`` and appears in the output path.  The assessment
+is the Science Trust Card itself, rendered by the shared
+:func:`render_trust_card` exactly as the results page renders it: DQV
+fitness / diagnostic annotations plus every per-stage metric.  Nothing
+restates it in summarised form — a roll-up can disagree with the
+annotations it summarises.  The override checkbox below the card lets
+the user force save through a failing trust gate (records
 ``dyn:isAssessmentOverridden``).
 
 Phase 5f swaps the legacy per-page validation chain for a single
@@ -43,8 +45,8 @@ Ontology Terms
 Related Modules
 ---------------
 - :mod:`dynamat.gui.widgets.analysis.shared.components.trust_card_panel`
-  — supplies :func:`render_trust_card`, :func:`summarize_tiers`, and
-  the two ontology loaders shared with the results page
+  — supplies :func:`render_trust_card` and the two ontology loaders
+  shared with the results page
 - :mod:`dynamat.mechanical.shpb.io.csv_data_handler` — supplies
   :class:`CSVDataHandler` for raw / processed CSV output
 - :mod:`dynamat.gui.parsers.rdf_core` — supplies the BNode + URI
@@ -80,11 +82,9 @@ from ......mechanical.shpb.io.csv_data_handler import CSVDataHandler
 from ......config import config
 from .....builders.customizable_form_builder import CustomizableFormBuilder
 from ...shared.components import (
-    TrustCardConfig,
     load_metric_tooltips,
     load_stage_names,
     render_trust_card,
-    summarize_tiers,
 )
 from ...shared.input_contract import InputContract, augment_with_external_types
 from ..constants import DYN_NS
@@ -99,12 +99,16 @@ SHPB_COMPRESSION_URI = f"{DYN_NS}SHPBCompression"
 # the wizard's selection.
 _SUPPRESSED_ID_PROPERTIES = (f"{DYN_NS}performedOn",)
 
-# Tier order used by the assessment tally, worst-first so a failure is
-# the first thing read.
-_TIER_ORDER = ("Critical", "Failed", "Acceptable", "Skipped", "Informational", "Pass")
-
 # Left / right split of the export page: review column vs TTL preview.
 _SPLITTER_SIZES = [620, 480]
+
+# Height floor for the two panes.  QWizard sizes a page to its
+# sizeHint; scroll areas and text edits report tiny hints, so without
+# this the export page renders at roughly half the height of the
+# plot-bearing pages (whose plot widgets carry their own minimums).
+# 690 puts the page at ~738 px, matching the results / alignment pages
+# so the wizard does not resize between the last three steps.
+_MIN_CONTENT_HEIGHT = 690
 
 
 class ExportPage(BaseSHPBPage):
@@ -137,14 +141,13 @@ class ExportPage(BaseSHPBPage):
       1. Test Identification   – ontology-driven, read-only, specimen
                                  combo suppressed (see
                                  ``_SUPPRESSED_ID_PROPERTIES``)
-      2. Assessment            – DQV verdict badge, stages completed,
-                                 per-tier metric tally, override
-                                 checkbox + reason
-      3. Key Results           – computed metrics display
-      4. Science Trust Card    – shared :func:`render_trust_card`
-                                 output: fitness / diagnostic chips
-                                 plus one group per evaluation stage
-      5. Output                – destination file path
+      2. Science Trust Card    – shared :func:`render_trust_card`
+                                 output and the page's only assessment
+                                 display: critical banner, stages
+                                 line, fitness / diagnostic chips, one
+                                 group per evaluation stage
+      3. Assessment Override   – checkbox + reason
+      4. Output                – destination file path
 
     * **Right — TTL preview**: read-only Turtle rendering of the merged
       page graphs after production-ID renaming, refreshed on page entry
@@ -174,12 +177,17 @@ class ExportPage(BaseSHPBPage):
         )
         self._build_review_pane(review_layout)
         self._build_preview_pane(preview_layout)
+        # QWizard sizes a page to its sizeHint, and neither a scroll
+        # area nor a text edit reports a useful one — without a floor
+        # the page renders at ~half the height of the plot-bearing
+        # pages, whose plot widgets carry their own minimums.
+        splitter.setMinimumHeight(_MIN_CONTENT_HEIGHT)
         layout.addWidget(splitter)
 
         self._add_status_area()
 
     def _build_review_pane(self, pane_layout: QVBoxLayout) -> None:
-        """Populate the left pane: identification, assessment, results, output."""
+        """Populate the left pane: identification, trust card, override, output."""
         pane_layout.setContentsMargins(0, 0, 0, 0)
 
         scroll = QScrollArea()
@@ -210,91 +218,42 @@ class ExportPage(BaseSHPBPage):
 
         content_layout.addWidget(id_section)
 
-        # ── 2. Assessment verdict (DQV roll-up) ──────────────────────────────
-        fitness_section = self._create_group_box("Assessment")
-        fitness_layout = QVBoxLayout(fitness_section)
-        fitness_layout.setContentsMargins(4, 4, 4, 4)
-        fitness_layout.setSpacing(6)
-
-        self._verdict_label = QLabel("No metrics available")
-        self._verdict_label.setTextFormat(Qt.TextFormat.RichText)
-        self._verdict_label.setWordWrap(True)
-        fitness_layout.addWidget(self._verdict_label)
-
-        self._tally_label = QLabel("")
-        self._tally_label.setTextFormat(Qt.TextFormat.RichText)
-        self._tally_label.setWordWrap(True)
-        fitness_layout.addWidget(self._tally_label)
-
-        # Override checkbox (always visible)
-        self.override_check = QCheckBox("Override Fitness Assessment")
-        self.override_check.stateChanged.connect(self._on_override_changed)
-        fitness_layout.addWidget(self.override_check)
-
-        # Override notes — plain text field, hidden by default
-        self._override_notes_label = QLabel("Override Reason:")
-        self._override_notes_label.setVisible(False)
-        fitness_layout.addWidget(self._override_notes_label)
-
-        self._override_notes = QLineEdit()
-        self._override_notes.setPlaceholderText(
-            "Describe why the auto-assessment is being overridden..."
-        )
-        self._override_notes.setVisible(False)
-        fitness_layout.addWidget(self._override_notes)
-
-        content_layout.addWidget(fitness_section)
-
-        # ── 3. Key Results ───────────────────────────────────────────────────
-        summary_group = self._create_group_box("Key Results")
-        summary_layout = QGridLayout(summary_group)
-
-        # Common items
-        self._common_summary_defs = [
-            ("Test Date:", "date"),
-            ("Equipment:", "equipment"),
-        ]
-        # Specimen-test items
-        self._specimen_summary_defs = [
-            ("Specimen:", "specimen"),
-            ("Peak Stress (1-wave):", "stress_1w"),
-            ("Peak Strain (1-wave):", "strain_1w"),
-            ("FBC (Plateau):", "fbc"),
-        ]
-        # Elastic-test items
-        self._elastic_summary_defs = [
-            ("Transmission Coeff:", "tc"),
-            ("Peak Bar Force (1-wave):", "bar_force_1w"),
-            ("Peak Particle Vel. (1-wave):", "particle_velocity_1w"),
-            ("Peak Displacement (1-wave):", "displacement_1w"),
-        ]
-
-        all_defs = (
-            self._common_summary_defs
-            + self._specimen_summary_defs
-            + self._elastic_summary_defs
-        )
-
-        self.summary_labels = {}
-        self._summary_label_widgets = {}  # key → (QLabel, QLabel)
-        for row, (label_text, key) in enumerate(all_defs):
-            lbl = QLabel(label_text)
-            val = QLabel("--")
-            summary_layout.addWidget(lbl, row, 0)
-            summary_layout.addWidget(val, row, 1)
-            self.summary_labels[key] = val
-            self._summary_label_widgets[key] = (lbl, val)
-
-        content_layout.addWidget(summary_group)
-
-        # ── 4. Science Trust Card (per-stage DQV metrics) ────────────────────
+        # ── 2. Science Trust Card (the assessment) ───────────────────────────
+        # Sole assessment display: critical banner, stages line, fitness
+        # and diagnostic chips, then one group per evaluation stage.
+        # Anything above it would restate what the card already says.
         trust_group = self._create_group_box("Science Trust Card")
         self._trust_card_layout = QVBoxLayout(trust_group)
         self._trust_card_layout.setContentsMargins(4, 4, 4, 4)
         self._trust_card_layout.setSpacing(4)
         content_layout.addWidget(trust_group)
 
-        # ── 5. Output ────────────────────────────────────────────────────────
+        # ── 3. Override ──────────────────────────────────────────────────────
+        override_group = self._create_group_box("Assessment Override")
+        override_layout = QVBoxLayout(override_group)
+        override_layout.setContentsMargins(4, 4, 4, 4)
+        override_layout.setSpacing(6)
+
+        # Override checkbox (always visible)
+        self.override_check = QCheckBox("Override Fitness Assessment")
+        self.override_check.stateChanged.connect(self._on_override_changed)
+        override_layout.addWidget(self.override_check)
+
+        # Override notes — plain text field, hidden by default
+        self._override_notes_label = QLabel("Override Reason:")
+        self._override_notes_label.setVisible(False)
+        override_layout.addWidget(self._override_notes_label)
+
+        self._override_notes = QLineEdit()
+        self._override_notes.setPlaceholderText(
+            "Describe why the auto-assessment is being overridden..."
+        )
+        self._override_notes.setVisible(False)
+        override_layout.addWidget(self._override_notes)
+
+        content_layout.addWidget(override_group)
+
+        # ── 4. Output ────────────────────────────────────────────────────────
         output_group = self._create_group_box("Output")
         output_layout = QGridLayout(output_group)
 
@@ -418,11 +377,7 @@ class ExportPage(BaseSHPBPage):
                 if override_reason:
                     self._override_notes.setText(str(override_reason))
 
-        # Configure summary labels visibility for test mode
-        self._configure_summary_for_test_mode()
-
-        # Update summary and output path
-        self._update_summary()
+        # Update output path and the TTL preview of the assembled graph
         self._update_output_path()
         self._refresh_ttl_preview()
 
@@ -1437,29 +1392,24 @@ class ExportPage(BaseSHPBPage):
             self._override_notes.setVisible(False)
 
     def _clear_display(self) -> None:
-        """Reset summary labels, fitness display, and output path."""
-        for key in self.summary_labels:
-            self.summary_labels[key].setText("--")
+        """Reset the trust card and output path before a re-render."""
+        self._clear_trust_card("Evaluating…")
         self.output_label.setText("--")
 
     def _display_fitness_assessment(self) -> None:
-        """Refresh the verdict header, tier tally, and trust card.
+        """Render the Science Trust Card from the current metrics result.
 
-        The verdict line is the DQV roll-up the user signs off on:
-        critical failure beats a failed metric, which beats an
-        all-clear.  The per-stage detail below it comes from the same
-        shared renderer the results page uses, so the export review
-        shows exactly what was evaluated — no second formatting path.
+        Delegates to the same shared renderer the results page uses,
+        so the export review shows exactly what was evaluated — the
+        DQV fitness / diagnostic annotations and every per-stage
+        metric, with no second formatting path and no roll-up that
+        could disagree with them.
         """
         result = self.state.metrics_result
-        cfg = TrustCardConfig(show_stages_line=False)
+        if self._trust_card_layout is None:
+            return
 
         try:
-            self._verdict_label.setText(self._verdict_html(result, cfg))
-            self._tally_label.setText(self._tally_html(result, cfg))
-
-            if self._trust_card_layout is None:
-                return
             if result is None:
                 self._clear_trust_card(
                     "No metrics available — run the results page to evaluate "
@@ -1471,12 +1421,9 @@ class ExportPage(BaseSHPBPage):
                 result=result,
                 stage_names=self._stage_names,
                 metric_tooltips=self._metric_tooltips,
-                config=cfg,
             )
         except Exception as e:
             self.logger.error(f"Failed to display fitness assessment: {e}", exc_info=True)
-            self._verdict_label.setText("Assessment Error")
-            self._tally_label.setText("")
             self._clear_trust_card(f"Trust card render failed: {e}")
 
     def _clear_trust_card(self, message: str) -> None:
@@ -1491,117 +1438,6 @@ class ExportPage(BaseSHPBPage):
         placeholder.setWordWrap(True)
         placeholder.setStyleSheet("color: gray; padding: 8px;")
         self._trust_card_layout.addWidget(placeholder)
-
-    @staticmethod
-    def _verdict_html(result, cfg: TrustCardConfig) -> str:
-        """Render the one-line verdict badge + stage count as rich text."""
-        if result is None:
-            return "No metrics available"
-
-        counts = summarize_tiers(result)
-        if result.critical_failure:
-            verdict, color = "CRITICAL FAILURE", cfg.tier_colors["Critical"]
-        elif counts.get("Failed"):
-            verdict, color = "NOT FIT FOR PURPOSE", cfg.tier_colors["Failed"]
-        elif counts.get("Acceptable"):
-            verdict, color = "FIT WITH RESERVATIONS", cfg.tier_colors["Acceptable"]
-        else:
-            verdict, color = "FIT FOR PURPOSE", cfg.tier_colors["Pass"]
-
-        return (
-            f'<span style="background-color: {color}; color: white; '
-            f'padding: 2px 8px; border-radius: 3px; font-weight: bold;">'
-            f"{verdict}</span>"
-            f'&nbsp;&nbsp;<span style="color: gray;">'
-            f"stages {result.evaluation_stages_completed}/{cfg.total_stages}"
-            "</span>"
-        )
-
-    @staticmethod
-    def _tally_html(result, cfg: TrustCardConfig) -> str:
-        """Render the per-tier metric counts as coloured rich text."""
-        counts = summarize_tiers(result)
-        if not counts:
-            return ""
-        parts = [
-            f'<span style="color: {cfg.tier_colors.get(tier, "#c62828")};">'
-            f"{counts[tier]} {tier}</span>"
-            for tier in _TIER_ORDER
-            if counts.get(tier)
-        ]
-        return " &middot; ".join(parts)
-
-    def _configure_summary_for_test_mode(self) -> None:
-        """Show/hide summary labels based on elastic vs specimen test."""
-        is_elastic = self.state.is_elastic
-        common_keys = {k for _, k in self._common_summary_defs}
-        specimen_keys = {k for _, k in self._specimen_summary_defs}
-        elastic_keys = {k for _, k in self._elastic_summary_defs}
-
-        for key, (lbl, val) in self._summary_label_widgets.items():
-            if key in common_keys:
-                visible = True
-            elif is_elastic:
-                visible = key in elastic_keys
-            else:
-                visible = key in specimen_keys
-            lbl.setVisible(visible)
-            val.setVisible(visible)
-
-    def _update_summary(self) -> None:
-        """Update test summary display."""
-        import numpy as np
-
-        # Common fields
-        test_date = self.state.get_equipment_value('hasTestDate')
-        self.summary_labels['date'].setText(str(test_date) if test_date else "--")
-
-        incident_bar_uri = self.state.get_equipment_value('hasIncidentBar')
-        if incident_bar_uri:
-            bar_name = incident_bar_uri.split('#')[-1] if '#' in incident_bar_uri else incident_bar_uri
-            self.summary_labels['equipment'].setText(bar_name)
-        else:
-            self.summary_labels['equipment'].setText("--")
-
-        results = self.state.calculation_results
-
-        if self.state.is_elastic:
-            # Elastic-specific summary
-            if results:
-                tc = results.get('transmission_coefficient', [])
-                if len(tc) > 0:
-                    self.summary_labels['tc'].setText(f"{tc[0]:.4f}")
-
-                force_1w = results.get('bar_force_1w', [])
-                if len(force_1w) > 0:
-                    peak_kn = np.max(np.abs(force_1w)) / 1e3
-                    self.summary_labels['bar_force_1w'].setText(f"{peak_kn:.2f} kN")
-
-                pv_1w = results.get('particle_velocity_1w', [])
-                if len(pv_1w) > 0:
-                    peak_v = np.max(np.abs(pv_1w))
-                    self.summary_labels['particle_velocity_1w'].setText(f"{peak_v:.4f} m/s")
-
-                disp_1w = results.get('bar_displacement_1w', [])
-                if len(disp_1w) > 0:
-                    peak_mm = np.max(np.abs(disp_1w))
-                    self.summary_labels['displacement_1w'].setText(f"{peak_mm:.4f} mm")
-        else:
-            # Specimen-test summary
-            self.summary_labels['specimen'].setText(self.state.specimen_id or "--")
-
-            if results:
-                stress_1w = results.get('stress_1w', [])
-                strain_1w = results.get('strain_1w', [])
-                if len(stress_1w) > 0:
-                    self.summary_labels['stress_1w'].setText(f"{np.max(np.abs(stress_1w)):.1f} MPa")
-                if len(strain_1w) > 0:
-                    self.summary_labels['strain_1w'].setText(f"{np.max(np.abs(strain_1w)):.4f}")
-
-            # Show FBC from Science Trust Card metrics
-            fbc_metric = self.state.get_metric('FBC_Plateau') if self.state.has_metrics() else None
-            if fbc_metric is not None and not fbc_metric.skipped:
-                self.summary_labels['fbc'].setText(f"{fbc_metric.value:.4f}")
 
     def _update_output_path(self) -> None:
         """Update output path display."""

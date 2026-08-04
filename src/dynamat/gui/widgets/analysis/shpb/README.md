@@ -51,7 +51,7 @@ Page classes (`shpb.pages`):
 - `SegmentationPage` — extract and centre segmented pulses
 - `AlignmentPage` — multi-criterion pulse alignment
 - `ResultsPage` — stress-strain calculation + science-trust-card metrics
-- `ExportPage` — review split (identification / DQV verdict + trust card / key results / output on the left, TTL preview on the right), then SHACL-validate and write TTL
+- `ExportPage` — review split (identification / science trust card / override / output on the left, TTL preview on the right), then SHACL-validate and write TTL
 
 State class (`shpb.state`):
 

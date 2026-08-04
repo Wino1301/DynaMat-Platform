@@ -70,10 +70,10 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from PyQt6.QtWidgets import QGroupBox, QLabel
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF
 
-from dynamat.gui.widgets.analysis.shared.components import TrustCardConfig
 from dynamat.gui.widgets.analysis.shpb.constants import DYN_NS
 from dynamat.gui.widgets.analysis.shpb.pages.export_page import (
     SHPB_COMPRESSION_URI,
@@ -589,10 +589,10 @@ class TestIdentificationFormSuppression:
 
 
 # ============================================================================
-# DQV assessment header
+# Science Trust Card section
 # ============================================================================
 
-class TestAssessmentHeader:
+class TestTrustCardSection:
 
     def _result(self, **kwargs):
         defaults = dict(
@@ -605,92 +605,78 @@ class TestAssessmentHeader:
         defaults.update(kwargs)
         return SimpleNamespace(**defaults)
 
-    def _metrics(self, *tiers):
-        return {
-            f"M{i}": SimpleNamespace(tier=t, skipped=(t == "Skipped"))
-            for i, t in enumerate(tiers)
-        }
-
-    def test_none_result_reports_no_metrics(self):
-        html = ExportPage._verdict_html(None, TrustCardConfig())
-        assert html == "No metrics available"
-
-    def test_all_pass_is_fit_for_purpose(self):
-        html = ExportPage._verdict_html(
-            self._result(metrics=self._metrics("Pass", "Pass")), TrustCardConfig(),
+    def _metric(self, name, stage, tier):
+        return SimpleNamespace(
+            name=name, value=1.0, unit=None, stage=stage, tier=tier,
+            assessment="ok", skipped=False, skip_reason=None,
+            uncertainty=None,
         )
-        assert "FIT FOR PURPOSE" in html
-        assert "NOT FIT" not in html
 
-    def test_acceptable_downgrades_to_reservations(self):
-        html = ExportPage._verdict_html(
-            self._result(metrics=self._metrics("Pass", "Acceptable")),
-            TrustCardConfig(),
-        )
-        assert "FIT WITH RESERVATIONS" in html
+    def _titles(self, page):
+        layout = page._trust_card_layout
+        return [
+            layout.itemAt(i).widget().title()
+            for i in range(layout.count())
+            if isinstance(layout.itemAt(i).widget(), QGroupBox)
+        ]
 
-    def test_failed_metric_beats_acceptable(self):
-        html = ExportPage._verdict_html(
-            self._result(metrics=self._metrics("Acceptable", "Failed")),
-            TrustCardConfig(),
-        )
-        assert "NOT FIT FOR PURPOSE" in html
-
-    def test_critical_failure_beats_everything(self):
-        html = ExportPage._verdict_html(
-            self._result(metrics=self._metrics("Pass"), critical_failure=True),
-            TrustCardConfig(),
-        )
-        assert "CRITICAL FAILURE" in html
-
-    def test_verdict_carries_stage_count(self):
-        html = ExportPage._verdict_html(
-            self._result(metrics=self._metrics("Pass"), evaluation_stages_completed=3),
-            TrustCardConfig(),
-        )
-        assert "stages 3/8" in html
-
-    def test_tally_lists_worst_tier_first(self):
-        html = ExportPage._tally_html(
-            self._result(metrics=self._metrics("Pass", "Failed", "Acceptable")),
-            TrustCardConfig(),
-        )
-        assert html.index("1 Failed") < html.index("1 Acceptable") < html.index("1 Pass")
-
-    def test_tally_empty_without_metrics(self):
-        assert ExportPage._tally_html(self._result(), TrustCardConfig()) == ""
-
-    def test_tally_empty_for_none_result(self):
-        assert ExportPage._tally_html(None, TrustCardConfig()) == ""
-
-    def test_display_without_metrics_shows_placeholder(self, built_page, fresh_state):
+    def test_without_metrics_shows_placeholder(self, built_page, fresh_state):
         fresh_state.metrics_result = None
         built_page._display_fitness_assessment()
-        assert built_page._verdict_label.text() == "No metrics available"
         assert built_page._trust_card_layout.count() == 1
+        widget = built_page._trust_card_layout.itemAt(0).widget()
+        assert "No metrics available" in widget.text()
 
-    def test_display_with_metrics_renders_stage_groups(self, built_page, fresh_state):
+    def test_renders_stage_groups_and_annotations(self, built_page, fresh_state):
         fresh_state.metrics_result = self._result(
-            metrics={
-                "A": SimpleNamespace(
-                    name="A", value=1.0, unit=None, stage=0, tier="Pass",
-                    assessment="ok", skipped=False, skip_reason=None,
-                    uncertainty=None,
-                ),
-            },
+            metrics={"A": self._metric("A", 0, "Pass")},
             fitness_annotations=["HighTrust"],
+            diagnostic_annotations=["BarrelingDetected"],
         )
         built_page._display_fitness_assessment()
-        assert "FIT FOR PURPOSE" in built_page._verdict_label.text()
-        titles = [
-            built_page._trust_card_layout.itemAt(i).widget().title()
-            for i in range(built_page._trust_card_layout.count())
-            if built_page._trust_card_layout.itemAt(i).widget() is not None
-        ]
+        titles = self._titles(built_page)
         assert any(t.startswith("Stage 0") for t in titles)
-        # The verdict header owns the stage count; the card must not
-        # repeat it.
-        assert not any("stages completed" in t for t in titles)
+        assert "Fitness for Purpose" in titles
+        assert "Diagnostics" in titles
+
+    def test_card_carries_the_stage_count(self, built_page, fresh_state):
+        # The card is the only assessment display on the page, so it
+        # keeps the stages line the results page shows.
+        fresh_state.metrics_result = self._result(
+            metrics={"A": self._metric("A", 0, "Pass")},
+            evaluation_stages_completed=6,
+        )
+        built_page._display_fitness_assessment()
+        layout = built_page._trust_card_layout
+        texts = [
+            layout.itemAt(i).widget().text()
+            for i in range(layout.count())
+            if isinstance(layout.itemAt(i).widget(), QLabel)
+        ]
+        assert any("6/8 stages completed" in t for t in texts)
+
+    def test_no_summary_or_verdict_widgets_remain(self, built_page):
+        # The page must not restate the assessment: the roll-up badge,
+        # the tier tally, and the Key Results grid were all dropped
+        # because they duplicated (and could contradict) the card.
+        for attr in (
+            "_verdict_label", "_tally_label", "summary_labels",
+            "_update_summary", "_configure_summary_for_test_mode",
+        ):
+            assert not hasattr(built_page, attr), attr
+
+    def test_render_failure_shows_message(self, built_page, fresh_state, monkeypatch):
+        fresh_state.metrics_result = self._result(
+            metrics={"A": self._metric("A", 0, "Pass")},
+        )
+        import dynamat.gui.widgets.analysis.shpb.pages.export_page as mod
+        monkeypatch.setattr(
+            mod, "render_trust_card",
+            lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+        built_page._display_fitness_assessment()
+        widget = built_page._trust_card_layout.itemAt(0).widget()
+        assert "Trust card render failed" in widget.text()
 
 
 # ============================================================================
@@ -718,7 +704,6 @@ class TestTTLPreview:
         assert "_val_equipment" not in ttl
 
     def test_preview_includes_live_override_flag(self, built_page, fresh_state):
-        DYN = Namespace(DYN_NS)
         fresh_state.page_graphs = {"equipment": Graph()}
         fresh_state.test_id = "T0001"
         built_page.override_check.blockSignals(True)

@@ -51,7 +51,6 @@ from .trust_card_panel import (
     load_metric_tooltips,
     load_stage_names,
     render_trust_card,
-    summarize_tiers,
 )
 
 __all__ = [
@@ -62,7 +61,6 @@ __all__ = [
     "load_metric_tooltips",
     "load_stage_names",
     "render_trust_card",
-    "summarize_tiers",
     "FitnessAssessmentConfig",
     "FitnessAssessmentPanel",
 ]

@@ -30,11 +30,7 @@ Validates that:
   millisecond conversion (with and without uncertainty), and the
   catch-all ``str(value)``.
 - ``effective_tier`` fills an empty ``tier`` with ``"Skipped"`` for
-  skipped metrics and ``"Failed"`` otherwise, and ``summarize_tiers``
-  tallies through it (empty ``Counter`` for a ``None`` result).
-- ``TrustCardConfig.show_stages_line=False`` suppresses the
-  stages-completed line — the seam the SHPB export page uses so its
-  own verdict header owns the stage count.
+  skipped metrics and ``"Failed"`` otherwise.
 - ``load_stage_names`` / ``load_metric_tooltips`` return ``{}`` when
   the graph query raises, and strip the ``Metric_`` URI fragment.
 
@@ -61,7 +57,6 @@ from dynamat.gui.widgets.analysis.shared.components.trust_card_panel import (
     load_metric_tooltips,
     load_stage_names,
     render_trust_card,
-    summarize_tiers,
 )
 
 
@@ -267,29 +262,12 @@ class TestStagesLine:
         texts = [w.text() for w in _widgets(layout) if isinstance(w, QLabel)]
         assert any("4/10 stages completed" in t for t in texts)
 
-    def test_show_stages_line_false_suppresses_it(self, host_layout):
-        # Seam used by the SHPB export page, whose verdict header
-        # already carries the stage count.
-        _, layout = host_layout
-        render_trust_card(
-            layout,
-            result=FakeResult(evaluation_stages_completed=8),
-            stage_names={},
-            metric_tooltips={},
-            config=TrustCardConfig(show_stages_line=False),
-        )
-        texts = [w.text() for w in _widgets(layout) if isinstance(w, QLabel)]
-        assert not any("stages completed" in t for t in texts)
-
-    def test_show_stages_line_default_is_true(self):
-        assert TrustCardConfig().show_stages_line is True
-
 
 # ============================================================================
-# effective_tier / summarize_tiers
+# effective_tier
 # ============================================================================
 
-class TestTierSummary:
+class TestEffectiveTier:
 
     def test_explicit_tier_wins(self):
         assert effective_tier(FakeMetric("A", tier="Acceptable")) == "Acceptable"
@@ -301,24 +279,6 @@ class TestTierSummary:
         # An evaluated metric the evaluator could not place is a
         # failure, not a silent pass.
         assert effective_tier(FakeMetric("A", tier="", skipped=False)) == "Failed"
-
-    def test_counts_by_tier(self):
-        result = FakeResult(metrics={
-            "A": FakeMetric("A", tier="Pass"),
-            "B": FakeMetric("B", tier="Pass"),
-            "C": FakeMetric("C", tier="Failed"),
-            "D": FakeMetric("D", tier="", skipped=True),
-        })
-        counts = summarize_tiers(result)
-        assert counts["Pass"] == 2
-        assert counts["Failed"] == 1
-        assert counts["Skipped"] == 1
-
-    def test_none_result_returns_empty_counter(self):
-        assert summarize_tiers(None) == {}
-
-    def test_no_metrics_returns_empty_counter(self):
-        assert summarize_tiers(FakeResult()) == {}
 
 
 # ============================================================================
