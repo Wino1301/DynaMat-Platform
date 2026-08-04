@@ -874,6 +874,16 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
         sh:maxCount 1 ;
         sh:minExclusive 0 ;
         sh:name "Log Interval" ;
+    ] ;
+
+    # 0 is the sentinel for "follow Log Interval", so unlike
+    # hasLogInterval this one is minInclusive rather than minExclusive.
+    sh:property [
+        sh:path dyn:hasMetricsInterval ;
+        sh:datatype xsd:integer ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Metrics Interval" ;
     ] .
 
 

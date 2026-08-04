@@ -95,6 +95,24 @@ def _branch_flatness(trainer: PINNTrainer) -> float:
     return float(f.max() / f.min())
 
 
+def _last_logged_row(trainer) -> dict[str, float]:
+    """Final row of the trainer's ``logs/epoch_metrics.csv``.
+
+    The penalty columns are log columns, not convergence state, so they
+    live in the CSV.  ``trainer._history`` carries only what
+    ``_check_convergence`` reads — the two raw losses and the
+    constitutive parameters — since it is built once per epoch while the
+    CSV follows ``metrics_interval``.  The trainer always logs the final
+    epoch, so this is the same row the assertions read before.
+    """
+    from dynamat.models.calibration.pinn.assessment.latch import (
+        read_epoch_metrics,
+    )
+    rows = read_epoch_metrics(trainer.output_dir / "logs" / "epoch_metrics.csv")
+    assert rows, "no epoch_metrics rows written"
+    return rows[-1]
+
+
 class TestTempFlatPriorWiring:
 
     @pytest.fixture(scope="class")
@@ -112,8 +130,8 @@ class TestTempFlatPriorWiring:
         # Reference is physical T* = 0 == the dataset minimum here.
         assert trained._treg_ref_x.item() == pytest.approx(0.0, abs=1e-6)
 
-    def test_history_carries_penalty_columns(self, trained):
-        row = trained._history[-1]
+    def test_log_carries_penalty_columns(self, trained):
+        row = _last_logged_row(trained)
         assert row["lambda_temp_flat"] == 0.5
         assert np.isfinite(row["L_temp_flat_raw"])
         assert row["L_temp_flat_raw"] >= 0.0
@@ -130,7 +148,7 @@ class TestTempFlatPriorWiring:
         # step; the recompute sees post-step weights — one Adam step
         # of drift is expected, so pin agreement loosely.
         assert manual == pytest.approx(
-            trained._history[-1]["L_temp_flat_raw"], rel=5e-2,
+            _last_logged_row(trained)["L_temp_flat_raw"], rel=5e-2,
         )
 
 
@@ -142,7 +160,7 @@ class TestTempFlatPriorOffByDefault:
             output_dir=tmp_path,
         )
         trainer.train()
-        row = trainer._history[-1]
+        row = _last_logged_row(trainer)
         assert row["lambda_temp_flat"] == 0.0
         assert row["L_temp_flat_raw"] == 0.0
 

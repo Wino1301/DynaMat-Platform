@@ -558,6 +558,18 @@ dyn:hasLogInterval rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDefaultValue 100 ;
     rdfs:comment "Gradient norms, health rows, and CSV flush every N epochs."@en .
 
+dyn:hasMetricsInterval rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:integer ;
+    gui:hasFieldName "metrics_interval" ;
+    rdfs:label "Metrics Interval"@en ;
+    gui:hasDisplayName "Metrics Interval" ;
+    gui:hasFormGroup "Reproducibility" ;
+    gui:hasGroupOrder 8 ;
+    gui:hasDisplayOrder 3 ;
+    gui:hasDefaultValue 0 ;
+    rdfs:comment "Epoch interval between logs/epoch_metrics.csv rows.  0 (or absent) follows Log Interval.  Assembling a row costs roughly nineteen blocking GPU synchronisations — one per loss term plus the constitutive-parameter transfer — so a 20k-epoch run writing one row per epoch pays for 20k of them to produce a curve that reads the same sampled at a few hundred points.  Raising this thins the CSV and removes those stalls.  Rows on Log Interval epochs and on curriculum phase boundaries are always written regardless, so the readers that stride the file by epoch keep finding them.  The convergence check is unaffected: it reads the trainer's own per-epoch history, not this file."@en .
+
 #################################################################
 #    SimplifiedFitHyperparameterConfig — Optimizer (groupOrder 1)
 #################################################################

@@ -1132,3 +1132,37 @@ class TestWriteActivityParentLink:
         DYN = writer._ns.DYN
         PROV = writer._ns.PROV
         assert list(g.objects(DYN["TestActivity_Fresh"], PROV.wasInformedBy)) == []
+
+
+class TestMetricsIntervalSerialization:
+    """``dyn:hasMetricsInterval`` rides the ontology-driven schema.
+
+    The field is ``int | None`` where ``None`` means "follow
+    ``log_interval``".  ``None`` is skipped by the writer's generic
+    None-handling, so absence is the on-disk spelling of the default and
+    the loader's ``0``/absent → ``None`` rule closes the round-trip.
+    """
+
+    def test_explicit_interval_emits_integer(self, writer):
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        cfg = TrainingConfig(metrics_interval=20)
+        writer._write_hyperparameter_config(g, activity, cfg, method="PINN")
+        bnode = next(g.objects(activity, DYN.hasHyperparameterConfig))
+        vals = list(g.objects(bnode, DYN.hasMetricsInterval))
+        assert len(vals) == 1 and int(vals[0]) == 20
+
+    def test_none_is_skipped(self, writer):
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        cfg = TrainingConfig()
+        assert cfg.metrics_interval is None
+        writer._write_hyperparameter_config(g, activity, cfg, method="PINN")
+        bnode = next(g.objects(activity, DYN.hasHyperparameterConfig))
+        assert list(g.objects(bnode, DYN.hasMetricsInterval)) == []

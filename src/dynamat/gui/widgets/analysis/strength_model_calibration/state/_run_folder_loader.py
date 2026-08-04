@@ -981,6 +981,7 @@ _PINN_PROPERTY_TO_FIELD = {
     "hasOffTrajectoryNPoints": "off_trajectory_n_points",
     "hasOffTrajectoryResampleInterval": "off_trajectory_resample_interval",
     "hasLogInterval": "log_interval",
+    "hasMetricsInterval": "metrics_interval",
     "hasConvergenceCheckInterval": "convergence_check_interval",
     "hasDataLossRelTol": "data_loss_rel_tol",
     "hasPhysLossRelTol": "phys_loss_rel_tol",
@@ -1028,6 +1029,11 @@ def _reconstruct_pinn_training_config(form_data, json_data):
                         # TrainingConfig forbids; keep the default.
                         continue
                     value = tuple(int(p) for p in parts2)
+            if field_name == "metrics_interval":
+                # 0 is the TTL sentinel for "follow log_interval", which
+                # the config expresses as None.  Anything unparseable
+                # raises here and leaves the default in place.
+                value = int(value) or None
             if field_name == "fixed_params" and isinstance(value, str):
                 # "A=575.0;m=1.0" → dict; ""/"none" → None.  A malformed
                 # string raises ValueError → caught below, default kept.

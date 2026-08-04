@@ -186,6 +186,23 @@ class TrainingConfig:
     log_interval : int
         Epoch interval for gradient norms, health rows, and CSV
         flushes.  Convergence checks reuse this cadence.
+    metrics_interval : int or None
+        Epoch interval between ``logs/epoch_metrics.csv`` rows.
+        ``None`` (default) follows ``log_interval``.
+
+        A row costs ~19 blocking GPU syncs to assemble (one ``.item()``
+        per loss term plus the parameter-vector transfer), so writing
+        one per epoch made a 20k-epoch run pay for 20k of them to
+        produce a curve that reads the same at a few hundred points.
+        Raising the interval thins the CSV and removes the syncs; the
+        convergence check is unaffected because it reads the trainer's
+        own per-epoch history rather than the file.
+
+        Rows on ``log_interval`` epochs and on phase boundaries are
+        always written regardless of this value, so the downstream
+        readers that stride the file by epoch (the evaluation page's
+        trajectory table, the live progress poll) keep finding the rows
+        they look for.
     convergence_check_interval : int
         Epoch interval for the convergence check (typically same as
         ``log_interval``).
@@ -280,6 +297,10 @@ class TrainingConfig:
     # Logging interval — gradient norms, health rows, and CSV flush every N epochs
     log_interval: int = 100
 
+    # Epoch-metrics CSV row cadence; None follows log_interval.  Log
+    # epochs and phase boundaries are always written on top of this.
+    metrics_interval: int | None = None
+
     # Convergence criteria (checked every 100 epochs)
     convergence_check_interval: int = 100
     data_loss_rel_tol: float = 0.01       # <1% change over 100 epochs
@@ -328,6 +349,15 @@ class TrainingConfig:
         if not (0.0 < self.ema_alpha <= 1.0):
             raise ValueError(
                 f"ema_alpha must be in (0, 1]; got {self.ema_alpha}"
+            )
+        # ``0`` is rejected rather than treated as "never": a run with no
+        # epoch_metrics rows has no loss curve, and the evaluation page is
+        # the only view of the log once a run is reloaded.  Use ``None``
+        # (follow log_interval) or a positive stride.
+        if self.metrics_interval is not None and self.metrics_interval < 1:
+            raise ValueError(
+                "metrics_interval must be >= 1 or None (follow log_interval); "
+                f"got {self.metrics_interval}"
             )
         if not self.branch_dims:
             raise ValueError("branch_dims must be a non-empty tuple")

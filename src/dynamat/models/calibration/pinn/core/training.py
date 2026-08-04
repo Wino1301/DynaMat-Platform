@@ -426,6 +426,16 @@ class PINNTrainer:
         # Fresh-start trainers always begin at 0.
         self._start_epoch = 0
 
+        # Epoch-metrics CSV cadence.  ``metrics_interval`` thins the file;
+        # log epochs and phase boundaries are always written on top of it
+        # so the readers that stride the CSV by epoch (the evaluation
+        # page's trajectory table, which also labels phase starts, and the
+        # live progress poll) still find every row they look for.
+        self._metrics_interval = self.cfg.metrics_interval or self.cfg.log_interval
+        self._phase_boundary_epochs = frozenset({
+            self.cfg.phase1_epochs, self.cfg.phase2_start, self.cfg.phase3_start,
+        })
+
         # Epochs that happened before the retained ``_history`` window.
         # Checkpoints carry only a bounded tail of the history (see
         # ``_ckpt_payload``), so ``len(self._history)`` is no longer the
@@ -658,61 +668,84 @@ class PINNTrainer:
             self.opt_jc.step()
 
             # --- Logging ---
+            # These three cross the GPU boundary on *every* epoch and are
+            # the only ones that have to.  ``dl`` / ``pl`` latch the best
+            # checkpoints below, and ``_check_convergence`` averages them
+            # and every constitutive parameter over its window — so the
+            # per-epoch history needs exactly this much and no more.
+            # Everything else in the CSV row is assembled only on metrics
+            # epochs, which is where the remaining ~16 syncs went.
+            dl = L_data_mean.item()
+            pl = L_phys.item()
             jc_params = self.parameter_layer.get_params()
-            jc_raw = self.parameter_layer.get_raw()
-            emas = self.ema.get_emas()
 
-            rmse_nn = math.sqrt(max(L_data_mean.item(), 0.0))
-            rmse_phys = math.sqrt(max(L_phys.item(), 0.0))
-            rmse_jc = math.sqrt(max(L_jc_direct.item(), 0.0))
-            rmse_phys_off = math.sqrt(max(L_phys_off.item(), 0.0))
+            is_metrics_epoch = (
+                is_log_epoch
+                or epoch % self._metrics_interval == 0
+                or epoch in self._phase_boundary_epochs
+            )
 
-            metrics = {
-                "epoch": epoch,
-                "phase": phase,
-                "lr": lr,
-                "lambda_data": lambdas["data"],
-                "lambda_phys": lambdas["phys"],
-                "lambda_model_direct": lambdas["jc_direct"],
-                "lambda_phys_off": lambdas["phys_off"],
-                "lambda_bound": lambdas["bound"],
-                "lambda_temp_flat": self.cfg.lambda_temp_flat,
-                "L_data_raw": L_data_mean.item(),
-                "L_phys_raw": L_phys.item(),
-                "L_model_direct_raw": L_jc_direct.item(),
-                "L_phys_off_raw": L_phys_off.item(),
-                "L_bound_raw": L_bound.item(),
-                "L_temp_flat_raw": L_treg.item(),
-                "RMSE_NN": rmse_nn,
-                "RMSE_PHYS": rmse_phys,
-                "RMSE_MODEL": rmse_jc,
-                "RMSE_PHYS_OFF": rmse_phys_off,
-                "EMA_data": emas[0],
-                "EMA_phys": emas[1],
-                "EMA_model_direct": emas[2],
-                "EMA_phys_off": emas[3],
-                "EMA_bound": emas[4],
-                "L_data_norm": L_data_norm.item(),
-                "L_phys_norm": L_phys_norm.item(),
-                "L_model_direct_norm": L_jc_direct_norm.item(),
-                "L_phys_off_norm": L_phys_off_norm.item(),
-                "L_bound_norm": L_bound_norm.item(),
-                "L_total": total_loss.item(),
-                **{k: v for k, v in jc_params.items()},
-                **{f"delta_{i}": v for i, (_, v) in enumerate(jc_raw.items())},
-                "converged": converged,
-            }
-            self.logger.log_epoch(metrics)
+            if is_metrics_epoch:
+                jc_raw = self.parameter_layer.get_raw()
+                emas = self.ema.get_emas()
+
+                rmse_nn = math.sqrt(max(dl, 0.0))
+                rmse_phys = math.sqrt(max(pl, 0.0))
+                rmse_jc = math.sqrt(max(L_jc_direct.item(), 0.0))
+                rmse_phys_off = math.sqrt(max(L_phys_off.item(), 0.0))
+
+                metrics = {
+                    "epoch": epoch,
+                    "phase": phase,
+                    "lr": lr,
+                    "lambda_data": lambdas["data"],
+                    "lambda_phys": lambdas["phys"],
+                    "lambda_model_direct": lambdas["jc_direct"],
+                    "lambda_phys_off": lambdas["phys_off"],
+                    "lambda_bound": lambdas["bound"],
+                    "lambda_temp_flat": self.cfg.lambda_temp_flat,
+                    "L_data_raw": dl,
+                    "L_phys_raw": pl,
+                    "L_model_direct_raw": L_jc_direct.item(),
+                    "L_phys_off_raw": L_phys_off.item(),
+                    "L_bound_raw": L_bound.item(),
+                    "L_temp_flat_raw": L_treg.item(),
+                    "RMSE_NN": rmse_nn,
+                    "RMSE_PHYS": rmse_phys,
+                    "RMSE_MODEL": rmse_jc,
+                    "RMSE_PHYS_OFF": rmse_phys_off,
+                    "EMA_data": emas[0],
+                    "EMA_phys": emas[1],
+                    "EMA_model_direct": emas[2],
+                    "EMA_phys_off": emas[3],
+                    "EMA_bound": emas[4],
+                    "L_data_norm": L_data_norm.item(),
+                    "L_phys_norm": L_phys_norm.item(),
+                    "L_model_direct_norm": L_jc_direct_norm.item(),
+                    "L_phys_off_norm": L_phys_off_norm.item(),
+                    "L_bound_norm": L_bound_norm.item(),
+                    "L_total": total_loss.item(),
+                    **{k: v for k, v in jc_params.items()},
+                    **{f"delta_{i}": v for i, (_, v) in enumerate(jc_raw.items())},
+                    "converged": converged,
+                }
+                self.logger.log_epoch(metrics)
 
             # Flush CSV files periodically
             if is_log_epoch:
                 self.logger.flush()
 
-            self._history.append(metrics)
+            # Convergence history — one entry per epoch regardless of the
+            # CSV cadence, so ``convergence_check_interval`` keeps meaning
+            # epochs rather than logged rows.
+            self._history.append({
+                "epoch": epoch,
+                "L_data_raw": dl,
+                "L_phys_raw": pl,
+                **jc_params,
+            })
 
             # Track best losses
-            dl = L_data_mean.item()
-            pl = L_phys.item()
             if dl < self._best_data_loss:
                 self._best_data_loss = dl
                 self._stage_checkpoint("best_data", epoch)

@@ -183,3 +183,31 @@ class TestFixedParameters:
     def test_malformed_falls_back_to_default(self):
         cfg = _reconstruct({"hasFixedParameters": "A:575"})
         assert cfg.fixed_params is None
+
+
+class TestMetricsInterval:
+    """``hasMetricsInterval`` uses ``0`` as the follow-log_interval sentinel.
+
+    The dataclass spells that as ``None``, so the loader maps ``0`` and
+    absence onto ``None`` and any positive value straight through.  Runs
+    written before the field existed carry no predicate at all, which is
+    the same case as absence.
+    """
+
+    def test_positive_value_loads(self):
+        cfg = _reconstruct({"hasMetricsInterval": 20})
+        assert cfg.metrics_interval == 20
+
+    def test_zero_sentinel_becomes_none(self):
+        cfg = _reconstruct({"hasMetricsInterval": 0})
+        assert cfg.metrics_interval is None
+
+    def test_absent_predicate_keeps_none(self):
+        cfg = _reconstruct({"hasLogInterval": 250})
+        assert cfg.metrics_interval is None
+        assert cfg.log_interval == 250
+
+    def test_string_literal_coerces(self):
+        """RDF literals arrive as strings from some loader paths."""
+        cfg = _reconstruct({"hasMetricsInterval": "50"})
+        assert cfg.metrics_interval == 50
