@@ -294,6 +294,21 @@ class SyncManager:
         res = self._run("status", "--porcelain")
         return bool(res.ok and res.stdout.strip())
 
+    def _fsmonitor_daemon_ok(self) -> bool:
+        """
+        Whether git's builtin fsmonitor daemon can watch this repo.
+
+        On Windows the builtin daemon only runs on NTFS/ReFS volumes; on
+        others (e.g. exFAT) it dies on every spawn, and each ``git
+        status`` waits out the doomed spawn before falling back to a
+        full working-tree scan — ~40 s on the data repo, past the sync
+        manager's local timeout.  Reuses a daemon that is already
+        watching, otherwise tries to start one.
+        """
+        if self._run("fsmonitor--daemon", "status").ok:
+            return True
+        return self._run("fsmonitor--daemon", "start").ok
+
     def configure_fast_status(self) -> bool:
         """
         Enable git's filesystem monitor + untracked cache on the repo.
@@ -305,10 +320,17 @@ class SyncManager:
         >= 2.37) plus ``core.untrackedCache`` cut that to tens of
         milliseconds by tracking changes incrementally.
 
-        Idempotent and local-only: writes each key only when it is not
-        already ``true``, so it is safe to call on every launch.  Returns
-        ``True`` when the repo is configured (now or already), ``False``
-        when there is no git or the directory is not a repo.
+        ``core.fsmonitor`` is enabled only when the builtin daemon can
+        actually watch the repo (see :meth:`_fsmonitor_daemon_ok`); on
+        volumes where it cannot, the key is pinned to ``false`` so git
+        stops attempting a daemon spawn on every status.  A ``false``
+        value is treated as final and never re-probed — delete the key
+        (``git config --unset core.fsmonitor``) after moving the repo to
+        a supported volume to opt back in.
+
+        Idempotent and local-only, safe to call on every launch.
+        Returns ``True`` when the repo is configured (now or already),
+        ``False`` when there is no git or the directory is not a repo.
 
         Notes
         -----
@@ -320,9 +342,20 @@ class SyncManager:
             return False
         if self._run("rev-parse", "--is-inside-work-tree").stdout.strip() != "true":
             return False
-        for key in ("core.fsmonitor", "core.untrackedCache"):
-            if self._run("config", "--get", key).stdout.strip().lower() != "true":
-                self._run("config", key, "true")
+        if self._run("config", "--get", "core.untrackedCache").stdout.strip().lower() != "true":
+            self._run("config", "core.untrackedCache", "true")
+        fsmonitor = self._run("config", "--get", "core.fsmonitor").stdout.strip().lower()
+        if fsmonitor == "false":
+            return True
+        if self._fsmonitor_daemon_ok():
+            if fsmonitor != "true":
+                self._run("config", "core.fsmonitor", "true")
+        else:
+            logger.info(
+                "fsmonitor daemon cannot watch %s (unsupported volume?); "
+                "pinning core.fsmonitor=false", self.repo_dir,
+            )
+            self._run("config", "core.fsmonitor", "false")
         return True
 
     # -- pull ----------------------------------------------------------

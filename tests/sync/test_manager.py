@@ -133,7 +133,12 @@ class TestStatus:
         _specimen(clone, "DYNML-TEST-0009")
         assert mgr.is_dirty() is True
 
-    def test_configure_fast_status(self, clone_factory):
+    def test_configure_fast_status(self, clone_factory, monkeypatch):
+        # Probe mocked: a real daemon would keep watching tmp_path and
+        # the answer depends on the test volume's filesystem anyway.
+        monkeypatch.setattr(
+            SyncManager, "_fsmonitor_daemon_ok", lambda self: True
+        )
         clone = clone_factory("alice", "Alice", "alice@example.com")
         mgr = SyncManager(clone)
         assert mgr.configure_fast_status() is True
@@ -141,6 +146,48 @@ class TestStatus:
         assert _git(clone, "config", "--get", "core.untrackedCache").strip() == "true"
         # idempotent
         assert mgr.configure_fast_status() is True
+
+    def test_configure_fast_status_unsupported_volume(
+        self, clone_factory, monkeypatch
+    ):
+        """Daemon can't run (e.g. exFAT): fsmonitor pinned to false, sticky.
+
+        A ``false`` value must short-circuit later calls without
+        re-probing — the probe on a bad volume costs a doomed daemon
+        spawn per call.
+        """
+        probes = []
+
+        def _probe(self):
+            probes.append(1)
+            return False
+
+        monkeypatch.setattr(SyncManager, "_fsmonitor_daemon_ok", _probe)
+        clone = clone_factory("alice", "Alice", "alice@example.com")
+        mgr = SyncManager(clone)
+        assert mgr.configure_fast_status() is True
+        assert _git(clone, "config", "--get", "core.fsmonitor").strip() == "false"
+        assert _git(clone, "config", "--get", "core.untrackedCache").strip() == "true"
+        assert len(probes) == 1
+        # false is final: second call neither re-probes nor re-enables
+        assert mgr.configure_fast_status() is True
+        assert len(probes) == 1
+        assert _git(clone, "config", "--get", "core.fsmonitor").strip() == "false"
+
+    def test_configure_fast_status_heals_stale_true(
+        self, clone_factory, monkeypatch
+    ):
+        """A pre-existing ``true`` on a volume without a working daemon
+        is downgraded to ``false`` (heals repos configured before the
+        probe existed)."""
+        monkeypatch.setattr(
+            SyncManager, "_fsmonitor_daemon_ok", lambda self: False
+        )
+        clone = clone_factory("alice", "Alice", "alice@example.com")
+        _git(clone, "config", "core.fsmonitor", "true")
+        mgr = SyncManager(clone)
+        assert mgr.configure_fast_status() is True
+        assert _git(clone, "config", "--get", "core.fsmonitor").strip() == "false"
 
     def test_configure_fast_status_not_a_repo(self, tmp_path):
         (tmp_path / "plain").mkdir()
