@@ -21,15 +21,16 @@ Validates that:
 - ``_on_wizard_finished`` Accepted path emits
   ``calibration_completed`` with the exported file path when
   present; defers the restart via ``QTimer.singleShot``;
-  Rejected path emits ``calibration_cancelled``.
+  Rejected path emits ``calibration_cancelled`` and schedules the
+  same deferred restart (Cancel lands on a blank launcher).
 - ``_on_page_changed`` logs the documented page-name mapping
   (smoke test — no signal contract).
 - ``reset_calibration`` opens a confirmation dialog when EITHER
   a dataset OR a training result is present; skips the dialog
   otherwise.
-- ``_restart_for_new_calibration`` replaces the state instance
-  and propagates the new state to every page with a ``state``
-  attr.
+- ``_restart_for_new_calibration`` replaces the state instance,
+  tears down + rebuilds every page (fresh instances, blank forms,
+  stop_background_work honoured), and lands on the launcher.
 - ``get_current_user`` / ``log_message`` delegate to the
   main_window when present and fall back otherwise.
 """
@@ -275,9 +276,27 @@ class TestOnWizardFinished:
         assert len(calls) == 1
         assert calls[0][0] == 0  # defer to next event-loop tick
 
-    def test_rejected_emits_cancelled(self, wizard, qtbot):
+    def test_rejected_emits_cancelled(self, wizard, qtbot, monkeypatch):
+        monkeypatch.setattr(QTimer, "singleShot", lambda ms, fn: None)
         with qtbot.waitSignal(wizard.calibration_cancelled, timeout=1000):
             wizard._on_wizard_finished(QWizard.DialogCode.Rejected)
+
+    def test_rejected_schedules_restart_via_qtimer(self, wizard, monkeypatch):
+        """Cancel resets to a blank launcher, same as the export path.
+
+        Pins the 2026-08-03 fix: the wizard instance is cached by the
+        main window, so a cancel that left the pages alive resumed
+        mid-flight — with every form still filled — on the next visit.
+        """
+        calls: list = []
+        monkeypatch.setattr(
+            QTimer, "singleShot",
+            lambda ms, fn: calls.append((ms, fn)),
+        )
+        wizard._on_wizard_finished(QWizard.DialogCode.Rejected)
+        assert len(calls) == 1
+        assert calls[0][0] == 0
+        assert calls[0][1] == wizard._restart_for_new_calibration
 
 
 # ============================================================================
@@ -298,6 +317,27 @@ class TestOnPageChanged:
             wizard._on_page_changed(999)  # not a known page id
         # The fallback path uses the integer literal in the log line
         assert any("999" in r.message for r in caplog.records)
+
+    def test_launcher_entry_refreshes_runs(self, wizard):
+        """Entering the launcher re-queries the run table.
+
+        Pins the session-staleness fix (2026-08-03): the post-export
+        ``restart()`` and Back-navigation both re-enter the launcher
+        without a material-combo change, so the wizard's
+        ``currentIdChanged`` hook is the only trigger that makes a
+        freshly exported run appear without an app restart.
+        """
+        calls: list[bool] = []
+        wizard.launcher_page.refresh_runs = lambda: calls.append(True)
+        wizard._on_page_changed(PAGE_LAUNCHER)
+        assert calls == [True]
+
+    def test_non_launcher_pages_do_not_refresh(self, wizard):
+        calls: list[bool] = []
+        wizard.launcher_page.refresh_runs = lambda: calls.append(True)
+        wizard._on_page_changed(PAGE_DATASET_EXPLORATION)
+        wizard._on_page_changed(PAGE_EXPORT)
+        assert calls == []
 
 
 # ============================================================================
@@ -382,6 +422,45 @@ class TestRestartForNewCalibration:
             page = wizard.page(page_id)
             if hasattr(page, "state"):
                 assert page.state is new_state
+
+    def test_rebuilds_page_instances(self, wizard):
+        """Every page object is destroyed and re-created, not recycled.
+
+        Pins the 2026-08-03 fix: swapping the state object left the
+        old page *widgets* (combos, line edits, plots) holding the
+        previous run's contents, so a new run on a different material
+        with no fork still showed the prior configuration.  Fresh
+        instances are the only guaranteed blank slate.
+        """
+        old_pages = {pid: wizard.page(pid) for pid in wizard.pageIds()}
+        wizard._restart_for_new_calibration()
+        assert set(wizard.pageIds()) == set(old_pages)
+        for pid in wizard.pageIds():
+            assert wizard.page(pid) is not old_pages[pid]
+        # Named attributes track the fresh instances.
+        assert wizard.launcher_page is wizard.page(PAGE_LAUNCHER)
+        assert wizard.export_page is wizard.page(PAGE_EXPORT)
+
+    def test_restart_lands_on_launcher(self, wizard):
+        wizard._restart_for_new_calibration()
+        assert wizard.currentId() == PAGE_LAUNCHER
+
+    def test_teardown_stops_background_workers(self, wizard):
+        """Pages exposing stop_background_work are stopped pre-delete.
+
+        Deleting a page whose QThread (trainer / SHACL validator) is
+        still running aborts the process — the teardown must invoke
+        the hook before ``removePage`` + ``deleteLater``.
+        """
+        stopped: list[int] = []
+        wizard.page(PAGE_TRAINING_CONFIG).stop_background_work = (
+            lambda: stopped.append(PAGE_TRAINING_CONFIG)
+        )
+        wizard.page(PAGE_EXPORT).stop_background_work = (
+            lambda: stopped.append(PAGE_EXPORT)
+        )
+        wizard._restart_for_new_calibration()
+        assert sorted(stopped) == [PAGE_TRAINING_CONFIG, PAGE_EXPORT]
 
 
 # ============================================================================

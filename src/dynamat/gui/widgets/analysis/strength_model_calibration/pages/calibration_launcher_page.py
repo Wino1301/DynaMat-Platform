@@ -225,6 +225,34 @@ class CalibrationLauncherPage(BaseWizardPage):
     def nextId(self) -> int:
         return self._next_target_id
 
+    def refresh_runs(self) -> None:
+        """Re-query the browse panel for the currently selected material.
+
+        The run table is only as fresh as the last ``set_material``
+        call, and that only fired on material-combo *changes* — after
+        the post-export ``wizard.restart()`` the combo keeps its
+        selection, so a run exported moments earlier never appeared
+        until the app was restarted (2026-08-03).  The wizard now
+        calls this from its ``currentIdChanged`` hook on every
+        navigation into this page (restart, first show, and Back —
+        the last of which never triggers ``initializePage``).
+
+        No-op until ``_setup_ui`` has built the widgets, or while no
+        material is selected.  The stale ``_selected_summary`` is
+        dropped before the re-query; ``set_material`` then auto-
+        selects row 0 of the fresh cohort (when non-empty), which
+        re-establishes a *freshly queried* selection via
+        ``run_selected``.  Cost is one disk walk of the selected
+        material's run folders — the same work a combo change does.
+        """
+        self._selected_summary = None
+        material_uri = (
+            self._material_combo.currentData() if self._material_combo else None
+        )
+        if material_uri and self._browse_panel is not None:
+            self._browse_panel.set_material(material_uri)
+        self._update_action_buttons()
+
     def _populate_materials(self) -> None:
         try:
             instances = self.ontology_manager.domain_queries.get_instances_of_class(
@@ -534,14 +562,8 @@ class CalibrationLauncherPage(BaseWizardPage):
             return
 
         self.ontology_manager.bump_disk_reload_count()
-        self._selected_summary = None
         # Re-query the panel for the current material so the row drops.
-        material_uri = (
-            self._material_combo.currentData() if self._material_combo else None
-        )
-        if material_uri and self._browse_panel is not None:
-            self._browse_panel.set_material(material_uri)
-        self._update_action_buttons()
+        self.refresh_runs()
         self.set_status(f"Deleted run {summary.run_name}")
         logger.info("CalibrationLauncherPage: deleted run %s", run_dir)
 

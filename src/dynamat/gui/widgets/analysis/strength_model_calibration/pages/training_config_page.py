@@ -868,3 +868,23 @@ class TrainingConfigPage(BaseWizardPage):
         """Save form data when going back."""
         self._save_active_form()
         super().cleanupPage()
+
+    def stop_background_work(self) -> None:
+        """Stop the training worker before the wizard destroys this page.
+
+        Called by :meth:`CalibrationWizard._teardown_pages` on the
+        post-export / post-cancel rebuild — destroying a page whose
+        :class:`TrainingWorker` QThread is still running aborts the
+        process.  Sets the worker's cooperative ``stop_requested``
+        event (checked every epoch, same mechanism as the Stop
+        button) and blocks until the thread exits.  No-op when no
+        worker is running.
+        """
+        if self._poll_timer is not None:
+            self._poll_timer.stop()
+        worker = self._worker
+        if worker is not None and worker.isRunning():
+            worker.stop_requested.set()
+            worker.wait()
+        self._worker = None
+        self._training_active = False

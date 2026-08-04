@@ -138,6 +138,71 @@ class TestMaterialPopulation:
         assert stub_om.domain_queries.get_instances_of_class.call_count == 1
 
 
+class TestRefreshRuns:
+    """refresh_runs() — the session-staleness fix (2026-08-03).
+
+    The browse panel only re-walked the disk on material-combo
+    *changes*, so a run exported in-session never appeared after the
+    post-export ``wizard.restart()`` (combo selection retained → no
+    ``currentIndexChanged``) until the app was restarted.  The wizard
+    now calls ``refresh_runs()`` from its ``currentIdChanged`` hook;
+    these tests pin the method's contract.
+    """
+
+    def _page_with_query(self, qtbot, state, stub_om):
+        calls: list[str] = []
+
+        def query_fn(uri):
+            calls.append(uri)
+            return [_make_summary()]
+
+        p = CalibrationLauncherPage(state, stub_om, query_fn=query_fn)
+        qtbot.addWidget(p)
+        p.initializePage()
+        return p, calls
+
+    def test_refresh_requeries_current_material(self, qtbot, state, stub_om):
+        p, calls = self._page_with_query(qtbot, state, stub_om)
+        p._material_combo.setCurrentIndex(1)  # A356 → first query
+        assert calls == ["dyn:A356"]
+        p.refresh_runs()
+        # Same material re-queried without a combo change — the exact
+        # path that was dead before the fix.
+        assert calls == ["dyn:A356", "dyn:A356"]
+
+    def test_refresh_replaces_stale_selection(self, qtbot, state, stub_om):
+        """The pre-refresh summary object never survives a refresh.
+
+        ``set_material`` auto-selects row 0 of the fresh cohort, so the
+        post-refresh selection is a *newly queried* summary — the stale
+        object (potentially pointing at a deleted or superseded run
+        folder) is replaced, not retained.
+        """
+        p, _calls = self._page_with_query(qtbot, state, stub_om)
+        p._material_combo.setCurrentIndex(1)
+        stale = _make_summary("stale_run")
+        p._on_run_selected(stale)
+        assert p._btn_load.isEnabled()
+        p.refresh_runs()
+        assert p._selected_summary is not stale
+        assert p._selected_summary.run_name == "run1"  # fresh row 0
+        assert p._btn_load.isEnabled()
+
+    def test_refresh_noop_without_material(self, qtbot, state, stub_om):
+        p, calls = self._page_with_query(qtbot, state, stub_om)
+        # Combo sits on the "— Select Material —" sentinel (data None).
+        p.refresh_runs()
+        assert calls == []
+
+    def test_refresh_noop_before_setup_ui(self, qtbot, state, stub_om):
+        # The wizard's currentIdChanged hook can fire before the lazy
+        # _setup_ui has built the widgets — must not crash.
+        p = CalibrationLauncherPage(state, stub_om)
+        qtbot.addWidget(p)
+        p.refresh_runs()
+        assert p._selected_summary is None
+
+
 class TestEmptyQueryFn:
 
     def test_returns_empty_list_for_any_material(self):

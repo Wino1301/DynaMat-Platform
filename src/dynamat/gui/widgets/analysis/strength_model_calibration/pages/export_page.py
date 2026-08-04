@@ -1159,6 +1159,22 @@ class ExportPage(BaseWizardPage):
             f"Running SHACL validation … {completed}/{total} files"
         )
 
+    def stop_background_work(self) -> None:
+        """Block until the SHACL validation worker exits before teardown.
+
+        Called by :meth:`CalibrationWizard._teardown_pages` on the
+        post-export / post-cancel rebuild — destroying a page whose
+        :class:`ValidationWorker` QThread is still running aborts the
+        process.  The worker has no cooperative stop flag (a pyshacl
+        pass is not interruptible), but with the partial-graph fast
+        path the merged validation completes in well under a second,
+        so a blocking wait is acceptable.  No-op when idle.
+        """
+        worker = self._validation_worker
+        if worker is not None and worker.isRunning():
+            worker.wait()
+        self._validation_worker = None
+
     def _on_validation_error(self, traceback_str: str) -> None:
         """Handle an unhandled exception from :class:`ValidationWorker`.
 

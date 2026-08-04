@@ -363,6 +363,11 @@ class CalibrationWizard(QWizard):
         else:
             self.logger.info("Calibration cancelled by user")
             self.calibration_cancelled.emit()
+            # Cancel must land back on a blank launcher, exactly like
+            # the post-export path — the wizard instance is cached by
+            # the main window, so without this the next visit resumed
+            # mid-flight with every form still filled (2026-08-03).
+            QTimer.singleShot(0, self._restart_for_new_calibration)
 
     def _on_page_changed(self, page_id: int) -> None:
         """Handle page navigation."""
@@ -385,6 +390,17 @@ class CalibrationWizard(QWizard):
             PAGE_FIT_ASSESSMENT: "Fit Assessment",
         }
         self.logger.info("Navigated to page: %s", page_names.get(page_id, page_id))
+        if page_id == PAGE_LAUNCHER:
+            # Re-walk the on-disk cohort every time the launcher becomes
+            # current.  Covers the two paths initializePage misses: the
+            # post-export restart() (the material combo keeps its
+            # selection, so no currentIndexChanged fires) and Back-
+            # navigation (Qt never calls initializePage on Back).
+            # Without this, a run exported in-session only appeared
+            # after an app restart (2026-08-03).  hasattr-guarded like
+            # _apply_view_mode_all_pages so stubbed pages tolerate it.
+            if hasattr(self.launcher_page, 'refresh_runs'):
+                self.launcher_page.refresh_runs()
 
     def reset_calibration(self) -> None:
         """Reset wizard to initial state."""
@@ -400,13 +416,48 @@ class CalibrationWizard(QWizard):
         self._restart_for_new_calibration()
 
     def _restart_for_new_calibration(self) -> None:
-        """Reset state and restart wizard."""
+        """Reset state, rebuild every page, and restart at the launcher.
+
+        Swapping the :class:`CalibrationState` instance and re-
+        propagating it is not enough for a clean slate: the page
+        *widgets* survive and keep their contents (combos, line
+        edits, tables, plots), so a new run started after an export
+        or cancel inherited the previous run's fields — e.g. a
+        different material with no fork still showed the old
+        configuration (2026-08-03).  Tearing the pages down and
+        re-creating them is the only reset that guarantees blank
+        forms; the rebuild is cheap because every page defers its UI
+        construction to its first ``initializePage``.
+        """
         self.state = CalibrationState()
-        self._propagate_state_to_pages()
-        self._apply_view_mode_all_pages(False)
+        self._teardown_pages()
+        self._create_pages()
         self.restart()
         self.show()
-        self.logger.info("Calibration reset to initial state")
+        self.logger.info("Calibration reset: pages rebuilt with fresh state")
+
+    def _teardown_pages(self) -> None:
+        """Stop page workers, then remove + destroy every wizard page.
+
+        Pages owning background QThreads (TrainingConfigPage's
+        trainer, ExportPage's SHACL validator) are stopped first via
+        their ``stop_background_work`` hook — deleting a page whose
+        QThread is still running aborts the process.  Wizard signals
+        are blocked during removal so the ``currentIdChanged`` churn
+        from ``removePage`` never reaches the launcher-refresh hook
+        mid-teardown; ``restart()`` re-emits it once the fresh pages
+        are in place.
+        """
+        self.blockSignals(True)
+        try:
+            for page_id in list(self.pageIds()):
+                page = self.page(page_id)
+                if hasattr(page, 'stop_background_work'):
+                    page.stop_background_work()
+                self.removePage(page_id)
+                page.deleteLater()
+        finally:
+            self.blockSignals(False)
 
     def _propagate_state_to_pages(self) -> None:
         """Reassign ``self.state`` onto every page that holds a state ref.
