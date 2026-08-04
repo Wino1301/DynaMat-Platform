@@ -12,9 +12,14 @@ Validates that:
 - Parameter coercion handles the shapes the TTL actually stores: polarity
   and metric as URIs, k-trials as a delimited string, numerics wrapped in
   QuantityValue dicts.
-- The gate reports max relative error, and declines (rather than passes)
-  when the reference is unreadable, the column is missing, or the lengths
-  differ.
+- The gate compares every shared column — not just the headline
+  ``stress_1w`` — reports per-column error, and stays *undecided* rather
+  than passing when the reference is unreadable, shares no columns, or
+  has a different row count.
+- NaN is compared as data: matching positions agree, a one-sided NaN is
+  an infinite error rather than being silently dropped.
+- ``discover_specimens`` backs ``--regenerate all``, listing only folders
+  that actually hold an SHPB test TTL.
 - A specimen with no test TTL, no raw CSV, or unresolvable equipment is
   skipped with a reason rather than raising.
 
@@ -167,48 +172,123 @@ class TestAlignmentUsesStoredShifts:
 # ============================================================================
 
 class TestCompareToExisting:
+    """Every shared column is compared, and undecidable never reads as pass."""
 
-    def _write(self, path: Path, values) -> Path:
-        pd.DataFrame({R.GATE_COLUMN: values}).to_csv(path, index=False)
+    def _write(self, path: Path, **columns) -> Path:
+        pd.DataFrame(columns).to_csv(path, index=False)
         return path
 
-    def test_identical_data_reports_zero_error(self, tmp_path):
-        values = [1.0, 2.0, 3.0]
-        ref = self._write(tmp_path / "ref.csv", values)
-        err = R.compare_to_existing(pd.DataFrame({R.GATE_COLUMN: values}), ref)
-        assert err == pytest.approx(0.0)
+    def test_identical_data_agrees_on_every_column(self, tmp_path):
+        cols = {"stress_1w": [100.0, 200.0], "strain_1w": [1.0, 2.0]}
+        ref = self._write(tmp_path / "ref.csv", **cols)
+        report = R.compare_to_existing(pd.DataFrame(cols), ref)
+        assert report.decided
+        assert report.max_error == pytest.approx(0.0)
+        assert set(report.per_column) == {"stress_1w", "strain_1w"}
+        assert report.drifted() == {}
 
-    def test_reports_max_relative_error(self, tmp_path):
-        ref = self._write(tmp_path / "ref.csv", [100.0, 200.0])
-        frame = pd.DataFrame({R.GATE_COLUMN: [101.0, 200.0]})
-        assert R.compare_to_existing(frame, ref) == pytest.approx(0.01)
+    def test_reports_per_column_error(self, tmp_path):
+        ref = self._write(
+            tmp_path / "ref.csv", stress_1w=[100.0, 200.0], strain_1w=[1.0, 2.0],
+        )
+        frame = pd.DataFrame({"stress_1w": [101.0, 200.0], "strain_1w": [1.0, 2.2]})
+        report = R.compare_to_existing(frame, ref)
+        assert report.per_column["stress_1w"] == pytest.approx(0.01)
+        assert report.per_column["strain_1w"] == pytest.approx(0.1)
 
-    def test_unreadable_reference_declines(self, tmp_path):
-        missing = tmp_path / "nope.csv"
-        frame = pd.DataFrame({R.GATE_COLUMN: [1.0]})
-        assert R.compare_to_existing(frame, missing) is None
+    def test_drift_outside_the_headline_column_is_caught(self, tmp_path):
+        """The regression this replaced: only `stress_1w` was ever checked."""
+        ref = self._write(
+            tmp_path / "ref.csv", stress_1w=[100.0], strain_rate_1w=[500.0],
+        )
+        frame = pd.DataFrame({"stress_1w": [100.0], "strain_rate_1w": [900.0]})
+        report = R.compare_to_existing(frame, ref)
+        assert report.worst_column == "strain_rate_1w"
+        assert "strain_rate_1w" in report.drifted()
 
-    def test_missing_column_declines(self, tmp_path):
-        ref = tmp_path / "ref.csv"
-        pd.DataFrame({"other": [1.0]}).to_csv(ref, index=False)
-        frame = pd.DataFrame({R.GATE_COLUMN: [1.0]})
-        assert R.compare_to_existing(frame, ref) is None
+    def test_worst_column_is_the_largest_error(self, tmp_path):
+        ref = self._write(tmp_path / "ref.csv", a=[100.0], b=[100.0])
+        frame = pd.DataFrame({"a": [101.0], "b": [150.0]})
+        assert R.compare_to_existing(frame, ref).worst_column == "b"
 
-    def test_length_mismatch_declines(self, tmp_path):
-        ref = self._write(tmp_path / "ref.csv", [1.0, 2.0, 3.0])
-        frame = pd.DataFrame({R.GATE_COLUMN: [1.0, 2.0]})
-        assert R.compare_to_existing(frame, ref) is None
+    def test_unreadable_reference_is_undecided(self, tmp_path):
+        report = R.compare_to_existing(
+            pd.DataFrame({"stress_1w": [1.0]}), tmp_path / "nope.csv",
+        )
+        assert not report.decided
+        assert report.unreadable
 
-    def test_declining_is_distinct_from_passing(self, tmp_path):
-        """A declined comparison returns None, not a zero-error pass.
+    def test_no_shared_columns_is_undecided(self, tmp_path):
+        ref = self._write(tmp_path / "ref.csv", other=[1.0])
+        report = R.compare_to_existing(pd.DataFrame({"stress_1w": [1.0]}), ref)
+        assert not report.decided
 
-        The caller treats "no error" as clearance to write, so the two
-        outcomes must never collapse into the same value.
-        """
-        ref = tmp_path / "ref.csv"
-        pd.DataFrame({"other": [1.0]}).to_csv(ref, index=False)
-        declined = R.compare_to_existing(pd.DataFrame({R.GATE_COLUMN: [1.0]}), ref)
-        assert declined is None
+    def test_row_count_mismatch_is_undecided(self, tmp_path):
+        ref = self._write(tmp_path / "ref.csv", stress_1w=[1.0, 2.0, 3.0])
+        report = R.compare_to_existing(
+            pd.DataFrame({"stress_1w": [1.0, 2.0]}), ref,
+        )
+        assert not report.decided
+        assert report.length_mismatch == (3, 2)
+
+    def test_undecided_is_distinct_from_agreement(self, tmp_path):
+        """The caller reads a clean report as clearance to write."""
+        ref = self._write(tmp_path / "ref.csv", other=[1.0])
+        report = R.compare_to_existing(pd.DataFrame({"stress_1w": [1.0]}), ref)
+        assert report.max_error is None
+        assert not report.drifted()      # nothing drifted...
+        assert not report.decided        # ...but nothing was checked either
+
+    def test_asymmetric_columns_are_reported(self, tmp_path):
+        ref = self._write(tmp_path / "ref.csv", shared=[1.0], gone=[2.0])
+        frame = pd.DataFrame({"shared": [1.0], "added": [3.0]})
+        report = R.compare_to_existing(frame, ref)
+        assert report.only_in_reference == ["gone"]
+        assert report.only_in_regenerated == ["added"]
+
+    def test_drifted_respects_tolerance_and_orders_worst_first(self, tmp_path):
+        ref = self._write(tmp_path / "ref.csv", a=[100.0], b=[100.0], c=[100.0])
+        frame = pd.DataFrame({"a": [100.0], "b": [110.0], "c": [150.0]})
+        drifted = R.compare_to_existing(frame, ref).drifted(tolerance=0.05)
+        assert list(drifted) == ["c", "b"]
+
+
+class TestNaNSemantics:
+    """NaN is data here — derived columns legitimately produce it."""
+
+    def test_matching_nan_positions_agree(self):
+        a = np.array([1.0, np.nan, 3.0])
+        assert R._max_rel_error(a, a.copy()) == 0.0
+
+    def test_one_sided_nan_is_infinite_error(self):
+        a = np.array([1.0, np.nan, 3.0])
+        b = np.array([1.0, 2.0, 3.0])
+        assert R._max_rel_error(a, b) == float("inf")
+
+    def test_all_nan_columns_agree(self):
+        a = np.array([np.nan, np.nan])
+        assert R._max_rel_error(a, a.copy()) == 0.0
+
+
+class TestDiscoverSpecimens:
+
+    def test_only_folders_with_a_test_ttl(self, tmp_path):
+        (tmp_path / "DYNML-A-0001").mkdir()
+        (tmp_path / "DYNML-A-0001" / "X_SHPBTest.ttl").touch()
+        (tmp_path / "DYNML-A-0002").mkdir()          # no TTL
+        (tmp_path / "loose_file.ttl").touch()        # not a folder
+        assert R.discover_specimens(tmp_path) == ["DYNML-A-0001"]
+
+    def test_missing_root_is_empty_not_an_error(self, tmp_path):
+        assert R.discover_specimens(tmp_path / "nope") == []
+
+    def test_result_is_sorted(self, tmp_path):
+        for name in ("DYNML-C-0003", "DYNML-A-0001", "DYNML-B-0002"):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "X_SHPBTest.ttl").touch()
+        assert R.discover_specimens(tmp_path) == [
+            "DYNML-A-0001", "DYNML-B-0002", "DYNML-C-0003",
+        ]
 
 
 # ============================================================================
