@@ -396,6 +396,46 @@ class TestTimeBaseResolution:
             R._resolve_dt_ms(state)
 
 
+class TestSegmentPoints:
+    """The segment length comes off the TTL, under either predicate.
+
+    16 specimens in the synced tree record it only as
+    ``dyn:hasCenteredSegmentPoints`` on ``AlignmentParams`` — the older home
+    for the same ``n_points`` quantity, both documented as such.  Reading
+    only ``hasSegmentPoints`` fell through to the 15000 default against a
+    stored 25000, which on a ``--force`` rewrite would have replaced a
+    25000-row archive with 15000 rows.
+    """
+
+    def _state(self, *, segmentation=None, alignment=None):
+        state = R.RegenState()
+        if segmentation is not None:
+            state.segmentation_form_data = {
+                f"{DYN}hasSegmentPoints": segmentation,
+            }
+        if alignment is not None:
+            state.alignment_form_data = {
+                f"{DYN}hasCenteredSegmentPoints": alignment,
+            }
+        return state
+
+    def test_current_predicate_wins(self):
+        assert R._segment_points(self._state(segmentation=25000)) == 25000
+
+    def test_falls_back_to_the_older_predicate(self):
+        assert R._segment_points(self._state(alignment=25000)) == 25000
+
+    def test_current_predicate_beats_the_older_one(self):
+        state = self._state(segmentation=20000, alignment=25000)
+        assert R._segment_points(state) == 20000
+
+    def test_default_only_when_neither_is_recorded(self):
+        assert R._segment_points(R.RegenState()) == R._DEFAULT_PULSE_POINTS
+
+    def test_quantity_value_dicts_are_unwrapped(self):
+        assert R._segment_points(self._state(alignment={"value": 25000})) == 25000
+
+
 class TestGateRefusal:
     """"Could not compare" must never read as "compared and agreed"."""
 

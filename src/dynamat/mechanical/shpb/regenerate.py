@@ -292,10 +292,41 @@ def resolve_raw_column(
     return None
 
 
+def _segment_points(state: RegenState) -> int:
+    """Points per centred pulse segment, from wherever the TTL records it.
+
+    ``dyn:hasSegmentPoints`` (on ``SegmentationParams``) is the current
+    home.  Older exports record the same quantity — both are documented as
+    the ``n_points`` parameter — as ``dyn:hasCenteredSegmentPoints`` on
+    ``AlignmentParams``, and 16 specimens in the synced tree carry only that
+    one.  Reading just the current predicate silently fell through to the
+    15000 default against a stored 25000, which would have truncated a
+    25000-row archive by 40% on a ``--force`` rewrite: the parameter was
+    there all along, under the older name.
+    """
+    seg = state.segmentation_form_data or {}
+    stored = _num(seg, "hasSegmentPoints")
+    if stored is None:
+        stored = _num(state.alignment_form_data or {}, "hasCenteredSegmentPoints")
+        if stored is not None:
+            logger.debug(
+                "Segment length taken from dyn:hasCenteredSegmentPoints (%s) "
+                "— this TTL predates dyn:hasSegmentPoints", stored,
+            )
+    if stored is None:
+        logger.warning(
+            "No segment length on the test TTL — falling back to %d, which "
+            "will not match an archive segmented at any other length",
+            _DEFAULT_PULSE_POINTS,
+        )
+        return _DEFAULT_PULSE_POINTS
+    return int(stored)
+
+
 def _detect_and_segment(state: RegenState, pulse_types) -> None:
     """Replay detection + segmentation using the TTL's stored parameters."""
     seg = state.segmentation_form_data or {}
-    n_points = int(_num(seg, "hasSegmentPoints", _DEFAULT_PULSE_POINTS))
+    n_points = _segment_points(state)
     thresh_ratio = float(_num(seg, "hasSegmentThreshold", 0.01))
     sign_tolerance = float(_num(seg, "hasSegmentSignTolerance", 0.0) or 0.0)
 
