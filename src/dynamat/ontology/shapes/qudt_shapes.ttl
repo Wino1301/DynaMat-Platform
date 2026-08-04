@@ -14,7 +14,9 @@
 # test conditions) serialize to this structure.
 #
 # Required: numericValue, unit, hasQuantityKind
-# Optional: standardUncertainty (must be positive when present)
+# Optional: standardUncertainty (must be non-negative when present). Zero is
+# legitimate: a parameter held fixed during calibration (identifiability flag
+# "fixed") carries an exactly-known value with no fitted uncertainty.
 # =============================================================================
 
 dyn:QuantityValueShape a sh:NodeShape ;
@@ -55,9 +57,9 @@ dyn:QuantityValueShape a sh:NodeShape ;
         sh:path qudt:standardUncertainty ;
         sh:datatype xsd:double ;
         sh:maxCount 1 ;
-        sh:minExclusive 0 ;
+        sh:minInclusive 0 ;
         sh:name "Standard Uncertainty" ;
-        sh:message "Standard uncertainty must be a positive xsd:double when present" ;
+        sh:message "Standard uncertainty must be a non-negative xsd:double when present" ;
         sh:severity sh:Violation ;
     ] .
 
