@@ -16,8 +16,13 @@ Validates that:
   ``stress_1w`` — reports per-column error, and stays *undecided* rather
   than passing when the reference is unreadable, shares no columns, or
   has a different row count.
+- Error is normalised per column by the reference's peak, so a signal
+  crossing zero does not report spurious 1.0 / 1e308 disagreements.
 - NaN is compared as data: matching positions agree, a one-sided NaN is
   an infinite error rather than being silently dropped.
+- The time base comes from the raw time column, not the TTL's
+  ``hasSamplingInterval``, which has been observed to disagree with its
+  own raw data by ~1000x.
 - ``discover_specimens`` backs ``--regenerate all``, listing only folders
   that actually hold an SHPB test TTL.
 - A specimen with no test TTL, no raw CSV, or unresolvable equipment is
@@ -139,10 +144,12 @@ class TestAlignmentUsesStoredShifts:
         with pytest.raises(ValueError, match="refusing to re-run"):
             R._align(state)
 
-    def test_missing_sampling_interval_is_refused(self):
+    def test_no_time_base_is_refused(self):
+        """Neither a measurable raw column nor a stored interval."""
         state = self._state(hasTransmittedShiftValue=10)
         state.sampling_interval = None
-        with pytest.raises(ValueError, match="sampling interval"):
+        state.raw_dt_ms = None
+        with pytest.raises(ValueError, match="no usable time base"):
             R._align(state)
 
     def test_time_axis_spans_sampling_interval_times_length(self):
@@ -193,7 +200,8 @@ class TestCompareToExisting:
         )
         frame = pd.DataFrame({"stress_1w": [101.0, 200.0], "strain_1w": [1.0, 2.2]})
         report = R.compare_to_existing(frame, ref)
-        assert report.per_column["stress_1w"] == pytest.approx(0.01)
+        # Normalised by the column peak: 1.0/200 and 0.2/2.0.
+        assert report.per_column["stress_1w"] == pytest.approx(0.005)
         assert report.per_column["strain_1w"] == pytest.approx(0.1)
 
     def test_drift_outside_the_headline_column_is_caught(self, tmp_path):
@@ -253,6 +261,43 @@ class TestCompareToExisting:
         assert list(drifted) == ["c", "b"]
 
 
+class TestPeakNormalisation:
+    """Per-column peak normalisation, not a pointwise relative error.
+
+    These signals start at zero and cross it.  A pointwise ``|a-b|/|a|``
+    reports 1.0 wherever the reference is small and the regenerated value
+    is 0, and ~1e308 beside a denormal — real drift then hides behind
+    noise from the quiet part of the trace.  Observed for real on
+    DYNML-SS316-0040, where a genuine 3.7% strain difference was reported
+    as 1.0 and a displacement difference as 9e307.
+    """
+
+    def test_error_is_scaled_by_the_reference_peak(self):
+        a = np.array([0.0, 100.0])
+        b = np.array([0.0, 90.0])
+        assert R._max_rel_error(a, b) == pytest.approx(0.1)
+
+    def test_a_zero_baseline_does_not_explode(self):
+        """The failure mode this replaced: tiny reference, nonzero result."""
+        a = np.array([1e-300, 1.0])
+        b = np.array([0.0, 1.0])
+        assert R._max_rel_error(a, b) < 1e-6
+
+    def test_a_zero_sample_against_nonzero_is_not_reported_as_total(self):
+        a = np.array([0.0, 1.0, 2.0])
+        b = np.array([0.05, 1.0, 2.0])
+        # 0.05 against a peak of 2.0 is 2.5%, not 100%.
+        assert R._max_rel_error(a, b) == pytest.approx(0.025)
+
+    def test_all_zero_reference_agrees_with_zeros(self):
+        zeros = np.zeros(4)
+        assert R._max_rel_error(zeros, zeros.copy()) == 0.0
+
+    def test_all_zero_reference_disagrees_with_nonzero(self):
+        assert R._max_rel_error(np.zeros(4), np.array([0.0, 1.0, 0.0, 0.0])) \
+            == float("inf")
+
+
 class TestNaNSemantics:
     """NaN is data here — derived columns legitimately produce it."""
 
@@ -268,6 +313,73 @@ class TestNaNSemantics:
     def test_all_nan_columns_agree(self):
         a = np.array([np.nan, np.nan])
         assert R._max_rel_error(a, a.copy()) == 0.0
+
+
+class TestTimeBaseResolution:
+    """The raw time column is ground truth, not `dyn:hasSamplingInterval`.
+
+    Regression: DYNML-SS316-0040's TTL records 13 MicroSEC against a raw
+    spacing of 1.2e-05 ms — a 1083x disagreement.  Trusting the literal
+    inflated every time-integrated column by ~1000x (strain peaked at 272.9
+    instead of 0.25) while stress and strain *rate*, which do not integrate
+    over dt, matched exactly.  That asymmetry is why it hid.
+    """
+
+    def _raw(self, dt, n=8, column="time"):
+        return pd.DataFrame({
+            column: np.arange(n) * dt,
+            "incident": np.zeros(n),
+        })
+
+    def test_measures_dt_from_the_raw_column(self):
+        raw = self._raw(1.2e-05)
+        assert R.measure_raw_dt_ms(raw, "time", None) == pytest.approx(1.2e-05)
+
+    @pytest.mark.parametrize("unit,factor", [
+        ("MilliSEC", 1.0), ("MicroSEC", 1e-3), ("SEC", 1e3), ("NanoSEC", 1e-6),
+    ])
+    def test_converts_declared_unit_to_milliseconds(self, unit, factor):
+        raw = self._raw(2.0)
+        measured = R.measure_raw_dt_ms(
+            raw, "time", f"https://dynamat.utep.edu/ontology#{unit}",
+        )
+        assert measured == pytest.approx(2.0 * factor)
+
+    def test_unknown_unit_falls_back_to_milliseconds(self):
+        raw = self._raw(2.0)
+        assert R.measure_raw_dt_ms(raw, "time", "urn:bogus#Furlong") \
+            == pytest.approx(2.0)
+
+    def test_missing_column_measures_nothing(self):
+        assert R.measure_raw_dt_ms(self._raw(1.0), "absent", None) is None
+
+    def test_single_sample_measures_nothing(self):
+        assert R.measure_raw_dt_ms(self._raw(1.0, n=1), "time", None) is None
+
+    def test_measured_wins_over_a_disagreeing_stored_value(self):
+        state = R.RegenState()
+        state.raw_dt_ms = 1.2e-05
+        state.sampling_interval = 13.0          # μs → 0.013 ms, 1083x out
+        assert R._resolve_dt_ms(state) == pytest.approx(1.2e-05)
+
+    def test_agreeing_values_resolve_to_the_measurement(self):
+        state = R.RegenState()
+        state.raw_dt_ms = 0.013
+        state.sampling_interval = 13.0          # μs → 0.013 ms — agrees
+        assert R._resolve_dt_ms(state) == pytest.approx(0.013)
+
+    def test_falls_back_to_stored_when_raw_is_unmeasurable(self):
+        state = R.RegenState()
+        state.raw_dt_ms = None
+        state.sampling_interval = 13.0
+        assert R._resolve_dt_ms(state) == pytest.approx(0.013)
+
+    def test_no_time_base_at_all_is_refused(self):
+        state = R.RegenState()
+        state.raw_dt_ms = None
+        state.sampling_interval = None
+        with pytest.raises(ValueError, match="no usable time base"):
+            R._resolve_dt_ms(state)
 
 
 class TestDiscoverSpecimens:
