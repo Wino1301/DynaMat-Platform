@@ -74,6 +74,48 @@ AM-only by design, so 24 is the ceiling, not a sampling choice.
 | 015 | 08-02 | 24 | eq-gate | 0.30 | **0.25** | 25k | 0.15 | 692.8 | 1552 | 0.879 | 0.0469 | 1.031 |
 | 016 | 08-02 | 24 | eq-gate | 0.30 | 0.25 | 25k | 0.15 | (final ≈ JC clone; head near 015's) | | | 0.0469 | |
 | 017 | 08-03 | 24 | 2e-3 | 0.30 | 0.25 | 25k | 0.15 | 553.2 | 1387 | 0.588 | 0.0459 | 0.953 |
+| 018 | 08-03 | 25 | eq-gate | 0.30 | 0.25 | 25k | 0.15 | 535 | 1420 | 0.582 | 0.0466 | 0.953 |
+| 019 | 08-03 | 25 | eq-gate | 0.30 | **0.40** | 25k | 0.15 | 548 | 1397 | 0.600 | **0.0352** | 1.001 |
+| 020 | 08-03 | 25 | 2e-3 | 0.30 | 0.40 | 25k | 0.15 | 577 | 1372 | 0.623 | 0.0358 | 1.002 |
+| 021 | 08-03 | 25 | 2e-3 | 0.30 | 0.40 | 25k | 0.15 | 574 | 1368 | 0.619 | 0.0347 | 1.001 |
+| 022 | 08-03 | 24 | 2e-3 | 0.30 | 0.40 | 25k | 0.15 | 576.6 | 1372.5 | 0.623 | 0.0358 | 1.002 |
+| 023 | 08-04 | 24 | 2e-3 | 0.30 | 0.40 | 25k | 0.15 | 574.1 | 1367.5 | 0.619 | 0.0347 | 1.001 |
+| 024 | 08-04 | 24 | 1.5e-3 | 0.30 | 0.40 | 25k | 0.15 | 627.5 | 1507.2 | 0.738 | 0.0418 | 0.934 |
+| 025 | 08-04 | 24 | 1.5e-3 | 0.30 | 0.40 | 25k | 0.15 | 666.1 | 1622.5 | 0.852 | 0.0824 | 1.033 |
+| 026 | 08-04 | 24 | 1.5e-3 | 0.30 | 0.40 | 25k | 0.15 | 641.8 | 1596.1 | 0.805 | 0.0249 | 0.931 |
+| 027 | 08-04 | 24 | 1.5e-3 | 0.30 | 0.40 | 25k | 0.15 | 575.6 | 1298.6 | 0.611 | 0.0386 | 1.168 |
+| 028 | 08-04 | 24 | 1.5e-3 | 0.30 | 0.40 | 25k | 0.15 | 652.6 | 1518.7 | 0.818 | 0.0225 | 1.055 |
+| 029 | 08-04 | 24 | 1.5e-3 | 0.30 | 0.40 | 25k | 0.15 | 643.4 | 1560.5 | 0.801 | 0.0460 | 1.000 |
+| 030 | 08-04 | 24 | 1.5e-3 | 0.30 | 0.40 | 25k | 0.15 | 672.3 | 1792.1 | 0.921 | 0.0511 | 0.937 |
+| 031 | 08-04 | 24 | 1.5e-3 | 0.30 | 0.40 | 25k | 0.15 | 578.0 | 1383.2 | 0.633 | 0.0481 | 1.032 |
+
+Runs 024-031 are the **architecture sweep** (all knee window, gate
+1.5e-3, prior **off**, resample 200/100), varying `branch_dims` x
+`coupling_dims`: 024 (16,16)x(8,4), 025 (12,12)x(8,4), 026 (8,8)x(8,4),
+027 (16,8)x(6,6), 028 (4,4)x(4,4), 029 (12,6)x(6,6), 030 (12,4)x(8,4),
+031 (8,4)x(8,4). Exported checkpoints vary by run (best_phys /
+phase3_start / best_data) — see the sweep section in §4.
+
+Runs 019-021 are the **coupling-starvation arm**: coupling back at `(4, 4)`
+(019-021), `lambda_phys_off` 0.40. 019 gated + prior 3.0; 020 knee window +
+prior 1.0; 021 knee window + prior **off** (the ablation).
+
+Runs 022-024 are the **resampling arm** — a collocation-resampling
+*interval* A/B against the 500/500 the whole 018-021 block already ran at
+(the never-threaded GUI fields were fixed 2026-07-29; every run since
+records 500/500): on/off 200/200 (022) and 200/100 (023, 024). 022 = 020
+with only the intervals changed (knee window, coupling (4, 4), prior
+1.0); 023 = 022 with the prior **off**; 024 = coupling **(8, 4)**, gate
+1.5e-3, prior off. Cards report **n = 24** (600k points) against 25 for
+018-021.
+
+Run 018 = the missing factorial cell (gate ON + coupling 16,16 back), with
+`lambda_temp_flat` escalated to 10.0. Also `ZAPINN_SS316_001` (2026-08-03,
+Zerilli-Armstrong FCC on the current dataset under 016's exact config, Level-2
+`dyn:SS316_ZABounds` at 2000 /s) — see "The ZA discriminator" below. From run
+018 / the ZA run onward the dataset discovers **25 tests** (a new test synced;
+0035/0037 additionally skip on a missing ATR column pending reprocessing) —
+n is no longer comparable to the 24-test rows above.
 
 Runs 014-016 trained under the **equilibrium-gated start** (4.4's fix; the flat
 thresholds stay as cardless fallback) and **without the coupling network**
@@ -208,6 +250,63 @@ be qualitatively different networks from `final` (014's best_data had a dead
 Every reported number must name its checkpoint; the activity card records
 which one the MAT_224 export evaluated (`dyn:hasForwardCheckpoint`, landed
 `0d4c795c` after the 014 export shipped the degenerate snapshot unlabeled).
+
+### Saturation / dead-capacity probe (is capacity binding?)
+
+Added 2026-08-03 for the run-022 activation question
+(`run_battery.saturation_profile`). Over the **data range** (same caller
+convention as the ratios), report per hidden layer: the fraction of tanh
+activation samples in the flat `|out| > 0.95` regime, and the count of
+**constant units** (output range < 0.05 over the sweep — dead capacity,
+whether saturated-flat or zero-weight). Baselines on the starved-δ runs:
+
+| checkpoint | eps dead/32 | rate dead/32 | temp dead/32 | coupling dead/8 |
+|---|---|---|---|---|
+| 019 final | 8 | 13 | 4 | 0 |
+| 021 final | 2 | 18 | 11 | 0 |
+| 021 best_data | **16** | 18 | 7 | 0 |
+
+Two readings. (1) **Capacity is not binding**: healthy finals fit to
+RMSE ~31 MPa while carrying spare (dead) units in every branch, and the
+rate branch's ~half-dead population is consistent with its job being
+nearly flat (×~1.13 over the data range). The campaign's failures are
+loss-landscape/data failures, not expressiveness limits — measured, no
+longer inferred. (2) The probe **doubles as a degeneracy detector**:
+021's degenerate `best_data` (dead `f_eps` ×1.01) shows up as 16/32
+dead strain-branch units against 2/32 at `final` — the collapsed branch
+IS dead capacity. Saturation fractions run 40-55% (branches) and ~75%
+(coupling L1 ~97%) everywhere: trained-tanh step features, informative
+only in deltas against these baselines.
+
+**Per-unit identity across checkpoints (2026-08-04, runs 019-024).**
+Tracking *which* units are dead at each stage snapshot (phase1_end /
+phase2_mid / phase3_start / best_data / best_phys / final), not just
+counts, adds four facts:
+
+- **The coupling network never has a dead unit** — 0 in every run at
+  every checkpoint. δ's capacity is always fully employed, which is
+  exactly why starving it is the only lever that contained it.
+- **Rate-branch deaths are permanent.** The rate branch runs half-dead
+  (12-23/32) at every stage of every run, and its final-dead units were
+  almost all dead by phase1_end (022: 9/9 of the L1 final-dead were dead
+  early). Consistent with a ~×1.1 job: capacity that dies during the
+  data-only phase is never recruited back.
+- **Strain-branch deaths are the degeneracy, and they recover.** In the
+  prior-off runs the eps branch dies en masse during phases 1-2 (021/023:
+  17-18/32; 024: 17/32; all 16 L1 units dead) while `f_temp` carries
+  hardening, then the Phase-3 physics pull revives it — **all 16 L1 units
+  recover by `final`** (2/32 dead, `f_eps` ×2.65). With the prior at 1.0
+  (020/022) the eps branch never drops below ~26 live units. The prior's
+  snapshot-protection role (4.5 addendum) is therefore visible at
+  unit granularity: it prevents the mass death, not the endpoint.
+- **The temp branch runs the mirror image**: fewest dead units (3-6)
+  exactly while `f_temp` is degenerately carrying hardening, more (10-11)
+  once physics flattens it — dead temp units at `final` are a *health*
+  signature, not a defect.
+
+`best_phys` latches at epoch 4000 = `phase1_end` in every run (raw
+physics loss is smallest before the ramp) — the checkpoint is a
+duplicate, carrying no selection information.
 
 ### On-manifold rate response
 
@@ -363,6 +462,39 @@ mildest fix consistent with a free NN — strain-localized off-trajectory
 weighting, letting the head supply the ~700 MPa level anchor with zero
 rate bias — is open, not yet implemented.
 
+**Run 018 closed the last cell (gate + coupling): δ does not need the
+pre-equilibrium data.** With the gate removing it entirely, δ rebuilt
+essentially the same wrong-signed low-strain structure from what
+survives — 77-135 MPa swings across rates at eps 0.005-0.04 (017 with
+the knee data: 87-133), 147/198 exported levels inverted, ~100 MPa deep
+in the low bands. The surviving food is the registration-offset
+residual (below) plus per-test window-start idiosyncrasies.
+**Conclusion: coupling is unsafe for MAT_224 in either window regime
+until the strain-registration offset is fixed at the SHPB-processing
+level** — that fix, not further training knobs, is the prerequisite for
+ever using δ in a deliverable run. The same run delivered the
+campaign's best data fit (RMSE_med 12.66, CCC 0.987, adequacy 3.08, no
+clone, no mid-curriculum latch) — 018 is the flagship
+fit/NN-independence run, not a MAT_224 source; none of its checkpoints
+pass monotonicity.
+
+**Capacity starvation (runs 019-021) contains but does not eliminate
+δ's corruption — and doses the two channels separately.** The δ-swing
+capacity curve at low strain: (16, 16) → 77-135 MPa, (12, 12; run 001)
+→ 55-89, **(4, 4) → 8-61 gated / 17-101 knee**. Under identical
+starved δ, the registration residual alone (019, gated) leaves one
+61 MPa bump at eps ~ 0.02; adding the pre-equilibrium data (020, knee)
+grows it to 101 MPa and pushes inversions into the [0.05, 0.10) band —
+the direct measurement that the pre-equilibrium points are the larger
+food source (~40 MPa of bump), with the registration offset second.
+Consequences: **019-final passes every criterion above eps 0.05**
+(1 inversion, 1 MPa deep; f_temp ×1.24; hole reduced to +31..+70 MPa
+by p_off 0.40 + the small δ) and is the best available MAT_224
+configuration with an independent NN (adequacy 1.59), *conditional on
+the deferred eps >= 0.05 table floor*; 020/021's knee anchoring
+(±10 MPa at low strain) is spent below that floor and does not reach
+the deliverable.
+
 **Residual, not fixed.** The gate removes the equilibrium component but a second
 low-strain artifact survives: among points that *are* equilibrated, higher rate
 still reads lower stress below eps ~ 0.08 (C_equiv -0.103 at eps 0.02 on the 5
@@ -422,8 +554,22 @@ to 0.36 during Phase 1; `f_temp` ended ×2.6-3.6 with branch-role trading);
 campaign, and `f_edot` simultaneously reached ×1.16 monotone, its best,
 plausibly *because* variance could no longer hide in the T* channel);
 **3.0 does not hold with coupling present** (017: plateau 0.017, `f_temp`
-×1.43 — δ changes the pressure balance; recalibrate before any coupled run
-leans on the prior).
+×1.43 — δ changes the pressure balance), **and weight escalation is a dead
+mechanism under δ** (018: λ = 10.0 gave ×1.42, indistinguishable from ×1.43
+at 3.0; `L_temp_flat` was flat through Phase 1 and *grew* through the
+physics ramp — with δ present the non-flat branch buys real data fit, so
+the prior's zero-cost tie-breaking premise does not hold). The prior is a
+pure-separable tool at full δ capacity.
+
+**Under a starved δ the prior recovers a different, narrower job
+(runs 020 vs 021, the clean ablation):** endpoint `f_temp` is identical
+with the prior at 1.0 and with it off (×1.221 vs ×1.226 — the Phase-3
+physics pull alone achieves the endpoint), but **without the prior the
+mid-curriculum degeneracy returns**: 021's `best_data` (epoch 13164)
+has a dead `f_eps` (×1.01) with `f_temp` ×3.29 — the 014 failure mode.
+The prior's function in starved-δ configurations is protecting the
+mid-curriculum snapshots that the export path prefers, not shaping the
+final surface. Keep it on at any modest weight (1.0 suffices).
 
 **Supporting checks.** The ATR reconstruction itself is sound: beta = 0.90 gives
 a median rise of ~60 K, consistent with specimens being hand-warm on recovery.
@@ -434,7 +580,7 @@ the rollover were thermally capturable. **The rollover is real but not thermal;
 base JC cannot follow it, so the NN carries it (MAT_224) and JC smooths it
 (MAT_015).**
 
-### 4.6 `best_data` latches mid-curriculum — OPEN (three runs bitten)
+### 4.6 `best_data` latches mid-curriculum — OPEN (six runs bitten)
 
 `best_data` updates whenever the raw data loss improves, and under the gated
 window the data loss bottoms **mid-Phase-2, while the physics weights are at
@@ -461,6 +607,57 @@ is a point on the migration, which is what makes 4.6 consequential rather
 than cosmetic. With coupling present the NN has capacity to satisfy both
 losses and the migration stalls (013/017 hold adequacy 1.7-2.1).
 
+### The ZA discriminator (2026-08-03) — the pathologies are the data's, not the model's
+
+`ZAPINN_SS316_001` (Zerilli-Armstrong FCC, current dataset, 016's exact
+config, Level-2 `dyn:SS316_ZABounds` at 2000 /s) reproduces the JC
+fingerprint point-for-point under a model with the opposite thermal sign:
+same `L_temp_flat` trajectory (0.015 Phase 1 → ramp bump → 0.0004), same
+mid-Phase-2 `best_data` latch (epoch 9441; `f_temp` rise-and-fall ×3.55,
++1349 MPa hole overshoot, `f_eps` role-inverted), same cure at full weight
+(`f_temp` ×1.07 flat, `f_edot` ×1.21 monotone — campaign-best rate branch,
+0/198 exported levels inverted). **Every documented pathology is
+data-driven; the JC findings generalize across constitutive families.**
+
+Two ZA-specific results:
+
+- **`phase3_start` (epoch 18000) is the campaign's first checkpoint
+  passing every surface criterion while remaining non-clone** — fully
+  monotone, low-strain NN-vs-head within +21..+51 MPa (no overshoot),
+  off-manifold RMS 143 MPa (vs 19 at `final`, nearly cloned). The
+  curriculum-migration sweet spot is real and sits at the Phase-3
+  boundary.
+- **C1/C5 sum-degeneracy confirmed in the wild**: C1 = 553 ± 4221,
+  C5 = 129 ± 4221 — identical uncertainties (the two-parameter-ridge
+  signature), 7-14× the corridor widths, while C2/C3/C4/m are tight. The
+  identified quantity is C1 + C5 = 681.6 (the same window-conditional
+  "post-knee athermal level" as JC's kneeless A ≈ 700). Predicted in the
+  bounds card's comment; remedies are report-C1+C5 or pin C5 = 0 via the
+  future fixed-parameter mechanism. Cosmetic for MAT_065 — every ridge
+  point yields identical stress. The C2↔C3 ridge (+1.00) is the ZA face
+  of 4.5.
+
+### The gated-window NLLS floor (2026-08-03) — and the C discrepancy
+
+Unbounded JC NLLS on the equilibrium-gated window (25 tests, 281k
+points): **RMSE 75.94 MPa; A = 711 ± 2, B = 1123, n = 0.782,
+C = 0.0339 ± 0.0003, m = 1.91 ± 0.16** (m ran high — unidentifiable, as
+always). Both PINN gated heads sit within 3-6 MPa of the floor (016-head
+78.7, 018-head 81.5): the A↔B↔n ridge on kneeless data is nearly flat,
+which is why the same window produced A ≈ 695 (014-016) and A = 535
+(018, pulled along the ridge by δ's NN through the physics coupling).
+The floor mildly favors the high-A head.
+
+**The C discrepancy — resolved by the starvation arm.** NLLS says
+0.034-0.036 on both windows; the PINN said 0.046-0.048 across eleven
+configurations — but every one of those carried a full-capacity δ.
+Runs 019-021 (starved δ, p_off 0.40) landed the head at **C = 0.0352 /
+0.0358 / 0.0347, across both windows** — the NLLS value. The
+0.046-0.048 plateau was mediated by the full-size δ/NN shape through
+the physics coupling, not a property of the data. **C ≈ 0.035 is the
+defensible number for MAT_015**, with the δ-mediation explanation for
+the earlier plateau.
+
 ### Run 001 re-measured (2026-08-03) — the golden run does not survive its own legend
 
 Recurring question: 001's NN surface is remembered as having both rate
@@ -483,6 +680,121 @@ Conclusion: 001 was never the target; it was the same free-NN behavior
 under weaker instruments and contaminated data. The dataset fixes and the
 reporting work did not break a working method — they made its defects
 measurable. 016/017 dominate 001 on every axis the battery measures.
+
+### The resampling arm (runs 022-024, 2026-08-04) — resampling is a null lever; δ dose-response confirmed
+
+Question asked: does the collocation-resampling cadence change the
+coupled-NN pathologies, and can a coupled run be pushed to a flat
+`f_temp`? (Runs 018-021 already resampled at 500/500 — the threading fix
+predates them — so this arm varies the *interval*, not on-vs-off.)
+
+**Resampling frequency is a null lever.** 022 (= 020 with intervals
+500/500 → 200/200, the only knob changed) lands on 020 to measurement
+precision: head 576.6/1372.5/0.623/0.0358/1.002 vs
+577/1372/0.623/0.0358/1.002, identical dead-unit sets at all six
+checkpoints, δ bump 110 vs 101 MPa at eps ~0.02, `f_temp` ×1.27 vs ×1.22.
+023 (prior off + resampling) reproduces 021 down to the latch epoch
+(`best_data` 13172 vs 13164). The corruption is data-driven (the ZA
+discriminator's conclusion), so re-drawing collocation points cannot
+reach it.
+
+**The prior-off `best_data` degeneracy reproduced — and this time it
+shipped.** 023/024 latch `best_data` mid-Phase-2 (13172/13226) with the
+014-signature network (`f_eps` ×1.01, `f_temp` ×2.75-2.81), and both
+runs' MAT_224 exports read `hasForwardCheckpoint "best_data"` — the
+shipped tables are the degenerate snapshots. 023's table inverts 23/25 +
+17/25 levels below eps 0.10 (80+ MPa deep); **024's inverts at every
+band** (21/25, 25/25, 50/50, 100/100; rate spread at eps 0.15
+non-ordered, first inversion at 1500 /s) — the campaign's first export
+that is unusable at *all* strains. The 4.6 latch guard is no longer
+cosmetic: two of three runs in this arm shipped their worst network.
+
+**Coupling capacity dose-response, second point.** 024's (8, 4) δ leaks
+corruption into mid/high strain (δ swing 35 MPa at eps 0.15 at `final`
+vs ~1 MPa for (4, 4)) and re-mediates the head: C 0.0418, A 627, n 0.738
+— halfway back to the full-δ 0.047 plateau from the starved-δ 0.035.
+With 019-021 this gives the C-vs-δ-capacity curve: (16,16) → 0.047,
+(8,4) → 0.042, (4,4) → 0.035 (= NLLS). Confirms the C-resolution
+mechanism and fixes (4, 4) as the ceiling for any head-bearing run.
+
+### The architecture sweep (runs 025-031, 2026-08-04) — capacity floor found; the corruption is conserved under reallocation
+
+Eight architectures (with 024) from (16,16)x(8,4) down to (4,4)x(4,4),
+all knee window / prior off / p_off 0.40. No run passes MAT_224 criteria
+at any checkpoint; what the sweep buys is structural knowledge:
+
+**1. The capacity floor is (4,4) branches.** 028 is the first run where
+width binds: `f_eps` saturates at ×1.9 (vs ×2.3-2.7 elsewhere) and goes
+*non-monotone*, RMSE_med 36.4 (sweep worst). At (8,8) and above the fit
+holds (29.8-33.6) — the saturation-probe verdict ("capacity not
+binding") is now bracketed from below.
+
+**2. The rate branch dies first.** At `L0 = 8` (026, 031) `f_rate`
+collapses to ×1.01-1.03 and is non-monotone at several checkpoints —
+the campaign's one structurally reliable branch breaks before anything
+else when width shrinks. 031's low-band inversions are the sweep's only
+ones *carried by `f_rate`* — a new failure mode.
+
+**3. Endpoint `f_temp` ≈ ×1.3 is capacity-invariant.** Every final in
+the sweep lands ×1.25-1.34 (mid-curriculum ×2-4.3), from 4-wide to
+16-wide branches, prior off. With the window result (4.5), the
+model-family result (ZA), and now capacity: nothing reachable by
+configuration moves the temperature branch's endpoint.
+
+**4. Starving branches feeds δ — the corruption is conserved.** Final
+δ swings *grow* as branches shrink: 81 MPa at (16,16), 116-145 MPa at
+the small/asymmetric shapes, and **130 MPa at (4,4)x(4,4)** — a (4,4)
+coupling that stayed at 8-61 MPa when the branches were full-width
+(019-021). δ absorbs whatever the backbone can no longer express;
+capacity *ratio* governs, not coupling size alone. The starved-δ recipe
+only works with full-width branches.
+
+**5. The head decouples from the data under a degenerate backbone.**
+Knee-window runs should reproduce the 017/020-023 head (A ≈ 553-577,
+n ≈ 0.59-0.62, C ≈ 0.035). Only 027 (575.6/0.611) and 031 (578/0.633)
+do. The rest drift to the *kneeless*-looking A 628-672 / n 0.74-0.92
+with C scattered 0.0225-0.0824 (025's 0.082 is the campaign's worst) —
+mediated through the coupling by mid-curriculum degenerate NN states.
+**C ≈ 0.035 is not sweep-stable; the MAT_015 head must come from the
+full-branch starved-δ runs, not from any branch-starved config.**
+
+**6. Contracting branch shapes resist the mid-curriculum degeneracy.**
+The three runs with `L0 >= 12` and `L1 < L0` (027: 16,8; 029: 12,6;
+030: 12,4) recover `f_eps` *during Phase 2* (027 is at ×2.16 with 2/24
+dead units by phase2_mid) and their data loss falls to the end —
+`best_data` latches at 19820/19826/19900, effectively `final`, no latch
+trap. Square or small-`L0` shapes (16,16 / 12,12 / 8,8 / 8,4 / 4,4)
+die 40-70% of the eps branch through Phases 1-2 and latch degenerate
+snapshots at 11.5-13.8k. First evidence that an architecture choice
+(funnel shape) substitutes for the still-unimplemented latch guard —
+protection the flat prior provided in the starved-δ arm.
+
+**7. `best_phys` is a phase-1 dud, and it shipped twice.** `L_phys` is
+identically 0.0 while `lambda_phys = 0`, so the latch fires trivially
+and every run's `best_phys` is epoch 4000 = `phase1_end`. 025 and 027
+exported their MAT_224 tables from it. 025's table is the sweep's
+eye-catcher — **0/200 levels inverted, ordered +4.3% spread** — but the
+decomposition shows why: the phase-1 network is the *trivial monotone
+solution* (`f_eps` ×1.00 dead, `f_temp` ×2.10 carrying all hardening
+along the T\*(eps) trajectory, `f_rate` ×1.05, δ 17 MPa). Monotone
+because there is almost no rate structure to invert; off-trajectory it
+has zero strain hardening at fixed T\* — it fails the
+physically-signed-axes criterion the way run 007 did (rate-flat).
+Guard: the trainer should not latch `best_phys` before the ramp, and
+the export selector should not offer it.
+
+**The coupled + flat-`f_temp` combination remains unattained — across
+both the resampling arm and the architecture sweep.** Endpoint `f_temp`
+is ×1.25-1.34 in all eleven runs (022-031) regardless of the prior
+(1.0 / off), never monotone, and every prior-off run flags hardening
+leakage at every checkpoint. 022 (prior 1.0) is the best coupled citizen — no leakage
+flag at any checkpoint, healthy `f_eps` ×2.69, δ confined below eps 0.05,
+clean monotonicity above eps 0.10, ordered +3.5% rate spread at 0.15 —
+but 14/25 inverted levels at 30 MPa depth in [0.05, 0.10) mean it fails
+even the eps >= 0.05 floor that 019 passes. **Role assignment unchanged:
+019-final + floor stays the MAT_224 candidate.** Data-fit metrics
+(current rule): 022 RMSE_med 28.5 / CCC 0.970 / adequacy 1.28; 023
+31.0 / 0.969 / 1.11; 024 32.6 / 0.968 / 1.18.
 
 ---
 
@@ -507,7 +819,13 @@ measurable. 016/017 dominate 001 on every axis the battery measures.
 | Roll the gate back to re-anchor low strain | **tested and rejected** (017) | fixed the overshoot, re-imported the rate bias via δ; head snapped back to the knee-window values |
 | JC-anchored multiplicative residual (`sigma_JC * (1 + a*tanh(h))`) | **rejected by user** | "the role of the NN is to become a universal approximator... the surface should land closely, but on its own"; also ties the architecture to one constitutive model |
 | Strain-localized off-trajectory weighting (anchor only below the data floor) | **open** | same ~700 MPa level anchor the knee data provides, zero rate bias, head untouched; the mildest intervention consistent with a free NN |
-| `best_data` latch guard (phase >= 3) | **open** | three runs bitten — see 4.6 |
+| Collocation resampling cadence as a corruption lever | **tested and rejected** (022/023) | 500/500 -> 200/200 and 200/100 reproduce their twins to measurement precision; the corruption is data-driven (on-vs-off never isolated — every run since the 07-29 fix resamples) |
+| Coupling (8, 4) | **tested and rejected** (024) | δ corruption spreads to all strain bands; head re-mediated (C 0.042); (4, 4) is the ceiling |
+| Branch starvation / architecture sweep | **tested, closed** (025-031) | capacity floor at (4, 4) branches; starving branches *feeds* δ (corruption conserved under reallocation); endpoint `f_temp` ×1.3 capacity-invariant; head + C destabilised under degenerate backbones. One keeper: contracting shapes (`L0 >= 12 > L1`) prevent the mid-curriculum eps-branch die-off |
+| `best_phys` as an export checkpoint | **rejected** (025/027 shipped it) | latches trivially at phase1_end (`L_phys` = 0 while `lambda_phys` = 0); 025's monotone table is the rate-flat trivial solution, not a deliverable. **Latch fixed 2026-08-04** (requires `lambda_phys > 0`) — future runs' best_phys is real |
+| Branch anchoring (`anchor_branches`) | **implemented 2026-08-04, awaiting first run** | gauge-fixes `f_rate(edot_ref) = f_temp(0) = 1`; stress scale lives in `f_eps`; kills the ~10-per-branch cube-root gauge artifact. Opt-in, checkpoint-back-compatible |
+| Temperature-branch freeze (`temp_freeze_epochs`) | **implemented 2026-08-04, awaiting first run** | `f_temp` held constant (≡ 1 anchored) for the first N epochs — hardening forced into `f_eps` structurally, no penalty; replaces the prior's snapshot-protection job and works with coupling present |
+| `best_data` latch guard (phase >= 3) | **open** | **six** runs bitten (014-016, 021, 023, 024 — the last two shipped degenerate MAT_224 tables) — see 4.6 |
 | Fix `m` when the dataset carries no independent temperature | **open** | the ~7% figure is the measurable trigger condition; applies identically to ZA |
 
 ---
@@ -552,14 +870,27 @@ provenance gap (`dyn:hasForwardCheckpoint`).
    everything tried; would contaminate any future attempt to learn
    low-strain rate response from data.
 
-**Next direction (decided 2026-08-03): ZA on the current dataset.** The
-whole factorial is JC-side evidence; whether the pathologies are
-model-specific or data-driven is untested. `ZAPINN_SS316_001` predates
-every dataset fix and had no defined goal — user deleting it. A fresh ZA
-run on the current pipeline (Level-2 `dyn:SS316_ZABounds` at 2000 /s,
-authored 2026-08-03) is the discriminator: if ZA's surface shows the same
-hole/inversion trades, the constraints are the data's, and the JC story
-generalizes.
+**Role assignment (post-024, 2026-08-04 — unchanged by the resampling
+arm; see §4 "The resampling arm").** **019-final + the
+eps >= 0.05 table floor = the MAT_224 candidate** (monotone above the
+floor at 1 MPa tolerance, independent NN at adequacy 1.59, hole
++31..+70 contained below the floor) — conditional on the floor
+decision, still deferred to the user. 016 = the pure-separable
+reference (unconditionally monotone, near-clone). 018 = the flagship
+fit/NN-independence run (RMSE 12.66, adequacy 3.08), never a MAT_224
+source. ZA `phase3_start` = the existence proof of a monotone,
+anchored, non-clone surface. MAT_015: head from the starved-δ runs
+(A ~ 550-577, n ~ 0.60-0.62, **C ~ 0.035**, m ~ 1.00 — both windows
+agree within the ridge width), with the C resolution above.
+
+**Next direction (updated 2026-08-03, post-018).** The ZA discriminator
+is answered — data-driven. The prerequisite for ever using coupling in
+a deliverable run is the **strain-registration fix** at the
+SHPB-processing level (4.4 residual; a fixed pulse-front timing error
+converting to a rate-scaled strain offset — consequence of the
+accumulate-from-t=0 convention). Remaining program: ensemble pass on
+the final configuration for seed robustness; the fixed-parameter
+mechanism (pins `m` for JC, C5 for ZA, clears the flags).
 
 **Parked, not blocking.**
 
