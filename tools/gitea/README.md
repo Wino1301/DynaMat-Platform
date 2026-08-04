@@ -107,6 +107,22 @@ Scoped to the hub URL only — this does **not** weaken TLS anywhere else:
 git config --global http."https://<HUB-HOST>:<HUB-PORT>/".sslCAInfo "<CERT-PATH>"
 ```
 
+> **On Windows that line alone is usually not enough.** Git for Windows
+> defaults to the **schannel** TLS backend, which validates against the Windows
+> certificate store and *ignores* the PEM named by `sslCAInfo`. Every git
+> command against the hub then fails with `schannel: SEC_E_UNTRUSTED_ROOT
+> (0x80090325) - The certificate chain was issued by an authority that is not
+> trusted`, even though the file is in place and its hash verifies. Grant
+> schannel permission to use it, on the same URL scope:
+>
+> ```
+> git config --global http."https://<HUB-HOST>:<HUB-PORT>/".schannelUseSSLCAInfo true
+> ```
+>
+> Check which backend you are on with `git config --get http.sslBackend`.
+> Prefer the scoped setting above over `http.sslBackend=openssl`, which is
+> global and changes TLS behaviour for every remote you talk to.
+
 > **Never use `http.sslVerify=false`.** It is global and disables certificate
 > checking for every host you talk to.
 
@@ -245,6 +261,7 @@ surfaces as a conflict for a human. Details: `src/dynamat/sync/README.md`.
 |---|---|
 | Credential prompt on any git command | The helper is not matching. Check the host and port in the `credential.` key exactly match the URL. |
 | *"could not establish trust relationship"* / certificate error | `sslCAInfo` not set for this host, or Git Credential Manager is intercepting. Re-check Steps 2–3. |
+| `schannel: SEC_E_UNTRUSTED_ROOT (0x80090325)` on Windows, with a correct cert | Git for Windows is on the schannel backend, which ignores `sslCAInfo`. Set `http.<url>.schannelUseSSLCAInfo true` — see Step 2. |
 | *"connection hostname did not match certificate name"* | You used the IP. Always use `<HUB-HOST>`. |
 | **403** on push, or repo appears as **404** via the API | The token was created with **"Public only" checked**. Ask the admin for a replacement. |
 | LFS files contain `version https://git-lfs.github.com/...` | `git lfs pull` was not run, or `git-lfs` is not installed. |
