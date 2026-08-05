@@ -517,6 +517,21 @@ class TestDefaults:
 # ============================================================================
 
 class TestCreatePlot:
+    """Patch the factory on the **plotting package**, not on this module.
+
+    ``_create_plot`` imports ``create_plot_widget`` inside the method
+    rather than at module scope: the plotting facade is lazy, and every
+    wizard page inherits this class, so a module-level
+    ``from ..plotting import create_plot_widget`` would force the facade
+    to resolve during startup and pull matplotlib/pandas in with it (see
+    ``dynamat/gui/widgets/plotting/__init__.py``).
+
+    A function-local ``from pkg import name`` resolves
+    ``getattr(pkg, name)`` at call time, so the package attribute is the
+    binding the method actually reads.  Patching
+    ``base_wizard_page.create_plot_widget`` now raises ``AttributeError``
+    rather than silently failing to intercept.
+    """
 
     def test_returns_widget_via_layout_param(self, page, monkeypatch):
         fake_widget = QLabel("fake plot")
@@ -525,7 +540,7 @@ class TestCreatePlot:
             return fake_widget
 
         monkeypatch.setattr(
-            "dynamat.gui.widgets.base.base_wizard_page.create_plot_widget",
+            "dynamat.gui.widgets.plotting.create_plot_widget",
             _factory,
         )
         layout = QVBoxLayout()
@@ -539,7 +554,7 @@ class TestCreatePlot:
             raise RuntimeError("backend missing")
 
         monkeypatch.setattr(
-            "dynamat.gui.widgets.base.base_wizard_page.create_plot_widget",
+            "dynamat.gui.widgets.plotting.create_plot_widget",
             _bad_factory,
         )
         layout = QVBoxLayout()
