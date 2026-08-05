@@ -89,6 +89,7 @@ Functions (lazy — torch + scipy required):
 - :func:`load_constitutive_model`
 - :func:`material_from_dataset`
 - :func:`constitutive_predict`
+- :func:`constitutive_predict_multi`
 - :func:`shpb_predict`
 
 Notes
@@ -118,6 +119,7 @@ from .solver import (
     ConstitutivePredictionResult,
     SHPBPredictionResult,
     constitutive_predict,
+    constitutive_predict_multi,
     shpb_predict,
 )
 
@@ -134,5 +136,6 @@ __all__ = [
     "load_constitutive_model",
     "material_from_dataset",
     "constitutive_predict",
+    "constitutive_predict_multi",
     "shpb_predict",
 ]

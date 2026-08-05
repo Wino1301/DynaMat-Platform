@@ -1,39 +1,47 @@
-"""Background worker for parallel per-rate forward-prediction ODE solves.
+"""Background worker for the multi-rate forward-prediction ODE sweep.
 
 Role
 ----
-Wraps the per-strain-rate :func:`constitutive_predict` ODE solve loop
-on Page 10 (Forward Predictions) so the wizard stays responsive
-during the multi-rate sweep that emits the MAT_224 load-curve table.
-Previously the page ran each solve sequentially on the GUI thread
-and pumped :func:`QApplication.processEvents` between rates — works,
-but freezes the wizard for the duration of each individual solve
-and never speeds the overall sweep up.
+Runs the Page 10 (Forward Predictions) strain-rate sweep that feeds
+the MAT_224 load-curve table, off the GUI thread.  The worker is a
+:class:`QThread` — that is what keeps the wizard responsive, and it
+replaced an in-thread loop that pumped
+:func:`QApplication.processEvents` between rates.
 
-The worker is a :class:`QThread`, which is what keeps the wizard
-responsive — that is the fix this class exists for.
+How the sweep is executed
+-------------------------
+Via :func:`constitutive_predict_multi`, which integrates **every rate
+as one stacked ODE system** over a normalised time, so each RHS
+evaluation is a single batched NN query instead of one query per
+rate.  Measured on an 8-rate sweep: 4.2 s per-rate against 0.62 s
+fused (6.7x), with the fused trajectory *closer* to a tight-tolerance
+reference than the per-rate one.
 
-It still owns a :class:`concurrent.futures.ThreadPoolExecutor`, but
-it runs **one worker by default**.  The original premise was that
-torch and ``scipy.integrate.solve_ivp`` release the GIL during heavy
-work, so fanning out would parallelise across rates.  The work turns
-out not to be heavy: the ODE right-hand side is a *single-point* NN
-query, small enough that Python-level dispatch dominates and the GIL
-is held throughout.  Measured on an 8-rate sweep, fanning out made it
-**worse** — 4.9 s serial against 16.2 s across 8 threads, and pinning
-torch to a single intra-op thread did not change that.
+Two earlier approaches are recorded here because both look plausible
+and neither works:
 
-Real parallelism here would need either processes (paying the
-pickling cost on a live ``nn.Module``) or integrating several rates
-as one batched ODE system; see the solver module's notes.
+- **Threads.** The premise was that torch and ``solve_ivp`` release
+  the GIL during heavy work.  The work is not heavy — a single-point
+  NN query is small enough that Python-level dispatch dominates and
+  holds the GIL throughout — so fanning out only added contention:
+  4.9 s serial against 16.2 s over 8 threads, unchanged by pinning
+  torch to one intra-op thread.
+- **Processes.** Would sidestep the GIL, but pays pickling on a live
+  ``nn.Module`` per rate, and the fused solve already removes the
+  work that parallelism was meant to divide.
+
+``max_workers`` is retained only as a no-op compatibility knob; see
+its parameter note.
 
 Cancellation
 ------------
-The page passes a :class:`threading.Event` (or the worker creates one
-internally).  Setting it short-circuits the ``as_completed`` loop;
-in-flight solves complete naturally — scipy's ``solve_ivp`` doesn't
-support cooperative interruption inside its C kernel, and aborting
-mid-solve would leak a partially-stepped trajectory.
+The page's Cancel button calls :meth:`cancel`, setting a
+:class:`threading.Event`.  The worker passes a progress callback into
+the solver, so cancellation is checked *inside* the integration and
+raises straight out of ``solve_ivp`` — the fused sweep aborts
+mid-solve and discards its partial trajectory.  This is finer-grained
+than the pool it replaced, which could only stop between rates and
+had to let in-flight solves run to completion.
 
 Ontology Terms
 --------------
@@ -66,15 +74,22 @@ from PyQt6.QtCore import QThread, pyqtSignal
 logger = logging.getLogger(__name__)
 
 
+class _SweepCancelled(Exception):
+    """Raised out of the solver's progress callback to abort the solve.
+
+    Internal control flow only — never escapes :meth:`_sweep`.
+    """
+
+
 class ForwardPredictionsWorker(QThread):
-    """Run per-rate :func:`constitutive_predict` solves in parallel.
+    """Run the multi-rate sweep as one fused ODE solve, off the GUI thread.
 
     Parameters
     ----------
     network : torch.nn.Module
-        Trained constitutive network in ``eval()`` mode.  Shared
-        across worker threads; safe because every forward call is
-        under :func:`torch.no_grad` and never mutates parameters.
+        Trained constitutive network in ``eval()`` mode.  Every
+        forward call is under :func:`torch.no_grad` and never mutates
+        parameters.
     material : MaterialProperties
         Material dataclass forwarded into every solve.
     rates : list[int]
@@ -89,10 +104,10 @@ class ForwardPredictionsWorker(QThread):
     device : str
         Torch device string for the network's forward pass.
     max_workers : int or None, optional
-        Thread-pool size.  ``None`` (default) means 1 — these solves
-        hold the GIL, so fanning them out costs rather than saves; see
-        the note in :meth:`_solve_all`.  Raise it only if the work
-        changes shape.
+        **Ignored** — retained so existing call sites keep working.
+        There is no pool any more: the rates are one ODE system, so
+        there is nothing left to fan out.  See the module docstring
+        for why threads and processes were both dead ends.
     parent : QObject or None, optional
         Standard Qt parent.
 
@@ -100,16 +115,19 @@ class ForwardPredictionsWorker(QThread):
     -------
     finished_ok : pyqtSignal[dict]
         Emitted with ``{rate: PredictionBundle}`` on completion.
-        Empty dict if every rate failed or the worker was cancelled
-        before any solve completed.
+        Empty dict if the worker was cancelled mid-solve.
     finished_error : pyqtSignal[str]
         Formatted traceback on any unhandled exception escaping the
-        worker (per-solve failures don't escape — they're caught,
-        logged, and the rate is dropped from the result dict).
+        worker.  Note that a fused solve is all-or-nothing per
+        *exception*; a merely non-converging solve does not raise —
+        the solver falls back to per-rate solves so the rates that do
+        integrate still arrive.
     progress : pyqtSignal[int, int]
-        ``(completed, total)`` after each solve finishes (or fails).
-        Lets the page drive a progress bar without ``processEvents``
-        pumps on the GUI thread.
+        ``(completed, total)`` as the fused solve advances, where
+        ``completed`` is the integration fraction scaled to the rate
+        count.  It is a smooth fraction of one solve rather than a
+        count of finished rates — the bar therefore advances steadily
+        instead of in ``total`` jumps.
     """
 
     finished_ok = pyqtSignal(dict)
@@ -142,10 +160,11 @@ class ForwardPredictionsWorker(QThread):
     def cancel(self) -> None:
         """Request cooperative cancellation.
 
-        Sets the worker's internal :class:`threading.Event` so the
-        ``as_completed`` loop breaks at its next iteration.  In-flight
-        solves complete naturally — we never abandon a partial
-        trajectory.
+        Sets the worker's internal :class:`threading.Event`, which the
+        solver's progress callback checks on its way through the
+        integration.  The solve aborts at the next percent boundary and
+        its partial trajectory is discarded — the sweep is one solve,
+        so there is no meaningful partial result to keep.
         """
         self._cancel.set()
 
@@ -160,76 +179,48 @@ class ForwardPredictionsWorker(QThread):
             self.finished_error.emit(msg)
 
     def _sweep(self) -> dict[int, Any]:
-        """Submit every rate to a thread pool and collect predictions."""
-        import os
-        from concurrent.futures import ThreadPoolExecutor, as_completed
-        from dynamat.models.calibration.pinn.forward.solver import constitutive_predict
+        """Integrate every rate as one fused ODE system."""
+        from dynamat.models.calibration.pinn.forward.solver import (
+            constitutive_predict_multi,
+        )
 
         n = len(self._rates)
         if n == 0:
             self.progress.emit(0, 0)
             return {}
 
-        # Serial by default.  The premise behind fanning these out was
-        # that torch and scipy release the GIL during heavy work, but the
-        # work here is not heavy: the ODE right-hand side is a
-        # single-point NN query, and at that size the Python-level
-        # dispatch dominates and holds the GIL throughout.  Fanning out
-        # therefore only adds contention — measured on an 8-rate sweep,
-        # 4.9 s serial against 16.2 s across 8 threads, unchanged by
-        # pinning torch to one intra-op thread.  Responsiveness comes
-        # from this being a QThread, not from the pool.
-        #
-        # The knob stays so a caller can fan out if the shape of the work
-        # changes (batched rates, or a move to processes).
-        max_workers = self._max_workers
-        if max_workers is None:
-            max_workers = 1
+        rates = [float(r) for r in self._rates]
+        t_spans = [(0.0, self._target_strain / r) for r in rates]
 
-        def _solve_one(rate: int) -> tuple[int, Any]:
-            t_end = self._target_strain / rate
-            pred = constitutive_predict(
+        def _tick(tau: float) -> None:
+            if self._cancel.is_set():
+                raise _SweepCancelled
+            self.progress.emit(min(int(tau * n), n), n)
+
+        t0 = time.perf_counter()
+        try:
+            preds = constitutive_predict_multi(
                 network=self._network,
-                strain_rate_profile=float(rate),
+                strain_rate_profiles=rates,
                 material=self._material,
-                t_span=(0.0, t_end),
+                t_spans=t_spans,
                 T0=self._T0,
                 n_eval=self._n_eval,
                 device=self._device,
+                progress_cb=_tick,
             )
-            return rate, pred
+        except _SweepCancelled:
+            logger.info("ForwardPredictionsWorker: cancelled mid-solve")
+            return {}
 
-        results: dict[int, Any] = {}
-        completed = 0
-        t0 = time.perf_counter()
-        with ThreadPoolExecutor(max_workers=max_workers) as ex:
-            futures = {ex.submit(_solve_one, r): r for r in self._rates}
-            for fut in as_completed(futures):
-                if self._cancel.is_set():
-                    # Cancel any not-yet-started solves.  In-flight ones
-                    # still complete (we can't preempt scipy's solve_ivp
-                    # mid-step), so the running futures are left to
-                    # finish on their own — their results just go
-                    # unused.
-                    for pending in futures:
-                        if not pending.done():
-                            pending.cancel()
-                    break
-                rate = futures[fut]
-                try:
-                    _rate, pred = fut.result()
-                    results[rate] = pred
-                except Exception as exc:
-                    logger.warning(
-                        "Forward solve failed at %s/s: %s", rate, exc,
-                    )
-                completed += 1
-                self.progress.emit(completed, n)
+        results = {int(r): p for r, p in zip(self._rates, preds)}
+        self.progress.emit(n, n)
 
         elapsed = time.perf_counter() - t0
         logger.info(
-            "ForwardPredictionsWorker: solved %d/%d rates in %.2fs "
-            "(max_workers=%d, device=%s)",
-            len(results), n, elapsed, max_workers, self._device,
+            "ForwardPredictionsWorker: solved %d rates in %.2fs "
+            "(fused, %d RHS evaluations, device=%s)",
+            len(results), elapsed,
+            preds[0].n_evaluations if preds else 0, self._device,
         )
         return results

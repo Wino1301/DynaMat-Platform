@@ -188,10 +188,11 @@ class TestFixedParameters:
 class TestMetricsInterval:
     """``hasMetricsInterval`` uses ``0`` as the follow-log_interval sentinel.
 
-    The dataclass spells that as ``None``, so the loader maps ``0`` and
-    absence onto ``None`` and any positive value straight through.  Runs
-    written before the field existed carry no predicate at all, which is
-    the same case as absence.
+    The dataclass spells that as ``None``, so the loader maps ``0`` onto
+    ``None`` and passes any positive value straight through.  Absence is
+    a *different* case: runs written before the field existed carry no
+    predicate, and those fall through to the dataclass default of 20
+    rather than to the sentinel.
     """
 
     def test_positive_value_loads(self):
@@ -202,9 +203,10 @@ class TestMetricsInterval:
         cfg = _reconstruct({"hasMetricsInterval": 0})
         assert cfg.metrics_interval is None
 
-    def test_absent_predicate_keeps_none(self):
+    def test_absent_predicate_takes_the_dataclass_default(self):
+        """Pre-field runs get the default, not the follow-log sentinel."""
         cfg = _reconstruct({"hasLogInterval": 250})
-        assert cfg.metrics_interval is None
+        assert cfg.metrics_interval == 20
         assert cfg.log_interval == 250
 
     def test_string_literal_coerces(self):

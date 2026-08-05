@@ -60,6 +60,7 @@ Public API
 - :class:`ConstitutivePredictionResult`
 - :class:`SHPBPredictionResult`
 - :func:`constitutive_predict`
+- :func:`constitutive_predict_multi`
 - :func:`shpb_predict`
 
 Notes
@@ -80,16 +81,22 @@ a single forward pass with no loss of precision at all (the earlier
 note here filed batching under "loses adaptive stepping precision",
 which conflated this loop with the RHS).  See :func:`_query_nn_batch`.
 
-What remains single-point is genuinely sequential: both ODE right-hand
-sides, where adaptive stepping needs each result to choose the next
-step, and :func:`shpb_predict`'s reconstruction loop, whose
-``edot_recon`` feeds the following iteration.  Options for those are
-(a) integrating several rates as one system so each RHS evaluation is
-a batched query — the rates have different ``t_end``, so this needs a
-normalised time variable and shares error control across rates, or
-(b) pre-tabulating the network on an ``(ε, ε̇, T*)`` grid and
-interpolating at RHS evaluation time (trades NN-query cost for
-grid-resolution error).
+Within a *single* solve the right-hand sides remain single-point and
+genuinely sequential — adaptive stepping needs each result to choose
+the next step — as does :func:`shpb_predict`'s reconstruction loop,
+whose ``edot_recon`` feeds the following iteration.
+
+Across solves, though, the Level-1 RHS batches:
+:func:`constitutive_predict_multi` integrates a whole rate sweep as
+one stacked ODE system over a normalised time, so each RHS evaluation
+is a single batched query covering every rate rather than one query
+per rate.  That is the sweep's dominant cost — measured at 72–79% of
+an 8-rate sweep — and it is what Page 10 now calls.
+
+Still open for a lone solve: pre-tabulating the network on an
+``(ε, ε̇, T*)`` grid and interpolating at RHS evaluation time (trades
+NN-query cost for grid-resolution error), which would also apply to
+:func:`shpb_predict`.
 
 **Device**: this workload is single-point-query dominated, so it runs
 markedly faster on CPU than on CUDA — the per-call kernel-launch
@@ -100,7 +107,7 @@ a full 8-rate sweep 4.0x faster on CPU.  Callers should pass
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -542,6 +549,258 @@ def constitutive_predict(
         solve_status=sol.status,
         n_evaluations=n_evals_counter[0],
     )
+
+
+def constitutive_predict_multi(
+    network,
+    strain_rate_profiles: Sequence[float | Callable[[float], float]],
+    material: MaterialProperties,
+    t_spans: Sequence[tuple[float, float]],
+    T0: float = 293.0,
+    n_eval: int = 1000,
+    device: str = "cpu",
+    converter: "QUDTConverter | None" = None,
+    progress_cb: Callable[[float], None] | None = None,
+) -> list[ConstitutivePredictionResult]:
+    """Integrate several strain rates as **one** ODE system.
+
+    Semantically identical to calling :func:`constitutive_predict` once
+    per rate, but every right-hand-side evaluation issues a *single*
+    batched NN query covering all rates instead of one query per rate.
+    Since a batched query costs about what one point costs at this
+    network size (79.8 us for 8 points against 74.3 us for 1), the NN
+    cost of the sweep collapses to roughly that of a single rate.
+
+    Why a normalised time is needed
+    -------------------------------
+    Each rate has its own span — the caller's ``t_end`` is typically
+    ``target_strain / rate``, so 100/s runs 80x longer than 8000/s and
+    the rates cannot share a ``t``.  The system is therefore integrated
+    over :math:`\\tau \\in [0, 1]` with the per-rate affine map
+    :math:`t_i = t_{0,i} + \\tau \\, \\Delta_i`, and the derivatives
+    chain-ruled by :math:`\\Delta_i`::
+
+        dε_i/dτ  = Δ_i · edot_i(t_i(τ))
+        dT*_i/dτ = Δ_i · β · σ̂_i · |edot_i| / (ρ · C_p · ΔT_melt)
+
+    The map is affine, so a uniform ``tau`` grid is a uniform ``t_i``
+    grid for every rate — each result keeps its own uniform ``n_eval``
+    sampling, exactly as the per-rate solver produces.
+
+    On shared error control
+    -----------------------
+    RK45 now picks one step size for the stacked state, driven by an
+    error norm over all rates rather than each rate's own.  In practice
+    this does not move the step sequence: at the tolerances used here
+    every rate is pinned at the ``max_step`` floor (6002 = 1000 steps x
+    6 RK45 stages + 2 RHS evaluations, measured identically from 100/s
+    to 8000/s), so error control is not what selects the step and has
+    no opportunity to couple the rates.  ``max_step`` is set to 1e-3 in
+    :math:`\\tau`, which is ``Δ_i / 1000`` in each rate's own time — the
+    same floor the per-rate solver applies.  If a future workload does
+    become error-limited, the stiffest rate would set the step for all
+    of them; that is a slowdown, never a correctness problem.
+
+    Failure coupling is the real trade: a single divergent rate aborts
+    the whole solve where the per-rate loop would drop just that one.
+    A non-zero solver status therefore falls back to per-rate solves
+    so partial results survive.
+
+    Parameters
+    ----------
+    network : SeparableNetwork
+        Trained network in eval mode.
+    strain_rate_profiles : Sequence[float or Callable[[float], float]]
+        One profile per rate, each a constant scalar or ``t -> edot(t)``
+        in that rate's **own** time (the normalisation is internal;
+        callables never see ``tau``).
+    material : MaterialProperties
+        Specimen thermal/physical properties, shared by all rates.
+    t_spans : Sequence[tuple[float, float]]
+        One ``(t_start, t_end)`` per rate, same order and length as
+        ``strain_rate_profiles``.  Every span must be positive.
+    T0 : float, default 293.0
+        Initial absolute temperature in K, shared by all rates.
+    n_eval : int, default 1000
+        Dense-output samples per rate.
+    device : str, default "cpu"
+        Torch device identifier.  CPU is materially faster here; see
+        the module note.
+    converter : QUDTConverter or None, default None
+        QUDT unit converter for the MPa->Pa factor.
+    progress_cb : Callable[[float], None] or None, default None
+        Called with the integration fraction :math:`\\tau \\in [0, 1]`
+        as the solve advances, throttled to whole-percent increases and
+        monotonic (RK45 probes ``tau`` non-monotonically within a step;
+        only the high-water mark is reported).  Raising from inside the
+        callback aborts the solve — the exception propagates out of
+        ``solve_ivp`` untouched, which is how a caller cancels a fused
+        sweep mid-flight.  The per-rate loop has no equivalent: it can
+        only stop *between* rates.
+
+    Returns
+    -------
+    list[ConstitutivePredictionResult]
+        One result per input rate, in input order.  ``n_evaluations``
+        is the *shared* fused RHS count — the cost of the whole sweep,
+        not of that rate alone — and ``solve_status`` is likewise
+        shared, unless the fallback ran.
+
+    Raises
+    ------
+    ValueError
+        If the two sequences differ in length, or any span is
+        non-positive.
+    """
+    import torch
+    device = torch.device(device)
+
+    n = len(strain_rate_profiles)
+    if n != len(t_spans):
+        raise ValueError(
+            f"strain_rate_profiles and t_spans must be the same length "
+            f"(got {n} and {len(t_spans)})"
+        )
+    if n == 0:
+        return []
+
+    def _serial() -> list[ConstitutivePredictionResult]:
+        return [
+            constitutive_predict(
+                network, profile, material, tuple(span), T0=T0,
+                n_eval=n_eval, device=device, converter=converter,
+            )
+            for profile, span in zip(strain_rate_profiles, t_spans)
+        ]
+
+    # One rate has nothing to fuse — delegate so the single-rate path
+    # stays bit-identical to the well-trodden solver.
+    if n == 1:
+        return _serial()
+
+    MPa_to_Pa = _resolve_mpa_to_pa(converter)
+
+    t_starts = np.array([float(s[0]) for s in t_spans], dtype=np.float64)
+    t_ends = np.array([float(s[1]) for s in t_spans], dtype=np.float64)
+    spans = t_ends - t_starts
+    if np.any(spans <= 0.0):
+        bad = [tuple(s) for s, d in zip(t_spans, spans) if d <= 0.0]
+        raise ValueError(f"every t_span must have t_end > t_start; got {bad}")
+
+    # Constant rates (the sweep's normal case) skip per-step Python
+    # callables entirely; a mixed list falls back to calling each.
+    const_rates: np.ndarray | None = None
+    if all(isinstance(p, (int, float)) for p in strain_rate_profiles):
+        const_rates = np.array([float(p) for p in strain_rate_profiles],
+                               dtype=np.float64)
+        edot_fns: list[Callable[[float], float]] = []
+    else:
+        edot_fns = [
+            (lambda t, _c=float(p): _c) if isinstance(p, (int, float)) else p
+            for p in strain_rate_profiles
+        ]
+
+    def _edot_at(tau: float) -> np.ndarray:
+        if const_rates is not None:
+            return const_rates
+        t = t_starts + tau * spans
+        return np.array([f(ti) for f, ti in zip(edot_fns, t)], dtype=np.float64)
+
+    DT_melt = material.melting_point - material.T_room
+    Tstar_0 = max(min((T0 - material.T_room) / DT_melt, 1.0 - 1e-7), 0.0)
+    E_mpa = material.elastic_modulus  # MPa or None
+
+    # Pre-folded thermal coefficient — identical algebra to the
+    # per-rate RHS, just hoisted out of the step loop.
+    therm = (material.beta * MPa_to_Pa
+             / (material.density * material.specific_heat * DT_melt))
+
+    y0 = np.concatenate([np.zeros(n), np.full(n, Tstar_0)])
+    n_evals_counter = [0]
+    last_pct = [-1]
+
+    def rhs(tau, y):
+        eps = y[:n]
+        Tstar = np.clip(y[n:], 0.0, 1.0 - 1e-7)
+        edot = _edot_at(tau)
+
+        if progress_cb is not None:
+            # Monotonic + throttled: RK45 probes tau backwards inside a
+            # step, and 6000 callbacks would cost more than the solve.
+            pct = int(tau * 100.0)
+            if pct > last_pct[0]:
+                last_pct[0] = pct
+                progress_cb(tau)
+
+        # The one batched query this whole function exists for.
+        sigma_MPa = _query_nn_batch(
+            network, np.maximum(eps, 1e-10), np.abs(edot), Tstar, device,
+        ).astype(np.float64, copy=False)
+        sigma_MPa = elastic_cap_array(sigma_MPa, eps, E_mpa)
+
+        dTstar_dt = therm * sigma_MPa * np.abs(edot)
+
+        n_evals_counter[0] += 1
+        # Chain rule: dy/dtau = span * dy/dt, per rate.
+        return np.concatenate([spans * edot, spans * dTstar_dt])
+
+    # 1e-3 in tau is span_i/1000 in each rate's own time — the same
+    # ``dt_max`` the per-rate solver uses.
+    sol = solve_ivp(
+        rhs, (0.0, 1.0), y0,
+        method="RK45",
+        rtol=1e-6, atol=1e-8,
+        dense_output=True,
+        max_step=1e-3,
+    )
+
+    if sol.status != 0:
+        # Fused failure is all-or-nothing; drop back to per-rate solves
+        # so the rates that do integrate still reach the caller.
+        logger.warning(
+            "Fused %d-rate solve failed (status=%s: %s); falling back to "
+            "per-rate solves.", n, sol.status, sol.message,
+        )
+        return _serial()
+
+    tau_eval = np.linspace(0.0, 1.0, n_eval)
+    y_eval = sol.sol(tau_eval)  # (2n, n_eval)
+    eps_eval = y_eval[:n]
+    Tstar_eval = np.clip(y_eval[n:], 0.0, 1.0 - 1e-7)
+
+    if const_rates is not None:
+        edot_eval = np.repeat(const_rates[:, None], n_eval, axis=1)
+    else:
+        edot_eval = np.array([
+            [f(ti) for ti in t_starts[i] + tau_eval * spans[i]]
+            for i, f in enumerate(edot_fns)
+        ])
+
+    # Reconstruction batches across rates *and* samples in one pass —
+    # every point is already known, so this is n * n_eval points for
+    # the price of about one query.
+    sigma_flat = _query_nn_batch(
+        network,
+        np.maximum(eps_eval, 1e-10).ravel(),
+        np.abs(edot_eval).ravel(),
+        Tstar_eval.ravel(),
+        device,
+    ).reshape(n, n_eval)
+    stress_eval = elastic_cap_array(sigma_flat, eps_eval, E_mpa)
+
+    return [
+        ConstitutivePredictionResult(
+            time=t_starts[i] + tau_eval * spans[i],
+            strain=eps_eval[i],
+            strain_rate=edot_eval[i],
+            stress=stress_eval[i],
+            T_star=Tstar_eval[i],
+            t_end=float(t_ends[i]),
+            solve_status=sol.status,
+            n_evaluations=n_evals_counter[0],
+        )
+        for i in range(n)
+    ]
 
 
 # ------------------------------------------------------------------

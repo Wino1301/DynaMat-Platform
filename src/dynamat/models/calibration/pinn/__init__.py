@@ -123,7 +123,8 @@ Forward:
 - :class:`ConstitutivePredictionResult`,
   :class:`SHPBPredictionResult`
 - :func:`load_constitutive_model`, :func:`material_from_dataset`
-- :func:`constitutive_predict`, :func:`shpb_predict`
+- :func:`constitutive_predict`, :func:`constitutive_predict_multi`,
+  :func:`shpb_predict`
 
 Ensemble:
 
@@ -201,6 +202,7 @@ _LAZY = {
     "ConstitutivePredictionResult":  ".forward.solver",
     "SHPBPredictionResult":          ".forward.solver",
     "constitutive_predict":          ".forward.solver",
+    "constitutive_predict_multi":    ".forward.solver",
     "shpb_predict":                  ".forward.solver",
 
     # --- Ensemble training (.ensemble.runner) ---

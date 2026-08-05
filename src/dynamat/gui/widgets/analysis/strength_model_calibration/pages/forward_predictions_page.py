@@ -461,12 +461,9 @@ class ForwardPredictionsPage(BaseWizardPage):
 
         Replaces the earlier sequential-with-``processEvents`` loop
         (which froze the GUI thread between scipy solves) with a
-        :class:`ForwardPredictionsWorker` that dispatches every rate
-        through a ``ThreadPoolExecutor`` and reports progress via Qt
-        signals.  The GUI thread is free for the duration of the
-        sweep; the multi-rate solve also parallelises across CPU
-        cores when the network is on CPU (GPU networks share the
-        device but the GUI still stays responsive).
+        :class:`ForwardPredictionsWorker`, which integrates every rate
+        as one fused ODE system and reports progress via Qt signals.
+        The GUI thread is free for the duration of the sweep.
         """
         if not self.state.has_training_result():
             self.show_warning("No Results", "No training results in state yet.")
@@ -611,11 +608,18 @@ class ForwardPredictionsPage(BaseWizardPage):
         worker.start()
 
     def _on_forward_progress(self, completed: int, total: int) -> None:
-        """Mirror the worker's per-rate completion count into the dialog."""
+        """Mirror the worker's integration progress into the dialog.
+
+        ``completed`` is the fused solve's integration fraction scaled
+        to the rate count, not a count of finished rates — the rates
+        are one ODE system and all finish together — so the label reads
+        as a percentage.
+        """
         dlg = getattr(self, "_forward_progress_dialog", None)
         if dlg is None:
             return
-        dlg.setLabelText(f"Solved {completed} / {total} rates")
+        pct = int(100 * completed / total) if total else 0
+        dlg.setLabelText(f"Solving {total} rates … {pct}%")
         dlg.setValue(completed)
 
     def _on_forward_error(self, traceback_str: str) -> None:

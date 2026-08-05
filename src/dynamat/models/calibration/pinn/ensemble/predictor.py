@@ -522,46 +522,53 @@ class EnsemblePredictor:
         n_eval: int = 1000,
     ) -> dict[int, Mode2Curve]:
         """Run constitutive_predict at each rate for all seeds, then median."""
-        from ..forward.solver import constitutive_predict
+        from ..forward.solver import constitutive_predict_multi
         from ..forward.checkpoint import material_from_dataset
 
         material = material_from_dataset(self.dataset)
         n_seeds = len(self._models)
+        n_rates = len(rates)
+
+        # One fused solve per seed covering every rate, rather than
+        # ``n_rates * n_seeds`` separate solves.  Seeds cannot fuse with
+        # each other — each is a different network — but the rates
+        # within a seed can, and that is the loop that was dominating.
+        t_spans = [(0.0, target_strain / r) for r in rates]
+        rate_profiles = [float(r) for r in rates]
+
+        stress_all = np.empty((n_rates, n_seeds, n_eval))
+        Tstar_all = np.empty((n_rates, n_seeds, n_eval))
+        strain_ref: list[np.ndarray | None] = [None] * n_rates
+
+        for s_idx, (network, _jc) in enumerate(self._models):
+            network.eval()
+            preds = constitutive_predict_multi(
+                network=network,
+                strain_rate_profiles=rate_profiles,
+                material=material,
+                t_spans=t_spans,
+                T0=T0,
+                n_eval=n_eval,
+                device=self.device,
+            )
+            for r_idx, pred in enumerate(preds):
+                stress_all[r_idx, s_idx] = pred.stress
+                Tstar_all[r_idx, s_idx] = pred.T_star
+                if strain_ref[r_idx] is None:
+                    strain_ref[r_idx] = pred.strain
 
         mode2 = {}
-        for rate in rates:
-            t_end = target_strain / rate
-
-            # Collect predictions from all seeds
-            stress_all = np.empty((n_seeds, n_eval))
-            Tstar_all = np.empty((n_seeds, n_eval))
-            strain_ref = None
-
-            for s_idx, (network, _jc) in enumerate(self._models):
-                network.eval()
-                pred = constitutive_predict(
-                    network=network,
-                    strain_rate_profile=float(rate),
-                    material=material,
-                    t_span=(0.0, t_end),
-                    T0=T0,
-                    n_eval=n_eval,
-                    device=self.device,
-                )
-                stress_all[s_idx] = pred.stress
-                Tstar_all[s_idx] = pred.T_star
-                if strain_ref is None:
-                    strain_ref = pred.strain
-
-            stress_median = np.median(stress_all, axis=0)
+        for r_idx, rate in enumerate(rates):
+            stress_median = np.median(stress_all[r_idx], axis=0)
             stress_iqr = (
-                np.percentile(stress_all, 75, axis=0)
-                - np.percentile(stress_all, 25, axis=0)
+                np.percentile(stress_all[r_idx], 75, axis=0)
+                - np.percentile(stress_all[r_idx], 25, axis=0)
             )
-            Tstar_median = np.median(Tstar_all, axis=0)
+            Tstar_median = np.median(Tstar_all[r_idx], axis=0)
+            strain = strain_ref[r_idx]
 
             mode2[rate] = Mode2Curve(
-                strain=strain_ref,
+                strain=strain,
                 stress_median=stress_median,
                 stress_iqr=stress_iqr,
                 T_star_median=Tstar_median,
@@ -570,7 +577,7 @@ class EnsemblePredictor:
             logger.info(
                 "  Rate %d/s: max_strain=%.4f, max_T*=%.4f, "
                 "stress_iqr_median=%.1f MPa",
-                rate, strain_ref[-1], Tstar_median[-1],
+                rate, strain[-1], Tstar_median[-1],
                 float(np.median(stress_iqr)),
             )
 
