@@ -53,6 +53,19 @@ result.  The ensemble branch instead:
    one that catches a consensus computed from final-epoch heads
    sitting beside seed cards rebuilt at ``best_clean``.
 
+**Method gate** (:func:`_activity_method`, run from
+:func:`verify_staged_artefacts`).  Every check in this module compares
+a card against a checkpoint, and ``dyn:SimplifiedFit`` runs have no
+checkpoint — the scipy least-squares fit trains no network.  A fit
+export therefore reached the same missing-checkpoint return the
+ensemble branch was built to avoid, and blocked unconditionally:
+``JCFIT_SS316_001`` (the only fit on disk) predates this module, and
+no fit has been exportable since.  The gate reads ``dyn:hasMethod``
+off the activity itself rather than trusting wizard state, so it
+follows the artefact under inspection.  A fit's card *is* still
+verified — by SHACL, which runs next, and which is the whole of the
+fit's card-side contract.
+
 **Card vs. tabulated curves** (:func:`missing_tabulated_export`).
 Page 10 pins ``dyn:hasForwardCheckpoint`` at Compute time and clears
 ``state.forward_predictions`` whenever the checkpoint combo changes.
@@ -71,9 +84,14 @@ Ontology Terms
   ``state.calibration_config_form_data`` by Page 10; its presence is
   what makes an empty predictions dict a contradiction rather than a
   plain metadata-only export.
+- ``dyn:hasMethod`` — ``dyn:PINN`` or ``dyn:SimplifiedFit`` on the
+  activity; selects whether a checkpoint is expected at all.  Absent
+  is read as PINN, the checkpoint-bearing shape.
 - :class:`dyn:PINNHyperparameterConfig` — the BNode reached through
   ``dyn:hasHyperparameterConfig`` on the calibration activity; the
-  block this module reads.
+  block this module reads.  A ``dyn:SimplifiedFit`` activity carries
+  :class:`dyn:SimplifiedFitHyperparameterConfig` instead, which has no
+  architecture predicates and is never reached.
 - ``dyn:hasCouplingDims`` — ``"none"`` (pure separable) or a
   comma-separated width list; compared against the checkpoint's
   ``coupling_dims`` key, where ``None`` is the pure-separable form.
@@ -130,6 +148,12 @@ _CHECKPOINT_BASENAME = "checkpoint_final.pt"
 #: Activity-card file suffix; the staged file is
 #: ``<run_name>_calibration_activity.ttl``.
 _ACTIVITY_SUFFIX = "_calibration_activity.ttl"
+
+#: Local name of the method individual whose runs have no checkpoint.
+#: Read off ``dyn:hasMethod`` rather than taken from wizard state, so
+#: the gate follows the artefact being verified — a loaded run whose
+#: state drifted still gets checked against what it actually is.
+_FIT_METHOD_LOCAL = "SimplifiedFit"
 
 #: Card literal meaning "pure separable, no coupling network".
 _NONE_TOKEN = "none"
@@ -331,6 +355,25 @@ def _parse_activity(path: Path):
     return graph
 
 
+def _activity_method(graph) -> str | None:
+    """Local name of the activity's ``dyn:hasMethod``, or None.
+
+    ``"PINN"`` / ``"SimplifiedFit"`` on a well-formed card.  ``None``
+    when the predicate is absent, which the caller treats as the
+    checkpoint-bearing (PINN) shape — the conservative default, since
+    every card that predates the method-aware writers is a PINN run.
+    """
+    from rdflib import URIRef
+
+    # ``Graph.value`` needs a bound subject; the activity URI is not
+    # known here (it is derived from the run name, which the writer
+    # may prefix), so scan the predicate instead.
+    for obj in graph.objects(None, URIRef(f"{DYN_NS}hasMethod")):
+        text = str(obj)
+        return text[len(DYN_NS):] if text.startswith(DYN_NS) else text
+    return None
+
+
 def _read_hyperparameters(graph) -> dict[str, Any]:
     """Read the hyperparameter BNode's architecture predicates.
 
@@ -426,10 +469,24 @@ def verify_staged_artefacts(
         importable — is reported as a discrepancy string rather than
         raised, so the caller has exactly one branch to handle.
 
+        Also empty for a ``dyn:SimplifiedFit`` activity, which has no
+        checkpoint for any of these checks to read; an empty list there
+        means "nothing in scope", not "verified".  SHACL, which the
+        caller runs next, is the fit's card-side gate.
+
     Notes
     -----
     Torch is imported inside the function so importing this module
     (and therefore the Export page) stays cheap and headless-safe.
+
+    A card-vs-JSON parameter check (``parameter_card.ttl`` against
+    ``training_card.json``) would give the fit a real pre-flight of its
+    own, and would apply equally to the PINN.  Not added here: it is a
+    new check rather than a fix to this one, and the fit's parameters
+    reach both files from the same in-memory ``FitResult`` with no
+    stage-selection step between them — the drift this module exists to
+    catch has no analogue on that path yet.  The trigger would be a fit
+    writer that gains a stage or snapshot concept.
     """
     directory = Path(output_dir)
     if not directory.is_dir():
@@ -449,6 +506,21 @@ def verify_staged_artefacts(
         graph = _parse_activity(activity)
     except Exception as exc:
         return [f"Could not parse {activity.name}: {exc}"]
+
+    # SimplifiedFit is a closed-form scipy least-squares fit: it has no
+    # network, so it writes no ``.pt`` at all.  Every check below is
+    # card-vs-checkpoint, so there is nothing here to verify and the
+    # absent checkpoint is correct rather than a discrepancy.  Without
+    # this gate the fit branch fell through to the missing-checkpoint
+    # return and blocked every fit export — the same shape of bug the
+    # ensemble branch below exists to fix.
+    if _activity_method(graph) == _FIT_METHOD_LOCAL:
+        logger.debug(
+            "%s is a %s activity — no checkpoint to verify the card "
+            "against; pre-flight passes trivially.",
+            activity.name, _FIT_METHOD_LOCAL,
+        )
+        return []
 
     checkpoint_path = _resolve(directory, run_name, _CHECKPOINT_BASENAME)
     if checkpoint_path is None:

@@ -681,3 +681,109 @@ class TestMixedSnapshotSeeds:
 
     def test_none_result_returns_none(self):
         assert preflight.mixed_snapshot_seeds(None) is None
+
+
+# ============================================================================
+# SimplifiedFit method gate
+# ============================================================================
+
+_FIT_TTL_TEMPLATE = """@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+dyn:{run}_CalibActivity a dyn:JCCalibrationActivity ;
+    dyn:hasMethod dyn:SimplifiedFit ;
+    dyn:hasHyperparameterConfig [ a dyn:SimplifiedFitHyperparameterConfig ;
+        dyn:hasOptimizerMethod dyn:OptimizerMethod_TRF ;
+        dyn:hasMaxFunctionEvaluations 1200 ] .
+"""
+
+
+def _write_fit_card(directory):
+    """Write a SimplifiedFit activity card — no architecture block.
+
+    Mirrors the shape ``models.calibration.fit.io.writer`` emits: a
+    :class:`dyn:SimplifiedFitHyperparameterConfig` BNode carrying scipy
+    optimiser knobs, and no ``.pt`` anywhere in the tree.
+    """
+    path = directory / f"{RUN_NAME}_calibration_activity.ttl"
+    path.write_text(
+        _FIT_TTL_TEMPLATE.format(run=RUN_NAME), encoding="utf-8",
+    )
+    return path
+
+
+class TestSimplifiedFitGate:
+    """``dyn:hasMethod dyn:SimplifiedFit`` runs carry no checkpoint.
+
+    Every check in the module compares a card against a ``.pt``; the
+    scipy fit trains no network, so a fit tree legitimately has none.
+    Before the method gate, a fit fell through to the missing-checkpoint
+    return and blocked the export unconditionally — the same failure the
+    ensemble branch was added to fix, one method over.
+    """
+
+    def test_fit_without_a_checkpoint_passes(self, tmp_path):
+        """The regression test for the blocked fit export.
+
+        ``JCFIT_SS316_001`` on disk reported exactly this discrepancy
+        against the shipped pre-flight, and no fit was exportable
+        between that guard landing and this gate.
+        """
+        _write_fit_card(tmp_path)
+        assert not list(tmp_path.glob("*.pt"))
+
+        assert preflight.verify_staged_artefacts(tmp_path, RUN_NAME) == []
+
+    def test_absent_method_is_still_treated_as_pinn(self, tmp_path):
+        """Cards predating the method-aware writers must stay checked.
+
+        Absence is read as the checkpoint-bearing shape, so an older
+        PINN card missing ``dyn:hasMethod`` does not silently acquire
+        a free pass.
+        """
+        _write_card(tmp_path)  # the PINN template — carries no hasMethod
+
+        issues = preflight.verify_staged_artefacts(tmp_path, RUN_NAME)
+
+        assert len(issues) == 1
+        assert "checkpoint_final.pt" in issues[0]
+
+    @_needs_torch
+    def test_the_gate_is_method_specific_not_blanket(self, tmp_path):
+        """The same drifted card is caught as PINN, skipped as a fit.
+
+        Pins that the gate keys on the method rather than merely
+        widening what counts as acceptable: a PINN card whose
+        architecture disagrees with the checkpoint beside it must still
+        block.
+        """
+        _write_checkpoint(tmp_path, branch_dims=(16, 16))
+        card = _write_card(tmp_path, branch="7,7,7")
+
+        as_pinn = preflight.verify_staged_artefacts(tmp_path, RUN_NAME)
+        assert len(as_pinn) == 1
+        assert "hasBranchDims" in as_pinn[0]
+
+        # Relabel that same card as a fit; everything else is untouched.
+        original = card.read_text(encoding="utf-8")
+        relabelled = original.replace(
+            "a dyn:JCCalibrationActivity ;",
+            "a dyn:JCCalibrationActivity ;\n    dyn:hasMethod dyn:SimplifiedFit ;",
+        )
+        assert relabelled != original, "template changed — fix the probe"
+        card.write_text(relabelled, encoding="utf-8")
+        assert preflight.verify_staged_artefacts(tmp_path, RUN_NAME) == []
+
+    def test_unparseable_fit_card_still_reports(self, tmp_path):
+        """The gate runs after the parse, so syntax errors survive it.
+
+        A card that cannot be read is a discrepancy for every method —
+        the gate must not swallow it by short-circuiting first.
+        """
+        path = tmp_path / f"{RUN_NAME}_calibration_activity.ttl"
+        path.write_text("dyn:Broken a [ ;;; .", encoding="utf-8")
+
+        issues = preflight.verify_staged_artefacts(tmp_path, RUN_NAME)
+
+        assert len(issues) == 1
+        assert "Could not parse" in issues[0]
