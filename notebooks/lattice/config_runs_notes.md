@@ -436,3 +436,138 @@ At matched infill the end-face contact differs sharply — narrow X 39 %, wide X
 infill. Wide X's phase-0 plane happens to fall mid-strut and cannot be shifted without an
 offset that breaks finding 2. If wide-X collar bonding fails in the print,
 `ring_extension_mm=2.7` raises it to ~33 % at the cost of dropping agreement to 90 %.
+
+---
+
+# Infiltration-driven design — BCC candidate (2026-08-01)
+
+Not yet generated. Recorded from the parameter search that followed the AUG26 batch,
+when infiltration (not stiffness or fraction) became the binding constraint.
+
+## Context — what actually constrains these specimens
+
+Printed rods are **turned down to 0.25 in (6.35 mm)** for the infiltration process, which
+removes the outer ring entirely. Consequences for how these designs get evaluated:
+
+- **End-face / collar contact and the `IoU` commensurability checks are irrelevant here.**
+  Those matter for the as-printed part; the turned part keeps only `r <= 3.175 mm`.
+- The metric that *does* matter is the **throat diameter**: the largest sphere that can
+  traverse the A356 (phase 2 + void) network end-to-end within `r <= 3.175 mm`. Measured
+  by Euclidean distance transform + axial percolation bisection on `{EDT >= r}`.
+- Fractions below are quoted over the **turned core**, not the full 7 mm cylinder.
+
+## Throat baselines
+
+| Design | SS316 | throat |
+|---|---|---|
+| `monoclinic_p` β=60 rod 0.40 (Run 12) | 33.31 % | 1.166 mm |
+| `gyroid` thickness 0.5 (Run 8) | 33.65 % | 1.039 mm |
+| `monoclinic_c` β=60 rod 0.27, cell 2.0 | 34.06 % | 0.300 mm |
+
+`monoclinic_c` chokes the melt path to 3–4× narrower than anything in the AUG26 batch at
+matched infill — its 21-edge cell splits the same material into more, thinner struts, which
+subdivides the void space rather than shrinking it.
+
+## BCC is a TPMS, not a strut cell
+
+`bcc` lives in `TPMS_TYPES` and routes to `TPMSTopology` — it is an implicit-surface
+approximation of body-centred-cubic symmetry, **not** a node-and-edge strut lattice. Phase
+assignment is the TPMS rule (`field > thickness` -> phase 1), so it is tuned with
+`thickness`, not `rod_thickness_fraction`. Surface function (`topologies/tpms.py::_bcc`):
+
+```
+f(x,y,z) = sin(x)sin(y)sin(z)
+         + sin(x)cos(y)cos(z)
+         + cos(x)sin(y)cos(z)
+         + cos(x)cos(y)sin(z)
+```
+
+with `x = 2*pi*u`, `y = 2*pi*v`, `z = 2*pi*w` for fractional cell coordinates `(u,v,w)` —
+i.e. period `2*pi` per unit cell. The cyclic sum of one sine and two cosines, plus the
+triple-sine term, produces the BCC-style symmetry. For comparison, the other three:
+
+```
+gyroid    : sin(x)cos(y) + sin(y)cos(z) + sin(z)cos(x)
+schwarz_p : cos(x) + cos(y) + cos(z)
+fcc       : 2[cos(x)cos(y) + cos(y)cos(z) + cos(z)cos(x)]
+            - [cos(2x) + cos(2y) + cos(2z)]
+```
+
+## Calibrated BCC config — throat ~1.0 mm
+
+7 × 7 × 33 mm, `voxel_size_mm=0.05`, `cylinder_radius_mm=3.5`, `outer_ring_thickness_mm=0.3`,
+`ring_extension_mm=2.5`, `origin_offset_frac=(0,0,0)`.
+
+| `cell_lengths_mm` | `thickness` | SS316 | throat | cells across 0.25 in |
+|---|---|---|---|---|
+| 2.20 | 0.45 | 31.52 % | 0.911 mm | 2.89 |
+| **2.40** | **0.45** | **31.71 %** | **1.020 mm** | 2.65 |
+| 2.50 | 0.45 | 31.67 % | 1.063 mm | 2.54 |
+| 2.60 | 0.45 | 31.61 % | 1.100 mm | 2.44 |
+| 2.40 | 0.55 | 27.51 % | 1.063 mm | 2.65 |
+
+**Pick: `cell_lengths_mm=(2.4, 2.4, 2.4)`, `thickness=0.45`.** 2.4/0.05 = 48 voxels per
+cell exactly.
+
+### Two scaling laws that make BCC easy to tune
+
+1. **SS316 fraction is cell-invariant at fixed `thickness`** — 31.5–31.7 % across cells
+   2.2–2.6, and 35.52 % (cell 2.0) vs 35.54 % (cell 2.2) at thickness 0.35.
+2. **Throat is linear in cell size** — `throat ~= 0.423 * cell` at thickness 0.45; all four
+   points fit within 3 %. Solving for exactly 1.000 mm gives cell 2.364; 2.40 was chosen
+   for the integer voxel count and a small overshoot.
+
+So `thickness` sets the fraction and `cell_lengths_mm` sets the throat, near-independently.
+Thickness sweep at cell 2.0 for reference: 0.25 -> 40.0 %, 0.35 -> 35.5 %, 0.45 -> 32.1 %,
+0.0 -> 50.0 %, −0.5 -> 71.1 %. A 66 % partner needs `thickness ~= -0.36` (interpolated,
+**not measured** — confirm before printing), and its throat will be far below 1.0 mm since
+thicker walls constrict the melt path; re-run the search if a 66 % variant is needed.
+
+## Negative result — monoclinic_c cannot reach a 1.0 mm throat
+
+Searched cell 2.5–3.5 × rod 0.12–0.20:
+
+| cell | rod | SS316 | throat | cells across |
+|---|---|---|---|---|
+| 2.50 | 0.12 | 7.46 % | 0.781 mm | 2.54 |
+| 3.00 | 0.12 | 7.09 % | 0.922 mm | 2.12 |
+| 3.50 | 0.12 | 7.35 % | 1.100 mm | 1.81 |
+| 3.50 | 0.20 | 20.22 % | 0.800 mm | 1.81 |
+
+The only combination clearing 1.0 mm sits at **7.35 % SS316 with 1.81 cells across** — a
+sparse skeleton, not a lattice specimen. At 33 % infill throat scales as ~`0.15 * cell`, so
+1.0 mm would need a ~6.7 mm cell inside a 6.35 mm part: under one cell across. Cell size and
+rod fraction trade along a curve that never passes through (throat 1.0, SS316 ~33 %).
+
+If the C-centred connectivity is wanted as a scientific variable, the route is to **thin the
+edge list** rather than scale the cell: `_monoclinic_c_cell()` adds 9 edges over the
+primitive cell (8 diagonals to the two face-centre nodes + the (8,9) vertical strut).
+Dropping the vertical strut or half the diagonals would land between `monoclinic_p`
+(12 edges, 1.166 mm) and `monoclinic_c` (21 edges, 0.300 mm), making connectivity an
+independent knob. Needs a new `UNIT_CELLS` entry — e.g. `monoclinic_c_open`.
+
+## Interference: interface porosity is NOT an infiltration lever
+
+Tested on monoclinic_c cell 2.0 rod 0.27. At `interface_fraction=1.0` it is bit-for-bit
+equivalent to thinning the struts (24.81 % / 0.400 mm — identical to plain rod 0.22). At
+`interface_fraction=0.5` it costs 4.6 points of SS316 and moves the throat **not at all**
+(0.300 mm), because random partial removal leaves the tightest constriction intact and the
+throat is set by that constriction. Useful for seeding debond/damage sites; useless for
+opening melt paths.
+
+## BUG — interface porosity is broken for all strut topologies
+
+`StrutTopology.get_interface_mask` (`topologies/strut.py:766`) re-voxelizes at
+`config.n_cells * config.resolution_per_axis` (**build** shape) while
+`VoxelGridBuilder.build()` center-crops phases to `config.lattice_region_voxels`.
+`PorosityInjector._inject_voids` then indexes the cropped grid with build-shape indices:
+
+```
+IndexError: index 159 is out of bounds for axis 0 with size 140
+```
+
+Fires for any config where the build box exceeds the lattice region — i.e. every cylindrical
+specimen. Consistent with `PorosityConfig` never having been exercised in any run.
+`TPMSTopology.get_interface_mask` derives its mask from the passed `raw_field`, which *is*
+cropped, so it should be unaffected (not exercised — unverified). Fix is one
+`compute_crop_slices` call before returning the mask. **Not yet fixed.**
