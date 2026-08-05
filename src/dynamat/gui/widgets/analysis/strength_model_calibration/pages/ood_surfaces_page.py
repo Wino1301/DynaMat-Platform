@@ -29,6 +29,22 @@ Inputs come from the four CSVs the surface generator writes:
 file sizes are negligible (10² × 10² floats) and there's no
 row-selection path that would benefit from caching.
 
+Two context features keep the plots honest:
+
+- **Snapshot selector** (single-seed): the exported CSVs were
+  generated from the *final-epoch* network by the training worker;
+  a run's deliverable is often another stage (``best_clean``).  The
+  combo regenerates the four CSVs from any stage checkpoint into a
+  session-local temp cache so the tabs can show the network the
+  export actually ships.  Exempt from view mode (``viewModeExempt``)
+  so loaded runs can be browsed per-stage.
+- **Data-envelope overlay**: the surface grids extend well beyond the
+  training data (and the σ slices are drawn at the generator's
+  reference T*, roughly double the adiabatic data's T* max), so
+  NN-vs-model gaps out there are extrapolation disagreement, not
+  misfit.  The plots shade the extrapolated part of each axis and the
+  info strip prints the dataset's (ε, rate, T*) envelope.
+
 Ontology Terms
 --------------
 None directly read or written.  Inputs are pure surfacing of the
@@ -57,6 +73,7 @@ from __future__ import annotations
 
 import csv
 import logging
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -64,7 +81,8 @@ import numpy as np
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QHBoxLayout, QLabel, QSplitter, QTabWidget, QVBoxLayout, QWidget,
+    QComboBox, QHBoxLayout, QLabel, QSplitter, QTabWidget, QVBoxLayout,
+    QWidget,
 )
 
 from ....base.base_wizard_page import BaseWizardPage
@@ -126,6 +144,16 @@ class OODSurfacesPage(BaseWizardPage):
         # each tab's source via the model_selected signal.
         self._browser: ModelBrowserWidget | None = None
         self._browser_group: Any = None
+        # Checkpoint selector (single-seed only).  "Exported CSVs"
+        # (data None) reads the as-written surfaces/ directory — which
+        # the training worker generated from the FINAL epoch; stage
+        # rows regenerate the four surface CSVs from that checkpoint
+        # into a session-local temp cache, so the page can show the
+        # surfaces of the network actually being exported (e.g.
+        # best_clean) instead of only the final one.  Exempt from view
+        # mode so loaded runs can be browsed per-stage too.
+        self._snapshot_combo: QComboBox | None = None
+        self._surface_cache_root: Path | None = None
 
     # ------------------------------------------------------------------
     # Layout
@@ -149,6 +177,26 @@ class OODSurfacesPage(BaseWizardPage):
         self._browser.model_selected.connect(self._on_model_selected)
         bg.addWidget(self._browser)
         lp.addWidget(self._browser_group, stretch=1)
+
+        # Checkpoint selector — see the __init__ comment.
+        combo_row = QHBoxLayout()
+        combo_row.addWidget(QLabel("Snapshot:"))
+        self._snapshot_combo = QComboBox()
+        self._snapshot_combo.setProperty("viewModeExempt", True)
+        self._snapshot_combo.addItem("Exported CSVs (as written)", None)
+        self._snapshot_combo.setToolTip(
+            "Which network the four surface tabs evaluate.  'Exported "
+            "CSVs' reads the surfaces the training run wrote — always "
+            "the final epoch.  Selecting a stage regenerates the "
+            "surfaces from that checkpoint (seconds; cached per stage "
+            "for this session), so the tabs can show the snapshot the "
+            "export actually ships (e.g. best_clean)."
+        )
+        self._snapshot_combo.currentIndexChanged.connect(
+            self._on_snapshot_changed
+        )
+        combo_row.addWidget(self._snapshot_combo, stretch=1)
+        lp.addLayout(combo_row)
 
         self._info_label = QLabel("Artefacts not located yet.")
         self._info_label.setStyleSheet(
@@ -233,6 +281,7 @@ class OODSurfacesPage(BaseWizardPage):
             return
         if self._browser_group is not None:
             self._browser_group.setVisible(self.state.is_ensemble())
+        self._populate_snapshot_combo()
         if self.state.is_ensemble() and self._browser is not None:
             # populate() triggers the default Ensemble (median) row
             # selection, which fires model_selected → _refresh.
@@ -244,6 +293,104 @@ class OODSurfacesPage(BaseWizardPage):
         """Re-render every tab when the user picks a different model."""
         del model_id  # state.selected_model_id is the read source
         self._refresh()
+
+    # ------------------------------------------------------------------
+    # Checkpoint snapshot selector
+    # ------------------------------------------------------------------
+
+    def _populate_snapshot_combo(self) -> None:
+        """Offer the run folder's stage checkpoints (single-seed only).
+
+        The per-stage regeneration path evaluates one loaded network,
+        so the combo hides on ensemble runs — the model browser
+        already switches seeds there, and a per-seed × per-stage cache
+        matrix is deferred until someone needs it.
+        """
+        combo = self._snapshot_combo
+        if combo is None:
+            return
+        if self.state.is_ensemble() or not self.state.output_dir:
+            combo.setVisible(False)
+            return
+        from dynamat.models.calibration.pinn.assessment.snapshot import (
+            available_snapshot_stages,
+        )
+        stages = available_snapshot_stages(Path(self.state.output_dir))
+        combo.setVisible(bool(stages))
+        current = combo.currentData()
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("Exported CSVs (as written)", None)
+        for stage in stages:
+            combo.addItem(f"Recompute from: {stage}", stage)
+        idx = combo.findData(current)
+        combo.setCurrentIndex(max(idx, 0))
+        combo.blockSignals(False)
+
+    def _on_snapshot_changed(self, _index: int = 0) -> None:
+        """Regenerate (or reuse cached) surfaces for the picked stage."""
+        self._refresh()
+
+    def _selected_stage(self) -> str | None:
+        """Stage tag behind the combo, or ``None`` for the exported CSVs."""
+        if self._snapshot_combo is None or not self._snapshot_combo.isVisible():
+            return None
+        return self._snapshot_combo.currentData()
+
+    def _stage_surface_dir(self, stage: str) -> Path | None:
+        """Locate or build the cached ``surfaces/`` dir for ``stage``.
+
+        Surfaces land in a session-local temp tree (never inside the
+        run folder — the export copies that tree wholesale, and a
+        preview cache must not ship).  One subdir per stage; the four
+        CSVs are regenerated only when absent.
+        """
+        if self._surface_cache_root is None:
+            self._surface_cache_root = Path(
+                tempfile.mkdtemp(prefix="dynamat_ood_surfaces_")
+            )
+        stage_root = self._surface_cache_root / stage
+        surf_dir = stage_root / "surfaces"
+        if surf_dir.is_dir() and any(surf_dir.glob("*.csv")):
+            return surf_dir
+        try:
+            from dynamat.models.calibration.pinn.assessment.run_battery import (
+                resolve_run_file,
+            )
+            from dynamat.models.calibration.pinn.assessment.surfaces import (
+                SurfaceGenerator,
+            )
+            from dynamat.models.calibration.pinn.forward.checkpoint import (
+                load_constitutive_model,
+            )
+            # Same ctx derivation the run-folder loader uses — sibling
+            # module of the wizard, deliberate private import.
+            from ..state._run_folder_loader import _ctx_from_dataset
+
+            checkpoint = resolve_run_file(
+                Path(self.state.output_dir), f"checkpoint_{stage}.pt",
+            )
+            if checkpoint is None:
+                return None
+            dataset = self.state.dataset
+            network, layer = load_constitutive_model(
+                checkpoint,
+                config=self.state.training_config,
+                device="cpu",
+                model=self.state.model,
+                ctx=_ctx_from_dataset(dataset) if dataset is not None else None,
+            )
+            stage_root.mkdir(parents=True, exist_ok=True)
+            SurfaceGenerator(
+                network, layer, stage_root, "cpu",
+                elastic_modulus=getattr(dataset, "elastic_modulus", None),
+            ).generate_all()
+        except Exception as e:
+            logger.warning(
+                "Surface regeneration from '%s' failed: %s", stage, e,
+            )
+            return None
+        return surf_dir if surf_dir.is_dir() else None
 
     def _model_abbrev(self) -> str:
         """Active constitutive model's abbreviation (``JC`` / ``ZA``)."""
@@ -268,7 +415,7 @@ class OODSurfacesPage(BaseWizardPage):
                 legend.set_caption(f"NN solid · {abbrev} dashed")
 
     def _refresh(self) -> None:
-        """Locate the active model's surfaces dir and render all four tabs."""
+        """Locate the active surfaces dir (exported or stage cache) and render."""
         self._apply_model_labels()
         artefact_dir = self._resolve_artefact_dir()
         if artefact_dir is None:
@@ -276,37 +423,140 @@ class OODSurfacesPage(BaseWizardPage):
                 "No artefact directory in state — cannot locate surfaces/."
             )
             return
-        surf_dir = artefact_dir / "surfaces"
+        stage = self._selected_stage()
+        if stage is not None:
+            surf_dir = self._stage_surface_dir(stage)
+            if surf_dir is None:
+                self._info_label.setText(
+                    f"Could not regenerate surfaces from '{stage}' — "
+                    "see the log; falling back to the exported CSVs."
+                )
+                surf_dir = artefact_dir / "surfaces"
+        else:
+            surf_dir = artefact_dir / "surfaces"
         if not surf_dir.exists():
             self._info_label.setText(
                 f"Surfaces directory missing at {surf_dir} — re-run "
                 "training with surfaces enabled."
             )
             return
-        self._info_label.setText(self._info_text(surf_dir))
+        self._info_label.setText(self._info_text(surf_dir, stage))
 
         self._plot_sigma_vs_eps(surf_dir)
         self._plot_sigma_vs_edot(surf_dir)
         self._plot_residual_heatmap(surf_dir)
         self._plot_strain_hardening(surf_dir)
 
-    def _info_text(self, surf_dir: Path) -> str:
+    def _info_text(self, surf_dir: Path, stage: str | None = None) -> str:
         """Selection-aware breadcrumb for the info strip.
 
         Ensemble-row detection goes through
         :meth:`CalibrationState.is_ensemble_row_selected` so the
-        sentinel rule stays in one place.
+        sentinel rule stays in one place.  Appends the training-data
+        envelope so the reader can tell extrapolation disagreement
+        (grid regions no test reached — where NN and the analytic
+        model legitimately diverge) from in-envelope misfit.
         """
-        if not self.state.is_ensemble():
-            return f"Reading surfaces from: {surf_dir}"
-        if self.state.is_ensemble_row_selected():
-            return (
-                f"Ensemble (median seed) — reading surfaces from {surf_dir}.  "
-                "Cross-seed surface aggregation is a planned follow-up; "
-                "the median seed is the canonical representative for now."
-            )
-        sel = self.state.selected_model_id
-        return f"Per-seed view (seed {sel + 1:02d}) — surfaces from {surf_dir}"
+        source = (
+            f"Recomputed from checkpoint '{stage}' (session cache)"
+            if stage is not None else f"Reading surfaces from: {surf_dir}"
+        )
+        if self.state.is_ensemble():
+            if self.state.is_ensemble_row_selected():
+                source = (
+                    f"Ensemble (median seed) — reading surfaces from {surf_dir}.  "
+                    "Cross-seed surface aggregation is a planned follow-up; "
+                    "the median seed is the canonical representative for now."
+                )
+            else:
+                sel = self.state.selected_model_id
+                source = (
+                    f"Per-seed view (seed {sel + 1:02d}) — surfaces from {surf_dir}"
+                )
+        return source + self._envelope_text()
+
+    def _envelope_text(self) -> str:
+        """One-line data-envelope suffix for the info strip ('' if unknown)."""
+        ranges = self._data_envelope()
+        if ranges is None:
+            return ""
+        (eps_lo, eps_hi), (rate_lo, rate_hi), (ts_lo, ts_hi) = ranges
+        del eps_lo, ts_lo
+        return (
+            f"\nData envelope: ε ≤ {eps_hi:.3g}, rate {rate_lo:.0f}–"
+            f"{rate_hi:.0f} /s, T* ≤ {ts_hi:.3g}.  The σ slices are drawn "
+            "at the generator's reference T* — beyond the data's T* range "
+            "both models extrapolate, so large NN-vs-model gaps there are "
+            "extrapolation disagreement, not misfit.  Shaded plot regions "
+            "mark the extrapolated part of each axis."
+        )
+
+    def _data_envelope(
+        self,
+    ) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float]] | None:
+        """Dataset (ε, rate, T*) ranges, or ``None`` without a dataset."""
+        dataset = self.state.dataset
+        if dataset is None:
+            return None
+        try:
+            eps = tuple(float(v) for v in dataset.strain_range)
+            rate = tuple(abs(float(v)) for v in dataset.strain_rate_range)
+            ts = tuple(float(v) for v in dataset.T_star_range)
+        except (AttributeError, TypeError, ValueError):
+            return None
+        return (
+            (min(eps), max(eps)),
+            (min(rate), max(rate)),
+            (min(ts), max(ts)),
+        )
+
+    def _overlay_envelope(self, plot: Any, axis: str) -> None:
+        """Shade the extrapolated part of one axis on a rendered plot.
+
+        Parameters
+        ----------
+        plot : BasePlotWidget
+            The just-rendered plot.  Needs the matplotlib backend
+            (``get_axes``); the plotly fallback silently skips the
+            overlay — same degradation as the log-x switch.
+        axis : {"strain", "rate", "heatmap"}
+            Which envelope bound to draw: strain shades beyond the
+            data's ε max (x-axis), rate shades outside the data's
+            rate range (log x-axis), heatmap does both on the
+            residual grid (rate on x, strain on y).
+        """
+        ranges = self._data_envelope()
+        if ranges is None or not hasattr(plot, "get_axes"):
+            return
+        (_eps_lo, eps_hi), (rate_lo, rate_hi), _ts = ranges
+        try:
+            ax = plot.get_axes()
+            span_style = {"color": "gray", "alpha": 0.12, "zorder": 0}
+            line_style = {
+                "color": "gray", "linestyle": ":", "linewidth": 1.0,
+                "alpha": 0.8,
+            }
+            x_lo, x_hi = ax.get_xlim()
+            if axis == "strain" and x_hi > eps_hi:
+                ax.axvspan(eps_hi, x_hi, **span_style)
+                ax.axvline(eps_hi, **line_style)
+            elif axis in ("rate", "heatmap"):
+                if x_lo < rate_lo:
+                    ax.axvspan(x_lo, rate_lo, **span_style)
+                    ax.axvline(rate_lo, **line_style)
+                if x_hi > rate_hi:
+                    ax.axvspan(rate_hi, x_hi, **span_style)
+                    ax.axvline(rate_hi, **line_style)
+                if axis == "heatmap":
+                    y_lo, y_hi = ax.get_ylim()
+                    if y_hi > eps_hi:
+                        ax.axhspan(eps_hi, y_hi, **span_style)
+                        ax.axhline(eps_hi, **line_style)
+                    ax.set_ylim(y_lo, y_hi)
+            ax.set_xlim(x_lo, x_hi)
+            plot.refresh()
+        except Exception as e:
+            logger.debug("Envelope overlay skipped: %s", e)
 
     def _resolve_artefact_dir(self) -> Path | None:
         """Pick the right artefact directory for the active model.
@@ -403,6 +653,7 @@ class OODSurfacesPage(BaseWizardPage):
             plot.set_title(f"σ vs ε (NN solid, {self._model_abbrev()} dashed)")
             plot.enable_grid()
             plot.refresh()
+            self._overlay_envelope(plot, "strain")
 
             if legend is not None and rates:
                 legend.set_range(rates[0], rates[-1])
@@ -486,6 +737,7 @@ class OODSurfacesPage(BaseWizardPage):
                 except Exception:
                     pass
             plot.refresh()
+            self._overlay_envelope(plot, "rate")
 
             if legend is not None and strains:
                 legend.set_range(strains[0], strains[-1])
@@ -583,6 +835,7 @@ class OODSurfacesPage(BaseWizardPage):
             except Exception:
                 pass
             plot.refresh()
+            self._overlay_envelope(plot, "heatmap")
         except Exception as e:
             logger.warning("Failed to plot residual heatmap: %s", e)
 
@@ -655,6 +908,7 @@ class OODSurfacesPage(BaseWizardPage):
             plot.set_title(f"Strain Hardening Rate: NN vs {self._model_abbrev()}")
             plot.enable_grid()
             plot.refresh()
+            self._overlay_envelope(plot, "strain")
         except Exception as e:
             logger.warning("Failed to plot strain hardening rate: %s", e)
 

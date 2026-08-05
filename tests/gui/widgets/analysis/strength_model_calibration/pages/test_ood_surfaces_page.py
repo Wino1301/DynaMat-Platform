@@ -348,3 +348,81 @@ class TestClearDisplay:
         page._legends = {}
         page._residual_cbar = None
         page._clear_display()  # must not raise
+
+
+# ============================================================================
+# Checkpoint snapshot selector + data envelope
+# ============================================================================
+
+class TestSnapshotSelector:
+
+    def _seed_combo(self, page):
+        from PyQt6.QtWidgets import QComboBox
+        page._snapshot_combo = QComboBox()
+        page._snapshot_combo.addItem("Exported CSVs (as written)", None)
+        return page._snapshot_combo
+
+    def test_combo_offers_available_stages(self, page, fresh_state, tmp_path):
+        combo = self._seed_combo(page)
+        (tmp_path / "checkpoint_final.pt").write_bytes(b"x")
+        (tmp_path / "checkpoint_best_clean.pt").write_bytes(b"x")
+        fresh_state.output_dir = tmp_path
+        page._populate_snapshot_combo()
+        data = [combo.itemData(i) for i in range(combo.count())]
+        assert data == [None, "final", "best_clean"]
+
+    def test_default_selection_is_exported_csvs(self, page, fresh_state, tmp_path):
+        self._seed_combo(page)
+        (tmp_path / "checkpoint_final.pt").write_bytes(b"x")
+        fresh_state.output_dir = tmp_path
+        page._populate_snapshot_combo()
+        assert page._selected_stage() is None
+
+    def test_ensemble_hides_the_combo(self, page, fresh_state, tmp_path):
+        combo = self._seed_combo(page)
+        fresh_state.output_dir = tmp_path
+        fresh_state.ensemble_enabled = True
+        page._populate_snapshot_combo()
+        assert combo.isHidden()
+
+
+class TestDataEnvelope:
+
+    def _dataset(self):
+        return SimpleNamespace(
+            strain_range=(0.002, 0.41),
+            strain_rate_range=(218.0, 4743.0),
+            T_star_range=(0.0001, 0.0799),
+        )
+
+    def test_envelope_from_dataset_ranges(self, page, fresh_state):
+        fresh_state.dataset = self._dataset()
+        eps, rate, ts = page._data_envelope()
+        assert eps == (0.002, 0.41)
+        assert rate == (218.0, 4743.0)
+        assert ts == (0.0001, 0.0799)
+
+    def test_no_dataset_yields_none(self, page, fresh_state):
+        assert fresh_state.dataset is None
+        assert page._data_envelope() is None
+
+    def test_negative_rates_take_absolute_value(self, page, fresh_state):
+        # Compressive sign convention: windowed rates are negative.
+        fresh_state.dataset = SimpleNamespace(
+            strain_range=(0.0, 0.3),
+            strain_rate_range=(-4743.0, -218.0),
+            T_star_range=(0.0, 0.08),
+        )
+        _eps, rate, _ts = page._data_envelope()
+        assert rate == (218.0, 4743.0)
+
+    def test_info_text_carries_the_envelope(self, page, fresh_state, tmp_path):
+        fresh_state.dataset = self._dataset()
+        text = page._info_text(tmp_path / "surfaces")
+        assert "Data envelope" in text
+        assert "4743" in text
+
+    def test_info_text_names_the_recomputed_stage(self, page, fresh_state, tmp_path):
+        fresh_state.dataset = None
+        text = page._info_text(tmp_path / "surfaces", stage="best_clean")
+        assert "best_clean" in text
