@@ -79,6 +79,9 @@ Public API
 - :class:`HessianUncertainty`
 - :class:`UncertaintyResult`
 - :class:`SurfaceGenerator`
+- :data:`SNAPSHOT_STAGES` / :func:`available_snapshot_stages` /
+  :class:`SnapshotBundle` / :func:`rederive_snapshot` — checkpoint
+  snapshot re-derivation (see :mod:`.snapshot`)
 - :mod:`run_battery` (module — see its own ``Public API`` section)
 - :mod:`latch` (module — see its own ``Public API`` section)
 """
@@ -90,6 +93,12 @@ from .ensemble_assessor import (
     EnsembleTestMetrics,
 )
 from .model_assessor import AssessmentResult, ModelAssessor, TestMetrics
+from .snapshot import (
+    SNAPSHOT_STAGES,
+    SnapshotBundle,
+    available_snapshot_stages,
+    rederive_snapshot,
+)
 from .surfaces import SurfaceGenerator
 from .uncertainty import HessianUncertainty, UncertaintyResult
 
@@ -103,6 +112,10 @@ __all__ = [
     "HessianUncertainty",
     "UncertaintyResult",
     "SurfaceGenerator",
+    "SNAPSHOT_STAGES",
+    "SnapshotBundle",
+    "available_snapshot_stages",
+    "rederive_snapshot",
     "latch",
     "run_battery",
 ]

@@ -186,6 +186,10 @@ _LAZY = {
     "TestMetrics":                   ".assessment.model_assessor",
     "AssessmentResult":              ".assessment.model_assessor",
     "UncertaintyResult":             ".assessment.uncertainty",
+    "SNAPSHOT_STAGES":               ".assessment.snapshot",
+    "SnapshotBundle":                ".assessment.snapshot",
+    "available_snapshot_stages":     ".assessment.snapshot",
+    "rederive_snapshot":             ".assessment.snapshot",
 
     # --- Forward inputs (dataclasses, .forward.inputs) ---
     "MaterialProperties":            ".forward.inputs",

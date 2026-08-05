@@ -43,6 +43,10 @@ The Hessian SE diagnostic threads `TrainingConfig.sigmoid_corridor` through `com
 | `HessianUncertainty` | class | Gauss-Newton SE + covariance + correlation + `m` identifiability flag |
 | `UncertaintyResult` | TypedDict | Shape of `HessianUncertainty.compute()` return; same keys present in both success and failure paths |
 | `SurfaceGenerator` | class | Five constitutive-surface CSV writers (four grid-based + one trajectory-based) |
+| `SNAPSHOT_STAGES` | tuple | Stage tags a run may checkpoint, mirroring the SHACL `sh:in` list of `dyn:hasExportSnapshot` and `run_battery.CHECKPOINT_FILENAMES` — the three registries move together (pinned by a parity test) |
+| `available_snapshot_stages` | function | Stage tags whose `checkpoint_<stage>.pt` exists in a run folder (bare or run-prefixed names) |
+| `SnapshotBundle` | dataclass | Everything `rederive_snapshot` re-derives from one stage: network + head + `jc_params` + assessment + uncertainty, shaped to substitute one-for-one into the wizard state |
+| `rederive_snapshot` | function | Re-runs `ModelAssessor` + `HessianUncertainty` + `SurfaceGenerator` against a stage checkpoint, rewriting `assessment/` + `surfaces/` CSVs in place — the engine behind the Export page's snapshot selector and the retrofit path for runs (058/059) that shipped a `best_clean` surrogate beside final-epoch cards |
 | `run_battery` | module | Per-run diagnostic battery over a loaded network (see below) |
 | `latch` | module | `epoch_metrics.csv` reader: phase-boundary trajectory + checkpoint latch report (see below) |
 
