@@ -144,6 +144,9 @@ def _build_single_seed_activity_ttl(path, *, run_name, material_uri, with_calib_
         # Export snapshot — the stage the run's derived artefacts describe
         g.add((cfg, URIRef(DYN_NS + 'hasExportSnapshot'),
                Literal("best_clean", datatype=XSD.string)))
+        # Surface slice temperature the OOD CSVs were regenerated at
+        g.add((cfg, URIRef(DYN_NS + 'hasSurfaceTstarRef'),
+               Literal(0.04, datatype=XSD.double)))
         # Quality measurement criterion
         crit = BNode()
         g.add((cfg, URIRef(DYN_NS + 'hasMeasurementCriterion'), crit))
@@ -316,6 +319,17 @@ class TestSingleSeedHappyPath:
         assert state.calibration_config_form_data[
             f'{DYN_NS}hasExportSnapshot'
         ] == "best_clean"
+
+    def test_surface_tstar_ref_restored(self, single_seed_run_folder, fake_ontology_manager):
+        """dyn:hasSurfaceTstarRef round-trips into the config form data,
+        so the OOD page's T*_ref spin reopens on the temperature the
+        run's surface CSVs were actually sliced at."""
+        state = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager,
+        )
+        assert state.calibration_config_form_data[
+            f'{DYN_NS}hasSurfaceTstarRef'
+        ] == 0.04
 
     def test_quality_measurement_criteria(self, single_seed_run_folder, fake_ontology_manager):
         state = CalibrationState.from_run_folder(

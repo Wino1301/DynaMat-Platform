@@ -342,6 +342,16 @@ dyn:CalibrationConfigShape a sh:NodeShape ;
         sh:description "Stage the run's derived artefacts (card head, SE, assessment + surfaces) were re-derived from; absent = as-trained final epoch" ;
     ] ;
 
+    sh:property [
+        sh:path dyn:hasSurfaceTstarRef ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0.0 ;
+        sh:maxInclusive 1.0 ;
+        sh:name "Surface T* Reference" ;
+        sh:description "Homologous temperature the OOD surface CSVs are sliced at; absent = the generator's 0.15 default (pre-2026-08 exports)" ;
+    ] ;
+
     # ── Specimen Batch Filter (optional, repeatable) ──
     # No sh:maxCount: the filter is the whole set of triples.  Absent
     # means the discovery query was unrestricted.

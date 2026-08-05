@@ -349,6 +349,22 @@ class TestWriteCalibrationConfig:
         vals = list(g.objects(config_bnode, DYN.hasExportSnapshot))
         assert [str(v) for v in vals] == ["best_clean"]
 
+    def test_emits_surface_tstar_ref(self, writer):
+        """dyn:hasSurfaceTstarRef round-trips through the generic
+        _CFG_PROPERTY_TYPES loop — the OOD page pins the T* the
+        surface CSVs are sliced at, so a reloaded run reopens on it
+        and the export records which temperature its surfaces mean."""
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        cfg = {f"{DYN}hasSurfaceTstarRef": 0.04}
+        writer._write_calibration_config(g, activity, cfg)
+
+        config_bnode = list(g.objects(activity, DYN.hasCalibrationConfig))[0]
+        vals = list(g.objects(config_bnode, DYN.hasSurfaceTstarRef))
+        assert [float(v) for v in vals] == [0.04]
+
     def test_empty_config_still_emits_bnode(self, writer):
         g = Graph()
         writer._ns.setup_graph_namespaces(g)

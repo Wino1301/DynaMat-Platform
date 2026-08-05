@@ -224,6 +224,11 @@ class CalibrationTTLWriter:
         # hasForwardCheckpoint: that one names the tabulated
         # surrogate's network, this one names the card's.
         "https://dynamat.utep.edu/ontology#hasExportSnapshot": XSD.string,
+        # Constant T* the OOD surface CSVs are sliced at — pinned by
+        # the OOD page's T*_ref control, consumed by the snapshot
+        # rebuild's surface regeneration.  Absent → the generator's
+        # dataset-blind 0.15 default (pre-2026-08 exports).
+        "https://dynamat.utep.edu/ontology#hasSurfaceTstarRef": XSD.double,
         # Data-window knobs — set by the DQV Setup page's auto-built
         # CalibrationConfig form, consumed by
         # :meth:`CalibrationExperimentLoader.load` to gate

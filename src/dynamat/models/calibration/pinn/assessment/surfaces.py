@@ -159,8 +159,12 @@ class SurfaceGenerator:
         logger.info(f"Elastic modulus for surfaces: {self.E_mpa} MPa")
         self.generate_sigma_vs_eps(eps_range, edot_range, Tstar_ref=Tstar_ref)
         self.generate_sigma_vs_edot(eps_range, edot_range, Tstar_ref=Tstar_ref)
-        self.generate_residual_surface(eps_range, edot_range)
-        self.generate_sensitivity(eps_range, edot_range, Tstar_range)
+        self.generate_residual_surface(
+            eps_range, edot_range, Tstar_ref=Tstar_ref,
+        )
+        self.generate_sensitivity(
+            eps_range, edot_range, Tstar_range, Tstar_ref=Tstar_ref,
+        )
 
     @torch.no_grad()
     def generate_sigma_vs_eps(
@@ -251,15 +255,19 @@ class SurfaceGenerator:
         edot_range: tuple[float, float],
         n_eps: int = 50,
         n_edot: int = 50,
+        Tstar_ref: float | None = None,
     ) -> None:
-        """Write ``residual_surface.csv`` — 2D grid of ``σ̂_NN − σ_JC`` at T*=0.
+        """Write ``residual_surface.csv`` — 2D grid of ``σ̂_NN − σ_JC``.
 
         Diagnostic for where the NN and JC surfaces disagree —
         regions of large residual signal either NN over/underfit or
-        JC model-form limitations.  T* is fixed at 0 (cold regime)
-        rather than swept; both surfaces are elastic-capped before
-        the residual is taken so the diagnostic reflects post-yield
-        behaviour only.
+        JC model-form limitations.  T* is held constant at
+        ``Tstar_ref`` across the grid (``None`` keeps the historical
+        T*=0 cold slice), so a caller that slices the σ tabs at the
+        data's reference temperature gets a residual map at the same
+        condition rather than a silently different one.  Both
+        surfaces are elastic-capped before the residual is taken so
+        the diagnostic reflects post-yield behaviour only.
         """
         eps_np = np.linspace(eps_range[0] + _EPS_LOWER_FLOOR, eps_range[1], n_eps)
         edots = np.logspace(np.log10(max(edot_range[0], 1.0)), np.log10(edot_range[1]), n_edot)
@@ -268,7 +276,10 @@ class SurfaceGenerator:
         eps_grid, edot_grid = np.meshgrid(eps_np, edots, indexing="ij")
         eps_flat = torch.tensor(eps_grid.ravel(), dtype=torch.float32, device=self.device)
         edot_flat = torch.tensor(edot_grid.ravel(), dtype=torch.float32, device=self.device)
-        Ts_flat = torch.zeros_like(eps_flat)
+        Ts_flat = (
+            torch.zeros_like(eps_flat) if Tstar_ref is None
+            else torch.full_like(eps_flat, float(Tstar_ref))
+        )
 
         sigma_nn_flat = self.network(eps_flat, edot_flat, Ts_flat).cpu().numpy()
         sigma_model_flat = self.parameter_layer(eps_flat, edot_flat, Ts_flat).cpu().numpy()
@@ -299,6 +310,7 @@ class SurfaceGenerator:
         edot_range: tuple[float, float],
         Tstar_range: tuple[float, float],
         n_pts: int = 100,
+        Tstar_ref: float | None = None,
     ) -> None:
         """Write ``sensitivity.csv`` — ∂σ/∂ε, ∂σ/∂ε̇, ∂σ/∂T* along the strain axis.
 
@@ -317,14 +329,22 @@ class SurfaceGenerator:
         ----------
         eps_range, edot_range, Tstar_range : tuple[float, float]
             Bounding box; ε varies along the output axis, ε̇ held at
-            the geometric mean of its range, T* held at the
-            arithmetic mean.
+            the geometric mean of its range, T* held at ``Tstar_ref``
+            when given, else the arithmetic mean of ``Tstar_range``.
         n_pts : int, default 100
             Number of strain samples along the output axis.
+        Tstar_ref : float or None, default None
+            Constant T* for the sweep — the same reference the σ
+            slices are drawn at, so all four CSVs describe one
+            temperature.  ``None`` keeps the historical range
+            midpoint.
         """
         eps_np = np.linspace(eps_range[0] + _EPS_LOWER_FLOOR, eps_range[1], n_pts)
         edot_mid = np.sqrt(edot_range[0] * edot_range[1]) if edot_range[0] > 0 else edot_range[1] / 2
-        Tstar_mid = (Tstar_range[0] + Tstar_range[1]) / 2
+        Tstar_mid = (
+            float(Tstar_ref) if Tstar_ref is not None
+            else (Tstar_range[0] + Tstar_range[1]) / 2
+        )
 
         # NN sensitivities — single forward + single backward pass for the
         # full grid.  grad(σ.sum(), [eps, edot, Tstar]) yields per-point

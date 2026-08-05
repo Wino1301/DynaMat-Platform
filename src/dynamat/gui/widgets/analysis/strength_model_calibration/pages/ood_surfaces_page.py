@@ -86,12 +86,13 @@ import numpy as np
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QSplitter,
-    QTabWidget, QVBoxLayout, QWidget,
+    QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton,
+    QSplitter, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import ColormapLegend, TraceSpec
+from ..constants import DYN_NS
 from ..widgets.model_browser_widget import ModelBrowserWidget
 
 logger = logging.getLogger(__name__)
@@ -169,6 +170,11 @@ class OODSurfacesPage(BaseWizardPage):
         # their T*_ref baked in at write time).
         self._tstar_spin: QDoubleSpinBox | None = None
         self._tstar_user_set: bool = False
+        # Compute gate for the regeneration path (wizard idiom: spin /
+        # combo changes are cheap previews of intent, the button pays
+        # the torch forward passes).  Cached (stage, T*_ref) pairs
+        # still render instantly without pressing it.
+        self._recompute_btn: QPushButton | None = None
 
     # ------------------------------------------------------------------
     # Layout
@@ -222,9 +228,9 @@ class OODSurfacesPage(BaseWizardPage):
         self._tstar_spin.setSingleStep(0.005)
         self._tstar_spin.setDecimals(3)
         self._tstar_spin.setToolTip(
-            "Constant homologous temperature the σ-vs-ε, σ-vs-ε̇ and "
-            "dσ/dε tabs are sliced at (the residual heatmap stays at "
-            "T*=0).  Defaults to the training data's mid-envelope; the "
+            "Constant homologous temperature all four tabs are sliced "
+            "at on Recompute (σ-vs-ε, σ-vs-ε̇, dσ/dε, and the residual "
+            "heatmap).  Defaults to the training data's mid-envelope; the "
             "adiabatic data tops out near its max, so values beyond "
             "that compare pure extrapolations of both models.  Applies "
             "to the 'Recompute from:' snapshot rows — the exported "
@@ -234,6 +240,21 @@ class OODSurfacesPage(BaseWizardPage):
         self._tstar_spin.valueChanged.connect(self._on_tstar_changed)
         tstar_row.addWidget(self._tstar_spin, stretch=1)
         lp.addLayout(tstar_row)
+
+        self._recompute_btn = QPushButton("Recompute Surfaces")
+        self._recompute_btn.setProperty("viewModeExempt", True)
+        self._recompute_btn.setEnabled(False)
+        self._recompute_btn.setToolTip(
+            "Regenerate the four surface CSVs from the selected "
+            "checkpoint at the chosen T*_ref, over the training data's "
+            "(ε, rate) envelope (seconds; cached per stage + T*_ref "
+            "for this session).  Pins dyn:hasSurfaceTstarRef on the "
+            "run's calibration config so the Export page's snapshot "
+            "rebuild writes the run's own surface CSVs at the same "
+            "reference, and a reloaded run reopens with it."
+        )
+        self._recompute_btn.clicked.connect(self._on_recompute_clicked)
+        lp.addWidget(self._recompute_btn)
 
         self._info_label = QLabel("Artefacts not located yet.")
         self._info_label.setStyleSheet(
@@ -368,18 +389,37 @@ class OODSurfacesPage(BaseWizardPage):
         combo.blockSignals(False)
 
     def _on_snapshot_changed(self, _index: int = 0) -> None:
-        """Regenerate (or reuse cached) surfaces for the picked stage."""
-        # T*_ref only drives the recompute paths — the as-written CSVs
-        # carry their reference baked in.
+        """Render the picked source; expensive regeneration is button-gated."""
+        # T*_ref + Recompute only drive the recompute paths — the
+        # as-written CSVs carry their reference baked in.
+        recompute = self._selected_stage() is not None
         if self._tstar_spin is not None:
-            self._tstar_spin.setEnabled(self._selected_stage() is not None)
+            self._tstar_spin.setEnabled(recompute)
+        if self._recompute_btn is not None:
+            self._recompute_btn.setEnabled(recompute)
         self._refresh()
 
     def _on_tstar_changed(self, _value: float = 0.0) -> None:
-        """Re-slice the recomputed surfaces at the new reference T*."""
+        """Re-render at the new reference; cached slices show instantly,
+        anything else waits for Recompute (the spin fires per step —
+        auto-generating here would pay a torch sweep per tick)."""
         self._tstar_user_set = True
         if self._selected_stage() is not None:
             self._refresh()
+
+    def _on_recompute_clicked(self) -> None:
+        """Pay the regeneration for the current (stage, T*_ref) + pin it."""
+        if self._selected_stage() is None:
+            return
+        self._refresh(generate=True)
+        # Pin the reference on the run's calibration config so the
+        # Export page's rebuild slices the run's own surface CSVs at
+        # the same value and dyn:hasSurfaceTstarRef round-trips.
+        if self.state.calibration_config_form_data is None:
+            self.state.calibration_config_form_data = {}
+        self.state.calibration_config_form_data[
+            f"{DYN_NS}hasSurfaceTstarRef"
+        ] = self._tstar_ref()
 
     def _default_tstar_ref(self) -> float:
         """Data mid-envelope T*, or the generator's 0.15 without a dataset."""
@@ -390,12 +430,25 @@ class OODSurfacesPage(BaseWizardPage):
         return round(ts_hi / 2.0, 3)
 
     def _sync_tstar_default(self) -> None:
-        """Seed the T*_ref spin from the dataset once, without clobbering
-        a user-chosen value on later page visits."""
+        """Seed the T*_ref spin once, without clobbering a user choice.
+
+        Priority: the run's pinned ``dyn:hasSurfaceTstarRef`` (present
+        on reloaded runs whose surfaces were recomputed/rebuilt), then
+        the dataset's mid-envelope, then the generator's 0.15.
+        """
         if self._tstar_spin is None or self._tstar_user_set:
             return
+        pinned = (self.state.calibration_config_form_data or {}).get(
+            f"{DYN_NS}hasSurfaceTstarRef"
+        )
+        try:
+            value = float(pinned) if pinned is not None else None
+        except (TypeError, ValueError):
+            value = None
+        if value is None:
+            value = self._default_tstar_ref()
         self._tstar_spin.blockSignals(True)
-        self._tstar_spin.setValue(self._default_tstar_ref())
+        self._tstar_spin.setValue(value)
         self._tstar_spin.blockSignals(False)
         self._tstar_user_set = False
 
@@ -406,18 +459,30 @@ class OODSurfacesPage(BaseWizardPage):
         return float(self._tstar_spin.value())
 
     def _selected_stage(self) -> str | None:
-        """Stage tag behind the combo, or ``None`` for the exported CSVs."""
-        if self._snapshot_combo is None or not self._snapshot_combo.isVisible():
+        """Stage tag behind the combo, or ``None`` for the exported CSVs.
+
+        Checks ``isHidden()`` (the explicit-hide flag) rather than
+        ``isVisible()`` — the latter is the composite "actually
+        painted" state, False for any descendant of an unshown parent
+        (page construction, tests), which would silently disable the
+        recompute path.  Same distinction the view-mode snapshot in
+        :class:`BaseWizardPage` relies on.
+        """
+        if self._snapshot_combo is None or self._snapshot_combo.isHidden():
             return None
         return self._snapshot_combo.currentData()
 
-    def _stage_surface_dir(self, stage: str) -> Path | None:
-        """Locate or build the cached ``surfaces/`` dir for ``stage``.
+    def _stage_surface_dir(
+        self, stage: str, generate: bool = False,
+    ) -> Path | None:
+        """Locate (or, with ``generate``, build) the cached surfaces dir.
 
         Surfaces land in a session-local temp tree (never inside the
         run folder — the export copies that tree wholesale, and a
         preview cache must not ship).  One subdir per (stage, T*_ref);
-        the four CSVs are regenerated only when absent.
+        without ``generate`` a cache miss returns ``None`` so combo /
+        spin changes stay cheap — the Recompute button pays the torch
+        sweep.
         """
         if self._surface_cache_root is None:
             self._surface_cache_root = Path(
@@ -428,6 +493,8 @@ class OODSurfacesPage(BaseWizardPage):
         surf_dir = stage_root / "surfaces"
         if surf_dir.is_dir() and any(surf_dir.glob("*.csv")):
             return surf_dir
+        if not generate:
+            return None
         try:
             from dynamat.models.calibration.pinn.assessment.run_battery import (
                 resolve_run_file,
@@ -505,8 +572,13 @@ class OODSurfacesPage(BaseWizardPage):
             if legend is not None:
                 legend.set_caption(f"NN solid · {abbrev} dashed")
 
-    def _refresh(self) -> None:
-        """Locate the active surfaces dir (exported or stage cache) and render."""
+    def _refresh(self, generate: bool = False) -> None:
+        """Locate the active surfaces dir (exported or stage cache) and render.
+
+        ``generate`` is set only by the Recompute button — a cache
+        miss on the plain path leaves the current plots standing and
+        prompts for the button instead of silently paying the sweep.
+        """
         self._apply_model_labels()
         artefact_dir = self._resolve_artefact_dir()
         if artefact_dir is None:
@@ -516,8 +588,15 @@ class OODSurfacesPage(BaseWizardPage):
             return
         stage = self._selected_stage()
         if stage is not None:
-            surf_dir = self._stage_surface_dir(stage)
+            surf_dir = self._stage_surface_dir(stage, generate=generate)
             if surf_dir is None:
+                if not generate:
+                    self._info_label.setText(
+                        f"'{stage}' at T*_ref {self._tstar_ref():.3f} is "
+                        "not cached yet — press Recompute Surfaces to "
+                        "generate it." + self._envelope_text()
+                    )
+                    return
                 self._info_label.setText(
                     f"Could not regenerate surfaces from '{stage}' — "
                     "see the log; falling back to the exported CSVs."

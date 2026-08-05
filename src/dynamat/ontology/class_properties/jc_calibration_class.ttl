@@ -292,6 +292,12 @@ dyn:hasForwardCheckpoint rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Forward Checkpoint"@en ;
     rdfs:comment "Short tag of the training checkpoint the forward-solver sweep (Page 10) evaluated, and therefore the snapshot behind the MAT_224 export: 'best_data', 'final', 'best_phys', 'best_clean', 'phase1_end', 'phase2_mid', or 'phase3_start'.  Default 'best_data' (the pre-selector behaviour).  Recorded because the choice is a per-run judgment: a best-data snapshot can latch mid-curriculum before the physics losses are ramped (run JCPINN_SS316_014), leaving 'final' as the deliverable-quality surface.  GUI annotations are intentionally omitted, same as dyn:hasForwardEvalPoints — the control is owned by Page 10's bespoke QComboBox, and the writer's _CFG_PROPERTY_TYPES registry emits the triple on the CalibrationConfig BNode at export time."@en .
 
+dyn:hasSurfaceTstarRef rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:CalibrationConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Surface T* Reference"@en ;
+    rdfs:comment "Constant homologous temperature the run's OOD surface CSVs (sigma_vs_eps / sigma_vs_edot / sensitivity) are sliced at.  Absent means the SurfaceGenerator's dataset-blind default (midpoint of its (0, 0.3) fallback box = 0.15) — every run exported before 2026-08-05, a temperature roughly twice the adiabatic SS316 data's T* max where NN and the analytic model are both pure extrapolation and disagree by hundreds of MPa (run 060: 235 MPa rms at 0.15 vs 6 MPa at any data-covered T*).  Pinned by the OOD Surfaces page's T*_ref control at Recompute time and consumed by the Export page's snapshot rebuild, which regenerates the on-disk surface CSVs at this reference over the data envelope so the exported artefacts all describe one (network, temperature) pair.  The residual_surface CSV and the sensitivity sweep are sliced at the same reference on regeneration (historically T*=0 and the range midpoint respectively — pre-control artefacts keep those).  GUI annotations are intentionally omitted, same as dyn:hasExportSnapshot — the control is owned by Page 9's bespoke QDoubleSpinBox, and the writer's _CFG_PROPERTY_TYPES registry emits the triple on the CalibrationConfig BNode at export time."@en .
+
 dyn:hasExportSnapshot rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:CalibrationConfig ;
     rdfs:range xsd:string ;

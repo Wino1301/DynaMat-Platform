@@ -893,6 +893,11 @@ def _build_json_data(
         "export_snapshot": (state.calibration_config_form_data or {}).get(
             DYN_NAMESPACE_URI + "hasExportSnapshot"
         ),
+        # T* the surface CSVs are sliced at; None = the generator's
+        # 0.15 default.  TTL twin: dyn:hasSurfaceTstarRef.
+        "surface_tstar_ref": (state.calibration_config_form_data or {}).get(
+            DYN_NAMESPACE_URI + "hasSurfaceTstarRef"
+        ),
         "assessment_summary": summary,
         "n_tests": len(tests_payload),
         "n_points": sum(t.get("n_points", 0) for t in tests_payload),

@@ -485,3 +485,91 @@ class TestTstarRefControl:
         page._tstar_spin.setValue(0.04)
         text = page._info_text(tmp_path / "surfaces", stage="best_clean")
         assert "0.040" in text
+
+
+class TestRecomputeGating:
+    """Spin/combo changes are cheap; the button pays the torch sweep."""
+
+    def _seed(self, page):
+        # Parented to the page: parentless widgets carry Qt's
+        # top-level hidden flag, which _selected_stage reads as "no
+        # combo" — production widgets are parented via layouts.
+        from PyQt6.QtWidgets import QComboBox, QDoubleSpinBox, QPushButton
+        page._snapshot_combo = QComboBox(page)
+        page._snapshot_combo.addItem("Exported CSVs (as written)", None)
+        page._snapshot_combo.addItem("Recompute from: best_clean", "best_clean")
+        page._tstar_spin = QDoubleSpinBox(page)
+        page._tstar_spin.setRange(0.0, 1.0)
+        page._tstar_spin.setDecimals(3)
+        page._recompute_btn = QPushButton(page)
+        page._recompute_btn.setEnabled(False)
+        page._info_label = QLabel("x")
+        return page
+
+    def test_controls_disabled_on_exported_row(self, page, fresh_state):
+        self._seed(page)
+        page._snapshot_combo.setCurrentIndex(0)
+        page._on_snapshot_changed()
+        assert page._tstar_spin.isEnabled() is False
+        assert page._recompute_btn.isEnabled() is False
+
+    def test_controls_enabled_on_recompute_row(self, page, fresh_state):
+        self._seed(page)
+        page._snapshot_combo.setCurrentIndex(1)
+        page._on_snapshot_changed()
+        assert page._tstar_spin.isEnabled() is True
+        assert page._recompute_btn.isEnabled() is True
+
+    def test_cache_miss_without_generate_returns_none(
+        self, page, fresh_state, tmp_path,
+    ):
+        self._seed(page)
+        fresh_state.output_dir = tmp_path
+        assert page._stage_surface_dir("best_clean") is None
+
+    def test_uncached_selection_prompts_for_the_button(
+        self, page, fresh_state, tmp_path,
+    ):
+        self._seed(page)
+        (tmp_path / "surfaces").mkdir()
+        fresh_state.output_dir = tmp_path
+        fresh_state.training_result = SimpleNamespace()
+        page._snapshot_combo.setCurrentIndex(1)
+        page._refresh()
+        assert "Recompute Surfaces" in page._info_label.text()
+
+    def test_recompute_click_pins_the_tstar_ref(
+        self, page, fresh_state, tmp_path, monkeypatch,
+    ):
+        self._seed(page)
+        fresh_state.output_dir = tmp_path
+        page._snapshot_combo.setCurrentIndex(1)
+        page._tstar_spin.setValue(0.04)
+        monkeypatch.setattr(page, "_refresh", lambda generate=False: None)
+        page._on_recompute_clicked()
+        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+            DYN_NS,
+        )
+        assert fresh_state.calibration_config_form_data[
+            f"{DYN_NS}hasSurfaceTstarRef"
+        ] == 0.04
+
+    def test_sync_prefers_the_pinned_run_value(self, page, fresh_state):
+        from PyQt6.QtWidgets import QDoubleSpinBox
+        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+            DYN_NS,
+        )
+        page._tstar_spin = QDoubleSpinBox()
+        page._tstar_spin.setRange(0.0, 1.0)
+        page._tstar_spin.setDecimals(3)
+        fresh_state.dataset = SimpleNamespace(
+            strain_range=(0.002, 0.41),
+            strain_rate_range=(218.0, 4743.0),
+            T_star_range=(0.0001, 0.0799),
+        )
+        fresh_state.calibration_config_form_data = {
+            f"{DYN_NS}hasSurfaceTstarRef": 0.062,
+        }
+        page._sync_tstar_default()
+        # Pinned run value wins over the 0.040 mid-envelope.
+        assert page._tstar_spin.value() == pytest.approx(0.062)

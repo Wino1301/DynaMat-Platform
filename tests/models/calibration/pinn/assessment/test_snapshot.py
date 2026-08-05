@@ -93,6 +93,13 @@ def _make_dataset() -> CalibrationDataset:
         density=2700.0, specific_heat=896.0,
         melting_point=933.0, T_room=293.0,
         jc_bounds=bounds, edot_ref=2000.0,
+        # Explicit envelope (the loader computes these from the pooled
+        # windowed data; the dataclass defaults are the (0, 1) box) —
+        # the tstar_ref re-slice test asserts the surface grids stop
+        # at this eps max rather than the generator's 0.5 default.
+        strain_range=(0.0, 0.3),
+        strain_rate_range=(500.0, 3000.0),
+        T_star_range=(0.0, 0.075),
     )
 
 
@@ -243,6 +250,55 @@ class TestRederive:
             early.jc_params[k] != pytest.approx(final.jc_params[k], rel=1e-6)
             for k in ("A", "B", "n", "C")
         )
+
+    def test_tstar_ref_reslices_the_surface_csvs(self, tmp_path, mini_run):
+        """With tstar_ref, the sigma CSVs are sliced at that constant T*
+        over the data envelope — a hotter reference must soften every
+        stress, and the strain grid must stop at the data's eps max
+        instead of the generator's 0.5 box."""
+        import csv as csv_mod
+        import shutil
+
+        run_dir, dataset, config = mini_run
+
+        def _surface_stats(ref):
+            probe = tmp_path / f"ref_{ref if ref is not None else 'default'}"
+            probe.mkdir()
+            shutil.copy2(
+                run_dir / "checkpoint_final.pt",
+                probe / "checkpoint_final.pt",
+            )
+            rederive_snapshot(
+                probe, "final", dataset, config=config, tstar_ref=ref,
+            )
+            with open(probe / "surfaces" / "sigma_vs_eps.csv", newline="") as f:
+                rows = list(csv_mod.DictReader(f))
+            # The analytic model's columns: their (1 - T*^m) factor is
+            # exact, so a hotter slice must soften them.  The 40-epoch
+            # fixture NN's temperature branch is arbitrary and is
+            # deliberately not asserted on.
+            jc_cols = [c for c in rows[0] if c.startswith("sigma_jc_")]
+            total = sum(float(r[c]) for r in rows for c in jc_cols)
+            eps_max = max(float(r["strain"]) for r in rows)
+            # The residual grid must be sliced at the same reference —
+            # it was historically hardcoded to T*=0, silently showing a
+            # different temperature than the σ tabs.
+            with open(
+                probe / "surfaces" / "residual_surface.csv", newline="",
+            ) as f:
+                res_jc = sum(
+                    float(r["sigma_jc"]) for r in csv_mod.DictReader(f)
+                )
+            return total, eps_max, res_jc
+
+        cold_total, cold_eps_max, cold_res_jc = _surface_stats(0.0)
+        hot_total, hot_eps_max, hot_res_jc = _surface_stats(0.2)
+        assert hot_total < cold_total
+        assert hot_res_jc < cold_res_jc
+        # Envelope-ranged: the fixture data tops out at eps 0.3, far
+        # below the generator's dataset-blind 0.5 box.
+        assert cold_eps_max == pytest.approx(0.3, rel=1e-6)
+        assert hot_eps_max == pytest.approx(0.3, rel=1e-6)
 
     def test_unknown_stage_raises(self, mini_run):
         run_dir, dataset, config = mini_run

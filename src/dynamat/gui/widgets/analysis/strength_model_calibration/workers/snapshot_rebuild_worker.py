@@ -77,6 +77,10 @@ class SnapshotRebuildWorker(QThread):
         ``dataset.model``.
     ctx : ModelContext or None
         Scalar context for the stress backend of a reloaded run.
+    tstar_ref : float or None
+        Constant T* the regenerated surface CSVs are sliced at
+        (``dyn:hasSurfaceTstarRef``); ``None`` keeps the generator's
+        defaults.
     device : str, default "cpu"
         Torch device.  CPU is deliberate even when CUDA exists — the
         rebuild is a one-shot assessor pass, not a training loop, and
@@ -104,6 +108,7 @@ class SnapshotRebuildWorker(QThread):
         model: Any = None,
         ctx: Any = None,
         device: str = "cpu",
+        tstar_ref: float | None = None,
         parent: Any = None,
     ) -> None:
         super().__init__(parent)
@@ -114,6 +119,7 @@ class SnapshotRebuildWorker(QThread):
         self._model = model
         self._ctx = ctx
         self._device = device
+        self._tstar_ref = tstar_ref
 
     def run(self) -> None:  # noqa: D102 - QThread contract
         try:
@@ -129,6 +135,7 @@ class SnapshotRebuildWorker(QThread):
                 device=self._device,
                 model=self._model,
                 ctx=self._ctx,
+                tstar_ref=self._tstar_ref,
             )
         except Exception:
             tb = traceback.format_exc()

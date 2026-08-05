@@ -100,6 +100,10 @@ _CFG_PROPERTY_TYPES: dict[str, type] = {
     # Export page's snapshot selector.  Absent on runs exported
     # as-trained (final-epoch artefacts).
     f"{_DYN}hasExportSnapshot": str,
+    # Constant T* the OOD surface CSVs are sliced at; pinned by the
+    # OOD page's T*_ref control, restored there on Load.  Absent on
+    # runs exported before the control (generator default 0.15).
+    f"{_DYN}hasSurfaceTstarRef": float,
     # Data-window thresholds — added writer-side in commit a8b6416;
     # mirroring here so Fork / Continue Training restore them on the
     # DQV Setup page's auto-built CalibrationConfig form.  Writer uses

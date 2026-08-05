@@ -155,6 +155,7 @@ def rederive_snapshot(
     model: "ConstitutiveModel | None" = None,
     ctx: "ModelContext | None" = None,
     write_surfaces: bool = True,
+    tstar_ref: float | None = None,
 ) -> SnapshotBundle:
     """Re-derive head + uncertainty + assessment + surfaces from a stage.
 
@@ -189,6 +190,14 @@ def rederive_snapshot(
         Regenerate the four OOD surface CSVs.  The OOD page's
         preview path disables this and generates into its own cache
         directory instead.
+    tstar_ref : float or None, default None
+        Constant homologous temperature the σ-vs-ε / σ-vs-ε̇ /
+        sensitivity CSVs are sliced at.  When given, the surfaces are
+        generated over the dataset's own (ε, rate) envelope at this
+        reference — the ``dyn:hasSurfaceTstarRef`` the export
+        records.  ``None`` keeps :meth:`SurfaceGenerator.generate_all`
+        defaults (dataset-blind box, T*_ref 0.15) for backward
+        compatibility with pre-control artefacts.
 
     Returns
     -------
@@ -275,10 +284,31 @@ def rederive_snapshot(
     )
 
     if write_surfaces:
-        SurfaceGenerator(
+        generator = SurfaceGenerator(
             network, parameter_layer, run_dir, device,
             elastic_modulus=E_mpa,
-        ).generate_all()
+        )
+        if tstar_ref is None:
+            generator.generate_all()
+        else:
+            # Slice at the recorded T*_ref over the data envelope —
+            # the generator's own defaults are dataset-blind (ε to
+            # 0.5, rates 500-5000, T* box (0, 0.3) → ref 0.15).
+            try:
+                eps_lo, eps_hi = (
+                    float(min(dataset.strain_range)),
+                    float(max(dataset.strain_range)),
+                )
+                rates = [abs(float(v)) for v in dataset.strain_rate_range]
+                ts_hi = float(max(dataset.T_star_range))
+                generator.generate_all(
+                    eps_range=(eps_lo, eps_hi),
+                    edot_range=(min(rates), max(rates)),
+                    Tstar_range=(0.0, max(ts_hi, tstar_ref)),
+                    Tstar_ref=tstar_ref,
+                )
+            except (AttributeError, TypeError, ValueError):
+                generator.generate_all(Tstar_ref=tstar_ref)
 
     logger.info(
         "Re-derived %s snapshot (epoch %d) for %s: %s",
