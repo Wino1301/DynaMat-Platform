@@ -16,6 +16,10 @@ Validates that:
   injection-safe boundary the platform funnels user values through.
 - The opt-in cache (``use_cache=True``) stores by ``hash(query + bindings)``
   and is cleared by ``clear_cache()``.
+- The always-on compiled-query cache compiles each distinct query text
+  once, is shared by SELECT and ASK, survives ``clear_cache()``, stays
+  bounded, and — the precondition for memoising at all — keeps
+  answering different ``initBindings`` differently.
 - ASK queries return the boolean answer.
 - Malformed SPARQL raises after logging.
 - ``count_triples`` and ``get_cache_stats`` report accurate counters.
@@ -28,6 +32,7 @@ from rdflib import Graph, Literal, URIRef, BNode
 from rdflib.namespace import RDF, XSD
 
 from dynamat.ontology.core import NamespaceManager
+from dynamat.ontology.query import sparql_executor as sparql_executor_module
 from dynamat.ontology.query.sparql_executor import SPARQLExecutor
 
 
@@ -406,7 +411,13 @@ class TestGetCacheStats:
 
     def test_empty_cache_zero_counters(self, executor):
         stats = executor.get_cache_stats()
-        assert stats == {"cached_queries": 0, "cache_size_bytes": 0}
+        assert stats == {
+            "cached_queries": 0,
+            "cache_size_bytes": 0,
+            "prepared_queries": 0,
+            "prepared_hits": 0,
+            "prepared_misses": 0,
+        }
 
     def test_after_cached_query(self, executor):
         executor.execute_query(
@@ -428,4 +439,143 @@ class TestGetCacheStats:
 
     def test_stats_keys_exact(self, executor):
         stats = executor.get_cache_stats()
-        assert set(stats) == {"cached_queries", "cache_size_bytes"}
+        assert set(stats) == {
+            "cached_queries",
+            "cache_size_bytes",
+            "prepared_queries",
+            "prepared_hits",
+            "prepared_misses",
+        }
+
+
+# ============================================================================
+# prepared-query cache
+# ============================================================================
+
+class TestPreparedQueryCache:
+    """The always-on compiled-query memo behind :meth:`SPARQLExecutor._prepare`.
+
+    Distinct from the opt-in *result* cache exercised above: this one
+    holds text→algebra translations, is never disabled, and must not
+    change any caller-visible result.
+    """
+
+    QUERY = "SELECT ?s WHERE { ?s a dyn:Specimen }"
+
+    def test_repeated_query_compiles_once(self, executor):
+        for _ in range(4):
+            executor.execute_query(self.QUERY)
+        stats = executor.get_cache_stats()
+        assert stats["prepared_misses"] == 1
+        assert stats["prepared_hits"] == 3
+        assert stats["prepared_queries"] == 1
+
+    def test_distinct_queries_compile_separately(self, executor):
+        executor.execute_query(self.QUERY)
+        executor.execute_query("SELECT ?len WHERE { ?s dyn:hasOriginalLength ?len }")
+        assert executor.get_cache_stats()["prepared_queries"] == 2
+
+    def test_ask_queries_share_the_cache(self, executor):
+        executor.execute_ask_query("ASK { ?s a dyn:Specimen }")
+        executor.execute_ask_query("ASK { ?s a dyn:Specimen }")
+        stats = executor.get_cache_stats()
+        assert stats["prepared_misses"] == 1
+        assert stats["prepared_hits"] == 1
+
+    def test_reuse_across_different_bindings_is_correct(self, executor):
+        """A reused compiled query must not bake in the first call's bindings.
+
+        This is the correctness precondition for memoising at all: rdflib
+        applies ``initBindings`` per evaluation, so one compiled algebra
+        has to keep answering different bindings differently. The fixture
+        graph gives Spec1/2/3 lengths 10/20/30, so each binding must
+        select exactly one distinct subject.
+        """
+        query = "SELECT ?s WHERE { ?s dyn:hasOriginalLength ?len }"
+        lengths = (10, 20, 30)
+
+        first = {
+            v: executor.execute_query(
+                query, bindings={"len": Literal(v, datatype=XSD.integer)}
+            )
+            for v in lengths
+        }
+
+        assert executor.get_cache_stats()["prepared_queries"] == 1
+        assert [len(rows) for rows in first.values()] == [1, 1, 1]
+        assert len({rows[0]["s"] for rows in first.values()}) == 3
+
+        for v in lengths:
+            repeat = executor.execute_query(
+                query, bindings={"len": Literal(v, datatype=XSD.integer)}
+            )
+            assert repeat == first[v]
+
+    def test_clear_prepared_cache_resets_counters(self, executor):
+        executor.execute_query(self.QUERY)
+        executor.clear_prepared_cache()
+        stats = executor.get_cache_stats()
+        assert stats == {**stats, "prepared_queries": 0,
+                         "prepared_hits": 0, "prepared_misses": 0}
+
+    def test_clear_cache_leaves_prepared_cache_intact(self, executor):
+        """Result cache and compiled cache invalidate independently.
+
+        Compiled algebra is graph-independent, so ``clear_cache`` (which
+        exists to drop *stale results*) must not throw it away.
+        """
+        executor.execute_query(self.QUERY, use_cache=True)
+        executor.clear_cache()
+        stats = executor.get_cache_stats()
+        assert stats["cached_queries"] == 0
+        assert stats["prepared_queries"] == 1
+
+    def test_cache_is_bounded(self, executor, monkeypatch):
+        monkeypatch.setattr(sparql_executor_module, "_MAX_PREPARED_QUERIES", 3)
+        for i in range(8):
+            executor.execute_query(f"SELECT ?s{i} WHERE {{ ?s{i} a dyn:Specimen }}")
+        assert executor.get_cache_stats()["prepared_queries"] <= 3
+
+    def test_concurrent_use_is_safe(self, executor):
+        """Compile + evict + evaluate from several threads at once.
+
+        The GUI issues ontology SPARQL on the main thread while the
+        calibration Export page runs SHACL validation on a ``QThread``,
+        so this path really is concurrent in production.
+
+        ``prepareQuery`` is pyparsing underneath and is **not**
+        thread-safe: unguarded, six concurrent compilers raise
+        ``RuntimeError: dictionary changed size during iteration``
+        (packrat eviction) or ``TypeError: <lambda>() missing 1
+        required positional argument`` (parse-action reentrancy).
+        ``_PREPARE_LOCK`` serialises compilation to make this safe.
+        Distinct query texts per iteration force real compiles rather
+        than cache hits, and exceed ``_MAX_PREPARED_QUERIES`` so the
+        eviction path runs under contention too.
+        """
+        import threading
+
+        monkey_max = 8
+        original_max = sparql_executor_module._MAX_PREPARED_QUERIES
+        sparql_executor_module._MAX_PREPARED_QUERIES = monkey_max
+        errors: list[BaseException] = []
+
+        def worker(n: int) -> None:
+            try:
+                for i in range(25):
+                    executor.execute_query(
+                        f"SELECT ?s WHERE {{ ?s a dyn:Specimen }} # {(n + i) % 12}"
+                    )
+            except BaseException as exc:  # noqa: BLE001 - reported, not swallowed
+                errors.append(exc)
+
+        try:
+            threads = [threading.Thread(target=worker, args=(n,)) for n in range(6)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        finally:
+            sparql_executor_module._MAX_PREPARED_QUERIES = original_max
+
+        assert not errors, f"concurrent access raised: {errors[:3]}"
