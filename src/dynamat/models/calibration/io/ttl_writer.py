@@ -47,7 +47,9 @@ Writes:
   ``dyn:hasHyperparameterConfig`` / ``dyn:hasMeasurementCriterion``
   / ``dyn:hasAssessmentCriterion`` / ``dyn:hasMetric`` /
   ``dyn:hasOperator`` / ``dyn:hasThreshold`` /
-  ``dyn:hasAnnotation`` / ``dyn:hasRequired``.
+  ``dyn:hasAnnotation`` / ``dyn:hasRequired`` /
+  ``dyn:hasSpecimenBatchFilter`` / ``dyn:hasExcludedTest`` (the two
+  dataset-selection filters on the CalibrationConfig BNode).
 - ``dyn:hasJCYieldStrength`` / ``dyn:hasHardeningConstant`` /
   ``dyn:hasJCHardeningExponent`` / ``dyn:hasStrainRateCoefficient``
   / ``dyn:hasThermalSofteningCoefficient`` (the 5 JC parameter
@@ -643,9 +645,10 @@ class CalibrationTTLWriter:
     ) -> None:
         """Attach a :class:`dyn:CalibrationConfig` BNode to the activity.
 
-        Emits the quality measurement / assessment criteria sub-dicts and
-        the specimen-batch filter (when present) plus the per-property
-        triples for any keys in ``cfg`` that match a full ``dyn:`` URI in
+        Emits the quality measurement / assessment criteria sub-dicts,
+        the specimen-batch filter and the manual test-exclusion list
+        (each when present), plus the per-property triples for any keys
+        in ``cfg`` that match a full ``dyn:`` URI in
         :attr:`_CFG_PROPERTY_TYPES`.
         Form-data values keyed by full URI flow through the typed
         emission path — this is how the wizard's Page 9
@@ -682,6 +685,14 @@ class CalibrationTTLWriter:
         # "every batch for the material" — the loader's own default.
         for batch_uri in cfg.get("batch_uris") or ():
             graph.add((config_bnode, DYN.hasSpecimenBatchFilter, self._uri(batch_uri)))
+
+        # Manually excluded tests: [test_uri, ...].  Gate-passing tests
+        # the operator unchecked on Page 2.  Absent = none dropped.
+        # Recorded separately from the batch filter because it narrows
+        # the discovered set rather than the discovery query — replaying
+        # the gates alone would re-admit every one of these.
+        for test_uri in cfg.get("excluded_test_uris") or ():
+            graph.add((config_bnode, DYN.hasExcludedTest, self._uri(test_uri)))
 
         # Assessment criteria: {annotation_uri: True/False}
         for ann_uri, required in cfg.get("quality_assessment_criteria", {}).items():

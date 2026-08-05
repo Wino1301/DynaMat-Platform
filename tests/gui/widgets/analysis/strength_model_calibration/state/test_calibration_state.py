@@ -75,6 +75,7 @@ class TestConstructionDefaults:
         assert s.quality_measurement_criteria is None
         assert s.quality_assessment_criteria is None
         assert s.batch_uris is None
+        assert s.excluded_test_uris is None
         assert s.calibration_config_form_data is None
         assert s.pinn_form_data is None
         assert s.simplified_form_data is None
@@ -101,6 +102,48 @@ class TestConstructionDefaults:
         assert s.workflow_mode == "new"
         assert s.parent_card_uri is None
         assert s.parent_activity_uri is None
+
+
+# ============================================================================
+# build_calibration_config_dict
+# ============================================================================
+
+class TestBuildCalibrationConfigDict:
+    """The one dict the TTL writers consume for the CalibrationConfig BNode.
+
+    The two dataset-selection filters are omitted when empty rather than
+    written as empty lists: the writer and the loader both read absence
+    as "unrestricted", and an empty list would round-trip as a filter
+    that selects nothing.
+    """
+
+    def test_empty_state_yields_empty_dict(self):
+        assert CalibrationState().build_calibration_config_dict() == {}
+
+    def test_excluded_test_uris_are_carried(self):
+        s = CalibrationState(excluded_test_uris=[f"{DYN_NS}Test_X"])
+        cfg = s.build_calibration_config_dict()
+        assert cfg["excluded_test_uris"] == [f"{DYN_NS}Test_X"]
+
+    def test_empty_exclusion_list_is_omitted(self):
+        s = CalibrationState(excluded_test_uris=[])
+        assert "excluded_test_uris" not in s.build_calibration_config_dict()
+
+    def test_exclusion_list_is_copied_not_aliased(self):
+        """The writer may mutate its dict; state must not follow."""
+        uris = [f"{DYN_NS}Test_X"]
+        cfg = CalibrationState(excluded_test_uris=uris).build_calibration_config_dict()
+        cfg["excluded_test_uris"].append("dyn:Other")
+        assert uris == [f"{DYN_NS}Test_X"]
+
+    def test_both_filters_coexist(self):
+        s = CalibrationState(
+            batch_uris=[f"{DYN_NS}BatchA"],
+            excluded_test_uris=[f"{DYN_NS}Test_X"],
+        )
+        cfg = s.build_calibration_config_dict()
+        assert cfg["batch_uris"] == [f"{DYN_NS}BatchA"]
+        assert cfg["excluded_test_uris"] == [f"{DYN_NS}Test_X"]
 
 
 # ============================================================================

@@ -108,6 +108,16 @@ class CalibrationState:
     batch_uris : list[str] or None
         Resolved batch URIs from ``selected_method_uris``.  ``None``
         means "all batches for this material".
+    excluded_test_uris : list[str] or None
+        Tests the operator unchecked by hand on Page 2's manifest table
+        after they had passed every gate.  ``None`` or empty means "use
+        every gate-passing test".  Applied by Page 2 through
+        :meth:`CalibrationDataset.with_exclusions` — a narrowing of the
+        discovered set, not of the discovery query, which is what
+        distinguishes it from :attr:`batch_uris`.  Recorded on the
+        activity as ``dyn:hasExcludedTest`` and replayed on
+        Load / Fork / Continue so a reproduced run trains on the same
+        tests rather than the gate-only superset.
     calibration_config_form_data : dict or None
         ``dyn:CalibrationConfig`` form body keyed by property URI.
         Populated by the auto-built form on Page 1; consumed by the
@@ -172,6 +182,7 @@ class CalibrationState:
     quality_measurement_criteria: dict[str, Any] | None = None
     quality_assessment_criteria: dict[str, Any] | None = None
     batch_uris: list[str] | None = None
+    excluded_test_uris: list[str] | None = None
     calibration_config_form_data: dict[str, Any] | None = None
 
     dataset: "CalibrationDataset | None" = None
@@ -405,6 +416,10 @@ class CalibrationState:
           and batch checklists; captured into :attr:`batch_uris`.  Omitted
           when empty, which the writer and the loader both read as "every
           batch for this material".
+        - ``"excluded_test_uris"`` (``[test_uri, …]``) — gate-passing
+          tests the operator unchecked on the Dataset Exploration page;
+          captured into :attr:`excluded_test_uris`.  Omitted when empty,
+          read as "no test was manually dropped".
 
         Earlier code passed only ``calibration_config_form_data`` to
         the writer, which silently dropped both criteria dicts —
@@ -429,6 +444,8 @@ class CalibrationState:
             cfg["quality_assessment_criteria"] = dict(self.quality_assessment_criteria)
         if self.batch_uris:
             cfg["batch_uris"] = list(self.batch_uris)
+        if self.excluded_test_uris:
+            cfg["excluded_test_uris"] = list(self.excluded_test_uris)
         return cfg
 
     def is_ensemble(self) -> bool:
@@ -658,6 +675,13 @@ class CalibrationState:
           dataset is reloaded, so a loaded run rediscovers the same test
           set.  ``None`` for runs written before the predicate existed,
           which reads as "every batch".
+        - ``excluded_test_uris`` — parsed from ``dyn:hasExcludedTest`` on
+          the same BNode and re-applied through
+          :meth:`CalibrationDataset.with_exclusions` after the reload, so
+          a loaded run trains on the same tests rather than the gate-only
+          superset.  ``None`` for runs written before the predicate
+          existed, which reads as "nothing was hand-excluded".  Fork and
+          Continue inherit it with the rest of the restored state.
         - ``quality_measurement_criteria`` /
           ``quality_assessment_criteria`` — re-extracted from the
           activity TTL's ``dyn:hasCalibrationConfig`` BNode (one of

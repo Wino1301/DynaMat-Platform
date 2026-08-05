@@ -1,13 +1,24 @@
-"""Tests for the specimen-batch-filter round-trip through ``_run_folder_loader``.
+"""Tests for the dataset-selection round-trip through ``_run_folder_loader``.
 
-The DQV Setup page resolves its two Specimen Filters checklists into one
-``state.batch_uris`` list.  :meth:`CalibrationTTLWriter._write_calibration_config`
-pins that list on the run's ``dyn:CalibrationConfig`` BNode as repeated
-``dyn:hasSpecimenBatchFilter`` triples, and :func:`_parse_batch_filter`
-reads it back so Load / Fork restores the same filter and the reloaded
-dataset rediscovers the same tests.
+Two filters decide which tests a run trains on, and both must survive a
+Load / Fork / Continue or the reloaded run silently disagrees with the
+one on disk:
 
-The writer and the parser are exercised against the same graph here — a
+- **Specimen batch filter.** The DQV Setup page resolves its two
+  Specimen Filters checklists into one ``state.batch_uris`` list.
+  :meth:`CalibrationTTLWriter._write_calibration_config` pins it on the
+  run's ``dyn:CalibrationConfig`` BNode as repeated
+  ``dyn:hasSpecimenBatchFilter`` triples; :func:`_parse_batch_filter`
+  reads it back and the reloaded dataset rediscovers the same tests.
+- **Manual test exclusion.** The Dataset Exploration page's Include
+  checkboxes produce ``state.excluded_test_uris``, written as repeated
+  ``dyn:hasExcludedTest`` triples and read back by
+  :func:`_parse_excluded_tests`.  Unlike the batch filter this narrows
+  the *discovered* set rather than the discovery query, so
+  ``_reload_dataset`` applies it after the load via
+  ``CalibrationDataset.with_exclusions``.
+
+The writer and the parsers are exercised against the same graph here — a
 round-trip test rather than two mirror-image fixtures, so a predicate
 rename on one side fails loudly instead of drifting.
 
@@ -16,13 +27,16 @@ Validates that:
   an RDF graph is not stable, so the parser sorts to keep a reloaded
   state comparable).
 - No filter written -> ``None`` parsed, which both the writer and the
-  loader read as "every batch for this material".
+  loader read as "every batch for this material" / "nothing was
+  hand-excluded".
 - A config BNode that is absent entirely -> ``None`` (a run written
   before the predicate existed must still load).
-- ``_reload_dataset`` forwards the parsed filter to the loader as
-  ``batch_uris``, and forwards the run's own data-window thresholds —
-  which were previously parsed and then dropped, silently re-windowing
-  every reloaded run at the loader defaults.
+- The two predicates do not bleed into each other's parser.
+- ``_reload_dataset`` forwards the parsed batch filter to the loader as
+  ``batch_uris``, applies the parsed exclusions to the loaded dataset,
+  and forwards the run's own data-window thresholds — which were
+  previously parsed and then dropped, silently re-windowing every
+  reloaded run at the loader defaults.
 """
 
 from __future__ import annotations
@@ -38,6 +52,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.state._run_folder_loader import (
     _parse_batch_filter,
+    _parse_excluded_tests,
     _reload_dataset,
 )
 from dynamat.models.calibration.io.ttl_writer import CalibrationTTLWriter
@@ -48,13 +63,23 @@ def writer(ontology_manager):
     return CalibrationTTLWriter(ontology_manager)
 
 
-def _round_trip(writer, cfg: dict) -> list[str] | None:
-    """Write *cfg* onto a fresh activity, then parse the filter back."""
+def _write_config(writer, cfg: dict):
+    """Write *cfg* onto a fresh activity; return ``(graph, activity_uri)``."""
     graph = Graph()
     writer._ns.setup_graph_namespaces(graph)
     activity = writer._ns.DYN["TestActivity"]
     writer._write_calibration_config(graph, activity, cfg)
-    return _parse_batch_filter(graph, activity)
+    return graph, activity
+
+
+def _round_trip(writer, cfg: dict) -> list[str] | None:
+    """Write *cfg* onto a fresh activity, then parse the batch filter back."""
+    return _parse_batch_filter(*_write_config(writer, cfg))
+
+
+def _round_trip_excluded(writer, cfg: dict) -> list[str] | None:
+    """Write *cfg* onto a fresh activity, then parse the exclusions back."""
+    return _parse_excluded_tests(*_write_config(writer, cfg))
 
 
 class TestBatchFilterRoundTrip:
@@ -90,13 +115,72 @@ class TestBatchFilterRoundTrip:
         assert _parse_batch_filter(graph, activity) is None
 
 
+class TestExcludedTestRoundTrip:
+    """``dyn:hasExcludedTest`` — the manual counterpart to the gates."""
+
+    def test_written_exclusions_parse_back_sorted(self, writer):
+        tests = [f"{DYN_NS}Test_B", f"{DYN_NS}Test_A"]
+        assert _round_trip_excluded(
+            writer, {"excluded_test_uris": tests}
+        ) == sorted(tests)
+
+    def test_single_exclusion(self, writer):
+        result = _round_trip_excluded(
+            writer, {"excluded_test_uris": [f"{DYN_NS}Test_Only"]}
+        )
+        assert result == [f"{DYN_NS}Test_Only"]
+
+    def test_prefixed_uris_resolve_to_full(self, writer):
+        # Must land as full URIs so the parsed value compares equal to
+        # the ``test_uri`` the loader puts on each TestData.
+        result = _round_trip_excluded(writer, {"excluded_test_uris": ["dyn:Test_P"]})
+        assert result == [f"{DYN_NS}Test_P"]
+
+    def test_no_exclusions_parses_as_none(self, writer):
+        assert _round_trip_excluded(writer, {}) is None
+
+    def test_empty_list_parses_as_none(self, writer):
+        assert _round_trip_excluded(writer, {"excluded_test_uris": []}) is None
+
+    def test_missing_config_bnode_parses_as_none(self):
+        # A run written before the predicate existed must still load.
+        graph = Graph()
+        activity = URIRef(f"{DYN_NS}TestActivity")
+        assert _parse_excluded_tests(graph, activity) is None
+
+    def test_the_two_filters_do_not_bleed_into_each_other(self, writer):
+        """Both predicates hang off the same BNode via one shared reader.
+
+        A copy-paste slip in either parser's local name would make the
+        exclusion list read back as the batch filter — which reloads as
+        a *discovery* restriction and would drop far more tests than the
+        operator ever unchecked.
+        """
+        graph, activity = _write_config(writer, {
+            "batch_uris": [f"{DYN_NS}BatchA"],
+            "excluded_test_uris": [f"{DYN_NS}Test_X"],
+        })
+        assert _parse_batch_filter(graph, activity) == [f"{DYN_NS}BatchA"]
+        assert _parse_excluded_tests(graph, activity) == [f"{DYN_NS}Test_X"]
+
+
 class TestReloadDatasetForwarding:
     """``_reload_dataset`` must re-apply every gate the TTL recorded."""
 
     @pytest.fixture
     def captured(self, monkeypatch):
-        """Capture the kwargs ``_reload_dataset`` passes to the loader."""
+        """Capture the kwargs ``_reload_dataset`` passes to the loader.
+
+        ``with_exclusions`` calls land in ``calls["_exclusions"]`` — the
+        exclusion list is applied to the loaded dataset rather than
+        passed to ``load``, so it is not visible among the kwargs.
+        """
         calls = {}
+
+        class _FakeDataset:
+            def with_exclusions(self, uris):
+                calls["_exclusions"] = list(uris)
+                return self
 
         class _FakeLoader:
             def __init__(self, om):
@@ -105,11 +189,29 @@ class TestReloadDatasetForwarding:
             def load(self, material_uri, **kwargs):
                 calls.update(kwargs)
                 calls["material_uri"] = material_uri
-                return object()
+                return _FakeDataset()
 
         import dynamat.ontology.query.calibration_experiment_loader as mod
         monkeypatch.setattr(mod, "CalibrationExperimentLoader", _FakeLoader)
         return calls
+
+    def test_applies_excluded_tests_after_the_load(self, captured):
+        _reload_dataset(
+            ontology_manager=None, material_uri="dyn:SS316",
+            config_form_data=None, qm_criteria=None, qa_criteria=None,
+            excluded_test_uris=[f"{DYN_NS}Test_X"],
+        )
+        assert captured["_exclusions"] == [f"{DYN_NS}Test_X"]
+        # Not a discovery argument — the loader must never see it.
+        assert "excluded_test_uris" not in captured
+
+    def test_skips_exclusion_pass_when_none_recorded(self, captured):
+        _reload_dataset(
+            ontology_manager=None, material_uri="dyn:SS316",
+            config_form_data=None, qm_criteria=None, qa_criteria=None,
+            excluded_test_uris=None,
+        )
+        assert "_exclusions" not in captured
 
     def test_forwards_batch_uris(self, captured):
         _reload_dataset(

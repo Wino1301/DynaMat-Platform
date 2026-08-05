@@ -38,7 +38,8 @@ Reads only -- no triples are emitted:
   ``dyn:hasHyperparameterConfig`` / ``dyn:forMaterial`` /
   ``dyn:hasEnsembleSize`` / ``dyn:hasSeed`` /
   ``dyn:hasForwardEvalPoints`` / ``dyn:hasMeasurementCriterion`` /
-  ``dyn:hasAssessmentCriterion`` / ``dyn:hasSpecimenBatchFilter``.
+  ``dyn:hasAssessmentCriterion`` / ``dyn:hasSpecimenBatchFilter`` /
+  ``dyn:hasExcludedTest``.
 - ``prov:hadMember`` for ensemble->seed card linkage.
 
 Related Modules
@@ -326,6 +327,7 @@ def _load_single_seed(
     qm_criteria = _parse_quality_measurement_criteria(activity_graph, activity_uri)
     qa_criteria = _parse_quality_assessment_criteria(activity_graph, activity_uri)
     batch_uris = _parse_batch_filter(activity_graph, activity_uri)
+    excluded_test_uris = _parse_excluded_tests(activity_graph, activity_uri)
     pinn_form_data, simplified_form_data = _parse_hyperparameter_config(
         activity_graph, activity_uri, method_uri,
     )
@@ -336,7 +338,7 @@ def _load_single_seed(
     dataset = _reload_dataset(
         ontology_manager, material_uri, config_form_data,
         qm_criteria, qa_criteria, model_family=run_model.family,
-        batch_uris=batch_uris,
+        batch_uris=batch_uris, excluded_test_uris=excluded_test_uris,
     )
     # dataset.model is the crystal-structure-resolved variant — the canonical
     # model for the activity; fall back to the card-detected model when the
@@ -367,6 +369,7 @@ def _load_single_seed(
         quality_measurement_criteria=qm_criteria,
         quality_assessment_criteria=qa_criteria,
         batch_uris=batch_uris,
+        excluded_test_uris=excluded_test_uris,
         calibration_config_form_data=config_form_data,
         dataset=dataset,
         ensemble_enabled=False,
@@ -439,6 +442,7 @@ def _load_ensemble(
     qm_criteria = _parse_quality_measurement_criteria(activity_graph, activity_uri)
     qa_criteria = _parse_quality_assessment_criteria(activity_graph, activity_uri)
     batch_uris = _parse_batch_filter(activity_graph, activity_uri)
+    excluded_test_uris = _parse_excluded_tests(activity_graph, activity_uri)
     pinn_form_data = None
     simplified_form_data = None
     if seed_activity_graph is not None and seed_activity_uri is not None:
@@ -449,7 +453,7 @@ def _load_ensemble(
     dataset = _reload_dataset(
         ontology_manager, material_uri, config_form_data,
         qm_criteria, qa_criteria, model_family=run_model.family,
-        batch_uris=batch_uris,
+        batch_uris=batch_uris, excluded_test_uris=excluded_test_uris,
     )
     model = getattr(dataset, "model", None) or run_model
     ctx = _ctx_from_dataset(dataset)
@@ -479,6 +483,7 @@ def _load_ensemble(
         quality_measurement_criteria=qm_criteria,
         quality_assessment_criteria=qa_criteria,
         batch_uris=batch_uris,
+        excluded_test_uris=excluded_test_uris,
         calibration_config_form_data=config_form_data,
         dataset=dataset,
         ensemble_enabled=True,
@@ -777,12 +782,53 @@ def _parse_batch_filter(g, activity_uri):
     written before the predicate existed looks like.  Sorted so a
     reloaded state compares equal regardless of triple order.
     """
+    return _parse_config_uri_set(g, activity_uri, "hasSpecimenBatchFilter")
+
+
+def _parse_excluded_tests(g, activity_uri):
+    """Parse dyn:hasExcludedTest into the state's ``excluded_test_uris`` shape.
+
+    Returns a sorted list of test URIs, or ``None`` when the config
+    carries none — both "nothing was manually dropped" and what a run
+    written before the predicate existed looks like.
+
+    Without this, a reloaded run would re-run the loader under the
+    recorded gates alone and silently re-admit every hand-excluded test,
+    so the browsed dataset would disagree with the one the run actually
+    trained on.
+    """
+    return _parse_config_uri_set(g, activity_uri, "hasExcludedTest")
+
+
+def _parse_config_uri_set(g, activity_uri, local_name):
+    """Read a repeatable URI-valued predicate off the CalibrationConfig BNode.
+
+    Backs the two dataset-selection filters, which share a shape: a set
+    of IRIs whose absence is meaningful (unrestricted), never an empty
+    list.
+
+    Parameters
+    ----------
+    g : Graph
+        Activity graph.
+    activity_uri : URIRef
+        Subject carrying ``dyn:hasCalibrationConfig``.
+    local_name : str
+        Predicate local name under the ``dyn:`` namespace.
+
+    Returns
+    -------
+    list[str] or None
+        Sorted URIs — sorted so a reloaded state compares equal
+        regardless of triple order — or ``None`` when the predicate (or
+        the config BNode itself) is absent.
+    """
     cfg_bnode = g.value(activity_uri, URIRef(f"{_DYN}hasCalibrationConfig"))
     if cfg_bnode is None:
         return None
     uris = [
-        str(batch) for _s, _p, batch in g.triples(
-            (cfg_bnode, URIRef(f"{_DYN}hasSpecimenBatchFilter"), None)
+        str(obj) for _s, _p, obj in g.triples(
+            (cfg_bnode, URIRef(f"{_DYN}{local_name}"), None)
         )
     ]
     return sorted(uris) or None
@@ -934,7 +980,7 @@ def _read_dqv_metrics(g, card_uri):
 def _reload_dataset(
     ontology_manager, material_uri, config_form_data,
     qm_criteria, qa_criteria, model_family="johnson_cook",
-    batch_uris=None,
+    batch_uris=None, excluded_test_uris=None,
 ):
     """Reload the CalibrationDataset for material_uri under ``model_family``.
 
@@ -956,6 +1002,12 @@ def _reload_dataset(
     - *batch_uris* restricts discovery to the batches recorded on
       ``dyn:hasSpecimenBatchFilter``.  ``None`` = every batch, matching both
       the loader's default and a run written before the predicate existed.
+    - *excluded_test_uris* drops the gate-passing tests recorded on
+      ``dyn:hasExcludedTest``.  Applied *after* the load, since a manual
+      exclusion narrows the discovered set rather than the discovery query.
+      ``None`` = nothing was hand-excluded.  Replaying the gates without it
+      would re-admit every manually dropped test, so the browsed dataset
+      would silently disagree with the one the run trained on.
     """
     from dynamat.ontology.query.calibration_experiment_loader import (
         CalibrationExperimentLoader,
@@ -972,7 +1024,10 @@ def _reload_dataset(
         value = (config_form_data or {}).get(uri_key)
         if value is not None:
             kwargs[kwarg] = value
-    return loader.load(material_uri, model=model_family, **kwargs)
+    dataset = loader.load(material_uri, model=model_family, **kwargs)
+    if excluded_test_uris:
+        dataset = dataset.with_exclusions(excluded_test_uris)
+    return dataset
 
 
 def _reconstruct_training_config(
