@@ -57,11 +57,19 @@ Related Modules
 - :mod:`dynamat.models.calibration.fit.io.writer` — notebook precedent
   (mirrors the dict-assembly shape).
 - :mod:`dynamat.models.calibration.pinn.ensemble.runner` — equivalent caller
-  for in-tree ensemble runs.
+  for in-tree ensemble runs; :func:`rewrite_ensemble_artefacts`
+  re-drives its output writers so a retrofitted ensemble emits the
+  same graph shapes a freshly-trained one does.
+- :mod:`dynamat.models.calibration.pinn.ensemble.snapshot` —
+  :func:`rewrite_seed_cards`, the per-member half of that retrofit.
 
 Public API
 ----------
 - :func:`export_calibration_session`
+- :func:`prepare_calibration_artefacts`
+- :func:`finalize_calibration_export`
+- :func:`resolve_calibration_destination`
+- :func:`rewrite_ensemble_artefacts`
 """
 
 from __future__ import annotations
@@ -348,6 +356,7 @@ def prepare_calibration_artefacts(
     *,
     is_active: bool = False,
     created_by: str | None = None,
+    ensemble_bundle: Any = None,
 ) -> Path:
     """Write the calibration TTL + JSON into ``state.output_dir`` (no copy).
 
@@ -360,10 +369,13 @@ def prepare_calibration_artefacts(
     Single-seed runs land three files in ``state.output_dir``
     (``<run>_calibration_activity.ttl``, ``<run>_parameter_card.ttl``,
     ``<run>_training_card.json`` where ``<run>`` is the destination
-    folder name, e.g. ``PINN_A356_001``).  Ensemble runs no-op here
-    — the :class:`EnsembleRunner` already wrote per-seed TTL + JSON
-    during training, so the temp area is the validate-ready artefact
-    set.
+    folder name, e.g. ``PINN_A356_001``).  Ensemble runs normally
+    no-op here — the :class:`EnsembleRunner` already wrote per-seed
+    TTL + JSON during training, so the temp area is the
+    validate-ready artefact set.  The exception is a *rebuilt*
+    ensemble (``ensemble_bundle`` given): its on-disk cards still
+    describe the old derivation and are rewritten by
+    :func:`rewrite_ensemble_artefacts` before validation.
 
     Parameters
     ----------
@@ -389,6 +401,13 @@ def prepare_calibration_artefacts(
         re-scan and a moment of race-window risk if two callers
         export concurrently.  The wizard's Export page always passes
         the destination explicitly.
+    ensemble_bundle : EnsembleSnapshotBundle or None, default None
+        Result of an Export-page snapshot rebuild over an ensemble.
+        When given, every ensemble artefact — the per-seed cards, the
+        ensemble cards, and the three ``ensemble_summary/`` CSVs — is
+        rewritten from it, so the whole family describes the rebuilt
+        stage.  Ignored on single-seed runs (whose rebuild is folded
+        into ``state`` and flows through the normal writer).
 
     Returns
     -------
@@ -425,12 +444,187 @@ def prepare_calibration_artefacts(
                 state, ontology_manager, run_name=run_name,
                 is_active=is_active, created_by=created_by,
             )
+        elif ensemble_bundle is not None:
+            rewrite_ensemble_artefacts(
+                state, ontology_manager, ensemble_bundle,
+                run_name=run_name, created_by=created_by,
+            )
         else:
             logger.info(
                 "Ensemble export — runner already wrote TTL + JSON; "
                 "staged artefacts already in %s.", src_dir,
             )
     return src_dir
+
+
+def rewrite_ensemble_artefacts(
+    state: "CalibrationState",
+    ontology_manager: "OntologyManager",
+    bundle: Any,
+    *,
+    run_name: str,
+    created_by: str | None = None,
+) -> None:
+    """Rewrite an ensemble's whole card family from a rebuilt snapshot.
+
+    The retrofit half of the ensemble snapshot feature.  A freshly
+    trained ensemble writes every card from its snapshot stage during
+    training; a *loaded* one carries cards written at whatever stage
+    it originally shipped, so after an Export-page rebuild four
+    groups of artefact would otherwise disagree with the numbers on
+    screen:
+
+    1. Per-seed ``parameter_card.ttl`` + ``training_card.json``.
+    2. The ensemble ``parameter_card.ttl`` (consensus + IQR + the
+       three DQV metrics).
+    3. The ensemble ``calibration_activity.ttl`` (its
+       ``dyn:hasExportSnapshot``).
+    4. ``ensemble_summary/{param_spread,surface_uncertainty,
+       adequacy_concordance}.csv``.
+
+    Groups 2-4 are written by re-driving :class:`EnsembleRunner`'s own
+    output writers rather than reimplementing them, so a rebuilt
+    ensemble and a freshly-trained one emit byte-identical graph
+    shapes.  The runner is constructed in write-only mode (no
+    training, no seeds run).
+
+    Filename form is decided from the tree, not from the caller: a
+    *staged* tree (fresh run, rebuilt before its first export) still
+    carries the runner's bare ``calibration_activity.ttl`` and gets
+    the ``<run_name>_`` prefix later from
+    :func:`_prefix_top_level_files`; writing prefixed names into it
+    would strand the stale bare card, since that helper skips a
+    rename whose target already exists.  A *finalized* tree is
+    already prefixed and is written in place.
+
+    Parameters
+    ----------
+    state : CalibrationState
+        Must carry an ensemble ``training_result`` already patched
+        with the bundle (the Export page does this in
+        ``_apply_ensemble_bundle``), plus ``dataset`` and
+        ``output_dir``.
+    ontology_manager : OntologyManager
+        Namespace resolution for both TTL writers.
+    bundle : EnsembleSnapshotBundle
+        The rebuild's output — supplies the surface-uncertainty grid
+        rows and the requested stage.
+    run_name : str
+        Destination folder basename.  Drives both the emitted
+        filenames and the ``<run_name>_Calib*`` URIs already on disk.
+    created_by : str or None, default None
+        User URI for the ``dyn:Entity`` provenance stamps; ``None``
+        skips them, matching the single-seed tolerance.
+
+    Notes
+    -----
+    Per-seed rewrites are best-effort (logged and skipped on
+    failure); the ensemble-level writes are not, because a
+    half-written ensemble card is worse than a raised error the
+    Export page can surface before anything is validated.
+    """
+    from dynamat.models.calibration.pinn.ensemble.runner import (
+        EnsembleConfig, EnsembleRunner, _seed_dqv_metrics,
+    )
+    from dynamat.models.calibration.pinn.ensemble.snapshot import (
+        rewrite_seed_cards,
+    )
+
+    result = state.training_result
+    seed_results = getattr(result, "seed_results", None) or []
+    root = Path(state.output_dir)
+
+    # Which filename form this tree uses.  A *staged* tree (fresh run,
+    # rebuilt before its first export) carries the runner's bare
+    # names and gets prefixed later by ``_prefix_top_level_files``;
+    # writing prefixed names into it would leave the stale bare card
+    # behind, because that helper skips a rename whose target exists.
+    # A *finalized* tree (the retrofit case) is already prefixed and
+    # must be written in place.
+    staged = (root / "calibration_activity.ttl").is_file()
+    effective_run_name = None if staged else run_name
+
+    # The runner hard-codes ``dyn:isActive true`` on the ensemble
+    # card (a fresh export's finalize step then honours the user's
+    # checkbox).  A retrofit has no checkbox — the Export button is
+    # hidden in view mode — so preserve whatever the card already
+    # says rather than silently promoting or demoting it.
+    ensemble_card = root / (
+        "parameter_card.ttl" if staged else f"{run_name}_parameter_card.ttl"
+    )
+    was_active = _read_is_active_from_ttl(ensemble_card)
+
+    runner = EnsembleRunner(
+        state.dataset,
+        EnsembleConfig(
+            n_seeds=max(len(seed_results), 1),
+            seeds=[getattr(sr, "seed", 0) for sr in seed_results] or [0],
+            training_config=state.training_config,
+            labels=[getattr(sr, "label", f"seed_{i + 1:02d}")
+                    for i, sr in enumerate(seed_results)] or None,
+            snapshot_stage=bundle.requested_stage,
+        ),
+        root,
+        ontology_manager=ontology_manager,
+        calibration_config=state.calibration_config_form_data or {},
+        created_by=created_by,
+        run_name=effective_run_name,
+    )
+
+    # 1. Per-seed cards — identity comes from the seed results, whose
+    # card / activity IDs already match the on-disk URIs (the loader
+    # derives them from each seed folder's name).
+    rewrite_seed_cards(
+        bundle,
+        [
+            {
+                "card_id": sr.card_id,
+                "activity_id": sr.activity_id,
+                "seed": getattr(sr, "seed", None),
+            }
+            for sr in seed_results
+        ],
+        state.dataset,
+        ontology_manager,
+        runner._build_applicability(),
+        _seed_dqv_metrics,
+        model=state.model,
+    )
+
+    # 2-4. Ensemble cards + summary CSVs, through the runner's own
+    # writers so the rebuilt graph matches a fresh run's exactly.
+    runner._write_ensemble_outputs(result, bundle.surface_grid_data)
+    if was_active is not None and ensemble_card.exists():
+        _set_is_active_in_ttl(ensemble_card, was_active)
+    logger.info(
+        "Rewrote ensemble artefacts for %s from the %r snapshot (%s).",
+        run_name, bundle.requested_stage, bundle.stage_summary(),
+    )
+
+
+def _read_is_active_from_ttl(ttl_path: Path) -> bool | None:
+    """Current ``dyn:isActive`` value in ``ttl_path``, or ``None``.
+
+    ``None`` when the file is absent, unparseable, or carries no
+    ``dyn:isActive`` triple — callers treat that as "nothing to
+    preserve" rather than as ``False``, so an unreadable card is
+    never silently demoted.
+    """
+    if not ttl_path.is_file():
+        return None
+    from rdflib import Graph, URIRef
+
+    try:
+        g = Graph()
+        g.parse(str(ttl_path), format="turtle")
+    except Exception:
+        logger.debug("Could not read isActive from %s", ttl_path, exc_info=True)
+        return None
+    for _s, _p, o in g.triples(
+        (None, URIRef(_DYN_NAMESPACE + "isActive"), None)
+    ):
+        return bool(o.toPython())
+    return None
 
 
 def finalize_calibration_export(
@@ -491,15 +685,27 @@ def finalize_calibration_export(
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     with log_wall_time("calibration_export.finalize"):
-        if state.is_ensemble():
-            _finalize_ensemble_export(state, destination, is_active=is_active)
-        elif Path(state.output_dir).resolve() == destination.resolve():
+        try:
+            in_place = (
+                Path(state.output_dir).resolve() == destination.resolve()
+            )
+        except OSError:
+            in_place = False
+        if in_place:
             # In-place re-export (loaded-run snapshot rebuild): the
             # staged tree IS the destination — prepare wrote the cards
             # there with the folder's own name/URIs, and the artefact
             # files already carry the run prefix.  Copying onto itself
             # would raise SameFileError, so skip both steps.
+            #
+            # Checked before the ensemble branch: a loaded ensemble
+            # has no ``seed_NN/`` subfolders (finalize scattered them
+            # into ``single_seed/`` the first time round), so
+            # ``_finalize_ensemble_export`` would raise on a retrofit
+            # rather than recognising there is nothing to move.
             pass
+        elif state.is_ensemble():
+            _finalize_ensemble_export(state, destination, is_active=is_active)
         else:
             _copy_tree(Path(state.output_dir), destination)
             _prefix_top_level_files(destination, destination.name)

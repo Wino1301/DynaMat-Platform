@@ -463,6 +463,12 @@ def _load_ensemble(
     )
     training_result = _reconstruct_ensemble_result(
         card_graph, card_uri, run_dir, seed_results, model,
+        # Stage the ensemble asked every seed for; each seed's own
+        # effective stage rides on its SeedResult.  Absent on runs
+        # predating the ensemble snapshot work, which were final.
+        snapshot_stage=(config_form_data or {}).get(
+            f"{_DYN}hasExportSnapshot"
+        ),
     )
 
     return state_cls(
@@ -564,6 +570,11 @@ def _reconstruct_seed_results(seed_run_dirs, training_config, method_uri, model,
                 output_dir=seed_dir,
                 activity_id=f"{seed_dir.name}_CalibActivity",
                 card_id=f"{seed_dir.name}_CalibCard",
+                # Which checkpoint this seed's on-disk numbers describe.
+                # Runs predating the ensemble snapshot work carry no
+                # key and default to "final", which is what they were.
+                snapshot_stage=str(json_data.get("export_snapshot") or "final"),
+                snapshot_epoch=int(json_data.get("snapshot_epoch") or 0),
             ))
         except Exception:
             logger.warning(
@@ -574,7 +585,10 @@ def _reconstruct_seed_results(seed_run_dirs, training_config, method_uri, model,
     return out
 
 
-def _reconstruct_ensemble_result(card_graph, card_uri, run_dir, seed_results, model):
+def _reconstruct_ensemble_result(
+    card_graph, card_uri, run_dir, seed_results, model,
+    snapshot_stage=None,
+):
     """Build an EnsembleResult from the ensemble card + seed results.
 
     The three ensemble DQV metrics are looked up by the local names of
@@ -604,11 +618,45 @@ def _reconstruct_ensemble_result(card_graph, card_uri, run_dir, seed_results, mo
         param_spread=dqv.get(metric_keys["param_spread"], 0.0),
         surface_uncertainty=dqv.get(metric_keys["surface_uncertainty"], 0.0),
         adequacy_concordance=dqv.get(metric_keys["adequacy_concordance"], 0.0),
-        median_seed_index=0,
+        median_seed_index=_median_seed_index(seed_results),
         output_dir=run_dir,
         activity_id=f"{run_dir.name}_CalibActivity",
         card_id=f"{run_dir.name}_CalibCard",
+        snapshot_stage=snapshot_stage or "final",
     )
+
+
+def _median_seed_index(seed_results) -> int:
+    """Recover the median-seed index from the reloaded per-seed heads.
+
+    The index is not written to the TTL, and returning a hard-coded
+    ``0`` made every selection-aware page treat the *first* seed as the
+    ensemble's canonical representative — wrong whenever the median
+    seed isn't seed 1, and load-bearing now that a snapshot rebuild
+    reads ``consensus_se`` off it.  Recomputing from the seed cards
+    uses the same :func:`aggregate_params` rule the runner used when
+    the ensemble was trained, so a loaded run and a fresh one agree.
+
+    Falls back to ``0`` when no seed carries a head (nothing to rank).
+    """
+    from dynamat.models.calibration.pinn.ensemble import aggregate_params
+
+    heads = [
+        dict(getattr(sr.training_result, "jc_params", None) or {})
+        for sr in seed_results
+    ]
+    heads = [h for h in heads if h]
+    if len(heads) != len(seed_results) or not heads:
+        return 0
+    try:
+        _median, _iqr, index = aggregate_params(heads)
+    except (ValueError, KeyError):
+        logger.debug(
+            "Could not recompute the median seed from the reloaded heads; "
+            "defaulting to seed 1.", exc_info=True,
+        )
+        return 0
+    return index
 
 
 # ----------------------------------------------------------------------

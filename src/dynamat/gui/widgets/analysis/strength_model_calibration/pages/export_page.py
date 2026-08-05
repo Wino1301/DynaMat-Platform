@@ -25,8 +25,11 @@ What gets written, by mode:
   entire trainer output tree (CSVs, checkpoints, surfaces) copied
   to the destination.
 - **Ensemble**: every per-seed TTL + JSON plus the ensemble-level
-  cards were already written during training; this page only copies
-  the tree.
+  cards were already written during training (from the run's
+  snapshot stage — see below); this page only copies the tree.  The
+  exception is a rebuilt ensemble, where
+  :func:`~..state.calibration_writer.rewrite_ensemble_artefacts`
+  rewrites the whole card family first.
 - **Both modes** (when Page 10's predictions are cached):
   per-rate ``load_curve_<RATE>s.csv`` files and the combined
   ``mat224_table1.csv`` under ``<destination>/mat224/``.
@@ -40,10 +43,10 @@ What gets written, by mode:
   export) is preserved — same validate-first / write-on-pass
   pattern as the TTL artefacts in 0fb43e5.
 
-Export snapshot (single-seed PINN): the **Export Snapshot** combo +
-*Rebuild Artefacts from Snapshot* button re-derive every derived
-artefact (card head, Hessian SE, identifiability, assessment CSVs,
-surface CSVs) from a chosen stage checkpoint via
+Export snapshot (PINN): the **Export Snapshot** combo + *Rebuild
+Artefacts from Snapshot* button re-derive every derived artefact
+(card head, Hessian SE, identifiability, assessment CSVs, surface
+CSVs) from a chosen stage checkpoint via
 :func:`~dynamat.models.calibration.pinn.assessment.snapshot.rederive_snapshot`,
 recorded as ``dyn:hasExportSnapshot``.  Closes the run-058/059 split
 where a ``best_clean`` tabulated surrogate shipped beside final-epoch
@@ -52,6 +55,15 @@ cards.  On a loaded (view-mode) run the controls stay interactive
 (update run in place)* — the retrofit path: same folder, URIs, and
 hub slot, claim machinery skipped in favour of a plain fail-soft
 push.
+
+Ensembles take the same controls.  The combo offers the union of
+stages across the seed folders, Rebuild fans the re-derivation over
+every member and re-aggregates the consensus
+(:func:`~dynamat.models.calibration.pinn.ensemble.snapshot.rederive_ensemble_snapshot`),
+and the export rewrites the per-seed cards, the ensemble cards and
+the ``ensemble_summary/`` CSVs together.  Because ``best_clean`` is a
+latch, an ensemble can legitimately span two stages; that is a
+confirm, not a block — see :func:`..state._artefact_preflight.mixed_snapshot_seeds`.
 
 Ontology Terms
 --------------
@@ -73,10 +85,13 @@ Related Modules
   predictions on ``state.forward_predictions`` for the MAT_224
   emission this page performs, and pins the checkpoint tag those
   predictions came from.
-- :mod:`..state._artefact_preflight` — two pre-export guards run from
-  :meth:`ExportPage._on_export`: a blocking card-vs-checkpoint
-  comparison and a confirm-only check for a pinned forward checkpoint
-  whose predictions were cleared.
+- :mod:`..state._artefact_preflight` — three pre-export guards run
+  from :meth:`ExportPage._on_export`: a blocking card-vs-checkpoint
+  comparison (ensemble-aware — this page supplies the seed folders,
+  without which every ensemble export was blocked on a missing root
+  checkpoint), a confirm-only check for a pinned forward checkpoint
+  whose predictions were cleared, and a confirm-only check for an
+  ensemble whose seeds span more than one snapshot stage.
 - :mod:`..workers.validation_worker` — :class:`ValidationWorker`
   runs :meth:`ExportPage._run_shacl_validation` off the GUI thread.
 - :mod:`dynamat.sync.reconcile` / :mod:`.....sync_ui` — multi-writer
@@ -349,6 +364,11 @@ class ExportPage(BaseWizardPage):
         # routes _on_export's destination to state.output_dir and
         # _on_validation_done past the claim/renumber machinery.
         self._pending_in_place: bool = False
+        # Last successful ensemble rebuild, held so the export can
+        # rewrite the per-seed cards + ensemble_summary/ CSVs from the
+        # same numbers the summary pane is showing.  ``None`` until an
+        # ensemble rebuild completes.
+        self._pending_ensemble_bundle: Any = None
 
     def _view_mode_protected_buttons(self) -> list[QPushButton]:
         """Hide the Export button when browsing a past run.
@@ -825,26 +845,63 @@ class ExportPage(BaseWizardPage):
         "phase3_start": "Phase 3 start (full weight)",
     }
 
-    def _populate_snapshot_selector(self) -> None:
-        """Fill the snapshot combo from the run folder's checkpoints.
+    def _seed_dirs(self) -> list[Path]:
+        """Per-seed run folders of an ensemble, in member order.
 
-        Single-seed PINN only: SimplifiedFit has no checkpoints and the
-        ensemble path would need a per-seed rebuild fan-out (deferred
-        with the other ensemble follow-ups).  The current derivation
-        stage comes from ``dyn:hasExportSnapshot`` in the calibration
-        config form data (restored by the run-folder loader) and
-        defaults to ``final``.
+        Empty for a single-seed run.  Sourced from
+        ``EnsembleResult.seed_results`` rather than a glob so both
+        layouts resolve: a fresh run's staged ``seed_NN/`` subfolders
+        and a loaded run's members, which ``_finalize_ensemble_export``
+        scattered into the sibling ``single_seed/`` slots.
+        """
+        if not self.state.is_ensemble():
+            return []
+        seed_results = getattr(
+            self.state.training_result, "seed_results", None,
+        ) or []
+        dirs = []
+        for sr in seed_results:
+            out = getattr(sr, "output_dir", None)
+            if out:
+                dirs.append(Path(out))
+        return dirs
+
+    def _populate_snapshot_selector(self) -> None:
+        """Fill the snapshot combo from the run's checkpoints.
+
+        PINN only — SimplifiedFit is a closed-form scipy fit with no
+        checkpoints to choose between.  Both run shapes are offered:
+
+        - **Single-seed**: stages present in ``state.output_dir``.
+        - **Ensemble**: stages present in *any* seed folder.  The
+          union rather than the intersection, because a seed missing
+          the requested stage falls back to ``final`` on its own
+          rather than blocking the rebuild for the whole ensemble.
+
+        The current derivation stage comes from
+        ``dyn:hasExportSnapshot`` in the calibration config form data
+        (restored by the run-folder loader) and defaults to ``final``.
         """
         if self._snapshot_combo is None or self._snapshot_group is None:
             return
-        is_simplified = self.state.method_uri == METHOD_SIMPLIFIED_FIT
-        if is_simplified or self.state.is_ensemble() or not self.state.output_dir:
+        if self.state.method_uri == METHOD_SIMPLIFIED_FIT:
             self._snapshot_group.setVisible(False)
             return
-        from dynamat.models.calibration.pinn.assessment.snapshot import (
-            available_snapshot_stages,
-        )
-        stages = available_snapshot_stages(Path(self.state.output_dir))
+
+        if self.state.is_ensemble():
+            from dynamat.models.calibration.pinn.ensemble.snapshot import (
+                available_ensemble_stages,
+            )
+            seed_dirs = self._seed_dirs()
+            stages = available_ensemble_stages(seed_dirs) if seed_dirs else []
+        elif self.state.output_dir:
+            from dynamat.models.calibration.pinn.assessment.snapshot import (
+                available_snapshot_stages,
+            )
+            stages = available_snapshot_stages(Path(self.state.output_dir))
+        else:
+            stages = []
+
         if not stages:
             self._snapshot_group.setVisible(False)
             return
@@ -943,6 +1000,18 @@ class ExportPage(BaseWizardPage):
         # feature, deliberate private import.
         from ..state._run_folder_loader import _ctx_from_dataset
 
+        seed_dirs = self._seed_dirs()
+        if self.state.is_ensemble() and not seed_dirs:
+            self.show_warning(
+                "No Seed Folders",
+                "This ensemble's per-seed run folders could not be "
+                "resolved, so there is nothing to re-derive.  Load the "
+                "ensemble through the launcher (which resolves each "
+                "prov:hadMember card back to its single_seed/ folder) "
+                "and try again.",
+            )
+            return
+
         if self._rebuild_btn is not None:
             self._rebuild_btn.setEnabled(False)
         # Slice the regenerated surface CSVs at the T*_ref the OOD page
@@ -951,8 +1020,9 @@ class ExportPage(BaseWizardPage):
         # dataset-blind 0.15.  Captured here so the recorded value and
         # the artefacts cannot drift.
         self._pending_tstar_ref = self._resolve_surface_tstar_ref()
+        scope = f" across {len(seed_dirs)} seeds" if seed_dirs else ""
         self.set_status(
-            f"Rebuilding artefacts from '{stage}' "
+            f"Rebuilding artefacts from '{stage}'{scope} "
             f"(surfaces at T*_ref {self._pending_tstar_ref:.3f}) …"
         )
         self._rebuild_worker = SnapshotRebuildWorker(
@@ -963,15 +1033,57 @@ class ExportPage(BaseWizardPage):
             model=self.state.model,
             ctx=_ctx_from_dataset(self.state.dataset),
             tstar_ref=self._pending_tstar_ref,
+            seed_dirs=seed_dirs or None,
             parent=self,
         )
         self._rebuild_worker.finished_ok.connect(self._on_rebuild_done)
         self._rebuild_worker.finished_error.connect(self._on_rebuild_error)
+        self._rebuild_worker.progress.connect(self._on_rebuild_progress)
         self._rebuild_worker.start()
+
+    def _on_rebuild_progress(
+        self, completed: int, total: int, label: str,
+    ) -> None:
+        """Per-seed progress line during an ensemble rebuild."""
+        suffix = f" — re-deriving {label}" if label else ""
+        self.set_status(
+            f"Rebuilding from '{self._selected_snapshot_stage()}': "
+            f"{completed}/{total} seeds{suffix} …"
+        )
 
     def _on_rebuild_done(self, bundle) -> None:
         """Fold the rebuilt bundle into state and refresh the summary panes."""
         self._rebuild_worker = None
+        if self.state.is_ensemble():
+            stage, detail = self._apply_ensemble_bundle(bundle)
+        else:
+            stage, detail = self._apply_single_seed_bundle(bundle)
+
+        if self.state.calibration_config_form_data is None:
+            self.state.calibration_config_form_data = {}
+        self.state.calibration_config_form_data[
+            f"{DYN_NS}hasExportSnapshot"
+        ] = stage
+        if self._pending_tstar_ref is not None:
+            self.state.calibration_config_form_data[
+                f"{DYN_NS}hasSurfaceTstarRef"
+            ] = self._pending_tstar_ref
+        self._derived_stage = stage
+
+        self._populate_param_card()
+        self._populate_summary()
+        self._on_snapshot_changed()
+        self.set_status(
+            f"Artefacts rebuilt from '{stage}' ({detail}).  Export now "
+            "describes that network."
+        )
+        # Retrofit path: a loaded (view-mode) run re-exports in place —
+        # the normal Export button stays hidden by view mode.
+        if self._reexport_btn is not None and self._view_mode_active:
+            self._reexport_btn.setVisible(True)
+
+    def _apply_single_seed_bundle(self, bundle) -> tuple[str, str]:
+        """Patch state from a :class:`SnapshotBundle`; return (stage, detail)."""
         tr = self.state.training_result
         if tr is not None:
             tr.network = bundle.network
@@ -981,28 +1093,63 @@ class ExportPage(BaseWizardPage):
                 tr.sigmoid_values = dict(bundle.sigmoid_values)
         self.state.assessment = bundle.assessment
         self.state.uncertainty = bundle.uncertainty
-        if self.state.calibration_config_form_data is None:
-            self.state.calibration_config_form_data = {}
-        self.state.calibration_config_form_data[
-            f"{DYN_NS}hasExportSnapshot"
-        ] = bundle.stage
-        if self._pending_tstar_ref is not None:
-            self.state.calibration_config_form_data[
-                f"{DYN_NS}hasSurfaceTstarRef"
-            ] = self._pending_tstar_ref
-        self._derived_stage = bundle.stage
+        return bundle.stage, f"epoch {bundle.epoch}"
 
-        self._populate_param_card()
-        self._populate_summary()
-        self._on_snapshot_changed()
-        self.set_status(
-            f"Artefacts rebuilt from '{bundle.stage}' (epoch "
-            f"{bundle.epoch}).  Export now describes that network."
-        )
-        # Retrofit path: a loaded (view-mode) run re-exports in place —
-        # the normal Export button stays hidden by view mode.
-        if self._reexport_btn is not None and self._view_mode_active:
-            self._reexport_btn.setVisible(True)
+    def _apply_ensemble_bundle(self, bundle) -> tuple[str, str]:
+        """Patch state from an :class:`EnsembleSnapshotBundle`.
+
+        Every field the ensemble result carries is replaced from the
+        re-derived bundle — per-seed networks, heads, assessments and
+        uncertainties, then the consensus and the three DQV metrics
+        recomputed from them.  Patching the seed results rather than
+        only the consensus matters: the diagnostic pages read
+        ``seed_results[i].training_result.network``, so a
+        consensus-only patch would leave every plot on the final epoch
+        while the card claimed otherwise — the split at ensemble
+        scale.
+
+        The seed *cards* on disk are rewritten separately, at export
+        time (:meth:`_rewrite_ensemble_seed_cards`), because a fresh
+        run's cards are written from the snapshot already and only a
+        loaded run needs the retrofit.
+        """
+        result = self.state.training_result
+        if result is None:
+            return bundle.requested_stage, "no ensemble result on state"
+
+        seed_results = getattr(result, "seed_results", None) or []
+        for seed_result, snapshot in zip(seed_results, bundle.seeds):
+            tr = getattr(seed_result, "training_result", None)
+            if tr is not None:
+                tr.network = snapshot.bundle.network
+                tr.parameter_layer = snapshot.bundle.parameter_layer
+                tr.jc_params = dict(snapshot.jc_params)
+                if snapshot.bundle.sigmoid_values:
+                    tr.sigmoid_values = dict(snapshot.bundle.sigmoid_values)
+            seed_result.assessment = snapshot.bundle.assessment or {}
+            seed_result.uncertainty = snapshot.bundle.uncertainty or {}
+            seed_result.snapshot_stage = snapshot.stage
+            seed_result.snapshot_epoch = snapshot.bundle.epoch
+
+        result.consensus_params = dict(bundle.consensus_params)
+        result.consensus_se = dict(bundle.consensus_se)
+        result.param_iqr = dict(bundle.param_iqr)
+        result.param_spread = bundle.param_spread
+        result.surface_uncertainty = bundle.surface_uncertainty
+        result.adequacy_concordance = bundle.adequacy_concordance
+        result.median_seed_index = bundle.median_seed_index
+        result.snapshot_stage = bundle.requested_stage
+
+        # The ensemble has no single ``state.assessment``; Page 12's
+        # summary falls back to the median seed's, which the loop
+        # above just replaced.
+        self.state.assessment = None
+        self.state.uncertainty = None
+        self._pending_ensemble_bundle = bundle
+        # The *effective* stage is what dyn:hasExportSnapshot records:
+        # a rebuild where the latch fired in no seed is uniformly
+        # 'final' and must not claim otherwise.
+        return bundle.effective_stage(), bundle.stage_summary()
 
     def _on_rebuild_error(self, traceback_str: str) -> None:
         """Surface a rebuild failure without leaving the page wedged."""
@@ -1527,6 +1674,67 @@ class ExportPage(BaseWizardPage):
                 pinned_checkpoint, curve_dir,
             )
 
+        # 0b-bis) Ensemble stage uniformity.  ``best_clean`` is a
+        # latch, so a seed whose phase-3 trajectory never produced a
+        # rate-monotone probe has no such checkpoint and falls back to
+        # ``final`` on its own — deliberate (dropping it can push the
+        # ensemble under its 3-seed minimum) but it means the
+        # consensus spans two networks.  Confirm rather than block:
+        # the fallback is recorded per seed in the cards and in
+        # ensemble_summary/adequacy_concordance.csv, so the export is
+        # honest either way; what must not happen is shipping it
+        # silently.
+        from ..state._artefact_preflight import mixed_snapshot_seeds
+
+        mixed = mixed_snapshot_seeds(self.state.training_result)
+        if mixed is not None:
+            requested, fallback_labels = mixed
+            n_seeds = self._count_planned_seeds()
+            # Two distinct situations wear the same fallback flag, and
+            # conflating them misleads: every seed falling back is a
+            # uniform ensemble at the wrong stage (the cards record
+            # 'final' honestly), while some seeds falling back is a
+            # consensus genuinely spanning two networks.
+            uniform = len(fallback_labels) >= n_seeds > 0
+            if uniform:
+                title = "Snapshot Stage Unavailable"
+                body = (
+                    f"No seed has a '{requested}' checkpoint — the "
+                    f"latch never fired in this run — so all {n_seeds} "
+                    "fell back to 'final'.\n\n"
+                    "The export is internally consistent: every card, "
+                    "including the ensemble's, records 'final'.  What "
+                    f"you will not get is a '{requested}' deliverable.\n\n"
+                    "Continue with the final-epoch ensemble, or cancel."
+                )
+            else:
+                title = "Mixed Snapshot Stages"
+                body = (
+                    f"{len(fallback_labels)} of {n_seeds} seeds have no "
+                    f"'{requested}' checkpoint and fell back to 'final':\n"
+                    f"  {', '.join(fallback_labels)}\n\n"
+                    "The consensus parameters are therefore a median "
+                    "over more than one training stage.  This is "
+                    "recorded per-seed in the cards and in the snapshot "
+                    "column of "
+                    "ensemble_summary/adequacy_concordance.csv.\n\n"
+                    "Continue, or cancel and rebuild from a stage every "
+                    "seed has (e.g. 'final')."
+                )
+            if not self.confirm_action(title, body):
+                self.set_status(
+                    f"Export cancelled: {len(fallback_labels)} seed(s) "
+                    f"lack a '{requested}' checkpoint.",
+                    is_error=True,
+                )
+                self._export_btn.setEnabled(True)
+                return
+            logger.warning(
+                "Exporting an ensemble with mixed snapshot stages "
+                "(requested %r; %s fell back to final) — user confirmed.",
+                requested, ", ".join(fallback_labels),
+            )
+
         # 0c) One-network principle: the tabulated surrogate's pin
         # (Page 10) and the card derivation (Export Snapshot) should
         # name the same stage — runs 058/059 shipped a best_clean
@@ -1575,6 +1783,7 @@ class ExportPage(BaseWizardPage):
                 destination=destination,
                 is_active=self._pending_mark_active,
                 created_by=current_user,
+                ensemble_bundle=self._pending_ensemble_bundle,
             )
         except Exception as e:
             self.show_error("Staging Failed", str(e))
@@ -1590,8 +1799,15 @@ class ExportPage(BaseWizardPage):
         # drifted card never reaches the destination.
         from ..state._artefact_preflight import verify_staged_artefacts
 
+        # Ensemble roots hold no checkpoint of their own — the seed
+        # folders do, and a finalized ensemble's live in the sibling
+        # single_seed/ tree where no glob of the staged dir reaches
+        # them.  Passing them explicitly is what lets the pre-flight
+        # check an ensemble at all; before this it reported "No
+        # checkpoint_final.pt" and blocked every ensemble export.
         discrepancies = verify_staged_artefacts(
             staged_dir, destination.name,
+            seed_dirs=self._seed_dirs() or None,
         )
         if discrepancies:
             logger.error(
