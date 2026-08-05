@@ -151,6 +151,15 @@ class CalibrationState:
         button has been pressed.
     exported_file_path : Path or None
         Set by the export helper after a successful Save.
+    session_trained : bool
+        ``True`` once this wizard session's training worker has
+        produced a result (set by
+        :meth:`TrainingConfigPage._on_training_finished`).  Distinguishes
+        a live run — whose artefacts sit in a ``tempfile.mkdtemp``
+        directory reachable only through ``output_dir`` — from a run
+        reconstructed by :meth:`from_run_folder`, which is already on
+        disk under the calibration root.  Read with
+        :meth:`has_unexported_run` to gate the wizard's exit paths.
     page_graphs : dict[str, Graph]
         Cumulative RDF graphs from each page's
         ``_build_graph_from_form_data`` call.  Merged at write time
@@ -182,6 +191,11 @@ class CalibrationState:
     forward_predictions: dict[int, Any] | None = None
 
     exported_file_path: Path | None = None
+
+    # Set by the training page when a worker result lands; cleared by
+    # ``reset_from_training``.  Never set by ``from_run_folder`` — a
+    # loaded run is already on disk and has nothing to lose on exit.
+    session_trained: bool = False
 
     page_graphs: dict[str, "Graph"] = field(default_factory=dict)
 
@@ -435,7 +449,30 @@ class CalibrationState:
         self.exported_file_path = None
         self.selected_model_id = None
         self.ensemble_assessment = None
+        self.session_trained = False
         self.page_graphs.pop("results", None)
+
+    def has_unexported_run(self) -> bool:
+        """Whether exiting now would strand a run trained this session.
+
+        ``True`` when the training worker produced a result during this
+        wizard session (``session_trained``) and the Export page has not
+        yet written it (``exported_file_path`` still ``None``).  The
+        trainer writes into a ``tempfile.mkdtemp`` directory whose only
+        handle is ``output_dir``, so discarding the state loses the
+        pointer to every checkpoint, log, and surface CSV the run
+        produced.
+
+        Loaded runs (:meth:`from_run_folder`) leave ``session_trained``
+        at ``False`` and therefore never gate an exit — their artefacts
+        already live under the calibration root.
+
+        Returns
+        -------
+        bool
+            ``True`` when the wizard's exit paths should confirm first.
+        """
+        return self.session_trained and self.exported_file_path is None
 
     def is_ensemble_row_selected(self) -> bool:
         """``True`` when the model browser's ensemble-aggregate row is active.

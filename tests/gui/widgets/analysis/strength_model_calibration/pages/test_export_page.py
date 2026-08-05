@@ -49,7 +49,9 @@ Validates that:
 - ``_prefix_issue`` (static): copies a ValidationIssue with the
   prefix prepended to its message; preserves severity / focus_node
   / result_path / source_shape.
-- ``validatePage`` returns True unconditionally.
+- ``validatePage`` delegates the Finish button to the wizard's
+  ``confirm_discard_unexported`` guard, and falls back to True when
+  the page is unparented or the wizard predates the guard.
 - ``_clear_display`` resets every widget back to pre-export.
 - ``_reset_validation_view`` clears the SHACL table + the status
   label + the violations button; defensive against missing widgets.
@@ -534,8 +536,34 @@ class TestPrefixIssue:
 
 class TestValidatePage:
 
-    def test_returns_true_unconditionally(self, page):
-        # The user may close without exporting — documented contract.
+    def test_returns_true_without_a_wizard(self, page):
+        # Unparented page (this fixture) — nothing to delegate to.
+        assert page.validatePage() is True
+
+    def test_returns_true_when_wizard_predates_the_guard(self, page, monkeypatch):
+        monkeypatch.setattr(page, "wizard", lambda: SimpleNamespace())
+        assert page.validatePage() is True
+
+    def test_delegates_to_the_wizard_guard(self, page, monkeypatch):
+        calls: list = []
+        monkeypatch.setattr(
+            page, "wizard",
+            lambda: SimpleNamespace(
+                confirm_discard_unexported=lambda: (
+                    calls.append("asked"), False,
+                )[1],
+            ),
+        )
+        assert page.validatePage() is False
+        assert calls == ["asked"]
+
+    def test_finish_allowed_when_the_guard_clears(self, page, monkeypatch):
+        # An exported run (or a loaded one) clears the guard, so Finish
+        # still falls through to the wizard's reset-to-blank-launcher.
+        monkeypatch.setattr(
+            page, "wizard",
+            lambda: SimpleNamespace(confirm_discard_unexported=lambda: True),
+        )
         assert page.validatePage() is True
 
 

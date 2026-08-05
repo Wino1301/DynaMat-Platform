@@ -2034,7 +2034,21 @@ class ExportPage(BaseWizardPage):
         return -1
 
     def validatePage(self) -> bool:
-        """Always allow Finish — the user may close without exporting."""
+        """Confirm before Finish discards a trained-but-unexported run.
+
+        Finish is not a save — the wizard's ``finished`` handler resets
+        the state and rebuilds every page, so pressing it here without
+        having pressed Export first loses the run (its artefacts sit in
+        a temp directory whose only handle is ``state.output_dir``).
+        Returning ``False`` keeps the user on this page.
+
+        Exporting is still optional: the prompt's "Discard Run" branch
+        returns ``True``, and a run already exported (or one loaded
+        read-only from disk) never prompts at all.
+        """
+        wizard = self.wizard()
+        if wizard is not None and hasattr(wizard, "confirm_discard_unexported"):
+            return wizard.confirm_discard_unexported()
         return True
 
     def _clear_display(self) -> None:

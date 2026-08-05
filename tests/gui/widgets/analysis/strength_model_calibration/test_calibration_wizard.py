@@ -31,6 +31,13 @@ Validates that:
 - ``_restart_for_new_calibration`` replaces the state instance,
   tears down + rebuilds every page (fresh instances, blank forms,
   stop_background_work honoured), and lands on the launcher.
+- ``confirm_discard_unexported`` is a no-op when nothing is at risk
+  (no session run / a loaded run / an already-exported run), and
+  otherwise prompts with the trainer's temp output directory named,
+  returning the user's choice.
+- ``reject`` (Cancel / Esc / window close) honours that guard: it
+  suppresses the ``finished`` signal when the user stays and lets
+  ``QWizard.reject`` through when they discard.
 - ``get_current_user`` / ``log_message`` delegate to the
   main_window when present and fall back otherwise.
 """
@@ -78,6 +85,31 @@ class _StubPage(QWizardPage):
         self.ontology_manager = ontology_manager
         self.qudt_manager = qudt_manager
         self.extra_kwargs = kwargs
+
+
+def _stub_message_box(monkeypatch, role) -> None:
+    """Make the next ``QMessageBox.exec`` resolve to the button with ``role``.
+
+    ``confirm_discard_unexported`` builds a two-button box and branches
+    on identity of the clicked button, so the stub keeps the real
+    ``QMessageBox`` (buttons and roles are genuinely registered) and only
+    replaces the blocking ``exec`` + the ``clickedButton`` lookup.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Active patcher.
+    role : QMessageBox.ButtonRole
+        Role of the button the simulated user clicks.
+    """
+    def _clicked(self):
+        for btn in self.buttons():
+            if self.buttonRole(btn) == role:
+                return btn
+        return None
+
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)
+    monkeypatch.setattr(QMessageBox, "clickedButton", _clicked)
 
 
 _PAGE_CLASS_NAMES = (
@@ -599,6 +631,108 @@ class TestSimplifiedFitNavigation:
 # ============================================================================
 # get_current_user + log_message delegation
 # ============================================================================
+
+class TestConfirmDiscardUnexported:
+    """The exit guard that keeps an unexported run from being reset away."""
+
+    def test_no_run_returns_true_without_a_dialog(self, wizard, monkeypatch):
+        opened: list = []
+        monkeypatch.setattr(
+            QMessageBox, "exec", lambda self: opened.append(self) or 0,
+        )
+        assert wizard.confirm_discard_unexported() is True
+        assert opened == []
+
+    def test_loaded_run_returns_true_without_a_dialog(self, wizard, monkeypatch):
+        # ``from_run_folder`` leaves session_trained False even though a
+        # training_result is present — the run is already on disk.
+        wizard.state.training_result = object()
+        opened: list = []
+        monkeypatch.setattr(
+            QMessageBox, "exec", lambda self: opened.append(self) or 0,
+        )
+        assert wizard.confirm_discard_unexported() is True
+        assert opened == []
+
+    def test_already_exported_returns_true_without_a_dialog(
+        self, wizard, monkeypatch,
+    ):
+        wizard.state.session_trained = True
+        wizard.state.exported_file_path = Path("/tmp/PINN_A356_001")
+        opened: list = []
+        monkeypatch.setattr(
+            QMessageBox, "exec", lambda self: opened.append(self) or 0,
+        )
+        assert wizard.confirm_discard_unexported() is True
+        assert opened == []
+
+    def test_unexported_run_stay_returns_false(self, wizard, monkeypatch):
+        wizard.state.session_trained = True
+        _stub_message_box(monkeypatch, QMessageBox.ButtonRole.RejectRole)
+        assert wizard.confirm_discard_unexported() is False
+
+    def test_unexported_run_discard_returns_true(self, wizard, monkeypatch):
+        wizard.state.session_trained = True
+        _stub_message_box(monkeypatch, QMessageBox.ButtonRole.DestructiveRole)
+        assert wizard.confirm_discard_unexported() is True
+
+    def test_prompt_names_the_temp_output_dir(self, wizard, monkeypatch):
+        # The trainer writes into ``tempfile.mkdtemp``; the path is the
+        # only thing that makes a deliberate discard recoverable.
+        wizard.state.session_trained = True
+        wizard.state.output_dir = Path("/tmp/jcpinn_abc123")
+        texts: list[str] = []
+        monkeypatch.setattr(
+            QMessageBox, "exec",
+            lambda self: texts.append(self.text()) or 0,
+        )
+        monkeypatch.setattr(QMessageBox, "clickedButton", lambda self: None)
+        wizard.confirm_discard_unexported()
+        assert len(texts) == 1
+        assert "jcpinn_abc123" in texts[0]
+
+    def test_prompt_omits_location_block_without_an_output_dir(
+        self, wizard, monkeypatch,
+    ):
+        wizard.state.session_trained = True
+        wizard.state.output_dir = None
+        texts: list[str] = []
+        monkeypatch.setattr(
+            QMessageBox, "exec",
+            lambda self: texts.append(self.text()) or 0,
+        )
+        monkeypatch.setattr(QMessageBox, "clickedButton", lambda self: None)
+        wizard.confirm_discard_unexported()
+        assert "still on disk" not in texts[0]
+
+
+class TestRejectGuard:
+    """Cancel / Esc / close route through ``reject`` — and through the guard."""
+
+    def test_reject_blocked_when_user_stays(self, wizard, monkeypatch):
+        wizard.state.session_trained = True
+        _stub_message_box(monkeypatch, QMessageBox.ButtonRole.RejectRole)
+        finished: list = []
+        wizard.finished.connect(lambda code: finished.append(code))
+        wizard.reject()
+        assert finished == []
+
+    def test_reject_proceeds_when_user_discards(self, wizard, monkeypatch):
+        wizard.state.session_trained = True
+        _stub_message_box(monkeypatch, QMessageBox.ButtonRole.DestructiveRole)
+        monkeypatch.setattr(QTimer, "singleShot", lambda ms, fn: None)
+        finished: list = []
+        wizard.finished.connect(lambda code: finished.append(code))
+        wizard.reject()
+        assert finished == [QWizard.DialogCode.Rejected]
+
+    def test_reject_unguarded_without_a_run(self, wizard, monkeypatch):
+        monkeypatch.setattr(QTimer, "singleShot", lambda ms, fn: None)
+        finished: list = []
+        wizard.finished.connect(lambda code: finished.append(code))
+        wizard.reject()
+        assert finished == [QWizard.DialogCode.Rejected]
+
 
 class TestMainWindowDelegation:
 

@@ -370,6 +370,86 @@ class CalibrationWizard(QWizard):
             # mid-flight with every form still filled (2026-08-03).
             QTimer.singleShot(0, self._restart_for_new_calibration)
 
+    def reject(self) -> None:
+        """Confirm before Cancel / Esc / close discards an unexported run.
+
+        ``QWizard``'s Cancel button, the Escape key, and the window
+        close box all funnel through here, and ``_on_wizard_finished``
+        answers every one of them with
+        :meth:`_restart_for_new_calibration` — a fresh
+        :class:`CalibrationState` and a full page teardown.  Since the
+        trainer writes into a ``tempfile.mkdtemp`` tree whose only
+        handle is ``state.output_dir``, that reset is what strands a
+        trained-but-unexported run.  Gate it.
+
+        See Also
+        --------
+        confirm_discard_unexported : the shared prompt, also used by
+            :meth:`ExportPage.validatePage` for the Finish button.
+        """
+        if not self.confirm_discard_unexported():
+            return
+        super().reject()
+
+    def confirm_discard_unexported(self) -> bool:
+        """Ask the user before an exit path throws away a live run.
+
+        No-op (returns ``True`` immediately) unless
+        :meth:`CalibrationState.has_unexported_run` reports a run
+        trained this session that never reached the Export gate.  The
+        prompt names the trainer's output directory so a deliberate
+        discard still leaves the user able to recover the checkpoints
+        by hand.
+
+        Returns
+        -------
+        bool
+            ``True`` to let the exit proceed, ``False`` to stay in the
+            wizard.
+        """
+        if not self.state.has_unexported_run():
+            return True
+
+        output_dir = self.state.output_dir
+        location = (
+            f"\n\nThe trainer's output is still on disk at:\n{output_dir}\n"
+            "It is a temporary directory — the operating system may "
+            "clear it, and the wizard cannot reopen it (only exported "
+            "runs appear in the launcher)."
+            if output_dir is not None else ""
+        )
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Run Not Exported")
+        box.setText(
+            "This calibration run has not been exported.\n\n"
+            "Leaving now resets the wizard and discards the run — "
+            "parameters, checkpoints, assessment, and forward "
+            f"predictions all go with it.{location}"
+        )
+        box.setInformativeText(
+            "Go back to the Export page and press Export to keep it."
+        )
+        stay_btn = box.addButton(
+            "Return to Wizard", QMessageBox.ButtonRole.RejectRole,
+        )
+        discard_btn = box.addButton(
+            "Discard Run", QMessageBox.ButtonRole.DestructiveRole,
+        )
+        box.setDefaultButton(stay_btn)
+        box.exec()
+
+        discarded = box.clickedButton() is discard_btn
+        if discarded:
+            self.logger.warning(
+                "Unexported calibration run discarded by user "
+                "(trainer output: %s)", output_dir,
+            )
+        else:
+            self.logger.info("Exit cancelled — unexported run kept")
+        return discarded
+
     def _on_page_changed(self, page_id: int) -> None:
         """Handle page navigation."""
         page_names = {

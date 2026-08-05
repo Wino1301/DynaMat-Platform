@@ -583,6 +583,12 @@ class TrainingConfigPage(BaseWizardPage):
         self.state.assessment = result.get("assessment")
         self.state.uncertainty = result.get("uncertainty")
         self.state.output_dir = result.get("output_dir")
+        # Arm the wizard's exit guard: everything the run produced sits
+        # in the ``tempfile.mkdtemp`` tree above, reachable only through
+        # ``state.output_dir``.  Closing the wizard before Export drops
+        # that pointer, so ``CalibrationWizard`` confirms first.  An
+        # early-stopped run still counts — it is exportable.
+        self.state.session_trained = self.state.training_result is not None
 
         stopped = result.get("stopped_early", False)
         if stopped:

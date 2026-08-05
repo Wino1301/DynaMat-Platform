@@ -30,8 +30,11 @@ Validates that:
 - ``is_ensemble`` returns ``True`` only when the training result
   carries a ``consensus_params`` attribute.
 - ``reset_from_training`` clears every result + downstream field
-  and pops the ``"results"`` key from ``page_graphs``, leaving
-  earlier-stage state untouched.
+  (including ``session_trained``) and pops the ``"results"`` key
+  from ``page_graphs``, leaving earlier-stage state untouched.
+- ``has_unexported_run`` is ``True`` only for a run trained this
+  session that has not been exported — the condition the wizard's
+  exit guard fires on.
 """
 
 from __future__ import annotations
@@ -293,6 +296,7 @@ class TestResetFromTraining:
             output_dir=Path("/tmp/out"),
             forward_predictions={1000: object()},
             exported_file_path=Path("/tmp/out/calibration.ttl"),
+            session_trained=True,
             page_graphs={"dataset": object(), "results": object()},
         )
 
@@ -306,6 +310,14 @@ class TestResetFromTraining:
         assert s.output_dir is None
         assert s.forward_predictions is None
         assert s.exported_file_path is None
+
+    def test_disarms_the_exit_guard(self):
+        # A re-train starts here; until the worker lands a new result
+        # there is nothing for the wizard's exit guard to protect.
+        s = self._populated_state()
+        s.reset_from_training()
+        assert s.session_trained is False
+        assert s.has_unexported_run() is False
 
     def test_preserves_earlier_stage_state(self):
         s = self._populated_state()
@@ -329,6 +341,52 @@ class TestResetFromTraining:
         # Should not raise
         s.reset_from_training()
         assert "other" in s.page_graphs
+
+
+# ============================================================================
+# has_unexported_run
+# ============================================================================
+
+class TestHasUnexportedRun:
+    """Gate condition for the wizard's Finish / Cancel confirmation."""
+
+    def test_fresh_state_is_false(self):
+        assert CalibrationState().has_unexported_run() is False
+
+    def test_session_trained_and_not_exported_is_true(self):
+        s = CalibrationState(
+            training_result=SimpleNamespace(jc_params={"A": 350.0}),
+            output_dir=Path("/tmp/jcpinn_abc"),
+            session_trained=True,
+        )
+        assert s.has_unexported_run() is True
+
+    def test_exported_run_is_false(self):
+        s = CalibrationState(
+            training_result=SimpleNamespace(jc_params={"A": 350.0}),
+            session_trained=True,
+            exported_file_path=Path("/data/calibration/PINN_SS316_001"),
+        )
+        assert s.has_unexported_run() is False
+
+    def test_loaded_run_is_false(self):
+        # ``from_run_folder`` rebuilds a training_result but leaves
+        # session_trained at its default — the run is already on disk,
+        # so exiting loses nothing.
+        s = CalibrationState(
+            training_result=SimpleNamespace(jc_params={"A": 350.0}),
+            output_dir=Path("/data/calibration/PINN_SS316_001"),
+        )
+        assert s.session_trained is False
+        assert s.has_unexported_run() is False
+
+    def test_from_run_folder_never_arms_the_guard(self):
+        # Structural pin on the only rule that keeps loaded runs from
+        # prompting on exit: the reconstruction path must not touch
+        # session_trained — only the training page sets it.
+        import inspect
+        src = inspect.getsource(CalibrationState.from_run_folder)
+        assert "session_trained" not in src
 
 
 # ============================================================================
