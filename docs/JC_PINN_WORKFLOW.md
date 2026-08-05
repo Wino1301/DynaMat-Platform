@@ -365,6 +365,23 @@ The Export page's **Export Snapshot** selector closes the split.  Picking a stag
 
 Already-exported runs are retrofittable: **Load** the run in the launcher (the loader restores its dataset window), pick the stage on the Export page, Rebuild, then **Re-export (update run in place)** — the run keeps its folder, URIs, and hub slot.  The OOD Surfaces page (Page 9) has a matching snapshot combo that regenerates its four surface plots from any stage checkpoint into a session cache, and shades the plot regions outside the training-data envelope so extrapolation disagreement reads as extrapolation.
 
+### 9.2 Ensembles build on the phase-3 clean snapshot
+
+An ensemble's consensus is a median over its seeds' heads, so the "which network?" question applies N times over.  `EnsembleConfig.snapshot_stage` answers it once for the whole run and **defaults to `best_clean`**, not `final`: across the SS316 campaign the final-epoch head drifts off the starved-delta / NLLS consensus while the phase-3 clean latch stays on it, so a median over `best_clean` heads is the more consistent aggregate.
+
+Each seed is trained, then re-derived from that stage before anything is written — assessment CSVs, Hessian standard errors, surface CSVs, the per-seed parameter card, and therefore the consensus median, the IQR, and all three ensemble DQV metrics.  Nothing in the export describes the final epoch unless the final epoch is what you asked for.
+
+`best_clean` is a **latch**, though, and a seed whose phase-3 trajectory never produced a rate-monotone probe simply has no such checkpoint.  Rather than dropping that seed — which can push an ensemble under its 3-seed minimum after N full trainings — it falls back to `final` on its own.  The fallback is recorded honestly, per seed:
+
+- `dyn:hasExportSnapshot` on each seed's own calibration activity carries its *effective* stage, while the ensemble activity carries the *requested* one;
+- `ensemble_summary/adequacy_concordance.csv` gains a `snapshot` column;
+- the ensemble `training_card.json` records `export_snapshot`, `snapshot_stages` and `mixed_snapshot`;
+- the Export page confirms before shipping a mixed-stage ensemble, naming the seeds that fell back.
+
+The Export page's snapshot selector works on ensembles too: Rebuild fans `rederive_snapshot` across every member folder and re-aggregates the consensus through the same `_aggregation` primitives a fresh run uses, then the export rewrites the whole card family — per-seed cards, ensemble cards, and the three `ensemble_summary/` CSVs.  For a loaded ensemble the members are found through the ensemble card's `prov:hadMember` links, which resolve into the sibling `single_seed/` slots that `_finalize_ensemble_export` allocated.
+
+**Pre-flight note.** An ensemble root holds no `.pt` of its own, so the card-vs-checkpoint guard checks each seed folder as a complete single-seed run, compares the ensemble activity's architecture block against the first seed's checkpoint, and verifies that the ensemble card's `consensus_params` really are the median of the seed heads.  That last check is the ensemble-scale form of the 058/059 split: a consensus computed over one derivation sitting beside member cards describing another.
+
 ---
 
 ## 10. Putting it together — a reading order

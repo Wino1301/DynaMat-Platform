@@ -382,10 +382,57 @@ class TestSnapshotSelector:
         page._populate_snapshot_combo()
         assert page._selected_stage() is None
 
-    def test_ensemble_hides_the_combo(self, page, fresh_state, tmp_path):
+    def test_combo_offers_stages_without_an_exported_surfaces_dir(
+        self, page, fresh_state, tmp_path,
+    ):
+        """Checkpoints, not exported CSVs, decide what the combo offers.
+
+        ``_resolve_artefact_dir`` gates on a ``surfaces/`` subdir
+        because it answers "where are the as-written CSVs?".  The
+        stage list asks a different question — "which network am I
+        looking at?" — and must not inherit that gate, or a run whose
+        surfaces were never exported would hide its own checkpoints.
+        """
         combo = self._seed_combo(page)
+        (tmp_path / "checkpoint_final.pt").write_bytes(b"x")
         fresh_state.output_dir = tmp_path
-        fresh_state.ensemble_enabled = True
+        assert page._resolve_artefact_dir() is None  # no surfaces/
+        page._populate_snapshot_combo()
+        assert [combo.itemData(i) for i in range(combo.count())] == [
+            None, "final",
+        ]
+
+    def test_ensemble_offers_the_selected_seeds_stages(
+        self, page, fresh_state, tmp_path,
+    ):
+        """An ensemble tracks the browser row instead of hiding the combo.
+
+        Seeds need not share latches — ``best_clean`` exists only
+        where the phase-3 probe fired — so the offered stages are the
+        selected seed's, read through ``_resolve_model_dir``.
+        """
+        combo = self._seed_combo(page)
+        seed_dir = tmp_path / "seed_1"
+        seed_dir.mkdir()
+        (seed_dir / "checkpoint_final.pt").write_bytes(b"x")
+        (seed_dir / "checkpoint_best_clean.pt").write_bytes(b"x")
+        fresh_state.output_dir = tmp_path
+        fresh_state.training_result = SimpleNamespace(
+            consensus_params={"A": 200.0},  # marks is_ensemble True
+            median_seed_index=0,
+            seed_results=[SimpleNamespace(output_dir=seed_dir)],
+        )
+        page._populate_snapshot_combo()
+        assert [combo.itemData(i) for i in range(combo.count())] == [
+            None, "final", "best_clean",
+        ]
+
+    def test_combo_hides_without_a_resolvable_model(
+        self, page, fresh_state, tmp_path,
+    ):
+        """No selected model folder → nothing to offer."""
+        combo = self._seed_combo(page)
+        fresh_state.output_dir = None
         page._populate_snapshot_combo()
         assert combo.isHidden()
 

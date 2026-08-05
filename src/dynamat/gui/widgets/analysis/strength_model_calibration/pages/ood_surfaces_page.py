@@ -31,17 +31,21 @@ row-selection path that would benefit from caching.
 
 Two context features keep the plots honest:
 
-- **Snapshot selector + T*_ref control** (single-seed): the exported
-  CSVs were generated from the *final-epoch* network by the training
-  worker, with σ slices at the generator's dataset-blind default
-  T*_ref of 0.15; a run's deliverable is often another stage
+- **Snapshot selector + T*_ref control**: the exported CSVs of a
+  single-seed run were generated from the *final-epoch* network by
+  the training worker, with σ slices at the generator's dataset-blind
+  default T*_ref of 0.15; a run's deliverable is often another stage
   (``best_clean``) and the data's adiabatic T* tops out near 0.08.
   The combo regenerates the four CSVs from any stage checkpoint into
   a session-local temp cache — sliced at the user's T*_ref (default:
   data mid-envelope) over the data's own (ε, rate) ranges — so the
   tabs can show the network the export actually ships, at a
   temperature it was actually trained at.  Cache is keyed per
-  (stage, T*_ref).  Both controls are exempt from view mode
+  (model folder, stage, T*_ref); the model folder is in the key
+  because on an ensemble the selector tracks the model browser's
+  row, and two seeds are two different networks.  The offered stages
+  are re-read on every browser selection: seeds need not share
+  latches.  Both controls are exempt from view mode
   (``viewModeExempt``) so loaded runs can be browsed per-stage.
 - **Data-envelope overlay**: the surface grids extend well beyond the
   training data (and the σ slices are drawn at the generator's
@@ -351,8 +355,15 @@ class OODSurfacesPage(BaseWizardPage):
             self._refresh()
 
     def _on_model_selected(self, model_id) -> None:
-        """Re-render every tab when the user picks a different model."""
+        """Re-render every tab when the user picks a different model.
+
+        The snapshot combo is repopulated first: seeds need not share
+        the same latches (``best_clean`` exists only where the
+        phase-3 probe fired), so the offered stages belong to the
+        newly-selected seed, not to whichever one was showing before.
+        """
         del model_id  # state.selected_model_id is the read source
+        self._populate_snapshot_combo()
         self._refresh()
 
     # ------------------------------------------------------------------
@@ -360,23 +371,28 @@ class OODSurfacesPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _populate_snapshot_combo(self) -> None:
-        """Offer the run folder's stage checkpoints (single-seed only).
+        """Offer the stage checkpoints of the currently-selected model.
 
-        The per-stage regeneration path evaluates one loaded network,
-        so the combo hides on ensemble runs — the model browser
-        already switches seeds there, and a per-seed × per-stage cache
-        matrix is deferred until someone needs it.
+        The regeneration path evaluates one loaded network, which on
+        an ensemble is whichever row the model browser has selected
+        (a specific seed, or the median seed behind the Ensemble row)
+        — :meth:`_resolve_artefact_dir` already resolves that, so the
+        combo tracks the browser instead of hiding.  The stage list is
+        re-read on every selection change because seeds need not carry
+        the same latches: ``best_clean`` only exists where the phase-3
+        probe actually fired.
         """
         combo = self._snapshot_combo
         if combo is None:
             return
-        if self.state.is_ensemble() or not self.state.output_dir:
+        model_dir = self._resolve_model_dir()
+        if model_dir is None:
             combo.setVisible(False)
             return
         from dynamat.models.calibration.pinn.assessment.snapshot import (
             available_snapshot_stages,
         )
-        stages = available_snapshot_stages(Path(self.state.output_dir))
+        stages = available_snapshot_stages(model_dir)
         combo.setVisible(bool(stages))
         current = combo.currentData()
         combo.blockSignals(True)
@@ -479,17 +495,26 @@ class OODSurfacesPage(BaseWizardPage):
 
         Surfaces land in a session-local temp tree (never inside the
         run folder — the export copies that tree wholesale, and a
-        preview cache must not ship).  One subdir per (stage, T*_ref);
-        without ``generate`` a cache miss returns ``None`` so combo /
+        preview cache must not ship).  One subdir per (model,
+        stage, T*_ref) — the model folder name is part of the key
+        because an ensemble's seeds are different networks and a
+        stage-only key would serve one seed's surfaces for another.
+        Without ``generate`` a cache miss returns ``None`` so combo /
         spin changes stay cheap — the Recompute button pays the torch
         sweep.
         """
+        model_dir = self._resolve_model_dir()
+        if model_dir is None:
+            return None
         if self._surface_cache_root is None:
             self._surface_cache_root = Path(
                 tempfile.mkdtemp(prefix="dynamat_ood_surfaces_")
             )
         tstar_ref = self._tstar_ref()
-        stage_root = self._surface_cache_root / f"{stage}_T{tstar_ref:.3f}"
+        stage_root = (
+            self._surface_cache_root
+            / f"{model_dir.name}_{stage}_T{tstar_ref:.3f}"
+        )
         surf_dir = stage_root / "surfaces"
         if surf_dir.is_dir() and any(surf_dir.glob("*.csv")):
             return surf_dir
@@ -510,7 +535,7 @@ class OODSurfacesPage(BaseWizardPage):
             from ..state._run_folder_loader import _ctx_from_dataset
 
             checkpoint = resolve_run_file(
-                Path(self.state.output_dir), f"checkpoint_{stage}.pt",
+                model_dir, f"checkpoint_{stage}.pt",
             )
             if checkpoint is None:
                 return None
@@ -731,22 +756,27 @@ class OODSurfacesPage(BaseWizardPage):
         except Exception as e:
             logger.debug("Envelope overlay skipped: %s", e)
 
-    def _resolve_artefact_dir(self) -> Path | None:
-        """Pick the right artefact directory for the active model.
+    def _resolve_model_dir(self) -> Path | None:
+        """Run folder of the model the browser currently has selected.
 
-        Selection-aware:
-        - Single-seed: ``state.output_dir`` when it carries a
-          ``surfaces/`` subdirectory.
+        Selection-aware, and deliberately *not* conditioned on what
+        the folder contains:
+
+        - Single-seed: ``state.output_dir``.
         - Ensemble + per-seed row: that seed's ``output_dir``.
         - Ensemble + Ensemble (median) row: median seed's ``output_dir``
           (canonical representative — true cross-seed surface
           aggregation is parked for a follow-up).
+
+        This is the "which network am I looking at?" question, which
+        the checkpoint selector and the regeneration cache key both
+        ask.  :meth:`_resolve_artefact_dir` layers the separate
+        "…and does it hold as-written surface CSVs?" question on top;
+        keeping them apart is what lets a run with checkpoints but no
+        exported ``surfaces/`` still offer its stages.
         """
         if not self.state.is_ensemble():
-            if not self.state.output_dir:
-                return None
-            root = Path(self.state.output_dir)
-            return root if (root / "surfaces").exists() else None
+            return Path(self.state.output_dir) if self.state.output_dir else None
         result = self.state.training_result
         if result is None:
             return None
@@ -758,6 +788,29 @@ class OODSurfacesPage(BaseWizardPage):
             return Path(seed_dir) if seed_dir else None
         except (IndexError, AttributeError):
             return None
+
+    def _resolve_artefact_dir(self) -> Path | None:
+        """Read source for the "Exported CSVs (as written)" combo entry.
+
+        The selected model's folder, with a ``surfaces/``-exists guard
+        on the single-seed branch only.  The asymmetry is inherited,
+        not intended: an ensemble seed folder is returned unchecked
+        and the per-tab CSV reads report "not located" themselves.
+        Left as-is deliberately — unifying it changes what the page
+        displays for a seed with no exported surfaces, which is a
+        separate call from the snapshot work.
+
+        See Also
+        --------
+        _resolve_model_dir : the unconditional selection resolver the
+            checkpoint selector and the regeneration cache use.
+        """
+        if not self.state.is_ensemble():
+            root = self._resolve_model_dir()
+            if root is None:
+                return None
+            return root if (root / "surfaces").exists() else None
+        return self._resolve_model_dir()
 
     # ------------------------------------------------------------------
     # σ vs ε (rate-coded)
