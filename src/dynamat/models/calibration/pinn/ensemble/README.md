@@ -4,19 +4,31 @@ Multi-seed training orchestration + prediction aggregation for the PINN — prod
 
 ## Role in the Platform
 
-`models.calibration.pinn.ensemble` is the top of the PINN training pipeline.  Where `core/` trains one seed end-to-end, `assessment/` evaluates one trained model, and `forward/` predicts from one trained model, **`ensemble/` coordinates N of them and aggregates the results**.  Three modules:
+`models.calibration.pinn.ensemble` is the top of the PINN training pipeline.  Where `core/` trains one seed end-to-end, `assessment/` evaluates one trained model, and `forward/` predicts from one trained model, **`ensemble/` coordinates N of them and aggregates the results**.  Four modules:
 
-1. **`_aggregation.py`** — pure-function aggregation primitive `aggregate_jc_params(per_seed) -> (median, iqr, median_seed_index)` shared by both the runner and the predictor.  Median seed = `argmin_i Σ_p |p_i − median_p| / max(iqr_p, 1.0)` (IQR-weighted L1 distance from the per-param median).  Torch-free; consumed by both call paths so consensus calculations are identical.
+1. **`_aggregation.py`** — the four pure-function consensus primitives, shared by the runner, the predictor and the snapshot rebuild so consensus math has a single audit point:
+   - `aggregate_params(per_seed) -> (median, iqr, median_seed_index)`.  Median seed = `argmin_i Σ_p |p_i − median_p| / iqr_safe_p` (IQR-weighted L1 distance from the per-param median).
+   - `param_spread(per_seed) -> float` — max coefficient of variation.
+   - `adequacy_concordance(assessments) -> float` and its per-seed helper `seed_rho_r_median(assessment)`.
+   - `surface_uncertainty_grid(networks, dataset) -> (median_iqr, grid_rows)`.
 
-2. **`runner.py`** — `EnsembleRunner` trains N seeds end-to-end through the full per-seed pipeline:
+   Torch is imported lazily inside the one primitive that needs it, so the median / spread / concordance math stays torch-free.
+
+2. **`snapshot.py`** — stage re-derivation.  Every seed's derived artefacts come from **one checkpoint stage**, `EnsembleConfig.snapshot_stage`, defaulting to `best_clean` rather than `final` (`DEFAULT_ENSEMBLE_STAGE`): across the SS316 campaign the final-epoch head drifts off the starved-delta / NLLS consensus while the phase-3 clean latch stays on it, so a median over `best_clean` heads is the more consistent aggregate.
+
+   - `resolve_seed_stage(seed_dir, stage)` — the requested stage, or `final` when this seed never latched it.  `best_clean` is a latch, so a partial ensemble is normal; falling back beats dropping a seed (which can push the ensemble under its 3-seed minimum after N full trainings) or failing the run.
+   - `rederive_seed_snapshot(...) -> SeedSnapshot` — one seed, recording both the requested and effective stage.
+   - `rederive_ensemble_snapshot(seed_dirs, stage, dataset, ...) -> EnsembleSnapshotBundle` — the N-seed fan-out plus a consensus recomputed through the primitives above.  Used by the wizard's Export page as the retrofit path over an already-exported ensemble; `EnsembleSnapshotBundle.is_mixed` / `.fallback_seeds` / `.stage_summary()` report the stage coverage.
+   - `rewrite_seed_cards(...)` — rewrites each member's `parameter_card.ttl` + `training_card.json` after a retrofit, so an ensemble card claiming `best_clean` never sits beside members describing the final epoch.
+
+3. **`runner.py`** — `EnsembleRunner` trains N seeds end-to-end through the full per-seed pipeline:
    1. Train via `PINNTrainer`.
-   2. Assess fit-quality + JC adequacy via `ModelAssessor`.
-   3. Compute Hessian SE via `HessianUncertainty` (with `cfg.sigmoid_corridor` threaded through so the `prior_dominated` diagnostic uses the same band as the convergence-healthy check).
-   4. Generate constitutive surface CSVs via `SurfaceGenerator` (with the dataset's `elastic_modulus` threaded through so per-seed surfaces are consistently capped).
-   5. Write per-seed `calibration_activity.ttl` + `parameter_card.ttl` + `training_card.json`.
+   2. Re-derive from `config.snapshot_stage` via `snapshot.rederive_seed_snapshot`, which runs `ModelAssessor` (with the dataset's `elastic_modulus`), `HessianUncertainty` (with `cfg.sigmoid_corridor` threaded through so the `prior_dominated` diagnostic uses the same band as the convergence-healthy check) and `SurfaceGenerator` (sliced at the dataset mid-envelope `T*_ref`, matching the single-seed Export page's rule) against that stage's checkpoint.
+   3. Patch the `TrainingResult`'s `network` / `parameter_layer` / `jc_params` / `sigmoid_values` with the snapshot's, so every downstream consumer — consensus aggregation, the CSV writers, the wizard's per-seed diagnostic plots — describes one network.  `converged` / `convergence_epoch` are left alone: those are facts about the training run, not about the exported network.
+   4. Write per-seed `calibration_activity.ttl` + `parameter_card.ttl` + `training_card.json`, with the seed's *effective* stage as `dyn:hasExportSnapshot`.
 
-   After all seeds complete, `_aggregate()` computes:
-   - **Consensus parameters** = per-param median across seeds (via `aggregate_jc_params`).
+   After all seeds complete, `_aggregate()` computes (over the snapshot heads):
+   - **Consensus parameters** = per-param median across seeds (via `aggregate_params`).
    - **Consensus SE** = the median seed's Hessian SE (rather than averaging SE across seeds — averaging biases the estimate toward the more-identifiable seeds).
    - **Param spread** = max coefficient of variation across the 5 JC parameters → `dyn:ParamSpreadMetric`.
    - **Surface uncertainty** = median IQR of `σ̂` across seeds on a 50×20 `(ε, ε̇)` grid at `T*=0` → `dyn:SurfaceUncertaintyMetric`.
@@ -28,11 +40,11 @@ Multi-seed training orchestration + prediction aggregation for the PINN — prod
 
    Cancellation / GUI progress: the runner accepts a `stop_event: threading.Event` (polled between seeds and propagated into each per-seed trainer for between-epoch cancellation) and an `on_seed_start: Callable[[int, int, Path], None]` callback the GUI uses to update its live `epoch_metrics.csv` watch.
 
-3. **`predictor.py`** — `EnsemblePredictor` is the **inference** counterpart: it loads N already-trained checkpoints from disk (via `forward.checkpoint.load_constitutive_model`) and produces ensemble-averaged predictions in two modes:
+4. **`predictor.py`** — `EnsemblePredictor` is the **inference** counterpart: it loads N already-trained checkpoints from disk (via `forward.checkpoint.load_constitutive_model`) and produces ensemble-averaged predictions in two modes:
    - **Mode 1 — aggregate trajectory curve** — each seed's network is evaluated along every test's actual `(ε, ε̇, T*)` trajectory, interpolated onto a common strain grid, then pointwise-median'd across seeds.  Captures NN behaviour under the experimental trajectories the seeds were trained on.  The vectorised elastic cap goes through the shared `_elastic.elastic_cap_array` helper.
    - **Mode 2 — rate-indexed forward table** — each seed runs `constitutive_predict` at each prescribed constant strain rate (with adiabatic heating); pointwise-median'd across seeds.  Produces MAT_224 Table 1 — the LS-DYNA-consumable load-curve table.
 
-   JC parameter aggregation (median ± IQR + median-seed selection) is shared with `EnsembleRunner` via `_aggregation.aggregate_jc_params` — both paths produce identical consensus.
+   JC parameter aggregation (median ± IQR + median-seed selection) is shared with `EnsembleRunner` via `_aggregation.aggregate_params` — both paths produce identical consensus.
 
 ## Ontology Terms Used
 
@@ -62,7 +74,17 @@ Upstream the runner reads:
 | `EnsemblePrediction` | dataclass | Combined predictor output (JC consensus + Mode 1 + Mode 2 curves) |
 | `Mode1Curve` | dataclass | Aggregate trajectory curve (Mode 1) |
 | `Mode2Curve` | dataclass | Single-rate forward curve (Mode 2; `rate: int`) |
-| `aggregate_jc_params(per_seed)` | function | Shared aggregation primitive: median + IQR + median-seed-index |
+| `aggregate_params(per_seed)` | function | Shared aggregation primitive: median + IQR + median-seed-index |
+| `param_spread(per_seed)` | function | Max coefficient of variation → `dyn:ParamSpreadMetric` |
+| `adequacy_concordance(assessments)` | function | Fraction of adequate seeds → `dyn:AdequacyConcordanceMetric` |
+| `surface_uncertainty_grid(networks, dataset)` | function | Cross-seed σ̂ IQR grid → `dyn:SurfaceUncertaintyMetric` + CSV rows |
+| `DEFAULT_ENSEMBLE_STAGE` | constant | `"best_clean"` — the stage an ensemble derives from unless told otherwise |
+| `resolve_seed_stage(seed_dir, stage)` | function | Requested stage, or `"final"` when this seed never latched it |
+| `available_ensemble_stages(seed_dirs)` | function | Stages at least one seed can serve, canonical order |
+| `SeedSnapshot` | dataclass | One seed's re-derivation + the stage it actually used |
+| `EnsembleSnapshotBundle` | dataclass | N-seed re-derivation + the consensus recomputed from it |
+| `rederive_seed_snapshot(...)` | function | Re-derive one seed at a stage, with fallback |
+| `rederive_ensemble_snapshot(...)` | function | Re-derive every seed + re-aggregate (the Export-page retrofit) |
 
 ## Usage
 
@@ -132,7 +154,7 @@ GUI integration uses `stop_event` + `on_seed_start`; see `gui.widgets.analysis.s
 
 ## Notes / Gotchas
 
-- **Shared aggregation primitive.**  `aggregate_jc_params(per_seed) -> (median, iqr, median_seed_index)` in `_aggregation.py` is the single audit point for median / IQR / median-seed math.  Consumed by both `EnsembleRunner._aggregate` (consensus parameter card) and `EnsemblePredictor._extract_jc_params` (consensus predictions).  The median-seed selection minimises an IQR-weighted L1 distance from the per-param median, so different parameter scales (A in MPa, n dimensionless, C ~ 0.01) contribute commensurably.
+- **Shared aggregation primitive.**  `aggregate_params(per_seed) -> (median, iqr, median_seed_index)` in `_aggregation.py` is the single audit point for median / IQR / median-seed math.  Consumed by both `EnsembleRunner._aggregate` (consensus parameter card) and `EnsemblePredictor._extract_jc_params` (consensus predictions).  The median-seed selection minimises an IQR-weighted L1 distance from the per-param median, so different parameter scales (A in MPa, n dimensionless, C ~ 0.01) contribute commensurably.
 - **Consensus SE = median-seed SE, not averaged.**  `EnsembleResult.consensus_se` is the Hessian SE of the median seed only, not an across-seed average.  Averaging biases toward the more-identifiable seeds; reporting the median seed's SE preserves a single coherent (parameter, SE) pair on the ensemble card.  IQR across seeds is reported separately via `dyn:hasEnsembleIQR`.
 - **`OntologyManager` is required at runtime for TTL writing.**  `EnsembleRunner(..., ontology_manager=None)` constructs OK but every TTL-writing path inside `_run_single_seed` will raise `ValueError` when `CalibrationTTLWriter(self.om)` validates its `ontology_manager` arg.  Fail-soft pattern in `_run_sequential` catches and rolls into `failed_seeds`; the runner then raises `RuntimeError` from `run()` when fewer than 3 seeds succeeded.
 - **`sigmoid_corridor` threaded through to per-seed Hessian.**  The trainer's `cfg.sigmoid_corridor` is passed into `HessianUncertainty.compute(..., sigmoid_corridor=cfg.sigmoid_corridor)` so the `prior_dominated` identifiability flag agrees with the convergence-healthy check.  (Item 5 of the C2 audit.)
@@ -142,7 +164,10 @@ GUI integration uses `stop_event` + `on_seed_start`; see `gui.widgets.analysis.s
 - **`SeedResult.{training_result, assessment, uncertainty}`** carry `TrainingResult`, `AssessmentResult`, `UncertaintyResult` types via `TYPE_CHECKING` imports — consumers get static knowledge of the dict shapes without forcing eager imports.
 - **`Mode2Curve.rate: int`** matches the `int` keys of `EnsemblePrediction.mode2`.  Previous `float` mismatch is closed.
 - **`ADEQUACY_RHO_R_THRESHOLD = 0.3` is the conventional cutoff** used in the calibration audit notes for "JC functional form is adequate".  Module-level constant rather than inline magic number so a future tune-up lands in one place.
-- **Tier-C H (deferred)**: `_compute_surface_uncertainty`'s 50×20 grid overlaps `SurfaceGenerator.generate_residual_surface`'s construction.  Different aggregation semantics (across-seed median vs per-model NN−JC residual); cross-reference in the runner method's Notes.  Defer until a third grid-based diagnostic needs the shared scaffolding.
+- **Ensembles derive from `best_clean`, not `final`.**  `EnsembleConfig.snapshot_stage` defaults to the phase-3 clean latch.  A median over final-epoch heads was the historical behaviour and is what the SS316 campaign showed drifting off the starved-delta / NLLS consensus; the clean latch stays on it.  Pass `snapshot_stage="final"` to restore the old behaviour explicitly.
+- **Per-seed stage fallback is deliberate, and recorded.**  A seed with no `checkpoint_best_clean.pt` uses `final`.  Dropping it risks the 3-seed minimum after N full trainings; failing the run wastes them.  The fallback surfaces in `SeedResult.snapshot_stage`, in that seed's own `dyn:hasExportSnapshot`, in the `snapshot` column of `ensemble_summary/adequacy_concordance.csv`, in the ensemble JSON's `snapshot_stages` / `mixed_snapshot`, and in an Export-page confirm dialog.  `EnsembleResult.snapshot_stage` is what was *asked for*; `EnsembleResult.snapshot_stages()` is what each seed *served*.
+- **`run_name` switches the writers to prefixed filenames.**  A fresh run writes bare `calibration_activity.ttl` etc. into its temp tree and the GUI finalize step adds the `<run_name>_` prefix at copy time.  A retrofit writes into an already-finalized folder, where `_prefix_top_level_files` skips a rename whose target exists — leaving a stale prefixed card beside a fresh bare one (the single-seed failure mode fixed in `4b2a4007`).  `EnsembleRunner(..., run_name=...)` routes every top-level write through `_artefact_path` instead.
+- **Tier-C H (resolved)**: the 50×20 cross-seed grid that overlapped `SurfaceGenerator.generate_residual_surface`'s construction now lives in `_aggregation.surface_uncertainty_grid`, shared by the runner and the snapshot rebuild.  The semantic difference stands — across-seed IQR at each grid point vs per-model NN−JC residual within one seed — so the two remain separate functions rather than one parameterised helper.
 
 ## See Also
 

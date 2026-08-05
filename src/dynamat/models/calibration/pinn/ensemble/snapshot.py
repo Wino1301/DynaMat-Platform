@@ -1,0 +1,603 @@
+"""Ensemble snapshot re-derivation: one stage, every seed, one consensus.
+
+Role
+----
+The single-seed export gained a snapshot selector in 2026-08-05 —
+``dyn:hasExportSnapshot`` names the checkpoint stage every derived
+artefact describes, because the deliverable network is routinely
+*not* the final epoch (runs JCPINN_SS316_058/060 ship the
+``best_clean`` phase-3 latch).  The ensemble path never got the same
+treatment: :class:`~..runner.EnsembleRunner` derived each seed's
+assessment, Hessian, surfaces and cards from the final-epoch network
+in memory, and the consensus was a median over five final-epoch
+heads.
+
+That is the mis-alignment this module closes.  Given the seed folders
+of an ensemble and a stage tag, :func:`rederive_ensemble_snapshot`
+re-runs the single-seed re-derivation
+(:func:`..assessment.snapshot.rederive_snapshot`) once per seed, then
+re-aggregates the consensus through the same four primitives a fresh
+run uses (:mod:`._aggregation`).  Fresh runs call it from inside the
+runner so the cards are right by construction; the wizard's Export
+page calls it on a loaded ensemble as the retrofit path.
+
+Per-seed stage fallback
+-----------------------
+``best_clean`` is a *latch*: a seed whose phase-3 trajectory never
+produced a rate-monotone probe has no ``checkpoint_best_clean.pt``.
+Rather than dropping the seed (which can push an ensemble below the
+3-seed minimum) or failing the whole run after N trainings,
+:func:`resolve_seed_stage` falls back to ``final`` for that seed
+alone and the bundle records the per-seed truth in
+:attr:`SeedSnapshot.stage`.  :attr:`EnsembleSnapshotBundle.is_mixed`
+tells a caller whether the consensus spans more than one stage so it
+can say so instead of implying uniformity.
+
+Ontology Terms
+--------------
+- ``dyn:hasExportSnapshot`` — the requested stage; written onto the
+  ensemble + per-seed calibration activities by the callers, not by
+  this module.
+- ``dyn:hasSurfaceTstarRef`` — the constant homologous temperature
+  the regenerated surface CSVs are sliced at, threaded through as
+  ``tstar_ref``.
+
+Related Modules
+---------------
+- :mod:`..assessment.snapshot` — :func:`rederive_snapshot`, the
+  per-seed workhorse; this module is its N-seed fan-out.
+- :mod:`._aggregation` — :func:`aggregate_params`,
+  :func:`param_spread`, :func:`adequacy_concordance`,
+  :func:`surface_uncertainty_grid`; shared with
+  :class:`..runner.EnsembleRunner` so a rebuilt consensus and a
+  freshly-trained one cannot diverge.
+- :mod:`..runner` — calls :func:`rederive_seed_snapshot` per seed
+  during training.
+- :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.workers.snapshot_rebuild_worker`
+  — GUI worker; the ensemble branch calls
+  :func:`rederive_ensemble_snapshot` off-thread.
+
+Public API
+----------
+- :data:`DEFAULT_ENSEMBLE_STAGE`
+- :func:`resolve_seed_stage`
+- :func:`available_ensemble_stages`
+- :class:`SeedSnapshot`
+- :class:`EnsembleSnapshotBundle`
+- :func:`rederive_seed_snapshot`
+- :func:`rederive_ensemble_snapshot`
+- :func:`rewrite_seed_cards`
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from ..assessment.run_battery import resolve_run_file
+from ..assessment.snapshot import (
+    SNAPSHOT_STAGES,
+    SnapshotBundle,
+    available_snapshot_stages,
+    rederive_snapshot,
+)
+from ._aggregation import (
+    adequacy_concordance,
+    aggregate_params,
+    param_spread,
+    seed_rho_r_median,
+    surface_uncertainty_grid,
+)
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from dynamat.models.constitutive import ConstitutiveModel, ModelContext
+    from dynamat.ontology import OntologyManager
+    from dynamat.ontology.query.calibration_experiment_loader import (
+        CalibrationDataset,
+    )
+    from ..core.config import TrainingConfig
+
+logger = logging.getLogger(__name__)
+
+#: Stage an ensemble derives its consensus from unless told otherwise.
+#: ``best_clean`` — the phase-3 latch — rather than ``final``: the
+#: SS316 campaign (runs 051-065) showed the final epoch's head drifts
+#: off the starved-delta / NLLS consensus while the phase-3 clean
+#: snapshot stays on it, so a median over ``best_clean`` heads is the
+#: more consistent aggregate.  See ``docs/SS316_CAMPAIGN_GUIDE.md``.
+DEFAULT_ENSEMBLE_STAGE: str = "best_clean"
+
+#: Stage every trainer writes unconditionally at the last epoch — the
+#: per-seed fallback when the requested stage never latched.
+FALLBACK_STAGE: str = "final"
+
+
+def resolve_seed_stage(seed_dir: Path | str, stage: str) -> str:
+    """Stage this seed can actually serve, falling back to ``final``.
+
+    Parameters
+    ----------
+    seed_dir : pathlib.Path or str
+        One seed's run folder.
+    stage : str
+        Requested stage tag, one of
+        :data:`..assessment.snapshot.SNAPSHOT_STAGES`.
+
+    Returns
+    -------
+    str
+        ``stage`` when ``checkpoint_<stage>.pt`` exists in
+        ``seed_dir``; :data:`FALLBACK_STAGE` otherwise.
+
+    Raises
+    ------
+    ValueError
+        ``stage`` is not a known stage tag.
+    """
+    if stage not in SNAPSHOT_STAGES:
+        raise ValueError(
+            f"Unknown snapshot stage {stage!r}; expected one of "
+            f"{SNAPSHOT_STAGES}."
+        )
+    seed_dir = Path(seed_dir)
+    if resolve_run_file(seed_dir, f"checkpoint_{stage}.pt") is not None:
+        return stage
+    logger.warning(
+        "Seed %s has no checkpoint_%s.pt — this seed falls back to %r.  "
+        "Whether the consensus ends up spanning more than one stage "
+        "depends on the other seeds; see EnsembleSnapshotBundle.is_mixed.",
+        seed_dir.name, stage, FALLBACK_STAGE,
+    )
+    return FALLBACK_STAGE
+
+
+def available_ensemble_stages(
+    seed_dirs: list[Path] | tuple[Path, ...],
+) -> list[str]:
+    """Stage tags at least one seed can serve, in canonical order.
+
+    The union rather than the intersection: a stage present in four
+    of five seeds is still offerable because
+    :func:`resolve_seed_stage` covers the fifth with ``final``.
+    ``final`` is always included when any seed has it.
+    """
+    seen: set[str] = set()
+    for seed_dir in seed_dirs:
+        seen.update(available_snapshot_stages(Path(seed_dir)))
+    return [stage for stage in SNAPSHOT_STAGES if stage in seen]
+
+
+@dataclass
+class SeedSnapshot:
+    """One seed's re-derived artefacts plus the stage it actually used.
+
+    Attributes
+    ----------
+    seed_dir : pathlib.Path
+        The seed's run folder — where the rewritten ``assessment/``
+        and ``surfaces/`` CSVs landed.
+    stage : str
+        Stage this seed was re-derived from.  May be
+        :data:`FALLBACK_STAGE` even when a different stage was
+        requested — see :func:`resolve_seed_stage`.
+    requested_stage : str
+        What the caller asked for, so a consumer can report the
+        fallback without re-deriving it.
+    bundle : SnapshotBundle
+        Full per-seed result from :func:`..assessment.snapshot.rederive_snapshot`.
+    """
+
+    seed_dir: Path
+    stage: str
+    requested_stage: str
+    bundle: SnapshotBundle
+
+    @property
+    def fell_back(self) -> bool:
+        """``True`` when the requested stage was unavailable here."""
+        return self.stage != self.requested_stage
+
+    @property
+    def jc_params(self) -> dict[str, float]:
+        """Head values of this seed's snapshot."""
+        return self.bundle.jc_params
+
+
+@dataclass
+class EnsembleSnapshotBundle:
+    """Re-derived per-seed artefacts + the consensus recomputed from them.
+
+    Field names mirror :class:`..runner.EnsembleResult` so a GUI
+    consumer can patch a loaded ensemble result one field at a time.
+
+    Attributes
+    ----------
+    requested_stage : str
+        Stage the caller asked every seed for.
+    seeds : list[SeedSnapshot]
+        Per-seed results, in the order ``seed_dirs`` was given.
+    consensus_params, param_iqr : dict[str, float]
+        Per-parameter median / IQR across the snapshot heads.
+    consensus_se : dict[str, float]
+        Hessian standard errors of the *median seed's* snapshot — the
+        same median-seed convention a fresh run uses.
+    param_spread, surface_uncertainty, adequacy_concordance : float
+        The three ensemble DQV metrics, recomputed from the snapshot
+        networks and assessments.
+    median_seed_index : int
+        0-based index into :attr:`seeds`.
+    surface_grid_data : list[dict[str, float]]
+        Per-point rows for ``ensemble_summary/surface_uncertainty.csv``.
+    """
+
+    requested_stage: str
+    seeds: list[SeedSnapshot]
+    consensus_params: dict[str, float]
+    consensus_se: dict[str, float]
+    param_iqr: dict[str, float]
+    param_spread: float
+    surface_uncertainty: float
+    adequacy_concordance: float
+    median_seed_index: int
+    surface_grid_data: list[dict[str, float]] = field(default_factory=list)
+
+    @property
+    def stages(self) -> list[str]:
+        """Stage actually used by each seed, positionally."""
+        return [s.stage for s in self.seeds]
+
+    @property
+    def is_mixed(self) -> bool:
+        """``True`` when the seeds do not all describe the same stage."""
+        return len(set(self.stages)) > 1
+
+    @property
+    def fallback_seeds(self) -> list[str]:
+        """Folder names of the seeds that fell back to ``final``."""
+        return [s.seed_dir.name for s in self.seeds if s.fell_back]
+
+    def effective_stage(self) -> str:
+        """Stage the ensemble card may honestly claim.
+
+        The seeds' common stage when they agree — even when that is
+        not what was requested, because a run where the latch fired
+        in no seed is uniformly ``final`` and must not carry a
+        ``dyn:hasExportSnapshot`` naming a network none of its members
+        describes.  The requested stage when they genuinely disagree,
+        with the per-seed truth carried by :attr:`stages`.
+
+        Mirrors :meth:`..runner.EnsembleResult.effective_snapshot_stage`
+        so a rebuilt ensemble and a freshly-trained one record the
+        same thing.
+        """
+        stages = set(self.stages)
+        if len(stages) == 1:
+            return stages.pop()
+        return self.requested_stage
+
+    def stage_summary(self) -> str:
+        """One-line human description of the stage coverage."""
+        if not self.is_mixed:
+            return self.stages[0] if self.stages else self.requested_stage
+        return (
+            f"{self.requested_stage} "
+            f"({len(self.fallback_seeds)}/{len(self.seeds)} seeds fell "
+            f"back to {FALLBACK_STAGE}: "
+            f"{', '.join(self.fallback_seeds)})"
+        )
+
+
+def rederive_seed_snapshot(
+    seed_dir: Path | str,
+    stage: str,
+    dataset: "CalibrationDataset",
+    config: "TrainingConfig | None" = None,
+    device: str = "cpu",
+    model: "ConstitutiveModel | None" = None,
+    ctx: "ModelContext | None" = None,
+    tstar_ref: float | None = None,
+    write_surfaces: bool = True,
+) -> SeedSnapshot:
+    """Re-derive one seed at ``stage``, falling back to ``final``.
+
+    Thin wrapper over :func:`..assessment.snapshot.rederive_snapshot`
+    that applies :func:`resolve_seed_stage` first and records both the
+    requested and the effective stage.  See that function for the
+    parameter contract; every argument is forwarded unchanged.
+    """
+    seed_dir = Path(seed_dir)
+    effective = resolve_seed_stage(seed_dir, stage)
+    bundle = rederive_snapshot(
+        seed_dir, effective, dataset,
+        config=config, device=device, model=model, ctx=ctx,
+        write_surfaces=write_surfaces, tstar_ref=tstar_ref,
+    )
+    return SeedSnapshot(
+        seed_dir=seed_dir,
+        stage=effective,
+        requested_stage=stage,
+        bundle=bundle,
+    )
+
+
+def rederive_ensemble_snapshot(
+    seed_dirs: list[Path] | tuple[Path, ...],
+    stage: str,
+    dataset: "CalibrationDataset",
+    config: "TrainingConfig | None" = None,
+    device: str = "cpu",
+    model: "ConstitutiveModel | None" = None,
+    ctx: "ModelContext | None" = None,
+    tstar_ref: float | None = None,
+    write_surfaces: bool = True,
+    on_seed: Any = None,
+) -> EnsembleSnapshotBundle:
+    """Re-derive every seed at ``stage`` and recompute the consensus.
+
+    Parameters
+    ----------
+    seed_dirs : sequence of pathlib.Path
+        One run folder per seed, in the order the ensemble's
+        ``prov:hadMember`` list holds them.  Both layouts work: the
+        staged ``<temp>/seed_NN/`` tree of a fresh run and the
+        finalized ``<material>/single_seed/<run>/`` slots of an
+        exported one.
+    stage : str
+        Requested stage tag for every seed; per-seed availability is
+        resolved by :func:`resolve_seed_stage`.
+    dataset : CalibrationDataset
+        The ensemble's dataset, reloaded with the run's own window
+        settings.  Shared by every seed — an ensemble varies the seed
+        only.
+    config, device, model, ctx, tstar_ref, write_surfaces
+        Forwarded to :func:`..assessment.snapshot.rederive_snapshot`
+        for each seed.
+    on_seed : callable or None, default None
+        Optional progress callback ``(index, total, seed_dir)``
+        invoked *before* each seed is re-derived, so a GUI worker can
+        report "seed 3/5" without owning the loop.
+
+    Returns
+    -------
+    EnsembleSnapshotBundle
+        Per-seed results plus the recomputed consensus.
+
+    Raises
+    ------
+    ValueError
+        ``seed_dirs`` is empty, or ``stage`` is not a known tag.
+    """
+    if stage not in SNAPSHOT_STAGES:
+        raise ValueError(
+            f"Unknown snapshot stage {stage!r}; expected one of "
+            f"{SNAPSHOT_STAGES}."
+        )
+    seed_dirs = [Path(d) for d in seed_dirs]
+    if not seed_dirs:
+        raise ValueError(
+            "rederive_ensemble_snapshot: no seed directories given; "
+            "an ensemble needs at least one seed folder to re-derive."
+        )
+
+    seeds: list[SeedSnapshot] = []
+    for index, seed_dir in enumerate(seed_dirs):
+        if on_seed is not None:
+            on_seed(index + 1, len(seed_dirs), seed_dir)
+        seeds.append(rederive_seed_snapshot(
+            seed_dir, stage, dataset,
+            config=config, device=device, model=model, ctx=ctx,
+            tstar_ref=tstar_ref, write_surfaces=write_surfaces,
+        ))
+
+    bundle = aggregate_snapshot_consensus(seeds, dataset, stage, device=device)
+    logger.info(
+        "Re-derived ensemble snapshot %r over %d seeds: %s",
+        stage, len(seeds), bundle.stage_summary(),
+    )
+    return bundle
+
+
+def aggregate_snapshot_consensus(
+    seeds: list[SeedSnapshot],
+    dataset: "CalibrationDataset",
+    requested_stage: str,
+    device: str = "cpu",
+) -> EnsembleSnapshotBundle:
+    """Recompute the consensus + three DQV metrics from re-derived seeds.
+
+    Split out from :func:`rederive_ensemble_snapshot` so the runner can
+    aggregate the snapshots it derived inline without re-reading any
+    checkpoint.  Uses the same :mod:`._aggregation` primitives a fresh
+    run uses.
+    """
+    per_seed_params = [s.jc_params for s in seeds]
+    consensus_params, param_iqr, median_index = aggregate_params(per_seed_params)
+    spread = param_spread(per_seed_params)
+
+    assessments = [s.bundle.assessment for s in seeds]
+    concordance = adequacy_concordance(assessments)
+
+    networks = [s.bundle.network for s in seeds]
+    surface_unc, grid_data = surface_uncertainty_grid(
+        networks, dataset, device=device,
+    )
+
+    median_uncertainty = seeds[median_index].bundle.uncertainty or {}
+    consensus_se = dict(median_uncertainty.get("standard_errors") or {})
+
+    return EnsembleSnapshotBundle(
+        requested_stage=requested_stage,
+        seeds=seeds,
+        consensus_params=consensus_params,
+        consensus_se=consensus_se,
+        param_iqr=param_iqr,
+        param_spread=spread,
+        surface_uncertainty=surface_unc,
+        adequacy_concordance=concordance,
+        median_seed_index=median_index,
+        surface_grid_data=grid_data,
+    )
+
+
+def rewrite_seed_cards(
+    bundle: EnsembleSnapshotBundle,
+    seed_meta: list[dict[str, Any]],
+    dataset: "CalibrationDataset",
+    ontology_manager: "OntologyManager",
+    applicability: list[dict[str, Any]],
+    dqv_metrics_fn: Any,
+    model: "ConstitutiveModel | None" = None,
+) -> list[Path]:
+    """Rewrite each seed's parameter card TTL + training card JSON in place.
+
+    The retrofit half of the feature: a *fresh* ensemble writes its
+    per-seed cards from the snapshot in the first place, but a
+    *loaded* one already has final-epoch cards on disk.  Leaving them
+    behind is exactly the 058/059 split at ensemble scale — the
+    ensemble card would name ``best_clean`` while its members
+    describe the final epoch.
+
+    Parameters
+    ----------
+    bundle : EnsembleSnapshotBundle
+        Output of :func:`rederive_ensemble_snapshot`.
+    seed_meta : list[dict]
+        One dict per seed, positionally aligned with
+        ``bundle.seeds``, carrying the identity the writers need:
+        ``card_id``, ``activity_id``, ``seed``.  The GUI builds these
+        from ``EnsembleResult.seed_results``.
+    dataset : CalibrationDataset
+        Supplies ``material_uri`` and ``edot_ref``.
+    ontology_manager : OntologyManager
+        Namespace resolution for :class:`CalibrationTTLWriter`.
+    applicability : list[dict]
+        Applicability-condition payload, identical for every seed
+        (they share the dataset).
+    dqv_metrics_fn : callable
+        ``summary -> list[dict]`` reshaper — the runner's
+        ``_seed_dqv_metrics``, passed in to keep this module free of
+        a back-import into :mod:`..runner`.
+    model : ConstitutiveModel or None, default None
+        Resolved model driving the card's RDF class and per-parameter
+        predicates.  Falls back to ``dataset.model``.
+
+    Returns
+    -------
+    list[pathlib.Path]
+        Every file rewritten, in write order.
+
+    Notes
+    -----
+    Both writes are best-effort per seed: a seed whose card cannot be
+    located is logged and skipped rather than aborting the rebuild,
+    because a partially-retrofitted family is still an improvement
+    over none and the export pre-flight will catch what is left.
+    """
+    import json
+
+    from ...io.json_writer import TrainingCardWriter
+    from ...io.ttl_writer import CalibrationTTLWriter
+
+    if model is None:
+        model = getattr(dataset, "model", None)
+
+    ttl_writer = CalibrationTTLWriter(ontology_manager)
+    json_writer = TrainingCardWriter()
+    written: list[Path] = []
+
+    for index, snapshot in enumerate(bundle.seeds):
+        try:
+            meta = seed_meta[index]
+        except IndexError:
+            logger.warning(
+                "No identity metadata for seed %s; skipping its card "
+                "rewrite.", snapshot.seed_dir.name,
+            )
+            continue
+
+        uncertainty = snapshot.bundle.uncertainty or {}
+        assessment = snapshot.bundle.assessment or {}
+        summary = assessment.get("summary") or {}
+
+        card_path = resolve_run_file(snapshot.seed_dir, "parameter_card.ttl")
+        if card_path is not None:
+            try:
+                ttl_writer.write_parameter_card({
+                    "card_id": meta["card_id"],
+                    "material_uri": dataset.material_uri,
+                    "activity_uri": f"dyn:{meta['activity_id']}",
+                    "seed": meta.get("seed"),
+                    "is_active": False,
+                    "model": model,
+                    "jc_params": snapshot.jc_params,
+                    "standard_errors": uncertainty.get("standard_errors") or {},
+                    "edot_ref": dataset.edot_ref,
+                    "applicability": applicability,
+                    "dqv_metrics": dqv_metrics_fn(summary),
+                    "identifiability_flags":
+                        uncertainty.get("identifiability_flags", {}),
+                    "identifiability_flag_m":
+                        uncertainty.get("identifiability_flag_m", "unknown"),
+                }, card_path)
+                written.append(card_path)
+            except Exception:
+                logger.warning(
+                    "Failed to rewrite %s from the %r snapshot; the seed's "
+                    "card still describes its previous derivation.",
+                    card_path, snapshot.stage, exc_info=True,
+                )
+
+        json_path = resolve_run_file(snapshot.seed_dir, "training_card.json")
+        if json_path is None:
+            continue
+        try:
+            payload = json.loads(json_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            logger.warning(
+                "Could not read %s; skipping its JSON refresh.",
+                json_path, exc_info=True,
+            )
+            continue
+        payload.update({
+            "jc_params": snapshot.jc_params,
+            "sigmoid_values": snapshot.bundle.sigmoid_values,
+            "standard_errors": uncertainty.get("standard_errors") or {},
+            "covariance_matrix": uncertainty.get("covariance_matrix"),
+            "correlation_matrix": uncertainty.get("correlation_matrix"),
+            "assessment_summary": summary,
+            "identifiability_flag_m":
+                uncertainty.get("identifiability_flag_m", "unknown"),
+            "export_snapshot": snapshot.stage,
+            "snapshot_epoch": snapshot.bundle.epoch,
+        })
+        try:
+            json_writer.write(payload, json_path)
+            written.append(json_path)
+        except Exception:
+            logger.warning(
+                "Failed to rewrite %s from the %r snapshot.",
+                json_path, snapshot.stage, exc_info=True,
+            )
+
+    return written
+
+
+def seed_concordance_rows(
+    bundle: EnsembleSnapshotBundle,
+    seeds: list[int],
+) -> list[tuple[int, float, bool]]:
+    """Rows for ``ensemble_summary/adequacy_concordance.csv``.
+
+    Positionally pairs ``seeds`` with ``bundle.seeds``; a short
+    ``seeds`` list pads with ``0`` so the CSV still writes.
+    """
+    from ._aggregation import ADEQUACY_RHO_R_THRESHOLD
+
+    rows: list[tuple[int, float, bool]] = []
+    for index, snapshot in enumerate(bundle.seeds):
+        seed = seeds[index] if index < len(seeds) else 0
+        rho = seed_rho_r_median(snapshot.bundle.assessment)
+        rows.append((seed, rho, rho < ADEQUACY_RHO_R_THRESHOLD))
+    return rows

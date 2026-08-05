@@ -221,8 +221,19 @@ _LAZY = {
     "Mode1Curve":                    ".ensemble.predictor",
     "Mode2Curve":                    ".ensemble.predictor",
 
-    # --- Ensemble aggregation primitive (.ensemble._aggregation) ---
+    # --- Ensemble aggregation primitives (.ensemble._aggregation) ---
     "aggregate_params":           ".ensemble._aggregation",
+    "param_spread":               ".ensemble._aggregation",
+    "adequacy_concordance":       ".ensemble._aggregation",
+    "surface_uncertainty_grid":   ".ensemble._aggregation",
+
+    # --- Ensemble snapshot re-derivation (.ensemble.snapshot) ---
+    "DEFAULT_ENSEMBLE_STAGE":        ".ensemble.snapshot",
+    "SeedSnapshot":                  ".ensemble.snapshot",
+    "EnsembleSnapshotBundle":        ".ensemble.snapshot",
+    "available_ensemble_stages":     ".ensemble.snapshot",
+    "rederive_seed_snapshot":        ".ensemble.snapshot",
+    "rederive_ensemble_snapshot":    ".ensemble.snapshot",
 
     # --- Ensemble TTL writer (lives in the sibling calibration.io package) ---
     "EnsembleTTLWriter":             "..io.ensemble_writer",

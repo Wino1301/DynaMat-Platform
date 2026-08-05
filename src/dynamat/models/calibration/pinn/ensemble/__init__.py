@@ -18,6 +18,13 @@ ensemble-level consensus parameters with quality metrics:
   :data:`dyn:AdequacyConcordanceMetric`).  Supports an **Ensemble**
   mode (same config, varying seed) and a **Sweep** mode (varying
   ``TrainingConfig`` per run via ``config_overrides``).
+- :mod:`.snapshot` — stage re-derivation.  Every seed's derived
+  artefacts (head, SE, assessment CSVs, surface CSVs) come from one
+  checkpoint stage, defaulting to ``best_clean``
+  (:data:`.snapshot.DEFAULT_ENSEMBLE_STAGE`) rather than the final
+  epoch; :func:`.snapshot.rederive_ensemble_snapshot` is also the
+  retrofit path the Export page runs over an already-exported
+  ensemble.
 - :mod:`.predictor` — :class:`EnsemblePredictor` loads N already-
   trained checkpoints from disk and produces ensemble-averaged
   predictions in two modes: Mode 1 (aggregate trajectory curve via
@@ -89,6 +96,12 @@ Public API
 - :class:`Mode1Curve`
 - :class:`Mode2Curve`
 - :func:`aggregate_params`
+- :data:`DEFAULT_ENSEMBLE_STAGE`
+- :class:`SeedSnapshot`
+- :class:`EnsembleSnapshotBundle`
+- :func:`available_ensemble_stages`
+- :func:`rederive_seed_snapshot`
+- :func:`rederive_ensemble_snapshot`
 """
 
 from ._aggregation import aggregate_params
@@ -104,6 +117,14 @@ from .runner import (
     EnsembleRunner,
     SeedResult,
 )
+from .snapshot import (
+    DEFAULT_ENSEMBLE_STAGE,
+    EnsembleSnapshotBundle,
+    SeedSnapshot,
+    available_ensemble_stages,
+    rederive_ensemble_snapshot,
+    rederive_seed_snapshot,
+)
 
 __all__ = [
     "EnsembleConfig",
@@ -115,4 +136,10 @@ __all__ = [
     "Mode1Curve",
     "Mode2Curve",
     "aggregate_params",
+    "DEFAULT_ENSEMBLE_STAGE",
+    "SeedSnapshot",
+    "EnsembleSnapshotBundle",
+    "available_ensemble_stages",
+    "rederive_ensemble_snapshot",
+    "rederive_seed_snapshot",
 ]

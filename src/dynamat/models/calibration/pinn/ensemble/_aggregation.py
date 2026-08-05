@@ -36,15 +36,40 @@ Related Modules
 - :mod:`dynamat.models.calibration.pinn.ensemble.predictor` —
   :class:`EnsemblePredictor._extract_jc_params` consumes the same
   helper after collecting per-seed ``jc.get_params()``.
+- :mod:`dynamat.models.calibration.pinn.ensemble.snapshot` —
+  re-aggregates a stage-re-derived ensemble through the same four
+  primitives, so a rebuilt consensus and a freshly-trained one are
+  computed by identical code.
 
 Public API
 ----------
+- :data:`ADEQUACY_RHO_R_THRESHOLD`
 - :func:`aggregate_params`
+- :func:`param_spread`
+- :func:`adequacy_concordance`
+- :func:`surface_uncertainty_grid`
 """
 
+from __future__ import annotations
+
 from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
+
+# Concordance threshold for "adequate" rho_r.  A seed's median
+# per-test |rho_r| below this value is treated as model-adequate
+# (residual lag-1 autocorrelation small enough that the constitutive
+# form captures the NN surface well).  0.3 is the conventional cutoff
+# used in the calibration audit notes.  Re-exported from
+# :mod:`.runner` for backwards compatibility with existing importers.
+ADEQUACY_RHO_R_THRESHOLD: float = 0.3
+
+#: Surface-uncertainty probe grid — 50 strain × 20 log-spaced rate
+#: points at ``T* = 0``.  Fixed so the metric is comparable across
+#: runs of the same material.
+_SURFACE_GRID_N_EPS: int = 50
+_SURFACE_GRID_N_EDOT: int = 20
 
 
 def aggregate_params(
@@ -114,3 +139,155 @@ def aggregate_params(
             best_idx = idx
 
     return median, iqr, best_idx
+
+
+def param_spread(per_seed: Sequence[dict[str, float]]) -> float:
+    """Maximum coefficient of variation across the model's parameters.
+
+    The ``dyn:ParamSpreadMetric`` value: ``max_p std_p / |mean_p|``
+    over the seeds.  A parameter whose mean collapses to numerical
+    zero contributes ``0.0`` rather than dividing by ~0.
+
+    Parameters
+    ----------
+    per_seed : Sequence[dict[str, float]]
+        Same shape :func:`aggregate_params` takes.
+
+    Returns
+    -------
+    float
+        Largest per-parameter CV; ``0.0`` for an empty sequence.
+    """
+    if not per_seed:
+        return 0.0
+    cvs = []
+    for name in per_seed[0]:
+        arr = np.array([s[name] for s in per_seed], dtype=float)
+        mean = float(np.mean(arr))
+        cvs.append(float(np.std(arr)) / abs(mean) if abs(mean) > 1e-10 else 0.0)
+    return max(cvs) if cvs else 0.0
+
+
+def seed_rho_r_median(assessment: dict[str, Any] | None) -> float:
+    """Median per-test ``|rho_r|`` of one seed's assessment.
+
+    Returns ``0.0`` (i.e. adequate) when the assessment carries no
+    per-test rows or no ``rho_r`` values — a partial-data seed must
+    not suppress concordance, and the CSV writer needs the same
+    number the concordance count is derived from.
+    """
+    per_test = (assessment or {}).get("per_test", []) or []
+    values = [t["rho_r"] for t in per_test if t.get("rho_r") is not None]
+    if not values:
+        return 0.0
+    return float(np.median(np.abs(values)))
+
+
+def adequacy_concordance(
+    assessments: Sequence[dict[str, Any] | None],
+) -> float:
+    """Fraction of seeds whose median per-test ``|rho_r|`` is adequate.
+
+    Parameters
+    ----------
+    assessments : Sequence[dict or None]
+        One :class:`AssessmentResult` per seed.
+
+    Returns
+    -------
+    float
+        ``n_adequate / n_seeds`` against
+        :data:`ADEQUACY_RHO_R_THRESHOLD`; ``0.0`` for an empty
+        sequence.
+    """
+    if not assessments:
+        return 0.0
+    n_adequate = sum(
+        1 for a in assessments
+        if seed_rho_r_median(a) < ADEQUACY_RHO_R_THRESHOLD
+    )
+    return n_adequate / len(assessments)
+
+
+def surface_uncertainty_grid(
+    networks: Sequence[Any],
+    dataset: Any,
+    device: str = "cpu",
+) -> tuple[float, list[dict[str, float]]]:
+    """Median cross-seed IQR of σ̂ over a fixed (ε, ε̇) grid at ``T* = 0``.
+
+    Parameters
+    ----------
+    networks : Sequence
+        One :class:`SeparableNetwork` per seed, already describing
+        whichever snapshot stage the ensemble ships.
+    dataset : CalibrationDataset
+        Supplies ``strain_range`` / ``strain_rate_range`` — the grid
+        spans the data envelope, not the normalization box.
+    device : str, default "cpu"
+        Torch device the forward passes run on.
+
+    Returns
+    -------
+    tuple[float, list[dict[str, float]]]
+        ``(median_iqr, grid_data)`` — the scalar
+        ``dyn:SurfaceUncertaintyMetric`` (MPa) and one dict per grid
+        point with keys ``eps`` / ``edot`` / ``sigma_median`` /
+        ``sigma_iqr``, in the column order
+        ``ensemble_summary/surface_uncertainty.csv`` expects.
+
+    Notes
+    -----
+    Overlaps :meth:`SurfaceGenerator.generate_residual_surface`'s grid
+    construction but not its semantics: this takes the IQR *across
+    seeds* at each grid point, while the residual surface takes
+    ``σ_NN − σ_model`` within a single seed.
+    """
+    import torch
+
+    if not networks:
+        return 0.0, []
+
+    n_eps, n_edot = _SURFACE_GRID_N_EPS, _SURFACE_GRID_N_EDOT
+    eps_vals = np.linspace(
+        dataset.strain_range[0] + 1e-4, dataset.strain_range[1], n_eps,
+    )
+    edot_vals = np.logspace(
+        np.log10(max(dataset.strain_rate_range[0], 1.0)),
+        np.log10(dataset.strain_rate_range[1]),
+        n_edot,
+    )
+
+    eps_grid, edot_grid = np.meshgrid(eps_vals, edot_vals, indexing="ij")
+    device_t = torch.device(device)
+    eps_flat = torch.tensor(
+        eps_grid.ravel(), dtype=torch.float32, device=device_t)
+    edot_flat = torch.tensor(
+        edot_grid.ravel(), dtype=torch.float32, device=device_t)
+    Ts_flat = torch.zeros_like(eps_flat)
+
+    grid_size = n_eps * n_edot
+    sigma_all = np.empty((len(networks), grid_size))
+    for idx, network in enumerate(networks):
+        network.eval()
+        with torch.no_grad():
+            sigma_all[idx] = network(
+                eps_flat, edot_flat, Ts_flat).cpu().numpy()
+
+    point_median = np.median(sigma_all, axis=0)
+    point_iqr = (
+        np.percentile(sigma_all, 75, axis=0)
+        - np.percentile(sigma_all, 25, axis=0)
+    )
+
+    eps_ravel, edot_ravel = eps_grid.ravel(), edot_grid.ravel()
+    grid_data = [
+        {
+            "eps": float(eps_ravel[k]),
+            "edot": float(edot_ravel[k]),
+            "sigma_median": float(point_median[k]),
+            "sigma_iqr": float(point_iqr[k]),
+        }
+        for k in range(grid_size)
+    ]
+    return float(np.median(point_iqr)), grid_data
