@@ -1125,27 +1125,65 @@ def _resolve_torch_name_from_uri(uri):
     return local.lower()
 
 
+#: ``dyn:`` property local name → :class:`JCFitConfig` field, for the
+#: five ``dyn:SimplifiedFitHyperparameterConfig`` properties.  Keys are
+#: the ontology's exact spelling and values its ``gui:hasFieldName``
+#: annotation (``hyperparameter_config_class.ttl``, groupOrder 1) — the
+#: same pairing ``CalibrationTTLWriter`` serialises from, so the two
+#: directions cannot drift apart silently.
+#:
+#: Four of these keys were previously misspelled (``hasFtol`` /
+#: ``hasXtol`` / ``hasGtol`` / ``hasMaxNFev``), so every scipy knob was
+#: dropped on load and silently replaced by the ``JCFitConfig`` default.
+#: Three of the four defaults happen to equal the values the wizard
+#: writes (1e-8), which is why only ``max_nfev`` (default ``None`` vs a
+#: written 1200) showed the loss in a re-export diff.
+_FIT_PROPERTY_TO_FIELD = {
+    "hasOptimizerMethod": "method",
+    "hasFTol": "ftol",
+    "hasXTol": "xtol",
+    "hasGTol": "gtol",
+    "hasMaxFunctionEvaluations": "max_nfev",
+}
+
+
 def _reconstruct_jc_fit_config(form_data, json_data):
-    """Build a JCFitConfig from parsed form data."""
+    """Build a JCFitConfig from parsed form data.
+
+    Mirrors :func:`_reconstruct_pinn_training_config` for the
+    SimplifiedFit branch, including the enumerated-choice inverse
+    mapping: ``dyn:hasOptimizerMethod`` is an object property, so the
+    TTL carries ``dyn:OptimizerMethod_TRF`` while ``JCFitConfig.method``
+    wants the scipy token ``"trf"``.  Without the translation the URI
+    reached the config verbatim, and the next export both wrote it into
+    the training-card JSON and failed the writer's ``dyn:hasTorchName``
+    lookup — dropping ``dyn:hasOptimizerMethod`` from the re-exported
+    activity entirely.
+    """
     from dynamat.models.calibration.fit.core.fit import JCFitConfig
     cfg = JCFitConfig()
     if not form_data:
         return cfg
-    field_map = {
-        "hasOptimizerMethod": "method",
-        "hasFtol": "ftol",
-        "hasXtol": "xtol",
-        "hasGtol": "gtol",
-        "hasMaxNFev": "max_nfev",
-    }
     for prop_uri, value in form_data.items():
         local = prop_uri.rsplit("#", 1)[-1].rsplit("/", 1)[-1]
-        field_name = field_map.get(local)
+        field_name = _FIT_PROPERTY_TO_FIELD.get(local)
         if field_name is None or not hasattr(cfg, field_name):
             continue
         try:
+            if (
+                field_name == "method"
+                and isinstance(value, str)
+                and ("#" in value or "/" in value)
+            ):
+                value = _resolve_torch_name_from_uri(value)
+            if field_name == "max_nfev" and value is not None:
+                value = int(value)
             setattr(cfg, field_name, value)
         except (TypeError, ValueError):
+            logger.debug(
+                "Could not coerce hyperparameter %s=%r onto JCFitConfig.%s",
+                prop_uri, value, field_name,
+            )
             continue
     return cfg
 

@@ -1,4 +1,12 @@
-"""Tests for the PINN hyperparameter round-trip in ``_run_folder_loader``.
+"""Tests for the hyperparameter round-trip in ``_run_folder_loader``.
+
+Covers both method branches: ``_reconstruct_pinn_training_config``
+(``dyn:PINNHyperparameterConfig`` -> :class:`TrainingConfig`) and
+``_reconstruct_jc_fit_config``
+(``dyn:SimplifiedFitHyperparameterConfig`` -> :class:`JCFitConfig`).
+Both have shipped the same defect — a property-name map keyed on a
+spelling the ontology does not use, which drops the value silently and
+leaves the dataclass default in place.
 
 ``_reconstruct_pinn_training_config`` rebuilds a :class:`TrainingConfig`
 from a run folder's ``dyn:PINNHyperparameterConfig`` BNode, mapping each
@@ -224,3 +232,108 @@ class TestMetricsInterval:
         """RDF literals arrive as strings from some loader paths."""
         cfg = _reconstruct({"hasMetricsInterval": "50"})
         assert cfg.metrics_interval == 50
+
+
+# ======================================================================
+# SimplifiedFit branch
+# ======================================================================
+
+from dynamat.gui.widgets.analysis.strength_model_calibration.state._run_folder_loader import (  # noqa: E402
+    _reconstruct_jc_fit_config,
+)
+
+
+def _reconstruct_fit(props: dict[str, object]):
+    """Build a JCFitConfig from {property_local_name: value}."""
+    form_data = {f"{DYN_NS}{k}": v for k, v in props.items()}
+    return _reconstruct_jc_fit_config(form_data, json_data={})
+
+
+class TestSimplifiedFitPropertyNames:
+    """The five ``dyn:SimplifiedFitHyperparameterConfig`` properties.
+
+    Same failure mode as :class:`TestGradientClipRegression` one method
+    over: four of the five map keys were misspelled
+    (``hasFtol`` / ``hasXtol`` / ``hasGtol`` / ``hasMaxNFev`` against the
+    ontology's ``hasFTol`` / ``hasXTol`` / ``hasGTol`` /
+    ``hasMaxFunctionEvaluations``), so each value was dropped on load and
+    silently replaced by the ``JCFitConfig`` default.
+
+    The tolerance defaults are all 1e-8 — the same value the wizard
+    writes — so three of the four losses were invisible in a re-export
+    diff.  These tests deliberately use NON-default values so a
+    regression cannot hide behind a coincidence.
+    """
+
+    def test_tolerances_load_from_the_ontology_spellings(self):
+        cfg = _reconstruct_fit({
+            "hasFTol": 1e-10,
+            "hasXTol": 2e-10,
+            "hasGTol": 3e-10,
+        })
+        assert cfg.ftol == 1e-10
+        assert cfg.xtol == 2e-10
+        assert cfg.gtol == 3e-10
+
+    def test_max_function_evaluations_loads(self):
+        """``max_nfev`` defaults to None, so this one showed the bug."""
+        cfg = _reconstruct_fit({"hasMaxFunctionEvaluations": 1200})
+        assert cfg.max_nfev == 1200
+
+    def test_misspelled_legacy_keys_are_not_silently_accepted(self):
+        """The old (wrong) spellings must not resolve.
+
+        Pins that the fix corrected the keys rather than adding the
+        right ones beside the wrong ones — a dual-read here would mean
+        the ontology and the loader disagree about the property name
+        with no way to tell which won.
+        """
+        cfg = _reconstruct_fit({
+            "hasFtol": 1e-10, "hasXtol": 2e-10,
+            "hasGtol": 3e-10, "hasMaxNFev": 999,
+        })
+        assert cfg.ftol == 1e-8
+        assert cfg.xtol == 1e-8
+        assert cfg.gtol == 1e-8
+        assert cfg.max_nfev is None
+
+
+class TestSimplifiedFitOptimizerMethod:
+    """``dyn:hasOptimizerMethod`` is an object property, not a literal.
+
+    The TTL carries ``dyn:OptimizerMethod_TRF``; ``JCFitConfig.method``
+    wants the scipy token ``"trf"``.  Without the inverse mapping the
+    URI reached the config verbatim, and the next export wrote it into
+    the training-card JSON *and* failed the writer's
+    ``dyn:hasTorchName`` lookup — dropping ``dyn:hasOptimizerMethod``
+    from the re-exported activity altogether.
+    """
+
+    def test_uri_maps_back_to_the_scipy_token(self):
+        cfg = _reconstruct_fit({
+            "hasOptimizerMethod": f"{DYN_NS}OptimizerMethod_TRF",
+        })
+        assert cfg.method == "trf"
+
+    def test_dogbox_maps_too(self):
+        cfg = _reconstruct_fit({
+            "hasOptimizerMethod": f"{DYN_NS}OptimizerMethod_Dogbox",
+        })
+        assert cfg.method == "dogbox"
+
+    def test_a_bare_token_passes_through(self):
+        """Legacy payloads predating the datatype->object switch."""
+        cfg = _reconstruct_fit({"hasOptimizerMethod": "trf"})
+        assert cfg.method == "trf"
+
+
+class TestSimplifiedFitDefaults:
+
+    def test_empty_form_data_yields_defaults(self):
+        cfg = _reconstruct_fit({})
+        assert cfg.method == "trf"
+        assert cfg.max_nfev is None
+
+    def test_unknown_property_is_ignored(self):
+        cfg = _reconstruct_fit({"hasNotAThing": 5})
+        assert cfg.ftol == 1e-8
