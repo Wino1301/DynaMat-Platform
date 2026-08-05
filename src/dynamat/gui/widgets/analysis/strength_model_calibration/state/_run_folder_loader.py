@@ -95,6 +95,11 @@ _CFG_PROPERTY_TYPES: dict[str, type] = {
     # Short tag of the checkpoint the forward sweep / MAT_224 export
     # evaluated ("best_data", "final", ...); written by Page 10.
     f"{_DYN}hasForwardCheckpoint": str,
+    # Stage whose network the run's derived artefacts (card head, SE,
+    # assessment + surface CSVs) were re-derived from; written by the
+    # Export page's snapshot selector.  Absent on runs exported
+    # as-trained (final-epoch artefacts).
+    f"{_DYN}hasExportSnapshot": str,
     # Data-window thresholds — added writer-side in commit a8b6416;
     # mirroring here so Fork / Continue Training restore them on the
     # DQV Setup page's auto-built CalibrationConfig form.  Writer uses

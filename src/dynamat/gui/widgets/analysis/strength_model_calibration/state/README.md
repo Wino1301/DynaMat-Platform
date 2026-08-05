@@ -78,6 +78,8 @@ output_path = export_calibration_session(state, ontology_manager, destination="/
 - **Single-seed export writes the activity TTL freshly because the trainer doesn't.** `PINNTrainer.train()` writes CSVs + checkpoint but stops short of the RDF + JSON artefacts. The runner DOES write everything for ensemble mode — so the helper has to dispatch.
 - **`_build_applicability` is duplicated in three places** (PINN runner, Fit writer, this helper). All three implementations are byte-identical. Promoting it to `calibration.io` as a shared helper is deferred — small Tier-C item parked in the doc-pass plan.
 - **`_copy_tree` uses `shutil.copytree(src, dest, dirs_exist_ok=True)`.** Source contents land flat under destination (source basename is not preserved as a subfolder).
+- **In-place finalize is a same-path no-op.** When `destination` resolves to `state.output_dir` itself — the Export page's *Re-export (update run in place)* on a loaded run after a snapshot rebuild — `finalize_calibration_export` skips both `_copy_tree` (which would raise `SameFileError`) and `_prefix_top_level_files` (the files already carry the run prefix); `prepare_calibration_artefacts` has already rewritten the cards in place with the folder's own name/URIs.
+- **`export_snapshot` in the training-card JSON mirrors `dyn:hasExportSnapshot`.** `_build_json_data` reads it from `calibration_config_form_data`; `None` means the derived artefacts are the as-trained final-epoch numbers. The pre-flight (`_artefact_preflight._compare_snapshot_params`) blocks an export whose JSON head disagrees with the pinned stage's checkpoint payload.
 
 ## See Also
 

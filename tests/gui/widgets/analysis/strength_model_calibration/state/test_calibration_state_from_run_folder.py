@@ -141,6 +141,9 @@ def _build_single_seed_activity_ttl(path, *, run_name, material_uri, with_calib_
         # Forward eval points (the one CFG property the writer round-trips today)
         g.add((cfg, URIRef(DYN_NS + 'hasForwardEvalPoints'),
                Literal(50, datatype=XSD.integer)))
+        # Export snapshot — the stage the run's derived artefacts describe
+        g.add((cfg, URIRef(DYN_NS + 'hasExportSnapshot'),
+               Literal("best_clean", datatype=XSD.string)))
         # Quality measurement criterion
         crit = BNode()
         g.add((cfg, URIRef(DYN_NS + 'hasMeasurementCriterion'), crit))
@@ -302,6 +305,17 @@ class TestSingleSeedHappyPath:
         assert state.calibration_config_form_data[
             f'{DYN_NS}hasForwardEvalPoints'
         ] == 50
+
+    def test_export_snapshot_restored(self, single_seed_run_folder, fake_ontology_manager):
+        """dyn:hasExportSnapshot round-trips into the config form data,
+        so the Export page's snapshot selector reopens on the stage
+        the loaded run's artefacts actually describe."""
+        state = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager,
+        )
+        assert state.calibration_config_form_data[
+            f'{DYN_NS}hasExportSnapshot'
+        ] == "best_clean"
 
     def test_quality_measurement_criteria(self, single_seed_run_folder, fake_ontology_manager):
         state = CalibrationState.from_run_folder(

@@ -493,6 +493,13 @@ def finalize_calibration_export(
     with log_wall_time("calibration_export.finalize"):
         if state.is_ensemble():
             _finalize_ensemble_export(state, destination, is_active=is_active)
+        elif Path(state.output_dir).resolve() == destination.resolve():
+            # In-place re-export (loaded-run snapshot rebuild): the
+            # staged tree IS the destination — prepare wrote the cards
+            # there with the folder's own name/URIs, and the artefact
+            # files already carry the run prefix.  Copying onto itself
+            # would raise SameFileError, so skip both steps.
+            pass
         else:
             _copy_tree(Path(state.output_dir), destination)
             _prefix_top_level_files(destination, destination.name)
@@ -873,6 +880,12 @@ def _build_json_data(
         "identifiability_flag_m": unc.get("identifiability_flag_m", ""),
         "seed": _resolve_seed(state),
         "timestamp": timestamp,
+        # Stage the head / SE / assessment above describe after an
+        # Export-page snapshot rebuild; None = as-trained final epoch.
+        # TTL twin: dyn:hasExportSnapshot on the CalibrationConfig BNode.
+        "export_snapshot": (state.calibration_config_form_data or {}).get(
+            DYN_NAMESPACE_URI + "hasExportSnapshot"
+        ),
         "assessment_summary": summary,
         "n_tests": len(tests_payload),
         "n_points": sum(t.get("n_points", 0) for t in tests_payload),

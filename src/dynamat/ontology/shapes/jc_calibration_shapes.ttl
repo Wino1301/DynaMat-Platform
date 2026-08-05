@@ -329,6 +329,19 @@ dyn:CalibrationConfigShape a sh:NodeShape ;
         sh:description "Training snapshot the forward sweep / MAT_224 export evaluated" ;
     ] ;
 
+    sh:property [
+        sh:path dyn:hasExportSnapshot ;
+        sh:datatype xsd:string ;
+        sh:maxCount 1 ;
+        # Same typed-literal convention as hasForwardCheckpoint above.
+        sh:in ( "final"^^xsd:string "best_clean"^^xsd:string
+                "best_data"^^xsd:string "best_phys"^^xsd:string
+                "phase1_end"^^xsd:string "phase2_mid"^^xsd:string
+                "phase3_start"^^xsd:string ) ;
+        sh:name "Export Snapshot" ;
+        sh:description "Stage the run's derived artefacts (card head, SE, assessment + surfaces) were re-derived from; absent = as-trained final epoch" ;
+    ] ;
+
     # ── Specimen Batch Filter (optional, repeatable) ──
     # No sh:maxCount: the filter is the whole set of triples.  Absent
     # means the discovery query was unrestricted.

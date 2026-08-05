@@ -332,6 +332,23 @@ class TestWriteCalibrationConfig:
         vals = list(g.objects(config_bnode, DYN.hasForwardCheckpoint))
         assert [str(v) for v in vals] == ["final"]
 
+    def test_emits_export_snapshot_tag(self, writer):
+        """dyn:hasExportSnapshot round-trips through the generic
+        _CFG_PROPERTY_TYPES loop — the Export page pins the stage the
+        run's derived artefacts (card head, SE, assessment, surfaces)
+        were re-derived from, closing the 058/059 split where a
+        best_clean surrogate shipped beside a final-epoch card."""
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        cfg = {f"{DYN}hasExportSnapshot": "best_clean"}
+        writer._write_calibration_config(g, activity, cfg)
+
+        config_bnode = list(g.objects(activity, DYN.hasCalibrationConfig))[0]
+        vals = list(g.objects(config_bnode, DYN.hasExportSnapshot))
+        assert [str(v) for v in vals] == ["best_clean"]
+
     def test_empty_config_still_emits_bnode(self, writer):
         g = Graph()
         writer._ns.setup_graph_namespaces(g)

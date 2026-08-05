@@ -217,6 +217,13 @@ class CalibrationTTLWriter:
         # checkpoint produced the shipped tables (run 014's best_data
         # was degenerate while its final was the monotone surface).
         "https://dynamat.utep.edu/ontology#hasForwardCheckpoint": XSD.string,
+        # Stage the run's derived artefacts (parameter-card head,
+        # standard errors, assessment + surface CSVs) describe after a
+        # snapshot rebuild on the Export page.  Absent → artefacts are
+        # the as-trained final-epoch derivation.  Pairs with
+        # hasForwardCheckpoint: that one names the tabulated
+        # surrogate's network, this one names the card's.
+        "https://dynamat.utep.edu/ontology#hasExportSnapshot": XSD.string,
         # Data-window knobs — set by the DQV Setup page's auto-built
         # CalibrationConfig form, consumed by
         # :meth:`CalibrationExperimentLoader.load` to gate
