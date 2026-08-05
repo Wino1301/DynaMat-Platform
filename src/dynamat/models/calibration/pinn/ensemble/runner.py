@@ -20,11 +20,26 @@ metrics.  Supports two modes:
 Per-seed pipeline (inside :meth:`_run_single_seed`):
 
 1. Train via :class:`PINNTrainer`.
-2. Assess fit quality + JC adequacy via :class:`ModelAssessor`.
-3. Compute Hessian SE via :class:`HessianUncertainty`.
-4. Generate constitutive surface CSVs via :class:`SurfaceGenerator`.
-5. Write per-seed activity TTL + parameter card TTL +
+2. Re-derive every artefact from the ensemble's *snapshot stage*
+   (:attr:`EnsembleConfig.snapshot_stage`, default ``best_clean``)
+   via :func:`..ensemble.snapshot.rederive_seed_snapshot` — this
+   runs :class:`ModelAssessor`, :class:`HessianUncertainty` and
+   :class:`SurfaceGenerator` against that stage's checkpoint and
+   writes the ``assessment/`` + ``surfaces/`` CSVs.  A seed whose
+   requested stage never latched falls back to ``final`` on its own.
+3. Patch the :class:`TrainingResult` with the snapshot's network,
+   head and sigmoid values so every downstream consumer (consensus
+   aggregation, per-seed cards, the CSV writers) describes one
+   network.
+4. Write per-seed activity TTL + parameter card TTL +
    training_card.json.
+
+Why not the final epoch: the SS316 campaign found the final-epoch
+head drifts off the starved-delta / NLLS consensus while the
+phase-3 ``best_clean`` latch stays on it, so a median over
+``best_clean`` heads is the more consistent aggregate.  The stage
+is recorded as ``dyn:hasExportSnapshot`` on both the per-seed and
+the ensemble calibration activity.
 
 Ensemble-level outputs after all seeds complete:
 
@@ -66,7 +81,13 @@ Related Modules
   :mod:`dynamat.models.calibration.io.ensemble_writer` /
   :mod:`dynamat.models.calibration.io.json_writer`
 - :mod:`dynamat.models.calibration.pinn.ensemble._aggregation` —
-  :func:`aggregate_params` shared helper.
+  :func:`aggregate_params` / :func:`param_spread` /
+  :func:`adequacy_concordance` / :func:`surface_uncertainty_grid`,
+  the four consensus primitives shared with the snapshot rebuild.
+- :mod:`dynamat.models.calibration.pinn.ensemble.snapshot` —
+  :func:`rederive_seed_snapshot` (per-seed stage derivation, used
+  here) and :func:`rederive_ensemble_snapshot` (the Export page's
+  retrofit fan-out over an already-exported ensemble).
 - :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker`
   — GUI worker that drives the runner in a background thread.
 
@@ -94,7 +115,15 @@ import numpy as np
 from dynamat.ontology.core.namespace_manager import NamespaceManager
 
 from ..core.config import TrainingConfig
-from ._aggregation import aggregate_params
+from ._aggregation import (
+    ADEQUACY_RHO_R_THRESHOLD,
+    adequacy_concordance,
+    aggregate_params,
+    param_spread,
+    seed_rho_r_median,
+    surface_uncertainty_grid,
+)
+from .snapshot import DEFAULT_ENSEMBLE_STAGE, rederive_seed_snapshot
 
 if TYPE_CHECKING:
     from dynamat.models.calibration.pinn.assessment import (
@@ -126,13 +155,22 @@ def _generate_random_seeds(n: int) -> list[int]:
     """
     return [secrets.randbelow(_SEED_MAX) for _ in range(n)]
 
-# Concordance threshold for "adequate" rho_r — used by
-# ``EnsembleRunner._compute_adequacy_concordance``.  A test's median
-# |rho_r| below this value is treated as JC-adequate (residual lag-1
-# autocorrelation small enough that the JC form captures the NN
-# surface well).  0.3 is the conventional cutoff used in the
-# calibration audit notes.
-ADEQUACY_RHO_R_THRESHOLD: float = 0.3
+# Concordance threshold for "adequate" rho_r.  Canonical definition
+# now lives in ``._aggregation`` (shared with the snapshot rebuild);
+# re-exported here because the loader, the GUI pages and the tests
+# all import it from this module (the import above is the re-export).
+
+# Full URI of the predicate recording which training snapshot the
+# run's derived artefacts describe.  Injected into the calibration-
+# config form dict so ``CalibrationTTLWriter._write_calibration_config``
+# emits it on both the per-seed and the ensemble activity — an
+# ensemble that aggregates ``best_clean`` heads must say so.
+_EXPORT_SNAPSHOT_URI = "https://dynamat.utep.edu/ontology#hasExportSnapshot"
+
+# Full URI of the constant T* the regenerated surface CSVs are sliced
+# at.  Peer of ``_EXPORT_SNAPSHOT_URI``; the single-seed Export page
+# pins the same predicate from its OOD control.
+_SURFACE_TSTAR_REF_URI = "https://dynamat.utep.edu/ontology#hasSurfaceTstarRef"
 
 # Per-seed DQV metric mapping — mirrors
 # `_derive_dqv_metrics` in the wizard's `calibration_writer.py` and
@@ -301,6 +339,22 @@ class EnsembleConfig:
         directory names and the comparison table).  When ``None``,
         ``__post_init__`` generates ``"seed_NN"`` in ensemble mode
         or ``"run_NN"`` in sweep mode.
+    snapshot_stage : str, default ``"best_clean"``
+        Training checkpoint every seed's derived artefacts describe —
+        head, standard errors, assessment CSVs, surface CSVs, and
+        therefore the consensus median.  See
+        :data:`.snapshot.DEFAULT_ENSEMBLE_STAGE` for why the phase-3
+        clean latch beats the final epoch here.  A seed that never
+        latched the requested stage falls back to ``"final"`` on its
+        own (:func:`.snapshot.resolve_seed_stage`) and the fallback is
+        recorded per seed on :attr:`SeedResult.snapshot_stage`.
+        Validated against
+        :data:`..assessment.snapshot.SNAPSHOT_STAGES` at construction.
+    surface_tstar_ref : float or None, default None
+        Constant homologous temperature the four OOD surface CSVs are
+        sliced at.  ``None`` uses the dataset's mid-envelope T* (the
+        same rule the single-seed Export page applies), never the
+        generator's dataset-blind 0.15.
     """
 
     n_seeds: int = 5
@@ -308,8 +362,18 @@ class EnsembleConfig:
     training_config: TrainingConfig | None = None
     config_overrides: list[dict[str, Any]] | None = None
     labels: list[str] | None = None
+    snapshot_stage: str = DEFAULT_ENSEMBLE_STAGE
+    surface_tstar_ref: float | None = None
 
     def __post_init__(self) -> None:
+        from ..assessment.snapshot import SNAPSHOT_STAGES
+
+        if self.snapshot_stage not in SNAPSHOT_STAGES:
+            raise ValueError(
+                f"EnsembleConfig.snapshot_stage={self.snapshot_stage!r} is "
+                f"not a known checkpoint stage; expected one of "
+                f"{SNAPSHOT_STAGES}."
+            )
         if self.config_overrides:
             self.n_seeds = len(self.config_overrides)
         if self.seeds is None:
@@ -358,6 +422,16 @@ class SeedResult:
     elapsed_seconds : float, default 0.0
         Wall-clock seconds for this seed's full pipeline (train +
         assess + uncertainty + surfaces + TTL/JSON).
+    snapshot_stage : str, default ``"final"``
+        Checkpoint stage this seed's artefacts were actually derived
+        from.  Equals :attr:`EnsembleConfig.snapshot_stage` unless the
+        latch never fired for this seed, in which case it reads
+        ``"final"`` — the honest per-seed record behind
+        :meth:`EnsembleResult.snapshot_stages`.  Runs reconstructed by
+        the wizard's run-folder loader keep the default until the
+        loader learns to read ``dyn:hasExportSnapshot`` per seed.
+    snapshot_epoch : int, default 0
+        Training epoch stored in that stage's checkpoint payload.
     """
 
     seed: int
@@ -370,6 +444,8 @@ class SeedResult:
     activity_id: str                         # "CALIB_{material}_s{index}"
     card_id: str                             # "PARAM_{material}_s{index}"
     elapsed_seconds: float = 0.0
+    snapshot_stage: str = "final"
+    snapshot_epoch: int = 0
 
 
 @dataclass
@@ -415,6 +491,10 @@ class EnsembleResult:
     card_id : str
         Ensemble parameter-card URI fragment
         (``"EPARAMS_{material}"``).
+    snapshot_stage : str, default ``"final"``
+        Stage the ensemble *asked* every seed for
+        (:attr:`EnsembleConfig.snapshot_stage`).  Recorded as
+        ``dyn:hasExportSnapshot`` on the ensemble activity.
     """
 
     seed_results: list[SeedResult]
@@ -428,6 +508,41 @@ class EnsembleResult:
     output_dir: Path
     activity_id: str
     card_id: str
+    snapshot_stage: str = "final"
+
+    def snapshot_stages(self) -> list[str]:
+        """Stage each seed actually used, positionally.
+
+        Differs from :attr:`snapshot_stage` when a seed's latch never
+        fired and it fell back to ``final``.
+        """
+        return [sr.snapshot_stage for sr in self.seed_results]
+
+    def is_mixed_snapshot(self) -> bool:
+        """``True`` when the seeds do not all describe the same stage."""
+        return len(set(self.snapshot_stages())) > 1
+
+    def effective_snapshot_stage(self) -> str:
+        """Stage the ensemble card may honestly claim.
+
+        When every seed served the same stage, that stage — even if
+        it is not the one that was requested.  A short run where the
+        ``best_clean`` latch never fired in *any* seed is uniformly
+        ``final``, and recording ``dyn:hasExportSnapshot "best_clean"``
+        on it would be a card naming a network no member describes:
+        the exact failure class the snapshot work exists to close.
+
+        When the seeds genuinely disagree there is no single honest
+        answer, so the *requested* stage is recorded and the per-seed
+        truth is carried by each member's own activity, the
+        ``snapshot`` column of
+        ``ensemble_summary/adequacy_concordance.csv``, and the
+        ensemble JSON's ``snapshot_stages``.
+        """
+        stages = set(self.snapshot_stages())
+        if len(stages) == 1:
+            return stages.pop()
+        return self.snapshot_stage
 
 
 # ------------------------------------------------------------------
@@ -482,11 +597,21 @@ class EnsembleRunner:
         parent_card_uri: str | None = None,
         parent_activity_uri: str | None = None,
         created_by: str | None = None,
+        run_name: str | None = None,
     ) -> None:
         self.dataset = dataset
         self.config = config
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        # Top-level artefact filenames.  A fresh run writes bare names
+        # into its temp tree and ``_finalize_ensemble_export`` adds the
+        # ``<run_name>_`` prefix at copy time; a *retrofit* write into
+        # an already-finalized folder must emit the prefixed names
+        # directly, because ``_prefix_top_level_files`` skips a rename
+        # whose target exists and would leave a stale prefixed card
+        # beside a fresh bare one (the failure mode fixed for the
+        # single-seed path in 4b2a4007).
+        self.run_name = run_name
         self.om = ontology_manager
         self.device = device
 
@@ -643,12 +768,8 @@ class EnsembleRunner:
         training_config: TrainingConfig | None = None,
         label: str | None = None,
     ) -> SeedResult:
-        """Train, assess, and write outputs for one run."""
-        import torch
+        """Train, re-derive at the snapshot stage, and write one run's outputs."""
         from ..core.training import PINNTrainer
-        from ..assessment.model_assessor import ModelAssessor
-        from ..assessment.uncertainty import HessianUncertainty
-        from ..assessment.surfaces import SurfaceGenerator
         from ...io.ttl_writer import CalibrationTTLWriter
         from ...io.json_writer import TrainingCardWriter
 
@@ -678,59 +799,52 @@ class EnsembleRunner:
         )
         training_result = trainer.train()
 
+        # 2. Snapshot re-derivation — assessment, Hessian uncertainty
+        # and the four surface CSVs all come from the ensemble's
+        # snapshot stage rather than the final-epoch network held in
+        # memory.  ``rederive_seed_snapshot`` runs exactly the three
+        # assessors this method used to run inline (identical call
+        # shapes, cfg.sigmoid_corridor threaded for the
+        # prior_dominated flag, elastic modulus propagated to both
+        # assessor and generator) and writes ``assessment/`` +
+        # ``surfaces/`` into ``seed_dir``.  A seed whose requested
+        # stage never latched falls back to ``final`` by itself.
+        snapshot = rederive_seed_snapshot(
+            seed_dir, self.config.snapshot_stage, self.dataset,
+            config=cfg, device=self.device,
+            model=getattr(self.dataset, "model", None),
+            ctx=self._model_context(),
+            tstar_ref=self._surface_tstar_ref(),
+        )
+
+        # 3. Patch the training result so every downstream consumer —
+        # consensus aggregation, the param-spread CSV, the ensemble
+        # JSON's per_seed block, the diagnostic pages that read
+        # ``seed_results[i].training_result.network`` — describes the
+        # snapshot and not the final epoch.  ``converged`` /
+        # ``convergence_epoch`` stay untouched: those are facts about
+        # the training run, not about the exported network.
+        training_result.network = snapshot.bundle.network
+        training_result.parameter_layer = snapshot.bundle.parameter_layer
+        training_result.jc_params = dict(snapshot.jc_params)
+        if snapshot.bundle.sigmoid_values:
+            training_result.sigmoid_values = dict(snapshot.bundle.sigmoid_values)
+
         network = training_result.network
         parameter_layer = training_result.parameter_layer
+        assessment = snapshot.bundle.assessment or {}
+        uncertainty = snapshot.bundle.uncertainty or {}
+        if snapshot.fell_back:
+            logger.warning(
+                "[%s] no checkpoint_%s.pt — this seed's artefacts describe "
+                "'%s' (epoch %d).  If every seed falls back the ensemble "
+                "is uniformly '%s' and its card says so; if only some do, "
+                "the consensus spans two stages.",
+                label, self.config.snapshot_stage, snapshot.stage,
+                snapshot.bundle.epoch, snapshot.stage,
+            )
 
-        # 2. Assess
-        assessor = ModelAssessor(
-            network, parameter_layer, self.dataset, seed_dir, self.device,
-            elastic_modulus=getattr(self.dataset, "elastic_modulus", None),
-        )
-        assessment = assessor.assess()
-
-        # 3. Uncertainty (profile-likelihood on valid-window data)
-        device_t = torch.device(self.device)
-        vw_eps = torch.cat([
-            torch.tensor(t.strain[t.w_point > 0], dtype=torch.float32, device=device_t)
-            for t in self.dataset.tests
-        ])
-        vw_edot = torch.cat([
-            torch.tensor(t.strain_rate[t.w_point > 0], dtype=torch.float32, device=device_t)
-            for t in self.dataset.tests
-        ])
-        vw_Ts = torch.cat([
-            torch.tensor(t.T_star[t.w_point > 0], dtype=torch.float32, device=device_t)
-            for t in self.dataset.tests
-        ])
-        vw_stress = torch.cat([
-            torch.tensor(t.stress[t.w_point > 0], dtype=torch.float32, device=device_t)
-            for t in self.dataset.tests
-        ])
-
-        hessian = HessianUncertainty(parameter_layer, device=self.device)
-        # Pass cfg.sigmoid_corridor so the prior_dominated diagnostic
-        # uses the same band as the trainer's convergence-healthy
-        # check (Item 5 of the assessment audit).
-        uncertainty = hessian.compute(
-            vw_eps, vw_edot, vw_Ts,
-            sigma_obs=vw_stress,
-            sigmoid_corridor=cfg.sigmoid_corridor,
-        )
-
-        # 4. Surfaces — elastic-cap propagation matches the assessor
-        # call above, so per-seed CSVs are consistent across the
-        # ensemble run.
-        surfaces = SurfaceGenerator(
-            network, parameter_layer, seed_dir, self.device,
-            elastic_modulus=getattr(self.dataset, "elastic_modulus", None),
-        )
-        surfaces.generate_all(
-            eps_range=self.dataset.strain_range,
-            edot_range=self.dataset.strain_rate_range,
-            Tstar_range=self.dataset.T_star_range,
-        )
-
-        # 5. Write seed TTL
+        # 4. Write seed TTL
         timestamp = datetime.now().isoformat()
         ttl_writer = CalibrationTTLWriter(self.om)
 
@@ -746,7 +860,10 @@ class EnsembleRunner:
             # CalibrationConfig + HyperparameterConfig BNodes —
             # required by JCCalibrationActivityShape (minCount 1 each).
             # Mirrors the single-seed path in calibration_writer.py.
-            "config": self.calibration_config,
+            # The snapshot keys carry this seed's *effective* stage, so
+            # a fallback seed says "final" and the export pre-flight
+            # compares its card against the checkpoint it really used.
+            "config": self._config_with_snapshot(snapshot.stage),
             "training_config": cfg,
             "analysis_files": _seed_analysis_files(activity_id, seed_dir),
             "timestamp": timestamp,
@@ -781,7 +898,7 @@ class EnsembleRunner:
             seed_card_payload, seed_dir / "parameter_card.ttl",
         )
 
-        # 6. Write seed JSON
+        # 5. Write seed JSON
         json_writer = TrainingCardWriter()
         json_writer.write({
             "material_uri": self.dataset.material_uri,
@@ -800,6 +917,11 @@ class EnsembleRunner:
             },
             "assessment_summary": assessment.get("summary", {}),
             "identifiability_flag_m": uncertainty.get("identifiability_flag_m", "unknown"),
+            # Which checkpoint every number above describes.  Read
+            # back by the export pre-flight's head-vs-snapshot check
+            # and by the wizard's run-folder loader.
+            "export_snapshot": snapshot.stage,
+            "snapshot_epoch": snapshot.bundle.epoch,
             "timestamp": timestamp,
         }, seed_dir / "training_card.json")
 
@@ -816,6 +938,8 @@ class EnsembleRunner:
             activity_id=activity_id,
             card_id=card_id,
             elapsed_seconds=elapsed,
+            snapshot_stage=snapshot.stage,
+            snapshot_epoch=snapshot.bundle.epoch,
         )
 
     # ------------------------------------------------------------------
@@ -842,19 +966,15 @@ class EnsembleRunner:
             on ``self`` so the aggregation pipeline stays free of
             hidden state.
         """
-        # Per-parameter median + IQR + median-seed selection
-        # (shared helper consumed by both runner and predictor)
+        # Per-parameter median + IQR + median-seed selection.  The
+        # per-seed dicts are the *snapshot* heads: _run_single_seed
+        # patched ``training_result.jc_params`` with them, so the
+        # consensus is a median over ``snapshot_stage`` networks.
         per_seed = [sr.training_result.jc_params for sr in seed_results]
         consensus_params, param_iqr, median_seed_index = aggregate_params(per_seed)
 
         # Param spread = max coefficient of variation across the model's params
-        param_cv = {}
-        for p in consensus_params:
-            arr = np.array([s[p] for s in per_seed])
-            std = float(np.std(arr))
-            mean = float(np.mean(arr))
-            param_cv[p] = std / abs(mean) if abs(mean) > 1e-10 else 0.0
-        param_spread = max(param_cv.values())
+        spread = param_spread(per_seed)
 
         # Consensus SE from median seed
         consensus_se = seed_results[median_seed_index].uncertainty["standard_errors"]
@@ -863,10 +983,15 @@ class EnsembleRunner:
         # return value rather than via ``self._surface_grid_data``
         # (the previous hidden-state coupling between _aggregate and
         # _write_surface_uncertainty_csv).
-        surface_uncertainty, surface_grid_data = self._compute_surface_uncertainty(seed_results)
+        surface_uncertainty, surface_grid_data = surface_uncertainty_grid(
+            [sr.training_result.network for sr in seed_results],
+            self.dataset, device=self.device,
+        )
 
         # Adequacy concordance
-        adequacy_concordance = self._compute_adequacy_concordance(seed_results)
+        concordance = adequacy_concordance(
+            [sr.assessment for sr in seed_results]
+        )
 
         # Placeholder URIs — rewritten to ``<run_name>_CalibActivity``
         # / ``<run_name>_CalibCard`` at finalize time, where
@@ -883,115 +1008,17 @@ class EnsembleRunner:
                 consensus_params=consensus_params,
                 consensus_se=consensus_se,
                 param_iqr=param_iqr,
-                param_spread=param_spread,
+                param_spread=spread,
                 surface_uncertainty=surface_uncertainty,
-                adequacy_concordance=adequacy_concordance,
+                adequacy_concordance=concordance,
                 median_seed_index=median_seed_index,
                 output_dir=self.output_dir,
                 activity_id=activity_id,
                 card_id=card_id,
+                snapshot_stage=self.config.snapshot_stage,
             ),
             surface_grid_data,
         )
-
-    def _compute_surface_uncertainty(
-        self, seed_results: list[SeedResult],
-    ) -> tuple[float, list[dict[str, float]]]:
-        """Compute median IQR of sigma_hat across seeds on a 50×20 grid at T*=0.
-
-        Returns
-        -------
-        tuple[float, list[dict[str, float]]]
-            ``(median_iqr, grid_data)`` — the scalar
-            ``SurfaceUncertainty`` DQV metric (median over the grid)
-            and the per-point grid data (one dict per
-            ``(ε, ε̇)`` point with keys ``eps``, ``edot``,
-            ``sigma_median``, ``sigma_iqr``).
-
-        Notes
-        -----
-        Overlaps :meth:`SurfaceGenerator.generate_residual_surface`'s
-        grid construction (Tier-C H, deferred — see
-        ``project_jcpinn_doc_pass_plan.md``'s parking lot).  The two
-        diagnostics differ in their aggregation semantics: this
-        method takes IQR across seeds at each grid point, while
-        :meth:`SurfaceGenerator.generate_residual_surface` takes
-        ``σ_NN − σ_JC`` within a single seed.
-        """
-        import torch
-
-        n_eps, n_edot = 50, 20
-        eps_vals = np.linspace(
-            self.dataset.strain_range[0] + 1e-4,
-            self.dataset.strain_range[1],
-            n_eps,
-        )
-        edot_vals = np.logspace(
-            np.log10(max(self.dataset.strain_rate_range[0], 1.0)),
-            np.log10(self.dataset.strain_rate_range[1]),
-            n_edot,
-        )
-
-        # Vectorized grid: (n_eps * n_edot,) flat tensors
-        eps_grid, edot_grid = np.meshgrid(eps_vals, edot_vals, indexing="ij")
-        device = torch.device(self.device)
-        eps_flat = torch.tensor(eps_grid.ravel(), dtype=torch.float32, device=device)
-        edot_flat = torch.tensor(edot_grid.ravel(), dtype=torch.float32, device=device)
-        Ts_flat = torch.zeros_like(eps_flat)
-
-        n_seeds = len(seed_results)
-        grid_size = n_eps * n_edot
-        sigma_all = np.empty((n_seeds, grid_size))
-
-        for s_idx, sr in enumerate(seed_results):
-            network = sr.training_result.network
-            network.eval()
-            with torch.no_grad():
-                sigma_all[s_idx] = network(eps_flat, edot_flat, Ts_flat).cpu().numpy()
-
-        # Per-point statistics across seeds
-        point_median = np.median(sigma_all, axis=0)
-        point_iqr = np.percentile(sigma_all, 75, axis=0) - np.percentile(sigma_all, 25, axis=0)
-
-        # Build grid data for CSV output
-        eps_ravel = eps_grid.ravel()
-        edot_ravel = edot_grid.ravel()
-        grid_data = [
-            {
-                "eps": float(eps_ravel[k]),
-                "edot": float(edot_ravel[k]),
-                "sigma_median": float(point_median[k]),
-                "sigma_iqr": float(point_iqr[k]),
-            }
-            for k in range(grid_size)
-        ]
-
-        return float(np.median(point_iqr)), grid_data
-
-    @staticmethod
-    def _compute_adequacy_concordance(seed_results: list[SeedResult]) -> float:
-        """Fraction of seeds agreeing on adequacy.
-
-        A seed is "adequate" when its median per-test ``|rho_r|`` is
-        below :data:`ADEQUACY_RHO_R_THRESHOLD` (default 0.3).  Empty
-        ``per_test`` or missing ``rho_r`` values count as adequate so
-        a partial-data seed doesn't suppress concordance.
-        """
-        n_adequate = 0
-        for sr in seed_results:
-            per_test = sr.assessment.get("per_test", [])
-            if per_test:
-                rho_r_values = [t["rho_r"] for t in per_test if t.get("rho_r") is not None]
-                if rho_r_values:
-                    median_rho_r = float(np.median(np.abs(rho_r_values)))
-                    if median_rho_r < ADEQUACY_RHO_R_THRESHOLD:
-                        n_adequate += 1
-                else:
-                    n_adequate += 1  # no data = assume adequate
-            else:
-                n_adequate += 1
-
-        return n_adequate / len(seed_results) if seed_results else 0.0
 
     # ------------------------------------------------------------------
     # Output writing
@@ -1057,20 +1084,26 @@ class EnsembleRunner:
     def _write_adequacy_concordance_csv(
         result: EnsembleResult, summary_dir: Path,
     ) -> None:
-        """``adequacy_concordance.csv``: seed, rho_r_median, adequate."""
+        """``adequacy_concordance.csv``: seed, rho_r_median, snapshot, adequate.
+
+        The per-seed ``rho_r_median`` comes from the same
+        :func:`._aggregation.seed_rho_r_median` the scalar
+        ``dyn:AdequacyConcordanceMetric`` counts against, so the CSV
+        and the metric can never disagree.  ``snapshot`` records the
+        stage that seed's assessment describes — an ensemble whose
+        latch missed on one seed shows it here rather than implying
+        uniformity.
+        """
         path = summary_dir / "adequacy_concordance.csv"
         with open(path, "w", newline="") as f:
             writer = csv.writer(f)
-            writer.writerow(["seed", "rho_r_median", "adequate"])
+            writer.writerow(["seed", "rho_r_median", "snapshot", "adequate"])
             for sr in result.seed_results:
-                per_test = sr.assessment.get("per_test", [])
-                rho_r_values = [t["rho_r"] for t in per_test if t.get("rho_r") is not None]
-                if rho_r_values:
-                    median_rho_r = float(np.median(np.abs(rho_r_values)))
-                else:
-                    median_rho_r = 0.0
-                adequate = median_rho_r < ADEQUACY_RHO_R_THRESHOLD
-                writer.writerow([sr.seed, median_rho_r, adequate])
+                median_rho_r = seed_rho_r_median(sr.assessment)
+                writer.writerow([
+                    sr.seed, median_rho_r, sr.snapshot_stage,
+                    median_rho_r < ADEQUACY_RHO_R_THRESHOLD,
+                ])
 
     def _write_ensemble_ttl(self, result: EnsembleResult, summary_dir: Path) -> None:
         """Write ensemble activity + ensemble parameter card TTL."""
@@ -1089,7 +1122,14 @@ class EnsembleRunner:
             "model": getattr(self.dataset, "model", None),
             "material_uri": self.dataset.material_uri,
             "test_uris": [t.test_uri for t in self.dataset.tests],
-            "config": self.calibration_config,
+            # The *effective* stage — what every seed actually served
+            # when they agree, the requested one when they don't.  See
+            # EnsembleResult.effective_snapshot_stage; recording the
+            # request unconditionally would let a run where no seed
+            # latched claim a stage none of its members describes.
+            "config": self._config_with_snapshot(
+                result.effective_snapshot_stage()
+            ),
             # Method + shared TrainingConfig — required by
             # JCCalibrationActivityShape (minCount 1 each) now that
             # EnsembleCalibrationActivity subclasses JCCalibrationActivity.
@@ -1109,7 +1149,7 @@ class EnsembleRunner:
             activity_payload["parent_activity_uri"] = self.parent_activity_uri
         self._attach_entity_metadata(activity_payload, timestamp)
         ttl_writer.write_ensemble_activity(
-            activity_payload, self.output_dir / "calibration_activity.ttl",
+            activity_payload, self._artefact_path("calibration_activity.ttl"),
         )
 
         # Ensemble parameter card
@@ -1141,7 +1181,7 @@ class EnsembleRunner:
             card_payload["parent_card_uri"] = self.parent_card_uri
         self._attach_entity_metadata(card_payload, timestamp)
         ttl_writer.write_ensemble_parameter_card(
-            card_payload, self.output_dir / "parameter_card.ttl",
+            card_payload, self._artefact_path("parameter_card.ttl"),
         )
 
     def _attach_entity_metadata(
@@ -1192,6 +1232,15 @@ class EnsembleRunner:
             "surface_uncertainty": result.surface_uncertainty,
             "adequacy_concordance": result.adequacy_concordance,
             "median_seed_index": result.median_seed_index,
+            # Stage the consensus describes, plus the per-seed truth.
+            # ``export_snapshot`` matches the ensemble activity's
+            # dyn:hasExportSnapshot (effective, not requested);
+            # ``requested_snapshot`` preserves what was asked for so a
+            # uniform fallback is still legible after the fact.
+            "export_snapshot": result.effective_snapshot_stage(),
+            "requested_snapshot": result.snapshot_stage,
+            "snapshot_stages": result.snapshot_stages(),
+            "mixed_snapshot": result.is_mixed_snapshot(),
             "per_seed": [
                 {
                     "seed": sr.seed,
@@ -1202,15 +1251,76 @@ class EnsembleRunner:
                     "assessment_summary": sr.assessment.get("summary", {}),
                     "standard_errors": sr.uncertainty["standard_errors"],
                     "identifiability_flag_m": sr.uncertainty.get("identifiability_flag_m", "unknown"),
+                    "export_snapshot": sr.snapshot_stage,
+                    "snapshot_epoch": sr.snapshot_epoch,
                 }
                 for sr in result.seed_results
             ],
             "timestamp": datetime.now().isoformat(),
-        }, self.output_dir / "training_card.json")
+        }, self._artefact_path("training_card.json"))
 
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    def _artefact_path(self, basename: str) -> Path:
+        """Top-level artefact path, run-name-prefixed when configured.
+
+        See the ``run_name`` note in :meth:`__init__` for why the two
+        forms exist.
+        """
+        if self.run_name:
+            return self.output_dir / f"{self.run_name}_{basename}"
+        return self.output_dir / basename
+
+    def _model_context(self):
+        """Scalar :class:`ModelContext` for checkpoint reconstruction.
+
+        Mirrors the wizard's ``_run_folder_loader._ctx_from_dataset``:
+        a Zerilli-Armstrong head needs the dataset's reference rate to
+        rebuild, and Johnson-Cook tolerates ``None``.  Returns ``None``
+        when the dataset exposes no context factory, which
+        :func:`load_constitutive_model` treats as "use the defaults".
+        """
+        factory = getattr(self.dataset, "model_context", None)
+        if callable(factory):
+            try:
+                return factory()
+            except Exception:
+                logger.debug(
+                    "dataset.model_context() raised; reconstructing the "
+                    "snapshot with default context.", exc_info=True,
+                )
+        return None
+
+    def _surface_tstar_ref(self) -> float:
+        """Constant T* the regenerated surface CSVs are sliced at.
+
+        Explicit config wins; otherwise the dataset's mid-envelope
+        (``max(T*) / 2``) — the same rule the single-seed Export page
+        applies in ``ExportPage._resolve_surface_tstar_ref``, so an
+        ensemble seed and a single-seed run of the same material slice
+        their surfaces at the same reference.  Never the generator's
+        dataset-blind 0.15.
+        """
+        if self.config.surface_tstar_ref is not None:
+            return float(self.config.surface_tstar_ref)
+        try:
+            ts_hi = max(float(v) for v in self.dataset.T_star_range)
+            return round(ts_hi / 2.0, 3)
+        except (AttributeError, TypeError, ValueError):
+            return 0.15
+
+    def _config_with_snapshot(self, stage: str) -> dict[str, Any]:
+        """Calibration-config form dict plus the snapshot provenance keys.
+
+        Returns a copy — the runner's ``self.calibration_config`` is
+        the wizard's own dict and must not gain per-seed keys.
+        """
+        cfg = dict(self.calibration_config)
+        cfg[_EXPORT_SNAPSHOT_URI] = stage
+        cfg[_SURFACE_TSTAR_REF_URI] = self._surface_tstar_ref()
+        return cfg
 
     def _build_applicability(self) -> list[dict[str, str | float]]:
         """Build applicability conditions from dataset ranges.

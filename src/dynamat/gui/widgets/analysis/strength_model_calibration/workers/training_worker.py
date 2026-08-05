@@ -389,6 +389,13 @@ class TrainingWorker(QThread):
         """Run ensemble training (N seeds)."""
         from dynamat.models.calibration.pinn import EnsembleConfig, EnsembleRunner
 
+        # ``snapshot_stage`` is left at its default (``best_clean``):
+        # every seed's card, assessment, surfaces and therefore the
+        # consensus are derived from the phase-3 clean latch rather
+        # than the final epoch, with a per-seed fallback to ``final``
+        # where the latch never fired.  The Export page's snapshot
+        # selector is the post-hoc override — rebuilding there
+        # re-derives the whole family at another stage.
         ensemble_config = EnsembleConfig(
             n_seeds=self.ensemble_size,
             training_config=self.training_config,
