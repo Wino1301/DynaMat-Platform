@@ -230,3 +230,218 @@ class TestInstanceIndexRegistry:
 
         ontology_manager.reload_ontology()
         assert ontology_manager._instance_indices == {}
+
+
+# ============================================================================
+# Background index prefetch
+# ============================================================================
+
+SPECIMEN_URI = "https://dynamat.utep.edu/ontology#Specimen"
+
+
+class TestPrefetchInstanceIndex:
+    """``prefetch_instance_index`` warms an index off-thread.
+
+    The contract that matters to callers: a ``get_instance_index`` that
+    arrives while a prefetch is in flight **blocks and then sees a
+    complete index**.  It must never observe a half-scanned builder,
+    because consumers (the specimen selector) have no refresh-on-ready
+    wiring and would silently render a short list.
+    """
+
+    def _make_specimens(self, root, count):
+        """Write *count* minimal specimen TTLs in per-specimen folders."""
+        for i in range(count):
+            sid = f"DYNML-TEST-{i:04d}"
+            folder = root / sid
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{sid}_specimen.ttl").write_text(
+                "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+                f"dyn:{sid.replace('-', '_')} a dyn:Specimen ;\n"
+                f'    dyn:hasSpecimenID "{sid}" .\n',
+                encoding="utf-8",
+            )
+
+    def test_returns_true_then_false_while_in_flight(
+        self, ontology_manager, tmp_path,
+    ):
+        """First call starts a scan; a second for the same key does not."""
+        self._make_specimens(tmp_path, 3)
+        started = ontology_manager.prefetch_instance_index(
+            tmp_path, SPECIMEN_URI, "*_specimen.ttl",
+        )
+        assert started is True
+
+        # Either still in flight, or already landed — both mean "do not
+        # start a second scan for this key".
+        assert ontology_manager.prefetch_instance_index(
+            tmp_path, SPECIMEN_URI, "*_specimen.ttl",
+        ) is False
+
+        ontology_manager.get_instance_index(
+            tmp_path, SPECIMEN_URI, "*_specimen.ttl",
+        )
+
+    def test_prefetched_index_is_complete_when_read(
+        self, ontology_manager, tmp_path,
+    ):
+        """The blocking read returns every instance, not a partial set."""
+        self._make_specimens(tmp_path, 12)
+        ontology_manager.prefetch_instance_index(
+            tmp_path, SPECIMEN_URI, "*_specimen.ttl",
+        )
+        builder = ontology_manager.get_instance_index(
+            tmp_path, SPECIMEN_URI, "*_specimen.ttl",
+        )
+        assert len(builder.find_all_instances(SPECIMEN_URI)) == 12
+
+    def test_read_waits_for_in_flight_scan_and_reuses_it(
+        self, ontology_manager, tmp_path, monkeypatch,
+    ):
+        """A read landing mid-scan waits — it must not start a rival scan.
+
+        Two scans of the same key would race on one builder's index
+        graph and duplicate work.  Slowing the scan makes the read
+        reliably arrive while the prefetch is still running.
+        """
+        import threading
+
+        self._make_specimens(tmp_path, 5)
+
+        scans: list = []
+        original = ontology_manager._InstanceQueryBuilder.scan_and_index
+        release = threading.Event()
+
+        def _slow(self, directory, class_uri, file_pattern="*.ttl", recursive=False):
+            scans.append(class_uri)
+            release.wait(timeout=5)
+            return original(
+                self, directory, class_uri, file_pattern, recursive=recursive,
+            )
+
+        monkeypatch.setattr(
+            ontology_manager._InstanceQueryBuilder, "scan_and_index", _slow,
+        )
+
+        assert ontology_manager.prefetch_instance_index(
+            tmp_path, SPECIMEN_URI, "*_specimen.ttl",
+        ) is True
+
+        reader_result: list = []
+
+        def _read():
+            release.set()
+            reader_result.append(
+                ontology_manager.get_instance_index(
+                    tmp_path, SPECIMEN_URI, "*_specimen.ttl",
+                )
+            )
+
+        reader = threading.Thread(target=_read)
+        reader.start()
+        reader.join(timeout=15)
+
+        assert not reader.is_alive(), "get_instance_index did not return"
+        assert len(scans) == 1, f"expected one scan, got {len(scans)}"
+        assert len(reader_result[0].find_all_instances(SPECIMEN_URI)) == 5
+
+    def test_prefetch_failure_falls_back_to_synchronous_build(
+        self, ontology_manager, tmp_path, monkeypatch,
+    ):
+        """A crashing prefetch must not poison the key or hang a reader.
+
+        The event is set in a ``finally``, so the waiter wakes, finds no
+        published entry, and rebuilds synchronously — the pre-prefetch
+        behaviour.
+        """
+        self._make_specimens(tmp_path, 4)
+
+        original = ontology_manager._build_instance_index
+        calls: list = []
+
+        def _boom(*a, **kw):
+            calls.append(a)
+            if len(calls) == 1:
+                raise RuntimeError("simulated scan failure")
+            return original(*a, **kw)
+
+        monkeypatch.setattr(ontology_manager, "_build_instance_index", _boom)
+
+        ontology_manager.prefetch_instance_index(
+            tmp_path, SPECIMEN_URI, "*_specimen.ttl",
+        )
+        builder = ontology_manager.get_instance_index(
+            tmp_path, SPECIMEN_URI, "*_specimen.ttl",
+        )
+
+        assert len(calls) == 2, "reader should have rebuilt after the failure"
+        assert len(builder.find_all_instances(SPECIMEN_URI)) == 4
+        assert ontology_manager._instance_prefetch == {}
+
+    def test_prefetch_skipped_when_index_already_current(
+        self, ontology_manager, tmp_path,
+    ):
+        """No redundant scan when the registry entry is already fresh."""
+        self._make_specimens(tmp_path, 2)
+        ontology_manager.get_instance_index(
+            tmp_path, SPECIMEN_URI, "*_specimen.ttl",
+        )
+        assert ontology_manager.prefetch_instance_index(
+            tmp_path, SPECIMEN_URI, "*_specimen.ttl",
+        ) is False
+
+    def test_write_during_scan_leaves_entry_stale(
+        self, ontology_manager, tmp_path, monkeypatch,
+    ):
+        """A bump *during* a scan must leave the entry stale, not current.
+
+        The snapshot is taken before scanning for exactly this reason.
+        Stamping the post-scan counter would mark an index that missed
+        the write as up to date, and the newly saved specimen would stay
+        invisible until some unrelated bump happened to occur.
+        """
+        self._make_specimens(tmp_path, 2)
+
+        original = ontology_manager._InstanceQueryBuilder.scan_and_index
+
+        def _bump_midway(self_, directory, class_uri,
+                         file_pattern="*.ttl", recursive=False):
+            # Simulates a writer saving a specimen while the scan runs.
+            ontology_manager.bump_disk_reload_count()
+            return original(
+                self_, directory, class_uri, file_pattern, recursive=recursive,
+            )
+
+        monkeypatch.setattr(
+            ontology_manager._InstanceQueryBuilder, "scan_and_index", _bump_midway,
+        )
+
+        directories, key = ontology_manager._instance_index_key(
+            tmp_path, SPECIMEN_URI, "*_specimen.ttl", False,
+        )
+        ontology_manager._build_instance_index(
+            directories, key, SPECIMEN_URI, "*_specimen.ttl", False,
+        )
+
+        _, snapshot = ontology_manager._instance_indices[key]
+        assert snapshot < ontology_manager.disk_reload_count, (
+            "entry was stamped as current despite a write during the scan"
+        )
+
+        # And the staleness is acted on: the next read re-scans.
+        monkeypatch.undo()
+        rescans: list = []
+        builder = ontology_manager._instance_indices[key][0]
+        original_scan = builder.scan_and_index
+
+        def _spy(directory, class_uri, file_pattern="*.ttl", recursive=False):
+            rescans.append(class_uri)
+            return original_scan(
+                directory, class_uri, file_pattern, recursive=recursive,
+            )
+
+        monkeypatch.setattr(builder, "scan_and_index", _spy)
+        ontology_manager.get_instance_index(
+            tmp_path, SPECIMEN_URI, "*_specimen.ttl",
+        )
+        assert rescans, "stale entry was not re-scanned on the next read"

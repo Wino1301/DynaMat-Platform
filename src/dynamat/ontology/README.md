@@ -330,20 +330,32 @@ Non-functional object properties (no `owl:FunctionalProperty`) automatically ren
 
 ## Performance Considerations
 
-Three cache layers — all invalidated by `manager.reload_ontology()` / `manager.clear_caches()`:
+Four cache layers.  The first three are invalidated by `manager.reload_ontology()` / `manager.clear_caches()`; the fourth never needs it:
 
 - **Metadata cache** (in-memory) — `ClassMetadata` payloads keyed by class URI (see `cache/README.md`)
-- **Query cache** (in-memory) — SPARQL query results keyed by query text + `initNs`
+- **Query cache** (in-memory) — SPARQL query *results* keyed by query text + `initNs`; opt-in per call via `use_cache=True`
 - **QUDT cache** (disk, 7-day TTL) — units ontology at `~/.dynamat/qudt_cache/`
+- **Compiled-query cache** (in-memory, always on) — the `prepareQuery` text→algebra translation, keyed on the prefixed query text.  Holds no results and is graph-independent, so it cannot go stale; `clear_caches()` deliberately leaves it intact.  This is the single largest startup win in the layer: compiling a short query costs ~20-50 ms against ~single-digit ms to evaluate it, so building the specimen form went from 124 compiles to 6 (~2.5 s saved).  See `query/README.md` for the thread-safety contract.
 
 Inspect via `manager.get_statistics()` — `execution.cache_operations` carries hit ratios and per-cache sizes.
 
 Downstream GUI components (`FormManager` form and metadata caches, and any future per-component cache) track staleness via `manager.reload_count` — an integer sentinel that bumps on every `reload_ontology()` call.  A consumer snapshots the value when it last populated its cache; on the next read, comparing the snapshot to the current `reload_count` tells it whether the ontology moved under it and a local invalidation is needed.  No observer pattern; no registration — the sentinel is the invalidation contract.
 
+**Instance-index prefetch.**  `get_instance_index()` scans a directory of per-entity TTL folders and **blocks until that scan is complete**.  For the specimen tree that is ~850 ms warm and ~3.5 s cold — and the cold cost is per-file disk latency (184 files, 510 KB, ~19 ms each on first touch), not RDF parsing, so it does not shrink by making parsing faster.
+
+`prefetch_instance_index()` starts the same scan on a background thread.  Call it as early as possible for indexes the GUI will need *later* but does not need in order to build itself; `MainWindow.__init__` does this for specimens.  A subsequent `get_instance_index()` for the same key waits for the in-flight scan and returns the finished builder, so:
+
+- consumers need no refresh-on-ready wiring and can never render a partial list;
+- a user who navigates faster than the scan waits, exactly as they did before;
+- a prefetch failure is logged and swallowed — the first reader rebuilds synchronously.
+
+Pair it with lazy acquisition at the consumer (see `SpecimenFormWidget.instance_query_builder`): prefetching still helps if the consumer grabs the index in its constructor, but only by the overlap window, whereas deferring the read to the point of *use* takes the scan off the startup path entirely.
+
 **Best practices:**
 1. Construct `OntologyManager` once per process; reuse.
 2. Use `DomainQueries` / `InstanceQueryBuilder` over hand-rolled SPARQL.
 3. Call `reload_ontology()` only when TTL files on disk actually changed.
+4. Read an instance index where it is *used*, not in a constructor — and `prefetch_instance_index()` it at startup.
 
 ## Troubleshooting
 

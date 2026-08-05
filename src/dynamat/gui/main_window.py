@@ -55,7 +55,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..config import Config
+from ..config import Config, config
 from ..ontology import OntologyManager
 from ..ontology.core.namespace_manager import NamespaceManager
 from ..sync import SyncManager, SyncReport
@@ -154,6 +154,18 @@ class MainWindow(QMainWindow):
         self.current_activity = None
         self.activity_widgets = {}
         self.content_widget = None
+
+        # Warm the specimen index on a background thread before any
+        # widget is built.  Nothing during startup consumes it — only
+        # the "Load Existing Specimen" selector and the SHPB wizard's
+        # specimen-selection page do — but scanning it costs ~850 ms
+        # warm and ~3.5 s cold (per-file disk latency, not parsing).
+        # Starting here overlaps that scan with form construction, so
+        # the first consumer normally finds it already built.  A
+        # consumer that arrives early blocks until it is complete and
+        # therefore never sees a partial list; see
+        # :meth:`OntologyManager.get_instance_index`.
+        self._prefetch_specimen_index()
 
         # Set by the View ▸ UI Scale flow when the user opts to restart
         # immediately; read by DynaMatApp.run after the event loop exits.
@@ -704,6 +716,25 @@ class MainWindow(QMainWindow):
         self.status_message.connect(self.status_bar.showMessage)
         self.activity_changed.connect(self._update_activity_status)
     
+    def _prefetch_specimen_index(self) -> None:
+        """
+        Kick off the background specimen-index scan.
+
+        Best-effort: a failure here costs nothing but the head start,
+        because the first :meth:`OntologyManager.get_instance_index`
+        caller rebuilds synchronously — exactly the pre-prefetch
+        behaviour.
+        """
+        try:
+            ns = NamespaceManager()
+            self.ontology_manager.prefetch_instance_index(
+                config.specimen_roots(),
+                f"{ns.DYN}Specimen",
+                "*_specimen.ttl",
+            )
+        except Exception as e:
+            logger.warning(f"Could not start specimen index prefetch: {e}")
+
     def _initialize_specimen_activity(self) -> None:
         """
         Construct the specimen activity widget and cache it.

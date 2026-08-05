@@ -115,6 +115,9 @@ class SpecimenFormWidget(QWidget):
         Writer that performs unit conversion + SHACL validation on save.
     instance_query_builder : InstanceQueryBuilder
         SPARQL index over existing specimens; rebuilt on save.
+        Resolved **lazily** on first read — the form itself never needs
+        it, only the "Load Existing Specimen" selector does, and
+        scanning it costs ~850 ms warm / ~3.5 s cold.  See the property.
     current_specimen_uri : str or None
         URI of the currently loaded specimen (or ``None`` for new forms).
     is_modified : bool
@@ -168,23 +171,18 @@ class SpecimenFormWidget(QWidget):
         self.form_builder = OntologyFormBuilder(ontology_manager)
         self._enable_dependencies()
 
-        # Shared specimen index — sourced from the OntologyManager
-        # registry so every activity (this form, the SHPB wizard's
-        # specimen-selection page, etc.) consumes the same builder.
-        # The first call scans; subsequent calls reuse the index until
-        # a writer bumps ``om.disk_reload_count``.
+        # Shared specimen index — resolved lazily by the
+        # ``instance_query_builder`` property rather than here.  Nothing
+        # in form construction reads it (only the "Load Existing
+        # Specimen" selector does), so scanning it during __init__ put
+        # seconds of disk I/O on the startup path for data the user may
+        # never ask for.  MainWindow kicks off a background prefetch at
+        # construction, so by the time the selector opens the scan has
+        # normally already landed.
         if not config.SPECIMENS_DIR.exists():
             self.logger.warning("Specimens directory not found, creating it")
             config.SPECIMENS_DIR.mkdir(parents=True, exist_ok=True)
-        try:
-            self.instance_query_builder = ontology_manager.get_instance_index(
-                config.specimen_roots(),
-                "https://dynamat.utep.edu/ontology#Specimen",
-                "*_specimen.ttl",
-            )
-        except Exception as e:
-            self.logger.warning(f"Could not build specimen index: {e}")
-            self.instance_query_builder = InstanceQueryBuilder(ontology_manager)
+        self._instance_query_builder = None
 
         # Form state
         self.current_specimen_uri = None
@@ -196,7 +194,51 @@ class SpecimenFormWidget(QWidget):
         self._create_specimen_form()
 
         self.logger.info("Specimen form widget initialized")
-    
+
+    @property
+    def instance_query_builder(self) -> InstanceQueryBuilder:
+        """
+        Shared specimen index, resolved on first read.
+
+        Sourced from the :class:`OntologyManager` registry so every
+        activity (this form, the SHPB wizard's specimen-selection page,
+        etc.) consumes the same builder.  The registry re-scans on read
+        whenever a writer has bumped ``om.disk_reload_count``, so the
+        value is always current without an explicit refresh here.
+
+        Reading this blocks until the index is complete — including
+        waiting out a background prefetch still in flight.  That wait is
+        normally zero because :class:`MainWindow` starts the prefetch at
+        construction, long before a user can open the selector.
+
+        Falls back to an empty :class:`InstanceQueryBuilder` if the scan
+        fails, matching the previous constructor behaviour: the selector
+        opens empty rather than the whole form failing to build.
+        """
+        if self._instance_query_builder is None:
+            try:
+                self._instance_query_builder = self.ontology_manager.get_instance_index(
+                    config.specimen_roots(),
+                    "https://dynamat.utep.edu/ontology#Specimen",
+                    "*_specimen.ttl",
+                )
+            except Exception as e:
+                self.logger.warning(f"Could not build specimen index: {e}")
+                self._instance_query_builder = InstanceQueryBuilder(self.ontology_manager)
+        return self._instance_query_builder
+
+    def _invalidate_instance_index(self) -> None:
+        """
+        Drop the cached index reference so the next read re-resolves.
+
+        Paired with ``om.bump_disk_reload_count()`` after a save or
+        delete.  Deliberately does *not* re-scan here: the registry
+        re-scans on the next :attr:`instance_query_builder` read, which
+        defers seconds of disk I/O out of the save path and into the
+        next time the user actually opens the selector.
+        """
+        self._instance_query_builder = None
+
     def _setup_ui(self):
         """Setup the widget UI"""
         layout = QVBoxLayout(self)
@@ -702,16 +744,12 @@ class SpecimenFormWidget(QWidget):
         self.is_modified = False
 
         # Refresh the shared index so the selector and every sibling
-        # widget drop the now-gone specimen on next read.
+        # widget drop the now-gone specimen on next read.  The bump marks
+        # every registry entry stale; dropping our reference makes the
+        # next property read re-resolve.  The re-scan itself is deferred
+        # to that read rather than paid here, in the delete handler.
         self.ontology_manager.bump_disk_reload_count()
-        try:
-            self.instance_query_builder = self.ontology_manager.get_instance_index(
-                config.specimen_roots(),
-                "https://dynamat.utep.edu/ontology#Specimen",
-                "*_specimen.ttl",
-            )
-        except Exception as e:
-            self.logger.warning(f"Could not refresh specimen index after delete: {e}")
+        self._invalidate_instance_index()
 
         self.new_specimen()
         self.status_label.setText(f"Deleted specimen {clean_id}")
@@ -959,16 +997,10 @@ class SpecimenFormWidget(QWidget):
             # InstanceWriter.write_instance bumps om.disk_reload_count
             # on save, so the next call to om.get_instance_index(...)
             # — here and in every sibling widget — re-scans lazily.
-            # Re-fetching binds the builder to the freshly-rescanned
-            # cache entry without a second explicit scan_and_index.
-            try:
-                self.instance_query_builder = self.ontology_manager.get_instance_index(
-                    config.specimen_roots(),
-                    "https://dynamat.utep.edu/ontology#Specimen",
-                    "*_specimen.ttl",
-                )
-            except Exception as e:
-                self.logger.warning(f"Could not refresh specimen index: {e}")
+            # Dropping our reference is enough to pick that up; the
+            # re-scan happens on the next property read rather than
+            # stalling the save handler.
+            self._invalidate_instance_index()
 
         except Exception as e:
             self.logger.error(f"Failed to save specimen: {e}", exc_info=True)

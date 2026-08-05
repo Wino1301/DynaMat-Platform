@@ -55,6 +55,7 @@ Related Modules
 """
 
 import logging
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Sequence
 
@@ -157,6 +158,18 @@ class OntologyManager:
             tuple[str, str, str, bool],
             tuple[InstanceQueryBuilder, int],
         ] = {}
+
+        # Guards ``_instance_indices`` and ``_instance_prefetch``, both of
+        # which are mutated from background prefetch threads as well as
+        # the GUI thread.  Never held while waiting on a prefetch event —
+        # see :meth:`get_instance_index`.
+        self._instance_lock = threading.Lock()
+
+        # Keys with a scan currently in flight → the event that fires
+        # when it lands.  :meth:`get_instance_index` waits on this so a
+        # caller that arrives mid-scan blocks and then receives a
+        # *complete* index rather than a partial one.
+        self._instance_prefetch: dict[tuple[str, str, str, bool], threading.Event] = {}
 
         # Initialize components that don't need the loaded graph yet
         self.loader = OntologyLoader(self.ontology_dir)
@@ -634,7 +647,68 @@ class OntologyManager:
         InstanceQueryBuilder
             Shared builder for the requested key.  Multiple callers
             that request the same key receive the same instance.
+
+        Notes
+        -----
+        **This call blocks until the index is complete.**  If
+        :meth:`prefetch_instance_index` has a scan in flight for the
+        same key, this waits for it rather than returning a partial
+        index or starting a second scan — a caller can never observe a
+        half-built index, so no consumer needs refresh-on-ready wiring.
+        In the common case the prefetch finished long before the user
+        navigated here and the wait is zero.
+
+        Safe to call from any thread; :attr:`_instance_lock` is held
+        only for registry reads and writes, never across a scan.
         """
+        directories, key = self._instance_index_key(
+            directory, class_uri, file_pattern, recursive,
+        )
+
+        # Wait out any prefetch already scanning this key.  The lock is
+        # released before waiting: the prefetch worker needs it to
+        # publish its result, so holding it here would deadlock.
+        with self._instance_lock:
+            pending = self._instance_prefetch.get(key)
+        if pending is not None:
+            logger.debug(f"Waiting on in-flight index prefetch for {class_uri}")
+            pending.wait()
+
+        with self._instance_lock:
+            entry = self._instance_indices.get(key)
+            if entry is not None and entry[1] == self.disk_reload_count:
+                return entry[0]
+
+        if entry is not None:
+            # Stale — re-scan in place, *outside* the lock: the scan is
+            # seconds of disk I/O and must not stall readers of other
+            # keys.  The builder's index_graph is not cleared before
+            # rescanning, mirroring the long-standing behaviour of
+            # pre-Layer-2 callers that called ``scan_and_index`` again
+            # on the same builder after a save.
+            builder = entry[0]
+            current = self.disk_reload_count
+            for d in directories:
+                if d.exists():
+                    builder.scan_and_index(
+                        d, class_uri, file_pattern, recursive=recursive,
+                    )
+            with self._instance_lock:
+                self._instance_indices[key] = (builder, current)
+            return builder
+
+        return self._build_instance_index(
+            directories, key, class_uri, file_pattern, recursive,
+        )
+
+    def _instance_index_key(
+        self,
+        directory: "Path | Sequence[Path]",
+        class_uri: str,
+        file_pattern: str,
+        recursive: bool,
+    ) -> "tuple[list[Path], tuple[str, str, str, bool]]":
+        """Resolve *directory* to a path list plus its registry cache key."""
         directories = (
             [Path(directory)] if isinstance(directory, (str, Path))
             else [Path(d) for d in directory]
@@ -645,33 +719,132 @@ class OntologyManager:
             file_pattern,
             recursive,
         )
-        entry = self._instance_indices.get(key)
+        return directories, key
 
-        if entry is not None:
-            builder, snapshot = entry
-            if snapshot == self.disk_reload_count:
-                return builder
-            # Stale — re-scan in place.  The builder's index_graph is
-            # not cleared before rescanning, mirroring the long-standing
-            # behaviour of pre-Layer-2 callers that called
-            # ``scan_and_index`` again on the same builder after a save.
-            for d in directories:
-                if d.exists():
-                    builder.scan_and_index(
-                        d, class_uri, file_pattern, recursive=recursive,
-                    )
-            self._instance_indices[key] = (builder, self.disk_reload_count)
-            return builder
+    def _build_instance_index(
+        self,
+        directories: "List[Path]",
+        key: tuple,
+        class_uri: str,
+        file_pattern: str,
+        recursive: bool,
+    ) -> "InstanceQueryBuilder":
+        """
+        Construct and scan a fresh builder, then publish it to the registry.
 
+        Runs the scan *outside* :attr:`_instance_lock` — a cold specimen
+        scan is seconds of disk I/O and must not block a concurrent
+        reader of a different key.  The builder is private to this call
+        until the final publish, so nothing can observe it half-scanned.
+
+        Notes
+        -----
+        The ``disk_reload_count`` snapshot is taken *before* scanning,
+        not after.  A writer that bumps the counter mid-scan must leave
+        the entry looking stale so the next read re-scans; stamping the
+        post-scan value would silently swallow that write.
+        """
+        snapshot = self.disk_reload_count
         builder = self._InstanceQueryBuilder(self)
         for d in directories:
             if d.exists():
                 builder.scan_and_index(
                     d, class_uri, file_pattern, recursive=recursive,
                 )
-        self._instance_indices[key] = (builder, self.disk_reload_count)
+
+        with self._instance_lock:
+            self._instance_indices[key] = (builder, snapshot)
         return builder
-    
+
+    def prefetch_instance_index(
+        self,
+        directory: "Path | Sequence[Path]",
+        class_uri: str,
+        file_pattern: str = "*.ttl",
+        *,
+        recursive: bool = False,
+    ) -> bool:
+        """
+        Start scanning an instance index on a background thread.
+
+        Fire-and-forget warm-up for indexes the GUI will need later but
+        does not need to *construct* itself.  The specimen index is the
+        motivating case: :class:`SpecimenFormWidget` only consumes it
+        when the user opens "Load Existing Specimen", yet scanning it
+        costs ~850 ms warm and ~3.5 s cold (mostly per-file disk
+        latency, not parsing).  Kicking the scan off at window
+        construction moves that cost off the startup path entirely.
+
+        Parameters
+        ----------
+        directory : pathlib.Path or sequence of pathlib.Path
+            Forwarded to :meth:`get_instance_index`.
+        class_uri : str
+            Full class URI to filter on.
+        file_pattern : str, optional
+            Glob for TTL files.  Defaults to ``"*.ttl"``.
+        recursive : bool, optional
+            Forwarded to :meth:`InstanceQueryBuilder.scan_and_index`.
+
+        Returns
+        -------
+        bool
+            ``True`` if a background scan was started, ``False`` if the
+            index was already current or a scan was already in flight.
+
+        Notes
+        -----
+        Callers never handle the result: a later
+        :meth:`get_instance_index` for the same key blocks on the scan
+        and returns the finished builder, so a user who navigates
+        faster than the scan waits rather than seeing a partial list.
+        Failures are logged and swallowed — the waiting
+        :meth:`get_instance_index` then rebuilds synchronously, which
+        is exactly the pre-prefetch behaviour.
+
+        The worker touches only its own :class:`InstanceQueryBuilder`
+        and that builder's private index graph; it never reads or
+        mutates the main ontology graph, and it issues no SPARQL (the
+        scan path uses direct triple access), so it cannot collide with
+        GUI-thread queries.  See ``query/README.md`` for the
+        ``prepareQuery`` thread-safety contract this relies on.
+        """
+        directories, key = self._instance_index_key(
+            directory, class_uri, file_pattern, recursive,
+        )
+
+        with self._instance_lock:
+            entry = self._instance_indices.get(key)
+            if entry is not None and entry[1] == self.disk_reload_count:
+                return False
+            if key in self._instance_prefetch:
+                return False
+            done = threading.Event()
+            self._instance_prefetch[key] = done
+
+        def _scan() -> None:
+            try:
+                self._build_instance_index(
+                    directories, key, class_uri, file_pattern, recursive,
+                )
+            except Exception as e:
+                logger.warning(f"Background index prefetch failed for {class_uri}: {e}")
+            finally:
+                with self._instance_lock:
+                    self._instance_prefetch.pop(key, None)
+                # Set last, and outside the lock: a waiter wakes and
+                # immediately reaches for the lock to read the result.
+                done.set()
+
+        threading.Thread(
+            target=_scan,
+            name=f"dynamat-index-prefetch-{class_uri.rsplit('#', 1)[-1]}",
+            daemon=True,
+        ).start()
+        logger.debug(f"Started background index prefetch for {class_uri}")
+        return True
+
+
     def get_statistics(self) -> Dict[str, Any]:
         """
         Produce the unified statistics payload for testing and diagnostics.
