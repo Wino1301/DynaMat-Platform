@@ -357,6 +357,14 @@ runs/A356_seed42/
 
 The `parameter_card.ttl` is the artefact LS-DYNA users care about — feed it through `forward.shpb_predict` to validate against held-out tests, or export to `MAT_224` via `EnsemblePredictor` (mode-1 trajectory or mode-2 rate-indexed) and drop into a keyword deck.
 
+### 9.1 The export snapshot — which network do the artefacts describe?
+
+A run is many networks: `checkpoint_final.pt` is the LR-annealed endpoint, but the deliverable is often another stage (`best_clean` since the phase-3 monotone latch).  Historically the *derived* artefacts — parameter-card head values, Hessian standard errors, identifiability flags, `assessment/` CSVs, and the OOD surface CSVs — always described the **final epoch**, while the tabulated `MAT_224` surrogate followed the Page-10 checkpoint pin (`dyn:hasForwardCheckpoint`).  Runs JCPINN_SS316_058/059 shipped exactly that split: a `best_clean` surrogate beside a final-epoch card (C 0.0202 on the card, 0.0252 in the exported network).
+
+The Export page's **Export Snapshot** selector closes the split.  Picking a stage and pressing *Rebuild Artefacts from Snapshot* re-runs the three assessors (`ModelAssessor`, `HessianUncertainty`, `SurfaceGenerator`) against that checkpoint via `assessment.snapshot.rederive_snapshot`, so every derived number in the export describes one network.  The stage is recorded as `dyn:hasExportSnapshot` on the CalibrationConfig BNode (absent = as-trained final epoch), the pre-flight blocks a card whose head disagrees with the pinned stage's checkpoint, and a confirm dialog flags a `hasForwardCheckpoint` ≠ `hasExportSnapshot` split before it ships.
+
+Already-exported runs are retrofittable: **Load** the run in the launcher (the loader restores its dataset window), pick the stage on the Export page, Rebuild, then **Re-export (update run in place)** — the run keeps its folder, URIs, and hub slot.  The OOD Surfaces page (Page 9) has a matching snapshot combo that regenerates its four surface plots from any stage checkpoint into a session cache, and shades the plot regions outside the training-data envelope so extrapolation disagreement reads as extrapolation.
+
 ---
 
 ## 10. Putting it together — a reading order
