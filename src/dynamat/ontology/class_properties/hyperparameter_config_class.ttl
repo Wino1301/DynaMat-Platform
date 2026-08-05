@@ -296,7 +296,7 @@ dyn:hasFixedParameters rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "ConstitutiveOptimizer" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 6 ;
-    rdfs:comment "Semicolon-separated name=value pairs of constitutive parameters held fixed at the given value during training (e.g. 'A=575;m=1.0').  Model-agnostic: names are validated against the active model's parameter set at trainer construction, values against the bounds card's corridor.  Fixed parameters are excluded from gradient updates, the bound penalty, and the Hessian SE computation (SE 0, identifiability flag 'fixed').  Empty or absent = all parameters trainable."@en .
+    rdfs:comment "Constitutive parameters held fixed at an exact value for the whole run.  Entry: name=value pairs separated by ';' or ',' — e.g. 'm=1.0' or 'A=575; m=1.0' (whitespace allowed).  Names must belong to the active model (JC: A B n C m; ZA: C1..C6 m) and values must lie inside the bounds card's corridor — violations raise at trainer construction, before any epochs run.  Leave empty (or type 'none') for a fully trainable head.  Fixed parameters are excluded from gradient updates, the bound penalty, and the Hessian SE computation (SE 0, identifiability flag 'fixed'); Fork/Continue inherit the setting."@en .
 
 #################################################################
 #    PINNHyperparameterConfig — Loss Weights (groupOrder 5)
