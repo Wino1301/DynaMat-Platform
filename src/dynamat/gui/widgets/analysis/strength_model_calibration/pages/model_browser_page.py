@@ -83,7 +83,12 @@ from PyQt6.QtWidgets import (
 )
 
 from ....base.base_wizard_page import BaseWizardPage
-from ....plotting import plot_residual_overlay_arrays
+# NOTE: ``plot_residual_overlay_arrays`` is imported at its call site in
+# :meth:`_on_compute_predictions`.  This module is reached from the startup
+# path via ``widgets/__init__`` -> ``analysis`` -> ``strength_model_calibration``
+# -> ``pages/__init__``, and a module-level import forces the plotting
+# facade to resolve immediately.  See the lazy-import contract in
+# ``dynamat/gui/widgets/plotting/__init__.py``.
 from ..state.calibration_state import SELECTED_MODEL_ENSEMBLE
 from ..widgets.model_browser_widget import ModelBrowserWidget
 
@@ -413,6 +418,9 @@ class ModelBrowserPage(BaseWizardPage):
         corresponding tab (with the epoch suffix dropped); load /
         predict errors log a warning and leave the cleared canvas.
         """
+        # Deferred — see the module-header note on the plotting import.
+        from ....plotting import plot_residual_overlay_arrays
+
         if not self.state.has_training_result():
             self.show_warning("No Results", "No training results in state yet.")
             return

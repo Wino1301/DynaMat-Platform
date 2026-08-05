@@ -75,7 +75,12 @@ from PyQt6.QtWidgets import (
 )
 
 from ....base.base_wizard_page import BaseWizardPage
-from ....plotting import plot_residual_overlay_arrays
+# NOTE: ``plot_residual_overlay_arrays`` is imported at its call site in
+# :meth:`_render_single_overlay`.  This module is reached from the startup
+# path via ``widgets/__init__`` -> ``analysis`` -> ``strength_model_calibration``
+# -> ``pages/__init__``, and a module-level import forces the plotting
+# facade to resolve immediately.  See the lazy-import contract in
+# ``dynamat/gui/widgets/plotting/__init__.py``.
 from ._metric_table import (
     TABLE_METRICS, metric_cell_item, metrics_at, tag_row_index,
 )
@@ -472,6 +477,9 @@ class ResidualOverlayPage(BaseWizardPage):
 
     def _render_single_overlay(self, arrays: dict, title: str) -> None:
         """Single-seed render — observed / NN / model traces + window markers."""
+        # Deferred — see the module-header note on the plotting import.
+        from ....plotting import plot_residual_overlay_arrays
+
         in_window = arrays.get("in_window")
         # In-memory key is model-agnostic "sigma_model"; legacy fallback.
         sigma_model = arrays.get("sigma_model", arrays.get("sigma_jc"))

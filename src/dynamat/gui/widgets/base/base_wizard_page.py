@@ -78,7 +78,16 @@ from rdflib.namespace import RDF
 
 from ....ontology.core.namespace_manager import NamespaceManager
 from ...parsers import rdf_core
-from ..plotting import create_plot_widget
+
+# NOTE: ``create_plot_widget`` is imported inside :meth:`_create_plot`,
+# not here.  This module sits on the startup path (specimen_form →
+# widgets → forms → base → here), and a module-level
+# ``from ..plotting import ...`` forces the plotting package to resolve
+# that symbol immediately — which used to drag in pandas, matplotlib
+# and plotly before the main window could paint.  Every wizard page
+# inherits from this class, so the cost was paid on every launch even
+# though the landing screen draws no plots.  See the lazy-import
+# contract in ``dynamat/gui/widgets/plotting/__init__.py``.
 
 if TYPE_CHECKING:
     from ...ontology import OntologyManager
@@ -258,6 +267,10 @@ class BaseWizardPage(QWizardPage):
         Returns:
             The plot widget, or None if creation failed.
         """
+        # Deferred: pulls the plotting backend (and matplotlib/plotly)
+        # only once a page actually draws.  See the module-header note.
+        from ..plotting import create_plot_widget
+
         try:
             plot = create_plot_widget(
                 self.ontology_manager, self.qudt_manager, show_toolbar=True

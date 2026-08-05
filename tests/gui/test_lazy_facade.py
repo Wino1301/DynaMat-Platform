@@ -36,6 +36,14 @@ Validates that:
   Both are now broken by call-time imports; importing
   ``dynamat.gui.dependencies`` first would fail again if either is
   restored to module scope.
+- ``dynamat.gui.widgets.plotting`` is lazy for the same reason one
+  level down: it sits on the *startup* path (``specimen_form`` ->
+  ``widgets`` -> ``forms`` -> ``base`` -> ``base_wizard_page`` ->
+  ``plotting``), and its eager facade pulled matplotlib, plotly and —
+  via ``aggregate_band`` -> ``dynamat.analysis`` — pandas before the
+  main window could paint, for a stack the landing screen never draws
+  with.  The backend-heavy submodules must stay unimported until a
+  caller actually asks for a plotting symbol.
 """
 
 from __future__ import annotations
@@ -209,6 +217,153 @@ class TestFacadeStillResolves:
             print(first is g.WidgetFactory and "WidgetFactory" in vars(g))
         """)
         assert out == "True"
+
+
+#: Plotting submodules that own the expensive third-party imports.
+#: ``matplotlib_plot_widget`` also calls ``matplotlib.use("QtAgg")`` at
+#: import time; ``aggregate_band`` reaches pandas via ``dynamat.analysis``.
+_HEAVY_PLOTTING_SUBMODULES = [
+    "dynamat.gui.widgets.plotting.matplotlib_plot_widget",
+    "dynamat.gui.widgets.plotting.aggregate_band",
+    "dynamat.gui.widgets.plotting.plotly_plot_widget",
+    "dynamat.gui.widgets.plotting.residual_overlay",
+]
+
+
+class TestPlottingFacadeIsLazy:
+    """``widgets.plotting`` must cost nothing until something plots.
+
+    Asserted against the *plotting submodules* rather than against
+    ``"pandas" in sys.modules``: other eager importers outside this
+    package (``widgets.base.raw_data_loader.data_file_widget`` ->
+    pandas, ``widgets.analysis.shpb`` -> scipy) still pull those
+    third-party packages in, so a top-level package assertion would
+    fail for reasons that have nothing to do with this facade.
+    """
+
+    def test_importing_the_package_loads_no_backend_submodule(self):
+        out = _run_ok("""
+            import sys
+            import dynamat.gui.widgets.plotting  # noqa
+            heavy = [m for m in sys.modules
+                     if m.startswith("dynamat.gui.widgets.plotting.")]
+            print(sorted(heavy))
+        """)
+        for mod in _HEAVY_PLOTTING_SUBMODULES:
+            assert mod not in out, f"{mod} imported eagerly by the facade"
+
+    def test_importing_the_package_does_not_flip_the_backend(self):
+        """``matplotlib_plot_widget`` calls ``matplotlib.use("QtAgg")``."""
+        out = _run_ok("""
+            import matplotlib
+            import dynamat.gui.widgets.plotting  # noqa
+            print(matplotlib.get_backend())
+        """)
+        assert "qt" not in out.lower(), f"backend flipped to {out!r}"
+
+    def test_base_wizard_page_import_stays_plot_free(self):
+        """The startup path reaches this module; it must not force a backend.
+
+        ``BaseWizardPage`` is the base class of every wizard page, so a
+        module-level ``from ..plotting import create_plot_widget`` here
+        put matplotlib on every launch.  The import now lives in
+        ``_create_plot``.
+        """
+        out = _run_ok("""
+            import sys
+            import dynamat.gui.widgets.base.base_wizard_page  # noqa
+            print("dynamat.gui.widgets.plotting.matplotlib_plot_widget" in sys.modules)
+        """)
+        assert out == "False"
+
+    def test_every_name_in_all_resolves(self):
+        out = _run_ok("""
+            import dynamat.gui.widgets.plotting as p
+            print([n for n in p.__all__ if not hasattr(p, n)])
+        """)
+        assert out == "[]", f"unresolvable names in plotting.__all__: {out}"
+
+    def test_dir_lists_the_public_api(self):
+        out = _run_ok("""
+            import dynamat.gui.widgets.plotting as p
+            print(sorted(p.__all__) == dir(p))
+        """)
+        assert out == "True"
+
+    def test_unknown_attribute_raises_attribute_error(self):
+        out = _run_ok("""
+            import dynamat.gui.widgets.plotting as p
+            try:
+                p.NoSuchThing
+                print("NO RAISE")
+            except AttributeError:
+                print("AttributeError")
+        """)
+        assert out == "AttributeError"
+
+    def test_repeated_access_is_cached(self):
+        out = _run_ok("""
+            import dynamat.gui.widgets.plotting as p
+            first = p.create_plot_widget
+            print(first is p.create_plot_widget and "create_plot_widget" in vars(p))
+        """)
+        assert out == "True"
+
+    def test_resolving_a_symbol_imports_only_its_own_submodule(self):
+        """Asking for the factory must not drag the matplotlib adapter."""
+        out = _run_ok("""
+            import sys
+            import dynamat.gui.widgets.plotting as p
+            p.create_plot_widget
+            print("dynamat.gui.widgets.plotting.aggregate_band" in sys.modules)
+        """)
+        assert out == "False"
+
+    def test_plotly_widget_keeps_its_optional_contract(self):
+        """An unimportable backend submodule must resolve to ``None``.
+
+        Consumers branch on ``if PlotlyPlotWidget is None``; the eager
+        facade guaranteed that with a ``try/except ImportError`` around
+        the import, and ``__getattr__`` has to reproduce it.
+
+        The failure is injected at ``importlib.import_module`` rather
+        than by stubbing ``plotly``: ``plotly_plot_widget`` already
+        guards its own ``import plotly`` in a try/except, so the module
+        imports fine without plotly installed and stubbing it would
+        prove nothing about this facade.
+        """
+        out = _run_ok("""
+            import importlib
+            import dynamat.gui.widgets.plotting as p
+
+            real = importlib.import_module
+            def boom(name, package=None):
+                if name.endswith("plotly_plot_widget"):
+                    raise ImportError("simulated missing backend")
+                return real(name, package)
+            importlib.import_module = boom
+
+            v = p.PlotlyPlotWidget
+            print("None" if v is None else v.__name__)
+        """)
+        assert out == "None", f"expected None for a missing backend, got {out!r}"
+
+    def test_a_genuinely_missing_symbol_still_raises(self):
+        """The optional-``None`` path must not swallow real typos.
+
+        Only names in ``_OPTIONAL`` degrade to ``None``; everything else
+        raises, so a mistyped import fails loudly instead of silently
+        binding ``None`` and blowing up later at the call site.
+        """
+        out = _run_ok("""
+            import dynamat.gui.widgets.plotting as p
+            try:
+                p.MatplotlibPlotWidgett
+                print("NO RAISE")
+            except AttributeError:
+                print("AttributeError")
+        """)
+        assert out == "AttributeError"
 
 
 class TestSubpackagesImportStandalone:

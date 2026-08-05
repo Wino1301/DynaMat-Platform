@@ -47,7 +47,13 @@ import numpy as np
 import pandas as pd
 
 from dynamat.analysis import aggregate_by_interp, gating_mask
-from dynamat.gui.widgets.plotting import plot_aggregate_band
+# NOTE: ``plot_aggregate_band`` is imported inside :func:`render_aggregate`.
+# This module is reached from the startup path via
+# ``widgets/__init__`` -> ``analysis`` -> ``strength_model_calibration``,
+# and a module-level import forces the plotting facade to resolve the
+# symbol immediately — pulling pandas in through
+# ``aggregate_band`` -> ``dynamat.analysis`` before the window can paint.
+# See the lazy-import contract in ``dynamat/gui/widgets/plotting/__init__.py``.
 from dynamat.gui.widgets.visualization.aggregate_dialog import AggregateConfig
 
 logger = logging.getLogger(__name__)
@@ -249,6 +255,9 @@ def render_aggregate(
         Number of band/line artists drawn (0 → empty canvas; the caller's
         legend is suppressed).
     """
+    # Deferred — see the module-header note on the plotting import.
+    from dynamat.gui.widgets.plotting import plot_aggregate_band
+
     plot.clear()
     grid = cfg.make_grid()
     drawn = 0

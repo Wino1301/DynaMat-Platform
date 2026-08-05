@@ -63,6 +63,18 @@ Validates that:
   surfaces the "arrays not available" breadcrumb when the
   assessment lacks the test entry, and delegates to
   ``plot_residual_overlay_arrays`` when arrays are present.
+
+  These tests patch the renderer on the **plotting package**
+  (``dynamat.gui.widgets.plotting``), not on this page module.  The
+  page imports the symbol inside ``_render_single_overlay`` rather
+  than at module scope — the plotting facade is lazy and a
+  module-level ``from ....plotting import ...`` would defeat it by
+  forcing resolution during startup (see
+  ``dynamat/gui/widgets/plotting/__init__.py``).  A function-local
+  ``from pkg import name`` resolves ``getattr(pkg, name)`` at call
+  time, so the package attribute is the binding the page actually
+  reads.  Patching ``page_mod`` instead now raises ``AttributeError``
+  rather than silently failing to intercept.
 - ``_render_overlay`` swaps to the "arrays empty" breadcrumb when
   the renderer returns False.
 - ``validatePage`` returns ``True`` unconditionally (informational
@@ -90,6 +102,7 @@ from PyQt6.QtWidgets import (
     QTableWidgetItem,
 )
 
+from dynamat.gui.widgets import plotting as plotting_pkg
 from dynamat.gui.widgets.analysis.strength_model_calibration.pages import (
     residual_overlay_page as page_mod,
 )
@@ -648,7 +661,7 @@ class TestRenderOverlay:
         page._plot = None
         called: list = []
         monkeypatch.setattr(
-            page_mod, "plot_residual_overlay_arrays",
+            plotting_pkg, "plot_residual_overlay_arrays",
             lambda *a, **kw: called.append("rendered") or True,
         )
         page._render_overlay({"test_id": "T1"})
@@ -691,7 +704,7 @@ class TestRenderOverlay:
             captured.append(kwargs)
             return True
         monkeypatch.setattr(
-            page_mod, "plot_residual_overlay_arrays", _spy,
+            plotting_pkg, "plot_residual_overlay_arrays", _spy,
         )
         page._render_overlay({"test_id": "T1", "CCC": 0.9})
         assert len(captured) == 1
@@ -722,7 +735,7 @@ class TestRenderOverlay:
         }
         captured: list = []
         monkeypatch.setattr(
-            page_mod, "plot_residual_overlay_arrays",
+            plotting_pkg, "plot_residual_overlay_arrays",
             lambda plot, **kw: captured.append(kw) or True,
         )
         page._render_overlay({"test_id": "T1"})
@@ -741,7 +754,7 @@ class TestRenderOverlay:
         }
         captured: list = []
         monkeypatch.setattr(
-            page_mod, "plot_residual_overlay_arrays",
+            plotting_pkg, "plot_residual_overlay_arrays",
             lambda plot, **kw: captured.append(kw) or True,
         )
         page._render_overlay({"test_id": "T1"})  # no CCC key
@@ -761,7 +774,7 @@ class TestRenderOverlay:
             },
         }
         monkeypatch.setattr(
-            page_mod, "plot_residual_overlay_arrays",
+            plotting_pkg, "plot_residual_overlay_arrays",
             lambda plot, **kw: False,  # documented "no data" return
         )
         page._render_overlay({"test_id": "T1"})

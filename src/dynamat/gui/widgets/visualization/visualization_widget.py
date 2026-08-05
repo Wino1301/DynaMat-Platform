@@ -74,7 +74,13 @@ from PyQt6.QtWidgets import (
 )
 
 from ....analysis import aggregate_by_interp, gating_mask
-from ..plotting import create_plot_widget, plot_aggregate_band
+# NOTE: ``create_plot_widget`` / ``plot_aggregate_band`` are imported at
+# their call sites, not here.  ``main_window`` imports this widget at
+# module level, so a top-level ``from ..plotting import ...`` forces the
+# plotting package to resolve those symbols during startup — dragging in
+# pandas (via ``aggregate_band`` → ``dynamat.analysis``) and matplotlib
+# before the window can paint.  See the lazy-import contract in
+# ``dynamat/gui/widgets/plotting/__init__.py``.
 from . import data_source as ds
 from .aggregate_dialog import AggregateConfig, AggregateSettingsDialog
 
@@ -268,6 +274,9 @@ class VisualizationWidget(QWidget):
         controls.addWidget(self.settings_btn)
         controls.addWidget(self.save_btn)
         layout.addLayout(controls)
+
+        # Deferred — see the module-header note on the plotting import.
+        from ..plotting import create_plot_widget
 
         self.plot = create_plot_widget(self.ontology_manager, self.qudt_manager)
         layout.addWidget(self.plot, stretch=1)
@@ -834,6 +843,9 @@ class VisualizationWidget(QWidget):
         to ``true_stress`` via the shared series type), so experiment and sim
         curves aggregate independently on the shared strain axis.
         """
+        # Deferred — see the module-header note on the plotting import.
+        from ..plotting import plot_aggregate_band
+
         grid = cfg.make_grid()
         self.plot.clear()
         drawn = 0
