@@ -79,7 +79,10 @@ logger = logging.getLogger(__name__)
 
 
 #: Checkpoint stages the latch report covers, in report order.
-LATCH_STAGES: tuple[str, ...] = ("best_data", "best_phys", "final")
+#: ``best_clean`` is phase-3-only by construction, so its entry reads
+#: as a sanity check (``mid_curriculum`` always False when present);
+#: absence means no phase-3 snapshot ever probed clean.
+LATCH_STAGES: tuple[str, ...] = ("best_data", "best_phys", "best_clean", "final")
 
 #: Lambda columns mirrored into every latch row.  These are the three
 #: weights whose ramp state determines how anchored a snapshot is;

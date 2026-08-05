@@ -189,9 +189,10 @@ _LOSS_TRAJECTORY_HEADERS: dict[str, str] = {
 # the stage that latches mid-curriculum (campaign §4.6) and the one
 # the forward-export path prefers by default.
 _LATCH_STAGE_FILES: tuple[tuple[str, str], ...] = (
-    ("best_data", "checkpoint_best_data.pt"),
-    ("best_phys", "checkpoint_best_phys.pt"),
-    ("final",     "checkpoint_final.pt"),
+    ("best_data",  "checkpoint_best_data.pt"),
+    ("best_phys",  "checkpoint_best_phys.pt"),
+    ("best_clean", "checkpoint_best_clean.pt"),
+    ("final",      "checkpoint_final.pt"),
 )
 
 # Status-line styling for the latch report.  A mid-curriculum latch is

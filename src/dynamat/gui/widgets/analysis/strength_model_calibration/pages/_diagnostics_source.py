@@ -66,12 +66,13 @@ logger = logging.getLogger(__name__)
 #: diagnostic read defaults to the fully annealed network, and
 #: ``best_data`` is the snapshot under suspicion (campaign §4.6).
 CHECKPOINT_CHOICES: tuple[tuple[str, str], ...] = (
-    ("Final (LR annealed)",         "checkpoint_final.pt"),
-    ("Best data",                   "checkpoint_best_data.pt"),
-    ("Best physics",                "checkpoint_best_phys.pt"),
-    ("Phase 1 end (data only)",     "checkpoint_phase1_end.pt"),
-    ("Phase 2 mid (ramp 50%)",      "checkpoint_phase2_mid.pt"),
-    ("Phase 3 start (full weight)", "checkpoint_phase3_start.pt"),
+    ("Final (LR annealed)",           "checkpoint_final.pt"),
+    ("Best data",                     "checkpoint_best_data.pt"),
+    ("Best physics",                  "checkpoint_best_phys.pt"),
+    ("Best clean (phase-3 monotone)", "checkpoint_best_clean.pt"),
+    ("Phase 1 end (data only)",       "checkpoint_phase1_end.pt"),
+    ("Phase 2 mid (ramp 50%)",        "checkpoint_phase2_mid.pt"),
+    ("Phase 3 start (full weight)",   "checkpoint_phase3_start.pt"),
 )
 
 #: Label used when no dataset is loaded and the ranges fall back to

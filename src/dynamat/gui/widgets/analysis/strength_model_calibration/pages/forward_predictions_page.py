@@ -101,12 +101,13 @@ logger = logging.getLogger(__name__)
 #: comparing runs requires sweeping a *chosen* checkpoint, not a
 #: hardcoded one.
 _CHECKPOINT_CHOICES: tuple[tuple[str, str], ...] = (
-    ("Best data (default)",         "checkpoint_best_data.pt"),
-    ("Final (LR annealed)",         "checkpoint_final.pt"),
-    ("Best physics",                "checkpoint_best_phys.pt"),
-    ("Phase 1 end (data only)",     "checkpoint_phase1_end.pt"),
-    ("Phase 2 mid (ramp 50%)",      "checkpoint_phase2_mid.pt"),
-    ("Phase 3 start (full weight)", "checkpoint_phase3_start.pt"),
+    ("Best data (default)",           "checkpoint_best_data.pt"),
+    ("Final (LR annealed)",           "checkpoint_final.pt"),
+    ("Best physics",                  "checkpoint_best_phys.pt"),
+    ("Best clean (phase-3 monotone)", "checkpoint_best_clean.pt"),
+    ("Phase 1 end (data only)",       "checkpoint_phase1_end.pt"),
+    ("Phase 2 mid (ramp 50%)",        "checkpoint_phase2_mid.pt"),
+    ("Phase 3 start (full weight)",   "checkpoint_phase3_start.pt"),
 )
 
 #: Column headers of the per-band monotonicity table on the

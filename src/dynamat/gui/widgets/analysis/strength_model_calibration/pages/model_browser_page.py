@@ -102,12 +102,13 @@ logger = logging.getLogger(__name__)
 #: overlay plus the epoch in each tab title makes the divergence
 #: visible at a glance.
 CHECKPOINT_STAGES: tuple[tuple[str, str], ...] = (
-    ("Phase 1 End (data only)",      "checkpoint_phase1_end.pt"),
-    ("Phase 2 Mid (ramp 50%)",       "checkpoint_phase2_mid.pt"),
-    ("Phase 3 Start (full weight)",  "checkpoint_phase3_start.pt"),
-    ("Final (LR annealed)",          "checkpoint_final.pt"),
-    ("Best data",                    "checkpoint_best_data.pt"),
-    ("Best physics",                 "checkpoint_best_phys.pt"),
+    ("Phase 1 End (data only)",       "checkpoint_phase1_end.pt"),
+    ("Phase 2 Mid (ramp 50%)",        "checkpoint_phase2_mid.pt"),
+    ("Phase 3 Start (full weight)",   "checkpoint_phase3_start.pt"),
+    ("Final (LR annealed)",           "checkpoint_final.pt"),
+    ("Best data",                     "checkpoint_best_data.pt"),
+    ("Best physics",                  "checkpoint_best_phys.pt"),
+    ("Best clean (phase-3 monotone)", "checkpoint_best_clean.pt"),
 )
 
 

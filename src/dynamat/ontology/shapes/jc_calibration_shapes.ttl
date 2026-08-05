@@ -322,8 +322,9 @@ dyn:CalibrationConfigShape a sh:NodeShape ;
         # literals and pyshacl's sh:in matches by term equality, so a
         # plain-literal list never matches (blocked run 015's export).
         sh:in ( "best_data"^^xsd:string "final"^^xsd:string
-                "best_phys"^^xsd:string "phase1_end"^^xsd:string
-                "phase2_mid"^^xsd:string "phase3_start"^^xsd:string ) ;
+                "best_phys"^^xsd:string "best_clean"^^xsd:string
+                "phase1_end"^^xsd:string "phase2_mid"^^xsd:string
+                "phase3_start"^^xsd:string ) ;
         sh:name "Forward Checkpoint" ;
         sh:description "Training snapshot the forward sweep / MAT_224 export evaluated" ;
     ] ;

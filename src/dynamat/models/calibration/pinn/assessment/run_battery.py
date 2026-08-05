@@ -168,9 +168,12 @@ _SATURATION_MESH_AXIS_POINTS = 24
 _HIDDEN_ACT_TYPES = (nn.Tanh, nn.ReLU, nn.SiLU)
 
 #: Checkpoint stage tag -> unprefixed filename, in training order with
-#: the two "best" selection snapshots last.  Callers resolve each
-#: through :func:`resolve_run_file` because finalized runs carry a
+#: the "best" selection snapshots last.  Callers resolve each through
+#: :func:`resolve_run_file` because finalized runs carry a
 #: ``<run_name>_`` prefix while freshly trained temp trees do not.
+#: ``best_clean`` (phase-3 rate-monotone latch) exists only on runs
+#: trained after its introduction AND whose phase 3 ever probed clean —
+#: consumers already tolerate absent files.
 CHECKPOINT_FILENAMES: tuple[tuple[str, str], ...] = (
     ("phase1_end", "checkpoint_phase1_end.pt"),
     ("phase2_mid", "checkpoint_phase2_mid.pt"),
@@ -178,6 +181,7 @@ CHECKPOINT_FILENAMES: tuple[tuple[str, str], ...] = (
     ("final", "checkpoint_final.pt"),
     ("best_data", "checkpoint_best_data.pt"),
     ("best_phys", "checkpoint_best_phys.pt"),
+    ("best_clean", "checkpoint_best_clean.pt"),
 )
 
 

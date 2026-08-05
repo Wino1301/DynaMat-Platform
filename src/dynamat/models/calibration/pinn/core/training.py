@@ -132,6 +132,37 @@ _OFF_RATE_NUMERICAL_FLOOR = 1e-3
 # ~4.5x (ratio = (1 - f)/f * (1 - lf)/lf at f = 0.4).
 _MIN_LATER_WINDOW_FRAC = 0.25
 
+# Clean-surface probe geometry: strain levels x geomspaced rates the
+# phase-3 monotonicity probe evaluates (48 points, one no_grad forward
+# per probe — negligible against an epoch's batched pass).
+_CLEAN_PROBE_STRAINS = 6
+_CLEAN_PROBE_RATES = 8
+
+# Probe strains start here rather than at the window's min_strain: the
+# elastic toe below ~0.02 is covered by the export-side elastic cap, so
+# requiring monotonicity there would gate the latch on a region the
+# deliverable never reads raw.  0.02 keeps most of the corrupted
+# low-strain band in scope (run 051 showed cleanliness there is
+# reachable).
+_CLEAN_PROBE_STRAIN_FLOOR = 0.02
+
+# Stress decrease (MPa) across adjacent probe rates below which the drop
+# is numerical noise, not an inversion — same magnitude as the
+# assessment battery's monotone tolerance (run_battery._MONOTONE_TOL_MPA).
+_CLEAN_MONO_TOL_MPA = 1e-3
+
+# Minimum relative rate spread sigma(rate_hi)/sigma(rate_lo) - 1 at the
+# reference strain for a snapshot to count as clean.  Rejects rate-flat
+# degenerate surfaces (runs 025/035), which are trivially monotone: SS316
+# data shows 5-10% over the tested decade, so 2% separates "weak but
+# real" from "dead rate response".
+_CLEAN_MIN_SPREAD = 0.02
+
+# Strain at which the spread floor is read — the campaign's canonical
+# probe strain (mid-window, clear of both the corrupted toe and the
+# high-strain rollover).
+_CLEAN_SPREAD_STRAIN = 0.10
+
 
 def _window_means(window, keys) -> dict[str, float]:
     """Mean of each key in ``keys`` over the history rows in ``window``.
@@ -191,6 +222,11 @@ class TrainingResult:
     output_dir : pathlib.Path
         Root directory for this training run's artifacts (checkpoints,
         CSV logs, residuals, surfaces).
+    best_clean_loss : float
+        Lowest data loss among phase-3 snapshots whose clean-surface
+        probe passed (rate-monotone + non-degenerate spread); drives the
+        ``best_clean`` checkpoint.  ``inf`` when no phase-3 snapshot
+        ever probed clean — the checkpoint is then absent.
     """
 
     network: SeparableNetwork
@@ -203,6 +239,7 @@ class TrainingResult:
     best_data_loss: float
     best_phys_loss: float
     output_dir: Path
+    best_clean_loss: float = float("inf")
 
 
 class PINNTrainer:
@@ -396,6 +433,9 @@ class PINNTrainer:
         # Prepare test-level data tensors
         self._prepare_data()
 
+        # Fixed (eps, edot, T*) mesh for the phase-3 clean-surface probe
+        self._prepare_clean_probe()
+
         # Separate optimizers for NN and JC layer. Adam's step is invariant to gradient
         # rescaling (Kingma & Ba 2015, sec 2.1), so how far a parameter moves is set by the
         # learning rate, not by the gradient's magnitude. That is fine for network weights
@@ -440,6 +480,12 @@ class PINNTrainer:
         self._history: list[dict] = []
         self._best_data_loss = float("inf")
         self._best_phys_loss = float("inf")
+        # Lowest data loss among phase-3 snapshots whose clean-surface
+        # probe passed (rate-monotone + non-degenerate spread).  Drives
+        # the ``best_clean`` checkpoint — the phase-3 sweet spot where
+        # the NN has acquired monotonicity but not yet collapsed onto
+        # the constitutive surface (run 051's 18300-19300 window).
+        self._best_clean_loss = float("inf")
 
         # Cumulative-epoch resume marker.  Bumped to the next epoch by
         # ``from_checkpoint`` so :meth:`train` iterates
@@ -493,8 +539,8 @@ class PINNTrainer:
         7. Log epoch metrics; on ``log_interval`` epochs also log
            aggregate gradient norms, per-layer gradient norms (long
            format), and per-layer network-health rows.
-        8. Save best-data / best-phys / phase-boundary / final
-           checkpoints.
+        8. Save best-data / best-phys / best-clean / phase-boundary /
+           final checkpoints.
         9. On convergence-check epochs (Phase 3+), test for
            convergence.
 
@@ -786,6 +832,20 @@ class PINNTrainer:
                 self._best_phys_loss = pl
                 self._stage_checkpoint("best_phys", epoch)
 
+            # Clean-surface latch: lowest data loss among phase-3
+            # snapshots whose probe reports a rate-monotone,
+            # non-degenerate surface.  Phase 3 is a monotonization-by-
+            # collapse trajectory (RMSE_NN rises toward RMSE_model as
+            # the surface cleans up — run 051), so ``final`` overshoots
+            # and ``best_data`` predates the cleanliness; this captures
+            # the crossing.  Guard order keeps the probe off the hot
+            # path: it runs only on metrics epochs that would actually
+            # improve the latch.
+            if (phase >= 3 and is_metrics_epoch
+                    and dl < self._best_clean_loss and self._probe_clean()):
+                self._best_clean_loss = dl
+                self._stage_checkpoint("best_clean", epoch)
+
             # Publish staged bests on the same cadence as the CSV flush.
             if is_log_epoch:
                 self._flush_checkpoints()
@@ -871,6 +931,7 @@ class PINNTrainer:
             best_data_loss=self._best_data_loss,
             best_phys_loss=self._best_phys_loss,
             output_dir=self.output_dir,
+            best_clean_loss=self._best_clean_loss,
         )
 
     # ------------------------------------------------------------------
@@ -1189,6 +1250,91 @@ class PINNTrainer:
         ref = torch.tensor([0.0], dtype=torch.float32, device=self.device)
         self._treg_ref_x = ((ref - t_min) / t_range).unsqueeze(-1)
 
+    def _prepare_clean_probe(self):
+        """Precompute the (eps, edot, T*) mesh for the clean-surface probe.
+
+        Builds three flat float32 tensors of
+        ``_CLEAN_PROBE_STRAINS x _CLEAN_PROBE_RATES`` points spanning the
+        loading-window data envelope: strains linspaced from
+        :data:`_CLEAN_PROBE_STRAIN_FLOOR` to the windowed maximum, rates
+        geomspaced across the windowed ``|rate|`` range, and T* read off
+        the pooled (strain, T*) trajectory — on this data T* is over 99%
+        explained by strain alone (campaign §4.5), so each strain level
+        carries one trajectory-faithful T* shared across its rate sweep.
+
+        Must run after :meth:`_prepare_data` (consumes the windowed test
+        tensors).  The mesh is fixed for the whole run so every probe
+        compares the same points.
+        """
+        eps_l, rate_l, ts_l = [], [], []
+        for td in self._test_tensors:
+            mask = td["w_point"] > 0
+            eps_l.append(td["strain"][mask])
+            rate_l.append(td["strain_rate"][mask].abs())
+            ts_l.append(td["T_star"][mask])
+        eps_all = torch.cat(eps_l) if eps_l else torch.empty(0)
+        if eps_all.numel() == 0:
+            # No windowed data (degenerate dataset) — probe disabled.
+            self._probe_eps = None
+            return
+        rate_all = torch.cat(rate_l)
+        ts_all = torch.cat(ts_l)
+
+        eps_np = eps_all.cpu().numpy()
+        ts_np = ts_all.cpu().numpy()
+        order = np.argsort(eps_np)
+        strains = np.linspace(
+            max(float(eps_np.min()), _CLEAN_PROBE_STRAIN_FLOOR),
+            float(eps_np.max()), _CLEAN_PROBE_STRAINS,
+        )
+        tstars = np.interp(strains, eps_np[order], ts_np[order])
+        rates = np.geomspace(
+            max(float(rate_all.min().item()), 1.0),
+            float(rate_all.max().item()), _CLEAN_PROBE_RATES,
+        )
+
+        def _t(values):
+            return torch.tensor(values, dtype=torch.float32, device=self.device)
+
+        self._probe_eps = _t(strains).repeat_interleave(_CLEAN_PROBE_RATES)
+        self._probe_tstar = _t(tstars).repeat_interleave(_CLEAN_PROBE_RATES)
+        self._probe_edot = _t(rates).repeat(_CLEAN_PROBE_STRAINS)
+        self._probe_spread_row = int(
+            np.argmin(np.abs(strains - _CLEAN_SPREAD_STRAIN))
+        )
+
+    def _probe_clean(self) -> bool:
+        """One clean-surface probe: is the NN rate-monotone and non-degenerate?
+
+        Evaluates the network on the precomputed mesh and requires both
+
+        - **monotonicity** — at every probe strain, stress never drops by
+          more than :data:`_CLEAN_MONO_TOL_MPA` across the rate sweep;
+        - **a live rate response** — relative spread at the reference
+          strain of at least :data:`_CLEAN_MIN_SPREAD`, so a rate-flat
+          degenerate surface (trivially monotone, runs 025/035) never
+          latches.
+
+        Cost is one ``no_grad`` forward on 48 points; callers gate it to
+        phase-3 metrics epochs that would improve the latch, so it runs
+        a handful of times per run.
+        """
+        if self._probe_eps is None:
+            return False
+        with torch.no_grad():
+            sigma = self.network(
+                self._probe_eps, self._probe_edot, self._probe_tstar,
+            )
+        grid = sigma.view(_CLEAN_PROBE_STRAINS, _CLEAN_PROBE_RATES)
+        diffs = grid[:, 1:] - grid[:, :-1]
+        if bool((diffs < -_CLEAN_MONO_TOL_MPA).any()):
+            return False
+        row = grid[self._probe_spread_row]
+        lo = float(row[0])
+        if lo <= 0.0:
+            return False
+        return (float(row[-1]) / lo - 1.0) >= _CLEAN_MIN_SPREAD
+
     # ------------------------------------------------------------------
     # Checkpoints
     # ------------------------------------------------------------------
@@ -1292,6 +1438,7 @@ class PINNTrainer:
             "config": dataclasses.asdict(self.cfg),
             "best_data_loss": self._best_data_loss,
             "best_phys_loss": self._best_phys_loss,
+            "best_clean_loss": self._best_clean_loss,
         }
 
     def _save_checkpoint(self, tag: str, epoch: int) -> None:
@@ -1306,8 +1453,9 @@ class PINNTrainer:
         ----------
         tag : str
             Filename suffix (``checkpoint_{tag}.pt``).  Standard tags:
-            ``best_data`` / ``best_phys`` / ``phase1_end`` /
-            ``phase2_mid`` / ``phase3_start`` / ``final``.
+            ``best_data`` / ``best_phys`` / ``best_clean`` /
+            ``phase1_end`` / ``phase2_mid`` / ``phase3_start`` /
+            ``final``.
         epoch : int
             Current training epoch.  Stored under ``"epoch"`` so
             downstream consumers (notably the Evaluation notebook's
@@ -1489,6 +1637,8 @@ class PINNTrainer:
         trainer._history_offset = max(0, history_len - len(trainer._history))
         trainer._best_data_loss = ckpt.get("best_data_loss", float("inf"))
         trainer._best_phys_loss = ckpt.get("best_phys_loss", float("inf"))
+        # Absent in pre-best_clean checkpoints — resume with a fresh latch.
+        trainer._best_clean_loss = ckpt.get("best_clean_loss", float("inf"))
 
         # Cumulative-epoch resume marker — train() iterates
         # ``range(_start_epoch, cfg.max_epochs)`` so phase / lambda /

@@ -272,6 +272,10 @@ All lambdas constant at full strength. Both learning rates cosine-anneal toward 
 
 Default scheduling: `phase1_epochs=500`, `phase3_start=2000`, `max_epochs=5000`. For a faster demo cycle drop these to `(200, 1000, 2500)`.
 
+#### The `best_clean` latch (automatic)
+
+On the SS316 campaign, phase 3 is a *monotonization-by-collapse* trajectory: the full-weight physics losses clean the NN surface (rate inversions vanish) while pulling it onto the constitutive model, so `final` overshoots — clean but with the NN's own structure gone — and `best_data` predates the cleanliness (run 051). The trainer therefore probes the surface on phase-3 metrics epochs: a fixed 48-point `(ε, ε̇, T*)` mesh over the loading-window envelope must be rate-monotone at every probe strain **and** show a live rate response (≥ 2% spread at ε ≈ 0.10, rejecting the rate-flat degenerate that is trivially monotone). Among clean epochs, the lowest data loss latches into `checkpoint_best_clean.pt` — the exportable sweet spot where monotonicity has arrived but the collapse hasn't finished. The probe is one `no_grad` forward on 48 points, gated to epochs that would improve the latch; a run whose phase 3 never probes clean simply has no `best_clean` file.
+
 ---
 
 ## 6. Collocation — on-trajectory vs off-trajectory
