@@ -917,3 +917,131 @@ class TestRunClaim:
         page._claim_attempts = export_mod._MAX_CLAIM_ATTEMPTS
         page._renumber_and_reclaim(Path("JCPINN_SS316_001"))
         assert renamed == []
+
+
+# ============================================================================
+# Export snapshot selector
+# ============================================================================
+
+def _seed_snapshot_widgets(page):
+    from PyQt6.QtWidgets import QComboBox, QGroupBox
+    page._snapshot_group = QGroupBox()
+    page._snapshot_combo = QComboBox()
+    page._rebuild_btn = QPushButton()
+    page._reexport_btn = QPushButton()
+    page._reexport_btn.setVisible(False)
+    page._snapshot_status = QLabel("—")
+    page._export_btn = QPushButton()
+
+
+def _run_dir_with_checkpoints(tmp_path, stages=("final", "best_clean")):
+    for stage in stages:
+        (tmp_path / f"checkpoint_{stage}.pt").write_bytes(b"x")
+    return tmp_path
+
+
+class TestSnapshotSelector:
+    """Combo population, rebuild gating, and bundle fold-in."""
+
+    _PINN_METHOD = "https://dynamat.utep.edu/ontology#Method_PINN"
+
+    def _ready_state(self, state, tmp_path):
+        state.method_uri = self._PINN_METHOD
+        state.output_dir = _run_dir_with_checkpoints(tmp_path)
+        return state
+
+    def test_combo_lists_available_stages(self, page, fresh_state, tmp_path):
+        _seed_snapshot_widgets(page)
+        self._ready_state(fresh_state, tmp_path)
+        page._populate_snapshot_selector()
+        stages = [
+            page._snapshot_combo.itemData(i)
+            for i in range(page._snapshot_combo.count())
+        ]
+        assert stages == ["final", "best_clean"]
+        assert page._snapshot_group.isVisibleTo(page._snapshot_group.parent()) \
+            or not page._snapshot_group.isHidden()
+
+    def test_default_derivation_is_final(self, page, fresh_state, tmp_path):
+        _seed_snapshot_widgets(page)
+        self._ready_state(fresh_state, tmp_path)
+        page._populate_snapshot_selector()
+        assert page._derived_stage == "final"
+        assert page._selected_snapshot_stage() == "final"
+        assert page._rebuild_btn.isEnabled() is False
+
+    def test_restored_stage_selects_its_row(self, page, fresh_state, tmp_path):
+        _seed_snapshot_widgets(page)
+        self._ready_state(fresh_state, tmp_path)
+        fresh_state.calibration_config_form_data = {
+            f"{export_mod.DYN_NS}hasExportSnapshot": "best_clean",
+        }
+        page._populate_snapshot_selector()
+        assert page._derived_stage == "best_clean"
+        assert page._selected_snapshot_stage() == "best_clean"
+        assert page._rebuild_btn.isEnabled() is False
+
+    def test_pending_selection_gates_rebuild_and_export(
+        self, page, fresh_state, tmp_path,
+    ):
+        _seed_snapshot_widgets(page)
+        self._ready_state(fresh_state, tmp_path)
+        page._populate_snapshot_selector()
+        idx = page._snapshot_combo.findData("best_clean")
+        page._snapshot_combo.setCurrentIndex(idx)
+        # Widgets are seeded manually (no _setup_ui), so the combo's
+        # signal is not connected — drive the handler directly.
+        page._on_snapshot_changed()
+        assert page._rebuild_btn.isEnabled() is True
+        assert page._export_btn.isEnabled() is False
+
+    def test_simplified_fit_hides_the_group(self, page, fresh_state, tmp_path):
+        _seed_snapshot_widgets(page)
+        fresh_state.method_uri = export_mod.METHOD_SIMPLIFIED_FIT
+        fresh_state.output_dir = _run_dir_with_checkpoints(tmp_path)
+        page._populate_snapshot_selector()
+        assert page._snapshot_group.isHidden()
+
+    def test_folder_without_checkpoints_hides_the_group(
+        self, page, fresh_state, tmp_path,
+    ):
+        _seed_snapshot_widgets(page)
+        fresh_state.method_uri = self._PINN_METHOD
+        fresh_state.output_dir = tmp_path  # no checkpoint files
+        page._populate_snapshot_selector()
+        assert page._snapshot_group.isHidden()
+
+    def test_rebuild_done_folds_bundle_into_state(
+        self, page, fresh_state, tmp_path,
+    ):
+        _seed_snapshot_widgets(page)
+        _seed_summary_labels(page)
+        _seed_param_table(page)
+        self._ready_state(fresh_state, tmp_path)
+        page._populate_snapshot_selector()
+        # Real flow: the user selects the stage before Rebuild fires.
+        page._snapshot_combo.setCurrentIndex(
+            page._snapshot_combo.findData("best_clean")
+        )
+        fresh_state.training_result = SimpleNamespace(
+            network=None, parameter_layer=None,
+            jc_params={"A": 1.0}, sigmoid_values={},
+        )
+        bundle = SimpleNamespace(
+            stage="best_clean", epoch=16750,
+            network="NET", parameter_layer="LAYER",
+            jc_params={"A": 584.1, "C": 0.0252},
+            sigmoid_values={"A": 0.5},
+            assessment={"summary": {"RMSE_median": 53.3}, "per_test": []},
+            uncertainty={"standard_errors": {"A": 1.0}},
+        )
+        page._on_rebuild_done(bundle)
+        assert fresh_state.training_result.network == "NET"
+        assert fresh_state.training_result.jc_params["C"] == 0.0252
+        assert fresh_state.assessment["summary"]["RMSE_median"] == 53.3
+        assert fresh_state.uncertainty["standard_errors"] == {"A": 1.0}
+        assert fresh_state.calibration_config_form_data[
+            f"{export_mod.DYN_NS}hasExportSnapshot"
+        ] == "best_clean"
+        assert page._derived_stage == "best_clean"
+        assert page._rebuild_btn.isEnabled() is False

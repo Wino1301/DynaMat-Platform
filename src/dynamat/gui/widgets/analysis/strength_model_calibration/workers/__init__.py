@@ -25,16 +25,19 @@ Public API
 - :class:`TrainingWorker`
 - :class:`ValidationWorker`
 - :class:`ForwardPredictionsWorker`
+- :class:`SnapshotRebuildWorker`
 """
 
 from .data_loader_worker import DataLoaderWorker
 from .forward_predictions_worker import ForwardPredictionsWorker
+from .snapshot_rebuild_worker import SnapshotRebuildWorker
 from .training_worker import TrainingWorker
 from .validation_worker import ValidationWorker
 
 __all__ = [
     "DataLoaderWorker",
     "ForwardPredictionsWorker",
+    "SnapshotRebuildWorker",
     "TrainingWorker",
     "ValidationWorker",
 ]

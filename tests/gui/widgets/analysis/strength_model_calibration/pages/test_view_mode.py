@@ -133,6 +133,20 @@ class TestBaseDispatch:
         zoo = _attach_widget_zoo(page)
         page.set_view_mode(True)
         assert zoo["check"].isEnabled() is False
+
+    def test_view_mode_exempt_combo_stays_interactive(self, page):
+        """The ``viewModeExempt`` dynamic property opts a widget out of
+        the lock walk — retrofit controls (Export page's snapshot
+        selector, OOD page's checkpoint combo) must operate ON a
+        loaded read-only run rather than edit it."""
+        zoo = _attach_widget_zoo(page)
+        combo = zoo["combo"]
+        combo.setProperty("viewModeExempt", True)
+        page.set_view_mode(True)
+        assert combo.isEnabled() is True
+        assert combo.isEditable() is True
+        page.set_view_mode(False)
+        assert combo.isEnabled() is True
         page.set_view_mode(False)
         assert zoo["check"].isEnabled() is True
 

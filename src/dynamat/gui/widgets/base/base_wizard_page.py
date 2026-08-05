@@ -495,6 +495,13 @@ class BaseWizardPage(QWizardPage):
         # see the note beside the imports at the top of this module.
         from ...dependencies.widget_values import set_widget_enabled
 
+        # Opt-out hook: widgets carrying the ``viewModeExempt`` dynamic
+        # property stay interactive in view mode.  Introduced for the
+        # Export page's snapshot selector — retrofit controls that must
+        # operate ON a loaded (read-only) run rather than edit it.
+        if widget.property("viewModeExempt"):
+            return
+
         if isinstance(widget, QuantityValueWidget):
             self._snapshot_read_only(widget)
             widget.setReadOnly(True)

@@ -312,3 +312,94 @@ class TestMissingTabulatedExport:
         assert preflight.missing_tabulated_export(
             {_CHECKPOINT_KEY: 3}, {},
         ) == "3"
+
+
+# ============================================================================
+# Export-snapshot head verification
+# ============================================================================
+
+@_needs_torch
+class TestSnapshotParams:
+    """Card head values must describe the export-snapshot checkpoint.
+
+    The run-058/059 failure mode: a ``best_clean`` surrogate shipped
+    beside a card whose head was the final epoch's (C 0.0202 on the
+    card, 0.0252 in the exported network).  ``dyn:hasExportSnapshot``
+    names the stage the card claims to describe;
+    :func:`verify_staged_artefacts` compares the staged JSON card's
+    ``jc_params`` against that stage checkpoint's payload.
+    """
+
+    _FINAL_PARAMS = {"A": 599.5, "B": 1491.4, "n": 0.737, "C": 0.0202, "m": 1.0}
+    _CLEAN_PARAMS = {"A": 584.1, "B": 1443.6, "n": 0.693, "C": 0.0252, "m": 1.0}
+
+    def _write_json(self, directory, params):
+        import json
+        path = directory / f"{RUN_NAME}_training_card.json"
+        path.write_text(json.dumps({"jc_params": params}), encoding="utf-8")
+        return path
+
+    def _write_stage_checkpoint(self, directory, stage, params):
+        path = directory / f"checkpoint_{stage}.pt"
+        torch.save({"epoch": 1, "jc_params": params}, path)
+        return path
+
+    def test_default_stage_agreeing_json_is_silent(self, tmp_path):
+        # No hasExportSnapshot triple → stage defaults to "final".
+        _write_card(tmp_path)
+        _write_checkpoint(tmp_path, jc_params=self._FINAL_PARAMS)
+        self._write_json(tmp_path, self._FINAL_PARAMS)
+        assert preflight.verify_staged_artefacts(tmp_path, RUN_NAME) == []
+
+    def test_pinned_stage_agreeing_json_is_silent(self, tmp_path):
+        _write_card(tmp_path, extra=(
+            'dyn:hasExportSnapshot "best_clean"^^xsd:string',
+        ))
+        _write_checkpoint(tmp_path)
+        self._write_stage_checkpoint(tmp_path, "best_clean", self._CLEAN_PARAMS)
+        self._write_json(tmp_path, self._CLEAN_PARAMS)
+        assert preflight.verify_staged_artefacts(tmp_path, RUN_NAME) == []
+
+    def test_head_drift_against_pinned_stage_is_reported(self, tmp_path):
+        # The 058 split: card carries the final head while the export
+        # claims best_clean.
+        _write_card(tmp_path, extra=(
+            'dyn:hasExportSnapshot "best_clean"^^xsd:string',
+        ))
+        _write_checkpoint(tmp_path)
+        self._write_stage_checkpoint(tmp_path, "best_clean", self._CLEAN_PARAMS)
+        self._write_json(tmp_path, self._FINAL_PARAMS)
+        issues = preflight.verify_staged_artefacts(tmp_path, RUN_NAME)
+        assert any("best_clean" in i and "'C'" in i for i in issues)
+
+    def test_pinned_stage_without_its_checkpoint_is_reported(self, tmp_path):
+        _write_card(tmp_path, extra=(
+            'dyn:hasExportSnapshot "best_clean"^^xsd:string',
+        ))
+        _write_checkpoint(tmp_path)
+        self._write_json(tmp_path, self._CLEAN_PARAMS)
+        issues = preflight.verify_staged_artefacts(tmp_path, RUN_NAME)
+        assert any("checkpoint_best_clean.pt" in i for i in issues)
+
+    def test_missing_json_card_is_silent(self, tmp_path):
+        # SimplifiedFit trees / pre-JSON runs make no head claim here.
+        _write_card(tmp_path)
+        _write_checkpoint(tmp_path, jc_params=self._FINAL_PARAMS)
+        assert preflight.verify_staged_artefacts(tmp_path, RUN_NAME) == []
+
+    def test_checkpoint_without_jc_params_is_silent(self, tmp_path):
+        # Pre-payload checkpoints: nothing to compare against.
+        _write_card(tmp_path)
+        _write_checkpoint(tmp_path)
+        self._write_json(tmp_path, self._FINAL_PARAMS)
+        assert preflight.verify_staged_artefacts(tmp_path, RUN_NAME) == []
+
+    def test_float32_noise_is_within_tolerance(self, tmp_path):
+        import numpy as np
+        noisy = {
+            k: float(np.float32(v)) for k, v in self._FINAL_PARAMS.items()
+        }
+        _write_card(tmp_path)
+        _write_checkpoint(tmp_path, jc_params=self._FINAL_PARAMS)
+        self._write_json(tmp_path, noisy)
+        assert preflight.verify_staged_artefacts(tmp_path, RUN_NAME) == []

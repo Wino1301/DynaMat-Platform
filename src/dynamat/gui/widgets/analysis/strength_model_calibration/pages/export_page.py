@@ -40,6 +40,19 @@ What gets written, by mode:
   export) is preserved — same validate-first / write-on-pass
   pattern as the TTL artefacts in 0fb43e5.
 
+Export snapshot (single-seed PINN): the **Export Snapshot** combo +
+*Rebuild Artefacts from Snapshot* button re-derive every derived
+artefact (card head, Hessian SE, identifiability, assessment CSVs,
+surface CSVs) from a chosen stage checkpoint via
+:func:`~dynamat.models.calibration.pinn.assessment.snapshot.rederive_snapshot`,
+recorded as ``dyn:hasExportSnapshot``.  Closes the run-058/059 split
+where a ``best_clean`` tabulated surrogate shipped beside final-epoch
+cards.  On a loaded (view-mode) run the controls stay interactive
+(``viewModeExempt``) and a successful rebuild reveals *Re-export
+(update run in place)* — the retrofit path: same folder, URIs, and
+hub slot, claim machinery skipped in favour of a plain fail-soft
+push.
+
 Ontology Terms
 --------------
 No URIs added by this page UI code.  Every triple flows through
@@ -90,10 +103,10 @@ from typing import Any
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QGridLayout, QHBoxLayout, QHeaderView,
-    QLabel, QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QTabWidget,
-    QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem,
-    QVBoxLayout, QWidget,
+    QAbstractItemView, QCheckBox, QComboBox, QGridLayout, QHBoxLayout,
+    QHeaderView, QLabel, QPlainTextEdit, QPushButton, QSpinBox, QSplitter,
+    QTabWidget, QTableWidget, QTableWidgetItem, QTreeWidget,
+    QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from rdflib import Graph
@@ -102,7 +115,7 @@ from ....base.base_wizard_page import BaseWizardPage
 from .....sync_ui import push_saved_paths, start_background_sync
 from ...shared.input_contract import InputContract, get_cached_contract
 from ......ontology.validation import ValidationSeverity
-from ..constants import METHOD_SIMPLIFIED_FIT
+from ..constants import DYN_NS, METHOD_SIMPLIFIED_FIT
 
 logger = logging.getLogger(__name__)
 
@@ -315,6 +328,23 @@ class ExportPage(BaseWizardPage):
         self._pending_run_claim: Path | None = None
         self._claim_attempts: int = 0
         self._last_export_status: str = ""
+        # Export-snapshot selector (single-seed PINN only).  The
+        # combo carries the ``viewModeExempt`` dynamic property so a
+        # loaded (view-mode) run can still be retrofitted: pick a
+        # stage, Rebuild, then Re-export in place.  ``_derived_stage``
+        # tracks which stage the state's derived artefacts currently
+        # describe ("final" = as-trained).
+        self._snapshot_combo: QComboBox | None = None
+        self._rebuild_btn: QPushButton | None = None
+        self._snapshot_status: QLabel | None = None
+        self._snapshot_group: Any = None
+        self._rebuild_worker: Any | None = None
+        self._reexport_btn: QPushButton | None = None
+        self._derived_stage: str = "final"
+        # True while an in-place re-export (loaded run) is in flight;
+        # routes _on_export's destination to state.output_dir and
+        # _on_validation_done past the claim/renumber machinery.
+        self._pending_in_place: bool = False
 
     def _view_mode_protected_buttons(self) -> list[QPushButton]:
         """Hide the Export button when browsing a past run.
@@ -374,6 +404,65 @@ class ExportPage(BaseWizardPage):
             self._param_table.setItem(row, 2, QTableWidgetItem("—"))
         pg.addWidget(self._param_table)
         lp.addWidget(param_group)
+
+        # ── Export snapshot (single-seed PINN only) ──
+        # Which checkpoint the run's *derived* artefacts describe.
+        # Historically always the final epoch while the tabulated
+        # surrogate followed dyn:hasForwardCheckpoint (058/059 shipped
+        # a best_clean surrogate beside a final-epoch card); the
+        # selector + Rebuild re-derive head / SE / assessment /
+        # surfaces from one chosen stage.  Exempt from view mode so a
+        # loaded run can be retrofitted and re-exported in place.
+        self._snapshot_group = self._create_group_box("Export Snapshot")
+        sn = QVBoxLayout(self._snapshot_group)
+        combo_row = QHBoxLayout()
+        combo_row.addWidget(QLabel("Snapshot:"))
+        self._snapshot_combo = QComboBox()
+        self._snapshot_combo.setProperty("viewModeExempt", True)
+        self._snapshot_combo.setToolTip(
+            "Training checkpoint the exported parameter card, "
+            "uncertainties, assessment CSVs and surface CSVs describe.  "
+            "'Final (as trained)' is the historical behaviour.  "
+            "Selecting another stage requires Rebuild: the assessors "
+            "re-run against that checkpoint so every derived number in "
+            "the export describes the same network.  Recorded as "
+            "dyn:hasExportSnapshot in the calibration activity TTL."
+        )
+        self._snapshot_combo.currentIndexChanged.connect(
+            self._on_snapshot_changed
+        )
+        combo_row.addWidget(self._snapshot_combo, stretch=1)
+        sn.addLayout(combo_row)
+        self._rebuild_btn = QPushButton("Rebuild Artefacts from Snapshot")
+        self._rebuild_btn.setProperty("viewModeExempt", True)
+        self._rebuild_btn.setEnabled(False)
+        self._rebuild_btn.setToolTip(
+            "Re-derive the parameter-card head, Hessian standard "
+            "errors, identifiability flags, assessment CSVs and OOD "
+            "surface CSVs from the selected checkpoint (seconds; runs "
+            "in the background).  The parameter table above refreshes "
+            "with the snapshot's values when done."
+        )
+        self._rebuild_btn.clicked.connect(self._on_rebuild_snapshot)
+        sn.addWidget(self._rebuild_btn)
+        self._reexport_btn = QPushButton("Re-export (update run in place)")
+        self._reexport_btn.setProperty("viewModeExempt", True)
+        self._reexport_btn.setVisible(False)
+        self._reexport_btn.setToolTip(
+            "Rewrite this loaded run's cards + JSON in its own folder "
+            "with the rebuilt snapshot numbers, re-run SHACL, and push "
+            "the update to the hub.  The run keeps its name, URIs and "
+            "slot — no new run folder is created."
+        )
+        self._reexport_btn.clicked.connect(self._on_reexport_in_place)
+        sn.addWidget(self._reexport_btn)
+        self._snapshot_status = QLabel("Artefacts describe: final (as trained)")
+        self._snapshot_status.setWordWrap(True)
+        self._snapshot_status.setStyleSheet(
+            "color: #cccccc; font-style: italic; padding: 2px;"
+        )
+        sn.addWidget(self._snapshot_status)
+        lp.addWidget(self._snapshot_group)
 
         summary_group = self._create_group_box("Assessment Summary")
         sg = QGridLayout(summary_group)
@@ -624,6 +713,7 @@ class ExportPage(BaseWizardPage):
         self._populate_param_card()
         self._populate_summary()
         self._populate_applicability()
+        self._populate_snapshot_selector()
         # Fresh visit → the Run # spinner re-defaults to the scanned
         # auto slot; a manual override only sticks within one visit.
         self._run_seq_user_set = False
@@ -713,6 +803,197 @@ class ExportPage(BaseWizardPage):
         self._summary_labels["adequacy"].setText(
             f"{summary.get('adequacy_ratio_median', 0):.3f}"
         )
+
+    # ------------------------------------------------------------------
+    # Export snapshot (single-seed PINN)
+    # ------------------------------------------------------------------
+
+    #: Human labels for the snapshot combo, keyed by stage tag.  Order
+    #: mirrors ``SNAPSHOT_STAGES``; only stages with a checkpoint on
+    #: disk are offered.
+    _SNAPSHOT_LABELS: dict[str, str] = {
+        "final": "Final (as trained)",
+        "best_clean": "Best clean (phase-3 monotone)",
+        "best_data": "Best data",
+        "best_phys": "Best physics",
+        "phase1_end": "Phase 1 end (data only)",
+        "phase2_mid": "Phase 2 mid (ramp 50%)",
+        "phase3_start": "Phase 3 start (full weight)",
+    }
+
+    def _populate_snapshot_selector(self) -> None:
+        """Fill the snapshot combo from the run folder's checkpoints.
+
+        Single-seed PINN only: SimplifiedFit has no checkpoints and the
+        ensemble path would need a per-seed rebuild fan-out (deferred
+        with the other ensemble follow-ups).  The current derivation
+        stage comes from ``dyn:hasExportSnapshot`` in the calibration
+        config form data (restored by the run-folder loader) and
+        defaults to ``final``.
+        """
+        if self._snapshot_combo is None or self._snapshot_group is None:
+            return
+        is_simplified = self.state.method_uri == METHOD_SIMPLIFIED_FIT
+        if is_simplified or self.state.is_ensemble() or not self.state.output_dir:
+            self._snapshot_group.setVisible(False)
+            return
+        from dynamat.models.calibration.pinn.assessment.snapshot import (
+            available_snapshot_stages,
+        )
+        stages = available_snapshot_stages(Path(self.state.output_dir))
+        if not stages:
+            self._snapshot_group.setVisible(False)
+            return
+        self._snapshot_group.setVisible(True)
+
+        self._derived_stage = (
+            (self.state.calibration_config_form_data or {}).get(
+                f"{DYN_NS}hasExportSnapshot"
+            ) or "final"
+        )
+        self._snapshot_combo.blockSignals(True)
+        self._snapshot_combo.clear()
+        for stage in stages:
+            self._snapshot_combo.addItem(
+                self._SNAPSHOT_LABELS.get(stage, stage), stage,
+            )
+        idx = self._snapshot_combo.findData(self._derived_stage)
+        self._snapshot_combo.setCurrentIndex(max(idx, 0))
+        self._snapshot_combo.blockSignals(False)
+        self._on_snapshot_changed()
+
+    def _selected_snapshot_stage(self) -> str:
+        """Stage tag behind the combo's current row (``final`` fallback)."""
+        if self._snapshot_combo is None:
+            return "final"
+        return self._snapshot_combo.currentData() or "final"
+
+    def _on_snapshot_changed(self, _index: int = 0) -> None:
+        """Gate Rebuild on a selection that differs from the derivation."""
+        stage = self._selected_snapshot_stage()
+        pending = stage != self._derived_stage
+        if self._rebuild_btn is not None:
+            self._rebuild_btn.setEnabled(
+                pending and self._rebuild_worker is None
+            )
+        if self._snapshot_status is not None:
+            if pending:
+                self._snapshot_status.setText(
+                    f"Artefacts describe: {self._derived_stage} — rebuild "
+                    f"to re-derive them from '{stage}'."
+                )
+            else:
+                self._snapshot_status.setText(
+                    f"Artefacts describe: {self._derived_stage}"
+                    + (" (as trained)" if self._derived_stage == "final" else "")
+                )
+        # A pending (un-rebuilt) selection must not be exportable —
+        # the card would describe a different network than the pin.
+        if self._export_btn is not None and not self._view_mode_active:
+            self._export_btn.setEnabled(not pending)
+        if self._reexport_btn is not None and pending:
+            self._reexport_btn.setVisible(False)
+
+    def _on_rebuild_snapshot(self) -> None:
+        """Launch the background snapshot rebuild for the selected stage."""
+        if self._rebuild_worker is not None:
+            return
+        stage = self._selected_snapshot_stage()
+        if self.state.dataset is None:
+            self.show_warning(
+                "No Dataset",
+                "The run's dataset is not loaded — cannot re-run the "
+                "assessors.  Load the run through the launcher (which "
+                "reloads the dataset with the run's own window settings) "
+                "and try again.",
+            )
+            return
+        from ..workers.snapshot_rebuild_worker import SnapshotRebuildWorker
+        # Same ctx derivation the run-folder loader uses for the
+        # stress backend of a reloaded run — sibling module of this
+        # feature, deliberate private import.
+        from ..state._run_folder_loader import _ctx_from_dataset
+
+        if self._rebuild_btn is not None:
+            self._rebuild_btn.setEnabled(False)
+        self.set_status(f"Rebuilding artefacts from '{stage}' …")
+        self._rebuild_worker = SnapshotRebuildWorker(
+            run_dir=Path(self.state.output_dir),
+            stage=stage,
+            dataset=self.state.dataset,
+            training_config=self.state.training_config,
+            model=self.state.model,
+            ctx=_ctx_from_dataset(self.state.dataset),
+            parent=self,
+        )
+        self._rebuild_worker.finished_ok.connect(self._on_rebuild_done)
+        self._rebuild_worker.finished_error.connect(self._on_rebuild_error)
+        self._rebuild_worker.start()
+
+    def _on_rebuild_done(self, bundle) -> None:
+        """Fold the rebuilt bundle into state and refresh the summary panes."""
+        self._rebuild_worker = None
+        tr = self.state.training_result
+        if tr is not None:
+            tr.network = bundle.network
+            tr.parameter_layer = bundle.parameter_layer
+            tr.jc_params = dict(bundle.jc_params)
+            if bundle.sigmoid_values:
+                tr.sigmoid_values = dict(bundle.sigmoid_values)
+        self.state.assessment = bundle.assessment
+        self.state.uncertainty = bundle.uncertainty
+        if self.state.calibration_config_form_data is None:
+            self.state.calibration_config_form_data = {}
+        self.state.calibration_config_form_data[
+            f"{DYN_NS}hasExportSnapshot"
+        ] = bundle.stage
+        self._derived_stage = bundle.stage
+
+        self._populate_param_card()
+        self._populate_summary()
+        self._on_snapshot_changed()
+        self.set_status(
+            f"Artefacts rebuilt from '{bundle.stage}' (epoch "
+            f"{bundle.epoch}).  Export now describes that network."
+        )
+        # Retrofit path: a loaded (view-mode) run re-exports in place —
+        # the normal Export button stays hidden by view mode.
+        if self._reexport_btn is not None and self._view_mode_active:
+            self._reexport_btn.setVisible(True)
+
+    def _on_rebuild_error(self, traceback_str: str) -> None:
+        """Surface a rebuild failure without leaving the page wedged."""
+        self._rebuild_worker = None
+        self._on_snapshot_changed()
+        self.show_error(
+            "Snapshot Rebuild Failed",
+            "The assessors could not be re-run against the selected "
+            "checkpoint.  The state still describes the previous "
+            "derivation.",
+            details=traceback_str,
+        )
+        self.set_status("Snapshot rebuild failed.", is_error=True)
+
+    def _on_reexport_in_place(self) -> None:
+        """Re-export a loaded run into its own folder (same name / URIs)."""
+        if not self.state.output_dir:
+            return
+        if not self.confirm_action(
+            "Update Run In Place",
+            f"Rewrite the cards of\n{Path(self.state.output_dir).name}\n"
+            f"with the '{self._derived_stage}' snapshot derivation?  "
+            "The run keeps its folder, URIs and hub slot.",
+        ):
+            return
+        self._pending_in_place = True
+        try:
+            self._on_export()
+        finally:
+            # _on_export captures the flag into _pending_destination
+            # before returning; reset so a later normal export is
+            # unaffected.  (The validation callback reads the captured
+            # destination, not this flag.)
+            self._pending_in_place = False
 
     def _populate_applicability(self) -> None:
         """Echo the three applicability ranges that land on the parameter card."""
@@ -1087,12 +1368,20 @@ class ExportPage(BaseWizardPage):
         from ..state.calibration_writer import prepare_calibration_artefacts
 
         try:
-            destination = self._resolve_destination()
+            # In-place re-export (loaded-run snapshot rebuild): the
+            # destination is the loaded folder itself — same name,
+            # URIs, and hub slot.  Confirmed by _on_reexport_in_place,
+            # so the not-empty overwrite prompt below is skipped.
+            in_place = self._pending_in_place
+            destination = (
+                Path(self.state.output_dir) if in_place
+                else self._resolve_destination()
+            )
         except Exception as e:
             self.show_error("Destination Unresolvable", str(e))
             return
 
-        if destination.exists() and any(destination.iterdir()):
+        if not in_place and destination.exists() and any(destination.iterdir()):
             if not self.confirm_action(
                 "Destination Not Empty",
                 f"{destination}\nalready contains files.  Overwrite?",
@@ -1193,6 +1482,47 @@ class ExportPage(BaseWizardPage):
                 "Exporting with dyn:hasForwardCheckpoint=%r and no cached "
                 "forward predictions — %s will be omitted (user confirmed).",
                 pinned_checkpoint, curve_dir,
+            )
+
+        # 0c) One-network principle: the tabulated surrogate's pin
+        # (Page 10) and the card derivation (Export Snapshot) should
+        # name the same stage — runs 058/059 shipped a best_clean
+        # surrogate beside a final-epoch card, which is exactly the
+        # split the snapshot selector exists to close.  Confirm rather
+        # than block: a deliberate mixed export stays possible, but
+        # never silent.
+        forward_pin = (self.state.calibration_config_form_data or {}).get(
+            f"{DYN_NS}hasForwardCheckpoint"
+        )
+        if (
+            forward_pin
+            and self._snapshot_group is not None
+            and self._snapshot_group.isVisible()
+            and forward_pin != self._derived_stage
+        ):
+            if not self.confirm_action(
+                "Snapshot / Surrogate Split",
+                f"The tabulated surrogate is pinned to "
+                f"\"{forward_pin}\" (Forward Predictions page) but the "
+                f"card artefacts describe \"{self._derived_stage}\" "
+                "(Export Snapshot).  The export would ship two "
+                "different networks.\n\n"
+                "Cancel to align them — either rebuild the artefacts "
+                f"from \"{forward_pin}\" or recompute the forward sweep "
+                f"on \"{self._derived_stage}\" — or continue with the "
+                "split (recorded honestly in the activity TTL).",
+            ):
+                self.set_status(
+                    "Export cancelled: align dyn:hasForwardCheckpoint "
+                    "and dyn:hasExportSnapshot.",
+                    is_error=True,
+                )
+                self._export_btn.setEnabled(True)
+                return
+            logger.warning(
+                "Exporting with hasForwardCheckpoint=%r != "
+                "hasExportSnapshot=%r (user confirmed).",
+                forward_pin, self._derived_stage,
             )
 
         try:
@@ -1413,8 +1743,30 @@ class ExportPage(BaseWizardPage):
         # and the push doubles as the run-slot claim (layer 2): a rebase
         # conflict means another workstation already exported this slot,
         # and the run auto-renumbers to the next free one.
-        self._claim_attempts = 0
-        self._attempt_run_claim(Path(exported))
+        #
+        # In-place re-exports skip the claim entirely: the run already
+        # owns its slot, and the claim's rebase-conflict path would
+        # read the hub's own copy of this run as "slot taken" and
+        # spuriously renumber it.  A plain fail-soft push carries the
+        # update instead.
+        try:
+            is_in_place = (
+                self.state.output_dir is not None
+                and Path(exported).resolve()
+                == Path(self.state.output_dir).resolve()
+            )
+        except OSError:
+            is_in_place = False
+        if is_in_place:
+            push_saved_paths(
+                self.get_main_window(),
+                f"calibration: update {Path(exported).name} "
+                f"(snapshot rebuild: {self._derived_stage})",
+                [Path(exported)],
+            )
+        else:
+            self._claim_attempts = 0
+            self._attempt_run_claim(Path(exported))
 
         # Surface non-blocking warnings / infos after a successful
         # write so the user sees them but isn't gated on them.

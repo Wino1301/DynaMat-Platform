@@ -20,6 +20,7 @@ None directly. Both workers hand off to lower-level pipelines (`CalibrationExper
 |---|---|---|
 | `DataLoaderWorker(om, material_uri, ...) ` | class | Wraps `CalibrationExperimentLoader.load` |
 | `TrainingWorker(dataset, training_config, output_dir, ensemble_enabled, ensemble_size, ontology_manager, parent)` | class | Wraps `PINNTrainer` or `EnsembleRunner` |
+| `SnapshotRebuildWorker(run_dir, stage, dataset, training_config, model, ctx, device, parent)` | class | Wraps `assessment.snapshot.rederive_snapshot` — re-derives the card head / SE / assessment / surfaces from a stage checkpoint for the Export page's snapshot selector (`finished_ok(SnapshotBundle)` / `finished_error(str)`) |
 
 ### Signals
 

@@ -20,9 +20,17 @@ human-readable strings — the page decides how to present them.
 
 Scope is deliberately narrow: the architecture fields that change what
 network a reader reconstructs (``coupling_dims``, ``branch_dims``,
-``activation``, and ``edot_ref`` when the card carries it).  Wider
-card-vs-artefact reconciliation is a bigger job and belongs with the
-writer, not with a pre-flight.
+``activation``, and ``edot_ref`` when the card carries it), plus the
+head-parameter check below.  Wider card-vs-artefact reconciliation is
+a bigger job and belongs with the writer, not with a pre-flight.
+
+**Head vs. export snapshot** (:func:`_compare_snapshot_params`, run
+from :func:`verify_staged_artefacts`).  ``dyn:hasExportSnapshot``
+names the stage the run's derived artefacts describe (absent →
+``"final"``); the staged training-card JSON's ``jc_params`` must
+match that stage checkpoint's payload.  Runs JCPINN_SS316_058/059
+shipped a ``best_clean`` surrogate beside final-epoch cards — this
+check blocks that split's card-side half at the gate.
 
 **Card vs. tabulated curves** (:func:`missing_tabulated_export`).
 Page 10 pins ``dyn:hasForwardCheckpoint`` at Compute time and clears
@@ -404,4 +412,102 @@ def verify_staged_artefacts(output_dir: Path | str, run_name: str) -> list[str]:
                 f"checkpoint says {float(ckpt_edot):g}."
             )
 
+    issues += _compare_snapshot_params(directory, run_name, activity)
+
+    return issues
+
+
+# Relative tolerance for head-parameter agreement between the staged
+# JSON card and the export-snapshot checkpoint.  Both sides originate
+# from ``ParameterLayer.get_params()`` at float32, so agreement is
+# near-bitwise when the stage matches; stages differ from one another
+# at the percent level (058: C 0.0252 at best_clean vs 0.0202 final),
+# so 1e-3 separates dtype noise from a genuine stage mismatch.
+_PARAM_RTOL = 1e-3
+
+
+def _compare_snapshot_params(
+    directory: Path, run_name: str, activity: Path,
+) -> list[str]:
+    """Verify the staged head values against the export-snapshot checkpoint.
+
+    Reads ``dyn:hasExportSnapshot`` off the staged activity's
+    CalibrationConfig BNode (absent → ``"final"``, the as-trained
+    convention), then compares the staged training-card JSON's
+    ``jc_params`` against that stage checkpoint's payload
+    ``jc_params``.  Catches the run-058/059 failure mode at the gate:
+    a card whose head describes a different network than the stage the
+    export claims to ship.
+
+    Same fail-as-string contract as the caller: every failure mode is
+    a discrepancy string, never an exception.
+    """
+    import json
+
+    from rdflib import Graph, URIRef
+
+    try:
+        g = Graph()
+        g.parse(str(activity), format="turtle")
+        stage = None
+        for _s, _p, o in g.triples(
+            (None, URIRef(f"{DYN_NS}hasExportSnapshot"), None)
+        ):
+            stage = str(o)
+            break
+    except Exception as exc:
+        return [f"Could not read dyn:hasExportSnapshot from {activity.name}: {exc}"]
+    stage = stage or "final"
+
+    snapshot_path = _resolve(directory, run_name, f"checkpoint_{stage}.pt")
+    if snapshot_path is None:
+        return [
+            f"dyn:hasExportSnapshot=\"{stage}\" but no checkpoint_{stage}.pt "
+            f"is staged in {directory} — the card cannot describe a "
+            "checkpoint that is not shipped."
+        ]
+
+    json_path = _resolve(directory, run_name, "training_card.json")
+    if json_path is None:
+        # SimplifiedFit trees and pre-JSON runs: nothing to compare.
+        return []
+    try:
+        card_params = (
+            json.loads(json_path.read_text(encoding="utf-8")).get("jc_params")
+            or {}
+        )
+    except Exception as exc:
+        return [f"Could not parse {json_path.name}: {exc}"]
+    if not card_params:
+        return []
+
+    try:
+        import torch
+
+        payload = torch.load(
+            snapshot_path, map_location="cpu", weights_only=False,
+        )
+        ckpt_params = payload.get("jc_params") or {}
+    except Exception as exc:
+        return [f"Could not read {snapshot_path.name}: {exc}"]
+    if not ckpt_params:
+        # Pre-payload checkpoints (no jc_params key): nothing to compare.
+        return []
+
+    issues: list[str] = []
+    for name, ckpt_value in ckpt_params.items():
+        card_value = card_params.get(name)
+        if card_value is None:
+            continue
+        try:
+            card_f, ckpt_f = float(card_value), float(ckpt_value)
+        except (TypeError, ValueError):
+            continue
+        if abs(card_f - ckpt_f) > _PARAM_RTOL * max(abs(ckpt_f), 1e-12):
+            issues.append(
+                f"Head parameter '{name}' mismatch against the "
+                f"'{stage}' snapshot: card says {card_f:g}, checkpoint "
+                f"says {ckpt_f:g}.  Rebuild the artefacts from the "
+                "selected snapshot before exporting."
+            )
     return issues
