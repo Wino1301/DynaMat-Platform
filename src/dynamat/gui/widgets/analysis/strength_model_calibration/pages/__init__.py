@@ -35,9 +35,11 @@ launcher insertion shifted every downstream ID by +1.
   Top / bottom CCC seeds tinted green / red for visual triage.
 - :mod:`.branch_decomposition_page` — Page 8: per-factor view of the
   network (``f_eps`` / ``f_edot`` / ``f_temp`` profiles + ``max/min``
-  ratios over the data range, plus the coupling swing across rates).
-  Chains explicitly to :mod:`.manifold_probes_page` (Page 15) and from
-  there back into Page 9.
+  ratios over the data range, ``delta``'s contribution swept along
+  both the rate and the strain axis, and the hidden-unit capacity /
+  dead-count probe).  Chains explicitly to
+  :mod:`.manifold_probes_page` (Page 15) and from there back into
+  Page 9.
 - :mod:`.ood_surfaces_page` — Page 9: out-of-distribution
   constitutive surfaces — three tabs covering σ vs ε (rate-coded,
   plasma), σ vs ε̇ (strain-coded, viridis, log-x), and the NN − JC

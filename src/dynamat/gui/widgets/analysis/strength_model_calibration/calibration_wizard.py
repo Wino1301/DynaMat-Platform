@@ -20,8 +20,9 @@ with ``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb``:
      that re-scope to the selected model on row click.
   8. Branch Decomposition — per-factor view of the network: profile
      plots + ``max/min`` ratios for each 1D branch over the data
-     range, plus the coupling swing across rates.  Chains to
-     Trajectory Probes (page 15) and from there to page 9.
+     range, ``delta``'s contribution swept along both axes, and the
+     hidden-unit dead-capacity probe.  Chains to Trajectory Probes
+     (page 15) and from there to page 9.
   9. OOD Surfaces — out-of-distribution constitutive surfaces:
      σ vs ε (rate-coded), σ vs ε̇ (strain-coded, log-x), and the
      NN − JC residual heatmap.  Mirrors notebook §7.2-7.4.
