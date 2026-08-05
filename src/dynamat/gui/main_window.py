@@ -11,6 +11,10 @@ lazily and cached by id so re-selecting an activity preserves in-progress
 state. The window owns the singleton :class:`OntologyManager` and forwards
 it to every activity widget.
 
+The ``View`` menu carries the window-mode toggles (maximized, full
+screen) and the UI scale presets; both are persisted by
+:mod:`dynamat.gui.view_settings` and restored on the next launch.
+
 Ontology Terms
 --------------
 - ``dyn:User`` — class queried for the top-bar user selector
@@ -20,6 +24,8 @@ Related Modules
 ---------------
 - :mod:`dynamat.gui.app` — instantiates this window inside the
   Qt event loop
+- :mod:`dynamat.gui.view_settings` — persists the View-menu window
+  mode / geometry and the UI scale factor
 - :mod:`dynamat.gui.widgets.forms.specimen_form` — specimen activity
 - :mod:`dynamat.gui.widgets.forms.individual_manager` — individual
   manager activity
@@ -34,13 +40,15 @@ import os
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QAction, QActionGroup, QFont
+from PyQt6.QtCore import QEvent, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QAction, QActionGroup, QFont, QGuiApplication
 from PyQt6.QtWidgets import (
     QComboBox,
     QFrame,
     QLabel,
     QMainWindow,
+    QMenu,
+    QMessageBox,
     QSizePolicy,
     QToolBar,
     QVBoxLayout,
@@ -51,6 +59,7 @@ from ..config import Config
 from ..ontology import OntologyManager
 from ..ontology.core.namespace_manager import NamespaceManager
 from ..sync import SyncManager, SyncReport
+from . import view_settings
 from .sync_ui import SyncStatusIndicator, start_background_sync
 from .widgets.analysis.shpb import SHPBAnalysisWizard
 from .widgets.forms.individual_manager import IndividualManagerWidget
@@ -111,10 +120,26 @@ class MainWindow(QMainWindow):
     content_widget : QWidget or None
         The widget currently embedded in the central content frame,
         or ``None`` between activity switches.
+    restart_requested : bool
+        ``True`` once the user accepted the restart offered after a UI
+        scale change; :meth:`dynamat.gui.app.DynaMatApp.run` reads it
+        after the event loop exits and re-execs the process.
     """
 
     status_message = pyqtSignal(str)
     activity_changed = pyqtSignal(str)
+
+    # Preferred window geometry, in logical pixels.  Both are ceilings:
+    # :meth:`_setup_window` shrinks them to fit the screen, which starts to
+    # matter once a UI scale above 1.0 multiplies every logical pixel — an
+    # unclamped 1200x800 minimum is 2400x1600 of real estate at 200%, more
+    # than a 1080p panel has.
+    PREFERRED_MIN_SIZE = (1200, 800)
+    PREFERRED_SIZE = (1400, 900)
+
+    # Fraction of the available screen the window may claim when the
+    # preferred sizes do not fit.  Leaves room for panels and shadows.
+    _SCREEN_FRACTION = 0.9
 
     def __init__(
         self,
@@ -130,6 +155,10 @@ class MainWindow(QMainWindow):
         self.activity_widgets = {}
         self.content_widget = None
 
+        # Set by the View ▸ UI Scale flow when the user opts to restart
+        # immediately; read by DynaMatApp.run after the event loop exits.
+        self.restart_requested = False
+
         # Hub sync.  Enabled by default; an injected manager (tests) wins,
         # otherwise it is constructed unless gated off by Config or the
         # DYNAMAT_NO_SYNC env var (test conftest / ``--no-sync``) — that
@@ -137,6 +166,10 @@ class MainWindow(QMainWindow):
         # the real data repository.  When off, ``sync_manager`` is None
         # and every launch/exit hook is a no-op.
         self._exit_synced = False
+        # Latched by closeEvent so the launch pull queued below cannot
+        # start a worker on a window that is already going away — see
+        # _start_launch_sync.
+        self._closing = False
         if sync_manager is not None:
             self.sync_manager = sync_manager
         elif Config.SYNC_ENABLED and not os.environ.get("DYNAMAT_NO_SYNC"):
@@ -168,14 +201,67 @@ class MainWindow(QMainWindow):
         logger.info("Main window initialized")
     
     def _setup_window(self) -> None:
-        """Set window title, minimum size, and starting geometry."""
+        """
+        Set the window title, a screen-aware size, and restore geometry.
+
+        :attr:`PREFERRED_MIN_SIZE` / :attr:`PREFERRED_SIZE` are capped at
+        :attr:`_SCREEN_FRACTION` of the available screen.  Without the cap
+        a UI scale above 1.0 (see :mod:`dynamat.gui.view_settings`) yields
+        a minimum size larger than the display, and the window opens with
+        its lower edge — status bar and all — off screen and unreachable.
+
+        Any geometry saved by a previous session is applied last and wins,
+        including its maximized / full-screen state.
+        """
         self.setWindowTitle("DynaMat Platform - Dynamic Materials Testing")
-        self.setMinimumSize(1200, 800)
-        self.resize(1400, 900)
-        
-        # Center window on screen
+
+        max_w, max_h = self._available_screen_size()
+        self.setMinimumSize(
+            min(self.PREFERRED_MIN_SIZE[0], max_w),
+            min(self.PREFERRED_MIN_SIZE[1], max_h),
+        )
+        self.resize(
+            min(self.PREFERRED_SIZE[0], max_w),
+            min(self.PREFERRED_SIZE[1], max_h),
+        )
         self.move(100, 100)
-    
+
+        self._restore_geometry()
+
+    def _available_screen_size(self) -> tuple[int, int]:
+        """
+        Return the usable window size on the current screen, in logical px.
+
+        Returns
+        -------
+        tuple[int, int]
+            :attr:`_SCREEN_FRACTION` of the screen's available geometry, or
+            :attr:`PREFERRED_SIZE` when Qt reports no screen at all (some
+            headless / offscreen platform plugins) so the caps become
+            no-ops rather than zeroes.
+        """
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen is None:
+            return self.PREFERRED_SIZE
+        available = screen.availableGeometry()
+        return (
+            int(available.width() * self._SCREEN_FRACTION),
+            int(available.height() * self._SCREEN_FRACTION),
+        )
+
+    def _restore_geometry(self) -> None:
+        """Re-apply the geometry saved by the previous session, if any."""
+        geometry = view_settings.load_geometry()
+        if geometry is None:
+            return
+        if self.restoreGeometry(geometry):
+            logger.info("Restored saved window geometry")
+        else:
+            logger.warning(
+                "Saved window geometry could not be restored; "
+                "falling back to the default size.",
+            )
+
     def _create_menu_bar(self) -> None:
         """Build the File / Edit / View / Help menu bar."""
         menubar = self.menuBar()
@@ -207,15 +293,272 @@ class MainWindow(QMainWindow):
         edit_menu.addAction("&Preferences")
         
         # View menu
-        view_menu = menubar.addMenu("&View")
-        view_menu.addAction("&Refresh")
-        view_menu.addAction("&Full Screen")
-        
+        self._create_view_menu(menubar)
+
         # Help menu
         help_menu = menubar.addMenu("&Help")
         help_menu.addAction("&About")
         help_menu.addAction("&Documentation")
-    
+
+    def _create_view_menu(self, menubar) -> None:
+        """
+        Build the View menu: window mode and UI scale.
+
+        Maximized and Full Screen are independent checkable toggles rather
+        than a radio group, so they can mirror whatever the window manager
+        did — a titlebar double-click or an F11 from the desktop shell
+        changes the window state without going through the menu, and
+        :meth:`changeEvent` syncs the checkmarks back.
+        """
+        view_menu = menubar.addMenu("&View")
+
+        view_menu.addAction("&Refresh")
+        view_menu.addSeparator()
+
+        self.maximized_action = QAction("Ma&ximized", self)
+        self.maximized_action.setCheckable(True)
+        self.maximized_action.setShortcut("Ctrl+Shift+M")
+        self.maximized_action.setStatusTip(
+            "Fill the screen but keep the window frame and taskbar",
+        )
+        self.maximized_action.triggered.connect(self._set_maximized)
+        view_menu.addAction(self.maximized_action)
+
+        self.full_screen_action = QAction("&Full Screen", self)
+        self.full_screen_action.setCheckable(True)
+        self.full_screen_action.setShortcut("F11")
+        self.full_screen_action.setStatusTip(
+            "Use the whole screen with no window frame (F11 to leave)",
+        )
+        self.full_screen_action.triggered.connect(self._set_full_screen)
+        view_menu.addAction(self.full_screen_action)
+
+        view_menu.addSeparator()
+        view_menu.addMenu(self._create_ui_scale_menu())
+
+        self._sync_window_mode_actions()
+
+    def _create_ui_scale_menu(self) -> QMenu:
+        """
+        Build the View ▸ UI Scale submenu.
+
+        Returns
+        -------
+        QMenu
+            A submenu with one exclusive entry per
+            :data:`view_settings.UI_SCALE_CHOICES` plus relative
+            Larger / Smaller / Reset steps.
+
+        Notes
+        -----
+        A scale hand-edited into the settings file need not be one of the
+        presets; in that case no preset is checked and the relative steps
+        move to the nearest preset above or below.
+        """
+        menu = QMenu("UI &Scale", self)
+        menu.setToolTipsVisible(True)
+
+        current = view_settings.load_ui_scale()
+
+        self._ui_scale_group = QActionGroup(self)
+        self._ui_scale_group.setExclusive(True)
+        self._ui_scale_actions = {}
+
+        for scale in view_settings.UI_SCALE_CHOICES:
+            action = QAction(f"{scale * 100:g}%", self)
+            action.setCheckable(True)
+            action.setChecked(abs(scale - current) < 1e-6)
+            action.setToolTip(
+                "Scales fonts, spacing and controls together, the way "
+                "Windows applies its display-scaling setting.",
+            )
+            action.triggered.connect(
+                lambda _checked, value=scale: self._set_ui_scale(value)
+            )
+            self._ui_scale_group.addAction(action)
+            self._ui_scale_actions[scale] = action
+            menu.addAction(action)
+
+        menu.addSeparator()
+
+        larger = QAction("&Larger", self)
+        larger.setShortcut("Ctrl+=")
+        larger.triggered.connect(lambda: self._step_ui_scale(1))
+        menu.addAction(larger)
+
+        smaller = QAction("&Smaller", self)
+        smaller.setShortcut("Ctrl+-")
+        smaller.triggered.connect(lambda: self._step_ui_scale(-1))
+        menu.addAction(smaller)
+
+        reset = QAction("&Reset to 100%", self)
+        reset.setShortcut("Ctrl+0")
+        reset.triggered.connect(
+            lambda: self._set_ui_scale(view_settings.DEFAULT_UI_SCALE)
+        )
+        menu.addAction(reset)
+
+        return menu
+
+    # ------------------------------------------------------------------
+    # View menu — window mode
+    # ------------------------------------------------------------------
+
+    def _set_maximized(self, checked: bool) -> None:
+        """Maximize or restore the window from the View menu."""
+        if checked:
+            self.showMaximized()
+        else:
+            self.showNormal()
+
+    def _set_full_screen(self, checked: bool) -> None:
+        """
+        Enter or leave full screen from the View menu.
+
+        Leaving returns to whichever mode was checked before, so
+        F11-then-F11 is a true round trip rather than a downgrade from
+        maximized to windowed.
+        """
+        if checked:
+            self.showFullScreen()
+        elif self.maximized_action.isChecked():
+            self.showMaximized()
+        else:
+            self.showNormal()
+
+    def changeEvent(self, event) -> None:
+        """
+        Keep the View-menu checkmarks in step with the window state.
+
+        Qt keeps delivering state-change events while the window is being
+        torn down, by which point the menu's ``QAction`` children may
+        already be gone on the C++ side; touching one then raises
+        ``RuntimeError`` from inside a virtual override, where there is no
+        caller to handle it.  Guarded for the same reason
+        :meth:`_join_background_syncs` is.
+        """
+        super().changeEvent(event)
+        if event.type() != QEvent.Type.WindowStateChange:
+            return
+        try:
+            self._sync_window_mode_actions()
+        except RuntimeError:
+            pass  # menu actions already destroyed — nothing left to sync
+
+    def _sync_window_mode_actions(self) -> None:
+        """
+        Point the window-mode checkmarks at the window's actual state.
+
+        Called both from the menu handlers and from
+        :meth:`changeEvent`, so a window-manager-driven change (titlebar
+        button, keyboard shortcut, tiling) is reflected too.  While full
+        screen, Maximized is frozen rather than updated: Qt keeps the
+        maximized bit set underneath the full-screen bit on some
+        platforms and clears it on others, and freezing it is what lets
+        :meth:`_set_full_screen` restore the pre-full-screen mode.
+        """
+        # changeEvent can fire during construction, before the menu bar
+        # exists — _setup_window runs ahead of _create_menu_bar.
+        if not hasattr(self, "full_screen_action"):
+            return
+
+        full_screen = self.isFullScreen()
+
+        self.full_screen_action.blockSignals(True)
+        self.full_screen_action.setChecked(full_screen)
+        self.full_screen_action.blockSignals(False)
+
+        self.maximized_action.setEnabled(not full_screen)
+        if not full_screen:
+            self.maximized_action.blockSignals(True)
+            self.maximized_action.setChecked(self.isMaximized())
+            self.maximized_action.blockSignals(False)
+
+    # ------------------------------------------------------------------
+    # View menu — UI scale
+    # ------------------------------------------------------------------
+
+    def _step_ui_scale(self, direction: int) -> None:
+        """
+        Move to the next preset scale above or below the current one.
+
+        Parameters
+        ----------
+        direction : int
+            ``+1`` for the next larger preset, ``-1`` for the next
+            smaller.  A no-op at either end of
+            :data:`view_settings.UI_SCALE_CHOICES`.
+        """
+        current = view_settings.load_ui_scale()
+        choices = sorted(view_settings.UI_SCALE_CHOICES)
+        if direction > 0:
+            candidates = [s for s in choices if s > current + 1e-6]
+            target = candidates[0] if candidates else None
+        else:
+            candidates = [s for s in choices if s < current - 1e-6]
+            target = candidates[-1] if candidates else None
+
+        if target is None:
+            end = "largest" if direction > 0 else "smallest"
+            self.status_message.emit(
+                f"Interface scale is already at its {end} setting"
+            )
+            return
+        self._set_ui_scale(target)
+
+    def _set_ui_scale(self, scale: float) -> None:
+        """
+        Persist a new UI scale and offer to restart.
+
+        Parameters
+        ----------
+        scale : float
+            Requested scale factor; clamped by
+            :func:`view_settings.save_ui_scale`.
+        """
+        applied = view_settings.save_ui_scale(scale)
+        self._sync_ui_scale_actions(applied)
+        self._prompt_scale_restart(applied)
+
+    def _sync_ui_scale_actions(self, scale: float) -> None:
+        """Check the preset matching ``scale``, unchecking the others."""
+        for value, action in getattr(self, "_ui_scale_actions", {}).items():
+            action.blockSignals(True)
+            action.setChecked(abs(value - scale) < 1e-6)
+            action.blockSignals(False)
+
+    def _prompt_scale_restart(self, scale: float) -> None:
+        """
+        Tell the user the new scale needs a restart, and offer to do it.
+
+        Qt samples ``QT_SCALE_FACTOR`` once, while ``QApplication`` is
+        being constructed, so there is no way to re-scale a live window —
+        only a fresh process picks the new value up.  Accepting the
+        restart routes through :meth:`close`, so the normal exit path
+        (hub push, geometry save) still runs before the re-exec; the
+        close is deferred to the next event-loop turn rather than run
+        inside this menu action's own slot.
+        """
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle("Interface Scale Changed")
+        box.setText(f"Interface scale set to {scale * 100:g}%.")
+        box.setInformativeText(
+            "Qt reads the scale factor only at startup, so DynaMat must "
+            "restart before the change is visible.\n\n"
+            "Restarting closes every open activity — unsaved edits are lost."
+        )
+        restart_button = box.addButton(
+            "Restart Now", QMessageBox.ButtonRole.AcceptRole
+        )
+        box.addButton("Apply at Next Launch", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+
+        if box.clickedButton() is restart_button:
+            logger.info("Restarting to apply UI scale %g", scale)
+            self.restart_requested = True
+            QTimer.singleShot(0, self.close)
+
     def _create_activity_bar(self) -> None:
         """
         Build the single top toolbar: user selector + activity buttons.
@@ -813,7 +1156,18 @@ class MainWindow(QMainWindow):
         folder is not a synced clone — the app is fully usable offline /
         unlinked.  On a real sync, the indicator updates and any newly
         arrived specimens are announced once in the status bar.
+
+        Also skips once the window is closing.  This runs from a
+        ``singleShot(0)`` queued in ``__init__``, so a close that lands
+        before the event loop's first spin — closing immediately after
+        launch, or a test driving ``closeEvent`` directly — would
+        otherwise start a pull worker that ``closeEvent`` has already
+        finished waiting for.  That thread then outlives the window and
+        is destroyed while still running, which aborts the process.
         """
+        if self._closing:
+            logger.debug("Window is closing; skipping the queued launch pull.")
+            return
         if self.sync_manager is None:
             self.sync_indicator.set_off()
             return
@@ -971,7 +1325,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         """
-        Push to the hub (blocking), hide cached widgets, then close.
+        Save geometry, push to the hub (blocking), hide widgets, close.
 
         The exit push runs synchronously on the UI thread (per the chosen
         "wait for the push before closing" UX): brief by design — a small
@@ -980,7 +1334,20 @@ class MainWindow(QMainWindow):
         loop and a deferred async close, either of which races badly with
         Qt teardown.  Any still-running launch-pull thread is joined first
         so no worker outlives the window.
+
+        The geometry write happens first and in its own try block: it is
+        cheap and local, and a failing hub push must not cost the user
+        their window layout.
         """
+        # Latch before joining: a launch pull still sitting in the event
+        # queue must not start a worker after the join has already run.
+        self._closing = True
+
+        try:
+            view_settings.save_geometry(self.saveGeometry())
+        except Exception as e:  # never block a close on a settings write
+            logger.warning("Could not save window geometry: %s", e)
+
         try:
             self._join_background_syncs()
             self._sync_on_exit()

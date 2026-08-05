@@ -78,6 +78,25 @@ def assert_ttl_isomorphic(actual: Graph, expected_path: Path) -> None:
     raise AssertionError("\n".join(msg_lines))
 
 
+@pytest.fixture(scope="session", autouse=True)
+def isolated_ui_settings(tmp_path_factory):
+    """Redirect View-menu preferences to a throwaway INI file.
+
+    ``MainWindow`` reads the saved geometry on construction and writes it
+    back in ``closeEvent``; ``dynamat.gui.view_settings`` also stores the
+    UI scale factor. Without this the suite would read — and clobber —
+    the developer's real window layout and scale setting.
+    """
+    path = tmp_path_factory.mktemp("ui-settings") / "dynamat.ini"
+    previous = os.environ.get("DYNAMAT_SETTINGS_PATH")
+    os.environ["DYNAMAT_SETTINGS_PATH"] = str(path)
+    yield path
+    if previous is None:
+        os.environ.pop("DYNAMAT_SETTINGS_PATH", None)
+    else:
+        os.environ["DYNAMAT_SETTINGS_PATH"] = previous
+
+
 @pytest.fixture(scope="session")
 def assert_ttl_isomorphic_fixture():
     """Yield the ``assert_ttl_isomorphic`` helper as a fixture.

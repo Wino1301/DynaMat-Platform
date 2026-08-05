@@ -12,11 +12,14 @@ don't double-configure handlers.
 Related Modules
 ---------------
 - :mod:`dynamat.gui.main_window` — top-level window the app displays
+- :mod:`dynamat.gui.view_settings` — supplies the saved UI scale, which
+  :func:`main` must export before ``QApplication`` is constructed
 - :mod:`dynamat.ontology.manager` — supplies the ontology singleton
 - :mod:`dynamat.config` — global configuration (paths, plot backend)
 """
 
 import logging
+import os
 import sys
 from pathlib import Path
 from typing import Optional
@@ -26,9 +29,38 @@ from PyQt6.QtWidgets import QApplication, QStyleFactory
 
 from ..config import Config
 from ..ontology import OntologyManager
+from . import view_settings
 from .main_window import MainWindow
 
 logger = logging.getLogger(__name__)
+
+
+def _relaunch() -> None:
+    """Replace this process with a fresh DynaMat, applying the new scale.
+
+    ``QT_SCALE_FACTOR`` is read once, when ``QApplication`` is built, so
+    a scale change from the View menu can only take effect in a new
+    process.  The child is started as ``python -m dynamat`` rather than
+    through ``sys.argv[0]``: the console-script entry point is not
+    portably re-executable (a ``.exe`` shim on Windows), while the module
+    form reaches the same :func:`dynamat.__main__.main`.  Original flags
+    are carried over; the environment is filtered so the child does not
+    inherit — and therefore honour as an override — the scale factor this
+    process exported.
+
+    Failure is logged, not raised: by this point the event loop has
+    exited and the worst case is that the user starts DynaMat again
+    themselves.
+    """
+    argv = [sys.executable, "-m", "dynamat", *sys.argv[1:]]
+    logger.info("Relaunching to apply the new UI scale: %s", " ".join(argv))
+    try:
+        os.execve(sys.executable, argv, view_settings.child_environment())
+    except OSError as exc:
+        logger.error(
+            "Automatic relaunch failed (%s); start DynaMat again to apply "
+            "the new interface scale.", exc,
+        )
 
 
 def _disable_power_throttling() -> None:
@@ -148,10 +180,12 @@ class DynaMatApp(QApplication):
     def __init__(self, argv: list[str]) -> None:
         super().__init__(argv)
 
-        self.setApplicationName("DynaMat Platform")
+        # Names shared with view_settings so the QSettings store this app
+        # object implies and the one view_settings opens are the same file.
+        self.setApplicationName(view_settings.APPLICATION_NAME)
         self.setApplicationVersion("1.0.0")
-        self.setOrganizationName("UTEP Dynamic Materials Laboratory")
-        self.setOrganizationDomain("dynamat.utep.edu")
+        self.setOrganizationName(view_settings.ORGANIZATION_NAME)
+        self.setOrganizationDomain(view_settings.ORGANIZATION_DOMAIN)
 
         # Opt out of Windows EcoQoS / process power throttling so
         # calibration training keeps full clock when the window
@@ -229,9 +263,21 @@ class DynaMatApp(QApplication):
         -------
         int
             The exit code returned by ``QApplication.exec``.
+
+        Notes
+        -----
+        When the window asked for a restart (View ▸ UI Scale ▸ Restart
+        Now), the process is replaced here — after the event loop has
+        exited and ``closeEvent`` has pushed to the hub and saved the
+        geometry — so :func:`_relaunch` never returns in that case.
         """
-        self.create_main_window()
-        return self.exec()
+        window = self.create_main_window()
+        exit_code = self.exec()
+
+        if getattr(window, "restart_requested", False):
+            _relaunch()
+
+        return exit_code
 
 
 def main() -> int:
@@ -286,6 +332,12 @@ def main() -> int:
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
         handlers=handlers,
     )
+
+    # Must precede QApplication construction — Qt samples QT_SCALE_FACTOR
+    # exactly once, there.  This is what makes the View ▸ UI Scale setting
+    # stick across launches; without it Linux/X11 sessions that report a
+    # flat 96 DPI render the whole UI at an unreadable size.
+    view_settings.apply_ui_scale_env()
 
     app = DynaMatApp(sys.argv)
     return app.run()

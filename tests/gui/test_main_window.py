@@ -12,8 +12,15 @@ own scaffolding (menus, toolbar, status bar) runs against the real
 PyQt6 widgets.
 
 Validates that:
-- Window title / minimum size match the documented constants.
+- Window title matches the documented constant, and the minimum size
+  is the preferred one capped to the available screen.
 - Menu bar has File / Edit / View / Help submenus.
+- The View menu's Maximized / Full Screen toggles drive the right
+  ``show*`` call, round-trip out of full screen into the previous mode,
+  and stay in step with the window state.
+- The View ▸ UI Scale submenu offers every documented preset, persists
+  a chosen scale, and steps between presets without running off either
+  end.
 - The single activity toolbar is added and carries the user
   selector at the leading position.
 - Initial activity is ``"specimen"`` (eagerly constructed in
@@ -39,6 +46,8 @@ Validates that:
 - Construction failure inside an activity widget yields an error
   QLabel in the cache (graceful fallback, no raise).
 - ``closeEvent`` hides cached widgets and accepts the event.
+- ``closeEvent`` latches ``_closing`` so the launch pull queued in
+  ``__init__`` cannot start a worker on a window already torn down.
 """
 
 from __future__ import annotations
@@ -48,6 +57,7 @@ from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import QComboBox, QLabel, QMainWindow, QWidget
 
 from dynamat.gui import main_window as mw_mod
+from dynamat.gui import view_settings
 from dynamat.gui.main_window import MainWindow
 from dynamat.sync import SyncReport, SyncStatus
 
@@ -182,9 +192,18 @@ class TestConstruction:
     def test_window_title(self, window):
         assert window.windowTitle() == "DynaMat Platform - Dynamic Materials Testing"
 
-    def test_minimum_size(self, window):
-        assert window.minimumWidth() >= 1200
-        assert window.minimumHeight() >= 800
+    def test_minimum_size_is_preferred_capped_to_screen(self, window):
+        # The preferred 1200x800 minimum is capped to the available screen
+        # so a UI scale > 1 (which shrinks the logical screen) cannot open
+        # a window taller than the display.
+        max_w, max_h = window._available_screen_size()
+        assert window.minimumWidth() == min(MainWindow.PREFERRED_MIN_SIZE[0], max_w)
+        assert window.minimumHeight() == min(MainWindow.PREFERRED_MIN_SIZE[1], max_h)
+
+    def test_minimum_size_fits_on_screen(self, window):
+        max_w, max_h = window._available_screen_size()
+        assert window.minimumWidth() <= max_w
+        assert window.minimumHeight() <= max_h
 
     def test_ontology_manager_attached(self, window, ontology_manager):
         assert window.ontology_manager is ontology_manager
@@ -224,6 +243,91 @@ class TestMenuBar:
         assert "Edit" in joined
         assert "View" in joined
         assert "Help" in joined
+
+
+# ============================================================================
+# View menu — window mode and UI scale
+# ============================================================================
+
+class TestViewMenu:
+
+    def test_window_mode_actions_are_checkable(self, window):
+        assert window.maximized_action.isCheckable()
+        assert window.full_screen_action.isCheckable()
+
+    def test_shortcuts(self, window):
+        assert window.full_screen_action.shortcut().toString() == "F11"
+        assert window.maximized_action.shortcut().toString() == "Ctrl+Shift+M"
+
+    def test_ui_scale_submenu_has_every_choice(self, window):
+        assert set(window._ui_scale_actions) == set(view_settings.UI_SCALE_CHOICES)
+
+    def test_set_full_screen_checked_calls_show_full_screen(self, window, monkeypatch):
+        calls = []
+        monkeypatch.setattr(window, "showFullScreen", lambda: calls.append("full"))
+        window._set_full_screen(True)
+        assert calls == ["full"]
+
+    def test_leaving_full_screen_returns_to_maximized(self, window, monkeypatch):
+        calls = []
+        monkeypatch.setattr(window, "showMaximized", lambda: calls.append("max"))
+        monkeypatch.setattr(window, "showNormal", lambda: calls.append("normal"))
+        window.maximized_action.setChecked(True)
+        window._set_full_screen(False)
+        assert calls == ["max"]
+
+    def test_leaving_full_screen_returns_to_windowed(self, window, monkeypatch):
+        calls = []
+        monkeypatch.setattr(window, "showMaximized", lambda: calls.append("max"))
+        monkeypatch.setattr(window, "showNormal", lambda: calls.append("normal"))
+        window.maximized_action.setChecked(False)
+        window._set_full_screen(False)
+        assert calls == ["normal"]
+
+    def test_set_maximized_toggles(self, window, monkeypatch):
+        calls = []
+        monkeypatch.setattr(window, "showMaximized", lambda: calls.append("max"))
+        monkeypatch.setattr(window, "showNormal", lambda: calls.append("normal"))
+        window._set_maximized(True)
+        window._set_maximized(False)
+        assert calls == ["max", "normal"]
+
+    def test_sync_disables_maximized_while_full_screen(self, window, monkeypatch):
+        monkeypatch.setattr(window, "isFullScreen", lambda: True)
+        window._sync_window_mode_actions()
+        assert window.full_screen_action.isChecked()
+        assert not window.maximized_action.isEnabled()
+
+    def test_sync_reenables_maximized_when_not_full_screen(self, window, monkeypatch):
+        monkeypatch.setattr(window, "isFullScreen", lambda: False)
+        monkeypatch.setattr(window, "isMaximized", lambda: True)
+        window._sync_window_mode_actions()
+        assert not window.full_screen_action.isChecked()
+        assert window.maximized_action.isEnabled()
+        assert window.maximized_action.isChecked()
+
+    def test_set_ui_scale_persists_and_checks_action(self, window, monkeypatch):
+        # Suppress the restart prompt — it is modal.
+        monkeypatch.setattr(window, "_prompt_scale_restart", lambda scale: None)
+        window._set_ui_scale(1.5)
+        assert view_settings.load_ui_scale() == 1.5
+        assert window._ui_scale_actions[1.5].isChecked()
+        assert not window._ui_scale_actions[1.0].isChecked()
+
+    def test_step_ui_scale_moves_between_presets(self, window, monkeypatch):
+        monkeypatch.setattr(window, "_prompt_scale_restart", lambda scale: None)
+        window._set_ui_scale(1.0)
+        window._step_ui_scale(1)
+        assert view_settings.load_ui_scale() == 1.25
+        window._step_ui_scale(-1)
+        assert view_settings.load_ui_scale() == 1.0
+
+    def test_step_ui_scale_clamps_at_the_ends(self, window, monkeypatch):
+        monkeypatch.setattr(window, "_prompt_scale_restart", lambda scale: None)
+        largest = max(view_settings.UI_SCALE_CHOICES)
+        window._set_ui_scale(largest)
+        window._step_ui_scale(1)
+        assert view_settings.load_ui_scale() == largest
 
 
 # ============================================================================
@@ -615,6 +719,29 @@ class TestSyncWiring:
         # Clean tree, nothing ahead => no push attempted.
         assert fake.sync_out_called is False
         assert evt.accepted is True
+
+    def test_queued_launch_pull_is_skipped_after_close(
+        self, qtbot, patch_activity_widgets, ontology_manager
+    ):
+        # __init__ queues the launch pull with singleShot(0). A close that
+        # lands before the event loop's first spin must cancel it: otherwise
+        # the worker starts after closeEvent already joined, and the QThread
+        # outlives the window ("Destroyed while thread is still running",
+        # which aborts the process).
+        report = SyncReport(action="pull", ok=True, message="ok")
+        fake = _FakeSyncManager(report=report, status=_READY)
+        w = MainWindow(ontology_manager, sync_manager=fake)
+        qtbot.addWidget(w)
+
+        class _SpyEvent:
+            def accept(self):
+                pass
+
+        w.closeEvent(_SpyEvent())
+        assert w._closing is True
+
+        w._start_launch_sync()  # what the pending singleShot would do
+        assert fake.pull_called is False
 
     def test_launch_pushes_stranded_commits_when_ahead(
         self, qtbot, patch_activity_widgets, ontology_manager
