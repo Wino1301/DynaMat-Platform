@@ -19,16 +19,41 @@ inspection.  This mirrors the table-plot pair idiom established on
 Page 6 (:mod:`.residual_overlay_page`), except the plot keeps the
 full population rather than re-rendering a single test.
 
+The manifest's Include column is a checkbox: unchecking a row drops
+that test from the training set without touching the gates.  This is
+the manual counterpart to DQV gating — the gates encode what is
+*unusable*, the checkboxes what the operator chooses not to use.
+Toggling re-derives ``state.dataset`` from the pristine load through
+:meth:`CalibrationDataset.with_exclusions`, so the normalisation
+ranges follow the surviving tests and every downstream page sees only
+the kept set.  Gate-excluded rows are locked: their arrays were never
+loaded, and overturning a gate belongs on Page 1.  The resulting URI
+set is recorded as ``dyn:hasExcludedTest`` and replayed on
+Load / Fork / Continue.
+
+Ontology Terms
+--------------
+Properties:
+- ``dyn:hasExcludedTest`` — the manual exclusion set, written on the
+  run's ``dyn:CalibrationConfig`` from this page's checkboxes
+- ``dyn:Metric_FBC_Plateau`` — the DQV metric shown in the FBC column
+- ``dyn:hasStressDropFraction``, ``dyn:hasMinStressThreshold``,
+  ``dyn:hasMinStrainThreshold``, ``dyn:hasEquilibriumGatedStart`` —
+  data-window knobs threaded into the loader worker
+
 Reads from :class:`CalibrationState`:
 
 - ``material_uri``
 - ``quality_measurement_criteria``
 - ``quality_assessment_criteria``
 - ``batch_uris``
+- ``excluded_test_uris`` (re-applied to a fresh load)
 
 Writes:
 
-- ``dataset`` (set by the worker on success)
+- ``dataset`` (set by the worker on success, re-derived on every
+  Include toggle)
+- ``excluded_test_uris``
 """
 
 import logging
@@ -54,6 +79,13 @@ _HIGHLIGHT_LINEWIDTH = 2.5   # selected test — thick enough to read over the p
 _DIM_LINEWIDTH = 0.8         # every other test
 _DIM_ALPHA = 0.20            # low enough to recede, high enough to keep the rate colour legible
 _DIM_GRAY_ALPHA = 0.12       # excluded preamble / tail on a dimmed test (Loading Windows tab)
+
+# Manifest column carrying the Include checkbox.  Toggling it drops the
+# test from the training set; every other column is display-only.
+_COL_INCLUDE = 4
+# Manifest column carrying the exclusion reason, rewritten in place when
+# a checkbox toggles so the table never has to be rebuilt mid-edit.
+_COL_REASON = 5
 
 
 class DatasetExplorationPage(BaseWizardPage):
@@ -85,8 +117,17 @@ class DatasetExplorationPage(BaseWizardPage):
         # Dataset the current table + plots were rendered from.  The
         # selection handler redraws from this rather than
         # ``state.dataset`` so the plots can never disagree with the
-        # manifest rows the user is clicking.
+        # manifest rows the user is clicking.  Equal to ``state.dataset``
+        # — the *derived* dataset, with the user's exclusions applied.
         self._rendered_dataset = None
+        # Pristine loader output, before any manual exclusion.  Every
+        # checkbox toggle re-derives ``state.dataset`` from this rather
+        # than from the previously derived one, which is what makes
+        # re-checking a test possible: the derived dataset no longer
+        # carries the dropped test's arrays, this one still does.  Also
+        # the authority on which rows are checkable at all — a row whose
+        # test is missing here failed a gate and cannot be re-admitted.
+        self._full_dataset = None
         # ``test_id`` of the manifest row currently selected, or None.
         # Consumed by :meth:`_render_plots` to pick per-trace styling.
         self._highlight_test_id: str | None = None
@@ -145,7 +186,7 @@ class DatasetExplorationPage(BaseWizardPage):
 
         self._manifest_table = QTableWidget(0, 6)
         self._manifest_table.setHorizontalHeaderLabels([
-            "Test ID", "Specimen", "Strain Rate", "FBC", "Included", "Reason",
+            "Test ID", "Specimen", "Strain Rate", "FBC", "Include", "Reason",
         ])
         # Let columns keep their natural width so the horizontal
         # scrollbar appears when the total exceeds the pane width —
@@ -166,6 +207,7 @@ class DatasetExplorationPage(BaseWizardPage):
         # ``currentCellChanged`` also fires for column-only moves; the
         # handler filters those out (same guard as Pages 6 and 11).
         self._manifest_table.currentCellChanged.connect(self._on_manifest_row_changed)
+        self._manifest_table.itemChanged.connect(self._on_include_toggled)
         tg.addWidget(self._manifest_table, stretch=1)
 
         # Selection info strip — Page 6 idiom.  Light gray italic while
@@ -294,16 +336,24 @@ class DatasetExplorationPage(BaseWizardPage):
         self._worker.start()
 
     def _on_data_loaded(self, dataset) -> None:
-        """Loader succeeded — stash + render."""
+        """Loader succeeded — stash + render.
+
+        Any manual exclusions already on state are re-applied to the
+        fresh load.  Reloading after a gate tweak is an edit to the
+        *gates*, so silently re-admitting tests the user had deliberately
+        unchecked would undo a separate decision.  URIs that no longer
+        match a discovered test (the batch filter narrowed, a gate now
+        rejects them) are ignored rather than failing the load.
+        """
         self.hide_progress()
         self._load_btn.setEnabled(True)
-        self.state.dataset = dataset
-        self._render_dataset(dataset)
+        self._full_dataset = dataset
+        derived = dataset.with_exclusions(self.state.excluded_test_uris)
+        self.state.dataset = derived
+        self._render_dataset(derived)
 
-        n_included = len(dataset.tests)
-        n_total = len(dataset.manifest)
         self.set_status(
-            f"Loaded {n_included} tests for {self.state.material_name}"
+            f"Loaded {len(derived.tests)} tests for {self.state.material_name}"
         )
 
     def _on_data_error(self, error_msg: str) -> None:
@@ -318,10 +368,22 @@ class DatasetExplorationPage(BaseWizardPage):
         Drops any previous row highlight — the incoming manifest may
         not contain the previously selected test (the user typically
         arrives here after changing gates on Page 1).
+
+        Parameters
+        ----------
+        dataset : CalibrationDataset
+            The *derived* dataset (manual exclusions already applied) —
+            not the pristine loader output.  Its manifest is what the
+            rows are built from, so the checkboxes reflect the exclusion
+            state rather than the gate result alone.
         """
         self._reset_selection()
         self._rendered_dataset = dataset
         self._manifest_cache = list(dataset.manifest)
+        # A row may only be re-checked if the pristine load still holds
+        # its arrays.  Gate-excluded tests never enter that set, which is
+        # what locks them out of manual re-inclusion.
+        checkable = self._reinstatable_test_uris()
         self._populating = True
         self._manifest_table.setRowCount(0)
         for entry in dataset.manifest:
@@ -334,23 +396,178 @@ class DatasetExplorationPage(BaseWizardPage):
             fbc_val = (entry.dqv_metrics or {}).get(f"{DYN_NS}Metric_FBC_Plateau")
             fbc_str = f"{fbc_val:.3f}" if fbc_val is not None else "—"
             self._manifest_table.setItem(row, 3, QTableWidgetItem(fbc_str))
-            included_item = QTableWidgetItem("Yes" if entry.included else "No")
-            if not entry.included:
-                included_item.setForeground(Qt.GlobalColor.red)
-            self._manifest_table.setItem(row, 4, included_item)
-            self._manifest_table.setItem(row, 5, QTableWidgetItem(entry.exclusion_reason or ""))
+            self._manifest_table.setItem(
+                row, _COL_INCLUDE,
+                self._build_include_item(entry, entry.test_uri in checkable),
+            )
+            self._manifest_table.setItem(
+                row, _COL_REASON, QTableWidgetItem(entry.exclusion_reason or ""),
+            )
         self._manifest_table.resizeColumnsToContents()
         self._populating = False
 
-        n_included = len(dataset.tests)
-        n_total = len(dataset.manifest)
-        self._summary_label.setText(
-            f"{n_included} tests included, {n_total - n_included} excluded "
-            f"({n_total} total)"
-        )
-        self._summary_label.setStyleSheet("color: green;" if n_included > 0 else "color: red;")
-
+        self._refresh_summary(dataset)
         self._render_plots(dataset)
+
+    def _reinstatable_test_uris(self) -> set:
+        """URIs the user may still toggle back on.
+
+        A manual exclusion is only reversible while the pristine load
+        still carries the test's arrays, so this is exactly the pristine
+        included set.  Everything else — a DQV-gate rejection, a missing
+        CSV, a test outside the batch filter — is locked: those rows are
+        not the operator's call to overturn, and the arrays to reinstate
+        them were never loaded.
+
+        Returns
+        -------
+        set of str
+            Empty before the first load, which renders every row locked.
+        """
+        if self._full_dataset is None:
+            return set()
+        return {t.test_uri for t in self._full_dataset.tests}
+
+    @staticmethod
+    def _build_include_item(entry, checkable: bool) -> QTableWidgetItem:
+        """Build the Include cell for one manifest row.
+
+        Parameters
+        ----------
+        entry : TestManifestEntry
+            Row the cell belongs to.
+        checkable : bool
+            Whether the user may toggle this row (see
+            :meth:`_reinstatable_test_uris`).  A locked row still shows
+            its state as a checkbox — greyed rather than absent, so the
+            column reads uniformly — but refuses the click and explains
+            why on hover.
+
+        Returns
+        -------
+        QTableWidgetItem
+            Checked when the test is in the training set.
+        """
+        item = QTableWidgetItem()
+        flags = item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable
+        if checkable:
+            flags |= Qt.ItemFlag.ItemIsUserCheckable
+            item.setToolTip("Uncheck to drop this test from the training set.")
+        else:
+            item.setForeground(Qt.GlobalColor.red)
+            item.setToolTip(
+                "Excluded by the quality gates — adjust them on the DQV "
+                "Setup page and reload rather than overriding here."
+            )
+        item.setFlags(flags)
+        item.setCheckState(
+            Qt.CheckState.Checked if entry.included else Qt.CheckState.Unchecked
+        )
+        return item
+
+    def _refresh_summary(self, dataset) -> None:
+        """Rewrite the included/excluded tally beneath the table.
+
+        Splits the excluded count by cause: a gate rejection and a
+        hand-drop mean different things to anyone reading the run back,
+        and the operator should be able to see at a glance how much of
+        the thinning was their own doing.
+        """
+        n_total = len(dataset.manifest)
+        n_included = len(dataset.tests)
+        n_manual = sum(1 for e in dataset.manifest if e.excluded_by_user)
+        n_gated = n_total - n_included - n_manual
+
+        bits = [f"{n_included} tests included"]
+        if n_gated:
+            bits.append(f"{n_gated} excluded by gates")
+        if n_manual:
+            bits.append(f"{n_manual} excluded by you")
+        self._summary_label.setText(f"{', '.join(bits)} ({n_total} total)")
+        self._summary_label.setStyleSheet(
+            "color: green;" if n_included > 0 else "color: red;"
+        )
+
+    # ------------------------------------------------------------------
+    # Manual exclusion
+    # ------------------------------------------------------------------
+
+    def _on_include_toggled(self, item) -> None:
+        """Re-derive the dataset when the user toggles an Include checkbox.
+
+        ``itemChanged`` fires for every cell write, including the ones
+        :meth:`_render_dataset` and :meth:`_apply_exclusions` make
+        themselves — hence the ``_populating`` guard and the column
+        filter.  Without them the first toggle would recurse through the
+        re-render.
+
+        Parameters
+        ----------
+        item : QTableWidgetItem
+            The changed cell.  Ignored unless it is an Include cell.
+        """
+        if self._populating or item.column() != _COL_INCLUDE:
+            return
+        if self._full_dataset is None:
+            return
+        self._apply_exclusions()
+
+    def _apply_exclusions(self) -> None:
+        """Re-derive ``state.dataset`` from the pristine load + the checkboxes.
+
+        Always re-derives from :attr:`_full_dataset` rather than from
+        the currently rendered dataset, so a re-checked test comes back
+        with its arrays intact and the normalisation ranges land where a
+        fresh load of the same test set would put them.
+
+        The table is *not* rebuilt: rows keep their order and the reason
+        cells are rewritten in place.  Rebuilding mid-edit would reset
+        the selection and fight the click that triggered this.
+        """
+        excluded = self._collect_excluded_uris()
+        self.state.excluded_test_uris = excluded or None
+        derived = self._full_dataset.with_exclusions(excluded)
+        self.state.dataset = derived
+        self._rendered_dataset = derived
+        self._manifest_cache = list(derived.manifest)
+
+        self._populating = True
+        for row, entry in enumerate(derived.manifest):
+            reason_item = self._manifest_table.item(row, _COL_REASON)
+            if reason_item is not None:
+                reason_item.setText(entry.exclusion_reason or "")
+        self._populating = False
+
+        self._refresh_summary(derived)
+        if self._highlight_test_id is not None:
+            for entry in derived.manifest:
+                if entry.test_id == self._highlight_test_id:
+                    self._update_selection_label(entry)
+                    break
+        self._render_plots(derived)
+
+    def _collect_excluded_uris(self) -> list[str]:
+        """Read the unchecked, user-togglable rows out of the table.
+
+        Locked rows are skipped: they are already absent from the
+        pristine included set, so listing them would pad
+        ``dyn:hasExcludedTest`` with tests the gates had rejected anyway
+        and blur the distinction the predicate exists to record.
+
+        Returns
+        -------
+        list of str
+            Test URIs to drop, in manifest order.
+        """
+        checkable = self._reinstatable_test_uris()
+        excluded = []
+        for row, entry in enumerate(self._manifest_cache):
+            if entry.test_uri not in checkable:
+                continue
+            item = self._manifest_table.item(row, _COL_INCLUDE)
+            if item is not None and item.checkState() == Qt.CheckState.Unchecked:
+                excluded.append(entry.test_uri)
+        return excluded
 
     # ------------------------------------------------------------------
     # Selection → highlight
@@ -663,6 +880,7 @@ class DatasetExplorationPage(BaseWizardPage):
         self._reset_selection()
         self._manifest_cache = []
         self._rendered_dataset = None
+        self._full_dataset = None
         if self._manifest_table:
             self._populating = True
             self._manifest_table.setRowCount(0)
@@ -675,17 +893,30 @@ class DatasetExplorationPage(BaseWizardPage):
                 plot.clear()
 
     def validatePage(self) -> bool:
-        """Require dataset loaded + at least one included test before advancing."""
+        """Require dataset loaded + at least one included test before advancing.
+
+        An empty training set is reported against its actual cause: the
+        remedy for "the gates rejected everything" is on the previous
+        page, but the remedy for "you unchecked everything" is right
+        here, and pointing the user at the wrong one wastes a round trip.
+        """
         if not self.state.has_dataset():
             self.show_warning("No Data", "Please load experiment data before continuing.")
             return False
 
         if len(self.state.dataset.tests) == 0:
-            self.show_warning(
-                "No Tests",
-                "No tests passed quality gates. Go back to DQV Setup and "
-                "adjust thresholds, then reload.",
-            )
+            if self.state.excluded_test_uris:
+                self.show_warning(
+                    "No Tests",
+                    "Every remaining test has been unchecked. Re-check at "
+                    "least one test in the manifest to continue.",
+                )
+            else:
+                self.show_warning(
+                    "No Tests",
+                    "No tests passed quality gates. Go back to DQV Setup and "
+                    "adjust thresholds, then reload.",
+                )
             return False
 
         return True

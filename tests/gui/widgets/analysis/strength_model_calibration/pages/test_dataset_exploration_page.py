@@ -87,6 +87,15 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.constants import DY
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
     CalibrationState,
 )
+from dynamat.models.constitutive import ParameterBounds
+# ``TestManifestEntry`` refers to an SHPB physical test, but pytest tries
+# to collect anything named ``Test*`` as a test class.  Aliasing on
+# import dodges the PytestCollectionWarning, same as the loader's own
+# test module does.
+from dynamat.ontology.query.calibration_experiment_loader import (
+    CalibrationDataset,
+    TestManifestEntry as SHPBTestManifestEntry,
+)
 
 
 # ============================================================================
@@ -115,8 +124,9 @@ def _seed_manifest_widgets(page):
     """Build the table + summary label _render_dataset / _clear_display touch."""
     page._manifest_table = QTableWidget(0, 6)
     page._manifest_table.setHorizontalHeaderLabels([
-        "Test ID", "Specimen", "Strain Rate", "FBC", "Included", "Reason",
+        "Test ID", "Specimen", "Strain Rate", "FBC", "Include", "Reason",
     ])
+    page._manifest_table.itemChanged.connect(page._on_include_toggled)
     page._summary_label = QLabel()
     page._selection_label = QLabel()
     # Empty plot dict so _render_plots / _clear_display loops are no-ops.
@@ -124,33 +134,68 @@ def _seed_manifest_widgets(page):
     page._legends = {}
 
 
+def _uri(test_id):
+    """Stable synthetic test URI for a short test id."""
+    return f"https://dynamat.utep.edu/ontology#{test_id}"
+
+
 def _make_manifest_entry(
     test_id="T1", specimen_id="S1", strain_rate_mean=1000.0,
     included=True, exclusion_reason=None, dqv_metrics=None,
+    excluded_by_user=False, test_uri=None,
 ):
-    return SimpleNamespace(
+    """Real ``TestManifestEntry`` — not a stub.
+
+    The page keys its Include checkboxes off ``test_uri`` and splits its
+    summary on ``excluded_by_user``, so a duck-typed entry that happened
+    to omit either would pass while the real page failed.  The dataclass
+    is dependency-free, so there is no cost to using the real contract.
+    """
+    return SHPBTestManifestEntry(
+        test_uri=test_uri or _uri(test_id),
+        specimen_uri=_uri(specimen_id),
         test_id=test_id,
         specimen_id=specimen_id,
         strain_rate_mean=strain_rate_mean,
         included=included,
         exclusion_reason=exclusion_reason,
         dqv_metrics=dqv_metrics or {},
+        excluded_by_user=excluded_by_user,
     )
 
 
 def _make_dataset(manifest_entries, tests=None):
-    return SimpleNamespace(
-        manifest=manifest_entries,
-        tests=tests if tests is not None else [],
+    """Real ``CalibrationDataset`` carrying duck-typed tests.
+
+    Real because the page calls ``with_exclusions`` on it: a stub would
+    have to reimplement the exclusion + range-recompute semantics, and a
+    reimplementation is exactly what would drift out of step with the
+    source.  Material properties are filler — the page reads none of
+    them.
+    """
+    return CalibrationDataset(
+        material_uri="dyn:A356", material_name="A356",
+        manifest=list(manifest_entries),
+        tests=list(tests) if tests is not None else [],
+        density=2700.0, specific_heat=896.0,
+        melting_point=933.0, T_room=293.0,
+        jc_bounds=ParameterBounds(bounds={
+            "A": (0.0, 1.0), "B": (0.0, 1.0), "n": (0.0, 1.0),
+            "C": (0.0, 1.0), "m": (0.0, 1.0),
+        }),
     )
 
 
-def _make_test_data(test_id="T1", rate=1000.0, n=50):
-    """Duck-typed ``TestData`` with the fields _render_plots reads."""
+def _make_test_data(test_id="T1", rate=1000.0, n=50, test_uri=None):
+    """Duck-typed ``TestData`` with the fields _render_plots reads.
+
+    Carries ``test_uri`` too — ``with_exclusions`` matches on it.
+    """
     w_point = np.zeros(n)
     w_point[5:n - 5] = 1.0
     return SimpleNamespace(
         test_id=test_id,
+        test_uri=test_uri or _uri(test_id),
         strain=np.linspace(0.0, 0.2, n),
         stress=np.linspace(300.0, 500.0, n),
         strain_rate=np.full(n, rate),
@@ -404,7 +449,13 @@ class TestRenderDataset:
         page._render_dataset(dataset)
         assert page._manifest_table.rowCount() == 1
 
-    def test_excluded_rows_red_tinted(self, page, monkeypatch):
+    def test_excluded_rows_unchecked_and_red_tinted(self, page, monkeypatch):
+        """The Include column shows exclusion as an unchecked, red, locked box.
+
+        With no pristine dataset staged, every row is gate-excluded as
+        far as the page is concerned, so both rows are locked — the
+        check state is what distinguishes them.
+        """
         _seed_manifest_widgets(page)
         monkeypatch.setattr(page, "_render_plots", lambda ds: None)
         dataset = _make_dataset(
@@ -412,12 +463,13 @@ class TestRenderDataset:
                 _make_manifest_entry(test_id="T_ok", included=True),
                 _make_manifest_entry(test_id="T_bad", included=False),
             ],
-            tests=[SimpleNamespace()],
+            tests=[_make_test_data(test_id="T_ok")],
         )
         page._render_dataset(dataset)
-        # Row 1 ("T_bad") is the excluded row; column 4 is "Included".
+        # Row 1 ("T_bad") is the excluded row; column 4 is "Include".
         excluded_item = page._manifest_table.item(1, 4)
-        assert excluded_item.text() == "No"
+        assert excluded_item.checkState() == Qt.CheckState.Unchecked
+        assert page._manifest_table.item(0, 4).checkState() == Qt.CheckState.Checked
         # Foreground brush carries the red tint.
         assert excluded_item.foreground().color() == Qt.GlobalColor.red.value \
             or excluded_item.foreground().color().red() > excluded_item.foreground().color().green()
@@ -486,6 +538,152 @@ class TestRenderDataset:
         )
         page._render_dataset(dataset)
         assert "red" in page._summary_label.styleSheet()
+
+
+# ============================================================================
+# Manual exclusion — the Include checkbox column
+# ============================================================================
+
+def _seed_loaded_page(page, monkeypatch, gate_excluded=True):
+    """Drive a page through a load of 2 good tests (+1 gate-excluded).
+
+    Goes through ``_on_data_loaded`` rather than ``_render_dataset`` so
+    ``_full_dataset`` is staged the way the real load path stages it —
+    that handle is what makes rows checkable at all.
+    """
+    monkeypatch.setattr(page, "_render_plots", lambda ds: None)
+    monkeypatch.setattr(page, "hide_progress", lambda: None)
+    monkeypatch.setattr(page, "set_status", lambda msg: None)
+    _seed_manifest_widgets(page)
+    page._load_btn = QPushButton()
+
+    entries = [_make_manifest_entry(test_id="T1"), _make_manifest_entry(test_id="T2")]
+    if gate_excluded:
+        entries.append(
+            _make_manifest_entry(
+                test_id="T3", included=False, exclusion_reason="failed DQV gate",
+            )
+        )
+    dataset = _make_dataset(
+        manifest_entries=entries,
+        tests=[_make_test_data(test_id="T1"), _make_test_data(test_id="T2", rate=2000.0)],
+    )
+    page._on_data_loaded(dataset)
+    return dataset
+
+
+class TestIncludeCheckboxFlags:
+
+    def test_gate_excluded_row_is_not_user_checkable(self, page, monkeypatch):
+        """A DQV rejection is not the operator's to overturn from here."""
+        _seed_loaded_page(page, monkeypatch)
+        item = page._manifest_table.item(2, 4)
+        assert not (item.flags() & Qt.ItemFlag.ItemIsUserCheckable)
+
+    def test_included_rows_are_user_checkable(self, page, monkeypatch):
+        _seed_loaded_page(page, monkeypatch)
+        for row in (0, 1):
+            item = page._manifest_table.item(row, 4)
+            assert item.flags() & Qt.ItemFlag.ItemIsUserCheckable
+
+    def test_rows_are_locked_before_any_load(self, page, monkeypatch):
+        """Browsing a saved run offers no pristine arrays to reinstate."""
+        _seed_manifest_widgets(page)
+        monkeypatch.setattr(page, "_render_plots", lambda ds: None)
+        page._render_dataset(
+            _make_dataset([_make_manifest_entry()], tests=[_make_test_data()])
+        )
+        item = page._manifest_table.item(0, 4)
+        assert not (item.flags() & Qt.ItemFlag.ItemIsUserCheckable)
+
+
+class TestIncludeToggle:
+
+    def test_unchecking_records_the_uri_on_state(
+        self, page, fresh_state, monkeypatch,
+    ):
+        _seed_loaded_page(page, monkeypatch)
+        page._manifest_table.item(1, 4).setCheckState(Qt.CheckState.Unchecked)
+        assert fresh_state.excluded_test_uris == [_uri("T2")]
+
+    def test_unchecking_drops_the_test_from_the_dataset(
+        self, page, fresh_state, monkeypatch,
+    ):
+        _seed_loaded_page(page, monkeypatch)
+        page._manifest_table.item(1, 4).setCheckState(Qt.CheckState.Unchecked)
+        assert [t.test_id for t in fresh_state.dataset.tests] == ["T1"]
+
+    def test_rechecking_restores_the_test(
+        self, page, fresh_state, monkeypatch,
+    ):
+        """Re-derivation runs off the pristine load, so this is reversible."""
+        _seed_loaded_page(page, monkeypatch)
+        item = page._manifest_table.item(1, 4)
+        item.setCheckState(Qt.CheckState.Unchecked)
+        item.setCheckState(Qt.CheckState.Checked)
+        assert [t.test_id for t in fresh_state.dataset.tests] == ["T1", "T2"]
+        assert fresh_state.excluded_test_uris is None
+
+    def test_reason_cell_updated_in_place(self, page, monkeypatch):
+        _seed_loaded_page(page, monkeypatch)
+        page._manifest_table.item(1, 4).setCheckState(Qt.CheckState.Unchecked)
+        assert page._manifest_table.item(1, 5).text() == "excluded by user"
+
+    def test_gate_reason_survives_a_neighbour_toggle(self, page, monkeypatch):
+        _seed_loaded_page(page, monkeypatch)
+        page._manifest_table.item(1, 4).setCheckState(Qt.CheckState.Unchecked)
+        assert page._manifest_table.item(2, 5).text() == "failed DQV gate"
+
+    def test_row_count_unchanged_by_a_toggle(self, page, monkeypatch):
+        """The table is edited in place — rebuilding would fight the click."""
+        _seed_loaded_page(page, monkeypatch)
+        page._manifest_table.item(0, 4).setCheckState(Qt.CheckState.Unchecked)
+        assert page._manifest_table.rowCount() == 3
+
+    def test_manifest_cache_stays_row_aligned(self, page, monkeypatch):
+        """The selection handler indexes this cache by row."""
+        _seed_loaded_page(page, monkeypatch)
+        page._manifest_table.item(0, 4).setCheckState(Qt.CheckState.Unchecked)
+        assert [e.test_id for e in page._manifest_cache] == ["T1", "T2", "T3"]
+
+    def test_summary_separates_manual_from_gate_exclusions(
+        self, page, monkeypatch,
+    ):
+        _seed_loaded_page(page, monkeypatch)
+        page._manifest_table.item(1, 4).setCheckState(Qt.CheckState.Unchecked)
+        text = page._summary_label.text()
+        assert "1 tests included" in text
+        assert "1 excluded by gates" in text
+        assert "1 excluded by you" in text
+
+    def test_normalisation_ranges_follow_the_toggle(
+        self, page, fresh_state, monkeypatch,
+    ):
+        """The dropped test's rate span must leave the training ranges."""
+        _seed_loaded_page(page, monkeypatch)
+        page._manifest_table.item(1, 4).setCheckState(Qt.CheckState.Unchecked)
+        assert fresh_state.dataset.strain_rate_range == pytest.approx(
+            (1000.0, 1000.0)
+        )
+
+
+class TestExclusionsSurviveReload:
+
+    def test_load_reapplies_existing_exclusions(
+        self, page, fresh_state, monkeypatch,
+    ):
+        """Reloading after a gate tweak must not silently re-admit a drop."""
+        fresh_state.excluded_test_uris = [_uri("T2")]
+        _seed_loaded_page(page, monkeypatch)
+        assert [t.test_id for t in fresh_state.dataset.tests] == ["T1"]
+        assert page._manifest_table.item(1, 4).checkState() == Qt.CheckState.Unchecked
+
+    def test_stale_exclusion_uri_does_not_break_the_load(
+        self, page, fresh_state, monkeypatch,
+    ):
+        fresh_state.excluded_test_uris = [_uri("T_GONE")]
+        _seed_loaded_page(page, monkeypatch)
+        assert len(fresh_state.dataset.tests) == 2
 
 
 # ============================================================================
