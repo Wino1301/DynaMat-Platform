@@ -67,8 +67,8 @@ dyn:MomentumTrap_TailoredGap a owl:NamedIndividual,
 dyn:PulseShaper_CU101_3mm_381um dyn:hasRiseTime [ a qudt:QuantityValue ;
             dcterms:source "Consensus" ;
             qudt:hasQuantityKind qkdv:Time ;
-            qudt:numericValue 1.695591e+01 ;
-            qudt:standardUncertainty 1.188073e-03 ;
+            qudt:numericValue 1.699076e+01 ;
+            qudt:standardUncertainty 1.190822e-03 ;
             qudt:unit unit:MicroSEC ;
             prov:wasDerivedFrom dyn:DYNML_A356_0002_SHPBTest,
                 dyn:DYNML_A356_0003_SHPBTest,
