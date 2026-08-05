@@ -169,6 +169,17 @@ class TestLambdaTempFlat:
         assert cfg.lambda_temp_flat == 0.0
 
 
+class TestElasticCapTraining:
+    """``hasElasticCapTraining`` boolean round-trips; absent stays off."""
+
+    def test_restores_true(self):
+        cfg = _reconstruct({"hasElasticCapTraining": True})
+        assert cfg.elastic_cap_training is True
+
+    def test_absent_keeps_default_off(self):
+        assert _reconstruct({}).elastic_cap_training is False
+
+
 class TestFixedParameters:
     """``hasFixedParameters`` string → ``fixed_params`` dict restore."""
 

@@ -739,6 +739,17 @@ class TestBuildPinnTrainingConfig:
         assert cfg.anchor_branches is False
         assert cfg.temp_freeze_epochs == 0
 
+    def test_elastic_cap_training_is_threaded(self, page, fresh_state):
+        """``hasElasticCapTraining`` reaches the config; absent stays off."""
+        _seed_method_combo(page, METHOD_PINN)
+        fresh_state.pinn_form_data = {
+            f"{DYN_NS}hasElasticCapTraining": True,
+        }
+        cfg = page._build_pinn_training_config()
+        assert cfg.elastic_cap_training is True
+        fresh_state.pinn_form_data = {}
+        assert page._build_pinn_training_config().elastic_cap_training is False
+
     def test_fixed_params_are_threaded(self, page, fresh_state):
         """``hasFixedParameters`` string parses into the config dict."""
         _seed_method_combo(page, METHOD_PINN)

@@ -436,6 +436,24 @@ class PINNTrainer:
         # Fixed (eps, edot, T*) mesh for the phase-3 clean-surface probe
         self._prepare_clean_probe()
 
+        # Elastic cap inside the data-facing losses (opt-in).  min()
+        # selects branches, so wherever the elastic line E*eps is below
+        # the head's prediction the head receives zero gradient —
+        # sub-yield data stops dragging the heads while under-prediction
+        # below the elastic line is still penalized.  Fail loud rather
+        # than silently training uncapped: an absent modulus means the
+        # material card can't support the requested objective.
+        self._cap_E: float | None = None
+        if config.elastic_cap_training:
+            E = getattr(dataset, "elastic_modulus", None)
+            if E is None or not math.isfinite(float(E)) or float(E) <= 0.0:
+                raise ValueError(
+                    "elastic_cap_training=True requires a positive elastic "
+                    "modulus on the material card (dyn:hasElasticModulus); "
+                    f"dataset.elastic_modulus = {E!r}"
+                )
+            self._cap_E = float(E)
+
         # Separate optimizers for NN and JC layer. Adam's step is invariant to gradient
         # rescaling (Kingma & Ba 2015, sec 2.1), so how far a parameter moves is set by the
         # learning rate, not by the gradient's magnitude. That is fine for network weights
@@ -616,6 +634,7 @@ class PINNTrainer:
             sigma_nn_all = self.network(
                 self._batch_strain, self._batch_strain_rate, self._batch_T_star
             )
+            sigma_nn_all = self._apply_train_cap(sigma_nn_all, self._batch_strain)
             L_data_mean = compute_data_loss(
                 sigma_nn_all, self._batch_stress, self._batch_w_norm,
             )
@@ -632,6 +651,7 @@ class PINNTrainer:
             L_jc_direct = torch.tensor(0.0, device=self.device)
             if lambdas["jc_direct"] > 0:
                 sigma_model_vw = self.parameter_layer(self._vw_strain, self._vw_rate, self._vw_Tstar)
+                sigma_model_vw = self._apply_train_cap(sigma_model_vw, self._vw_strain)
                 L_jc_direct = compute_model_direct_loss(sigma_model_vw, self._vw_stress)
 
             # --- Off-trajectory NN→JC regularization (Phase 2 ramp onward) ---
@@ -1249,6 +1269,24 @@ class PINNTrainer:
         self._treg_x = ((grid - t_min) / t_range).unsqueeze(-1)
         ref = torch.tensor([0.0], dtype=torch.float32, device=self.device)
         self._treg_ref_x = ((ref - t_min) / t_range).unsqueeze(-1)
+
+    def _apply_train_cap(self, sigma: torch.Tensor, eps: torch.Tensor) -> torch.Tensor:
+        """Elastic-cap a head prediction inside a data-facing loss.
+
+        Torch mirror of :func:`.._elastic.elastic_cap_array` —
+        ``min(E * max(eps, 0), sigma)`` — used only when
+        ``cfg.elastic_cap_training`` armed ``self._cap_E`` at
+        construction; a no-op passthrough otherwise.  ``torch.minimum``
+        routes the gradient through the selected branch only, which is
+        the mechanism: data points below the elastic crossover stop
+        reaching the head.  Applied to ``L_data`` (NN) and
+        ``L_model_direct`` (constitutive head); the physics losses stay
+        uncapped — capping both sides of an NN↔JC consistency term only
+        blinds it below the crossover.
+        """
+        if self._cap_E is None:
+            return sigma
+        return torch.minimum(self._cap_E * torch.clamp(eps, min=0.0), sigma)
 
     def _prepare_clean_probe(self):
         """Precompute the (eps, edot, T*) mesh for the clean-surface probe.

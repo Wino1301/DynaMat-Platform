@@ -714,6 +714,7 @@ class TrainingConfigPage(BaseWizardPage):
             lambda_phys_off=_get("hasLambdaPhysicsOff", 0.1),
             lambda_bound=_get("hasLambdaBound", 1.0),
             lambda_temp_flat=_get("hasLambdaTempFlat", 0.0),
+            elastic_cap_training=_get("hasElasticCapTraining", False, bool),
             collocation_ratio=_get("hasCollocationRatio", 1.0),
             collocation_early_strain=_get("hasCollocationEarlyStrain", 0.20),
             collocation_early_frac=_get("hasCollocationEarlyFraction", 0.50),

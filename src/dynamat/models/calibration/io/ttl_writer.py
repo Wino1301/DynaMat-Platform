@@ -715,7 +715,7 @@ class CalibrationTTLWriter:
         :class:`dyn:*HyperparameterConfig` subclass + ontology schema:
 
         - ``"PINN"`` → :class:`dyn:PINNHyperparameterConfig` driven by
-          ``_SCHEMA_SPECS["PINN"]`` (39 properties; 38 domain-bound +
+          ``_SCHEMA_SPECS["PINN"]`` (41 properties; 40 domain-bound +
           the ``hasSeed`` addendum).
         - ``"SimplifiedFit"`` → :class:`dyn:SimplifiedFitHyperparameterConfig`
           driven by ``_SCHEMA_SPECS["SimplifiedFit"]`` (5 properties).

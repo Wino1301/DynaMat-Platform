@@ -755,6 +755,14 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
     ] ;
 
     sh:property [
+        sh:path dyn:hasElasticCapTraining ;
+        sh:datatype xsd:boolean ;
+        sh:maxCount 1 ;
+        sh:name "Elastic Cap Training" ;
+        sh:description "sigma = min(E*strain, sigma_head) applied inside the data-facing losses" ;
+    ] ;
+
+    sh:property [
         sh:path dyn:hasEMAAlpha ;
         sh:datatype xsd:double ;
         sh:maxCount 1 ;

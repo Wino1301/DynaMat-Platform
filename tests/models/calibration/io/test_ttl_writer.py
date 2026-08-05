@@ -603,6 +603,22 @@ class TestHyperparameterConfigDispatch:
         vals = list(g.objects(bnode, DYN.hasLambdaTempFlat))
         assert len(vals) == 1 and float(vals[0]) == pytest.approx(0.3)
 
+    def test_elastic_cap_training_emits_boolean_via_schema(self, writer):
+        """dyn:hasElasticCapTraining rides the ontology-driven schema as a
+        typed boolean literal — same generic path as hasAnchorBranches."""
+        from rdflib import Literal
+
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        cfg = TrainingConfig(elastic_cap_training=True)
+        writer._write_hyperparameter_config(g, activity, cfg, method="PINN")
+        bnode = next(g.objects(activity, DYN.hasHyperparameterConfig))
+        vals = list(g.objects(bnode, DYN.hasElasticCapTraining))
+        assert vals == [Literal(True)]
+
     def test_fixed_params_emit_as_string_via_schema(self, writer):
         """dyn:hasFixedParameters rides the ontology-driven schema —
         the dict serializes through the _CONVERTER_OVERRIDES entry as

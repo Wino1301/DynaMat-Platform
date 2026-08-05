@@ -131,6 +131,24 @@ class TrainingConfig:
         dimensionless and bypasses EMA normalization, so its
         contribution vanishes as the branch flattens instead of being
         renormalized back to O(1).
+    elastic_cap_training : bool
+        Apply the platform's elastic-cap rule
+        ``sigma = min(E*max(eps, 0), sigma_head)`` **inside training** —
+        on the NN prediction entering the data loss and on the
+        constitutive prediction entering the direct-to-data loss.
+        ``min`` selects branches, so wherever the elastic line wins the
+        head receives zero gradient: sub-yield data can no longer drag
+        the head (JC is invalid below yield — its toe over-prediction
+        biases A/n; run 049's C collapse was toe data reaching the head)
+        while under-prediction below the elastic line is still
+        penalized.  Aligns the training objective with assessment, which
+        already scores capped predictions (``model_assessor``).  The
+        physics losses stay uncapped — capping both sides of an NN↔JC
+        consistency term only blinds it below the crossover.  Requires
+        the material card to carry ``dyn:hasElasticModulus`` (trainer
+        construction raises otherwise).  ``False`` (default) preserves
+        the historical objective — RMSE/latch values are not comparable
+        across the flag.
     constitutive_optimizer : str
         ``"sgd"`` or ``"adam"`` for the JC-parameter optimizer.  SGD
         is recommended (default) — Adam's moment buffers can explode
@@ -275,6 +293,7 @@ class TrainingConfig:
     lambda_phys_off: float = 0.1     # Off-trajectory NN→JC regularization (ramps in Phase 2)
     lambda_bound: float = 1.0        # Soft-wall penalty on JC params near bounds (Phase 2+)
     lambda_temp_flat: float = 0.0    # Flat-T* prior on the NN temperature branch (0 = off)
+    elastic_cap_training: bool = False  # cap sigma at E*eps inside L_data / L_model_direct (opt-in)
 
     # JC parameter optimizer
     constitutive_optimizer: str = "sgd"       # "sgd" or "adam"

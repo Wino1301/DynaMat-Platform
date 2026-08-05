@@ -374,6 +374,18 @@ dyn:hasLambdaTempFlat rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDefaultValue 0.0 ;
     rdfs:comment "Weight of the flat-temperature prior on the NN's f_temp branch: mean squared fractional deviation of the branch from its T*=0 value over the dataset's T* range. 0.0 (default) disables it. Constant from epoch 0, unramped, and outside the EMA loss normalization — see TrainingConfig.lambda_temp_flat. Intended for datasets whose T* is collinear with strain (adiabatic SHPB reconstruction): the prior breaks the strain/temperature attribution tie toward the strain branch at zero data-fit cost, preventing the T*-impersonates-strain degeneracy observed in run JCPINN_SS316_014."@en .
 
+dyn:hasElasticCapTraining rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:boolean ;
+    gui:hasFieldName "elastic_cap_training" ;
+    rdfs:label "Elastic Cap Training"@en ;
+    gui:hasDisplayName "Elastic Cap in Training" ;
+    gui:hasFormGroup "LossWeights" ;
+    gui:hasGroupOrder 5 ;
+    gui:hasDisplayOrder 7 ;
+    gui:hasDefaultValue "false"^^xsd:boolean ;
+    rdfs:comment "Apply the platform's elastic-cap rule sigma = min(E*strain, sigma_head) inside the data loss and the direct constitutive-to-data loss during training. Where the elastic line wins, the head receives zero gradient, so sub-yield data (where the constitutive model is invalid) cannot drag the parameters; under-prediction below the elastic line is still penalized. Aligns training with assessment, which already scores capped predictions. Requires an elastic modulus on the material card (dyn:hasElasticModulus) — training refuses to start otherwise. Off (default) preserves the historical objective; loss/RMSE values are not comparable across this flag."@en .
+
 #################################################################
 #    PINNHyperparameterConfig — Collocation (groupOrder 6)
 #################################################################

@@ -305,9 +305,13 @@ Below yield, JC isn't valid — the material is elastic and `σ = E·ε`. Above 
                    └────elastic────┘   └─── JC or NN ──┘
 ```
 
-The `min` rule means: stress follows the elastic line up to the point where it would intersect the JC/NN curve, then follows the constitutive prediction. This is implemented in `models.calibration.pinn._elastic.elastic_cap` and called from every consumer (`forward.solver`, `assessment.model_assessor`, `assessment.surfaces`, `ensemble.predictor`). No inline copies anywhere — one source of truth.
+The `min` rule means: stress follows the elastic line up to the point where it would intersect the JC/NN curve, then follows the constitutive prediction. There is **no fixed transition strain** (and no 0.2%-offset construction): the crossover is wherever `E·ε` first meets the head's surface — rate-dependent, since a faster curve predicts higher stress and so intersects later. This is implemented in `models.calibration.pinn._elastic.elastic_cap` and called from every consumer (`forward.solver`, `assessment.model_assessor`, `assessment.surfaces`, `ensemble.predictor`). No inline copies anywhere — one source of truth.
 
 For the demo: this is why the predicted curves don't go to zero at `ε=0`. The first ~0.5% of strain is purely elastic and the network is allowed to be slightly off there without penalty.
+
+#### Elastic cap in training (`elastic_cap_training`, opt-in)
+
+By default the cap is prediction-side only: training optimizes the *uncapped* heads while assessment scores the *capped* ones. `elastic_cap_training=True` closes that gap by applying the same `min` rule inside the two data-facing losses — the NN prediction entering `L_data` and the constitutive prediction entering `L_model_direct`. Because `min` routes gradients through the selected branch only, data points below the elastic crossover stop reaching the heads: sub-yield data can no longer drag the constitutive parameters (JC is invalid below yield — its toe over-prediction biases `A`/`n`, and SS316 run 049 showed toe data collapsing `C`), while under-predicting below the elastic line is still penalized. The physics losses stay uncapped — capping both sides of an NN↔JC consistency term only blinds it below the crossover. Requires `dyn:hasElasticModulus` on the material card (training refuses to start otherwise). Note the bookkeeping consequence: loss/RMSE values and the `best_*` latches are not comparable across the flag.
 
 ---
 
