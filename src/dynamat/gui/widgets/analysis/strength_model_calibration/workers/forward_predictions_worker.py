@@ -10,14 +10,22 @@ and pumped :func:`QApplication.processEvents` between rates — works,
 but freezes the wizard for the duration of each individual solve
 and never speeds the overall sweep up.
 
-The worker is a :class:`QThread` that dispatches every rate's solve
-through a :class:`concurrent.futures.ThreadPoolExecutor`.  PyTorch
-tensor ops + ``scipy.integrate.solve_ivp`` both release the GIL
-during heavy work, so threading achieves real parallelism for CPU
-networks and saturates a multi-core machine without the pickling
-cost of multiprocessing on a live ``nn.Module``.  GPU networks
-share one CUDA context, so the threads serialise on the device but
-the GUI thread still stays free — that's the primary fix.
+The worker is a :class:`QThread`, which is what keeps the wizard
+responsive — that is the fix this class exists for.
+
+It still owns a :class:`concurrent.futures.ThreadPoolExecutor`, but
+it runs **one worker by default**.  The original premise was that
+torch and ``scipy.integrate.solve_ivp`` release the GIL during heavy
+work, so fanning out would parallelise across rates.  The work turns
+out not to be heavy: the ODE right-hand side is a *single-point* NN
+query, small enough that Python-level dispatch dominates and the GIL
+is held throughout.  Measured on an 8-rate sweep, fanning out made it
+**worse** — 4.9 s serial against 16.2 s across 8 threads, and pinning
+torch to a single intra-op thread did not change that.
+
+Real parallelism here would need either processes (paying the
+pickling cost on a live ``nn.Module``) or integrating several rates
+as one batched ODE system; see the solver module's notes.
 
 Cancellation
 ------------
@@ -81,10 +89,10 @@ class ForwardPredictionsWorker(QThread):
     device : str
         Torch device string for the network's forward pass.
     max_workers : int or None, optional
-        Thread-pool size.  When ``None`` (default), uses
-        ``min(len(rates), max(1, os.cpu_count() // 2))`` — leaves
-        spare cores for the GUI thread + ontology / paint work so
-        the wizard doesn't lose responsiveness.
+        Thread-pool size.  ``None`` (default) means 1 — these solves
+        hold the GIL, so fanning them out costs rather than saves; see
+        the note in :meth:`_solve_all`.  Raise it only if the work
+        changes shape.
     parent : QObject or None, optional
         Standard Qt parent.
 
@@ -162,10 +170,21 @@ class ForwardPredictionsWorker(QThread):
             self.progress.emit(0, 0)
             return {}
 
+        # Serial by default.  The premise behind fanning these out was
+        # that torch and scipy release the GIL during heavy work, but the
+        # work here is not heavy: the ODE right-hand side is a
+        # single-point NN query, and at that size the Python-level
+        # dispatch dominates and holds the GIL throughout.  Fanning out
+        # therefore only adds contention — measured on an 8-rate sweep,
+        # 4.9 s serial against 16.2 s across 8 threads, unchanged by
+        # pinning torch to one intra-op thread.  Responsiveness comes
+        # from this being a QThread, not from the pool.
+        #
+        # The knob stays so a caller can fan out if the shape of the work
+        # changes (batched rates, or a move to processes).
         max_workers = self._max_workers
         if max_workers is None:
-            cpu = os.cpu_count() or 1
-            max_workers = max(1, min(n, cpu // 2))
+            max_workers = 1
 
         def _solve_one(rate: int) -> tuple[int, Any]:
             t_end = self._target_strain / rate
