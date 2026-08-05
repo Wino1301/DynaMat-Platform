@@ -32,6 +32,27 @@ match that stage checkpoint's payload.  Runs JCPINN_SS316_058/059
 shipped a ``best_clean`` surrogate beside final-epoch cards — this
 check blocks that split's card-side half at the gate.
 
+**Ensemble layout** (:func:`_verify_ensemble`, dispatched from
+:func:`verify_staged_artefacts`).  An ensemble's staged root holds
+only the ensemble cards and ``ensemble_summary/`` — every ``.pt``
+lives in a per-seed folder.  The root-checkpoint rule above therefore
+reported *"No checkpoint_final.pt … the activity card cannot be
+verified"* against every ensemble ever exported, blocking the export
+unconditionally; both ``ensemble/`` trees on disk were empty as a
+result.  The ensemble branch instead:
+
+1. Runs the whole single-seed check against each seed folder (each
+   is a complete run: activity TTL, checkpoints, training card), so
+   the per-seed head-vs-snapshot guard applies N times.
+2. Compares the *ensemble* activity's architecture block against the
+   first seed's checkpoint — architecture is invariant across the
+   seeds of an ensemble, which vary the RNG seed only.
+3. Checks the ensemble card's ``consensus_params`` really are the
+   median of the seed heads (:func:`_compare_consensus`) — the
+   ensemble-level analogue of the head-vs-snapshot check, and the
+   one that catches a consensus computed from final-epoch heads
+   sitting beside seed cards rebuilt at ``best_clean``.
+
 **Card vs. tabulated curves** (:func:`missing_tabulated_export`).
 Page 10 pins ``dyn:hasForwardCheckpoint`` at Compute time and clears
 ``state.forward_predictions`` whenever the checkpoint combo changes.
@@ -84,12 +105,14 @@ Public API
 ----------
 - :func:`verify_staged_artefacts`
 - :func:`missing_tabulated_export`
+- :func:`mixed_snapshot_seeds`
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -125,6 +148,20 @@ _EDOT_REF_RTOL = 1e-6
 #: Built from ``DYN_NS`` because the form dict is keyed by full URI,
 #: not by local name.
 _FORWARD_CHECKPOINT_KEY = f"{DYN_NS}hasForwardCheckpoint"
+
+#: Per-seed folder naming inside a *staged* ensemble tree.  Mirrors
+#: :data:`..state.calibration_writer._SEED_DIR_RE` — the labels
+#: :class:`EnsembleConfig` generates.  Only used as the fallback
+#: discovery route: callers that know the seed folders (a finalized
+#: ensemble scatters them into ``single_seed/``) pass them in.
+_SEED_DIR_RE = re.compile(r"^(?:seed|run)_\d+$")
+
+#: Relative tolerance for the ensemble consensus-vs-seed-median
+#: comparison.  Looser than :data:`_PARAM_RTOL` because the consensus
+#: is written from in-memory float64 medians while the seed cards
+#: round-trip through float32 JSON — 1e-6 still separates that from a
+#: consensus computed over a different set of heads.
+_CONSENSUS_RTOL = 1e-6
 
 
 def missing_tabulated_export(
@@ -169,6 +206,46 @@ def missing_tabulated_export(
     if forward_predictions:
         return None
     return str(tag)
+
+
+def mixed_snapshot_seeds(training_result: Any) -> tuple[str, list[str]] | None:
+    """Detect an ensemble whose seeds do not all describe one stage.
+
+    ``best_clean`` is a latch: a seed whose phase-3 trajectory never
+    produced a rate-monotone probe has no such checkpoint and falls
+    back to ``final`` on its own
+    (:func:`~dynamat.models.calibration.pinn.ensemble.snapshot.resolve_seed_stage`).
+    That is deliberate — dropping the seed can push the ensemble under
+    its 3-seed minimum — but the consensus then spans two networks and
+    the user should be told rather than shown a card that implies
+    uniformity.
+
+    Parameters
+    ----------
+    training_result : Any
+        ``state.training_result``.  Anything without the ensemble
+        snapshot API (a single-seed :class:`TrainingResult`, a run
+        reconstructed by an older loader) returns ``None``.
+
+    Returns
+    -------
+    tuple[str, list[str]] or None
+        ``(requested_stage, labels_of_fallback_seeds)`` when the
+        stages are mixed; ``None`` when uniform or not applicable.
+        Confirm-only — this is honest metadata, not a defect.
+    """
+    seed_results = getattr(training_result, "seed_results", None)
+    if not seed_results:
+        return None
+    requested = getattr(training_result, "snapshot_stage", None)
+    if not requested:
+        return None
+    fallback = [
+        getattr(sr, "label", None) or Path(str(sr.output_dir)).name
+        for sr in seed_results
+        if getattr(sr, "snapshot_stage", requested) != requested
+    ]
+    return (requested, fallback) if fallback else None
 
 
 def _resolve(directory: Path, run_name: str, basename: str) -> Path | None:
@@ -232,24 +309,36 @@ def _activation_token(value: str) -> str:
     return local.strip().lower()
 
 
-def _read_hyperparameters(path: Path) -> dict[str, Any]:
+def _parse_activity(path: Path):
+    """Parse an activity TTL once, for every check that reads it.
+
+    Both the architecture comparison and the head-vs-snapshot
+    comparison need this graph.  Parsing it in the caller means an
+    unparseable card is reported exactly once — two messages naming
+    the same rdflib syntax error is noise, not information — and the
+    file is read once instead of twice on the happy path.
+
+    Raises
+    ------
+    Exception
+        Any rdflib parse failure; :func:`verify_staged_artefacts`
+        converts it to a single discrepancy string.
+    """
+    from rdflib import Graph
+
+    graph = Graph()
+    graph.parse(str(path), format="turtle")
+    return graph
+
+
+def _read_hyperparameters(graph) -> dict[str, Any]:
     """Read the hyperparameter BNode's architecture predicates.
 
     Returns a dict keyed by local name (``hasCouplingDims`` etc.).
     Absent predicates are simply absent from the dict — the caller
     distinguishes "missing" from "present but different".
-
-    Raises
-    ------
-    Exception
-        Any rdflib parse failure propagates to
-        :func:`verify_staged_artefacts`, which converts it to a
-        discrepancy string.
     """
-    from rdflib import Graph, URIRef
-
-    graph = Graph()
-    graph.parse(str(path), format="turtle")
+    from rdflib import URIRef
 
     config_pred = URIRef(f"{DYN_NS}hasHyperparameterConfig")
     values: dict[str, Any] = {}
@@ -302,7 +391,11 @@ def _compare_dims(
     return issues
 
 
-def verify_staged_artefacts(output_dir: Path | str, run_name: str) -> list[str]:
+def verify_staged_artefacts(
+    output_dir: Path | str,
+    run_name: str,
+    seed_dirs: Sequence[Path | str] | None = None,
+) -> list[str]:
     """Compare the staged activity card against the staged checkpoint.
 
     Parameters
@@ -316,6 +409,13 @@ def verify_staged_artefacts(output_dir: Path | str, run_name: str) -> list[str]:
         as the file-name prefix.  Both the prefixed and bare forms
         resolve, so a staged temp tree and a re-exported finalized run
         both work.
+    seed_dirs : sequence of path or None, default None
+        Per-seed run folders of an ensemble.  Pass them for a
+        *finalized* ensemble, whose seeds live in the sibling
+        ``single_seed/`` tree and cannot be found by globbing
+        ``output_dir``; a *staged* ensemble is discovered
+        automatically from its ``seed_NN/`` subfolders.  ``None`` on a
+        single-seed run, where it is ignored.
 
     Returns
     -------
@@ -345,17 +445,48 @@ def verify_staged_artefacts(output_dir: Path | str, run_name: str) -> list[str]:
             "check the checkpoint against."
         ]
 
+    try:
+        graph = _parse_activity(activity)
+    except Exception as exc:
+        return [f"Could not parse {activity.name}: {exc}"]
+
     checkpoint_path = _resolve(directory, run_name, _CHECKPOINT_BASENAME)
     if checkpoint_path is None:
+        # Ensemble root: the checkpoints live one level down, per
+        # seed.  Dispatch before reporting a missing checkpoint — the
+        # root of an ensemble is not supposed to have one.
+        resolved_seeds = _resolve_seed_dirs(directory, seed_dirs)
+        if resolved_seeds:
+            return _verify_ensemble(
+                directory, run_name, activity, graph, resolved_seeds,
+            )
         return [
             f"No {_CHECKPOINT_BASENAME} in {directory} — the activity "
             "card cannot be verified against the trained network."
         ]
 
-    try:
-        card = _read_hyperparameters(activity)
-    except Exception as exc:
-        return [f"Could not parse {activity.name}: {exc}"]
+    issues = _compare_architecture(graph, activity.name, checkpoint_path)
+    issues += _compare_snapshot_params(
+        directory, run_name, graph, activity.name,
+    )
+    return issues
+
+
+def _compare_architecture(
+    graph, activity_name: str, checkpoint_path: Path,
+) -> list[str]:
+    """Compare one activity card's architecture block to one checkpoint.
+
+    The reconstruction-critical fields only: ``coupling_dims``,
+    ``branch_dims``, ``activation``, and ``edot_ref`` when the card
+    carries one.  Extracted from :func:`verify_staged_artefacts` so the
+    ensemble branch can reuse it against the first seed's checkpoint —
+    an ensemble's activity card describes the shared architecture, but
+    the ensemble root has no ``.pt`` of its own to check it against.
+
+    Same fail-as-string contract as the caller.
+    """
+    card = _read_hyperparameters(graph)
 
     try:
         import torch
@@ -402,7 +533,7 @@ def verify_staged_artefacts(output_dir: Path | str, run_name: str) -> list[str]:
         try:
             card_value = float(card_edot)
         except (TypeError, ValueError):
-            logger.debug("Non-numeric dyn:%s on %s", predicate, activity.name)
+            logger.debug("Non-numeric dyn:%s on %s", predicate, activity_name)
             continue
         if abs(card_value - float(ckpt_edot)) > _EDOT_REF_RTOL * max(
             abs(float(ckpt_edot)), 1.0,
@@ -412,8 +543,174 @@ def verify_staged_artefacts(output_dir: Path | str, run_name: str) -> list[str]:
                 f"checkpoint says {float(ckpt_edot):g}."
             )
 
-    issues += _compare_snapshot_params(directory, run_name, activity)
+    return issues
 
+
+def _resolve_seed_dirs(
+    directory: Path,
+    seed_dirs: Sequence[Path | str] | None,
+) -> list[Path]:
+    """Per-seed folders of an ensemble, explicit or discovered.
+
+    An explicit list wins (a finalized ensemble scatters its seeds
+    into the sibling ``single_seed/`` tree, where no glob of the
+    ensemble folder can reach them); otherwise fall back to the
+    staged layout's ``seed_NN/`` subfolders.  Either way a folder
+    only counts when it actually holds a ``checkpoint_final.pt``, so
+    an unrelated subdirectory never turns a single-seed run into an
+    apparent ensemble.
+    """
+    candidates: list[Path]
+    if seed_dirs is not None:
+        candidates = [Path(d) for d in seed_dirs]
+    else:
+        candidates = sorted(
+            d for d in directory.iterdir()
+            if d.is_dir() and _SEED_DIR_RE.match(d.name)
+        ) if directory.is_dir() else []
+    return [
+        d for d in candidates
+        if d.is_dir() and _resolve(d, d.name, _CHECKPOINT_BASENAME) is not None
+    ]
+
+
+def _verify_ensemble(
+    directory: Path,
+    run_name: str,
+    activity: Path,
+    graph,
+    seed_dirs: list[Path],
+) -> list[str]:
+    """Pre-flight an ensemble root plus every one of its seed folders.
+
+    Parameters
+    ----------
+    directory : pathlib.Path
+        The ensemble root — holds the ensemble activity + parameter
+        card + ``training_card.json`` + ``ensemble_summary/``.
+    run_name : str
+        Ensemble destination basename, for file-prefix resolution.
+    activity : pathlib.Path
+        The already-located ensemble activity TTL — kept for its
+        name in messages.
+    graph : rdflib.Graph
+        ``activity`` already parsed by :func:`_parse_activity`.
+    seed_dirs : list[pathlib.Path]
+        Per-seed run folders, each a complete single-seed run.
+
+    Returns
+    -------
+    list[str]
+        Discrepancies across all three checks, seed issues prefixed
+        with the seed folder name so a five-seed report stays
+        readable.
+    """
+    issues: list[str] = []
+
+    # 1. Each seed is a complete run — reuse the whole single-seed
+    # check, which includes that seed's own head-vs-snapshot guard.
+    for seed_dir in seed_dirs:
+        for issue in verify_staged_artefacts(seed_dir, seed_dir.name):
+            issues.append(f"[{seed_dir.name}] {issue}")
+
+    # 2. The ensemble activity's architecture block against the first
+    # seed's checkpoint.  An ensemble varies the RNG seed only, so one
+    # comparison covers the shared architecture; each seed's own card
+    # was already checked against its own checkpoint in step 1.
+    first_checkpoint = _resolve(
+        seed_dirs[0], seed_dirs[0].name, _CHECKPOINT_BASENAME,
+    )
+    if first_checkpoint is not None:
+        issues += _compare_architecture(
+            graph, activity.name, first_checkpoint,
+        )
+
+    # 3. Consensus vs. the seed heads it claims to summarise.
+    issues += _compare_consensus(directory, run_name, seed_dirs)
+
+    return issues
+
+
+def _compare_consensus(
+    directory: Path, run_name: str, seed_dirs: list[Path],
+) -> list[str]:
+    """Verify the ensemble card's consensus is the median of the seed heads.
+
+    The ensemble-level analogue of :func:`_compare_snapshot_params`.
+    A consensus written from final-epoch heads beside seed cards
+    rebuilt at ``best_clean`` is exactly the mis-alignment that
+    motivated the ensemble snapshot work; SHACL cannot see it because
+    both graphs are well formed in isolation.
+
+    Reads JSON only — no torch, no checkpoint loads — so it stays
+    cheap enough to run on every export.  Same fail-as-string
+    contract as the rest of the module; a missing or unreadable card
+    on either side means "nothing to compare" rather than a
+    discrepancy, because the pieces that *are* missing were already
+    reported by the seed loop.
+    """
+    import json
+
+    ensemble_json = _resolve(directory, run_name, "training_card.json")
+    if ensemble_json is None:
+        return []
+    try:
+        consensus = (
+            json.loads(ensemble_json.read_text(encoding="utf-8"))
+            .get("consensus_params") or {}
+        )
+    except Exception as exc:
+        return [f"Could not parse {ensemble_json.name}: {exc}"]
+    if not consensus:
+        return []
+
+    seed_heads: list[dict[str, float]] = []
+    for seed_dir in seed_dirs:
+        seed_json = _resolve(seed_dir, seed_dir.name, "training_card.json")
+        if seed_json is None:
+            continue
+        try:
+            head = (
+                json.loads(seed_json.read_text(encoding="utf-8"))
+                .get("jc_params") or {}
+            )
+        except Exception:
+            logger.debug(
+                "Unreadable seed card %s during consensus check.", seed_json,
+                exc_info=True,
+            )
+            continue
+        if head:
+            seed_heads.append({k: float(v) for k, v in head.items()})
+    if not seed_heads:
+        return []
+
+    from dynamat.models.calibration.pinn.ensemble import aggregate_params
+
+    try:
+        expected, _iqr, _idx = aggregate_params(seed_heads)
+    except ValueError:
+        return []
+
+    issues: list[str] = []
+    for name, expected_value in expected.items():
+        actual = consensus.get(name)
+        if actual is None:
+            continue
+        try:
+            actual_f = float(actual)
+        except (TypeError, ValueError):
+            continue
+        if abs(actual_f - expected_value) > _CONSENSUS_RTOL * max(
+            abs(expected_value), 1e-12,
+        ):
+            issues.append(
+                f"Ensemble consensus '{name}' is {actual_f:g} but the median "
+                f"of the {len(seed_heads)} seed heads is {expected_value:g}.  "
+                "The ensemble card and its member cards describe different "
+                "networks — rebuild the ensemble from one snapshot before "
+                "exporting."
+            )
     return issues
 
 
@@ -427,7 +724,7 @@ _PARAM_RTOL = 1e-3
 
 
 def _compare_snapshot_params(
-    directory: Path, run_name: str, activity: Path,
+    directory: Path, run_name: str, graph, activity_name: str,
 ) -> list[str]:
     """Verify the staged head values against the export-snapshot checkpoint.
 
@@ -444,19 +741,14 @@ def _compare_snapshot_params(
     """
     import json
 
-    from rdflib import Graph, URIRef
+    from rdflib import URIRef
 
-    try:
-        g = Graph()
-        g.parse(str(activity), format="turtle")
-        stage = None
-        for _s, _p, o in g.triples(
-            (None, URIRef(f"{DYN_NS}hasExportSnapshot"), None)
-        ):
-            stage = str(o)
-            break
-    except Exception as exc:
-        return [f"Could not read dyn:hasExportSnapshot from {activity.name}: {exc}"]
+    stage = None
+    for _s, _p, o in graph.triples(
+        (None, URIRef(f"{DYN_NS}hasExportSnapshot"), None)
+    ):
+        stage = str(o)
+        break
     stage = stage or "final"
 
     snapshot_path = _resolve(directory, run_name, f"checkpoint_{stage}.pt")

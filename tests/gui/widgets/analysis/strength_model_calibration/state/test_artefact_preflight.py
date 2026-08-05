@@ -1,6 +1,6 @@
 """Tests for ...strength_model_calibration.state._artefact_preflight.
 
-Two pre-export guards.
+Three pre-export guards.
 
 :func:`missing_tabulated_export` reads wizard state only: a pinned
 ``dyn:hasForwardCheckpoint`` with an empty ``state.forward_predictions``
@@ -38,8 +38,26 @@ Validates that:
 - A pinned ``dyn:hasForwardCheckpoint`` with empty predictions returns
   the tag; a pin with predictions, and no pin at all, return ``None``.
 
+:func:`verify_staged_artefacts` also dispatches an **ensemble** branch
+when the root carries no checkpoint but seed folders do.  Before it
+existed the root-checkpoint rule reported *"No checkpoint_final.pt"*
+against every ensemble ever attempted and blocked the export before
+SHACL — which is why both ``ensemble/`` trees on disk were empty.
+``TestEnsemble`` pins that branch: a consistent ensemble passes, each
+seed is checked as a complete single-seed run with its issues
+attributed by folder name, the ensemble card's ``consensus_params``
+must be the median of the seed heads, seeds that fell back to
+``final`` are checked against their own declared stage rather than
+flagged, and a folder without a checkpoint never masquerades as a
+seed.
+
+:func:`mixed_snapshot_seeds` is the third guard — confirm-only, pure
+wizard state: an ensemble whose seeds do not all describe the
+requested stage (``best_clean`` is a latch, so this is normal) must be
+reported rather than shipped silently.
+
 The staged-artefact classes need a real ``torch.save`` round trip and
-carry a skip marker; the wizard-state predicate is pure and runs
+carry a skip marker; the wizard-state predicates are pure and run
 regardless.
 """
 
@@ -403,3 +421,263 @@ class TestSnapshotParams:
         _write_checkpoint(tmp_path, jc_params=self._FINAL_PARAMS)
         self._write_json(tmp_path, noisy)
         assert preflight.verify_staged_artefacts(tmp_path, RUN_NAME) == []
+
+
+# ============================================================================
+# Ensemble layout
+# ============================================================================
+
+class TestEnsemble:
+    """The ensemble branch — the reason every ensemble export was blocked.
+
+    An ensemble's staged root holds only the ensemble cards and
+    ``ensemble_summary/``; every ``.pt`` lives in a per-seed folder.
+    The root-checkpoint rule therefore reported "No checkpoint_final.pt"
+    against every ensemble ever attempted, aborting before SHACL — which
+    is why both ``ensemble/`` trees on disk were empty.
+    """
+
+    pytestmark = _needs_torch
+
+    _HEADS = (
+        {"A": 580.0, "B": 1400.0, "n": 0.64, "C": 0.035, "m": 1.0},
+        {"A": 600.0, "B": 1500.0, "n": 0.70, "C": 0.036, "m": 1.0},
+        {"A": 590.0, "B": 1450.0, "n": 0.67, "C": 0.0355, "m": 1.0},
+    )
+
+    def _seed(self, root, name, head, *, stage="final"):
+        """Build one complete single-seed run folder inside ``root``."""
+        import json
+
+        seed_dir = root / name
+        seed_dir.mkdir(parents=True, exist_ok=True)
+        # Cards carry the seed folder's own name as prefix — exactly
+        # what _finalize_ensemble_export lays down.
+        lines = [
+            "        dyn:hasActivation dyn:Activation_Tanh",
+            '        dyn:hasBranchDims "16,16"^^xsd:string',
+            '        dyn:hasCouplingDims "none"^^xsd:string',
+            '        dyn:hasExportSnapshot "' + stage + '"^^xsd:string',
+        ]
+        (seed_dir / (name + "_calibration_activity.ttl")).write_text(
+            _TTL_TEMPLATE.format(run=name, lines=" ;\n".join(lines)),
+            encoding="utf-8",
+        )
+        payload = {
+            "epoch": 18150,
+            "branch_dims": (16, 16),
+            "coupling_dims": None,
+            "activation": "tanh",
+            "edot_ref": 2000.0,
+            "jc_params": head,
+        }
+        torch.save(payload, seed_dir / (name + "_checkpoint_final.pt"))
+        if stage != "final":
+            torch.save(
+                payload, seed_dir / (name + "_checkpoint_" + stage + ".pt"),
+            )
+        (seed_dir / (name + "_training_card.json")).write_text(
+            json.dumps({"jc_params": head}), encoding="utf-8",
+        )
+        return seed_dir
+
+    def _median_consensus(self, heads):
+        import statistics
+        return {
+            name: statistics.median([h[name] for h in heads])
+            for name in heads[0]
+        }
+
+    def _ensemble_root(self, tmp_path, heads, *, consensus=None, stage="final"):
+        """Build the ensemble root (cards only — seeds live elsewhere)."""
+        import json
+
+        ens = tmp_path / RUN_NAME
+        ens.mkdir(parents=True, exist_ok=True)
+        _write_card(
+            ens,
+            extra=('dyn:hasExportSnapshot "' + stage + '"^^xsd:string',),
+        )
+        if consensus is None:
+            consensus = self._median_consensus(heads)
+        (ens / (RUN_NAME + "_training_card.json")).write_text(
+            json.dumps({"consensus_params": consensus}), encoding="utf-8",
+        )
+        return ens
+
+    def _ensemble(self, tmp_path, *, consensus=None, stage="final"):
+        """Ensemble root + three sibling seed folders (finalized layout)."""
+        heads = list(self._HEADS)
+        seeds = [
+            self._seed(
+                tmp_path / "single_seed", "PINN_SS316_%03d" % (i + 1), head,
+                stage=stage,
+            )
+            for i, head in enumerate(heads)
+        ]
+        ens = self._ensemble_root(
+            tmp_path, heads, consensus=consensus, stage=stage,
+        )
+        return ens, seeds
+
+    def test_consistent_ensemble_passes(self, tmp_path):
+        """The regression this whole branch exists for: no longer blocked."""
+        ens, seeds = self._ensemble(tmp_path)
+        assert preflight.verify_staged_artefacts(
+            ens, RUN_NAME, seed_dirs=seeds,
+        ) == []
+
+    def test_without_seed_dirs_the_old_block_still_fires(self, tmp_path):
+        """A finalized ensemble's seeds are elsewhere — they must be passed.
+
+        Nothing under the ensemble folder matches ``seed_NN/``, so
+        discovery finds no members and the root-checkpoint message is
+        the honest answer.
+        """
+        ens, _seeds = self._ensemble(tmp_path)
+        issues = preflight.verify_staged_artefacts(ens, RUN_NAME)
+        assert any("checkpoint_final.pt" in i for i in issues)
+
+    def test_staged_layout_discovers_seed_subfolders(self, tmp_path):
+        """A fresh run's ``seed_NN/`` members need no explicit list."""
+        heads = list(self._HEADS)
+        ens = self._ensemble_root(tmp_path, heads)
+        for i, head in enumerate(heads):
+            self._seed(ens, "seed_%02d" % (i + 1), head)
+        assert preflight.verify_staged_artefacts(ens, RUN_NAME) == []
+
+    def test_drifted_consensus_is_reported(self, tmp_path):
+        """Consensus from a different set of heads than the seeds carry.
+
+        This is the ensemble-scale form of the 058/059 split: an
+        ensemble card summarising one derivation while its members
+        describe another.
+        """
+        ens, seeds = self._ensemble(
+            tmp_path,
+            consensus={"A": 999.0, "B": 1450.0, "n": 0.67,
+                       "C": 0.0355, "m": 1.0},
+        )
+        issues = preflight.verify_staged_artefacts(
+            ens, RUN_NAME, seed_dirs=seeds,
+        )
+        assert len(issues) == 1
+        assert "consensus 'A'" in issues[0]
+        assert "999" in issues[0] and "590" in issues[0]
+
+    def test_seed_issues_are_prefixed_with_the_seed_name(self, tmp_path):
+        """A per-seed discrepancy is attributed, not anonymised."""
+        ens, seeds = self._ensemble(tmp_path)
+        broken = seeds[1]
+        card = broken / (broken.name + "_calibration_activity.ttl")
+        card.write_text(
+            card.read_text(encoding="utf-8").replace('"none"', '"8,8"'),
+            encoding="utf-8",
+        )
+        issues = preflight.verify_staged_artefacts(
+            ens, RUN_NAME, seed_dirs=seeds,
+        )
+        assert any(
+            i.startswith("[" + broken.name + "]") and "hasCouplingDims" in i
+            for i in issues
+        )
+
+    def test_seed_head_drift_against_its_own_snapshot_is_caught(self, tmp_path):
+        """Each seed still gets the full single-seed head-vs-stage guard."""
+        import json
+
+        ens, seeds = self._ensemble(tmp_path)
+        drifted = seeds[0]
+        (drifted / (drifted.name + "_training_card.json")).write_text(
+            json.dumps({"jc_params": dict(self._HEADS[0], A=123.0)}),
+            encoding="utf-8",
+        )
+        issues = preflight.verify_staged_artefacts(
+            ens, RUN_NAME, seed_dirs=seeds,
+        )
+        assert any(
+            i.startswith("[" + drifted.name + "]")
+            and "Head parameter 'A'" in i
+            for i in issues
+        )
+
+    def test_mixed_stage_seeds_are_each_checked_against_their_own(
+        self, tmp_path,
+    ):
+        """A seed that fell back to ``final`` is not a discrepancy.
+
+        Its own card says ``final`` and its own checkpoint agrees; the
+        stage spread is surfaced to the user by
+        :func:`mixed_snapshot_seeds`, not blocked here.
+        """
+        heads = list(self._HEADS)
+        stages = ("best_clean", "final", "best_clean")
+        seeds = [
+            self._seed(
+                tmp_path / "single_seed", "PINN_SS316_%03d" % (i + 1), head,
+                stage=stages[i],
+            )
+            for i, head in enumerate(heads)
+        ]
+        ens = self._ensemble_root(tmp_path, heads, stage="best_clean")
+        assert preflight.verify_staged_artefacts(
+            ens, RUN_NAME, seed_dirs=seeds,
+        ) == []
+
+    def test_unrelated_subfolder_does_not_fake_an_ensemble(self, tmp_path):
+        """Only folders that actually hold a checkpoint count as seeds."""
+        run = tmp_path / RUN_NAME
+        run.mkdir()
+        _write_card(run)
+        (run / "seed_01").mkdir()          # empty — no checkpoint
+        issues = preflight.verify_staged_artefacts(run, RUN_NAME)
+        assert any("checkpoint_final.pt" in i for i in issues)
+
+
+# ============================================================================
+# Mixed snapshot stages (wizard-state predicate)
+# ============================================================================
+
+class TestMixedSnapshotSeeds:
+    """``best_clean`` is a latch, so an ensemble can span two stages."""
+
+    def _result(self, requested, stages):
+        from types import SimpleNamespace
+        return SimpleNamespace(
+            snapshot_stage=requested,
+            seed_results=[
+                SimpleNamespace(
+                    label="seed_%02d" % (i + 1),
+                    snapshot_stage=stage,
+                    output_dir="/tmp/seed_%02d" % (i + 1),
+                )
+                for i, stage in enumerate(stages)
+            ],
+        )
+
+    def test_uniform_stages_return_none(self):
+        result = self._result("best_clean", ["best_clean"] * 3)
+        assert preflight.mixed_snapshot_seeds(result) is None
+
+    def test_fallback_seeds_are_named(self):
+        result = self._result(
+            "best_clean", ["best_clean", "final", "best_clean"],
+        )
+        requested, labels = preflight.mixed_snapshot_seeds(result)
+        assert requested == "best_clean"
+        assert labels == ["seed_02"]
+
+    def test_single_seed_result_returns_none(self):
+        from types import SimpleNamespace
+        assert preflight.mixed_snapshot_seeds(SimpleNamespace()) is None
+
+    def test_result_without_a_requested_stage_returns_none(self):
+        """Runs reconstructed by an older loader carry no stage claim."""
+        from types import SimpleNamespace
+        result = SimpleNamespace(
+            seed_results=[SimpleNamespace(label="seed_01")],
+        )
+        assert preflight.mixed_snapshot_seeds(result) is None
+
+    def test_none_result_returns_none(self):
+        assert preflight.mixed_snapshot_seeds(None) is None
