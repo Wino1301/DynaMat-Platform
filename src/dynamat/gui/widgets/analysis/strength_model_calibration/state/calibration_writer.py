@@ -625,7 +625,14 @@ def _write_single_seed_artefacts(
         method_label=method_label,
         timestamp=timestamp,
     )
-    json_writer.write(json_data, output_dir / "training_card.json")
+    # Prefixed like its two TTL siblings above — NOT the bare
+    # "training_card.json" the ensemble/fit writers use.  Those flows
+    # rely on _prefix_top_level_files renaming at finalize, but the
+    # in-place re-export path skips finalize's rename: a bare write
+    # here left the loaded run's stale prefixed JSON in place, and the
+    # pre-flight (prefixed-first resolution) then read the OLD head
+    # and blocked the export it had just rebuilt.
+    json_writer.write(json_data, output_dir / f"{run_name}_training_card.json")
 
     logger.info("Single-seed TTL + JSON written to %s", output_dir)
 
@@ -1132,10 +1139,21 @@ def _build_analysis_files(
     # actually emitted without hardcoding the snapshot list.
     if output_dir.exists():
         for ckpt in sorted(output_dir.glob("*.pt")):
+            # A loaded run's checkpoints already carry the run prefix
+            # (in-place re-export); a fresh temp tree's are bare and
+            # get the prefix at finalize.  Normalise to the bare stem
+            # for the URI + label (so a re-export mints the SAME
+            # AnalysisFile URIs the original export did) and record
+            # the path under the name the file will actually have —
+            # prefixing an already-prefixed name doubled it and
+            # pointed the AnalysisFile at a nonexistent path.
+            bare_stem = (
+                ckpt.stem.removeprefix(prefix) if prefix else ckpt.stem
+            )
             files.append({
-                "uri":   f"{activity_id}_{NamespaceManager.uri_slug(ckpt.stem)}",
-                "label": f"Checkpoint: {ckpt.stem}",
-                "path":  f"{prefix}{ckpt.name}",
+                "uri":   f"{activity_id}_{NamespaceManager.uri_slug(bare_stem)}",
+                "label": f"Checkpoint: {bare_stem}",
+                "path":  f"{prefix}{bare_stem}.pt",
             })
 
     # ── 2. Sub-folder contents ────────────────────────────────────

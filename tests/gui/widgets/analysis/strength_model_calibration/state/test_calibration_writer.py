@@ -493,6 +493,24 @@ class TestBuildAnalysisFiles:
         # are stable across all runs in the material's tree.
         assert "logs/epoch_metrics.csv" in paths
 
+    def test_prefixed_checkpoints_are_not_double_prefixed(self, tmp_path):
+        """In-place re-export scans a loaded run folder whose .pt files
+        already carry the run prefix; prefixing again pointed the
+        AnalysisFile at a nonexistent path and minted URIs that
+        differed from the original export's."""
+        run = "PINN_SS316_001"
+        (tmp_path / f"{run}_checkpoint_final.pt").write_bytes(b"\x00")
+        result = cw._build_analysis_files(
+            "Activity_X", tmp_path, run_name=run,
+        )
+        by_path = {d["path"]: d for d in result}
+        assert f"{run}_checkpoint_final.pt" in by_path
+        assert f"{run}_{run}_checkpoint_final.pt" not in by_path
+        # URI + label use the bare stem, matching a fresh export's.
+        entry = by_path[f"{run}_checkpoint_final.pt"]
+        assert entry["uri"] == "Activity_X_checkpoint_final"
+        assert entry["label"] == "Checkpoint: checkpoint_final"
+
     def test_paths_are_relative(self, tmp_path):
         (tmp_path / "checkpoint_final.pt").write_bytes(b"\x00")
         (tmp_path / "logs").mkdir()
@@ -531,6 +549,60 @@ class TestBuildAnalysisFiles:
 # ============================================================================
 # _derive_dqv_metrics
 # ============================================================================
+
+class TestWriteSingleSeedJsonName:
+    """The staged JSON must carry the run prefix like its TTL siblings.
+
+    The bare "training_card.json" the ensemble/fit writers use relies
+    on _prefix_top_level_files renaming at finalize — but the in-place
+    re-export path (loaded-run snapshot rebuild) skips finalize's
+    rename, so a bare write left the loaded run's stale prefixed JSON
+    beside a fresh bare one; the pre-flight's prefixed-first
+    resolution then read the OLD head and blocked the export it had
+    just rebuilt (run 060 retrofit, 2026-08-05).
+    """
+
+    def test_json_written_under_the_run_prefix(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+        from dynamat.models.calibration.io import json_writer as jw_mod
+        from dynamat.models.calibration.io import ttl_writer as tw_mod
+
+        written = {}
+
+        class _FakeJsonWriter:
+            def write(self, data, path):
+                written["json_path"] = Path(path)
+                written["jc_params"] = data.get("jc_params")
+
+        class _FakeTTLWriter:
+            def __init__(self, om):
+                pass
+            def write_activity(self, data, path):
+                written["activity_path"] = Path(path)
+            def write_parameter_card(self, data, path):
+                written["card_path"] = Path(path)
+
+        monkeypatch.setattr(jw_mod, "TrainingCardWriter", _FakeJsonWriter)
+        monkeypatch.setattr(tw_mod, "CalibrationTTLWriter", _FakeTTLWriter)
+
+        state = CalibrationState()
+        state.output_dir = tmp_path
+        state.method_uri = f"{cw.DYN_NAMESPACE_URI}Method_PINN"
+        state.training_result = SimpleNamespace(
+            jc_params={"A": 599.1, "B": 1478.6, "n": 0.72, "C": 0.0355,
+                       "m": 1.0},
+        )
+        cw._write_single_seed_artefacts(
+            state, ontology_manager=None, run_name="JCPINN_SS316_060",
+        )
+        assert written["json_path"].name == "JCPINN_SS316_060_training_card.json"
+        assert written["jc_params"]["C"] == 0.0355
+        # TTL siblings keep the same prefix scheme.
+        assert written["activity_path"].name == (
+            "JCPINN_SS316_060_calibration_activity.ttl"
+        )
+        assert written["card_path"].name == "JCPINN_SS316_060_parameter_card.ttl"
+
 
 class TestDeriveDqvMetrics:
 
