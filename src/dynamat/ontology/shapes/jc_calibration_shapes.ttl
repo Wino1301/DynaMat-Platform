@@ -362,6 +362,20 @@ dyn:CalibrationConfigShape a sh:NodeShape ;
         sh:nodeKind sh:IRI ;
         sh:name "Specimen Batch Filter" ;
         sh:description "Batches the test discovery was restricted to (absent = every batch)" ;
+    ] ;
+
+    # ── Manually Excluded Tests (optional, repeatable) ──
+    # No sh:maxCount: the set of triples is the whole exclusion list.
+    # Absent means every gate-passing test was used.  sh:class is not
+    # asserted — the test individuals live in per-specimen TTL files the
+    # activity graph does not necessarily carry, so a class check would
+    # fail on shape validation of a standalone run folder.
+
+    sh:property [
+        sh:path dyn:hasExcludedTest ;
+        sh:nodeKind sh:IRI ;
+        sh:name "Excluded Test" ;
+        sh:description "Gate-passing tests the operator manually dropped from the training set (absent = none dropped)" ;
     ] .
 
 

@@ -82,9 +82,9 @@ Related Modules
 """
 
 import logging
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 
@@ -108,6 +108,13 @@ logger = logging.getLogger(__name__)
 # The shortest AM SS316 test (0028) retains 8,073 points under the gate,
 # so this only fires on data far outside the campaign's shape.
 _MIN_EQUILIBRIUM_GATED_POINTS = 500
+
+# Manifest ``exclusion_reason`` written for a test the operator dropped by
+# hand on the wizard's Dataset Exploration page.  Distinct from every
+# loader-generated reason (gate failure, missing CSV, load error) so the
+# training card records *who* excluded a test, not just that it was
+# excluded.  Paired with ``TestManifestEntry.excluded_by_user``.
+_MANUAL_EXCLUSION_REASON = "excluded by user"
 
 
 # ---------------------------------------------------------------------------
@@ -283,6 +290,14 @@ class TestManifestEntry:
     strain_rate_mean : float
         Mean absolute strain rate inside the loading window (0 if no
         window was retained).
+    excluded_by_user : bool
+        ``True`` when the operator dropped this test by hand via
+        :meth:`CalibrationDataset.with_exclusions` rather than it
+        failing a DQV gate or a CSV load.  Separates a judgement call
+        from an automatic rejection in the persisted manifest — the two
+        carry very different weight when a reader audits the run.  Only
+        ever set on entries the loader itself included, so a manually
+        excluded test is always one that passed every gate.
     """
 
     test_uri: str
@@ -294,6 +309,57 @@ class TestManifestEntry:
     dqv_metrics: Optional[Dict[str, float]] = None
     n_points: int = 0
     strain_rate_mean: float = 0.0
+    excluded_by_user: bool = False
+
+
+def _compute_normalisation_ranges(
+    tests: List["TestData"],
+) -> Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]:
+    """Derive the PINN input-normalisation ranges from *tests*.
+
+    Spans are taken over loading-window points only (``w_point > 0``) —
+    the same subset the trainer fits against — so the network never
+    normalises against data it is not shown.
+
+    Shared by :meth:`CalibrationExperimentLoader.load` and
+    :meth:`CalibrationDataset.with_exclusions` so a manually thinned
+    dataset is normalised exactly as a freshly loaded one with the same
+    test set would be.  Keeping one implementation is the point: a
+    second copy would drift and the drift would be invisible (it shows
+    up only as a subtly mis-scaled network input).
+
+    Parameters
+    ----------
+    tests : list of TestData
+        Included tests. May be empty.
+
+    Returns
+    -------
+    tuple
+        ``(strain_range, strain_rate_range, T_star_range)``.  With no
+        tests, the neutral defaults ``(0, 1)`` / ``(1, 1)`` / ``(0, 1)``
+        matching the :class:`CalibrationDataset` field defaults.
+
+    Notes
+    -----
+    The strain-rate lower bound uses the smallest *non-zero* magnitude:
+    the rate signal crosses zero inside the window, and a zero floor
+    would collapse a log-scaled rate normalisation.
+    """
+    if not tests:
+        return (0.0, 1.0), (1.0, 1.0), (0.0, 1.0)
+
+    all_strain = np.concatenate([t.strain[t.w_point > 0] for t in tests])
+    all_rate = np.concatenate([t.strain_rate[t.w_point > 0] for t in tests])
+    all_Tstar = np.concatenate([t.T_star[t.w_point > 0] for t in tests])
+
+    strain_range = (float(np.min(all_strain)), float(np.max(all_strain)))
+    strain_rate_range = (
+        float(np.min(np.abs(all_rate[all_rate != 0]))) if np.any(all_rate != 0) else 1.0,
+        float(np.max(np.abs(all_rate))),
+    )
+    T_star_range = (float(np.min(all_Tstar)), float(np.max(all_Tstar)))
+    return strain_range, strain_rate_range, T_star_range
 
 
 @dataclass
@@ -400,6 +466,94 @@ class CalibrationDataset:
         of living only in the loader's memory and the wizard table.
         """
         return [asdict(e) for e in self.manifest]
+
+    def with_exclusions(
+        self, test_uris: Optional[Iterable[str]]
+    ) -> "CalibrationDataset":
+        """Return a copy with *test_uris* dropped from the training set.
+
+        The manual counterpart to the loader's DQV gating: the wizard's
+        Dataset Exploration page lets the operator uncheck individual
+        tests, and this is where that judgement takes effect.  Excluded
+        tests leave :attr:`tests` entirely, so every downstream consumer
+        (trainer, fit, assessors, ensemble predictor) sees only the kept
+        set without needing to learn about exclusion at all.
+
+        Normalisation ranges are **recomputed** from the surviving
+        tests.  This is the reason exclusion cannot be a display-only
+        filter in the GUI: :attr:`strain_range` / :attr:`strain_rate_range`
+        / :attr:`T_star_range` scale the network's inputs, so leaving
+        them spanning a dropped test would normalise against data the
+        network never sees.
+
+        Parameters
+        ----------
+        test_uris : iterable of str or None
+            Test URIs to drop.  ``None`` or empty returns an unchanged
+            copy.  URIs that match no test are ignored — a stale
+            exclusion list (batch filter narrowed, gates tightened) must
+            not fail the load, it just has nothing left to act on.
+
+        Returns
+        -------
+        CalibrationDataset
+            A new dataset, or ``self`` unchanged when nothing is
+            dropped.  ``self`` is never mutated — including its manifest
+            entries — so a caller holding the pristine load result can
+            re-derive from it after every toggle instead of re-reading
+            CSVs.  :class:`TestData` objects are shared by reference:
+            they are read-only to consumers, and copying the arrays
+            would cost megabytes per toggle for no benefit.
+
+        Notes
+        -----
+        The manifest keeps its length and discovery order; only the
+        newly excluded entries are replaced (with copies, so ``self``
+        stays pristine).  GUI tables index rows against this order, so
+        preserving it is part of the contract.
+
+        Tests already excluded by the loader are unaffected — a DQV-gate
+        rejection is not something a manual list can undo, and the
+        wizard locks those rows out of the checkbox column accordingly.
+        """
+        drop = {u for u in (test_uris or ()) if u}
+        if not drop:
+            return self
+
+        kept = [t for t in self.tests if t.test_uri not in drop]
+        if len(kept) == len(self.tests):
+            # Nothing matched — a stale list, or one naming only tests
+            # the gates had already rejected.  Return self rather than a
+            # copy so "no exclusions" keeps the loader's own object.
+            return self
+
+        manifest = [
+            replace(
+                e,
+                included=False,
+                excluded_by_user=True,
+                exclusion_reason=_MANUAL_EXCLUSION_REASON,
+            )
+            if (e.included and e.test_uri in drop)
+            else e
+            for e in self.manifest
+        ]
+
+        strain_range, strain_rate_range, T_star_range = (
+            _compute_normalisation_ranges(kept)
+        )
+        logger.info(
+            "Manual exclusion: %d of %d tests dropped, %d remain",
+            len(self.tests) - len(kept), len(self.tests), len(kept),
+        )
+        return replace(
+            self,
+            tests=kept,
+            manifest=manifest,
+            strain_range=strain_range,
+            strain_rate_range=strain_rate_range,
+            T_star_range=T_star_range,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -808,26 +962,20 @@ class CalibrationExperimentLoader:
             f"Loaded {len(tests)}/{len(test_rows)} tests for {material_name}"
         )
 
-        # Compute normalization ranges across loading-window data only
+        # Compute normalization ranges across loading-window data only.
+        # Shared with CalibrationDataset.with_exclusions so a manually
+        # thinned dataset normalises identically to a fresh load of the
+        # same test set.
+        strain_range, strain_rate_range, T_star_range = (
+            _compute_normalisation_ranges(tests)
+        )
+
         if tests:
-            all_strain = np.concatenate([
-                t.strain[t.w_point > 0] for t in tests
-            ])
+            # Diagnostic only — surface a gross edot_ref/data mismatch
+            # in the wizard logs without gating or failing the load.
             all_rate = np.concatenate([
                 t.strain_rate[t.w_point > 0] for t in tests
             ])
-            all_Tstar = np.concatenate([
-                t.T_star[t.w_point > 0] for t in tests
-            ])
-            strain_range = (float(np.min(all_strain)), float(np.max(all_strain)))
-            strain_rate_range = (
-                float(np.min(np.abs(all_rate[all_rate != 0]))) if np.any(all_rate != 0) else 1.0,
-                float(np.max(np.abs(all_rate))),
-            )
-            T_star_range = (float(np.min(all_Tstar)), float(np.max(all_Tstar)))
-
-            # Diagnostic only — surface a gross edot_ref/data mismatch
-            # in the wizard logs without gating or failing the load.
             nonzero_rates = np.abs(all_rate[all_rate != 0])
             if nonzero_rates.size:
                 geo_mean_rate = float(np.exp(np.mean(np.log(nonzero_rates))))
@@ -835,10 +983,6 @@ class CalibrationExperimentLoader:
                     "edot_ref = %.6g /s vs geometric mean of in-pulse "
                     "strain rates = %.6g /s", edot_ref, geo_mean_rate,
                 )
-        else:
-            strain_range = (0.0, 1.0)
-            strain_rate_range = (1.0, 1.0)
-            T_star_range = (0.0, 1.0)
 
         return CalibrationDataset(
             material_uri=material_full,

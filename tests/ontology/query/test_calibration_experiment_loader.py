@@ -240,6 +240,7 @@ class TestTestManifestEntry:
         assert m.dqv_metrics is None
         assert m.n_points == 0
         assert m.strain_rate_mean == 0.0
+        assert m.excluded_by_user is False
 
 
 def _jc_bounds(**kw) -> ParameterBounds:
@@ -313,6 +314,169 @@ class TestCalibrationDataset:
         ds = self._make_minimal()
         assert ds.quality_measurement_criteria is None
         assert ds.quality_assessment_criteria is None
+
+
+# ============================================================================
+# CalibrationDataset.with_exclusions — manual test exclusion
+# ============================================================================
+
+class TestWithExclusions:
+    """Manual exclusion applied by the wizard's Include checkboxes.
+
+    The contract that matters downstream: excluded tests leave
+    ``tests`` entirely, the normalisation ranges follow the survivors
+    (they scale the network's inputs, so a range spanning a dropped
+    test would normalise against unseen data), and the source dataset
+    is never mutated — the GUI re-derives from it on every toggle, so
+    a mutation would make re-checking a test impossible.
+    """
+
+    def _test(self, uri: str, rate: float, strain_hi: float) -> SHPBTestData:
+        """One synthetic test whose window spans a known strain / rate."""
+        n = 10
+        w = np.ones(n)
+        return SHPBTestData(
+            test_uri=uri, specimen_uri=uri + "/spec",
+            test_id=uri.rsplit("/", 1)[-1], specimen_id="S",
+            time=np.linspace(0.0, 1.0, n),
+            stress=np.full(n, 100.0),
+            strain=np.linspace(0.0, strain_hi, n),
+            strain_rate=np.full(n, rate),
+            T_star=np.full(n, 0.1),
+            w_point=w,
+        )
+
+    def _entry(self, uri: str, included: bool = True) -> SHPBTestManifestEntry:
+        return SHPBTestManifestEntry(
+            test_uri=uri, specimen_uri=uri + "/spec",
+            test_id=uri.rsplit("/", 1)[-1], specimen_id="S",
+            included=included,
+        )
+
+    def _dataset(self) -> CalibrationDataset:
+        """Two included tests plus one the gate already rejected."""
+        tests = [
+            self._test("http://x/T1", rate=100.0, strain_hi=0.2),
+            self._test("http://x/T2", rate=2000.0, strain_hi=0.5),
+        ]
+        manifest = [
+            self._entry("http://x/T1"),
+            self._entry("http://x/T2"),
+            SHPBTestManifestEntry(
+                test_uri="http://x/T3", specimen_uri="http://x/T3/spec",
+                test_id="T3", specimen_id="S", included=False,
+                exclusion_reason="failed DQV gate",
+            ),
+        ]
+        return CalibrationDataset(
+            material_uri="dyn:A356", material_name="A356",
+            tests=tests, manifest=manifest,
+            density=2700.0, specific_heat=896.0,
+            melting_point=933.0, T_room=293.0,
+            jc_bounds=_jc_bounds(),
+            strain_range=(0.0, 0.5),
+            strain_rate_range=(100.0, 2000.0),
+            T_star_range=(0.1, 0.1),
+        )
+
+    def test_drops_the_named_test(self):
+        ds = self._dataset().with_exclusions(["http://x/T2"])
+        assert [t.test_uri for t in ds.tests] == ["http://x/T1"]
+
+    def test_manifest_entry_flagged_as_user_excluded(self):
+        ds = self._dataset().with_exclusions(["http://x/T2"])
+        entry = next(e for e in ds.manifest if e.test_uri == "http://x/T2")
+        assert entry.included is False
+        assert entry.excluded_by_user is True
+        assert entry.exclusion_reason == "excluded by user"
+
+    def test_gate_exclusion_reason_is_not_overwritten(self):
+        """A gate rejection keeps its own reason even if listed."""
+        ds = self._dataset().with_exclusions(["http://x/T3"])
+        entry = next(e for e in ds.manifest if e.test_uri == "http://x/T3")
+        assert entry.excluded_by_user is False
+        assert entry.exclusion_reason == "failed DQV gate"
+
+    def test_normalisation_ranges_follow_survivors(self):
+        """The dropped test's strain / rate span must leave the ranges."""
+        ds = self._dataset().with_exclusions(["http://x/T2"])
+        assert ds.strain_range == pytest.approx((0.0, 0.2))
+        assert ds.strain_rate_range == pytest.approx((100.0, 100.0))
+
+    def test_source_dataset_is_not_mutated(self):
+        src = self._dataset()
+        src.with_exclusions(["http://x/T2"])
+        assert len(src.tests) == 2
+        assert src.strain_range == (0.0, 0.5)
+        assert all(not e.excluded_by_user for e in src.manifest)
+
+    def test_manifest_order_and_length_preserved(self):
+        """GUI tables index rows against manifest order — it must hold."""
+        src = self._dataset()
+        ds = src.with_exclusions(["http://x/T1"])
+        assert [e.test_uri for e in ds.manifest] == [
+            e.test_uri for e in src.manifest
+        ]
+
+    def test_empty_and_none_are_no_ops(self):
+        src = self._dataset()
+        for arg in (None, [], ()):
+            ds = src.with_exclusions(arg)
+            assert len(ds.tests) == 2
+            assert ds.strain_range == src.strain_range
+
+    def test_unknown_uri_is_ignored(self):
+        """A stale exclusion list must not fail the load."""
+        ds = self._dataset().with_exclusions(["http://x/NOPE"])
+        assert len(ds.tests) == 2
+
+    def test_excluding_everything_yields_default_ranges(self):
+        ds = self._dataset().with_exclusions(["http://x/T1", "http://x/T2"])
+        assert ds.tests == []
+        assert ds.strain_range == (0.0, 1.0)
+        assert ds.strain_rate_range == (1.0, 1.0)
+        assert ds.T_star_range == (0.0, 1.0)
+
+    def test_carries_unrelated_fields_through(self):
+        src = self._dataset()
+        ds = src.with_exclusions(["http://x/T1"])
+        assert ds.material_uri == src.material_uri
+        assert ds.jc_bounds is src.jc_bounds
+        assert ds.model is src.model
+        assert ds.density == src.density
+
+    def test_manifest_records_carry_the_user_flag(self):
+        """The flag must reach training_card.json, not just the table."""
+        ds = self._dataset().with_exclusions(["http://x/T2"])
+        rec = next(r for r in ds.manifest_records() if r["test_id"] == "T2")
+        assert rec["excluded_by_user"] is True
+        assert rec["exclusion_reason"] == "excluded by user"
+
+    def test_matches_a_fresh_load_of_the_same_test_set(self):
+        """Exclusion must be indistinguishable from never loading the test.
+
+        The wizard applies exclusions post-load while the headless path
+        may simply discover fewer tests; if the two disagreed on the
+        normalisation ranges, the same nominal run would train two
+        different networks.
+        """
+        excluded = self._dataset().with_exclusions(["http://x/T2"])
+        fresh = CalibrationDataset(
+            material_uri="dyn:A356", material_name="A356",
+            tests=[self._test("http://x/T1", rate=100.0, strain_hi=0.2)],
+            manifest=[self._entry("http://x/T1")],
+            density=2700.0, specific_heat=896.0,
+            melting_point=933.0, T_room=293.0,
+            jc_bounds=_jc_bounds(),
+        )
+        from dynamat.ontology.query.calibration_experiment_loader import (
+            _compute_normalisation_ranges,
+        )
+        assert (
+            excluded.strain_range,
+            excluded.strain_rate_range,
+            excluded.T_star_range,
+        ) == _compute_normalisation_ranges(fresh.tests)
 
 
 # ============================================================================

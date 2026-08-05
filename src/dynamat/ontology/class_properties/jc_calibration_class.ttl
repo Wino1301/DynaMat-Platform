@@ -270,6 +270,28 @@ dyn:hasSpecimenBatchFilter rdf:type owl:ObjectProperty ;
     rdfs:label "Specimen Batch Filter"@en ;
     rdfs:comment "One specimen batch the calibration's test discovery was restricted to. Repeatable — the full set of triples is the filter, and no triple at all means every batch for the material was eligible. Mirrors the batch_uris argument CalibrationExperimentLoader.load() applies as FILTER(?batch IN (…)) over dyn:hasSpecimenBatchID, so a run's recorded filter re-runs to the same discovery result."@en .
 
+# ── Manually Excluded Tests (dataset selection) ──
+#
+# Tests the operator dropped by hand on Page 2 of the wizard after they
+# had already passed every DQV gate and the batch filter.  A judgement
+# call, not an automatic rejection: the gates record why a test was
+# unusable, this records that a human chose not to use a usable one.
+# Both are needed to reproduce a run — the gates alone re-discover a
+# superset.  Applied after discovery via
+# CalibrationDataset.with_exclusions(), so unlike the batch filter it
+# narrows the training set rather than the SPARQL query.
+#
+# GUI annotations are intentionally omitted so CustomizableFormBuilder
+# skips the property on the auto-built CalibrationConfig form — the set
+# is authored through the manifest table's Include checkboxes, same
+# precedent as dyn:hasSpecimenBatchFilter and dyn:hasForwardEvalPoints.
+
+dyn:hasExcludedTest rdf:type owl:ObjectProperty ;
+    rdfs:domain dyn:CalibrationConfig ;
+    rdfs:range dyn:MechanicalTest ;
+    rdfs:label "Excluded Test"@en ;
+    rdfs:comment "One test the operator manually excluded from the calibration's training set despite it passing every quality gate. Repeatable — the full set of triples is the exclusion list, and no triple at all means every discovered test that passed the gates was used. Written from the Include checkboxes on the wizard's Dataset Exploration page and replayed on Load/Fork/Continue, so a recorded run reproduces the same training set rather than a gate-only superset. Gate-excluded tests are never listed here; their reason lives in the run's training_card.json manifest."@en .
+
 # ── Forward Prediction Parameters ──
 #
 # Post-training synthetic-rate forward solve.  Page 9 of the
