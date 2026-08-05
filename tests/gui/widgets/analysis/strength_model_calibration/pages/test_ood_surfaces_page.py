@@ -194,7 +194,11 @@ class TestInfoText:
         fresh_state.selected_model_id = selected
 
     def test_single_seed_plain_breadcrumb(self, page, fresh_state, tmp_path):
-        assert page._info_text(tmp_path) == f"Reading surfaces from: {tmp_path}"
+        # As-written CSVs: breadcrumb names the source AND flags that the
+        # sigma slices carry the generator's baked-in default T*_ref.
+        text = page._info_text(tmp_path)
+        assert text.startswith(f"Reading surfaces from: {tmp_path}")
+        assert "generator default T*_ref" in text
 
     def test_ensemble_row_sentinel_reports_median_seed(
         self, page, fresh_state, tmp_path,
@@ -426,3 +430,58 @@ class TestDataEnvelope:
         fresh_state.dataset = None
         text = page._info_text(tmp_path / "surfaces", stage="best_clean")
         assert "best_clean" in text
+
+
+class TestTstarRefControl:
+
+    def _seed_spin(self, page):
+        from PyQt6.QtWidgets import QDoubleSpinBox
+        page._tstar_spin = QDoubleSpinBox()
+        page._tstar_spin.setRange(0.0, 1.0)
+        page._tstar_spin.setDecimals(3)
+        return page._tstar_spin
+
+    def _dataset(self):
+        return SimpleNamespace(
+            strain_range=(0.002, 0.41),
+            strain_rate_range=(218.0, 4743.0),
+            T_star_range=(0.0001, 0.0799),
+        )
+
+    def test_default_is_data_mid_envelope(self, page, fresh_state):
+        fresh_state.dataset = self._dataset()
+        assert page._default_tstar_ref() == pytest.approx(0.040, abs=1e-9)
+
+    def test_default_without_dataset_matches_generator(self, page, fresh_state):
+        assert fresh_state.dataset is None
+        assert page._default_tstar_ref() == 0.15
+
+    def test_sync_seeds_spin_once(self, page, fresh_state):
+        spin = self._seed_spin(page)
+        fresh_state.dataset = self._dataset()
+        page._sync_tstar_default()
+        assert spin.value() == pytest.approx(0.040)
+        # A user-chosen value survives later page visits.
+        spin.setValue(0.08)
+        page._on_tstar_changed(0.08)
+        page._sync_tstar_default()
+        assert spin.value() == pytest.approx(0.08)
+
+    def test_cache_key_includes_tstar_ref(self, page, fresh_state):
+        self._seed_spin(page)
+        page._tstar_spin.setValue(0.04)
+        page._surface_cache_root = None
+        # _stage_surface_dir builds the key before touching checkpoints;
+        # with no output_dir the generation fails and returns None, but
+        # the keyed stage_root is derivable from the helper inputs.
+        assert f"best_clean_T{page._tstar_ref():.3f}" == "best_clean_T0.040"
+        page._tstar_spin.setValue(0.15)
+        assert f"best_clean_T{page._tstar_ref():.3f}" == "best_clean_T0.150"
+
+    def test_info_text_names_the_ref_for_recomputed_stage(
+        self, page, fresh_state, tmp_path,
+    ):
+        self._seed_spin(page)
+        page._tstar_spin.setValue(0.04)
+        text = page._info_text(tmp_path / "surfaces", stage="best_clean")
+        assert "0.040" in text

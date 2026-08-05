@@ -31,13 +31,18 @@ row-selection path that would benefit from caching.
 
 Two context features keep the plots honest:
 
-- **Snapshot selector** (single-seed): the exported CSVs were
-  generated from the *final-epoch* network by the training worker;
-  a run's deliverable is often another stage (``best_clean``).  The
-  combo regenerates the four CSVs from any stage checkpoint into a
-  session-local temp cache so the tabs can show the network the
-  export actually ships.  Exempt from view mode (``viewModeExempt``)
-  so loaded runs can be browsed per-stage.
+- **Snapshot selector + T*_ref control** (single-seed): the exported
+  CSVs were generated from the *final-epoch* network by the training
+  worker, with σ slices at the generator's dataset-blind default
+  T*_ref of 0.15; a run's deliverable is often another stage
+  (``best_clean``) and the data's adiabatic T* tops out near 0.08.
+  The combo regenerates the four CSVs from any stage checkpoint into
+  a session-local temp cache — sliced at the user's T*_ref (default:
+  data mid-envelope) over the data's own (ε, rate) ranges — so the
+  tabs can show the network the export actually ships, at a
+  temperature it was actually trained at.  Cache is keyed per
+  (stage, T*_ref).  Both controls are exempt from view mode
+  (``viewModeExempt``) so loaded runs can be browsed per-stage.
 - **Data-envelope overlay**: the surface grids extend well beyond the
   training data (and the σ slices are drawn at the generator's
   reference T*, roughly double the adiabatic data's T* max), so
@@ -81,8 +86,8 @@ import numpy as np
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLabel, QSplitter, QTabWidget, QVBoxLayout,
-    QWidget,
+    QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QSplitter,
+    QTabWidget, QVBoxLayout, QWidget,
 )
 
 from ....base.base_wizard_page import BaseWizardPage
@@ -154,6 +159,16 @@ class OODSurfacesPage(BaseWizardPage):
         # mode so loaded runs can be browsed per-stage too.
         self._snapshot_combo: QComboBox | None = None
         self._surface_cache_root: Path | None = None
+        # Reference homologous temperature for the recomputed σ slices
+        # (σ vs ε, σ vs ε̇, dσ/dε).  The generator's own default is the
+        # dataset-blind 0.15 (midpoint of its (0, 0.3) fallback box) —
+        # roughly 2x the adiabatic data's T* max, where both models
+        # extrapolate and the tabs read as "no agreement".  The spin
+        # defaults to the data mid-envelope on first populate; it only
+        # drives the "Recompute from:" paths (the as-written CSVs have
+        # their T*_ref baked in at write time).
+        self._tstar_spin: QDoubleSpinBox | None = None
+        self._tstar_user_set: bool = False
 
     # ------------------------------------------------------------------
     # Layout
@@ -197,6 +212,28 @@ class OODSurfacesPage(BaseWizardPage):
         )
         combo_row.addWidget(self._snapshot_combo, stretch=1)
         lp.addLayout(combo_row)
+
+        # T*_ref control — see the __init__ comment.
+        tstar_row = QHBoxLayout()
+        tstar_row.addWidget(QLabel("T*_ref:"))
+        self._tstar_spin = QDoubleSpinBox()
+        self._tstar_spin.setProperty("viewModeExempt", True)
+        self._tstar_spin.setRange(0.0, 1.0)
+        self._tstar_spin.setSingleStep(0.005)
+        self._tstar_spin.setDecimals(3)
+        self._tstar_spin.setToolTip(
+            "Constant homologous temperature the σ-vs-ε, σ-vs-ε̇ and "
+            "dσ/dε tabs are sliced at (the residual heatmap stays at "
+            "T*=0).  Defaults to the training data's mid-envelope; the "
+            "adiabatic data tops out near its max, so values beyond "
+            "that compare pure extrapolations of both models.  Applies "
+            "to the 'Recompute from:' snapshot rows — the exported "
+            "CSVs were written with the generator default (0.15) and "
+            "cannot be re-sliced without recomputation."
+        )
+        self._tstar_spin.valueChanged.connect(self._on_tstar_changed)
+        tstar_row.addWidget(self._tstar_spin, stretch=1)
+        lp.addLayout(tstar_row)
 
         self._info_label = QLabel("Artefacts not located yet.")
         self._info_label.setStyleSheet(
@@ -282,6 +319,9 @@ class OODSurfacesPage(BaseWizardPage):
         if self._browser_group is not None:
             self._browser_group.setVisible(self.state.is_ensemble())
         self._populate_snapshot_combo()
+        self._sync_tstar_default()
+        if self._tstar_spin is not None:
+            self._tstar_spin.setEnabled(self._selected_stage() is not None)
         if self.state.is_ensemble() and self._browser is not None:
             # populate() triggers the default Ensemble (median) row
             # selection, which fires model_selected → _refresh.
@@ -329,7 +369,41 @@ class OODSurfacesPage(BaseWizardPage):
 
     def _on_snapshot_changed(self, _index: int = 0) -> None:
         """Regenerate (or reuse cached) surfaces for the picked stage."""
+        # T*_ref only drives the recompute paths — the as-written CSVs
+        # carry their reference baked in.
+        if self._tstar_spin is not None:
+            self._tstar_spin.setEnabled(self._selected_stage() is not None)
         self._refresh()
+
+    def _on_tstar_changed(self, _value: float = 0.0) -> None:
+        """Re-slice the recomputed surfaces at the new reference T*."""
+        self._tstar_user_set = True
+        if self._selected_stage() is not None:
+            self._refresh()
+
+    def _default_tstar_ref(self) -> float:
+        """Data mid-envelope T*, or the generator's 0.15 without a dataset."""
+        ranges = self._data_envelope()
+        if ranges is None:
+            return 0.15
+        _eps, _rate, (_ts_lo, ts_hi) = ranges
+        return round(ts_hi / 2.0, 3)
+
+    def _sync_tstar_default(self) -> None:
+        """Seed the T*_ref spin from the dataset once, without clobbering
+        a user-chosen value on later page visits."""
+        if self._tstar_spin is None or self._tstar_user_set:
+            return
+        self._tstar_spin.blockSignals(True)
+        self._tstar_spin.setValue(self._default_tstar_ref())
+        self._tstar_spin.blockSignals(False)
+        self._tstar_user_set = False
+
+    def _tstar_ref(self) -> float:
+        """Reference T* for the recomputed slices."""
+        if self._tstar_spin is None:
+            return self._default_tstar_ref()
+        return float(self._tstar_spin.value())
 
     def _selected_stage(self) -> str | None:
         """Stage tag behind the combo, or ``None`` for the exported CSVs."""
@@ -342,14 +416,15 @@ class OODSurfacesPage(BaseWizardPage):
 
         Surfaces land in a session-local temp tree (never inside the
         run folder — the export copies that tree wholesale, and a
-        preview cache must not ship).  One subdir per stage; the four
-        CSVs are regenerated only when absent.
+        preview cache must not ship).  One subdir per (stage, T*_ref);
+        the four CSVs are regenerated only when absent.
         """
         if self._surface_cache_root is None:
             self._surface_cache_root = Path(
                 tempfile.mkdtemp(prefix="dynamat_ood_surfaces_")
             )
-        stage_root = self._surface_cache_root / stage
+        tstar_ref = self._tstar_ref()
+        stage_root = self._surface_cache_root / f"{stage}_T{tstar_ref:.3f}"
         surf_dir = stage_root / "surfaces"
         if surf_dir.is_dir() and any(surf_dir.glob("*.csv")):
             return surf_dir
@@ -381,10 +456,26 @@ class OODSurfacesPage(BaseWizardPage):
                 ctx=_ctx_from_dataset(dataset) if dataset is not None else None,
             )
             stage_root.mkdir(parents=True, exist_ok=True)
-            SurfaceGenerator(
+            generator = SurfaceGenerator(
                 network, layer, stage_root, "cpu",
                 elastic_modulus=getattr(dataset, "elastic_modulus", None),
-            ).generate_all()
+            )
+            # Slice at the user's T*_ref, over the data envelope when
+            # one is loaded — the generator's own defaults (ε to 0.5,
+            # rates 500-5000, T* box (0, 0.3) → ref 0.15) are
+            # dataset-blind and put the σ tabs at a temperature ~2x
+            # beyond the adiabatic data.
+            ranges = self._data_envelope()
+            if ranges is not None:
+                (eps_lo, eps_hi), (rate_lo, rate_hi), (_ts_lo, ts_hi) = ranges
+                generator.generate_all(
+                    eps_range=(eps_lo, eps_hi),
+                    edot_range=(rate_lo, rate_hi),
+                    Tstar_range=(0.0, max(ts_hi, tstar_ref)),
+                    Tstar_ref=tstar_ref,
+                )
+            else:
+                generator.generate_all(Tstar_ref=tstar_ref)
         except Exception as e:
             logger.warning(
                 "Surface regeneration from '%s' failed: %s", stage, e,
@@ -458,8 +549,11 @@ class OODSurfacesPage(BaseWizardPage):
         model legitimately diverge) from in-envelope misfit.
         """
         source = (
-            f"Recomputed from checkpoint '{stage}' (session cache)"
-            if stage is not None else f"Reading surfaces from: {surf_dir}"
+            f"Recomputed from checkpoint '{stage}' at T*_ref "
+            f"{self._tstar_ref():.3f} over the data envelope (session cache)"
+            if stage is not None else
+            f"Reading surfaces from: {surf_dir} (as written — σ slices at "
+            "the generator default T*_ref)"
         )
         if self.state.is_ensemble():
             if self.state.is_ensemble_row_selected():
