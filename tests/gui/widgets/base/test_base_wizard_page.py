@@ -11,6 +11,12 @@ on the tractable surface:
   ``hide_progress``).
 - Message-box dispatch (``show_warning``, ``show_error``,
   ``confirm_action`` — all patched to no-ops in tests).
+- ``guarded_slot``: return value passes through untouched on
+  success; an ``Exception`` becomes a ``show_error`` dialog with the
+  traceback in ``details`` instead of the ``qFatal`` abort PyQt
+  raises for an unhandled slot exception; the cleanup hook runs
+  before the dialog, only on failure, and its own failure does not
+  mask the original; ``BaseException`` still propagates.
 - Form save / restore via the ``_state_form_field`` hook + stub
   form_builder.
 - Page-graph accumulation (``_record_page_graph``).
@@ -45,7 +51,9 @@ from PyQt6.QtWidgets import (
 )
 from rdflib import Graph
 
-from dynamat.gui.widgets.base.base_wizard_page import BaseWizardPage, DYN_NS
+from dynamat.gui.widgets.base.base_wizard_page import (
+    BaseWizardPage, DYN_NS, guarded_slot,
+)
 
 
 # ============================================================================
@@ -459,6 +467,106 @@ class TestInitializePage:
         # setup_ui NOT called again
         assert "setup_ui" not in p.calls
         assert p.calls == ["clear_display", "restore_params", "on_page_ready"]
+
+
+# ============================================================================
+# guarded_slot
+# ============================================================================
+
+class _GuardedPage(_DummyPage):
+    """Page whose slots fail on demand, to exercise the guard."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.errors: list[tuple] = []
+        self.cleanup_calls = 0
+        self.cleanup_raises = False
+
+    def show_error(self, title, message, details=None):
+        self.errors.append((title, message, details))
+
+    def _recover(self) -> None:
+        self.cleanup_calls += 1
+        if self.cleanup_raises:
+            raise RuntimeError("cleanup is broken too")
+
+    @guarded_slot("Slot Failed", cleanup="_recover")
+    def boom(self, exc=None):
+        if exc is not None:
+            raise exc
+        return "ok"
+
+    @guarded_slot()
+    def boom_no_cleanup(self):
+        raise ValueError("no cleanup configured")
+
+
+class TestGuardedSlot:
+
+    @pytest.fixture
+    def guarded(self, qtbot, state, ontology_manager):
+        p = _GuardedPage(state=state, ontology_manager=ontology_manager)
+        qtbot.addWidget(p)
+        return p
+
+    def test_passes_through_return_value_when_no_failure(self, guarded):
+        assert guarded.boom() == "ok"
+        assert guarded.errors == []
+        assert guarded.cleanup_calls == 0
+
+    def test_swallows_exception_and_reports_it(self, guarded):
+        assert guarded.boom(exc=KeyError("missing")) is None
+        assert len(guarded.errors) == 1
+        title, message, details = guarded.errors[0]
+        assert title == "Slot Failed"
+        assert "KeyError" in message
+        assert "missing" in details and "Traceback" in details
+
+    def test_the_original_crash_shape_is_contained(self, guarded):
+        """An UnboundLocalError — the ensemble-refactor bug — must not escape."""
+        def stale(rebound=False):
+            # Assigned on a branch that never runs — exactly the shape
+            # the refactor left behind: local to the function, never
+            # bound at the read.
+            if rebound:
+                network = object()
+            return network
+        try:
+            stale()
+        except UnboundLocalError as e:
+            caught = e
+        assert guarded.boom(exc=caught) is None
+        assert "UnboundLocalError" in guarded.errors[0][1]
+
+    def test_cleanup_runs_before_the_dialog(self, guarded):
+        order: list[str] = []
+        guarded._recover = lambda: order.append("cleanup")
+        guarded.show_error = lambda *a, **kw: order.append("dialog")
+        guarded.boom(exc=RuntimeError("x"))
+        assert order == ["cleanup", "dialog"]
+
+    def test_cleanup_not_called_on_success(self, guarded):
+        guarded.boom()
+        assert guarded.cleanup_calls == 0
+
+    def test_failing_cleanup_does_not_mask_the_original_error(self, guarded):
+        guarded.cleanup_raises = True
+        guarded.boom(exc=RuntimeError("original"))
+        assert guarded.cleanup_calls == 1
+        assert "original" in guarded.errors[0][1]
+
+    def test_works_without_a_cleanup_hook(self, guarded):
+        assert guarded.boom_no_cleanup() is None
+        assert guarded.errors[0][0] == "Unexpected Error"
+
+    def test_base_exception_propagates(self, guarded):
+        with pytest.raises(KeyboardInterrupt):
+            guarded.boom(exc=KeyboardInterrupt())
+        assert guarded.errors == []
+
+    def test_preserves_wrapped_metadata(self):
+        assert _GuardedPage.boom.__name__ == "boom"
+        assert _GuardedPage.boom.__wrapped__.__name__ == "boom"
 
 
 # ============================================================================

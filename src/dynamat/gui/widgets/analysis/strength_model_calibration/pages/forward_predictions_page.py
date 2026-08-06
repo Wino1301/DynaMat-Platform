@@ -85,7 +85,7 @@ from PyQt6.QtWidgets import (
     QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from ....base.base_wizard_page import BaseWizardPage
+from ....base.base_wizard_page import BaseWizardPage, guarded_slot
 from ....plotting import ColormapLegend, TraceSpec
 from ..constants import DYN_NS
 from ..widgets.model_browser_widget import ModelBrowserWidget
@@ -452,6 +452,7 @@ class ForwardPredictionsPage(BaseWizardPage):
     # Compute
     # ------------------------------------------------------------------
 
+    @guarded_slot("Forward Sweep Failed", cleanup="_reset_forward_ui")
     def _on_compute_predictions(self) -> None:
         """Detect rate range, dispatch a parallel solver worker, drive UI.
 
@@ -465,6 +466,12 @@ class ForwardPredictionsPage(BaseWizardPage):
         :class:`ForwardPredictionsWorker`, which integrates every rate
         as one fused ODE system and reports progress via Qt signals.
         The GUI thread is free for the duration of the sweep.
+
+        Guarded: an exception escaping a Qt slot is fatal to the
+        process, and this one is reachable with a completed training
+        run sitting unexported in wizard state.  A stale-name bug here
+        once took the whole wizard down on every click; a dialog the
+        user can dismiss keeps the run recoverable.
         """
         if not self.state.has_training_result():
             self.show_warning("No Results", "No training results in state yet.")
@@ -546,20 +553,27 @@ class ForwardPredictionsPage(BaseWizardPage):
         rate_hi = math.ceil(per_test_rates.max() / rate_step) * rate_step
         rates = list(range(rate_lo, rate_hi + rate_step, rate_step))
 
-        # Run the sweep on CPU regardless of where the network trained.
+        # Run the sweep on CPU regardless of where the networks trained.
         # The ODE right-hand side is a *single-point* query per step, and
         # at this network size the per-call CUDA launch overhead swamps
         # the arithmetic — measured 71 us/query on CPU against 217 us on
         # CUDA, and 4.0x on the full 8-rate sweep.  Training leaves the
-        # network on CUDA, so this moves a copy rather than the shared
-        # module: other pages (the aggregate σ-ε plot on Page 4) still
-        # expect the original where it is.  The network is a few tens of
-        # KB, so the copy is free.
-        network = copy.deepcopy(network).to("cpu")
+        # network on CUDA, so this moves copies rather than the shared
+        # modules: other pages (the aggregate σ-ε plot on Page 4) still
+        # expect the originals where they are.  Each network is a few
+        # tens of KB, so the copies are free even for an ensemble sweep.
+        # ``representative`` is re-pointed at its own copy by position,
+        # so the diagnostics interrogate the network the sweep actually
+        # ran rather than the still-on-CUDA original.
+        rep_index = next(
+            (i for i, net in enumerate(networks) if net is representative),
+            0,
+        )
+        networks = [copy.deepcopy(net).to("cpu").eval() for net in networks]
+        representative = networks[rep_index]
         device_str = "cpu"
 
         material = material_from_dataset(self.state.dataset)
-        network.eval()
 
         # Modal progress dialog driven by the worker's ``progress``
         # signal — no ``processEvents`` pump because the worker runs
@@ -629,21 +643,40 @@ class ForwardPredictionsPage(BaseWizardPage):
         dlg.setLabelText(f"Running forward solver … {pct}%")
         dlg.setValue(completed)
 
-    def _on_forward_error(self, traceback_str: str) -> None:
-        """Surface an unhandled worker exception, restore UI state."""
+    def _reset_forward_ui(self) -> None:
+        """Drop the in-flight sweep's handles and re-arm the button.
+
+        Shared by the worker's error path and by the ``guarded_slot``
+        cleanup hooks: a slot that dies mid-launch can leave a modal
+        progress dialog with nothing driving it and a disabled Compute
+        button, which locks the page for good.  Defensive against
+        widgets that were never built (a failure before ``_setup_ui``).
+        """
         self._forward_worker = None
         dlg = getattr(self, "_forward_progress_dialog", None)
         if dlg is not None:
             dlg.close()
         self._forward_progress_dialog = None
-        self._compute_btn.setEnabled(True)
+        if self._compute_btn is not None:
+            self._compute_btn.setEnabled(True)
+
+    def _on_forward_error(self, traceback_str: str) -> None:
+        """Surface an unhandled worker exception, restore UI state."""
+        self._reset_forward_ui()
         self.show_error(
             "Forward Solver Crashed",
             traceback_str[:2000],
         )
 
+    @guarded_slot("Forward Results Failed", cleanup="_reset_forward_ui")
     def _on_forward_finished(self, predictions: dict) -> None:
-        """Handle the worker's results — render plots + cache on state."""
+        """Handle the worker's results — render plots + cache on state.
+
+        Guarded for the same reason as the launch slot, and with more
+        at stake: the sweep has already been paid for by the time this
+        runs, so a plotting or diagnostics bug here would discard a
+        completed solve along with the process.
+        """
         dlg = getattr(self, "_forward_progress_dialog", None)
         cancelled = bool(dlg is not None and dlg.wasCanceled())
         if dlg is not None:

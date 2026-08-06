@@ -28,6 +28,16 @@ Validates that:
   resolver returns None → "No Network" warning.  Every early
   return surfaces a single warning and aborts without writing to
   ``state.forward_predictions``.
+- ``_on_compute_predictions`` launch path: the worker is handed
+  CPU ``eval()`` *copies* of every sweep network (the originals stay
+  on their device, in ``train()``, for the pages that still hold
+  them) and ``_forward_network`` follows the representative to its
+  copy.  Regression cover for the ensemble refactor's unbound
+  ``network``, which aborted the process on every click.
+- ``_on_compute_predictions`` failure path: an exception becomes a
+  "Forward Sweep Failed" dialog with a traceback, the Compute button
+  is re-armed and the progress dialog cleared, rather than PyQt
+  killing the wizard.
 - ``validatePage`` returns True unconditionally.
 - ``_clear_display`` clears every plot, resets every legend's range
   to (0, 0), restores the rate-range label placeholder, empties
@@ -40,6 +50,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 from PyQt6.QtWidgets import QLabel
 
@@ -184,6 +195,121 @@ class TestOnComputePredictionsEarlyReturns:
         titles = [w[0] for w in warnings]
         assert "No Network" in titles
         assert fresh_state.forward_predictions is None
+
+
+# ============================================================================
+# _on_compute_predictions — worker launch
+# ============================================================================
+
+class TestOnComputePredictionsLaunch:
+    """The path past the early returns, down to ``worker.start()``.
+
+    Regression cover for the ensemble refactor, which renamed the
+    resolver's result to ``networks`` but left the CPU-move block
+    reading a now-unbound ``network`` — every Compute click raised
+    ``UnboundLocalError`` out of the Qt slot and aborted the process.
+    The early-return tests above all stop short of that line, so
+    nothing caught it.
+    """
+
+    def test_launch_hands_worker_cpu_eval_copies(
+        self, page, fresh_state, monkeypatch,
+    ):
+        torch = pytest.importorskip("torch")
+        from dynamat.models.calibration.pinn.forward import checkpoint
+        from dynamat.gui.widgets.analysis.strength_model_calibration.workers \
+            import forward_predictions_worker as worker_mod
+
+        page.initializePage()  # builds the parameter spin boxes
+
+        # Two networks left in train() mode, as training leaves them.
+        net_a, net_b = torch.nn.Linear(2, 1), torch.nn.Linear(2, 1)
+        net_a.train()
+        net_b.train()
+        fresh_state.training_result = SimpleNamespace(network=net_a)
+        # net_b is the representative — the sweep must re-point it at
+        # net_b's *copy*, not hand the diagnostics the original.
+        monkeypatch.setattr(
+            page, "_resolve_sweep_networks", lambda: ([net_a, net_b], net_b),
+        )
+
+        fresh_state.dataset = SimpleNamespace(tests=[
+            SimpleNamespace(
+                strain_rate=np.array([900.0, 1100.0]),
+                w_point=np.array([1.0, 1.0]),
+            ),
+        ])
+        monkeypatch.setattr(
+            checkpoint, "material_from_dataset", lambda ds: SimpleNamespace(),
+        )
+
+        fake_worker_cls = MagicMock()
+        monkeypatch.setattr(
+            worker_mod, "ForwardPredictionsWorker", fake_worker_cls,
+        )
+
+        try:
+            page._on_compute_predictions()
+
+            fake_worker_cls.assert_called_once()
+            kwargs = fake_worker_cls.call_args.kwargs
+            handed = kwargs["network"]
+
+            assert len(handed) == 2
+            # Copies, not the shared modules other pages still hold.
+            assert handed[0] is not net_a and handed[1] is not net_b
+            for net in handed:
+                assert next(net.parameters()).device.type == "cpu"
+                assert not net.training, "sweep networks must be in eval()"
+            assert kwargs["device"] == "cpu"
+            # Diagnostics representative follows net_b by position.
+            assert page._forward_network is handed[1]
+            # Originals untouched.
+            assert net_a.training and net_b.training
+            fake_worker_cls.return_value.start.assert_called_once()
+        finally:
+            dlg = getattr(page, "_forward_progress_dialog", None)
+            if dlg is not None:
+                dlg.close()
+
+    def test_launch_failure_reports_instead_of_aborting(
+        self, page, fresh_state, monkeypatch,
+    ):
+        """``guarded_slot`` turns a fatal slot exception into a dialog.
+
+        PyQt routes an unhandled slot exception to ``qFatal``; the
+        wizard — and any unexported calibration run in its state —
+        dies with it.  The guard must contain the failure, re-arm the
+        Compute button, and leave no orphaned modal dialog behind.
+        """
+        page.initializePage()
+        page._compute_btn.setEnabled(False)  # as the launch path leaves it
+        page._forward_progress_dialog = MagicMock()  # orphaned modal
+
+        boom = RuntimeError("resolver exploded")
+        monkeypatch.setattr(
+            page, "_resolve_sweep_networks",
+            MagicMock(side_effect=boom),
+        )
+        fresh_state.training_result = SimpleNamespace(network=object())
+        fresh_state.dataset = SimpleNamespace(tests=[SimpleNamespace()])
+
+        errors: list = []
+        monkeypatch.setattr(
+            page, "show_error",
+            lambda title, msg, details=None: errors.append((title, msg, details)),
+        )
+
+        page._on_compute_predictions()  # must not raise
+
+        assert len(errors) == 1
+        assert errors[0][0] == "Forward Sweep Failed"
+        assert "resolver exploded" in errors[0][1]
+        assert "Traceback" in errors[0][2]
+        # Cleanup re-armed the page rather than leaving it wedged.
+        assert page._compute_btn.isEnabled()
+        assert page._forward_progress_dialog is None
+        assert page._forward_worker is None
 
 
 # ============================================================================

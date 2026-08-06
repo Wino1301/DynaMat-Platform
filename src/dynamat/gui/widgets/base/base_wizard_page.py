@@ -38,7 +38,9 @@ Related Modules
   successor primitive (REQUIRES/PROVIDES + SHACL gate)
 """
 
+import functools
 import logging
+import traceback
 from typing import TYPE_CHECKING, Any
 
 from PyQt6.QtCore import Qt, pyqtSignal
@@ -95,6 +97,75 @@ if TYPE_CHECKING:
     from ...parsers import InstanceWriter
 
 DYN_NS = "https://dynamat.utep.edu/ontology#"
+
+
+def guarded_slot(title: str = "Unexpected Error", *, cleanup: str | None = None):
+    """Keep an exception inside a Qt slot from aborting the process.
+
+    PyQt6 does not let a Python exception propagate back through the
+    C++ signal machinery: an unhandled one in a slot reaches
+    ``qFatal`` and the process dies with ``Aborted (core dumped)``.
+    On a wizard page that is a brutal failure mode — the user loses
+    an in-flight calibration run to what is often a one-line bug, with
+    only a terminal traceback to show for it.  This decorator converts
+    that into a dismissable error dialog with the traceback in its
+    details pane, so the wizard stays alive and the run stays
+    recoverable.
+
+    Reach for it on slots where a crash destroys expensive work
+    (launching or completing a long solve), not on every handler —
+    a slot that swallows programming errors silently is its own
+    hazard, and cheap handlers are better off failing loudly in
+    development.  The traceback is always logged at ``exception``
+    level regardless of what the dialog shows.
+
+    ``BaseException`` (``KeyboardInterrupt``, ``SystemExit``) passes
+    through untouched — those are shutdown, not page failure.
+
+    Parameters
+    ----------
+    title : str, optional
+        Dialog title for the failure.
+    cleanup : str or None, optional
+        Name of a zero-argument method on the page, called after the
+        exception is logged and *before* the dialog opens, to restore
+        UI state the half-run slot left inconsistent (re-enable a
+        button, close a modal progress dialog).  A failure inside the
+        cleanup itself is logged and then ignored — the original
+        exception is the one worth reporting.
+
+    Returns
+    -------
+    Callable
+        Decorator wrapping a page method.  The wrapped method returns
+        ``None`` when it fails, so do not use this on a slot whose
+        return value is load-bearing (``validatePage``).
+    """
+    def decorate(fn):
+        @functools.wraps(fn)
+        def wrapper(self, *args, **kwargs):
+            try:
+                return fn(self, *args, **kwargs)
+            except Exception as e:
+                self.logger.exception(
+                    "Unhandled exception in %s", fn.__qualname__,
+                )
+                if cleanup is not None:
+                    try:
+                        getattr(self, cleanup)()
+                    except Exception:
+                        self.logger.exception(
+                            "Cleanup hook %s failed while handling %s",
+                            cleanup, fn.__qualname__,
+                        )
+                self.show_error(
+                    title,
+                    f"{type(e).__name__}: {e}",
+                    details=traceback.format_exc(),
+                )
+                return None
+        return wrapper
+    return decorate
 
 
 class BaseWizardPage(QWizardPage):
