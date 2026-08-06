@@ -669,6 +669,10 @@ class CalibrationExperimentLoader:
         self.sparql = ontology_manager.sparql_executor
         self.ns = ontology_manager.namespace_manager
         self._loaded_specimen_dirs: set = set()  # track already-loaded dirs
+        # Folder-discovered bounds cards, keyed by card URI.  Populated by
+        # _resolve_folder_card so _extract_reference_strain_rate can read
+        # a folder card's edot_ref without the card being in the graph.
+        self._folder_cards: dict = {}
 
     # ------------------------------------------------------------------
     # Public API
@@ -843,7 +847,9 @@ class CalibrationExperimentLoader:
         # 4. Resolve the constitutive model (family → variant) and its
         # parameter bounds (Level 2 → Level 1 fallback).
         resolved_model = self._resolve_model(model, material_full)
-        jc_bounds = self._resolve_bounds(material_full, resolved_model)
+        jc_bounds = self._resolve_bounds(
+            material_full, resolved_model, material_name=material_name,
+        )
 
         # 4b. Reference strain rate: the bounds card's declared
         # convention always wins over the edot_ref argument — C bounds
@@ -1093,7 +1099,10 @@ class CalibrationExperimentLoader:
         """
         material_full = self._resolve_uri(dataset.material_uri)
         resolved_model = self._resolve_model(model, material_full)
-        bounds = self._resolve_bounds(material_full, resolved_model)
+        bounds = self._resolve_bounds(
+            material_full, resolved_model,
+            material_name=dataset.material_name,
+        )
 
         card_edot_ref = self._extract_reference_strain_rate(bounds.source_uri)
         if card_edot_ref is not None:
@@ -1870,10 +1879,20 @@ class CalibrationExperimentLoader:
         return self._resolve_bounds(material_uri, model)
 
     def _resolve_bounds(
-        self, material_uri: str, model: ConstitutiveModel
+        self, material_uri: str, model: ConstitutiveModel,
+        material_name: str | None = None,
     ) -> ParameterBounds:
         """
         Resolve a :class:`ParameterBounds` corridor by walking the bounds hierarchy.
+
+        **Level 3 (checked first, 2026-08): versioned folder card.**  The
+        newest live card discovered by
+        :func:`~.bounds_card_index.resolve_active_card` under
+        ``calibration/<slug>/bounds/`` wins outright — versioned cards
+        supersede the graph-resolved individuals for new runs.  When no
+        folder card exists the legacy walk below applies unchanged, so a
+        material that has never had a derivation behaves exactly as
+        before.
 
         Level 2 = target-material-specific card
         (``dyn:hasTargetMaterial <material>``).  Level 1 = class fallback —
@@ -1921,6 +1940,12 @@ class CalibrationExperimentLoader:
         class subject), ``mat_class`` (L1 object), and ``crystal`` (the
         resolved crystal-structure URI) where applicable.
         """
+        folder_bounds = self._resolve_folder_card(
+            material_uri, model, material_name,
+        )
+        if folder_bounds is not None:
+            return folder_bounds
+
         # Resolve the registry-supplied prefixed class name to a full URI so
         # it binds via initBindings like every other predicate, rather than
         # interpolating a model-controlled name into the query text.
@@ -2070,6 +2095,70 @@ class CalibrationExperimentLoader:
 
         return ParameterBounds(bounds=param_bounds, source_uri=bounds_uri)
 
+    def _resolve_folder_card(
+        self, material_uri: str, model: ConstitutiveModel,
+        material_name: str | None,
+    ) -> Optional[ParameterBounds]:
+        """Try the versioned folder cards; ``None`` falls back to the graph walk.
+
+        Discovery goes through
+        :func:`~.bounds_card_index.resolve_active_card` over
+        ``config.calibration_roots()``, probing the slug of the display
+        name and, when different, the URI local name — the writer slugs
+        the display name, but a hand-arranged tree may use the local
+        name.  A discovered card must corridor every one of
+        ``model.param_names``; a partial card is rejected with a WARNING
+        (falling back to the graph walk) rather than half-bounding the
+        optimisation.
+
+        Side effect: the accepted card's summary is cached in
+        ``self._folder_cards`` under its URI, which is how
+        :meth:`_extract_reference_strain_rate` serves a folder card's
+        ``edot_ref`` without the card existing in the session graph.
+        """
+        from dynamat.config import config
+        from .bounds_card_index import resolve_active_card
+        from .calibration_browse_queries import _material_slug
+
+        slugs = []
+        for candidate in (material_name,
+                          self.ns.extract_local_name(material_uri)):
+            slug = _material_slug(candidate)
+            if slug != "unknown" and slug not in slugs:
+                slugs.append(slug)
+
+        card = None
+        for slug in slugs:
+            card = resolve_active_card(
+                config.calibration_roots(), slug, material_uri, model.family,
+            )
+            if card is not None:
+                break
+        if card is None:
+            return None
+
+        corridor: dict = {}
+        for param, prop in model.bounds_props.items():
+            local = prop.split(":", 1)[-1]
+            rng = card.bounds.get(local)
+            if rng is None:
+                logger.warning(
+                    "Folder bounds card %s lacks %s (parameter %s) — "
+                    "falling back to graph-resolved bounds",
+                    card.card_uri, prop, param,
+                )
+                return None
+            corridor[param] = (float(rng[0]), float(rng[1]))
+
+        self._folder_cards[card.card_uri] = card
+        logger.info(
+            "Bounds resolved from versioned folder card %s (%s)",
+            card.card_uri, card.folder,
+        )
+        return ParameterBounds(
+            bounds=corridor, source_uri=card.card_uri, level=2,
+        )
+
     def _extract_reference_strain_rate(self, bounds_uri: str) -> Optional[float]:
         """Read ``dyn:hasReferenceStrainRate`` (/s) from a bounds card.
 
@@ -2099,6 +2188,11 @@ class CalibrationExperimentLoader:
         """
         if not bounds_uri:
             return None
+        # Folder-discovered cards are not in the session graph — serve
+        # their declared reference rate from the discovery cache.
+        folder_card = self._folder_cards.get(bounds_uri)
+        if folder_card is not None:
+            return folder_card.edot_ref
         bindings: dict = {}
         bounds_ref = bind_uri(bindings, bounds_uri)
 
