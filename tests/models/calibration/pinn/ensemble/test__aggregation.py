@@ -280,3 +280,143 @@ class TestGuards:
         assert all(type(v) is float for v in median.values())
         assert all(type(v) is float for v in iqr.values())
         assert type(idx) is int
+
+
+# ============================================================================
+# Stage-filtered aggregation subset
+# ============================================================================
+
+class TestSelectAggregationIndices:
+
+    def test_excludes_fallback_seeds_when_enough_latched(self):
+        from dynamat.models.calibration.pinn.ensemble._aggregation import (
+            select_aggregation_indices,
+        )
+        stages = ["best_clean", "final", "best_clean", "best_clean", "best_clean"]
+        agg, excl = select_aggregation_indices(stages, "best_clean")
+        assert agg == [0, 2, 3, 4]
+        assert excl == [1]
+
+    def test_falls_back_to_all_below_three_latched(self):
+        # 2 latched < the 3-seed statistical floor -> aggregate everyone
+        # (a median over 1-2 points is meaningless).
+        from dynamat.models.calibration.pinn.ensemble._aggregation import (
+            select_aggregation_indices,
+        )
+        stages = ["best_clean", "final", "final", "best_clean"]
+        agg, excl = select_aggregation_indices(stages, "best_clean")
+        assert agg == [0, 1, 2, 3]
+        assert excl == []
+
+    def test_uniform_fallback_aggregates_all(self):
+        # No seed latched: all describe 'final' -> mutually comparable,
+        # nothing to exclude.
+        from dynamat.models.calibration.pinn.ensemble._aggregation import (
+            select_aggregation_indices,
+        )
+        agg, excl = select_aggregation_indices(["final"] * 4, "best_clean")
+        assert agg == [0, 1, 2, 3]
+        assert excl == []
+
+
+# ============================================================================
+# Majority identifiability flags
+# ============================================================================
+
+class TestMajorityFlags:
+
+    def test_majority_wins(self):
+        from dynamat.models.calibration.pinn.ensemble._aggregation import (
+            majority_flags,
+        )
+        flags = majority_flags([
+            {"A": "identified", "C": "identified"},
+            {"A": "identified", "C": "unidentifiable"},
+            {"A": "unidentifiable", "C": "identified"},
+        ])
+        assert flags == {"A": "identified", "C": "identified"}
+
+    def test_tie_resolves_pessimistically(self):
+        # A 50/50 split must never upgrade a parameter.
+        from dynamat.models.calibration.pinn.ensemble._aggregation import (
+            majority_flags,
+        )
+        flags = majority_flags([
+            {"A": "identified"},
+            {"A": "unidentifiable"},
+        ])
+        assert flags == {"A": "unidentifiable"}
+
+    def test_none_and_empty_seeds_are_skipped(self):
+        from dynamat.models.calibration.pinn.ensemble._aggregation import (
+            majority_flags,
+        )
+        assert majority_flags([None, {}, {"m": "fixed"}]) == {"m": "fixed"}
+        assert majority_flags([]) == {}
+
+
+# ============================================================================
+# Consensus vector re-assessment (constitutive vs data, no NN)
+# ============================================================================
+
+class _FakeTest:
+    """Minimal TestData stand-in for assess_consensus."""
+
+    def __init__(self, params, n=64):
+        from dynamat.models.constitutive import JOHNSON_COOK
+        from dynamat.models.constitutive.base import ModelContext
+
+        self.test_id = "T1"
+        self.specimen_id = "S1"
+        self.strain = np.linspace(0.01, 0.3, n)
+        self.strain_rate = np.full(n, 2000.0)
+        self.T_star = np.zeros(n)
+        # Stress exactly ON the JC surface at ``params`` — a perfect
+        # vector must then assess to RMSE 0 / CCC 1.
+        self.stress = JOHNSON_COOK.stress_np(
+            params, self.strain, self.strain_rate, self.T_star,
+            ModelContext(edot_ref=2000.0),
+        )
+        self.assessment_mask = np.ones(n, dtype=bool)
+
+
+class _FakeDataset:
+    def __init__(self, params):
+        self.tests = [_FakeTest(params)]
+        self.edot_ref = 2000.0
+        self.model = None  # -> assess_consensus falls back to JOHNSON_COOK
+
+
+class TestAssessConsensus:
+
+    PARAMS = {"A": 600.0, "B": 1400.0, "n": 0.7, "C": 0.03, "m": 1.0}
+
+    def test_perfect_vector_scores_perfectly(self):
+        from dynamat.models.calibration.pinn.ensemble._aggregation import (
+            assess_consensus,
+        )
+        result = assess_consensus(self.PARAMS, _FakeDataset(self.PARAMS))
+        summary = result["summary"]
+        assert summary["n_tests"] == 1
+        assert summary["RMSE_median"] == pytest.approx(0.0, abs=1e-9)
+        assert summary["CCC_median"] == pytest.approx(1.0)
+
+    def test_wrong_vector_scores_worse(self):
+        # The metrics must describe the handed-in vector, not the data
+        # generator — an off-surface vector shows a real RMSE.
+        from dynamat.models.calibration.pinn.ensemble._aggregation import (
+            assess_consensus,
+        )
+        wrong = dict(self.PARAMS, A=700.0)
+        result = assess_consensus(wrong, _FakeDataset(self.PARAMS))
+        assert result["summary"]["RMSE_median"] > 50.0
+
+    def test_dqv_metrics_reshape_matches_summary(self):
+        from dynamat.models.calibration.pinn.ensemble._aggregation import (
+            CONSENSUS_DQV_METRIC_URIS,
+            assess_consensus,
+        )
+        result = assess_consensus(self.PARAMS, _FakeDataset(self.PARAMS))
+        by_uri = {m["metric_uri"]: m["value"] for m in result["dqv_metrics"]}
+        for key, uri in CONSENSUS_DQV_METRIC_URIS:
+            assert by_uri[uri] == result["summary"][key]

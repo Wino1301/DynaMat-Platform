@@ -26,10 +26,11 @@ import pytest
 
 from dynamat.models.calibration.pinn.assessment.snapshot import SNAPSHOT_STAGES
 from dynamat.models.calibration.pinn.ensemble._aggregation import (
-    ADEQUACY_RHO_R_THRESHOLD,
+    ADEQUACY_RATIO_THRESHOLD,
     adequacy_concordance,
     aggregate_params,
     param_spread,
+    seed_adequacy_ratio_median,
     seed_rho_r_median,
     surface_uncertainty_grid,
 )
@@ -359,9 +360,33 @@ class TestAggregationPrimitives:
         assert seed_rho_r_median(None) == 0.0
 
     def test_adequacy_concordance_counts_against_the_threshold(self):
-        below = {"per_test": [{"rho_r": ADEQUACY_RHO_R_THRESHOLD - 0.05}]}
-        above = {"per_test": [{"rho_r": ADEQUACY_RHO_R_THRESHOLD + 0.05}]}
+        """Concordance gates on adequacy_ratio, NOT rho_r.
+
+        Contract change 2026-08-05: rho_r is structurally ~1 at SHPB
+        sampling density (25k points/test — lag-1 autocorrelation of
+        smooth-curve residuals), so the old rho_r < 0.3 gate could
+        never fire.  The gate now counts seeds whose median per-test
+        ``adequacy_ratio`` (RMSE_r / RMSE) is below 1.0; rho_r stays
+        an ungated CSV diagnostic.
+        """
+        below = {"per_test": [{"adequacy_ratio": ADEQUACY_RATIO_THRESHOLD - 0.5}]}
+        above = {"per_test": [{"adequacy_ratio": ADEQUACY_RATIO_THRESHOLD + 0.5}]}
         assert adequacy_concordance([below, below, above]) == pytest.approx(2 / 3)
+
+    def test_adequacy_concordance_ignores_rho_r(self):
+        """A seed with catastrophic rho_r but a good adequacy_ratio is adequate."""
+        seed = {"per_test": [{"rho_r": 0.9999, "adequacy_ratio": 0.2}]}
+        assert adequacy_concordance([seed]) == 1.0
+
+    def test_seed_adequacy_ratio_median_ignores_missing_values(self):
+        assessment = {
+            "per_test": [{"adequacy_ratio": 0.4}, {"adequacy_ratio": None}, {}],
+        }
+        assert seed_adequacy_ratio_median(assessment) == pytest.approx(0.4)
+
+    def test_seed_adequacy_ratio_median_of_empty_is_adequate(self):
+        assert seed_adequacy_ratio_median({"per_test": []}) == 0.0
+        assert seed_adequacy_ratio_median(None) == 0.0
 
     def test_adequacy_concordance_of_nothing_is_zero(self):
         assert adequacy_concordance([]) == 0.0

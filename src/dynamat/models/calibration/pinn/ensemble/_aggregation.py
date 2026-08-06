@@ -25,29 +25,44 @@ the same helper with no registered list kept here.
 
 Ontology Terms
 --------------
-None.
+:func:`assess_consensus` re-shapes its summary into DQV metric
+references (as opaque prefixed strings, resolved by the writers):
+``dyn:RMSEMetric`` / ``dyn:NRMSEMetric`` / ``dyn:CCCMetric`` /
+``dyn:MeanBiasMetric`` / ``dyn:MaxAbsErrorMetric`` /
+``dyn:ResidualAutocorrDataMetric`` — the same six the SimplifiedFit
+card emits, because both describe a *constitutive parameter vector
+against experimental data* (unlike the per-seed cards, whose fit
+metrics describe the NN surface).
 
 Related Modules
 ---------------
 - :mod:`dynamat.models.calibration.pinn.ensemble.runner` —
   :class:`EnsembleRunner._aggregate` consumes
-  :func:`aggregate_params` after collecting per-seed
-  ``training_result.jc_params``.
+  :func:`aggregate_ensemble` after collecting per-seed
+  ``training_result.jc_params`` (+ assessments, networks, stages).
 - :mod:`dynamat.models.calibration.pinn.ensemble.predictor` —
-  :class:`EnsemblePredictor._extract_jc_params` consumes the same
-  helper after collecting per-seed ``jc.get_params()``.
+  :class:`EnsemblePredictor._extract_jc_params` consumes
+  :func:`aggregate_params` after collecting per-seed ``jc.get_params()``.
 - :mod:`dynamat.models.calibration.pinn.ensemble.snapshot` —
-  re-aggregates a stage-re-derived ensemble through the same four
-  primitives, so a rebuilt consensus and a freshly-trained one are
-  computed by identical code.
+  re-aggregates a stage-re-derived ensemble through the same
+  :func:`aggregate_ensemble`, so a rebuilt consensus and a
+  freshly-trained one are computed by identical code.
+- :mod:`dynamat.models.calibration.io._metrics` — the scalar metric
+  primitives :func:`assess_consensus` shares with the SimplifiedFit
+  diagnostics.
 
 Public API
 ----------
-- :data:`ADEQUACY_RHO_R_THRESHOLD`
+- :data:`ADEQUACY_RHO_R_THRESHOLD`, :data:`ADEQUACY_RATIO_THRESHOLD`
 - :func:`aggregate_params`
 - :func:`param_spread`
+- :func:`seed_rho_r_median`, :func:`seed_adequacy_ratio_median`
 - :func:`adequacy_concordance`
 - :func:`surface_uncertainty_grid`
+- :func:`select_aggregation_indices`
+- :func:`majority_flags`
+- :func:`assess_consensus`
+- :func:`aggregate_ensemble`
 """
 
 from __future__ import annotations
@@ -57,13 +72,25 @@ from typing import Any
 
 import numpy as np
 
-# Concordance threshold for "adequate" rho_r.  A seed's median
-# per-test |rho_r| below this value is treated as model-adequate
-# (residual lag-1 autocorrelation small enough that the constitutive
-# form captures the NN surface well).  0.3 is the conventional cutoff
-# used in the calibration audit notes.  Re-exported from
-# :mod:`.runner` for backwards compatibility with existing importers.
+# Historical rho_r cutoff, kept ONLY as an ungated diagnostic label in
+# ``adequacy_concordance.csv`` (and for existing importers).  At the
+# 25k-points-per-test sampling density the lag-1 autocorrelation of
+# residuals between two smooth curves is ~1 by construction, so this
+# threshold can never fire and carries no discriminating power — the
+# SS316 ensemble campaign (2026-08-05) measured rho_r ≥ 0.9995 on
+# every seed of every run.  The concordance gate now uses
+# :data:`ADEQUACY_RATIO_THRESHOLD` instead.
 ADEQUACY_RHO_R_THRESHOLD: float = 0.3
+
+# Concordance threshold for "adequate" model-form error.  A seed is
+# adequate when its median per-test ``adequacy_ratio`` — the
+# constitutive-form deviation from the NN surface relative to the
+# NN-vs-data error, ``RMSE_r / RMSE`` — is below 1.0, i.e. the
+# constitutive form loses less accuracy against the NN than the NN
+# already loses against the data.  Unlike the rho_r gate this ratio
+# is sampling-density-independent and actually varies across runs
+# (0.09–0.28 over the SS316 campaign).
+ADEQUACY_RATIO_THRESHOLD: float = 1.0
 
 #: Surface-uncertainty probe grid — 50 strain × 20 log-spaced rate
 #: points at ``T* = 0``.  Fixed so the metric is comparable across
@@ -171,10 +198,10 @@ def param_spread(per_seed: Sequence[dict[str, float]]) -> float:
 def seed_rho_r_median(assessment: dict[str, Any] | None) -> float:
     """Median per-test ``|rho_r|`` of one seed's assessment.
 
-    Returns ``0.0`` (i.e. adequate) when the assessment carries no
-    per-test rows or no ``rho_r`` values — a partial-data seed must
-    not suppress concordance, and the CSV writer needs the same
-    number the concordance count is derived from.
+    Ungated diagnostic only — see :data:`ADEQUACY_RHO_R_THRESHOLD`
+    for why rho_r no longer drives the concordance count.  Returns
+    ``0.0`` when the assessment carries no per-test rows or no
+    ``rho_r`` values.
     """
     per_test = (assessment or {}).get("per_test", []) or []
     values = [t["rho_r"] for t in per_test if t.get("rho_r") is not None]
@@ -183,10 +210,36 @@ def seed_rho_r_median(assessment: dict[str, Any] | None) -> float:
     return float(np.median(np.abs(values)))
 
 
+def seed_adequacy_ratio_median(assessment: dict[str, Any] | None) -> float:
+    """Median per-test ``adequacy_ratio`` of one seed's assessment.
+
+    Returns ``0.0`` (i.e. adequate) when the assessment carries no
+    per-test rows or no ``adequacy_ratio`` values — a partial-data
+    seed must not suppress concordance, and the CSV writer needs the
+    same number the concordance count is derived from.
+    """
+    per_test = (assessment or {}).get("per_test", []) or []
+    values = [
+        t["adequacy_ratio"] for t in per_test
+        if t.get("adequacy_ratio") is not None
+    ]
+    if not values:
+        return 0.0
+    return float(np.median(values))
+
+
 def adequacy_concordance(
     assessments: Sequence[dict[str, Any] | None],
 ) -> float:
-    """Fraction of seeds whose median per-test ``|rho_r|`` is adequate.
+    """Fraction of seeds whose median per-test ``adequacy_ratio`` is adequate.
+
+    A seed counts as adequate when
+    :func:`seed_adequacy_ratio_median` is below
+    :data:`ADEQUACY_RATIO_THRESHOLD` — the constitutive form deviates
+    from the NN surface by less than the NN already deviates from the
+    data.  (The gate was rho_r-based until 2026-08-05; see
+    :data:`ADEQUACY_RHO_R_THRESHOLD` for why that criterion is
+    structurally unattainable at SHPB sampling density.)
 
     Parameters
     ----------
@@ -197,14 +250,14 @@ def adequacy_concordance(
     -------
     float
         ``n_adequate / n_seeds`` against
-        :data:`ADEQUACY_RHO_R_THRESHOLD`; ``0.0`` for an empty
+        :data:`ADEQUACY_RATIO_THRESHOLD`; ``0.0`` for an empty
         sequence.
     """
     if not assessments:
         return 0.0
     n_adequate = sum(
         1 for a in assessments
-        if seed_rho_r_median(a) < ADEQUACY_RHO_R_THRESHOLD
+        if seed_adequacy_ratio_median(a) < ADEQUACY_RATIO_THRESHOLD
     )
     return n_adequate / len(assessments)
 
@@ -291,3 +344,320 @@ def surface_uncertainty_grid(
         for k in range(grid_size)
     ]
     return float(np.median(point_iqr)), grid_data
+
+
+# Minimum number of latched seeds for stage-filtered aggregation.
+# Below this the consensus falls back to every seed — a median over
+# 1-2 points is statistically meaningless (mirrors EnsembleRunner.run's
+# 3-seed floor for the ensemble as a whole).
+_MIN_AGGREGATED_SEEDS: int = 3
+
+# Flag severity for majority-vote tie-breaking: ties resolve to the
+# MOST pessimistic flag among the tied candidates.
+_FLAG_SEVERITY: dict[str, int] = {
+    "identified": 0,
+    "fixed": 1,
+    "prior_dominated": 2,
+    "unidentifiable": 3,
+    "unknown": 4,
+}
+
+#: Consensus-assessment summary key → DQV metric URI.  Same six the
+#: SimplifiedFit card emits — both describe a constitutive parameter
+#: vector evaluated against experimental data.
+CONSENSUS_DQV_METRIC_URIS: tuple[tuple[str, str], ...] = (
+    ("RMSE_median",          "dyn:RMSEMetric"),
+    ("NRMSE_median",         "dyn:NRMSEMetric"),
+    ("CCC_median",           "dyn:CCCMetric"),
+    ("mean_bias_median",     "dyn:MeanBiasMetric"),
+    ("max_abs_error_median", "dyn:MaxAbsErrorMetric"),
+    ("rho_e_median",         "dyn:ResidualAutocorrDataMetric"),
+)
+
+
+def select_aggregation_indices(
+    stages: Sequence[str],
+    requested_stage: str,
+) -> tuple[list[int], list[int]]:
+    """Split seed indices into (aggregated, excluded) by snapshot stage.
+
+    A seed whose requested stage never latched falls back to
+    ``final`` during re-derivation; its head is documented to drift
+    off the starved-delta consensus (see the runner module docstring),
+    so mixing it into the median/IQR inflates the spread with a
+    non-comparable point.  Seeds matching ``requested_stage`` are
+    aggregated; fallback seeds are excluded — *from the consensus
+    statistics only*.  Their per-seed artefacts are untouched and the
+    exclusion is recorded on the card / JSON.
+
+    Falls back to aggregating every seed when fewer than
+    :data:`_MIN_AGGREGATED_SEEDS` latched (including the none-latched
+    case, where all seeds describe the same fallback stage and are at
+    least mutually comparable).
+
+    Parameters
+    ----------
+    stages : Sequence[str]
+        Effective snapshot stage per seed, positionally aligned with
+        the ensemble's seed list.
+    requested_stage : str
+        The stage the ensemble asked every seed for.
+
+    Returns
+    -------
+    tuple[list[int], list[int]]
+        ``(aggregated, excluded)`` index lists into ``stages``.
+        ``excluded`` is empty whenever the fallback path engages.
+    """
+    matching = [i for i, s in enumerate(stages) if s == requested_stage]
+    if len(matching) < _MIN_AGGREGATED_SEEDS:
+        return list(range(len(stages))), []
+    excluded = [i for i in range(len(stages)) if i not in set(matching)]
+    return matching, excluded
+
+
+def majority_flags(
+    flag_dicts: Sequence[dict[str, str] | None],
+) -> dict[str, str]:
+    """Per-parameter majority vote over per-seed identifiability flags.
+
+    The correlation-based flag is a property of the model + data, so
+    seeds mostly agree; the vote absorbs the occasional seed that
+    lands in a differently-conditioned basin.  Ties resolve to the
+    most pessimistic tied flag (severity: identified < fixed <
+    prior_dominated < unidentifiable) so a 50/50 split never
+    upgrades a parameter.
+
+    Parameters
+    ----------
+    flag_dicts : Sequence[dict or None]
+        One ``identifiability_flags`` dict per aggregated seed.
+
+    Returns
+    -------
+    dict[str, str]
+        Parameter name → majority flag.  Empty when no seed carries
+        flags.
+    """
+    from collections import Counter
+
+    per_param: dict[str, list[str]] = {}
+    for flags in flag_dicts:
+        for name, flag in (flags or {}).items():
+            per_param.setdefault(name, []).append(flag)
+
+    result: dict[str, str] = {}
+    for name, votes in per_param.items():
+        counts = Counter(votes)
+        top = max(counts.values())
+        tied = [f for f, c in counts.items() if c == top]
+        result[name] = max(
+            tied, key=lambda f: _FLAG_SEVERITY.get(f, len(_FLAG_SEVERITY)),
+        )
+    return result
+
+
+def assess_consensus(
+    params: dict[str, float],
+    dataset: Any,
+    model: Any = None,
+    ctx: Any = None,
+) -> dict[str, Any]:
+    """Assess a consensus parameter vector against the experimental data.
+
+    The component-wise median mixes parameters from different seeds,
+    so it is *not* a jointly-fitted point — on a curved ridge it can
+    fit worse than any member.  This evaluates the constitutive model
+    directly (``model.stress_np``; no NN involved) so the ensemble
+    card carries honest fit metrics for the exact vector it reports.
+
+    Metric semantics match the SimplifiedFit card (constitutive
+    σ(θ) vs experimental stress over each test's assessment window),
+    NOT the per-seed cards (whose RMSE/CCC describe the NN surface).
+
+    Parameters
+    ----------
+    params : dict[str, float]
+        Consensus parameter values keyed by the model's parameter
+        names.
+    dataset : CalibrationDataset
+        Supplies ``tests`` (with ``assessment_mask``) and the
+        resolved ``model`` fallback.
+    model : ConstitutiveModel or None, default None
+        Resolved constitutive model; falls back to ``dataset.model``,
+        then Johnson-Cook.
+    ctx : ModelContext or None, default None
+        Evaluation context.  When ``None`` a minimal context carrying
+        ``dataset.edot_ref`` is built — sufficient for Johnson-Cook;
+        Zerilli-Armstrong callers must pass a ctx carrying
+        ``T_melt`` (the ZA backends raise otherwise).
+
+    Returns
+    -------
+    dict[str, Any]
+        ``{"per_test": [...], "summary": {...}, "dqv_metrics": [...]}``
+        — per-test rows with the six fit-quality metrics, their
+        median/IQR aggregate, and the DQV re-shape keyed by
+        :data:`CONSENSUS_DQV_METRIC_URIS`.
+    """
+    from dynamat.models.constitutive import JOHNSON_COOK
+    from dynamat.models.constitutive.base import ModelContext
+
+    from ...io._metrics import (
+        autocorrelation_lag1,
+        concordance_correlation,
+        max_abs_error,
+        mean_bias,
+        nrmse,
+        rmse,
+    )
+
+    model = model or getattr(dataset, "model", None) or JOHNSON_COOK
+    if ctx is None:
+        ctx = ModelContext(edot_ref=float(getattr(dataset, "edot_ref", 1.0)))
+
+    per_test: list[dict[str, Any]] = []
+    for test in dataset.tests:
+        sigma_model = model.stress_np(
+            params, test.strain, test.strain_rate, test.T_star, ctx,
+        )
+        mask = test.assessment_mask
+        obs = test.stress[mask]
+        pred = sigma_model[mask]
+        e = pred - obs
+        per_test.append({
+            "test_id": test.test_id,
+            "specimen_id": test.specimen_id,
+            "n_points": int(np.sum(mask)),
+            "strain_rate_mean": float(np.mean(np.abs(test.strain_rate[mask]))),
+            "RMSE": rmse(pred, obs),
+            "NRMSE": nrmse(pred, obs),
+            "CCC": concordance_correlation(pred, obs),
+            "mean_bias": mean_bias(pred, obs),
+            "max_abs_error": max_abs_error(pred, obs),
+            "rho_e": autocorrelation_lag1(e),
+        })
+
+    numeric_keys = (
+        "RMSE", "NRMSE", "CCC", "mean_bias", "max_abs_error", "rho_e",
+    )
+    summary: dict[str, Any] = {"n_tests": len(per_test)}
+    for key in numeric_keys:
+        values = np.array([t[key] for t in per_test], dtype=float)
+        if values.size:
+            summary[f"{key}_median"] = float(np.median(values))
+            summary[f"{key}_iqr"] = float(
+                np.percentile(values, 75) - np.percentile(values, 25)
+            )
+        else:
+            summary[f"{key}_median"] = None
+            summary[f"{key}_iqr"] = None
+
+    dqv_metrics = [
+        {"metric_uri": uri, "value": summary[key]}
+        for key, uri in CONSENSUS_DQV_METRIC_URIS
+        if summary.get(key) is not None
+    ]
+    return {
+        "per_test": per_test,
+        "summary": summary,
+        "dqv_metrics": dqv_metrics,
+    }
+
+
+def aggregate_ensemble(
+    *,
+    per_seed_params: Sequence[dict[str, float]],
+    per_seed_assessments: Sequence[dict[str, Any] | None],
+    per_seed_networks: Sequence[Any],
+    per_seed_flag_dicts: Sequence[dict[str, str] | None],
+    per_seed_flag_m: Sequence[str | None],
+    per_seed_stages: Sequence[str],
+    requested_stage: str,
+    dataset: Any,
+    device: str = "cpu",
+    model: Any = None,
+    ctx: Any = None,
+) -> dict[str, Any]:
+    """Compute every ensemble-level consensus quantity in one pass.
+
+    Single audit point shared by the fresh-run path
+    (:meth:`EnsembleRunner._aggregate`) and the snapshot rebuild
+    (:func:`..snapshot.aggregate_snapshot_consensus`) — the two must
+    produce identical numbers from identical inputs or a rebuilt card
+    diverges from the freshly-trained one.
+
+    Applies :func:`select_aggregation_indices` first: every statistic
+    (median, IQR, spread, concordance, surface grid, flags) is
+    computed over the stage-matched seed subset; excluded fallback
+    seeds are reported, not silently dropped.
+
+    Parameters
+    ----------
+    per_seed_params, per_seed_assessments, per_seed_networks,
+    per_seed_flag_dicts, per_seed_flag_m, per_seed_stages : Sequence
+        Positionally-aligned per-seed inputs (one entry per seed, in
+        ensemble order).
+    requested_stage : str
+        The snapshot stage the ensemble asked for.
+    dataset : CalibrationDataset
+        Shared dataset (drives the surface grid envelope and the
+        consensus re-assessment).
+    device, model, ctx
+        Forwarded to :func:`surface_uncertainty_grid` /
+        :func:`assess_consensus`.
+
+    Returns
+    -------
+    dict[str, Any]
+        Keys: ``consensus_params``, ``param_iqr``,
+        ``median_seed_index`` (an index into the FULL seed list, not
+        the subset), ``param_spread``, ``adequacy_concordance``,
+        ``surface_uncertainty``, ``surface_grid_data``,
+        ``aggregated_indices``, ``excluded_indices``,
+        ``consensus_assessment``, ``consensus_flags``,
+        ``consensus_flag_m``.
+    """
+    agg_idx, excl_idx = select_aggregation_indices(
+        per_seed_stages, requested_stage,
+    )
+
+    sub_params = [per_seed_params[i] for i in agg_idx]
+    consensus_params, param_iqr, sub_median_idx = aggregate_params(sub_params)
+    median_seed_index = agg_idx[sub_median_idx]
+
+    spread = param_spread(sub_params)
+    concordance = adequacy_concordance(
+        [per_seed_assessments[i] for i in agg_idx]
+    )
+    surface_uncertainty, surface_grid_data = surface_uncertainty_grid(
+        [per_seed_networks[i] for i in agg_idx], dataset, device=device,
+    )
+
+    consensus_flags = majority_flags(
+        [per_seed_flag_dicts[i] for i in agg_idx]
+    )
+    flag_m_votes = [
+        {"m": per_seed_flag_m[i]} for i in agg_idx
+        if per_seed_flag_m[i]
+    ]
+    consensus_flag_m = majority_flags(flag_m_votes).get("m", "unknown")
+
+    consensus_assessment = assess_consensus(
+        consensus_params, dataset, model=model, ctx=ctx,
+    )
+
+    return {
+        "consensus_params": consensus_params,
+        "param_iqr": param_iqr,
+        "median_seed_index": median_seed_index,
+        "param_spread": spread,
+        "adequacy_concordance": concordance,
+        "surface_uncertainty": surface_uncertainty,
+        "surface_grid_data": surface_grid_data,
+        "aggregated_indices": agg_idx,
+        "excluded_indices": excl_idx,
+        "consensus_assessment": consensus_assessment,
+        "consensus_flags": consensus_flags,
+        "consensus_flag_m": consensus_flag_m,
+    }
