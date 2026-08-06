@@ -163,6 +163,45 @@ _CLEAN_MIN_SPREAD = 0.02
 _CLEAN_SPREAD_STRAIN = 0.10
 
 
+def _sustained_rate_box(tests) -> tuple[float, float]:
+    """Campaign rate envelope ``(lo, hi)`` in /s over in-window points.
+
+    The lower edge is the smallest per-test *sustained* rate — the median
+    in-window ``|strain_rate|`` — not the pooled minimum.  Every test ramps
+    through near-zero rate on its way into the loading window, so a pooled
+    minimum collapses to the numerical floor and describes a regime no test
+    ever held.  The median is robust to that ramp-through tail, so the edge
+    tracks the slowest condition the campaign actually sustained and a
+    quasi-static test lowers it naturally.
+
+    Shared by :meth:`PINNTrainer._set_normalization` (the network's f_rate
+    input axis) and :meth:`PINNTrainer._prepare_data` (the off-trajectory
+    collocation box) so the branch is scaled over exactly the span the
+    physics loss supervises — see the class Notes on gauge fixing.
+
+    Parameters
+    ----------
+    tests : sequence of TestData
+        Campaign tests; each must carry ``strain_rate`` and the binary
+        ``w_point`` loading-window mask.
+
+    Returns
+    -------
+    tuple[float, float]
+        ``(lo, hi)``, with ``lo`` floored at ``_OFF_RATE_NUMERICAL_FLOOR``
+        and ``hi`` forced strictly above it.
+    """
+    sustained = np.array([
+        float(np.median(np.abs(t.strain_rate[t.w_point > 0])))
+        for t in tests
+    ])
+    pooled_hi = max(
+        float(np.abs(t.strain_rate[t.w_point > 0]).max()) for t in tests
+    )
+    lo = max(float(sustained.min()), _OFF_RATE_NUMERICAL_FLOOR)
+    return lo, max(pooled_hi, lo * (1.0 + 1e-8))
+
+
 def _window_means(window, keys) -> dict[str, float]:
     """Mean of each key in ``keys`` over the history rows in ``window``.
 
@@ -979,24 +1018,17 @@ class PINNTrainer:
         # bounding box but NOT along test trajectories.
         # Bounding box computed once; (re)sampling happens via _sample_off_trajectory.
         all_eps = np.concatenate([t.strain[t.w_point > 0] for t in self.dataset.tests])
-        all_edot = np.concatenate([t.strain_rate[t.w_point > 0] for t in self.dataset.tests])
         all_Ts = np.concatenate([t.T_star[t.w_point > 0] for t in self.dataset.tests])
 
         self._off_eps_range = (float(all_eps.min()), float(all_eps.max()))
 
-        # Rate-box lower edge: the campaign's sustained-rate envelope.
-        # Per test, the sustained rate is the median in-window |rate| —
-        # robust to the ramp-through tail at window start, whose
-        # instantaneous rates pass through near-zero.  The old pooled
-        # minimum was dominated by those ramp rates and a 1 /s floor
-        # became the de facto edge, putting most of the log-uniform
-        # budget below any sustained test condition.
-        sustained = np.array([
-            float(np.median(np.abs(t.strain_rate[t.w_point > 0])))
-            for t in self.dataset.tests
-        ])
-        rate_lo = max(float(sustained.min()), _OFF_RATE_NUMERICAL_FLOOR)
-        rate_hi = max(float(np.abs(all_edot).max()), rate_lo * (1.0 + 1e-8))
+        # Same envelope the network's f_rate axis is scaled over — see
+        # _sustained_rate_box for why the lower edge is the per-test
+        # window median rather than the pooled minimum.  Sharing the
+        # helper keeps the collocation box and the normalisation box
+        # from drifting apart; when they disagree the branch resolves a
+        # span nothing supervises.
+        rate_lo, rate_hi = _sustained_rate_box(self.dataset.tests)
         self._off_log_edot_range = (
             float(np.log(rate_lo)),
             float(np.log(rate_hi)),
@@ -1004,9 +1036,8 @@ class PINNTrainer:
         logger.info(
             "Off-trajectory rate box: [%.4g, %.4g] /s — lower edge from "
             "the sustained-rate envelope (per-test window medians, "
-            "%d tests, range [%.4g, %.4g] /s)",
-            rate_lo, rate_hi, len(sustained),
-            float(sustained.min()), float(sustained.max()),
+            "%d tests)",
+            rate_lo, rate_hi, len(self.dataset.tests),
         )
         self._off_Tstar_range = (float(all_Ts.min()), float(all_Ts.max()))
 
@@ -1167,15 +1198,51 @@ class PINNTrainer:
             )
 
     def _set_normalization(self):
-        """Compute global bounding box from data and set NN normalization."""
-        all_eps = np.concatenate([t.strain for t in self.dataset.tests])
-        all_edot = np.concatenate([t.strain_rate for t in self.dataset.tests])
-        all_Ts = np.concatenate([t.T_star for t in self.dataset.tests])
+        """Scale the network's input axes over the supervised data box.
+
+        The box is taken over **in-window points only** (``w_point > 0``),
+        with the rate axis using the sustained-rate envelope from
+        :func:`_sustained_rate_box` — the same span
+        :meth:`_prepare_data` gives the off-trajectory collocation
+        sampler.  Each branch therefore spends its whole ``[0, 1]``
+        input axis on the region some loss term actually supervises.
+
+        Taking the box over the raw traces instead — the pre-2026-08
+        behaviour — pulled the rate minimum down to the ramp-through-zero
+        of the slowest test, which
+        :func:`~..network._compute_norm_buffers` then clamps to 1 /s.
+        On the SS316 campaign that parked all 22-24 tests in the top
+        19-25% of the ``f_rate`` input axis: the branch resolved the
+        supervised decade at a quarter of its available resolution and
+        ran free over the remaining 75%+, which is where the run-002
+        surface went non-monotonic (383-795 /s) and where the anchor
+        divisor collapsed 220x against run 001.  The strain and T* axes
+        moved for the same reason — an out-of-window point is not a
+        condition the network is asked to reproduce.
+
+        Notes
+        -----
+        Only called from :meth:`__init__`.  A network restored by
+        :func:`~..forward.checkpoint.load_constitutive_model` recovers
+        its box from the checkpoint buffers, so runs trained under the
+        old box keep it and stay reproducible.
+        """
+        tests = self.dataset.tests
+        all_eps = np.concatenate([t.strain[t.w_point > 0] for t in tests])
+        all_Ts = np.concatenate([t.T_star[t.w_point > 0] for t in tests])
+        rate_lo, rate_hi = _sustained_rate_box(tests)
 
         self.network.set_normalization(
             eps_range=(float(all_eps.min()), float(all_eps.max())),
-            edot_range=(float(all_edot.min()), float(all_edot.max())),
+            edot_range=(rate_lo, rate_hi),
             Tstar_range=(float(all_Ts.min()), float(all_Ts.max())),
+        )
+        logger.info(
+            "NN normalisation box: eps [%.4g, %.4g], rate [%.4g, %.4g] /s, "
+            "T* [%.4g, %.4g] — in-window points only, rate edge from the "
+            "sustained-rate envelope",
+            float(all_eps.min()), float(all_eps.max()), rate_lo, rate_hi,
+            float(all_Ts.min()), float(all_Ts.max()),
         )
 
     def _apply_train_cap(self, sigma: torch.Tensor, eps: torch.Tensor) -> torch.Tensor:
