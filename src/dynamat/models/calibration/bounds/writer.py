@@ -242,8 +242,14 @@ def write_bounds_derivation(
             val = window_settings.get(key)
             if val is not None:
                 a.add((cfg, pred, Literal(float(val), datatype=XSD.double)))
-        batch = window_settings.get("batch_uri")
-        if batch:
+        # Batch filter: ``batch_uris`` (list, the GUI's resolved filter)
+        # and legacy singular ``batch_uri`` both emit one
+        # dyn:hasSpecimenBatchFilter triple per batch.
+        batches = list(window_settings.get("batch_uris") or [])
+        single = window_settings.get("batch_uri")
+        if single:
+            batches.append(single)
+        for batch in batches:
             a.add((cfg, DYN.hasSpecimenBatchFilter, URIRef(batch)))
         a.add((activity_uri, DYN.hasCalibrationConfig, cfg))
     for row in (test_manifest or []):

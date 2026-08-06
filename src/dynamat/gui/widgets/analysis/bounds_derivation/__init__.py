@@ -3,7 +3,7 @@
 Role
 ----
 GUI face of :mod:`dynamat.models.calibration.bounds`: a landing card
-table plus the derivation pages (setup → exploration → unbounded fit →
+table plus the derivation wizard (setup → exploration → unbounded fit →
 export).  Hosted by :class:`~..calibration_hub.CalibrationHubWidget`
 beside the model-calibration wizard.
 
@@ -24,16 +24,20 @@ logger = logging.getLogger(__name__)
 
 
 class BoundsDerivationWidget(QWidget):
-    """Landing table + derivation-page stack.
+    """Landing table + derivation-wizard stack.
 
-    The landing page is index 0; the derivation pages (task-5 work)
-    stack after it and are entered via the landing page's
-    ``new_derivation_requested`` signal.
+    The landing page is index 0; each "New Derivation…" constructs a
+    fresh :class:`~.derivation_wizard.BoundsDerivationWizard` at index 1
+    and disposes of it on either terminal signal — one wizard instance
+    per derivation, unlike the cached calibration wizard (whose restart
+    choreography a derivation doesn't need).
     """
 
-    def __init__(self, ontology_manager, parent=None):
+    def __init__(self, ontology_manager, main_window=None, parent=None):
         super().__init__(parent)
         self._om = ontology_manager
+        self._main_window = main_window
+        self._wizard = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self._stack = QStackedWidget()
@@ -45,11 +49,37 @@ class BoundsDerivationWidget(QWidget):
         self._landing.refresh()
 
     def _on_new(self, material_uri: str, material_name: str) -> None:
-        """Enter the derivation pages (landed with the page set)."""
-        logger.info(
-            "New bounds derivation requested for %s — derivation pages "
-            "pending (task 5)", material_name,
+        """Enter a fresh derivation wizard seeded with the material."""
+        from .derivation_wizard import BoundsDerivationWizard
+
+        if self._wizard is not None:
+            # Defensive: a stray second signal while a wizard is open
+            # just re-shows the open one.
+            self._stack.setCurrentWidget(self._wizard)
+            return
+
+        wizard = BoundsDerivationWizard(
+            self._om,
+            material_uri,
+            material_name,
+            main_window=self._main_window,
+            parent=self,
         )
+        wizard.derivation_completed.connect(self._on_wizard_done)
+        wizard.derivation_cancelled.connect(self._on_wizard_done)
+        self._wizard = wizard
+        self._stack.addWidget(wizard)
+        self._stack.setCurrentWidget(wizard)
+
+    def _on_wizard_done(self, *_args) -> None:
+        """Tear down the wizard and return to a refreshed landing table."""
+        wizard = self._wizard
+        self._wizard = None
+        if wizard is not None:
+            self._stack.removeWidget(wizard)
+            wizard.deleteLater()
+        self._stack.setCurrentWidget(self._landing)
+        self._landing.refresh()
 
     def refresh(self) -> None:
         self._landing.refresh()

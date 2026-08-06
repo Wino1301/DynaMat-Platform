@@ -140,7 +140,9 @@ class CalibrationHubWidget(QWidget):
     def _show_bounds(self) -> None:
         if self._bounds is None:
             from .bounds_derivation import BoundsDerivationWidget
-            self._bounds = BoundsDerivationWidget(self._om, parent=self)
+            self._bounds = BoundsDerivationWidget(
+                self._om, main_window=self._main_window, parent=self,
+            )
             self._stack.addWidget(self._bounds)
         else:
             self._bounds.refresh()

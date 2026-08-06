@@ -239,6 +239,7 @@ def cluster_bootstrap_sigma(
     fixed_params: Mapping[str, float] | None = None,
     n_replicates: int = 200,
     seed: int = 0,
+    progress_cb=None,
 ) -> dict:
     """Per-parameter corridor sigma via cluster (whole-test) bootstrap.
 
@@ -261,6 +262,10 @@ def cluster_bootstrap_sigma(
         percentile tails.  Each replicate is a seconds-scale LM fit.
     seed : int, optional
         Seed for the resample draw, so a proposed corridor reproduces.
+    progress_cb : callable, optional
+        ``progress_cb(i, n_replicates)`` invoked before replicate ``i``
+        (0-based) — lets a GUI worker mirror the seconds-per-replicate
+        pace to a status line.  Exceptions from the callback propagate.
 
     Returns
     -------
@@ -279,6 +284,8 @@ def cluster_bootstrap_sigma(
     replicates: list = []
     from dataclasses import replace as _dc_replace
     for i in range(n_replicates):
+        if progress_cb is not None:
+            progress_cb(i, n_replicates)
         pick = [tests[j] for j in rng.integers(0, n, size=n)]
         ds_i = _dc_replace(dataset, tests=pick)
         try:
