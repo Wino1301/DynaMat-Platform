@@ -88,14 +88,16 @@ dyn:ConstitutiveModel rdf:type owl:Class ;
 #################################################################
 
 dyn:hasMethod rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:CalibrationActivity ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:CalibrationActivity
+                                dyn:BoundsDerivationActivity ) ] ;
     rdfs:range dyn:CalibrationMethod ;
     rdfs:label "Method"@en ;
     gui:hasDisplayName "Calibration Method" ;
     gui:hasFormGroup "Method" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
-    rdfs:comment "Calibration method used for this run. Points to a CalibrationMethod individual (e.g., dyn:PINN, dyn:SimplifiedFit)."@en .
+    rdfs:comment "Calibration method used for this run. Points to a CalibrationMethod individual (e.g., dyn:PINN, dyn:SimplifiedFit; dyn:UnboundedFit on a BoundsDerivationActivity)."@en .
 
 dyn:hasConstitutiveModel rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:CalibrationActivity ;
@@ -108,10 +110,12 @@ dyn:hasConstitutiveModel rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Flow-stress model family this activity calibrates (dyn:JohnsonCook or dyn:ZerilliArmstrong). Orthogonal to dyn:hasMethod (the optimiser). Absent annotation defaults to dyn:JohnsonCook for back-compatibility with pre-ZA activities. Not yet emitted by the writers — the GUI model selector + writer wiring land in a later phase."@en .
 
 dyn:hasCalibrationConfig rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:CalibrationActivity ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:CalibrationActivity
+                                dyn:BoundsDerivationActivity ) ] ;
     rdfs:range dyn:CalibrationConfig ;
     rdfs:label "Calibration Config"@en ;
-    rdfs:comment "Threshold and weighting configuration used for this calibration run."@en .
+    rdfs:comment "Threshold and weighting configuration used for this calibration run.  Also carried by a BoundsDerivationActivity: a corridor is conditional on the loading-window settings (stress-drop fraction, amplitude thresholds), not just the test list — the same dataset under a different window fits a materially different C."@en .
 
 dyn:usedJCBounds rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:CalibrationActivity ;
@@ -327,10 +331,12 @@ dyn:hasForwardCheckpoint rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:comment "Short tag of the training checkpoint the forward-solver sweep (Page 10) evaluated, and therefore the snapshot behind the MAT_224 export: 'best_data', 'final', 'best_phys', 'best_clean', 'phase1_end', 'phase2_mid', or 'phase3_start'.  Default 'best_data' (the pre-selector behaviour).  Recorded because the choice is a per-run judgment: a best-data snapshot can latch mid-curriculum before the physics losses are ramped (run JCPINN_SS316_014), leaving 'final' as the deliverable-quality surface.  GUI annotations are intentionally omitted, same as dyn:hasForwardEvalPoints — the control is owned by Page 10's bespoke QComboBox, and the writer's _CFG_PROPERTY_TYPES registry emits the triple on the CalibrationConfig BNode at export time."@en .
 
 dyn:hasSurfaceTstarRef rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:CalibrationConfig ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:CalibrationConfig
+                                dyn:JCParameterBounds dyn:ZAParameterBounds ) ] ;
     rdfs:range xsd:double ;
     rdfs:label "Surface T* Reference"@en ;
-    rdfs:comment "Constant homologous temperature the run's OOD surface CSVs (sigma_vs_eps / sigma_vs_edot / sensitivity) are sliced at.  Absent means the SurfaceGenerator's dataset-blind default (midpoint of its (0, 0.3) fallback box = 0.15) — every run exported before 2026-08-05, a temperature roughly twice the adiabatic SS316 data's T* max where NN and the analytic model are both pure extrapolation and disagree by hundreds of MPa (run 060: 235 MPa rms at 0.15 vs 6 MPa at any data-covered T*).  Pinned by the OOD Surfaces page's T*_ref control at Recompute time and consumed by the Export page's snapshot rebuild, which regenerates the on-disk surface CSVs at this reference over the data envelope so the exported artefacts all describe one (network, temperature) pair.  The residual_surface CSV and the sensitivity sweep are sliced at the same reference on regeneration (historically T*=0 and the range midpoint respectively — pre-control artefacts keep those).  GUI annotations are intentionally omitted, same as dyn:hasExportSnapshot — the control is owned by Page 9's bespoke QDoubleSpinBox, and the writer's _CFG_PROPERTY_TYPES registry emits the triple on the CalibrationConfig BNode at export time."@en .
+    rdfs:comment "Constant homologous temperature the run's OOD surface CSVs (sigma_vs_eps / sigma_vs_edot / sensitivity) are sliced at.  Absent means the SurfaceGenerator's dataset-blind default (midpoint of its (0, 0.3) fallback box = 0.15) — every run exported before 2026-08-05, a temperature roughly twice the adiabatic SS316 data's T* max where NN and the analytic model are both pure extrapolation and disagree by hundreds of MPa (run 060: 235 MPa rms at 0.15 vs 6 MPa at any data-covered T*).  Pinned by the OOD Surfaces page's T*_ref control at Recompute time and consumed by the Export page's snapshot rebuild, which regenerates the on-disk surface CSVs at this reference over the data envelope so the exported artefacts all describe one (network, temperature) pair.  The residual_surface CSV and the sensitivity sweep are sliced at the same reference on regeneration (historically T*=0 and the range midpoint respectively — pre-control artefacts keep those).  GUI annotations are intentionally omitted, same as dyn:hasExportSnapshot — the control is owned by Page 9's bespoke QDoubleSpinBox, and the writer's _CFG_PROPERTY_TYPES registry emits the triple on the CalibrationConfig BNode at export time.  On a JC/ZA ParameterBounds card the same property is INFORMATIONAL: the recommended evaluation slice for runs consuming the card, seeding the run CalibrationConfig default and the OOD page's T*-ref spinner (both dataset-blind before a value exists).  It is not load-bearing — the only card reference the optimisation itself consumes is dyn:hasReferenceStrainRate."@en .
 
 dyn:hasExportSnapshot rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:CalibrationConfig ;
@@ -427,6 +433,98 @@ dyn:hasReferenceStrainRate rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 2 ;
     rdfs:comment "Johnson-Cook reference strain rate (epsilon-dot-zero, /s) that the C bounds / C value are expressed against. C is meaningless without its reference rate, so the two travel together: a bounds card declares the convention its C corridor was authored in, and the parameter card it produces records the same value for downstream consumers (LS-DYNA EPS0, forward solvers). Absent annotation means the quasi-static convention (1.0 /s) — the loader default."@en .
+
+#################################################################
+#    Bounds derivation (versioned cards)
+#################################################################
+#
+# A bounds card is a versioned, immutable artefact derived from a named
+# dataset by an unbounded reference fit — not a hand-edited individual.
+# Cards live in the data repo under
+# calibration/<material>/bounds/<MODEL>BOUNDS_<MAT>_<NNN>/, sibling to
+# single_seed/ and ensemble/, each folder holding the derivation
+# activity TTL + the card TTL.  Discovery follows the run-browser
+# precedent (filesystem scan + TTL parse); the legacy hand-authored
+# individuals in user_data/individuals/*_parameter_bounds_*.ttl stay
+# readable so old runs' dyn:usedJCBounds links keep resolving, but are
+# deprecated for new runs.
+#
+# Reference-point semantics (what a card DECLARES vs what is model
+# structure): dyn:hasReferenceStrainRate is the single load-bearing
+# reference — the rate at which the JC/ZA rate factor is 1, the PINN's
+# f_rate gauge anchor, and the convention the C corridor is authored in.
+# The thermal factor's reference is T* = 0 (room temperature): JC's
+# (1 - T*^m) equals 1 there by construction and the PINN anchors f_temp
+# there — it is model structure, deliberately NOT a card property, so it
+# cannot be mistaken for tunable.  The strain axis has no reference at
+# all: (A + B*eps^n) is absolute and the PINN's f_eps branch is
+# deliberately unanchored (it carries the stress scale — anchoring all
+# three branches would re-open the scale gauge).  dyn:hasSurfaceTstarRef
+# on a card is informational only (recommended evaluation slice).
+
+dyn:BoundsDerivationActivity rdf:type owl:Class ;
+    rdfs:label "Bounds Derivation Activity"@en ;
+    rdfs:comment "Derivation of a JC/ZA parameter-bounds card from a named dataset via an unbounded reference fit (dyn:UnboundedFit).  Deliberately NOT a subclass of dyn:CalibrationActivity — it produces a bounds card, not a parameter card, and must not inherit the calibration activity's SHACL obligations.  Carries the same provenance discipline as a calibration run: full test manifest (included / excluded-by-user / exclusion reason), the loading-window settings (dyn:hasCalibrationConfig — the corridor is conditional on the window, not just the test list), the fitted theta +/- sigma, and residual RMS.  The produced card links back via prov:wasGeneratedBy."@en .
+
+dyn:hasProposalSigmaMultiplier rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:BoundsDerivationActivity ;
+    rdfs:range xsd:double ;
+    rdfs:label "Proposal Sigma Multiplier"@en ;
+    rdfs:comment "The k in the corridor-proposal rule (center +/- k*sigma) this derivation started from, before per-edge operator edits.  Default 2.0.  Recorded so a card's corridor widths are auditable against the fit's own uncertainty — an edge that departs from center +/- k*sigma was hand-edited."@en .
+
+dyn:supersededBy rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds ) ] ;
+    rdfs:range [ rdf:type owl:Class ;
+                 owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds ) ] ;
+    rdfs:label "Superseded By"@en ;
+    rdfs:comment "Versioning chain between bounds cards of the same model family and material.  Presence means this card is no longer offered for NEW runs (the selector defaults to the newest card without one); the card itself stays resolvable forever so past runs' dyn:usedJCBounds / dyn:usedZABounds links keep their meaning — cards are immutable, superseded, never edited in place."@en .
+
+dyn:isDeprecated rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds ) ] ;
+    rdfs:range xsd:boolean ;
+    rdfs:label "Deprecated"@en ;
+    rdfs:comment "Marks a card withdrawn without a successor (dyn:supersededBy covers the with-successor case).  Used on the legacy hand-authored cards (e.g. dyn:SS316_JCBounds) when the folder-based versioned cards take over: still resolvable for old runs, never offered for new ones."@en .
+
+# Derivation spans — the (eps, rate, T*) envelope the corridor was
+# fitted over, recorded so a consumer can detect when its dataset
+# extends past what the corridor was authored for.  The concrete
+# failure this guards: a C corridor authored over a 965-4743 /s lever
+# admits rate factors that go non-physical when quasi-static data
+# stretches the lever 10x (C_max ~ 1/|ln(edot_min/edot_ref)|).  BNode
+# range with qudt:lowerBound / qudt:upperBound, matching the corridor
+# properties' own shape.
+
+dyn:hasDerivationStrainRange rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds ) ] ;
+    rdfs:range qudt:QuantityValue ;
+    rdfs:label "Derivation Strain Range"@en ;
+    rdfs:comment "In-window true-strain envelope (qudt:lowerBound / qudt:upperBound, dimensionless) of the dataset this card was derived from."@en .
+
+dyn:hasDerivationStrainRateRange rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds ) ] ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:StrainRate ;
+    dyn:hasUnit "unit:PER-SEC" ;
+    rdfs:label "Derivation Strain-Rate Range"@en ;
+    rdfs:comment "Sustained-rate envelope (/s; qudt:lowerBound = smallest per-test median in-window |rate|, qudt:upperBound = pooled max) of the dataset this card was derived from.  The C corridor's validity is a function of this lever arm together with dyn:hasReferenceStrainRate — a loader consuming this card on a dataset extending materially below the lower bound should warn that the corridor was not authored for that regime."@en .
+
+dyn:hasDerivationTstarRange rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds ) ] ;
+    rdfs:range qudt:QuantityValue ;
+    rdfs:label "Derivation T* Range"@en ;
+    rdfs:comment "In-window homologous-temperature envelope (qudt:lowerBound / qudt:upperBound, dimensionless) of the dataset this card was derived from.  On an adiabatic room-temperature campaign the upper bound is the self-heating reach (~0.08 on SS316) — the span over which the thermal parameter (m / C3) is actually conditioned."@en .
+
+dyn:hasCorridorProvenanceFlag rdf:type owl:DatatypeProperty ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds ) ] ;
+    rdfs:range xsd:string ;
+    rdfs:label "Corridor Provenance Flag"@en ;
+    rdfs:comment "Per-parameter provenance marker as 'param=source', repeatable (e.g. 'm=carried_over').  'derived' (the default when absent) means the corridor came from this card's own unbounded fit; 'carried_over' means it was copied from the predecessor card because the parameter is not identifiable from this dataset — the standing case being m on adiabatic SHPB data, where T* is strain-collinear and spans ~8% of homologous range.  A carried-over corridor must not be read as evidence the dataset constrains that parameter."@en .
 
 #################################################################
 #    Properties — EnsembleCalibrationActivity

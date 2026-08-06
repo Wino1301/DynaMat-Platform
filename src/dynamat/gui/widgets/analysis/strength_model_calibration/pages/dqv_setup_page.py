@@ -4,11 +4,14 @@ Page 1 of the Strength-Model Calibration Wizard.  The user picks a
 material, optionally narrows the specimens by manufacturing method
 and/or by specimen batch (the two intersect — see
 ``_resolve_batch_filter``), configures DQV
-gates (metric + assessment-label), previews the parameter bounds the
-ontology will resolve at fit time for either constitutive family
-(Johnson-Cook or Zerilli-Armstrong, via the bounds-preview toggle), and
-fills in the ``dyn:CalibrationConfig`` form (DataWindow knobs the loader
-consumes).  No data is loaded here — that happens on Page 2.
+gates (metric + assessment-label), picks the bounds card the run will
+consume (the card selector — Auto resolves the newest live versioned
+card; an explicit pick pins that card through the loader's Level-0
+resolution), previews the resolved corridor for either constitutive
+family (Johnson-Cook or Zerilli-Armstrong, via the bounds-preview
+toggle), and fills in the ``dyn:CalibrationConfig`` form (DataWindow
+knobs the loader consumes).  No data is loaded here — that happens on
+Page 2.
 
 Outputs persisted to :class:`CalibrationState` for the
 :class:`DatasetExplorationPage` to consume on Next:
@@ -29,9 +32,14 @@ Outputs persisted to :class:`CalibrationState` for the
   Export page's ``dyn:hasExportSnapshot``), and Back-navigation
   through this page must not drop them.  See
   :meth:`DQVSetupPage._merged_config_form_data`.
+- ``selected_bounds_uri`` — the card selector's pin (``None`` = Auto),
+  written directly by the selection handler rather than at
+  save-state time, and consumed by the Page-2 loader worker and the
+  Page-3 model rebind.
 """
 
 import logging
+from pathlib import Path
 from typing import Any
 
 from PyQt6.QtWidgets import (
@@ -77,6 +85,11 @@ class DQVSetupPage(BaseWizardPage):
         self._assessment_gate: AssessmentGateWidget | None = None
         self._bounds_table: QTableWidget | None = None
         self._bounds_model_combo: QComboBox | None = None
+        self._bounds_card_combo: QComboBox | None = None
+        # Guards the card-combo change handler while the combo is being
+        # repopulated (material / family change) — only a user pick may
+        # write ``state.selected_bounds_uri``.
+        self._populating_cards = False
         # Material whose bounds are currently previewed — retained so the
         # bounds-model toggle can re-resolve without another material pick.
         self._bounds_material_uri: str | None = None
@@ -162,13 +175,21 @@ class DQVSetupPage(BaseWizardPage):
         parent_layout.addWidget(group)
 
     def _build_bounds_group(self, parent_layout: QVBoxLayout) -> None:
-        """Read-only parameter-bounds preview (populated on material change).
+        """Bounds card selector + read-only corridor preview.
 
         A model toggle lets the user preview the resolved bounds — and the
         discovered tier (Level 1 class-fallback vs Level 2 material-specific)
         reported in the status line — for either constitutive family before
-        the configuration page commits to one.  The preview is informational
-        only; Page 3's model selector remains authoritative for the run.
+        the configuration page commits to one.  The preview table is
+        informational only; Page 3's model selector remains authoritative
+        for the run.
+
+        The **card selector** is not: it pins which bounds card the run
+        consumes (``state.selected_bounds_uri``, threaded into the
+        loader as its Level-0 resolution).  Auto keeps the default
+        behaviour — newest live versioned card, legacy graph walk as
+        fallback.  Fork / Continue restore the parent's card here via
+        the recorded ``dyn:usedJCBounds`` / ``dyn:usedZABounds`` link.
         """
         group = self._create_group_box("Parameter Bounds")
         gl = QVBoxLayout(group)
@@ -184,6 +205,22 @@ class DQVSetupPage(BaseWizardPage):
         model_row.addWidget(self._bounds_model_combo)
         model_row.addStretch()
         gl.addLayout(model_row)
+
+        card_row = QHBoxLayout()
+        card_row.addWidget(QLabel("Card:"))
+        self._bounds_card_combo = QComboBox()
+        self._bounds_card_combo.setToolTip(
+            "Which bounds card this run consumes.  Auto resolves the "
+            "newest live versioned card (falling back to the legacy "
+            "hand-authored individuals); picking a card pins it — the "
+            "run uses exactly that corridor and reference strain rate, "
+            "and Fork / Continue of this run will replay the same card."
+        )
+        self._bounds_card_combo.currentIndexChanged.connect(
+            self._on_bounds_card_changed
+        )
+        card_row.addWidget(self._bounds_card_combo, stretch=1)
+        gl.addLayout(card_row)
 
         self._bounds_table = QTableWidget(5, 3)
         self._bounds_table.setHorizontalHeaderLabels(["Parameter", "Lower", "Upper"])
@@ -317,6 +354,12 @@ class DQVSetupPage(BaseWizardPage):
                 self._batch_list.clear()
             self._clear_bounds()
             return
+
+        # A pin targets one material's cards — switching materials
+        # invalidates it.  A restore / Fork re-selects the *same*
+        # material, so the inherited pin survives this guard.
+        if self.state.material_uri and self.state.material_uri != uri:
+            self.state.selected_bounds_uri = None
 
         self.state.material_uri = uri
         self.state.material_name = self._material_combo.currentText()
@@ -530,18 +573,148 @@ class DQVSetupPage(BaseWizardPage):
         if self._bounds_material_uri:
             self._update_bounds_display(self._bounds_material_uri)
 
+    def _on_bounds_card_changed(self, _index: int) -> None:
+        """A card was picked — pin it on state and re-render the table.
+
+        Only user picks arrive here (``_populating_cards`` guards the
+        programmatic repopulation), so selecting Auto genuinely clears
+        the pin rather than a material switch clearing it as a side
+        effect.
+        """
+        if self._populating_cards or self._bounds_card_combo is None:
+            return
+        self.state.selected_bounds_uri = self._bounds_card_combo.currentData()
+        if self._bounds_material_uri:
+            self._render_bounds_table(self._bounds_material_uri)
+
     def _update_bounds_display(self, material_uri: str) -> None:
-        """Populate the parameter-bounds table from the ontology.
+        """Refresh the card selector + bounds table for a material.
+
+        Called on material change and on the preview-family toggle; the
+        card-combo change handler re-renders only the table (see
+        :meth:`_on_bounds_card_changed`), which is what keeps the two
+        from re-entering each other.
+        """
+        self._bounds_material_uri = material_uri
+        self._populate_bounds_cards(material_uri)
+        self._render_bounds_table(material_uri)
+
+    @staticmethod
+    def _card_date(card) -> str | None:
+        """Date (YYYY-MM-DD) from the folder's derivation JSON, if readable."""
+        import json
+        try:
+            json_files = sorted(
+                Path(card.folder).glob("*_derivation_card.json"))
+            if not json_files:
+                return None
+            stamp = json.loads(
+                json_files[0].read_text(encoding="utf-8")).get("timestamp")
+            return stamp[:10] if stamp else None
+        except Exception:
+            return None
+
+    def _card_label(self, card) -> str:
+        """Combo-row text for one card: name, reference rate, date."""
+        bits = [card.card_uri.rsplit("#", 1)[-1]]
+        if card.edot_ref is not None:
+            bits.append(f"ε̇_ref {card.edot_ref:g}/s")
+        date = self._card_date(card)
+        if date:
+            bits.append(date)
+        return " — ".join(bits)
+
+    @staticmethod
+    def _card_tooltip(card) -> str:
+        """Hover text for one card: corridors + derivation rate span."""
+        lines = [
+            f"{prop.replace('has', '')}: [{lo:g}, {hi:g}]"
+            for prop, (lo, hi) in sorted(card.bounds.items())
+        ]
+        span = card.derivation_ranges.get("strain_rate")
+        if span:
+            lines.append(
+                f"derived over rate [{span[0]:g}, {span[1]:g}] /s")
+        return "\n".join(lines)
+
+    def _populate_bounds_cards(self, material_uri: str) -> None:
+        """Fill the card selector for the previewed family.
+
+        Entries: **Auto** (the loader's default resolution — newest live
+        versioned card, then the legacy graph walk), then every live
+        folder card newest-first.  When ``state.selected_bounds_uri``
+        pins a card absent from that roster — a Fork / Continue
+        replaying a superseded, deprecated, other-family, or legacy
+        graph card — a ``(pinned)`` entry is appended and selected, so
+        the parent's card survives repopulation instead of silently
+        jumping to the newest.
+        """
+        if self._bounds_card_combo is None:
+            return
+        from dynamat.config import config
+        from dynamat.ontology.query.bounds_card_index import list_bounds_cards
+        from dynamat.ontology.query.calibration_browse_queries import (
+            _material_slug,
+        )
+
+        if self._bounds_model_combo is not None:
+            family = self._bounds_model_combo.currentData()
+        else:
+            family = getattr(self.state, "model_family", MODEL_JOHNSON_COOK)
+
+        slugs = []
+        for candidate in (self.state.material_name,
+                          material_uri.rsplit("#", 1)[-1]):
+            slug = _material_slug(candidate)
+            if slug != "unknown" and slug not in slugs:
+                slugs.append(slug)
+        cards = []
+        for slug in slugs:
+            cards = list_bounds_cards(
+                config.calibration_roots(), slug, material_uri, family,
+            )
+            if cards:
+                break
+
+        combo = self._bounds_card_combo
+        self._populating_cards = True
+        try:
+            combo.clear()
+            combo.addItem("Auto — newest live card", None)
+            for card in reversed([c for c in cards if c.is_live]):
+                combo.addItem(self._card_label(card), card.card_uri)
+                combo.setItemData(
+                    combo.count() - 1, self._card_tooltip(card),
+                    Qt.ItemDataRole.ToolTipRole,
+                )
+            pinned = self.state.selected_bounds_uri
+            target_idx = 0
+            if pinned:
+                idx = combo.findData(pinned)
+                if idx < 0:
+                    extra = next(
+                        (c for c in cards if c.card_uri == pinned), None)
+                    label = (self._card_label(extra) if extra is not None
+                             else pinned.rsplit("#", 1)[-1])
+                    combo.addItem(f"{label} (pinned)", pinned)
+                    idx = combo.count() - 1
+                target_idx = idx
+            combo.setCurrentIndex(target_idx)
+        finally:
+            self._populating_cards = False
+
+    def _render_bounds_table(self, material_uri: str) -> None:
+        """Populate the parameter-bounds table from the resolved card.
 
         Resolves bounds for the model family chosen in the bounds-preview
-        combo (Johnson-Cook or Zerilli-Armstrong); the resolved
+        combo (Johnson-Cook or Zerilli-Armstrong), honouring the card
+        selector's pin (``state.selected_bounds_uri``); the resolved
         :class:`ParameterBounds` reports its own parameter names, so the
         table renders JC's five or ZA's six/seven and the status line names
         the discovered tier (Level 1 vs Level 2).  A ZA family on a material
         with no crystal structure raises during resolution and falls through
         to the clear path below.
         """
-        self._bounds_material_uri = material_uri
         try:
             from dynamat.ontology.query import CalibrationExperimentLoader
             loader = CalibrationExperimentLoader(self.ontology_manager)
@@ -550,7 +723,11 @@ class DQVSetupPage(BaseWizardPage):
             else:
                 family = getattr(self.state, "model_family", MODEL_JOHNSON_COOK)
             model = loader._resolve_model(family, material_uri)
-            bounds = loader._resolve_bounds(material_uri, model)
+            bounds = loader._resolve_bounds(
+                material_uri, model,
+                material_name=self.state.material_name,
+                bounds_uri=self.state.selected_bounds_uri,
+            )
             if bounds:
                 names = bounds.names()
                 self._bounds_table.setRowCount(len(names))
@@ -574,9 +751,18 @@ class DQVSetupPage(BaseWizardPage):
                     self._bounds_model_combo.currentText()
                     if self._bounds_model_combo is not None else "model"
                 )
+                pin_note = ""
+                if self.state.selected_bounds_uri:
+                    if bounds.source_uri == self.state.selected_bounds_uri:
+                        pin_note = ", pinned"
+                    else:
+                        # Pin failed to resolve for this family/material
+                        # — the loader warned and fell back.
+                        pin_note = ", pin not applicable — automatic"
                 self.set_status(
                     f"{model_label} bounds loaded (Level {bounds.level}, "
-                    f"reference strain rate {edot_ref or 1.0:g} /s)"
+                    f"reference strain rate {edot_ref or 1.0:g} /s"
+                    f"{pin_note})"
                 )
             else:
                 self._clear_bounds()

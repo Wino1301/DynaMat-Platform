@@ -122,6 +122,15 @@ class CalibrationState:
         ``dyn:CalibrationConfig`` form body keyed by property URI.
         Populated by the auto-built form on Page 1; consumed by the
         writer's ``_write_calibration_config`` at export.
+    selected_bounds_uri : str or None
+        Bounds-card pin from Page 1's card selector.  ``None`` (the
+        selector's Auto entry, and the default) means automatic
+        resolution — newest live folder card, then the legacy graph
+        walk.  A URI forces that exact card through the loader's
+        Level-0 pin, regardless of versioning status: Fork / Continue
+        restore it from the parent activity's ``dyn:usedJCBounds`` /
+        ``dyn:usedZABounds`` link so a derived run replays its parent's
+        corridor rather than silently upgrading to the newest card.
     dataset : CalibrationDataset or None
         Loaded by Page 2's data-loader worker.
     method_uri : str or None
@@ -184,6 +193,7 @@ class CalibrationState:
     batch_uris: list[str] | None = None
     excluded_test_uris: list[str] | None = None
     calibration_config_form_data: dict[str, Any] | None = None
+    selected_bounds_uri: str | None = None
 
     dataset: "CalibrationDataset | None" = None
 

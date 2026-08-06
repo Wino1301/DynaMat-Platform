@@ -1033,21 +1033,24 @@ class MainWindow(QMainWindow):
 
         if "calibration" not in self.activity_widgets:
             try:
-                logger.info("Creating Calibration Wizard")
-                from .widgets.analysis.strength_model_calibration import CalibrationWizard
+                # The ribbon entry now opens a hub choosing between the
+                # model-calibration wizard and the bounds-derivation
+                # tool; the wizard itself is built lazily inside the hub
+                # with the same arguments it received here before.
+                logger.info("Creating Calibration Hub")
+                from .widgets.analysis.calibration_hub import CalibrationHubWidget
                 from ..ontology.query import CalibrationBrowseQueries
 
                 browse_queries = CalibrationBrowseQueries(self.ontology_manager)
-                wizard = CalibrationWizard(
+                hub = CalibrationHubWidget(
                     self.ontology_manager,
                     main_window=self,
-                    parent=None,
                     query_fn=browse_queries.list_runs_for_material,
                 )
-                wizard.calibration_completed.connect(self._on_calibration_completed)
-                wizard.calibration_cancelled.connect(self._on_calibration_cancelled)
-                self.activity_widgets["calibration"] = wizard
-                logger.info("Calibration Wizard created successfully")
+                hub.calibration_completed.connect(self._on_calibration_completed)
+                hub.calibration_cancelled.connect(self._on_calibration_cancelled)
+                self.activity_widgets["calibration"] = hub
+                logger.info("Calibration Hub created successfully")
 
             except Exception as e:
                 logger.error(f"Failed to create Calibration Wizard: {e}", exc_info=True)

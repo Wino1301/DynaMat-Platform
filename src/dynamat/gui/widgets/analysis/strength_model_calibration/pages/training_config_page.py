@@ -220,7 +220,13 @@ class TrainingConfigPage(BaseWizardPage):
         from dynamat.ontology.query import CalibrationExperimentLoader
         try:
             loader = CalibrationExperimentLoader(self.ontology_manager)
-            loader.rebind_model(ds, new_family)
+            # The pinned card is passed unconditionally: a cross-family
+            # pin fails corridor mapping inside the loader and falls
+            # back to automatic resolution with a WARNING (see
+            # rebind_model), so a JC pin never blocks a ZA rebind.
+            loader.rebind_model(
+                ds, new_family, bounds_uri=self.state.selected_bounds_uri,
+            )
         except Exception as e:
             # Could not resolve the new family's bounds for this material
             # (e.g. missing dyn:hasCrystalStructure) — invalidate so the

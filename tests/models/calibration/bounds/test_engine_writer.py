@@ -1,0 +1,308 @@
+"""Tests for the bounds-derivation engine + writer round trip.
+
+The load-bearing test is :class:`TestRoundTrip`: a folder written by
+:func:`write_bounds_derivation` must be discovered by
+:func:`bounds_card_index.list_bounds_cards` and resolve through
+:meth:`CalibrationExperimentLoader._resolve_folder_card` with the same
+corridors and reference rate that went in.  That closes the
+write → store → discover → resolve chain in one place; the hand-authored
+fixture in ``test_bounds_card_index.py`` pins the same contract from the
+reading side.
+
+Validates that:
+- the free fit recovers known JC parameters from synthetic data and
+  reports them for every ``param_names`` entry (fixed ones at sigma 0);
+- corridor proposal applies ``center +/- k*sigma``, clips at the
+  physical floor, honours carry-over, and refuses a zero-sigma
+  parameter without one;
+- the cluster bootstrap needs >= 3 tests and zeroes fixed params;
+- slot allocation counts per family and never reuses an occupied slot;
+- the writer rejects partial and inverted corridors before touching disk;
+- ``mark_superseded`` flips a folder card out of active selection.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from dynamat.models.calibration.bounds.engine import (
+    UnboundedFitResult,
+    cluster_bootstrap_sigma,
+    propose_corridors,
+    run_unbounded_fit,
+)
+from dynamat.models.calibration.bounds.writer import (
+    allocate_bounds_slot,
+    mark_superseded,
+    write_bounds_derivation,
+)
+from dynamat.models.constitutive import ParameterBounds, get_model
+from dynamat.ontology.query.calibration_experiment_loader import (
+    CalibrationDataset,
+    TestData as SHPBTestData,
+)
+
+DYN = "https://dynamat.utep.edu/ontology#"
+SS316 = f"{DYN}SS316"
+TRUE = {"A": 600.0, "B": 1500.0, "n": 0.75, "C": 0.06, "m": 1.0}
+
+
+def _make_test(uri: str, rate: float, seed: int = 0,
+               peak: float = 0.35) -> SHPBTestData:
+    """Synthetic JC-generated test at a constant rate, with noise."""
+    rng = np.random.default_rng(seed)
+    n = 200
+    eps = np.linspace(1e-3, peak, n)
+    tstar = np.linspace(0.0, 0.05, n)
+    sigma = (
+        (TRUE["A"] + TRUE["B"] * eps ** TRUE["n"])
+        * (1.0 + TRUE["C"] * np.log(rate / 2000.0))
+        * (1.0 - tstar ** TRUE["m"])
+    ) + rng.normal(0.0, 5.0, n)
+    return SHPBTestData(
+        test_uri=uri, specimen_uri=uri + "/spec",
+        test_id=uri.rsplit("/", 1)[-1], specimen_id="S",
+        time=np.linspace(0.0, 1e-4, n),
+        stress=sigma, strain=eps,
+        strain_rate=np.full(n, rate),
+        T_star=tstar, w_point=np.ones(n),
+    )
+
+
+def _dataset(n_tests: int = 6) -> CalibrationDataset:
+    rates = np.geomspace(900.0, 4500.0, n_tests)
+    tests = [_make_test(f"http://x/T{i}", float(r), seed=i)
+             for i, r in enumerate(rates)]
+    return CalibrationDataset(
+        material_uri=SS316, material_name="SS316",
+        tests=tests, manifest=[],
+        density=7900.0, specific_heat=500.0,
+        melting_point=1673.0, T_room=293.0,
+        jc_bounds=ParameterBounds(bounds={}),
+        edot_ref=2000.0,
+    )
+
+
+class TestUnboundedFit:
+
+    def test_recovers_known_parameters(self):
+        r = run_unbounded_fit(_dataset(), fixed_params={"m": 1.0})
+        assert r.params["A"] == pytest.approx(TRUE["A"], rel=0.03)
+        assert r.params["B"] == pytest.approx(TRUE["B"], rel=0.03)
+        assert r.params["n"] == pytest.approx(TRUE["n"], rel=0.05)
+        assert r.params["C"] == pytest.approx(TRUE["C"], rel=0.15)
+        assert r.params["m"] == 1.0
+        assert r.sigma["m"] == 0.0
+        assert r.rms_residual == pytest.approx(5.0, rel=0.4)  # noise level
+
+    def test_every_param_reported(self):
+        r = run_unbounded_fit(_dataset(), fixed_params={"m": 1.0})
+        assert list(r.params) == list(get_model("johnson_cook").param_names)
+        assert list(r.sigma) == list(get_model("johnson_cook").param_names)
+
+    def test_rejects_unknown_fixed_param(self):
+        with pytest.raises(ValueError, match="not a johnson_cook parameter"):
+            run_unbounded_fit(_dataset(), fixed_params={"Q": 1.0})
+
+    def test_rejects_all_fixed(self):
+        with pytest.raises(ValueError, match="nothing to fit"):
+            run_unbounded_fit(
+                _dataset(), fixed_params={k: 1.0 for k in "ABnCm"})
+
+    def test_rejects_empty_dataset(self):
+        from dataclasses import replace
+        with pytest.raises(ValueError, match="no tests"):
+            run_unbounded_fit(replace(_dataset(), tests=[]))
+
+
+class TestProposal:
+
+    def _result(self, **sigma):
+        base = {"A": 20.0, "B": 100.0, "n": 0.05, "C": 0.01, "m": 0.0}
+        base.update(sigma)
+        return UnboundedFitResult(
+            params=dict(TRUE), sigma=base, model_key="johnson_cook")
+
+    def test_center_plus_minus_k_sigma(self):
+        cor = propose_corridors(self._result(), k=2.0,
+                                carry_over={"m": (0.9, 1.2)})
+        assert cor["A"] == (pytest.approx(560.0), pytest.approx(640.0))
+        assert cor["C"] == (pytest.approx(0.04), pytest.approx(0.08))
+
+    def test_floor_clips_at_zero(self):
+        cor = propose_corridors(self._result(C=0.05), k=2.0,
+                                carry_over={"m": (0.9, 1.2)})
+        assert cor["C"][0] == 0.0   # 0.06 - 0.10 < 0 -> clipped
+
+    def test_carry_over_verbatim_and_zero_sigma_refused(self):
+        cor = propose_corridors(self._result(), carry_over={"m": (0.9, 1.2)})
+        assert cor["m"] == (0.9, 1.2)
+        with pytest.raises(ValueError, match="no usable sigma"):
+            propose_corridors(self._result())   # m sigma 0, no carry-over
+
+    def test_sigma_override_wins(self):
+        cor = propose_corridors(
+            self._result(), k=2.0, carry_over={"m": (0.9, 1.2)},
+            sigma_override={"A": 1.0, "B": 1.0, "n": 0.01, "C": 0.001,
+                            "m": 0.0},
+        )
+        assert cor["A"] == (pytest.approx(598.0), pytest.approx(602.0))
+
+
+class TestBootstrap:
+
+    def test_sigma_is_finite_and_fixed_zeroed(self):
+        sig = cluster_bootstrap_sigma(
+            _dataset(), fixed_params={"m": 1.0}, n_replicates=12, seed=0)
+        assert sig["m"] == 0.0
+        for name in "ABnC":
+            assert np.isfinite(sig[name]) and sig[name] > 0.0
+
+    def test_needs_three_tests(self):
+        with pytest.raises(ValueError, match=">= 3 tests"):
+            cluster_bootstrap_sigma(_dataset(n_tests=2), n_replicates=5)
+
+
+class TestSlotAllocation:
+
+    def test_first_slot_and_increment(self, tmp_path):
+        name, nnn = allocate_bounds_slot(tmp_path, "johnson_cook", "SS316")
+        assert (name, nnn) == ("JCBOUNDS_SS316_001", 1)
+        (tmp_path / "JCBOUNDS_SS316_001").mkdir()
+        (tmp_path / "JCBOUNDS_SS316_007").mkdir()   # gap: never renumber
+        name, nnn = allocate_bounds_slot(tmp_path, "johnson_cook", "SS316")
+        assert (name, nnn) == ("JCBOUNDS_SS316_008", 8)
+
+    def test_families_count_independently(self, tmp_path):
+        (tmp_path / "JCBOUNDS_SS316_003").mkdir()
+        name, _ = allocate_bounds_slot(tmp_path, "zerilli_armstrong", "SS316")
+        assert name == "ZABOUNDS_SS316_001"
+
+
+class TestRoundTrip:
+    """write_bounds_derivation → discovery → loader resolution."""
+
+    CORRIDORS = {"A": (560.0, 640.0), "B": (1300.0, 1700.0),
+                 "n": (0.65, 0.85), "C": (0.04, 0.08), "m": (0.9, 1.2)}
+
+    def _write(self, root: Path, **kw) -> Path:
+        result = UnboundedFitResult(
+            params=dict(TRUE),
+            sigma={"A": 20.0, "B": 100.0, "n": 0.05, "C": 0.01, "m": 0.0},
+            rms_residual=43.4, n_tests=6, n_effective=1200,
+            fixed_params={"m": 1.0}, model_key="johnson_cook",
+        )
+        return write_bounds_derivation(
+            root, "SS316", SS316, get_model("johnson_cook"),
+            result, self.CORRIDORS,
+            bootstrap_sigma={"A": 17.0, "B": 110.0, "n": 0.054,
+                             "C": 0.009, "m": 0.0},
+            n_bootstrap=200, bootstrap_seed=0,
+            sigma_multiplier=2.0,
+            carried_over={"m": f"{DYN}SS316_JCBounds"},
+            edot_ref=2000.0, surface_tstar_ref=0.08,
+            derivation_ranges={"strain": (0.002, 0.41),
+                               "strain_rate": (964.7, 4743.5),
+                               "tstar": (0.0, 0.08)},
+            window_settings={"stress_drop_fraction": 0.99,
+                             "min_stress_threshold": 100.0,
+                             "min_strain_threshold": 2e-3},
+            test_manifest=[
+                {"test_uri": "http://x/T0", "included": True},
+                {"test_uri": "http://x/T1", "included": False,
+                 "exclusion_reason": "excluded by user"},
+            ],
+            **kw,
+        )
+
+    def test_folder_contents(self, tmp_path):
+        folder = self._write(tmp_path)
+        assert folder.name == "JCBOUNDS_SS316_001"
+        assert (folder / "SS316_JCBounds_001_bounds_card.ttl").is_file()
+        assert (folder / "JCBOUNDS_SS316_001_derivation_activity.ttl").is_file()
+        record = json.loads(
+            (folder / "JCBOUNDS_SS316_001_derivation_card.json")
+            .read_text(encoding="utf-8"))
+        assert record["corridors"]["C"] == [0.04, 0.08]
+        assert record["sigma_bootstrap"]["A"] == 17.0
+        assert record["window_settings"]["stress_drop_fraction"] == 0.99
+
+    def test_discovery_reads_it_back(self, tmp_path):
+        self._write(tmp_path)
+        from dynamat.ontology.query.bounds_card_index import (
+            resolve_active_card,
+        )
+        card = resolve_active_card([tmp_path], "SS316", SS316, "johnson_cook")
+        assert card is not None
+        assert card.card_uri == f"{DYN}SS316_JCBounds_001"
+        assert card.edot_ref == pytest.approx(2000.0)
+        assert card.surface_tstar_ref == pytest.approx(0.08)
+        assert card.provenance_flags == {"m": "carried_over"}
+        assert card.derivation_ranges["strain_rate"] == (
+            pytest.approx(964.7), pytest.approx(4743.5))
+        assert card.generated_by == f"{DYN}JCBOUNDS_SS316_001_Derivation"
+
+    def test_loader_resolves_it(self, tmp_path, monkeypatch):
+        self._write(tmp_path)
+        from dynamat import config as config_mod
+        from dynamat.ontology.query.calibration_experiment_loader import (
+            CalibrationExperimentLoader,
+        )
+        loader = CalibrationExperimentLoader.__new__(
+            CalibrationExperimentLoader)
+        loader._folder_cards = {}
+
+        class _NS:
+            @staticmethod
+            def extract_local_name(uri):
+                return str(uri).rsplit("#", 1)[-1]
+
+        loader.ns = _NS()
+        monkeypatch.setattr(
+            config_mod.config, "calibration_roots", lambda: (tmp_path,))
+        pb = loader._resolve_folder_card(
+            SS316, get_model("johnson_cook"), "SS316")
+        assert pb is not None
+        assert pb.source_uri == f"{DYN}SS316_JCBounds_001"
+        for name, rng in self.CORRIDORS.items():
+            assert pb[name] == rng
+        assert loader._extract_reference_strain_rate(
+            pb.source_uri) == pytest.approx(2000.0)
+
+    def test_second_write_allocates_002_and_supersede_flips_active(
+        self, tmp_path,
+    ):
+        first = self._write(tmp_path)
+        second = self._write(tmp_path)
+        assert second.name == "JCBOUNDS_SS316_002"
+        mark_superseded(first, f"{DYN}SS316_JCBounds_002")
+        from dynamat.ontology.query.bounds_card_index import (
+            list_bounds_cards, resolve_active_card,
+        )
+        assert len(list_bounds_cards([tmp_path], "SS316", SS316)) == 2
+        active = resolve_active_card(
+            [tmp_path], "SS316", SS316, "johnson_cook")
+        assert active.card_uri == f"{DYN}SS316_JCBounds_002"
+
+    def test_partial_corridors_rejected_before_disk(self, tmp_path):
+        partial = {k: v for k, v in self.CORRIDORS.items() if k != "m"}
+        result = UnboundedFitResult(params=dict(TRUE), sigma={},
+                                    model_key="johnson_cook")
+        with pytest.raises(ValueError, match="missing parameter 'm'"):
+            write_bounds_derivation(
+                tmp_path, "SS316", SS316, get_model("johnson_cook"),
+                result, partial)
+        assert not (tmp_path / "SS316").exists()
+
+    def test_inverted_corridor_rejected(self, tmp_path):
+        bad = dict(self.CORRIDORS, C=(0.08, 0.04))
+        result = UnboundedFitResult(params=dict(TRUE), sigma={},
+                                    model_key="johnson_cook")
+        with pytest.raises(ValueError, match="inverted"):
+            write_bounds_derivation(
+                tmp_path, "SS316", SS316, get_model("johnson_cook"),
+                result, bad)

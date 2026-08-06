@@ -37,6 +37,10 @@ dyn:SimplifiedFit rdf:type owl:NamedIndividual, dyn:CalibrationMethod ;
     rdfs:label "Simplified Fit"@en ;
     rdfs:comment "Standard nonlinear least-squares fit via scipy trust-region-reflective algorithm. Faster baseline without neural network."@en .
 
+dyn:UnboundedFit rdf:type owl:NamedIndividual, dyn:CalibrationMethod ;
+    rdfs:label "Unbounded Fit"@en ;
+    rdfs:comment "Free (box-less) Levenberg-Marquardt reference fit used by a dyn:BoundsDerivationActivity to derive a parameter-bounds card: fitted theta +/- Jacobian sigma per parameter, corridor proposed as center +/- k*sigma (k recorded via dyn:hasProposalSigmaMultiplier).  Not a calibration deliverable — its parameters are corridor-authoring evidence, never exported to FEA."@en .
+
 #################################################################
 #    DQV Dimensions (4)
 #################################################################
