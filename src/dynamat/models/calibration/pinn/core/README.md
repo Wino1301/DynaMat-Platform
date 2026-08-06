@@ -120,6 +120,12 @@ trainer = PINNTrainer(dataset, cfg, output_dir=..., stop_event=event)
 
 For multi-seed ensemble runs see `dynamat.models.calibration.pinn.ensemble.runner.EnsembleRunner` — combine with `random_jc_init=True` for genuinely independent initial conditions per seed.
 
+**The operator authors one seed.**  `TrainingConfig.root_seed` (`dyn:hasRootSeed`, Architecture group) is the run's entropy source: a single-seed run trains on it directly, and an ensemble *spawns* its members from it via `spawn_seeds` (`numpy.random.SeedSequence`), so **one integer reproduces the whole ensemble**.  Before 2026-08-06 the members came from `secrets.randbelow` — unreproducible from any input, so a published ensemble's seeds were recorded on each member's card but could never be regenerated.  `SeedSequence` rather than `root + i` because nearby seeds can produce correlated streams in some generators, which would quietly shrink the across-seed spread the ensemble's IQR is measuring.  The slate is prefix-stable in `n`: re-running a 3-seed ensemble as 5 adds members instead of replacing them.
+
+`TrainingConfig.seed` is what *this* trainer seeds torch and numpy with — one trainer, one seed.  For a single-seed run it mirrors `root_seed`; in an ensemble the runner stamps each member's spawned seed onto its own config copy, so a member's TTL records the seed it really ran on while every member's config records the shared root.  (`dyn:hasSeed` stays read-only and domain-free — it is the *record*, and because it never rendered on the form the old `_get("hasSeed", 42)` silently pinned every single-seed run to 42.)
+
+`ensemble_enabled` / `ensemble_size` also live here rather than on the wizard page.  A single trainer ignores both — they describe the run that owns it — but this dataclass is what the hyperparameter TTL is written from and read back into, so keeping them on widgets meant the ensemble shape never round-tripped and the run-folder loader had to re-derive the member count by counting seed directories.  Putting `dyn:hasEnsembleEnabled` in the ontology is also what lets `gui:calibration_c001` hide the member count in single-seed mode: a `gui:constraint` trigger has to be a field the form builder created.
+
 ## Dependencies
 
 **Upstream** (imports from):

@@ -475,6 +475,20 @@ def _load_ensemble(
         ),
     )
 
+    # Ensemble mode / member count are form fields as of 2026-08-06, so
+    # the Training Config page reads them out of ``pinn_form_data`` rather
+    # than off widgets.  Runs written before that carry neither predicate,
+    # and the shape is only knowable here — from the activity's
+    # ``dyn:hasEnsembleSize`` or, failing that, the seed directories on
+    # disk.  Seeding the dict makes a reloaded ensemble render with its
+    # Ensemble group filled in instead of blank.
+    resolved_size = ensemble_size or len(seed_results) or 5
+    if pinn_form_data is not None:
+        pinn_form_data.setdefault(f"{_DYN}hasEnsembleEnabled", True)
+        pinn_form_data.setdefault(
+            f"{_DYN}hasEnsembleMemberCount", resolved_size,
+        )
+
     return state_cls(
         material_uri=material_uri,
         material_name=material_name,
@@ -487,7 +501,7 @@ def _load_ensemble(
         calibration_config_form_data=config_form_data,
         dataset=dataset,
         ensemble_enabled=True,
-        ensemble_size=ensemble_size or len(seed_results) or 5,
+        ensemble_size=resolved_size,
         pinn_form_data=pinn_form_data,
         simplified_form_data=simplified_form_data,
         training_config=training_config,
@@ -1142,6 +1156,16 @@ _PINN_PROPERTY_TO_FIELD = {
     "hasParamRelTol": "param_rel_tol",
     "hasRandomConstitutiveInit": "random_constitutive_init",
     "hasSeed": "seed",
+    # The authored entropy source.  Absent on runs written before it
+    # existed, which reconstruct at the dataclass default — correct, since
+    # those runs had no root: they seeded directly off hasSeed.
+    "hasRootSeed": "root_seed",
+    # Ensemble shape.  Wizard-page widgets until 2026-08-06, so runs older
+    # than that carry neither predicate and reconstruct single-seed; the
+    # ensemble branch of this loader seeds the form dict from the
+    # activity's own dyn:hasEnsembleSize instead.
+    "hasEnsembleEnabled": "ensemble_enabled",
+    "hasEnsembleMemberCount": "ensemble_size",
     # --- Dual-read: pre-migration JC-named predicates -> new fields ---
     "hasLambdaJCDirect": "lambda_constitutive_direct",
     "hasJCOptimizer": "constitutive_optimizer",

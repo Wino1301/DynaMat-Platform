@@ -644,6 +644,38 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
         sh:description "Random seed for reproducibility" ;
     ] ;
 
+    # The authored entropy source.  Optional: absent on every run written
+    # before the field existed, which seeded directly off dyn:hasSeed.
+    sh:property [
+        sh:path dyn:hasRootSeed ;
+        sh:datatype xsd:integer ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:maxInclusive 2147483647 ;
+        sh:name "Root Seed" ;
+        sh:description "Entropy source: the seed a single run trains on, or the one an ensemble spawns its members from.  Bounded to signed 32-bit, the range torch and numpy RNG seeders accept without a platform-dependent warning." ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasEnsembleEnabled ;
+        sh:datatype xsd:boolean ;
+        sh:maxCount 1 ;
+        sh:name "Ensemble Mode" ;
+        sh:description "Whether this run trains N seeds rather than one.  Absent reads as false." ;
+    ] ;
+
+    # Floor of 3: a median and an IQR over fewer members describe nothing,
+    # and the ensemble card quotes both.  Only meaningful when ensemble
+    # mode is on, so no minCount.
+    sh:property [
+        sh:path dyn:hasEnsembleMemberCount ;
+        sh:datatype xsd:integer ;
+        sh:maxCount 1 ;
+        sh:minInclusive 3 ;
+        sh:name "Ensemble Member Count" ;
+        sh:description "Requested number of seeds.  The realised count can be lower — the aggregation rules exclude members that never latched the requested snapshot stage — and that outcome is recorded separately as dyn:hasEnsembleSize on the activity." ;
+    ] ;
+
     # Optional properties with value constraints
     sh:property [
         sh:path dyn:hasPhase1Epochs ;

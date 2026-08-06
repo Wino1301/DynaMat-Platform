@@ -504,3 +504,50 @@ class TestInputDomain:
         # It belongs to the bounds card; the run links the card instead.
         from dynamat.models.calibration.pinn.core.config import TrainingConfig
         assert not hasattr(TrainingConfig(), "edot_ref")
+
+
+class TestRootSeedAndEnsembleShape:
+    """``dyn:hasRootSeed`` + the ensemble shape, alongside ``dyn:hasSeed``.
+
+    Three facts, three predicates.  ``hasRootSeed`` is the entropy the
+    operator authored; ``hasSeed`` is the seed this particular run trained
+    on (they differ for an ensemble member); ``hasEnsembleEnabled`` /
+    ``hasEnsembleMemberCount`` are the run's shape, which lived on wizard
+    widgets until 2026-08-06 and so never round-tripped at all.
+
+    Runs written before the fields existed carry none of them and must
+    reconstruct at the dataclass defaults — inventing a root would claim a
+    reproducibility guarantee those runs never had.
+    """
+
+    def test_root_and_run_seed_restore_independently(self):
+        cfg = _reconstruct({"hasRootSeed": 42, "hasSeed": 1722418523})
+        assert cfg.root_seed == 42
+        assert cfg.seed == 1722418523
+
+    def test_absent_predicates_fall_back_to_defaults(self):
+        cfg = _reconstruct({"hasSeed": 42})
+        assert cfg.root_seed == 42
+        assert cfg.seed == 42
+        assert cfg.ensemble_enabled is False
+
+    def test_ensemble_shape_restores(self):
+        cfg = _reconstruct({
+            "hasEnsembleEnabled": True, "hasEnsembleMemberCount": 7,
+        })
+        assert cfg.ensemble_enabled is True
+        assert cfg.ensemble_size == 7
+
+    def test_single_seed_shape_restores(self):
+        cfg = _reconstruct({"hasEnsembleEnabled": False})
+        assert cfg.ensemble_enabled is False
+
+    def test_reloaded_root_reproduces_the_original_slate(self):
+        """The point of the whole feature: a reloaded run regenerates its
+        members from the one recorded integer."""
+        from dynamat.models.calibration.pinn.core.config import spawn_seeds
+        cfg = _reconstruct({
+            "hasRootSeed": 42, "hasEnsembleEnabled": True,
+            "hasEnsembleMemberCount": 5,
+        })
+        assert spawn_seeds(cfg.root_seed, cfg.ensemble_size) == spawn_seeds(42, 5)

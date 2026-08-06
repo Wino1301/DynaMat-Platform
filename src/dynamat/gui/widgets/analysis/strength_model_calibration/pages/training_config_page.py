@@ -25,6 +25,9 @@ from ..constants import (
     MODEL_ZERILLI_ARMSTRONG, PAGE_FIT_SUMMARY,
 )
 from ..workers.training_worker import TrainingWorker
+from dynamat.models.calibration.pinn.core.config import (
+    MIN_ENSEMBLE_MEMBERS as _MIN_ENSEMBLE_MEMBERS,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -46,8 +49,6 @@ class TrainingConfigPage(BaseWizardPage):
         self.setSubTitle("Configure hyperparameters and run calibration.")
 
         self._method_combo: QComboBox | None = None
-        self._ensemble_check: QCheckBox | None = None
-        self._seed_spinner: QSpinBox | None = None
         self._form_stack: QStackedWidget | None = None
         self._pinn_form: QWidget | None = None
         self._simplified_form: QWidget | None = None
@@ -96,19 +97,13 @@ class TrainingConfigPage(BaseWizardPage):
         self._model_combo.currentIndexChanged.connect(self._on_model_changed)
         controls_layout.addWidget(self._model_combo)
 
-        controls_layout.addSpacing(20)
-
-        # Ensemble controls
-        self._ensemble_check = QCheckBox("Ensemble mode")
-        self._ensemble_check.toggled.connect(self._on_ensemble_toggled)
-        controls_layout.addWidget(self._ensemble_check)
-
-        self._seed_spinner = QSpinBox()
-        self._seed_spinner.setRange(3, 20)
-        self._seed_spinner.setValue(5)
-        self._seed_spinner.setPrefix("Seeds: ")
-        self._seed_spinner.setEnabled(False)
-        controls_layout.addWidget(self._seed_spinner)
+        # Ensemble mode and its member count moved into the PINN form
+        # (dyn:hasEnsembleEnabled / dyn:hasEnsembleMemberCount, "Ensemble"
+        # group) on 2026-08-06.  Two reasons: the ensemble shape now
+        # round-trips through the hyperparameter TTL instead of being
+        # re-derived by counting seed directories on reload, and a
+        # gui:constraint can only watch a field the form builder made —
+        # which is what hides the member count in single-seed mode.
 
         controls_layout.addStretch()
         layout.addLayout(controls_layout)
@@ -195,10 +190,11 @@ class TrainingConfigPage(BaseWizardPage):
         # single deterministic fit.  Force ensemble off + hide the controls
         # so the user can't request a seed sweep the worker would ignore.
         is_pinn = method_uri == METHOD_PINN
-        if not is_pinn and self._ensemble_check.isChecked():
-            self._ensemble_check.setChecked(False)
-        self._ensemble_check.setVisible(is_pinn)
-        self._seed_spinner.setVisible(is_pinn)
+        # The Ensemble group is a PINN-form group, so switching the
+        # stack hides it for SimplifiedFit with no extra work.  State is
+        # re-read from the active form at launch.
+        if not is_pinn:
+            self.state.ensemble_enabled = False
 
     def _on_model_changed(self, index: int) -> None:
         """Persist the constitutive-model family selection to state.
@@ -244,9 +240,41 @@ class TrainingConfigPage(BaseWizardPage):
             f"{ds.model.display_name}. No re-load needed.",
         )
 
-    def _on_ensemble_toggled(self, checked: bool) -> None:
-        self._seed_spinner.setEnabled(checked)
-        self.state.ensemble_enabled = checked
+    def _read_ensemble_shape_from_form(self) -> None:
+        """Pull ensemble mode + member count out of the PINN form into state.
+
+        These were hand-built widgets on this page until 2026-08-06.  They
+        are now ontology fields (``dyn:hasEnsembleEnabled`` /
+        ``dyn:hasEnsembleMemberCount``), which is what lets a
+        ``gui:constraint`` hide the count in single-seed mode — a
+        constraint trigger has to be a field the form builder created.
+
+        ``state.ensemble_enabled`` / ``ensemble_size`` stay the canonical
+        runtime values so every downstream consumer is unchanged; this
+        just moves where they are read from.  SimplifiedFit has no
+        Ensemble group, so its form yields nothing and the run stays
+        single-seed.
+        """
+        form = self.state.pinn_form_data or {}
+
+        raw_enabled = form.get(f"{DYN_NS}hasEnsembleEnabled", False)
+        if isinstance(raw_enabled, str):
+            enabled = raw_enabled.strip().lower() in ("true", "1", "yes")
+        else:
+            enabled = bool(raw_enabled)
+        # A SimplifiedFit run never ensembles, whatever the PINN form says.
+        enabled = enabled and self._method_combo.currentData() == METHOD_PINN
+        self.state.ensemble_enabled = enabled
+
+        raw_size = form.get(f"{DYN_NS}hasEnsembleMemberCount", None)
+        try:
+            size = int(raw_size)
+        except (TypeError, ValueError):
+            size = self.state.ensemble_size
+        # The constraint hides this field in single-seed mode, and a
+        # hidden field can read back blank; keep the last good value
+        # rather than collapsing to a count the aggregation cannot use.
+        self.state.ensemble_size = max(size, _MIN_ENSEMBLE_MEMBERS)
 
     def _save_active_form(self) -> None:
         """Persist the currently-visible form's data to the right state field.
@@ -371,8 +399,7 @@ class TrainingConfigPage(BaseWizardPage):
         # Build TrainingConfig from form data
         method_uri = self._method_combo.currentData()
         self.state.method_uri = method_uri
-        self.state.ensemble_enabled = self._ensemble_check.isChecked()
-        self.state.ensemble_size = self._seed_spinner.value()
+        self._read_ensemble_shape_from_form()
 
         try:
             training_config = self._build_training_config()
@@ -448,7 +475,6 @@ class TrainingConfigPage(BaseWizardPage):
         self._start_btn.setEnabled(False)
         self._stop_btn.setEnabled(True)
         self._method_combo.setEnabled(False)
-        self._ensemble_check.setEnabled(False)
         self.show_progress(indeterminate=True)
         self.set_status("Training started...")
 
@@ -603,7 +629,6 @@ class TrainingConfigPage(BaseWizardPage):
         self._start_btn.setEnabled(True)
         self._stop_btn.setEnabled(False)
         self._method_combo.setEnabled(True)
-        self._ensemble_check.setEnabled(True)
         self.hide_progress()
 
         # Store results
@@ -642,7 +667,6 @@ class TrainingConfigPage(BaseWizardPage):
         self._start_btn.setEnabled(True)
         self._stop_btn.setEnabled(False)
         self._method_combo.setEnabled(True)
-        self._ensemble_check.setEnabled(True)
         self.hide_progress()
 
         self.set_status("Training failed!", is_error=True)
@@ -804,7 +828,25 @@ class TrainingConfigPage(BaseWizardPage):
                 _get("hasSigmoidCorridorHigh", 0.90),
             ),
             random_constitutive_init=_get("hasRandomConstitutiveInit", False, bool),
-            seed=_get("hasSeed", 42, int),
+            # ``root_seed`` is the only seed the operator authors.  A
+            # single-seed run trains on it directly, so ``seed`` mirrors
+            # it; the ensemble runner overrides ``seed`` per member with
+            # a value spawned from this root.  ``dyn:hasSeed`` is NOT read
+            # here — it is read-only, domain-free, and never rendered on
+            # this form, so the old `_get("hasSeed", 42)` always returned
+            # 42 and silently pinned every run to that seed.
+            root_seed=_get("hasRootSeed", 42, int),
+            seed=_get("hasRootSeed", 42, int),
+            # The ensemble shape rides on the config so it round-trips
+            # through the hyperparameter TTL.  Read from state rather than
+            # re-parsing the form: ``_read_ensemble_shape_from_form`` ran
+            # first and already normalised both (``_get(..., bool)`` would
+            # read the string "false" as True), and the recorded shape must
+            # be the one the worker is actually handed.
+            ensemble_enabled=bool(self.state.ensemble_enabled),
+            ensemble_size=max(
+                int(self.state.ensemble_size), _MIN_ENSEMBLE_MEMBERS,
+            ),
             log_interval=_get("hasLogInterval", 100, int),
             # 0 is the "follow log_interval" sentinel, which the config
             # expresses as None.  An empty / absent field falls back to the
@@ -956,10 +998,9 @@ class TrainingConfigPage(BaseWizardPage):
         self._restore_active_form()
         self._seed_input_domain_defaults()
 
-        # Restore ensemble settings
-        if self.state.ensemble_enabled:
-            self._ensemble_check.setChecked(True)
-            self._seed_spinner.setValue(self.state.ensemble_size)
+        # Ensemble settings ride in ``pinn_form_data`` and are restored
+        # by ``_restore_active_form`` above; a run folder loaded into the
+        # wizard seeds that dict in ``_load_ensemble_state``.
 
     #: Input Domain form fields, in ``(ontology_property, axis, edge)`` form.
     #: Axis keys match :meth:`CalibrationDataset.suggested_input_domain`.

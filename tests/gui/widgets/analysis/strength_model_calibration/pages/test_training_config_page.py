@@ -152,14 +152,25 @@ class TestConstruction:
         assert page._last_csv_line == 0
 
     def test_widget_slots_none(self, page):
-        # All 12 widget slots stay None until _setup_ui fires.
+        # All 10 widget slots stay None until _setup_ui fires.  The
+        # ensemble checkbox + seed spinner left this list on 2026-08-06:
+        # they are ontology fields on the PINN form now
+        # (dyn:hasEnsembleEnabled / dyn:hasEnsembleMemberCount), which is
+        # what lets a gui:constraint hide the count in single-seed mode.
         for attr in [
-            "_method_combo", "_ensemble_check", "_seed_spinner",
+            "_method_combo",
             "_form_stack", "_pinn_form", "_simplified_form",
             "_pinn_builder", "_simplified_builder",
             "_log_display", "_epoch_label", "_start_btn", "_stop_btn",
         ]:
             assert getattr(page, attr) is None, f"{attr} not None"
+
+    def test_ensemble_widgets_are_gone(self, page):
+        # Regression: these were hand-built controls outside the form, so
+        # the ensemble shape never round-tripped and no constraint could
+        # see the toggle.
+        assert not hasattr(page, "_ensemble_check")
+        assert not hasattr(page, "_seed_spinner")
 
 
 # ============================================================================
@@ -199,31 +210,71 @@ class TestOnMethodChanged:
         # state.method_uri reflects the new combo selection.
         assert fresh_state.method_uri == METHOD_SIMPLIFIED_FIT
         assert page._form_stack.currentIndex() == 1
-        # SimplifiedFit has no ensemble path — controls forced off + hidden.
-        assert not page._ensemble_check.isChecked()
-        assert page._ensemble_check.isHidden()
-        assert page._seed_spinner.isHidden()
+        # SimplifiedFit has no ensemble path.  The Ensemble group is a
+        # PINN-form group, so swapping the stack hides it; the page only
+        # has to clear the flag.
+        assert fresh_state.ensemble_enabled is False
 
 
 # ============================================================================
-# _on_ensemble_toggled
+# _read_ensemble_shape_from_form
 # ============================================================================
 
-class TestOnEnsembleToggled:
+class TestReadEnsembleShapeFromForm:
+    """The ensemble shape now comes off the PINN form, not off widgets.
 
-    def test_checked_enables_spinner_and_flag(self, page, fresh_state):
-        page._seed_spinner = QSpinBox()
-        page._seed_spinner.setEnabled(False)
-        page._on_ensemble_toggled(True)
-        assert page._seed_spinner.isEnabled() is True
+    ``state.ensemble_enabled`` / ``ensemble_size`` stay the canonical
+    runtime values every downstream consumer reads; only their source
+    moved.
+    """
+
+    def _page(self, page, fresh_state, form, method=METHOD_PINN):
+        fresh_state.pinn_form_data = {
+            f"{DYN_NS}{k}": v for k, v in form.items()
+        }
+        page._method_combo = QComboBox()
+        page._method_combo.addItem("m", method)
+        return page
+
+    def test_enabled_flag_read_from_the_form(self, page, fresh_state):
+        self._page(page, fresh_state, {"hasEnsembleEnabled": True})
+        page._read_ensemble_shape_from_form()
         assert fresh_state.ensemble_enabled is True
 
-    def test_unchecked_disables_spinner_and_flag(self, page, fresh_state):
-        page._seed_spinner = QSpinBox()
-        page._seed_spinner.setEnabled(True)
-        page._on_ensemble_toggled(False)
-        assert page._seed_spinner.isEnabled() is False
+    def test_member_count_read_from_the_form(self, page, fresh_state):
+        self._page(page, fresh_state, {
+            "hasEnsembleEnabled": True, "hasEnsembleMemberCount": 7,
+        })
+        page._read_ensemble_shape_from_form()
+        assert fresh_state.ensemble_size == 7
+
+    def test_string_false_is_not_truthy(self, page, fresh_state):
+        # bool("false") is True; the form can hand back either shape.
+        self._page(page, fresh_state, {"hasEnsembleEnabled": "false"})
+        page._read_ensemble_shape_from_form()
         assert fresh_state.ensemble_enabled is False
+
+    def test_simplified_fit_never_ensembles(self, page, fresh_state):
+        self._page(page, fresh_state, {"hasEnsembleEnabled": True},
+                   method=METHOD_SIMPLIFIED_FIT)
+        page._read_ensemble_shape_from_form()
+        assert fresh_state.ensemble_enabled is False
+
+    def test_blank_count_keeps_the_last_good_value(self, page, fresh_state):
+        # The constraint hides the field in single-seed mode, and a hidden
+        # field can read back blank — collapsing to 0 would hand the
+        # aggregation a count it cannot use.
+        fresh_state.ensemble_size = 8
+        self._page(page, fresh_state, {"hasEnsembleEnabled": True})
+        page._read_ensemble_shape_from_form()
+        assert fresh_state.ensemble_size == 8
+
+    def test_count_never_falls_below_the_floor(self, page, fresh_state):
+        self._page(page, fresh_state, {
+            "hasEnsembleEnabled": True, "hasEnsembleMemberCount": 1,
+        })
+        page._read_ensemble_shape_from_form()
+        assert fresh_state.ensemble_size == 3
 
 
 # ============================================================================
@@ -417,7 +468,6 @@ class TestOnTrainingFinished:
         assert page._start_btn.isEnabled() is True
         assert page._stop_btn.isEnabled() is False
         assert page._method_combo.isEnabled() is True
-        assert page._ensemble_check.isEnabled() is True
 
     def test_stores_result_dict_on_state(
         self, page, fresh_state, monkeypatch,
@@ -502,7 +552,6 @@ class TestOnTrainingError:
         assert page._start_btn.isEnabled() is True
         assert page._stop_btn.isEnabled() is False
         assert page._method_combo.isEnabled() is True
-        assert page._ensemble_check.isEnabled() is True
         assert "ERROR" in page._log_display.toPlainText()
         assert "synthetic CUDA OOM" in page._log_display.toPlainText()
         # Modal dialog surfaced too — documented "see log for details"
@@ -665,12 +714,15 @@ class TestBuildPinnTrainingConfig:
         _seed_method_combo(page, METHOD_PINN)
         fresh_state.pinn_form_data = {
             f"{DYN_NS}hasMaxEpochs": "10000",
-            f"{DYN_NS}hasSeed": "99",
+            f"{DYN_NS}hasRootSeed": "99",
             f"{DYN_NS}hasLearningRateInitial": "5e-4",
             f"{DYN_NS}hasLogInterval": "50",
         }
         cfg = page._build_pinn_training_config()
         assert cfg.max_epochs == 10000
+        # root_seed is what the operator authors; a single-seed run trains
+        # on it directly, so seed mirrors it.
+        assert cfg.root_seed == 99
         assert cfg.seed == 99
         assert cfg.lr_initial == pytest.approx(5e-4)
         assert cfg.log_interval == 50
@@ -1033,18 +1085,21 @@ class TestInitializePage:
     def test_restores_ensemble_state(self, page, fresh_state, monkeypatch):
         page._initialized = True
         _seed_method_combo(page, METHOD_PINN)
-        page._ensemble_check = QCheckBox()
-        page._seed_spinner = QSpinBox()
-        page._seed_spinner.setRange(3, 20)
-        page._seed_spinner.setValue(5)
-        monkeypatch.setattr(page, "_restore_active_form", lambda: None)
+        restored: list[bool] = []
+        monkeypatch.setattr(
+            page, "_restore_active_form", lambda: restored.append(True),
+        )
 
         fresh_state.ensemble_enabled = True
         fresh_state.ensemble_size = 12
 
         page.initializePage()
-        assert page._ensemble_check.isChecked() is True
-        assert page._seed_spinner.value() == 12
+        # The ensemble shape rides in pinn_form_data as of 2026-08-06, so
+        # replaying the form IS restoring it; the page pushes nothing into
+        # widgets of its own any more.
+        assert restored == [True]
+        assert fresh_state.ensemble_enabled is True
+        assert fresh_state.ensemble_size == 12
 
     def test_no_method_uri_leaves_combo_unchanged(
         self, page, fresh_state, monkeypatch,

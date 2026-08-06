@@ -338,7 +338,31 @@ class TrainingConfig:
     random_constitutive_init: bool = False
 
     # Reproducibility
+    #
+    # ``root_seed`` is the one number the operator authors, and the only
+    # one the GUI exposes.  It is the run's entropy source:
+    #
+    # - single-seed run — the trainer's seed, copied onto ``seed``.
+    # - ensemble run — the entropy the member seeds are *spawned* from
+    #   (:func:`spawn_seeds`), so one integer reproduces the whole
+    #   ensemble rather than N integers.
+    #
+    # ``seed`` is what *this* trainer actually seeds torch and numpy with.
+    # One trainer, one seed.  In an ensemble the runner replaces it per
+    # member, so each member's card records the seed it really ran on
+    # while every member's config records the shared root.
+    root_seed: int = 42
     seed: int = 42
+
+    # Ensemble shape.  A single trainer does not act on either of these —
+    # they describe the *run* that owns it, and ``EnsembleRunner`` is what
+    # reads them.  They live here because this dataclass is what the
+    # hyperparameter TTL is written from and read back into: leaving them
+    # on the wizard page (where they were until 2026-08-06) meant the
+    # ensemble shape never round-tripped, and the run-folder loader had to
+    # re-derive the member count by counting seed directories on disk.
+    ensemble_enabled: bool = False
+    ensemble_size: int = 5
 
     def __post_init__(self) -> None:
         """Validate field constraints; raise ``ValueError`` on violation.
@@ -467,6 +491,24 @@ class TrainingConfig:
                 "sigmoid_corridor must satisfy 0 < low < high < 1; "
                 f"got {self.sigmoid_corridor}"
             )
+        for _name in ("root_seed", "seed"):
+            _v = getattr(self, _name)
+            if not isinstance(_v, int) or isinstance(_v, bool) or not (
+                0 <= _v <= SEED_MAX
+            ):
+                raise ValueError(
+                    f"{_name} must be an int in [0, {SEED_MAX}]; got {_v!r}"
+                )
+        # Only checked when it will actually be used — a single-seed run
+        # carries whatever the field last held, and rejecting that would
+        # make toggling ensemble mode off a validation error.
+        if self.ensemble_enabled and self.ensemble_size < MIN_ENSEMBLE_MEMBERS:
+            raise ValueError(
+                f"ensemble_size must be >= {MIN_ENSEMBLE_MEMBERS} when "
+                f"ensemble_enabled; got {self.ensemble_size}. A median and "
+                "an IQR over fewer members describe nothing, and the "
+                "ensemble card quotes both."
+            )
 
 
 def format_fixed_params(fixed: dict[str, float] | None) -> str:
@@ -492,6 +534,80 @@ def format_fixed_params(fixed: dict[str, float] | None) -> str:
     if not fixed:
         return ""
     return ";".join(f"{name}={float(value)!r}" for name, value in fixed.items())
+
+
+#: Upper bound on a seed.  Signed 32-bit, which both torch and numpy RNG
+#: seeders accept without a platform-dependent warning.
+SEED_MAX: int = 2**31 - 1
+
+#: Floor on an ensemble's member count, mirrored by the SHACL
+#: ``sh:minInclusive`` on ``dyn:hasEnsembleMemberCount``.  A median and an
+#: IQR over fewer members describe nothing, and the ensemble parameter card
+#: quotes both as its consensus and its uncertainty.
+MIN_ENSEMBLE_MEMBERS: int = 3
+
+
+def spawn_seeds(root_seed: int, n: int) -> list[int]:
+    """Derive ``n`` decorrelated member seeds from one root seed.
+
+    This is what makes an ensemble reproducible from a single integer.
+    Before 2026-08-06 the members came from :func:`secrets.randbelow`,
+    which is deliberately unreproducible from any input — the seeds were
+    *recorded* on each member's card but could never be regenerated, so
+    re-running a published ensemble meant reading N cards and re-entering
+    them by hand.
+
+    Uses :class:`numpy.random.SeedSequence`, which exists for exactly this
+    and guarantees the children are statistically independent.  Sequential
+    seeds (``root + i``) are NOT equivalent — nearby seeds can produce
+    correlated streams in some generators, which would quietly shrink the
+    across-seed spread the ensemble's IQR is measuring.
+
+    Parameters
+    ----------
+    root_seed : int
+        Entropy source, in ``[0, SEED_MAX]``.
+    n : int
+        Number of members to derive.  Must be positive.
+
+    Returns
+    -------
+    list[int]
+        ``n`` distinct seeds in ``[0, SEED_MAX]``, deterministic in
+        ``(root_seed, n)``.
+
+    Raises
+    ------
+    ValueError
+        If ``root_seed`` is out of range or ``n`` is not positive.
+    """
+    import numpy as np
+
+    if not (0 <= root_seed <= SEED_MAX):
+        raise ValueError(
+            f"root_seed must be in [0, {SEED_MAX}]; got {root_seed}"
+        )
+    if n < 1:
+        raise ValueError(f"n must be positive; got {n}")
+
+    # Draw from a wider pool and take the first n distinct.  The >> 1
+    # folds uint32 into the signed range torch wants; that fold can in
+    # principle collide (~n^2 / 2^32, so ~1e-7 at n=20), and a collision
+    # would trip EnsembleConfig's repeat guard mid-run.  Over-drawing
+    # costs nothing and removes the failure mode entirely.
+    seeds: list[int] = []
+    pool = np.random.SeedSequence(root_seed).generate_state(
+        n + 8, dtype=np.uint32,
+    )
+    for raw in pool:
+        candidate = int(raw) >> 1
+        if candidate not in seeds:
+            seeds.append(candidate)
+        if len(seeds) == n:
+            return seeds
+    raise ValueError(  # pragma: no cover — needs 9 collisions in a row
+        f"could not derive {n} distinct seeds from root_seed={root_seed}"
+    )
 
 
 def parse_fixed_params(text: str | None) -> dict[str, float] | None:

@@ -162,12 +162,14 @@ _SEED_MAX: int = 2**31 - 1
 def _generate_random_seeds(n: int) -> list[int]:
     """Return ``n`` cryptographically-random seeds in ``[0, 2**31)``.
 
-    Uses :mod:`secrets` (not :mod:`random`) so successive ensemble
-    runs in the same Python session get independent seed sets even
-    when nothing has reseeded the default RNG.  Each call produces a
-    fresh list — the caller is expected to log / persist the seeds
-    if reproducibility of a specific ensemble is needed (the per-seed
-    parameter card's ``dyn:hasSeed`` records each one).
+    .. deprecated:: 2026-08-06
+       Superseded by :func:`..core.config.spawn_seeds`, which derives the
+       members from :attr:`TrainingConfig.root_seed` so one integer
+       reproduces the whole ensemble.  :mod:`secrets` is deliberately
+       unreproducible from any input, so a published ensemble could be
+       *recorded* but never regenerated.  Retained only for a caller that
+       constructs :class:`EnsembleConfig` with no ``training_config`` at
+       all; every GUI and notebook path now goes through the root seed.
     """
     return [secrets.randbelow(_SEED_MAX) for _ in range(n)]
 
@@ -392,10 +394,38 @@ class EnsembleConfig:
             )
         if self.config_overrides:
             self.n_seeds = len(self.config_overrides)
-        if self.seeds is None:
-            self.seeds = _generate_random_seeds(self.n_seeds)
         if self.training_config is None:
             self.training_config = TrainingConfig()
+        if self.seeds is None:
+            # Derive the members from the run's root seed so one integer
+            # reproduces the whole ensemble.  The pre-2026-08-06 secrets
+            # draw survives only as the no-config fallback above, which
+            # cannot happen now that training_config is always filled in
+            # first — kept so a hand-built config with a None training
+            # config still behaves.
+            from ..core.config import spawn_seeds
+            self.seeds = spawn_seeds(
+                self.training_config.root_seed, self.n_seeds,
+            )
+        elif len(self.seeds) != self.n_seeds:
+            # Silent until 2026-08-06: ``labels`` is generated from
+            # ``n_seeds`` while the run loop walks ``seeds``, so a
+            # mismatch either truncated the slate or left labels
+            # unpaired, and the member count on disk stopped matching the
+            # one recorded on the activity.
+            raise ValueError(
+                f"EnsembleConfig got {len(self.seeds)} explicit seeds but "
+                f"n_seeds={self.n_seeds}; an explicit seed list defines the "
+                "member count, so pass n_seeds=len(seeds) or leave it at "
+                "its default"
+            )
+        if len(set(self.seeds)) != len(self.seeds):
+            raise ValueError(
+                f"EnsembleConfig.seeds has repeats ({self.seeds}); identical "
+                "seeds train identical runs and would pull the across-seed "
+                "median and IQR toward that value while looking like "
+                "independent evidence"
+            )
         if self.labels is None:
             if self.config_overrides:
                 self.labels = [f"run_{i + 1:02d}" for i in range(self.n_seeds)]
@@ -784,6 +814,15 @@ class EnsembleRunner:
                                  **self.config.config_overrides[i])
             else:
                 cfg = self.config.training_config
+            # Stamp this member's seed onto its own config.  The trainer
+            # already receives it as a kwarg, but the config is what the
+            # per-seed hyperparameter BNode is written from — leaving the
+            # base value there made every member's TTL claim the same
+            # seed while its parameter card carried the real one.
+            # ``root_seed`` is deliberately NOT replaced: every member
+            # shares it, and that is what makes the ensemble regenerable
+            # from any one of its cards.
+            cfg = dc_replace(cfg, seed=seed)
 
             try:
                 result = self._run_single_seed(seed, seed_index, cfg, label)
