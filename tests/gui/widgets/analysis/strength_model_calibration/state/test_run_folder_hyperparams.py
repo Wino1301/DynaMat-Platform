@@ -165,16 +165,22 @@ class TestTBoxSpellingDualRead:
         assert getattr(cfg, field) == value
 
 
-class TestLambdaTempFlat:
-    """New flat-temperature-prior weight round-trips like every other λ."""
+class TestRetiredProperties:
+    """Retired knobs on old cards are skipped, not errors.
 
-    def test_restores_value(self):
-        cfg = _reconstruct({"hasLambdaTempFlat": 0.3})
-        assert cfg.lambda_temp_flat == 0.3
+    Runs 016-066 wrote ``dyn:hasLambdaTempFlat`` /
+    ``dyn:hasTempFreezeEpochs``; both knobs were removed 2026-08-05.
+    Loading such a card must simply ignore the properties (the
+    mapping-driven reconstruction drops unknown locals).
+    """
 
-    def test_absent_keeps_default_off(self):
-        cfg = _reconstruct({})
-        assert cfg.lambda_temp_flat == 0.0
+    def test_temp_flat_and_freeze_are_ignored(self):
+        cfg = _reconstruct({
+            "hasLambdaTempFlat": 0.3,
+            "hasTempFreezeEpochs": 4000,
+        })
+        assert not hasattr(cfg, "lambda_temp_flat")
+        assert not hasattr(cfg, "temp_freeze_epochs")
 
 
 class TestElasticCapTraining:

@@ -714,30 +714,27 @@ class TestBuildPinnTrainingConfig:
         cfg = page._build_pinn_training_config()
         assert cfg.branch_dims == (32, 64, 128)
 
-    def test_anchor_and_temp_freeze_are_threaded(self, page, fresh_state):
-        """``hasAnchorBranches`` / ``hasTempFreezeEpochs`` reach the config.
+    def test_anchor_branches_is_threaded(self, page, fresh_state):
+        """``hasAnchorBranches`` reaches the config.
 
-        Pins the forward half of the round trip at introduction time so
-        the resample-interval failure mode (field renders, writer
-        records, builder never reads) cannot recur for the anchoring /
-        freeze pair.  The checkbox widget delivers a real bool.
+        Pins the forward half of the round trip so the
+        resample-interval failure mode (field renders, writer records,
+        builder never reads) cannot recur for anchoring.  The checkbox
+        widget delivers a real bool.
         """
         _seed_method_combo(page, METHOD_PINN)
         fresh_state.pinn_form_data = {
             f"{DYN_NS}hasAnchorBranches": True,
-            f"{DYN_NS}hasTempFreezeEpochs": "4000",
         }
         cfg = page._build_pinn_training_config()
         assert cfg.anchor_branches is True
-        assert cfg.temp_freeze_epochs == 4000
 
-    def test_anchor_and_temp_freeze_default_off(self, page, fresh_state):
-        """Absent form data keeps the legacy behaviour (off / 0)."""
+    def test_anchor_branches_defaults_off(self, page, fresh_state):
+        """Absent form data keeps the legacy behaviour (off)."""
         _seed_method_combo(page, METHOD_PINN)
         fresh_state.pinn_form_data = {}
         cfg = page._build_pinn_training_config()
         assert cfg.anchor_branches is False
-        assert cfg.temp_freeze_epochs == 0
 
     def test_elastic_cap_training_is_threaded(self, page, fresh_state):
         """``hasElasticCapTraining`` reaches the config; absent stays off."""

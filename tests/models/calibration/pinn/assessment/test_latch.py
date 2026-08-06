@@ -58,6 +58,9 @@ def _row(prefix: str, params: tuple[float, ...], converged: str) -> str:
     return f"{prefix},{values},{deltas},{converged}"
 
 
+# Campaign-era header (runs 016-066): includes the since-removed
+# flat-T* prior columns, which live on in on-disk CSVs — the reader
+# must tolerate them without mirroring them into the report.
 _MODERN_PREFIX = (
     "epoch,phase,lambda_phys,lambda_phys_off,lambda_temp_flat,"
     "L_data_raw,L_phys_raw,L_jc_direct_raw,L_phys_off_raw,L_bound_raw,"
@@ -371,12 +374,26 @@ class TestLatchReport:
         assert report["best_data"]["lambda_phys"] is None
         assert report["best_data"]["mid_curriculum"] is True
 
-    def test_pre_016_run_reports_none_for_the_flat_temperature_weight(
+    def test_campaign_era_temp_flat_columns_are_tolerated_not_mirrored(
+        self, tmp_path,
+    ):
+        """CSVs from runs 016-066 carry the removed prior's columns.
+
+        The reader must load them without error, and the report must
+        not carry the retired ``lambda_temp_flat`` key — the column
+        stays on disk as history, the latch report describes the
+        current lambda set only.
+        """
+        rows = latch.read_epoch_metrics(_write_modern(tmp_path))
+        report = latch.latch_report(rows, {"best_data": 100})
+        assert "lambda_temp_flat" not in report["best_data"]
+        assert report["best_data"]["lambda_phys"] == pytest.approx(0.02)
+
+    def test_pre_016_run_reads_without_the_flat_temperature_columns(
         self, tmp_path,
     ):
         rows = latch.read_epoch_metrics(_write_legacy(tmp_path))
         report = latch.latch_report(rows, {"best_data": 100})
-        assert report["best_data"]["lambda_temp_flat"] is None
         assert report["best_data"]["lambda_phys"] == pytest.approx(0.15)
 
 

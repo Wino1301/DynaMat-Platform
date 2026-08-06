@@ -90,17 +90,6 @@ class TrainingConfig:
         cube root of the stress level (~10).  Default ``False``
         preserves the legacy unanchored forward pass (and every
         pre-existing checkpoint).
-    temp_freeze_epochs : int
-        Freeze the temperature branch for the first N epochs: its
-        final layer is zero-initialised (constant output — exactly 1.0
-        under ``anchor_branches``) and all its parameters are excluded
-        from gradient updates until epoch N.  Strain hardening is
-        thereby forced into ``f_eps`` while T\\* is collinear with
-        strain (the §4.5 leakage of ``docs/SS316_PINN_CAMPAIGN.md``);
-        after unfreezing, ``f_temp`` can only learn what the strain
-        branch does not already explain.  ``0`` (default) disables the
-        freeze.  Typical values: ``phase2_start`` (freeze through the
-        data-only phase) or ``phase3_start`` (through the ramp).
     phase1_epochs : int
         End of Phase 1 (data-only warm-up).
     phase2_start : int
@@ -120,17 +109,6 @@ class TrainingConfig:
         is always 1.0 and not configurable.  Phase 2 ramps the first
         three from 0 to these values linearly; ``lambda_bound`` is
         constant from Phase 2 onward.
-    lambda_temp_flat : float
-        Weight of the flat-temperature prior on the NN's ``f_temp``
-        branch (:func:`compute_temp_flat_penalty`).  ``0.0`` (default)
-        disables it.  Unlike the physics weights it is **constant from
-        epoch 0, unramped** — the T*-impersonates-strain degeneracy it
-        exists to prevent forms early, while the physics losses are
-        still weak, which is exactly when the ``best_data`` checkpoint
-        tends to latch (run JCPINN_SS316_014).  The penalty is
-        dimensionless and bypasses EMA normalization, so its
-        contribution vanishes as the branch flattens instead of being
-        renormalized back to O(1).
     elastic_cap_training : bool
         Apply the platform's elastic-cap rule
         ``sigma = min(E*max(eps, 0), sigma_head)`` **inside training** —
@@ -274,7 +252,6 @@ class TrainingConfig:
     activation: str = "silu"
     output_activation: str = "softplus"
     anchor_branches: bool = False    # gauge-fix: f_rate(edot_ref) = f_temp(0) = 1
-    temp_freeze_epochs: int = 0      # freeze f_temp (constant) for the first N epochs; 0 = off
 
     # Curriculum phases
     phase1_epochs: int = 500        # data-only warm-up
@@ -292,7 +269,6 @@ class TrainingConfig:
     lambda_constitutive_direct: float = 1.0    # Direct JC-to-data loss weight
     lambda_phys_off: float = 0.1     # Off-trajectory NN→JC regularization (ramps in Phase 2)
     lambda_bound: float = 1.0        # Soft-wall penalty on JC params near bounds (Phase 2+)
-    lambda_temp_flat: float = 0.0    # Flat-T* prior on the NN temperature branch (0 = off)
     elastic_cap_training: bool = False  # cap sigma at E*eps inside L_data / L_model_direct (opt-in)
 
     # JC parameter optimizer
@@ -385,10 +361,6 @@ class TrainingConfig:
         if self.coupling_dims is not None and not self.coupling_dims:
             raise ValueError(
                 "coupling_dims must be non-empty when set; pass None to disable coupling"
-            )
-        if self.temp_freeze_epochs < 0:
-            raise ValueError(
-                f"temp_freeze_epochs must be >= 0; got {self.temp_freeze_epochs}"
             )
         if self.fixed_params is not None:
             # Names are validated against the active model's param set by

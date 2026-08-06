@@ -621,21 +621,6 @@ class TestHyperparameterConfigDispatch:
             "UnknownMethod" in r.message for r in caplog.records
         )
 
-    def test_lambda_temp_flat_emits_via_schema(self, writer):
-        """dyn:hasLambdaTempFlat rides the ontology-driven schema —
-        pins the T-Box gui:hasFieldName -> TrainingConfig.lambda_temp_flat
-        linkage for the flat-temperature prior weight."""
-        from dynamat.models.calibration.pinn.core.config import TrainingConfig
-        g = Graph()
-        writer._ns.setup_graph_namespaces(g)
-        DYN = writer._ns.DYN
-        activity = DYN["TestActivity"]
-        cfg = TrainingConfig(lambda_temp_flat=0.3)
-        writer._write_hyperparameter_config(g, activity, cfg, method="PINN")
-        bnode = next(g.objects(activity, DYN.hasHyperparameterConfig))
-        vals = list(g.objects(bnode, DYN.hasLambdaTempFlat))
-        assert len(vals) == 1 and float(vals[0]) == pytest.approx(0.3)
-
     def test_elastic_cap_training_emits_boolean_via_schema(self, writer):
         """dyn:hasElasticCapTraining rides the ontology-driven schema as a
         typed boolean literal — same generic path as hasAnchorBranches."""

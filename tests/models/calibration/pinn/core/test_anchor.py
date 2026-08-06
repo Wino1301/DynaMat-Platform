@@ -1,25 +1,22 @@
-"""Tests for branch anchoring + temperature-branch freeze in ``PINNTrainer``.
+"""Tests for branch anchoring in ``PINNTrainer``.
 
 ``anchor_branches`` gauge-fixes the separable backbone —
 ``f_rate(edot_ref) = f_temp(0) = 1`` by construction, with the stress
 scale living entirely in ``f_eps`` (`TrainingConfig.anchor_branches`).
-``temp_freeze_epochs`` holds the temperature branch at a constant for
-the first N epochs so strain hardening cannot leak into the T* channel
-while T* is collinear with strain (`TrainingConfig.temp_freeze_epochs`).
+(The companion ``temp_freeze_epochs`` knob this file also covered was
+removed 2026-08-05 together with the flat-T* prior — the SS316
+campaign closed on anchoring + the clean-surface latch instead.)
 
 Validates that:
 - The trainer builds an anchored network wired to the dataset's
   ``edot_ref``, and the anchor points evaluate to exactly 1.
-- A frozen temperature branch stays constant (anchored value 1.0) and
-  never receives gradient until the release epoch; release restores
-  ``requires_grad`` mid-run.
 - Checkpoints persist the anchor metadata and
   ``load_constitutive_model`` reproduces the trainer's own stress
   surface bit-for-bit.
 - ``best_phys`` can no longer latch on the trivial ``L_phys = 0.0`` at
   the Phase-2 boundary (the epoch-4000 dud of SS316 runs 019-031).
-- Defaults (`anchor_branches=False`, ``temp_freeze_epochs=0``) preserve
-  the legacy forward pass.
+- The default (`anchor_branches=False`) preserves the legacy forward
+  pass.
 """
 
 from __future__ import annotations
@@ -58,7 +55,7 @@ def _make_test(rate: float, seed: int) -> CalibTestData:
         w_point=np.ones(n),
         loading_start=0, loading_end=n - 1,
         assessment_start=0, assessment_end=n - 1,
-        w_test=1.0, W_spec=1.0, E_bal=1.0, specimen_volume_m3=1e-7,
+        w_test=1.0,
     )
 
 
@@ -162,55 +159,3 @@ class TestAnchoredTraining:
         )
         assert trainer.network.anchor_branches is False
         assert trainer.network.branch_anchor_values() is None
-
-
-class TestTempFreeze:
-
-    def test_frozen_branch_is_constant_and_untrained(self, tmp_path):
-        """Freeze spanning the whole run: f_temp ≡ 1, params never move."""
-        cfg = _make_config(anchor_branches=True, temp_freeze_epochs=40)
-        trainer = PINNTrainer(_make_dataset(), cfg, output_dir=tmp_path)
-        trainer.train()
-        assert trainer._temp_frozen is True
-        final_linear = [
-            m for m in trainer.network.branch_Tstar
-            if isinstance(m, torch.nn.Linear)
-        ][-1]
-        assert torch.all(final_linear.weight == 0.0)
-        assert torch.all(final_linear.bias == 0.0)
-        from dynamat.models.calibration.pinn.assessment.run_battery import (
-            evaluate_components,
-        )
-        comp = evaluate_components(
-            trainer.network,
-            np.linspace(0.01, 0.3, 30), np.full(30, 1000.0),
-            np.linspace(0.0, 0.07, 30),
-        )
-        assert np.allclose(comp["f_temp"], 1.0)
-
-    def test_release_restores_grad_and_branch_moves(self, tmp_path):
-        """Freeze ending mid-run: requires_grad returns, weights train."""
-        cfg = _make_config(anchor_branches=True, temp_freeze_epochs=10)
-        trainer = PINNTrainer(_make_dataset(), cfg, output_dir=tmp_path)
-        trainer.train()
-        assert trainer._temp_frozen is False
-        assert all(
-            p.requires_grad
-            for p in trainer.network.branch_Tstar.parameters()
-        )
-        final_linear = [
-            m for m in trainer.network.branch_Tstar
-            if isinstance(m, torch.nn.Linear)
-        ][-1]
-        # Zero-initialised at construction; any nonzero weight proves the
-        # branch received post-release gradient steps.
-        assert torch.any(final_linear.weight != 0.0)
-
-    def test_freeze_without_anchoring_is_inert_constant(self, tmp_path):
-        """Unanchored freeze: branch output is a constant (softplus(0))."""
-        cfg = _make_config(temp_freeze_epochs=40)
-        trainer = PINNTrainer(_make_dataset(), cfg, output_dir=tmp_path)
-        with torch.no_grad():
-            x = torch.linspace(0.0, 1.0, 10).unsqueeze(-1)
-            out = trainer.network.branch_Tstar(x).squeeze(-1)
-        assert torch.allclose(out, torch.full_like(out, float(np.log(2.0))))

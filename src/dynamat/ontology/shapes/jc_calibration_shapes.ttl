@@ -606,15 +606,6 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
     ] ;
 
     sh:property [
-        sh:path dyn:hasTempFreezeEpochs ;
-        sh:datatype xsd:integer ;
-        sh:maxCount 1 ;
-        sh:minInclusive 0 ;
-        sh:name "Temp Freeze Epochs" ;
-        sh:description "Epochs the NN temperature branch is held frozen at a constant (0 disables)" ;
-    ] ;
-
-    sh:property [
         sh:path dyn:hasLearningRateInitial ;
         sh:datatype xsd:double ;
         sh:minCount 1 ;
@@ -780,15 +771,6 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
         sh:maxCount 1 ;
         sh:minInclusive 0 ;
         sh:name "Lambda Bound" ;
-    ] ;
-
-    sh:property [
-        sh:path dyn:hasLambdaTempFlat ;
-        sh:datatype xsd:double ;
-        sh:maxCount 1 ;
-        sh:minInclusive 0 ;
-        sh:name "Lambda Temp Flat" ;
-        sh:description "Flat-temperature prior weight on the NN f_temp branch (0 disables)" ;
     ] ;
 
     sh:property [

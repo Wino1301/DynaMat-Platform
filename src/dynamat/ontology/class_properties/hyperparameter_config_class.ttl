@@ -183,18 +183,6 @@ dyn:hasMaxEpochs rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDefaultValue 5000 ;
     rdfs:comment "Maximum number of training epochs (total across all phases)."@en .
 
-dyn:hasTempFreezeEpochs rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:PINNHyperparameterConfig ;
-    rdfs:range xsd:integer ;
-    gui:hasFieldName "temp_freeze_epochs" ;
-    rdfs:label "Temp Freeze Epochs"@en ;
-    gui:hasDisplayName "Temp-Branch Freeze Epochs" ;
-    gui:hasFormGroup "Curriculum" ;
-    gui:hasGroupOrder 2 ;
-    gui:hasDisplayOrder 5 ;
-    gui:hasDefaultValue 0 ;
-    rdfs:comment "Freeze the NN temperature branch for the first N epochs: its final layer is zero-initialised (constant output — exactly 1.0 under Anchor Branches) and excluded from gradient updates until epoch N, forcing strain hardening into f_eps while T* is collinear with strain (adiabatic SHPB reconstruction). After release, f_temp can only learn what the strain branch does not already explain. 0 (default) disables the freeze. Typical values: Phase 2 Start (freeze through the data-only phase) or Phase 3 Start (through the physics ramp)."@en .
-
 #################################################################
 #    PINNHyperparameterConfig — NN Optimizer (groupOrder 3)
 #################################################################
@@ -361,18 +349,6 @@ dyn:hasLambdaBound rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 5 ;
     gui:hasDefaultValue 1.0 ;
     rdfs:comment "Weight for soft-wall penalty on the constitutive params near sigmoid bounds (Phase 2+)."@en .
-
-dyn:hasLambdaTempFlat rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:PINNHyperparameterConfig ;
-    rdfs:range xsd:double ;
-    gui:hasFieldName "lambda_temp_flat" ;
-    rdfs:label "Lambda Temp Flat"@en ;
-    gui:hasDisplayName "Lambda Temp-Flat Prior" ;
-    gui:hasFormGroup "LossWeights" ;
-    gui:hasGroupOrder 5 ;
-    gui:hasDisplayOrder 6 ;
-    gui:hasDefaultValue 0.0 ;
-    rdfs:comment "Weight of the flat-temperature prior on the NN's f_temp branch: mean squared fractional deviation of the branch from its T*=0 value over the dataset's T* range. 0.0 (default) disables it. Constant from epoch 0, unramped, and outside the EMA loss normalization — see TrainingConfig.lambda_temp_flat. Intended for datasets whose T* is collinear with strain (adiabatic SHPB reconstruction): the prior breaks the strain/temperature attribution tie toward the strain branch at zero data-fit cost, preventing the T*-impersonates-strain degeneracy observed in run JCPINN_SS316_014."@en .
 
 dyn:hasElasticCapTraining rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;

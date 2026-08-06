@@ -84,13 +84,15 @@ logger = logging.getLogger(__name__)
 #: absence means no phase-3 snapshot ever probed clean.
 LATCH_STAGES: tuple[str, ...] = ("best_data", "best_phys", "best_clean", "final")
 
-#: Lambda columns mirrored into every latch row.  These are the three
-#: weights whose ramp state determines how anchored a snapshot is;
-#: ``lambda_temp_flat`` is absent before run 016.  They belong to the
-#: latch report, which is about *how ramped* a checkpoint was — the
-#: trajectory table carries losses and parameters only.
+#: Lambda columns mirrored into every latch row.  These are the
+#: weights whose ramp state determines how anchored a snapshot is.
+#: They belong to the latch report, which is about *how ramped* a
+#: checkpoint was — the trajectory table carries losses and
+#: parameters only.  (``lambda_temp_flat`` was a member while the
+#: flat-T* prior existed, runs 016–066; removed 2026-08-05 with the
+#: prior itself.)
 _LAMBDA_COLUMNS: tuple[str, ...] = (
-    "lambda_phys", "lambda_phys_off", "lambda_temp_flat",
+    "lambda_phys", "lambda_phys_off",
 )
 
 #: Raw loss columns carried by every trajectory row, in the order the
@@ -140,7 +142,6 @@ class LatchEntry(TypedDict):
     phase: int | None
     lambda_phys: float | None
     lambda_phys_off: float | None
-    lambda_temp_flat: float | None
     lambda_phys_target: float | None
     lambda_phys_fraction: float | None
     mid_curriculum: bool
@@ -418,7 +419,6 @@ def latch_report(
             "phase": int(row["phase"]) if row is not None and "phase" in row else None,
             "lambda_phys": lam["lambda_phys"],
             "lambda_phys_off": lam["lambda_phys_off"],
-            "lambda_temp_flat": lam["lambda_temp_flat"],
             "lambda_phys_target": target,
             "lambda_phys_fraction": fraction,
             "mid_curriculum": bool(

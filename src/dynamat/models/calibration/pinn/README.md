@@ -85,7 +85,7 @@ Lazy (torch + scipy required, materialised on first attribute access):
 
 | Subpackage | Symbols |
 |---|---|
-| **Core training** | `SeparableNetwork`, `ParameterLayer`, `EMANormalizer`, `PINNTrainer`, `TrainingResult`, `compute_data_loss`, `compute_physics_loss`, `compute_model_direct_loss`, `compute_bound_penalty`, `compute_temp_flat_penalty`, `grad_norm`, `grad_max`, `per_layer_grad_norms` |
+| **Core training** | `SeparableNetwork`, `ParameterLayer`, `EMANormalizer`, `PINNTrainer`, `TrainingResult`, `compute_data_loss`, `compute_physics_loss`, `compute_model_direct_loss`, `compute_bound_penalty`, `grad_norm`, `grad_max`, `per_layer_grad_norms` |
 | **Assessment** | `ModelAssessor`, `HessianUncertainty`, `SurfaceGenerator`, `TestMetrics`, `AssessmentResult`, `UncertaintyResult` |
 | **Forward** | `MaterialProperties`, `BarConfig`, `SpecimenGeometry`, `StrikerPulse`, `MeasuredPulse`, `ConstitutivePredictionResult`, `SHPBPredictionResult`, `load_constitutive_model`, `material_from_dataset`, `constitutive_predict`, `shpb_predict` |
 | **Ensemble** | `EnsembleConfig`, `EnsembleRunner`, `EnsembleResult`, `SeedResult`, `EnsemblePredictor`, `EnsemblePrediction`, `Mode1Curve`, `Mode2Curve`, `aggregate_jc_params` |
