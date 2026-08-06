@@ -13,6 +13,14 @@ runs the moment the first versioned card exists.
 Finish is gated on a successful write — leaving without writing is what
 Cancel is for.
 
+A successful write is pushed to the data hub in the background
+(:meth:`BoundsExportPage._push_to_hub`): the window's
+:class:`~dynamat.sync.SyncManager` claims the folder slot via
+``sync_out`` (contested slot → surfaced, kept local, manual renumber),
+falling back to the plain fail-soft push helper, and skipping the
+restricted (never-synced) tree.  The folder is plain-git content —
+TTLs + JSON, no LFS-routed files — so cards diff reviewably in Gitea.
+
 Ontology Terms
 --------------
 - ``dyn:supersededBy`` — stamped on the predecessor folder card.
@@ -24,6 +32,8 @@ Related Modules
 - :mod:`dynamat.models.calibration.bounds.writer` — the emission layer.
 - :mod:`dynamat.ontology.query.export_control` — resolves the open vs
   restricted calibration root for the material.
+- :mod:`dynamat.gui.sync_ui` — the fail-soft push helper + background
+  sync runner the hub push goes through.
 - :mod:`..derivation_wizard` — hosts this page.
 """
 
@@ -37,6 +47,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ....base.base_wizard_page import BaseWizardPage, guarded_slot
+from .....sync_ui import push_saved_paths, start_background_sync
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +65,9 @@ class BoundsExportPage(BaseWizardPage):
         self._dest_label: QLabel | None = None
         self._supersede_box: QCheckBox | None = None
         self._write_btn: QPushButton | None = None
+        # Status of the local write, kept so the async hub callback can
+        # append the push outcome without erasing it (run-page idiom).
+        self._last_write_status: str = ""
 
     def _setup_ui(self) -> None:
         layout = self._create_base_layout()
@@ -278,6 +292,7 @@ class BoundsExportPage(BaseWizardPage):
         # Supersede the folder-card predecessor with the new card's URI,
         # read back from the folder just written (single source for the
         # URI construction: the writer).
+        amended_predecessor = None
         if (self._supersede_box.isChecked()
                 and s.predecessor_folder is not None):
             new_cards = [
@@ -288,6 +303,7 @@ class BoundsExportPage(BaseWizardPage):
             ]
             if new_cards:
                 mark_superseded(s.predecessor_folder, new_cards[0].card_uri)
+                amended_predecessor = Path(s.predecessor_folder)
                 self.logger.info(
                     "Predecessor %s superseded by %s",
                     s.predecessor_uri, new_cards[0].card_uri,
@@ -300,8 +316,87 @@ class BoundsExportPage(BaseWizardPage):
 
         self._write_btn.setEnabled(False)
         self._supersede_box.setEnabled(False)
-        self.set_status(f"Written: {folder}")
+        self._last_write_status = f"Written: {folder}"
+        self.set_status(self._last_write_status)
         self._refresh_summary()
+        self._push_to_hub(Path(folder), amended_predecessor)
+
+    # ------------------------------------------------------------------
+    # Hub sync
+    # ------------------------------------------------------------------
+
+    def _push_to_hub(
+        self, folder: Path, amended_predecessor: Path | None,
+    ) -> None:
+        """Commit + push the derivation folder (and any amended card).
+
+        Mirrors the calibration run export's hub claim: prefer the
+        window's :class:`SyncManager` (``sync_out`` detects a contested
+        slot at the hub), fall back to the plain fail-soft push helper,
+        and skip folders outside the synced tree (export-controlled
+        materials write to the restricted root, which never syncs).
+        The superseded predecessor's folder rides along — its card TTL
+        was amended in place and must reach the hub in the same commit.
+
+        The folder holds only card / activity TTLs and the derivation
+        JSON — nothing matches the data repo's LFS routes (``**/raw/``,
+        ``*.pt``, ``calibration/**/logs/``), so the card ships in plain
+        git and diffs reviewably in Gitea, per the .gitattributes
+        contract.
+
+        Fail-soft throughout: an offline hub leaves the derivation
+        local, and the next sync-out carries it.
+        """
+        mw = self.get_main_window()
+        paths = [folder]
+        if amended_predecessor is not None:
+            paths.append(amended_predecessor)
+        message = f"calibration: export bounds {folder.name}"
+
+        mgr = getattr(mw, "sync_manager", None) if mw is not None else None
+        if mgr is None:
+            push_saved_paths(mw, message, paths)
+            return
+        try:
+            repo = Path(mgr.repo_dir).resolve()
+            if not folder.resolve().is_relative_to(repo):
+                return  # restricted tree — never synced
+        except (OSError, ValueError):
+            return
+        start_background_sync(
+            mw,
+            lambda: mgr.sync_out(message, paths=paths),
+            self._on_hub_pushed,
+        )
+
+    def _on_hub_pushed(self, report) -> None:
+        """Append the hub outcome to the write status.
+
+        A contested slot (another workstation exported the same
+        ``JCBOUNDS_<MAT>_<NNN>`` first) is surfaced rather than
+        auto-renumbered — the bounds rename engine is not wired, and
+        derivations are rare enough that a manual renumber before the
+        next sync is acceptable (same posture as the ensemble run
+        claim).
+        """
+        if report is not None and report.ok and report.pushed:
+            self.set_status(f"{self._last_write_status} — hub: pushed")
+            return
+        if report is not None and report.conflict:
+            self.logger.warning(
+                "Bounds slot contested at the hub — derivation kept "
+                "locally; renumber manually before the next sync.",
+            )
+            self.set_status(
+                f"{self._last_write_status} — hub: slot already taken "
+                "(kept locally; renumber manually)",
+                is_error=True,
+            )
+            return
+        self.set_status(
+            f"{self._last_write_status} — hub: unreachable, derivation "
+            "saved locally (syncs later)"
+        )
 
     def validatePage(self) -> bool:
         """Finish requires a written folder — abandoning is Cancel's job."""

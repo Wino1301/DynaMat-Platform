@@ -279,8 +279,11 @@ def write_bounds_derivation(
         "carried_over": dict(carried_over or {}),
         "edot_ref": edot_ref,
         "surface_tstar_ref": surface_tstar_ref,
+        # None-valued axes (no dataset evidence for that axis) are
+        # omitted, matching the TTL section's skip above.
         "derivation_ranges": {
             k: list(v) for k, v in (derivation_ranges or {}).items()
+            if v is not None
         },
         "window_settings": {
             k: v for k, v in (window_settings or {}).items()
