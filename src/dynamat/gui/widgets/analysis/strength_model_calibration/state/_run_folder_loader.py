@@ -328,6 +328,7 @@ def _load_single_seed(
     qa_criteria = _parse_quality_assessment_criteria(activity_graph, activity_uri)
     batch_uris = _parse_batch_filter(activity_graph, activity_uri)
     excluded_test_uris = _parse_excluded_tests(activity_graph, activity_uri)
+    used_bounds_uri = _read_used_bounds(activity_graph, activity_uri)
     pinn_form_data, simplified_form_data = _parse_hyperparameter_config(
         activity_graph, activity_uri, method_uri,
     )
@@ -339,6 +340,7 @@ def _load_single_seed(
         ontology_manager, material_uri, config_form_data,
         qm_criteria, qa_criteria, model_family=run_model.family,
         batch_uris=batch_uris, excluded_test_uris=excluded_test_uris,
+        bounds_uri=used_bounds_uri,
     )
     # dataset.model is the crystal-structure-resolved variant — the canonical
     # model for the activity; fall back to the card-detected model when the
@@ -371,6 +373,7 @@ def _load_single_seed(
         batch_uris=batch_uris,
         excluded_test_uris=excluded_test_uris,
         calibration_config_form_data=config_form_data,
+        selected_bounds_uri=used_bounds_uri,
         dataset=dataset,
         ensemble_enabled=False,
         ensemble_size=5,
@@ -450,10 +453,20 @@ def _load_ensemble(
             seed_activity_graph, seed_activity_uri, method_uri,
         )
 
+    # Bounds link: the ensemble activity carries it like a single-seed
+    # one; fall back to the first seed's activity for runs where only
+    # the seeds recorded it.
+    used_bounds_uri = _read_used_bounds(activity_graph, activity_uri)
+    if used_bounds_uri is None and seed_activity_graph is not None:
+        used_bounds_uri = _read_used_bounds(
+            seed_activity_graph, seed_activity_uri,
+        )
+
     dataset = _reload_dataset(
         ontology_manager, material_uri, config_form_data,
         qm_criteria, qa_criteria, model_family=run_model.family,
         batch_uris=batch_uris, excluded_test_uris=excluded_test_uris,
+        bounds_uri=used_bounds_uri,
     )
     model = getattr(dataset, "model", None) or run_model
     ctx = _ctx_from_dataset(dataset)
@@ -485,6 +498,7 @@ def _load_ensemble(
         batch_uris=batch_uris,
         excluded_test_uris=excluded_test_uris,
         calibration_config_form_data=config_form_data,
+        selected_bounds_uri=used_bounds_uri,
         dataset=dataset,
         ensemble_enabled=True,
         ensemble_size=ensemble_size or len(seed_results) or 5,
@@ -719,6 +733,22 @@ def _read_method_uri(g, activity_uri):
             f"Activity {activity_uri} missing dyn:hasMethod triple",
         )
     return str(obj)
+
+
+def _read_used_bounds(g, activity_uri):
+    """Read the model-typed bounds link off an activity, or ``None``.
+
+    Tries ``dyn:usedJCBounds`` then ``dyn:usedZABounds`` — the
+    predicate is model-typed, but an activity only ever carries its own
+    family's link, so probing both is simpler than threading the model
+    in.  ``None`` for runs written before the link existed, which
+    restores as automatic resolution.
+    """
+    for local in ("usedJCBounds", "usedZABounds"):
+        obj = g.value(activity_uri, URIRef(f"{_DYN}{local}"))
+        if obj is not None:
+            return str(obj)
+    return None
 
 
 def _read_material_uri(g, card_uri):
@@ -1013,7 +1043,7 @@ def _read_dqv_metrics(g, card_uri):
 def _reload_dataset(
     ontology_manager, material_uri, config_form_data,
     qm_criteria, qa_criteria, model_family="johnson_cook",
-    batch_uris=None, excluded_test_uris=None,
+    batch_uris=None, excluded_test_uris=None, bounds_uri=None,
 ):
     """Reload the CalibrationDataset for material_uri under ``model_family``.
 
@@ -1041,6 +1071,11 @@ def _reload_dataset(
       ``None`` = nothing was hand-excluded.  Replaying the gates without it
       would re-admit every manually dropped test, so the browsed dataset
       would silently disagree with the one the run trained on.
+    - *bounds_uri* pins the bounds card recorded on ``dyn:usedJCBounds`` /
+      ``dyn:usedZABounds``, so the reloaded dataset carries the corridor
+      (and reference strain rate) the run actually trained under — not
+      whatever card is newest at reload time.  ``None`` = automatic
+      resolution, matching runs written before the link existed.
     """
     from dynamat.ontology.query.calibration_experiment_loader import (
         CalibrationExperimentLoader,
@@ -1057,6 +1092,8 @@ def _reload_dataset(
         value = (config_form_data or {}).get(uri_key)
         if value is not None:
             kwargs[kwarg] = value
+    if bounds_uri:
+        kwargs["bounds_uri"] = bounds_uri
     dataset = loader.load(material_uri, model=model_family, **kwargs)
     if excluded_test_uris:
         dataset = dataset.with_exclusions(excluded_test_uris)

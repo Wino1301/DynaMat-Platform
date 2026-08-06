@@ -66,6 +66,10 @@ class DataLoaderWorker(QThread):
     batch_uris : list[str] or None
         Optional batch filter.  ``None`` = include every batch for
         the material.
+    bounds_uri : str or None
+        Explicit bounds-card pin from the DQV page's card selector
+        (``state.selected_bounds_uri``); ``None`` keeps the loader's
+        automatic newest-live / graph-walk resolution.
     parent : QObject or None, optional
         Standard Qt parent.
 
@@ -103,6 +107,7 @@ class DataLoaderWorker(QThread):
         min_strain_threshold: float | None = None,
         equilibrium_gated_start: bool | None = None,
         batch_uris: list[str] | None = None,
+        bounds_uri: str | None = None,
         parent: Any = None,
     ) -> None:
         super().__init__(parent)
@@ -116,6 +121,7 @@ class DataLoaderWorker(QThread):
         self._min_strain_threshold = min_strain_threshold
         self._equilibrium_gated_start = equilibrium_gated_start
         self._batch_uris = batch_uris
+        self._bounds_uri = bounds_uri
 
     def run(self) -> None:
         """Thread entry point — invokes the loader and emits the result."""
@@ -144,6 +150,8 @@ class DataLoaderWorker(QThread):
                 load_kwargs["equilibrium_gated_start"] = bool(
                     self._equilibrium_gated_start
                 )
+            if self._bounds_uri:
+                load_kwargs["bounds_uri"] = self._bounds_uri
             dataset = loader.load(self._material_uri, **load_kwargs)
 
             n_tests = len(dataset.tests)

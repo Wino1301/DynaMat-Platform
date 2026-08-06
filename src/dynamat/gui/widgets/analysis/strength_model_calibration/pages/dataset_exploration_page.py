@@ -328,6 +328,7 @@ class DatasetExplorationPage(BaseWizardPage):
             min_strain_threshold=min_strain,
             equilibrium_gated_start=eq_start,
             batch_uris=self.state.batch_uris,
+            bounds_uri=self.state.selected_bounds_uri,
             parent=self,
         )
         self._worker.finished_ok.connect(self._on_data_loaded)

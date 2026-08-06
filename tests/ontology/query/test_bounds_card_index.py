@@ -16,7 +16,11 @@ Validates that:
   the rest of the table (run-browser fault-isolation precedent);
 - the loader's ``_resolve_folder_card`` maps corridor properties onto
   ``model.param_names`` and rejects a partial card rather than
-  half-bounding the optimisation.
+  half-bounding the optimisation;
+- an explicit pin (``_resolve_pinned_card`` / ``_resolve_bounds``'s
+  Level 0) honours superseded and deprecated cards — a Fork / Continue
+  replays its parent's card — and an unresolvable or cross-family pin
+  falls back to automatic resolution instead of failing the load.
 """
 
 from __future__ import annotations
@@ -178,29 +182,38 @@ class TestVersioning:
             [tree], "SS316", SS316, "johnson_cook") is None
 
 
+def _stub_loader(monkeypatch, root):
+    """A CalibrationExperimentLoader with no graph, scanning *root* only."""
+    from dynamat.ontology.query.calibration_experiment_loader import (
+        CalibrationExperimentLoader,
+    )
+    from dynamat import config as config_mod
+
+    loader = CalibrationExperimentLoader.__new__(
+        CalibrationExperimentLoader)
+    loader._folder_cards = {}
+
+    class _NS:
+        @staticmethod
+        def extract_local_name(uri):
+            return str(uri).rsplit("#", 1)[-1]
+
+        @staticmethod
+        def resolve_prefixed_uri(uri):
+            return uri
+
+    loader.ns = _NS()
+    monkeypatch.setattr(
+        config_mod.config, "calibration_roots", lambda: (root,),
+    )
+    return loader
+
+
 class TestLoaderResolution:
     """``CalibrationExperimentLoader._resolve_folder_card`` mapping."""
 
     def _loader(self, monkeypatch, root):
-        from dynamat.ontology.query.calibration_experiment_loader import (
-            CalibrationExperimentLoader,
-        )
-        from dynamat import config as config_mod
-
-        loader = CalibrationExperimentLoader.__new__(
-            CalibrationExperimentLoader)
-        loader._folder_cards = {}
-
-        class _NS:
-            @staticmethod
-            def extract_local_name(uri):
-                return str(uri).rsplit("#", 1)[-1]
-
-        loader.ns = _NS()
-        monkeypatch.setattr(
-            config_mod.config, "calibration_roots", lambda: (root,),
-        )
-        return loader
+        return _stub_loader(monkeypatch, root)
 
     def test_card_maps_onto_param_names(self, tree, monkeypatch):
         from dynamat.models.constitutive import get_model
@@ -236,3 +249,103 @@ class TestLoaderResolution:
         loader = self._loader(monkeypatch, tree)
         assert loader._resolve_folder_card(
             SS316, get_model("johnson_cook"), "SS316") is None
+
+
+class TestPinnedResolution:
+    """``_resolve_pinned_card`` — the explicit Level-0 pin.
+
+    Uses the shared stub-loader factory; the graph fallback
+    (``_extract_bounds``) is monkeypatched per test since the stub has
+    no SPARQL executor.
+    """
+
+    def _loader(self, monkeypatch, root):
+        return _stub_loader(monkeypatch, root)
+
+    def _two_cards(self, tree):
+        broot = tree / "SS316" / "bounds"
+        _write_card(broot, "JCBOUNDS_SS316_001", "SS316_JCBounds_001",
+                    superseded_by="SS316_JCBounds_002")
+        _write_card(broot, "JCBOUNDS_SS316_002", "SS316_JCBounds_002")
+
+    def test_pin_honours_a_superseded_card(self, tree, monkeypatch):
+        # Fork / Continue replay their parent's card; superseding a card
+        # changes its *offer* status, not its meaning.
+        from dynamat.models.constitutive import get_model
+        self._two_cards(tree)
+        loader = self._loader(monkeypatch, tree)
+        pb = loader._resolve_pinned_card(
+            f"{DYN}SS316_JCBounds_001", SS316,
+            get_model("johnson_cook"), "SS316",
+        )
+        assert pb is not None
+        assert pb.source_uri == f"{DYN}SS316_JCBounds_001"
+        assert pb.level == 2
+        # The pin also feeds the edot_ref cache, like automatic
+        # folder resolution.
+        assert loader._extract_reference_strain_rate(
+            pb.source_uri) == pytest.approx(2000.0)
+
+    def test_resolve_bounds_prefers_the_pin_over_newest_live(
+            self, tree, monkeypatch):
+        from dynamat.models.constitutive import get_model
+        self._two_cards(tree)
+        loader = self._loader(monkeypatch, tree)
+        pb = loader._resolve_bounds(
+            SS316, get_model("johnson_cook"), "SS316",
+            bounds_uri=f"{DYN}SS316_JCBounds_001",
+        )
+        assert pb.source_uri == f"{DYN}SS316_JCBounds_001"
+
+    def test_unresolvable_pin_falls_back_to_automatic(
+            self, tree, monkeypatch):
+        # A deleted / mistyped pin degrades to the auto walk with a
+        # warning rather than failing the load.
+        from dynamat.models.constitutive import get_model
+        self._two_cards(tree)
+        loader = self._loader(monkeypatch, tree)
+        monkeypatch.setattr(
+            loader, "_extract_bounds", lambda uri, model: None,
+        )
+        pb = loader._resolve_bounds(
+            SS316, get_model("johnson_cook"), "SS316",
+            bounds_uri=f"{DYN}NoSuchCard",
+        )
+        assert pb.source_uri == f"{DYN}SS316_JCBounds_002"
+
+    def test_pin_not_on_disk_reaches_the_graph_fallback(
+            self, tree, monkeypatch):
+        # A legacy hand-authored card resolves through _extract_bounds.
+        from dynamat.models.constitutive import get_model
+        from dynamat.ontology.query.calibration_experiment_loader import (
+            ParameterBounds,
+        )
+        loader = self._loader(monkeypatch, tree)
+        legacy = ParameterBounds(
+            bounds={p: (0.0, 1.0) for p in "ABnCm"},
+            source_uri=f"{DYN}SS316_JCBounds",
+        )
+        monkeypatch.setattr(
+            loader, "_extract_bounds", lambda uri, model: legacy,
+        )
+        pb = loader._resolve_pinned_card(
+            f"{DYN}SS316_JCBounds", SS316,
+            get_model("johnson_cook"), "SS316",
+        )
+        assert pb is legacy
+        assert pb.level == 2
+
+    def test_cross_family_pin_fails_mapping_and_returns_none(
+            self, tree, monkeypatch):
+        # A JC card pinned while resolving ZA cannot corridor the ZA
+        # parameters — the caller falls back to automatic resolution.
+        from dynamat.models.constitutive import get_model
+        self._two_cards(tree)
+        loader = self._loader(monkeypatch, tree)
+        monkeypatch.setattr(
+            loader, "_extract_bounds", lambda uri, model: None,
+        )
+        assert loader._resolve_pinned_card(
+            f"{DYN}SS316_JCBounds_001", SS316,
+            get_model("zerilli_armstrong_fcc"), "SS316",
+        ) is None

@@ -691,6 +691,7 @@ class CalibrationExperimentLoader:
         min_stress_threshold: float = 0.0,
         min_strain_threshold: float = 0.0,
         equilibrium_gated_start: bool = False,
+        bounds_uri: Optional[str] = None,
     ) -> CalibrationDataset:
         """
         Load every SHPB test for *material_uri* and assemble a :class:`CalibrationDataset`.
@@ -774,6 +775,15 @@ class CalibrationExperimentLoader:
             loading start and logs a warning, so a short test is
             degraded rather than dropped.  Tests with no trust card
             are unaffected.
+        bounds_uri : str, optional
+            Explicit bounds-card pin — full or prefixed URI of the card
+            this run must use, bypassing the automatic newest-live /
+            graph-walk resolution (see :meth:`_resolve_bounds` Level 0).
+            The DQV page's card selector and Fork / Continue (replaying
+            the parent's ``dyn:usedJCBounds`` / ``dyn:usedZABounds``
+            link) both pass it; ``None`` (default) keeps automatic
+            resolution.  A pin that cannot be resolved falls back to
+            automatic with a WARNING rather than failing the load.
 
         Returns
         -------
@@ -849,6 +859,7 @@ class CalibrationExperimentLoader:
         resolved_model = self._resolve_model(model, material_full)
         jc_bounds = self._resolve_bounds(
             material_full, resolved_model, material_name=material_name,
+            bounds_uri=bounds_uri,
         )
 
         # 4b. Reference strain rate: the bounds card's declared
@@ -1052,6 +1063,7 @@ class CalibrationExperimentLoader:
         dataset: CalibrationDataset,
         model: str,
         edot_ref: float = 1.0,
+        bounds_uri: Optional[str] = None,
     ) -> CalibrationDataset:
         """Re-resolve only the constitutive model + bounds on an existing dataset.
 
@@ -1083,6 +1095,13 @@ class CalibrationExperimentLoader:
             Fallback reference strain rate used only when the newly resolved
             bounds card carries no ``dyn:hasReferenceStrainRate`` (default
             ``1.0``, matching :meth:`load`).
+        bounds_uri : str, optional
+            Explicit bounds-card pin, forwarded to
+            :meth:`_resolve_bounds` (Level 0) — same contract as
+            :meth:`load`.  A pin whose card belongs to the *other*
+            family simply fails corridor mapping and falls back to
+            automatic resolution with a WARNING, so callers may pass
+            the pin unconditionally across a family toggle.
 
         Returns
         -------
@@ -1102,6 +1121,7 @@ class CalibrationExperimentLoader:
         bounds = self._resolve_bounds(
             material_full, resolved_model,
             material_name=dataset.material_name,
+            bounds_uri=bounds_uri,
         )
 
         card_edot_ref = self._extract_reference_strain_rate(bounds.source_uri)
@@ -1881,9 +1901,19 @@ class CalibrationExperimentLoader:
     def _resolve_bounds(
         self, material_uri: str, model: ConstitutiveModel,
         material_name: str | None = None,
+        bounds_uri: Optional[str] = None,
     ) -> ParameterBounds:
         """
         Resolve a :class:`ParameterBounds` corridor by walking the bounds hierarchy.
+
+        **Level 0 (explicit pin): a caller-supplied** ``bounds_uri``
+        **wins outright** when it resolves — the DQV page's card
+        selector and a Fork / Continue replaying its parent's
+        ``dyn:usedJCBounds`` / ``dyn:usedZABounds`` link both route
+        through it (see :meth:`_resolve_pinned_card`; superseded and
+        deprecated cards resolve here on purpose).  A pin that cannot
+        be resolved for this model logs a WARNING and falls through to
+        the automatic tiers below.
 
         **Level 3 (checked first, 2026-08): versioned folder card.**  The
         newest live card discovered by
@@ -1940,6 +1970,18 @@ class CalibrationExperimentLoader:
         class subject), ``mat_class`` (L1 object), and ``crystal`` (the
         resolved crystal-structure URI) where applicable.
         """
+        if bounds_uri:
+            pinned = self._resolve_pinned_card(
+                bounds_uri, material_uri, model, material_name,
+            )
+            if pinned is not None:
+                return pinned
+            logger.warning(
+                "Pinned bounds card %s could not be resolved for %s — "
+                "falling back to automatic resolution",
+                bounds_uri, model.key,
+            )
+
         folder_bounds = self._resolve_folder_card(
             material_uri, model, material_name,
         )
@@ -2095,48 +2137,40 @@ class CalibrationExperimentLoader:
 
         return ParameterBounds(bounds=param_bounds, source_uri=bounds_uri)
 
-    def _resolve_folder_card(
-        self, material_uri: str, model: ConstitutiveModel,
-        material_name: str | None,
-    ) -> Optional[ParameterBounds]:
-        """Try the versioned folder cards; ``None`` falls back to the graph walk.
+    def _material_slugs(
+        self, material_uri: str, material_name: str | None,
+    ) -> list[str]:
+        """Candidate on-disk slugs for a material, display name first.
 
-        Discovery goes through
-        :func:`~.bounds_card_index.resolve_active_card` over
-        ``config.calibration_roots()``, probing the slug of the display
-        name and, when different, the URI local name — the writer slugs
-        the display name, but a hand-arranged tree may use the local
-        name.  A discovered card must corridor every one of
-        ``model.param_names``; a partial card is rejected with a WARNING
-        (falling back to the graph walk) rather than half-bounding the
-        optimisation.
+        The writer slugs the display name, but a hand-arranged tree may
+        use the URI local name — both are probed by the folder-card
+        resolution paths.
+        """
+        from .calibration_browse_queries import _material_slug
+
+        slugs: list[str] = []
+        for candidate in (material_name,
+                          self.ns.extract_local_name(material_uri)):
+            slug = _material_slug(candidate)
+            if slug != "unknown" and slug not in slugs:
+                slugs.append(slug)
+        return slugs
+
+    def _folder_card_to_bounds(
+        self, card, model: ConstitutiveModel,
+    ) -> Optional[ParameterBounds]:
+        """Map a :class:`BoundsCardSummary`'s corridors onto *model*.
+
+        Shared by the automatic folder resolution and the explicit pin.
+        A card must corridor every ``model.param_names`` entry; a
+        partial card (family mismatch included) is rejected with a
+        WARNING and ``None`` rather than half-bounding the optimisation.
 
         Side effect: the accepted card's summary is cached in
         ``self._folder_cards`` under its URI, which is how
         :meth:`_extract_reference_strain_rate` serves a folder card's
         ``edot_ref`` without the card existing in the session graph.
         """
-        from dynamat.config import config
-        from .bounds_card_index import resolve_active_card
-        from .calibration_browse_queries import _material_slug
-
-        slugs = []
-        for candidate in (material_name,
-                          self.ns.extract_local_name(material_uri)):
-            slug = _material_slug(candidate)
-            if slug != "unknown" and slug not in slugs:
-                slugs.append(slug)
-
-        card = None
-        for slug in slugs:
-            card = resolve_active_card(
-                config.calibration_roots(), slug, material_uri, model.family,
-            )
-            if card is not None:
-                break
-        if card is None:
-            return None
-
         corridor: dict = {}
         for param, prop in model.bounds_props.items():
             local = prop.split(":", 1)[-1]
@@ -2151,13 +2185,89 @@ class CalibrationExperimentLoader:
             corridor[param] = (float(rng[0]), float(rng[1]))
 
         self._folder_cards[card.card_uri] = card
-        logger.info(
-            "Bounds resolved from versioned folder card %s (%s)",
-            card.card_uri, card.folder,
-        )
         return ParameterBounds(
             bounds=corridor, source_uri=card.card_uri, level=2,
         )
+
+    def _resolve_folder_card(
+        self, material_uri: str, model: ConstitutiveModel,
+        material_name: str | None,
+    ) -> Optional[ParameterBounds]:
+        """Try the versioned folder cards; ``None`` falls back to the graph walk.
+
+        Discovery goes through
+        :func:`~.bounds_card_index.resolve_active_card` over
+        ``config.calibration_roots()``, probing the slugs from
+        :meth:`_material_slugs`; corridor mapping + partial-card
+        rejection live in :meth:`_folder_card_to_bounds`.
+        """
+        from dynamat.config import config
+        from .bounds_card_index import resolve_active_card
+
+        card = None
+        for slug in self._material_slugs(material_uri, material_name):
+            card = resolve_active_card(
+                config.calibration_roots(), slug, material_uri, model.family,
+            )
+            if card is not None:
+                break
+        if card is None:
+            return None
+
+        bounds = self._folder_card_to_bounds(card, model)
+        if bounds is not None:
+            logger.info(
+                "Bounds resolved from versioned folder card %s (%s)",
+                card.card_uri, card.folder,
+            )
+        return bounds
+
+    def _resolve_pinned_card(
+        self, bounds_uri: str, material_uri: str,
+        model: ConstitutiveModel, material_name: str | None,
+    ) -> Optional[ParameterBounds]:
+        """Resolve an explicitly selected bounds card by URI.
+
+        The pin is honoured regardless of versioning status — a Fork /
+        Continue replays its parent's card even after it was superseded
+        or deprecated (that is the point of recording the link; cards
+        are immutable, so the corridor still means what it meant).
+        Folder cards are searched first across the material's slugs; a
+        URI not found on disk falls back to the graph (legacy
+        hand-authored cards).
+
+        Returns
+        -------
+        ParameterBounds or None
+            ``None`` when the URI resolves in neither place, or the
+            card does not corridor every ``model.param_names`` entry
+            (family mismatch included) — the caller falls back to
+            automatic resolution with a warning.
+        """
+        from dynamat.config import config
+        from .bounds_card_index import list_bounds_cards
+
+        target = self._resolve_uri(bounds_uri)
+
+        for slug in self._material_slugs(material_uri, material_name):
+            for card in list_bounds_cards(
+                config.calibration_roots(), slug, material_uri,
+            ):
+                if card.card_uri != target:
+                    continue
+                bounds = self._folder_card_to_bounds(card, model)
+                if bounds is not None:
+                    logger.info(
+                        "Bounds resolved from pinned folder card %s (%s)",
+                        card.card_uri, card.folder,
+                    )
+                return bounds
+
+        bounds = self._extract_bounds(target, model)
+        if bounds:
+            bounds.level = 2
+            logger.info("Bounds resolved from pinned graph card %s", target)
+        return bounds
 
     def _extract_reference_strain_rate(self, bounds_uri: str) -> Optional[float]:
         """Read ``dyn:hasReferenceStrainRate`` (/s) from a bounds card.

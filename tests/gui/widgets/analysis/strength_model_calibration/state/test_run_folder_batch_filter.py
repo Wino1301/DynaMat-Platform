@@ -37,6 +37,12 @@ Validates that:
   and forwards the run's own data-window thresholds — which were
   previously parsed and then dropped, silently re-windowing every
   reloaded run at the loader defaults.
+- The bounds-card pin round-trips: ``_read_used_bounds`` reads the
+  model-typed ``dyn:usedJCBounds`` / ``dyn:usedZABounds`` link off the
+  activity (``None`` for pre-link runs), and ``_reload_dataset``
+  forwards it as ``bounds_uri`` so the reloaded dataset carries the
+  corridor the run actually trained under, not whatever card is newest
+  at reload time.
 """
 
 from __future__ import annotations
@@ -53,6 +59,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
 from dynamat.gui.widgets.analysis.strength_model_calibration.state._run_folder_loader import (
     _parse_batch_filter,
     _parse_excluded_tests,
+    _read_used_bounds,
     _reload_dataset,
 )
 from dynamat.models.calibration.io.ttl_writer import CalibrationTTLWriter
@@ -268,3 +275,55 @@ class TestReloadDatasetForwarding:
         # ``model`` is always passed (the run's model family); nothing
         # else should be, since no gate was recorded.
         assert set(captured) == {"material_uri", "model"}
+
+    def test_forwards_bounds_pin(self, captured):
+        # The recorded dyn:usedJCBounds link must reach the loader, so
+        # the reloaded dataset carries the run's own corridor rather
+        # than whatever card is newest at reload time.
+        _reload_dataset(
+            ontology_manager=None, material_uri="dyn:SS316",
+            config_form_data=None, qm_criteria=None, qa_criteria=None,
+            bounds_uri=f"{DYN_NS}SS316_JCBounds_001",
+        )
+        assert captured["bounds_uri"] == f"{DYN_NS}SS316_JCBounds_001"
+
+    def test_omits_bounds_pin_when_none(self, captured):
+        # Runs written before the link existed reload under automatic
+        # resolution — no bounds_uri kwarg at all.
+        _reload_dataset(
+            ontology_manager=None, material_uri="dyn:SS316",
+            config_form_data=None, qm_criteria=None, qa_criteria=None,
+            bounds_uri=None,
+        )
+        assert "bounds_uri" not in captured
+
+
+class TestReadUsedBounds:
+    """``_read_used_bounds`` — the model-typed bounds link off an activity."""
+
+    def _graph_with(self, predicate_local: str | None):
+        graph = Graph()
+        activity = URIRef(f"{DYN_NS}TestActivity")
+        if predicate_local:
+            graph.add((
+                activity,
+                URIRef(f"{DYN_NS}{predicate_local}"),
+                URIRef(f"{DYN_NS}SS316_SomeBounds"),
+            ))
+        return graph, activity
+
+    def test_reads_jc_link(self):
+        graph, activity = self._graph_with("usedJCBounds")
+        assert _read_used_bounds(graph, activity) == (
+            f"{DYN_NS}SS316_SomeBounds")
+
+    def test_reads_za_link(self):
+        graph, activity = self._graph_with("usedZABounds")
+        assert _read_used_bounds(graph, activity) == (
+            f"{DYN_NS}SS316_SomeBounds")
+
+    def test_missing_link_is_none(self):
+        # A run written before the link existed restores as automatic
+        # resolution, not an error.
+        graph, activity = self._graph_with(None)
+        assert _read_used_bounds(graph, activity) is None
