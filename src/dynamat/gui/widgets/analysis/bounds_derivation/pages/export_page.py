@@ -208,7 +208,12 @@ class BoundsExportPage(BaseWizardPage):
         has_folder_pred = s.predecessor_folder is not None
         self._supersede_box.setEnabled(
             has_folder_pred and s.written_folder is None)
-        self._supersede_box.setChecked(has_folder_pred)
+        # Revising an already superseded / deprecated card: the
+        # predecessor is off the roster regardless, and repointing its
+        # supersededBy would rewrite the existing chain — offer the
+        # amendment but default it off.
+        pred_live = getattr(s.revise_source, "is_live", True)
+        self._supersede_box.setChecked(has_folder_pred and pred_live)
 
         if s.written_folder is not None:
             self._write_btn.setEnabled(False)
