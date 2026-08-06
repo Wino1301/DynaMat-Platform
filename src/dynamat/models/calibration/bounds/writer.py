@@ -1,0 +1,319 @@
+"""Writer: derivation folder for a versioned bounds card.
+
+Role
+----
+Serialises one bounds derivation into its folder under
+``calibration/<material-slug>/bounds/<PREFIX>BOUNDS_<MAT>_<NNN>/``:
+
+- ``<Card>_bounds_card.ttl`` — the versioned card individual.  Its shape
+  is pinned by ``tests/ontology/query/test_bounds_card_index.py`` (the
+  discovery contract): corridors as ``qudt:lowerBound``/``upperBound``
+  BNodes per ``model.bounds_props``, point-QuantityValue reference rate,
+  informational ``dyn:hasSurfaceTstarRef``, the three derivation-span
+  BNodes, ``dyn:hasCorridorProvenanceFlag`` markers, and
+  ``prov:wasGeneratedBy`` → the activity.
+- ``<Folder>_derivation_activity.ttl`` — the
+  :class:`dyn:BoundsDerivationActivity`: method ``dyn:UnboundedFit``,
+  window settings on a ``dyn:CalibrationConfig`` BNode,
+  ``dyn:hasProposalSigmaMultiplier``, creator/date, ``prov:used`` per
+  included test.
+- ``<Folder>_derivation_card.json`` — the numeric record: fitted
+  theta +/- sigma (Jacobian AND bootstrap), rms, replicate settings,
+  full test manifest, proposed vs authored corridors.
+
+Predecessor chaining: when ``predecessor_uri`` is given, the OLD card's
+``dyn:supersededBy`` triple is the *caller's* responsibility (a legacy
+graph card lives in ``user_data/individuals/``; a folder card's TTL can
+be amended in place by :func:`mark_superseded`).
+
+Related Modules
+---------------
+- :mod:`.engine` — produces the fit result + corridors written here.
+- :mod:`dynamat.ontology.query.bounds_card_index` — reads these folders.
+
+Public API
+----------
+- :func:`allocate_bounds_slot`
+- :func:`write_bounds_derivation`
+- :func:`mark_superseded`
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Mapping, Optional
+
+from rdflib import OWL, RDF, XSD, BNode, Graph, Literal, Namespace, URIRef
+
+from dynamat.models.constitutive import ConstitutiveModel
+
+if TYPE_CHECKING:
+    from .engine import UnboundedFitResult
+
+logger = logging.getLogger(__name__)
+
+DYN = Namespace("https://dynamat.utep.edu/ontology#")
+QUDT = Namespace("http://qudt.org/schema/qudt/")
+PROV = Namespace("http://www.w3.org/ns/prov#")
+QKDV = Namespace("http://qudt.org/vocab/quantitykind/")
+UNIT = Namespace("http://qudt.org/vocab/unit/")
+
+#: Folder prefix per model family.
+_PREFIX = {"johnson_cook": "JCBOUNDS", "zerilli_armstrong": "ZABOUNDS"}
+#: Card local-name infix per model family.
+_CARD_INFIX = {"johnson_cook": "JCBounds", "zerilli_armstrong": "ZABounds"}
+
+
+def _bind(g: Graph) -> None:
+    g.bind("dyn", DYN)
+    g.bind("qudt", QUDT)
+    g.bind("prov", PROV)
+    g.bind("owl", OWL)
+    g.bind("xsd", XSD)
+    g.bind("qkdv", QKDV)
+    g.bind("unit", UNIT)
+
+
+def allocate_bounds_slot(
+    bounds_root: Path, family: str, material_slug: str,
+) -> tuple[str, int]:
+    """Next free ``<PREFIX>BOUNDS_<MAT>_<NNN>`` folder name under the root.
+
+    Scans existing folder names for the family's prefix and takes
+    ``max(NNN) + 1`` — occupied slots are never reused, matching the
+    run-finalize allocator's behaviour (an ensemble finalize allocates
+    around occupied slots rather than renumbering).
+
+    Returns
+    -------
+    tuple[str, int]
+        ``(folder_name, nnn)``.
+    """
+    prefix = _PREFIX[family]
+    pattern = re.compile(
+        rf"^{re.escape(prefix)}_{re.escape(material_slug)}_(\d{{3}})$"
+    )
+    highest = 0
+    if bounds_root.is_dir():
+        for entry in bounds_root.iterdir():
+            m = pattern.match(entry.name)
+            if m:
+                highest = max(highest, int(m.group(1)))
+    nnn = highest + 1
+    return f"{prefix}_{material_slug}_{nnn:03d}", nnn
+
+
+def _corridor_bnode(g: Graph, lo: float, hi: float) -> BNode:
+    node = BNode()
+    g.add((node, QUDT.lowerBound, Literal(float(lo), datatype=XSD.double)))
+    g.add((node, QUDT.upperBound, Literal(float(hi), datatype=XSD.double)))
+    return node
+
+
+def write_bounds_derivation(
+    calibration_root: Path,
+    material_slug: str,
+    material_uri: str,
+    model: ConstitutiveModel,
+    result: "UnboundedFitResult",
+    corridors: Mapping[str, tuple],
+    *,
+    bootstrap_sigma: Mapping[str, float] | None = None,
+    n_bootstrap: int | None = None,
+    bootstrap_seed: int | None = None,
+    sigma_multiplier: float = 2.0,
+    carried_over: Mapping[str, str] | None = None,
+    edot_ref: float | None = None,
+    surface_tstar_ref: float | None = None,
+    derivation_ranges: Mapping[str, tuple] | None = None,
+    window_settings: Mapping[str, object] | None = None,
+    test_manifest: list | None = None,
+    created_by_uri: str | None = None,
+    predecessor_uri: str | None = None,
+) -> Path:
+    """Write one derivation folder; returns its path.
+
+    Parameters mirror what the export page assembles: the engine result,
+    the operator-authored ``corridors`` (post-editing — the proposal is
+    recorded in the JSON for audit), the dataset envelope
+    (``derivation_ranges`` with ``"strain"`` / ``"strain_rate"`` /
+    ``"tstar"`` keys), the loader window settings, and the manifest rows
+    from :meth:`CalibrationDataset.manifest_records`.
+
+    ``carried_over`` maps parameter name → source card URI string for
+    corridors not derived from this dataset (emitted as
+    ``dyn:hasCorridorProvenanceFlag "param=carried_over"``).
+
+    Raises
+    ------
+    ValueError
+        If ``corridors`` does not cover every ``model.param_names``
+        entry, or an edge pair is inverted — a partial or inverted card
+        would be rejected by the discovery layer's consumers anyway;
+        failing at write time keeps the folder tree free of dead cards.
+    FileExistsError
+        If the allocated folder already exists (concurrent writers).
+    """
+    for name in model.param_names:
+        if name not in corridors:
+            raise ValueError(f"corridors missing parameter {name!r}")
+        lo, hi = corridors[name]
+        if not (float(lo) < float(hi)):
+            raise ValueError(
+                f"corridor for {name!r} is inverted or empty: ({lo}, {hi})"
+            )
+
+    bounds_root = Path(calibration_root) / material_slug / "bounds"
+    folder_name, _ = allocate_bounds_slot(
+        bounds_root, model.family, material_slug,
+    )
+    folder = bounds_root / folder_name
+    folder.mkdir(parents=True, exist_ok=False)
+
+    card_local = f"{material_slug}_{_CARD_INFIX[model.family]}_{folder_name.rsplit('_', 1)[-1]}"
+    card_uri = DYN[card_local]
+    activity_uri = DYN[f"{folder_name}_Derivation"]
+    now = datetime.now()
+
+    # ── Card TTL ────────────────────────────────────────────────────
+    g = Graph()
+    _bind(g)
+    bounds_class = URIRef(str(DYN) + model.bounds_class.split(":", 1)[-1])
+    g.add((card_uri, RDF.type, OWL.NamedIndividual))
+    g.add((card_uri, RDF.type, bounds_class))
+    g.add((card_uri, DYN.hasTargetMaterial, URIRef(material_uri)))
+    for name, prop in model.bounds_props.items():
+        pred = URIRef(str(DYN) + prop.split(":", 1)[-1])
+        lo, hi = corridors[name]
+        g.add((card_uri, pred, _corridor_bnode(g, lo, hi)))
+    if edot_ref is not None:
+        qv = BNode()
+        g.add((qv, RDF.type, QUDT.QuantityValue))
+        g.add((qv, QUDT.hasQuantityKind, QKDV.StrainRate))
+        g.add((qv, QUDT.numericValue,
+               Literal(float(edot_ref), datatype=XSD.double)))
+        g.add((qv, QUDT.unit, UNIT["PER-SEC"]))
+        g.add((card_uri, DYN.hasReferenceStrainRate, qv))
+    if surface_tstar_ref is not None:
+        g.add((card_uri, DYN.hasSurfaceTstarRef,
+               Literal(float(surface_tstar_ref), datatype=XSD.double)))
+    for axis, prop in (("strain", "hasDerivationStrainRange"),
+                       ("strain_rate", "hasDerivationStrainRateRange"),
+                       ("tstar", "hasDerivationTstarRange")):
+        rng = (derivation_ranges or {}).get(axis)
+        if rng is not None:
+            g.add((card_uri, DYN[prop], _corridor_bnode(g, rng[0], rng[1])))
+    for name in sorted(carried_over or {}):
+        g.add((card_uri, DYN.hasCorridorProvenanceFlag,
+               Literal(f"{name}=carried_over")))
+    g.add((card_uri, PROV.wasGeneratedBy, activity_uri))
+    card_path = folder / f"{card_local}_bounds_card.ttl"
+    g.serialize(destination=str(card_path), format="turtle")
+
+    # ── Activity TTL ────────────────────────────────────────────────
+    a = Graph()
+    _bind(a)
+    a.add((activity_uri, RDF.type, OWL.NamedIndividual))
+    a.add((activity_uri, RDF.type, DYN.BoundsDerivationActivity))
+    a.add((activity_uri, DYN.hasMethod, DYN.UnboundedFit))
+    a.add((activity_uri, DYN.forMaterial, URIRef(material_uri)))
+    a.add((activity_uri, DYN.hasProposalSigmaMultiplier,
+           Literal(float(sigma_multiplier), datatype=XSD.double)))
+    a.add((activity_uri, PROV.generated, card_uri))
+    if predecessor_uri:
+        a.add((activity_uri, PROV.wasInformedBy, URIRef(predecessor_uri)))
+    if created_by_uri:
+        a.add((activity_uri, DYN.hasCreatedBy, URIRef(created_by_uri)))
+    a.add((activity_uri, DYN.hasCreatedDate,
+           Literal(now.isoformat(), datatype=XSD.dateTime)))
+    if window_settings:
+        cfg = BNode()
+        a.add((cfg, RDF.type, DYN.CalibrationConfig))
+        _CFG_PROPS = {
+            "stress_drop_fraction": DYN.hasStressDropFraction,
+            "min_stress_threshold": DYN.hasMinStressThreshold,
+            "min_strain_threshold": DYN.hasMinStrainThreshold,
+        }
+        for key, pred in _CFG_PROPS.items():
+            val = window_settings.get(key)
+            if val is not None:
+                a.add((cfg, pred, Literal(float(val), datatype=XSD.double)))
+        batch = window_settings.get("batch_uri")
+        if batch:
+            a.add((cfg, DYN.hasSpecimenBatchFilter, URIRef(batch)))
+        a.add((activity_uri, DYN.hasCalibrationConfig, cfg))
+    for row in (test_manifest or []):
+        if row.get("included"):
+            a.add((activity_uri, PROV.used, URIRef(row["test_uri"])))
+    activity_path = folder / f"{folder_name}_derivation_activity.ttl"
+    a.serialize(destination=str(activity_path), format="turtle")
+
+    # ── JSON numeric record ─────────────────────────────────────────
+    record = {
+        "card_uri": str(card_uri),
+        "activity_uri": str(activity_uri),
+        "material_uri": material_uri,
+        "model_key": result.model_key,
+        "method": "UnboundedFit",
+        "fitted_params": result.params,
+        "sigma_jacobian": result.sigma,
+        "sigma_bootstrap": dict(bootstrap_sigma) if bootstrap_sigma else None,
+        "n_bootstrap": n_bootstrap,
+        "bootstrap_seed": bootstrap_seed,
+        "rms_residual": result.rms_residual,
+        "n_tests": result.n_tests,
+        "n_effective": result.n_effective,
+        "fixed_params": result.fixed_params,
+        "sigma_multiplier": sigma_multiplier,
+        "corridors": {k: list(v) for k, v in corridors.items()},
+        "carried_over": dict(carried_over or {}),
+        "edot_ref": edot_ref,
+        "surface_tstar_ref": surface_tstar_ref,
+        "derivation_ranges": {
+            k: list(v) for k, v in (derivation_ranges or {}).items()
+        },
+        "window_settings": {
+            k: v for k, v in (window_settings or {}).items()
+        },
+        "test_manifest": test_manifest or [],
+        "predecessor_uri": predecessor_uri,
+        "timestamp": now.isoformat(),
+        "generator": "Bounds Derivation (DynaMat GUI)",
+    }
+    json_path = folder / f"{folder_name}_derivation_card.json"
+    json_path.write_text(
+        json.dumps(record, indent=2), encoding="utf-8",
+    )
+
+    logger.info("Bounds derivation written: %s (card %s)", folder, card_uri)
+    return folder
+
+
+def mark_superseded(card_folder: Path, successor_uri: str) -> None:
+    """Amend a folder card in place with ``dyn:supersededBy``.
+
+    The one sanctioned mutation of a card after writing — it changes
+    the card's *offer* status, not its meaning.  Legacy graph cards
+    (``user_data/individuals/``) are the caller's problem; this only
+    handles folder cards.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the folder holds no ``*_bounds_card.ttl``.
+    """
+    ttls = sorted(Path(card_folder).glob("*_bounds_card.ttl"))
+    if not ttls:
+        raise FileNotFoundError(f"No bounds-card TTL in {card_folder}")
+    g = Graph()
+    g.parse(ttls[0], format="turtle")
+    _bind(g)
+    card = next(g.subjects(DYN.hasTargetMaterial, None))
+    g.remove((card, DYN.supersededBy, None))
+    g.add((card, DYN.supersededBy, URIRef(successor_uri)))
+    g.serialize(destination=str(ttls[0]), format="turtle")
+    logger.info("%s superseded by %s", card, successor_uri)
