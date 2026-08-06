@@ -211,6 +211,13 @@ class ConstitutivePredictionResult:
     n_evaluations : int
         Number of RHS evaluations during integration (cost
         diagnostic).
+    stress_iqr : np.ndarray or None
+        Pointwise across-seed IQR of the stress, MPa, shape
+        ``(n_eval,)`` — populated only when the result is an
+        ensemble-aggregated prediction (the pointwise median over N
+        seed networks, see
+        :class:`~...gui...workers.forward_predictions_worker.ForwardPredictionsWorker`).
+        ``None`` for a single-network solve.
     """
 
     time: np.ndarray         # (M,) seconds
@@ -221,6 +228,7 @@ class ConstitutivePredictionResult:
     t_end: float
     solve_status: int        # scipy status (0 = success)
     n_evaluations: int
+    stress_iqr: np.ndarray | None = None  # (M,) MPa — ensemble aggregate only
 
 
 @dataclass

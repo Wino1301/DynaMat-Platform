@@ -171,3 +171,58 @@ class TestCompatibility:
         w.finished_error.connect(errors.append)
         w.run()  # synchronous; must not raise
         assert errors and "boom" in errors[0]
+
+
+class TestEnsembleSweep:
+    """Multi-network (ensemble) aggregation contract."""
+
+    @pytest.fixture
+    def second_network(self):
+        torch.manual_seed(9999)
+        net = SeparableNetwork(branch_dims=(8, 8), coupling_dims=(8,),
+                               activation="silu",
+                               output_activation="softplus")
+        net.set_normalization(eps_range=(0.0, 0.5),
+                              edot_range=(1.0, 5000.0),
+                              Tstar_range=(0.0, 0.5))
+        return net.eval()
+
+    def test_single_network_has_no_iqr(self, qcore, network, material):
+        """A 1-element sweep preserves the single-network contract."""
+        results = _worker([network], material)._sweep()
+        assert all(p.stress_iqr is None for p in results.values())
+
+    def test_median_and_iqr_across_networks(self, qcore, network,
+                                            second_network, material):
+        """The aggregate is the pointwise median of the per-net sweeps."""
+        solo_a = _worker(network, material)._sweep()
+        solo_b = _worker(second_network, material)._sweep()
+        agg = _worker([network, second_network], material)._sweep()
+
+        for rate in RATES:
+            stacked = np.stack([solo_a[rate].stress, solo_b[rate].stress])
+            np.testing.assert_allclose(
+                agg[rate].stress, np.median(stacked, axis=0),
+                rtol=1e-6,
+            )
+            assert agg[rate].stress_iqr is not None
+            np.testing.assert_allclose(
+                agg[rate].stress_iqr,
+                np.percentile(stacked, 75, axis=0)
+                - np.percentile(stacked, 25, axis=0),
+                rtol=1e-6,
+            )
+            # Identical solver config -> shared strain axis.
+            np.testing.assert_allclose(
+                agg[rate].strain, solo_a[rate].strain,
+            )
+
+    def test_progress_total_scales_with_networks(self, qcore, network,
+                                                 second_network, material):
+        w = _worker([network, second_network], material)
+        seen: list[tuple[int, int]] = []
+        w.progress.connect(lambda c, t: seen.append((c, t)))
+        w._sweep()
+        assert seen[-1] == (2 * len(RATES), 2 * len(RATES))
+        counts = [c for c, _ in seen]
+        assert counts == sorted(counts), "progress went backwards"

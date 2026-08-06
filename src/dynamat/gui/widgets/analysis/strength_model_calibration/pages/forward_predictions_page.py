@@ -483,8 +483,8 @@ class ForwardPredictionsPage(BaseWizardPage):
             )
             return
 
-        network = self._resolve_network()
-        if network is None:
+        networks, representative = self._resolve_sweep_networks()
+        if not networks:
             self.show_warning(
                 "No Network",
                 "Could not resolve a trained network from state.",
@@ -580,7 +580,7 @@ class ForwardPredictionsPage(BaseWizardPage):
         progress.setValue(0)
 
         worker = ForwardPredictionsWorker(
-            network=network,
+            network=networks,
             material=material,
             rates=rates,
             target_strain=target_strain,
@@ -597,7 +597,7 @@ class ForwardPredictionsPage(BaseWizardPage):
         self._forward_per_test_rates = per_test_rates
         self._forward_rates = rates
         self._forward_target_strain = target_strain
-        self._forward_network = network
+        self._forward_network = representative
 
         progress.canceled.connect(worker.cancel)
         worker.progress.connect(self._on_forward_progress)
@@ -619,8 +619,14 @@ class ForwardPredictionsPage(BaseWizardPage):
         dlg = getattr(self, "_forward_progress_dialog", None)
         if dlg is None:
             return
+        # The worker's total is rates × networks (an ensemble sweep
+        # repeats the fused solve per seed); the dialog was constructed
+        # with the rate count before the network fan-out was known, so
+        # adopt the worker's total on first tick.
+        if dlg.maximum() != total:
+            dlg.setMaximum(total)
         pct = int(100 * completed / total) if total else 0
-        dlg.setLabelText(f"Solving {total} rates … {pct}%")
+        dlg.setLabelText(f"Running forward solver … {pct}%")
         dlg.setValue(completed)
 
     def _on_forward_error(self, traceback_str: str) -> None:
@@ -679,16 +685,70 @@ class ForwardPredictionsPage(BaseWizardPage):
             f"to ε={target_strain:.3f}"
         )
 
+    def _resolve_sweep_networks(self):
+        """Networks the sweep runs over + the diagnostics representative.
+
+        Returns
+        -------
+        tuple[list, Any]
+            ``(networks, representative)``.  Single-seed and per-seed
+            selections give a one-element list (the historical
+            single-network sweep).  The Ensemble row gives every
+            **aggregated** seed's network — each loaded through the
+            combo-selected checkpoint from its own run folder — so the
+            worker's pointwise-median aggregation produces the true
+            ensemble Mode 2 table (never-latched fallback seeds are
+            excluded, matching the consensus statistics).
+            ``representative`` is the median seed's network when it is
+            part of the sweep (else the first) — the post-sweep
+            monotonicity / counterfactual diagnostics need one network
+            to interrogate, and the canonical representative is the
+            honest choice.  ``([], None)`` when nothing resolves.
+        """
+        result = self.state.training_result
+        is_ensemble_row = (
+            self.state.is_ensemble()
+            and not isinstance(self.state.selected_model_id, int)
+        )
+        if not is_ensemble_row:
+            network = self._resolve_network()
+            return ([network] if network is not None else []), network
+
+        seed_results = getattr(result, "seed_results", None) or []
+        agg_idx = list(
+            getattr(result, "aggregated_seed_indices", None)
+            or range(len(seed_results))
+        )
+        median_idx = getattr(result, "median_seed_index", None)
+        networks: list = []
+        representative = None
+        for i in agg_idx:
+            try:
+                sr = seed_results[i]
+            except IndexError:
+                continue
+            tr = getattr(sr, "training_result", None)
+            net = getattr(tr, "network", None) if tr else None
+            run_dir = getattr(tr, "output_dir", None) if tr else None
+            net = self._load_selected_checkpoint(net, run_dir)
+            if net is None:
+                continue
+            networks.append(net)
+            if i == median_idx:
+                representative = net
+        if representative is None and networks:
+            representative = networks[0]
+        return networks, representative
+
     def _resolve_network(self):
-        """Selection-aware network resolver.
+        """Selection-aware network resolver (single network).
 
         - Single-seed: lone ``TrainingResult.network``.
         - Ensemble + per-seed row: that seed's network.
-        - Ensemble + Ensemble (median) row: median seed's network
-          (canonical representative — true ensemble-aggregated
-          forward solves via :class:`EnsemblePredictor` are parked
-          as a follow-up; the median seed gives a good first cut
-          without rewriting the per-rate ODE loop).
+        - Ensemble + Ensemble row: median seed's network — reached
+          only by callers that need one representative;
+          :meth:`_resolve_sweep_networks` is what the Compute sweep
+          uses and it fans out over every aggregated seed.
 
         Whatever the selection resolves to, the checkpoint chosen in
         ``_checkpoint_combo`` is loaded from the run folder when it
@@ -826,8 +886,8 @@ class ForwardPredictionsPage(BaseWizardPage):
         else:
             # Sentinel (``"ensemble"``) or None default → ensemble row.
             self._rate_range_label.setText(
-                "Ensemble (median seed) selected — click Compute "
-                "Predictions to re-run the forward solver."
+                "Ensemble selected — click Compute Predictions to run "
+                "the aggregated sweep (pointwise median across seeds)."
             )
 
     # ------------------------------------------------------------------

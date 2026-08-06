@@ -86,10 +86,19 @@ class ForwardPredictionsWorker(QThread):
 
     Parameters
     ----------
-    network : torch.nn.Module
-        Trained constitutive network in ``eval()`` mode.  Every
+    network : torch.nn.Module or Sequence[torch.nn.Module]
+        Trained constitutive network(s) in ``eval()`` mode.  Every
         forward call is under :func:`torch.no_grad` and never mutates
-        parameters.
+        parameters.  A sequence triggers the **ensemble-aggregated**
+        sweep: the fused solve runs once per network (identical
+        rates / spans / eval grid, so the per-rate strain axes align
+        exactly), and each rate's emitted bundle carries the
+        pointwise *median* stress and ``T*`` across networks plus the
+        pointwise stress IQR on
+        :attr:`ConstitutivePredictionResult.stress_iqr` — the same
+        Mode 2 aggregation rule :class:`EnsemblePredictor` uses, so
+        the exported table is genuinely the ensemble rather than one
+        representative seed.
     material : MaterialProperties
         Material dataclass forwarded into every solve.
     rates : list[int]
@@ -147,7 +156,12 @@ class ForwardPredictionsWorker(QThread):
         parent: Any = None,
     ) -> None:
         super().__init__(parent)
-        self._network = network
+        # Normalise to a network list: a bare module is a 1-element
+        # sweep; a sequence is the ensemble-aggregated sweep.
+        if isinstance(network, (list, tuple)):
+            self._networks = list(network)
+        else:
+            self._networks = [network]
         self._material = material
         self._rates = list(rates)
         self._target_strain = float(target_strain)
@@ -179,48 +193,104 @@ class ForwardPredictionsWorker(QThread):
             self.finished_error.emit(msg)
 
     def _sweep(self) -> dict[int, Any]:
-        """Integrate every rate as one fused ODE system."""
+        """Integrate every rate as one fused ODE system, per network.
+
+        Single network: the historical behaviour, unchanged.  Multiple
+        networks (ensemble): the fused solve repeats per network and
+        the per-rate bundles are pointwise-median'd across networks
+        (stress + ``T*``), with the stress IQR attached — every
+        network integrates over the same eval grid, so the arrays
+        align index-for-index.
+        """
         from dynamat.models.calibration.pinn.forward.solver import (
             constitutive_predict_multi,
         )
 
         n = len(self._rates)
-        if n == 0:
+        n_nets = len(self._networks)
+        if n == 0 or n_nets == 0:
             self.progress.emit(0, 0)
             return {}
+        total = n * n_nets
 
         rates = [float(r) for r in self._rates]
         t_spans = [(0.0, self._target_strain / r) for r in rates]
 
-        def _tick(tau: float) -> None:
-            if self._cancel.is_set():
-                raise _SweepCancelled
-            self.progress.emit(min(int(tau * n), n), n)
-
         t0 = time.perf_counter()
-        try:
-            preds = constitutive_predict_multi(
-                network=self._network,
-                strain_rate_profiles=rates,
-                material=self._material,
-                t_spans=t_spans,
-                T0=self._T0,
-                n_eval=self._n_eval,
-                device=self._device,
-                progress_cb=_tick,
-            )
-        except _SweepCancelled:
-            logger.info("ForwardPredictionsWorker: cancelled mid-solve")
-            return {}
+        per_network: list[list[Any]] = []
+        for net_idx, network in enumerate(self._networks):
 
-        results = {int(r): p for r, p in zip(self._rates, preds)}
-        self.progress.emit(n, n)
+            def _tick(tau: float, _base: int = net_idx * n) -> None:
+                if self._cancel.is_set():
+                    raise _SweepCancelled
+                self.progress.emit(
+                    min(_base + int(tau * n), total), total,
+                )
+
+            try:
+                preds = constitutive_predict_multi(
+                    network=network,
+                    strain_rate_profiles=rates,
+                    material=self._material,
+                    t_spans=t_spans,
+                    T0=self._T0,
+                    n_eval=self._n_eval,
+                    device=self._device,
+                    progress_cb=_tick,
+                )
+            except _SweepCancelled:
+                logger.info("ForwardPredictionsWorker: cancelled mid-solve")
+                return {}
+            per_network.append(preds)
+
+        results = {
+            int(r): self._aggregate_rate([p[k] for p in per_network])
+            for k, r in enumerate(self._rates)
+        }
+        self.progress.emit(total, total)
 
         elapsed = time.perf_counter() - t0
         logger.info(
-            "ForwardPredictionsWorker: solved %d rates in %.2fs "
-            "(fused, %d RHS evaluations, device=%s)",
-            len(results), elapsed,
-            preds[0].n_evaluations if preds else 0, self._device,
+            "ForwardPredictionsWorker: solved %d rates x %d network(s) "
+            "in %.2fs (fused, device=%s)",
+            n, n_nets, elapsed, self._device,
         )
         return results
+
+    @staticmethod
+    def _aggregate_rate(bundles: list[Any]) -> Any:
+        """Pointwise-median one rate's bundles across networks.
+
+        A single bundle passes through untouched (``stress_iqr`` stays
+        ``None``, preserving the single-network contract).  For N > 1
+        the median bundle reuses the first network's time / strain /
+        strain-rate axes — identical across networks by construction —
+        and takes the pointwise median of stress and ``T*`` plus the
+        pointwise stress IQR.  ``solve_status`` is the worst across
+        networks so a fallback solve stays visible.
+        """
+        if len(bundles) == 1:
+            return bundles[0]
+
+        import numpy as np
+
+        from dynamat.models.calibration.pinn.forward.solver import (
+            ConstitutivePredictionResult,
+        )
+
+        stress = np.stack([b.stress for b in bundles])
+        t_star = np.stack([b.T_star for b in bundles])
+        return ConstitutivePredictionResult(
+            time=bundles[0].time,
+            strain=bundles[0].strain,
+            strain_rate=bundles[0].strain_rate,
+            stress=np.median(stress, axis=0),
+            T_star=np.median(t_star, axis=0),
+            t_end=bundles[0].t_end,
+            solve_status=max(b.solve_status for b in bundles),
+            n_evaluations=sum(b.n_evaluations for b in bundles),
+            stress_iqr=(
+                np.percentile(stress, 75, axis=0)
+                - np.percentile(stress, 25, axis=0)
+            ),
+        )

@@ -615,6 +615,10 @@ def _reconstruct_ensemble_result(
         field: NamespaceManager.extract_local_name(uri)
         for field, uri in ENSEMBLE_DQV_METRIC_URIS.items()
     }
+    requested_stage = snapshot_stage or "final"
+    aggregated_idx, excluded_idx = _aggregation_indices(
+        seed_results, requested_stage,
+    )
     return EnsembleResult(
         seed_results=seed_results,
         consensus_params=consensus_params,
@@ -623,15 +627,38 @@ def _reconstruct_ensemble_result(
         param_spread=dqv.get(metric_keys["param_spread"], 0.0),
         surface_uncertainty=dqv.get(metric_keys["surface_uncertainty"], 0.0),
         adequacy_concordance=dqv.get(metric_keys["adequacy_concordance"], 0.0),
-        median_seed_index=_median_seed_index(seed_results),
+        median_seed_index=_median_seed_index(seed_results, aggregated_idx),
         output_dir=run_dir,
         activity_id=f"{run_dir.name}_CalibActivity",
         card_id=f"{run_dir.name}_CalibCard",
-        snapshot_stage=snapshot_stage or "final",
+        snapshot_stage=requested_stage,
+        aggregated_seed_indices=aggregated_idx,
+        excluded_seed_indices=excluded_idx,
+        # consensus_assessment / consensus_flags stay at their empty
+        # defaults on load — they are recomputed whenever a snapshot
+        # rebuild runs, and no page renders them from a loaded run.
     )
 
 
-def _median_seed_index(seed_results) -> int:
+def _aggregation_indices(seed_results, requested_stage):
+    """Stage-filtered aggregation split for a reloaded ensemble.
+
+    Same rule as :func:`_aggregation.select_aggregation_indices` —
+    a loaded run must pick the same subset (and therefore the same
+    median seed) the runner used when it was trained.
+    """
+    from dynamat.models.calibration.pinn.ensemble._aggregation import (
+        select_aggregation_indices,
+    )
+
+    stages = [
+        str(getattr(sr, "snapshot_stage", None) or "final")
+        for sr in seed_results
+    ]
+    return select_aggregation_indices(stages, requested_stage)
+
+
+def _median_seed_index(seed_results, aggregated_idx=None) -> int:
     """Recover the median-seed index from the reloaded per-seed heads.
 
     The index is not written to the TTL, and returning a hard-coded
@@ -639,19 +666,25 @@ def _median_seed_index(seed_results) -> int:
     ensemble's canonical representative — wrong whenever the median
     seed isn't seed 1, and load-bearing now that a snapshot rebuild
     reads ``consensus_se`` off it.  Recomputing from the seed cards
-    uses the same :func:`aggregate_params` rule the runner used when
-    the ensemble was trained, so a loaded run and a fresh one agree.
+    uses the same :func:`aggregate_params` rule (over the same
+    stage-filtered subset) the runner used when the ensemble was
+    trained, so a loaded run and a fresh one agree.  The returned
+    index is into the FULL ``seed_results`` list.
 
     Falls back to ``0`` when no seed carries a head (nothing to rank).
     """
     from dynamat.models.calibration.pinn.ensemble import aggregate_params
 
+    subset = (
+        [seed_results[i] for i in aggregated_idx]
+        if aggregated_idx else list(seed_results)
+    )
     heads = [
         dict(getattr(sr.training_result, "jc_params", None) or {})
-        for sr in seed_results
+        for sr in subset
     ]
     heads = [h for h in heads if h]
-    if len(heads) != len(seed_results) or not heads:
+    if len(heads) != len(subset) or not heads:
         return 0
     try:
         _median, _iqr, index = aggregate_params(heads)
@@ -661,7 +694,7 @@ def _median_seed_index(seed_results) -> int:
             "defaulting to seed 1.", exc_info=True,
         )
         return 0
-    return index
+    return aggregated_idx[index] if aggregated_idx else index
 
 
 # ----------------------------------------------------------------------

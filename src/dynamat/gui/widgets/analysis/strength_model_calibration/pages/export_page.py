@@ -1139,6 +1139,26 @@ class ExportPage(BaseWizardPage):
         result.adequacy_concordance = bundle.adequacy_concordance
         result.median_seed_index = bundle.median_seed_index
         result.snapshot_stage = bundle.requested_stage
+        # Consensus-integrity fields (2026-08-05): stage-filtered
+        # aggregation subset, majority flags, and the consensus
+        # vector's own constitutive-vs-data assessment.  getattr
+        # defaults keep a stale bundle (pickled worker result from an
+        # older build) from raising here.
+        result.aggregated_seed_indices = list(
+            getattr(bundle, "aggregated_seed_indices", []) or []
+        )
+        result.excluded_seed_indices = list(
+            getattr(bundle, "excluded_seed_indices", []) or []
+        )
+        result.consensus_assessment = dict(
+            getattr(bundle, "consensus_assessment", {}) or {}
+        )
+        result.consensus_flags = dict(
+            getattr(bundle, "consensus_flags", {}) or {}
+        )
+        result.consensus_flag_m = getattr(
+            bundle, "consensus_flag_m", "unknown",
+        )
 
         # The ensemble has no single ``state.assessment``; Page 12's
         # summary falls back to the median seed's, which the loop
@@ -2345,26 +2365,51 @@ class ExportPage(BaseWizardPage):
         mat224_dir = destination / subdir
         mat224_dir.mkdir(parents=True, exist_ok=True)
 
+        # Ensemble-aggregated sweeps carry a pointwise stress IQR; the
+        # column is appended only when every rate has one so a table's
+        # schema is uniform.  Solver consumers ignore the extra column
+        # (MAT_224 reads by position on the first three).
+        has_iqr = all(
+            getattr(pred, "stress_iqr", None) is not None
+            for pred in predictions.values()
+        )
+
         for rate, pred in predictions.items():
             path = mat224_dir / f"load_curve_{rate}s.csv"
             with open(path, "w", newline="") as f:
                 w = csv.writer(f)
-                w.writerow([
+                header = [
                     "effective_plastic_strain", "effective_stress_MPa", "T_star",
-                ])
-                for eps, sig, ts in zip(pred.strain, pred.stress, pred.T_star):
-                    w.writerow([eps, sig, ts])
+                ]
+                if has_iqr:
+                    header.append("effective_stress_iqr_MPa")
+                w.writerow(header)
+                for k, (eps, sig, ts) in enumerate(
+                    zip(pred.strain, pred.stress, pred.T_star)
+                ):
+                    row = [eps, sig, ts]
+                    if has_iqr:
+                        row.append(pred.stress_iqr[k])
+                    w.writerow(row)
 
         path = mat224_dir / "mat224_table1.csv"
         with open(path, "w", newline="") as f:
             w = csv.writer(f)
-            w.writerow([
+            header = [
                 "strain_rate", "effective_plastic_strain",
                 "effective_stress_MPa", "T_star",
-            ])
+            ]
+            if has_iqr:
+                header.append("effective_stress_iqr_MPa")
+            w.writerow(header)
             for rate, pred in predictions.items():
-                for eps, sig, ts in zip(pred.strain, pred.stress, pred.T_star):
-                    w.writerow([rate, eps, sig, ts])
+                for k, (eps, sig, ts) in enumerate(
+                    zip(pred.strain, pred.stress, pred.T_star)
+                ):
+                    row = [rate, eps, sig, ts]
+                    if has_iqr:
+                        row.append(pred.stress_iqr[k])
+                    w.writerow(row)
         return len(predictions)
 
     # ------------------------------------------------------------------
