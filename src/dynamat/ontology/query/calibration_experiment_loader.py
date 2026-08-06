@@ -156,14 +156,8 @@ class TestData:
         Inclusive index bounds of the assessment window.
     w_test : float
         Per-test weight (placeholder; 1.0 until soft weighting lands).
-    W_spec : float
-        Observed specific work ``∫ σ·|ε̇| dt`` in SI (Pa).
-    E_bal : float
-        Energy-balance metric (1.0 = full trust, <1.0 = degraded).
     dqv_metrics : dict[str, float] or None
         All DQV metric values fetched from the test's trust card.
-    specimen_volume_m3 : float or None
-        Specimen volume in m³ (for energy-loss calculations).
     """
 
     test_uri: str
@@ -194,18 +188,9 @@ class TestData:
     # Per-test weight (placeholder — 1.0 until soft weighting exists)
     w_test: float = 1.0
 
-    # Observed specific work W_spec = int sigma·|epsdot| dt  (Pa·/s·s = Pa, SI)
-    W_spec: float = 0.0
-
-    # Energy balance metric (1.0 = full trust, <1 = degraded)
-    E_bal: float = 1.0
-
     # All DQV quality measurements queried from ScienceTrustCard.
     # Keys are full metric URIs, values are floats.
     dqv_metrics: Optional[Dict[str, float]] = None
-
-    # Specimen volume in m^3 (for energy loss)
-    specimen_volume_m3: Optional[float] = None
 
     @property
     def assessment_mask(self) -> np.ndarray:
@@ -915,13 +900,6 @@ class CalibrationExperimentLoader:
                 else:
                     a_start, a_end = i_start, i_end
 
-                # Specimen volume (for energy loss)
-                vol_m3 = self._get_specimen_volume(specimen_uri)
-
-                # Observed specific work: W_spec = int sigma·|epsdot| dt  (SI: Pa)
-                integrand_si = converter.array_to_si(stress, 'unit:MegaPA') * np.abs(strain_rate)
-                W_spec = float(np.trapezoid(integrand_si, time_s))
-
                 td = TestData(
                     test_uri=test_uri,
                     specimen_uri=specimen_uri,
@@ -938,10 +916,7 @@ class CalibrationExperimentLoader:
                     assessment_start=a_start,
                     assessment_end=a_end,
                     w_test=1.0,
-                    W_spec=W_spec,
-                    E_bal=1.0,
                     dqv_metrics=metrics,
-                    specimen_volume_m3=vol_m3,
                 )
                 tests.append(td)
 
@@ -1718,52 +1693,6 @@ class CalibrationExperimentLoader:
                     data[h.strip()].append(float(v))
 
         return {k: np.array(v) for k, v in data.items()}
-
-    def _get_specimen_volume(self, specimen_uri: str) -> Optional[float]:
-        """
-        Compute the specimen volume (m³) from ``dyn:hasOriginalHeight`` / ``Diameter``.
-
-        Parameters
-        ----------
-        specimen_uri : str
-            Full specimen URI.
-
-        Returns
-        -------
-        float or None
-            Cylinder volume in m³, or ``None`` if either dimension is
-            missing.
-
-        SPARQL Bindings
-        ---------------
-        Value bindings (via ``initBindings``):
-        - ``specimen_uri`` → ``URIRef``, reused in 2 subject positions
-          (height + diameter property blocks).
-        """
-        bindings: dict = {}
-        specimen_ref = bind_uri(bindings, specimen_uri)
-
-        query = f"""
-        SELECT ?height ?diameter WHERE {{
-            {specimen_ref} dyn:hasOriginalHeight ?hRaw .
-            OPTIONAL {{ ?hRaw qudt:numericValue ?hQV }}
-            BIND(COALESCE(?hQV, ?hRaw) AS ?height)
-
-            {specimen_ref} dyn:hasOriginalDiameter ?dRaw .
-            OPTIONAL {{ ?dRaw qudt:numericValue ?dQV }}
-            BIND(COALESCE(?dQV, ?dRaw) AS ?diameter)
-        }}
-        """
-        results = self.sparql.execute_query(query, bindings=finalize(bindings))
-        if not results:
-            return None
-        h_mm = extract_numeric_value(results[0].get("height"))
-        d_mm = extract_numeric_value(results[0].get("diameter"))
-        if h_mm is None or d_mm is None:
-            return None
-        # V = π/4 · d² · h  (mm³ → m³)
-        vol_mm3 = np.pi / 4.0 * d_mm**2 * h_mm
-        return vol_mm3 * 1e-9
 
     def _resolve_model(
         self, family: str, material_uri: str

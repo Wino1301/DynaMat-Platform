@@ -59,7 +59,7 @@ def _make_test(rate: float, seed: int) -> CalibTestData:
         w_point=np.ones(n),
         loading_start=0, loading_end=n - 1,
         assessment_start=0, assessment_end=n - 1,
-        w_test=1.0, W_spec=1.0, E_bal=1.0, specimen_volume_m3=1e-7,
+        w_test=1.0,
     )
 
 

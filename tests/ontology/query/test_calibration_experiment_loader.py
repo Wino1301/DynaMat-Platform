@@ -116,18 +116,24 @@ class TestTestData:
         td = self._make_minimal()
         assert td.w_test == 1.0
 
-    def test_w_spec_defaults_zero(self):
-        td = self._make_minimal()
-        assert td.W_spec == 0.0
-
-    def test_e_bal_defaults_full_trust(self):
-        td = self._make_minimal()
-        assert td.E_bal == 1.0
-
-    def test_optional_dqv_and_volume_default_none(self):
+    def test_optional_dqv_defaults_none(self):
         td = self._make_minimal()
         assert td.dqv_metrics is None
-        assert td.specimen_volume_m3 is None
+
+    def test_energy_balance_scaffolding_is_gone(self):
+        """W_spec / E_bal / specimen_volume_m3 were removed 2026-08-05.
+
+        The four-loss design's energy-anchor term never shipped (the
+        trainer converged on the five-loss stack) and E_bal was a
+        hardcoded 1.0 never wired to the real conservation metric —
+        the fields were parked scaffolding.  The SHPB conservation
+        pipeline's E_bal / W_spec (stage_5_conservation) is a
+        different subsystem and untouched.
+        """
+        td = self._make_minimal()
+        assert not hasattr(td, "W_spec")
+        assert not hasattr(td, "E_bal")
+        assert not hasattr(td, "specimen_volume_m3")
 
 
 class TestAssessmentMask:

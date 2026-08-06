@@ -81,9 +81,6 @@ def _make_test(n_points: int = 80, seed: int = 0) -> CalibTestData:
         assessment_start=0,
         assessment_end=n_points - 1,
         w_test=1.0,
-        W_spec=1.0,
-        E_bal=1.0,
-        specimen_volume_m3=1e-7,
     )
 
 
