@@ -29,15 +29,17 @@ from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
-    QPushButton, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout,
-    QWidget,
+    QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QTextEdit,
+    QVBoxLayout, QWidget,
 )
+
+from ....sync_ui import push_saved_paths
 
 logger = logging.getLogger(__name__)
 
 
 class BoundsLandingPage(QWidget):
-    """Card table + New / View / Revise actions for one material.
+    """Card table + New / View / Revise / Delete actions for one material.
 
     Signals
     -------
@@ -53,9 +55,10 @@ class BoundsLandingPage(QWidget):
     new_derivation_requested = pyqtSignal(str, str)
     revise_requested = pyqtSignal(object)
 
-    def __init__(self, ontology_manager, parent=None):
+    def __init__(self, ontology_manager, main_window=None, parent=None):
         super().__init__(parent)
         self._om = ontology_manager
+        self._main_window = main_window
         self._materials: list[tuple[str, str]] = []  # (uri, label)
         # Card summaries parallel to table rows (valid while sorting
         # stays disabled — same convention as the run-browser tables).
@@ -88,6 +91,16 @@ class BoundsLandingPage(QWidget):
         self._revise_btn.setEnabled(False)
         self._revise_btn.clicked.connect(self._on_revise)
         top.addWidget(self._revise_btn)
+        self._delete_btn = QPushButton("Delete…")
+        self._delete_btn.setToolTip(
+            "Permanently delete the selected card's derivation folder.  "
+            "Blocked while any calibration run links the card as its "
+            "bounds (dyn:usedJCBounds / dyn:usedZABounds) — a consumed "
+            "card is superseded or deprecated, never deleted."
+        )
+        self._delete_btn.setEnabled(False)
+        self._delete_btn.clicked.connect(self._on_delete)
+        top.addWidget(self._delete_btn)
         layout.addLayout(top)
 
         self._table = QTableWidget(0, 7)
@@ -208,11 +221,100 @@ class BoundsLandingPage(QWidget):
         has_card = self._selected_card() is not None
         self._view_btn.setEnabled(has_card)
         self._revise_btn.setEnabled(has_card)
+        self._delete_btn.setEnabled(has_card)
 
     def _on_revise(self) -> None:
         card = self._selected_card()
         if card is not None:
             self.revise_requested.emit(card)
+
+    def _on_delete(self) -> None:
+        """Permanently delete the selected card's derivation folder.
+
+        Blocked while any run links the card — past runs' bounds links
+        must resolve forever, so a consumed card is superseded or
+        deprecated instead (the versioning chain exists precisely so
+        deletion is never the answer for a card in use).  A card that
+        another card's ``dyn:supersededBy`` points at is deletable but
+        the confirm dialog says the pointer will dangle.  The deletion
+        is committed + pushed to the hub in the same fail-soft way as
+        an export (:func:`push_saved_paths` stages removals too).
+        """
+        card = self._selected_card()
+        if card is None:
+            return
+        from dynamat.config import config
+        from dynamat.gui.parsers import rdf_core
+        from dynamat.ontology.query.bounds_card_index import (
+            runs_referencing_card,
+        )
+
+        folder = Path(card.folder)
+        # Slug from the on-disk layout (<root>/<slug>/bounds/<folder>) —
+        # authoritative, no display-name slugging needed.
+        slug = folder.parent.parent.name
+        card_local = card.card_uri.rsplit("#", 1)[-1]
+
+        referrers = runs_referencing_card(
+            config.calibration_roots(), slug, card.card_uri,
+        )
+        if referrers:
+            names = "\n".join(f"  • {r}" for r in referrers)
+            QMessageBox.critical(
+                self, "Delete Blocked — Runs Depend On This Card",
+                f"{card_local} cannot be deleted because calibration "
+                f"run(s) link it as their bounds card:\n\n{names}\n\n"
+                "Past runs' bounds links must keep resolving — mark the "
+                "card deprecated (or supersede it with a new derivation) "
+                "instead.",
+            )
+            return
+
+        dangling = [
+            c.card_uri.rsplit("#", 1)[-1] for c in self._cards
+            if c.superseded_by == card.card_uri
+        ]
+        chain_note = ""
+        if dangling:
+            chain_note = (
+                "\n\nNote: " + ", ".join(dangling) + " record(s) this "
+                "card as their successor (dyn:supersededBy) — that "
+                "pointer will dangle."
+            )
+        reply = QMessageBox.question(
+            self, "Confirm Delete Bounds Card",
+            f"Permanently delete {card_local}?\n\n"
+            f"Folder: {folder}\n\n"
+            "The card, its derivation activity, and the numeric record "
+            "are removed, and the deletion is pushed to the hub. "
+            f"This cannot be undone.{chain_note}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            rdf_core.safe_delete_path(folder)
+        except Exception as e:
+            logger.error("Failed to delete bounds card %s: %s",
+                         folder, e, exc_info=True)
+            QMessageBox.critical(
+                self, "Delete Failed",
+                f"Could not delete {card_local}: {e}",
+            )
+            return
+
+        push_saved_paths(
+            self._main_window,
+            f"calibration: delete bounds {folder.name}",
+            [folder],
+        )
+        logger.info("Deleted bounds card %s (%s)", card.card_uri, folder)
+        self._refresh_table()
+        self._status.setText(
+            f"Deleted {card_local} — deletion pushed to the hub."
+        )
 
     def _on_view(self) -> None:
         """Open a read-only dialog with the card's full derivation record."""

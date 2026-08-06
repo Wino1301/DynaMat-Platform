@@ -45,7 +45,9 @@ class BoundsDerivationWidget(QWidget):
         self._stack = QStackedWidget()
         layout.addWidget(self._stack)
 
-        self._landing = BoundsLandingPage(ontology_manager, parent=self)
+        self._landing = BoundsLandingPage(
+            ontology_manager, main_window=main_window, parent=self,
+        )
         self._landing.new_derivation_requested.connect(self._on_new)
         self._landing.revise_requested.connect(self._on_revise)
         self._stack.addWidget(self._landing)

@@ -33,6 +33,7 @@ from dynamat.ontology.query.bounds_card_index import (
     BoundsCardSummary,
     list_bounds_cards,
     resolve_active_card,
+    runs_referencing_card,
 )
 
 DYN = "https://dynamat.utep.edu/ontology#"
@@ -249,6 +250,58 @@ class TestLoaderResolution:
         loader = self._loader(monkeypatch, tree)
         assert loader._resolve_folder_card(
             SS316, get_model("johnson_cook"), "SS316") is None
+
+
+class TestRunsReferencingCard:
+    """``runs_referencing_card`` — the landing table's deletion guard."""
+
+    CARD = f"{DYN}SS316_JCBounds_001"
+
+    @staticmethod
+    def _activity(run_dir: Path, run_name: str, card_local: str,
+                  pred: str = "usedJCBounds") -> None:
+        run_dir.mkdir(parents=True)
+        (run_dir / f"{run_name}_calibration_activity.ttl").write_text(
+            f"""{_PREFIXES}
+dyn:{run_name}_CalibActivity a dyn:JCCalibrationActivity ;
+    dyn:{pred} dyn:{card_local} .
+""", encoding="utf-8")
+
+    def test_referencing_runs_found_across_shapes(self, tree):
+        base = tree / "SS316"
+        self._activity(base / "single_seed" / "JCPINN_SS316_003",
+                       "JCPINN_SS316_003", "SS316_JCBounds_001")
+        self._activity(base / "ensemble" / "JCPINN_SS316_Ensemble_001",
+                       "JCPINN_SS316_Ensemble_001", "SS316_JCBounds_001")
+        self._activity(base / "single_seed" / "JCPINN_SS316_004",
+                       "JCPINN_SS316_004", "SS316_JCBounds_002")
+        refs = runs_referencing_card([tree], "SS316", self.CARD)
+        assert refs == ["JCPINN_SS316_003", "JCPINN_SS316_Ensemble_001"]
+
+    def test_za_link_also_counts(self, tree):
+        self._activity(tree / "SS316" / "single_seed" / "ZAPINN_SS316_001",
+                       "ZAPINN_SS316_001", "SS316_JCBounds_001",
+                       pred="usedZABounds")
+        assert runs_referencing_card(
+            [tree], "SS316", self.CARD) == ["ZAPINN_SS316_001"]
+
+    def test_unreferenced_card_is_clear(self, tree):
+        self._activity(tree / "SS316" / "single_seed" / "JCPINN_SS316_003",
+                       "JCPINN_SS316_003", "SS316_JCBounds_002")
+        assert runs_referencing_card([tree], "SS316", self.CARD) == []
+
+    def test_corrupt_activity_is_skipped_not_fatal(self, tree):
+        run = tree / "SS316" / "single_seed" / "JCPINN_SS316_003"
+        run.mkdir(parents=True)
+        (run / "broken_calibration_activity.ttl").write_text(
+            "not turtle @@@", encoding="utf-8")
+        self._activity(tree / "SS316" / "single_seed" / "JCPINN_SS316_004",
+                       "JCPINN_SS316_004", "SS316_JCBounds_001")
+        assert runs_referencing_card(
+            [tree], "SS316", self.CARD) == ["JCPINN_SS316_004"]
+
+    def test_no_run_tree_is_clear(self, tree):
+        assert runs_referencing_card([tree], "SS316", self.CARD) == []
 
 
 class TestPinnedResolution:
