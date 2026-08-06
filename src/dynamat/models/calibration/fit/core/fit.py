@@ -210,6 +210,7 @@ def fit_parameters(
     dataset: "CalibrationDataset",
     config: JCFitConfig | None = None,
     model: ConstitutiveModel = JOHNSON_COOK,
+    x0: "np.ndarray | None" = None,
 ) -> FitResult:
     """Fit constitutive-model parameters to a calibration dataset via least squares.
 
@@ -240,6 +241,15 @@ def fit_parameters(
         The model to fit.  Defaults to :data:`JOHNSON_COOK`.  Must match
         the family the dataset's bounds were resolved for (its
         ``param_names`` must all be present in ``dataset.jc_bounds``).
+    x0 : numpy.ndarray or None, optional
+        Starting point for the optimiser, covering the **free**
+        parameters only in ``model.param_names`` order (anything in
+        ``config.fixed_params`` is excluded, since it is not part of the
+        optimised problem).  ``None`` (default) uses the bounds-corridor
+        midpoint.  Supplied by the multi-start ensemble
+        (:mod:`..ensemble.resample`), whose whole purpose is to vary
+        this; a single fit should leave it alone so the run stays
+        reproducible.
 
     Returns
     -------
@@ -283,7 +293,21 @@ def fit_parameters(
     free_idx = [i for i, name in enumerate(param_names) if name not in fixed]
     lower = lower_all[free_idx]
     upper = upper_all[free_idx]
-    x0 = x0_all[free_idx]
+    if x0 is None:
+        x0 = x0_all[free_idx]
+    else:
+        x0 = np.asarray(x0, dtype=float)
+        if x0.shape != (len(free_names),):
+            raise ValueError(
+                f"x0 has shape {x0.shape}, expected ({len(free_names)},) "
+                f"— one entry per FREE parameter ({', '.join(free_names)}), "
+                "not per model parameter."
+            )
+        if np.any(x0 < lower) or np.any(x0 > upper):
+            raise ValueError(
+                "x0 lies outside the bounds corridor; scipy rejects a "
+                "start point outside its own bounds."
+            )
     if fixed:
         logger.info(
             "%s fit: holding %s fixed; fitting %s",
