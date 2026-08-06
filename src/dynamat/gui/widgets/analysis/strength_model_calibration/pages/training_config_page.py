@@ -251,28 +251,56 @@ class TrainingConfigPage(BaseWizardPage):
     def _save_active_form(self) -> None:
         """Persist the currently-visible form's data to the right state field.
 
+        Reads with ``ignore_visibility=True``: ``FormManager.get_form_data``
+        otherwise drops every field whose widget is not shown, and this is
+        called from paths that can run while the page is not yet visible —
+        ``_on_method_changed`` fires from ``initializePage`` whenever the
+        restored method differs from the combo's current index.  A
+        visibility-filtered read there returns ``{}``.
+
+        An empty read never replaces a non-empty state for the same reason:
+        losing a Fork's restored hyperparameters to a spurious save is far
+        worse than carrying one stale value, and a genuinely empty form has
+        nothing worth persisting anyway.
+
         Form-builder exceptions are demoted to ``logger.debug`` rather than
-        re-raised because both call sites (method-switch and start-training)
-        run in tight UI loops where a noisy traceback would mask the user's
-        intent.  Silent ``pass`` was the prior idiom — replaced with debug
-        logging during the doc-pass commit so the failures are at least
-        diagnosable.
+        re-raised because the call sites (method-switch, start-training,
+        page teardown) run in tight UI loops where a noisy traceback would
+        mask the user's intent.  Silent ``pass`` was the prior idiom —
+        replaced with debug logging during the doc-pass commit so the
+        failures are at least diagnosable.
         """
         method_uri = self._method_combo.currentData()
         if method_uri == METHOD_PINN and self._pinn_builder and self._pinn_form:
             try:
-                self.state.pinn_form_data = self._pinn_builder.get_form_data(
-                    self._pinn_form
-                )
+                data = self._read_form(self._pinn_builder, self._pinn_form)
+                if data or not self.state.pinn_form_data:
+                    self.state.pinn_form_data = data
             except Exception as e:
                 logger.debug("Failed to read PINN form data: %s", e)
         elif self._simplified_builder and self._simplified_form:
             try:
-                self.state.simplified_form_data = self._simplified_builder.get_form_data(
-                    self._simplified_form
+                data = self._read_form(
+                    self._simplified_builder, self._simplified_form,
                 )
+                if data or not self.state.simplified_form_data:
+                    self.state.simplified_form_data = data
             except Exception as e:
                 logger.debug("Failed to read SimplifiedFit form data: %s", e)
+
+    @staticmethod
+    def _read_form(builder, form) -> dict:
+        """Read every field, shown or not.
+
+        ``ignore_visibility`` is a keyword-only argument added to
+        :meth:`FormManager.get_form_data` for exactly this case; the
+        ``TypeError`` fallback keeps the page working against a builder that
+        predates it.
+        """
+        try:
+            return builder.get_form_data(form, ignore_visibility=True) or {}
+        except TypeError:
+            return builder.get_form_data(form) or {}
 
     def _restore_active_form(self) -> None:
         """Restore the currently-visible form's data from state.
@@ -956,25 +984,44 @@ class TrainingConfigPage(BaseWizardPage):
         rather than guessing at one.
 
         Only *empty* fields are filled.  A value the operator typed, or one
-        restored from a loaded run folder, is left alone — a suggestion must
-        never overwrite an authored choice.
+        restored from a Fork / Load of a past run, is left alone — a
+        suggestion must never overwrite an authored choice.
+
+        "Already has a value" is judged against ``state.pinn_form_data``
+        first, not against the widgets.  This runs from
+        :meth:`initializePage`, i.e. **before** the page is shown, and
+        ``FormManager.get_form_data`` filters by widget visibility — on an
+        unshown form it returns an empty dict, every field reads as blank,
+        and the seed would overwrite the six values a Fork had just
+        restored.  The state dict is the authoritative record of what was
+        restored, so it is the thing to ask.  The widget read is kept as a
+        fallback for the case where the operator typed a value this session
+        without a save having landed yet, and passes
+        ``ignore_visibility=True`` for the same reason.
         """
         dataset = getattr(self.state, "dataset", None)
         if dataset is None or not self._pinn_builder or not self._pinn_form:
             return
         try:
             box = dataset.suggested_input_domain()
-            current = self._pinn_builder.get_form_data(self._pinn_form) or {}
+            authored = dict(self.state.pinn_form_data or {})
+            authored.update({
+                k: v
+                for k, v in self._read_form(
+                    self._pinn_builder, self._pinn_form,
+                ).items()
+                if str(v).strip() != ""
+            })
             fill = {}
             for prop, axis, edge in self._INPUT_DOMAIN_FIELDS:
                 key = f"{DYN_NS}{prop}"
-                if str(current.get(key, "")).strip() == "":
+                if str(authored.get(key, "")).strip() == "":
                     fill[key] = f"{box[axis][edge]:.6g}"
             if fill:
                 self._pinn_builder.set_form_data(self._pinn_form, fill)
-                self.state.pinn_form_data = self._pinn_builder.get_form_data(
-                    self._pinn_form
-                )
+                merged = dict(self.state.pinn_form_data or {})
+                merged.update(fill)
+                self.state.pinn_form_data = merged
         except Exception as e:
             # Same rationale as _restore_active_form: a form-builder failure
             # here must not block the page, and the trainer derives every

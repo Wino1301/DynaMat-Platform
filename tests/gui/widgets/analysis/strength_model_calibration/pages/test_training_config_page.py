@@ -242,7 +242,9 @@ class TestSaveActiveForm:
 
         page._save_active_form()
 
-        page._pinn_builder.get_form_data.assert_called_once_with(page._pinn_form)
+        page._pinn_builder.get_form_data.assert_called_once_with(
+            page._pinn_form, ignore_visibility=True,
+        )
         assert fresh_state.pinn_form_data == {"x": 1}
         # SimplifiedFit was not read.
         page._simplified_builder.get_form_data.assert_not_called()
@@ -260,7 +262,7 @@ class TestSaveActiveForm:
         page._save_active_form()
 
         page._simplified_builder.get_form_data.assert_called_once_with(
-            page._simplified_form,
+            page._simplified_form, ignore_visibility=True,
         )
         assert fresh_state.simplified_form_data == {"y": 2}
         # PINN was not read.
@@ -1057,3 +1059,199 @@ class TestInitializePage:
         page.initializePage()
         # Combo selection stays at the construction default (idx 0).
         assert page._method_combo.currentIndex() == 0
+
+
+# ============================================================================
+# Input Domain seeding vs a Fork's restored values
+# ============================================================================
+
+class TestInputDomainSeeding:
+    """``_seed_input_domain_defaults`` must never clobber restored values.
+
+    Regression for the Fork path: the seeder runs from ``initializePage``,
+    i.e. BEFORE the page is shown, and ``FormManager.get_form_data``
+    filters by widget visibility — on an unshown form it returns ``{}``.
+    Judging "is this field empty?" from that read made every field look
+    blank, so a Fork of a run with an authored rate box (200-5000 /s) came
+    up showing the dataset-derived defaults instead.  Verified live against
+    JCPINN_SS316_004: ``get_form_data()`` returned 0 keys where
+    ``get_form_data(ignore_visibility=True)`` returned 42.
+    """
+
+    RATE_MIN = f"{DYN_NS}hasRateBoxMinimum"
+    RATE_MAX = f"{DYN_NS}hasRateBoxMaximum"
+    EPS_MIN = f"{DYN_NS}hasStrainBoxMinimum"
+
+    class _Dataset:
+        def suggested_input_domain(self):
+            return {"eps": (0.002, 0.41), "rate": (964.672, 4743.48),
+                    "tstar": (6.4e-05, 0.0799)}
+
+    def _page(self, page, fresh_state, restored=None, widget_data=None):
+        _seed_method_combo(page, METHOD_PINN)
+        fresh_state.dataset = self._Dataset()
+        fresh_state.pinn_form_data = restored
+        page._pinn_builder = MagicMock()
+        page._pinn_builder.get_form_data.return_value = widget_data or {}
+        page._pinn_form = MagicMock()
+        return page
+
+    def test_forked_rate_box_is_not_overwritten(self, page, fresh_state):
+        # The reported bug: a Fork restored 200-5000 and the seeder replaced
+        # it with the derived envelope.
+        restored = {self.RATE_MIN: 200.0, self.RATE_MAX: 5000.0}
+        self._page(page, fresh_state, restored=restored)
+
+        page._seed_input_domain_defaults()
+
+        sent = page._pinn_builder.set_form_data.call_args[0][1]
+        assert self.RATE_MIN not in sent
+        assert self.RATE_MAX not in sent
+        assert fresh_state.pinn_form_data[self.RATE_MIN] == 200.0
+        assert fresh_state.pinn_form_data[self.RATE_MAX] == 5000.0
+
+    def test_unrestored_edges_are_still_seeded(self, page, fresh_state):
+        # A partial Fork (rate authored, strain not) seeds only the gaps.
+        self._page(page, fresh_state, restored={self.RATE_MIN: 200.0})
+
+        page._seed_input_domain_defaults()
+
+        sent = page._pinn_builder.set_form_data.call_args[0][1]
+        assert self.RATE_MIN not in sent
+        assert self.EPS_MIN in sent
+
+    def test_all_six_seeded_on_a_fresh_run(self, page, fresh_state):
+        self._page(page, fresh_state, restored=None)
+
+        page._seed_input_domain_defaults()
+
+        sent = page._pinn_builder.set_form_data.call_args[0][1]
+        assert len(sent) == 6
+        assert sent[self.RATE_MIN] == "964.672"
+
+    def test_seed_merges_into_state_rather_than_replacing_it(
+        self, page, fresh_state,
+    ):
+        # Other restored hyperparameters must survive the seed write-back.
+        restored = {self.RATE_MIN: 200.0, f"{DYN_NS}hasMaxEpochs": 20000}
+        self._page(page, fresh_state, restored=restored)
+
+        page._seed_input_domain_defaults()
+
+        assert fresh_state.pinn_form_data[f"{DYN_NS}hasMaxEpochs"] == 20000
+        assert fresh_state.pinn_form_data[self.RATE_MIN] == 200.0
+
+    def test_widget_values_count_as_authored(self, page, fresh_state):
+        # Typed this session, not yet saved to state.
+        self._page(page, fresh_state, restored=None,
+                   widget_data={self.RATE_MIN: "300"})
+
+        page._seed_input_domain_defaults()
+
+        sent = page._pinn_builder.set_form_data.call_args[0][1]
+        assert self.RATE_MIN not in sent
+
+    def test_blank_widget_value_does_not_count_as_authored(
+        self, page, fresh_state,
+    ):
+        self._page(page, fresh_state, restored=None,
+                   widget_data={self.RATE_MIN: "   "})
+
+        page._seed_input_domain_defaults()
+
+        sent = page._pinn_builder.set_form_data.call_args[0][1]
+        assert self.RATE_MIN in sent
+
+    def test_no_dataset_is_a_no_op(self, page, fresh_state):
+        self._page(page, fresh_state, restored=None)
+        fresh_state.dataset = None
+
+        page._seed_input_domain_defaults()
+
+        page._pinn_builder.set_form_data.assert_not_called()
+
+
+class TestSaveActiveFormDoesNotWipeRestoredState:
+    """An empty read must not replace restored hyperparameters.
+
+    ``_on_method_changed`` fires from ``initializePage`` whenever the
+    restored method differs from the combo's index, and it calls
+    ``_save_active_form`` before the page is shown.  A visibility-filtered
+    read there returns ``{}``; writing that over a Fork's restored dict
+    loses every hyperparameter.
+    """
+
+    def test_empty_read_keeps_existing_pinn_state(self, page, fresh_state):
+        _seed_method_combo(page, METHOD_PINN)
+        fresh_state.pinn_form_data = {"restored": 1}
+        page._pinn_builder = MagicMock()
+        page._pinn_builder.get_form_data.return_value = {}
+        page._pinn_form = MagicMock()
+
+        page._save_active_form()
+
+        assert fresh_state.pinn_form_data == {"restored": 1}
+
+    def test_empty_read_keeps_existing_simplified_state(
+        self, page, fresh_state,
+    ):
+        _seed_method_combo(page, METHOD_SIMPLIFIED_FIT)
+        fresh_state.simplified_form_data = {"restored": 2}
+        page._pinn_builder = MagicMock()
+        page._pinn_form = MagicMock()
+        page._simplified_builder = MagicMock()
+        page._simplified_builder.get_form_data.return_value = {}
+        page._simplified_form = MagicMock()
+
+        page._save_active_form()
+
+        assert fresh_state.simplified_form_data == {"restored": 2}
+
+    def test_non_empty_read_still_replaces(self, page, fresh_state):
+        _seed_method_combo(page, METHOD_PINN)
+        fresh_state.pinn_form_data = {"old": 1}
+        page._pinn_builder = MagicMock()
+        page._pinn_builder.get_form_data.return_value = {"new": 2}
+        page._pinn_form = MagicMock()
+
+        page._save_active_form()
+
+        assert fresh_state.pinn_form_data == {"new": 2}
+
+    def test_empty_read_on_empty_state_is_still_written(
+        self, page, fresh_state,
+    ):
+        # Nothing to protect — the empty dict is the honest answer.
+        _seed_method_combo(page, METHOD_PINN)
+        page._pinn_builder = MagicMock()
+        page._pinn_builder.get_form_data.return_value = {}
+        page._pinn_form = MagicMock()
+
+        page._save_active_form()
+
+        assert fresh_state.pinn_form_data == {}
+
+    def test_reads_ignore_visibility(self, page, fresh_state):
+        _seed_method_combo(page, METHOD_PINN)
+        page._pinn_builder = MagicMock()
+        page._pinn_builder.get_form_data.return_value = {"x": 1}
+        page._pinn_form = MagicMock()
+
+        page._save_active_form()
+
+        page._pinn_builder.get_form_data.assert_called_once_with(
+            page._pinn_form, ignore_visibility=True,
+        )
+
+    def test_builder_without_the_keyword_still_works(self, page, fresh_state):
+        # _read_form falls back for a FormManager predating the kwarg.
+        _seed_method_combo(page, METHOD_PINN)
+        page._pinn_builder = MagicMock()
+        page._pinn_builder.get_form_data.side_effect = [
+            TypeError("unexpected keyword"), {"x": 1},
+        ]
+        page._pinn_form = MagicMock()
+
+        page._save_active_form()
+
+        assert fresh_state.pinn_form_data == {"x": 1}
