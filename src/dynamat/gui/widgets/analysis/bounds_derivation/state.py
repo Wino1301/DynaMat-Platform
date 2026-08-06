@@ -91,6 +91,11 @@ class BoundsState(CalibrationState):
     predecessor_uri: str | None = None
     predecessor_folder: Path | None = None
     written_folder: Path | None = None
+    #: The BoundsCardSummary being revised, when the wizard was opened
+    #: through the landing table's Revise action.  Cards are immutable —
+    #: revising seeds this wizard from the card's derivation record and
+    #: exports a superseding successor.  ``None`` for fresh derivations.
+    revise_source: Any = None
 
     def has_fit(self) -> bool:
         """Whether the unbounded fit has produced a result."""

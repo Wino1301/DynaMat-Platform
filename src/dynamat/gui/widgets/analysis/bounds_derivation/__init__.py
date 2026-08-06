@@ -4,8 +4,10 @@ Role
 ----
 GUI face of :mod:`dynamat.models.calibration.bounds`: a landing card
 table plus the derivation wizard (setup → exploration → unbounded fit →
-export).  Hosted by :class:`~..calibration_hub.CalibrationHubWidget`
-beside the model-calibration wizard.
+export).  Its own main-window activity, reached through the ribbon's
+Calibration submenu (Material Bounds entry) beside the
+model-calibration wizard — see
+:meth:`dynamat.gui.main_window.MainWindow._show_bounds_derivation_activity`.
 
 Public API
 ----------
@@ -45,11 +47,30 @@ class BoundsDerivationWidget(QWidget):
 
         self._landing = BoundsLandingPage(ontology_manager, parent=self)
         self._landing.new_derivation_requested.connect(self._on_new)
+        self._landing.revise_requested.connect(self._on_revise)
         self._stack.addWidget(self._landing)
         self._landing.refresh()
 
     def _on_new(self, material_uri: str, material_name: str) -> None:
         """Enter a fresh derivation wizard seeded with the material."""
+        self._open_wizard(material_uri, material_name)
+
+    def _on_revise(self, card) -> None:
+        """Enter a derivation wizard seeded from an existing card.
+
+        Cards are immutable: the wizard replays the card's recorded
+        setup (filters, window, exclusions, references) and its export
+        writes a successor — see
+        :meth:`~.derivation_wizard.BoundsDerivationWizard._seed_from_card`.
+        """
+        material_name = self._landing._material_combo.currentText() or (
+            card.target_material_uri.rsplit("#", 1)[-1])
+        self._open_wizard(
+            card.target_material_uri, material_name, revise_card=card,
+        )
+
+    def _open_wizard(self, material_uri: str, material_name: str,
+                     revise_card=None) -> None:
         from .derivation_wizard import BoundsDerivationWizard
 
         if self._wizard is not None:
@@ -63,6 +84,7 @@ class BoundsDerivationWidget(QWidget):
             material_uri,
             material_name,
             main_window=self._main_window,
+            revise_card=revise_card,
             parent=self,
         )
         wizard.derivation_completed.connect(self._on_wizard_done)

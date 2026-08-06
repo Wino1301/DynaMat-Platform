@@ -14,6 +14,14 @@ Held parameters take their corridor from the predecessor card
 flagged for manual entry and the export validation holds until both
 edges are typed.
 
+Every Lower / Upper cell is hand-editable (double-click) — the ±k·σ
+proposal is a suggestion, and the operator may widen edges the dataset
+under-constrains.  Both the raw proposal and the authored corridors are
+recorded in the derivation JSON, so the editing trail survives on disk.
+(A structured widen-against-condition-priors action — e.g. corridors
+from quasi-static campaigns — is deferred until such priors exist as
+cards to reference.)
+
 Ontology Terms
 --------------
 - ``dyn:hasReferenceStrainRate`` — the load-bearing anchor the fit runs
@@ -117,8 +125,10 @@ class UnboundedFitPage(BaseWizardPage):
 
     def _setup_ui(self) -> None:
         layout = self._create_base_layout()
+        # Half the width to the plot, half to the controls + tables —
+        # the two result tables sit side by side in the left pane.
         splitter, params_layout, plot_layout = self._create_splitter_layout(
-            sizes=[460, 540],
+            sizes=[500, 500],
         )
         layout.addWidget(splitter, stretch=1)
 
@@ -184,7 +194,9 @@ class UnboundedFitPage(BaseWizardPage):
         self._run_btn.clicked.connect(self._on_run)
         params_layout.addWidget(self._run_btn)
 
-        # ── Fitted parameters ──
+        # ── Result tables, side by side (fitted θ | corridor) ──
+        tables_row = QHBoxLayout()
+
         theta_group = self._create_group_box("Fitted Parameters (unbounded)")
         tg = QVBoxLayout(theta_group)
         self._theta_table = QTableWidget(0, 4)
@@ -195,9 +207,8 @@ class UnboundedFitPage(BaseWizardPage):
             QAbstractItemView.EditTrigger.NoEditTriggers)
         self._theta_table.horizontalHeader().setStretchLastSection(True)
         tg.addWidget(self._theta_table)
-        params_layout.addWidget(theta_group)
+        tables_row.addWidget(theta_group, stretch=1)
 
-        # ── Corridor proposal ──
         cor_group = self._create_group_box("Corridor Proposal")
         cg = QVBoxLayout(cor_group)
         k_row = QHBoxLayout()
@@ -223,6 +234,10 @@ class UnboundedFitPage(BaseWizardPage):
         self._corridor_table.setHorizontalHeaderLabels(
             ["Parameter", "Lower", "Upper", "Source"],
         )
+        self._corridor_table.setToolTip(
+            "Double-click a Lower or Upper cell to edit the corridor "
+            "by hand."
+        )
         self._corridor_table.setEditTriggers(
             QAbstractItemView.EditTrigger.DoubleClicked
             | QAbstractItemView.EditTrigger.SelectedClicked
@@ -230,7 +245,9 @@ class UnboundedFitPage(BaseWizardPage):
         )
         self._corridor_table.horizontalHeader().setStretchLastSection(True)
         cg.addWidget(self._corridor_table)
-        params_layout.addWidget(cor_group, stretch=1)
+        tables_row.addWidget(cor_group, stretch=1)
+
+        params_layout.addLayout(tables_row, stretch=1)
 
         # ── Plot pane ──
         self._plot = self._create_plot(layout=plot_layout, label="Fit Overlay")
@@ -257,16 +274,44 @@ class UnboundedFitPage(BaseWizardPage):
             )
 
     def _load_defaults(self) -> None:
-        """Seed the controls from the predecessor card + dataset."""
+        """Seed the controls from the predecessor card + dataset.
+
+        A wizard opened through Revise seeds from the revised card
+        instead of resolving the newest live one: its family preselects
+        the combo, its corridors become the Prior column, and its
+        recorded bootstrap settings land in the spins (via the state
+        fields the wizard seeded).
+        """
+        source = getattr(self.state, "revise_source", None)
+        if source is not None:
+            idx = self._family_combo.findData(source.model_family)
+            if idx >= 0:
+                self._family_combo.blockSignals(True)
+                self._family_combo.setCurrentIndex(idx)
+                self._family_combo.blockSignals(False)
         self._rebuild_hold_row()
-        pred_edot, pred_tstar = self._resolve_predecessor()
+        if source is not None:
+            pred_edot, pred_tstar = self._use_revise_source(source)
+        else:
+            pred_edot, pred_tstar = self._resolve_predecessor()
+        if self.state.bounds_edot_ref is not None:
+            pred_edot = self.state.bounds_edot_ref
+        if self.state.bounds_tstar_ref is not None:
+            pred_tstar = self.state.bounds_tstar_ref
+        self._replicates_spin.setValue(int(self.state.n_bootstrap))
+        self._seed_spin.setValue(int(self.state.bootstrap_seed))
+        self._k_spin.setValue(float(self.state.sigma_multiplier))
 
         ds = self.state.dataset
         median_rate = self._dataset_sustained_median(ds)
-        if self._edot_hint is not None and median_rate is not None:
-            self._edot_hint.setText(
-                f"dataset sustained-rate median ≈ {median_rate:g} /s"
-            )
+        tstar_max = self._dataset_tstar_max(ds)
+        hint_bits = []
+        if median_rate is not None:
+            hint_bits.append(f"dataset sustained-rate median ≈ {median_rate:g} /s")
+        if tstar_max is not None:
+            hint_bits.append(f"T* max seen ≈ {tstar_max:g}")
+        if self._edot_hint is not None and hint_bits:
+            self._edot_hint.setText(" · ".join(hint_bits))
 
         edot_default = pred_edot
         if edot_default is None and ds is not None:
@@ -292,6 +337,22 @@ class UnboundedFitPage(BaseWizardPage):
                 sustained.append(float(np.median(r)))
         return float(np.median(sustained)) if sustained else None
 
+    @staticmethod
+    def _dataset_tstar_max(dataset) -> float | None:
+        """Maximum in-window T* over the included tests.
+
+        Context for the informational ``surface_tstar_ref`` spin — the
+        adiabatic dataset never reaches far up the homologous scale, so
+        the ceiling the data actually saw is the honest reference point.
+        """
+        if dataset is None or not dataset.tests:
+            return None
+        # suggested_input_domain falls back to (0, 1) when no test has
+        # in-window points — that ceiling is a placeholder, not data.
+        if not any(np.any(t.w_point > 0) for t in dataset.tests):
+            return None
+        return dataset.suggested_input_domain()["tstar"][1]
+
     # ------------------------------------------------------------------
     # Model / predecessor resolution
     # ------------------------------------------------------------------
@@ -306,6 +367,32 @@ class UnboundedFitPage(BaseWizardPage):
         return loader._resolve_model(
             self._current_family(), self.state.material_uri,
         )
+
+    def _use_revise_source(self, card) -> tuple[float | None, float | None]:
+        """Adopt the card being revised as the predecessor context.
+
+        See Also
+        --------
+        _resolve_predecessor : the fresh-derivation counterpart that
+            resolves the newest live card / legacy graph walk instead.
+        """
+        self._pred_corridors = {}
+        self._pred_label = card.card_uri.rsplit("#", 1)[-1]
+        self.state.predecessor_uri = card.card_uri
+        self.state.predecessor_folder = card.folder
+        try:
+            model = self._resolve_model()
+            prop_to_param = {
+                p.split(":", 1)[-1]: name
+                for name, p in model.bounds_props.items()
+            }
+            for prop_local, rng in card.bounds.items():
+                name = prop_to_param.get(prop_local)
+                if name:
+                    self._pred_corridors[name] = rng
+        except Exception as e:
+            logger.warning("Revise: corridor mapping failed: %s", e)
+        return card.edot_ref, card.surface_tstar_ref
 
     def _resolve_predecessor(self) -> tuple[float | None, float | None]:
         """Find the card this derivation supersedes / carries from.
@@ -424,7 +511,11 @@ class UnboundedFitPage(BaseWizardPage):
     def _on_family_changed(self, _index: int) -> None:
         """Family toggled — rebuild holds, re-resolve predecessor."""
         self._rebuild_hold_row()
-        pred_edot, pred_tstar = self._resolve_predecessor()
+        source = getattr(self.state, "revise_source", None)
+        if source is not None and source.model_family == self._current_family():
+            pred_edot, pred_tstar = self._use_revise_source(source)
+        else:
+            pred_edot, pred_tstar = self._resolve_predecessor()
         if pred_edot is not None:
             self._edot_spin.setValue(float(pred_edot))
         if pred_tstar is not None:
