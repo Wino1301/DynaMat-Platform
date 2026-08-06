@@ -174,6 +174,12 @@ class HessianUncertainty:
         Torch device for the **profile-loss evaluation only** (the
         Hessian computation always runs on CPU in float64 — see the
         module docstring for the float32-NaN rationale).
+    subsample_seed : int or None, default None
+        Seed for the Jacobian subsample draw taken when the input
+        exceeds :attr:`MAX_HESSIAN_PTS`.  ``None`` uses
+        :attr:`SUBSAMPLE_SEED`, so repeated calls on the same input
+        report identical standard errors.  Pass distinct seeds to
+        measure how much of an SE is subsample noise.
 
     Notes
     -----
@@ -206,13 +212,23 @@ class HessianUncertainty:
     #: another parameter).
     M_UNIDENTIFIABLE_CORR: float = 0.95
 
+    #: Seed for the Jacobian subsample draw.  Fixed so a given input
+    #: yields the same standard errors on every invocation: the draw used
+    #: to come from NumPy's global RNG, which made reported SE depend on
+    #: whatever else had consumed that stream first.
+    SUBSAMPLE_SEED: int = 0
+
     def __init__(
         self,
         parameter_layer: "ParameterLayer",
         device: str = "cpu",
+        subsample_seed: int | None = None,
     ) -> None:
         self.parameter_layer = parameter_layer
         self.device = torch.device(device)
+        self._rng = np.random.default_rng(
+            self.SUBSAMPLE_SEED if subsample_seed is None else subsample_seed
+        )
 
     def compute(
         self,
@@ -226,7 +242,9 @@ class HessianUncertainty:
 
         Subsamples up to :attr:`MAX_HESSIAN_PTS` for the Jacobian
         computation (curvature converges well below the cap; further
-        samples cost memory + time without changing the result).
+        samples cost memory + time without changing the result).  The
+        draw comes from this instance's seeded generator, so the same
+        input yields the same standard errors on every call.
         Profile-loss evaluation uses the full input regardless.
 
         Parameters
@@ -315,7 +333,7 @@ class HessianUncertainty:
 
         # Subsample for Hessian efficiency (full data not needed for curvature)
         if n_pts > self.MAX_HESSIAN_PTS:
-            idx = np.random.choice(n_pts, self.MAX_HESSIAN_PTS, replace=False)
+            idx = self._rng.choice(n_pts, self.MAX_HESSIAN_PTS, replace=False)
             idx.sort()
             eps_h = eps[idx]
             edot_h = edot[idx]
