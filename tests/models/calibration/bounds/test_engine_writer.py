@@ -189,16 +189,14 @@ class TestRoundTrip:
     CORRIDORS = {"A": (560.0, 640.0), "B": (1300.0, 1700.0),
                  "n": (0.65, 0.85), "C": (0.04, 0.08), "m": (0.9, 1.2)}
 
-    def _write(self, root: Path, **kw) -> Path:
+    def _write(self, root: Path, **overrides) -> Path:
         result = UnboundedFitResult(
             params=dict(TRUE),
             sigma={"A": 20.0, "B": 100.0, "n": 0.05, "C": 0.01, "m": 0.0},
             rms_residual=43.4, n_tests=6, n_effective=1200,
             fixed_params={"m": 1.0}, model_key="johnson_cook",
         )
-        return write_bounds_derivation(
-            root, "SS316", SS316, get_model("johnson_cook"),
-            result, self.CORRIDORS,
+        kwargs = dict(
             bootstrap_sigma={"A": 17.0, "B": 110.0, "n": 0.054,
                              "C": 0.009, "m": 0.0},
             n_bootstrap=200, bootstrap_seed=0,
@@ -216,7 +214,11 @@ class TestRoundTrip:
                 {"test_uri": "http://x/T1", "included": False,
                  "exclusion_reason": "excluded by user"},
             ],
-            **kw,
+        )
+        kwargs.update(overrides)
+        return write_bounds_derivation(
+            root, "SS316", SS316, get_model("johnson_cook"),
+            result, self.CORRIDORS, **kwargs,
         )
 
     def test_folder_contents(self, tmp_path):
@@ -230,6 +232,26 @@ class TestRoundTrip:
         assert record["corridors"]["C"] == [0.04, 0.08]
         assert record["sigma_bootstrap"]["A"] == 17.0
         assert record["window_settings"]["stress_drop_fraction"] == 0.99
+
+    def test_none_valued_axes_are_omitted_not_fatal(self, tmp_path):
+        # The GUI export page assembles derivation_ranges with a key per
+        # axis and None for axes the dataset gave no evidence on (e.g.
+        # exporting without a dataset attached).  The JSON record must
+        # skip those like the card-TTL section does — a None value used
+        # to crash the write (list(None)) after the corridors had
+        # already passed validation.
+        folder = self._write(
+            tmp_path,
+            derivation_ranges={"strain": None,
+                               "strain_rate": (964.7, 4743.5),
+                               "tstar": None},
+        )
+        record = json.loads(
+            (folder / "JCBOUNDS_SS316_001_derivation_card.json")
+            .read_text(encoding="utf-8"))
+        assert record["derivation_ranges"] == {
+            "strain_rate": [964.7, 4743.5],
+        }
 
     def test_discovery_reads_it_back(self, tmp_path):
         self._write(tmp_path)
