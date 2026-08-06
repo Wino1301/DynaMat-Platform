@@ -1584,6 +1584,7 @@ class PINNTrainer:
         checkpoint_path: Path | str,
         dataset: "CalibrationDataset",
         *,
+        output_dir: Path | str | None = None,
         device: str = "cpu",
         stop_event: threading.Event | None = None,
         model: ConstitutiveModel = JOHNSON_COOK,
@@ -1601,9 +1602,20 @@ class PINNTrainer:
 
         The :class:`TrainingConfig` is reconstructed from the
         checkpoint's ``config`` dict, so calling code does **not** need
-        to keep the original config around.  The new ``output_dir`` is
-        set to the parent directory of ``checkpoint_path`` so further
-        checkpoints land alongside the resume point.
+        to keep the original config around.
+
+        **Always pass ``output_dir``** when continuing a run that has to
+        survive.  :class:`TrainingLogger` opens its four CSVs with mode
+        ``"w"``, so the trainer built here truncates the log directory it
+        points at — and the historical default, the checkpoint's own
+        parent, is the *parent run's* folder.  Continuing from
+        ``JCPINN_SS316_005`` that way emptied all four of that run's logs
+        to bare headers (recovered from LFS; see the data repo's
+        ``1bf2f42``).  The GUI worker used to redirect the logger after
+        construction, which was too late — the files were already
+        truncated.  ``None`` keeps the old parent-directory behaviour for
+        notebook callers that genuinely want to append checkpoints beside
+        the resume point, and logs a warning naming the directory at risk.
 
         Curriculum boundary semantics
         -----------------------------
@@ -1642,6 +1654,13 @@ class PINNTrainer:
             with the network's input normalisation (the easiest
             guarantee is to pass the same dataset used in the prior
             session).
+        output_dir : pathlib.Path or str or None, default None
+            Destination for the continued session's logs, checkpoints and
+            artefacts.  ``None`` falls back to ``checkpoint_path.parent``
+            — the parent run's own folder — whose ``logs/`` the new
+            trainer's :class:`TrainingLogger` will truncate on
+            construction.  Pass a fresh directory unless that is what you
+            want.
         device : str, default "cpu"
             Torch device identifier for the restored trainer.
         stop_event : threading.Event or None, default None
@@ -1669,7 +1688,15 @@ class PINNTrainer:
 
         cfg = TrainingConfig(**ckpt["config"])
         seed = ckpt.get("seed", cfg.seed)
-        output_dir = path.parent
+        if output_dir is None:
+            output_dir = path.parent
+            logger.warning(
+                "from_checkpoint() called without output_dir; the continued "
+                "trainer will write into the checkpoint's own folder (%s) and "
+                "TrainingLogger will TRUNCATE its logs/ CSVs on construction. "
+                "Pass output_dir=<fresh run folder> to keep the parent run's "
+                "logs.", output_dir,
+            )
 
         # Build a fresh trainer (this seeds RNGs to ``seed`` and
         # initialises optimisers / EMA / history fresh).  We override

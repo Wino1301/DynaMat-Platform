@@ -375,8 +375,18 @@ class TrainingWorker(QThread):
 
         self.seed_started.emit(1, 1)
 
+        # ``output_dir`` must go in up front, not be patched on afterwards.
+        # PINNTrainer.__init__ builds a TrainingLogger immediately and that
+        # opens its four CSVs with mode "w", so a trainer constructed
+        # against the checkpoint's own folder truncates the PARENT run's
+        # logs/ before any redirect can run.  Continuing from
+        # JCPINN_SS316_005 did exactly that — all four of its logs came
+        # back as bare headers (recovered from LFS; data repo 1bf2f42).
+        # The redirect that used to sit here was the bug: it pointed the
+        # logger at the right place one construction too late.
         trainer = PINNTrainer.from_checkpoint(
             self._parent_checkpoint_path, self.dataset,
+            output_dir=self.output_dir,
             device=device, stop_event=self.stop_requested,
             model=self.dataset.model,
         )
@@ -385,13 +395,6 @@ class TrainingWorker(QThread):
         # onto the restored trainer's cfg before training resumes.
         if self.training_config is not None and hasattr(self.training_config, "max_epochs"):
             trainer.cfg.max_epochs = self.training_config.max_epochs
-        # The restored trainer's logger points at the parent's logs/
-        # directory; redirect it so the continued session's
-        # epoch_metrics.csv lands in the new output_dir.  This is the
-        # one piece of trainer state from_checkpoint cannot infer from
-        # the checkpoint alone — the user picks a fresh destination.
-        trainer.output_dir = self.output_dir
-        trainer.logger = trainer.logger.__class__(self.output_dir)
         self.active_csv_path = trainer.logger.logs_dir / "epoch_metrics.csv"
         training_result = trainer.train()
 

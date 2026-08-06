@@ -273,6 +273,8 @@ class TrainingLogger:
         for d in [self.logs_dir, self.residuals_dir, self.surfaces_dir]:
             d.mkdir(parents=True, exist_ok=True)
 
+        self._warn_if_clobbering()
+
         # Open CSV writers
         self._epoch_file = open(self.logs_dir / "epoch_metrics.csv", "w", newline="")
         self._epoch_writer = csv.DictWriter(self._epoch_file, fieldnames=self.epoch_cols)
@@ -293,6 +295,56 @@ class TrainingLogger:
         self._health_file = open(self.logs_dir / "network_health.csv", "w", newline="")
         self._health_writer = csv.DictWriter(self._health_file, fieldnames=self.HEALTH_COLS)
         self._health_writer.writeheader()
+
+    #: CSVs opened with mode ``"w"`` in :meth:`__init__`, i.e. every file
+    #: this logger truncates.  Named here so the pre-open guard and the
+    #: open calls cannot drift apart.
+    _TRUNCATED_FILES = (
+        "epoch_metrics.csv", "gradient_norms.csv",
+        "per_layer_gradient_norms.csv", "network_health.csv",
+    )
+
+    def _warn_if_clobbering(self) -> None:
+        """Log a WARNING naming any populated log this construction destroys.
+
+        The four CSVs are opened ``"w"``, so constructing a logger against
+        a directory that already holds a completed run empties them.  That
+        is correct for a fresh run and catastrophic for an existing one:
+        pointing a continued trainer at its parent's folder cost run
+        JCPINN_SS316_005 all four of its logs, recoverable only because the
+        data repo keeps them in LFS.
+
+        Deliberately a warning, not a refusal.  A run folder is allocated
+        fresh by the wizard, so a populated directory here means a caller
+        passed the wrong path — but raising would turn a recoverable
+        mistake into a failed training run, and the loss is only of
+        diagnostics, never of checkpoints or cards.  The message names the
+        file and its row count so the loss is greppable after the fact.
+
+        See Also
+        --------
+        dynamat.models.calibration.pinn.core.training.PINNTrainer.from_checkpoint
+            Takes ``output_dir`` explicitly so a continued run cannot
+            land here by default.
+        """
+        for name in self._TRUNCATED_FILES:
+            path = self.logs_dir / name
+            try:
+                if not path.is_file() or path.stat().st_size == 0:
+                    continue
+                with path.open("r", newline="", encoding="utf-8") as fh:
+                    rows = sum(1 for _ in fh)
+            except OSError as e:
+                logger.debug("Could not inspect %s before truncating: %s",
+                             path, e)
+                continue
+            if rows > 1:   # header only is nothing to lose
+                logger.warning(
+                    "TrainingLogger is truncating %s, which already holds "
+                    "%d data rows — a completed run's diagnostics are being "
+                    "overwritten. Check the caller's output_dir.",
+                    path, rows - 1,
+                )
 
     def log_epoch(self, metrics: dict) -> None:
         """Write one row to ``epoch_metrics.csv``.

@@ -415,3 +415,101 @@ class TestEMAStateDict:
         norm = EMANormalizer(n_losses=3)
         with pytest.raises(ValueError, match="ema length mismatch"):
             norm.load_state_dict({"alpha": 0.1, "ema": [1.0, 2.0]})
+
+# ============================================================================
+# output_dir: the continued run must not eat its parent's logs
+# ============================================================================
+
+class TestContinuedRunDoesNotTruncateParentLogs:
+    """``from_checkpoint(output_dir=...)`` keeps the parent run's logs.
+
+    ``TrainingLogger`` opens its four CSVs with mode ``"w"``, and
+    ``PINNTrainer.__init__`` builds one immediately.  A trainer
+    constructed against the checkpoint's own folder therefore empties the
+    PARENT run's ``logs/`` before any post-hoc redirect can run — which is
+    what happened to JCPINN_SS316_005: all four logs came back as bare
+    headers, recoverable only because the data repo keeps them in LFS
+    (commit 1bf2f42).  The GUI worker's redirect-after-construction was
+    the bug; the destination now goes in through the constructor.
+    """
+
+    LOGS = ("epoch_metrics.csv", "gradient_norms.csv",
+            "per_layer_gradient_norms.csv", "network_health.csv")
+
+    @pytest.fixture
+    def parent(self, dataset, tmp_path):
+        """A completed run with populated logs."""
+        parent_dir = tmp_path / "parent"
+        cfg = _make_config(max_epochs=30, phase1_epochs=5, phase3_start=15)
+        trainer = PINNTrainer(
+            dataset=dataset, config=cfg,
+            output_dir=parent_dir, device="cpu", seed=cfg.seed,
+        )
+        trainer.train()
+        trainer.logger.close()
+        rows = {
+            n: sum(1 for _ in (parent_dir / "logs" / n).open())
+            for n in self.LOGS
+        }
+        assert rows["epoch_metrics.csv"] > 1, "fixture wrote no epoch rows"
+        return parent_dir, rows
+
+    def test_parent_logs_survive_a_continued_run(
+        self, parent, dataset, tmp_path,
+    ):
+        parent_dir, before = parent
+        PINNTrainer.from_checkpoint(
+            parent_dir / "checkpoint_final.pt", dataset=dataset,
+            output_dir=tmp_path / "child", device="cpu",
+        )
+        after = {
+            n: sum(1 for _ in (parent_dir / "logs" / n).open())
+            for n in self.LOGS
+        }
+        assert after == before
+
+    def test_continued_run_logs_into_the_new_directory(
+        self, parent, dataset, tmp_path,
+    ):
+        parent_dir, _ = parent
+        child = tmp_path / "child"
+        trainer = PINNTrainer.from_checkpoint(
+            parent_dir / "checkpoint_final.pt", dataset=dataset,
+            output_dir=child, device="cpu",
+        )
+        assert trainer.output_dir == child
+        assert trainer.logger.logs_dir == child / "logs"
+
+    def test_omitting_output_dir_still_warns(
+        self, parent, dataset, caplog,
+    ):
+        # Back-compat path for notebook callers — preserved, but loud.
+        parent_dir, _ = parent
+        import logging
+        with caplog.at_level(logging.WARNING):
+            PINNTrainer.from_checkpoint(
+                parent_dir / "checkpoint_final.pt", dataset=dataset,
+                device="cpu",
+            )
+        assert any("output_dir" in r.message for r in caplog.records)
+
+    def test_logger_warns_before_clobbering_a_populated_log(
+        self, parent, caplog,
+    ):
+        from dynamat.models.calibration.pinn.core.logger import TrainingLogger
+        import logging
+        parent_dir, before = parent
+        with caplog.at_level(logging.WARNING):
+            TrainingLogger(parent_dir).close()
+        msgs = [r.message for r in caplog.records]
+        assert any("truncating" in m and "epoch_metrics.csv" in m
+                   for m in msgs)
+        # The row count is named so the loss is greppable after the fact.
+        assert any(str(before["epoch_metrics.csv"] - 1) in m for m in msgs)
+
+    def test_fresh_directory_does_not_warn(self, tmp_path, caplog):
+        from dynamat.models.calibration.pinn.core.logger import TrainingLogger
+        import logging
+        with caplog.at_level(logging.WARNING):
+            TrainingLogger(tmp_path / "fresh").close()
+        assert not any("truncating" in r.message for r in caplog.records)
