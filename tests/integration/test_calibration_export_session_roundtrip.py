@@ -183,12 +183,14 @@ class TestStagingLayout:
         assert f.stat().st_size > 0
 
     def test_training_card_json_present(self, staged):
-        # JSON writer lands the file with a BARE name (training_card.json);
-        # the run-name prefix is applied by ``_prefix_top_level_files``
-        # during finalize, not at write time.  Documented inconsistency
-        # vs the TTL writer which always emits prefixed names — flagged
-        # inline so future readers know.
-        f = staged / "training_card.json"
+        # Prefixed at write time, like its two TTL siblings above.  The
+        # bare-name write this once used relied on
+        # ``_prefix_top_level_files`` renaming during finalize, which the
+        # in-place re-export path skips: the stale prefixed JSON from the
+        # loaded run survived, and pre-flight (prefixed-first resolution)
+        # then read that old head and blocked the export it had just
+        # rebuilt.  The ensemble/fit flows still write bare names.
+        f = staged / f"{TEST_RUN_NAME}_training_card.json"
         assert f.exists()
         assert f.stat().st_size > 0
 
@@ -295,10 +297,10 @@ class TestTrainingCardJson:
 
     @pytest.fixture
     def data(self, staged) -> dict:
-        # JSON writer emits ``training_card.json`` (bare) into staging;
-        # the run-name prefix is applied by finalize, not the writer.
+        # Single-seed export writes the card already prefixed — see
+        # ``TestStagingLayout.test_training_card_json_present``.
         with open(
-            staged / "training_card.json",
+            staged / f"{TEST_RUN_NAME}_training_card.json",
             "r", encoding="utf-8",
         ) as f:
             return json.load(f)

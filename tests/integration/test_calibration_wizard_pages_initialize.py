@@ -98,6 +98,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.calibration_wizard 
     CalibrationWizard,
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+    PAGE_BRANCH_DECOMPOSITION,
     PAGE_DATASET_EXPLORATION,
     PAGE_DQV_SETUP,
     PAGE_EVALUATION,
@@ -107,6 +108,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
     PAGE_FORWARD_PREDICTIONS,
     PAGE_FORWARD_VALIDATION,
     PAGE_LAUNCHER,
+    PAGE_MANIFOLD_PROBES,
     PAGE_MODEL_ASSESSOR,
     PAGE_MODEL_BROWSER,
     PAGE_OOD_SURFACES,
@@ -115,14 +117,16 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
 )
 
 
-# Documented set of 14 page IDs (ID 8 vacant — formerly PAGE_SURFACES
-# at 7 pre-launcher, shifted +1 by the 2026-05-22 launcher insertion;
-# the two SimplifiedFit pages sit at the tail).
+# Documented set of 16 page IDs, contiguous 0-15.  Slot 8 — vacant since
+# the 2026-05-22 launcher insertion shifted the retired PAGE_SURFACES off
+# it — is now PAGE_BRANCH_DECOMPOSITION; PAGE_MANIFOLD_PROBES took 15
+# after the two SimplifiedFit pages at the tail.
 EXPECTED_PAGE_IDS = sorted([
     PAGE_LAUNCHER,
     PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
     PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
-    PAGE_MODEL_BROWSER, PAGE_OOD_SURFACES,
+    PAGE_MODEL_BROWSER, PAGE_BRANCH_DECOMPOSITION, PAGE_MANIFOLD_PROBES,
+    PAGE_OOD_SURFACES,
     PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION, PAGE_EXPORT,
     PAGE_FIT_SUMMARY, PAGE_FIT_ASSESSMENT,
 ])
@@ -148,7 +152,7 @@ def wizard(qtbot, ontology_manager, qudt_manager):
 # ============================================================================
 
 def test_step_1_wizard_constructs_with_real_pages(wizard):
-    """Wizard composes the 14 page IDs (ID 8 vacant) and exposes the
+    """Wizard composes the 16 page IDs (contiguous 0-15) and exposes the
     documented named-attribute alias for each page.  If a page
     class's import chain or constructor signature broke, this test
     fails at fixture time."""
@@ -161,6 +165,8 @@ def test_step_1_wizard_constructs_with_real_pages(wizard):
         "model_assessor_page",
         "residual_overlay_page",
         "model_browser_page",
+        "branch_decomposition_page",
+        "manifold_probes_page",
         "ood_surfaces_page",
         "forward_predictions_page",
         "forward_validation_page",
@@ -322,7 +328,7 @@ class TestStateSharedAcrossPages:
 
 class TestRestartPreservesComposition:
     """After ``_restart_for_new_calibration`` the wizard must still
-    expose all 14 pages, each pointing at the FRESH state instance."""
+    expose all 16 pages, each pointing at the FRESH state instance."""
 
     def test_restart_replaces_state_but_keeps_page_count(self, wizard):
         wizard._restart_for_new_calibration()

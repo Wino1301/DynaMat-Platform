@@ -24,6 +24,8 @@ Validates that:
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from PyQt6.QtCore import QByteArray, QSettings
 
@@ -53,7 +55,9 @@ class TestSettingsStore:
     def test_override_selects_ini_format(self, isolated_ui_settings):
         store = view_settings.settings()
         assert store.format() == QSettings.Format.IniFormat
-        assert store.fileName() == str(isolated_ui_settings)
+        # Qt reports paths with '/' on every platform, so compare as paths
+        # rather than strings — str(Path) uses '\' on Windows.
+        assert Path(store.fileName()) == isolated_ui_settings
 
     def test_native_store_when_no_override(self, monkeypatch):
         monkeypatch.delenv("DYNAMAT_SETTINGS_PATH", raising=False)
