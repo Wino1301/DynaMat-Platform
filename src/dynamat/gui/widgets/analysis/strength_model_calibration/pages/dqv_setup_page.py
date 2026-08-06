@@ -22,7 +22,13 @@ Outputs persisted to :class:`CalibrationState` for the
   ``dyn:CalibrationConfig`` as ``dyn:hasSpecimenBatchFilter``, so
   Load / Fork restores the checklist and a reloaded run rediscovers the
   same test set.
-- ``calibration_config_form_data``
+- ``calibration_config_form_data`` — merged, not replaced.  Later
+  pages pin ontology-backed values onto the same dict that have no
+  widget here (Page 9's ``dyn:hasSurfaceTstarRef``, Page 10's
+  ``dyn:hasForwardEvalPoints`` / ``dyn:hasForwardCheckpoint``, the
+  Export page's ``dyn:hasExportSnapshot``), and Back-navigation
+  through this page must not drop them.  See
+  :meth:`DQVSetupPage._merged_config_form_data`.
 """
 
 import logging
@@ -614,10 +620,58 @@ class DQVSetupPage(BaseWizardPage):
         if self._calib_config_builder and self._calib_config_form:
             try:
                 self.state.calibration_config_form_data = (
-                    self._calib_config_builder.get_form_data(self._calib_config_form)
+                    self._merged_config_form_data()
                 )
             except Exception as e:
                 logger.warning("Failed to read CalibrationConfig form: %s", e)
+
+    def _merged_config_form_data(self) -> dict[str, Any]:
+        """This page's form fields, over the pins other pages left behind.
+
+        ``state.calibration_config_form_data`` is not this page's
+        private dict.  It is the payload the TTL writer emits onto the
+        ``dyn:CalibrationConfig`` BNode, and later pages pin
+        ontology-backed values onto it that have no widget here on
+        purpose — ``dyn:hasSurfaceTstarRef`` from Page 9's T*_ref
+        control, ``dyn:hasForwardEvalPoints`` and
+        ``dyn:hasForwardCheckpoint`` from Page 10's Compute click,
+        ``dyn:hasExportSnapshot`` from the Export page.  (These are the
+        same properties whose absence from this form logs the benign
+        "not found in form" warning on a Fork.)
+
+        Replacing the dict wholesale therefore silently dropped every
+        one of them the moment the user navigated Back to this page and
+        forward again — the run exported without the T*_ref it was
+        sliced at or the checkpoint its curves came from.
+
+        Merging cannot be a plain ``update``: ``extract_form_data``
+        omits empty fields rather than reporting them as ``None``, so a
+        field the user *cleared* would keep its old value. The split is
+        by ownership instead — every property this form renders is
+        taken from the form (present or cleared), and only keys it does
+        not render survive from the previous payload.
+
+        Returns
+        -------
+        dict[str, Any]
+            Property-URI → value, ready for
+            :attr:`CalibrationState.calibration_config_form_data`.
+        """
+        form_data = self._calib_config_builder.get_form_data(
+            self._calib_config_form,
+        )
+        owned = set(getattr(self._calib_config_form, "form_fields", None) or {})
+        preserved = {
+            uri: value
+            for uri, value in (self.state.calibration_config_form_data or {}).items()
+            if uri not in owned
+        }
+        if preserved:
+            logger.debug(
+                "Preserving %d non-form CalibrationConfig pin(s): %s",
+                len(preserved), sorted(preserved),
+            )
+        return {**preserved, **form_data}
 
     def validatePage(self) -> bool:
         """Require a material, and a filter that selects at least one batch."""

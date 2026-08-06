@@ -36,6 +36,16 @@ Validates that:
   ``quality_assessment_criteria``, ``calibration_config_form_data``).
 - ``_save_state`` coerces empty gate criteria dicts to ``None`` via
   the documented ``... or None`` short-circuit.
+- ``_save_state`` *merges* into ``calibration_config_form_data``
+  rather than replacing it: keys this page's form does not render
+  (Page 9's ``dyn:hasSurfaceTstarRef``, Page 10's
+  ``dyn:hasForwardEvalPoints`` / ``dyn:hasForwardCheckpoint``, the
+  Export page's ``dyn:hasExportSnapshot``) survive Back-navigation
+  through this page, while keys it does render are taken from the
+  form even when cleared — the split is by ownership, since
+  ``extract_form_data`` omits empty fields and a plain ``update``
+  would resurrect a deleted value.  A form with no ``form_fields``
+  degrades to the pre-fix overlay rather than raising.
 - ``validatePage`` returns ``False`` and surfaces a warning when no
   material is selected; returns ``True`` and saves state when set.
 - ``cleanupPage`` delegates to ``_save_state`` (Back navigation must
@@ -74,6 +84,9 @@ from PyQt6.QtWidgets import (
 
 from dynamat.gui.widgets.analysis.strength_model_calibration.pages.dqv_setup_page import (
     DQVSetupPage,
+)
+from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+    DYN_NS,
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
     CalibrationState,
@@ -492,6 +505,138 @@ class TestSaveState:
         page._calib_config_form = MagicMock()
 
         page._save_state()  # must not raise
+
+
+# ============================================================================
+# _save_state — non-form pins on calibration_config_form_data
+# ============================================================================
+
+class TestSaveStatePreservesNonFormPins:
+    """``calibration_config_form_data`` is shared, not owned by this page.
+
+    Pages 9, 10 and the Export page pin ontology-backed values onto the
+    same dict that have no widget here on purpose.  ``_save_state``
+    replaced the dict wholesale, so Back-navigating through this page
+    dropped every one of them and the run exported without the T*_ref
+    it was sliced at or the checkpoint its curves came from.
+    """
+
+    #: Full-URI keys other pages pin.  Deliberately not GUI-annotated in
+    #: the ontology, so they never appear in this page's form.
+    TSTAR = f"{DYN_NS}hasSurfaceTstarRef"
+    CHECKPOINT = f"{DYN_NS}hasForwardCheckpoint"
+    EVAL_POINTS = f"{DYN_NS}hasForwardEvalPoints"
+    WINDOW = f"{DYN_NS}hasStressDropFraction"
+
+    @pytest.fixture
+    def saving_page(self, page, fresh_state, monkeypatch):
+        """Page ready to ``_save_state`` with a form that owns one field."""
+        fresh_state.material_uri = "dyn:SomeMaterial"
+        page._mfg_method_list = QListWidget()
+        monkeypatch.setattr(
+            page, "_query_batches_for_material", lambda uri: [],
+        )
+        page._metric_gate = None
+        page._assessment_gate = None
+
+        page._calib_config_form = MagicMock()
+        # The form renders exactly one property; everything else on the
+        # payload belongs to another page.
+        page._calib_config_form.form_fields = {self.WINDOW: MagicMock()}
+        page._calib_config_builder = MagicMock()
+        return page
+
+    def test_pins_from_later_pages_survive(self, saving_page, fresh_state):
+        fresh_state.calibration_config_form_data = {
+            self.WINDOW: 0.1,
+            self.TSTAR: 0.042,
+            self.CHECKPOINT: "final",
+            self.EVAL_POINTS: 400,
+        }
+        saving_page._calib_config_builder.get_form_data.return_value = {
+            self.WINDOW: 0.2,
+        }
+
+        saving_page._save_state()
+
+        assert fresh_state.calibration_config_form_data == {
+            self.WINDOW: 0.2,          # form is authoritative for what it owns
+            self.TSTAR: 0.042,         # …and only for that
+            self.CHECKPOINT: "final",
+            self.EVAL_POINTS: 400,
+        }
+
+    def test_a_cleared_form_field_is_not_resurrected(
+        self, saving_page, fresh_state,
+    ):
+        """The reason this is not a plain ``dict.update``.
+
+        ``extract_form_data`` omits empty fields rather than reporting
+        them as ``None``, so merging on absence would restore the value
+        the user just deleted.
+        """
+        fresh_state.calibration_config_form_data = {
+            self.WINDOW: 0.1,
+            self.TSTAR: 0.042,
+        }
+        saving_page._calib_config_builder.get_form_data.return_value = {}
+
+        saving_page._save_state()
+
+        assert self.WINDOW not in fresh_state.calibration_config_form_data
+        assert fresh_state.calibration_config_form_data == {self.TSTAR: 0.042}
+
+    def test_no_previous_payload_stores_the_form_alone(
+        self, saving_page, fresh_state,
+    ):
+        assert fresh_state.calibration_config_form_data is None
+        saving_page._calib_config_builder.get_form_data.return_value = {
+            self.WINDOW: 0.3,
+        }
+
+        saving_page._save_state()
+
+        assert fresh_state.calibration_config_form_data == {self.WINDOW: 0.3}
+
+    def test_survives_a_form_without_form_fields(
+        self, saving_page, fresh_state,
+    ):
+        """A stubbed / half-built form must not break the save.
+
+        With no ownership information the page cannot tell which keys
+        are its own, so the form's extraction simply lands on top —
+        the pre-fix behaviour, and never worse than it.
+        """
+        del saving_page._calib_config_form.form_fields
+        fresh_state.calibration_config_form_data = {self.TSTAR: 0.042}
+        saving_page._calib_config_builder.get_form_data.return_value = {
+            self.WINDOW: 0.1,
+        }
+
+        saving_page._save_state()
+
+        assert fresh_state.calibration_config_form_data == {
+            self.TSTAR: 0.042, self.WINDOW: 0.1,
+        }
+
+    def test_round_trip_through_the_page_is_idempotent(
+        self, saving_page, fresh_state,
+    ):
+        """Back-and-forward twice must not erode the payload."""
+        fresh_state.calibration_config_form_data = {
+            self.WINDOW: 0.1, self.TSTAR: 0.042, self.CHECKPOINT: "best_data",
+        }
+        saving_page._calib_config_builder.get_form_data.return_value = {
+            self.WINDOW: 0.1,
+        }
+
+        saving_page._save_state()
+        first = dict(fresh_state.calibration_config_form_data)
+        saving_page._save_state()
+
+        assert fresh_state.calibration_config_form_data == first
+        assert first[self.TSTAR] == 0.042
+        assert first[self.CHECKPOINT] == "best_data"
 
 
 # ============================================================================

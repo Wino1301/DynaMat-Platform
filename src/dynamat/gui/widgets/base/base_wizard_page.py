@@ -39,6 +39,7 @@ Related Modules
 """
 
 import functools
+import inspect
 import logging
 import traceback
 from typing import TYPE_CHECKING, Any
@@ -122,6 +123,28 @@ def guarded_slot(title: str = "Unexpected Error", *, cleanup: str | None = None)
     ``BaseException`` (``KeyboardInterrupt``, ``SystemExit``) passes
     through untouched — those are shutdown, not page failure.
 
+    Surplus signal arguments are dropped
+    ------------------------------------
+    PyQt decides how many arguments to hand a slot by inspecting the
+    callable's code object, and passes *all* of the signal's arguments
+    to anything variadic.  A ``*args`` wrapper therefore silently
+    un-does the truncation Qt performs for a plain method: connecting
+    ``QPushButton.clicked`` (which emits ``checked: bool``) to a
+    decorated zero-argument slot raised ``TypeError: takes 1 positional
+    argument but 2 were given`` on every click, and because the raise
+    happened *inside* the wrapper it was reported as a page failure
+    rather than as the wiring bug it was — every Compute click on the
+    Forward Predictions page failed this way after the decorator was
+    introduced, so no forward sweep ran and ``mat224/`` was never
+    written.
+
+    The wrapper therefore truncates positional arguments to what the
+    wrapped function actually accepts, which is what Qt would have done
+    had the decorator not been in the way.  Functions declaring their
+    own ``*args`` receive everything, unchanged.  Keyword arguments are
+    passed through as-is — Qt never sends any, so they only arrive from
+    direct Python calls, where dropping them would hide a real error.
+
     Parameters
     ----------
     title : str, optional
@@ -142,8 +165,17 @@ def guarded_slot(title: str = "Unexpected Error", *, cleanup: str | None = None)
         return value is load-bearing (``validatePage``).
     """
     def decorate(fn):
+        # Positional arguments ``fn`` can take beyond ``self``.  ``None``
+        # means "variadic — pass everything through".  Keyword-only
+        # parameters are excluded: they are not positionally fillable,
+        # so they never bound what Qt may send.
+        spec = inspect.getfullargspec(fn)
+        max_positional = None if spec.varargs is not None else len(spec.args) - 1
+
         @functools.wraps(fn)
         def wrapper(self, *args, **kwargs):
+            if max_positional is not None and len(args) > max_positional:
+                args = args[:max_positional]
             try:
                 return fn(self, *args, **kwargs)
             except Exception as e:

@@ -17,6 +17,15 @@ on the tractable surface:
   raises for an unhandled slot exception; the cleanup hook runs
   before the dialog, only on failure, and its own failure does not
   mask the original; ``BaseException`` still propagates.
+- ``guarded_slot`` argument truncation: surplus positional arguments
+  are dropped so the ``*args`` wrapper does not defeat the
+  truncation PyQt performs from a slot's code object.  Driven
+  through a real ``QPushButton.clicked`` (checkable and not), which
+  emits a ``checked: bool`` the decorated zero-argument slot cannot
+  take — the regression that stopped the Forward Predictions sweep
+  from launching.  A wanted payload still arrives, extras are
+  dropped from the trailing end, ``*args`` slots opt out, and
+  keyword arguments pass through untruncated.
 - Form save / restore via the ``_state_form_field`` hook + stub
   form_builder.
 - Page-graph accumulation (``_record_page_graph``).
@@ -46,6 +55,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMessageBox,
     QProgressBar,
+    QPushButton,
     QSplitter,
     QVBoxLayout,
 )
@@ -481,6 +491,9 @@ class _GuardedPage(_DummyPage):
         self.errors: list[tuple] = []
         self.cleanup_calls = 0
         self.cleanup_raises = False
+        self.zero_arg_calls = 0
+        self.one_arg_seen: list = []
+        self.variadic_seen: list = []
 
     def show_error(self, title, message, details=None):
         self.errors.append((title, message, details))
@@ -499,6 +512,20 @@ class _GuardedPage(_DummyPage):
     @guarded_slot()
     def boom_no_cleanup(self):
         raise ValueError("no cleanup configured")
+
+    @guarded_slot("Zero Arg Failed")
+    def zero_arg(self):
+        """Slot shaped like ``_on_compute_predictions`` — takes nothing."""
+        self.zero_arg_calls += 1
+
+    @guarded_slot("One Arg Failed")
+    def one_arg(self, payload):
+        """Slot shaped like ``_on_forward_finished`` — takes exactly one."""
+        self.one_arg_seen.append(payload)
+
+    @guarded_slot("Variadic Failed")
+    def variadic(self, *args):
+        self.variadic_seen.append(args)
 
 
 class TestGuardedSlot:
@@ -567,6 +594,81 @@ class TestGuardedSlot:
     def test_preserves_wrapped_metadata(self):
         assert _GuardedPage.boom.__name__ == "boom"
         assert _GuardedPage.boom.__wrapped__.__name__ == "boom"
+
+
+class TestGuardedSlotArgumentTruncation:
+    """The guard must not defeat Qt's surplus-argument truncation.
+
+    PyQt sizes a slot call from the callable's code object, so a
+    ``*args`` wrapper looks like it accepts every signal argument.  A
+    decorated zero-argument slot connected to ``clicked`` (which emits
+    ``checked: bool``) therefore received one argument too many and
+    raised ``TypeError`` on every click — the failure that stopped the
+    Forward Predictions sweep from ever launching.
+    """
+
+    @pytest.fixture
+    def guarded(self, qtbot, state, ontology_manager):
+        p = _GuardedPage(state=state, ontology_manager=ontology_manager)
+        qtbot.addWidget(p)
+        return p
+
+    def test_clicked_reaches_a_zero_argument_slot(self, qtbot, guarded):
+        """The regression, through the real signal that triggered it."""
+        button = QPushButton(guarded)
+        qtbot.addWidget(button)
+        button.clicked.connect(guarded.zero_arg)
+
+        qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+
+        assert guarded.zero_arg_calls == 1
+        assert guarded.errors == [], (
+            f"click raised inside the guard: {guarded.errors}"
+        )
+
+    def test_checkable_button_also_truncates(self, qtbot, guarded):
+        """``checked=True`` is the same surplus argument, non-falsy."""
+        button = QPushButton(guarded)
+        button.setCheckable(True)
+        qtbot.addWidget(button)
+        button.clicked.connect(guarded.zero_arg)
+
+        qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+
+        assert guarded.zero_arg_calls == 1
+        assert guarded.errors == []
+
+    def test_a_wanted_argument_still_arrives(self, guarded):
+        """Truncation drops only the surplus — never a real payload."""
+        guarded.one_arg({"rate": 1000})
+        assert guarded.one_arg_seen == [{"rate": 1000}]
+        assert guarded.errors == []
+
+    def test_surplus_is_dropped_from_the_right_end(self, guarded):
+        """Qt appends its extras, so the kept arguments are the leading ones."""
+        guarded.one_arg("payload", "surplus", "more surplus")
+        assert guarded.one_arg_seen == ["payload"]
+        assert guarded.errors == []
+
+    def test_variadic_slots_receive_everything(self, guarded):
+        """A slot that asks for ``*args`` opted out of truncation."""
+        guarded.variadic(1, 2, 3)
+        assert guarded.variadic_seen == [(1, 2, 3)]
+        assert guarded.errors == []
+
+    def test_keyword_arguments_pass_through_untruncated(self, guarded):
+        """Qt sends no keywords, so a stray one is a real error to report.
+
+        Truncation covers positional arguments only.  A bad keyword
+        still reaches the wrapped function and raises there, where the
+        guard reports it like any other slot failure rather than
+        silently dropping it.
+        """
+        guarded.one_arg(payload="x", nonexistent="y")
+        assert guarded.one_arg_seen == []
+        assert len(guarded.errors) == 1
+        assert "TypeError" in guarded.errors[0][1]
+        assert "nonexistent" in guarded.errors[0][1]
 
 
 # ============================================================================
