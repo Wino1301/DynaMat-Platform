@@ -48,6 +48,7 @@ Public API
 - :class:`BoundsCardSummary`
 - :func:`list_bounds_cards`
 - :func:`resolve_active_card`
+- :func:`runs_referencing_card`
 """
 
 from __future__ import annotations
@@ -321,6 +322,61 @@ def list_bounds_cards(
                 continue
             summaries.append(summary)
     return summaries
+
+
+def runs_referencing_card(
+    calibration_roots,
+    material_slug: str,
+    card_uri: str,
+) -> list[str]:
+    """Run folders whose activity links *card_uri* as its bounds card.
+
+    The deletion guard for the landing table: a card that any run's
+    ``dyn:usedJCBounds`` / ``dyn:usedZABounds`` points at is
+    load-bearing provenance — past runs' links must keep resolving
+    forever, so such a card is superseded or deprecated, never deleted.
+    Scans the material's ``single_seed/`` and ``ensemble/`` trees
+    across the calibration roots, parsing each run's
+    ``*_calibration_activity.ttl``; an unparseable file is skipped with
+    a WARNING (it cannot testify either way — same fault isolation as
+    card discovery).
+
+    Returns
+    -------
+    list[str]
+        Referencing run-folder names, sorted; empty when the card is
+        safe to delete.
+    """
+    used_preds = (
+        URIRef(f"{_DYN}usedJCBounds"),
+        URIRef(f"{_DYN}usedZABounds"),
+    )
+    target = URIRef(card_uri)
+    referrers: list[str] = []
+    for root in calibration_roots:
+        for shape in ("single_seed", "ensemble"):
+            shape_root = Path(root) / material_slug / shape
+            if not shape_root.is_dir():
+                continue
+            for run_dir in sorted(shape_root.iterdir()):
+                if not run_dir.is_dir():
+                    continue
+                for ttl in sorted(run_dir.glob("*_calibration_activity.ttl")):
+                    try:
+                        g = Graph()
+                        g.parse(ttl, format="turtle")
+                    except Exception as exc:
+                        logger.warning(
+                            "Unparseable activity %s: %s", ttl, exc,
+                        )
+                        continue
+                    if any(
+                        next(g.subjects(pred, target), None) is not None
+                        for pred in used_preds
+                    ):
+                        referrers.append(run_dir.name)
+                        break
+    return sorted(set(referrers))
 
 
 def resolve_active_card(
