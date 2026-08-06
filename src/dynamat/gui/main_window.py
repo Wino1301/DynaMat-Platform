@@ -51,6 +51,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QSizePolicy,
     QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -599,6 +600,12 @@ class MainWindow(QMainWindow):
         self.activity_toolbar.addSeparator()
 
         # ----- Activity buttons -----
+        # A 3-tuple is a flat activity button; a 4-tuple's last element
+        # is a list of (id, name, tooltip) children rendered as a
+        # drop-down submenu (File-menu style) — the parent button only
+        # opens the menu, the children are the checkable activities.
+        # Deliberate precedent: a domain with several tools gets one
+        # ribbon entry + a submenu, not a chooser landing page.
         self.activity_group = QActionGroup(self)
         activities = [
             ("individual", "Individual Manager", "Create and manage class individuals (Users, Materials, etc.)"),
@@ -606,14 +613,46 @@ class MainWindow(QMainWindow):
             ("lattice_designs", "Lattice Designs", "Create and manage LatticeDesign / MonolithicDesign instances"),
             ("model_designer", "Model Designer", "Design manufacturing batches + attach FEA models to specimens"),
             ("mechanical", "Mechanical Test", "Configure and run mechanical tests"),
-            ("calibration", "Calibration", "Strength-model constitutive model calibration"),
+            ("calibration", "Calibration", "Strength-model calibration activities", [
+                ("calibration", "Model Calibration",
+                 "Fit a constitutive model (PINN / Simplified Fit) and export parameter cards"),
+                ("bounds_derivation", "Material Bounds",
+                 "Derive a versioned parameter-bounds card via an unbounded reference fit"),
+            ]),
             ("fea_batch_runner", "FEA Batch Runner", "Assemble + solve LS-DYNA SHPB simulations for selected specimens"),
             ("shpb_forward", "Forward Solver", "Predict SHPB pulses from a calibrated PINN model (Level-2 forward solver)"),
             ("visualize", "Visualize", "View and analyze test data"),
             ("inspect", "Inspect", "Browse saved TTL metadata as a navigable graph"),
         ]
 
-        for activity_id, name, tooltip in activities:
+        for entry in activities:
+            if len(entry) == 4:
+                group_id, name, tooltip, children = entry
+                parent_action = QAction(name, self)
+                parent_action.setToolTip(tooltip)
+                menu = QMenu(name, self)
+                for child_id, child_name, child_tooltip in children:
+                    child = QAction(child_name, self)
+                    child.setCheckable(True)
+                    child.setToolTip(child_tooltip)
+                    child.setData(child_id)
+                    child.triggered.connect(
+                        lambda checked, aid=child_id: self._switch_activity(aid)
+                    )
+                    self.activity_group.addAction(child)
+                    menu.addAction(child)
+                parent_action.setMenu(menu)
+                self.activity_toolbar.addAction(parent_action)
+                button = self.activity_toolbar.widgetForAction(parent_action)
+                if isinstance(button, QToolButton):
+                    # Open the menu on plain click — without this the
+                    # menu only opens via the tiny side arrow.
+                    button.setPopupMode(
+                        QToolButton.ToolButtonPopupMode.InstantPopup
+                    )
+                continue
+
+            activity_id, name, tooltip = entry
             action = QAction(name, self)
             action.setCheckable(True)
             action.setToolTip(tooltip)
@@ -790,6 +829,8 @@ class MainWindow(QMainWindow):
                 self._show_mechanical_activity()
             elif activity_id == "calibration":
                 self._show_calibration_activity()
+            elif activity_id == "bounds_derivation":
+                self._show_bounds_derivation_activity()
             elif activity_id == "fea_batch_runner":
                 self._show_fea_batch_runner_activity()
             elif activity_id == "shpb_forward":
@@ -1033,24 +1074,27 @@ class MainWindow(QMainWindow):
 
         if "calibration" not in self.activity_widgets:
             try:
-                # The ribbon entry now opens a hub choosing between the
-                # model-calibration wizard and the bounds-derivation
-                # tool; the wizard itself is built lazily inside the hub
-                # with the same arguments it received here before.
-                logger.info("Creating Calibration Hub")
-                from .widgets.analysis.calibration_hub import CalibrationHubWidget
+                # Reached via the ribbon's Calibration submenu (Model
+                # Calibration entry); its sibling, the bounds-derivation
+                # tool, is a separate activity — see
+                # ``_show_bounds_derivation_activity``.
+                logger.info("Creating Calibration Wizard")
+                from .widgets.analysis.strength_model_calibration import (
+                    CalibrationWizard,
+                )
                 from ..ontology.query import CalibrationBrowseQueries
 
                 browse_queries = CalibrationBrowseQueries(self.ontology_manager)
-                hub = CalibrationHubWidget(
+                wizard = CalibrationWizard(
                     self.ontology_manager,
                     main_window=self,
+                    parent=None,
                     query_fn=browse_queries.list_runs_for_material,
                 )
-                hub.calibration_completed.connect(self._on_calibration_completed)
-                hub.calibration_cancelled.connect(self._on_calibration_cancelled)
-                self.activity_widgets["calibration"] = hub
-                logger.info("Calibration Hub created successfully")
+                wizard.calibration_completed.connect(self._on_calibration_completed)
+                wizard.calibration_cancelled.connect(self._on_calibration_cancelled)
+                self.activity_widgets["calibration"] = wizard
+                logger.info("Calibration Wizard created successfully")
 
             except Exception as e:
                 logger.error(f"Failed to create Calibration Wizard: {e}", exc_info=True)
@@ -1060,6 +1104,41 @@ class MainWindow(QMainWindow):
                 self.activity_widgets["calibration"] = error_label
 
         self.content_widget = self.activity_widgets["calibration"]
+        self.content_widget.show()
+        self.content_layout.addWidget(self.content_widget)
+
+    def _show_bounds_derivation_activity(self):
+        """Show the bounds-derivation tool (Calibration submenu sibling)."""
+        self.content_title.setText("Calibration - Material Bounds")
+
+        if "bounds_derivation" not in self.activity_widgets:
+            try:
+                logger.info("Creating Bounds Derivation widget")
+                from .widgets.analysis.bounds_derivation import (
+                    BoundsDerivationWidget,
+                )
+
+                widget = BoundsDerivationWidget(
+                    self.ontology_manager, main_window=self,
+                )
+                self.activity_widgets["bounds_derivation"] = widget
+                logger.info("Bounds Derivation widget created successfully")
+
+            except Exception as e:
+                logger.error(
+                    f"Failed to create Bounds Derivation widget: {e}",
+                    exc_info=True,
+                )
+                error_label = QLabel(f"Error loading Material Bounds:\n{str(e)}")
+                error_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                error_label.setStyleSheet("color: red; font-size: 12px;")
+                self.activity_widgets["bounds_derivation"] = error_label
+
+        self.content_widget = self.activity_widgets["bounds_derivation"]
+        # Re-scan the card folders on every visit — a derivation or a
+        # data-repo pull may have added cards since the last one.
+        if hasattr(self.content_widget, "refresh"):
+            self.content_widget.refresh()
         self.content_widget.show()
         self.content_layout.addWidget(self.content_widget)
 
