@@ -443,3 +443,64 @@ class TestSimplifiedFitEnsembleMode:
         assert cfg.n_members == 500
         assert cfg.seed == 42
         assert cfg.ftol == 1e-10
+
+
+class TestInputDomain:
+    """``dyn:hasStrainBox*`` / ``hasRateBox*`` / ``hasHomologousTemperatureBox*``.
+
+    All six are *overrides*: ``None`` on the dataclass means "derive this
+    edge from the loaded dataset".  Cards written before 2026-08-06 carry
+    none of them, and must reconstruct as ``None`` rather than as a number —
+    a fabricated edge would pin a reloaded run to a domain its original
+    training never used.
+
+    The reference strain rate is deliberately not among them: it lives on
+    the bounds card, and the run records which card it used via
+    ``dyn:usedJCBounds``.
+    """
+
+    ALL = {
+        "hasStrainBoxMinimum": ("eps_box_min", 0.002),
+        "hasStrainBoxMaximum": ("eps_box_max", 0.41),
+        "hasRateBoxMinimum": ("rate_box_min", 200.0),
+        "hasRateBoxMaximum": ("rate_box_max", 6000.0),
+        "hasHomologousTemperatureBoxMinimum": ("tstar_box_min", 0.0),
+        "hasHomologousTemperatureBoxMaximum": ("tstar_box_max", 0.30),
+    }
+
+    def test_all_six_restore(self):
+        cfg = _reconstruct({k: v for k, (_, v) in self.ALL.items()})
+        for field, value in self.ALL.values():
+            assert getattr(cfg, field) == pytest.approx(value)
+
+    def test_absent_predicates_stay_none(self):
+        cfg = _reconstruct({})
+        for field, _ in self.ALL.values():
+            assert getattr(cfg, field) is None
+
+    def test_partial_override_leaves_the_others_derived(self):
+        # The Run-B shape: widen the rate floor, derive everything else.
+        cfg = _reconstruct({"hasRateBoxMinimum": 200.0})
+        assert cfg.rate_box_min == 200.0
+        assert cfg.rate_box_max is None
+        assert cfg.eps_box_min is None
+        assert cfg.tstar_box_max is None
+
+    def test_string_values_coerce(self):
+        cfg = _reconstruct({
+            "hasRateBoxMinimum": "200.5",
+            "hasHomologousTemperatureBoxMaximum": "0.3",
+        })
+        assert cfg.rate_box_min == pytest.approx(200.5)
+        assert cfg.tstar_box_max == pytest.approx(0.3)
+
+    def test_a_zero_tstar_floor_survives(self):
+        # 0.0 is a legitimate authored edge on an adiabatic campaign, and
+        # must not be swallowed by a falsy-means-blank shortcut.
+        cfg = _reconstruct({"hasHomologousTemperatureBoxMinimum": 0.0})
+        assert cfg.tstar_box_min == 0.0
+
+    def test_reference_strain_rate_is_not_a_config_field(self):
+        # It belongs to the bounds card; the run links the card instead.
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
+        assert not hasattr(TrainingConfig(), "edot_ref")

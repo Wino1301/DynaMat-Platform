@@ -285,6 +285,34 @@ class TrainingConfig:
     collocation_early_frac: float = 0.50     # Fraction of points in early region
     on_trajectory_resample_interval: int = 0  # 0 = fixed at init; N > 0 = resample every N epochs
 
+    # Input domain — the (ε, ε̇, T*) box the run is defined over.  One box
+    # serves two consumers that must agree: the network's three 1D branches
+    # are scaled across it (PINNTrainer._set_normalization) and the
+    # off-trajectory collocation sampler draws from it (_prepare_data).
+    # Keeping them identical is the point — a branch scaled over a span the
+    # physics loss does not cover resolves the supervised region at a
+    # fraction of its capacity and runs free over the rest.
+    #
+    # Every edge is an override: ``None`` (the default) derives it from the
+    # loaded campaign, which is what every historical run did, so an
+    # untouched config trains exactly as it did before these existed.
+    # Derived edges come from in-window points — the rate floor from the
+    # sustained-rate envelope (see ``_sustained_rate_box``), the rest from
+    # the pooled min/max.  Widening an edge extends off-trajectory physics
+    # supervision past the data, which is what a run needs when its
+    # deliverable is read outside its own support.
+    #
+    # The reference strain rate is deliberately absent: it belongs to the
+    # bounds card (``dyn:hasReferenceStrainRate``), because a C corridor is
+    # authored *for* a reference rate and the two are inseparable.  The run
+    # records which card it used via ``dyn:usedJCBounds`` / ``usedZABounds``.
+    eps_box_min: float | None = None
+    eps_box_max: float | None = None
+    rate_box_min: float | None = None
+    rate_box_max: float | None = None
+    tstar_box_min: float | None = None
+    tstar_box_max: float | None = None
+
     # Off-trajectory collocation — independent (ε, ε̇, T*) draws for NN surface
     off_trajectory_n_points: int = 5000  # Number of off-trajectory collocation points
     off_trajectory_resample_interval: int = 0  # 0 = fixed at init; N > 0 = resample every N epochs
@@ -392,6 +420,37 @@ class TrainingConfig:
                 f"collocation_early_frac must be in [0, 1]; "
                 f"got {self.collocation_early_frac}"
             )
+        # Input-domain overrides.  Each edge is independently optional, so
+        # only a pair that is actually present can be ordered against
+        # itself.  Strain and T* are dimensionless and may sit at exactly 0
+        # (a T* floor of 0 is the room-temperature start of every SHPB
+        # pulse); a rate of 0 has no logarithm and the rate box is sampled
+        # log-uniformly, so its edges must be strictly positive.
+        for _name, _floor_ok in (
+            ("eps_box_min", True), ("eps_box_max", False),
+            ("rate_box_min", False), ("rate_box_max", False),
+            ("tstar_box_min", True), ("tstar_box_max", False),
+        ):
+            _v = getattr(self, _name)
+            if _v is None:
+                continue
+            if not math.isfinite(_v) or _v < 0.0 or (_v == 0.0 and not _floor_ok):
+                raise ValueError(
+                    f"{_name} must be a finite "
+                    f"{'non-negative' if _floor_ok else 'positive'} value or "
+                    f"None to derive it from the dataset; got {_v}"
+                )
+        for _lo_name, _hi_name in (
+            ("eps_box_min", "eps_box_max"),
+            ("rate_box_min", "rate_box_max"),
+            ("tstar_box_min", "tstar_box_max"),
+        ):
+            _lo, _hi = getattr(self, _lo_name), getattr(self, _hi_name)
+            if _lo is not None and _hi is not None and _lo >= _hi:
+                raise ValueError(
+                    f"{_lo_name} ({_lo}) must be < {_hi_name} ({_hi}); the "
+                    "off-trajectory sampler draws between them"
+                )
         if self.constitutive_optimizer not in ("sgd", "adam"):
             raise ValueError(
                 f"constitutive_optimizer must be 'sgd' or 'adam'; got {self.constitutive_optimizer!r}"

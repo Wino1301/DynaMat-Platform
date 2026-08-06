@@ -441,6 +441,68 @@ class CalibrationDataset:
     quality_measurement_criteria: Optional[Dict[str, tuple]] = None
     quality_assessment_criteria: Optional[Dict[str, bool]] = None
 
+    def suggested_input_domain(
+        self,
+    ) -> Dict[str, Tuple[float, float]]:
+        """Input-domain defaults this dataset supports, per axis.
+
+        The wizard pre-fills its Input Domain fields from here, so the
+        operator edits a real number instead of guessing at one, and the
+        suggestion tracks whichever tests are currently included.
+        Recomputed on every call and :meth:`with_exclusions` returns a
+        fresh dataset, so unchecking a test moves the suggestion with it.
+
+        Every edge is measured over in-window points (``w_point > 0``) —
+        an out-of-window sample is not a condition the network is asked to
+        reproduce.  The rate floor is the smallest per-test *sustained*
+        rate (median in-window ``|strain rate|``) rather than the pooled
+        minimum, because every SHPB test ramps through near-zero rate on
+        its way into the loading window and a pooled minimum describes a
+        regime no test ever held.  Every other edge is the pooled min/max.
+
+        The reference strain rate is deliberately not reported here: it
+        belongs to the bounds card (:attr:`edot_ref`), because a C corridor
+        is authored for a specific reference rate and the two are
+        inseparable.
+
+        Returns
+        -------
+        dict[str, tuple[float, float]]
+            Keys ``"eps"``, ``"rate"``, ``"tstar"``, each mapping to a
+            ``(lo, hi)`` pair.  Falls back to ``(0.0, 1.0)`` / ``(1.0,
+            1.0)`` / ``(0.0, 1.0)`` when no test carries in-window points,
+            so a caller can render the fields without special-casing an
+            empty campaign.
+
+        See Also
+        --------
+        dynamat.models.calibration.pinn.core.training.PINNTrainer._input_box
+            Resolves the same edges at training time, with the config
+            overrides applied on top.
+        """
+        sustained: List[float] = []
+        eps_parts, tst_parts, rate_parts = [], [], []
+        for t in self.tests:
+            m = t.w_point > 0
+            r = np.abs(t.strain_rate[m])
+            r = r[r > 0]
+            if not r.size:
+                continue
+            sustained.append(float(np.median(r)))
+            rate_parts.append(r)
+            eps_parts.append(t.strain[m])
+            tst_parts.append(t.T_star[m])
+        if not sustained:
+            return {"eps": (0.0, 1.0), "rate": (1.0, 1.0), "tstar": (0.0, 1.0)}
+        eps = np.concatenate(eps_parts)
+        tst = np.concatenate(tst_parts)
+        rate_hi = max(float(r.max()) for r in rate_parts)
+        return {
+            "eps": (float(eps.min()), float(eps.max())),
+            "rate": (min(sustained), rate_hi),
+            "tstar": (float(tst.min()), float(tst.max())),
+        }
+
     def manifest_records(self) -> List[Dict[str, Any]]:
         """Serialize the audit manifest to plain dicts for persistence.
 

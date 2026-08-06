@@ -1117,6 +1117,15 @@ _PINN_PROPERTY_TO_FIELD = {
     "hasConstitutiveMomentum": "constitutive_momentum",
     "hasConstitutiveGradientClip": "constitutive_grad_clip",
     "hasFixedParameters": "fixed_params",
+    # Input domain.  Absent on cards written before 2026-08-06, which
+    # reconstruct as None — exactly right, since those runs derived every
+    # edge from their dataset.
+    "hasStrainBoxMinimum": "eps_box_min",
+    "hasStrainBoxMaximum": "eps_box_max",
+    "hasRateBoxMinimum": "rate_box_min",
+    "hasRateBoxMaximum": "rate_box_max",
+    "hasHomologousTemperatureBoxMinimum": "tstar_box_min",
+    "hasHomologousTemperatureBoxMaximum": "tstar_box_max",
     "hasCollocationRatio": "collocation_ratio",
     "hasCollocationEarlyStrain": "collocation_early_strain",
     "hasCollocationEarlyFrac": "collocation_early_frac",
@@ -1185,6 +1194,21 @@ def _reconstruct_pinn_training_config(form_data, json_data):
                     parse_fixed_params,
                 )
                 value = parse_fixed_params(value)
+            if field_name in (
+                "eps_box_min", "eps_box_max", "rate_box_min",
+                "rate_box_max", "tstar_box_min", "tstar_box_max",
+            ):
+                # Explicit coercion: these six are ``float | None`` and
+                # ``None`` is meaningful (derive the edge from the dataset),
+                # so a blank must land as None rather than as a string that
+                # every downstream float() call happens to survive.  This
+                # loop setattrs onto an already-constructed config, so
+                # __post_init__ never re-runs to catch the wrong type.
+                value = (
+                    None
+                    if value is None or str(value).strip() == ""
+                    else float(value)
+                )
             if (
                 field_name in (
                     "activation", "output_activation", "constitutive_optimizer"

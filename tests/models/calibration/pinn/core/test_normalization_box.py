@@ -204,3 +204,151 @@ class TestBothRateBoxesAgree:
         lo, hi = _sustained_rate_box([_make_test(1e-9, seed=0)])
         assert lo > 0.0
         assert hi > lo
+
+
+class TestInputDomainOverrides:
+    """``TrainingConfig.{eps,rate,tstar}_box_{min,max}``.
+
+    All six are overrides on top of the derived envelope.  ``None`` means
+    "derive from the dataset", which is what every run before 2026-08-06
+    did, so an untouched config must train exactly as it used to.
+
+    An override may sit *outside* the campaign envelope on purpose:
+    widening an edge extends off-trajectory physics supervision past the
+    data, which is the fix for a surface exported or plotted outside its
+    own support (SS316 run 002 exports a MAT_224 curve at 500 /s from a
+    22-test campaign whose slowest sustained rate is 964.7 /s).
+
+    The reference strain rate is deliberately NOT among them — it belongs
+    to the bounds card, since a C corridor is authored for a reference
+    rate and the two are inseparable.
+    """
+
+    def _ds(self):
+        return _dataset(_make_test(1000.0, seed=0), _make_test(3000.0, seed=1))
+
+    def _cfg(self, **over):
+        return TrainingConfig(
+            max_epochs=4, phase1_epochs=1, phase2_start=1, phase3_start=2,
+            anchor_branches=True, **over,
+        )
+
+    def _trained(self, tmp_path, **over):
+        return PINNTrainer(
+            self._ds(), self._cfg(**over), output_dir=tmp_path,
+            device="cpu", seed=0,
+        )
+
+    def test_rate_floor_widens_below_the_slowest_test(self, tmp_path):
+        tr = self._trained(tmp_path, rate_box_min=200.0)
+        assert tr.network.get_normalization()[1][0] == pytest.approx(200.0, rel=1e-4)
+
+    def test_rate_ceiling_widens_above_the_fastest_test(self, tmp_path):
+        tr = self._trained(tmp_path, rate_box_max=6000.0)
+        assert tr.network.get_normalization()[1][1] == pytest.approx(6000.0, rel=1e-4)
+
+    def test_strain_edges_override(self, tmp_path):
+        tr = self._trained(tmp_path, eps_box_min=0.0, eps_box_max=0.6)
+        lo, hi = tr.network.get_normalization()[0]
+        assert (lo, hi) == (pytest.approx(0.0, abs=1e-6),
+                            pytest.approx(0.6, rel=1e-4))
+
+    def test_tstar_edges_override(self, tmp_path):
+        # The edge that matters for a hot FEA run: f_temp is otherwise
+        # scaled over the adiabatic sliver the campaign happened to reach.
+        tr = self._trained(tmp_path, tstar_box_min=0.0, tstar_box_max=0.30)
+        lo, hi = tr.network.get_normalization()[2]
+        assert (lo, hi) == (pytest.approx(0.0, abs=1e-6),
+                            pytest.approx(0.30, rel=1e-4))
+
+    def test_override_moves_both_boxes_together(self, tmp_path):
+        # The whole point of the shared _input_box: a branch scaled over a
+        # span the collocation sampler does not cover is the run-002 defect.
+        tr = self._trained(tmp_path, eps_box_max=0.6, rate_box_min=200.0,
+                           rate_box_max=6000.0, tstar_box_max=0.30)
+        eps_n, rate_n, tst_n = tr.network.get_normalization()
+        off_rate = tuple(math.exp(v) for v in tr._off_log_edot_range)
+        assert tr._off_eps_range[1] == pytest.approx(eps_n[1], rel=1e-5)
+        assert tr._off_Tstar_range[1] == pytest.approx(tst_n[1], rel=1e-5)
+        assert off_rate[0] == pytest.approx(rate_n[0], rel=1e-5)
+        assert off_rate[1] == pytest.approx(rate_n[1], rel=1e-5)
+
+    def test_off_trajectory_draws_inside_the_widened_box(self, tmp_path):
+        tr = self._trained(tmp_path, rate_box_min=200.0, tstar_box_max=0.30)
+        assert float(tr._off_edot.min()) < 964.0   # below every test
+        assert float(tr._off_Tstar.max()) > 0.10   # above the campaign
+
+    def test_partial_override_derives_the_other_edge(self, tmp_path):
+        tr = self._trained(tmp_path, rate_box_min=200.0)
+        lo, hi = tr.network.get_normalization()[1]
+        assert lo == pytest.approx(200.0, rel=1e-4)
+        assert hi == pytest.approx(3000.0, rel=1e-4)   # derived
+
+    def test_none_reproduces_the_derived_envelope(self, tmp_path):
+        tr = self._trained(tmp_path)
+        assert tr.network.get_normalization()[1] == (
+            pytest.approx(1000.0, rel=1e-4), pytest.approx(3000.0, rel=1e-4))
+
+    def test_reference_rate_still_comes_from_the_dataset(self, tmp_path):
+        tr = self._trained(tmp_path)
+        assert tr.edot_ref == pytest.approx(self._ds().edot_ref)
+        assert tr.network.anchor_edot_ref == pytest.approx(self._ds().edot_ref)
+        assert tr.parameter_layer.edot_ref == pytest.approx(self._ds().edot_ref)
+
+    def test_config_carries_no_reference_rate_field(self):
+        # It belongs to the bounds card; the run links the card instead.
+        assert not hasattr(TrainingConfig(), "edot_ref")
+
+
+class TestInputDomainValidation:
+    """``TrainingConfig.__post_init__`` rejects an unusable input domain."""
+
+    def _cfg(self, **over):
+        return TrainingConfig(
+            max_epochs=4, phase1_epochs=1, phase2_start=1, phase3_start=2,
+            **over,
+        )
+
+    @pytest.mark.parametrize(
+        "field", ["eps_box_max", "rate_box_min", "rate_box_max", "tstar_box_max"],
+    )
+    @pytest.mark.parametrize("bad", [0.0, -5.0, float("nan"), float("inf")])
+    def test_positive_only_edges_reject_zero_and_worse(self, field, bad):
+        with pytest.raises(ValueError, match="finite positive"):
+            self._cfg(**{field: bad})
+
+    @pytest.mark.parametrize("field", ["eps_box_min", "tstar_box_min"])
+    def test_dimensionless_floors_accept_zero(self, field):
+        # T* = 0 is the room-temperature start of every SHPB pulse, and a
+        # strain floor of 0 is the untouched specimen.  Both are authorable.
+        assert getattr(self._cfg(**{field: 0.0}), field) == 0.0
+
+    @pytest.mark.parametrize("field", ["eps_box_min", "tstar_box_min"])
+    @pytest.mark.parametrize("bad", [-5.0, float("nan")])
+    def test_dimensionless_floors_still_reject_negatives(self, field, bad):
+        with pytest.raises(ValueError, match="finite non-negative"):
+            self._cfg(**{field: bad})
+
+    @pytest.mark.parametrize("lo,hi", [
+        ("eps_box_min", "eps_box_max"),
+        ("rate_box_min", "rate_box_max"),
+        ("tstar_box_min", "tstar_box_max"),
+    ])
+    def test_inverted_box_rejected(self, lo, hi):
+        with pytest.raises(ValueError, match="must be <"):
+            self._cfg(**{lo: 3.0, hi: 1.0})
+
+    @pytest.mark.parametrize("lo,hi", [
+        ("eps_box_min", "eps_box_max"),
+        ("rate_box_min", "rate_box_max"),
+        ("tstar_box_min", "tstar_box_max"),
+    ])
+    def test_equal_edges_rejected(self, lo, hi):
+        with pytest.raises(ValueError, match="must be <"):
+            self._cfg(**{lo: 2.0, hi: 2.0})
+
+    def test_helper_rejects_an_inverted_rate_box_directly(self):
+        # Notebook and test callers reach _sustained_rate_box without going
+        # through config validation.
+        with pytest.raises(ValueError, match="must be <"):
+            _sustained_rate_box([_make_test(1000.0)], box_min=9.0, box_max=1.0)

@@ -682,6 +682,26 @@ class TrainingConfigPage(BaseWizardPage):
             except (ValueError, TypeError):
                 return default
 
+        def _get_opt(prop_name):
+            """Rate-domain override: blank field -> ``None`` (derive from data).
+
+            Distinct from :func:`_get`, whose blank case falls back to a
+            dataclass default.  Here blank is a *meaningful* value — it tells
+            the trainer to derive the edge from the loaded campaign — so an
+            unparseable entry must not be silently swallowed into a number.
+            """
+            val = form_data.get(f"{DYN_NS}{prop_name}", None)
+            if val is None or str(val).strip() == "":
+                return None
+            try:
+                return float(val)
+            except (ValueError, TypeError):
+                logger.warning(
+                    "Rate-domain field %s is not numeric (%r) — deriving it "
+                    "from the dataset instead.", prop_name, val,
+                )
+                return None
+
         def _resolve_choice(prop_name, default_torch_name):
             """Translate a dropdown URI → its ``dyn:hasTorchName`` literal.
 
@@ -720,6 +740,17 @@ class TrainingConfigPage(BaseWizardPage):
             lambda_phys_off=_get("hasLambdaPhysicsOff", 0.1),
             lambda_bound=_get("hasLambdaBound", 1.0),
             elastic_cap_training=_get("hasElasticCapTraining", False, bool),
+            # Input domain — blank means "derive that edge from the
+            # dataset", which is what every pre-2026-08-06 run did, so
+            # leaving the group untouched reproduces the historical
+            # behaviour exactly.  The page pre-fills all six with the
+            # derived values (see _seed_input_domain_defaults).
+            eps_box_min=_get_opt("hasStrainBoxMinimum"),
+            eps_box_max=_get_opt("hasStrainBoxMaximum"),
+            rate_box_min=_get_opt("hasRateBoxMinimum"),
+            rate_box_max=_get_opt("hasRateBoxMaximum"),
+            tstar_box_min=_get_opt("hasHomologousTemperatureBoxMinimum"),
+            tstar_box_max=_get_opt("hasHomologousTemperatureBoxMaximum"),
             collocation_ratio=_get("hasCollocationRatio", 1.0),
             collocation_early_strain=_get("hasCollocationEarlyStrain", 0.20),
             collocation_early_frac=_get("hasCollocationEarlyFraction", 0.50),
@@ -895,11 +926,60 @@ class TrainingConfigPage(BaseWizardPage):
             if idx >= 0:
                 self._model_combo.setCurrentIndex(idx)
         self._restore_active_form()
+        self._seed_input_domain_defaults()
 
         # Restore ensemble settings
         if self.state.ensemble_enabled:
             self._ensemble_check.setChecked(True)
             self._seed_spinner.setValue(self.state.ensemble_size)
+
+    #: Input Domain form fields, in ``(ontology_property, axis, edge)`` form.
+    #: Axis keys match :meth:`CalibrationDataset.suggested_input_domain`.
+    _INPUT_DOMAIN_FIELDS = (
+        ("hasStrainBoxMinimum", "eps", 0),
+        ("hasStrainBoxMaximum", "eps", 1),
+        ("hasRateBoxMinimum", "rate", 0),
+        ("hasRateBoxMaximum", "rate", 1),
+        ("hasHomologousTemperatureBoxMinimum", "tstar", 0),
+        ("hasHomologousTemperatureBoxMaximum", "tstar", 1),
+    )
+
+    def _seed_input_domain_defaults(self) -> None:
+        """Pre-fill the Input Domain fields from the loaded dataset.
+
+        These six carry no ``gui:hasDefaultValue`` in the T-Box on purpose:
+        a static default would be a number frozen for one campaign, and the
+        whole point of the group is that the domain follows the data.  The
+        values come from
+        :meth:`CalibrationDataset.suggested_input_domain` instead, seeded
+        here once the dataset exists, so the operator edits a real number
+        rather than guessing at one.
+
+        Only *empty* fields are filled.  A value the operator typed, or one
+        restored from a loaded run folder, is left alone — a suggestion must
+        never overwrite an authored choice.
+        """
+        dataset = getattr(self.state, "dataset", None)
+        if dataset is None or not self._pinn_builder or not self._pinn_form:
+            return
+        try:
+            box = dataset.suggested_input_domain()
+            current = self._pinn_builder.get_form_data(self._pinn_form) or {}
+            fill = {}
+            for prop, axis, edge in self._INPUT_DOMAIN_FIELDS:
+                key = f"{DYN_NS}{prop}"
+                if str(current.get(key, "")).strip() == "":
+                    fill[key] = f"{box[axis][edge]:.6g}"
+            if fill:
+                self._pinn_builder.set_form_data(self._pinn_form, fill)
+                self.state.pinn_form_data = self._pinn_builder.get_form_data(
+                    self._pinn_form
+                )
+        except Exception as e:
+            # Same rationale as _restore_active_form: a form-builder failure
+            # here must not block the page, and the trainer derives every
+            # edge from the dataset anyway when the fields stay blank.
+            logger.debug("Failed to seed input-domain defaults: %s", e)
 
     def validatePage(self) -> bool:
         """Require training result before advancing."""

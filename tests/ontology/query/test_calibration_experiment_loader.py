@@ -37,6 +37,7 @@ Validates that:
 from __future__ import annotations
 
 import logging
+import math
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -1135,3 +1136,90 @@ class TestResolveZABoundsGate:
         assert bounds.level == 1
         assert bounds["C1"] == (1.0, 1500.0)
         assert bounds["m"] == (0.05, 1.5)
+
+
+class TestSuggestedInputDomain:
+    """``CalibrationDataset.suggested_input_domain`` — the wizard's defaults.
+
+    The Input Domain form group carries no ``gui:hasDefaultValue``: a static
+    default would freeze one campaign's numbers into the T-Box.  The values
+    come from here instead, so they track whichever tests are currently
+    included and the operator edits a real number rather than guessing.
+    """
+
+    def _test(
+        self, uri: str, rate: float, ramp: int = 0,
+        strain_hi: float = 0.3, tstar_hi: float = 0.08,
+    ) -> SHPBTestData:
+        """Synthetic test holding ``rate``, optionally with a masked ramp."""
+        n = 20
+        rates = np.full(n, rate)
+        w = np.ones(n)
+        if ramp:
+            rates[:ramp] = np.linspace(0.0, rate, ramp)
+            w[:ramp] = 0.0
+        return SHPBTestData(
+            test_uri=uri, specimen_uri=uri + "/spec",
+            test_id=uri.rsplit("/", 1)[-1], specimen_id="S",
+            time=np.linspace(0.0, 1.0, n),
+            stress=np.full(n, 100.0),
+            strain=np.linspace(0.0, strain_hi, n),
+            strain_rate=rates,
+            T_star=np.linspace(0.0, tstar_hi, n),
+            w_point=w,
+        )
+
+    def _dataset(self, *tests: SHPBTestData) -> CalibrationDataset:
+        return CalibrationDataset(
+            material_uri="dyn:A356", material_name="A356",
+            tests=list(tests), manifest=[],
+            density=2700.0, specific_heat=896.0,
+            melting_point=933.0, T_room=293.0,
+            jc_bounds=_jc_bounds(), edot_ref=2000.0,
+        )
+
+    def test_reports_all_three_axes(self):
+        ds = self._dataset(self._test("http://x/T1", 1000.0),
+                           self._test("http://x/T2", 4000.0))
+        box = ds.suggested_input_domain()
+        assert set(box) == {"eps", "rate", "tstar"}
+
+    def test_rate_edges_are_the_sustained_envelope(self):
+        ds = self._dataset(self._test("http://x/T1", 1000.0),
+                           self._test("http://x/T2", 4000.0))
+        lo, hi = ds.suggested_input_domain()["rate"]
+        assert lo == pytest.approx(1000.0)
+        assert hi == pytest.approx(4000.0)
+
+    def test_strain_and_tstar_edges_are_pooled_min_max(self):
+        ds = self._dataset(
+            self._test("http://x/T1", 1000.0, strain_hi=0.2, tstar_hi=0.05),
+            self._test("http://x/T2", 4000.0, strain_hi=0.5, tstar_hi=0.09),
+        )
+        box = ds.suggested_input_domain()
+        assert box["eps"] == (pytest.approx(0.0), pytest.approx(0.5))
+        assert box["tstar"] == (pytest.approx(0.0), pytest.approx(0.09))
+
+    def test_masked_ramp_does_not_reach_any_edge(self):
+        # Same reason the trainer masks: the ramp-through-zero is not a
+        # condition any test held.
+        ds = self._dataset(self._test("http://x/T1", 1000.0, ramp=8),
+                           self._test("http://x/T2", 4000.0, ramp=8))
+        box = ds.suggested_input_domain()
+        assert box["rate"][0] == pytest.approx(1000.0)
+        assert box["eps"][0] > 0.0
+        assert box["tstar"][0] > 0.0
+
+    def test_suggestion_follows_exclusions(self):
+        ds = self._dataset(self._test("http://x/T1", 500.0),
+                           self._test("http://x/T2", 1000.0),
+                           self._test("http://x/T3", 4000.0))
+        assert ds.suggested_input_domain()["rate"][0] == pytest.approx(500.0)
+        thinned = ds.with_exclusions(["http://x/T1"])
+        assert thinned.suggested_input_domain()["rate"][0] == pytest.approx(1000.0)
+
+    def test_empty_campaign_returns_renderable_edges(self):
+        # A caller must be able to render the fields without special-casing.
+        box = self._dataset().suggested_input_domain()
+        assert box == {"eps": (0.0, 1.0), "rate": (1.0, 1.0),
+                       "tstar": (0.0, 1.0)}

@@ -809,6 +809,61 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
         sh:name "Constitutive Gradient Clip" ;
     ] ;
 
+    # Input domain — all six optional; absent means "derive that edge from
+    # the dataset".  Ranges differ by axis: strain and T* are dimensionless
+    # and may legitimately be 0 (a T* floor of exactly 0 is the room-
+    # temperature start of every SHPB pulse), while a strain rate of 0 has
+    # no logarithm and the box is sampled log-uniformly.  min < max is a
+    # cross-property rule TrainingConfig validates at construction; SHACL
+    # sh:lessThan would compare against a sibling that may be absent.
+    sh:property [
+        sh:path dyn:hasStrainBoxMinimum ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Strain Box Minimum" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasStrainBoxMaximum ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:name "Strain Box Maximum" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasRateBoxMinimum ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:name "Rate Box Minimum" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasRateBoxMaximum ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:name "Rate Box Maximum" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasHomologousTemperatureBoxMinimum ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Homologous Temperature Box Minimum" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasHomologousTemperatureBoxMaximum ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:name "Homologous Temperature Box Maximum" ;
+    ] ;
+
     # Collocation
     sh:property [
         sh:path dyn:hasCollocationRatio ;

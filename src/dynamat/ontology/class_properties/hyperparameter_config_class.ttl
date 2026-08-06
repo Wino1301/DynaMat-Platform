@@ -367,7 +367,106 @@ dyn:hasElasticCapTraining rdf:type owl:DatatypeProperty, owl:FunctionalProperty 
     rdfs:comment "Apply the platform's elastic-cap rule sigma = min(E*strain, sigma_head) inside the data loss and the direct constitutive-to-data loss during training. Where the elastic line wins, the head receives zero gradient, so sub-yield data (where the constitutive model is invalid) cannot drag the parameters; under-prediction below the elastic line is still penalized. Aligns training with assessment, which already scores capped predictions. Requires an elastic modulus on the material card (dyn:hasElasticModulus) — training refuses to start otherwise. Off (default) preserves the historical objective; loss/RMSE values are not comparable across this flag."@en .
 
 #################################################################
-#    PINNHyperparameterConfig — Collocation (groupOrder 6)
+#    PINNHyperparameterConfig — Input Domain (groupOrder 6)
+#################################################################
+#
+# The (strain, strain-rate, homologous-temperature) box the run is defined
+# over.  One box serves two consumers that must agree: the network's three
+# 1D branches are scaled across it, and the off-trajectory collocation
+# sampler draws from it.  They are deliberately the same box - a branch
+# scaled over a span the physics loss does not cover resolves the
+# supervised region at a fraction of its capacity and runs free over the
+# rest, which is what put run JCPINN_SS316_002's f_rate factor into a
+# non-monotonic dip across 383-795 /s.
+#
+# Every edge is an override.  Left blank it is derived from the loaded
+# campaign over in-window points (w_point > 0): the rate floor from the
+# sustained-rate envelope (smallest per-test median |strain rate|), every
+# other edge from the pooled min/max.  Blank is the honest default - it
+# says "whatever this dataset supports" rather than freezing numbers that
+# suited one campaign.  The wizard PRE-FILLS all six with those derived
+# values, so the operator edits a real number rather than guessing at one.
+#
+# Why they are editable: a run's deliverable range is not its data range.
+# The SS316 22-test run supports 965-4743 /s but exports a MAT_224 load
+# curve at 500 /s.  Widening an edge puts the off-trajectory physics loss
+# over the range the deliverable actually reads.
+#
+# The reference strain rate is deliberately NOT here.  It belongs to the
+# bounds card (dyn:hasReferenceStrainRate on a dyn:JCParameterBounds /
+# dyn:ZAParameterBounds individual) because a C corridor is authored FOR a
+# reference rate and the two are inseparable.  The run records which card
+# it used via dyn:usedJCBounds / dyn:usedZABounds, so the reference rate is
+# recoverable from provenance without being restatable per run.
+
+dyn:hasStrainBoxMinimum rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    gui:hasFieldName "eps_box_min" ;
+    rdfs:label "Strain Box Minimum"@en ;
+    gui:hasDisplayName "Strain Box Minimum" ;
+    gui:hasFormGroup "Input Domain" ;
+    gui:hasGroupOrder 6 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:comment "Lower edge (dimensionless true strain) of the box the f_eps branch is scaled over and the off-trajectory collocation sampler draws uniformly from. Blank derives it from the pooled minimum in-window strain, which is the loader's min_strain_threshold in practice. Lowering it extends physics supervision into the elastic toe, where the constitutive model is not valid - prefer the elastic cap (dyn:hasElasticCapTraining) for that regime. Must be less than the box maximum."@en .
+
+dyn:hasStrainBoxMaximum rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    gui:hasFieldName "eps_box_max" ;
+    rdfs:label "Strain Box Maximum"@en ;
+    gui:hasDisplayName "Strain Box Maximum" ;
+    gui:hasFormGroup "Input Domain" ;
+    gui:hasGroupOrder 6 ;
+    gui:hasDisplayOrder 2 ;
+    rdfs:comment "Upper edge (dimensionless true strain) of the strain box. Blank derives it from the pooled maximum in-window strain across the campaign. Raise it when the FEA deliverable evaluates past the strain any specimen reached - a MAT_224 load curve tabulated to 0.6 on a campaign that stops at 0.41 is extrapolating three tenths of its range. Must exceed the box minimum."@en .
+
+dyn:hasRateBoxMinimum rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    gui:hasFieldName "rate_box_min" ;
+    rdfs:label "Rate Box Minimum"@en ;
+    gui:hasDisplayName "Rate Box Minimum (1/s)" ;
+    gui:hasFormGroup "Input Domain" ;
+    gui:hasGroupOrder 6 ;
+    gui:hasDisplayOrder 3 ;
+    rdfs:comment "Lower edge (1/s) of the strain-rate box the f_rate branch is scaled over and the off-trajectory collocation sampler draws log-uniformly from. Blank derives it from the campaign's sustained-rate envelope - the smallest per-test median in-window |strain rate|, which is robust to the ramp-through-zero every SHPB test passes through on its way into the loading window. Set it BELOW the data to extend physics supervision under the slowest test, which is the fix for a surface that is exported or plotted below its own support. Values under 1 /s are clamped by the network's input normalisation, which cannot represent sub-1 /s rates. Must be less than the box maximum."@en .
+
+dyn:hasRateBoxMaximum rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    gui:hasFieldName "rate_box_max" ;
+    rdfs:label "Rate Box Maximum"@en ;
+    gui:hasDisplayName "Rate Box Maximum (1/s)" ;
+    gui:hasFormGroup "Input Domain" ;
+    gui:hasGroupOrder 6 ;
+    gui:hasDisplayOrder 4 ;
+    rdfs:comment "Upper edge (1/s) of the strain-rate box. Blank derives it from the pooled maximum in-window |strain rate| across the campaign. Raising it extends physics supervision above the fastest test, at the cost of spending collocation budget on rates no specimen reached. Must exceed the box minimum."@en .
+
+dyn:hasHomologousTemperatureBoxMinimum rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    gui:hasFieldName "tstar_box_min" ;
+    rdfs:label "Homologous Temperature Box Minimum"@en ;
+    gui:hasDisplayName "T* Box Minimum" ;
+    gui:hasFormGroup "Input Domain" ;
+    gui:hasGroupOrder 6 ;
+    gui:hasDisplayOrder 5 ;
+    rdfs:comment "Lower edge of the homologous-temperature box T* = (T - T_room) / (T_melt - T_room), the span the f_temp branch is scaled over and the off-trajectory collocation sampler draws uniformly from. Blank derives it from the pooled minimum in-window T*, which on an adiabatic SHPB campaign is essentially zero (the pulse starts at room temperature). Must be less than the box maximum."@en .
+
+dyn:hasHomologousTemperatureBoxMaximum rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    gui:hasFieldName "tstar_box_max" ;
+    rdfs:label "Homologous Temperature Box Maximum"@en ;
+    gui:hasDisplayName "T* Box Maximum" ;
+    gui:hasFormGroup "Input Domain" ;
+    gui:hasGroupOrder 6 ;
+    gui:hasDisplayOrder 6 ;
+    rdfs:comment "Upper edge of the homologous-temperature box. Blank derives it from the pooled maximum in-window T* - on the SS316 campaign that is ~0.08, i.e. adiabatic self-heating only, spanning 8% of the homologous range. This is the edge to raise when the deliverable is evaluated hot: the thermal-softening exponent m is calibrated over whatever this box covers, so an FEA run that reaches T* = 0.3 on a model whose f_temp branch only ever saw 0.08 is extrapolating a factor of four. Raising it without elevated-temperature data does NOT create thermal information - it only stops the branch from being scaled over a sliver. Must exceed the box minimum."@en .
+
+#################################################################
+#    PINNHyperparameterConfig — Collocation (groupOrder 7)
 #################################################################
 
 dyn:hasCollocationRatio rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -377,7 +476,7 @@ dyn:hasCollocationRatio rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Collocation Ratio"@en ;
     gui:hasDisplayName "Collocation Ratio" ;
     gui:hasFormGroup "Collocation" ;
-    gui:hasGroupOrder 6 ;
+    gui:hasGroupOrder 7 ;
     gui:hasDisplayOrder 1 ;
     gui:hasDefaultValue 1.0 ;
     rdfs:comment "On-trajectory collocation points per test relative to test length."@en .
@@ -389,7 +488,7 @@ dyn:hasCollocationEarlyStrain rdf:type owl:DatatypeProperty, owl:FunctionalPrope
     rdfs:label "Collocation Early Strain"@en ;
     gui:hasDisplayName "Collocation Early Strain" ;
     gui:hasFormGroup "Collocation" ;
-    gui:hasGroupOrder 6 ;
+    gui:hasGroupOrder 7 ;
     gui:hasDisplayOrder 2 ;
     gui:hasDefaultValue 0.2 ;
     rdfs:comment "Upper bound of early dense-sampling region as fraction of strain range."@en .
@@ -401,7 +500,7 @@ dyn:hasCollocationEarlyFraction rdf:type owl:DatatypeProperty, owl:FunctionalPro
     rdfs:label "Collocation Early Fraction"@en ;
     gui:hasDisplayName "Collocation Early Fraction" ;
     gui:hasFormGroup "Collocation" ;
-    gui:hasGroupOrder 6 ;
+    gui:hasGroupOrder 7 ;
     gui:hasDisplayOrder 3 ;
     gui:hasDefaultValue 0.5 ;
     rdfs:comment "Fraction of collocation points concentrated in the early strain region."@en .
@@ -413,7 +512,7 @@ dyn:hasOnTrajectoryResampleInterval rdf:type owl:DatatypeProperty, owl:Functiona
     rdfs:label "On-Trajectory Resample Interval"@en ;
     gui:hasDisplayName "On-Trajectory Resample Interval" ;
     gui:hasFormGroup "Collocation" ;
-    gui:hasGroupOrder 6 ;
+    gui:hasGroupOrder 7 ;
     gui:hasDisplayOrder 4 ;
     gui:hasDefaultValue 0 ;
     rdfs:comment "Epoch interval for redrawing on-trajectory collocation points along the loading window. 0 = fixed at init; N > 0 = resample every N epochs whenever L_phys is active (Phase 2+)."@en .
@@ -425,7 +524,7 @@ dyn:hasOffTrajectoryNPoints rdf:type owl:DatatypeProperty, owl:FunctionalPropert
     rdfs:label "Off-Trajectory N Points"@en ;
     gui:hasDisplayName "Off-Trajectory Points" ;
     gui:hasFormGroup "Collocation" ;
-    gui:hasGroupOrder 6 ;
+    gui:hasGroupOrder 7 ;
     gui:hasDisplayOrder 5 ;
     gui:hasDefaultValue 5000 ;
     rdfs:comment "Number of independent (eps, edot, T*) draws for off-trajectory NN surface regularization."@en .
@@ -437,13 +536,13 @@ dyn:hasOffTrajectoryResampleInterval rdf:type owl:DatatypeProperty, owl:Function
     rdfs:label "Off-Trajectory Resample Interval"@en ;
     gui:hasDisplayName "Off-Trajectory Resample Interval" ;
     gui:hasFormGroup "Collocation" ;
-    gui:hasGroupOrder 6 ;
+    gui:hasGroupOrder 7 ;
     gui:hasDisplayOrder 6 ;
     gui:hasDefaultValue 0 ;
     rdfs:comment "Epoch interval for redrawing off-trajectory (ε, ε̇, T*) collocation points within the data bounding box. 0 = fixed at init; N > 0 = resample every N epochs whenever L_phys_off is active (Phase 2+)."@en .
 
 #################################################################
-#    PINNHyperparameterConfig — Convergence (groupOrder 7)
+#    PINNHyperparameterConfig — Convergence (groupOrder 8)
 #################################################################
 
 dyn:hasConvergenceCheckInterval rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -453,7 +552,7 @@ dyn:hasConvergenceCheckInterval rdf:type owl:DatatypeProperty, owl:FunctionalPro
     rdfs:label "Convergence Check Interval"@en ;
     gui:hasDisplayName "Convergence Check Interval" ;
     gui:hasFormGroup "Convergence" ;
-    gui:hasGroupOrder 7 ;
+    gui:hasGroupOrder 8 ;
     gui:hasDisplayOrder 1 ;
     gui:hasDefaultValue 100 ;
     rdfs:comment "Number of epochs between convergence checks."@en .
@@ -465,7 +564,7 @@ dyn:hasDataLossRelTol rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Data Loss Relative Tolerance"@en ;
     gui:hasDisplayName "Data Loss Rel Tol" ;
     gui:hasFormGroup "Convergence" ;
-    gui:hasGroupOrder 7 ;
+    gui:hasGroupOrder 8 ;
     gui:hasDisplayOrder 2 ;
     gui:hasDefaultValue 0.01 ;
     rdfs:comment "Relative change threshold for data loss convergence (e.g., 0.01 = less than 1% change)."@en .
@@ -477,7 +576,7 @@ dyn:hasPhysicsLossRelTol rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Physics Loss Relative Tolerance"@en ;
     gui:hasDisplayName "Physics Loss Rel Tol" ;
     gui:hasFormGroup "Convergence" ;
-    gui:hasGroupOrder 7 ;
+    gui:hasGroupOrder 8 ;
     gui:hasDisplayOrder 3 ;
     gui:hasDefaultValue 0.01 ;
     rdfs:comment "Relative change threshold for physics loss convergence."@en .
@@ -489,7 +588,7 @@ dyn:hasParamRelTol rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Parameter Relative Tolerance"@en ;
     gui:hasDisplayName "Param Rel Tol" ;
     gui:hasFormGroup "Convergence" ;
-    gui:hasGroupOrder 7 ;
+    gui:hasGroupOrder 8 ;
     gui:hasDisplayOrder 4 ;
     gui:hasDefaultValue 0.005 ;
     rdfs:comment "Relative change threshold for JC parameter convergence (e.g., 0.005 = less than 0.5% change)."@en .
@@ -501,7 +600,7 @@ dyn:hasSigmoidCorridorLow rdf:type owl:DatatypeProperty, owl:FunctionalProperty 
     rdfs:label "Sigmoid Corridor Low"@en ;
     gui:hasDisplayName "Sigmoid Corridor Low" ;
     gui:hasFormGroup "Convergence" ;
-    gui:hasGroupOrder 7 ;
+    gui:hasGroupOrder 8 ;
     gui:hasDisplayOrder 5 ;
     gui:hasDefaultValue 0.10 ;
     rdfs:comment "Lower bound of the unified sigmoid corridor consumed by both the soft-wall bound penalty and the convergence-healthy check. Parameters with sigmoid below this value receive a quadratic push back inward AND fail the convergence-healthy test."@en .
@@ -513,7 +612,7 @@ dyn:hasSigmoidCorridorHigh rdf:type owl:DatatypeProperty, owl:FunctionalProperty
     rdfs:label "Sigmoid Corridor High"@en ;
     gui:hasDisplayName "Sigmoid Corridor High" ;
     gui:hasFormGroup "Convergence" ;
-    gui:hasGroupOrder 7 ;
+    gui:hasGroupOrder 8 ;
     gui:hasDisplayOrder 6 ;
     gui:hasDefaultValue 0.90 ;
     rdfs:comment "Upper bound of the unified sigmoid corridor consumed by both the soft-wall bound penalty and the convergence-healthy check. Parameters with sigmoid above this value receive a quadratic push back inward AND fail the convergence-healthy test."@en .
@@ -525,13 +624,13 @@ dyn:hasRandomConstitutiveInit rdf:type owl:DatatypeProperty, owl:FunctionalPrope
     rdfs:label "Random Constitutive Init"@en ;
     gui:hasDisplayName "Random Constitutive Init" ;
     gui:hasFormGroup "Convergence" ;
-    gui:hasGroupOrder 7 ;
+    gui:hasGroupOrder 8 ;
     gui:hasDisplayOrder 7 ;
     gui:hasDefaultValue "false"^^xsd:boolean ;
     rdfs:comment "If true, the constitutive parameters initialise at a random point uniformly sampled within bounds (sigmoid(δ) ~ U(0, 1)).  Combined with the per-seed RNG, this gives genuinely independent initial conditions across an ensemble.  Default false → midpoint init.  Mutually exclusive with warm-start (handled at the trainer API; not serialized here)."@en .
 
 #################################################################
-#    PINNHyperparameterConfig — Reproducibility (groupOrder 8)
+#    PINNHyperparameterConfig — Reproducibility (groupOrder 9)
 #################################################################
 
 # Note: dyn:hasSeed is reused from jc_calibration_class.ttl (domain-free).
@@ -545,7 +644,7 @@ dyn:hasLogInterval rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Log Interval"@en ;
     gui:hasDisplayName "Log Interval" ;
     gui:hasFormGroup "Reproducibility" ;
-    gui:hasGroupOrder 8 ;
+    gui:hasGroupOrder 9 ;
     gui:hasDisplayOrder 2 ;
     gui:hasDefaultValue 100 ;
     rdfs:comment "Gradient norms, health rows, and CSV flush every N epochs."@en .
@@ -557,7 +656,7 @@ dyn:hasMetricsInterval rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Metrics Interval"@en ;
     gui:hasDisplayName "Metrics Interval" ;
     gui:hasFormGroup "Reproducibility" ;
-    gui:hasGroupOrder 8 ;
+    gui:hasGroupOrder 9 ;
     gui:hasDisplayOrder 3 ;
     gui:hasDefaultValue 20 ;
     rdfs:comment "Epoch interval between logs/epoch_metrics.csv rows.  Default 20; 0 means follow Log Interval.  Assembling a row costs roughly nineteen blocking GPU synchronisations — one per loss term plus the constitutive-parameter transfer — so a 20k-epoch run writing one row per epoch pays for 20k of them to produce a curve that reads the same sampled at a few hundred points.  Raising this thins the CSV and removes those stalls.  Rows on Log Interval epochs and on curriculum phase boundaries are always written regardless, so the readers that stride the file by epoch keep finding them.  The convergence check is unaffected: it reads the trainer's own per-epoch history, not this file."@en .

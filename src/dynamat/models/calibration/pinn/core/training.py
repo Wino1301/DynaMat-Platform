@@ -163,16 +163,21 @@ _CLEAN_MIN_SPREAD = 0.02
 _CLEAN_SPREAD_STRAIN = 0.10
 
 
-def _sustained_rate_box(tests) -> tuple[float, float]:
+def _sustained_rate_box(
+    tests,
+    box_min: float | None = None,
+    box_max: float | None = None,
+) -> tuple[float, float]:
     """Campaign rate envelope ``(lo, hi)`` in /s over in-window points.
 
-    The lower edge is the smallest per-test *sustained* rate — the median
-    in-window ``|strain_rate|`` — not the pooled minimum.  Every test ramps
-    through near-zero rate on its way into the loading window, so a pooled
-    minimum collapses to the numerical floor and describes a regime no test
-    ever held.  The median is robust to that ramp-through tail, so the edge
-    tracks the slowest condition the campaign actually sustained and a
-    quasi-static test lowers it naturally.
+    The derived lower edge is the smallest per-test *sustained* rate — the
+    median in-window ``|strain_rate|`` — not the pooled minimum.  Every test
+    ramps through near-zero rate on its way into the loading window, so a
+    pooled minimum collapses to the numerical floor and describes a regime no
+    test ever held.  The median is robust to that ramp-through tail, so the
+    edge tracks the slowest condition the campaign actually sustained and a
+    quasi-static test lowers it naturally.  The derived upper edge is the
+    pooled in-window maximum.
 
     Shared by :meth:`PINNTrainer._set_normalization` (the network's f_rate
     input axis) and :meth:`PINNTrainer._prepare_data` (the off-trajectory
@@ -184,22 +189,44 @@ def _sustained_rate_box(tests) -> tuple[float, float]:
     tests : sequence of TestData
         Campaign tests; each must carry ``strain_rate`` and the binary
         ``w_point`` loading-window mask.
+    box_min, box_max : float or None, optional
+        Explicit edges (/s) from :attr:`TrainingConfig.rate_box_min` /
+        :attr:`~TrainingConfig.rate_box_max`.  ``None`` (default) derives
+        that edge from the data as described above.  An override is taken
+        as authored — it may sit **outside** the campaign's envelope, which
+        is the point: widening the floor extends off-trajectory physics
+        supervision below the slowest test, so a surface that is exported
+        or plotted under its own data support is still constrained there.
 
     Returns
     -------
     tuple[float, float]
         ``(lo, hi)``, with ``lo`` floored at ``_OFF_RATE_NUMERICAL_FLOOR``
         and ``hi`` forced strictly above it.
+
+    Raises
+    ------
+    ValueError
+        If both edges are supplied and ``box_min >= box_max``.  Config-level
+        validation catches this first; the guard is here because notebook and
+        test callers reach the helper directly.
     """
-    sustained = np.array([
-        float(np.median(np.abs(t.strain_rate[t.w_point > 0])))
-        for t in tests
-    ])
-    pooled_hi = max(
-        float(np.abs(t.strain_rate[t.w_point > 0]).max()) for t in tests
-    )
-    lo = max(float(sustained.min()), _OFF_RATE_NUMERICAL_FLOOR)
-    return lo, max(pooled_hi, lo * (1.0 + 1e-8))
+    if (box_min is not None and box_max is not None and box_min >= box_max):
+        raise ValueError(
+            f"rate box minimum ({box_min}) must be < maximum ({box_max})"
+        )
+    if box_min is None or box_max is None:
+        sustained = np.array([
+            float(np.median(np.abs(t.strain_rate[t.w_point > 0])))
+            for t in tests
+        ])
+        pooled_hi = max(
+            float(np.abs(t.strain_rate[t.w_point > 0]).max()) for t in tests
+        )
+    lo = float(box_min) if box_min is not None else float(sustained.min())
+    hi = float(box_max) if box_max is not None else float(pooled_hi)
+    lo = max(lo, _OFF_RATE_NUMERICAL_FLOOR)
+    return lo, max(hi, lo * (1.0 + 1e-8))
 
 
 def _window_means(window, keys) -> dict[str, float]:
@@ -400,6 +427,15 @@ class PINNTrainer:
         torch.manual_seed(self.seed)
         np.random.seed(self.seed)
 
+        # Reference rate comes from the dataset — i.e. the bounds card's
+        # dyn:hasReferenceStrainRate, else the loader fallback.  It is
+        # deliberately NOT a per-run config field: a C corridor is authored
+        # *for* a reference rate, so the two must travel together, and the
+        # run records which card it used via dyn:usedJCBounds.  Read once
+        # here so the gauge anchor and the constitutive rate term cannot
+        # disagree.
+        self.edot_ref = float(getattr(dataset, "edot_ref", 1.0))
+
         # Build models
         self.network = SeparableNetwork(
             branch_dims=config.branch_dims,
@@ -408,7 +444,7 @@ class PINNTrainer:
             output_activation=config.output_activation,
             anchor_branches=config.anchor_branches,
             anchor_edot_ref=(
-                dataset.edot_ref if config.anchor_branches else None
+                self.edot_ref if config.anchor_branches else None
             ),
         ).to(self.device)
 
@@ -423,7 +459,7 @@ class PINNTrainer:
         # absolute T from T_room/T_melt (mu_coeffs stays the T-independent
         # default until the mu(T) handbook coefficients are plumbed through).
         ctx = ModelContext(
-            edot_ref=dataset.edot_ref,
+            edot_ref=self.edot_ref,
             T_room=getattr(dataset, "T_room", 293.0),
             T_melt=getattr(dataset, "melting_point", None),
         )
@@ -1013,33 +1049,19 @@ class PINNTrainer:
         # On-trajectory collocation — initial draw.
         self._sample_on_trajectory(log=True)
 
-        # Off-trajectory collocation: independent (ε, ε̇, T*) draws for
-        # NN surface regularization. Sampled uniformly within the data
-        # bounding box but NOT along test trajectories.
-        # Bounding box computed once; (re)sampling happens via _sample_off_trajectory.
-        all_eps = np.concatenate([t.strain[t.w_point > 0] for t in self.dataset.tests])
-        all_Ts = np.concatenate([t.T_star[t.w_point > 0] for t in self.dataset.tests])
-
-        self._off_eps_range = (float(all_eps.min()), float(all_eps.max()))
-
-        # Same envelope the network's f_rate axis is scaled over — see
-        # _sustained_rate_box for why the lower edge is the per-test
-        # window median rather than the pooled minimum.  Sharing the
-        # helper keeps the collocation box and the normalisation box
-        # from drifting apart; when they disagree the branch resolves a
-        # span nothing supervises.
-        rate_lo, rate_hi = _sustained_rate_box(self.dataset.tests)
+        # Off-trajectory collocation: independent (ε, ε̇, T*) draws for NN
+        # surface regularization — inside the box but NOT along test
+        # trajectories.  The box is _input_box(), the same one the network's
+        # three branches are scaled over; sharing it is what keeps a branch
+        # from resolving a span nothing supervises.  Computed once here;
+        # (re)sampling happens via _sample_off_trajectory.
+        eps_box, rate_box, tstar_box = self._input_box()
+        self._off_eps_range = eps_box
+        self._off_Tstar_range = tstar_box
         self._off_log_edot_range = (
-            float(np.log(rate_lo)),
-            float(np.log(rate_hi)),
+            float(np.log(rate_box[0])),
+            float(np.log(rate_box[1])),
         )
-        logger.info(
-            "Off-trajectory rate box: [%.4g, %.4g] /s — lower edge from "
-            "the sustained-rate envelope (per-test window medians, "
-            "%d tests)",
-            rate_lo, rate_hi, len(self.dataset.tests),
-        )
-        self._off_Tstar_range = (float(all_Ts.min()), float(all_Ts.max()))
 
         self._sample_off_trajectory(log=True)
 
@@ -1197,12 +1219,51 @@ class PINNTrainer:
                 f"mode={mode}"
             )
 
+    def _input_box(
+        self,
+    ) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float]]:
+        """Resolved ``((eps_lo, eps_hi), (rate_lo, rate_hi), (T_lo, T_hi))``.
+
+        The single source of truth for the run's input domain.  Both
+        :meth:`_set_normalization` (which scales the three 1D branches) and
+        :meth:`_prepare_data` (which sizes the off-trajectory collocation
+        sampler) read it, so an override moves them together.  They must
+        agree: a branch scaled over a span the physics loss does not cover
+        resolves the supervised region at a fraction of its capacity and
+        runs free over the rest.
+
+        Derived edges come from in-window points (``w_point > 0``) — the
+        rate floor from :func:`_sustained_rate_box`, everything else from
+        the pooled min/max.  Any edge the config pins replaces its derived
+        counterpart and may sit outside the campaign envelope on purpose.
+
+        See Also
+        --------
+        _sustained_rate_box : Derives the rate edges the overrides replace.
+        """
+        tests = self.dataset.tests
+        eps = np.concatenate([t.strain[t.w_point > 0] for t in tests])
+        tst = np.concatenate([t.T_star[t.w_point > 0] for t in tests])
+        cfg = self.cfg
+
+        def _edge(override, derived):
+            return float(derived) if override is None else float(override)
+
+        eps_box = (_edge(cfg.eps_box_min, eps.min()),
+                   _edge(cfg.eps_box_max, eps.max()))
+        tstar_box = (_edge(cfg.tstar_box_min, tst.min()),
+                     _edge(cfg.tstar_box_max, tst.max()))
+        rate_box = _sustained_rate_box(
+            tests, box_min=cfg.rate_box_min, box_max=cfg.rate_box_max,
+        )
+        return eps_box, rate_box, tstar_box
+
     def _set_normalization(self):
         """Scale the network's input axes over the supervised data box.
 
-        The box is taken over **in-window points only** (``w_point > 0``),
-        with the rate axis using the sustained-rate envelope from
-        :func:`_sustained_rate_box` — the same span
+        The box comes from :meth:`_input_box` — **in-window points only**
+        (``w_point > 0``), rate axis from the sustained-rate envelope,
+        every edge overridable from the config.  It is the same box
         :meth:`_prepare_data` gives the off-trajectory collocation
         sampler.  Each branch therefore spends its whole ``[0, 1]``
         input axis on the region some loss term actually supervises.
@@ -1227,22 +1288,24 @@ class PINNTrainer:
         its box from the checkpoint buffers, so runs trained under the
         old box keep it and stay reproducible.
         """
-        tests = self.dataset.tests
-        all_eps = np.concatenate([t.strain[t.w_point > 0] for t in tests])
-        all_Ts = np.concatenate([t.T_star[t.w_point > 0] for t in tests])
-        rate_lo, rate_hi = _sustained_rate_box(tests)
-
+        eps_box, rate_box, tstar_box = self._input_box()
         self.network.set_normalization(
-            eps_range=(float(all_eps.min()), float(all_eps.max())),
-            edot_range=(rate_lo, rate_hi),
-            Tstar_range=(float(all_Ts.min()), float(all_Ts.max())),
+            eps_range=eps_box, edot_range=rate_box, Tstar_range=tstar_box,
         )
+        cfg = self.cfg
+        pinned = [
+            n for n, v in (
+                ("eps_min", cfg.eps_box_min), ("eps_max", cfg.eps_box_max),
+                ("rate_min", cfg.rate_box_min), ("rate_max", cfg.rate_box_max),
+                ("T*_min", cfg.tstar_box_min), ("T*_max", cfg.tstar_box_max),
+            ) if v is not None
+        ]
         logger.info(
-            "NN normalisation box: eps [%.4g, %.4g], rate [%.4g, %.4g] /s, "
-            "T* [%.4g, %.4g] — in-window points only, rate edge from the "
-            "sustained-rate envelope",
-            float(all_eps.min()), float(all_eps.max()), rate_lo, rate_hi,
-            float(all_Ts.min()), float(all_Ts.max()),
+            "Input box: eps [%.4g, %.4g], rate [%.4g, %.4g] /s, "
+            "T* [%.4g, %.4g] — derived from in-window points; "
+            "configured edges: %s",
+            *eps_box, *rate_box, *tstar_box,
+            ", ".join(pinned) if pinned else "none",
         )
 
     def _apply_train_cap(self, sigma: torch.Tensor, eps: torch.Tensor) -> torch.Tensor:
