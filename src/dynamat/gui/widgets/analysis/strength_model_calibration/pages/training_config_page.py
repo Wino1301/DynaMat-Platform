@@ -582,6 +582,7 @@ class TrainingConfigPage(BaseWizardPage):
         self.state.training_result = result.get("training_result")
         self.state.assessment = result.get("assessment")
         self.state.uncertainty = result.get("uncertainty")
+        self.state.fit_ensemble = result.get("fit_ensemble")
         self.state.output_dir = result.get("output_dir")
         # Arm the wizard's exit guard: everything the run produced sits
         # in the ``tempfile.mkdtemp`` tree above, reachable only through
@@ -875,6 +876,9 @@ class TrainingConfigPage(BaseWizardPage):
             fixed_params=self._parse_fixed_params_field(
                 str(form_data.get(f"{DYN_NS}hasFixedParameters") or ""),
             ),
+            ensemble_mode=_get_method("hasEnsembleMode", "none"),
+            n_members=_get_int_or_none("hasResampleCount") or 200,
+            seed=_get_int_or_none("hasResampleSeed") or 0,
         )
 
     def initializePage(self) -> None:

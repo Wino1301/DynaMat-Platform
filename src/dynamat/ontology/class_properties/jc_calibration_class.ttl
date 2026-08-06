@@ -155,6 +155,18 @@ dyn:hasSeed rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:isReadOnly true ;
     rdfs:comment "Random seed used for this calibration run (ensures reproducibility). Domain-free — used on both JCParameterCard and PINNHyperparameterConfig. SHACL enforces per-class."@en .
 
+dyn:hasUncertaintySource rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:JCParameterCard ;
+    rdfs:range xsd:string ;
+    rdfs:label "Uncertainty Source"@en ;
+    gui:hasDisplayName "Uncertainty Source" ;
+    gui:hasFormGroup "Results" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 4 ;
+    gui:hasValidValues "jacobian,bootstrap,hessian" ;
+    gui:isReadOnly true ;
+    rdfs:comment "Which estimator produced the qudt:standardUncertainty values on this card.  'jacobian' = the analytic least-squares form s^2 (J^T J)^-1; 'bootstrap' = the standard deviation of cluster-bootstrap replicates; 'hessian' = the PINN's autograd Hessian.  Recorded because the three are NOT interchangeable and a bare standard error cannot be interpreted without knowing which one it is - on the 25-test SS316 campaign the bootstrap SE runs 15-59x the analytic SE on four of five JC parameters, since the analytic form assumes iid homoscedastic residuals at an interior optimum.  Absent on cards written before the estimator became selectable; read those as 'jacobian' for a SimplifiedFit card and 'hessian' for a PINN card."@en .
+
 dyn:hasIdentifiabilityFlag_M rdf:type owl:DatatypeProperty ;
     rdfs:domain dyn:JCParameterCard ;
     rdfs:range xsd:string ;

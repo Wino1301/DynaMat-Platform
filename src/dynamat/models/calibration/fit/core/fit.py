@@ -131,6 +131,32 @@ class JCFitConfig:
         leaves ``p`` too large in ``s² = Σr²/(N − p)`` — corrupting the
         standard error of every *other* parameter, not just the fixed
         one.
+    ensemble_mode : str, default ``"none"``
+        Uncertainty estimator: ``"none"`` (analytic Jacobian only),
+        ``"bootstrap"``, or ``"multistart"``.  Ontology counterpart
+        :class:`dyn:hasEnsembleMode`.  Read by
+        :func:`~dynamat.models.calibration.fit.ensemble.run_fit_ensemble`,
+        never by :func:`fit_parameters` — a single fit is the same fit
+        regardless of what estimator wraps it.
+    n_members : int, default 200
+        Bootstrap replicates, or random starts in multi-start mode.
+        Ontology counterpart :class:`dyn:hasResampleCount`.  Ignored
+        when ``ensemble_mode`` is ``"none"``.
+    seed : int, default 0
+        RNG seed for the resample draw / start points, so a reported
+        interval reproduces.  Ontology counterpart
+        :class:`dyn:hasResampleSeed`.  Ignored when ``ensemble_mode``
+        is ``"none"``.
+
+    Notes
+    -----
+    The three ensemble fields live here rather than only on
+    :class:`FitEnsembleConfig` because this dataclass is what
+    :class:`dyn:SimplifiedFitHyperparameterConfig` shadows 1:1 — the
+    TTL writer resolves every property through ``gui:hasFieldName``
+    against *one* config object, so a field the form collects has to be
+    reachable here or it never reaches the activity card.
+    :meth:`FitEnsembleConfig.from_fit_config` unpacks them.
     """
 
     method: str = "trf"
@@ -140,6 +166,9 @@ class JCFitConfig:
     max_nfev: int | None = None
     verbose: int = 0
     fixed_params: dict[str, float] | None = None
+    ensemble_mode: str = "none"
+    n_members: int = 200
+    seed: int = 0
 
 
 @dataclass

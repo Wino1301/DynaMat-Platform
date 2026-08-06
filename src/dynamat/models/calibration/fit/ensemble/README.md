@@ -118,14 +118,67 @@ to the original-data fit, so a pin holds uniformly. A pinned parameter
 gets SE 0 and an interval collapsed to its pinned value — a pin is a
 choice, not an estimate, and carries no sampling variability.
 
-## Not yet wired
+## Wizard wiring
 
-The GUI, the TTL writer and the run-folder loader do **not** know about
-fit ensembles yet. `dyn:hasEnsembleMode` and
-`dyn:hasUncertaintySource` are named in the module docstrings but are
-not defined in the ontology or emitted by any writer. This package is
-usable from Python and notebooks today; the wizard path is the next
-piece of work.
+Driven entirely from the ontology form — the SimplifiedFit
+hyperparameter page gains three fields with no page-level GUI code,
+because the schema builder walks `rdfs:subClassOf*` and the form is
+generated from the class:
+
+| Property | Field | Notes |
+|---|---|---|
+| `dyn:hasEnsembleMode` | `ensemble_mode` | dropdown from `dyn:EnsembleMode` individuals |
+| `dyn:hasResampleCount` | `n_members` | default 200 |
+| `dyn:hasResampleSeed` | `seed` | default 0 |
+
+They land on `JCFitConfig` rather than only on `FitEnsembleConfig`
+because that dataclass is what `dyn:SimplifiedFitHyperparameterConfig`
+shadows 1:1, and the TTL writer resolves every property through
+`gui:hasFieldName` against **one** config object.
+`FitEnsembleConfig.from_fit_config` lifts them back out.
+
+**A bootstrap run stays a single-seed run on disk.** One folder, one
+parameter card, no `seed_NN/`, no `prov:hadMember` — a replicate is a
+statistical draw, not a calibration anyone browses. It is deliberately
+excluded from `CalibrationState.is_ensemble()`, which gates per-seed
+browsing and median±IQR rendering that have no meaning here. Export,
+the browse queries and the FEA deck resolver therefore all work
+unchanged.
+
+```
+single_seed/JCFIT_SS316_002/
+  ..._calibration_activity.ttl    dyn:hasEnsembleMode dyn:EnsembleMode_Bootstrap
+                                  dyn:hasResampleCount 200
+                                  dyn:hasResampleSeed 7
+  ..._parameter_card.ttl          qudt:standardUncertainty  <- bootstrap SDs
+                                  dyn:hasUncertaintySource "bootstrap"
+  ..._training_card.json          standard_errors           <- published
+                                  analytic_standard_errors  <- kept for comparison
+                                  ensemble: {member_params, ci_lower/upper,
+                                             bias, degenerate, ...}
+  assessment/
+```
+
+`dyn:hasUncertaintySource` (`"jacobian"` / `"bootstrap"` / `"hessian"`)
+rides on the card because a bare standard error is uninterpretable
+without it — the two estimators differ by 15–59× on SS316, so a reader
+assuming the wrong one misreads the error bar by an order of magnitude.
+Absent on cards written before the selector existed; read those as
+`jacobian` for a fit card and `hessian` for a PINN card.
+
+Cancellation runs through the existing Stop button: the worker's
+progress callback raises when `stop_requested` is set. `run_fit_ensemble`
+has no `stop_event` parameter because per-member fits are seconds-scale
+scipy calls with no interruptible inner loop, so the callback boundary
+is the only place a stop can land.
+
+### Still not wired
+
+The results pages don't yet *display* the interval — `fit_summary_page`
+shows the published SE (it reads `state.uncertainty`) but not
+`ci_lower`/`ci_upper`, the bias, or the degeneracy flags. The data is
+all on `state.fit_ensemble` and in the training-card JSON; only the
+presentation is missing.
 
 ## Modules
 

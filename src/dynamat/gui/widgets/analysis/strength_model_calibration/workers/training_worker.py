@@ -170,17 +170,53 @@ class TrainingWorker(QThread):
 
         self.seed_started.emit(1, 1)
 
-        fit_result = fit_parameters(
-            self.dataset, self.training_config, model=self.dataset.model,
-        )
-        unc = compute_uncertainty(fit_result)
+        # Uncertainty estimator.  "none" is a plain fit; bootstrap /
+        # multistart wrap it in an ensemble that refits N times.  The
+        # run stays a SINGLE-SEED run either way — a bootstrap
+        # replicate is a statistical draw, not a calibration anyone
+        # browses, so nothing extra lands on disk.
+        mode = getattr(self.training_config, "ensemble_mode", "none") or "none"
+        ens_result = None
+        if mode != "none":
+            from dynamat.models.calibration.fit.ensemble import (
+                FitEnsembleConfig, run_fit_ensemble,
+            )
+
+            ens_cfg = FitEnsembleConfig.from_fit_config(self.training_config)
+            ens_result = run_fit_ensemble(
+                self.dataset, ens_cfg, model=self.dataset.model,
+                progress_cb=self._ensemble_progress,
+            )
+            fit_result = ens_result.full_fit
+            unc = ens_result.analytic_uncertainty
+        else:
+            fit_result = fit_parameters(
+                self.dataset, self.training_config, model=self.dataset.model,
+            )
+            unc = compute_uncertainty(fit_result)
+
         diag = assess_fit(fit_result.params, self.dataset)
         write_assessment_csvs(diag, fit_result.params, self.dataset, self.output_dir)
 
+        # Published standard errors come from the ensemble when one ran;
+        # `uncertainty_source` travels with them so a downstream reader
+        # never has to guess which estimator a bare SE came from.
+        standard_errors = (
+            ens_result.published_standard_errors() if ens_result is not None
+            else unc.standard_errors
+        )
+        uncertainty_source = (
+            ens_result.uncertainty_source if ens_result is not None
+            else "jacobian"
+        )
+
         return {
             "training_result": fit_result,
+            "fit_ensemble": ens_result,
             "uncertainty": {
-                "standard_errors": unc.standard_errors,
+                "standard_errors": standard_errors,
+                "analytic_standard_errors": unc.standard_errors,
+                "uncertainty_source": uncertainty_source,
                 "covariance_matrix": unc.covariance_matrix,
                 "correlation_matrix": unc.correlation_matrix,
                 "residual_variance": unc.residual_variance,
@@ -195,6 +231,27 @@ class TrainingWorker(QThread):
             "output_dir": self.output_dir,
             "stopped_early": False,
         }
+
+    def _ensemble_progress(self, completed: int, total: int) -> None:
+        """Report member progress and honour a stop request.
+
+        Reuses ``seed_started`` rather than adding a signal: Page 3
+        already renders it as "N of M", and a bootstrap member is the
+        closest thing the fit branch has to a seed.
+
+        Raising is how :func:`run_fit_ensemble` is cancelled — it has no
+        ``stop_event`` parameter because the per-member fits are
+        seconds-scale scipy calls with no interruptible inner loop, so
+        the callback boundary is the only place a stop can land.  The
+        exception propagates out of the runner and is caught by
+        :meth:`run`, which reports it like any other failure.
+        """
+        self.seed_started.emit(completed, total)
+        if self.stop_requested.is_set():
+            raise RuntimeError(
+                f"Ensemble cancelled by the user after {completed} of "
+                f"{total} members."
+            )
 
     def _run_single(self, device: str) -> dict[str, Any]:
         """Run a single-seed training + assessment + uncertainty + surfaces."""

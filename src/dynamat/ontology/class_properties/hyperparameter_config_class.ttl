@@ -54,6 +54,10 @@ dyn:Optimizer rdf:type owl:Class ;
     rdfs:label "Optimizer"@en ;
     rdfs:comment "Gradient-based optimizer choice.  Individuals: dyn:Optimizer_SGD / Optimizer_Adam.  Used today for the constitutive parameter layer; the NN side is hardcoded to Adam in the trainer."@en .
 
+dyn:EnsembleMode rdf:type owl:Class ;
+    rdfs:label "Ensemble Mode"@en ;
+    rdfs:comment "Uncertainty-estimation mode for the SimplifiedFit calibration method.  Individuals: dyn:EnsembleMode_None / EnsembleMode_Bootstrap / EnsembleMode_Multistart.  Each carries the backend token as its dyn:hasTorchName literal, mirroring the dyn:OptimizerMethod / dyn:ActivationFunction pattern."@en .
+
 dyn:OptimizerMethod rdf:type owl:Class ;
     rdfs:label "Optimizer Method"@en ;
     rdfs:comment "scipy.optimize.least_squares algorithm choice for the SimplifiedFit calibration method.  Individuals: dyn:OptimizerMethod_TRF / OptimizerMethod_Dogbox.  Each carries the scipy method token as its dyn:hasTorchName literal (the platform's URI->backend-string dispatch property), mirroring the dyn:ActivationFunction / dyn:Optimizer pattern."@en .
@@ -617,3 +621,51 @@ dyn:hasMaxFunctionEvaluations rdf:type owl:DatatypeProperty, owl:FunctionalPrope
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 5 ;
     rdfs:comment "Maximum number of function evaluations. 0 means unlimited (default)."@en .
+
+#################################################################
+#    SimplifiedFitHyperparameterConfig — Uncertainty (groupOrder 2)
+#################################################################
+#
+# A scipy least-squares fit is deterministic, so these do NOT describe
+# a seed sweep the way dyn:hasEnsembleSize does on an
+# EnsembleCalibrationActivity.  They select an *uncertainty estimator*
+# for a single run: which quantity gets perturbed and refitted, how
+# many times.  The run stays a single-seed run on disk — one folder,
+# one parameter card — because a bootstrap replicate is a statistical
+# draw, not a calibration anyone browses individually.
+
+dyn:hasEnsembleMode rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SimplifiedFitHyperparameterConfig ;
+    rdfs:range dyn:EnsembleMode ;
+    gui:hasFieldName "ensemble_mode" ;
+    rdfs:label "Uncertainty Mode"@en ;
+    gui:hasDisplayName "Uncertainty Mode" ;
+    gui:hasFormGroup "Uncertainty" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 1 ;
+    gui:hasDefaultValue "dyn:EnsembleMode_None" ;
+    rdfs:comment "How the run estimates parameter uncertainty.  None (default) reports the analytic Jacobian estimate s^2 (J^T J)^-1 only.  Bootstrap resamples whole tests with replacement and refits; the replicate standard deviation supersedes the analytic estimate on the parameter card, because the analytic form assumes iid homoscedastic residuals at an interior optimum and SHPB data satisfies none of those (on the 25-test SS316 campaign the bootstrap SE is 15-59x larger on four of five JC parameters).  Multistart varies the optimiser's starting point over fixed data and produces NO standard error - its spread describes the objective surface, so it answers 'is this optimum unique?' and must never be read as an uncertainty band.  Dropdown sourced from dyn:EnsembleMode individuals; each carries dyn:hasTorchName for backend dispatch."@en .
+
+dyn:hasResampleCount rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SimplifiedFitHyperparameterConfig ;
+    rdfs:range xsd:integer ;
+    gui:hasFieldName "n_members" ;
+    rdfs:label "Resample Count"@en ;
+    gui:hasDisplayName "Resamples / Starts" ;
+    gui:hasFormGroup "Uncertainty" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 2 ;
+    gui:hasDefaultValue 200 ;
+    rdfs:comment "Number of bootstrap replicates (or random starts, in multistart mode).  200 is the conventional floor for a percentile interval to be stable in its tails; each member is a seconds-scale scipy fit, so the cost is minutes.  Distinct from dyn:hasEnsembleSize, which counts the member RUNS of a PINN ensemble activity - these members are statistical draws within one run and produce no artefacts of their own.  Ignored when the mode is None."@en .
+
+dyn:hasResampleSeed rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SimplifiedFitHyperparameterConfig ;
+    rdfs:range xsd:integer ;
+    gui:hasFieldName "seed" ;
+    rdfs:label "Resample Seed"@en ;
+    gui:hasDisplayName "Resample Seed" ;
+    gui:hasFormGroup "Uncertainty" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 3 ;
+    gui:hasDefaultValue 0 ;
+    rdfs:comment "RNG seed for the resample draw or the multistart points, so a reported interval reproduces exactly.  Separate from dyn:hasSeed (which is domain-free and records a PINN run's torch seed) because this seeds a numpy Generator inside a single deterministic fit rather than a whole training run.  Ignored when the mode is None."@en .

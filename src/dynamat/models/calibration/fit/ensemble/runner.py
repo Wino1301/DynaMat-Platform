@@ -138,6 +138,48 @@ class FitEnsembleConfig:
         if self.fit_config is None:
             self.fit_config = JCFitConfig()
 
+    @classmethod
+    def from_fit_config(cls, fit_config: JCFitConfig) -> "FitEnsembleConfig":
+        """Unpack the ensemble fields the GUI collected onto a JCFitConfig.
+
+        The wizard's SimplifiedFit form maps to a single
+        :class:`JCFitConfig` (that dataclass is what
+        :class:`dyn:SimplifiedFitHyperparameterConfig` shadows), so the
+        mode / count / seed arrive attached to the optimiser config.
+        This lifts them into the ensemble config while leaving the
+        optimiser half intact for the per-member fits.
+
+        Parameters
+        ----------
+        fit_config : JCFitConfig
+            Carries ``ensemble_mode`` / ``n_members`` / ``seed``.
+
+        Returns
+        -------
+        FitEnsembleConfig
+
+        Raises
+        ------
+        ValueError
+            If ``fit_config.ensemble_mode`` is ``"none"`` — that means
+            no ensemble was requested and the caller should run a plain
+            :func:`fit_parameters` instead.  Silently defaulting to
+            bootstrap here would spend minutes of compute the user did
+            not ask for.
+        """
+        mode = getattr(fit_config, "ensemble_mode", "none") or "none"
+        if mode == "none":
+            raise ValueError(
+                "ensemble_mode is 'none' — no ensemble was requested; "
+                "call fit_parameters directly."
+            )
+        return cls(
+            mode=mode,
+            n_members=int(getattr(fit_config, "n_members", DEFAULT_N_MEMBERS)),
+            seed=int(getattr(fit_config, "seed", 0)),
+            fit_config=fit_config,
+        )
+
 
 @dataclass
 class FitEnsembleResult:

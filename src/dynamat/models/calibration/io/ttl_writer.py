@@ -507,6 +507,15 @@ class CalibrationTTLWriter:
             g.add((card_uri, DYN.hasIdentifiabilityFlag_M,
                    Literal(data["identifiability_flag_m"], datatype=XSD.string)))
 
+        # Which estimator produced the standardUncertainty values above.
+        # A bare standard error is uninterpretable without this: the
+        # analytic Jacobian form and the cluster bootstrap disagree by
+        # 15-59x on the SS316 campaign, so a reader who assumes the
+        # wrong one misreads the error bar by an order of magnitude.
+        if data.get("uncertainty_source"):
+            g.add((card_uri, DYN.hasUncertaintySource,
+                   Literal(data["uncertainty_source"], datatype=XSD.string)))
+
         # MAT_224 typed links — one per emitted load-curve file.  Each
         # entry materialises a ``dyn:MAT224Table`` individual carrying
         # path + format triples, linked back to the card via

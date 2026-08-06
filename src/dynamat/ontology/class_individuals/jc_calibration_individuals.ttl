@@ -350,3 +350,29 @@ dyn:OptimizerMethod_Dogbox rdf:type owl:NamedIndividual, dyn:OptimizerMethod ;
     rdfs:label "Dogbox (Rectangular Trust Region)"@en ;
     rdfs:comment "Rectangular trust-region dogleg algorithm.  Also supports box bounds; an alternative to TRF for diagnostic cross-checks."@en ;
     dyn:hasTorchName "dogbox" .
+
+
+#################################################################
+#    EnsembleMode — SimplifiedFit uncertainty estimator
+#################################################################
+#
+# Not a seed sweep.  A scipy fit is deterministic; these select WHAT
+# gets perturbed and refitted so a spread means something.  Bootstrap
+# perturbs the sample (uncertainty); Multistart perturbs the search
+# (uniqueness).  The two are not interchangeable and a card that does
+# not record which one ran cannot be interpreted.
+
+dyn:EnsembleMode_None rdf:type owl:NamedIndividual, dyn:EnsembleMode ;
+    rdfs:label "None (analytic only)"@en ;
+    rdfs:comment "Single fit; uncertainty is the analytic Jacobian estimate s^2 (J^T J)^-1.  The default, and the historical behaviour."@en ;
+    dyn:hasTorchName "none" .
+
+dyn:EnsembleMode_Bootstrap rdf:type owl:NamedIndividual, dyn:EnsembleMode ;
+    rdfs:label "Bootstrap (resample tests)"@en ;
+    rdfs:comment "Cluster bootstrap: resamples whole tests with replacement and refits, taking the replicate standard deviation as the standard error.  Resamples tests rather than points because samples within one SHPB loading curve are strongly autocorrelated - the test is the independent experimental unit.  Supersedes the analytic estimate on the parameter card; dyn:hasUncertaintySource records that it did."@en ;
+    dyn:hasTorchName "bootstrap" .
+
+dyn:EnsembleMode_Multistart rdf:type owl:NamedIndividual, dyn:EnsembleMode ;
+    rdfs:label "Multi-start (vary optimiser start)"@en ;
+    rdfs:comment "Refits from random starting points inside the bounds corridor, over unchanged data.  Reports how many distinct optima were found and how many starts reached the best one.  Produces NO standard error: every member sees identical data, so the spread describes the objective surface rather than a sampling distribution."@en ;
+    dyn:hasTorchName "multistart" .

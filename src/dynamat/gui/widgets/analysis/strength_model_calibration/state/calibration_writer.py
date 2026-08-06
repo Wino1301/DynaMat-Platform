@@ -973,6 +973,13 @@ def _build_card_data(
         "dqv_metrics": dqv_metrics,
         "identifiability_flags": unc.get("identifiability_flags", {}),
         "identifiability_flag_m": unc.get("identifiability_flag_m", ""),
+        # Which estimator produced ``standard_errors`` above.  A bare SE
+        # is uninterpretable without it: the analytic Jacobian form and
+        # the cluster bootstrap differ by 15-59x on the SS316 campaign.
+        # Absent on runs predating the selector -> the writer omits the
+        # triple, and a reader treats absence as "jacobian" for a fit
+        # card and "hessian" for a PINN card.
+        "uncertainty_source": unc.get("uncertainty_source", ""),
         "mat224_tables": _build_mat224_tables(state, card_id),
     }
     # Parent card URI for prov:wasDerivedFrom — populated by the
@@ -1091,6 +1098,13 @@ def _build_json_data(
         "residual_variance": unc.get("residual_variance"),
         "identifiability_flags": unc.get("identifiability_flags", {}),
         "identifiability_flag_m": unc.get("identifiability_flag_m", ""),
+        # Which estimator produced ``standard_errors`` above.  A bare SE
+        # is uninterpretable without it: the analytic Jacobian form and
+        # the cluster bootstrap differ by 15-59x on the SS316 campaign.
+        # Absent on runs predating the selector -> the writer omits the
+        # triple, and a reader treats absence as "jacobian" for a fit
+        # card and "hessian" for a PINN card.
+        "uncertainty_source": unc.get("uncertainty_source", ""),
         "seed": _resolve_seed(state),
         "timestamp": timestamp,
         # Stage the head / SE / assessment above describe after an
@@ -1109,6 +1123,21 @@ def _build_json_data(
         "n_points": sum(t.get("n_points", 0) for t in tests_payload),
         "generator": f"{_model_abbrev(state)}-{method_label} (DynaMat GUI Calibration Wizard)",
     }
+
+    # Uncertainty-ensemble block for a SimplifiedFit run.  Keeps the
+    # replicate distribution on disk so the interval can be re-derived
+    # or re-plotted without re-running minutes of scipy fits, and keeps
+    # the superseded analytic SEs alongside for comparison.
+    ens = getattr(state, "fit_ensemble", None)
+    if ens is not None:
+        from dynamat.models.calibration.fit.io.writer import (
+            _build_ensemble_block,
+        )
+        json_data["ensemble"] = _build_ensemble_block(ens)
+        json_data["analytic_standard_errors"] = dict(
+            ens.analytic_uncertainty.standard_errors
+        )
+        json_data["uncertainty_source"] = ens.uncertainty_source
 
 
 def _build_optimizer_block(

@@ -237,6 +237,16 @@ class CalibrationState:
     # don't recompute the cross-seed aggregation per page visit.
     ensemble_assessment: "EnsembleAssessmentResult | None" = None
 
+    #: Uncertainty ensemble of a SimplifiedFit run (bootstrap or
+    #: multi-start), or ``None``.  NOT a PINN-style ensemble: the run
+    #: stays single-seed on disk because a bootstrap replicate is a
+    #: statistical draw, not a calibration anyone browses.  Consumed by
+    #: the writer (published SEs + ``dyn:hasUncertaintySource``) and by
+    #: the fit summary page (interval column).  Deliberately excluded
+    #: from :meth:`is_ensemble`, which gates per-seed browsing and
+    #: median-IQR rendering that have no meaning here.
+    fit_ensemble: Any = None
+
     # ── Workflow mode (set by the launcher's action buttons) ──
     #
     # ``workflow_mode`` records which launcher action seeded the
@@ -466,6 +476,7 @@ class CalibrationState:
         self.exported_file_path = None
         self.selected_model_id = None
         self.ensemble_assessment = None
+        self.fit_ensemble = None
         self.session_trained = False
         self.page_graphs.pop("results", None)
 

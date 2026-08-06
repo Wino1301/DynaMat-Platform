@@ -92,6 +92,7 @@ def write_outputs(
     ontology_manager: "OntologyManager",
     config: dict[str, Any] | None = None,
     fit_config: "JCFitConfig | None" = None,
+    ensemble_result: Any = None,
 ) -> dict[str, Path]:
     """Write activity TTL, parameter-card TTL, and training-card JSON.
 
@@ -128,6 +129,19 @@ def write_outputs(
         every field via the ontology's ``gui:hasFieldName``
         annotations.  ``None`` skips the hyperparameter-config block
         (legacy behaviour; the rest of the activity TTL is unaffected).
+    ensemble_result : FitEnsembleResult, optional
+        Output of
+        :func:`dynamat.models.calibration.fit.ensemble.run_fit_ensemble`
+        when an uncertainty ensemble ran.  In ``bootstrap`` mode its
+        replicate standard deviations REPLACE the analytic Jacobian
+        values as the card's ``qudt:standardUncertainty``; the analytic
+        set is preserved in the JSON under
+        ``analytic_standard_errors``.  ``multistart`` publishes the
+        analytic set unchanged, because it estimates no sampling
+        distribution.  Either way the card gains
+        ``dyn:hasUncertaintySource`` naming the estimator, and the JSON
+        gains an ``ensemble`` block holding the member distribution.
+        ``None`` (default) is a plain single fit.
 
     Returns
     -------
@@ -171,6 +185,18 @@ def write_outputs(
     activity_path = output_dir / "calibration_activity.ttl"
     ttl_writer.write_activity(activity_data, activity_path)
 
+    # Uncertainty estimator.  A bootstrap run's replicate standard
+    # deviations SUPERSEDE the analytic Jacobian values on the card;
+    # the analytic set is kept in the JSON for comparison rather than
+    # discarded.  Multi-start publishes the analytic set, because it
+    # estimates no sampling distribution.  ``uncertainty_source`` rides
+    # along on the card so a bare SE is never ambiguous.
+    published_errors = uncertainty_result.standard_errors
+    uncertainty_source = "jacobian"
+    if ensemble_result is not None:
+        published_errors = ensemble_result.published_standard_errors()
+        uncertainty_source = ensemble_result.uncertainty_source
+
     # --- Parameter Card TTL ---
     card_data = {
         "card_id": card_id,
@@ -181,7 +207,8 @@ def write_outputs(
         # Resolved model drives the card RDF class + per-parameter predicates.
         "model": getattr(dataset, "model", None),
         "jc_params": fit_result.params,
-        "standard_errors": uncertainty_result.standard_errors,
+        "standard_errors": published_errors,
+        "uncertainty_source": uncertainty_source,
         # Reference strain rate the fitted C is expressed against —
         # emitted as dyn:hasReferenceStrainRate on the card TTL.
         "edot_ref": getattr(dataset, "edot_ref", 1.0),
@@ -242,7 +269,12 @@ def write_outputs(
             "message": fit_result.message,
         },
         "jc_params": fit_result.params,
-        "standard_errors": uncertainty_result.standard_errors,
+        "standard_errors": published_errors,
+        # The analytic estimate is retained even when superseded: the
+        # bootstrap/analytic ratio is itself the evidence that the
+        # analytic assumptions fail on this data (15-59x on SS316).
+        "analytic_standard_errors": uncertainty_result.standard_errors,
+        "uncertainty_source": uncertainty_source,
         "covariance_matrix": uncertainty_result.covariance_matrix,
         "correlation_matrix": uncertainty_result.correlation_matrix,
         "residual_variance": uncertainty_result.residual_variance,
@@ -256,6 +288,11 @@ def write_outputs(
         "n_effective": fit_result.n_effective,
         "generator": "JC-SimplifiedFit v1.0 (DynaMat Platform)",
     }
+
+    # Replicate distribution — kept so the interval can be re-derived or
+    # plotted without re-running the ensemble (minutes of compute).
+    if ensemble_result is not None:
+        json_data["ensemble"] = _build_ensemble_block(ensemble_result)
 
     json_writer = TrainingCardWriter()
     json_path = output_dir / "training_card.json"
@@ -315,6 +352,75 @@ def _build_applicability(dataset: "CalibrationDataset") -> list[dict[str, str | 
 
     return conditions
 
+
+
+def _build_ensemble_block(ensemble_result: Any) -> dict[str, Any]:
+    """Serialise a fit ensemble into the training card's JSON block.
+
+    Keeps the replicate distribution on disk so the interval can be
+    re-derived, re-plotted, or recomputed at a different confidence
+    level without re-running the ensemble (minutes of scipy fits).
+
+    Parameters
+    ----------
+    ensemble_result : FitEnsembleResult
+        Output of
+        :func:`dynamat.models.calibration.fit.ensemble.run_fit_ensemble`.
+
+    Returns
+    -------
+    dict[str, Any]
+        JSON-safe mapping.  Shape depends on the mode: bootstrap
+        carries intervals and bias, multi-start carries agreement
+        statistics and deliberately no standard errors.
+
+    Notes
+    -----
+    Multi-start emits no ``standard_errors`` key by design.  Every
+    member fits identical data, so its spread describes the objective
+    surface rather than a sampling distribution; a consumer that found
+    an SE here would reasonably publish it as an error bar, which would
+    be wrong.
+    """
+    block: dict[str, Any] = {
+        "mode": ensemble_result.mode,
+        "seed": ensemble_result.seed,
+        "n_requested": ensemble_result.n_requested,
+        "n_converged": ensemble_result.n_converged(),
+        "uncertainty_source": ensemble_result.uncertainty_source,
+    }
+
+    boot = ensemble_result.bootstrap
+    if boot is not None:
+        block.update({
+            "n_failed": boot.n_failed,
+            "standard_errors": boot.standard_errors,
+            "ci_lower": boot.ci_lower,
+            "ci_upper": boot.ci_upper,
+            "ci_level": 0.95,
+            # Reported, never subtracted: a large bias means the
+            # estimator is skewed on this data, which the reader needs
+            # rather than has silently corrected.
+            "bias": boot.bias,
+            # Parameters whose interval collapsed to a point - the
+            # bound is determining them, not the data.
+            "degenerate": boot.degenerate,
+            "member_params": boot.member_params,
+        })
+        return block
+
+    ms = ensemble_result.multistart
+    if ms is not None:
+        block.update({
+            "n_failed": ms.n_failed,
+            "best_cost": ms.best_cost,
+            "param_range": ms.param_range,
+            "unique_fraction": ms.unique_fraction,
+            "distinct_optima": ms.distinct_optima,
+            "member_params": ms.member_params,
+            "member_costs": ms.member_costs,
+        })
+    return block
 
 def _build_analysis_files(activity_id: str, output_dir: Path) -> list[dict[str, str]]:
     """Build the three :class:`dyn:AnalysisFile` reference dicts.

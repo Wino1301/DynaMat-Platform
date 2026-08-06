@@ -31,6 +31,16 @@
 
 dyn:JCParameterCardShape a sh:NodeShape ;
     sh:targetClass dyn:JCParameterCard ;
+
+    sh:property [
+        sh:path dyn:hasUncertaintySource ;
+        sh:datatype xsd:string ;
+        sh:maxCount 1 ;
+        sh:in ( "jacobian"^^xsd:string "bootstrap"^^xsd:string
+                "hessian"^^xsd:string ) ;
+        sh:name "Uncertainty Source" ;
+        sh:description "Which estimator produced this card's qudt:standardUncertainty values: the analytic least-squares Jacobian, a cluster bootstrap, or the PINN's autograd Hessian.  Absent on cards written before the estimator became selectable - read those as 'jacobian' for a SimplifiedFit card and 'hessian' for a PINN card." ;
+    ] ;
     rdfs:comment "Validates fitted Johnson-Cook parameter cards" ;
 
     # 5 JC parameters — required QV with value range constraints
@@ -931,6 +941,32 @@ dyn:SimplifiedFitHyperparameterConfigShape a sh:NodeShape ;
         sh:maxCount 1 ;
         sh:name "Optimizer Method" ;
         sh:description "scipy least_squares method individual: dyn:OptimizerMethod_TRF or dyn:OptimizerMethod_Dogbox" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasEnsembleMode ;
+        sh:class dyn:EnsembleMode ;
+        sh:nodeKind sh:IRI ;
+        sh:maxCount 1 ;
+        sh:name "Uncertainty Mode" ;
+        sh:description "dyn:EnsembleMode_None / _Bootstrap / _Multistart.  Selects the uncertainty estimator for a single fit; NOT a seed sweep - the run stays single-seed on disk." ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasResampleCount ;
+        sh:datatype xsd:integer ;
+        sh:maxCount 1 ;
+        sh:minInclusive 2 ;
+        sh:name "Resample Count" ;
+        sh:description "Bootstrap replicates or random starts.  At least 2 - a one-member ensemble has no spread to report." ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasResampleSeed ;
+        sh:datatype xsd:integer ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Resample Seed" ;
     ] ;
 
     sh:property [

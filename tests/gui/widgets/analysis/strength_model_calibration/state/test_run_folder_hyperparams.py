@@ -389,3 +389,57 @@ class TestSimplifiedFitFixedParameters:
         fit_cfg = _reconstruct_fit({"hasFixedParameters": raw})
         pinn_cfg = _reconstruct({"hasFixedParameters": raw})
         assert fit_cfg.fixed_params == pinn_cfg.fixed_params
+
+
+class TestSimplifiedFitEnsembleMode:
+    """The uncertainty-estimator settings round-trip onto JCFitConfig.
+
+    These do NOT make the run an ensemble in the PINN sense - there are
+    no seed folders and no prov:hadMember.  They select how a single
+    fit estimates its standard errors, which is why they live on the
+    SimplifiedFit hyperparameter config rather than on an ensemble
+    activity.
+    """
+
+    def test_mode_uri_maps_back_to_the_backend_token(self):
+        cfg = _reconstruct_fit({
+            "hasEnsembleMode": f"{DYN_NS}EnsembleMode_Bootstrap",
+        })
+        assert cfg.ensemble_mode == "bootstrap"
+
+    def test_multistart_uri(self):
+        cfg = _reconstruct_fit({
+            "hasEnsembleMode": f"{DYN_NS}EnsembleMode_Multistart",
+        })
+        assert cfg.ensemble_mode == "multistart"
+
+    def test_none_uri(self):
+        cfg = _reconstruct_fit({
+            "hasEnsembleMode": f"{DYN_NS}EnsembleMode_None",
+        })
+        assert cfg.ensemble_mode == "none"
+
+    def test_count_and_seed_coerce_to_int(self):
+        cfg = _reconstruct_fit({
+            "hasResampleCount": "200", "hasResampleSeed": "7",
+        })
+        assert cfg.n_members == 200
+        assert cfg.seed == 7
+
+    def test_absent_predicates_leave_a_plain_fit(self):
+        cfg = _reconstruct_fit({})
+        assert cfg.ensemble_mode == "none"
+        assert cfg.n_members == 200
+        assert cfg.seed == 0
+
+    def test_full_round_trip(self):
+        cfg = _reconstruct_fit({
+            "hasEnsembleMode": f"{DYN_NS}EnsembleMode_Bootstrap",
+            "hasResampleCount": 500,
+            "hasResampleSeed": 42,
+            "hasFTol": 1e-10,
+        })
+        assert cfg.ensemble_mode == "bootstrap"
+        assert cfg.n_members == 500
+        assert cfg.seed == 42
+        assert cfg.ftol == 1e-10

@@ -97,6 +97,42 @@ def isolated_ui_settings(tmp_path_factory):
         os.environ["DYNAMAT_SETTINGS_PATH"] = previous
 
 
+@pytest.fixture(autouse=True)
+def _close_leftover_windows():
+    """Hide any window a test left on screen.
+
+    A dozen GUI tests call ``widget.show()`` because the behaviour under
+    test depends on real visibility (``isVisible`` gating, layout
+    activation, first-paint sizing) and none of them close afterwards.
+    Qt keeps every one of those windows alive and mapped for the rest of
+    the session, so a full run ends up dragging a growing pile of
+    top-level widgets around — visible clutter on the developer's
+    desktop and a steady drag on the run as the compositor keeps
+    repainting them.
+
+    Closing in teardown rather than editing each call site keeps the
+    tests' own semantics untouched: every assertion has already run by
+    the time this fires.
+
+    ``close()`` hides rather than destroys (no ``WA_DeleteOnClose``
+    here), so a widget owned by a module- or session-scoped fixture
+    survives for its next test — it would only need re-showing, which
+    is the same thing a test that cares about visibility already does
+    for itself.
+    """
+    yield
+    try:
+        from PyQt6.QtWidgets import QApplication
+    except ImportError:  # pragma: no cover - headless / no PyQt6
+        return
+    app = QApplication.instance()
+    if app is None:
+        return
+    for widget in app.topLevelWidgets():
+        if widget.isVisible():
+            widget.close()
+
+
 @pytest.fixture(scope="session")
 def assert_ttl_isomorphic_fixture():
     """Yield the ``assert_ttl_isomorphic`` helper as a fixture.
