@@ -38,6 +38,8 @@ test = [
     "pytest>=7.0.0",
     "pytest-qt>=4.0.0",
     "pytest-cov>=4.0.0",
+    # Required, not optional: pytest.ini defaults to `-n auto --dist loadfile`.
+    "pytest-xdist>=3.0.0",
 ]
 # LS-DYNA simulation: deck assembly (ansys.dyna.core) + binout
 # post-processing (ansys.dpf.core). Workstation-only — required to build

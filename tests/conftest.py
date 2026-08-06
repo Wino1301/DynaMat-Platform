@@ -20,6 +20,19 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 # against the production data repository.  Set before dynamat imports.
 os.environ.setdefault("DYNAMAT_NO_SYNC", "1")
 
+# Render every Qt test headless.  Without this the suite maps real windows
+# on the developer's desktop: a dozen GUI tests call ``show()`` (see
+# ``_close_leftover_windows`` below), so a run flashes windows open and shut
+# for minutes and leaves the compositor repainting whatever is still mapped.
+# ``offscreen`` is a first-class Qt platform plugin — ``show()``,
+# ``isVisible()``, geometry and paint events all behave normally, so the
+# tests that depend on real visibility keep their semantics.
+#
+# ``setdefault`` so a developer can force a real platform for one run
+# (``QT_QPA_PLATFORM=windows pytest ...``) when they want to watch a widget.
+# Must land before the first Qt import below.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
 # Preload PyQt6.QtWebEngineWidgets before any QCoreApplication is created.
 # Required for PlotlyPlotWidget tests: PyQt6 enforces "QtWebEngineWidgets
 # must be imported or Qt.AA_ShareOpenGLContexts must be set before a
@@ -40,6 +53,11 @@ from dynamat.ontology.qudt import QUDTManager
 
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+# References a top-level widget carries when nothing but the teardown sweep
+# holds it: ``sys.getrefcount``'s argument slot, the ``topLevelWidgets()``
+# list, and the loop variable.  See ``_close_leftover_windows``.
+_UNOWNED_REFCOUNT = 3
 
 
 def assert_ttl_isomorphic(actual: Graph, expected_path: Path) -> None:
@@ -119,6 +137,15 @@ def _close_leftover_windows():
     survives for its next test — it would only need re-showing, which
     is the same thing a test that cares about visibility already does
     for itself.
+
+    Parentless windows that no fixture retains are additionally scheduled
+    for destruction: ``close()`` alone leaves them on
+    ``QApplication.topLevelWidgets()`` for the rest of the session, so a
+    long run accumulates a widget pile that every subsequent teardown then
+    has to walk.  "No fixture retains it" is approximated by the reference
+    count — a widget reachable only from the local list and the
+    interpreter's temporaries has no other Python owner, so destroying it
+    cannot invalidate a fixture's handle.
     """
     yield
     try:
@@ -128,9 +155,17 @@ def _close_leftover_windows():
     app = QApplication.instance()
     if app is None:
         return
-    for widget in app.topLevelWidgets():
+
+    widgets = app.topLevelWidgets()
+    for widget in widgets:
         if widget.isVisible():
             widget.close()
+        # getrefcount's own argument slot, the `widgets` list and the loop
+        # variable are the three references every widget here has; anything
+        # above that is a live handle held by a fixture or a module global.
+        if widget.parent() is None and sys.getrefcount(widget) <= _UNOWNED_REFCOUNT:
+            widget.deleteLater()
+    app.processEvents()
 
 
 @pytest.fixture(scope="session")
