@@ -337,3 +337,49 @@ class TestSimplifiedFitDefaults:
     def test_unknown_property_is_ignored(self):
         cfg = _reconstruct_fit({"hasNotAThing": 5})
         assert cfg.ftol == 1e-8
+
+
+class TestSimplifiedFitFixedParameters:
+    """``dyn:hasFixedParameters`` reaches JCFitConfig on the fit branch.
+
+    The property's domain was widened from
+    ``dyn:PINNHyperparameterConfig`` to the shared
+    ``dyn:HyperparameterConfig`` superclass so both calibration methods
+    carry it, letting a fit pin the parameter a PINN run fixed and be
+    compared like for like.  Serialised form and parser are shared with
+    the PINN branch, so a pin is spelled identically on either method.
+    """
+
+    def test_pin_parses_into_a_dict(self):
+        cfg = _reconstruct_fit({"hasFixedParameters": "C=0.0355;m=1.1"})
+        assert cfg.fixed_params == {"C": 0.0355, "m": 1.1}
+
+    def test_single_pin(self):
+        cfg = _reconstruct_fit({"hasFixedParameters": "C=0.0355"})
+        assert cfg.fixed_params == {"C": 0.0355}
+
+    def test_comma_separator_and_whitespace_tolerated(self):
+        """Hand-typed GUI input, same leniency as the PINN branch."""
+        cfg = _reconstruct_fit({"hasFixedParameters": "A = 575 , m = 1.0"})
+        assert cfg.fixed_params == {"A": 575.0, "m": 1.0}
+
+    def test_empty_and_none_sentinels_mean_nothing_fixed(self):
+        for raw in ("", "none", "None"):
+            cfg = _reconstruct_fit({"hasFixedParameters": raw})
+            assert cfg.fixed_params is None, raw
+
+    def test_absent_predicate_leaves_the_default(self):
+        cfg = _reconstruct_fit({"hasFTol": 1e-10})
+        assert cfg.fixed_params is None
+
+    def test_the_two_methods_agree_on_the_same_string(self):
+        """A pin means the same thing on either branch.
+
+        This is the whole point of sharing the property: if the two
+        parsers disagreed, 'the fit pinned what the PINN pinned' would
+        stop being true without anything failing loudly.
+        """
+        raw = "C=0.0355;m=1.1"
+        fit_cfg = _reconstruct_fit({"hasFixedParameters": raw})
+        pinn_cfg = _reconstruct({"hasFixedParameters": raw})
+        assert fit_cfg.fixed_params == pinn_cfg.fixed_params

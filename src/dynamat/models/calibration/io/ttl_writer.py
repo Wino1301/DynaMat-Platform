@@ -168,14 +168,21 @@ _SCHEMA_SPECS: dict[str, _HyperparameterSchemaSpec] = {
     # model-agnostic).
     "PINN": _HyperparameterSchemaSpec(
         class_local_name="PINNHyperparameterConfig",
-        domain_free_fields=("hasSeed",),
+        # ``hasFixedParameters`` moved to the shared
+        # ``dyn:HyperparameterConfig`` domain when the SimplifiedFit
+        # branch gained fixed-parameter support, so this exact-domain
+        # query no longer matches it — it has to be named here or the
+        # PINN silently stops emitting it.  (The GUI form builder is
+        # unaffected: its query walks ``rdfs:subClassOf*``.)
+        domain_free_fields=("hasSeed", "hasFixedParameters"),
     ),
     "SimplifiedFit": _HyperparameterSchemaSpec(
         class_local_name="SimplifiedFitHyperparameterConfig",
         # JCFitConfig.verbose has no ontology counterpart (console-output
         # knob; not a tunable parameter that affects fit results) — so
-        # the schema only carries the 5 properties that do.
-        domain_free_fields=(),
+        # the schema only carries the 5 direct properties that do, plus
+        # the shared-domain fixed-parameter field.
+        domain_free_fields=("hasFixedParameters",),
     ),
 }
 

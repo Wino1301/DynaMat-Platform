@@ -832,6 +832,15 @@ class TrainingConfigPage(BaseWizardPage):
         individual's URI, resolved to the scipy method token via
         :meth:`_resolve_backend_name`.  ``lm`` is intentionally absent —
         scipy rejects it when bounds are passed.
+
+        A sixth property, ``dyn:hasFixedParameters``, reaches the form
+        by inheritance: its domain is the shared
+        :class:`dyn:HyperparameterConfig` superclass, and the schema
+        builder walks ``rdfs:subClassOf*``.  It shares the PINN's
+        parser (:meth:`_parse_fixed_params_field`) and string form, so
+        pinning the same parameter on both methods is spelled
+        identically — which is the point: it makes a fit and a PINN run
+        of one material comparable like for like.
         """
         from dynamat.models.calibration.fit.core.fit import JCFitConfig
 
@@ -865,6 +874,9 @@ class TrainingConfigPage(BaseWizardPage):
             xtol=_get_float("hasXTol", 1e-8),
             gtol=_get_float("hasGTol", 1e-8),
             max_nfev=_get_int_or_none("hasMaxFunctionEvaluations"),
+            fixed_params=self._parse_fixed_params_field(
+                str(form_data.get(f"{DYN_NS}hasFixedParameters") or ""),
+            ),
         )
 
     def initializePage(self) -> None:

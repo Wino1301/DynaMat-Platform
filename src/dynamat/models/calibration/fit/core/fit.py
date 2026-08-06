@@ -60,7 +60,7 @@ Public API
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -111,6 +111,26 @@ class JCFitConfig:
         Not currently shadowed in the ontology (purely a console-output
         knob; CSV diagnostics expose the same information through
         :class:`FitResult`).
+    fixed_params : dict[str, float] or None, default None
+        Parameters held at an exact value instead of being optimised,
+        keyed by ``model.param_names`` entry.  ``None`` (or an empty
+        dict) fits every parameter.  Ontology counterpart:
+        :class:`dyn:hasFixedParameters`, shared with the PINN branch —
+        same ``"A=575.0;m=1.0"`` string form, same
+        :func:`~dynamat.models.calibration.pinn.core.config.parse_fixed_params`
+        parser, same semantics (excluded from the optimisation, SE 0,
+        identifiability flag ``"fixed"``).
+
+        Exists so a fit and a PINN run can be compared like for like:
+        pinning the parameter the PINN fixed removes the main reason
+        two calibrations of the same material disagree.
+
+        Fixed parameters are dropped from the optimised vector rather
+        than pinned by collapsing their bounds.  Pinning would leave a
+        ~zero Jacobian column, which makes ``JᵀJ`` singular *and*
+        leaves ``p`` too large in ``s² = Σr²/(N − p)`` — corrupting the
+        standard error of every *other* parameter, not just the fixed
+        one.
     """
 
     method: str = "trf"
@@ -119,6 +139,7 @@ class JCFitConfig:
     gtol: float = 1e-8
     max_nfev: int | None = None
     verbose: int = 0
+    fixed_params: dict[str, float] | None = None
 
 
 @dataclass
@@ -160,6 +181,13 @@ class FitResult:
         not ``n_points``, is the observation count the residual variance
         must be divided by.  See
         :func:`~dynamat.models.calibration.fit.assessment.uncertainty.compute_uncertainty`.
+    fixed_params : dict[str, float]
+        The subset of ``params`` that was held fixed rather than fitted
+        (empty when everything was optimised).  ``params`` carries every
+        parameter either way, so consumers that only want values need
+        not care; :func:`compute_uncertainty` reads this to size the
+        degrees of freedom and to map ``jacobian`` columns, since the
+        Jacobian has one column per *free* parameter, not per parameter.
     """
 
     params: dict[str, float]
@@ -175,6 +203,7 @@ class FitResult:
     n_tests: int
     n_points: int
     n_effective: int = 0
+    fixed_params: dict[str, float] = field(default_factory=dict)
 
 
 def fit_parameters(
@@ -236,9 +265,32 @@ def fit_parameters(
     # the dict-backed ParameterBounds, so a model with a different
     # parameter set needs no change here.
     bounds = dataset.jc_bounds
-    lower = np.array([bounds[name][0] for name in param_names])
-    upper = np.array([bounds[name][1] for name in param_names])
-    x0 = 0.5 * (lower + upper)
+    lower_all = np.array([bounds[name][0] for name in param_names])
+    upper_all = np.array([bounds[name][1] for name in param_names])
+    x0_all = 0.5 * (lower_all + upper_all)
+
+    # Fixed parameters leave the optimised vector entirely (see
+    # JCFitConfig.fixed_params for why pinning the bounds instead would
+    # corrupt every parameter's standard error, not just the fixed one).
+    fixed = _validate_fixed_params(config.fixed_params, param_names, bounds)
+    free_names = [name for name in param_names if name not in fixed]
+    if not free_names:
+        raise ValueError(
+            "fixed_params fixes every parameter of "
+            f"{model.key} ({', '.join(param_names)}) — nothing left to "
+            "fit.  Leave at least one parameter free."
+        )
+    free_idx = [i for i, name in enumerate(param_names) if name not in fixed]
+    lower = lower_all[free_idx]
+    upper = upper_all[free_idx]
+    x0 = x0_all[free_idx]
+    if fixed:
+        logger.info(
+            "%s fit: holding %s fixed; fitting %s",
+            model.key,
+            " ".join(f"{k}={v:g}" for k, v in fixed.items()),
+            " ".join(free_names),
+        )
 
     edot_ref = getattr(dataset, "edot_ref", 1.0)
 
@@ -271,8 +323,12 @@ def fit_parameters(
     # Combined weight: sqrt(w_point) * sqrt(w_test)
     w_combined = np.sqrt(w_point_cat) * np.sqrt(w_test_cat)
 
-    def residual_fn(params):
-        theta = dict(zip(param_names, params))
+    def residual_fn(free_values):
+        # ``free_values`` covers the optimised subset only; the fixed
+        # entries are re-inserted at every evaluation so the forward
+        # model always sees a complete parameter set.
+        theta = dict(fixed)
+        theta.update(zip(free_names, free_values))
         sigma = model.stress_np(theta, eps_cat, edot_cat, Ts_cat, ctx)
         return w_combined * (sigma - stress_cat)
 
@@ -288,7 +344,14 @@ def fit_parameters(
         verbose=config.verbose,
     )
 
-    params_dict = {name: float(result.x[i]) for i, name in enumerate(param_names)}
+    # Re-expand to the full parameter set: fitted values for the free
+    # subset, the pinned value for anything fixed.  Ordered by
+    # ``param_names`` so ``params_array`` stays model-canonical and
+    # downstream consumers need not know a fix was in play.
+    fitted = dict(zip(free_names, (float(v) for v in result.x)))
+    params_dict = {
+        name: fitted.get(name, fixed.get(name, 0.0)) for name in param_names
+    }
 
     logger.info(
         "%s fit %s: %s | cost=%.4f nfev=%d",
@@ -300,7 +363,13 @@ def fit_parameters(
 
     return FitResult(
         params=params_dict,
-        params_array=result.x.copy(),
+        # Full model-canonical vector, NOT scipy's ``result.x`` — that
+        # covers the free subset only once anything is fixed, and
+        # ``params_array`` is documented as one entry per
+        # ``model.param_names``.
+        params_array=np.array(
+            [params_dict[name] for name in param_names], dtype=float,
+        ),
         jacobian=result.jac.copy(),
         residuals=result.fun.copy(),
         cost=float(result.cost),
@@ -312,4 +381,61 @@ def fit_parameters(
         n_tests=len(dataset.tests),
         n_points=len(stress_cat),
         n_effective=int(np.count_nonzero(w_combined)),
+        fixed_params=dict(fixed),
     )
+
+
+def _validate_fixed_params(
+    fixed_params: dict[str, float] | None,
+    param_names: tuple[str, ...],
+    bounds,
+) -> dict[str, float]:
+    """Check a fixed-parameter request against the model and its bounds.
+
+    Mirrors the PINN's validate-at-construction contract: a bad name or
+    an out-of-corridor value raises here, before any optimisation runs,
+    rather than silently producing a fit nobody asked for.
+
+    Parameters
+    ----------
+    fixed_params : dict[str, float] or None
+        Requested pins, keyed by parameter name.  ``None`` / empty
+        yields an empty dict.
+    param_names : tuple[str, ...]
+        The active model's canonical parameter names.
+    bounds : ParameterBounds
+        Dict-backed corridor; ``bounds[name]`` is a ``(lower, upper)``
+        pair.
+
+    Returns
+    -------
+    dict[str, float]
+        Validated pins, ordered by ``param_names``.
+
+    Raises
+    ------
+    ValueError
+        On a name outside ``param_names`` or a value outside that
+        parameter's corridor.
+    """
+    if not fixed_params:
+        return {}
+    unknown = [name for name in fixed_params if name not in param_names]
+    if unknown:
+        raise ValueError(
+            f"fixed_params names {sorted(unknown)} are not parameters of "
+            f"this model; expected any of {list(param_names)}."
+        )
+    out: dict[str, float] = {}
+    for name in param_names:
+        if name not in fixed_params:
+            continue
+        value = float(fixed_params[name])
+        low, high = bounds[name]
+        if not (low <= value <= high):
+            raise ValueError(
+                f"fixed_params[{name!r}] = {value:g} lies outside the "
+                f"bounds corridor [{low:g}, {high:g}]."
+            )
+        out[name] = value
+    return out

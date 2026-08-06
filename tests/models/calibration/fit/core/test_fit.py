@@ -476,3 +476,131 @@ class TestZAFitFCC:
         assert r.params["C1"] + r.params["C5"] == pytest.approx(
             self._TRUTH["C1"] + self._TRUTH["C5"], rel=1e-3
         )
+
+
+# ============================================================================
+# Fixed parameters
+# ============================================================================
+
+class TestFixedParameters:
+    """``JCFitConfig.fixed_params`` pins a parameter instead of fitting it.
+
+    Exists so a fit and a PINN run of the same material can be compared
+    like for like: pinning what the PINN fixed removes the main reason
+    two calibrations disagree.
+
+    The pinned parameter leaves the optimised vector entirely rather
+    than having its bounds collapsed — see
+    :func:`compute_uncertainty` for why bound-pinning would corrupt the
+    standard error of every *other* parameter too.
+    """
+
+    @staticmethod
+    def _dataset(theta_true):
+        return TestRecoveryContract._make_recovery_dataset(theta_true)
+
+    def test_fixed_parameter_comes_back_at_its_pinned_value(self):
+        theta_true = np.array([250.0, 200.0, 0.3, 0.014, 1.1])
+        ds = self._dataset(theta_true)
+
+        result = fit_parameters(ds, JCFitConfig(fixed_params={"m": 1.25}))
+
+        assert result.params["m"] == 1.25
+        assert result.fixed_params == {"m": 1.25}
+
+    def test_free_parameters_still_recover_when_the_pin_is_true(self):
+        """Pinning m at its true value must not disturb the others."""
+        theta_true = np.array([250.0, 200.0, 0.3, 0.014, 1.1])
+        ds = self._dataset(theta_true)
+
+        result = fit_parameters(ds, JCFitConfig(fixed_params={"m": 1.1}))
+
+        np.testing.assert_allclose(
+            result.params_array, theta_true, rtol=5e-3,
+        )
+
+    def test_params_array_stays_full_length_and_canonical(self):
+        """Regression: scipy's result.x covers the FREE subset only.
+
+        ``params_array`` is documented as one entry per
+        ``model.param_names``; returning scipy's vector verbatim would
+        silently shorten it and misalign every positional consumer.
+        """
+        theta_true = np.array([250.0, 200.0, 0.3, 0.014, 1.1])
+        ds = self._dataset(theta_true)
+
+        result = fit_parameters(ds, JCFitConfig(fixed_params={"A": 250.0}))
+
+        assert result.params_array.shape == (len(PARAM_NAMES),)
+        for i, name in enumerate(PARAM_NAMES):
+            assert result.params[name] == pytest.approx(
+                result.params_array[i], rel=1e-12,
+            )
+
+    def test_jacobian_has_one_column_per_free_parameter(self):
+        theta_true = np.array([250.0, 200.0, 0.3, 0.014, 1.1])
+        ds = self._dataset(theta_true)
+
+        result = fit_parameters(
+            ds, JCFitConfig(fixed_params={"m": 1.1, "C": 0.014}),
+        )
+
+        assert result.jacobian.shape[1] == len(PARAM_NAMES) - 2
+
+    def test_multiple_fixed_parameters(self):
+        theta_true = np.array([250.0, 200.0, 0.3, 0.014, 1.1])
+        ds = self._dataset(theta_true)
+
+        result = fit_parameters(
+            ds, JCFitConfig(fixed_params={"A": 249.0, "m": 1.05}),
+        )
+
+        assert result.params["A"] == 249.0
+        assert result.params["m"] == 1.05
+        assert set(result.fixed_params) == {"A", "m"}
+
+    def test_none_and_empty_fit_everything(self):
+        theta_true = np.array([250.0, 200.0, 0.3, 0.014, 1.1])
+        ds = self._dataset(theta_true)
+
+        for value in (None, {}):
+            result = fit_parameters(ds, JCFitConfig(fixed_params=value))
+            assert result.fixed_params == {}
+            assert result.jacobian.shape[1] == len(PARAM_NAMES)
+
+
+class TestFixedParameterValidation:
+    """Bad pins raise before any optimisation runs.
+
+    Mirrors the PINN's validate-at-construction contract, so a typo
+    surfaces immediately instead of yielding a fit nobody asked for.
+    """
+
+    @staticmethod
+    def _dataset():
+        theta_true = np.array([250.0, 200.0, 0.3, 0.014, 1.1])
+        return TestRecoveryContract._make_recovery_dataset(theta_true)
+
+    def test_unknown_parameter_name_raises(self):
+        with pytest.raises(ValueError, match="not parameters of this model"):
+            fit_parameters(
+                self._dataset(), JCFitConfig(fixed_params={"Q": 1.0}),
+            )
+
+    def test_value_outside_the_bounds_corridor_raises(self):
+        # m's corridor in _make_bounds is (0.5, 2.0).
+        with pytest.raises(ValueError, match="outside the bounds corridor"):
+            fit_parameters(
+                self._dataset(), JCFitConfig(fixed_params={"m": 9.0}),
+            )
+
+    def test_value_exactly_on_a_bound_is_accepted(self):
+        result = fit_parameters(
+            self._dataset(), JCFitConfig(fixed_params={"m": 2.0}),
+        )
+        assert result.params["m"] == 2.0
+
+    def test_fixing_every_parameter_raises(self):
+        every = {"A": 250.0, "B": 200.0, "n": 0.3, "C": 0.014, "m": 1.1}
+        with pytest.raises(ValueError, match="nothing left to"):
+            fit_parameters(self._dataset(), JCFitConfig(fixed_params=every))

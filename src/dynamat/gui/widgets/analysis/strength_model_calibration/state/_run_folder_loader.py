@@ -1199,6 +1199,8 @@ _FIT_PROPERTY_TO_FIELD = {
     "hasXTol": "xtol",
     "hasGTol": "gtol",
     "hasMaxFunctionEvaluations": "max_nfev",
+    # Shared with the PINN branch (domain dyn:HyperparameterConfig).
+    "hasFixedParameters": "fixed_params",
 }
 
 
@@ -1233,6 +1235,14 @@ def _reconstruct_jc_fit_config(form_data, json_data):
                 value = _resolve_torch_name_from_uri(value)
             if field_name == "max_nfev" and value is not None:
                 value = int(value)
+            if field_name == "fixed_params" and isinstance(value, str):
+                # "A=575.0;m=1.0" → dict; ""/"none" → None.  Same
+                # serialised form and same parser as the PINN branch, so
+                # a pin round-trips identically on either method.
+                from dynamat.models.calibration.pinn.core.config import (
+                    parse_fixed_params,
+                )
+                value = parse_fixed_params(value)
             setattr(cfg, field_name, value)
         except (TypeError, ValueError):
             logger.debug(

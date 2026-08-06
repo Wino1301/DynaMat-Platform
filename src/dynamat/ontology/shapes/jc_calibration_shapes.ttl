@@ -952,6 +952,14 @@ dyn:SimplifiedFitHyperparameterConfigShape a sh:NodeShape ;
     ] ;
 
     sh:property [
+        sh:path dyn:hasFixedParameters ;
+        sh:datatype xsd:string ;
+        sh:maxCount 1 ;
+        sh:name "Fixed Parameters" ;
+        sh:description "Semicolon-separated name=value pairs of constitutive parameters pinned instead of fitted (e.g. 'A=575;m=1.0'); empty/absent = every parameter free.  Shares dyn:hasFixedParameters with the PINN shape — the property's domain is the dyn:HyperparameterConfig superclass, so SHACL enforces it per-class here and on PINNHyperparameterConfigShape." ;
+    ] ;
+
+    sh:property [
         sh:path dyn:hasFTol ;
         sh:datatype xsd:double ;
         sh:maxCount 1 ;

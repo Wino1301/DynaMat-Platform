@@ -106,9 +106,12 @@ class UncertaintyResult:
         ``s² = Σ r² / (N − p)``.
     identifiability_flags : dict[str, str]
         Per-parameter flag, each one of ``"identified"`` /
-        ``"poorly_identified"`` / ``"unidentifiable"`` (see module Notes for
-        thresholds).  Generalises the old ``m``-only flag to every model
-        parameter (JC: A/B/n/C/m; ZA: C1…).
+        ``"poorly_identified"`` / ``"unidentifiable"`` / ``"fixed"``
+        (see module Notes for thresholds).  Generalises the old
+        ``m``-only flag to every model parameter (JC: A/B/n/C/m; ZA:
+        C1…).  ``"fixed"`` means the parameter was pinned rather than
+        estimated, so identifiability does not apply — it matches the
+        PINN's vocabulary for the same situation.
     identifiability_flag_m : str
         Back-compat alias for ``identifiability_flags["m"]`` (absent →
         ``"unidentifiable"``).
@@ -135,9 +138,12 @@ def compute_uncertainty(result: "FitResult") -> UncertaintyResult:
     Parameters
     ----------
     result : FitResult
-        Must carry ``.jacobian`` (shape ``(N, p)``), ``.residuals``
+        Must carry ``.jacobian`` (shape ``(N, p_free)``), ``.residuals``
         (shape ``(N,)``), ``.n_points`` (``N``), and ``.params``
         (for the identifiability flag's relative-SE comparison).
+        ``.fixed_params`` names the subset that was pinned rather than
+        fitted; it is read defensively (absent → nothing fixed) so a
+        :class:`FitResult` built by older code still works.
 
     Returns
     -------
@@ -152,6 +158,17 @@ def compute_uncertainty(result: "FitResult") -> UncertaintyResult:
     even when the Jacobian is rank-deficient (e.g. one parameter at
     a bound).  Downstream consumers should still treat a warning here
     as a calibration smell.
+
+    **Fixed parameters.**  Anything in ``result.fixed_params`` was never
+    optimised: it has no Jacobian column, consumes no degree of freedom,
+    and gets ``SE = 0`` with flag ``"fixed"``.  ``p`` in ``s² = Σr²/(N −
+    p)`` counts the free subset only — which is why fixing a parameter
+    must remove it from the optimised vector rather than pin its bounds.
+    A pinned-by-bounds parameter would keep its (near-zero) column,
+    making ``JᵀJ`` singular *and* leaving ``p`` overcounted, so every
+    other parameter's SE would come out wrong too.  The returned
+    matrices are padded back to the full parameter set, so callers can
+    keep indexing them positionally against the model's parameter order.
     """
     J = result.jacobian
     r = result.residuals
@@ -159,7 +176,15 @@ def compute_uncertainty(result: "FitResult") -> UncertaintyResult:
     # model's param_names (JC A/B/n/C/m; ZA C1…); fall back to JC names for a
     # malformed/empty result.
     param_names = list(result.params.keys()) or list(PARAM_NAMES)
-    p = len(param_names)
+
+    # Fixed parameters were never optimised: the Jacobian has no column
+    # for them, they consume no degree of freedom, and their standard
+    # error is exactly 0.  Everything below is computed over the FREE
+    # subset and expanded back to the full parameter set at the end, so
+    # the returned matrices stay indexable by ``param_names``.
+    fixed = dict(getattr(result, "fixed_params", None) or {})
+    free_names = [name for name in param_names if name not in fixed]
+    p = len(free_names)
 
     # Observation count for the residual variance is the number of points
     # that actually entered the objective, NOT the array length.  w_point
@@ -180,9 +205,9 @@ def compute_uncertainty(result: "FitResult") -> UncertaintyResult:
         logger.warning("J^T J is singular — using pseudo-inverse")
         Cov = s2 * np.linalg.pinv(JtJ)
 
-    # Standard errors
+    # Standard errors (free subset; fixed entries filled in below)
     se_vals = np.sqrt(np.maximum(np.diag(Cov), 0.0))
-    standard_errors = {name: float(se_vals[i]) for i, name in enumerate(param_names)}
+    standard_errors = {name: float(se_vals[i]) for i, name in enumerate(free_names)}
 
     # Correlation matrix
     diag_se = np.sqrt(np.maximum(np.diag(Cov), 1e-20))
@@ -190,13 +215,31 @@ def compute_uncertainty(result: "FitResult") -> UncertaintyResult:
     R = D_inv @ Cov @ D_inv
     np.fill_diagonal(R, 1.0)
 
+    if fixed:
+        # Expand both matrices back to the full parameter set so
+        # consumers can index them by ``param_names`` regardless of what
+        # was pinned.  A fixed parameter has zero variance and zero
+        # covariance with everything; its correlation row is 0 off the
+        # diagonal and 1 on it (a constant is perfectly correlated with
+        # itself and with nothing else).
+        Cov, R = _expand_fixed(Cov, R, param_names, free_names)
+        standard_errors.update({name: 0.0 for name in fixed})
+        standard_errors = {name: standard_errors[name] for name in param_names}
+        p = len(param_names)
+
     # Per-parameter identifiability flags (generalises the old m-only flag):
     # "unidentifiable" when collinear with another parameter (|corr| > 0.95),
     # "poorly_identified" when the relative SE exceeds 0.5, else "identified".
     identifiability_flags: dict[str, str] = {}
     for idx, name in enumerate(param_names):
+        if name in fixed:
+            # Not estimated, so not identifiable-or-not: it was chosen.
+            # Matches the PINN's flag vocabulary for a pinned parameter.
+            identifiability_flags[name] = "fixed"
+            continue
         max_corr = max(
-            (abs(float(R[idx, j])) for j in range(p) if j != idx),
+            (abs(float(R[idx, j])) for j in range(p)
+             if j != idx and param_names[j] not in fixed),
             default=0.0,
         )
         value = result.params.get(name, 0.0)
@@ -221,3 +264,49 @@ def compute_uncertainty(result: "FitResult") -> UncertaintyResult:
         identifiability_flags=identifiability_flags,
         identifiability_flag_m=flag_m,
     )
+
+
+def _expand_fixed(
+    Cov: np.ndarray,
+    R: np.ndarray,
+    param_names: list[str],
+    free_names: list[str],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Re-insert zero rows/columns for fixed parameters.
+
+    ``Cov`` and ``R`` come out of the estimator sized for the free
+    subset.  Consumers (the training-card JSON, the Parameter
+    Correlation tab, the TTL writer) index them positionally against the
+    model's full ``param_names``, so they have to be padded back before
+    they leave :func:`compute_uncertainty`.
+
+    A fixed parameter is a constant: zero variance, zero covariance with
+    every other parameter, and a correlation of 1 with itself and 0 with
+    everything else.
+
+    Parameters
+    ----------
+    Cov, R : numpy.ndarray
+        Covariance and correlation over the free subset, both
+        ``(p_free, p_free)``.
+    param_names : list[str]
+        Full model-canonical parameter order.
+    free_names : list[str]
+        The optimised subset, in ``param_names`` order.
+
+    Returns
+    -------
+    tuple[numpy.ndarray, numpy.ndarray]
+        ``(Cov_full, R_full)``, both ``(p_all, p_all)``.
+    """
+    n = len(param_names)
+    pos = {name: i for i, name in enumerate(param_names)}
+    idx = [pos[name] for name in free_names]
+
+    Cov_full = np.zeros((n, n), dtype=float)
+    R_full = np.zeros((n, n), dtype=float)
+    grid = np.ix_(idx, idx)
+    Cov_full[grid] = Cov
+    R_full[grid] = R
+    np.fill_diagonal(R_full, 1.0)
+    return Cov_full, R_full

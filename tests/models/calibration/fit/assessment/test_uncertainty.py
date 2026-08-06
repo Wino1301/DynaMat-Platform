@@ -340,3 +340,125 @@ class TestVarianceClamp:
         for name, se in r.standard_errors.items():
             assert np.isfinite(se), f"SE({name}) is not finite"
             assert se >= 0.0
+
+
+# ============================================================================
+# Fixed parameters
+# ============================================================================
+
+def _make_fixed_fit_result(jacobian, residuals, n_points, fixed,
+                           params=None, n_effective=0):
+    """A FitResult stand-in carrying a fixed-parameter subset.
+
+    The Jacobian must have one column per *free* parameter — that is
+    what ``scipy.optimize.least_squares`` returns once the fixed entries
+    are dropped from the optimised vector.
+    """
+    result = _make_fit_result(
+        jacobian, residuals, n_points, params=params, n_effective=n_effective,
+    )
+    result.fixed_params = dict(fixed)
+    return result
+
+
+class TestFixedParameters:
+    """A pinned parameter is not estimated, so it has no uncertainty.
+
+    ``compute_uncertainty`` sizes everything by the FREE subset and pads
+    the matrices back out, so callers keep indexing them positionally
+    against the model's full parameter order.
+    """
+
+    def test_fixed_parameter_has_zero_standard_error(self):
+        # 4 free columns: A, B, n, C — m is pinned.
+        jac = np.eye(5)[:, :4]
+        r = compute_uncertainty(
+            _make_fixed_fit_result(jac, np.zeros(5), 5, {"m": 1.0}),
+        )
+        assert r.standard_errors["m"] == 0.0
+
+    def test_fixed_parameter_is_flagged_fixed(self):
+        jac = np.eye(5)[:, :4]
+        r = compute_uncertainty(
+            _make_fixed_fit_result(jac, np.zeros(5), 5, {"m": 1.0}),
+        )
+        assert r.identifiability_flags["m"] == "fixed"
+        assert r.identifiability_flag_m == "fixed"
+
+    def test_standard_errors_cover_every_parameter_in_order(self):
+        jac = np.eye(5)[:, :4]
+        r = compute_uncertainty(
+            _make_fixed_fit_result(jac, np.zeros(5), 5, {"m": 1.0}),
+        )
+        assert list(r.standard_errors.keys()) == list(PARAM_NAMES)
+
+    def test_matrices_stay_full_size_despite_a_narrow_jacobian(self):
+        """Consumers index these positionally against param_names."""
+        jac = np.eye(5)[:, :4]
+        r = compute_uncertainty(
+            _make_fixed_fit_result(jac, np.zeros(5), 5, {"m": 1.0}),
+        )
+        assert r.covariance_matrix.shape == (5, 5)
+        assert r.correlation_matrix.shape == (5, 5)
+
+    def test_fixed_row_and_column_are_zero_with_unit_correlation(self):
+        jac = np.eye(5)[:, :4]
+        r = compute_uncertainty(
+            _make_fixed_fit_result(jac, np.zeros(5), 5, {"m": 1.0}),
+        )
+        m_idx = list(PARAM_NAMES).index("m")
+        assert np.allclose(r.covariance_matrix[m_idx, :], 0.0)
+        assert np.allclose(r.covariance_matrix[:, m_idx], 0.0)
+        # A constant correlates perfectly with itself, not at all with
+        # anything else.
+        assert r.correlation_matrix[m_idx, m_idx] == pytest.approx(1.0)
+        off = [j for j in range(5) if j != m_idx]
+        assert np.allclose(r.correlation_matrix[m_idx, off], 0.0)
+
+    def test_degrees_of_freedom_count_free_parameters_only(self):
+        """s2 = sum(r^2) / (N - p_free), not (N - p_all).
+
+        This is the reason a fix must drop the parameter from the
+        optimised vector rather than pin its bounds: an overcounted p
+        inflates s2 and therefore every OTHER parameter's SE.
+        """
+        n = 100
+        jac = np.zeros((n, 4))
+        jac[:, 0] = 1.0
+        jac[:, 1] = np.linspace(0.0, 1.0, n)
+        jac[:, 2] = np.linspace(1.0, 2.0, n)
+        jac[:, 3] = np.linspace(-1.0, 1.0, n)
+        residuals = np.full(n, 0.5)
+
+        r = compute_uncertainty(
+            _make_fixed_fit_result(jac, residuals, n, {"m": 1.0}),
+        )
+
+        expected = float(np.sum(residuals ** 2) / (n - 4))
+        assert r.residual_variance == pytest.approx(expected)
+        # The all-free denominator would have been n - 5.
+        assert r.residual_variance != pytest.approx(
+            float(np.sum(residuals ** 2) / (n - 5))
+        )
+
+    def test_two_fixed_parameters(self):
+        jac = np.eye(5)[:, :3]
+        r = compute_uncertainty(
+            _make_fixed_fit_result(jac, np.zeros(5), 5, {"C": 0.02, "m": 1.0}),
+        )
+        assert r.standard_errors["C"] == 0.0
+        assert r.standard_errors["m"] == 0.0
+        assert r.identifiability_flags["C"] == "fixed"
+        assert r.identifiability_flags["m"] == "fixed"
+        assert r.covariance_matrix.shape == (5, 5)
+
+    def test_absent_fixed_params_attribute_is_treated_as_none_fixed(self):
+        """Pre-existing FitResult objects predate the attribute."""
+        jac = np.eye(5)
+        result = _make_fit_result(jac, np.zeros(5), 5)
+        assert not hasattr(result, "fixed_params")
+
+        r = compute_uncertainty(result)
+
+        assert r.covariance_matrix.shape == (5, 5)
+        assert "fixed" not in set(r.identifiability_flags.values())

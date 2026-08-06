@@ -288,7 +288,7 @@ dyn:hasConstitutiveGradientClip rdf:type owl:DatatypeProperty, owl:FunctionalPro
     rdfs:comment "Maximum gradient norm for the constitutive delta parameters."@en .
 
 dyn:hasFixedParameters rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:domain dyn:HyperparameterConfig ;
     rdfs:range xsd:string ;
     gui:hasFieldName "fixed_params" ;
     rdfs:label "Fixed Parameters"@en ;
@@ -296,7 +296,7 @@ dyn:hasFixedParameters rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "ConstitutiveOptimizer" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 6 ;
-    rdfs:comment "Constitutive parameters held fixed at an exact value for the whole run.  Entry: name=value pairs separated by ';' or ',' — e.g. 'm=1.0' or 'A=575; m=1.0' (whitespace allowed).  Names must belong to the active model (JC: A B n C m; ZA: C1..C6 m) and values must lie inside the bounds card's corridor — violations raise at trainer construction, before any epochs run.  Leave empty (or type 'none') for a fully trainable head.  Fixed parameters are excluded from gradient updates, the bound penalty, and the Hessian SE computation (SE 0, identifiability flag 'fixed'); Fork/Continue inherit the setting."@en .
+    rdfs:comment "Constitutive parameters held fixed at an exact value for the whole run.  Entry: name=value pairs separated by ';' or ',' — e.g. 'm=1.0' or 'A=575; m=1.0' (whitespace allowed).  Names must belong to the active model (JC: A B n C m; ZA: C1..C6 m) and values must lie inside the bounds card's corridor — violations raise before any optimisation runs.  Leave empty (or type 'none') for a fully free parameter set.  Fixed parameters get SE 0 and identifiability flag 'fixed'; Fork/Continue inherit the setting.  Domain is dyn:HyperparameterConfig, the shared superclass, so BOTH calibration methods carry it: the PINN excludes a fixed parameter from gradient updates, the bound penalty and the Hessian SE; the SimplifiedFit drops it from the least-squares vector entirely (pinning its bounds instead would leave a near-zero Jacobian column, making JtJ singular AND overcounting p in s2 = sum(r^2)/(N-p), which corrupts every other parameter's standard error too).  Widened from the PINN-only domain so a fit and a PINN run of the same material can pin the same parameter and be compared like for like."@en .
 
 #################################################################
 #    PINNHyperparameterConfig — Loss Weights (groupOrder 5)
