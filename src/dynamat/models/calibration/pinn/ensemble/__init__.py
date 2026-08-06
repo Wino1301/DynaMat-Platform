@@ -96,6 +96,8 @@ Public API
 - :class:`Mode1Curve`
 - :class:`Mode2Curve`
 - :func:`aggregate_params`
+- :func:`aggregate_ensemble`
+- :func:`assess_consensus`
 - :data:`DEFAULT_ENSEMBLE_STAGE`
 - :class:`SeedSnapshot`
 - :class:`EnsembleSnapshotBundle`
@@ -104,7 +106,7 @@ Public API
 - :func:`rederive_ensemble_snapshot`
 """
 
-from ._aggregation import aggregate_params
+from ._aggregation import aggregate_ensemble, aggregate_params, assess_consensus
 from .predictor import (
     EnsemblePrediction,
     EnsemblePredictor,
@@ -136,6 +138,8 @@ __all__ = [
     "Mode1Curve",
     "Mode2Curve",
     "aggregate_params",
+    "aggregate_ensemble",
+    "assess_consensus",
     "DEFAULT_ENSEMBLE_STAGE",
     "SeedSnapshot",
     "EnsembleSnapshotBundle",

@@ -83,13 +83,7 @@ from ..assessment.snapshot import (
     available_snapshot_stages,
     rederive_snapshot,
 )
-from ._aggregation import (
-    adequacy_concordance,
-    aggregate_params,
-    param_spread,
-    seed_rho_r_median,
-    surface_uncertainty_grid,
-)
+from ._aggregation import aggregate_ensemble
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from dynamat.models.constitutive import ConstitutiveModel, ModelContext
@@ -219,17 +213,32 @@ class EnsembleSnapshotBundle:
     seeds : list[SeedSnapshot]
         Per-seed results, in the order ``seed_dirs`` was given.
     consensus_params, param_iqr : dict[str, float]
-        Per-parameter median / IQR across the snapshot heads.
+        Per-parameter median / IQR across the **aggregated** snapshot
+        heads (never-latched fallback seeds excluded — see
+        :func:`.._aggregation.select_aggregation_indices`).
     consensus_se : dict[str, float]
-        Hessian standard errors of the *median seed's* snapshot — the
-        same median-seed convention a fresh run uses.
+        Hessian standard errors of the *median seed's* snapshot —
+        JSON back-compat only; the ensemble card's
+        ``standardUncertainty`` is :attr:`param_iqr` (same policy as
+        a fresh run).
     param_spread, surface_uncertainty, adequacy_concordance : float
-        The three ensemble DQV metrics, recomputed from the snapshot
-        networks and assessments.
+        The three ensemble DQV metrics, recomputed from the
+        aggregated snapshot networks and assessments.
     median_seed_index : int
-        0-based index into :attr:`seeds`.
+        0-based index into :attr:`seeds` (the FULL list).
     surface_grid_data : list[dict[str, float]]
         Per-point rows for ``ensemble_summary/surface_uncertainty.csv``.
+    aggregated_seed_indices, excluded_seed_indices : list[int]
+        Which seeds the consensus statistics describe / which
+        fallback seeds were excluded (indices into :attr:`seeds`).
+    consensus_assessment : dict
+        :func:`.._aggregation.assess_consensus` output for the
+        consensus vector (constitutive vs data; no NN).
+    consensus_flags : dict[str, str]
+        Per-parameter majority identifiability flags over aggregated
+        seeds.
+    consensus_flag_m : str
+        Majority ``identifiability_flag_m`` over aggregated seeds.
     """
 
     requested_stage: str
@@ -242,6 +251,11 @@ class EnsembleSnapshotBundle:
     adequacy_concordance: float
     median_seed_index: int
     surface_grid_data: list[dict[str, float]] = field(default_factory=list)
+    aggregated_seed_indices: list[int] = field(default_factory=list)
+    excluded_seed_indices: list[int] = field(default_factory=list)
+    consensus_assessment: dict[str, Any] = field(default_factory=dict)
+    consensus_flags: dict[str, str] = field(default_factory=dict)
+    consensus_flag_m: str = "unknown"
 
     @property
     def stages(self) -> list[str]:
@@ -391,7 +405,9 @@ def rederive_ensemble_snapshot(
             tstar_ref=tstar_ref, write_surfaces=write_surfaces,
         ))
 
-    bundle = aggregate_snapshot_consensus(seeds, dataset, stage, device=device)
+    bundle = aggregate_snapshot_consensus(
+        seeds, dataset, stage, device=device, model=model, ctx=ctx,
+    )
     logger.info(
         "Re-derived ensemble snapshot %r over %d seeds: %s",
         stage, len(seeds), bundle.stage_summary(),
@@ -404,40 +420,60 @@ def aggregate_snapshot_consensus(
     dataset: "CalibrationDataset",
     requested_stage: str,
     device: str = "cpu",
+    model: "ConstitutiveModel | None" = None,
+    ctx: "ModelContext | None" = None,
 ) -> EnsembleSnapshotBundle:
-    """Recompute the consensus + three DQV metrics from re-derived seeds.
+    """Recompute the consensus + DQV metrics from re-derived seeds.
 
     Split out from :func:`rederive_ensemble_snapshot` so the runner can
     aggregate the snapshots it derived inline without re-reading any
-    checkpoint.  Uses the same :mod:`._aggregation` primitives a fresh
-    run uses.
+    checkpoint.  Delegates to :func:`.._aggregation.aggregate_ensemble`
+    — the same single audit point a fresh run uses, so a rebuilt
+    consensus (stage filtering, IQR uncertainty, majority flags,
+    consensus re-assessment included) matches a freshly-trained one
+    exactly.  ``model`` / ``ctx`` mirror
+    :func:`rederive_ensemble_snapshot`'s parameters; ZA callers must
+    thread a ctx carrying ``T_melt`` or the consensus re-assessment
+    raises inside the ZA backend.
     """
-    per_seed_params = [s.jc_params for s in seeds]
-    consensus_params, param_iqr, median_index = aggregate_params(per_seed_params)
-    spread = param_spread(per_seed_params)
-
-    assessments = [s.bundle.assessment for s in seeds]
-    concordance = adequacy_concordance(assessments)
-
-    networks = [s.bundle.network for s in seeds]
-    surface_unc, grid_data = surface_uncertainty_grid(
-        networks, dataset, device=device,
+    uncertainties = [s.bundle.uncertainty or {} for s in seeds]
+    agg = aggregate_ensemble(
+        per_seed_params=[s.jc_params for s in seeds],
+        per_seed_assessments=[s.bundle.assessment for s in seeds],
+        per_seed_networks=[s.bundle.network for s in seeds],
+        per_seed_flag_dicts=[
+            u.get("identifiability_flags", {}) for u in uncertainties
+        ],
+        per_seed_flag_m=[
+            u.get("identifiability_flag_m") for u in uncertainties
+        ],
+        per_seed_stages=[s.stage for s in seeds],
+        requested_stage=requested_stage,
+        dataset=dataset,
+        device=device,
+        model=model or getattr(dataset, "model", None),
+        ctx=ctx,
     )
 
-    median_uncertainty = seeds[median_index].bundle.uncertainty or {}
+    median_uncertainty = uncertainties[agg["median_seed_index"]]
     consensus_se = dict(median_uncertainty.get("standard_errors") or {})
 
     return EnsembleSnapshotBundle(
         requested_stage=requested_stage,
         seeds=seeds,
-        consensus_params=consensus_params,
+        consensus_params=agg["consensus_params"],
         consensus_se=consensus_se,
-        param_iqr=param_iqr,
-        param_spread=spread,
-        surface_uncertainty=surface_unc,
-        adequacy_concordance=concordance,
-        median_seed_index=median_index,
-        surface_grid_data=grid_data,
+        param_iqr=agg["param_iqr"],
+        param_spread=agg["param_spread"],
+        surface_uncertainty=agg["surface_uncertainty"],
+        adequacy_concordance=agg["adequacy_concordance"],
+        median_seed_index=agg["median_seed_index"],
+        surface_grid_data=agg["surface_grid_data"],
+        aggregated_seed_indices=agg["aggregated_indices"],
+        excluded_seed_indices=agg["excluded_indices"],
+        consensus_assessment=agg["consensus_assessment"],
+        consensus_flags=agg["consensus_flags"],
+        consensus_flag_m=agg["consensus_flag_m"],
     )
 
 
@@ -582,22 +618,3 @@ def rewrite_seed_cards(
             )
 
     return written
-
-
-def seed_concordance_rows(
-    bundle: EnsembleSnapshotBundle,
-    seeds: list[int],
-) -> list[tuple[int, float, bool]]:
-    """Rows for ``ensemble_summary/adequacy_concordance.csv``.
-
-    Positionally pairs ``seeds`` with ``bundle.seeds``; a short
-    ``seeds`` list pads with ``0`` so the CSV still writes.
-    """
-    from ._aggregation import ADEQUACY_RHO_R_THRESHOLD
-
-    rows: list[tuple[int, float, bool]] = []
-    for index, snapshot in enumerate(bundle.seeds):
-        seed = seeds[index] if index < len(seeds) else 0
-        rho = seed_rho_r_median(snapshot.bundle.assessment)
-        rows.append((seed, rho, rho < ADEQUACY_RHO_R_THRESHOLD))
-    return rows

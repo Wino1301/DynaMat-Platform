@@ -12,13 +12,21 @@ artifacts produced after an N-seed ensemble run completes:
   parameter card, calibration config + analysis files (mirrors the
   per-seed activity layout).
 - :class:`dyn:EnsembleParameterCard` — the consensus parameters
-  output.  Each JC parameter QV BNode carries both
-  ``qudt:standardUncertainty`` (Hessian SE from the median seed) and
-  ``dyn:hasEnsembleIQR`` (across-seed inter-quartile range).
-  ``prov:hadMember`` links each per-seed parameter card.  Three DQV
-  metrics are emitted:
-  ``dyn:ParamSpreadMetric`` / ``dyn:SurfaceUncertaintyMetric`` /
-  ``dyn:AdequacyConcordanceMetric``.
+  output.  Each JC parameter QV BNode carries
+  ``qudt:standardUncertainty`` AND ``dyn:hasEnsembleIQR``, both set
+  to the across-seed inter-quartile range (policy 2026-08-05: the
+  median seed's Hessian SE understates the seed-to-seed spread by
+  orders of magnitude, so the card quotes the honest epistemic
+  spread; the seed-local SEs stay on each per-seed card).
+  ``prov:hadMember`` links each per-seed parameter card.  The DQV
+  block carries the three ensemble metrics
+  (``dyn:ParamSpreadMetric`` / ``dyn:SurfaceUncertaintyMetric`` /
+  ``dyn:AdequacyConcordanceMetric``) plus the consensus vector's own
+  constitutive-vs-data fit metrics from
+  :func:`~dynamat.models.calibration.pinn.ensemble._aggregation.assess_consensus`
+  (``dyn:RMSEMetric`` etc. — same six the SimplifiedFit card emits,
+  and the same semantics: a parameter vector against experimental
+  data, not an NN surface).
 
 Inherits from :class:`CalibrationTTLWriter` to reuse :meth:`_uri`,
 :meth:`_jc_param_qv`, :meth:`_write_calibration_config`,
@@ -210,9 +218,10 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
 
         Each JC parameter QV BNode carries the parent-class
         :meth:`_jc_param_qv` triples (numericValue / unit /
-        quantityKind / standardUncertainty from the median seed)
-        AND the ensemble-specific ``dyn:hasEnsembleIQR`` literal
-        appended after construction.
+        quantityKind / standardUncertainty — the runner passes the
+        across-seed IQR as ``standard_errors``, see the module
+        docstring's uncertainty policy) AND the ensemble-specific
+        ``dyn:hasEnsembleIQR`` literal appended after construction.
 
         Parameters
         ----------
@@ -227,9 +236,11 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
             - ``activity_uri`` : str — back-link to ensemble activity.
             - ``is_active`` : bool.
             - ``seed_card_uris`` : list[str] — per-seed parameter card URIs.
-            - ``jc_params`` : ``dict[str, float]`` — consensus median.
-            - ``standard_errors`` : ``dict[str, float]`` — Hessian SE
-              from the median seed.
+            - ``jc_params`` : ``dict[str, float]`` — consensus median
+              (over the stage-matched aggregated seeds).
+            - ``standard_errors`` : ``dict[str, float]`` — the
+              across-seed IQR (NOT a Hessian SE; see module
+              docstring).
             - ``edot_ref`` : float, optional — JC reference strain
               rate (/s); emitted as ``dyn:hasReferenceStrainRate``.
             - ``ensemble_iqr`` : ``dict[str, float]`` — across-seed IQR.

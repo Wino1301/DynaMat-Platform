@@ -6,13 +6,17 @@ Multi-seed training orchestration + prediction aggregation for the PINN — prod
 
 `models.calibration.pinn.ensemble` is the top of the PINN training pipeline.  Where `core/` trains one seed end-to-end, `assessment/` evaluates one trained model, and `forward/` predicts from one trained model, **`ensemble/` coordinates N of them and aggregates the results**.  Four modules:
 
-1. **`_aggregation.py`** — the four pure-function consensus primitives, shared by the runner, the predictor and the snapshot rebuild so consensus math has a single audit point:
+1. **`_aggregation.py`** — the pure-function consensus primitives, shared by the runner, the predictor and the snapshot rebuild so consensus math has a single audit point:
    - `aggregate_params(per_seed) -> (median, iqr, median_seed_index)`.  Median seed = `argmin_i Σ_p |p_i − median_p| / iqr_safe_p` (IQR-weighted L1 distance from the per-param median).
    - `param_spread(per_seed) -> float` — max coefficient of variation.
-   - `adequacy_concordance(assessments) -> float` and its per-seed helper `seed_rho_r_median(assessment)`.
+   - `adequacy_concordance(assessments) -> float` — gates on each seed's median per-test `adequacy_ratio` (`RMSE_r / RMSE`, threshold 1.0); `seed_rho_r_median(assessment)` survives as an ungated CSV diagnostic (rho_r is structurally ~1 at SHPB sampling density, so the pre-2026-08-05 `rho_r < 0.3` gate could never fire).
    - `surface_uncertainty_grid(networks, dataset) -> (median_iqr, grid_rows)`.
+   - `select_aggregation_indices(stages, requested_stage)` — the stage-filtered subset rule (exclude never-latched fallback seeds; aggregate everyone when fewer than 3 latched).
+   - `majority_flags(flag_dicts)` — per-parameter majority identifiability vote, pessimistic tie-break.
+   - `assess_consensus(params, dataset, model, ctx)` — fit metrics of the exact consensus vector, evaluated through `model.stress_np` against the experimental data (no NN; same six metrics and semantics as the SimplifiedFit card).
+   - `aggregate_ensemble(...)` — the one-call composition of all of the above; both `EnsembleRunner._aggregate` and `snapshot.aggregate_snapshot_consensus` delegate to it, so a rebuilt consensus and a freshly-trained one cannot drift.
 
-   Torch is imported lazily inside the one primitive that needs it, so the median / spread / concordance math stays torch-free.
+   Torch is imported lazily inside the primitives that need it, so the median / spread / concordance math stays torch-free.
 
 2. **`snapshot.py`** — stage re-derivation.  Every seed's derived artefacts come from **one checkpoint stage**, `EnsembleConfig.snapshot_stage`, defaulting to `best_clean` rather than `final` (`DEFAULT_ENSEMBLE_STAGE`): across the SS316 campaign the final-epoch head drifts off the starved-delta / NLLS consensus while the phase-3 clean latch stays on it, so a median over `best_clean` heads is the more consistent aggregate.
 
@@ -27,12 +31,14 @@ Multi-seed training orchestration + prediction aggregation for the PINN — prod
    3. Patch the `TrainingResult`'s `network` / `parameter_layer` / `jc_params` / `sigmoid_values` with the snapshot's, so every downstream consumer — consensus aggregation, the CSV writers, the wizard's per-seed diagnostic plots — describes one network.  `converged` / `convergence_epoch` are left alone: those are facts about the training run, not about the exported network.
    4. Write per-seed `calibration_activity.ttl` + `parameter_card.ttl` + `training_card.json`, with the seed's *effective* stage as `dyn:hasExportSnapshot`.
 
-   After all seeds complete, `_aggregate()` computes (over the snapshot heads):
-   - **Consensus parameters** = per-param median across seeds (via `aggregate_params`).
-   - **Consensus SE** = the median seed's Hessian SE (rather than averaging SE across seeds — averaging biases the estimate toward the more-identifiable seeds).
-   - **Param spread** = max coefficient of variation across the 5 JC parameters → `dyn:ParamSpreadMetric`.
-   - **Surface uncertainty** = median IQR of `σ̂` across seeds on a 50×20 `(ε, ε̇)` grid at `T*=0` → `dyn:SurfaceUncertaintyMetric`.
-   - **Adequacy concordance** = fraction of seeds whose median per-test `|ρ_r|` falls below `ADEQUACY_RHO_R_THRESHOLD` (default 0.3) → `dyn:AdequacyConcordanceMetric`.
+   After all seeds complete, `_aggregate()` delegates to `aggregate_ensemble` (over the snapshot heads of the **stage-matched seed subset** — never-latched fallback seeds are excluded from the statistics but keep their per-seed artefacts and `s1..sN` CSV columns):
+   - **Consensus parameters** = per-param median across aggregated seeds (via `aggregate_params`).
+   - **Card uncertainty** = the across-seed IQR (`qudt:standardUncertainty` AND `dyn:hasEnsembleIQR`).  The median seed's Hessian SE survives only in `training_card.json` (`consensus_se`) for diagnostics — the SS316 campaign measured it understating the seed-to-seed spread by 50-100×, so it must not be quoted as the ensemble's uncertainty.
+   - **Consensus assessment** = `assess_consensus` fit metrics of the exact consensus vector → the card's `dyn:RMSEMetric` etc. + `ensemble_summary/consensus_assessment.csv`.  The component-wise median mixes parameters from different seeds, so its fit is measured, not assumed.
+   - **Identifiability flags** = per-parameter majority vote across aggregated seeds.
+   - **Param spread** = max coefficient of variation across the model's parameters → `dyn:ParamSpreadMetric`.
+   - **Surface uncertainty** = median IQR of `σ̂` across aggregated seeds on a 50×20 `(ε, ε̇)` grid at `T*=0` → `dyn:SurfaceUncertaintyMetric`.
+   - **Adequacy concordance** = fraction of aggregated seeds whose median per-test `adequacy_ratio` falls below `ADEQUACY_RATIO_THRESHOLD` (1.0) → `dyn:AdequacyConcordanceMetric`.
 
    Two modes:
    - **Ensemble** (default) — same `TrainingConfig` per seed, varying the random seed only.  Quantifies optimiser / init epistemic uncertainty.
@@ -76,8 +82,10 @@ Upstream the runner reads:
 | `Mode2Curve` | dataclass | Single-rate forward curve (Mode 2; `rate: int`) |
 | `aggregate_params(per_seed)` | function | Shared aggregation primitive: median + IQR + median-seed-index |
 | `param_spread(per_seed)` | function | Max coefficient of variation → `dyn:ParamSpreadMetric` |
-| `adequacy_concordance(assessments)` | function | Fraction of adequate seeds → `dyn:AdequacyConcordanceMetric` |
+| `adequacy_concordance(assessments)` | function | Fraction of adequate seeds (adequacy_ratio < 1.0) → `dyn:AdequacyConcordanceMetric` |
 | `surface_uncertainty_grid(networks, dataset)` | function | Cross-seed σ̂ IQR grid → `dyn:SurfaceUncertaintyMetric` + CSV rows |
+| `aggregate_ensemble(...)` | function | One-call consensus composition (subset filter + median/IQR + flags + re-assessment) |
+| `assess_consensus(params, dataset, ...)` | function | Fit metrics of the consensus vector (constitutive vs data, no NN) |
 | `DEFAULT_ENSEMBLE_STAGE` | constant | `"best_clean"` — the stage an ensemble derives from unless told otherwise |
 | `resolve_seed_stage(seed_dir, stage)` | function | Requested stage, or `"final"` when this seed never latched it |
 | `available_ensemble_stages(seed_dirs)` | function | Stages at least one seed can serve, canonical order |
@@ -155,7 +163,7 @@ GUI integration uses `stop_event` + `on_seed_start`; see `gui.widgets.analysis.s
 ## Notes / Gotchas
 
 - **Shared aggregation primitive.**  `aggregate_params(per_seed) -> (median, iqr, median_seed_index)` in `_aggregation.py` is the single audit point for median / IQR / median-seed math.  Consumed by both `EnsembleRunner._aggregate` (consensus parameter card) and `EnsemblePredictor._extract_jc_params` (consensus predictions).  The median-seed selection minimises an IQR-weighted L1 distance from the per-param median, so different parameter scales (A in MPa, n dimensionless, C ~ 0.01) contribute commensurably.
-- **Consensus SE = median-seed SE, not averaged.**  `EnsembleResult.consensus_se` is the Hessian SE of the median seed only, not an across-seed average.  Averaging biases toward the more-identifiable seeds; reporting the median seed's SE preserves a single coherent (parameter, SE) pair on the ensemble card.  IQR across seeds is reported separately via `dyn:hasEnsembleIQR`.
+- **Card uncertainty = across-seed IQR; `consensus_se` is diagnostics-only.**  Since 2026-08-05 the ensemble card's `qudt:standardUncertainty` carries the per-parameter IQR (also on `dyn:hasEnsembleIQR`), because the SS316 campaign measured the median seed's Hessian SE understating the seed-to-seed spread by 50-100× (C: SE ±2.3e-4 vs range 0.018–0.049).  `EnsembleResult.consensus_se` still holds the median seed's SE for `training_card.json` / notebook diagnostics — do not quote it as the ensemble's uncertainty.
 - **`OntologyManager` is required at runtime for TTL writing.**  `EnsembleRunner(..., ontology_manager=None)` constructs OK but every TTL-writing path inside `_run_single_seed` will raise `ValueError` when `CalibrationTTLWriter(self.om)` validates its `ontology_manager` arg.  Fail-soft pattern in `_run_sequential` catches and rolls into `failed_seeds`; the runner then raises `RuntimeError` from `run()` when fewer than 3 seeds succeeded.
 - **`sigmoid_corridor` threaded through to per-seed Hessian.**  The trainer's `cfg.sigmoid_corridor` is passed into `HessianUncertainty.compute(..., sigmoid_corridor=cfg.sigmoid_corridor)` so the `prior_dominated` identifiability flag agrees with the convergence-healthy check.  (Item 5 of the C2 audit.)
 - **`elastic_modulus` threaded through to per-seed surfaces.**  `SurfaceGenerator(..., elastic_modulus=getattr(dataset, "elastic_modulus", None))` ensures per-seed σ surfaces are capped consistently with the per-seed model assessor.  Without this, ensemble surface CSVs would be uncapped while single-seed GUI runs were capped.  (Item 4 of the C2 audit.)
@@ -163,7 +171,7 @@ GUI integration uses `stop_event` + `on_seed_start`; see `gui.widgets.analysis.s
 - **`_aggregate` returns `(EnsembleResult, surface_grid_data)` — no hidden state.**  Previous versions stashed the per-point grid data on `self._surface_grid_data` as a side effect; this leaked an implicit coupling between `_aggregate` and `_write_surface_uncertainty_csv`.  The tuple-return makes the data flow explicit; the writer accepts the grid as an explicit arg.
 - **`SeedResult.{training_result, assessment, uncertainty}`** carry `TrainingResult`, `AssessmentResult`, `UncertaintyResult` types via `TYPE_CHECKING` imports — consumers get static knowledge of the dict shapes without forcing eager imports.
 - **`Mode2Curve.rate: int`** matches the `int` keys of `EnsemblePrediction.mode2`.  Previous `float` mismatch is closed.
-- **`ADEQUACY_RHO_R_THRESHOLD = 0.3` is the conventional cutoff** used in the calibration audit notes for "JC functional form is adequate".  Module-level constant rather than inline magic number so a future tune-up lands in one place.
+- **The adequacy gate is `adequacy_ratio < 1.0`, not rho_r.**  `ADEQUACY_RHO_R_THRESHOLD = 0.3` survives only as an ungated diagnostic label: at 25k points/test the lag-1 autocorrelation of residuals between two smooth curves is ~1 by construction, so the rho_r gate flagged literally every seed of every SS316 run inadequate.  `ADEQUACY_RATIO_THRESHOLD = 1.0` gates on `RMSE_r / RMSE` (sampling-density-independent, observed range 0.09–0.28) — "the constitutive form loses less accuracy against the NN than the NN loses against the data".
 - **Ensembles derive from `best_clean`, not `final`.**  `EnsembleConfig.snapshot_stage` defaults to the phase-3 clean latch.  A median over final-epoch heads was the historical behaviour and is what the SS316 campaign showed drifting off the starved-delta / NLLS consensus; the clean latch stays on it.  Pass `snapshot_stage="final"` to restore the old behaviour explicitly.
 - **Per-seed stage fallback is deliberate, and recorded.**  A seed with no `checkpoint_best_clean.pt` uses `final`.  Dropping it risks the 3-seed minimum after N full trainings; failing the run wastes them.  The fallback surfaces in `SeedResult.snapshot_stage`, in that seed's own `dyn:hasExportSnapshot`, in the `snapshot` column of `ensemble_summary/adequacy_concordance.csv`, in the ensemble JSON's `snapshot_stages` / `mixed_snapshot`, and in an Export-page confirm dialog.  `EnsembleResult.snapshot_stage` is what was *asked for*; `EnsembleResult.snapshot_stages()` is what each seed *served*.
 - **`run_name` switches the writers to prefixed filenames.**  A fresh run writes bare `calibration_activity.ttl` etc. into its temp tree and the GUI finalize step adds the `<run_name>_` prefix at copy time.  A retrofit writes into an already-finalized folder, where `_prefix_top_level_files` skips a rename whose target exists — leaving a stale prefixed card beside a fresh bare one (the single-seed failure mode fixed in `4b2a4007`).  `EnsembleRunner(..., run_name=...)` routes every top-level write through `_artefact_path` instead.

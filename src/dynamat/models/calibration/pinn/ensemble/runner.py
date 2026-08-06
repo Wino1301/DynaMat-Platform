@@ -46,11 +46,28 @@ Ensemble-level outputs after all seeds complete:
 - ``ensemble_summary/param_spread.csv``
 - ``ensemble_summary/surface_uncertainty.csv``
 - ``ensemble_summary/adequacy_concordance.csv``
+- ``ensemble_summary/consensus_assessment.csv`` (per-test fit of the
+  exact consensus vector — constitutive model vs data, no NN)
 - ``calibration_activity.ttl`` (ensemble activity, root)
 - ``parameter_card.ttl`` (ensemble parameter card, root — symmetric
   with the single-seed layout so the same loader path
   ``<dir>/parameter_card.ttl`` works for both flavours)
 - ``training_card.json`` (ensemble JSON summary)
+
+Consensus policy (2026-08-05): every consensus statistic is computed
+over the **stage-matched seed subset** — a seed whose requested
+snapshot never latched (fell back to ``final``) is excluded from the
+median/IQR/spread/concordance/surface grid, because its final-epoch
+head is documented to drift off the starved-delta consensus (it stays
+fully represented in its per-seed artefacts and the ``s1..sN`` CSV
+columns).  The ensemble card's ``qudt:standardUncertainty`` carries
+the across-seed IQR, not the median seed's Hessian SE (the SS316
+campaign measured the SE understating the seed-to-seed spread by
+50-100×); identifiability flags are the majority vote across
+aggregated seeds; and the card's fit-quality DQV metrics describe the
+consensus vector itself via
+:func:`._aggregation.assess_consensus` — the component-wise median is
+not a jointly-fitted point, so its fit is measured, not assumed.
 
 Cancellation / progress: :class:`EnsembleRunner` accepts a
 ``stop_event: threading.Event`` and an
@@ -116,12 +133,11 @@ from dynamat.ontology.core.namespace_manager import NamespaceManager
 
 from ..core.config import TrainingConfig
 from ._aggregation import (
-    ADEQUACY_RHO_R_THRESHOLD,
-    adequacy_concordance,
-    aggregate_params,
-    param_spread,
+    ADEQUACY_RATIO_THRESHOLD,
+    ADEQUACY_RHO_R_THRESHOLD,  # noqa: F401  (re-exported for back-compat)
+    aggregate_ensemble,
+    seed_adequacy_ratio_median,
     seed_rho_r_median,
-    surface_uncertainty_grid,
 )
 from .snapshot import DEFAULT_ENSEMBLE_STAGE, rederive_seed_snapshot
 
@@ -460,29 +476,38 @@ class EnsembleResult:
         logged via the ``failed_seeds`` channel inside
         :meth:`EnsembleRunner._run_sequential`).
     consensus_params : dict[str, float]
-        Per-parameter median across seeds, keys ``A`` / ``B`` /
-        ``n`` / ``C`` / ``m``.  Produced by
-        :func:`_aggregation.aggregate_params`.
+        Per-parameter median across the **aggregated** seeds (see
+        ``aggregated_seed_indices``), keyed by the model's parameter
+        names.  Produced by :func:`_aggregation.aggregate_ensemble`.
     consensus_se : dict[str, float]
-        Hessian SE for each JC parameter from the **median seed
-        only** (not averaged across seeds — see README).
+        Hessian SE for each parameter from the **median seed only**.
+        Retained for the JSON payload / notebook back-compat; the
+        ensemble *card* reports the across-seed IQR as its
+        ``qudt:standardUncertainty`` instead, because the seed-local
+        SE understates the seed-to-seed spread by orders of
+        magnitude (SS316 campaign: 50-100×).
     param_iqr : dict[str, float]
-        Per-parameter inter-quartile range across seeds.
+        Per-parameter inter-quartile range across aggregated seeds.
+        The ensemble card's ``qudt:standardUncertainty`` AND its
+        ``dyn:hasEnsembleIQR``.
     param_spread : float
-        Maximum coefficient of variation across the 5 JC
-        parameters (``dyn:ParamSpreadMetric``).
+        Maximum coefficient of variation across the model's
+        parameters (``dyn:ParamSpreadMetric``), aggregated seeds.
     surface_uncertainty : float
-        Median IQR of ``σ̂`` across seeds over a 50×20 ``(ε, ε̇)``
-        grid at ``T*=0``, in MPa
+        Median IQR of ``σ̂`` across aggregated seeds over a 50×20
+        ``(ε, ε̇)`` grid at ``T*=0``, in MPa
         (``dyn:SurfaceUncertaintyMetric``).
     adequacy_concordance : float
-        Fraction of seeds whose median per-test ``|ρ_r|`` falls
-        below :data:`ADEQUACY_RHO_R_THRESHOLD`
+        Fraction of aggregated seeds whose median per-test
+        ``adequacy_ratio`` falls below
+        :data:`_aggregation.ADEQUACY_RATIO_THRESHOLD`
         (``dyn:AdequacyConcordanceMetric``).
     median_seed_index : int
-        0-based index of the seed in ``seed_results`` whose JC
-        parameter vector has the smallest IQR-weighted L1 distance
-        from the per-param median.  Source of ``consensus_se``.
+        0-based index into ``seed_results`` (the FULL list, not the
+        aggregated subset) of the seed whose parameter vector has the
+        smallest IQR-weighted L1 distance from the per-param median.
+        Source of ``consensus_se`` and the GUI's single-network
+        fallback.
     output_dir : Path
         Root output directory for the ensemble run.
     activity_id : str
@@ -495,10 +520,29 @@ class EnsembleResult:
         Stage the ensemble *asked* every seed for
         (:attr:`EnsembleConfig.snapshot_stage`).  Recorded as
         ``dyn:hasExportSnapshot`` on the ensemble activity.
+    aggregated_seed_indices : list[int]
+        Indices into ``seed_results`` of the seeds the consensus
+        statistics were computed over — the stage-matched subset, or
+        every seed when fewer than 3 latched (see
+        :func:`_aggregation.select_aggregation_indices`).
+    excluded_seed_indices : list[int]
+        Indices of never-latched fallback seeds excluded from the
+        consensus statistics.  Their per-seed artefacts are intact.
+    consensus_assessment : dict
+        :func:`_aggregation.assess_consensus` output for
+        ``consensus_params`` — fit metrics of the exact vector the
+        card reports, evaluated through the constitutive model
+        against the experimental data (no NN).  Empty dict when the
+        assessment could not run.
+    consensus_flags : dict[str, str]
+        Per-parameter majority identifiability flag over the
+        aggregated seeds (``_aggregation.majority_flags``).
+    consensus_flag_m : str
+        Majority ``identifiability_flag_m`` over aggregated seeds.
     """
 
     seed_results: list[SeedResult]
-    consensus_params: dict[str, float]     # median {A, B, n, C, m}
+    consensus_params: dict[str, float]     # per-param median (aggregated subset)
     consensus_se: dict[str, float]         # Hessian SE from median seed
     param_iqr: dict[str, float]            # IQR per param
     param_spread: float                     # max CV (ParamSpreadMetric)
@@ -509,6 +553,11 @@ class EnsembleResult:
     activity_id: str
     card_id: str
     snapshot_stage: str = "final"
+    aggregated_seed_indices: list[int] = field(default_factory=list)
+    excluded_seed_indices: list[int] = field(default_factory=list)
+    consensus_assessment: dict[str, Any] = field(default_factory=dict)
+    consensus_flags: dict[str, str] = field(default_factory=dict)
+    consensus_flag_m: str = "unknown"
 
     def snapshot_stages(self) -> list[str]:
         """Stage each seed actually used, positionally.
@@ -966,32 +1015,49 @@ class EnsembleRunner:
             on ``self`` so the aggregation pipeline stays free of
             hidden state.
         """
-        # Per-parameter median + IQR + median-seed selection.  The
+        # One shared aggregation pass (also used by the snapshot
+        # rebuild — identical inputs must yield identical cards).  The
         # per-seed dicts are the *snapshot* heads: _run_single_seed
         # patched ``training_result.jc_params`` with them, so the
         # consensus is a median over ``snapshot_stage`` networks.
-        per_seed = [sr.training_result.jc_params for sr in seed_results]
-        consensus_params, param_iqr, median_seed_index = aggregate_params(per_seed)
+        # Never-latched fallback seeds are excluded from the
+        # statistics (their artefacts stay); the consensus vector is
+        # re-assessed through the constitutive model so the card's
+        # fit metrics describe the exact vector it reports.
+        agg = aggregate_ensemble(
+            per_seed_params=[sr.training_result.jc_params for sr in seed_results],
+            per_seed_assessments=[sr.assessment for sr in seed_results],
+            per_seed_networks=[sr.training_result.network for sr in seed_results],
+            per_seed_flag_dicts=[
+                sr.uncertainty.get("identifiability_flags", {})
+                for sr in seed_results
+            ],
+            per_seed_flag_m=[
+                sr.uncertainty.get("identifiability_flag_m")
+                for sr in seed_results
+            ],
+            per_seed_stages=[sr.snapshot_stage for sr in seed_results],
+            requested_stage=self.config.snapshot_stage,
+            dataset=self.dataset,
+            device=self.device,
+            model=getattr(self.dataset, "model", None),
+            ctx=self._model_context(),
+        )
+        median_seed_index = agg["median_seed_index"]
+        surface_grid_data = agg["surface_grid_data"]
 
-        # Param spread = max coefficient of variation across the model's params
-        spread = param_spread(per_seed)
+        if agg["excluded_indices"]:
+            logger.warning(
+                "Consensus statistics computed over %d/%d seeds; "
+                "excluded fallback seed(s) %s (stage != %r).",
+                len(agg["aggregated_indices"]), len(seed_results),
+                [seed_results[i].seed for i in agg["excluded_indices"]],
+                self.config.snapshot_stage,
+            )
 
-        # Consensus SE from median seed
+        # Consensus SE from median seed — JSON/back-compat only; the
+        # ensemble card's standardUncertainty is the across-seed IQR.
         consensus_se = seed_results[median_seed_index].uncertainty["standard_errors"]
-
-        # Surface uncertainty — grid data flows back through the
-        # return value rather than via ``self._surface_grid_data``
-        # (the previous hidden-state coupling between _aggregate and
-        # _write_surface_uncertainty_csv).
-        surface_uncertainty, surface_grid_data = surface_uncertainty_grid(
-            [sr.training_result.network for sr in seed_results],
-            self.dataset, device=self.device,
-        )
-
-        # Adequacy concordance
-        concordance = adequacy_concordance(
-            [sr.assessment for sr in seed_results]
-        )
 
         # Placeholder URIs — rewritten to ``<run_name>_CalibActivity``
         # / ``<run_name>_CalibCard`` at finalize time, where
@@ -1005,17 +1071,22 @@ class EnsembleRunner:
         return (
             EnsembleResult(
                 seed_results=seed_results,
-                consensus_params=consensus_params,
+                consensus_params=agg["consensus_params"],
                 consensus_se=consensus_se,
-                param_iqr=param_iqr,
-                param_spread=spread,
-                surface_uncertainty=surface_uncertainty,
-                adequacy_concordance=concordance,
+                param_iqr=agg["param_iqr"],
+                param_spread=agg["param_spread"],
+                surface_uncertainty=agg["surface_uncertainty"],
+                adequacy_concordance=agg["adequacy_concordance"],
                 median_seed_index=median_seed_index,
                 output_dir=self.output_dir,
                 activity_id=activity_id,
                 card_id=card_id,
                 snapshot_stage=self.config.snapshot_stage,
+                aggregated_seed_indices=agg["aggregated_indices"],
+                excluded_seed_indices=agg["excluded_indices"],
+                consensus_assessment=agg["consensus_assessment"],
+                consensus_flags=agg["consensus_flags"],
+                consensus_flag_m=agg["consensus_flag_m"],
             ),
             surface_grid_data,
         )
@@ -1036,6 +1107,7 @@ class EnsembleRunner:
         self._write_param_spread_csv(result, summary_dir)
         self._write_surface_uncertainty_csv(surface_grid_data, summary_dir)
         self._write_adequacy_concordance_csv(result, summary_dir)
+        self._write_consensus_assessment_csv(result, summary_dir)
         self._write_ensemble_ttl(result, summary_dir)
         self._write_ensemble_json(result)
 
@@ -1043,8 +1115,19 @@ class EnsembleRunner:
     def _write_param_spread_csv(
         result: EnsembleResult, summary_dir: Path,
     ) -> None:
-        """``param_spread.csv``: param, median, iqr, cv, s1..sN."""
+        """``param_spread.csv``: param, median, iqr, cv, s1..sN.
+
+        ``median`` / ``iqr`` / ``cv`` describe the **aggregated**
+        seed subset (matching the card and
+        ``dyn:ParamSpreadMetric``); the ``s1..sN`` columns still list
+        every seed's value — excluded fallback seeds stay visible,
+        they just don't move the statistics.
+        """
         path = summary_dir / "param_spread.csv"
+        agg_idx = (
+            result.aggregated_seed_indices
+            or list(range(len(result.seed_results)))
+        )
 
         header = ["param", "median", "iqr", "cv"]
         for i, sr in enumerate(result.seed_results):
@@ -1059,12 +1142,19 @@ class EnsembleRunner:
                     result.consensus_params[p],
                     result.param_iqr[p],
                 ]
-                # CV
-                vals = [sr.training_result.jc_params[p] for sr in result.seed_results]
-                mean = np.mean(vals)
-                cv = np.std(vals) / abs(mean) if abs(mean) > 1e-10 else 0.0
+                # CV over the aggregated subset (consistent with
+                # result.param_spread); per-seed columns over all.
+                agg_vals = [
+                    result.seed_results[i].training_result.jc_params[p]
+                    for i in agg_idx
+                ]
+                mean = np.mean(agg_vals)
+                cv = np.std(agg_vals) / abs(mean) if abs(mean) > 1e-10 else 0.0
                 row.append(cv)
-                row.extend(vals)
+                row.extend(
+                    sr.training_result.jc_params[p]
+                    for sr in result.seed_results
+                )
                 writer.writerow(row)
 
     @staticmethod
@@ -1084,26 +1174,61 @@ class EnsembleRunner:
     def _write_adequacy_concordance_csv(
         result: EnsembleResult, summary_dir: Path,
     ) -> None:
-        """``adequacy_concordance.csv``: seed, rho_r_median, snapshot, adequate.
+        """``adequacy_concordance.csv``: per-seed adequacy + diagnostics.
 
-        The per-seed ``rho_r_median`` comes from the same
-        :func:`._aggregation.seed_rho_r_median` the scalar
+        Columns: ``seed, adequacy_ratio_median, rho_r_median,
+        snapshot, aggregated, adequate``.  ``adequate`` gates on
+        ``adequacy_ratio_median`` via the same
+        :func:`._aggregation.seed_adequacy_ratio_median` the scalar
         ``dyn:AdequacyConcordanceMetric`` counts against, so the CSV
-        and the metric can never disagree.  ``snapshot`` records the
-        stage that seed's assessment describes — an ensemble whose
-        latch missed on one seed shows it here rather than implying
-        uniformity.
+        and the metric can never disagree; ``rho_r_median`` stays as
+        an ungated diagnostic (structurally ~1 at SHPB sampling
+        density — see :data:`._aggregation.ADEQUACY_RHO_R_THRESHOLD`).
+        ``aggregated`` records whether the seed contributed to the
+        consensus statistics (never-latched fallback seeds do not).
         """
         path = summary_dir / "adequacy_concordance.csv"
+        aggregated = set(
+            result.aggregated_seed_indices
+            or range(len(result.seed_results))
+        )
         with open(path, "w", newline="") as f:
             writer = csv.writer(f)
-            writer.writerow(["seed", "rho_r_median", "snapshot", "adequate"])
-            for sr in result.seed_results:
-                median_rho_r = seed_rho_r_median(sr.assessment)
+            writer.writerow([
+                "seed", "adequacy_ratio_median", "rho_r_median",
+                "snapshot", "aggregated", "adequate",
+            ])
+            for idx, sr in enumerate(result.seed_results):
+                ratio = seed_adequacy_ratio_median(sr.assessment)
                 writer.writerow([
-                    sr.seed, median_rho_r, sr.snapshot_stage,
-                    median_rho_r < ADEQUACY_RHO_R_THRESHOLD,
+                    sr.seed, ratio, seed_rho_r_median(sr.assessment),
+                    sr.snapshot_stage, idx in aggregated,
+                    ratio < ADEQUACY_RATIO_THRESHOLD,
                 ])
+
+    @staticmethod
+    def _write_consensus_assessment_csv(
+        result: EnsembleResult, summary_dir: Path,
+    ) -> None:
+        """``consensus_assessment.csv``: per-test fit of the consensus vector.
+
+        One row per test: the constitutive model evaluated at the
+        card's exact parameter vector against the experimental data
+        (:func:`._aggregation.assess_consensus`).  Column layout
+        mirrors the SimplifiedFit ``per_test_metrics.csv`` — both
+        describe a parameter vector, not an NN surface.  Skipped when
+        the result carries no consensus assessment (old runs loaded
+        from disk).
+        """
+        per_test = (result.consensus_assessment or {}).get("per_test") or []
+        if not per_test:
+            return
+        path = summary_dir / "consensus_assessment.csv"
+        fieldnames = list(per_test[0].keys())
+        with open(path, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(per_test)
 
     def _write_ensemble_ttl(self, result: EnsembleResult, summary_dir: Path) -> None:
         """Write ensemble activity + ensemble parameter card TTL."""
@@ -1142,7 +1267,11 @@ class EnsembleRunner:
                  "label": "Surface uncertainty CSV", "path": "ensemble_summary/surface_uncertainty.csv"},
                 {"uri": f"{result.activity_id}_adequacy",
                  "label": "Adequacy concordance CSV", "path": "ensemble_summary/adequacy_concordance.csv"},
-            ],
+            ] + ([
+                {"uri": f"{result.activity_id}_consensus_assess",
+                 "label": "Consensus assessment CSV",
+                 "path": "ensemble_summary/consensus_assessment.csv"},
+            ] if (result.consensus_assessment or {}).get("per_test") else []),
             "timestamp": timestamp,
         }
         if self.parent_activity_uri:
@@ -1152,9 +1281,19 @@ class EnsembleRunner:
             activity_payload, self._artefact_path("calibration_activity.ttl"),
         )
 
-        # Ensemble parameter card
-        median_sr = result.seed_results[result.median_seed_index]
-
+        # Ensemble parameter card.  Uncertainty policy (2026-08-05):
+        # ``qudt:standardUncertainty`` carries the across-seed IQR —
+        # the honest epistemic spread — NOT the median seed's Hessian
+        # SE, which the SS316 campaign measured understating the
+        # seed-to-seed spread by 50-100×.  The seed-local SEs remain
+        # on each per-seed card.  Flags are the majority vote over
+        # aggregated seeds; the DQV block carries the three ensemble
+        # metrics plus the consensus vector's own constitutive-vs-data
+        # fit metrics (assess_consensus), so the card's quality claims
+        # describe the exact parameter vector it reports.
+        consensus_dqv = (result.consensus_assessment or {}).get(
+            "dqv_metrics", [],
+        )
         card_payload: dict[str, Any] = {
             "card_id": result.card_id,
             "ensemble_size": len(result.seed_results),
@@ -1166,15 +1305,15 @@ class EnsembleRunner:
             # EnsembleParameterCard RDF class itself is model-agnostic).
             "model": getattr(self.dataset, "model", None),
             "jc_params": result.consensus_params,
-            "standard_errors": result.consensus_se,
+            "standard_errors": result.param_iqr,
             "edot_ref": self.dataset.edot_ref,
             "ensemble_iqr": result.param_iqr,
             "dqv_metrics": [
                 {"metric_uri": uri, "value": getattr(result, field)}
                 for field, uri in ENSEMBLE_DQV_METRIC_URIS.items()
-            ],
-            "identifiability_flags": median_sr.uncertainty.get("identifiability_flags", {}),
-            "identifiability_flag_m": median_sr.uncertainty.get("identifiability_flag_m", "unknown"),
+            ] + list(consensus_dqv),
+            "identifiability_flags": result.consensus_flags,
+            "identifiability_flag_m": result.consensus_flag_m,
             "applicability": self._build_applicability(),
         }
         if self.parent_card_uri:
@@ -1225,6 +1364,9 @@ class EnsembleRunner:
                 if hasattr(self.dataset, "manifest_records") else []
             ),
             "consensus_params": result.consensus_params,
+            # Median seed's Hessian SEs — back-compat / diagnostics
+            # only.  The card's standardUncertainty is param_iqr (the
+            # honest across-seed spread); quote IQRs, not these.
             "consensus_se": result.consensus_se,
             "edot_ref": self.dataset.edot_ref,
             "param_iqr": result.param_iqr,
@@ -1232,6 +1374,21 @@ class EnsembleRunner:
             "surface_uncertainty": result.surface_uncertainty,
             "adequacy_concordance": result.adequacy_concordance,
             "median_seed_index": result.median_seed_index,
+            # Which seeds the consensus statistics describe (indices
+            # into per_seed).  Excluded = never-latched fallback seeds.
+            "aggregated_seed_indices": result.aggregated_seed_indices,
+            "excluded_seed_indices": result.excluded_seed_indices,
+            "n_seeds_aggregated": len(
+                result.aggregated_seed_indices or result.seed_results
+            ),
+            # Fit metrics of the exact consensus vector (constitutive
+            # model vs data; no NN) — summary only, per-test rows live
+            # in ensemble_summary/consensus_assessment.csv.
+            "consensus_assessment": (
+                (result.consensus_assessment or {}).get("summary", {})
+            ),
+            "consensus_flags": result.consensus_flags,
+            "consensus_flag_m": result.consensus_flag_m,
             # Stage the consensus describes, plus the per-seed truth.
             # ``export_snapshot`` matches the ensemble activity's
             # dyn:hasExportSnapshot (effective, not requested);
