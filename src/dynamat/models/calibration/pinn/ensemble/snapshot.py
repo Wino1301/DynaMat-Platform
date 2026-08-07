@@ -35,9 +35,12 @@ can say so instead of implying uniformity.
 
 Ontology Terms
 --------------
-- ``dyn:hasExportSnapshot`` — the requested stage; written onto the
-  ensemble + per-seed calibration activities by the callers, not by
-  this module.
+- ``dyn:hasExportSnapshot`` — the stage the artefacts beside it
+  describe.  The callers write it onto the ensemble activity (the
+  *effective* stage, see :meth:`EnsembleSnapshotBundle.effective_stage`);
+  :func:`set_seed_export_snapshot` keeps each seed activity's copy
+  (that seed's *own* stage) in step with the cards
+  :func:`rewrite_seed_cards` rewrites.
 - ``dyn:hasSurfaceTstarRef`` — the constant homologous temperature
   the regenerated surface CSVs are sliced at, threaded through as
   ``tstar_ref``.
@@ -66,6 +69,7 @@ Public API
 - :class:`EnsembleSnapshotBundle`
 - :func:`rederive_seed_snapshot`
 - :func:`rederive_ensemble_snapshot`
+- :func:`set_seed_export_snapshot`
 - :func:`rewrite_seed_cards`
 """
 
@@ -106,6 +110,11 @@ DEFAULT_ENSEMBLE_STAGE: str = "best_clean"
 #: Stage every trainer writes unconditionally at the last epoch — the
 #: per-seed fallback when the requested stage never latched.
 FALLBACK_STAGE: str = "final"
+
+#: Namespace the seed activity's ``dyn:hasExportSnapshot`` lives in.
+#: Spelled out rather than imported from the GUI's ``constants`` — this
+#: module sits below the GUI layer.
+_DYN_NS: str = "https://dynamat.utep.edu/ontology#"
 
 
 def resolve_seed_stage(seed_dir: Path | str, stage: str) -> str:
@@ -477,6 +486,77 @@ def aggregate_snapshot_consensus(
     )
 
 
+def set_seed_export_snapshot(ttl_path: Path, stage: str) -> bool:
+    """Point one seed activity's ``dyn:hasExportSnapshot`` at ``stage``.
+
+    The seed activity is written once, during training, with the
+    stage :func:`resolve_seed_stage` picked for that seed.  A later
+    rebuild at a different stage rewrites the seed's parameter card
+    and training-card JSON but leaves the activity behind, so the
+    card and the predicate naming the checkpoint it describes drift
+    apart — the split ``_compare_snapshot_params`` in
+    :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.state._artefact_preflight`
+    blocks the export on.  This is the missing half of
+    :func:`rewrite_seed_cards`.
+
+    Surgical rather than a full re-write: the activity carries the
+    run's whole provenance record, none of which a re-derivation
+    changes.  Parsed and re-serialised with rdflib, mirroring
+    ``_set_is_active_in_ttl`` in that package's ``calibration_writer``.
+
+    Parameters
+    ----------
+    ttl_path : pathlib.Path
+        One seed's ``[<run_name>_]calibration_activity.ttl``.
+    stage : str
+        Stage the seed's cards now describe —
+        :attr:`SeedSnapshot.stage`, not the requested stage: a seed
+        that fell back to ``final`` must say so.
+
+    Returns
+    -------
+    bool
+        ``True`` when the file was rewritten; ``False`` when it
+        already named ``stage`` (nothing to do) or carries no
+        ``dyn:hasCalibrationConfig`` node to hang the predicate on.
+    """
+    from rdflib import Graph, Literal, URIRef
+    from rdflib.namespace import XSD
+
+    predicate = URIRef(f"{_DYN_NS}hasExportSnapshot")
+
+    graph = Graph()
+    graph.parse(str(ttl_path), format="turtle")
+
+    existing = list(graph.triples((None, predicate, None)))
+    if existing and all(str(obj) == stage for _s, _p, obj in existing):
+        return False
+
+    literal = Literal(stage, datatype=XSD.string)
+    if existing:
+        for subject, _p, obj in existing:
+            graph.remove((subject, predicate, obj))
+            graph.add((subject, predicate, literal))
+    else:
+        # Pre-selector runs (< 2026-08-05) have no such triple; hang
+        # one on the CalibrationConfig BNode, where the writers put
+        # it, so a retrofitted run reads like a freshly-written one.
+        config_nodes = list(graph.objects(
+            None, URIRef(f"{_DYN_NS}hasCalibrationConfig"),
+        ))
+        if not config_nodes:
+            logger.warning(
+                "%s has no dyn:hasCalibrationConfig node — cannot record "
+                "dyn:hasExportSnapshot %r on it.", ttl_path.name, stage,
+            )
+            return False
+        for node in config_nodes:
+            graph.add((node, predicate, literal))
+
+    graph.serialize(destination=str(ttl_path), format="turtle")
+    return True
+
+
 def rewrite_seed_cards(
     bundle: EnsembleSnapshotBundle,
     seed_meta: list[dict[str, Any]],
@@ -486,7 +566,7 @@ def rewrite_seed_cards(
     dqv_metrics_fn: Any,
     model: "ConstitutiveModel | None" = None,
 ) -> list[Path]:
-    """Rewrite each seed's parameter card TTL + training card JSON in place.
+    """Rewrite each seed's cards — and the stage tag naming them — in place.
 
     The retrofit half of the feature: a *fresh* ensemble writes its
     per-seed cards from the snapshot in the first place, but a
@@ -494,6 +574,16 @@ def rewrite_seed_cards(
     behind is exactly the 058/059 split at ensemble scale — the
     ensemble card would name ``best_clean`` while its members
     describe the final epoch.
+
+    Three files per seed: ``parameter_card.ttl``,
+    ``training_card.json``, and the ``dyn:hasExportSnapshot`` on
+    ``calibration_activity.ttl``
+    (:func:`set_seed_export_snapshot`).  The third was missing until
+    2026-08-06 and produced the mirror-image split *inside* one seed:
+    a rebuild at ``final`` rewrote the cards but left the training-time
+    ``"best_clean"`` on the activity, so the export pre-flight compared
+    final-epoch card values against the ``best_clean`` checkpoint and
+    blocked every ensemble whose seeds did not all latch.
 
     Parameters
     ----------
@@ -526,10 +616,11 @@ def rewrite_seed_cards(
 
     Notes
     -----
-    Both writes are best-effort per seed: a seed whose card cannot be
-    located is logged and skipped rather than aborting the rebuild,
-    because a partially-retrofitted family is still an improvement
-    over none and the export pre-flight will catch what is left.
+    All three writes are best-effort per seed: a seed whose card
+    cannot be located is logged and skipped rather than aborting the
+    rebuild, because a partially-retrofitted family is still an
+    improvement over none and the export pre-flight will catch what is
+    left.
     """
     import json
 
@@ -583,6 +674,26 @@ def rewrite_seed_cards(
                     "Failed to rewrite %s from the %r snapshot; the seed's "
                     "card still describes its previous derivation.",
                     card_path, snapshot.stage, exc_info=True,
+                )
+
+        # The activity's dyn:hasExportSnapshot names the checkpoint the
+        # cards above describe.  Written once at training time with
+        # this seed's own resolved stage, it goes stale the moment a
+        # rebuild moves the cards to another stage — the drift the
+        # export pre-flight reports as a head-parameter mismatch.
+        activity_path = resolve_run_file(
+            snapshot.seed_dir, "calibration_activity.ttl",
+        )
+        if activity_path is not None:
+            try:
+                if set_seed_export_snapshot(activity_path, snapshot.stage):
+                    written.append(activity_path)
+            except Exception:
+                logger.warning(
+                    "Failed to retag %s to the %r snapshot; its cards and "
+                    "its dyn:hasExportSnapshot now disagree and the export "
+                    "pre-flight will block.",
+                    activity_path, snapshot.stage, exc_info=True,
                 )
 
         json_path = resolve_run_file(snapshot.seed_dir, "training_card.json")
