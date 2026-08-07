@@ -106,6 +106,7 @@ from dynamat.gui.widgets import plotting as plotting_pkg
 from dynamat.gui.widgets.analysis.strength_model_calibration.pages import (
     residual_overlay_page as page_mod,
 )
+from dynamat.gui.widgets.analysis.strength_model_calibration.constants import DYN_NS
 from dynamat.gui.widgets.analysis.strength_model_calibration.pages._metric_table import (
     tag_row_index,
 )
@@ -903,3 +904,152 @@ class TestOnPageReady:
         page._table.setCurrentCell = _spy  # type: ignore[assignment]
         page._on_page_ready()
         assert select_calls == []
+
+
+# ============================================================================
+# Snapshot group — which network the residuals describe
+# ============================================================================
+
+class TestSnapshotGroup:
+    """The stage control, and that it is the *global* action.
+
+    A run is many networks and this page used to give no hint which one
+    its residuals came from.  The group names the stage and offers the
+    same rebuild the Export page does — deliberately not a page-local
+    preview, because a rebuild replaces ``state.assessment`` /
+    ``state.uncertainty`` wholesale and every diagnostic page follows.
+    A second notion of "current stage" living here could disagree with
+    what the Export page reports, which is the confusion the control
+    exists to end.
+    """
+
+    def _with_stages(self, page, tmp_path, stages=("final", "best_clean")):
+        # ``_setup_ui`` only runs on initializePage, so build the group
+        # directly — it is self-contained and needs no plot backend.
+        page._build_snapshot_group()
+        for stage in stages:
+            (tmp_path / f"checkpoint_{stage}.pt").write_bytes(b"")
+        page.state.output_dir = str(tmp_path)
+
+    def test_hidden_without_stage_checkpoints(self, page, tmp_path):
+        """A run with no checkpoints has no stage to offer.
+
+        ``isHidden`` rather than ``isVisible``: the latter is the
+        composite "actually painted" state, False for any unshown
+        widget, which would pass vacuously.  Same distinction the OOD
+        page's snapshot combo relies on.
+        """
+        page._build_snapshot_group()
+        page.state.output_dir = str(tmp_path)
+        page._populate_snapshot_group()
+        assert page._snapshot_group.isHidden()
+
+    def test_lists_available_stages(self, page, tmp_path):
+        self._with_stages(page, tmp_path)
+        page._populate_snapshot_group()
+        assert not page._snapshot_group.isHidden()
+        listed = {
+            page._stage_combo.itemData(i)
+            for i in range(page._stage_combo.count())
+        }
+        assert listed == {"final", "best_clean"}
+
+    def test_defaults_to_final_without_a_recorded_stage(self, page, tmp_path):
+        """No dyn:hasExportSnapshot means the run is as-trained."""
+        self._with_stages(page, tmp_path)
+        page._populate_snapshot_group()
+        assert page._stage_combo.currentData() == "final"
+        assert "final" in page._stage_label.text()
+
+    def test_recorded_stage_selects_its_row(self, page, tmp_path):
+        self._with_stages(page, tmp_path)
+        page.state.calibration_config_form_data = {
+            f"{DYN_NS}hasExportSnapshot": "best_clean",
+        }
+        page._populate_snapshot_group()
+        assert page._stage_combo.currentData() == "best_clean"
+        assert "best_clean" in page._stage_label.text()
+
+    def test_rebuild_disarmed_on_the_current_stage(self, page, tmp_path):
+        """Nothing to do when the selection already describes the artefacts."""
+        self._with_stages(page, tmp_path)
+        page._populate_snapshot_group()
+        assert page._stage_combo.currentData() == "final"
+        assert not page._rebuild_btn.isEnabled()
+
+    def test_rebuild_arms_on_a_different_stage(self, page, tmp_path):
+        self._with_stages(page, tmp_path)
+        page._populate_snapshot_group()
+        idx = page._stage_combo.findData("best_clean")
+        page._stage_combo.setCurrentIndex(idx)
+        assert page._rebuild_btn.isEnabled()
+
+    def test_rebuild_without_a_dataset_warns_and_rearms(self, page, tmp_path):
+        """The assessors need the dataset; the button must not stay dead."""
+        self._with_stages(page, tmp_path)
+        page._populate_snapshot_group()
+        page._stage_combo.setCurrentIndex(page._stage_combo.findData("best_clean"))
+        assert page.state.dataset is None
+        warn = MagicMock()
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(page, "show_warning", warn)
+            page._on_rebuild_clicked()
+        assert warn.called
+        assert "No Dataset" in warn.call_args[0][0]
+        assert page._rebuild_worker is None
+        assert page._rebuild_btn.isEnabled()
+
+    def test_completion_records_the_stage_globally(self, page, tmp_path):
+        """The bundle lands on state, and dyn:hasExportSnapshot moves with it.
+
+        Recording it is what makes every other page — and the Export
+        page's "Artefacts describe:" line — agree with this one.
+        """
+        self._with_stages(page, tmp_path)
+        # Completion reloads the table from the patched state.
+        _make_table(page)
+        page.state.training_result = SimpleNamespace(
+            network=None, parameter_layer=None, jc_params={},
+            sigmoid_values={},
+        )
+        bundle = SimpleNamespace(
+            stage="best_clean", epoch=7092,
+            network="NET", parameter_layer="LAYER",
+            jc_params={"A": 350.0}, sigmoid_values={"A": 0.5},
+            assessment={"per_test": []}, uncertainty={"standard_errors": {}},
+        )
+        page._on_rebuild_done(bundle)
+
+        assert page.state.assessment == {"per_test": []}
+        assert page.state.training_result.jc_params == {"A": 350.0}
+        assert page.state.calibration_config_form_data[
+            f"{DYN_NS}hasExportSnapshot"
+        ] == "best_clean"
+        assert page._rebuild_worker is None
+
+    def test_error_rearms_the_button(self, page, tmp_path):
+        self._with_stages(page, tmp_path)
+        page._populate_snapshot_group()
+        page._stage_combo.setCurrentIndex(page._stage_combo.findData("best_clean"))
+        page._rebuild_worker = object()
+        page._on_rebuild_error("boom")
+        assert page._rebuild_worker is None
+        assert page._rebuild_btn.isEnabled()
+
+    def test_tstar_ref_prefers_the_pinned_value(self, page):
+        page.state.calibration_config_form_data = {
+            f"{DYN_NS}hasSurfaceTstarRef": 0.04,
+        }
+        assert page._surface_tstar_ref() == pytest.approx(0.04)
+
+    def test_tstar_ref_falls_back_to_mid_envelope(self, page, fresh_state):
+        """Never the generator's dataset-blind 0.15 when data is available.
+
+        The adiabatic T* of an SHPB campaign tops out near 0.08, so
+        slicing at 0.15 reports a temperature the network never saw.
+        """
+        fresh_state.dataset = SimpleNamespace(T_star_range=(0.0, 0.08))
+        assert page._surface_tstar_ref() == pytest.approx(0.04)
+
+    def test_tstar_ref_last_resort(self, page):
+        assert page._surface_tstar_ref() == pytest.approx(0.15)

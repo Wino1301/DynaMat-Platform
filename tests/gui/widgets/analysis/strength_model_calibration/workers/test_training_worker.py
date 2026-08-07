@@ -39,6 +39,9 @@ from typing import Any
 
 import pytest
 
+from dynamat.gui.widgets.analysis.strength_model_calibration.workers import (  # noqa: E402
+    training_worker as tw,
+)
 from dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker import (
     TrainingWorker,
 )
@@ -673,3 +676,124 @@ class TestRunContinued:
             if w.isRunning():
                 w.quit()
                 w.wait()
+
+
+# ============================================================================
+# _resolve_deliverable / _adopt_deliverable — one network per run folder
+# ============================================================================
+
+class TestResolveDeliverable:
+    """A finished run's artifacts must all describe the same network.
+
+    ``PINNTrainer.train`` returns its *live* state, which is the last
+    epoch, but the run's deliverable is the ``best_clean`` latch — the
+    phase-3 sweet spot.  Resolving that once and feeding the assessor,
+    the Hessian, and the surface generator from it is what stops a run
+    folder ending up half ``best_clean`` and half ``final``: metrics
+    describing one epoch beside surfaces describing another, with
+    ``dyn:hasExportSnapshot`` claiming a third thing.
+    """
+
+    def _result(self):
+        return SimpleNamespace(
+            network="LIVE_NET", parameter_layer="LIVE_LAYER",
+            jc_params={"A": 1.0}, sigmoid_values={"A": 0.1},
+        )
+
+    def _patch_loader(self, monkeypatch, epoch=7092):
+        """Make load_constitutive_model return marker objects."""
+        import dynamat.models.calibration.pinn.forward.checkpoint as ckpt_mod
+        monkeypatch.setattr(
+            ckpt_mod, "load_constitutive_model",
+            lambda path, **kw: ("STAGE_NET", "STAGE_LAYER"),
+        )
+        import torch
+        monkeypatch.setattr(
+            torch, "load", lambda *a, **kw: {"epoch": epoch},
+        )
+
+    def test_prefers_best_clean(self, tmp_path, monkeypatch, fake_dataset):
+        for stage in ("final", "best_clean"):
+            (tmp_path / f"checkpoint_{stage}.pt").write_bytes(b"")
+        self._patch_loader(monkeypatch)
+        net, layer, stage, epoch = tw._resolve_deliverable(
+            self._result(), fake_dataset, tmp_path, "cpu",
+        )
+        assert (net, layer, stage, epoch) == (
+            "STAGE_NET", "STAGE_LAYER", "best_clean", 7092,
+        )
+
+    def test_falls_back_to_final(self, tmp_path, monkeypatch, fake_dataset):
+        """The latch is optional and never fires on a stopped-early run."""
+        (tmp_path / "checkpoint_final.pt").write_bytes(b"")
+        self._patch_loader(monkeypatch, epoch=19999)
+        _net, _layer, stage, epoch = tw._resolve_deliverable(
+            self._result(), fake_dataset, tmp_path, "cpu",
+        )
+        assert stage == "final"
+        assert epoch == 19999
+
+    def test_no_checkpoints_keeps_the_in_memory_network(
+        self, tmp_path, fake_dataset,
+    ):
+        """A run whose checkpoints failed to write is still assessable."""
+        result = self._result()
+        net, layer, stage, epoch = tw._resolve_deliverable(
+            result, fake_dataset, tmp_path, "cpu",
+        )
+        assert (net, layer) == ("LIVE_NET", "LIVE_LAYER")
+        assert stage is None and epoch is None
+
+    def test_unloadable_stage_falls_through(
+        self, tmp_path, monkeypatch, fake_dataset,
+    ):
+        """A corrupt best_clean must not cost the run its assessment."""
+        for stage in ("final", "best_clean"):
+            (tmp_path / f"checkpoint_{stage}.pt").write_bytes(b"")
+
+        calls = []
+
+        def _load(path, **kw):
+            calls.append(str(path))
+            if "best_clean" in str(path):
+                raise RuntimeError("corrupt payload")
+            return ("FINAL_NET", "FINAL_LAYER")
+
+        import dynamat.models.calibration.pinn.forward.checkpoint as ckpt_mod
+        monkeypatch.setattr(ckpt_mod, "load_constitutive_model", _load)
+        import torch
+        monkeypatch.setattr(torch, "load", lambda *a, **kw: {"epoch": 5})
+
+        _net, _layer, stage, _epoch = tw._resolve_deliverable(
+            self._result(), fake_dataset, tmp_path, "cpu",
+        )
+        assert stage == "final"
+        assert len(calls) == 2
+
+    def test_adopt_repoints_the_result(self):
+        """The parameter card must describe the deliverable, not the last epoch."""
+        result = self._result()
+        layer = SimpleNamespace(
+            get_params=lambda: {"A": 2.0},
+            get_sigmoid_values=lambda: {"A": 0.9},
+        )
+        tw._adopt_deliverable(result, "STAGE_NET", layer)
+        assert result.network == "STAGE_NET"
+        assert result.parameter_layer is layer
+        assert result.jc_params == {"A": 2.0}
+        assert result.sigmoid_values == {"A": 0.9}
+
+    def test_adopt_tolerates_a_layer_without_accessors(self):
+        """Swapping the models is the load-bearing part."""
+        result = self._result()
+        tw._adopt_deliverable(result, "STAGE_NET", SimpleNamespace())
+        assert result.network == "STAGE_NET"
+        assert result.jc_params == {"A": 1.0}   # left as-is
+
+    def test_worker_reports_the_derived_stage(
+        self, worker, patch_single_seed_stack, qtbot,
+    ):
+        """The Export page reads this to stop assuming 'final'."""
+        with qtbot.waitSignal(worker.finished_ok, timeout=2000) as blocker:
+            worker.run()
+        assert "derived_stage" in blocker.args[0]

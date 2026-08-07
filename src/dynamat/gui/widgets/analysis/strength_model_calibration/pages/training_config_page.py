@@ -643,6 +643,20 @@ class TrainingConfigPage(BaseWizardPage):
         self.state.uncertainty = result.get("uncertainty")
         self.state.fit_ensemble = result.get("fit_ensemble")
         self.state.output_dir = result.get("output_dir")
+
+        # Which checkpoint the run's artefacts describe.  The worker
+        # resolves it (best_clean, else final) and assesses / surfaces
+        # against it, so recording it here is what lets the Export page
+        # report "Artefacts describe: <stage>" truthfully instead of
+        # assuming "final" — and what stops a Rebuild at the same stage
+        # from looking like a pending change.
+        derived_stage = result.get("derived_stage")
+        if derived_stage:
+            if self.state.calibration_config_form_data is None:
+                self.state.calibration_config_form_data = {}
+            self.state.calibration_config_form_data[
+                f"{DYN_NS}hasExportSnapshot"
+            ] = derived_stage
         # Arm the wizard's exit guard: everything the run produced sits
         # in the ``tempfile.mkdtemp`` tree above, reachable only through
         # ``state.output_dir``.  Closing the wizard before Export drops

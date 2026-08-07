@@ -130,6 +130,7 @@ from ....base.base_wizard_page import BaseWizardPage
 from .....sync_ui import push_saved_paths, start_background_sync
 from ...shared.input_contract import InputContract, get_cached_contract
 from ......ontology.validation import ValidationSeverity
+from . import _snapshot_rebuild
 from ..constants import DYN_NS, METHOD_SIMPLIFIED_FIT
 
 logger = logging.getLogger(__name__)
@@ -907,11 +908,7 @@ class ExportPage(BaseWizardPage):
             return
         self._snapshot_group.setVisible(True)
 
-        self._derived_stage = (
-            (self.state.calibration_config_form_data or {}).get(
-                f"{DYN_NS}hasExportSnapshot"
-            ) or "final"
-        )
+        self._derived_stage = _snapshot_rebuild.current_stage(self.state)
         self._snapshot_combo.blockSignals(True)
         self._snapshot_combo.clear()
         for stage in stages:
@@ -1059,15 +1056,9 @@ class ExportPage(BaseWizardPage):
         else:
             stage, detail = self._apply_single_seed_bundle(bundle)
 
-        if self.state.calibration_config_form_data is None:
-            self.state.calibration_config_form_data = {}
-        self.state.calibration_config_form_data[
-            f"{DYN_NS}hasExportSnapshot"
-        ] = stage
-        if self._pending_tstar_ref is not None:
-            self.state.calibration_config_form_data[
-                f"{DYN_NS}hasSurfaceTstarRef"
-            ] = self._pending_tstar_ref
+        _snapshot_rebuild.record_stage(
+            self.state, stage, self._pending_tstar_ref,
+        )
         self._derived_stage = stage
 
         self._populate_param_card()
@@ -1083,93 +1074,30 @@ class ExportPage(BaseWizardPage):
             self._reexport_btn.setVisible(True)
 
     def _apply_single_seed_bundle(self, bundle) -> tuple[str, str]:
-        """Patch state from a :class:`SnapshotBundle`; return (stage, detail)."""
-        tr = self.state.training_result
-        if tr is not None:
-            tr.network = bundle.network
-            tr.parameter_layer = bundle.parameter_layer
-            tr.jc_params = dict(bundle.jc_params)
-            if bundle.sigmoid_values:
-                tr.sigmoid_values = dict(bundle.sigmoid_values)
-        self.state.assessment = bundle.assessment
-        self.state.uncertainty = bundle.uncertainty
-        return bundle.stage, f"epoch {bundle.epoch}"
+        """Patch state from a :class:`SnapshotBundle`; return (stage, detail).
+
+        See Also
+        --------
+        _snapshot_rebuild.apply_single_seed_bundle : the shared
+            implementation, so the Residual Overlay page's rebuild
+            performs the identical state transition.
+        """
+        return _snapshot_rebuild.apply_single_seed_bundle(self.state, bundle)
 
     def _apply_ensemble_bundle(self, bundle) -> tuple[str, str]:
         """Patch state from an :class:`EnsembleSnapshotBundle`.
 
-        Every field the ensemble result carries is replaced from the
-        re-derived bundle — per-seed networks, heads, assessments and
-        uncertainties, then the consensus and the three DQV metrics
-        recomputed from them.  Patching the seed results rather than
-        only the consensus matters: the diagnostic pages read
-        ``seed_results[i].training_result.network``, so a
-        consensus-only patch would leave every plot on the final epoch
-        while the card claimed otherwise — the split at ensemble
-        scale.
+        Records the bundle for the seed-card retrofit at export time,
+        then delegates the state transition.
 
-        The seed *cards* on disk are rewritten separately, at export
-        time (:meth:`_rewrite_ensemble_seed_cards`), because a fresh
-        run's cards are written from the snapshot already and only a
-        loaded run needs the retrofit.
+        See Also
+        --------
+        _snapshot_rebuild.apply_ensemble_bundle : the shared
+            implementation.
         """
-        result = self.state.training_result
-        if result is None:
-            return bundle.requested_stage, "no ensemble result on state"
-
-        seed_results = getattr(result, "seed_results", None) or []
-        for seed_result, snapshot in zip(seed_results, bundle.seeds):
-            tr = getattr(seed_result, "training_result", None)
-            if tr is not None:
-                tr.network = snapshot.bundle.network
-                tr.parameter_layer = snapshot.bundle.parameter_layer
-                tr.jc_params = dict(snapshot.jc_params)
-                if snapshot.bundle.sigmoid_values:
-                    tr.sigmoid_values = dict(snapshot.bundle.sigmoid_values)
-            seed_result.assessment = snapshot.bundle.assessment or {}
-            seed_result.uncertainty = snapshot.bundle.uncertainty or {}
-            seed_result.snapshot_stage = snapshot.stage
-            seed_result.snapshot_epoch = snapshot.bundle.epoch
-
-        result.consensus_params = dict(bundle.consensus_params)
-        result.consensus_se = dict(bundle.consensus_se)
-        result.param_iqr = dict(bundle.param_iqr)
-        result.param_spread = bundle.param_spread
-        result.surface_uncertainty = bundle.surface_uncertainty
-        result.adequacy_concordance = bundle.adequacy_concordance
-        result.median_seed_index = bundle.median_seed_index
-        result.snapshot_stage = bundle.requested_stage
-        # Consensus-integrity fields (2026-08-05): stage-filtered
-        # aggregation subset, majority flags, and the consensus
-        # vector's own constitutive-vs-data assessment.  getattr
-        # defaults keep a stale bundle (pickled worker result from an
-        # older build) from raising here.
-        result.aggregated_seed_indices = list(
-            getattr(bundle, "aggregated_seed_indices", []) or []
-        )
-        result.excluded_seed_indices = list(
-            getattr(bundle, "excluded_seed_indices", []) or []
-        )
-        result.consensus_assessment = dict(
-            getattr(bundle, "consensus_assessment", {}) or {}
-        )
-        result.consensus_flags = dict(
-            getattr(bundle, "consensus_flags", {}) or {}
-        )
-        result.consensus_flag_m = getattr(
-            bundle, "consensus_flag_m", "unknown",
-        )
-
-        # The ensemble has no single ``state.assessment``; Page 12's
-        # summary falls back to the median seed's, which the loop
-        # above just replaced.
-        self.state.assessment = None
-        self.state.uncertainty = None
+        outcome = _snapshot_rebuild.apply_ensemble_bundle(self.state, bundle)
         self._pending_ensemble_bundle = bundle
-        # The *effective* stage is what dyn:hasExportSnapshot records:
-        # a rebuild where the latch fired in no seed is uniformly
-        # 'final' and must not claim otherwise.
-        return bundle.effective_stage(), bundle.stage_summary()
+        return outcome
 
     def _on_rebuild_error(self, traceback_str: str) -> None:
         """Surface a rebuild failure without leaving the page wedged."""

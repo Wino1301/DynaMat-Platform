@@ -40,11 +40,37 @@ Data flow:
   clicking through them — same heuristic as
   :meth:`ModelBrowserPage._apply_ccc_highlights` on Page 7.
 
+Which network the residuals describe
+------------------------------------
+A run is many networks, and the answer used to be invisible here.  The
+Snapshot group names it ("Residuals describe: best_clean") and offers
+a Rebuild that re-derives from another stage.
+
+That control is deliberately the **same global action** the Export
+page offers, not a page-local preview: a rebuild replaces
+``state.assessment`` / ``state.uncertainty`` wholesale and repatches
+the :class:`TrainingResult`, so Pages 4, 5, 6, and 12 all move
+together and there is one answer to "which network am I looking at".
+Both entry points route through :mod:`._snapshot_rebuild`, so the
+state transition cannot diverge between them.
+
+Since 2026-08-07 a *fresh* run already lands on its deliverable —
+``training_worker._resolve_deliverable`` picks ``best_clean`` (else
+``final``) and the assessor, the Hessian, and the surface generator
+all run against it — so the group usually opens showing ``best_clean``
+with Rebuild disarmed.  Runs trained before that are final-epoch and
+can be brought forward here.
+
 Ontology Terms
 --------------
-None directly read or written.  Inputs are pure surfacing of the
-:class:`AssessmentResult` dict (per-test list) and the per-test
-residual CSVs produced by :class:`ModelAssessor`.
+- ``dyn:hasExportSnapshot`` — read to display the current stage,
+  written when a rebuild completes (via :mod:`._snapshot_rebuild`).
+- ``dyn:hasSurfaceTstarRef`` — read for the σ-slice reference
+  temperature a rebuild bakes into ``surfaces/``.
+
+Otherwise the page is pure surfacing of the :class:`AssessmentResult`
+dict (per-test list) and the per-test residual CSVs produced by
+:class:`ModelAssessor`.
 
 Related Modules
 ---------------
@@ -65,13 +91,14 @@ Public API
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 import numpy as np
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QBrush, QColor
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QApplication, QLabel, QPushButton, QSplitter,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QComboBox, QLabel, QPushButton,
+    QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ....base.base_wizard_page import BaseWizardPage
@@ -81,6 +108,8 @@ from ....base.base_wizard_page import BaseWizardPage
 # -> ``pages/__init__``, and a module-level import forces the plotting
 # facade to resolve immediately.  See the lazy-import contract in
 # ``dynamat/gui/widgets/plotting/__init__.py``.
+from . import _snapshot_rebuild
+from ..constants import DYN_NS
 from ._metric_table import (
     TABLE_METRICS, metric_cell_item, metrics_at, tag_row_index,
 )
@@ -109,6 +138,15 @@ class ResidualOverlayPage(BaseWizardPage):
         self._selection_label: QLabel | None = None
         self._plot = None
         self._regen_btn: QPushButton | None = None
+        # Snapshot controls — the same global rebuild the Export page
+        # offers, surfaced here because this is where the user asks
+        # "which network am I looking at?".
+        self._snapshot_group: QWidget | None = None
+        self._stage_combo: QComboBox | None = None
+        self._stage_label: QLabel | None = None
+        self._rebuild_btn: QPushButton | None = None
+        self._rebuild_worker = None
+        self._pending_tstar_ref: float | None = None
         # Cached per_test list in populate order.  Rows point back
         # into it through the ``METRICS_ROLE`` index stamped on each
         # column-0 item — *not* through the row number, which stops
@@ -168,6 +206,8 @@ class ResidualOverlayPage(BaseWizardPage):
         self._regen_btn.setEnabled(False)
         lp.addWidget(self._regen_btn)
 
+        lp.addWidget(self._build_snapshot_group())
+
         splitter.addWidget(left_pane)
 
         # ── Right pane: single overlay plot ──
@@ -188,6 +228,178 @@ class ResidualOverlayPage(BaseWizardPage):
         splitter.setSizes([400, 600])
 
         self._add_status_area()
+
+    def _build_snapshot_group(self) -> QWidget:
+        """Stage combo + Rebuild button — the same global action as Page 12.
+
+        A run is many networks, and until now this page gave no hint
+        which one its residuals described.  The combo answers that; the
+        button re-derives from another stage.
+
+        Deliberately the *same* action the Export page offers, not a
+        page-local preview: a rebuild replaces ``state.assessment`` /
+        ``state.uncertainty`` wholesale, so Pages 4, 5, 6, and 12 all
+        move together and there is one answer to "which network am I
+        looking at".  A second, page-local notion of current stage
+        could disagree with what the Export page says the artefacts
+        describe — which is the confusion this control exists to end.
+
+        Exempt from view mode (``viewModeExempt``) so a loaded run can
+        be re-derived; the rebuild rewrites ``assessment/`` and
+        ``surfaces/`` in the run folder, which is the point of the
+        retrofit path.
+        """
+        group = self._create_group_box("Snapshot")
+        box = QVBoxLayout(group)
+
+        self._stage_label = QLabel("Residuals describe: —")
+        self._stage_label.setWordWrap(True)
+        self._stage_label.setStyleSheet("color: #cccccc; padding: 2px;")
+        box.addWidget(self._stage_label)
+
+        self._stage_combo = QComboBox()
+        self._stage_combo.setProperty("viewModeExempt", True)
+        self._stage_combo.setToolTip(
+            "Checkpoint stage to re-derive the assessment from.  "
+            "Rebuilding updates every diagnostic page, not just this one."
+        )
+        self._stage_combo.currentIndexChanged.connect(self._on_stage_changed)
+        box.addWidget(self._stage_combo)
+
+        self._rebuild_btn = QPushButton("Rebuild Artefacts from Snapshot")
+        self._rebuild_btn.setProperty("viewModeExempt", True)
+        self._rebuild_btn.setEnabled(False)
+        self._rebuild_btn.setToolTip(
+            "Re-run the assessor, the Hessian, and the surface "
+            "generator against the selected checkpoint, rewriting "
+            "assessment/ and surfaces/ in the run folder.  Needs the "
+            "run's dataset loaded."
+        )
+        self._rebuild_btn.clicked.connect(self._on_rebuild_clicked)
+        box.addWidget(self._rebuild_btn)
+
+        group.setVisible(False)
+        self._snapshot_group = group
+        return group
+
+    def _populate_snapshot_group(self) -> None:
+        """List the run's available stages and show which one is current."""
+        if self._stage_combo is None or not self.state.output_dir:
+            return
+        from dynamat.models.calibration.pinn.assessment.snapshot import (
+            available_snapshot_stages,
+        )
+
+        try:
+            stages = available_snapshot_stages(Path(self.state.output_dir))
+        except (OSError, ValueError) as e:
+            logger.debug("Could not list snapshot stages: %s", e)
+            stages = []
+        if self._snapshot_group is not None:
+            self._snapshot_group.setVisible(bool(stages))
+        if not stages:
+            return
+
+        current = _snapshot_rebuild.current_stage(self.state)
+        self._stage_combo.blockSignals(True)
+        self._stage_combo.clear()
+        for stage in stages:
+            self._stage_combo.addItem(stage, stage)
+        idx = self._stage_combo.findData(current)
+        self._stage_combo.setCurrentIndex(max(idx, 0))
+        self._stage_combo.blockSignals(False)
+
+        if self._stage_label is not None:
+            suffix = " (as trained)" if current == "final" else ""
+            self._stage_label.setText(f"Residuals describe: {current}{suffix}")
+        self._on_stage_changed()
+
+    def _on_stage_changed(self, _index: int = 0) -> None:
+        """Arm Rebuild only when the selection differs from the current stage."""
+        if self._rebuild_btn is None or self._stage_combo is None:
+            return
+        selected = self._stage_combo.currentData()
+        pending = (
+            selected is not None
+            and selected != _snapshot_rebuild.current_stage(self.state)
+        )
+        self._rebuild_btn.setEnabled(pending and self._rebuild_worker is None)
+
+    def _on_rebuild_clicked(self) -> None:
+        """Launch the shared snapshot rebuild for the selected stage."""
+        if self._rebuild_worker is not None or self._stage_combo is None:
+            return
+        stage = self._stage_combo.currentData()
+        if not stage:
+            return
+        if self._rebuild_btn is not None:
+            self._rebuild_btn.setEnabled(False)
+
+        self._pending_tstar_ref = self._surface_tstar_ref()
+        worker = _snapshot_rebuild.launch_rebuild(
+            self, stage, self._pending_tstar_ref, self._seed_dirs(),
+        )
+        if worker is None:
+            self._on_stage_changed()
+            return
+        worker.finished_ok.connect(self._on_rebuild_done)
+        worker.finished_error.connect(self._on_rebuild_error)
+        self._rebuild_worker = worker
+        self.set_status(f"Rebuilding artefacts from '{stage}' …")
+
+    def _on_rebuild_done(self, bundle) -> None:
+        """Fold the rebuilt bundle into state and reload the table + plot."""
+        self._rebuild_worker = None
+        stage, detail = _snapshot_rebuild.apply_bundle(self.state, bundle)
+        _snapshot_rebuild.record_stage(self.state, stage, self._pending_tstar_ref)
+        # Repopulates the snapshot group *and* reloads the table + plot
+        # from the freshly-patched state.assessment.
+        self._on_page_ready()
+        self.set_status(
+            f"Artefacts rebuilt from '{stage}' ({detail}).  Every "
+            "diagnostic page now describes that network."
+        )
+
+    def _on_rebuild_error(self, traceback_str: str) -> None:
+        """Surface a rebuild failure without leaving the page wedged."""
+        self._rebuild_worker = None
+        logger.error("Snapshot rebuild failed:\n%s", traceback_str)
+        self._on_stage_changed()
+        self.set_status("Snapshot rebuild failed — see log.", is_error=True)
+
+    def _surface_tstar_ref(self) -> float:
+        """T*_ref for the regenerated σ slices — pinned value, else mid-envelope.
+
+        Mirrors ``ExportPage._resolve_surface_tstar_ref`` so a rebuild
+        launched from either page bakes the same reference temperature
+        into ``surfaces/``.
+        """
+        pinned = (self.state.calibration_config_form_data or {}).get(
+            f"{DYN_NS}hasSurfaceTstarRef"
+        )
+        try:
+            if pinned is not None:
+                return float(pinned)
+        except (TypeError, ValueError):
+            pass
+        try:
+            ts_hi = max(float(v) for v in self.state.dataset.T_star_range)
+            return round(ts_hi / 2.0, 3)
+        except (AttributeError, TypeError, ValueError):
+            # The generator's own dataset-blind default.
+            return 0.15
+
+    def _seed_dirs(self) -> list[Path]:
+        """Per-seed run folders for an ensemble rebuild, empty otherwise."""
+        result = self.state.training_result
+        if not self.state.is_ensemble() or result is None:
+            return []
+        dirs = []
+        for seed in getattr(result, "seed_results", None) or []:
+            out = getattr(seed, "output_dir", None)
+            if out:
+                dirs.append(Path(out))
+        return dirs
 
     def _build_table(self, layout: QVBoxLayout) -> None:
         """Per-test metrics table — single-row selection drives the plot.
@@ -224,6 +436,7 @@ class ResidualOverlayPage(BaseWizardPage):
         selected, so we fill it eagerly + auto-select row 0 to give
         the user something useful on arrival.
         """
+        self._populate_snapshot_group()
         if not self.state.has_training_result():
             self._update_regenerate_enabled()
             return

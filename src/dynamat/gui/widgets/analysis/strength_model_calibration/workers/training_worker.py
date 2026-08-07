@@ -40,66 +40,62 @@ from PyQt6.QtCore import QThread, pyqtSignal
 
 logger = logging.getLogger(__name__)
 
-#: Stage the as-written ``surfaces/`` CSVs describe, best first.
-#: ``best_clean`` is the run's deliverable — the phase-3 sweet spot the
-#: export ships — so the surfaces must describe it, not whatever the
-#: last epoch happened to land on.  ``final`` is the fallback for runs
-#: whose phase-3 probe never fired (the latch is optional) and for
-#: stopped-early runs.
-_SURFACE_STAGE_ORDER: tuple[str, ...] = ("best_clean", "final")
+#: Stage a finished run's artifacts describe, best first.  ``best_clean``
+#: is the deliverable — the phase-3 sweet spot the latch captured — so
+#: the assessment, the standard errors, the parameter card, and the
+#: surfaces all describe it rather than whatever the last epoch landed
+#: on.  ``final`` is the fallback for runs whose phase-3 probe never
+#: fired (the latch is optional) and for stopped-early runs.
+_DELIVERABLE_STAGE_ORDER: tuple[str, ...] = ("best_clean", "final")
 
 
-def _generate_surfaces(
-    training_result, dataset, output_dir: Path, device: str,
-    E_mpa: float | None,
-) -> None:
-    """Write the four surface CSVs + sidecar for a finished run.
+def _resolve_deliverable(training_result, dataset, output_dir: Path, device: str):
+    """Pick the network a finished run's artifacts should describe.
 
-    Two things this does that a bare ``SurfaceGenerator(...).generate_all()``
-    did not:
+    A run is many networks.  The one it *delivers* is ``best_clean``
+    — the phase-3 sweet spot the latch captured — falling back to
+    ``final`` when the probe never fired, which is also the
+    stopped-early case.  Resolving it here, once, is what keeps a run
+    folder describing a single network: the assessor, the Hessian, and
+    the surface generator all take what this returns, so
+    ``assessment/``, the reported standard errors, the parameter card,
+    and ``surfaces/`` cannot disagree about which epoch they mean.
 
-    **Stage.**  The surfaces are generated from the ``best_clean``
-    checkpoint when the latch fired, falling back to ``final``.
-    Previously they came from the trainer's live network — always the
-    last epoch — so a run whose deliverable was ``best_clean`` shipped
-    surface CSVs describing a different network than its parameter
-    card.  The resolved stage is recorded in the sidecar, so the page
-    can say which one a folder holds.
-
-    **Grid.**  The grid follows the dataset envelope rather than the
-    generator's dataset-blind defaults (ε to 0.5, rates 500-5000, T*
-    ref 0.15 — roughly double the adiabatic data's T* max).  The
-    envelope deliberately overshoots the sustained-condition span on
-    the rate axis, which is the point of an out-of-distribution view:
-    the shoulders stay visible and the sidecar marks them.
+    Returns the in-memory (last-epoch) network unchanged when no stage
+    checkpoint resolves, so a run whose checkpoints failed to write is
+    still assessable.
 
     Parameters
     ----------
     training_result : TrainingResult
         Supplies the fallback network / parameter layer.
     dataset : CalibrationDataset
-        Read for the grid envelope and the sustained-condition support.
+        Source of the constitutive model and its context
+        (``dataset.model`` plus :func:`_ctx_from_dataset`), so a ZA
+        checkpoint rebuilds with the right parameter count and melting
+        point rather than the Johnson-Cook defaults.
     output_dir : pathlib.Path
-        Run folder; surfaces land in ``output_dir/surfaces/``.
+        Run folder holding the stage checkpoints.
     device : str
         Torch device identifier.
-    E_mpa : float or None
-        Elastic modulus for the surface cap.
 
-    Notes
-    -----
-    The constitutive model and its context are taken from ``dataset``
-    (``dataset.model`` plus :func:`_ctx_from_dataset`), so a ZA
-    checkpoint rebuilds with the right parameter count and melting
-    point rather than the Johnson-Cook defaults.
+    Returns
+    -------
+    tuple
+        ``(network, parameter_layer, stage, epoch)``.  ``stage`` is
+        ``None`` when nothing resolved, which callers report as
+        "in-memory".
+
+    See Also
+    --------
+    dynamat.models.calibration.pinn.assessment.snapshot.rederive_snapshot
+        The same derivation against an arbitrary stage, behind the
+        Export page's Rebuild button.  This function is the fresh-run
+        mirror of it; :class:`SnapshotBundle` documents the field
+        correspondence.
     """
     import torch
 
-    # Through the lazy facade, not the submodule: the facade attribute
-    # is the seam the worker's other heavy imports go through and the
-    # one tests substitute.  A direct submodule import would bind the
-    # real class before any stub could take effect.
-    from dynamat.models.calibration.pinn import SurfaceGenerator
     from dynamat.models.calibration.pinn.assessment.run_battery import (
         resolve_run_file,
     )
@@ -108,12 +104,7 @@ def _generate_surfaces(
     )
     from ..state._run_folder_loader import _ctx_from_dataset
 
-    network = training_result.network
-    layer = training_result.parameter_layer
-    stage: str | None = None
-    epoch: int | None = None
-
-    for candidate in _SURFACE_STAGE_ORDER:
+    for candidate in _DELIVERABLE_STAGE_ORDER:
         path = resolve_run_file(output_dir, f"checkpoint_{candidate}.pt")
         if path is None:
             continue
@@ -123,22 +114,100 @@ def _generate_surfaces(
                 model=getattr(dataset, "model", None),
                 ctx=_ctx_from_dataset(dataset),
             )
-            stage = candidate
             epoch = torch.load(
                 path, map_location="cpu", weights_only=False,
             ).get("epoch")
-            break
+            logger.info(
+                "Run artifacts will describe the '%s' checkpoint (epoch %s).",
+                candidate, epoch,
+            )
+            return network, layer, candidate, epoch
         except Exception as e:
             logger.warning(
-                "Surfaces: could not load '%s' checkpoint (%s); "
-                "trying the next stage.", candidate, e,
+                "Could not load the '%s' checkpoint (%s); trying the next "
+                "stage.", candidate, e,
             )
 
-    if stage is None:
-        logger.warning(
-            "Surfaces: no stage checkpoint resolved — falling back to the "
-            "in-memory (last-epoch) network."
-        )
+    logger.warning(
+        "No stage checkpoint resolved — artifacts will describe the "
+        "in-memory (last-epoch) network."
+    )
+    return (
+        training_result.network, training_result.parameter_layer, None, None,
+    )
+
+
+def _adopt_deliverable(training_result, network, layer) -> None:
+    """Point a :class:`TrainingResult` at the deliverable network.
+
+    :meth:`PINNTrainer.train` fills ``network`` / ``parameter_layer`` /
+    ``jc_params`` / ``sigmoid_values`` from its live state, which is the
+    last epoch.  When the deliverable is an earlier latch, leaving those
+    alone would ship a parameter card describing one network beside
+    metrics and surfaces describing another.
+
+    The four convergence fields (``final_epoch``, ``converged``,
+    ``convergence_epoch``, ``best_*_loss``) are deliberately untouched:
+    they describe the *training run*, not the selected snapshot, and
+    ``final_epoch`` in particular must keep meaning "how long this ran".
+
+    Values are read back off the reconstructed layer rather than copied
+    from the checkpoint payload — the payload's ``jc_params`` is a
+    convenience copy, and the layer is authoritative.  Same rule
+    :func:`rederive_snapshot` follows.
+
+    Parameters
+    ----------
+    training_result : TrainingResult
+        Patched in place.
+    network, layer : SeparableNetwork, ParameterLayer
+        The deliverable pair from :func:`_resolve_deliverable`.
+    """
+    training_result.network = network
+    training_result.parameter_layer = layer
+    try:
+        training_result.jc_params = layer.get_params()
+        training_result.sigmoid_values = layer.get_sigmoid_values()
+    except AttributeError as e:
+        # A stubbed / partially-built layer in a test harness.  The
+        # models are already swapped, which is the load-bearing part.
+        logger.debug("Could not refresh head values from the layer: %s", e)
+
+
+def _generate_surfaces(
+    network, layer, dataset, output_dir: Path, device: str,
+    E_mpa: float | None, stage: str | None = None, epoch: int | None = None,
+) -> None:
+    """Write the four surface CSVs + sidecar for a finished run.
+
+    The grid follows the dataset envelope rather than the generator's
+    dataset-blind defaults (ε to 0.5, rates 500-5000, T*_ref 0.15 —
+    roughly double the adiabatic data's T* max).  It deliberately
+    overshoots the sustained-condition span on the rate axis, which is
+    the point of an out-of-distribution view: the shoulders stay
+    visible and the sidecar marks them.
+
+    Parameters
+    ----------
+    network, layer : SeparableNetwork, ParameterLayer
+        The deliverable pair from :func:`_resolve_deliverable`.
+    dataset : CalibrationDataset
+        Read for the grid envelope and the sustained-condition support.
+    output_dir : pathlib.Path
+        Run folder; surfaces land in ``output_dir/surfaces/``.
+    device : str
+        Torch device identifier.
+    E_mpa : float or None
+        Elastic modulus for the surface cap.
+    stage, epoch : str or int or None
+        Recorded in the sidecar so a reader can tell which checkpoint
+        the CSVs describe without reloading the network.
+    """
+    # Through the lazy facade, not the submodule: the facade attribute
+    # is the seam the worker's other heavy imports go through and the
+    # one tests substitute.  A direct submodule import would bind the
+    # real class before any stub could take effect.
+    from dynamat.models.calibration.pinn import SurfaceGenerator
 
     support = None
     if hasattr(dataset, "data_support"):
@@ -451,8 +520,17 @@ class TrainingWorker(QThread):
         # ``.elastic_modulus_gpa`` attribute, which crashed at the
         # assessor boundary on every successful train.
         E_mpa: float | None = getattr(self.dataset, "elastic_modulus", None)
+
+        # Resolve the deliverable ONCE, then assess / quantify / surface
+        # against it.  Every artifact below describes this network, so a
+        # run folder cannot end up half best_clean and half final.
+        network, layer, derived_stage, derived_epoch = _resolve_deliverable(
+            training_result, self.dataset, self.output_dir, device,
+        )
+        _adopt_deliverable(training_result, network, layer)
+
         assessor = ModelAssessor(
-            training_result.network, training_result.parameter_layer,
+            network, layer,
             self.dataset, self.output_dir, device,
             elastic_modulus=E_mpa,
         )
@@ -464,7 +542,7 @@ class TrainingWorker(QThread):
         # ``HessianUncertainty.compute`` with "Expected all tensors to
         # be on the same device".  Mirrors the ensemble runner's
         # tensor construction in ``ensemble/runner.py``.
-        hessian = HessianUncertainty(training_result.parameter_layer, device)
+        hessian = HessianUncertainty(layer, device)
         device_t = torch.device(device)
         eps_all, edot_all, Tstar_all, sigma_all = [], [], [], []
         for test in self.dataset.tests:
@@ -489,7 +567,8 @@ class TrainingWorker(QThread):
 
         # Surfaces — from best_clean where it latched, else final.
         _generate_surfaces_safe(
-            training_result, self.dataset, self.output_dir, device, E_mpa,
+            network, layer, self.dataset, self.output_dir, device, E_mpa,
+            derived_stage, derived_epoch,
         )
 
         return {
@@ -497,6 +576,7 @@ class TrainingWorker(QThread):
             "assessment": assessment,
             "uncertainty": uncertainty,
             "output_dir": self.output_dir,
+            "derived_stage": derived_stage,
             "stopped_early": False,
         }
 
@@ -562,14 +642,23 @@ class TrainingWorker(QThread):
             }
 
         E_mpa: float | None = getattr(self.dataset, "elastic_modulus", None)
+
+        # Resolve the deliverable ONCE, then assess / quantify / surface
+        # against it.  Every artifact below describes this network, so a
+        # run folder cannot end up half best_clean and half final.
+        network, layer, derived_stage, derived_epoch = _resolve_deliverable(
+            training_result, self.dataset, self.output_dir, device,
+        )
+        _adopt_deliverable(training_result, network, layer)
+
         assessor = ModelAssessor(
-            training_result.network, training_result.parameter_layer,
+            network, layer,
             self.dataset, self.output_dir, device,
             elastic_modulus=E_mpa,
         )
         assessment = assessor.assess()
 
-        hessian = HessianUncertainty(training_result.parameter_layer, device)
+        hessian = HessianUncertainty(layer, device)
         device_t = torch.device(device)
         eps_all, edot_all, Tstar_all, sigma_all = [], [], [], []
         for test in self.dataset.tests:
@@ -586,7 +675,8 @@ class TrainingWorker(QThread):
         )
 
         _generate_surfaces_safe(
-            training_result, self.dataset, self.output_dir, device, E_mpa,
+            network, layer, self.dataset, self.output_dir, device, E_mpa,
+            derived_stage, derived_epoch,
         )
 
         return {
@@ -594,6 +684,7 @@ class TrainingWorker(QThread):
             "assessment": assessment,
             "uncertainty": uncertainty,
             "output_dir": self.output_dir,
+            "derived_stage": derived_stage,
             "stopped_early": False,
         }
 
