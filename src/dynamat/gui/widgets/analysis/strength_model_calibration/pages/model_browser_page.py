@@ -21,6 +21,17 @@ beside "Final (ep 19999)") is visible without opening the training
 logs.  That latch is a live defect, not a hypothetical — see
 ``docs/SS316_PINN_CAMPAIGN.md`` §4.6.
 
+All six overlays are drawn over the **loading window only**
+(``w_point > 0``), matching every other prediction page.  That is not
+cosmetic: the network's input box is scaled over in-window points,
+and since 2026-08-06 its rate axis starts at the campaign's
+sustained-rate envelope instead of the old 1 /s clamp.  The unloading
+tail ramps the strain rate one to three decades below that floor, so
+the raw trace evaluated the ``f_rate`` branch several axis-widths
+outside ``[0, 1]`` — unsupervised extrapolation that folded
+non-monotonically and dominated the tail of the plot.  See
+:meth:`ModelBrowserPage._on_compute_predictions`.
+
 Layout — two halves of the same idiom that's used across pages 4-11:
 
 - **Left**: model-browser widget (ensemble only) + test selector +
@@ -76,6 +87,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QComboBox, QFormLayout, QHBoxLayout, QLabel, QPushButton, QSplitter,
@@ -417,6 +429,10 @@ class ModelBrowserPage(BaseWizardPage):
         checkpoint files surface as a "not found" title on the
         corresponding tab (with the epoch suffix dropped); load /
         predict errors log a warning and leave the cleared canvas.
+
+        Every checkpoint is evaluated on the selected test's loading
+        window only (:meth:`_window_arrays`) — see the module header
+        for why the unloading tail cannot be fed to the network.
         """
         # Deferred — see the module-header note on the plotting import.
         from ....plotting import plot_residual_overlay_arrays
@@ -463,9 +479,32 @@ class ModelBrowserPage(BaseWizardPage):
 
         device = "cpu"
         device_t = torch.device(device)
-        eps_t = torch.tensor(test.strain,      dtype=torch.float32, device=device_t)
-        edot_t = torch.tensor(test.strain_rate, dtype=torch.float32, device=device_t)
-        Ts_t = torch.tensor(test.T_star,        dtype=torch.float32, device=device_t)
+
+        # Loading window only — the same w_point mask every other
+        # prediction page applies.  The network's input box is scaled
+        # over in-window points (PINNTrainer._set_normalization), and
+        # since 2026-08-06 its rate axis starts at the campaign's
+        # sustained-rate envelope rather than the 1 /s clamp.  The
+        # unloading tail ramps the rate down through that floor by one
+        # to three decades, so feeding the raw trace evaluates the
+        # f_rate branch far outside [0, 1] where nothing trained it:
+        # on the SS316 campaign (box [964.7, 4743.5] /s) the tail
+        # reaches x = -4.3 and the branch folds non-monotonically,
+        # putting σ_NN 3x above σ_JC at ε = 0.2.  _normalize_inputs
+        # takes |edot| too, so the negative rates fold back over the
+        # same region and the tail traverses it twice.
+        eps_arr, edot_arr, Ts_arr, obs_arr = self._window_arrays(test)
+        if eps_arr.size == 0:
+            self.show_warning(
+                "Empty Window",
+                f"Test {test.test_id} has no loading-window points "
+                "(w_point > 0) — nothing to predict on.",
+            )
+            return
+
+        eps_t = torch.tensor(eps_arr,  dtype=torch.float32, device=device_t)
+        edot_t = torch.tensor(edot_arr, dtype=torch.float32, device=device_t)
+        Ts_t = torch.tensor(Ts_arr,     dtype=torch.float32, device=device_t)
         E_mpa = getattr(self.state.dataset, "elastic_modulus", None)
 
         rendered = 0
@@ -494,8 +533,8 @@ class ModelBrowserPage(BaseWizardPage):
                 with torch.no_grad():
                     sigma_nn = net(eps_t, edot_t, Ts_t).cpu().numpy()
                     sigma_model = jc(eps_t, edot_t, Ts_t).cpu().numpy()
-                sigma_nn = elastic_cap_array(sigma_nn, test.strain, E_mpa)
-                sigma_model = elastic_cap_array(sigma_model, test.strain, E_mpa)
+                sigma_nn = elastic_cap_array(sigma_nn, eps_arr, E_mpa)
+                sigma_model = elastic_cap_array(sigma_model, eps_arr, E_mpa)
 
                 ckpt = torch.load(
                     ckpt_path, map_location=device, weights_only=False,
@@ -526,11 +565,13 @@ class ModelBrowserPage(BaseWizardPage):
                     short_label = f"{short_label} (ep {int(epoch)})"
                 plot_residual_overlay_arrays(
                     plot,
-                    strain=test.strain,
-                    sigma_obs=test.stress,
+                    strain=eps_arr,
+                    sigma_obs=obs_arr,
                     sigma_nn=sigma_nn,
                     sigma_model=sigma_model,
-                    in_window=test.w_point if hasattr(test, "w_point") else None,
+                    # No window brackets — the trace *is* the window
+                    # now, so they would sit on the axis limits.
+                    in_window=None,
                     title=f"{short_label} — {test.test_id}",
                     analytic_label=self.state.model.display_name,
                 )
@@ -602,6 +643,43 @@ class ModelBrowserPage(BaseWizardPage):
             if test.test_id == test_id:
                 return test
         return None
+
+    @staticmethod
+    def _window_arrays(test) -> tuple[
+        np.ndarray, np.ndarray, np.ndarray, np.ndarray,
+    ]:
+        """Return ``(strain, strain_rate, T*, stress)`` inside the loading window.
+
+        Restricts every array to ``w_point > 0`` — the mask that
+        defines the network's own input box, so the arrays returned
+        here are guaranteed to sit inside the domain the branches were
+        scaled over.  See the note in :meth:`_on_compute_predictions`
+        for what evaluating outside it costs.
+
+        Parameters
+        ----------
+        test : TestData
+            Campaign test.  A missing or all-zero ``w_point`` falls
+            back to the full trace, which is the pre-window-mask
+            behaviour and the best available answer for a dataset that
+            never carried the mask.
+
+        Returns
+        -------
+        tuple of numpy.ndarray
+            Four parallel 1-D arrays.
+        """
+        eps = np.asarray(test.strain)
+        edot = np.asarray(test.strain_rate)
+        tstar = np.asarray(test.T_star)
+        obs = np.asarray(test.stress)
+
+        w_point = getattr(test, "w_point", None)
+        if w_point is not None:
+            mask = np.asarray(w_point) > 0
+            if mask.any():
+                return eps[mask], edot[mask], tstar[mask], obs[mask]
+        return eps, edot, tstar, obs
 
     # ------------------------------------------------------------------
     # BaseWizardPage hooks

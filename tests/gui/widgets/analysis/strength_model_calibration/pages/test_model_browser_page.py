@@ -28,6 +28,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 from PyQt6.QtWidgets import QComboBox, QLabel
 
@@ -302,6 +303,74 @@ class TestFindTest:
             SimpleNamespace(test_id="T1"),
         ])
         assert page._find_test("T2") is None
+
+
+# ============================================================================
+# _window_arrays — the loading-window restriction
+# ============================================================================
+
+class TestWindowArrays:
+    """The page must never hand the network out-of-window points.
+
+    The network's input box is scaled over ``w_point > 0`` only
+    (``PINNTrainer._set_normalization``), and since 2026-08-06 its rate
+    axis starts at the campaign's sustained-rate envelope rather than
+    the 1 /s clamp.  An SHPB unloading tail ramps the rate one to three
+    decades below that floor, which put the ``f_rate`` branch several
+    axis-widths outside ``[0, 1]``.  Measured on the SS316 campaign
+    (box ``[964.7, 4743.5]`` /s, run ``JCPINN_SS316_003``): the branch
+    folds non-monotonically below the floor and σ_NN reads 1542 MPa
+    against σ_JC 480 MPa at ε = 0.2, 1 /s.
+    """
+
+    @staticmethod
+    def _test_with_window(mask):
+        n = len(mask)
+        return SimpleNamespace(
+            test_id="T1",
+            strain=np.arange(n, dtype=float),
+            strain_rate=np.arange(n, dtype=float) * 10.0,
+            T_star=np.arange(n, dtype=float) * 0.01,
+            stress=np.arange(n, dtype=float) * 100.0,
+            w_point=np.asarray(mask),
+        )
+
+    def test_only_in_window_points_survive(self, page):
+        test = self._test_with_window([0, 0, 1, 1, 1, 0])
+        eps, edot, tstar, obs = page._window_arrays(test)
+        assert eps.tolist() == [2.0, 3.0, 4.0]
+        assert edot.tolist() == [20.0, 30.0, 40.0]
+        assert tstar.tolist() == [0.02, 0.03, 0.04]
+        assert obs.tolist() == [200.0, 300.0, 400.0]
+
+    def test_all_four_arrays_stay_parallel(self, page):
+        test = self._test_with_window([0, 1, 0, 1, 1, 0, 0])
+        arrays = page._window_arrays(test)
+        assert len({a.shape for a in arrays}) == 1
+
+    def test_absent_mask_falls_back_to_full_trace(self, page):
+        """A dataset that never carried w_point still renders."""
+        test = SimpleNamespace(
+            test_id="T1",
+            strain=np.arange(4, dtype=float),
+            strain_rate=np.arange(4, dtype=float),
+            T_star=np.arange(4, dtype=float),
+            stress=np.arange(4, dtype=float),
+        )
+        eps, _, _, _ = page._window_arrays(test)
+        assert eps.tolist() == [0.0, 1.0, 2.0, 3.0]
+
+    def test_all_zero_mask_falls_back_to_full_trace(self, page):
+        """An empty window is a degenerate test, not an empty plot.
+
+        Returning nothing here would leave the caller with a blank
+        canvas and no explanation; the full trace is wrong-domain but
+        at least visible, and it is what the page rendered before the
+        mask was applied.
+        """
+        test = self._test_with_window([0, 0, 0, 0])
+        eps, _, _, _ = page._window_arrays(test)
+        assert eps.size == 4
 
 
 # ============================================================================
