@@ -62,6 +62,7 @@ Post-processing:
 Resolution:
 - `resolve_specimen_sim_inputs(om, specimen_id, ...) -> ResolvedSimInputs` — resolve every input + verdict readiness
 - `resolve_material_card_spec(om, material_uri, ...) -> MaterialCardSpec | None` — build a deck-ready spec from a material's active card
+- `deck_binding(model_key) -> DeckBinding` — which deck builder a calibration model maps to, and the parameters that builder requires
 - `list_batch_mesh_candidates(om, batch_uri) -> list[MeshCandidate]` — a batch's shared mesh variants
 - `list_specimen_mesh_candidates(om, specimen_id) -> list[MeshCandidate]` — a specimen's run candidates (batch first, then overrides)
 
@@ -110,6 +111,8 @@ else:
 - **The IC is the *deformation* velocity** (`input_face − output_face`), not the raw input-face velocity — with the back face SPC-fixed, that is the true relative-compression curve. Driving with the input-face velocity over-compresses the specimen. See `ic.py`.
 - **The mesh `*MAT` is stripped at deck-assembly time**, not at mesh-export time — a duplicate `mid` in both the `*INCLUDE`'d mesh and the deck would error in LS-DYNA. `strip_materials_from_kfile` is idempotent.
 - **Sim-ready meshes carry the P3 boundary sets** (`*SET_SEGMENT` on the loading face). Pre-P3 meshes are flagged as a blocking issue (regenerate); an `.npz` companion makes them re-exportable.
+- **One active card per material, and the user picks it.** `resolve_material_card_spec` selects purely on `dyn:isActive` — zero active cards is a blocking issue, and more than one is a logged warning plus an arbitrary pick, so the flag is load-bearing. Nothing here promotes a card; the Calibration wizard's Model Browser (Set / Clear Active) is the only writer, deliberately, so the deck's provenance traces to a decision rather than to discovery order. The resolved run name comes back through the `provenance` out-param (`run_name`) for the batch runner's Card column.
+- **`deck_binding` is the single source for "is this card deck-ready?"** Johnson-Cook binds to `*MAT_SIMPLIFIED_JOHNSON_COOK`, which has no thermal-softening term, so a JC card needs only `A/B/n/C` and may omit `m`; every other family needs its full parameter set. Both this resolver and the Model Browser's promote guard read it — if they drift, the browser shows an active card the runner then refuses to build a deck from.
 - **`solve=False` (or an unconfigured `lsdyna_exe`) writes a `Planned` bundle** with the assembled deck only — useful for inspecting the deck off-workstation.
 - **Private RDF reads**: specimen / card / bundle TTLs are user data, deliberately **not** loaded into the central `OntologyManager` index. The shared `_rdf.parse_ttl` / `_rdf.qv_numeric` helpers read them from per-call private graphs. <!-- TODO: confirm phrasing -->
 - A platform-wide `qudt:numericValue` graph reader recurs in ~12 modules; converging them onto one canonical helper is a deferred cross-module pass (this subpackage's `_rdf.qv_numeric` is the local copy).

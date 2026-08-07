@@ -58,9 +58,10 @@ Ontology Terms
 
 Public API
 ----------
-- :class:`ResolvedSimInputs`, :class:`MeshCandidate`
+- :class:`ResolvedSimInputs`, :class:`MeshCandidate`, :class:`DeckBinding`
 - :func:`resolve_specimen_sim_inputs`
 - :func:`resolve_material_card_spec`
+- :func:`deck_binding`
 - :func:`list_batch_mesh_candidates`, :func:`list_specimen_mesh_candidates`
 """
 from __future__ import annotations
@@ -123,6 +124,10 @@ class ResolvedSimInputs:
         (``prov:used`` on the simulation activity).
     jc_card_uri : str or None
         The active ``dyn:JCParameterCard`` URI (``prov:used``).
+    card_run_name : str or None
+        Run folder name of the active card (e.g. ``PINN_SS316_003``).
+        Display-only — the batch runner names the calibration a specimen
+        will be solved with instead of only flagging that one exists.
     source_test_uri : str or None
         The source SHPB test URI — incident-velocity origin (``prov:used``).
     mesh_has_boundary_sets : bool
@@ -148,6 +153,7 @@ class ResolvedSimInputs:
     mesh_source: str | None = None
     mesh_model_uri: str | None = None
     jc_card_uri: str | None = None
+    card_run_name: str | None = None
     source_test_uri: str | None = None
     mesh_has_boundary_sets: bool = False
     material_spec: MaterialCardSpec | None = None
@@ -300,10 +306,66 @@ class CardProvenance(TypedDict, total=False):
     """Out-param sink for :func:`resolve_material_card_spec` provenance.
 
     ``card_uri`` is the active calibration card's URI, surfaced for the
-    simulation activity's ``prov:used`` link. Absent when no active card.
+    simulation activity's ``prov:used`` link. ``run_name`` is that card's
+    run folder name, shown in the batch runner's Card column so the table
+    names *which* calibration a specimen will be solved with rather than
+    just reporting that one exists. Both absent when no active card.
     """
 
     card_uri: str
+    run_name: str
+
+
+class DeckBinding(NamedTuple):
+    """How a calibration model binds to an FEA deck card.
+
+    Attributes
+    ----------
+    model : str
+        Deck-builder key — :data:`MODEL_SIMPLIFIED_JC` for the
+        Johnson-Cook family, otherwise the constitutive model's own
+        registry key (Zerilli-Armstrong builds ``*MAT_065``).
+    param_keys : tuple of str
+        Parameters the builder requires. Johnson-Cook binds to
+        ``*MAT_SIMPLIFIED_JOHNSON_COOK``, which has no thermal-softening
+        term, so it needs only ``A/B/n/C`` — ``m`` may be absent from the
+        card without blocking a deck. Every other family needs its full
+        parameter set.
+    """
+
+    model: str
+    param_keys: tuple[str, ...]
+
+
+def deck_binding(model_key: str) -> DeckBinding:
+    """Deck-builder key + required parameters for a calibration model.
+
+    The single source for "which parameters must a card carry to be
+    usable as an FEA material card". :func:`resolve_material_card_spec`
+    consults it to decide whether an active card is deck-ready; the
+    Model Browser's promote action consults it to refuse promoting a
+    card the deck builder would later reject — the two must not drift,
+    or the browser shows an active card while the runner reports none.
+
+    Parameters
+    ----------
+    model_key : str
+        Constitutive-registry key (``"johnson_cook"`` /
+        ``"zerilli_armstrong_bcc"`` / ...).
+
+    Returns
+    -------
+    DeckBinding
+
+    Raises
+    ------
+    KeyError
+        When *model_key* is not in the constitutive registry.
+    """
+    cal_model = get_model(model_key)
+    if cal_model.family == "johnson_cook":
+        return DeckBinding(MODEL_SIMPLIFIED_JC, ("A", "B", "n", "C"))
+    return DeckBinding(cal_model.key, tuple(cal_model.param_names))
 
 
 def resolve_material_card_spec(
@@ -359,27 +421,24 @@ def resolve_material_card_spec(
             f"using {active[0].run_name}"
         )
     run = active[0]
-    if provenance is not None and getattr(run, "card_uri", None):
-        provenance["card_uri"] = run.card_uri
+    if provenance is not None:
+        if getattr(run, "card_uri", None):
+            provenance["card_uri"] = run.card_uri
+        if getattr(run, "run_name", None):
+            provenance["run_name"] = run.run_name
 
-    # Map the calibration model to the FEA deck card.  Johnson-Cook
-    # calibrations feed the simplified-JC card (A/B/n/C; m/thermal-softening
-    # is not in *MAT_SIMPLIFIED_JOHNSON_COOK); Zerilli-Armstrong feeds the
-    # MAT_065 builder under its own key, needing every model parameter.
+    # Map the calibration model to the FEA deck card (see deck_binding:
+    # Johnson-Cook feeds the simplified-JC card, everything else its own
+    # builder key with the full parameter set).
     jc = run.jc_params
-    cal_model = get_model(getattr(run, "model_key", "johnson_cook"))
-    if cal_model.family == "johnson_cook":
-        fea_model = MODEL_SIMPLIFIED_JC
-        param_keys: tuple[str, ...] = ("A", "B", "n", "C")
-    else:
-        fea_model = cal_model.key
-        param_keys = cal_model.param_names
+    model_key = getattr(run, "model_key", "johnson_cook")
+    fea_model, param_keys = deck_binding(model_key)
 
     missing = [k for k in param_keys if jc.get(k) is None]
     if missing:
         logger.info(
             "Active card %s missing %s params %s",
-            run.run_name, cal_model.key, missing,
+            run.run_name, model_key, missing,
         )
         return None
 
@@ -716,6 +775,7 @@ def resolve_specimen_sim_inputs(
         mesh_source=mesh_source,
         mesh_model_uri=mesh_model_uri,
         jc_card_uri=card_provenance.get("card_uri"),
+        card_run_name=card_provenance.get("run_name"),
         source_test_uri=source_test_uri,
         mesh_has_boundary_sets=has_sets,
         material_spec=spec,

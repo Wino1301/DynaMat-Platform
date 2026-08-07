@@ -441,3 +441,46 @@ class TestResolveMaterialCardSpecRealData:
     def test_unknown_material_returns_none(self, ontology_manager):
         spec = R.resolve_material_card_spec(ontology_manager, "dyn:NoSuchMaterial999")
         assert spec is None
+
+    def test_provenance_carries_card_uri_and_run_name(self, ontology_manager):
+        """Both provenance keys land — the URI for ``prov:used``, the run
+        name for the batch runner's Card column."""
+        prov: dict = {}
+        spec = R.resolve_material_card_spec(
+            ontology_manager, "dyn:SS316", provenance=prov, warnings=[],
+        )
+        if spec is None:
+            pytest.skip("No active calibration card on disk for dyn:SS316")
+        assert prov.get("card_uri")
+        assert prov.get("run_name")
+
+
+class TestDeckBinding:
+    """The one place that answers "is this card deck-ready?".
+
+    Both :func:`resolve_material_card_spec` and the Model Browser's
+    promote guard read it; if they ever disagree the browser shows an
+    active card the runner refuses to build a deck from.
+    """
+
+    def test_johnson_cook_binds_to_simplified_card_without_m(self):
+        binding = R.deck_binding("johnson_cook")
+        assert binding.model == R.MODEL_SIMPLIFIED_JC
+        assert binding.param_keys == ("A", "B", "n", "C")
+        # *MAT_SIMPLIFIED_JOHNSON_COOK has no thermal-softening term, so a
+        # card without m is still deck-ready.
+        assert "m" not in binding.param_keys
+
+    @pytest.mark.parametrize(
+        "model_key", ["zerilli_armstrong_fcc", "zerilli_armstrong_bcc"],
+    )
+    def test_zerilli_armstrong_binds_to_its_own_full_param_set(self, model_key):
+        from dynamat.models.constitutive import get_model
+
+        binding = R.deck_binding(model_key)
+        assert binding.model == model_key
+        assert binding.param_keys == tuple(get_model(model_key).param_names)
+
+    def test_unknown_model_raises(self):
+        with pytest.raises(KeyError):
+            R.deck_binding("not_a_model")

@@ -15,6 +15,8 @@ Public API
 - :class:`MaterialCardSpec`, :func:`build_material_card`,
   :func:`register_material_builder`, :func:`to_deck_units` — modular
   material cards.
+- :class:`DeckBinding`, :func:`deck_binding` — which deck builder a
+  calibration model maps to and the parameters that builder requires.
 - :func:`build_deck`, :func:`export_deck` — deck assembly (needs ansys).
 """
 from __future__ import annotations
@@ -37,8 +39,10 @@ from .postprocess import (
     read_binout_series,
 )
 from .resolver import (
+    DeckBinding,
     MeshCandidate,
     ResolvedSimInputs,
+    deck_binding,
     list_batch_mesh_candidates,
     list_specimen_mesh_candidates,
     resolve_material_card_spec,
@@ -70,6 +74,8 @@ __all__ = [
     "read_binout_series",
     "ResolvedSimInputs",
     "MeshCandidate",
+    "DeckBinding",
+    "deck_binding",
     "list_batch_mesh_candidates",
     "list_specimen_mesh_candidates",
     "resolve_material_card_spec",
