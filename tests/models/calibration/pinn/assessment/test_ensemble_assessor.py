@@ -313,6 +313,27 @@ class TestPerTestArrays:
         assert per_arrays["T1"][0] is b00
         assert per_arrays["T1"][1] is b10
 
+    def test_out_of_window_nan_survives_the_rekey(self):
+        """The assessor's NaN contract reaches Page 6 through the ensemble.
+
+        :class:`EnsembleAssessor` re-keys the per-seed bundles two-deep
+        without rebuilding them, so the out-of-window NaN that
+        :meth:`ModelAssessor.assess` writes into ``sigma_nn`` must
+        arrive intact — otherwise an ensemble overlay would show the
+        4594.8 MPa unloading plateau a single-seed one no longer does.
+        """
+        import numpy as np
+
+        bundle = _bundle("T1")
+        bundle["sigma_nn"] = np.array([500.0, 500.0, np.nan])
+        bundle["in_window"] = np.array([1, 1, 0])
+        result = EnsembleAssessor([
+            _seed_assessment(rows=[_seed_row("T1")], arrays={"T1": bundle}),
+        ]).assess()
+        got = result["per_test_arrays"]["T1"][0]["sigma_nn"]
+        assert np.isnan(got[2])
+        assert np.isfinite(got[:2]).all()
+
     def test_missing_arrays_section_yields_empty(self):
         """Per-seed assessment with no per_test_arrays → empty inner dicts."""
         assessments = [

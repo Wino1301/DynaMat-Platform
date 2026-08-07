@@ -743,6 +743,47 @@ class TestRenderOverlay:
         # in_window=None must be forwarded as None (not np.asarray(None)).
         assert captured[0]["in_window"] is None
 
+    def test_out_of_window_nan_reaches_the_plot_intact(
+        self, page, fresh_state, monkeypatch,
+    ):
+        """NaN is forwarded, not scrubbed or substituted.
+
+        Since 2026-08-07 :meth:`ModelAssessor.assess` leaves the four
+        model-derived columns NaN outside the loading window, where a
+        prediction is undefined.  The page must pass that through:
+        matplotlib breaks the NN / model lines at the window edge and
+        drops those samples from autoscale, which is what stops the
+        unloading tail from dominating the y-axis (4594.8 MPa against a
+        1070.9 MPa observed peak on DYNML_SS316_0009).  The observed
+        trace stays finite across the whole row set, so the black curve
+        still runs the full trajectory.
+        """
+        page._plot = MagicMock()
+        fresh_state.assessment = {
+            "per_test_arrays": {
+                "T1": {
+                    "strain": [0.10, 0.20, 0.30],
+                    "sigma_obs": [400.0, 500.0, 300.0],
+                    "sigma_nn": [400.0, 500.0, np.nan],
+                    "sigma_model": [410.0, 505.0, np.nan],
+                    "in_window": [1, 1, 0],
+                },
+            },
+        }
+        captured: list = []
+        monkeypatch.setattr(
+            plotting_pkg, "plot_residual_overlay_arrays",
+            lambda plot, **kw: captured.append(kw) or True,
+        )
+        page._render_overlay({"test_id": "T1"})
+
+        kw = captured[0]
+        assert np.isnan(kw["sigma_nn"][2])
+        assert np.isnan(kw["sigma_model"][2])
+        assert np.isfinite(kw["sigma_obs"]).all()
+        # in_window still drives the two window reference lines.
+        assert list(np.asarray(kw["in_window"])) == [1, 1, 0]
+
     def test_title_omits_ccc_when_none(self, page, fresh_state, monkeypatch):
         page._plot = MagicMock()
         fresh_state.assessment = {

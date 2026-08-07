@@ -87,6 +87,37 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _scatter(values: np.ndarray, mask: np.ndarray, n: int) -> np.ndarray:
+    """Place windowed ``values`` back into a full-length NaN array.
+
+    The inverse of ``array[mask]``.  Model predictions are computed on
+    the assessment window only, but the array bundle and the residual
+    CSV keep one row per sample so a consumer can plot the full
+    trajectory with the window highlighted.  NaN is what fills the
+    gap — the honest value for a quantity the model does not define
+    there, and one that matplotlib breaks lines at and excludes from
+    autoscale rather than plotting as signal.
+
+    Parameters
+    ----------
+    values : numpy.ndarray
+        Windowed values, length ``mask.sum()``.
+    mask : numpy.ndarray
+        Boolean assessment-window mask of length ``n``.
+    n : int
+        Full trace length.
+
+    Returns
+    -------
+    numpy.ndarray
+        Length-``n`` float array, ``values`` at ``mask`` and ``nan``
+        elsewhere.
+    """
+    full = np.full(n, np.nan, dtype=float)
+    full[mask] = values
+    return full
+
+
 class TestMetrics(TypedDict):
     """Per-test row written to ``per_test_metrics.csv``.
 
@@ -120,6 +151,25 @@ class PerTestArrays(TypedDict):
     regardless of the ``write_residuals`` flag; persistence to disk is
     opt-in (Export-page checkbox) while the in-memory cache is
     always-on so the wizard's drill-down works without I/O.
+
+    Every array is full trace length.  The split is by *provenance*:
+
+    - **Measured** — ``time``, ``strain``, ``strain_rate``, ``T_star``,
+      ``sigma_obs`` — finite everywhere.  So is ``in_window``, the 0/1
+      assessment-window flag.
+    - **Model-derived** — ``sigma_nn``, ``sigma_model``,
+      ``residual_data``, ``residual_adequacy`` — **NaN outside the
+      window**.
+
+    The NaN is not squeamishness about extrapolation.  Out of window a
+    prediction is outside the model's domain of *definition*, not
+    merely outside its trained box: an SHPB trace ends with the strain
+    rate decayed to zero at constant strain, and a flow-stress surface
+    σ(ε, ε̇, T) monotone in ε has no mechanism to represent unloading.
+    Filling those samples with a number invites reading it as signal —
+    which is exactly what happened before 2026-08-07, when the tail of
+    ``DYNML_SS316_0009`` plotted a flat 4594.8 MPa against a peak
+    observed stress of 1070.9.
     """
 
     time: np.ndarray
@@ -209,6 +259,33 @@ class ModelAssessor:
     All assess-window slicing happens inside :meth:`assess`; the
     per-test residual CSV captures the *full* time series with the
     window mask in the ``in_window`` column for downstream plotting.
+
+    **The network is never queried outside that window.**  :meth:`assess`
+    builds its input tensors from the masked slice and scatters the
+    results back through :func:`_scatter`, leaving NaN elsewhere.  Until
+    2026-08-07 it evaluated the full trace and stored the result, which
+    put a fabricated number on every out-of-window sample: an SHPB tail
+    sits at constant strain with the rate decayed to zero, and
+    ``_normalize_inputs`` clamps that to 1 /s — on the SS316 campaign
+    (rate box ``[964.7, 4743.5]`` /s) that is ``x = -4.31``, 4.3 axis
+    widths below the box, where the ``f_rate`` branch folds.  Test
+    ``DYNML_SS316_0009`` on run 001 plotted a flat 4594.8 MPa there
+    against a peak observed stress of 1070.9, and the Residual Overlay
+    page autoscaled to it.
+
+    Every metric already reduced over the masked slice, so masking the
+    inputs changed *which* points are evaluated, not how they are
+    reduced.  The reported numbers are not bit-identical to the old
+    path, though: a float32 GEMM accumulates in a different order for a
+    12 965-row batch than for the 25 000-row one it used to see.
+    Measured on ``DYNML_SS316_0009`` / run 001, the shift is 3.7e-4 MPa
+    on predictions near 1000 MPa (3.7e-7 relative) and 2.8e-8 MPa on
+    the reported RMSE (3.7e-10 relative) — reassociation noise, an
+    order below anything the campaign reports.  Do not pin an exact
+    equality against pre-2026-08-07 CSVs; compare with a tolerance.
+
+    What changed materially is that the array bundle and the residual
+    CSV stopped carrying the fabrication.
     """
 
     #: Column ordering for ``residuals/{test_id}_residual.csv``.
@@ -282,27 +359,44 @@ class ModelAssessor:
         per_test = []
         per_test_arrays: dict[str, PerTestArrays] = {}
         for test in self.dataset.tests:
-            eps = torch.tensor(test.strain, dtype=torch.float32, device=self.device)
-            edot = torch.tensor(test.strain_rate, dtype=torch.float32, device=self.device)
-            Ts = torch.tensor(test.T_star, dtype=torch.float32, device=self.device)
             sigma_obs = test.stress  # numpy, MPa
-
-            sigma_nn = self.network(eps, edot, Ts).cpu().numpy()
-            sigma_model = self.parameter_layer(eps, edot, Ts).cpu().numpy()
-
-            # Elastic cap via the shared helper (single source of
-            # truth for the σ = min(E·ε, σ_model) rule across the PINN).
-            sigma_nn = elastic_cap_array(sigma_nn, test.strain, self.E_mpa)
-            sigma_model = elastic_cap_array(sigma_model, test.strain, self.E_mpa)
 
             # Assessment window -> w_point > 0 -> all points.  The rule
             # lives on TestData so the writers that report a per-test
             # strain rate reduce over exactly this window too.
             mask = test.assessment_mask
 
+            # Evaluate on the window ONLY.  Outside it the models are not
+            # merely unsupervised, they are undefined: an SHPB trace ends
+            # with the strain rate decayed to zero at constant strain, and
+            # ``_normalize_inputs`` clamps that to 1 /s — several axis
+            # widths below the network's rate box, where the f_rate branch
+            # runs off its [0, 1] axis and folds.  See the class Notes.
+            eps = torch.tensor(
+                test.strain[mask], dtype=torch.float32, device=self.device,
+            )
+            edot = torch.tensor(
+                test.strain_rate[mask], dtype=torch.float32, device=self.device,
+            )
+            Ts = torch.tensor(
+                test.T_star[mask], dtype=torch.float32, device=self.device,
+            )
+
+            nn_pred = self.network(eps, edot, Ts).cpu().numpy()
+            jc_pred = self.parameter_layer(eps, edot, Ts).cpu().numpy()
+
+            # Elastic cap via the shared helper (single source of
+            # truth for the σ = min(E·ε, σ_model) rule across the PINN).
+            nn_pred = elastic_cap_array(nn_pred, test.strain[mask], self.E_mpa)
+            jc_pred = elastic_cap_array(jc_pred, test.strain[mask], self.E_mpa)
+
+            # Full-length views for the array bundle / CSV, NaN where the
+            # models have nothing to say.
+            n_pts = len(sigma_obs)
+            sigma_nn = _scatter(nn_pred, mask, n_pts)
+            sigma_model = _scatter(jc_pred, mask, n_pts)
+
             obs = sigma_obs[mask]
-            nn_pred = sigma_nn[mask]
-            jc_pred = sigma_model[mask]
 
             # --- Fit quality ---
             rmse_val = _rmse(nn_pred, obs)
@@ -446,6 +540,14 @@ class ModelAssessor:
         downstream plotting tools render full-trajectory residuals
         with the science window highlighted.  Schema =
         :attr:`RESIDUAL_COLS`.
+
+        The four model-derived columns (``sigma_nn``, ``sigma_model``,
+        ``residual_data``, ``residual_adequacy``) write ``nan`` on
+        out-of-window rows, where the models are undefined — see
+        :class:`PerTestArrays`.  Readers should filter on ``in_window``;
+        pandas parses the empty cells as NaN and a plain ``float()``
+        accepts the literal ``'nan'``.  The measured columns are finite
+        on every row.
 
         Parameters
         ----------

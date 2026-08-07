@@ -35,6 +35,15 @@ Data flow:
   ``axvspan`` API across the matplotlib / plotly backends, so the
   loading window is marked with two vertical reference lines instead
   of a shaded region.
+- **The σ_NN / σ_model traces stop at the window edge; the observed
+  trace does not.**  Since 2026-08-07 the assessor leaves the four
+  model-derived columns NaN outside the loading window, where a
+  prediction is undefined rather than merely unsupervised — see
+  :class:`PerTestArrays`.  Nothing here filters: matplotlib breaks a
+  line at NaN and drops those samples from autoscale on its own, which
+  is what keeps the y-axis on the data.  Before that change the tail of
+  ``DYNML_SS316_0009`` plotted a flat 4594.8 MPa against a 1070.9 MPa
+  observed peak, and the axis scaled to the artefact.
 - Top / bottom CCC rows are tinted green / red on populate so the
   user can spot the best / worst-fit tests at a glance before
   clicking through them — same heuristic as
