@@ -1,13 +1,16 @@
 # State + Export Helper
 
-`CalibrationState` (the shared dataclass) and `export_calibration_session` (the unified-writer export helper). Two modules; one for shared mutable state, one for write-time IO.
+`CalibrationState` (the shared dataclass) and `export_calibration_session` (the unified-writer export helper). Two public modules — one for shared mutable state, one for write-time IO — plus internal helpers: `_run_folder_loader.py` (Load/Fork/Continue reconstruction), `_artefact_preflight.py` (pre-SHACL export guards), `_ensemble_eligibility.py` (Build Ensemble selection rules), and `_ensemble_builder.py` (post-hoc ensemble assembly).
 
 ## Role in the Platform
 
 - **`calibration_state.py`** — `CalibrationState` is the single shared object the wizard threads through every page. Each page writes results into state; downstream pages read from state. Form data lives as `{property_uri: value}` dicts so adding an ontology property automatically extends the form without a state edit; runtime objects (dataset, training result, assessment, uncertainty) are typed via `TYPE_CHECKING` so the state module stays importable without torch / scipy / rdflib at module-load time.
 - **`calibration_writer.py`** — `export_calibration_session(state, om, destination)` is the single export entry point. Mirrors `notebooks/JC-PINN/JC_Simplified_Fit.ipynb`'s `write_outputs(...)` call line-for-line so the GUI emits byte-equivalent RDF + JSON to the notebook path. Branches on `state.is_ensemble()`:
   - **Single-seed**: writes TTL + JSON fresh into `state.output_dir`, then copies the tree to destination.
-  - **Ensemble**: `EnsembleRunner.run()` already wrote TTL + JSON during training; helper only copies the tree (Decision 5 of the calibration plan).
+  - **Ensemble (trained)**: `EnsembleRunner.run()` already wrote TTL + JSON during training; helper only copies the tree (Decision 5 of the calibration plan), scattering each staged seed into a fresh `single_seed/` slot with placeholder-URI rewriting.
+  - **Ensemble (post-hoc, `state.is_posthoc_ensemble()`)**: members are *already* finalized single-seed runs. Prepare writes only the ensemble-level artefacts (activity + card + JSON + `ensemble_summary/` CSVs) through `EnsembleRunner`'s writers in write-only mode, with `prov:hadMember` / `prov:wasInformedBy` pointing at the members' existing URIs; finalize copies the staging root excluding the `member_NN/` scratch dirs. No seed re-export, no URI rewriting.
+- **`_ensemble_eligibility.py`** — `evaluate_ensemble_selection(run_dirs)` vets a Build Ensemble selection: blockers (mixed material / bounds / model / architecture / fixed-parameter pins, non-PINN, nested ensembles, < 3 members, missing checkpoints) refuse; warnings (dataset / config divergence, mixed snapshot stages, repeated seeds) require user confirmation. Architecture is blocked for schema + comparability reasons — the consensus math itself (component-wise parameter medians, pointwise surface medians) never averages network weights.
+- **`_ensemble_builder.py`** — `build_posthoc_ensemble_state(member_dirs, om)` assembles an ensemble-shaped `CalibrationState` from finalized runs: union dataset (a test is excluded only when every member excluded it), per-member re-derivation at the members' shared snapshot stage against **staged checkpoint copies** (member folders are never written), consensus + consensus assessment computed at build time. Run off-thread by `workers/ensemble_build_worker.py`.
 
 ## Ontology Terms Used
 
@@ -34,6 +37,7 @@
 | Method | Purpose |
 |---|---|
 | `is_ensemble()` | `True` when the training result carries `consensus_params` (i.e. came from `EnsembleResult`). |
+| `is_posthoc_ensemble()` | `True` when the state was assembled by the launcher's Build Ensemble action (`ensemble_members` set — member run/card/activity identities for the export writer's prov links; `posthoc_bundle` carries the build's snapshot bundle). Every post-hoc ensemble is an ensemble, not vice versa; the export path branches on it. |
 | `is_ensemble_row_selected()` | `True` when the model browser's aggregate row is the active model.  The single source of that rule: Pages 4 / 5 / 6 / 11 use it to switch between bare-value and median±IQR cell rendering, Pages 7 / 9 to pick the artefact source.  Code reading `state.selected_model_id` must call this rather than compare `SELECTED_MODEL_ENSEMBLE` itself; the sentinel is only compared directly when inspecting a `model_selected` signal payload before state is read. |
 | `active_seed_index()` | Resolves `selected_model_id` to a concrete int.  Returns `None` for single-seed; the selected seed index for per-seed; the median-seed fallback for the ensemble row.  Pages 4 / 9 / 10 / 11 use this for views that can't render an aggregate (single-network forward solves, surface CSV reads). |
 | `get_ensemble_assessment()` | Lazy-computed (and cached on `state.ensemble_assessment`) cross-seed assessment via `EnsembleAssessor`.  Cleared by `reset_from_training`.  Shared across pages so the median + IQR computation runs at most once per training session. |

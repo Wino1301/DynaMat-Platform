@@ -17,6 +17,7 @@ None directly.  Widgets read in-memory `CalibrationState` / `EnsembleResult` / `
 | Symbol | Kind | Purpose |
 |---|---|---|
 | `ModelBrowserWidget(state, parent=None)` | class | Per-model selection table; prepends an "Ensemble (median)" row on ensemble runs.  Emits `model_selected(object)` on row click — payload is either an `int` seed index or the `SELECTED_MODEL_ENSEMBLE` sentinel. |
+| `CalibrationBrowsePanel(query_fn, parent=None)` | class | Launcher-page run table + TTL/log detail pane.  Extended (Shift/Ctrl-click) row selection: `run_selected(CalibrationRunSummary)` follows the current row for the single-run actions (Load / Fork / Continue / Delete), `selection_changed(list)` carries the full multi-selection in visual order for Build Ensemble.  Rows map to summaries through a column-0 UserRole index, so both survive header sorts. |
 | `TABLE_COLUMNS` | constant | `((header, key), …)` schema describing the 9-column model table (Model label + 5 JC params + 3 assessment medians). |
 
 `ModelBrowserWidget` also exposes `populate()`, `current_model_id()`, `select_ensemble()`, `select_seed(int)`, and `clear()` for programmatic control by consumer pages.

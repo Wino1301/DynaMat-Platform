@@ -1,6 +1,6 @@
 # Background Workers
 
-Two `QThread` subclasses that keep the GUI responsive during long-running data loading and model training. Each worker exposes `pyqtSignal`s the page subscribes to.
+`QThread` subclasses that keep the GUI responsive during long-running work — data loading, model training, snapshot rebuilds, and post-hoc ensemble assembly. Each worker exposes `pyqtSignal`s the page subscribes to.
 
 ## Role in the Platform
 
@@ -21,6 +21,7 @@ None directly. Both workers hand off to lower-level pipelines (`CalibrationExper
 | `DataLoaderWorker(om, material_uri, ...) ` | class | Wraps `CalibrationExperimentLoader.load` |
 | `TrainingWorker(dataset, training_config, output_dir, ensemble_enabled, ensemble_size, ontology_manager, parent)` | class | Wraps `PINNTrainer` or `EnsembleRunner` |
 | `SnapshotRebuildWorker(run_dir, stage, dataset, training_config, model, ctx, device, parent)` | class | Wraps `assessment.snapshot.rederive_snapshot` — re-derives the card head / SE / assessment / surfaces from a stage checkpoint for the Export page's snapshot selector (`finished_ok(SnapshotBundle)` / `finished_error(str)`) |
+| `EnsembleBuildWorker(member_dirs, ontology_manager, stage, device, parent)` | class | Wraps `state._ensemble_builder.build_posthoc_ensemble_state` — assembles a post-hoc ensemble from selected finalized single-seed runs for the launcher's Build Ensemble action (`finished_ok(CalibrationState)` / `finished_error(str)` / per-member `progress(int, int, str)`) |
 
 ### Signals
 

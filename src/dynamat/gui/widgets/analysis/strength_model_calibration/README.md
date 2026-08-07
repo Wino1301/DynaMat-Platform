@@ -12,7 +12,7 @@ Three subpackages plus the wizard container, constants, and module facade:
 |---|---|---|
 | **`pages/`** | Eleven wizard pages — four-page core (DQV → exploration → training → evaluation) + six evaluation pages (model assessor / residual overlay / model browser / OOD surfaces / forward predictions / forward validation) + the Export write-time gate. (Former Page 8 "Surfaces" consolidated into Page 6 on 2026-05-18 since both surfaced the same observed/NN/JC arrays.) | [`pages/README.md`](pages/README.md) |
 | **`state/`** | Shared `CalibrationState` dataclass + the unified export helper that mirrors notebook-precedent write calls | [`state/README.md`](state/README.md) |
-| **`workers/`** | Two `QThread` subclasses (data loader + trainer) so the GUI stays responsive | [`workers/README.md`](workers/README.md) |
+| **`workers/`** | `QThread` subclasses (data loader, trainer, snapshot rebuild, post-hoc ensemble build) so the GUI stays responsive | [`workers/README.md`](workers/README.md) |
 
 Plus:
 - **`calibration_wizard.py`** — the `QWizard` container.
