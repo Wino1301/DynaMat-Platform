@@ -48,10 +48,14 @@ result.  The ensemble branch instead:
    first seed's checkpoint — architecture is invariant across the
    seeds of an ensemble, which vary the RNG seed only.
 3. Checks the ensemble card's ``consensus_params`` really are the
-   median of the seed heads (:func:`_compare_consensus`) — the
-   ensemble-level analogue of the head-vs-snapshot check, and the
-   one that catches a consensus computed from final-epoch heads
-   sitting beside seed cards rebuilt at ``best_clean``.
+   median of the *aggregated* seed heads
+   (:func:`_compare_consensus`) — the ensemble-level analogue of the
+   head-vs-snapshot check, and the one that catches a consensus
+   computed from final-epoch heads sitting beside seed cards rebuilt
+   at ``best_clean``.  "Aggregated" is load-bearing: seeds whose
+   stage never latched are excluded from the consensus by the
+   writer, and a check that medianed all N reported a false
+   mismatch on every mixed-stage ensemble.
 
 **Method gate** (:func:`_activity_method`, run from
 :func:`verify_staged_artefacts`).  Every check in this module compares
@@ -720,6 +724,21 @@ def _compare_consensus(
     on either side means "nothing to compare" rather than a
     discrepancy, because the pieces that *are* missing were already
     reported by the seed loop.
+
+    Aggregation subset
+    ------------------
+    The consensus is *not* the median of every seed: a seed whose
+    requested stage never latched falls back to ``final``, and
+    :func:`~dynamat.models.calibration.pinn.ensemble._aggregation.select_aggregation_indices`
+    drops it from the median/IQR so a non-comparable head cannot
+    inflate the spread.  This check originally took the median over
+    all N seeds and therefore fired on *every* correctly-built
+    ensemble with at least one fallback seed — the failure mode that
+    pushed run JCPINN_SS316 ensembles into a rebuild at ``final``
+    just to make the seeds uniform.  The subset is re-derived here
+    from the per-seed cards' own ``export_snapshot`` rather than read
+    off the ensemble card, so a card that misreports which seeds it
+    aggregated is still caught.
     """
     import json
 
@@ -727,37 +746,52 @@ def _compare_consensus(
     if ensemble_json is None:
         return []
     try:
-        consensus = (
-            json.loads(ensemble_json.read_text(encoding="utf-8"))
-            .get("consensus_params") or {}
-        )
+        ensemble_card = json.loads(ensemble_json.read_text(encoding="utf-8"))
     except Exception as exc:
         return [f"Could not parse {ensemble_json.name}: {exc}"]
+    consensus = ensemble_card.get("consensus_params") or {}
     if not consensus:
         return []
 
     seed_heads: list[dict[str, float]] = []
+    seed_stages: list[str] = []
     for seed_dir in seed_dirs:
         seed_json = _resolve(seed_dir, seed_dir.name, "training_card.json")
         if seed_json is None:
             continue
         try:
-            head = (
-                json.loads(seed_json.read_text(encoding="utf-8"))
-                .get("jc_params") or {}
-            )
+            seed_card = json.loads(seed_json.read_text(encoding="utf-8"))
         except Exception:
             logger.debug(
                 "Unreadable seed card %s during consensus check.", seed_json,
                 exc_info=True,
             )
             continue
+        head = seed_card.get("jc_params") or {}
         if head:
             seed_heads.append({k: float(v) for k, v in head.items()})
+            seed_stages.append(str(seed_card.get("export_snapshot") or "final"))
     if not seed_heads:
         return []
 
     from dynamat.models.calibration.pinn.ensemble import aggregate_params
+    from dynamat.models.calibration.pinn.ensemble._aggregation import (
+        select_aggregation_indices,
+    )
+
+    # Same subset rule the writer used — but only for cards written by
+    # a writer that *has* that rule.  ``aggregated_seed_indices`` is
+    # the marker: a card from before stage filtering carries it as
+    # ``null`` and its consensus really is the median of all N, so
+    # filtering here would invent a mismatch.
+    requested = ensemble_card.get("requested_snapshot")
+    if requested and ensemble_card.get("aggregated_seed_indices"):
+        aggregated, _excluded = select_aggregation_indices(
+            seed_stages, str(requested),
+        )
+        seed_heads = [seed_heads[i] for i in aggregated]
+    if not seed_heads:
+        return []
 
     try:
         expected, _iqr, _idx = aggregate_params(seed_heads)
@@ -778,10 +812,10 @@ def _compare_consensus(
         ):
             issues.append(
                 f"Ensemble consensus '{name}' is {actual_f:g} but the median "
-                f"of the {len(seed_heads)} seed heads is {expected_value:g}.  "
-                "The ensemble card and its member cards describe different "
-                "networks — rebuild the ensemble from one snapshot before "
-                "exporting."
+                f"of the {len(seed_heads)} aggregated seed heads is "
+                f"{expected_value:g}.  The ensemble card and its member cards "
+                "describe different networks — rebuild the ensemble from one "
+                "snapshot before exporting."
             )
     return issues
 

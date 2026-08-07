@@ -41,6 +41,7 @@ from dynamat.models.calibration.pinn.ensemble.snapshot import (
     rederive_ensemble_snapshot,
     rederive_seed_snapshot,
     resolve_seed_stage,
+    set_seed_export_snapshot,
 )
 
 pytest.importorskip("torch")
@@ -427,3 +428,108 @@ class TestAggregationPrimitives:
         value, grid = surface_uncertainty_grid([], object())
         assert value == 0.0
         assert grid == []
+
+
+# ----------------------------------------------------------------------
+# Seed activity stage tag
+# ----------------------------------------------------------------------
+
+_DYN = "https://dynamat.utep.edu/ontology#"
+
+_ACTIVITY_TEMPLATE = """
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+dyn:SEED_Activity a dyn:CalibrationActivity ;
+    dyn:hasMethod dyn:PINN ;
+    dyn:hasCalibrationConfig [ a dyn:CalibrationConfig ;
+            dyn:hasSeed 7 %s ] .
+"""
+
+
+def _write_activity(tmp_path: Path, stage: str | None) -> Path:
+    """A miniature seed activity, with or without the stage predicate."""
+    tag = (
+        f';\n            dyn:hasExportSnapshot "{stage}"^^xsd:string '
+        if stage is not None else ""
+    )
+    path = tmp_path / "calibration_activity.ttl"
+    path.write_text(_ACTIVITY_TEMPLATE % tag, encoding="utf-8")
+    return path
+
+
+def _stage_of(path: Path) -> str | None:
+    """Read ``dyn:hasExportSnapshot`` back out of a TTL."""
+    from rdflib import Graph, URIRef
+
+    graph = Graph()
+    graph.parse(str(path), format="turtle")
+    for _s, _p, obj in graph.triples(
+        (None, URIRef(f"{_DYN}hasExportSnapshot"), None)
+    ):
+        return str(obj)
+    return None
+
+
+class TestSetSeedExportSnapshot:
+    """The stage tag must follow the cards a rebuild rewrites.
+
+    Before this, a rebuild at ``final`` left the training-time
+    ``"best_clean"`` on the seed activity and the export pre-flight
+    compared final-epoch card values against the ``best_clean``
+    checkpoint.
+    """
+
+    def test_retags_a_stale_stage(self, tmp_path):
+        path = _write_activity(tmp_path, "best_clean")
+        assert set_seed_export_snapshot(path, "final") is True
+        assert _stage_of(path) == "final"
+
+    def test_matching_stage_is_left_alone(self, tmp_path):
+        path = _write_activity(tmp_path, "final")
+        before = path.read_text(encoding="utf-8")
+        assert set_seed_export_snapshot(path, "final") is False
+        assert path.read_text(encoding="utf-8") == before
+
+    def test_missing_predicate_is_added_to_the_config_node(self, tmp_path):
+        """Pre-selector runs (< 2026-08-05) carry no such triple."""
+        from rdflib import Graph, URIRef
+
+        path = _write_activity(tmp_path, None)
+        assert _stage_of(path) is None
+        assert set_seed_export_snapshot(path, "best_clean") is True
+        assert _stage_of(path) == "best_clean"
+
+        # It must land on the CalibrationConfig BNode, where the
+        # writers put it — not loose on the activity.
+        graph = Graph()
+        graph.parse(str(path), format="turtle")
+        config = next(graph.objects(
+            None, URIRef(f"{_DYN}hasCalibrationConfig"),
+        ))
+        assert (config, URIRef(f"{_DYN}hasExportSnapshot"), None) in graph
+
+    def test_no_config_node_is_reported_not_raised(self, tmp_path):
+        path = tmp_path / "calibration_activity.ttl"
+        path.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "dyn:X_Activity a dyn:CalibrationActivity .\n",
+            encoding="utf-8",
+        )
+        assert set_seed_export_snapshot(path, "final") is False
+
+    def test_only_the_stage_triple_changes(self, tmp_path):
+        """The activity carries the whole provenance record; keep it."""
+        from rdflib import Graph
+        from rdflib.compare import graph_diff, to_isomorphic
+
+        path = _write_activity(tmp_path, "best_clean")
+        before = Graph().parse(str(path), format="turtle")
+        set_seed_export_snapshot(path, "final")
+        after = Graph().parse(str(path), format="turtle")
+
+        _both, only_before, only_after = graph_diff(
+            to_isomorphic(before), to_isomorphic(after),
+        )
+        assert [str(o) for _s, _p, o in only_before] == ["best_clean"]
+        assert [str(o) for _s, _p, o in only_after] == ["final"]

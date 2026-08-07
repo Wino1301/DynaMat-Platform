@@ -1472,22 +1472,29 @@ class EnsembleRunner:
     def _model_context(self):
         """Scalar :class:`ModelContext` for checkpoint reconstruction.
 
-        Mirrors the wizard's ``_run_folder_loader._ctx_from_dataset``:
-        a Zerilli-Armstrong head needs the dataset's reference rate to
-        rebuild, and Johnson-Cook tolerates ``None``.  Returns ``None``
-        when the dataset exposes no context factory, which
-        :func:`load_constitutive_model` treats as "use the defaults".
+        Built from the dataset's own fields, mirroring
+        :meth:`PINNTrainer.__init__` and the wizard's
+        ``_run_folder_loader._ctx_from_dataset``: ``edot_ref`` for
+        every model, plus ``T_room`` / ``T_melt`` so a
+        Zerilli-Armstrong head can reconstruct absolute temperature
+        (``mu_coeffs`` stays the T-independent default).  Johnson-Cook
+        ignores the extra fields.
+
+        This must not be sourced from a ``dataset.model_context()``
+        factory: ``model_context`` is a method on ``CalibrationState``,
+        *not* on ``CalibrationDataset``, so probing the dataset for it
+        always missed and handed the snapshot re-derivation a ``None``
+        ctx — which JC tolerates and ZA rejects, failing every seed of
+        a ZA ensemble *after* it had finished training.
         """
-        factory = getattr(self.dataset, "model_context", None)
-        if callable(factory):
-            try:
-                return factory()
-            except Exception:
-                logger.debug(
-                    "dataset.model_context() raised; reconstructing the "
-                    "snapshot with default context.", exc_info=True,
-                )
-        return None
+        from dynamat.models.constitutive import ModelContext
+
+        ds = self.dataset
+        return ModelContext(
+            edot_ref=float(getattr(ds, "edot_ref", 1.0) or 1.0),
+            T_room=float(getattr(ds, "T_room", 293.0) or 293.0),
+            T_melt=getattr(ds, "melting_point", None),
+        )
 
     def _surface_tstar_ref(self) -> float:
         """Constant T* the regenerated surface CSVs are sliced at.

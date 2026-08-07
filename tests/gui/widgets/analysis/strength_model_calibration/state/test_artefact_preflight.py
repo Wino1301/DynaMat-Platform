@@ -477,7 +477,8 @@ class TestEnsemble:
                 payload, seed_dir / (name + "_checkpoint_" + stage + ".pt"),
             )
         (seed_dir / (name + "_training_card.json")).write_text(
-            json.dumps({"jc_params": head}), encoding="utf-8",
+            json.dumps({"jc_params": head, "export_snapshot": stage}),
+            encoding="utf-8",
         )
         return seed_dir
 
@@ -564,6 +565,96 @@ class TestEnsemble:
         assert len(issues) == 1
         assert "consensus 'A'" in issues[0]
         assert "999" in issues[0] and "590" in issues[0]
+
+    # ------------------------------------------------------------------
+    # Stage-filtered aggregation subset
+    # ------------------------------------------------------------------
+    #
+    # ``best_clean`` is a latch, so a seed that never produced a
+    # rate-monotone probe falls back to ``final`` and the writer drops
+    # it from the consensus median/IQR.  A check that medianed all N
+    # therefore fired on every correctly-built mixed-stage ensemble —
+    # only ``A`` varies across these heads, so the two medians differ
+    # in exactly one parameter and the assertions stay crisp.
+
+    _MIXED_HEADS = (
+        (580.0, "best_clean"),
+        (590.0, "best_clean"),
+        (600.0, "best_clean"),
+        (400.0, "final"),
+        (410.0, "final"),
+    )
+
+    def _mixed_head(self, A):
+        return {"A": A, "B": 1450.0, "n": 0.67, "C": 0.0355, "m": 1.0}
+
+    def _mixed_ensemble(self, tmp_path, *, consensus, aggregated):
+        """Five seeds, three latched — root card records the subset."""
+        import json
+
+        seeds = [
+            self._seed(
+                tmp_path / "single_seed", "PINN_SS316_%03d" % (i + 1),
+                self._mixed_head(A), stage=stage,
+            )
+            for i, (A, stage) in enumerate(self._MIXED_HEADS)
+        ]
+        ens = tmp_path / RUN_NAME
+        ens.mkdir(parents=True, exist_ok=True)
+        _write_card(
+            ens, extra=('dyn:hasExportSnapshot "best_clean"^^xsd:string',),
+        )
+        (ens / (RUN_NAME + "_training_card.json")).write_text(
+            json.dumps({
+                "consensus_params": consensus,
+                "requested_snapshot": "best_clean",
+                "aggregated_seed_indices": aggregated,
+            }),
+            encoding="utf-8",
+        )
+        return ens, seeds
+
+    def test_consensus_over_the_latched_seeds_only_passes(self, tmp_path):
+        """The false positive that pushed users into rebuilding at 'final'."""
+        ens, seeds = self._mixed_ensemble(
+            tmp_path,
+            consensus=self._mixed_head(590.0),   # median of 580/590/600
+            aggregated=[0, 1, 2],
+        )
+        assert preflight.verify_staged_artefacts(
+            ens, RUN_NAME, seed_dirs=seeds,
+        ) == []
+
+    def test_consensus_over_every_seed_is_still_reported(self, tmp_path):
+        """The check must keep biting: a card that ignored its own subset."""
+        ens, seeds = self._mixed_ensemble(
+            tmp_path,
+            consensus=self._mixed_head(580.0),   # median of all five
+            aggregated=[0, 1, 2],
+        )
+        issues = preflight.verify_staged_artefacts(
+            ens, RUN_NAME, seed_dirs=seeds,
+        )
+        assert len(issues) == 1
+        assert "consensus 'A'" in issues[0]
+        assert "3 aggregated seed heads" in issues[0]
+
+    def test_a_card_predating_stage_filtering_medians_every_seed(
+        self, tmp_path,
+    ):
+        """``aggregated_seed_indices: null`` — that writer had no subset rule.
+
+        Its consensus really is the median of all N, so filtering here
+        would invent a mismatch on a correct legacy artefact.
+        """
+        ens, seeds = self._mixed_ensemble(
+            tmp_path,
+            consensus=self._mixed_head(580.0),   # median of all five
+            aggregated=None,
+        )
+        assert preflight.verify_staged_artefacts(
+            ens, RUN_NAME, seed_dirs=seeds,
+        ) == []
 
     def test_seed_issues_are_prefixed_with_the_seed_name(self, tmp_path):
         """A per-seed discrepancy is attributed, not anonymised."""
