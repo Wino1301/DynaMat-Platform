@@ -163,3 +163,34 @@ class TestBuildReadinessRows:
         rows = RR.build_readiness_rows(ontology_manager, ["DYNML-NOPE-9999"])
         assert len(rows) == 1
         assert not rows[0].is_ready
+
+    def test_card_run_name_reaches_the_row(
+        self, patched, monkeypatch, ontology_manager,
+    ):
+        """The runner table names the calibration, not just its presence.
+
+        The resolver hands the active card's run name back through the
+        ``provenance`` out-param; the row must carry it through so a
+        user can see *which* card their deck will be built from.
+        """
+        def _spec(om, uri, **kw):
+            prov = kw.get("provenance")
+            if prov is not None:
+                prov["run_name"] = "PINN_A356_003"
+            return _DUMMY_SPEC
+
+        monkeypatch.setattr(resolver_mod, "resolve_material_card_spec", _spec)
+        _specimen_tree(patched, "DYNML-A356-0003", ready=True)
+        rows = RR.build_readiness_rows(ontology_manager, ["DYNML-A356-0003"])
+        assert rows[0].card_run_name == "PINN_A356_003"
+
+    def test_card_run_name_none_without_a_card(self, patched, monkeypatch,
+                                               ontology_manager):
+        monkeypatch.setattr(
+            resolver_mod, "resolve_material_card_spec",
+            lambda om, uri, **kw: None,
+        )
+        _specimen_tree(patched, "DYNML-A356-0004", ready=True)
+        rows = RR.build_readiness_rows(ontology_manager, ["DYNML-A356-0004"])
+        assert rows[0].has_card is False
+        assert rows[0].card_run_name is None

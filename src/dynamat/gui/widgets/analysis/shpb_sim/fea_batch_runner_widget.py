@@ -313,7 +313,21 @@ class FEABatchRunnerWidget(QWidget):
                     mesh_item.setText(f"{_OK} (batch)")
                 mesh_item.setToolTip(f"mesh source: {row.mesh_source}")
             self._table.setItem(i, _MESH, mesh_item)
-            self._table.setItem(i, _CARD, self._flag_item(row.has_card))
+            # Name the calibration, don't just flag that one exists — the
+            # deck is only as trustworthy as the card the Model Browser
+            # last promoted, and a bare check mark hides which that was.
+            card_item = self._flag_item(row.has_card)
+            if row.has_card and row.card_run_name:
+                card_item.setText(f"{_OK} {row.card_run_name}")
+                card_item.setTextAlignment(Qt.AlignmentFlag.AlignLeft
+                                           | Qt.AlignmentFlag.AlignVCenter)
+                card_item.setToolTip(f"active calibration: {row.card_run_name}")
+            elif not row.has_card:
+                card_item.setToolTip(
+                    "No active calibration card for this material — promote "
+                    "one in the Model Browser (Set Active)."
+                )
+            self._table.setItem(i, _CARD, card_item)
             self._table.setItem(i, _PARQUET, self._flag_item(row.has_parquet))
 
             verdict = QTableWidgetItem(row.verdict)

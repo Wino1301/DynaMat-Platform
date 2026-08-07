@@ -59,6 +59,12 @@ class ReadinessRow:
         No blocking issue — the specimen can be solved.
     verdict : str
         ``"Ready"`` or a short summary of the blocking issue(s).
+    card_run_name : str or None
+        Run folder name of the active card (e.g. ``PINN_SS316_003``), so
+        the table names *which* calibration the specimen will be solved
+        with rather than only flagging that one exists. ``None`` when no
+        active card resolved — the Model Browser's Set Active action is
+        what puts one there.
     issues, warnings : list of str
         The resolver's blocking issues / non-blocking notes.
     """
@@ -71,6 +77,7 @@ class ReadinessRow:
     has_parquet: bool
     is_ready: bool
     verdict: str
+    card_run_name: str | None = None
     issues: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -186,6 +193,7 @@ def build_readiness_rows(
             has_parquet=r.processed_parquet is not None,
             is_ready=r.is_ready,
             verdict=verdict,
+            card_run_name=r.card_run_name,
             issues=list(r.issues),
             warnings=list(r.warnings),
         ))
