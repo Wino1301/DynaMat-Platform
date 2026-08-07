@@ -110,10 +110,22 @@ class TestBlockers:
         )
         assert "bounds" in _codes(_check_profiles(members))
 
-    def test_missing_bounds_link_counts_as_mismatch(self):
+    def test_missing_bounds_link_warns_not_blocks(self):
+        # Absent = unknown, not different: pre-link runs and old
+        # trained-ensemble per-seed artefacts record no bounds at all.
         members = _trio()
         members[1] = _profile("JCPINN_A356_002", seed=43, bounds_uri=None)
-        assert "bounds" in _codes(_check_profiles(members))
+        issues = _check_profiles(members)
+        assert "bounds" not in _codes(issues)
+        warning = next(i for i in issues if i.code == "bounds-unknown")
+        assert warning.severity == "warning"
+        assert "JCPINN_A356_002" in warning.message
+
+    def test_all_bounds_unknown_warns_once(self):
+        members = _trio(bounds_uri=None)
+        issues = _check_profiles(members)
+        assert "bounds" not in _codes(issues)
+        assert "bounds-unknown" in _codes(issues)
 
     def test_mixed_model_blocks(self):
         members = _trio()

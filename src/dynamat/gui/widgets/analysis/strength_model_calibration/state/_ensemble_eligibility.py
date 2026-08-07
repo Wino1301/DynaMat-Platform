@@ -14,8 +14,11 @@ cannot.  Two severities:
   checkpoints).  The build is refused.
 - **warning** — the selection is aggregable but the members are not
   identical replicas (different datasets, divergent hyperparameters,
-  mixed snapshot stages, repeated seeds).  The build may proceed
-  after the user confirms.
+  mixed snapshot stages, repeated seeds), or a member's record is
+  incomplete (no test list, no bounds link — typical of runs written
+  before those predicates existed and of old trained ensembles'
+  per-seed artefacts).  The build may proceed after the user
+  confirms.
 
 The architecture rule deserves a note: the consensus math never
 averages network weights — parameters aggregate as component-wise
@@ -512,11 +515,7 @@ def _check_profiles(
         profiles, "material_uri", "material",
         "Members span different materials ({values}).",
     ))
-    issues.extend(_check_uniform(
-        profiles, "bounds_uri", "bounds",
-        "Members were trained under different bounds cards ({values}); "
-        "the consensus median is only meaningful inside one bounds box.",
-    ))
+    issues.extend(_check_bounds(profiles))
 
     with_cfg = [p for p in profiles if p.training_config is not None]
     if with_cfg:
@@ -531,6 +530,46 @@ def _check_profiles(
     return issues
 
 
+def _check_bounds(
+    profiles: list[MemberProfile],
+) -> list[EligibilityIssue]:
+    """Blocker on conflicting bounds links; warning on absent ones.
+
+    Two *different* recorded bounds cards are a genuine mismatch — the
+    consensus median is only meaningful inside one bounds box.  An
+    *absent* link is unknown, not different: runs written before the
+    ``dyn:usedJCBounds`` link existed, and the per-seed artefacts of
+    old-path trained ensembles, record no bounds at all even though
+    they trained under the cohort's card.  Those degrade to a
+    confirmable warning, same policy as the unreadable-test-list case.
+    """
+    known = {p.bounds_uri for p in profiles if p.bounds_uri}
+    unknown = [p for p in profiles if not p.bounds_uri]
+    issues: list[EligibilityIssue] = []
+    if len(known) > 1:
+        rendered = ", ".join(sorted(_display_uri(u) for u in known))
+        issues.append(EligibilityIssue(
+            "blocker", "bounds",
+            f"Members were trained under different bounds cards "
+            f"({rendered}); the consensus median is only meaningful "
+            "inside one bounds box.",
+        ))
+    if unknown:
+        names = ", ".join(p.run_name for p in unknown)
+        anchor = (
+            f" the other members record {_display_uri(next(iter(known)))}."
+            if len(known) == 1 else ""
+        )
+        issues.append(EligibilityIssue(
+            "warning", "bounds-unknown",
+            f"No bounds link is recorded for: {names} (runs written "
+            "before dyn:usedJCBounds existed, or per-seed artefacts of "
+            "an old trained ensemble).  Bounds compatibility cannot be "
+            "verified for these members —" + (anchor or " none records one.")
+        ))
+    return issues
+
+
 def _check_uniform(
     profiles: list[MemberProfile],
     attr: str,
@@ -539,9 +578,7 @@ def _check_uniform(
 ) -> list[EligibilityIssue]:
     """Blocker when ``attr`` differs across members.
 
-    ``None`` participates as the value ``"(none)"`` — a run without a
-    bounds link mixed with pinned-bounds runs is a real mismatch, not
-    a pass.
+    ``None`` participates as the value ``"(none)"``.
     """
     values = {getattr(p, attr) for p in profiles}
     if len(values) <= 1:
