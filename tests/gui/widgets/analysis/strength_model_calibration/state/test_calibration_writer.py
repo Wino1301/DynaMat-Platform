@@ -1328,6 +1328,107 @@ class TestDeactivateOtherCards:
 
 
 # ============================================================================
+# set_run_active — post-run promote / clear from the Model Browser
+# ============================================================================
+
+class TestSetRunActive:
+    """Post-export ``dyn:isActive`` moves, pinned against the singleton.
+
+    The Model Browser's Set/Clear Active action is the only way to
+    change the flag after a run is exported, and the FEA deck builder
+    selects a material's card purely on that flag — so both the
+    promotion sweep and the "clear leaves the material with no active
+    card" state are contract, not incidental behaviour.
+    """
+
+    @staticmethod
+    def _write_card(path: Path, *, is_active: bool) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n"
+            "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n"
+            "\n"
+            "dyn:Card_X rdf:type dyn:JCParameterCard ;\n"
+            f"    dyn:isActive \"{str(is_active).lower()}\"^^xsd:boolean .\n",
+            encoding="utf-8",
+        )
+
+    _is_active_in_ttl = staticmethod(TestDeactivateOtherCards._is_active_in_ttl)
+
+    def _tree(self, tmp_path: Path) -> tuple[Path, Path, Path]:
+        """Material tree with one active single-seed run and two idle ones."""
+        mat_root = tmp_path / "A356"
+        active = mat_root / "single_seed" / "PINN_A356_001"
+        idle = mat_root / "single_seed" / "PINN_A356_002"
+        ens = mat_root / "ensemble" / "PINN_A356_Ensemble_001"
+        self._write_card(active / "PINN_A356_001_parameter_card.ttl", is_active=True)
+        self._write_card(idle / "PINN_A356_002_parameter_card.ttl", is_active=False)
+        self._write_card(
+            ens / "PINN_A356_Ensemble_001_parameter_card.ttl", is_active=False,
+        )
+        return active, idle, ens
+
+    def test_promote_flips_target_and_demotes_incumbent(self, tmp_path):
+        active, idle, _ens = self._tree(tmp_path)
+        demoted = cw.set_run_active(idle)
+        assert demoted == 1
+        assert self._is_active_in_ttl(
+            idle / "PINN_A356_002_parameter_card.ttl") is True
+        assert self._is_active_in_ttl(
+            active / "PINN_A356_001_parameter_card.ttl") is False
+
+    def test_promote_ensemble_demotes_single_seed_incumbent(self, tmp_path):
+        active, _idle, ens = self._tree(tmp_path)
+        assert cw.set_run_active(ens) == 1
+        assert self._is_active_in_ttl(
+            ens / "PINN_A356_Ensemble_001_parameter_card.ttl") is True
+        assert self._is_active_in_ttl(
+            active / "PINN_A356_001_parameter_card.ttl") is False
+
+    def test_promote_repairs_a_multi_active_tree(self, tmp_path):
+        # Two incumbents (hand edit / cross-machine merge) — promoting a
+        # third card is also the repair path back to the singleton.
+        active, idle, ens = self._tree(tmp_path)
+        self._write_card(
+            ens / "PINN_A356_Ensemble_001_parameter_card.ttl", is_active=True,
+        )
+        assert cw.set_run_active(idle) == 2
+        assert self._is_active_in_ttl(
+            active / "PINN_A356_001_parameter_card.ttl") is False
+        assert self._is_active_in_ttl(
+            ens / "PINN_A356_Ensemble_001_parameter_card.ttl") is False
+
+    def test_clear_leaves_material_with_no_active_card(self, tmp_path):
+        active, idle, _ens = self._tree(tmp_path)
+        assert cw.set_run_active(active, active=False) == 0
+        assert self._is_active_in_ttl(
+            active / "PINN_A356_001_parameter_card.ttl") is False
+        # Clearing never promotes a sibling by side effect.
+        assert self._is_active_in_ttl(
+            idle / "PINN_A356_002_parameter_card.ttl") is False
+
+    def test_missing_card_ttl_raises(self, tmp_path):
+        empty = tmp_path / "A356" / "single_seed" / "PINN_A356_003"
+        empty.mkdir(parents=True)
+        with pytest.raises(FileNotFoundError):
+            cw.set_run_active(empty)
+
+    def test_card_without_is_active_triple_raises(self, tmp_path):
+        run = tmp_path / "A356" / "single_seed" / "PINN_A356_004"
+        run.mkdir(parents=True)
+        (run / "PINN_A356_004_parameter_card.ttl").write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n"
+            "\n"
+            "dyn:Card_Y rdf:type dyn:JCParameterCard .\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="dyn:isActive"):
+            cw.set_run_active(run)
+
+
+# ============================================================================
 # _finalize_ensemble_export — end-to-end folder reorg + URI rewrite
 # ============================================================================
 

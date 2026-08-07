@@ -70,6 +70,7 @@ Public API
 - :func:`finalize_calibration_export`
 - :func:`resolve_calibration_destination`
 - :func:`rewrite_ensemble_artefacts`
+- :func:`set_run_active`
 """
 
 from __future__ import annotations
@@ -1730,10 +1731,40 @@ def _deactivate_other_cards(
         )
         return
 
+    _demote_cards_under(material_root, skip_dir=destination)
+
+
+def _demote_cards_under(material_root: Path, *, skip_dir: Path) -> int:
+    """Flip every ``dyn:isActive true`` under a material tree to ``false``.
+
+    The singleton sweep shared by the export path
+    (:func:`_deactivate_other_cards`) and the post-run promotion
+    (:func:`set_run_active`).  Walks
+    ``<material_root>/{single_seed,ensemble}/**/*.ttl``, skipping
+    anything inside ``skip_dir`` — the run being promoted.
+
+    Every TTL is offered to :func:`_set_is_active_in_ttl` rather than
+    only the ``*_parameter_card.ttl`` files: the helper no-ops on a
+    graph carrying no ``dyn:isActive`` triple, so scanning wide costs
+    a parse per file and catches a flag wherever it ended up.
+
+    Parameters
+    ----------
+    material_root : pathlib.Path
+        Per-material root holding the ``single_seed/`` + ``ensemble/``
+        sub-trees.
+    skip_dir : pathlib.Path
+        Directory whose contents are left untouched.
+
+    Returns
+    -------
+    int
+        Count of files whose flag was flipped.
+    """
     try:
-        destination_resolved = destination.resolve()
+        skip_resolved = skip_dir.resolve()
     except OSError:
-        destination_resolved = destination
+        skip_resolved = skip_dir
 
     demoted = 0
     for sub in (_SINGLE_SEED_SUBDIR, _ENSEMBLE_SUBDIR):
@@ -1742,13 +1773,13 @@ def _deactivate_other_cards(
             continue
         for ttl in sub_root.rglob("*.ttl"):
             try:
-                if ttl.resolve().is_relative_to(destination_resolved):
+                if ttl.resolve().is_relative_to(skip_resolved):
                     continue
             except (OSError, AttributeError):
                 # is_relative_to landed in Python 3.9; the AttributeError
                 # branch is defensive for unusual filesystems.  Fall
                 # back to string-prefix comparison.
-                if str(ttl).startswith(str(destination)):
+                if str(ttl).startswith(str(skip_dir)):
                     continue
             if _set_is_active_in_ttl(ttl, False, only_if_currently_true=True):
                 demoted += 1
@@ -1757,6 +1788,75 @@ def _deactivate_other_cards(
             "Deactivated %d prior parameter card(s) under %s.",
             demoted, material_root,
         )
+    return demoted
+
+
+def set_run_active(run_dir: Path | str, *, active: bool = True) -> int:
+    """Promote or demote one calibration run's parameter card.
+
+    Post-run counterpart to the Export page's "Mark as active"
+    checkbox.  The Model Browser calls this so a run exported
+    unmarked can still be made the card the FEA deck builder pulls —
+    :func:`dynamat.mechanical.shpb.sim.resolve_material_card_spec`
+    selects a material's card purely on this flag.
+
+    Promotion enforces the same per-material singleton the export
+    path does: the run's own card goes ``true`` and every other card
+    under ``<material_root>/{single_seed,ensemble}/**/`` is demoted.
+    Demotion touches only *run_dir*, leaving the material with no
+    active card — a legitimate state, not an error: the resolver then
+    reports no usable card and the FEA runner blocks the specimen.
+
+    Parameters
+    ----------
+    run_dir : pathlib.Path or str
+        Run folder, laid out as
+        ``<material_root>/{single_seed|ensemble}/<run_name>/``.  The
+        material root is taken two levels up, matching
+        :func:`resolve_calibration_destination`'s layout.
+    active : bool, default True
+        ``True`` promotes this run; ``False`` clears its flag and
+        leaves every other card alone.
+
+    Returns
+    -------
+    int
+        Number of *other* cards demoted.  Always ``0`` when *active*
+        is ``False``.  A count above one on promotion is the repair
+        signal for a tree that had drifted past the singleton (hand
+        edits, a cross-machine merge).
+
+    Raises
+    ------
+    FileNotFoundError
+        When *run_dir* holds no ``*_parameter_card.ttl``.
+    ValueError
+        When that card carries no ``dyn:isActive`` triple, so the
+        flag cannot be moved.  Every writer emits one; a card without
+        it predates the flag or was hand-edited, and silently doing
+        nothing would leave the browser showing the old glyph.
+    """
+    run_dir = Path(run_dir)
+    card_ttl = next(iter(sorted(run_dir.glob("*_parameter_card.ttl"))), None)
+    if card_ttl is None:
+        raise FileNotFoundError(
+            f"No *_parameter_card.ttl in {run_dir}; cannot set dyn:isActive."
+        )
+    if not _set_is_active_in_ttl(card_ttl, active):
+        raise ValueError(
+            f"{card_ttl.name} carries no dyn:isActive triple; "
+            f"cannot mark the run {'active' if active else 'inactive'}."
+        )
+    if not active:
+        logger.info("Cleared dyn:isActive on %s.", card_ttl.name)
+        return 0
+
+    demoted = _demote_cards_under(run_dir.parent.parent, skip_dir=run_dir)
+    logger.info(
+        "Promoted %s to the active card (%d other card(s) demoted).",
+        run_dir.name, demoted,
+    )
+    return demoted
 
 
 def _set_is_active_in_ttl(
