@@ -766,3 +766,112 @@ class TestBuildEnsembleAction:
         )
         page._on_build_ensemble_clicked()
         assert called == []
+
+
+class TestBuildEnsembleWorkerWiring:
+    """_start_ensemble_build → worker → state install (Phase 3)."""
+
+    class _FakeWorker:
+        """Records construction + start; never spawns a thread."""
+
+        instances: list = []
+
+        def __init__(self, member_dirs, ontology_manager, parent=None):
+            self.member_dirs = list(member_dirs)
+            self.ontology_manager = ontology_manager
+            self.started = False
+            type(self).instances.append(self)
+
+        def start(self):
+            self.started = True
+
+        # Signal stand-ins: .connect recorders.
+        class _Sig:
+            def __init__(self):
+                self.slots = []
+
+            def connect(self, slot):
+                self.slots.append(slot)
+
+        def __getattr__(self, name):
+            if name in ("progress", "finished_ok", "finished_error"):
+                sig = self._Sig()
+                setattr(self, name, sig)
+                return sig
+            raise AttributeError(name)
+
+    @pytest.fixture
+    def patched_worker(self, monkeypatch):
+        self._FakeWorker.instances = []
+        monkeypatch.setattr(
+            "dynamat.gui.widgets.analysis.strength_model_calibration."
+            "workers.ensemble_build_worker.EnsembleBuildWorker",
+            self._FakeWorker,
+        )
+        return self._FakeWorker
+
+    def test_start_spawns_worker_over_member_dirs(
+        self, page_with_stub_wizard, patched_worker,
+    ):
+        from types import SimpleNamespace as NS
+        page, _stub = page_with_stub_wizard
+        report = NS(profiles=[
+            NS(run_dir=Path("/runs/a"), run_name="a"),
+            NS(run_dir=Path("/runs/b"), run_name="b"),
+            NS(run_dir=Path("/runs/c"), run_name="c"),
+        ])
+        page._start_ensemble_build(report)
+        assert len(patched_worker.instances) == 1
+        worker = patched_worker.instances[0]
+        assert worker.started
+        assert worker.member_dirs == [
+            Path("/runs/a"), Path("/runs/b"), Path("/runs/c"),
+        ]
+        assert page._ensemble_build_worker is worker
+        # Armed off while running.
+        assert not page._btn_build_ensemble.isEnabled()
+
+    def test_double_start_refused_while_running(
+        self, page_with_stub_wizard, patched_worker,
+    ):
+        from types import SimpleNamespace as NS
+        page, _stub = page_with_stub_wizard
+        report = NS(profiles=[NS(run_dir=Path("/runs/a"), run_name="a")])
+        page._start_ensemble_build(report)
+        page._start_ensemble_build(report)
+        assert len(patched_worker.instances) == 1
+
+    def test_finished_installs_state_and_navigates(
+        self, page_with_stub_wizard,
+    ):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+            PAGE_EVALUATION,
+        )
+        page, stub = page_with_stub_wizard
+        page._ensemble_build_worker = object()  # simulate running build
+        built = CalibrationState()
+        built.ensemble_members = [
+            {"run_name": "a"}, {"run_name": "b"}, {"run_name": "c"},
+        ]
+        page._on_ensemble_build_finished(built)
+        assert stub.state is built
+        assert stub.propagate_calls == 1
+        assert stub.view_mode_calls == [False]  # editable, unlike Load
+        assert page._next_target_id == PAGE_EVALUATION
+        assert stub.next_calls == 1
+        assert page._ensemble_build_worker is None
+
+    def test_failure_shows_error_and_stays(
+        self, page_with_stub_wizard, monkeypatch,
+    ):
+        page, stub = page_with_stub_wizard
+        page._ensemble_build_worker = object()
+        errors: list = []
+        monkeypatch.setattr(
+            page, "show_error",
+            lambda *a, **kw: errors.append((a, kw)),
+        )
+        page._on_ensemble_build_failed("traceback text")
+        assert errors
+        assert stub.next_calls == 0
+        assert page._ensemble_build_worker is None

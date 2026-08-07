@@ -84,6 +84,7 @@ from ._run_folder_loader import (
     _locate_parameter_card,
     _locate_training_card_json,
     _parse_calibration_config,
+    _parse_excluded_tests,
     _parse_hyperparameter_config,
     _read_json,
     _read_material_uri,
@@ -169,6 +170,11 @@ class MemberProfile:
     test_ids : tuple[str, ...]
         Sorted test IDs the run trained on, from the JSON ``tests``
         payload.  Empty when the JSON card is absent.
+    excluded_test_uris : tuple[str, ...]
+        Sorted ``dyn:hasExcludedTest`` URIs off the activity config.
+        The build step intersects these across members to reload the
+        *union* dataset (a test is out only when every member dropped
+        it).
     surface_tstar_ref : float or None
         The OOD-surface T*_ref pin, when recorded.
     training_config : TrainingConfig or None
@@ -191,9 +197,10 @@ class MemberProfile:
     seed: int | None
     snapshot_stage: str
     test_ids: tuple[str, ...]
-    surface_tstar_ref: float | None
-    training_config: Any
-    available_stages: tuple[str, ...]
+    excluded_test_uris: tuple[str, ...] = ()
+    surface_tstar_ref: float | None = None
+    training_config: Any = None
+    available_stages: tuple[str, ...] = ()
 
     @property
     def fixed_params(self) -> dict[str, float]:
@@ -380,6 +387,9 @@ def profile_member_run(run_dir: Path | str) -> MemberProfile:
         seed=seed,
         snapshot_stage=snapshot_stage,
         test_ids=test_ids,
+        excluded_test_uris=tuple(
+            _parse_excluded_tests(activity_graph, activity_uri) or ()
+        ),
         surface_tstar_ref=(
             float(tstar_ref) if tstar_ref is not None else None
         ),

@@ -287,6 +287,33 @@ class CalibrationState:
     # New and Fork modes.
     parent_checkpoint_path: Path | None = None
 
+    # ── Post-hoc ensemble (the launcher's Build Ensemble action) ──
+    #
+    # ``ensemble_members`` records the already-exported single-seed
+    # runs a post-hoc ensemble was assembled from: one dict per member
+    # with ``run_dir`` (Path), ``run_name``, ``card_uri``,
+    # ``activity_uri``.  ``None`` everywhere else — including trained
+    # ensembles, whose members are staged seeds, not shared artefacts.
+    # The export writer links these URIs via ``prov:hadMember`` /
+    # ``prov:wasInformedBy`` instead of re-exporting member folders.
+    #
+    # ``posthoc_bundle`` stashes the
+    # :class:`~dynamat.models.calibration.pinn.ensemble.snapshot.EnsembleSnapshotBundle`
+    # the build derived (per-member re-assessment against the union
+    # dataset + recomputed consensus) for the export step's writers.
+    ensemble_members: list[dict[str, Any]] | None = None
+    posthoc_bundle: Any = None
+
+    def is_posthoc_ensemble(self) -> bool:
+        """Whether this state was assembled by the Build Ensemble action.
+
+        Narrower than :meth:`is_ensemble` (every post-hoc ensemble is
+        an ensemble, not vice versa); the export path branches on it
+        because post-hoc members already exist on disk under their own
+        URIs and must be linked, never re-exported.
+        """
+        return bool(self.ensemble_members)
+
     def get_config_value(self, property_name: str) -> Any:
         """Read a value from the :class:`dyn:CalibrationConfig` form body.
 

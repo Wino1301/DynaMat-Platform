@@ -168,6 +168,10 @@ class CalibrationLauncherPage(BaseWizardPage):
         self._btn_continue: QPushButton | None = None
         self._btn_build_ensemble: QPushButton | None = None
         self._btn_delete: QPushButton | None = None
+        # Live Build Ensemble worker; None when idle.  Held so the
+        # QThread survives the handler's scope and double-starts are
+        # refused.
+        self._ensemble_build_worker = None
         # Target page for the next ``wizard().next()`` call.  Action
         # handlers set this before navigating so the launcher's
         # ``nextId()`` override sends the user to the right page
@@ -327,9 +331,11 @@ class CalibrationLauncherPage(BaseWizardPage):
         if self._btn_build_ensemble is not None:
             # ≥ 2 rows arms the button; the true minimum (3) is the
             # eligibility engine's rule, reported in its own words so
-            # the threshold has one home.
+            # the threshold has one home.  Stays disarmed while a
+            # build is running.
             self._btn_build_ensemble.setEnabled(
                 len(self._selected_summaries) >= 2
+                and self._ensemble_build_worker is None
             )
         if self._btn_delete is not None:
             self._btn_delete.setEnabled(has_selection)
@@ -605,19 +611,77 @@ class CalibrationLauncherPage(BaseWizardPage):
         self._start_ensemble_build(report)
 
     def _start_ensemble_build(self, report) -> None:
-        """Kick off the ensemble assembly for an eligible selection.
+        """Kick off the off-thread ensemble assembly for a vetted selection.
 
-        Placeholder until the build worker lands (Phase 3 of the
-        Build Ensemble refactor): reports eligibility and stops.
+        Spawns an :class:`..workers.ensemble_build_worker.EnsembleBuildWorker`
+        over the selected member folders.  On success the built state
+        is installed on the wizard and navigation jumps to the
+        evaluation page (pages 4-11 render an assembled ensemble
+        exactly like a trained one); on failure the traceback lands in
+        an error dialog and the launcher stays put.
 
         Parameters
         ----------
         report : EligibilityReport
             The vetted selection (no blockers; warnings confirmed).
         """
+        if self._ensemble_build_worker is not None:
+            return  # a build is already running
+
+        from ..workers.ensemble_build_worker import EnsembleBuildWorker
+
+        member_dirs = [Path(p.run_dir) for p in report.profiles]
         self.set_status(
-            f"Selection of {len(report.profiles)} runs is eligible — "
-            "ensemble assembly is not wired yet.",
+            f"Assembling ensemble from {len(member_dirs)} runs…",
+        )
+        if self._btn_build_ensemble is not None:
+            self._btn_build_ensemble.setEnabled(False)
+
+        worker = EnsembleBuildWorker(
+            member_dirs, self.ontology_manager, parent=self,
+        )
+        worker.progress.connect(self._on_ensemble_build_progress)
+        worker.finished_ok.connect(self._on_ensemble_build_finished)
+        worker.finished_error.connect(self._on_ensemble_build_failed)
+        self._ensemble_build_worker = worker
+        worker.start()
+
+    def _on_ensemble_build_progress(
+        self, completed: int, total: int, label: str,
+    ) -> None:
+        if completed >= total:
+            self.set_status("Aggregating ensemble consensus…")
+        else:
+            self.set_status(
+                f"Re-deriving member {completed + 1}/{total} ({label})…",
+            )
+
+    def _on_ensemble_build_finished(self, new_state) -> None:
+        self._ensemble_build_worker = None
+        self._update_action_buttons()
+        wizard = self.wizard()
+        if wizard is None:
+            return
+        wizard.state = new_state
+        self.state = wizard.state
+        wizard._propagate_state_to_pages()
+        wizard._apply_view_mode_all_pages(False)
+        self._next_target_id = PAGE_EVALUATION
+        n = len(new_state.ensemble_members or [])
+        self.set_status(f"Built ensemble from {n} runs")
+        logger.info(
+            "CalibrationLauncherPage: Build Ensemble complete "
+            "(%d members) → PAGE_EVALUATION", n,
+        )
+        wizard.next()
+
+    def _on_ensemble_build_failed(self, tb: str) -> None:
+        self._ensemble_build_worker = None
+        self._update_action_buttons()
+        self.show_error(
+            "Build Ensemble failed",
+            "Could not assemble the ensemble from the selected runs.",
+            details=tb,
         )
 
     def _on_delete_clicked(self) -> None:
