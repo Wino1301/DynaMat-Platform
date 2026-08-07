@@ -120,10 +120,18 @@ def build_posthoc_ensemble_state(
     ontology_manager : OntologyManager
         For material-label resolution + dataset reload.
     stage : str or None, default None
-        Snapshot stage to re-derive every member at; ``None`` uses
-        :data:`~dynamat.models.calibration.pinn.ensemble.snapshot.DEFAULT_ENSEMBLE_STAGE`.
-        Members without that checkpoint fall back to ``final`` per
-        seed (the standard latch-missed rule).
+        Snapshot stage to re-derive every member at.  ``None`` honours
+        the members: when every member's exported artefacts describe
+        one stage (``export_snapshot``), that stage is used — the
+        rederived heads then agree with the member cards to float32,
+        which is what the export pre-flight's consensus check
+        verifies.  Mixed member stages fall back to
+        :data:`~dynamat.models.calibration.pinn.ensemble.snapshot.DEFAULT_ENSEMBLE_STAGE`
+        (surfaced as an eligibility warning; such an export may still
+        be blocked by the consensus pre-flight, since the member
+        cards genuinely describe different networks).  Members
+        without the chosen checkpoint fall back to ``final`` per seed
+        (the standard latch-missed rule).
     device : str, default "cpu"
         Torch device for the re-derivation.
     staging_root : pathlib.Path or None, default None
@@ -166,9 +174,14 @@ def build_posthoc_ensemble_state(
     member_dirs = [Path(d) for d in member_dirs]
     if not member_dirs:
         raise ValueError("build_posthoc_ensemble_state: no members given.")
-    stage = stage or DEFAULT_ENSEMBLE_STAGE
 
     profiles = [profile_member_run(d) for d in member_dirs]
+    if stage is None:
+        member_stages = {p.snapshot_stage for p in profiles}
+        stage = (
+            member_stages.pop() if len(member_stages) == 1
+            else DEFAULT_ENSEMBLE_STAGE
+        )
 
     # Shared configuration off the first member — blockers guarantee
     # the fields that must agree do; the rest was user-confirmed.
@@ -241,13 +254,28 @@ def build_posthoc_ensemble_state(
     if staging_root is None:
         staging_root = Path(tempfile.mkdtemp(prefix="dynamat_posthoc_ens_"))
     staged_dirs: list[Path] = []
-    for index, member_dir in enumerate(member_dirs, start=1):
+    for index, (member_dir, profile) in enumerate(
+        zip(member_dirs, profiles), start=1,
+    ):
         staged = staging_root / f"member_{index:02d}"
         staged.mkdir(parents=True, exist_ok=True)
-        for tag in dict.fromkeys((stage, FALLBACK_STAGE)):
+        # The build stage + the always-present fallback + the stage
+        # the member's own artefacts describe (needed by the export
+        # pre-flight's per-member head-vs-snapshot check).
+        for tag in dict.fromkeys(
+            (stage, FALLBACK_STAGE, profile.snapshot_stage),
+        ):
             source = resolve_run_file(member_dir, f"checkpoint_{tag}.pt")
             if source is not None:
                 shutil.copy2(source, staged / f"checkpoint_{tag}.pt")
+        # Bare-named copies of the member's activity TTL + JSON card
+        # make each staged dir a verifiable run for the export
+        # pre-flight (architecture + head-vs-snapshot + consensus
+        # checks) without it ever touching the member folder.
+        for basename in ("calibration_activity.ttl", "training_card.json"):
+            source = resolve_run_file(member_dir, basename)
+            if source is not None:
+                shutil.copy2(source, staged / basename)
         staged_dirs.append(staged)
 
     tstar_ref = (config_form_data or {}).get(_TSTAR_REF_KEY)

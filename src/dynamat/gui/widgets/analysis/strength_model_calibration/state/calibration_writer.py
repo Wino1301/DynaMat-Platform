@@ -444,6 +444,16 @@ def prepare_calibration_artefacts(
                 state, ontology_manager, run_name=run_name,
                 is_active=is_active, created_by=created_by,
             )
+        elif state.is_posthoc_ensemble():
+            # Build Ensemble path: members already exist as finalized
+            # single-seed runs; only the ensemble-level artefacts are
+            # written, carrying the members' EXISTING URIs.  An
+            # Export-page snapshot rebuild supersedes the build-time
+            # bundle when present.
+            _write_posthoc_ensemble_artefacts(
+                state, ontology_manager, run_name=run_name,
+                bundle=ensemble_bundle, created_by=created_by,
+            )
         elif ensemble_bundle is not None:
             rewrite_ensemble_artefacts(
                 state, ontology_manager, ensemble_bundle,
@@ -455,6 +465,100 @@ def prepare_calibration_artefacts(
                 "staged artefacts already in %s.", src_dir,
             )
     return src_dir
+
+
+def _write_posthoc_ensemble_artefacts(
+    state: "CalibrationState",
+    ontology_manager: "OntologyManager",
+    *,
+    run_name: str,
+    bundle: Any = None,
+    created_by: str | None = None,
+) -> None:
+    """Write the ensemble-level artefacts of a post-hoc ensemble.
+
+    The Build Ensemble counterpart to the trained-ensemble write path.
+    A trained ensemble's runner writes per-seed TTL + JSON during
+    training and the finalize step re-exports every seed into a fresh
+    ``single_seed/`` slot with placeholder-URI rewriting; a post-hoc
+    ensemble's members are *already* finalized runs with their own
+    URIs, so only four things are written — the ensemble activity TTL,
+    the ensemble parameter card, the ensemble training-card JSON, and
+    the ``ensemble_summary/`` CSVs — all into the staging tree
+    (``state.output_dir``), final-form named and carrying the real
+    member URIs (``prov:hadMember`` → each member's existing card,
+    ``prov:wasInformedBy`` → each member's existing activity, sourced
+    from the SeedResults' ``card_id`` / ``activity_id``, which the
+    builder set to the members' run names).
+
+    Emission goes through :class:`EnsembleRunner`'s own writers in
+    write-only mode — the same re-drive trick
+    :func:`rewrite_ensemble_artefacts` uses — so a post-hoc card and a
+    trained one emit identical graph shapes.  ``EnsembleConfig.seeds``
+    is left to derive (unused by the writers): passing the member
+    seeds would trip its duplicate-seed guard, and a user-confirmed
+    post-hoc selection may legitimately repeat a seed.
+
+    Parameters
+    ----------
+    state : CalibrationState
+        Must satisfy :meth:`CalibrationState.is_posthoc_ensemble` and
+        carry the builder's ``posthoc_bundle``.
+    ontology_manager : OntologyManager
+        Namespace resolution for the TTL writer.
+    run_name : str
+        Destination folder basename — becomes the ensemble activity /
+        card URI local-name prefix (``<run_name>_CalibActivity``).
+    bundle : EnsembleSnapshotBundle or None, default None
+        A fresher bundle from an Export-page snapshot rebuild;
+        ``None`` uses ``state.posthoc_bundle``.
+    created_by : str or None, default None
+        User URI for the ``dyn:Entity`` provenance stamps.
+
+    Raises
+    ------
+    ValueError
+        No bundle available — the state was not produced by the
+        builder.
+    """
+    from dynamat.models.calibration.pinn.ensemble.runner import (
+        EnsembleConfig,
+        EnsembleRunner,
+    )
+
+    bundle = bundle or state.posthoc_bundle
+    if bundle is None:
+        raise ValueError(
+            "Post-hoc ensemble export needs the builder's snapshot "
+            "bundle; state.posthoc_bundle is unset.",
+        )
+    state.posthoc_bundle = bundle
+
+    result = state.training_result
+    # Final-form URIs — the runner's ``_ensemble_`` placeholders are
+    # for staged trees that _finalize_ensemble_export rewrites; a
+    # post-hoc tree is written with its destination names directly.
+    result.activity_id = f"{run_name}_CalibActivity"
+    result.card_id = f"{run_name}_CalibCard"
+
+    runner = EnsembleRunner(
+        state.dataset,
+        EnsembleConfig(
+            n_seeds=len(result.seed_results),
+            training_config=state.training_config,
+            snapshot_stage=bundle.requested_stage,
+        ),
+        Path(state.output_dir),
+        ontology_manager=ontology_manager,
+        calibration_config=state.calibration_config_form_data or {},
+        created_by=created_by,
+        run_name=run_name,
+    )
+    runner._write_ensemble_outputs(result, bundle.surface_grid_data)
+    logger.info(
+        "Wrote post-hoc ensemble artefacts for %s over %d members (%s).",
+        run_name, len(result.seed_results), bundle.stage_summary(),
+    )
 
 
 def rewrite_ensemble_artefacts(
@@ -704,6 +808,10 @@ def finalize_calibration_export(
             # ``_finalize_ensemble_export`` would raise on a retrofit
             # rather than recognising there is nothing to move.
             pass
+        elif state.is_posthoc_ensemble():
+            _finalize_posthoc_ensemble_export(
+                state, destination, is_active=is_active,
+            )
         elif state.is_ensemble():
             _finalize_ensemble_export(state, destination, is_active=is_active)
         else:
@@ -1681,6 +1789,70 @@ def _finalize_ensemble_export(
 # index so :func:`_finalize_ensemble_export` can read it from the
 # folder name without having to consult the runner result.
 _SEED_DIR_RE = re.compile(r"^(?:seed|run)_(?P<idx>\d+)$")
+
+# The Build Ensemble builder's staged-member scratch folders
+# (checkpoint copies + re-derived assessment CSVs).  Excluded from the
+# post-hoc finalize copy — the real members already live in
+# ``single_seed/`` and the scratch tree is session-lifetime only.
+_POSTHOC_MEMBER_DIR_RE = re.compile(r"^member_\d+$")
+
+
+def _finalize_posthoc_ensemble_export(
+    state: "CalibrationState",
+    destination: Path,
+    *,
+    is_active: bool = False,
+) -> None:
+    """Promote a post-hoc ensemble's staging tree to ``destination``.
+
+    Deliberately much smaller than :func:`_finalize_ensemble_export`:
+    the members are already finalized ``single_seed/`` runs, so there
+    are no seed folders to re-export, no slots to allocate, and no
+    placeholder URIs to rewrite —
+    :func:`_write_posthoc_ensemble_artefacts` wrote the ensemble
+    artefacts final-form with the members' existing URIs.  What
+    remains is a copy of the staging root **excluding** the
+    ``member_NN/`` scratch dirs, the user's is-active choice applied
+    to the card (the runner writer hard-codes ``true``), and the
+    MAT_224 typed-link injection the trained-ensemble finalize also
+    performs.
+
+    Parameters
+    ----------
+    state : CalibrationState
+        ``state.output_dir`` is the builder's staging tree.
+    destination : pathlib.Path
+        Preallocated ``<material>/ensemble/<run_name>/`` slot,
+        already created by :func:`finalize_calibration_export`.
+    is_active : bool, default False
+        The Export page's "Mark as active" checkbox.
+    """
+    src = Path(state.output_dir)
+    run_name = destination.name
+
+    member_scratch = {
+        d.name for d in src.iterdir()
+        if d.is_dir() and _POSTHOC_MEMBER_DIR_RE.match(d.name)
+    }
+
+    def _skip_member_dirs(_src: str, names: list[str]) -> list[str]:
+        return [n for n in names if n in member_scratch]
+
+    shutil.copytree(
+        src, destination, ignore=_skip_member_dirs, dirs_exist_ok=True,
+    )
+    # No-op for the ensemble artefacts (written prefixed already);
+    # covers any bare-named strays such as surface CSVs.
+    _prefix_top_level_files(destination, run_name)
+
+    card_ttl = destination / f"{run_name}_parameter_card.ttl"
+    if card_ttl.exists():
+        _set_is_active_in_ttl(card_ttl, is_active)
+        mat224_tables = _build_mat224_tables(state, f"{run_name}_CalibCard")
+        if mat224_tables:
+            _inject_mat224_tables_into_card(
+                card_ttl, f"{run_name}_CalibCard", mat224_tables,
+            )
 
 
 def _deactivate_other_cards(
