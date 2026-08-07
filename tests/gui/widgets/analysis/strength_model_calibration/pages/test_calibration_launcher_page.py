@@ -624,3 +624,145 @@ class TestForkAction:
         monkeypatch.setattr(page, "show_error", lambda *a, **kw: None)
         page._on_fork_clicked()
         assert stub.next_calls == 0
+
+
+# ============================================================================
+# Build Ensemble action (post-hoc ensemble refactor, Phase 2)
+# ============================================================================
+
+def _fake_report(*, blockers=(), warnings=(), n_profiles=3):
+    from dynamat.gui.widgets.analysis.strength_model_calibration.state._ensemble_eligibility import (
+        EligibilityIssue,
+        EligibilityReport,
+    )
+    from types import SimpleNamespace as NS
+    report = EligibilityReport(
+        profiles=[
+            NS(run_name=f"JCPINN_A356_00{i}") for i in range(1, n_profiles + 1)
+        ],
+        issues=[
+            *[EligibilityIssue("blocker", c, m) for c, m in blockers],
+            *[EligibilityIssue("warning", c, m) for c, m in warnings],
+        ],
+    )
+    return report
+
+
+class TestBuildEnsembleAction:
+
+    @staticmethod
+    def _select(page, n=3):
+        page._on_selection_changed([_make_summary(f"run{i}") for i in range(n)])
+
+    @staticmethod
+    def _patch_report(monkeypatch, report):
+        monkeypatch.setattr(
+            "dynamat.gui.widgets.analysis.strength_model_calibration."
+            "state._ensemble_eligibility.evaluate_ensemble_selection",
+            lambda run_dirs: report,
+        )
+
+    def test_button_exposed(self, page):
+        page._setup_ui()
+        assert page._btn_build_ensemble is not None
+        assert page._btn_build_ensemble.text() == "Build Ensemble"
+
+    def test_disabled_below_two_selected(self, page):
+        page._setup_ui()
+        assert not page._btn_build_ensemble.isEnabled()
+        page._on_selection_changed([_make_summary("only")])
+        assert not page._btn_build_ensemble.isEnabled()
+
+    def test_enabled_at_two_selected(self, page):
+        page._setup_ui()
+        self._select(page, n=2)
+        assert page._btn_build_ensemble.isEnabled()
+
+    def test_blockers_show_error_and_stop(
+        self, page_with_stub_wizard, monkeypatch,
+    ):
+        page, _stub = page_with_stub_wizard
+        self._select(page)
+        self._patch_report(monkeypatch, _fake_report(
+            blockers=[("material", "Members span different materials")],
+        ))
+        errors: list[tuple] = []
+        monkeypatch.setattr(
+            page, "show_error", lambda *a, **kw: errors.append(a),
+        )
+        started: list = []
+        monkeypatch.setattr(page, "_start_ensemble_build", started.append)
+        page._on_build_ensemble_clicked()
+        assert errors and "materials" in errors[0][1]
+        assert started == []
+
+    def test_warnings_require_confirmation_no_aborts(
+        self, page_with_stub_wizard, monkeypatch,
+    ):
+        from PyQt6.QtWidgets import QMessageBox
+        page, _stub = page_with_stub_wizard
+        self._select(page)
+        self._patch_report(monkeypatch, _fake_report(
+            warnings=[("dataset", "Members trained on different test sets")],
+        ))
+        monkeypatch.setattr(
+            QMessageBox, "question",
+            staticmethod(lambda *a, **kw: QMessageBox.StandardButton.No),
+        )
+        started: list = []
+        monkeypatch.setattr(page, "_start_ensemble_build", started.append)
+        page._on_build_ensemble_clicked()
+        assert started == []
+
+    def test_warnings_confirmed_yes_starts_build(
+        self, page_with_stub_wizard, monkeypatch,
+    ):
+        from PyQt6.QtWidgets import QMessageBox
+        page, _stub = page_with_stub_wizard
+        self._select(page)
+        report = _fake_report(
+            warnings=[("config", "Members differ in max_epochs")],
+        )
+        self._patch_report(monkeypatch, report)
+        monkeypatch.setattr(
+            QMessageBox, "question",
+            staticmethod(lambda *a, **kw: QMessageBox.StandardButton.Yes),
+        )
+        started: list = []
+        monkeypatch.setattr(page, "_start_ensemble_build", started.append)
+        page._on_build_ensemble_clicked()
+        assert started == [report]
+
+    def test_clean_report_starts_without_dialog(
+        self, page_with_stub_wizard, monkeypatch,
+    ):
+        from PyQt6.QtWidgets import QMessageBox
+        page, _stub = page_with_stub_wizard
+        self._select(page)
+        report = _fake_report()
+        self._patch_report(monkeypatch, report)
+        # Any dialog here is a failure — question() must never fire.
+        monkeypatch.setattr(
+            QMessageBox, "question",
+            staticmethod(lambda *a, **kw: pytest.fail(
+                "no confirmation expected for a warning-free report",
+            )),
+        )
+        started: list = []
+        monkeypatch.setattr(page, "_start_ensemble_build", started.append)
+        page._on_build_ensemble_clicked()
+        assert started == [report]
+
+    def test_requires_at_least_two_selected(
+        self, page_with_stub_wizard, monkeypatch,
+    ):
+        page, _stub = page_with_stub_wizard
+        page._on_selection_changed([_make_summary("solo")])
+        called: list = []
+        monkeypatch.setattr(
+            "dynamat.gui.widgets.analysis.strength_model_calibration."
+            "state._ensemble_eligibility.evaluate_ensemble_selection",
+            lambda run_dirs: called.append(run_dirs),
+        )
+        page._on_build_ensemble_clicked()
+        assert called == []

@@ -349,6 +349,11 @@ class CalibrationBrowsePanel(QWidget):
         row changes.  Empty selections (no rows, or de-selection)
         do not fire - consumers can treat the signal as
         "there is a selection".
+    selection_changed : list[CalibrationRunSummary]
+        Fired with the full multi-selection (visual order) on every
+        selection change, including clears.  Backs the launcher's
+        Build Ensemble action; the single-row actions keep listening
+        to :attr:`run_selected`.
 
     Attributes
     ----------
@@ -372,6 +377,12 @@ class CalibrationBrowsePanel(QWidget):
     """
 
     run_selected = pyqtSignal(object)  # CalibrationRunSummary
+    #: Fired with ``list[CalibrationRunSummary]`` on every selection
+    #: change (including clears — an empty list is a valid payload).
+    #: Multi-row companion to :attr:`run_selected`; consumers that
+    #: need "the highlighted set" (Build Ensemble) listen here,
+    #: consumers that need "the focused row" keep :attr:`run_selected`.
+    selection_changed = pyqtSignal(list)
 
     #: Qt user-data role storing the summary index in column 0 of
     #: each row.  ``UserRole`` survives sorts whereas row-index would
@@ -423,8 +434,12 @@ class CalibrationBrowsePanel(QWidget):
         self._table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
         )
+        # Extended so the Build Ensemble action can gather members by
+        # Shift/Ctrl-click.  The single-selection actions (Load / Fork /
+        # Continue / Delete) keep operating on the *current* row, which
+        # Qt maintains as the last-clicked row of any multi-selection.
         self._table.setSelectionMode(
-            QAbstractItemView.SelectionMode.SingleSelection
+            QAbstractItemView.SelectionMode.ExtendedSelection
         )
         self._table.setSortingEnabled(False)
         self._table.horizontalHeader().setStretchLastSection(True)
@@ -433,6 +448,10 @@ class CalibrationBrowsePanel(QWidget):
         # which leaves current_summary() reading the stale row.  Same
         # signal choice as ModelBrowserPage for the same reason.
         self._table.currentCellChanged.connect(self._on_current_cell_changed)
+        # itemSelectionChanged is the multi-row signal: it fires once
+        # per rubber-band / Ctrl-click batch, after the selection model
+        # settles, which is what selected_summaries() reads.
+        self._table.itemSelectionChanged.connect(self._on_selection_changed)
         self._left_stack.addWidget(self._table)  # index 0
 
         # Placeholder shown when query returns empty.
@@ -514,6 +533,21 @@ class CalibrationBrowsePanel(QWidget):
         between Qt event-loop iterations.
         """
         return self._summary_at(self._table.currentRow())
+
+    def selected_summaries(self) -> list[CalibrationRunSummary]:
+        """Every selected row's summary, in visual (top-to-bottom) order.
+
+        Multi-row mirror of :meth:`current_summary`, backing the
+        Build Ensemble action.  Rows are resolved through the same
+        column-0 user-role index, so the mapping survives header
+        sorts.
+        """
+        model = self._table.selectionModel()
+        if model is None:
+            return []
+        rows = sorted(index.row() for index in model.selectedRows())
+        summaries = [self._summary_at(row) for row in rows]
+        return [s for s in summaries if s is not None]
 
     # ------------------------------------------------------------------
     # Table population
@@ -642,6 +676,10 @@ class CalibrationBrowsePanel(QWidget):
             return
         self._populate_detail(summary)
         self.run_selected.emit(summary)
+
+    def _on_selection_changed(self) -> None:
+        """Re-emit the settled multi-selection as summaries."""
+        self.selection_changed.emit(self.selected_summaries())
 
     def _summary_at(self, row: int) -> CalibrationRunSummary | None:
         """Resolve the summary for the row using the column-0 user-role index."""

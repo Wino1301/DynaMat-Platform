@@ -278,3 +278,63 @@ class TestDetailPane:
         qtbot.addWidget(panel)
         panel.set_material("dyn:X")
         assert "@prefix dyn:" in panel._ttl_preview.toPlainText()
+
+
+class TestMultiSelection:
+    """Extended selection backing the launcher's Build Ensemble action."""
+
+    @staticmethod
+    def _select_rows(panel, rows):
+        from PyQt6.QtCore import QItemSelectionModel
+        table = panel._table
+        table.clearSelection()
+        flags = (
+            QItemSelectionModel.SelectionFlag.Select
+            | QItemSelectionModel.SelectionFlag.Rows
+        )
+        model = table.model()
+        for row in rows:
+            table.selectionModel().select(model.index(row, 0), flags)
+
+    def test_selection_mode_is_extended(self, populated_panel):
+        from PyQt6.QtWidgets import QAbstractItemView
+        assert (
+            populated_panel._table.selectionMode()
+            == QAbstractItemView.SelectionMode.ExtendedSelection
+        )
+
+    def test_selected_summaries_returns_multi_rows_in_order(
+        self, populated_panel,
+    ):
+        self._select_rows(populated_panel, [2, 0])
+        names = [s.run_name for s in populated_panel.selected_summaries()]
+        assert names == ["run_a", "run_c"]  # visual order, not click order
+
+    def test_selection_changed_emits_full_selection(self, populated_panel):
+        received: list[list] = []
+        populated_panel.selection_changed.connect(received.append)
+        self._select_rows(populated_panel, [0, 1, 2])
+        assert received, "expected selection_changed to fire"
+        assert [s.run_name for s in received[-1]] == [
+            "run_a", "run_b", "run_c",
+        ]
+
+    def test_selection_changed_emits_empty_on_clear(self, populated_panel):
+        self._select_rows(populated_panel, [0, 1])
+        received: list[list] = []
+        populated_panel.selection_changed.connect(received.append)
+        populated_panel._table.clearSelection()
+        assert received and received[-1] == []
+
+    def test_selected_summaries_survive_sort(self, populated_panel):
+        # Seeds ascending: run_c (1), run_a (3), run_b (10).  The
+        # UserRole index mapping must keep summaries attached to their
+        # rows through the resort.
+        populated_panel._table.sortItems(3, Qt.SortOrder.AscendingOrder)
+        self._select_rows(populated_panel, [0, 1, 2])
+        names = [s.run_name for s in populated_panel.selected_summaries()]
+        assert names == ["run_c", "run_a", "run_b"]
+
+    def test_single_click_still_drives_current_summary(self, populated_panel):
+        populated_panel._table.setCurrentCell(1, 0)
+        assert populated_panel.current_summary().run_name == "run_b"

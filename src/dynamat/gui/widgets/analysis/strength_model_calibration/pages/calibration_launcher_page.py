@@ -2,7 +2,7 @@
 
 Role
 ----
-First page in the wizard.  Lets the user pick between four workflows
+First page in the wizard.  Lets the user pick between five workflows
 for working with calibration runs:
 
 - **New** — start a fresh calibration; clears state and advances to
@@ -21,6 +21,14 @@ for working with calibration runs:
   locked (only ``max_epochs`` + curriculum knobs editable); the export
   writer emits ``prov:wasInformedBy`` linking the new activity to the
   parent.
+- **Build Ensemble** — aggregate several already-exported single-seed
+  runs (Shift/Ctrl-click rows) into a post-hoc ensemble.  The
+  selection is vetted by
+  :func:`..state._ensemble_eligibility.evaluate_ensemble_selection`:
+  blockers (mixed material / bounds / model / architecture / fixed
+  parameters, non-PINN members, nested ensembles) refuse the build,
+  warnings (dataset or config divergence, mixed snapshot stages)
+  require confirmation.
 
 The page hosts :class:`CalibrationBrowsePanel` (Agent E's Wave 2
 widget) for the run picker and uses an injected
@@ -153,10 +161,12 @@ class CalibrationLauncherPage(BaseWizardPage):
         self._selected_summary: CalibrationRunSummary | None = None
         self._material_combo: QComboBox | None = None
         self._browse_panel: CalibrationBrowsePanel | None = None
+        self._selected_summaries: list[CalibrationRunSummary] = []
         self._btn_new: QPushButton | None = None
         self._btn_load: QPushButton | None = None
         self._btn_fork: QPushButton | None = None
         self._btn_continue: QPushButton | None = None
+        self._btn_build_ensemble: QPushButton | None = None
         self._btn_delete: QPushButton | None = None
         # Target page for the next ``wizard().next()`` call.  Action
         # handlers set this before navigating so the launcher's
@@ -177,6 +187,9 @@ class CalibrationLauncherPage(BaseWizardPage):
 
         self._browse_panel = CalibrationBrowsePanel(self._query_fn, self)
         self._browse_panel.run_selected.connect(self._on_run_selected)
+        self._browse_panel.selection_changed.connect(
+            self._on_selection_changed,
+        )
         layout.addWidget(self._browse_panel, stretch=1)
 
         actions_row = QHBoxLayout()
@@ -197,6 +210,17 @@ class CalibrationLauncherPage(BaseWizardPage):
         self._btn_continue = QPushButton("Continue Training")
         self._btn_continue.clicked.connect(self._on_continue_clicked)
         actions_row.addWidget(self._btn_continue)
+
+        self._btn_build_ensemble = QPushButton("Build Ensemble")
+        self._btn_build_ensemble.setToolTip(
+            "Aggregate the selected single-seed runs into a post-hoc "
+            "ensemble. Shift/Ctrl-click to select members (at least "
+            "3, same material, bounds, model, and architecture)."
+        )
+        self._btn_build_ensemble.clicked.connect(
+            self._on_build_ensemble_clicked,
+        )
+        actions_row.addWidget(self._btn_build_ensemble)
 
         self._btn_delete = QPushButton("Delete Run")
         self._btn_delete.setToolTip(
@@ -284,6 +308,12 @@ class CalibrationLauncherPage(BaseWizardPage):
         self._selected_summary = summary
         self._update_action_buttons()
 
+    def _on_selection_changed(
+        self, summaries: list[CalibrationRunSummary],
+    ) -> None:
+        self._selected_summaries = list(summaries)
+        self._update_action_buttons()
+
     def _update_action_buttons(self) -> None:
         has_selection = self._selected_summary is not None
         if self._btn_new is not None:
@@ -294,6 +324,13 @@ class CalibrationLauncherPage(BaseWizardPage):
             self._btn_fork.setEnabled(has_selection)
         if self._btn_continue is not None:
             self._btn_continue.setEnabled(has_selection)
+        if self._btn_build_ensemble is not None:
+            # ≥ 2 rows arms the button; the true minimum (3) is the
+            # eligibility engine's rule, reported in its own words so
+            # the threshold has one home.
+            self._btn_build_ensemble.setEnabled(
+                len(self._selected_summaries) >= 2
+            )
         if self._btn_delete is not None:
             self._btn_delete.setEnabled(has_selection)
 
@@ -506,6 +543,82 @@ class CalibrationLauncherPage(BaseWizardPage):
             checkpoint_path,
         )
         wizard.next()
+
+    def _on_build_ensemble_clicked(self) -> None:
+        """Vet the multi-selection and start a post-hoc ensemble build.
+
+        Runs the selection through
+        :func:`..state._ensemble_eligibility.evaluate_ensemble_selection`.
+        Blockers refuse the build with every violation listed in one
+        dialog; warnings list the divergences and ask for confirmation
+        (the agreed same-material / same-bounds / same-architecture
+        rule table — blockers strict, dataset/config divergence
+        confirmable).
+        """
+        summaries = list(self._selected_summaries)
+        if len(summaries) < 2:
+            return
+
+        from ..state._ensemble_eligibility import evaluate_ensemble_selection
+
+        report = evaluate_ensemble_selection(
+            [Path(s.run_dir) for s in summaries],
+        )
+
+        if not report.ok:
+            blocker_lines = "\n".join(
+                f"  • {b.message}" for b in report.blockers
+            )
+            warning_lines = "\n".join(
+                f"  • {w.message}" for w in report.warnings
+            )
+            body = (
+                "The selected runs cannot form an ensemble:\n\n"
+                + blocker_lines
+            )
+            if warning_lines:
+                body += "\n\nAdditional concerns:\n" + warning_lines
+            self.show_error("Build Ensemble — Selection Rejected", body)
+            return
+
+        if report.warnings:
+            warning_lines = "\n".join(
+                f"  • {w.message}" for w in report.warnings
+            )
+            reply = QMessageBox.question(
+                self, "Build Ensemble — Confirm Divergences",
+                "The selected runs are aggregable, but they are not "
+                "identical replicas:\n\n"
+                f"{warning_lines}\n\n"
+                "Build the ensemble anyway?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+
+        logger.info(
+            "CalibrationLauncherPage: Build Ensemble over %d members: %s",
+            len(report.profiles),
+            [p.run_name for p in report.profiles],
+        )
+        self._start_ensemble_build(report)
+
+    def _start_ensemble_build(self, report) -> None:
+        """Kick off the ensemble assembly for an eligible selection.
+
+        Placeholder until the build worker lands (Phase 3 of the
+        Build Ensemble refactor): reports eligibility and stops.
+
+        Parameters
+        ----------
+        report : EligibilityReport
+            The vetted selection (no blockers; warnings confirmed).
+        """
+        self.set_status(
+            f"Selection of {len(report.profiles)} runs is eligible — "
+            "ensemble assembly is not wired yet.",
+        )
 
     def _on_delete_clicked(self) -> None:
         """Permanently delete the selected calibration run's folder.
