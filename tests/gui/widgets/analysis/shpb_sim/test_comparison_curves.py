@@ -18,7 +18,7 @@ def _write_exp(specimen_dir, *, strain, stress):
     }).to_parquet(proc / "DYNML-SS316-0001_SHPBTest_processed.parquet")
 
 
-def _write_sim(specimen_dir, n, *, strain, stress, model_uri=None):
+def _write_sim(specimen_dir, n, *, strain, stress, model_uri=None, card_uri=None):
     import pandas as pd
     run_dir = specimen_dir / f"DYNML-SS316-0001_SimRun_{n:03d}"
     proc = run_dir / "processed"
@@ -26,12 +26,15 @@ def _write_sim(specimen_dir, n, *, strain, stress, model_uri=None):
     pd.DataFrame({"true_strain": strain, "true_stress": stress}).to_csv(
         proc / f"DYNML-SS316-0001_Sim_{n:03d}_stress_strain.csv", index=False,
     )
-    if model_uri is not None:
-        # Minimal SimRun bundle so _sim_model_label can resolve the model.
+    if model_uri is not None or card_uri is not None:
+        # Minimal SimRun bundle so _sim_identities can resolve the mesh
+        # model and/or the calibration card, as the real writer records
+        # both under prov:used.
+        used = ", ".join(u for u in (model_uri, card_uri) if u)
         (run_dir / f"DYNML-SS316-0001_SimRun_{n:03d}.ttl").write_text(
             "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
             "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
-            f"dyn:DYNML_SS316_0001_SimRun_{n:03d} prov:used {model_uri} .\n",
+            f"dyn:DYNML_SS316_0001_SimRun_{n:03d} prov:used {used} .\n",
             encoding="utf-8",
         )
 
@@ -151,6 +154,109 @@ class TestLoadComparisonCurves:
 
     def test_missing_specimen_returns_none(self, patched_dir):
         assert CC.load_comparison_curves("DYNML-NOPE-9999") is None
+
+
+class TestAdaptiveLabels:
+    """A curve is named by whichever identity varies across the overlay.
+
+    Two methods (PINN, Fit) x two constitutive models (JC, ZA) put four
+    physically distinct curves under one mesh, so a mesh-only label
+    collapses them into four identical legend entries.  Printing both
+    parts unconditionally would instead spend legend width on a
+    component that is constant in the plot.
+    """
+
+    MESH_A = "dyn:BATCH_SS316_Model_001"
+    MESH_B = "dyn:BATCH_SS316_Model_002"
+    JC_PINN = "dyn:JCPINN_SS316_003_CalibCard"
+    ZA_PINN = "dyn:ZAPINN_SS316_001_CalibCard"
+    ZA_FIT = "dyn:ZAFIT_SS316_002_CalibCard"
+
+    def _specimen(self, patched_dir):
+        sdir = patched_dir / "DYNML-SS316-0001"
+        sdir.mkdir()
+        _write_exp(sdir, strain=[0.0, 0.05], stress=[0.0, 900.0])
+        return sdir
+
+    def _curve(self, sdir, n, **kw):
+        _write_sim(sdir, n, strain=[0.0, 0.05], stress=[0.0, 840.0], **kw)
+
+    def test_mesh_sweep_on_one_card_labels_by_mesh_only(self, patched_dir):
+        """The pre-existing use case: constant card drops out."""
+        sdir = self._specimen(patched_dir)
+        self._curve(sdir, 1, model_uri=self.MESH_A, card_uri=self.JC_PINN)
+        self._curve(sdir, 2, model_uri=self.MESH_B, card_uri=self.JC_PINN)
+        c = CC.load_comparison_curves("DYNML-SS316-0001")
+        assert [s.label for s in c.sims] == [
+            "BATCH_SS316_Model_001", "BATCH_SS316_Model_002",
+        ]
+
+    def test_card_comparison_on_one_mesh_labels_by_card_only(self, patched_dir):
+        """The case that motivated this: 4 cards, 1 mesh."""
+        sdir = self._specimen(patched_dir)
+        self._curve(sdir, 1, model_uri=self.MESH_A, card_uri=self.JC_PINN)
+        self._curve(sdir, 2, model_uri=self.MESH_A, card_uri=self.ZA_PINN)
+        self._curve(sdir, 3, model_uri=self.MESH_A, card_uri=self.ZA_FIT)
+        c = CC.load_comparison_curves("DYNML-SS316-0001")
+        assert [s.label for s in c.sims] == [
+            "JC-PINN 003", "ZA-PINN 001", "ZA-Fit 002",
+        ]
+
+    def test_both_varying_carries_both_parts(self, patched_dir):
+        sdir = self._specimen(patched_dir)
+        self._curve(sdir, 1, model_uri=self.MESH_A, card_uri=self.JC_PINN)
+        self._curve(sdir, 2, model_uri=self.MESH_B, card_uri=self.ZA_PINN)
+        c = CC.load_comparison_curves("DYNML-SS316-0001")
+        assert c.sims[0].label == "JC-PINN 003 · BATCH_SS316_Model_001"
+        assert c.sims[1].label == "ZA-PINN 001 · BATCH_SS316_Model_002"
+
+    def test_single_curve_is_named_by_its_card(self, patched_dir):
+        """Nothing varies, so the label says what physics was solved."""
+        sdir = self._specimen(patched_dir)
+        self._curve(sdir, 1, model_uri=self.MESH_A, card_uri=self.JC_PINN)
+        c = CC.load_comparison_curves("DYNML-SS316-0001")
+        assert c.sims[0].label == "JC-PINN 003"
+
+    def test_resolves_the_same_pair_with_the_simrun_sequence(self, patched_dir):
+        """Two re-solves of one (card, mesh) pair must not read alike."""
+        sdir = self._specimen(patched_dir)
+        self._curve(sdir, 1, model_uri=self.MESH_A, card_uri=self.JC_PINN)
+        self._curve(sdir, 2, model_uri=self.MESH_A, card_uri=self.JC_PINN)
+        c = CC.load_comparison_curves("DYNML-SS316-0001")
+        assert [s.label for s in c.sims] == [
+            "JC-PINN 003 #001", "JC-PINN 003 #002",
+        ]
+
+    def test_full_identity_survives_an_abridged_label(self, patched_dir):
+        """The label omits the constant part; the fields still carry it."""
+        sdir = self._specimen(patched_dir)
+        self._curve(sdir, 1, model_uri=self.MESH_A, card_uri=self.JC_PINN)
+        self._curve(sdir, 2, model_uri=self.MESH_A, card_uri=self.ZA_PINN)
+        c = CC.load_comparison_curves("DYNML-SS316-0001")
+        assert c.sims[0].label == "JC-PINN 003"          # mesh dropped
+        assert c.sims[0].mesh_label == "BATCH_SS316_Model_001"   # but known
+        assert c.sims[0].card_label == "JC-PINN 003"
+
+    def test_ensemble_card_is_distinguishable_from_a_seed(self, patched_dir):
+        sdir = self._specimen(patched_dir)
+        self._curve(sdir, 1, model_uri=self.MESH_A, card_uri=self.JC_PINN)
+        self._curve(
+            sdir, 2, model_uri=self.MESH_A,
+            card_uri="dyn:JCPINN_SS316_Ensemble_003_CalibCard",
+        )
+        c = CC.load_comparison_curves("DYNML-SS316-0001")
+        assert [s.label for s in c.sims] == ["JC-PINN 003", "JC-PINN E003"]
+
+    def test_bundle_without_a_card_still_labels_by_mesh(self, patched_dir):
+        """Pre-card bundles keep working — card parts are simply absent."""
+        sdir = self._specimen(patched_dir)
+        self._curve(sdir, 1, model_uri=self.MESH_A)
+        self._curve(sdir, 2, model_uri=self.MESH_B)
+        c = CC.load_comparison_curves("DYNML-SS316-0001")
+        assert [s.label for s in c.sims] == [
+            "BATCH_SS316_Model_001", "BATCH_SS316_Model_002",
+        ]
+        assert c.sims[0].card_label is None
 
     def test_no_experiment_returns_none(self, patched_dir):
         sdir = patched_dir / "DYNML-SS316-0001"
