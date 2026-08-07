@@ -84,6 +84,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
 
+from dynamat.models.calibration.io.run_names import RUN_NAME_RE
 from dynamat.ontology.core.namespace_manager import (
     DYN_NAMESPACE_URI,
     NamespaceManager,
@@ -151,14 +152,11 @@ _FAMILY_ABBREV = {
 # Modern run-folder naming: ``{METHOD}_{MATERIAL}_{NNN}`` for single-
 # seed (e.g. ``PINN_A356_001``) and
 # ``{METHOD}_{MATERIAL}_Ensemble_{NNN}`` for the ensemble aggregate.
-# The material slug already contains only [A-Za-z0-9_-] characters
-# (see :func:`_material_slug`) so it cannot contain the literal
-# ``_Ensemble_`` boundary — the regex distinguishes the two layouts
-# unambiguously by inspecting the captured ``ensemble`` group.
-_RUN_NAME_RE = re.compile(
-    r"^(?P<prefix>[A-Z]+)_(?P<material>[A-Za-z0-9_-]+?)"
-    r"(?P<ensemble>_Ensemble)?_(?P<seq>\d{3})$"
-)
+# The pattern is owned by ``calibration.io.run_names`` — this module
+# mints run names, the FEA comparison plot reads meaning back out of
+# them, and one shared regex keeps the two from drifting.  Aliased
+# rather than inlined so the call sites below stay unchanged.
+_RUN_NAME_RE = RUN_NAME_RE
 
 # Sub-directory under the per-material root that holds single-seed
 # runs (both standalone runs and per-seed slices of ensemble runs).

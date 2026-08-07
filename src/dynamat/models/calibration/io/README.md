@@ -23,6 +23,8 @@ RDF (Turtle) + JSON persistence bridge — turns a calibration run's in-memory d
 
 3. **`json_writer.py`** — `TrainingCardWriter` produces `training_card.json`, a pure-JSON reproducibility record.  Same data the TTL writers capture, but serialised for tools that don't speak RDF (notebooks, plotting, MAT_224 pipelines).  Numpy types in the input dict are deep-converted to native Python types via `_sanitize` (recursive walk over dicts + lists) and `_json_default` (fallback for the few types the recursive walk doesn't reach, e.g. `np.ndarray` nested inside another `np.ndarray`).  No ontology coupling.
 
+4. **`run_names.py`** — parses and presents the run-name identity token (`{MODEL}{METHOD}_{material}_{NNN}`, e.g. `JCPINN_SS316_003`) that the writers above embed verbatim in every folder name, filename prefix, and card / activity URI.  Pure string work, no ontology or filesystem access.  It owns `RUN_NAME_RE`, which the calibration writer imports rather than re-spelling, so the minting side and the parsing side cannot drift.  Added 2026-08-07 when the FEA comparison plot became a second consumer: a plot legend has no other way to tell a JC-PINN curve from a ZA-Fit one, because the run name is the only place the model and method survive.
+
 Both TTL writers **require** an `OntologyManager` at construction (Decision 8 of the doc pass).  The writer reads namespaces + prefix bindings from `ontology_manager.namespace_manager`; passing `None` raises `ValueError` loudly so callers can't silently fall back to a hardcoded namespace map.
 
 ## Ontology Terms Used
@@ -66,6 +68,11 @@ Both TTL writers **require** an `OntologyManager` at construction (Decision 8 of
 | `EnsembleTTLWriter` | class | Inherits `CalibrationTTLWriter`; adds `write_ensemble_activity` + `write_ensemble_parameter_card` for the ensemble pair |
 | `TrainingCardWriter` | class | Pure-JSON reproducibility-card writer (no ontology coupling) |
 | `JC_PARAM_MAP` | dict | `{A,B,n,C,m}` → `(ontology_prop, quantity_kind_uri, unit_uri)`; shared between both TTL writers |
+| `RUN_NAME_RE` | regex | Canonical run-name pattern; imported by the calibration writer so minting and parsing share one spelling |
+| `RunName` | NamedTuple | Decomposed run name — `model` / `method` / `material` / `sequence` / `is_ensemble` |
+| `parse_run_name(name)` | function | `RunName` or `None`; never raises on a name that predates the scheme |
+| `run_display_label(name)` | function | `"JCPINN_SS316_003"` → `"JC-PINN 003"` (ensembles get `E001`); material dropped as context-fixed |
+| `run_name_from_card_uri(uri)` | function | `dyn:<run>_CalibCard` → `<run>`; how a downstream `prov:used` link recovers the run identity |
 
 ## Usage
 

@@ -4,10 +4,13 @@ The ``calibration_io`` subpackage owns the shared RDF + JSON
 writers consumed by both ``PINN`` and ``Fit`` (Decision 6 of
 the doc pass — single source of truth for the
 :class:`dyn:JCCalibrationActivity` schema).  Its ``__init__``
-re-exports four symbols from three sibling modules.
+re-exports the writers from three sibling modules, plus the
+run-name identity helpers those writers embed in every card /
+activity URI (``run_names``, added 2026-08-07 when the FEA
+comparison plot became a second consumer).
 
 Validates that:
-- ``__all__`` exposes exactly the four documented public symbols.
+- ``__all__`` exposes exactly the documented public symbols.
 - ``CalibrationTTLWriter`` resolves to
   ``ttl_writer.CalibrationTTLWriter``.
 - ``EnsembleTTLWriter`` resolves to
@@ -19,14 +22,18 @@ Validates that:
 - ``JC_PARAM_MAP`` resolves to ``ttl_writer.JC_PARAM_MAP`` and is
   a non-empty dict mapping the 5 JC parameter names to their RDF
   metadata.
+- the ``run_names`` helpers resolve to their sibling module.
 """
 
 from __future__ import annotations
+
+import pytest
 
 from dynamat.models.calibration import io as calibration_io
 from dynamat.models.calibration.io import (
     ensemble_writer,
     json_writer,
+    run_names,
     ttl_writer,
 )
 
@@ -40,6 +47,13 @@ _EXPECTED_ALL = {
     "EnsembleTTLWriter",
     "TrainingCardWriter",
     "JC_PARAM_MAP",
+    # Run-name identity helpers — the token these writers embed in every
+    # card / activity URI, parsed back out by downstream display code.
+    "RUN_NAME_RE",
+    "RunName",
+    "parse_run_name",
+    "run_display_label",
+    "run_name_from_card_uri",
 }
 
 
@@ -49,8 +63,10 @@ class TestPackageAll:
     def test_all_matches_documented_public_api(self):
         assert set(calibration_io.__all__) == _EXPECTED_ALL
 
-    def test_all_has_four_entries(self):
-        assert len(calibration_io.__all__) == 4
+    def test_all_matches_expected_length(self):
+        # Length as well as membership, so a duplicate or an accidental
+        # re-add is caught rather than absorbed by the set comparison.
+        assert len(calibration_io.__all__) == len(_EXPECTED_ALL)
 
     def test_all_has_no_duplicates(self):
         assert len(calibration_io.__all__) == len(set(calibration_io.__all__))
@@ -83,6 +99,14 @@ class TestReExportIdentity:
 
     def test_jc_param_map_resolves_to_ttl_writer_module(self):
         assert calibration_io.JC_PARAM_MAP is ttl_writer.JC_PARAM_MAP
+
+    @pytest.mark.parametrize(
+        "symbol",
+        ["RUN_NAME_RE", "RunName", "parse_run_name", "run_display_label",
+         "run_name_from_card_uri"],
+    )
+    def test_run_name_helpers_resolve_to_run_names_module(self, symbol):
+        assert getattr(calibration_io, symbol) is getattr(run_names, symbol)
 
 
 # ============================================================================
