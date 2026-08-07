@@ -1223,3 +1223,55 @@ class TestSuggestedInputDomain:
         box = self._dataset().suggested_input_domain()
         assert box == {"eps": (0.0, 1.0), "rate": (1.0, 1.0),
                        "tstar": (0.0, 1.0)}
+
+    # -- data_support: the sibling span, differing only on rate hi ----
+
+    def test_data_support_ceiling_is_the_largest_sustained_rate(self):
+        """Not the pooled instantaneous maximum.
+
+        Two tests sustaining 1000 and 3000 /s, each ramping through a
+        transient 4700 /s spike inside the window.  The training box
+        takes the spike as its ceiling — the branch is scaled to cover
+        it — but no specimen *held* it, so a tabulated load curve at
+        4000 /s has no data behind it.  ``data_support`` reports the
+        sustained ceiling so a consumer can say so.
+        """
+        a, b = self._test("u/a", 1000.0), self._test("u/b", 3000.0)
+        a.strain_rate[5] = 4700.0
+        b.strain_rate[5] = 4700.0
+        ds = self._dataset(a, b)
+        assert ds.suggested_input_domain()["rate"][1] == pytest.approx(4700.0)
+        assert ds.data_support()["rate"][1] == pytest.approx(3000.0)
+
+    def test_data_support_floor_matches_the_input_domain(self):
+        """Both floors are the smallest per-test sustained rate."""
+        ds = self._dataset(self._test("u/a", 1000.0), self._test("u/b", 3000.0))
+        assert (
+            ds.data_support()["rate"][0]
+            == pytest.approx(ds.suggested_input_domain()["rate"][0])
+        )
+
+    def test_data_support_agrees_on_the_other_two_axes(self):
+        ds = self._dataset(self._test("u/a", 1000.0), self._test("u/b", 3000.0))
+        support, box = ds.data_support(), ds.suggested_input_domain()
+        assert support["eps"] == box["eps"]
+        assert support["tstar"] == box["tstar"]
+
+    def test_data_support_ignores_the_masked_ramp(self):
+        ds = self._dataset(self._test("u/a", 2000.0, ramp=8))
+        lo, hi = ds.data_support()["rate"]
+        assert lo == pytest.approx(2000.0)
+        assert hi == pytest.approx(2000.0)
+
+    def test_data_support_follows_exclusions(self):
+        ds = self._dataset(self._test("u/a", 1000.0), self._test("u/b", 3000.0))
+        assert ds.data_support()["rate"][1] == pytest.approx(3000.0)
+        assert (
+            ds.with_exclusions({"u/b"}).data_support()["rate"][1]
+            == pytest.approx(1000.0)
+        )
+
+    def test_data_support_empty_campaign_returns_renderable_edges(self):
+        assert self._dataset().data_support() == {
+            "eps": (0.0, 1.0), "rate": (1.0, 1.0), "tstar": (0.0, 1.0),
+        }

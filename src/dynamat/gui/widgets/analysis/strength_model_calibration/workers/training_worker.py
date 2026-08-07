@@ -40,6 +40,165 @@ from PyQt6.QtCore import QThread, pyqtSignal
 
 logger = logging.getLogger(__name__)
 
+#: Stage the as-written ``surfaces/`` CSVs describe, best first.
+#: ``best_clean`` is the run's deliverable — the phase-3 sweet spot the
+#: export ships — so the surfaces must describe it, not whatever the
+#: last epoch happened to land on.  ``final`` is the fallback for runs
+#: whose phase-3 probe never fired (the latch is optional) and for
+#: stopped-early runs.
+_SURFACE_STAGE_ORDER: tuple[str, ...] = ("best_clean", "final")
+
+
+def _generate_surfaces(
+    training_result, dataset, output_dir: Path, device: str,
+    E_mpa: float | None,
+) -> None:
+    """Write the four surface CSVs + sidecar for a finished run.
+
+    Two things this does that a bare ``SurfaceGenerator(...).generate_all()``
+    did not:
+
+    **Stage.**  The surfaces are generated from the ``best_clean``
+    checkpoint when the latch fired, falling back to ``final``.
+    Previously they came from the trainer's live network — always the
+    last epoch — so a run whose deliverable was ``best_clean`` shipped
+    surface CSVs describing a different network than its parameter
+    card.  The resolved stage is recorded in the sidecar, so the page
+    can say which one a folder holds.
+
+    **Grid.**  The grid follows the dataset envelope rather than the
+    generator's dataset-blind defaults (ε to 0.5, rates 500-5000, T*
+    ref 0.15 — roughly double the adiabatic data's T* max).  The
+    envelope deliberately overshoots the sustained-condition span on
+    the rate axis, which is the point of an out-of-distribution view:
+    the shoulders stay visible and the sidecar marks them.
+
+    Parameters
+    ----------
+    training_result : TrainingResult
+        Supplies the fallback network / parameter layer.
+    dataset : CalibrationDataset
+        Read for the grid envelope and the sustained-condition support.
+    output_dir : pathlib.Path
+        Run folder; surfaces land in ``output_dir/surfaces/``.
+    device : str
+        Torch device identifier.
+    E_mpa : float or None
+        Elastic modulus for the surface cap.
+
+    Notes
+    -----
+    The constitutive model and its context are taken from ``dataset``
+    (``dataset.model`` plus :func:`_ctx_from_dataset`), so a ZA
+    checkpoint rebuilds with the right parameter count and melting
+    point rather than the Johnson-Cook defaults.
+    """
+    import torch
+
+    # Through the lazy facade, not the submodule: the facade attribute
+    # is the seam the worker's other heavy imports go through and the
+    # one tests substitute.  A direct submodule import would bind the
+    # real class before any stub could take effect.
+    from dynamat.models.calibration.pinn import SurfaceGenerator
+    from dynamat.models.calibration.pinn.assessment.run_battery import (
+        resolve_run_file,
+    )
+    from dynamat.models.calibration.pinn.forward.checkpoint import (
+        load_constitutive_model,
+    )
+    from ..state._run_folder_loader import _ctx_from_dataset
+
+    network = training_result.network
+    layer = training_result.parameter_layer
+    stage: str | None = None
+    epoch: int | None = None
+
+    for candidate in _SURFACE_STAGE_ORDER:
+        path = resolve_run_file(output_dir, f"checkpoint_{candidate}.pt")
+        if path is None:
+            continue
+        try:
+            network, layer = load_constitutive_model(
+                path, device=device,
+                model=getattr(dataset, "model", None),
+                ctx=_ctx_from_dataset(dataset),
+            )
+            stage = candidate
+            epoch = torch.load(
+                path, map_location="cpu", weights_only=False,
+            ).get("epoch")
+            break
+        except Exception as e:
+            logger.warning(
+                "Surfaces: could not load '%s' checkpoint (%s); "
+                "trying the next stage.", candidate, e,
+            )
+
+    if stage is None:
+        logger.warning(
+            "Surfaces: no stage checkpoint resolved — falling back to the "
+            "in-memory (last-epoch) network."
+        )
+
+    support = None
+    if hasattr(dataset, "data_support"):
+        try:
+            support = dataset.data_support()
+        except Exception as e:
+            logger.debug("data_support() unavailable for surfaces: %s", e)
+
+    sg = SurfaceGenerator(
+        network, layer, output_dir, device, elastic_modulus=E_mpa,
+        support=support, stage=stage, epoch=epoch,
+    )
+    # Trajectory predictions removed — Page 6 (Residual Overlay)
+    # reads the equivalent per-test arrays from ModelAssessor's
+    # residuals/*.csv output.  See SurfaceGenerator docstring.
+    try:
+        eps = tuple(float(v) for v in dataset.strain_range)
+        rate = tuple(abs(float(v)) for v in dataset.strain_rate_range)
+        ts = tuple(float(v) for v in dataset.T_star_range)
+    except (AttributeError, TypeError, ValueError) as e:
+        logger.warning(
+            "Surfaces: dataset envelope unavailable (%s) — using the "
+            "generator's dataset-blind defaults.", e,
+        )
+        sg.generate_all()
+        return
+
+    ts_hi = max(ts)
+    sg.generate_all(
+        eps_range=(min(eps), max(eps)),
+        edot_range=(min(rate), max(rate)),
+        Tstar_range=(0.0, ts_hi),
+        # Mid-envelope, matching OODSurfacesPage._default_tstar_ref so
+        # the as-written CSVs and a recompute agree by default.
+        Tstar_ref=round(ts_hi / 2.0, 3),
+    )
+    logger.info(
+        "Surfaces written from stage=%s (epoch %s)", stage or "in-memory", epoch,
+    )
+
+
+def _generate_surfaces_safe(*args, **kwargs) -> None:
+    """:func:`_generate_surfaces`, with any failure logged and swallowed.
+
+    Surfaces are a diagnostic artifact.  A run whose training,
+    assessment, and uncertainty all completed should not be reported to
+    the user as *failed* because a CSV could not be written — the
+    parameter card, the metrics, and the checkpoints are all already on
+    disk and are what the run is for.  Logged at ``exception`` level so
+    the traceback is in the log rather than silently dropped; the OOD
+    Surfaces page reports the missing directory on its own.
+    """
+    try:
+        _generate_surfaces(*args, **kwargs)
+    except Exception:
+        logger.exception(
+            "Surface generation failed; the run's other artifacts are "
+            "unaffected."
+        )
+
 
 class TrainingWorker(QThread):
     """Run PINN training in a background thread.
@@ -328,15 +487,10 @@ class TrainingWorker(QThread):
             sigmoid_corridor=getattr(self.training_config, "sigmoid_corridor", None),
         )
 
-        # Surfaces
-        sg = SurfaceGenerator(
-            training_result.network, training_result.parameter_layer,
-            self.output_dir, device, elastic_modulus=E_mpa,
+        # Surfaces — from best_clean where it latched, else final.
+        _generate_surfaces_safe(
+            training_result, self.dataset, self.output_dir, device, E_mpa,
         )
-        # Trajectory predictions removed — Page 6 (Residual Overlay)
-        # reads the equivalent per-test arrays from ModelAssessor's
-        # residuals/*.csv output.  See SurfaceGenerator docstring.
-        sg.generate_all()
 
         return {
             "training_result": training_result,
@@ -431,11 +585,9 @@ class TrainingWorker(QThread):
             sigmoid_corridor=getattr(trainer.cfg, "sigmoid_corridor", None),
         )
 
-        sg = SurfaceGenerator(
-            training_result.network, training_result.parameter_layer,
-            self.output_dir, device, elastic_modulus=E_mpa,
+        _generate_surfaces_safe(
+            training_result, self.dataset, self.output_dir, device, E_mpa,
         )
-        sg.generate_all()
 
         return {
             "training_result": training_result,

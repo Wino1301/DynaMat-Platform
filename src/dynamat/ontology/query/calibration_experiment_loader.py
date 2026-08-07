@@ -503,6 +503,62 @@ class CalibrationDataset:
             "tstar": (float(tst.min()), float(tst.max())),
         }
 
+    def data_support(self) -> Dict[str, Tuple[float, float]]:
+        """Conditions the campaign actually *held*, per axis.
+
+        Same shape as :meth:`suggested_input_domain` and identical on
+        the ``eps`` / ``tstar`` axes.  The two differ on ``rate``, and
+        the difference is the point of this method: the input domain's
+        rate ceiling is the pooled in-window maximum — an instantaneous
+        peak some test's rate touched transiently on its way through
+        the window — whereas this ceiling is the largest per-test
+        *sustained* rate, matching how the floor is already defined.
+
+        Measured on the 22-test SS316 campaign (run
+        ``JCPINN_SS316_003``): the training box reads
+        ``[964.7, 4743.5]`` /s while the sustained span is
+        ``[980.5, 3077.0]`` /s.  A tabulated load curve at 4000 /s sits
+        inside the box — the branch is on its ``[0, 1]`` axis there and
+        off-trajectory collocation supervises it — but no specimen ever
+        held 4000 /s, so nothing in the *data* constrains it.  Callers
+        that must state "is this curve supported by experiment?" want
+        this span; callers asking "is the network extrapolating?" want
+        the box.  :mod:`dynamat.models.calibration.pinn.assessment.surfaces`
+        records both and marks against their intersection.
+
+        Returns
+        -------
+        dict[str, tuple[float, float]]
+            Keys ``"eps"``, ``"rate"``, ``"tstar"``, each a
+            ``(lo, hi)`` pair.  Same empty-campaign fallback as
+            :meth:`suggested_input_domain`.
+
+        See Also
+        --------
+        suggested_input_domain : the training box, whose rate ceiling
+            is the pooled instantaneous maximum.
+        """
+        sustained: List[float] = []
+        eps_parts, tst_parts = [], []
+        for t in self.tests:
+            m = t.w_point > 0
+            r = np.abs(t.strain_rate[m])
+            r = r[r > 0]
+            if not r.size:
+                continue
+            sustained.append(float(np.median(r)))
+            eps_parts.append(t.strain[m])
+            tst_parts.append(t.T_star[m])
+        if not sustained:
+            return {"eps": (0.0, 1.0), "rate": (1.0, 1.0), "tstar": (0.0, 1.0)}
+        eps = np.concatenate(eps_parts)
+        tst = np.concatenate(tst_parts)
+        return {
+            "eps": (float(eps.min()), float(eps.max())),
+            "rate": (min(sustained), max(sustained)),
+            "tstar": (float(tst.min()), float(tst.max())),
+        }
+
     def manifest_records(self) -> List[Dict[str, Any]]:
         """Serialize the audit manifest to plain dicts for persistence.
 

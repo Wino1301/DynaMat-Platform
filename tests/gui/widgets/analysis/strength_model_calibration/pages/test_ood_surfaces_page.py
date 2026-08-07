@@ -42,6 +42,7 @@ Validates that:
 from __future__ import annotations
 
 import csv
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -194,11 +195,24 @@ class TestInfoText:
         fresh_state.selected_model_id = selected
 
     def test_single_seed_plain_breadcrumb(self, page, fresh_state, tmp_path):
-        # As-written CSVs: breadcrumb names the source AND flags that the
-        # sigma slices carry the generator's baked-in default T*_ref.
+        # As-written CSVs: breadcrumb names the source AND the stage the
+        # CSVs describe.  A folder with no surface_domain.json predates
+        # the sidecar (2026-08-07) and is final-epoch by construction —
+        # before that the training worker always generated from the live
+        # network, so the absence is itself the answer.
         text = page._info_text(tmp_path)
         assert text.startswith(f"Reading surfaces from: {tmp_path}")
-        assert "generator default T*_ref" in text
+        assert "final epoch (pre-sidecar run)" in text
+
+    def test_breadcrumb_names_the_sidecar_stage(self, page, fresh_state, tmp_path):
+        """A sidecar overrides the pre-sidecar assumption."""
+        (tmp_path / "surface_domain.json").write_text(
+            json.dumps({"stage": "best_clean", "epoch": 7092}),
+            encoding="utf-8",
+        )
+        text = page._info_text(tmp_path)
+        assert "best_clean" in text
+        assert "ep 7092" in text
 
     def test_ensemble_row_sentinel_reports_median_seed(
         self, page, fresh_state, tmp_path,
@@ -467,11 +481,46 @@ class TestDataEnvelope:
         _eps, rate, _ts = page._data_envelope()
         assert rate == (218.0, 4743.0)
 
-    def test_info_text_carries_the_envelope(self, page, fresh_state, tmp_path):
+    def test_info_text_carries_the_supported_span(
+        self, page, fresh_state, tmp_path,
+    ):
+        """The strip reports the supported span, not the grid envelope.
+
+        These are different numbers and the distinction is the point:
+        the grid deliberately overshoots the campaign so the tabs can
+        show the extrapolated shoulders.  Printing the grid range would
+        label the shoulders as data.  With no ``data_support`` on the
+        stub dataset the resolver falls back to ``_data_envelope``, so
+        4743 still appears — what changed is the label.
+        """
         fresh_state.dataset = self._dataset()
         text = page._info_text(tmp_path / "surfaces")
-        assert "Data envelope" in text
+        assert "Supported:" in text
         assert "4743" in text
+
+    def test_supported_span_prefers_data_support_over_envelope(
+        self, page, fresh_state,
+    ):
+        """A dataset that can report sustained conditions wins.
+
+        The envelope's rate ceiling is the pooled instantaneous maximum
+        — a peak some test touched transiently — while the support
+        ceiling is the largest sustained rate.  On SS316 that is 4743.5
+        vs 3077.0 /s, and a load curve at 3500 /s sits inside the
+        former and outside the latter.
+        """
+        fresh_state.dataset = SimpleNamespace(
+            strain_range=(0.0, 0.41),
+            strain_rate_range=(218.0, 4743.0),
+            T_star_range=(0.0, 0.08),
+            data_support=lambda: {
+                "eps": (0.002, 0.41),
+                "rate": (980.5, 3077.0),
+                "tstar": (0.0001, 0.0799),
+            },
+        )
+        _eps, rate, _ts = page._supported_domain()
+        assert rate == (980.5, 3077.0)
 
     def test_info_text_names_the_recomputed_stage(self, page, fresh_state, tmp_path):
         fresh_state.dataset = None

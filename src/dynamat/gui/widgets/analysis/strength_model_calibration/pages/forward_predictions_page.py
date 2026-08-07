@@ -546,12 +546,20 @@ class ForwardPredictionsPage(BaseWizardPage):
             )
             return
 
-        rate_lo = max(
-            math.floor(per_test_rates.min() / rate_step) * rate_step,
-            rate_step,
-        )
-        rate_hi = math.ceil(per_test_rates.max() / rate_step) * rate_step
-        rates = list(range(rate_lo, rate_hi + rate_step, rate_step))
+        # Shared with the OOD σ-vs-ε tab, which bins its rate slices
+        # the same way so the surface plot and this deliverable name
+        # the same rates.  Two copies of the floor/ceil rule is exactly
+        # how they would drift.  Rates stay int-keyed — the export
+        # filenames (load_curve_<RATE>s.csv) and the prediction dict
+        # are both keyed on them.
+        from dynamat.models.calibration.pinn.assessment import binned_rates
+
+        rates = [
+            int(r) for r in binned_rates(
+                float(per_test_rates.min()), float(per_test_rates.max()),
+                float(rate_step),
+            )
+        ]
 
         # Run the sweep on CPU regardless of where the networks trained.
         # The ODE right-hand side is a *single-point* query per step, and

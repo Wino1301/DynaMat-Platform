@@ -287,6 +287,11 @@ def rederive_snapshot(
         generator = SurfaceGenerator(
             network, parameter_layer, run_dir, device,
             elastic_modulus=E_mpa,
+            support=(
+                dataset.data_support()
+                if hasattr(dataset, "data_support") else None
+            ),
+            stage=stage, epoch=epoch,
         )
         if tstar_ref is None:
             generator.generate_all()

@@ -10,7 +10,7 @@ Post-training diagnostics for a trained PINN model: per-test fit quality + JC ad
 
 2. **`uncertainty.py`** — `HessianUncertainty.compute()` builds the Gauss-Newton Hessian `H_GN = (2/N) · Jᵀ J` of the profile loss w.r.t. the unbounded δ parameters, ridge-regularises with `RIDGE_RCOND · λ_max`, inverts to a covariance matrix, maps δ-space SE to θ-space via the sigmoid chain rule, and reports the 5×5 correlation matrix.  An `identifiability_flag_m` (`"identified"`/`"prior_dominated"`/`"unidentifiable"`) summarises whether the thermal exponent `m` is data-constrained.  Always runs on CPU in float64 — CUDA float32 autograd through `torch.pow(x, n)` with small `x` produces NaN in the second backward pass because `d²(x^n)/dn² = x^n · ln(x)²` diverges at `x = 0`.
 
-3. **`surfaces.py`** — `SurfaceGenerator.generate_all()` writes four grid-based surface CSVs (σ vs ε at fixed rates, σ vs ε̇ at fixed strains, NN-vs-JC residual surface at T*=0, ∂σ/∂{ε, ε̇, T*} sensitivity along the strain axis) plus one trajectory-based CSV (per-test NN+JC predictions along the actual time series).  Every grid method is vectorised: single forward pass for σ surfaces; O(2) backward passes total for the sensitivity surface via batched `grad(σ.sum(), [eps, edot, Tstar])` — pointwise correct because both `SeparableNetwork` and `ParameterLayer` are elementwise-in-batch.
+3. **`surfaces.py`** — `SurfaceGenerator.generate_all()` writes four grid-based surface CSVs (σ vs ε at fixed rates, σ vs ε̇ at fixed strains, NN-vs-JC residual surface at T*=0, ∂σ/∂{ε, ε̇, T*} sensitivity along the strain axis) plus a `surface_domain.json` sidecar. The σ-vs-ε rate slices sit on a 500 /s lattice (`binned_rates`), the same one the MAT_224 export sweeps, binned over the campaign's sustained span with the low edge rounded down and the high edge up — so the first and last slice are extrapolations by construction. The sidecar records which checkpoint stage the CSVs describe plus three spans per axis: the network's input `box`, the campaign's `support`, and their `supported` intersection, which is what consumers mark against. Without it a reader holding only the CSVs cannot say which slices were extrapolated, and a run reopened without its dataset loses the distinction silently.  Every grid method is vectorised: single forward pass for σ surfaces; O(2) backward passes total for the sensitivity surface via batched `grad(σ.sum(), [eps, edot, Tstar])` — pointwise correct because both `SeparableNetwork` and `ParameterLayer` are elementwise-in-batch.
 
 Two further modules are function-level rather than class-level and back the wizard's **per-run diagnostic battery** — the checks that answer "what did this run actually learn", as opposed to "how well does it fit".  Both are pure: they take a loaded network (or a CSV path) and return plain dicts, with no file writing and no Qt.  The rationale for every number is recorded in `docs/SS316_PINN_CAMPAIGN.md` §3-4, which is where the failure modes they detect were first diagnosed.
 
@@ -42,7 +42,8 @@ The Hessian SE diagnostic threads `TrainingConfig.sigmoid_corridor` through `com
 | `EnsembleAssessmentResult` | TypedDict | Shape of `EnsembleAssessor.assess()` return: `{per_test, summary, per_test_arrays}` where `per_test_arrays` is two-deep keyed by `(test_id, seed_idx)` so the GUI's Residual Overlay page (Page 6) can overlay all N seeds for a picked test. |
 | `HessianUncertainty` | class | Gauss-Newton SE + covariance + correlation + `m` identifiability flag |
 | `UncertaintyResult` | TypedDict | Shape of `HessianUncertainty.compute()` return; same keys present in both success and failure paths |
-| `SurfaceGenerator` | class | Five constitutive-surface CSV writers (four grid-based + one trajectory-based) |
+| `SurfaceGenerator` | class | Four grid-based constitutive-surface CSV writers + the `surface_domain.json` sidecar |
+| `binned_rates` | function | Rate slices on a 500 /s lattice covering a span, low edge floored and high edge ceiled — the MAT_224 sweep's rule, shared so the σ-vs-ε tab and the tabulated deliverable name the same rates |
 | `SNAPSHOT_STAGES` | tuple | Stage tags a run may checkpoint, mirroring the SHACL `sh:in` list of `dyn:hasExportSnapshot` and `run_battery.CHECKPOINT_FILENAMES` — the three registries move together (pinned by a parity test) |
 | `available_snapshot_stages` | function | Stage tags whose `checkpoint_<stage>.pt` exists in a run folder (bare or run-prefixed names) |
 | `SnapshotBundle` | dataclass | Everything `rederive_snapshot` re-derives from one stage: network + head + `jc_params` + assessment + uncertainty, shaped to substitute one-for-one into the wizard state |
@@ -109,12 +110,17 @@ uncertainty = hessian.compute(
 print(f"SE(A) = {uncertainty['standard_errors']['A']:.3f} MPa")
 print(f"m flag = {uncertainty['identifiability_flag_m']}")
 
-# 3. Constitutive surfaces — all five CSVs at once
+# 3. Constitutive surfaces — four CSVs + the domain sidecar
 surfaces = SurfaceGenerator(
     network=result.network,
     parameter_layer=result.parameter_layer,
     output_dir=Path("runs/A356_seed42"),
     elastic_modulus=getattr(dataset, "elastic_modulus", None),
+    # Conditions the campaign held.  The grid below deliberately
+    # overshoots this so the tabs can show the extrapolated shoulders;
+    # the sidecar is what tells them apart.
+    support=dataset.data_support(),
+    stage="best_clean", epoch=result.epoch,
 )
 surfaces.generate_all(
     eps_range=dataset.strain_range,

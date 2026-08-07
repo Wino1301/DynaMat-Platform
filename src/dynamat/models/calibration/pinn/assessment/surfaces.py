@@ -7,13 +7,21 @@ trained NN and JC surfaces in the data bounding box (out-of-
 distribution synthetic grids):
 
 - ``sigma_vs_eps.csv`` — σ vs ε at fixed reference T* across N rate
-  slices (vectorized meshgrid forward pass).
+  slices (vectorized meshgrid forward pass).  Slices land on a 500 /s
+  lattice by default (:func:`binned_rates`) — the same one the MAT_224
+  export sweeps, so the tab and the deliverable name the same rates.
 - ``sigma_vs_edot.csv`` — σ vs ε̇ at fixed reference T* across N
   strain slices (vectorized meshgrid forward pass).
 - ``residual_surface.csv`` — 2D grid of ``σ̂_NN − σ_JC`` at T*=0
   (vectorized meshgrid).
 - ``sensitivity.csv`` — ∂σ/∂ε, ∂σ/∂ε̇, ∂σ/∂T* via vectorized
   autograd at fixed (ε̇_geomean, T*_mean) along the strain axis.
+- ``surface_domain.json`` — sidecar naming the checkpoint stage these
+  CSVs describe and three spans per axis: the network's input ``box``,
+  the campaign's ``support``, and their ``supported`` intersection.
+  Without it a reader holding only the CSVs cannot say which slices
+  were extrapolated, and a run reopened without its dataset would lose
+  the distinction silently.
 
 Every σ-valued surface method (``sigma_vs_eps``, ``sigma_vs_edot``,
 ``residual_surface``) applies the optional elastic cap
@@ -48,10 +56,13 @@ Related Modules
 Public API
 ----------
 - :class:`SurfaceGenerator`
+- :func:`binned_rates`
 """
 
 import csv
+import json
 import logging
+import math
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -73,6 +84,58 @@ logger = logging.getLogger(__name__)
 #: finite at the bottom of the grid.
 _EPS_LOWER_FLOOR: float = 1e-4
 
+#: Rate-slice quantum for ``sigma_vs_eps.csv``, in /s.  The same bin
+#: width the MAT_224 export sweeps on, so the surface tab and the
+#: tabulated deliverable show the same rates instead of the log-spaced
+#: 218 / 471 / 1018 / … the grid used to produce.
+_DEFAULT_RATE_STEP: float = 500.0
+
+#: Sidecar filename recording what the CSVs in this folder describe.
+_DOMAIN_FILENAME: str = "surface_domain.json"
+
+
+def binned_rates(
+    lo: float, hi: float, step: float = _DEFAULT_RATE_STEP,
+) -> list[float]:
+    """Rate slices on a ``step`` /s lattice covering ``[lo, hi]``.
+
+    Rounds the low edge **down** and the high edge **up** to the
+    lattice, then walks it inclusively — the rule the MAT_224 sweep
+    already uses (``forward_predictions_page._on_compute``), lifted
+    here so the σ-vs-ε tab and the tabulated deliverable agree on
+    which rates exist.
+
+    The rounding is what puts the first and last slice outside the
+    data: on the SS316 campaign the sustained span ``[980.5, 3077.0]``
+    /s becomes ``500 … 3500`` /s, so both end slices are
+    extrapolations and the caller is expected to mark them.
+
+    Parameters
+    ----------
+    lo, hi : float
+        Span to cover, in /s.
+    step : float, default 500.0
+        Lattice spacing.  Must be positive.
+
+    Returns
+    -------
+    list[float]
+        Ascending rates, floored at ``step`` so the lattice never
+        reaches zero (the rate axis is log-scaled).
+
+    Raises
+    ------
+    ValueError
+        If ``step`` is not positive.
+    """
+    if step <= 0:
+        raise ValueError(f"step must be positive, got {step}")
+    step = float(step)
+    rate_lo = max(math.floor(lo / step) * step, step)
+    rate_hi = max(math.ceil(hi / step) * step, rate_lo)
+    n = int(round((rate_hi - rate_lo) / step)) + 1
+    return [rate_lo + i * step for i in range(n)]
+
 
 class SurfaceGenerator:
     """Generate constitutive surface CSV files for post-processing.
@@ -91,6 +154,16 @@ class SurfaceGenerator:
     elastic_modulus : float or None, default None
         Specimen elastic modulus in MPa.  When provided, every output
         surface caps σ at ``E·max(ε, 0)``.
+    support : dict[str, tuple[float, float]] or None, default None
+        Conditions the campaign actually held, keyed ``"eps"`` /
+        ``"rate"`` / ``"tstar"`` — normally
+        :meth:`CalibrationDataset.data_support`.  Recorded in the
+        sidecar so a consumer can mark the extrapolated part of each
+        surface.  ``None`` records the network box alone.
+    stage, epoch : str or int or None, default None
+        Which checkpoint these surfaces describe.  Recorded so a
+        reader can tell a ``best_clean`` folder from a ``final`` one
+        without reloading the network.
 
     Attributes
     ----------
@@ -98,6 +171,10 @@ class SurfaceGenerator:
         Resolved ``surfaces/`` subdirectory; created on construction.
     E_mpa : float or None
         Stored elastic modulus.
+    support : dict or None
+        As passed.
+    stage, epoch : str or int or None
+        As passed.
 
     Notes
     -----
@@ -123,6 +200,9 @@ class SurfaceGenerator:
         output_dir: Path | str,
         device: str = "cpu",
         elastic_modulus: float | None = None,
+        support: dict[str, tuple[float, float]] | None = None,
+        stage: str | None = None,
+        epoch: int | None = None,
     ) -> None:
         self.network = network
         self.parameter_layer = parameter_layer
@@ -130,6 +210,9 @@ class SurfaceGenerator:
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.device = torch.device(device)
         self.E_mpa = elastic_modulus  # MPa or None
+        self.support = support
+        self.stage = stage
+        self.epoch = epoch
         # Analytic-surface column base name keyed on the resolved model
         # (sigma_jc / sigma_za) — the model-aware layer carries it.  The
         # SeriesType sibling (dyn:JCPredictedStress / dyn:ZAPredictedStress)
@@ -143,8 +226,9 @@ class SurfaceGenerator:
         edot_range: tuple[float, float] = (500.0, 5000.0),
         Tstar_range: tuple[float, float] = (0.0, 0.3),
         Tstar_ref: float | None = None,
+        rate_step: float | None = _DEFAULT_RATE_STEP,
     ) -> None:
-        """Generate all four OOD surface CSVs in one call.
+        """Generate all four OOD surface CSVs plus the domain sidecar.
 
         Parameters
         ----------
@@ -153,11 +237,30 @@ class SurfaceGenerator:
         Tstar_ref : float or None, default None
             Reference T* for the σ-vs-ε and σ-vs-ε̇ slices.  Defaults
             to the midpoint of ``Tstar_range``.
+        rate_step : float or None, default 500.0
+            Lattice spacing for the σ-vs-ε rate slices (see
+            :func:`binned_rates`).  ``None`` restores the historical
+            log-spaced slices, which land on rates like 218 / 471 /
+            1018 that match neither the data nor the MAT_224 export.
         """
         if Tstar_ref is None:
             Tstar_ref = (Tstar_range[0] + Tstar_range[1]) / 2
         logger.info(f"Elastic modulus for surfaces: {self.E_mpa} MPa")
-        self.generate_sigma_vs_eps(eps_range, edot_range, Tstar_ref=Tstar_ref)
+        # Bin over the *support* span, not the grid range.  The grid
+        # deliberately overshoots the data so the tab can show the
+        # extrapolated shoulders; binning over it would add slices at
+        # rates nothing supports and no export tabulates.  Binning over
+        # the support reproduces the MAT_224 lattice exactly — the
+        # rounding still pushes the first and last slice outside, which
+        # is the honest picture and is what the sidecar marks.
+        bin_span = (self.support or {}).get("rate", edot_range)
+        rates = (
+            binned_rates(bin_span[0], bin_span[1], rate_step)
+            if rate_step else None
+        )
+        self.generate_sigma_vs_eps(
+            eps_range, edot_range, Tstar_ref=Tstar_ref, rates=rates,
+        )
         self.generate_sigma_vs_edot(eps_range, edot_range, Tstar_ref=Tstar_ref)
         self.generate_residual_surface(
             eps_range, edot_range, Tstar_ref=Tstar_ref,
@@ -165,6 +268,94 @@ class SurfaceGenerator:
         self.generate_sensitivity(
             eps_range, edot_range, Tstar_range, Tstar_ref=Tstar_ref,
         )
+        self.write_domain(
+            eps_range, edot_range, Tstar_range, Tstar_ref=Tstar_ref,
+            rate_step=rate_step,
+        )
+
+    def write_domain(
+        self,
+        eps_range: tuple[float, float],
+        edot_range: tuple[float, float],
+        Tstar_range: tuple[float, float],
+        Tstar_ref: float | None = None,
+        rate_step: float | None = _DEFAULT_RATE_STEP,
+    ) -> Path:
+        """Write ``surfaces/surface_domain.json`` beside the CSVs.
+
+        Makes the folder self-describing.  A surface CSV on its own
+        cannot say which of its rate slices the campaign supported —
+        the reader would need the dataset, and a run reopened without
+        one would silently lose the distinction.  Three spans are
+        recorded:
+
+        ``box``
+            The network's own input box, via
+            :meth:`SeparableNetwork.get_normalization`.  Outside it the
+            branches are evaluated off their ``[0, 1]`` axes and the
+            model is extrapolating in the strict sense.
+        ``support``
+            Conditions the campaign held
+            (:meth:`CalibrationDataset.data_support`), when the caller
+            supplied them.
+        ``supported``
+            The intersection — the span a slice must lie in to be
+            drawn as trustworthy.  Consumers mark against this one.
+
+        Returns
+        -------
+        pathlib.Path
+            The written sidecar.
+        """
+        payload: dict = {
+            "stage": self.stage,
+            "epoch": self.epoch,
+            "tstar_ref": None if Tstar_ref is None else float(Tstar_ref),
+            "rate_step": None if rate_step is None else float(rate_step),
+            "grid": {
+                "eps": [float(eps_range[0]), float(eps_range[1])],
+                "rate": [float(edot_range[0]), float(edot_range[1])],
+                "tstar": [float(Tstar_range[0]), float(Tstar_range[1])],
+            },
+        }
+
+        box: dict[str, list[float]] = {}
+        try:
+            eps_box, rate_box, ts_box = self.network.get_normalization()
+            box = {
+                "eps": [float(eps_box[0]), float(eps_box[1])],
+                "rate": [float(rate_box[0]), float(rate_box[1])],
+                "tstar": [float(ts_box[0]), float(ts_box[1])],
+            }
+        except (RuntimeError, AttributeError, TypeError, ValueError) as e:
+            # A network whose normalization was never set cannot report
+            # a box; the support span alone still drives the marking.
+            logger.debug("No normalization box for the surface sidecar: %s", e)
+        payload["box"] = box or None
+
+        support = {
+            k: [float(v[0]), float(v[1])]
+            for k, v in (self.support or {}).items()
+        }
+        payload["support"] = support or None
+
+        supported: dict[str, list[float]] = {}
+        for axis in ("eps", "rate", "tstar"):
+            spans = [s[axis] for s in (box, support) if axis in s]
+            if spans:
+                supported[axis] = [
+                    max(s[0] for s in spans), min(s[1] for s in spans),
+                ]
+        payload["supported"] = supported or None
+
+        path = self.output_dir / _DOMAIN_FILENAME
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+        logger.info(
+            "Surface domain sidecar: stage=%s supported=%s",
+            self.stage, supported or "(none)",
+        )
+        return path
 
     @torch.no_grad()
     def generate_sigma_vs_eps(
@@ -174,15 +365,33 @@ class SurfaceGenerator:
         n_eps: int = 200,
         n_rates: int = 5,
         Tstar_ref: float = 0.0,
+        rates: list[float] | None = None,
     ) -> None:
         """Write ``sigma_vs_eps.csv`` — σ vs ε at fixed rates and reference T*.
 
-        Builds an ``n_eps × n_rates`` meshgrid with ε linear and ε̇
-        log-spaced; computes both NN and JC surfaces in a single
-        forward pass; applies the elastic cap if configured.
+        Builds an ``n_eps × n_rates`` meshgrid with ε linear; computes
+        both NN and JC surfaces in a single forward pass; applies the
+        elastic cap if configured.
+
+        Parameters
+        ----------
+        rates : list of float, optional
+            Explicit rate slices, normally :func:`binned_rates` output
+            so the tab shows the same 500 /s lattice the MAT_224
+            export tabulates.  ``None`` falls back to ``n_rates``
+            log-spaced slices across ``edot_range`` — the historical
+            behaviour, which produces rates like 218 / 471 / 1018 that
+            correspond to nothing the user can act on.
         """
         eps_np = np.linspace(eps_range[0] + _EPS_LOWER_FLOOR, eps_range[1], n_eps)
-        rates = np.logspace(np.log10(max(edot_range[0], 1.0)), np.log10(edot_range[1]), n_rates)
+        if rates is not None:
+            rates = np.asarray(sorted(rates), dtype=float)
+        else:
+            rates = np.logspace(
+                np.log10(max(edot_range[0], 1.0)),
+                np.log10(edot_range[1]), n_rates,
+            )
+        n_rates = len(rates)
 
         # Vectorized: build (n_eps * n_rates,) flat tensors
         eps_grid, rate_grid = np.meshgrid(eps_np, rates, indexing="ij")

@@ -31,28 +31,36 @@ row-selection path that would benefit from caching.
 
 Two context features keep the plots honest:
 
-- **Snapshot selector + T*_ref control**: the exported CSVs of a
-  single-seed run were generated from the *final-epoch* network by
-  the training worker, with σ slices at the generator's dataset-blind
-  default T*_ref of 0.15; a run's deliverable is often another stage
-  (``best_clean``) and the data's adiabatic T* tops out near 0.08.
-  The combo regenerates the four CSVs from any stage checkpoint into
-  a session-local temp cache — sliced at the user's T*_ref (default:
-  data mid-envelope) over the data's own (ε, rate) ranges — so the
-  tabs can show the network the export actually ships, at a
-  temperature it was actually trained at.  Cache is keyed per
-  (model folder, stage, T*_ref); the model folder is in the key
-  because on an ensemble the selector tracks the model browser's
+- **Snapshot selector + T*_ref control**: since 2026-08-07 the
+  training worker generates the exported CSVs from the ``best_clean``
+  checkpoint (falling back to ``final``) over the dataset envelope,
+  so "Exported CSVs (as written)" now describes the network the run
+  actually ships and the sidecar names the stage.  Before that they
+  came from the last epoch with σ slices at the generator's
+  dataset-blind T*_ref of 0.15, against an adiabatic T* topping out
+  near 0.08 — which is what the combo exists to work around on older
+  runs.  It regenerates the four CSVs from any stage checkpoint into
+  a session-local temp cache, sliced at the user's T*_ref (default:
+  data mid-envelope) over the data's own (ε, rate) ranges.  Cache is
+  keyed per (model folder, stage, T*_ref); the model folder is in the
+  key because on an ensemble the selector tracks the model browser's
   row, and two seeds are two different networks.  The offered stages
   are re-read on every browser selection: seeds need not share
   latches.  Both controls are exempt from view mode
   (``viewModeExempt``) so loaded runs can be browsed per-stage.
-- **Data-envelope overlay**: the surface grids extend well beyond the
-  training data (and the σ slices are drawn at the generator's
-  reference T*, roughly double the adiabatic data's T* max), so
-  NN-vs-model gaps out there are extrapolation disagreement, not
-  misfit.  The plots shade the extrapolated part of each axis and the
-  info strip prints the dataset's (ε, rate, T*) envelope.
+- **Extrapolation marking**: the surface grids deliberately overshoot
+  the campaign, which is the point of an out-of-distribution view but
+  makes it easy to read an extrapolated shoulder as signal.  Every
+  tab marks against the *supported* span — the network's input box
+  intersected with the conditions the campaign sustained
+  (:meth:`_supported_domain`).  Curve tabs dim and dot the slices
+  whose rate (Tab 1) or strain (Tab 2) falls outside it and suffix
+  their legend "(extrap)"; every axis shades both shoulders, the
+  heatmap on both axes.  The low-rate shoulder is the load-bearing
+  one: the ``f_rate`` branch is scaled over the sustained-rate
+  envelope, so below that floor it runs off its ``[0, 1]`` axis and
+  folds — +37.0 MPa against the analytic surface at 218 /s on SS316,
+  against under 1 MPa in-support.
 
 Ontology Terms
 --------------
@@ -81,6 +89,7 @@ Public API
 from __future__ import annotations
 
 import csv
+import json
 import logging
 import tempfile
 from pathlib import Path
@@ -551,6 +560,12 @@ class OODSurfacesPage(BaseWizardPage):
             generator = SurfaceGenerator(
                 network, layer, stage_root, "cpu",
                 elastic_modulus=getattr(dataset, "elastic_modulus", None),
+                support=(
+                    dataset.data_support()
+                    if dataset is not None and hasattr(dataset, "data_support")
+                    else None
+                ),
+                stage=stage,
             )
             # Slice at the user's T*_ref, over the data envelope when
             # one is loaded — the generator's own defaults (ε to 0.5,
@@ -652,13 +667,29 @@ class OODSurfacesPage(BaseWizardPage):
         (grid regions no test reached — where NN and the analytic
         model legitimately diverge) from in-envelope misfit.
         """
-        source = (
-            f"Recomputed from checkpoint '{stage}' at T*_ref "
-            f"{self._tstar_ref():.3f} over the data envelope (session cache)"
-            if stage is not None else
-            f"Reading surfaces from: {surf_dir} (as written — σ slices at "
-            "the generator default T*_ref)"
-        )
+        if stage is not None:
+            source = (
+                f"Recomputed from checkpoint '{stage}' at T*_ref "
+                f"{self._tstar_ref():.3f} over the data envelope (session cache)"
+            )
+        else:
+            # Name the stage the as-written CSVs describe.  Since
+            # 2026-08-07 the training worker generates them from
+            # best_clean (falling back to final) and records which in
+            # the sidecar; folders written before that carry no sidecar
+            # and are final-epoch by construction.
+            payload = self._read_domain_sidecar(surf_dir) or {}
+            written = payload.get("stage")
+            epoch = payload.get("epoch")
+            if written:
+                which = f"from checkpoint '{written}'"
+                if epoch is not None:
+                    which += f" (ep {int(epoch)})"
+            else:
+                which = "from the final epoch (pre-sidecar run)"
+            source = (
+                f"Reading surfaces from: {surf_dir} (as written, {which})"
+            )
         if self.state.is_ensemble():
             if self.state.is_ensemble_row_selected():
                 source = (
@@ -671,22 +702,29 @@ class OODSurfacesPage(BaseWizardPage):
                 source = (
                     f"Per-seed view (seed {sel + 1:02d}) — surfaces from {surf_dir}"
                 )
-        return source + self._envelope_text()
+        return source + self._envelope_text(surf_dir)
 
-    def _envelope_text(self) -> str:
-        """One-line data-envelope suffix for the info strip ('' if unknown)."""
-        ranges = self._data_envelope()
+    def _envelope_text(self, surf_dir: Path | None = None) -> str:
+        """Supported-span suffix for the info strip ('' if unknown).
+
+        Reports the span a slice must lie in to be trusted, not the
+        grid the surfaces were drawn over — the grid deliberately
+        overshoots it.  See :meth:`_supported_domain` for why the rate
+        ceiling here is the largest *sustained* rate rather than the
+        pooled instantaneous maximum the old envelope text printed.
+        """
+        ranges = self._supported_domain(surf_dir)
         if ranges is None:
             return ""
         (eps_lo, eps_hi), (rate_lo, rate_hi), (ts_lo, ts_hi) = ranges
-        del eps_lo, ts_lo
+        del ts_lo
         return (
-            f"\nData envelope: ε ≤ {eps_hi:.3g}, rate {rate_lo:.0f}–"
-            f"{rate_hi:.0f} /s, T* ≤ {ts_hi:.3g}.  The σ slices are drawn "
-            "at the generator's reference T* — beyond the data's T* range "
-            "both models extrapolate, so large NN-vs-model gaps there are "
-            "extrapolation disagreement, not misfit.  Shaded plot regions "
-            "mark the extrapolated part of each axis."
+            f"\nSupported: ε {eps_lo:.3g}–{eps_hi:.3g}, rate {rate_lo:.0f}–"
+            f"{rate_hi:.0f} /s, T* ≤ {ts_hi:.3g} — the network's input box "
+            "intersected with the conditions the campaign sustained.  "
+            "Shaded bands and dotted '(extrap)' curves fall outside it, "
+            "where an NN-vs-model gap is extrapolation disagreement rather "
+            "than misfit."
         )
 
     def _data_envelope(
@@ -708,8 +746,93 @@ class OODSurfacesPage(BaseWizardPage):
             (min(ts), max(ts)),
         )
 
-    def _overlay_envelope(self, plot: Any, axis: str) -> None:
-        """Shade the extrapolated part of one axis on a rendered plot.
+    def _read_domain_sidecar(self, surf_dir: Path) -> dict | None:
+        """Parse ``surfaces/surface_domain.json``, ``None`` when absent.
+
+        Written alongside the CSVs by
+        :meth:`SurfaceGenerator.write_domain`.  Runs generated before
+        2026-08-07 have no sidecar and fall back to the live dataset —
+        see :meth:`_supported_domain`.
+        """
+        path = surf_dir / "surface_domain.json"
+        if not path.exists():
+            return None
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+            return payload if isinstance(payload, dict) else None
+        except (OSError, ValueError) as e:
+            logger.debug("Unreadable surface domain sidecar %s: %s", path, e)
+            return None
+
+    def _supported_domain(
+        self, surf_dir: Path | None = None,
+    ) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float]] | None:
+        """The (ε, rate, T*) spans a surface slice must lie in to be trusted.
+
+        Resolution order:
+
+        1. The ``supported`` block of the folder's sidecar — the
+           intersection of the network's input box with the campaign's
+           sustained-condition span, computed when the CSVs were
+           written.  Correct even for a run reopened without a dataset.
+        2. :meth:`CalibrationDataset.data_support` on the live dataset.
+        3. :meth:`_data_envelope`, the pre-sidecar behaviour.
+
+        Tiers 2 and 3 differ on the rate ceiling: the envelope's is the
+        pooled instantaneous maximum (4743.5 /s on SS316), which some
+        test's rate touched transiently, while the support ceiling is
+        the largest *sustained* rate (3077.0 /s).  A 3500 /s load curve
+        sits inside the former and outside the latter, and no specimen
+        held 3500 /s — so tier 2 is the honest answer and tier 3 is
+        only a fallback.
+
+        Returns
+        -------
+        tuple or None
+            ``((eps_lo, eps_hi), (rate_lo, rate_hi), (ts_lo, ts_hi))``,
+            or ``None`` when no tier resolves.
+        """
+        if surf_dir is not None:
+            payload = self._read_domain_sidecar(surf_dir)
+            spans = (payload or {}).get("supported")
+            if isinstance(spans, dict):
+                try:
+                    return (
+                        (float(spans["eps"][0]), float(spans["eps"][1])),
+                        (float(spans["rate"][0]), float(spans["rate"][1])),
+                        (float(spans["tstar"][0]), float(spans["tstar"][1])),
+                    )
+                except (KeyError, IndexError, TypeError, ValueError) as e:
+                    logger.debug("Malformed 'supported' block: %s", e)
+
+        dataset = self.state.dataset
+        if dataset is not None and hasattr(dataset, "data_support"):
+            try:
+                s = dataset.data_support()
+                return (
+                    (float(s["eps"][0]), float(s["eps"][1])),
+                    (float(s["rate"][0]), float(s["rate"][1])),
+                    (float(s["tstar"][0]), float(s["tstar"][1])),
+                )
+            except (KeyError, IndexError, TypeError, ValueError) as e:
+                logger.debug("data_support() unusable: %s", e)
+        return self._data_envelope()
+
+    def _overlay_envelope(
+        self, plot: Any, axis: str, surf_dir: Path | None = None,
+    ) -> None:
+        """Shade every unsupported part of a rendered plot's axes.
+
+        Both sides of every axis, not just the upper one.  The low-rate
+        shoulder is the load-bearing case: the network's ``f_rate``
+        branch is scaled over the campaign's sustained-rate envelope,
+        so below that floor it is evaluated off its ``[0, 1]`` axis and
+        folds non-monotonically — measured on SS316 the NN reads
+        +37.0 MPa against the analytic surface at 218 /s and +27.6 at
+        318 /s, against under 1 MPa in-support.  The low-strain
+        shoulder on the heatmap has the same standing and was never
+        drawn before.
 
         Parameters
         ----------
@@ -718,15 +841,17 @@ class OODSurfacesPage(BaseWizardPage):
             (``get_axes``); the plotly fallback silently skips the
             overlay — same degradation as the log-x switch.
         axis : {"strain", "rate", "heatmap"}
-            Which envelope bound to draw: strain shades beyond the
-            data's ε max (x-axis), rate shades outside the data's
-            rate range (log x-axis), heatmap does both on the
-            residual grid (rate on x, strain on y).
+            Which axes carry which quantity: ``strain`` shades the ε
+            x-axis, ``rate`` the ε̇ (log) x-axis, ``heatmap`` shades ε̇
+            on x and ε on y.
+        surf_dir : pathlib.Path, optional
+            Folder whose sidecar defines the supported span; ``None``
+            resolves from the live dataset only.
         """
-        ranges = self._data_envelope()
+        ranges = self._supported_domain(surf_dir)
         if ranges is None or not hasattr(plot, "get_axes"):
             return
-        (_eps_lo, eps_hi), (rate_lo, rate_hi), _ts = ranges
+        (eps_lo, eps_hi), (rate_lo, rate_hi), _ts = ranges
         try:
             ax = plot.get_axes()
             span_style = {"color": "gray", "alpha": 0.12, "zorder": 0}
@@ -734,27 +859,58 @@ class OODSurfacesPage(BaseWizardPage):
                 "color": "gray", "linestyle": ":", "linewidth": 1.0,
                 "alpha": 0.8,
             }
-            x_lo, x_hi = ax.get_xlim()
-            if axis == "strain" and x_hi > eps_hi:
-                ax.axvspan(eps_hi, x_hi, **span_style)
-                ax.axvline(eps_hi, **line_style)
-            elif axis in ("rate", "heatmap"):
-                if x_lo < rate_lo:
-                    ax.axvspan(x_lo, rate_lo, **span_style)
-                    ax.axvline(rate_lo, **line_style)
-                if x_hi > rate_hi:
-                    ax.axvspan(rate_hi, x_hi, **span_style)
-                    ax.axvline(rate_hi, **line_style)
-                if axis == "heatmap":
-                    y_lo, y_hi = ax.get_ylim()
-                    if y_hi > eps_hi:
-                        ax.axhspan(eps_hi, y_hi, **span_style)
-                        ax.axhline(eps_hi, **line_style)
-                    ax.set_ylim(y_lo, y_hi)
-            ax.set_xlim(x_lo, x_hi)
+
+            def shade_x(lo: float, hi: float) -> None:
+                x_lo, x_hi = ax.get_xlim()
+                if x_lo < lo:
+                    ax.axvspan(x_lo, lo, **span_style)
+                    ax.axvline(lo, **line_style)
+                if x_hi > hi:
+                    ax.axvspan(hi, x_hi, **span_style)
+                    ax.axvline(hi, **line_style)
+                ax.set_xlim(x_lo, x_hi)
+
+            def shade_y(lo: float, hi: float) -> None:
+                y_lo, y_hi = ax.get_ylim()
+                if y_lo < lo:
+                    ax.axhspan(y_lo, lo, **span_style)
+                    ax.axhline(lo, **line_style)
+                if y_hi > hi:
+                    ax.axhspan(hi, y_hi, **span_style)
+                    ax.axhline(hi, **line_style)
+                ax.set_ylim(y_lo, y_hi)
+
+            if axis == "strain":
+                shade_x(eps_lo, eps_hi)
+            elif axis == "rate":
+                shade_x(rate_lo, rate_hi)
+            elif axis == "heatmap":
+                shade_x(rate_lo, rate_hi)
+                shade_y(eps_lo, eps_hi)
             plot.refresh()
         except Exception as e:
             logger.debug("Envelope overlay skipped: %s", e)
+
+    @staticmethod
+    def _extrapolated(value: float, span: tuple[float, float]) -> bool:
+        """True when ``value`` falls outside the supported ``span``."""
+        return not (span[0] <= value <= span[1])
+
+    @staticmethod
+    def _dim(color: str) -> str:
+        """Desaturate a hex colour toward gray for an extrapolated trace.
+
+        Keeps the trace visible and keeps its position in the colormap
+        readable — a flat gray for every extrapolated slice would make
+        the first and last curve indistinguishable from each other.
+        """
+        try:
+            r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+        except (ValueError, IndexError):
+            return "#999999"
+        lum = int(0.299 * r + 0.587 * g + 0.114 * b)
+        mix = lambda c: int(round(0.25 * c + 0.75 * lum))  # noqa: E731
+        return f"#{mix(r):02x}{mix(g):02x}{mix(b):02x}"
 
     def _resolve_model_dir(self) -> Path | None:
         """Run folder of the model the browser currently has selected.
@@ -855,31 +1011,53 @@ class OODSurfacesPage(BaseWizardPage):
                 return
 
             rates = sorted(nn_by_rate.keys())
+            # Rate slices are the 500 /s MAT_224 lattice, whose
+            # rounding puts the first and last outside the sustained
+            # span by construction — those get dimmed and relabelled
+            # rather than dropped, so the shoulder stays visible and
+            # legible as extrapolation.
+            ranges = self._supported_domain(surf_dir)
+            rate_span = ranges[1] if ranges else None
             cmap = colormaps["plasma"]
             specs: list[TraceSpec] = []
+            n_extrap = 0
             for i, rate in enumerate(rates):
                 t = (i / max(len(rates) - 1, 1)) * 0.8 + 0.1
                 r, g, b, _ = cmap(t)
                 color = f"#{int(r*255):02x}{int(g*255):02x}{int(b*255):02x}"
+                out = rate_span is not None and self._extrapolated(rate, rate_span)
+                n_extrap += out
+                nn_style = {
+                    "color": self._dim(color) if out else color,
+                    "linestyle": ":" if out else "-",
+                    "linewidth": 1.2 if out else 1.5,
+                }
                 specs.append(TraceSpec(
                     x=strain, y=nn_by_rate[rate],
-                    label=f"NN {rate:.0f}/s",
-                    style={"color": color, "linestyle": "-", "linewidth": 1.5},
+                    label=f"NN {rate:.0f}/s" + (" (extrap)" if out else ""),
+                    style=nn_style,
                 ))
                 jc = jc_by_rate.get(rate)
                 if jc is not None:
                     specs.append(TraceSpec(
                         x=strain, y=jc,
                         label=None,  # legend is the colormap strip, not per-trace
-                        style={"color": color, "linestyle": "--", "linewidth": 0.8},
+                        style={
+                            "color": nn_style["color"],
+                            "linestyle": "--", "linewidth": 0.8,
+                            "alpha": 0.5 if out else 1.0,
+                        },
                     ))
             plot.plot_traces(specs)
             plot.set_xlabel("Strain")
             plot.set_ylabel("Stress (MPa)")
-            plot.set_title(f"σ vs ε (NN solid, {self._model_abbrev()} dashed)")
+            title = f"σ vs ε (NN solid, {self._model_abbrev()} dashed)"
+            if n_extrap:
+                title += f" — {n_extrap} rate slice(s) extrapolated"
+            plot.set_title(title)
             plot.enable_grid()
             plot.refresh()
-            self._overlay_envelope(plot, "strain")
+            self._overlay_envelope(plot, "strain", surf_dir)
 
             if legend is not None and rates:
                 legend.set_range(rates[0], rates[-1])
@@ -931,28 +1109,51 @@ class OODSurfacesPage(BaseWizardPage):
                 return
 
             strains = sorted(nn_by_strain.keys())
+            # Here the *curves* are strain slices and the x-axis is
+            # rate, so the two marks are orthogonal: a curve dims when
+            # its own strain is unsupported, and the shaded x-bands
+            # below/above the sustained-rate span cut across all of
+            # them.  On SS316 roughly half this axis is below the rate
+            # floor, which is where NN and analytic diverge by 30+ MPa.
+            ranges = self._supported_domain(surf_dir)
+            eps_span = ranges[0] if ranges else None
             cmap = colormaps["viridis"]
             specs: list[TraceSpec] = []
+            n_extrap = 0
             for i, eps in enumerate(strains):
                 t = (i / max(len(strains) - 1, 1)) * 0.8 + 0.1
                 r, g, b, _ = cmap(t)
                 color = f"#{int(r*255):02x}{int(g*255):02x}{int(b*255):02x}"
+                out = eps_span is not None and self._extrapolated(eps, eps_span)
+                n_extrap += out
+                nn_style = {
+                    "color": self._dim(color) if out else color,
+                    "linestyle": ":" if out else "-",
+                    "linewidth": 1.2 if out else 1.5,
+                }
                 specs.append(TraceSpec(
                     x=edot, y=nn_by_strain[eps],
-                    label=f"NN ε={eps:.2f}",
-                    style={"color": color, "linestyle": "-", "linewidth": 1.5},
+                    label=f"NN ε={eps:.2f}" + (" (extrap)" if out else ""),
+                    style=nn_style,
                 ))
                 jc = jc_by_strain.get(eps)
                 if jc is not None:
                     specs.append(TraceSpec(
                         x=edot, y=jc,
                         label=None,
-                        style={"color": color, "linestyle": "--", "linewidth": 0.8},
+                        style={
+                            "color": nn_style["color"],
+                            "linestyle": "--", "linewidth": 0.8,
+                            "alpha": 0.5 if out else 1.0,
+                        },
                     ))
             plot.plot_traces(specs)
             plot.set_xlabel("Strain Rate (/s)")
             plot.set_ylabel("Stress (MPa)")
-            plot.set_title("σ vs ε̇")
+            title = "σ vs ε̇"
+            if n_extrap:
+                title += f" — {n_extrap} strain slice(s) extrapolated"
+            plot.set_title(title)
             plot.enable_grid()
 
             # Switch to log-x via the underlying axes when matplotlib
@@ -963,7 +1164,7 @@ class OODSurfacesPage(BaseWizardPage):
                 except Exception:
                     pass
             plot.refresh()
-            self._overlay_envelope(plot, "rate")
+            self._overlay_envelope(plot, "rate", surf_dir)
 
             if legend is not None and strains:
                 legend.set_range(strains[0], strains[-1])
@@ -1061,7 +1262,7 @@ class OODSurfacesPage(BaseWizardPage):
             except Exception:
                 pass
             plot.refresh()
-            self._overlay_envelope(plot, "heatmap")
+            self._overlay_envelope(plot, "heatmap", surf_dir)
         except Exception as e:
             logger.warning("Failed to plot residual heatmap: %s", e)
 

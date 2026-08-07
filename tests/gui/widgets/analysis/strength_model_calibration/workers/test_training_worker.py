@@ -98,18 +98,24 @@ class _StubTrainer:
         )
 
     @classmethod
-    def from_checkpoint(cls, checkpoint_path, dataset, *, device="cpu",
-                         stop_event=None, model=None):
+    def from_checkpoint(cls, checkpoint_path, dataset, *, output_dir=None,
+                        device="cpu", stop_event=None, model=None):
+        # ``output_dir`` landed on the real signature in 17cc9ad8 (a
+        # continued run no longer eats its parent's logs); the stub
+        # tracks it so the dispatch tests exercise the call the worker
+        # actually makes.
         cls.from_checkpoint_calls.append({
             "checkpoint_path": checkpoint_path,
             "dataset": dataset,
+            "output_dir": output_dir,
             "device": device,
             "stop_event": stop_event,
             "model": model,
         })
         cfg = SimpleNamespace(max_epochs=999, sigmoid_corridor=None)
-        instance = cls(dataset, cfg, Path(checkpoint_path).parent, device,
-                       stop_event, model=model)
+        instance = cls(dataset, cfg,
+                       output_dir or Path(checkpoint_path).parent,
+                       device, stop_event, model=model)
         return instance
 
 

@@ -79,6 +79,7 @@ Public API
 - :class:`HessianUncertainty`
 - :class:`UncertaintyResult`
 - :class:`SurfaceGenerator`
+- :func:`binned_rates`
 - :data:`SNAPSHOT_STAGES` / :func:`available_snapshot_stages` /
   :class:`SnapshotBundle` / :func:`rederive_snapshot` — checkpoint
   snapshot re-derivation (see :mod:`.snapshot`)
@@ -99,7 +100,7 @@ from .snapshot import (
     available_snapshot_stages,
     rederive_snapshot,
 )
-from .surfaces import SurfaceGenerator
+from .surfaces import SurfaceGenerator, binned_rates
 from .uncertainty import HessianUncertainty, UncertaintyResult
 
 __all__ = [
@@ -112,6 +113,7 @@ __all__ = [
     "HessianUncertainty",
     "UncertaintyResult",
     "SurfaceGenerator",
+    "binned_rates",
     "SNAPSHOT_STAGES",
     "SnapshotBundle",
     "available_snapshot_stages",
