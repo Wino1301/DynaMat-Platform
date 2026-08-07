@@ -10,15 +10,22 @@ wiring lands in Wave 3.3 and is tested there.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
+from dynamat.gui.widgets.analysis.strength_model_calibration.pages import (
+    calibration_launcher_page as CLP,
+)
 from dynamat.gui.widgets.analysis.strength_model_calibration.pages.calibration_launcher_page import (
     CalibrationLauncherPage,
     _empty_query_fn,
+)
+from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
+    calibration_writer as cw,
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
     CalibrationState,
@@ -136,6 +143,159 @@ class TestMaterialPopulation:
         # get_instances_of_class only called once — second initialize
         # hits the `if not self._materials:` short-circuit.
         assert stub_om.domain_queries.get_instances_of_class.call_count == 1
+
+
+class TestSetActiveAction:
+    """Set / Clear Active — the post-run promotion (2026-08-07).
+
+    The Export page's "Mark as active" checkbox only fires at write
+    time, so this button is the only way to move ``dyn:isActive``
+    afterwards — and that flag is the sole input to the FEA deck
+    builder's card selection.  These tests pin the label-follows-
+    selection contract, the deck-readiness guard, and the fact that
+    every path is confirm-gated.
+    """
+
+    def _page(self, qtbot, state, stub_om, summary):
+        p = CalibrationLauncherPage(state, stub_om)
+        qtbot.addWidget(p)
+        p._setup_ui()
+        p._on_run_selected(summary)
+        return p
+
+    @staticmethod
+    def _accept(monkeypatch, *, yes: bool = True) -> None:
+        button = (
+            CLP.QMessageBox.StandardButton.Yes if yes
+            else CLP.QMessageBox.StandardButton.No
+        )
+        monkeypatch.setattr(
+            CLP.QMessageBox, "question", staticmethod(lambda *a, **kw: button),
+        )
+
+    @staticmethod
+    def _capture_writer(monkeypatch) -> list[tuple]:
+        calls: list[tuple] = []
+
+        def _stub(run_dir, *, active=True):
+            calls.append((run_dir, active))
+            return 1 if active else 0
+
+        monkeypatch.setattr(cw, "set_run_active", _stub)
+        return calls
+
+    def test_button_disabled_without_selection(self, page):
+        page._setup_ui()
+        assert page._btn_active is not None
+        assert not page._btn_active.isEnabled()
+        assert page._btn_active.text() == CLP._SET_ACTIVE_LABEL
+
+    def test_label_reads_clear_for_the_active_run(self, qtbot, state, stub_om):
+        p = self._page(qtbot, state, stub_om, _make_summary())  # is_active=True
+        assert p._btn_active.text() == CLP._CLEAR_ACTIVE_LABEL
+        assert p._btn_active.isEnabled()
+
+    def test_label_reads_set_for_an_inactive_run(self, qtbot, state, stub_om):
+        summary = replace(_make_summary(), is_active=False)
+        p = self._page(qtbot, state, stub_om, summary)
+        assert p._btn_active.text() == CLP._SET_ACTIVE_LABEL
+
+    def test_promote_calls_writer_with_active_true(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        summary = replace(_make_summary(), is_active=False)
+        p = self._page(qtbot, state, stub_om, summary)
+        self._accept(monkeypatch)
+        calls = self._capture_writer(monkeypatch)
+        p._on_active_clicked()
+        assert calls == [(summary.run_dir, True)]
+        stub_om.bump_disk_reload_count.assert_called_once()
+
+    def test_clear_calls_writer_with_active_false(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        summary = _make_summary()  # is_active=True
+        p = self._page(qtbot, state, stub_om, summary)
+        self._accept(monkeypatch)
+        calls = self._capture_writer(monkeypatch)
+        p._on_active_clicked()
+        assert calls == [(summary.run_dir, False)]
+
+    def test_declining_the_confirm_writes_nothing(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        summary = replace(_make_summary(), is_active=False)
+        p = self._page(qtbot, state, stub_om, summary)
+        self._accept(monkeypatch, yes=False)
+        calls = self._capture_writer(monkeypatch)
+        p._on_active_clicked()
+        assert calls == []
+
+    def test_card_missing_a_deck_parameter_is_refused(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        """A JC card without C would build no deck — block the promotion.
+
+        Promoting it would leave the batch runner reporting "no usable
+        active calibration card" while this table shows a filled Active
+        glyph, which is exactly the confusion the Card column now names.
+        """
+        summary = replace(
+            _make_summary(), is_active=False,
+            jc_params={"A": 350.0, "B": 100.0, "n": 0.3},   # no C
+        )
+        p = self._page(qtbot, state, stub_om, summary)
+        errors: list[tuple] = []
+        monkeypatch.setattr(p, "show_error", lambda *a, **kw: errors.append(a))
+        self._accept(monkeypatch)
+        calls = self._capture_writer(monkeypatch)
+        p._on_active_clicked()
+        assert calls == []
+        assert errors and "Deck-Ready" in errors[0][0]
+
+    def test_unknown_model_key_is_refused(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        summary = replace(
+            _make_summary(), is_active=False, model_key="not_a_model",
+        )
+        p = self._page(qtbot, state, stub_om, summary)
+        errors: list[tuple] = []
+        monkeypatch.setattr(p, "show_error", lambda *a, **kw: errors.append(a))
+        self._accept(monkeypatch)
+        calls = self._capture_writer(monkeypatch)
+        p._on_active_clicked()
+        assert calls == []
+        assert errors
+
+    def test_clear_is_not_deck_ready_gated(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        """A material with no active card is legitimate, so clearing an
+        incomplete card must still work."""
+        summary = replace(_make_summary(), jc_params={})  # is_active=True
+        p = self._page(qtbot, state, stub_om, summary)
+        self._accept(monkeypatch)
+        calls = self._capture_writer(monkeypatch)
+        p._on_active_clicked()
+        assert calls == [(summary.run_dir, False)]
+
+    def test_writer_failure_surfaces_and_skips_the_reload(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        summary = replace(_make_summary(), is_active=False)
+        p = self._page(qtbot, state, stub_om, summary)
+        self._accept(monkeypatch)
+
+        def _boom(run_dir, *, active=True):
+            raise FileNotFoundError("no parameter card")
+
+        monkeypatch.setattr(cw, "set_run_active", _boom)
+        errors: list[tuple] = []
+        monkeypatch.setattr(p, "show_error", lambda *a, **kw: errors.append(a))
+        p._on_active_clicked()
+        assert errors
+        stub_om.bump_disk_reload_count.assert_not_called()
 
 
 class TestRefreshRuns:

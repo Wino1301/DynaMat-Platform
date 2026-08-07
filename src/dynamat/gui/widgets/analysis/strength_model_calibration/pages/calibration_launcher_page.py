@@ -22,6 +22,16 @@ for working with calibration runs:
   writer emits ``prov:wasInformedBy`` linking the new activity to the
   parent.
 
+Alongside them sits **Set Active / Clear Active**, the post-run
+promotion.  The Export page's "Mark as active" checkbox only fires at
+write time, so a run exported unmarked had no way back to
+``dyn:isActive true`` — and that flag is the sole input to the FEA deck
+builder's card selection
+(:func:`dynamat.mechanical.shpb.sim.resolve_material_card_spec`).  This
+page is deliberately the only place the flag moves: promotion is a
+user decision about which calibration is authoritative, not something
+the FEA runner should infer from a list of discovered cards.
+
 The page hosts :class:`CalibrationBrowsePanel` (Agent E's Wave 2
 widget) for the run picker and uses an injected
 ``query_fn: Callable[[str], list[CalibrationRunSummary]]`` so the
@@ -35,6 +45,10 @@ Ontology Terms
 --------------
 - :class:`dyn:Material` — populates the material combo via
   ``ontology_manager.domain_queries.get_instances_of_class``.
+- ``dyn:isActive`` — moved on the selected run's parameter card by the
+  Set / Clear Active action, via
+  :func:`..state.calibration_writer.set_run_active`.  One active card
+  per material; promoting demotes every other card under the material.
 - ``prov:wasDerivedFrom`` — emitted by the Export writer on the new
   parameter card when ``state.workflow_mode == "fork"`` or
   ``"continue"`` (Wave 3.5 / 3.6).
@@ -88,6 +102,11 @@ if TYPE_CHECKING:
     from .....ontology.qudt import QUDTManager
 
 logger = logging.getLogger(__name__)
+
+# Two faces of the one promote/demote button.  Kept as constants so the
+# label the tests assert on and the label the button renders cannot drift.
+_SET_ACTIVE_LABEL = "Set Active"
+_CLEAR_ACTIVE_LABEL = "Clear Active"
 
 
 def _empty_query_fn(material_uri: str) -> list[CalibrationRunSummary]:
@@ -157,6 +176,7 @@ class CalibrationLauncherPage(BaseWizardPage):
         self._btn_load: QPushButton | None = None
         self._btn_fork: QPushButton | None = None
         self._btn_continue: QPushButton | None = None
+        self._btn_active: QPushButton | None = None
         self._btn_delete: QPushButton | None = None
         # Target page for the next ``wizard().next()`` call.  Action
         # handlers set this before navigating so the launcher's
@@ -197,6 +217,10 @@ class CalibrationLauncherPage(BaseWizardPage):
         self._btn_continue = QPushButton("Continue Training")
         self._btn_continue.clicked.connect(self._on_continue_clicked)
         actions_row.addWidget(self._btn_continue)
+
+        self._btn_active = QPushButton(_SET_ACTIVE_LABEL)
+        self._btn_active.clicked.connect(self._on_active_clicked)
+        actions_row.addWidget(self._btn_active)
 
         self._btn_delete = QPushButton("Delete Run")
         self._btn_delete.setToolTip(
@@ -296,6 +320,26 @@ class CalibrationLauncherPage(BaseWizardPage):
             self._btn_continue.setEnabled(has_selection)
         if self._btn_delete is not None:
             self._btn_delete.setEnabled(has_selection)
+        if self._btn_active is not None:
+            # Label follows the selection: a run that is already the
+            # active card can only be cleared, any other can only be
+            # promoted.  One button, never an ambiguous "toggle".
+            summary = self._selected_summary
+            clearing = summary is not None and summary.is_active
+            self._btn_active.setEnabled(has_selection)
+            self._btn_active.setText(
+                _CLEAR_ACTIVE_LABEL if clearing else _SET_ACTIVE_LABEL
+            )
+            self._btn_active.setToolTip(
+                "Clear dyn:isActive on this run, leaving the material with "
+                "no active card. The FEA Batch Runner then blocks every "
+                "specimen of this material until one is promoted."
+                if clearing else
+                "Make this run the material's active calibration card — the "
+                "one the FEA Batch Runner pulls into its deck. Every other "
+                "card under this material is demoted (one active card per "
+                "material)."
+            )
 
     # Action handlers --------------------------------------------------
 
@@ -506,6 +550,119 @@ class CalibrationLauncherPage(BaseWizardPage):
             checkpoint_path,
         )
         wizard.next()
+
+    def _on_active_clicked(self) -> None:
+        """Promote the selected run to the material's active card, or clear it.
+
+        Promotion is guarded on deck-readiness: a card missing any
+        parameter its FEA builder requires is refused here rather than
+        left to surface later as "no usable active calibration card" in
+        the batch runner, with a ● glyph sitting next to it in this very
+        table.  :func:`dynamat.mechanical.shpb.sim.deck_binding` owns
+        that requirement for both sides.
+
+        Clearing is unguarded — a material with no active card is a
+        legitimate "none of these are trustworthy yet" state.
+        """
+        summary = self._selected_summary
+        if summary is None:
+            return
+
+        from ..state.calibration_writer import set_run_active
+
+        promote = not summary.is_active
+        if promote and not self._check_deck_ready(summary):
+            return
+
+        reply = QMessageBox.question(
+            self,
+            "Confirm Active Card" if promote else "Confirm Clear Active Card",
+            (
+                f"Make {summary.run_name} the active calibration card for "
+                f"this material?\n\n"
+                "The FEA Batch Runner will pull this run's parameters into "
+                "every deck it assembles for this material. Any other "
+                "active card under this material is demoted."
+                if promote else
+                f"Clear the active flag on {summary.run_name}?\n\n"
+                "This material will have no active calibration card, and "
+                "the FEA Batch Runner will block every specimen that uses "
+                "it until one is promoted."
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes if promote
+            else QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            demoted = set_run_active(summary.run_dir, active=promote)
+        except (OSError, ValueError) as exc:
+            # FileNotFoundError is an OSError — a run folder with no
+            # parameter card lands here too.
+            logger.error(
+                "Failed to set dyn:isActive on %s: %s",
+                summary.run_dir, exc, exc_info=True,
+            )
+            self.show_error(
+                "Could not change the active card", str(exc),
+                details=str(summary.run_dir),
+            )
+            return
+
+        self.ontology_manager.bump_disk_reload_count()
+        self.refresh_runs()
+        if promote:
+            # Report the sweep's actual count: more than one demotion
+            # means the tree had drifted past the singleton and this
+            # action repaired it.
+            self.set_status(
+                f"{summary.run_name} is now the active card"
+                + (f" ({demoted} demoted)" if demoted else "")
+            )
+        else:
+            self.set_status(f"Cleared the active flag on {summary.run_name}")
+        logger.info(
+            "CalibrationLauncherPage: %s %s (%d demoted)",
+            "promoted" if promote else "cleared", summary.run_dir, demoted,
+        )
+
+    def _check_deck_ready(self, summary: CalibrationRunSummary) -> bool:
+        """True when the card carries every parameter its FEA builder needs.
+
+        Shows the blocking dialog itself and returns ``False`` when it
+        does not, so the caller reads as a plain guard.  An unknown
+        ``model_key`` (a card written by a model no longer in the
+        constitutive registry) is also refused — the deck builder would
+        have no binding for it.
+        """
+        from dynamat.mechanical.shpb.sim import deck_binding
+
+        try:
+            binding = deck_binding(summary.model_key)
+        except KeyError:
+            self.show_error(
+                "Cannot Promote — Unknown Model",
+                f"{summary.run_name} was calibrated with model "
+                f"'{summary.model_key}', which is not in the constitutive "
+                "registry. No FEA deck can be built from it.",
+            )
+            return False
+
+        missing = [
+            k for k in binding.param_keys if summary.jc_params.get(k) is None
+        ]
+        if missing:
+            self.show_error(
+                "Cannot Promote — Card Is Not Deck-Ready",
+                f"{summary.run_name} is missing the parameter(s) "
+                f"{', '.join(missing)} that the {binding.model} deck card "
+                "requires.\n\nPromoting it would leave the FEA Batch Runner "
+                "reporting no usable card for this material.",
+            )
+            return False
+        return True
 
     def _on_delete_clicked(self) -> None:
         """Permanently delete the selected calibration run's folder.
