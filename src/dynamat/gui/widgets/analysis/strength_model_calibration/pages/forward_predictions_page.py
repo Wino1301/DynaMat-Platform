@@ -38,12 +38,42 @@ those plots, which framed them as one more view to go and look at;
 under the button that produces them they are the button's result, and
 stay readable while a plot is on screen.
 
+**Cache lifetime.**  A solve survives leaving the page.  The cache is
+invalidated by the things that actually make it wrong — a different
+checkpoint (:meth:`ForwardPredictionsPage._on_checkpoint_changed`), a
+different ensemble member
+(:meth:`ForwardPredictionsPage._on_model_selected`), a re-train
+(:meth:`CalibrationState.reset_from_training`), or a wizard restart,
+which swaps the state object outright — and by nothing else.  Page
+entry used to clear it too, via ``_clear_display``, so navigating
+Back past this page and forward again threw away a solve nothing had
+invalidated while leaving ``dyn:hasForwardCheckpoint`` pinned; the
+run then reached the Export page's "Forward Predictions Not
+Computed" confirm and shipped a card naming a checkpoint with no
+``mat224/`` beside it.  ``_clear_display`` is now display-only and
+:meth:`ForwardPredictionsPage._restore_cached_sweep` repaints from
+whatever survived.
+
 Ontology Terms
 --------------
-None directly read or written.  Inputs are pure in-memory state
-(:class:`TrainingResult.network`, :class:`CalibrationDataset`); the
-cached predictions are picked up by the Export page for the MAT_224
-write.
+- ``dyn:hasForwardCheckpoint`` — short stage tag (``"best_data"``,
+  ``"final"``, …) of the checkpoint the sweep evaluated.  Pinned onto
+  ``state.calibration_config_form_data`` at Compute time; the Export
+  page compares it against ``dyn:hasExportSnapshot`` to keep the
+  tabulated surrogate and the parameter card on one network.
+- ``dyn:hasExportSnapshot`` — read only, as the fallback seed for the
+  checkpoint selector on a run that has not swept yet
+  (:meth:`ForwardPredictionsPage._sync_checkpoint_combo`).  Written by
+  the Export page's snapshot rebuild, never here.
+- ``dyn:hasForwardEvalPoints`` — dense-output grid size per rate
+  curve, pinned at Compute time alongside the checkpoint tag.
+
+The values reach the graph through the Export page's writer; this
+page only stamps them onto the form-data dict.  Everything else the
+page consumes is in-memory state
+(:class:`TrainingResult.network`, :class:`CalibrationDataset`), and
+the cached predictions are picked up by the Export page for the
+MAT_224 write.
 
 Related Modules
 ---------------
@@ -101,7 +131,7 @@ logger = logging.getLogger(__name__)
 #: comparing runs requires sweeping a *chosen* checkpoint, not a
 #: hardcoded one.
 _CHECKPOINT_CHOICES: tuple[tuple[str, str], ...] = (
-    ("Best data (default)",           "checkpoint_best_data.pt"),
+    ("Best data",                     "checkpoint_best_data.pt"),
     ("Final (LR annealed)",           "checkpoint_final.pt"),
     ("Best physics",                  "checkpoint_best_phys.pt"),
     ("Best clean (phase-3 monotone)", "checkpoint_best_clean.pt"),
@@ -109,6 +139,15 @@ _CHECKPOINT_CHOICES: tuple[tuple[str, str], ...] = (
     ("Phase 2 mid (ramp 50%)",        "checkpoint_phase2_mid.pt"),
     ("Phase 3 start (full weight)",   "checkpoint_phase3_start.pt"),
 )
+
+#: Short stage tag → ``_CHECKPOINT_CHOICES`` row index.  The tag is what
+#: ``dyn:hasForwardCheckpoint`` / ``dyn:hasExportSnapshot`` carry; the
+#: combo's item data is the filename, so the two need a translation to
+#: sync the widget from wizard state.
+_STAGE_TO_INDEX: dict[str, int] = {
+    fname.removeprefix("checkpoint_").removesuffix(".pt"): idx
+    for idx, (_label, fname) in enumerate(_CHECKPOINT_CHOICES)
+}
 
 #: Column headers of the per-band monotonicity table on the
 #: Diagnostics block.  Depth in MPa is not optional: counts alone
@@ -167,13 +206,16 @@ class ForwardPredictionsPage(BaseWizardPage):
         solver since it's plot-only and not pinned in the ontology.
     _checkpoint_combo : QComboBox
         Which training snapshot the sweep evaluates
-        (:data:`_CHECKPOINT_CHOICES`; default ``best_data``, the
-        historical behaviour).  Pinned to
+        (:data:`_CHECKPOINT_CHOICES`).  Pinned to
         ``state.calibration_config_form_data`` as
         ``dyn:hasForwardCheckpoint`` at Compute time, so the activity
         TTL records which checkpoint produced the MAT_224 export.
         Changing the selection clears the cached predictions — the
-        sweep must be recomputed explicitly.
+        sweep must be recomputed explicitly.  On page entry
+        :meth:`_sync_checkpoint_combo` points it at the stage the run
+        already names (that pin, else ``dyn:hasExportSnapshot``) rather
+        than the historical hardcoded ``best_data``, so the surrogate
+        and the parameter card default to one network.
     _rate_range_label : QLabel
         Read-only echo of the detected rates list after Compute.
     _compute_btn : QPushButton
@@ -336,13 +378,16 @@ class ForwardPredictionsPage(BaseWizardPage):
         for label, fname in _CHECKPOINT_CHOICES:
             self._checkpoint_combo.addItem(label, fname)
         self._checkpoint_combo.setToolTip(
-            "Training snapshot to evaluate.  'Best data' is the "
-            "historical default but can latch mid-curriculum before "
-            "the physics losses are ramped (see run 014); 'Final' is "
-            "the fully annealed state.  A missing checkpoint file "
-            "falls back to the in-memory (final-epoch) network with "
-            "a status warning.  Pinned in the calibration activity "
-            "TTL (dyn:hasForwardCheckpoint) at Compute time."
+            "Training snapshot to evaluate.  Opens on the stage this "
+            "run already names — its pinned forward checkpoint, else "
+            "the Export page's snapshot — so the tabulated curves and "
+            "the parameter card describe one network by default.  "
+            "'Best data' can latch mid-curriculum before the physics "
+            "losses are ramped (see run 014); 'Final' is the fully "
+            "annealed state.  A missing checkpoint file falls back to "
+            "the in-memory (final-epoch) network with a status "
+            "warning.  Pinned in the calibration activity TTL "
+            "(dyn:hasForwardCheckpoint) at Compute time."
         )
         self._checkpoint_combo.currentIndexChanged.connect(
             self._on_checkpoint_changed
@@ -825,10 +870,11 @@ class ForwardPredictionsPage(BaseWizardPage):
     def _selected_checkpoint_name(self) -> str:
         """Filename of the checkpoint chosen in the combo.
 
-        Falls back to the first :data:`_CHECKPOINT_CHOICES` entry (the
-        historical ``best_data`` default) when the combo has not been
-        built — QWizard constructs page UIs lazily, so a resolver call
-        can land before ``_setup_ui`` has run.
+        Falls back to the first :data:`_CHECKPOINT_CHOICES` entry
+        (``best_data``) when the combo has not been built — QWizard
+        constructs page UIs lazily, so a resolver call can land before
+        ``_setup_ui`` has run.  Once built, the selection is seeded from
+        the run's own pin by :meth:`_sync_checkpoint_combo`.
         """
         if self._checkpoint_combo is None:
             return _CHECKPOINT_CHOICES[0][1]
@@ -1186,17 +1232,136 @@ class ForwardPredictionsPage(BaseWizardPage):
         so the user sees the model picker on ensemble runs; clicking
         Compute fires the solve against whatever model is selected.
         """
+        self._sync_checkpoint_combo()
+        self._restore_cached_sweep()
         if self._browser_group is not None:
             self._browser_group.setVisible(self.state.is_ensemble())
         if self.state.is_ensemble() and self._browser is not None:
             self._browser.populate()
+
+    def _restore_cached_sweep(self) -> None:
+        """Repaint the plots from a sweep that survived the page exit.
+
+        Runs straight after :meth:`_clear_display` blanked the widgets,
+        so a cached solve comes back on screen instead of the user
+        being asked to re-run a ~7-rate ODE sweep for having pressed
+        Back.  ``self._predictions`` is kept a mirror of
+        ``state.forward_predictions``: an absent cache resets the
+        page-local copy rather than leaving a stale one behind.
+
+        The diagnostics block needs the network the sweep ran on, and
+        that lives only on this page instance
+        (``_forward_network``) — a page rebuilt by
+        ``_restart_for_new_calibration`` has no way to recover it, so
+        the block says what is missing rather than rendering a verdict
+        against a different network.
+        """
+        predictions = self.state.forward_predictions
+        if not predictions:
+            self._predictions = {}
+            self._forward_network = None
+            return
+
+        self._predictions = dict(predictions)
+        if self._rate_range_label is not None:
+            self._rate_range_label.setText(
+                f"Prediction rates: {sorted(self._predictions)} /s\n"
+                "Cached from the last Compute — recompute to pick up "
+                "changed parameters."
+            )
+        self._render_plots()
+        if self._forward_network is not None:
+            self._render_diagnostics()
+        else:
+            self._clear_diagnostics(
+                "Cached curves restored; the monotonicity diagnostics "
+                "need the sweep network — click Compute Predictions to "
+                "regenerate them."
+            )
+
+    def _sync_checkpoint_combo(self) -> None:
+        """Point the checkpoint combo at the stage the run already names.
+
+        The combo used to open on ``best_data`` unconditionally while
+        the Export page derives its cards from ``dyn:hasExportSnapshot``
+        (default ``final``).  The two defaults disagreed, so *every* run
+        that computed a sweep without touching the combo tripped the
+        Export page's "Snapshot / Surrogate Split" confirm — and because
+        the combo also never restored a loaded run's pinned tag, a
+        recompute meant to align the two silently re-pinned
+        ``best_data`` and the split came back.
+
+        Resolution order, most specific first:
+
+        1. ``dyn:hasForwardCheckpoint`` — this run already pinned a
+           stage (an earlier Compute this session, or a loaded run whose
+           activity carried one).  Restoring it is what makes a
+           recompute reproduce the pin instead of overwriting it.
+        2. ``dyn:hasExportSnapshot`` — no sweep yet, so follow the
+           network the cards describe.  That pin is the wizard's single
+           record of "which network is this run", so the surrogate
+           follows it rather than the reverse: moving the card without
+           re-running the assessors is the 058/059 defect.
+        3. Leave the combo alone (first entry) when neither is set and
+           the tag is unknown.
+
+        Signals are blocked around the move: ``_on_checkpoint_changed``
+        clears the cached sweep, and restoring the pin a Compute just
+        wrote must not throw that sweep away.
+        """
+        if self._checkpoint_combo is None:
+            return
+        form_data = self.state.calibration_config_form_data or {}
+        stage = (
+            form_data.get(f"{DYN_NS}hasForwardCheckpoint")
+            or form_data.get(f"{DYN_NS}hasExportSnapshot")
+        )
+        index = _STAGE_TO_INDEX.get(str(stage)) if stage else None
+        if index is None:
+            if stage:
+                logger.debug(
+                    "Pinned checkpoint stage %r is not a combo choice; "
+                    "leaving the selector on %s.",
+                    stage, self._checkpoint_combo.currentText(),
+                )
+            return
+        if index == self._checkpoint_combo.currentIndex():
+            return
+        self._checkpoint_combo.blockSignals(True)
+        self._checkpoint_combo.setCurrentIndex(index)
+        self._checkpoint_combo.blockSignals(False)
 
     def validatePage(self) -> bool:
         """Informational page — always allow advancing."""
         return True
 
     def _clear_display(self) -> None:
-        """Reset plots + cached predictions after a restart."""
+        """Blank the plots, legends, rate echo and diagnostics.
+
+        Display only — the sweep itself is *data*, not display state,
+        and this hook no longer discards it.  ``initializePage`` calls
+        ``_clear_display`` on every forward entry to the page, so
+        dropping ``state.forward_predictions`` here meant any
+        navigation that left the page and came back at it (Back past
+        Page 10, then Next) silently threw away a solve that nothing
+        had invalidated.  The pinned ``dyn:hasForwardCheckpoint``
+        survived that, so the run then walked into the Export page's
+        "Forward Predictions Not Computed" confirm and shipped a card
+        naming a checkpoint with no ``mat224/`` beside it.
+
+        The cache has real owners and they all still clear it: the two
+        explicit invalidators here (:meth:`_on_checkpoint_changed`,
+        :meth:`_on_model_selected`),
+        :meth:`CalibrationState.reset_from_training` for a re-train,
+        the launcher when it swaps in a new state, and
+        ``_restart_for_new_calibration``, which replaces the state
+        object and rebuilds every page.  Blanking on entry duplicated
+        none of those — it only destroyed valid work.
+
+        :meth:`_restore_cached_sweep` repaints from whatever survived,
+        in the same ``initializePage`` pass, so a genuine restart still
+        shows the empty state (its fresh state carries no cache).
+        """
         if self._browser is not None:
             self._browser.clear()
         for plot in self._plots.values():
@@ -1210,6 +1375,3 @@ class ForwardPredictionsPage(BaseWizardPage):
                 "Click Compute Predictions to populate."
             )
         self._clear_diagnostics("Compute predictions to populate.")
-        self._predictions = {}
-        self._forward_network = None
-        self.state.forward_predictions = None

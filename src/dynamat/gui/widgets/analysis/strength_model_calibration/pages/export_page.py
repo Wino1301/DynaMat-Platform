@@ -56,6 +56,17 @@ cards.  On a loaded (view-mode) run the controls stay interactive
 hub slot, claim machinery skipped in favour of a plain fail-soft
 push.
 
+One network, two pins: the tabulated surrogate follows
+``dyn:hasForwardCheckpoint`` (Page 10's Compute) and the cards follow
+``dyn:hasExportSnapshot``, so the two can name different stages.  Page
+10's combo now opens on the stage the run already names instead of a
+hardcoded ``best_data``, which is what used to put *every* run on
+opposite sides of that split; when they still disagree,
+:meth:`ExportPage._resolve_snapshot_split` offers to re-derive the
+cards from the surrogate's stage and re-fires the export when the
+rebuild lands.  Shipping the split stays possible — it is recorded
+honestly in the activity TTL — it is just no longer the easiest path.
+
 Ensembles take the same controls.  The combo offers the union of
 stages across the seed folders, Rebuild fans the re-derivation over
 every member and re-aggregates the consensus
@@ -370,6 +381,11 @@ class ExportPage(BaseWizardPage):
         # same numbers the summary pane is showing.  ``None`` until an
         # ensemble rebuild completes.
         self._pending_ensemble_bundle: Any = None
+        # Export deferred behind a snapshot rebuild the user asked for
+        # from the surrogate/card split dialog.  ``None`` = nothing
+        # deferred; a bool carries that export's ``in_place`` flag
+        # across the background rebuild.
+        self._pending_export_after_rebuild: bool | None = None
 
     def _view_mode_protected_buttons(self) -> list[QPushButton]:
         """Hide the Export button when browsing a past run.
@@ -977,10 +993,20 @@ class ExportPage(BaseWizardPage):
         except (AttributeError, TypeError, ValueError):
             return 0.15
 
-    def _on_rebuild_snapshot(self) -> None:
-        """Launch the background snapshot rebuild for the selected stage."""
+    def _on_rebuild_snapshot(self) -> bool:
+        """Launch the background snapshot rebuild for the selected stage.
+
+        Returns
+        -------
+        bool
+            ``True`` when a worker was started, ``False`` when a guard
+            fired (already surfaced to the user).  Qt ignores the value
+            on the ``clicked`` connection;
+            :meth:`_resolve_snapshot_split` reads it to decide whether an
+            export can be deferred behind the rebuild.
+        """
         if self._rebuild_worker is not None:
-            return
+            return False
         stage = self._selected_snapshot_stage()
         if self.state.dataset is None:
             self.show_warning(
@@ -990,7 +1016,7 @@ class ExportPage(BaseWizardPage):
                 "reloads the dataset with the run's own window settings) "
                 "and try again.",
             )
-            return
+            return False
         from ..workers.snapshot_rebuild_worker import SnapshotRebuildWorker
         # Same ctx derivation the run-folder loader uses for the
         # stress backend of a reloaded run — sibling module of this
@@ -1007,7 +1033,7 @@ class ExportPage(BaseWizardPage):
                 "prov:hadMember card back to its single_seed/ folder) "
                 "and try again.",
             )
-            return
+            return False
 
         if self._rebuild_btn is not None:
             self._rebuild_btn.setEnabled(False)
@@ -1037,6 +1063,7 @@ class ExportPage(BaseWizardPage):
         self._rebuild_worker.finished_error.connect(self._on_rebuild_error)
         self._rebuild_worker.progress.connect(self._on_rebuild_progress)
         self._rebuild_worker.start()
+        return True
 
     def _on_rebuild_progress(
         self, completed: int, total: int, label: str,
@@ -1073,6 +1100,19 @@ class ExportPage(BaseWizardPage):
         if self._reexport_btn is not None and self._view_mode_active:
             self._reexport_btn.setVisible(True)
 
+        # Deferred export: the user resolved a surrogate/card split by
+        # asking for the rebuild, so finish the export they started.
+        # The in-place flag is restored first — _on_export reads it to
+        # decide between the loaded folder and a new run slot.
+        if self._pending_export_after_rebuild is not None:
+            in_place = self._pending_export_after_rebuild
+            self._pending_export_after_rebuild = None
+            self._pending_in_place = in_place
+            try:
+                self._on_export()
+            finally:
+                self._pending_in_place = False
+
     def _apply_single_seed_bundle(self, bundle) -> tuple[str, str]:
         """Patch state from a :class:`SnapshotBundle`; return (stage, detail).
 
@@ -1102,6 +1142,11 @@ class ExportPage(BaseWizardPage):
     def _on_rebuild_error(self, traceback_str: str) -> None:
         """Surface a rebuild failure without leaving the page wedged."""
         self._rebuild_worker = None
+        # An export deferred behind this rebuild dies with it — the
+        # cards still describe the old stage, which is the split the
+        # user asked to close.  Drop the deferral rather than exporting
+        # the state they declined.
+        self._pending_export_after_rebuild = None
         self._on_snapshot_changed()
         self.show_error(
             "Snapshot Rebuild Failed",
@@ -1132,6 +1177,125 @@ class ExportPage(BaseWizardPage):
             # unaffected.  (The validation callback reads the captured
             # destination, not this flag.)
             self._pending_in_place = False
+
+    def _resolve_snapshot_split(
+        self, forward_pin: str, in_place: bool,
+    ) -> bool:
+        """Offer to align a surrogate/card stage split; report whether to go on.
+
+        The tabulated surrogate (``dyn:hasForwardCheckpoint``, pinned by
+        Page 10's Compute) and the card artefacts
+        (``dyn:hasExportSnapshot``) must name the same network or the
+        export ships two — the 058/059 defect.  The old dialog only
+        reported the split and told the user to go fix it elsewhere,
+        which is friction on the common path: a run that computes a
+        sweep at a stage other than the one its cards describe hits
+        this on *every* export attempt.
+
+        So the dialog now carries the remedy.  When the run actually
+        holds a ``forward_pin`` checkpoint, the default button
+        re-derives the cards from it — the same background rebuild the
+        Export Snapshot combo offers — and re-fires the export when it
+        lands.  The split stays exportable (it is recorded honestly in
+        the activity TTL), it is just no longer the path of least
+        resistance.
+
+        Parameters
+        ----------
+        forward_pin : str
+            Stage tag the surrogate is pinned to.
+        in_place : bool
+            Whether this export is a loaded run's re-export.  Carried
+            across the deferral so the re-fired export still targets
+            the run's own folder.
+
+        Returns
+        -------
+        bool
+            ``True`` to continue the current export, ``False`` to
+            abandon it — either the user cancelled, or a rebuild is now
+            in flight and :meth:`_on_rebuild_done` will re-fire.
+        """
+        from PyQt6.QtWidgets import QMessageBox
+
+        can_rebuild = (
+            self._snapshot_combo is not None
+            and self._snapshot_combo.findData(forward_pin) >= 0
+            and self._rebuild_worker is None
+        )
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Snapshot / Surrogate Split")
+        box.setText(
+            f"The tabulated surrogate is pinned to \"{forward_pin}\" "
+            f"(Forward Predictions page) but the card artefacts "
+            f"describe \"{self._derived_stage}\" (Export Snapshot).  "
+            "The export would ship two different networks."
+        )
+        if can_rebuild:
+            box.setInformativeText(
+                f"Rebuild re-derives the parameter card, uncertainties, "
+                f"assessment and surfaces from \"{forward_pin}\" (a few "
+                "seconds, in the background) and then exports.  The "
+                "alternative is to recompute the forward sweep on "
+                f"\"{self._derived_stage}\" from the Forward Predictions "
+                "page, or to ship the split — which is recorded honestly "
+                "in the activity TTL."
+            )
+            rebuild_btn = box.addButton(
+                f"Rebuild cards from \"{forward_pin}\", then export",
+                QMessageBox.ButtonRole.AcceptRole,
+            )
+        else:
+            box.setInformativeText(
+                f"This run has no checkpoint_{forward_pin}.pt, so the "
+                "cards cannot be re-derived from it here.  Recompute "
+                f"the forward sweep on \"{self._derived_stage}\" from "
+                "the Forward Predictions page, or ship the split — "
+                "which is recorded honestly in the activity TTL."
+            )
+            rebuild_btn = None
+        split_btn = box.addButton(
+            "Export with the split", QMessageBox.ButtonRole.DestructiveRole,
+        )
+        cancel_btn = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(rebuild_btn or cancel_btn)
+        box.exec()
+        clicked = box.clickedButton()
+
+        if clicked is split_btn:
+            logger.warning(
+                "Exporting with hasForwardCheckpoint=%r != "
+                "hasExportSnapshot=%r (user confirmed).",
+                forward_pin, self._derived_stage,
+            )
+            return True
+
+        if clicked is rebuild_btn and rebuild_btn is not None:
+            self._snapshot_combo.setCurrentIndex(
+                self._snapshot_combo.findData(forward_pin)
+            )
+            if self._on_rebuild_snapshot():
+                self._pending_export_after_rebuild = in_place
+                return False
+            # A rebuild guard fired (no dataset / no seed folders) and
+            # already told the user why; leave the page usable.
+            self.set_status(
+                "Export cancelled: the artefacts could not be rebuilt "
+                f"from \"{forward_pin}\".",
+                is_error=True,
+            )
+            self._export_btn.setEnabled(True)
+            return False
+
+        self.set_status(
+            "Export cancelled: align dyn:hasForwardCheckpoint and "
+            "dyn:hasExportSnapshot.",
+            is_error=True,
+        )
+        self._export_btn.setEnabled(True)
+        return False
 
     def _populate_applicability(self) -> None:
         """Echo the three applicability ranges that land on the parameter card."""
@@ -1699,30 +1863,8 @@ class ExportPage(BaseWizardPage):
             and self._snapshot_group.isVisible()
             and forward_pin != self._derived_stage
         ):
-            if not self.confirm_action(
-                "Snapshot / Surrogate Split",
-                f"The tabulated surrogate is pinned to "
-                f"\"{forward_pin}\" (Forward Predictions page) but the "
-                f"card artefacts describe \"{self._derived_stage}\" "
-                "(Export Snapshot).  The export would ship two "
-                "different networks.\n\n"
-                "Cancel to align them — either rebuild the artefacts "
-                f"from \"{forward_pin}\" or recompute the forward sweep "
-                f"on \"{self._derived_stage}\" — or continue with the "
-                "split (recorded honestly in the activity TTL).",
-            ):
-                self.set_status(
-                    "Export cancelled: align dyn:hasForwardCheckpoint "
-                    "and dyn:hasExportSnapshot.",
-                    is_error=True,
-                )
-                self._export_btn.setEnabled(True)
+            if not self._resolve_snapshot_split(str(forward_pin), in_place):
                 return
-            logger.warning(
-                "Exporting with hasForwardCheckpoint=%r != "
-                "hasExportSnapshot=%r (user confirmed).",
-                forward_pin, self._derived_stage,
-            )
 
         try:
             self.set_status("Staging artefacts for validation …")

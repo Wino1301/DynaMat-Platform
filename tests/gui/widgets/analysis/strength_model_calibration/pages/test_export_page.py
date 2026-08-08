@@ -55,6 +55,14 @@ Validates that:
 - ``_clear_display`` resets every widget back to pre-export.
 - ``_reset_validation_view`` clears the SHACL table + the status
   label + the violations button; defensive against missing widgets.
+- ``_resolve_snapshot_split`` — the surrogate/card one-network gate.
+  "Export with the split" continues; dismissing aborts and re-arms
+  the Export button; "Rebuild cards from <pin>" moves the snapshot
+  combo, defers the export (carrying its ``in_place`` flag) and lets
+  ``_on_rebuild_done`` re-fire it; a rebuild guard leaves nothing
+  deferred; a pin with no checkpoint offers no rebuild button; a
+  failed rebuild drops the deferral rather than exporting the state
+  the user declined.
 """
 
 from __future__ import annotations
@@ -1045,3 +1053,150 @@ class TestSnapshotSelector:
         ] == "best_clean"
         assert page._derived_stage == "best_clean"
         assert page._rebuild_btn.isEnabled() is False
+
+
+# ============================================================================
+# _resolve_snapshot_split
+# ============================================================================
+
+def _stub_message_box(monkeypatch, choose):
+    """Drive :class:`QMessageBox` headlessly, picking a button by predicate.
+
+    ``choose`` receives each :class:`QAbstractButton` on the box and
+    returns True for the one to "click"; returning False for all of
+    them models the window being dismissed.
+    """
+    from PyQt6.QtWidgets import QMessageBox
+
+    boxes = []
+
+    def fake_exec(self):
+        boxes.append(self)
+        return 0
+
+    def fake_clicked(self):
+        for button in self.buttons():
+            if choose(button):
+                return button
+        return None
+
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+    monkeypatch.setattr(QMessageBox, "clickedButton", fake_clicked)
+    return boxes
+
+
+class TestResolveSnapshotSplit:
+    """The surrogate/card split dialog now carries its own remedy.
+
+    ``dyn:hasForwardCheckpoint`` (Page 10's Compute) and
+    ``dyn:hasExportSnapshot`` (the card derivation) must name one
+    network or the export ships two — the 058/059 defect.  The dialog
+    used to only report the split and send the user off to fix it
+    elsewhere, which is friction on a path runs hit routinely; it now
+    offers the rebuild that closes it and re-fires the export.
+    """
+
+    def _ready(self, page, tmp_path, derived="final"):
+        _seed_snapshot_widgets(page)
+        page._snapshot_combo.addItem("Final (as trained)", "final")
+        page._snapshot_combo.addItem("Best clean", "best_clean")
+        page._derived_stage = derived
+        page._export_btn.setEnabled(False)  # as _on_export leaves it
+        return page
+
+    def test_export_with_split_continues(self, page, tmp_path, monkeypatch):
+        self._ready(page, tmp_path)
+        _stub_message_box(
+            monkeypatch, lambda b: "with the split" in b.text(),
+        )
+        assert page._resolve_snapshot_split("best_clean", False) is True
+        assert page._pending_export_after_rebuild is None
+
+    def test_cancel_aborts_and_rearms_the_button(
+        self, page, tmp_path, monkeypatch,
+    ):
+        self._ready(page, tmp_path)
+        _stub_message_box(monkeypatch, lambda b: False)  # dismissed
+        assert page._resolve_snapshot_split("best_clean", False) is False
+        assert page._export_btn.isEnabled() is True
+        assert page._pending_export_after_rebuild is None
+
+    def test_rebuild_defers_the_export_and_moves_the_combo(
+        self, page, tmp_path, monkeypatch,
+    ):
+        self._ready(page, tmp_path)
+        _stub_message_box(monkeypatch, lambda b: "Rebuild cards" in b.text())
+        monkeypatch.setattr(page, "_on_rebuild_snapshot", lambda: True)
+
+        assert page._resolve_snapshot_split("best_clean", False) is False
+        assert page._selected_snapshot_stage() == "best_clean"
+        assert page._pending_export_after_rebuild is False
+
+    def test_rebuild_carries_the_in_place_flag(
+        self, page, tmp_path, monkeypatch,
+    ):
+        self._ready(page, tmp_path)
+        _stub_message_box(monkeypatch, lambda b: "Rebuild cards" in b.text())
+        monkeypatch.setattr(page, "_on_rebuild_snapshot", lambda: True)
+
+        page._resolve_snapshot_split("best_clean", True)
+        assert page._pending_export_after_rebuild is True
+
+    def test_rebuild_guard_leaves_nothing_deferred(
+        self, page, tmp_path, monkeypatch,
+    ):
+        """A guard (no dataset / no seed folders) must not strand the page."""
+        self._ready(page, tmp_path)
+        _stub_message_box(monkeypatch, lambda b: "Rebuild cards" in b.text())
+        monkeypatch.setattr(page, "_on_rebuild_snapshot", lambda: False)
+
+        assert page._resolve_snapshot_split("best_clean", False) is False
+        assert page._pending_export_after_rebuild is None
+        assert page._export_btn.isEnabled() is True
+
+    def test_unavailable_stage_offers_no_rebuild(
+        self, page, tmp_path, monkeypatch,
+    ):
+        """No checkpoint for the pin → no rebuild button to click."""
+        self._ready(page, tmp_path)
+        boxes = _stub_message_box(monkeypatch, lambda b: False)
+        page._resolve_snapshot_split("phase2_mid", False)
+        texts = [b.text() for b in boxes[0].buttons()]
+        assert not any("Rebuild cards" in t for t in texts)
+        assert any("with the split" in t for t in texts)
+
+    def test_rebuild_done_fires_the_deferred_export(
+        self, page, fresh_state, tmp_path, monkeypatch,
+    ):
+        self._ready(page, tmp_path)
+        _seed_summary_labels(page)
+        _seed_param_table(page)
+        fresh_state.training_result = SimpleNamespace(
+            network=None, parameter_layer=None,
+            jc_params={"A": 1.0}, sigmoid_values={},
+        )
+        page._pending_export_after_rebuild = True
+
+        seen = {}
+        monkeypatch.setattr(
+            page, "_on_export",
+            lambda: seen.setdefault("in_place", page._pending_in_place),
+        )
+        page._on_rebuild_done(SimpleNamespace(
+            stage="best_clean", epoch=100, network="NET",
+            parameter_layer="LAYER", jc_params={"A": 2.0},
+            sigmoid_values={}, assessment=None, uncertainty=None,
+        ))
+
+        assert seen["in_place"] is True
+        assert page._pending_in_place is False
+        assert page._pending_export_after_rebuild is None
+
+    def test_rebuild_error_drops_the_deferred_export(
+        self, page, tmp_path, monkeypatch,
+    ):
+        self._ready(page, tmp_path)
+        page._pending_export_after_rebuild = False
+        monkeypatch.setattr(page, "show_error", lambda *a, **k: None)
+        page._on_rebuild_error("boom")
+        assert page._pending_export_after_rebuild is None

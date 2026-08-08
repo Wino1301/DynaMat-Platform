@@ -47,9 +47,22 @@ Validates that:
   any tested logic ran and no sweep ever launched.
 - ``validatePage`` returns True unconditionally.
 - ``_clear_display`` clears every plot, resets every legend's range
-  to (0, 0), restores the rate-range label placeholder, empties
-  the internal predictions cache, and clears
-  ``state.forward_predictions``.
+  to (0, 0) and restores the rate-range label placeholder — and
+  leaves the cached sweep alone.  ``initializePage`` calls it on
+  every forward entry, so dropping ``state.forward_predictions``
+  there discarded solves nothing had invalidated.
+- ``_restore_cached_sweep`` repaints a surviving sweep on page
+  entry, keeps ``_predictions`` a mirror of the state cache (an
+  absent cache drops a stale page-local copy), and renders the
+  monotonicity diagnostics only when ``_forward_network`` survived
+  with it.
+- ``_sync_checkpoint_combo`` seeds the checkpoint selector from the
+  stage the run already names — ``dyn:hasForwardCheckpoint`` first,
+  else ``dyn:hasExportSnapshot`` — instead of the historical
+  hardcoded ``best_data``, without clearing a cached sweep and
+  without raising before the UI is built.  The old default disagreed
+  with the Export page's (``final``), so every run tripped the
+  "Snapshot / Surrogate Split" confirm on export.
 """
 
 from __future__ import annotations
@@ -62,6 +75,9 @@ import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QLabel
 
+from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+    DYN_NS,
+)
 from dynamat.gui.widgets.analysis.strength_model_calibration.pages.forward_predictions_page import (
     ForwardPredictionsPage,
 )
@@ -423,15 +439,23 @@ class TestValidatePage:
 # ============================================================================
 
 class TestClearDisplay:
+    """Display-only: the hook blanks widgets, it does not drop the sweep.
 
-    def test_resets_plots_legends_label_and_predictions(
-        self, page, fresh_state,
-    ):
+    ``initializePage`` calls ``_clear_display`` on every forward entry
+    to the page, so clearing ``state.forward_predictions`` here threw
+    away a solve nothing had invalidated whenever the user navigated
+    Back past Page 10 and forward again — while leaving
+    ``dyn:hasForwardCheckpoint`` pinned, which is the state the Export
+    page's "Forward Predictions Not Computed" confirm exists to catch.
+    The cache's real owners (the two combo invalidators,
+    ``reset_from_training``, the launcher, the wizard restart) all
+    still clear it.
+    """
+
+    def test_resets_plots_legends_and_label(self, page, fresh_state):
         page._plots = {"a": MagicMock(), "b": MagicMock()}
         page._legends = {"a": MagicMock(), "b": MagicMock()}
         page._rate_range_label = QLabel("stale")
-        page._predictions = {500: "pred"}
-        fresh_state.forward_predictions = {500: "pred"}
 
         page._clear_display()
 
@@ -440,11 +464,181 @@ class TestClearDisplay:
         page._legends["a"].set_range.assert_called_once_with(0.0, 0.0)
         page._legends["b"].set_range.assert_called_once_with(0.0, 0.0)
         assert "Compute Predictions" in page._rate_range_label.text()
-        assert page._predictions == {}
-        assert fresh_state.forward_predictions is None
+
+    def test_leaves_the_cached_sweep_alone(self, page, fresh_state):
+        page._plots = {}
+        page._legends = {}
+        page._rate_range_label = QLabel("stale")
+        page._predictions = {500: "pred"}
+        fresh_state.forward_predictions = {500: "pred"}
+
+        page._clear_display()
+
+        assert page._predictions == {500: "pred"}
+        assert fresh_state.forward_predictions == {500: "pred"}
 
     def test_defensive_against_missing_widgets(self, page):
         page._plots = {}
         page._legends = {}
         page._rate_range_label = None
         page._clear_display()  # must not raise
+
+
+# ============================================================================
+# _sync_checkpoint_combo
+# ============================================================================
+
+class TestSyncCheckpointCombo:
+    """The combo follows the stage the run already names.
+
+    Before this, the combo opened on ``best_data`` unconditionally
+    while the Export page derives its cards from
+    ``dyn:hasExportSnapshot`` (default ``final``).  Every run that
+    computed a sweep without touching the combo therefore tripped the
+    Export page's "Snapshot / Surrogate Split" confirm, and because the
+    combo never restored a pinned tag either, the recompute meant to
+    align the two silently re-pinned ``best_data`` and the split came
+    back.
+    """
+
+    FORWARD = f"{DYN_NS}hasForwardCheckpoint"
+    SNAPSHOT = f"{DYN_NS}hasExportSnapshot"
+
+    def test_follows_export_snapshot_when_no_sweep_pinned(
+        self, page, fresh_state,
+    ):
+        fresh_state.calibration_config_form_data = {
+            self.SNAPSHOT: "best_clean",
+        }
+        page.initializePage()
+        assert page._selected_checkpoint_name() == "checkpoint_best_clean.pt"
+
+    def test_pinned_forward_checkpoint_wins_over_export_snapshot(
+        self, page, fresh_state,
+    ):
+        fresh_state.calibration_config_form_data = {
+            self.FORWARD: "phase3_start",
+            self.SNAPSHOT: "best_clean",
+        }
+        page.initializePage()
+        assert page._selected_checkpoint_name() == "checkpoint_phase3_start.pt"
+
+    def test_unpinned_run_keeps_the_first_choice(self, page, fresh_state):
+        fresh_state.calibration_config_form_data = {}
+        page.initializePage()
+        assert page._selected_checkpoint_name() == "checkpoint_best_data.pt"
+
+    def test_unknown_tag_leaves_the_selection_alone(self, page, fresh_state):
+        fresh_state.calibration_config_form_data = {self.FORWARD: "epoch_42"}
+        page.initializePage()
+        assert page._selected_checkpoint_name() == "checkpoint_best_data.pt"
+
+    def test_restoring_the_pin_does_not_clear_a_cached_sweep(
+        self, page, fresh_state,
+    ):
+        """Moving the widget onto the run's own pin is not a user change.
+
+        ``_on_checkpoint_changed`` clears ``forward_predictions``; the
+        sync must not fire it, or restoring a pin would discard the
+        very sweep that wrote it.
+        """
+        page.initializePage()  # builds the combo (opens on best_data)
+        fresh_state.calibration_config_form_data = {self.FORWARD: "final"}
+        fresh_state.forward_predictions = {1000: "pred"}
+
+        page._sync_checkpoint_combo()
+
+        assert page._selected_checkpoint_name() == "checkpoint_final.pt"
+        assert fresh_state.forward_predictions == {1000: "pred"}
+
+    def test_noop_before_the_ui_is_built(self, page, fresh_state):
+        fresh_state.calibration_config_form_data = {self.FORWARD: "final"}
+        assert page._checkpoint_combo is None
+        page._sync_checkpoint_combo()  # must not raise
+
+
+# ============================================================================
+# _restore_cached_sweep
+# ============================================================================
+
+class TestRestoreCachedSweep:
+    """A solve survives leaving the page; page entry repaints it.
+
+    Regression cover for the entry-clears-the-cache defect: the ODE
+    sweep is ~7 integrations, and Back-then-forward past Page 10 used
+    to discard it silently while ``dyn:hasForwardCheckpoint`` stayed
+    pinned — the exact contradiction the Export page's "Forward
+    Predictions Not Computed" confirm reports.
+    """
+
+    def test_page_entry_repaints_a_surviving_sweep(
+        self, page, fresh_state, monkeypatch,
+    ):
+        page.initializePage()  # first entry: builds the UI, nothing cached
+        fresh_state.forward_predictions = {1000: "pred", 2000: "pred"}
+        rendered = []
+        monkeypatch.setattr(page, "_render_plots", lambda: rendered.append(1))
+
+        page.initializePage()  # Back, then forward again
+
+        assert fresh_state.forward_predictions == {1000: "pred", 2000: "pred"}
+        assert page._predictions == {1000: "pred", 2000: "pred"}
+        assert rendered == [1]
+        assert "1000" in page._rate_range_label.text()
+
+    def test_no_cache_leaves_the_empty_state(self, page, fresh_state):
+        page.initializePage()
+        assert page._predictions == {}
+        assert "Compute Predictions" in page._rate_range_label.text()
+
+    def test_absent_cache_drops_a_stale_page_local_copy(
+        self, page, fresh_state,
+    ):
+        """``_predictions`` mirrors state — it must not outlive it."""
+        page.initializePage()
+        page._predictions = {500: "stale"}
+        page._forward_network = "NET"
+        fresh_state.forward_predictions = None
+
+        page._restore_cached_sweep()
+
+        assert page._predictions == {}
+        assert page._forward_network is None
+
+    def test_diagnostics_wait_for_the_sweep_network(
+        self, page, fresh_state, monkeypatch,
+    ):
+        """A rebuilt page has no ``_forward_network`` to diagnose against."""
+        page.initializePage()
+        fresh_state.forward_predictions = {1000: "pred"}
+        page._forward_network = None
+        monkeypatch.setattr(page, "_render_plots", lambda: None)
+        diagnosed = []
+        monkeypatch.setattr(
+            page, "_render_diagnostics", lambda: diagnosed.append(1),
+        )
+        cleared = []
+        monkeypatch.setattr(
+            page, "_clear_diagnostics", lambda msg: cleared.append(msg),
+        )
+
+        page._restore_cached_sweep()
+
+        assert diagnosed == []
+        assert cleared and "Compute Predictions" in cleared[0]
+
+    def test_diagnostics_render_when_the_network_survived(
+        self, page, fresh_state, monkeypatch,
+    ):
+        page.initializePage()
+        fresh_state.forward_predictions = {1000: "pred"}
+        page._forward_network = "NET"
+        monkeypatch.setattr(page, "_render_plots", lambda: None)
+        diagnosed = []
+        monkeypatch.setattr(
+            page, "_render_diagnostics", lambda: diagnosed.append(1),
+        )
+
+        page._restore_cached_sweep()
+
+        assert diagnosed == [1]
