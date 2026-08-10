@@ -15,10 +15,10 @@
 # DynaMat Platform - JC Calibration Individual Instances
 # For ontology/class_individuals/jc_calibration_individuals.ttl
 #
-# 34 individuals:
+# 36 individuals:
 #   - 2 CalibrationMethod individuals (PINN, SimplifiedFit)
 #   - 5 DQV Dimensions (quality assessment categories)
-#   - 19 DQV Metrics (16 single-run + 3 ensemble)
+#   - 21 DQV Metrics (18 single-run + 3 ensemble)
 #   - 7 SeriesType individuals (PINN output series)
 #   - 1 JCParameterBounds instance (Level 1 fallback only — Level 2
 #     material-specific cards live in the user catalog at
@@ -152,7 +152,7 @@ dyn:AdequacyConcordanceMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     dqv:inDimension dyn:EnsembleRobustnessDimension .
 
 #################################################################
-#    DQV Metrics — Surface Physicality (7)
+#    DQV Metrics — Surface Physicality (9)
 #
 #    Computed by evaluate_surface_gate on the run's export-snapshot
 #    checkpoint over the full battery grid (assessment.run_battery),
@@ -189,14 +189,24 @@ dyn:SurfaceFTempDirectionMetric rdf:type owl:NamedIndividual, dqv:Metric ;
 
 dyn:SurfaceDeltaSwingMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     rdfs:label "Coupling Delta Swing"@en ;
-    rdfs:comment "Max − min of the coupling output δ across rates at fixed strain, worst strain level.  Report-only (no gate threshold): large swings flag structure hiding in the non-separable term."@en ;
+    rdfs:comment "Max − min of the coupling output δ across rates at fixed strain, worst strain level.  Report-only (no gate threshold): large swings flag structure hiding in the non-separable term.  Magnitude only — the gated companions are dyn:SurfaceDeltaDominanceMetric (is δ a correction or the carrier?) and dyn:SurfaceDeltaNonlinearityMetric (is δ smooth in rate?)."@en ;
     dqv:inDimension dyn:SurfacePhysicalityDimension ;
     qudt:hasQuantityKind qkdv:Stress ;
     qudt:unit unit:MegaPA .
 
+dyn:SurfaceDeltaDominanceMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Coupling Delta Dominance"@en ;
+    rdfs:comment "max|δ| divided by the median separable backbone (f_eps · f_rate · f_temp) over the data envelope.  The architecture is premised on δ being a small non-separable CORRECTION: once it exceeds the backbone the branch decomposition, the reported ratios, and the separable-physics reading all describe a term that no longer carries the stress.  Gate requires <= 1 (δ must not out-carry the backbone).  Added 2026-08-11 after SS316 run 005 passed every other criterion while its backbone carried ~20% of σ and f_eps had collapsed to a fifth of its siblings' range."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
+
+dyn:SurfaceDeltaNonlinearityMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Coupling Delta Nonlinearity"@en ;
+    rdfs:comment "Worst deviation of δ from a straight line in ln(strain rate), taken over the strain rows and expressed as a fraction of the median stress.  Johnson-Cook's own rate term is linear in ln(edot), so a δ that curves or wiggles against it is encoding structure the constitutive form cannot represent.  Normalised by stress rather than quoted in MPa so the threshold is material-agnostic.  Gate requires <= 0.03."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
+
 dyn:SurfaceGateMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     rdfs:label "Surface Gate"@en ;
-    rdfs:comment "1.0 when every gated Surface Physicality criterion passes (0 inversions, spread >= 0.02, f_eps monotone, f_temp ratio <= 1.0), else 0.0.  The ensemble-merge acceptance flag: members with 0.0 are degenerate seeds and are blocked from merging by default."@en ;
+    rdfs:comment "1.0 when every gated Surface Physicality criterion passes (0 inversions, spread >= 0.02, f_eps monotone, f_temp ratio <= 1.0, delta dominance <= 1.0, delta nonlinearity <= 0.03), else 0.0.  The ensemble-merge acceptance flag: members with 0.0 are degenerate seeds and are blocked from merging by default."@en ;
     dqv:inDimension dyn:SurfacePhysicalityDimension .
 
 #################################################################
