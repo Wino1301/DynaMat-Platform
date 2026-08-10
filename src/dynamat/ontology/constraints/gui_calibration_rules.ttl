@@ -9,36 +9,38 @@
 #################################################################
 #
 # The PINN training-config form is otherwise flat — every field is always
-# visible.  These rules scope the ensemble controls, which only mean
-# anything when the run trains more than one network.
+# visible.  These rules scope the Seed Campaign controls, which only
+# mean anything when the run is a campaign of several seeds.
 #
 # A constraint trigger has to be a field the form builder created, which
 # is why dyn:hasEnsembleEnabled is an ontology property rather than a
 # hand-built QCheckBox on the wizard page (it was the latter until
-# 2026-08-06, and no constraint could see it).
+# 2026-08-06, and no constraint could see it).  The two rules were
+# repurposed 2026-08-10 from showing/hiding the inline-ensemble member
+# count to showing/hiding the campaign seed list.
 
 #================================================================
-# 1.0 Ensemble member count
+# 1.0 Campaign seed list
 #================================================================
 
 gui:calibration_c001 a gui:Constraint ;
-    rdfs:label "Ensemble mode: show the member count" ;
-    rdfs:comment "The ensemble size only means something when ensemble mode is on — a single-seed run trains exactly one network regardless of what the field says.  Showing it unconditionally invites the operator to set a count that is silently ignored.  The root seed stays visible in both modes on purpose: it is the seed a single run trains on AND the entropy an ensemble spawns its members from, so it is never irrelevant." ;
+    rdfs:label "Campaign mode: show the seed list" ;
+    rdfs:comment "The seed list only means something when the campaign toggle is on — a single-seed run trains exactly one network regardless of what the field says.  Showing it unconditionally invites the operator to type seeds that are silently ignored.  The root seed stays visible in both modes on purpose: it is the seed a single run trains on, so it is never irrelevant." ;
     dc:created "2026-08-06"^^xsd:date ;
     gui:forClass dyn:PINNHyperparameterConfig ;
     gui:triggers dyn:hasEnsembleEnabled ;
     gui:triggerLogic gui:ALL ;
     gui:whenValue ("true") ;
-    gui:showFields (dyn:hasEnsembleMemberCount) ;
+    gui:showFields (dyn:hasCampaignSeeds) ;
     gui:priority 1 .
 
 gui:calibration_c002 a gui:Constraint ;
-    rdfs:label "Single-seed mode: hide the member count" ;
-    rdfs:comment "Counterpart to gui:calibration_c001 — restores the hidden state when the operator turns ensemble mode back off, so toggling twice does not leave a stale control on screen." ;
+    rdfs:label "Single-seed mode: hide the seed list" ;
+    rdfs:comment "Counterpart to gui:calibration_c001 — restores the hidden state when the operator turns campaign mode back off, so toggling twice does not leave a stale control on screen." ;
     dc:created "2026-08-06"^^xsd:date ;
     gui:forClass dyn:PINNHyperparameterConfig ;
     gui:triggers dyn:hasEnsembleEnabled ;
     gui:triggerLogic gui:ALL ;
     gui:whenValue ("false") ;
-    gui:hideFields (dyn:hasEnsembleMemberCount) ;
+    gui:hideFields (dyn:hasCampaignSeeds) ;
     gui:priority 2 .

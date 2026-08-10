@@ -148,39 +148,59 @@ dyn:hasRootSeed rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:comment "The run's entropy source, and the only seed the operator authors. A single-seed run trains on it directly. An ensemble SPAWNS its member seeds from it via numpy SeedSequence, so one integer reproduces the whole ensemble instead of N — before 2026-08-06 the members came from secrets.randbelow, which is unreproducible by design, so a published ensemble could be recorded but never regenerated. Every member's config records the same root (that is what makes the ensemble regenerable from any one of its cards) while its own dyn:hasSeed records the spawned seed it actually trained on. Changing this number is how you ask for a different draw; leaving it fixed is how you reproduce one."@en .
 
 #################################################################
-#    PINNHyperparameterConfig — Ensemble (groupOrder 2)
+#    PINNHyperparameterConfig — Seed Campaign (groupOrder 2)
 #################################################################
 #
-# Whether this run trains one network or N, and how many.  These lived on
-# the wizard page as hand-built widgets until 2026-08-06, which had two
-# costs: the ensemble shape never round-tripped (the run-folder loader
-# recovered the size by COUNTING seed directories), and no gui:constraint
-# could react to the toggle, because a constraint trigger has to be a
-# form field the builder made.  Both are fixed by putting them here.
+# Whether this run is one training or a campaign of them.  A campaign
+# runs the SAME config across an explicit list of seeds, one
+# independent single-seed run after another — each trained, assessed
+# (surface gate included), and auto-exported into its own
+# single_seed/ slot.  The ensemble is built LATER, from the
+# gate-passing runs, via the model browser's merge; nothing here
+# trains an inline ensemble any more.
+#
+# History: these controls lived on the wizard page as hand-built
+# widgets until 2026-08-06 (no round-trip, no gui:constraint could see
+# them), became ontology fields driving the inline EnsembleRunner, and
+# were repurposed 2026-08-10 for the seed-campaign flow when the
+# ensemble-merge path replaced inline ensemble training.  The
+# dyn:hasEnsembleEnabled URI is kept so runs exported under the old
+# semantics stay loadable; dyn:hasEnsembleMemberCount lost its GUI
+# annotations (the count is now the length of the seed list) but
+# remains a readable property on legacy TTLs.
 
 dyn:hasEnsembleEnabled rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:boolean ;
     gui:hasFieldName "ensemble_enabled" ;
-    rdfs:label "Ensemble Mode"@en ;
-    gui:hasDisplayName "Ensemble Mode" ;
-    gui:hasFormGroup "Ensemble" ;
+    rdfs:label "Run Seed Campaign"@en ;
+    gui:hasDisplayName "Run Seed Campaign" ;
+    gui:hasFormGroup "Seed Campaign" ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 1 ;
     gui:hasDefaultValue "false"^^xsd:boolean ;
-    rdfs:comment "Train N seeds instead of one, and report the across-seed spread as the parameter uncertainty. The members are spawned from dyn:hasRootSeed, so the ensemble is reproducible from that one integer. Off (default) trains a single network seeded directly from the root. This property is the trigger for the Ensemble Size constraint — a gui:constraint can only watch a field the form builder created, which is why the toggle lives in the ontology rather than on the wizard page."@en .
+    rdfs:comment "Run the same configuration across every seed in dyn:hasCampaignSeeds as sequential, independent single-seed runs — each auto-exported with its Surface Physicality gate recorded, so passers and degenerates are told apart on their cards.  Off (default) trains a single network seeded from dyn:hasRootSeed.  Repurposed 2026-08-10: this URI previously toggled inline ensemble training (N seeds inside one run); ensembles are now built from exported runs via the model browser merge, so the campaign only produces the candidate members.  This property is the trigger for the Campaign Seeds visibility constraint — a gui:constraint can only watch a field the form builder created, which is why the toggle lives in the ontology rather than on the wizard page."@en .
 
+dyn:hasCampaignSeeds rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:string ;
+    gui:hasFieldName "campaign_seeds" ;
+    rdfs:label "Campaign Seeds"@en ;
+    gui:hasDisplayName "Campaign Seeds" ;
+    gui:hasFormGroup "Seed Campaign" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 2 ;
+    gui:hasDefaultValue "" ;
+    rdfs:comment "Explicit seed list for the campaign, e.g. \"118; 134; 419\" — integers separated by ',' or ';', each in [0, 2^31-1], duplicates rejected (the same seed trains the same network twice, which fakes ensemble agreement).  One single-seed run is trained and exported per entry, in order.  An explicit list (rather than a root-seed + count spawn) keeps partial-campaign recovery trivial: re-run with the seeds that have not exported yet.  Parsed by calibration.pinn.core.config.parse_seed_list; SHACL checks syntax only."@en .
+
+# Legacy field — GUI annotations removed 2026-08-10 (the campaign's
+# member count is len(dyn:hasCampaignSeeds)); kept as a plain property
+# so runs exported under the inline-ensemble semantics stay readable.
 dyn:hasEnsembleMemberCount rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:integer ;
-    gui:hasFieldName "ensemble_size" ;
-    rdfs:label "Ensemble Member Count"@en ;
-    gui:hasDisplayName "Ensemble Size" ;
-    gui:hasFormGroup "Ensemble" ;
-    gui:hasGroupOrder 2 ;
-    gui:hasDisplayOrder 2 ;
-    gui:hasDefaultValue 5 ;
-    rdfs:comment "How many seeds an ensemble trains. Shown only when dyn:hasEnsembleEnabled is true. Three is the floor the aggregation math needs — a median and an IQR over fewer members describe nothing — and the consensus rules that exclude never-latched fallback seeds can drop the effective count below the requested one. Distinct from dyn:hasEnsembleSize, which records the realised member count on a completed dyn:EnsembleCalibrationActivity; this is the request, that is the outcome."@en .
+    rdfs:label "Ensemble Member Count (legacy)"@en ;
+    rdfs:comment "LEGACY (inline-ensemble era, pre-2026-08-10): how many seeds an inline ensemble trained, shown when dyn:hasEnsembleEnabled was the ensemble toggle.  A campaign's member count is now len(dyn:hasCampaignSeeds) and this field no longer appears on the form; it is kept so runs exported under the old semantics stay readable.  Distinct from dyn:hasEnsembleSize, which records the realised member count on a completed dyn:EnsembleCalibrationActivity."@en .
 
 #################################################################
 #    PINNHyperparameterConfig — Curriculum (groupOrder 3)
