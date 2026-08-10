@@ -235,3 +235,159 @@ class TestRequestedStage:
         stages = ["best_clean", "final", "best_clean"]
         seeds = [type("S", (), {"snapshot_stage": s})() for s in stages]
         assert EM._requested_stage(seeds) == "final"
+
+
+class TestWriteEnsembleSurfaces:
+    """The merge's ensemble-surface artefact (`surfaces/` at the root).
+
+    Stubs stand in for the member networks (differentiable planes, so
+    the full four-CSV generation including autograd sensitivity runs)
+    and for the dataset; the aggregation math itself is pinned in
+    ``tests/models/calibration/pinn/assessment/test_surfaces.py`` —
+    here the contract is the *wiring*: aggregated subset only, sidecar
+    marked, pinned T*_ref honoured, failure swallowed.
+    """
+
+    class _PlaneNet:
+        """Differentiable plane; no normalization box (sidecar-None path)."""
+
+        def __init__(self, offset):
+            self.offset = float(offset)
+
+        def eval(self):
+            return self
+
+        def __call__(self, eps, edot, Ts):
+            return self.offset + 10.0 * eps + 0.001 * edot + 5.0 * Ts
+
+        def get_normalization(self):
+            raise RuntimeError("no box")
+
+    def _pieces(self, n=3, aggregated=None):
+        pytest.importorskip("torch")
+        seed_results = [
+            type("SR", (), {
+                "training_result": type("TR", (), {
+                    "network": self._PlaneNet(100.0 * (i + 1)),
+                })(),
+            })()
+            for i in range(n)
+        ]
+        ensemble_result = type("ER", (), {
+            "aggregated_seed_indices": (
+                aggregated if aggregated is not None else list(range(n))
+            ),
+            "consensus_params": {
+                "A": 300.0, "B": 100.0, "n": 0.5, "C": 0.01, "m": 1.0,
+            },
+            "effective_snapshot_stage": lambda self: "best_clean",
+        })()
+        dataset = type("DS", (), {
+            "strain_range": (0.0, 0.4),
+            "strain_rate_range": (1000.0, 3000.0),
+            "T_star_range": (0.0, 0.08),
+            "elastic_modulus": None,
+        })()
+        return seed_results, ensemble_result, dataset
+
+    def test_writes_the_four_csvs_and_marked_sidecar(self, tmp_path):
+        import json
+
+        from dynamat.models.constitutive import JOHNSON_COOK
+
+        seed_results, ensemble_result, dataset = self._pieces()
+        EM._write_ensemble_surfaces(
+            tmp_path, seed_results, ensemble_result, dataset,
+            JOHNSON_COOK, None, 0.04,
+        )
+        surf = tmp_path / "surfaces"
+        for name in (
+            "sigma_vs_eps.csv", "sigma_vs_edot.csv",
+            "residual_surface.csv", "sensitivity.csv",
+        ):
+            assert (surf / name).exists(), name
+        with open(surf / "surface_domain.json", encoding="utf-8") as f:
+            payload = json.load(f)
+        assert payload["ensemble_size"] == 3
+        assert payload["stage"] == "best_clean"
+
+    def test_aggregates_the_stage_matched_subset_only(self, tmp_path):
+        import json
+
+        from dynamat.models.constitutive import JOHNSON_COOK
+
+        seed_results, ensemble_result, dataset = self._pieces(
+            n=4, aggregated=[0, 1, 3],
+        )
+        EM._write_ensemble_surfaces(
+            tmp_path, seed_results, ensemble_result, dataset,
+            JOHNSON_COOK, None, 0.04,
+        )
+        with open(
+            tmp_path / "surfaces" / "surface_domain.json", encoding="utf-8",
+        ) as f:
+            assert json.load(f)["ensemble_size"] == 3
+
+    def test_tstar_ref_reaches_the_sidecar(self, tmp_path):
+        """The caller-resolved reference is what the CSVs describe."""
+        import json
+
+        from dynamat.models.constitutive import JOHNSON_COOK
+
+        seed_results, ensemble_result, dataset = self._pieces()
+        EM._write_ensemble_surfaces(
+            tmp_path, seed_results, ensemble_result, dataset,
+            JOHNSON_COOK, None, 0.033,
+        )
+        with open(
+            tmp_path / "surfaces" / "surface_domain.json", encoding="utf-8",
+        ) as f:
+            assert json.load(f)["tstar_ref"] == pytest.approx(0.033)
+
+    def test_failure_is_swallowed_not_raised(self, tmp_path):
+        """A broken dataset must not fail the merge — surfaces are a
+        diagnostic the page can regenerate; the TTL/CSV artefacts are
+        the deliverable."""
+        seed_results, ensemble_result, _ = self._pieces()
+        broken_dataset = object()  # no strain_range → AttributeError inside
+        EM._write_ensemble_surfaces(
+            tmp_path, seed_results, ensemble_result, broken_dataset,
+            None, None, 0.04,
+        )
+        assert not (tmp_path / "surfaces").exists()
+
+
+class TestResolveSurfaceTstarRef:
+    """One resolution, two consumers: the activity TTL's
+    ``dyn:hasSurfaceTstarRef`` (via ``EnsembleConfig.surface_tstar_ref``)
+    and the generated CSVs.  The re-merged SS316 Ensemble_001 exposed
+    the divergence this pins: member pinned 0.08, TTL said 0.04.
+    """
+
+    def _dataset(self, ts_hi=0.08):
+        return type("DS", (), {"T_star_range": (0.0, ts_hi)})()
+
+    def _key(self):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+            DYN_NS,
+        )
+        return f"{DYN_NS}hasSurfaceTstarRef"
+
+    def test_pinned_value_wins(self):
+        got = EM._resolve_surface_tstar_ref(
+            {self._key(): 0.08}, self._dataset(),
+        )
+        assert got == pytest.approx(0.08)
+
+    def test_unpinned_falls_back_to_mid_envelope(self):
+        got = EM._resolve_surface_tstar_ref({}, self._dataset(ts_hi=0.08))
+        assert got == pytest.approx(0.04)
+
+    def test_unparseable_pin_falls_back(self):
+        got = EM._resolve_surface_tstar_ref(
+            {self._key(): "not-a-number"}, self._dataset(ts_hi=0.08),
+        )
+        assert got == pytest.approx(0.04)
+
+    def test_broken_dataset_falls_back_to_generator_default(self):
+        assert EM._resolve_surface_tstar_ref({}, object()) == pytest.approx(0.15)

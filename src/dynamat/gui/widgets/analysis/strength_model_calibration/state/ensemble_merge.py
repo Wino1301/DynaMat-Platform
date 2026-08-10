@@ -36,6 +36,12 @@ four summary CSVs, and the ensemble TTL/JSON are therefore identical to
 what an inline-trained ensemble produced — this module changes where
 the members come from, not what is computed from them.
 
+One artefact goes *beyond* the inline path: the merge writes ensemble
+OOD surfaces (``surfaces/`` — pointwise-median NN across the members
+vs the consensus-vector analytic surface, via
+:class:`EnsembleSurfaceGenerator`) so the wizard's OOD Surfaces page
+shows the ensemble itself rather than a representative member.
+
 The mergeability contract
 -------------------------
 The inline runner got comparability for free: every seed shared one
@@ -392,6 +398,16 @@ def merge_runs_into_ensemble(
     destination.mkdir(parents=True, exist_ok=True)
     run_name = destination.name
 
+    # One resolution of the surface T*_ref, handed to BOTH the runner
+    # config (whose _config_with_snapshot stamps dyn:hasSurfaceTstarRef
+    # on the activity TTL) and the surface generation below.  Leaving
+    # the config field unset let the runner fall back to its own
+    # mid-envelope rule while the CSVs honoured the member's pin — a
+    # TTL that disagreed with the artefact it described.
+    surface_tstar_ref = _resolve_surface_tstar_ref(
+        base_state.calibration_config_form_data or {}, dataset,
+    )
+
     # The runner is used purely as an aggregation + writing engine: no
     # seed is trained here.  ``seeds`` mirrors the members so
     # EnsembleConfig's own consistency check passes; ``labels`` are the
@@ -405,6 +421,7 @@ def merge_runs_into_ensemble(
             training_config=base_state.training_config,
             labels=[sr.label for sr in seed_results],
             snapshot_stage=_requested_stage(seed_results),
+            surface_tstar_ref=surface_tstar_ref,
         ),
         destination,
         ontology_manager=ontology_manager,
@@ -420,6 +437,12 @@ def merge_runs_into_ensemble(
     ensemble_result.activity_id = f"{run_name}_CalibActivity"
     ensemble_result.card_id = f"{run_name}_CalibCard"
     ensemble_result.output_dir = destination
+    # Ensemble OOD surfaces (pointwise-median NN vs the consensus
+    # model) go in BEFORE the writers so the activity TTL lists them.
+    _write_ensemble_surfaces(
+        destination, seed_results, ensemble_result, dataset, model, ctx,
+        surface_tstar_ref,
+    )
     runner._write_ensemble_outputs(ensemble_result, surface_grid_data)
 
     logger.info(
@@ -430,6 +453,110 @@ def merge_runs_into_ensemble(
 
     merged_state = CalibrationState.from_run_folder(destination, ontology_manager)
     return destination, merged_state
+
+
+def _resolve_surface_tstar_ref(
+    calibration_config: dict, dataset: Any,
+) -> float:
+    """Constant T* the ensemble surfaces are sliced at.
+
+    The base member's pinned ``dyn:hasSurfaceTstarRef`` wins (a
+    deliberate choice made on that run's OOD page); otherwise the
+    dataset's mid-envelope, then the generator's dataset-blind 0.15 —
+    the same precedence :meth:`EnsembleRunner._surface_tstar_ref`
+    applies, so the value stamped on the activity TTL and the value
+    the CSVs were generated at cannot diverge.
+    """
+    from ..constants import DYN_NS
+
+    pinned = calibration_config.get(f"{DYN_NS}hasSurfaceTstarRef")
+    try:
+        if pinned is not None:
+            return float(pinned)
+    except (TypeError, ValueError):
+        pass
+    try:
+        ts_hi = max(float(v) for v in dataset.T_star_range)
+        return round(ts_hi / 2.0, 3)
+    except (AttributeError, TypeError, ValueError):
+        return 0.15
+
+
+def _write_ensemble_surfaces(
+    destination: Path,
+    seed_results: Sequence[Any],
+    ensemble_result: Any,
+    dataset: Any,
+    model: Any,
+    ctx: Any,
+    tstar_ref: float,
+) -> None:
+    """Generate the ensemble's OOD surface CSVs under ``surfaces/``.
+
+    Drives :class:`EnsembleSurfaceGenerator` over the **aggregated**
+    member subset (the same seeds the card's consensus describes):
+    ``sigma_nn_*`` columns are the pointwise median across the member
+    networks, the analytic columns evaluate the consensus parameter
+    vector, and the residual is their difference — so the OOD Surfaces
+    page's Ensemble row shows the ensemble, not a representative
+    member.
+
+    The grid mirrors the page's own recompute defaults (the dataset
+    envelope); *tstar_ref* comes from the caller's single
+    :func:`_resolve_surface_tstar_ref` resolution — the same value the
+    runner stamps as ``dyn:hasSurfaceTstarRef`` on the activity TTL.
+
+    Failure is non-fatal — the merge's TTL/CSV artefacts matter more
+    than a diagnostic view the page can regenerate on demand, so any
+    exception is logged and swallowed.
+    """
+    try:
+        from dynamat.models.calibration.pinn.assessment.surfaces import (
+            EnsembleSurfaceGenerator,
+        )
+        from dynamat.models.constitutive import JOHNSON_COOK
+
+        agg_idx = (
+            ensemble_result.aggregated_seed_indices
+            or list(range(len(seed_results)))
+        )
+        networks = [seed_results[i].training_result.network for i in agg_idx]
+
+        eps = tuple(float(v) for v in dataset.strain_range)
+        rate = tuple(abs(float(v)) for v in dataset.strain_rate_range)
+        ts_hi = max(float(v) for v in dataset.T_star_range)
+
+        generator = EnsembleSurfaceGenerator(
+            networks,
+            ensemble_result.consensus_params,
+            model or JOHNSON_COOK,
+            destination,
+            ctx=ctx,
+            device="cpu",
+            elastic_modulus=getattr(dataset, "elastic_modulus", None),
+            support=(
+                dataset.data_support()
+                if hasattr(dataset, "data_support") else None
+            ),
+            stage=ensemble_result.effective_snapshot_stage()
+            if hasattr(ensemble_result, "effective_snapshot_stage")
+            else None,
+        )
+        generator.generate_all(
+            eps_range=(min(eps), max(eps)),
+            edot_range=(min(rate), max(rate)),
+            Tstar_range=(0.0, max(ts_hi, tstar_ref)),
+            Tstar_ref=tstar_ref,
+        )
+        logger.info(
+            "Ensemble surfaces written for %s (%d members).",
+            destination.name, len(networks),
+        )
+    except Exception:
+        logger.warning(
+            "Ensemble surface generation failed for %s; the OOD Surfaces "
+            "page can recompute them on demand.", destination, exc_info=True,
+        )
 
 
 def _requested_stage(seed_results: Sequence[Any]) -> str:

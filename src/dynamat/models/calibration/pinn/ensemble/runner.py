@@ -1269,6 +1269,25 @@ class EnsembleRunner:
             writer.writeheader()
             writer.writerows(per_test)
 
+    def _ensemble_surface_files(self, activity_id: str) -> list[dict[str, str]]:
+        """AnalysisFile entries for ``surfaces/``, when the folder exists.
+
+        The inline training path never writes ensemble-level surfaces,
+        so this is normally empty; the ensemble *merge*
+        (:mod:`...state.ensemble_merge` on the GUI side) generates them
+        into the destination before driving the writers, and the
+        activity TTL must list what the folder actually ships.
+        """
+        surfaces_dir = self.output_dir / "surfaces"
+        if not surfaces_dir.is_dir():
+            return []
+        return [
+            {"uri": f"{activity_id}_surface_{p.stem}",
+             "label": f"Ensemble surface {p.name}",
+             "path": f"surfaces/{p.name}"}
+            for p in sorted(surfaces_dir.iterdir()) if p.is_file()
+        ]
+
     def _write_ensemble_ttl(self, result: EnsembleResult, summary_dir: Path) -> None:
         """Write ensemble activity + ensemble parameter card TTL."""
         from ...io.ensemble_writer import EnsembleTTLWriter
@@ -1310,7 +1329,8 @@ class EnsembleRunner:
                 {"uri": f"{result.activity_id}_consensus_assess",
                  "label": "Consensus assessment CSV",
                  "path": "ensemble_summary/consensus_assessment.csv"},
-            ] if (result.consensus_assessment or {}).get("per_test") else []),
+            ] if (result.consensus_assessment or {}).get("per_test") else [])
+            + self._ensemble_surface_files(result.activity_id),
             "timestamp": timestamp,
         }
         if self.parent_activity_uri:
