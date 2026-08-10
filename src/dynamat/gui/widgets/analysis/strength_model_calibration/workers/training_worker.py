@@ -325,6 +325,7 @@ def run_single_calibration(
     from dynamat.models.calibration.pinn import (
         HessianUncertainty, PINNTrainer, ModelAssessor, SurfaceGenerator,
     )
+    import time
     import torch
 
     output_dir = Path(output_dir)
@@ -337,7 +338,9 @@ def run_single_calibration(
     )
     if on_csv_path is not None:
         on_csv_path(trainer.logger.logs_dir / "epoch_metrics.csv")
+    _t0 = time.perf_counter()
     training_result = trainer.train()
+    logger.info("run_single: train %.1fs", time.perf_counter() - _t0)
 
     if stop_event.is_set():
         return {
@@ -366,12 +369,14 @@ def run_single_calibration(
     )
     _adopt_deliverable(training_result, network, layer)
 
+    _t0 = time.perf_counter()
     assessor = ModelAssessor(
         network, layer,
         dataset, output_dir, device,
         elastic_modulus=E_mpa,
     )
     assessment = assessor.assess()
+    logger.info("run_single: assess %.1fs", time.perf_counter() - _t0)
 
     # Uncertainty — every input tensor lives on the same device as
     # the parameter_layer (cuda when available, cpu otherwise).  Omitting
@@ -379,6 +384,7 @@ def run_single_calibration(
     # ``HessianUncertainty.compute`` with "Expected all tensors to
     # be on the same device".  Mirrors the ensemble runner's
     # tensor construction in ``ensemble/runner.py``.
+    _t0 = time.perf_counter()
     hessian = HessianUncertainty(layer, device)
     device_t = torch.device(device)
     eps_all, edot_all, Tstar_all, sigma_all = [], [], [], []
@@ -401,12 +407,15 @@ def run_single_calibration(
         torch.cat(Tstar_all), torch.cat(sigma_all),
         sigmoid_corridor=getattr(training_config, "sigmoid_corridor", None),
     )
+    logger.info("run_single: hessian %.1fs", time.perf_counter() - _t0)
 
     # Surfaces — from best_clean where it latched, else final.
+    _t0 = time.perf_counter()
     _generate_surfaces_safe(
         network, layer, dataset, output_dir, device, E_mpa,
         derived_stage, derived_epoch,
     )
+    logger.info("run_single: surfaces %.1fs", time.perf_counter() - _t0)
 
     return {
         "training_result": training_result,

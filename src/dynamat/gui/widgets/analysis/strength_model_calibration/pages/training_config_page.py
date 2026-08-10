@@ -513,20 +513,38 @@ class TrainingConfigPage(BaseWizardPage):
 
     @staticmethod
     def _campaign_row_text(row: dict) -> str:
-        """One log line per settled campaign member."""
+        """One log block per settled campaign member.
+
+        Leads with an unambiguous verdict — a member SUCCEEDED when it
+        exported (whatever its gate says: a recorded FAIL is a finding,
+        not a malfunction) and FAILED when training diverged or the
+        export gate refused it.  Framed by dashes so back-to-back
+        members read as blocks, mirroring the seed banner above them.
+        """
+        status = row.get("status")
         gate = row.get("surface_gate_passed")
         verdict = (
             "gate PASS" if gate == 1.0
             else "gate FAIL" if gate == 0.0
-            else "gate ?"
+            else "gate unknown"
         )
-        name = row.get("run_name") or "—"
-        text = (
-            f"seed {row.get('seed')}: {row.get('status')} {name} "
-            f"[{verdict}]"
-        )
+        if status == "exported":
+            headline = (
+                f"SUCCESS — seed {row.get('seed')} exported as "
+                f"{row.get('run_name')}  [{verdict}]"
+            )
+        elif status == "stopped":
+            headline = f"STOPPED — seed {row.get('seed')} (user stop)"
+        else:
+            headline = (
+                f"FAILED ({status}) — seed {row.get('seed')} not exported"
+            )
+        lines = [f"---- {headline} ----"]
         detail = row.get("detail")
-        return f"{text}  ({detail})" if detail else text
+        if detail:
+            lines.append(f"     {detail}")
+        lines.append("")  # blank line between member blocks
+        return "\n".join(lines)
 
     def _on_member_finished(self, row: dict) -> None:
         self._log_display.appendPlainText(self._campaign_row_text(row))

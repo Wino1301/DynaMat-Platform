@@ -129,28 +129,37 @@ def export_campaign_member(
     from ._export_validation import validate_export_tree
     from .calibration_writer import (
         finalize_calibration_export,
+        log_wall_time,
         prepare_calibration_artefacts,
         resolve_calibration_destination,
     )
 
-    destination = resolve_calibration_destination(
-        member_state, ontology_manager=ontology_manager,
-    )
+    # Every stage under a wall-time log: a campaign pays this whole
+    # gate once per member, back to back, so "where did the gap
+    # between seeds go?" must be answerable from the app log alone.
+    with log_wall_time("campaign_export.resolve"):
+        destination = resolve_calibration_destination(
+            member_state, ontology_manager=ontology_manager,
+        )
     staged = prepare_calibration_artefacts(
         member_state, ontology_manager,
         destination=destination, is_active=False, created_by=created_by,
     )
 
-    issues = verify_staged_artefacts(staged, Path(destination).name)
+    with log_wall_time("campaign_export.preflight"):
+        issues = verify_staged_artefacts(staged, Path(destination).name)
     if issues:
         raise CampaignExportBlocked(
             [f"pre-flight: {issue}" for issue in issues]
         )
 
-    violations: list[str] = []
-    for path, result in validate_export_tree(staged, ontology_manager).items():
-        for v in getattr(result, "violations", []):
-            violations.append(f"SHACL {path.name}: {v.message}")
+    with log_wall_time("campaign_export.shacl"):
+        violations: list[str] = []
+        for path, result in validate_export_tree(
+            staged, ontology_manager,
+        ).items():
+            for v in getattr(result, "violations", []):
+                violations.append(f"SHACL {path.name}: {v.message}")
     if violations:
         raise CampaignExportBlocked(violations)
 
