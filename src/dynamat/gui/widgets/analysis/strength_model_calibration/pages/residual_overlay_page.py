@@ -16,9 +16,17 @@ reachable without the page growing unbounded.
 
 Data flow:
 
-- Per-test metrics table is populated from ``state.assessment``
-  (ensemble runs fall back to the median seed's per-seed assessment,
-  same pattern as Pages 4 and 5).
+- Per-test metrics table is populated from ``state.assessment``;
+  ensemble runs route through :class:`EnsembleAssessor` via
+  ``state.get_ensemble_assessment()``, so the table shows cross-seed
+  medians ± IQR — no median-seed stand-in.
+- The ensemble overlay draws the ensemble *itself*, not just its
+  members: the pointwise-median NN trace across the seeds (the same
+  aggregation the card, the OOD surfaces, and the MAT_224 export
+  use) and the consensus parameter vector evaluated through the
+  constitutive model along the test's measured trajectory.  The N
+  per-seed traces stay visible underneath as context, colored by
+  per-seed CCC.
 - Each row's overlay is rendered from the in-memory
   ``per_test_arrays`` dict on the same :class:`AssessmentResult`
   (keyed by raw ``test_id``).  The assessor builds these arrays
@@ -727,16 +735,25 @@ class ResidualOverlayPage(BaseWizardPage):
         seed_bundles: dict[int, dict],
         title: str,
     ) -> None:
-        """Overlay all N seed NN traces for one test, colored by per-seed CCC.
+        """Overlay the ensemble aggregate over its N seed NN traces.
 
         ``seed_bundles`` is the ``test_id → seed_idx → PerTestArrays``
         slice from :class:`EnsembleAssessor`.  The observed curve is
         identical across seeds (same measured data), so we draw it
-        once from the lowest-indexed seed's bundle.  NN traces are
-        drawn one per seed; per-seed CCC is looked up via
-        :meth:`_per_seed_ccc` and mapped to a RdYlGn color
-        (matplotlib's ``RdYlGn`` reversed — high CCC → green, low
-        CCC → red).  Window markers come from the same first bundle.
+        once from the lowest-indexed seed's bundle.
+
+        The ensemble is drawn as its own pair of traces — the
+        **pointwise-median NN** across the seeds (same aggregation the
+        card, the OOD surfaces, and the MAT_224 export use) and the
+        **consensus parameter vector** evaluated through the
+        constitutive model along this test's measured trajectory
+        (:meth:`_consensus_model_trace`).  The per-seed NN traces stay
+        underneath as context, colored by per-seed CCC via
+        :meth:`_per_seed_ccc` (RdYlGn — high CCC → green, low → red);
+        per-seed analytic traces remain intentionally dropped (N JC
+        curves would just noise the canvas — the consensus trace is
+        the one the card reports).  Window markers come from the
+        first bundle.
         """
         if not seed_bundles:
             self._plot.clear()
@@ -797,8 +814,30 @@ class ResidualOverlayPage(BaseWizardPage):
                 ax.plot(
                     np.asarray(bundle["strain"]),
                     np.asarray(bundle["sigma_nn"]),
-                    color=color, linewidth=0.9, alpha=0.85,
+                    color=color, linewidth=0.9, alpha=0.6,
                     label=f"seed {idx + 1:02d} · CCC={ccc_str}",
+                )
+
+            # The ensemble itself, on top of its members.  Plain
+            # median is exact here: the model-derived columns are NaN
+            # outside the window for every seed by the PerTestArrays
+            # contract, and finite for every seed inside it.
+            seed_stack = np.stack([
+                np.asarray(seed_bundles[idx]["sigma_nn"], dtype=float)
+                for idx in sorted(seed_bundles.keys())
+            ])
+            ax.plot(
+                strain, np.median(seed_stack, axis=0),
+                color="#1f77b4", linewidth=2.2,
+                label=f"Ensemble median NN ({len(seed_bundles)} seeds)",
+            )
+            consensus = self._consensus_model_trace(first_bundle)
+            if consensus is not None:
+                abbrev = getattr(self.state.model, "abbrev", "model")
+                ax.plot(
+                    strain, consensus,
+                    color="black", linestyle="--", linewidth=1.4,
+                    label=f"{abbrev} (consensus)",
                 )
 
             # Window markers from the first bundle — assessment
@@ -827,6 +866,51 @@ class ResidualOverlayPage(BaseWizardPage):
             self._plot.refresh()
         except Exception as e:
             logger.warning("Failed to render ensemble overlay: %s", e)
+
+    def _consensus_model_trace(self, bundle: dict) -> np.ndarray | None:
+        """σ_model at the consensus vector along one test's trajectory.
+
+        Evaluates ``model.stress_np`` (no NN) with the ensemble card's
+        ``consensus_params`` over the bundle's measured ``strain`` /
+        ``strain_rate`` / ``T_star`` arrays, then applies the same two
+        conventions the per-seed ``sigma_model`` columns carry: the
+        elastic cap, and NaN outside the assessment window (out of
+        window a flow-stress prediction is outside the model's domain
+        of definition — see :class:`PerTestArrays`).
+
+        Returns ``None`` when the consensus vector, the model, or a
+        required array is unavailable — the overlay then simply omits
+        the trace rather than failing the render.
+        """
+        consensus = getattr(
+            self.state.training_result, "consensus_params", None,
+        )
+        model = self.state.model
+        if not consensus or model is None:
+            return None
+        try:
+            strain = np.asarray(bundle["strain"], dtype=float)
+            sigma = np.asarray(model.stress_np(
+                consensus,
+                strain,
+                np.asarray(bundle["strain_rate"], dtype=float),
+                np.asarray(bundle["T_star"], dtype=float),
+                self.state.model_context(),
+            ), dtype=float)
+        except Exception as e:  # noqa: BLE001 - optional trace, never fatal
+            logger.debug("Consensus model trace unavailable: %s", e)
+            return None
+        E_mpa = getattr(self.state.dataset, "elastic_modulus", None)
+        if E_mpa:
+            from dynamat.models.calibration.pinn._elastic import (
+                elastic_cap_array,
+            )
+            sigma = elastic_cap_array(sigma, strain, E_mpa)
+        in_window = bundle.get("in_window")
+        if in_window is not None:
+            sigma = np.array(sigma, dtype=float, copy=True)
+            sigma[~np.asarray(in_window).astype(bool)] = np.nan
+        return sigma
 
     def _per_seed_ccc(self, seed_idx: int, test_id: str) -> float | None:
         """Look up one seed's CCC for one test from its per-seed assessment.
@@ -971,8 +1055,13 @@ class ResidualOverlayPage(BaseWizardPage):
                 ) or []
                 n = 0
                 for idx, sr in enumerate(seed_results):
-                    network = getattr(sr, "network", None)
-                    parameter_layer = getattr(sr, "parameter_layer", None)
+                    # The models live on the seed's TrainingResult, not
+                    # on the SeedResult itself — reading ``sr.network``
+                    # here used to skip every seed, so Regenerate on a
+                    # loaded ensemble silently rebuilt nothing.
+                    tr = getattr(sr, "training_result", None)
+                    network = getattr(tr, "network", None)
+                    parameter_layer = getattr(tr, "parameter_layer", None)
                     if network is None or parameter_layer is None:
                         logger.warning(
                             "Seed %d missing network or parameter_layer; skipping.", idx,

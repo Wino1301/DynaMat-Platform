@@ -9,10 +9,11 @@ per-test metrics table switches the right-pane plot to that test's
 Post-c7d5b04 the page reads in-memory ``per_test_arrays`` off the
 :class:`AssessmentResult` instead of re-parsing per-test CSVs from
 disk (the residual CSV write became opt-in via the assessor's
-``write_residuals`` flag in commit 3d40ed1).  Tests pin both the
-single-seed and ensemble-median-fallback paths into the assessment
-resolution, plus the array-keyed plot driver and the empty-state
-fallbacks.
+``write_residuals`` flag in commit 3d40ed1).  Tests pin the
+single-seed path and the ensemble path (cross-seed
+:class:`EnsembleAssessor` output via ``get_ensemble_assessment``),
+plus the array-keyed plot driver, the ensemble aggregate traces
+(median NN + consensus model), and the empty-state fallbacks.
 
 Heavy ``_setup_ui`` is deferred to ``initializePage``; per-method
 tests build the widgets they need (table, label, plot) directly on
@@ -23,15 +24,16 @@ Validates that:
   None.
 - ``_resolve_assessment`` single-seed path: returns
   ``state.assessment`` directly when set.
-- ``_resolve_assessment`` ensemble path: returns the median seed's
-  assessment via ``training_result.median_seed_index`` indexing into
-  ``training_result.seed_results``.
-- ``_resolve_assessment`` returns ``None`` when no assessment is
-  available on either path (no training result, training result
-  lacks ensemble attrs, or median seed has no assessment).
-- ``_resolve_assessment`` returns ``None`` on IndexError when
-  ``median_seed_index`` is out of range (defensive fallback for
-  malformed ensemble results).
+- ``_resolve_assessment`` ensemble path: routes through
+  ``state.get_ensemble_assessment()`` (cross-seed EnsembleAssessor
+  medians), returning ``None`` when no assessment is reachable.
+- ``_consensus_model_trace`` evaluates ``stress_np`` at the consensus
+  vector along the bundle's measured trajectory, NaN outside the
+  assessment window, and returns ``None`` (never raises) without a
+  consensus vector or required arrays.
+- ``_regenerate_arrays`` on an ensemble reads each seed's models from
+  ``sr.training_result`` — the ``sr.network`` read used to skip every
+  seed, silently rebuilding nothing for loaded ensembles.
 - ``_populate_table`` caches ``per_test`` on ``_per_test_cache``
   (in populate order, with each row's cache index stamped onto its
   Test ID cell so the selection handler can resolve it after a
@@ -1094,3 +1096,142 @@ class TestSnapshotGroup:
 
     def test_tstar_ref_last_resort(self, page):
         assert page._surface_tstar_ref() == pytest.approx(0.15)
+
+
+# ============================================================================
+# _consensus_model_trace — the ensemble's analytic trace on the overlay
+# ============================================================================
+
+class TestConsensusModelTrace:
+    """The overlay's consensus trace is stress_np at the card's vector.
+
+    No NN involved — matching ``assess_consensus`` and the OOD
+    surfaces' analytic columns, so every ensemble view describes the
+    same object the card reports.
+    """
+
+    _CONSENSUS = {"A": 300.0, "B": 100.0, "n": 0.5, "C": 0.01, "m": 1.0}
+
+    def _bundle(self, n=8):
+        strain = np.linspace(0.01, 0.2, n)
+        return {
+            "strain": strain,
+            "strain_rate": np.full(n, 1500.0),
+            "T_star": np.full(n, 0.03),
+            "in_window": np.array([0, 1, 1, 1, 1, 1, 1, 0][:n]),
+        }
+
+    def _ensemble_state(self, fresh_state):
+        fresh_state.training_result = SimpleNamespace(
+            consensus_params=dict(self._CONSENSUS),
+            seed_results=[],
+        )
+
+    def test_matches_stress_np_inside_the_window(self, page, fresh_state):
+        from dynamat.models.constitutive import JOHNSON_COOK
+
+        self._ensemble_state(fresh_state)
+        bundle = self._bundle()
+        trace = page._consensus_model_trace(bundle)
+        expected = JOHNSON_COOK.stress_np(
+            self._CONSENSUS, bundle["strain"], bundle["strain_rate"],
+            bundle["T_star"], fresh_state.model_context(),
+        )
+        mask = bundle["in_window"].astype(bool)
+        np.testing.assert_allclose(trace[mask], expected[mask], rtol=1e-6)
+
+    def test_nan_outside_the_window(self, page, fresh_state):
+        """Same domain-of-definition convention as the per-seed columns."""
+        self._ensemble_state(fresh_state)
+        bundle = self._bundle()
+        trace = page._consensus_model_trace(bundle)
+        outside = ~bundle["in_window"].astype(bool)
+        assert np.isnan(trace[outside]).all()
+        assert np.isfinite(trace[~outside]).all()
+
+    def test_no_consensus_vector_returns_none(self, page, fresh_state):
+        fresh_state.training_result = SimpleNamespace(seed_results=[])
+        assert page._consensus_model_trace(self._bundle()) is None
+
+    def test_missing_arrays_return_none_not_raise(self, page, fresh_state):
+        """An optional trace must never fail the overlay render."""
+        self._ensemble_state(fresh_state)
+        assert page._consensus_model_trace({"strain": np.arange(3.0)}) is None
+
+
+# ============================================================================
+# _regenerate_arrays — ensemble path reads the seed's TrainingResult
+# ============================================================================
+
+class TestRegenerateArraysEnsemble:
+    """Pins the ``sr.training_result.network`` read.
+
+    ``SeedResult`` carries its models on the nested ``TrainingResult``;
+    the old ``sr.network`` read returned ``None`` for every seed, so
+    Regenerate on a loaded ensemble reported success while rebuilding
+    nothing — exactly the state a loaded post-hoc merge lands in.
+    """
+
+    class _FakeAssessor:
+        calls: list = []
+
+        def __init__(self, network, parameter_layer, dataset, out_dir,
+                     device, elastic_modulus=None):
+            type(self).calls.append((network, parameter_layer))
+
+        def assess(self):
+            return {"per_test_arrays": {"T1": {"strain": [0.0]}}}
+
+    @pytest.fixture(autouse=True)
+    def _patch_assessor(self, monkeypatch):
+        self._FakeAssessor.calls = []
+        monkeypatch.setattr(
+            "dynamat.models.calibration.pinn.assessment.ModelAssessor",
+            self._FakeAssessor,
+        )
+
+    def _ensemble_state(self, fresh_state, n=3):
+        nets = [object() for _ in range(n)]
+        layers = [object() for _ in range(n)]
+        fresh_state.training_result = SimpleNamespace(
+            consensus_params={"A": 200.0},
+            seed_results=[
+                SimpleNamespace(
+                    training_result=SimpleNamespace(
+                        network=nets[i], parameter_layer=layers[i],
+                    ),
+                    assessment={"per_test": []},
+                )
+                for i in range(n)
+            ],
+        )
+        fresh_state.dataset = SimpleNamespace(elastic_modulus=None)
+        return nets, layers
+
+    def test_every_seed_is_assessed_from_its_training_result(
+        self, page, fresh_state,
+    ):
+        nets, layers = self._ensemble_state(fresh_state)
+        n = page._regenerate_arrays()
+        assert n == 3
+        assert [c[0] for c in self._FakeAssessor.calls] == nets
+        assert [c[1] for c in self._FakeAssessor.calls] == layers
+
+    def test_arrays_land_on_each_seed_assessment(self, page, fresh_state):
+        self._ensemble_state(fresh_state)
+        page._regenerate_arrays()
+        for sr in fresh_state.training_result.seed_results:
+            assert "per_test_arrays" in sr.assessment
+
+    def test_cross_seed_aggregate_is_invalidated(self, page, fresh_state):
+        self._ensemble_state(fresh_state)
+        fresh_state.ensemble_assessment = object()
+        page._regenerate_arrays()
+        assert fresh_state.ensemble_assessment is None
+
+    def test_seed_without_training_result_is_skipped(self, page, fresh_state):
+        self._ensemble_state(fresh_state, n=2)
+        fresh_state.training_result.seed_results.append(
+            SimpleNamespace(training_result=None, assessment=None),
+        )
+        assert page._regenerate_arrays() == 2
