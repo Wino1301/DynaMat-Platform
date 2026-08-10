@@ -215,6 +215,20 @@ def evaluate_surface_gate(
 
     dev = torch.device(device)
 
+    # Branch sweep FIRST: it reaches into the SeparableNetwork's
+    # branch sub-modules, so an undecomposable surrogate (test stubs,
+    # notebook mocks) fails fast here — before the mesh forward would
+    # query it, which keeps ModelAssessor's "the network is never
+    # evaluated outside the window" contract intact on such flows.
+    profiles = branch_profiles(
+        network, strains, rates,
+        np.linspace(0.0, max(float(ts_all.max()), 1e-6), _GATE_TSTARS),
+    )
+    f_eps_monotone = bool(profiles["eps"]["monotone"])
+    temp_values = profiles["temp"]["values"]
+    first = float(temp_values[0])
+    f_temp_ratio = float(temp_values[-1]) / first if first > 0.0 else float("inf")
+
     def _t(values: np.ndarray) -> torch.Tensor:
         return torch.tensor(values, dtype=torch.float32, device=dev)
 
@@ -243,15 +257,6 @@ def evaluate_surface_gate(
         spread["pct_change"] / 100.0
         if np.isfinite(spread["pct_change"]) else 0.0
     )
-
-    profiles = branch_profiles(
-        network, strains, rates,
-        np.linspace(0.0, max(float(ts_all.max()), 1e-6), _GATE_TSTARS),
-    )
-    f_eps_monotone = bool(profiles["eps"]["monotone"])
-    temp_values = profiles["temp"]["values"]
-    first = float(temp_values[0])
-    f_temp_ratio = float(temp_values[-1]) / first if first > 0.0 else float("inf")
 
     delta_levels = np.linspace(strains[0], strains[-1], _GATE_DELTA_STRAINS)
     swings = delta_swings(
