@@ -1,14 +1,16 @@
 """Unit tests for dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker.
 
-``TrainingWorker`` is a :class:`QThread` that wraps PINNTrainer
-(single seed) or EnsembleRunner (multi-seed). Tests invoke
-``run()`` synchronously and patch the heavy training backend so no
-real model trains.
+``TrainingWorker`` is a :class:`QThread` that wraps one calibration
+run — PINNTrainer cold/warm-start or the SimplifiedFit scipy path.
+Tests invoke ``run()`` synchronously and patch the heavy training
+backend so no real model trains.  The inline ensemble path retired on
+2026-08-10 (seed campaigns + the model-browser merge replaced it);
+its removal is pinned here.
 
 Validates that:
 - Construction wires every documented attribute (dataset,
-  training_config, output_dir as Path, ensemble_enabled,
-  ensemble_size, _om).
+  training_config, output_dir as Path) and exposes NO inline-ensemble
+  surface (``ensemble_enabled`` / ``_run_ensemble`` are gone).
 - ``stop_requested`` is initialised to a fresh
   ``threading.Event`` (not the global default + not shared
   across instances).
@@ -26,8 +28,6 @@ Validates that:
   ``stopped_early``).
 - ``stopped_early`` flag mirrors the ``stop_requested`` event
   state when it is set during the run.
-- Ensemble path constructs the runner with the documented
-  callbacks.
 """
 
 from __future__ import annotations
@@ -147,52 +147,9 @@ class _StubSurfaceGenerator:
         return None
 
 
-class _StubEnsembleConfig:
-    def __init__(self, n_seeds, training_config):
-        self.n_seeds = n_seeds
-        self.training_config = training_config
-
-
-class _StubEnsembleRunner:
-    """Captures construction args, returns a fixed ensemble result."""
-
-    instances: list["_StubEnsembleRunner"] = []
-
-    def __init__(self, dataset, config, output_dir, ontology_manager=None,
-                 device=None, stop_event=None, on_seed_start=None,
-                 calibration_config=None,
-                 parent_card_uri=None, parent_activity_uri=None,
-                 created_by=None):
-        self.dataset = dataset
-        self.config = config
-        self.output_dir = output_dir
-        self.ontology_manager = ontology_manager
-        self.device = device
-        self.stop_event = stop_event
-        self.on_seed_start = on_seed_start
-        self.calibration_config = calibration_config
-        self.parent_card_uri = parent_card_uri
-        self.parent_activity_uri = parent_activity_uri
-        self.created_by = created_by
-        _StubEnsembleRunner.instances.append(self)
-
-    def run(self):
-        # Trigger the seed_start callback once to verify wiring
-        if self.on_seed_start:
-            self.on_seed_start(1, self.config.n_seeds, Path("/tmp/seed1.csv"))
-        return SimpleNamespace(consensus_params={"A": 350.0})
-
-
 # ============================================================================
 # Fixtures
 # ============================================================================
-
-@pytest.fixture(autouse=True)
-def reset_ensemble_stub():
-    _StubEnsembleRunner.instances.clear()
-    yield
-    _StubEnsembleRunner.instances.clear()
-
 
 @pytest.fixture
 def patch_single_seed_stack(monkeypatch):
@@ -202,13 +159,6 @@ def patch_single_seed_stack(monkeypatch):
     monkeypatch.setattr(jcp, "ModelAssessor", _StubAssessor, raising=False)
     monkeypatch.setattr(jcp, "HessianUncertainty", _StubHessian, raising=False)
     monkeypatch.setattr(jcp, "SurfaceGenerator", _StubSurfaceGenerator, raising=False)
-
-
-@pytest.fixture
-def patch_ensemble_stack(monkeypatch):
-    import dynamat.models.calibration.pinn as jcp
-    monkeypatch.setattr(jcp, "EnsembleConfig", _StubEnsembleConfig, raising=False)
-    monkeypatch.setattr(jcp, "EnsembleRunner", _StubEnsembleRunner, raising=False)
 
 
 @pytest.fixture
@@ -235,9 +185,6 @@ def worker(qtbot, tmp_path, fake_dataset):
         dataset=fake_dataset,
         training_config=config,
         output_dir=tmp_path / "out",
-        ensemble_enabled=False,
-        ensemble_size=5,
-        ontology_manager="OM_SENTINEL",
     )
     yield w
     if w.isRunning():
@@ -255,9 +202,14 @@ class TestConstruction:
         assert worker.dataset is fake_dataset
         assert worker.output_dir == tmp_path / "out"
         assert isinstance(worker.output_dir, Path)
-        assert worker.ensemble_enabled is False
-        assert worker.ensemble_size == 5
-        assert worker._om == "OM_SENTINEL"
+
+    def test_inline_ensemble_surface_is_gone(self, worker):
+        """Retired 2026-08-10 — campaigns replaced the inline path.
+
+        Pins the removal: neither the dispatch attribute nor the
+        method may quietly return."""
+        assert not hasattr(worker, "ensemble_enabled")
+        assert not hasattr(worker, "_run_ensemble")
 
     def test_output_dir_coerced_to_path(self, qtbot, fake_dataset):
         w = TrainingWorker(
@@ -497,83 +449,6 @@ class TestRunFailure:
             trace = blocker.args[0]
             assert "RuntimeError" in trace
             assert "boom" in trace
-        finally:
-            if w.isRunning():
-                w.quit()
-                w.wait()
-
-
-# ============================================================================
-# Ensemble path
-# ============================================================================
-
-@torch_required
-class TestRunEnsemble:
-
-    def test_ensemble_runner_constructed_with_kwargs(
-        self, qtbot, tmp_path, fake_dataset, patch_ensemble_stack,
-    ):
-        w = TrainingWorker(
-            dataset=fake_dataset,
-            training_config=SimpleNamespace(),
-            output_dir=tmp_path,
-            ensemble_enabled=True,
-            ensemble_size=3,
-            ontology_manager="OM_SENTINEL",
-        )
-        try:
-            with qtbot.waitSignal(w.finished_ok, timeout=2000):
-                w.run()
-            assert len(_StubEnsembleRunner.instances) == 1
-            runner = _StubEnsembleRunner.instances[0]
-            assert runner.config.n_seeds == 3
-            assert runner.ontology_manager == "OM_SENTINEL"
-            assert runner.stop_event is w.stop_requested
-            assert runner.on_seed_start is not None
-        finally:
-            if w.isRunning():
-                w.quit()
-                w.wait()
-
-    def test_ensemble_emits_seed_started(
-        self, qtbot, tmp_path, fake_dataset, patch_ensemble_stack,
-    ):
-        w = TrainingWorker(
-            dataset=fake_dataset,
-            training_config=SimpleNamespace(),
-            output_dir=tmp_path,
-            ensemble_enabled=True,
-            ensemble_size=3,
-        )
-        try:
-            received: list[tuple] = []
-            w.seed_started.connect(lambda i, n: received.append((i, n)))
-            w.run()
-            # The stub triggers the callback once for seed 1
-            assert received == [(1, 3)]
-        finally:
-            if w.isRunning():
-                w.quit()
-                w.wait()
-
-    def test_ensemble_finished_ok_assessment_and_uncertainty_none(
-        self, qtbot, tmp_path, fake_dataset, patch_ensemble_stack,
-    ):
-        # Ensemble runner aggregates internally — worker forwards None
-        # for assessment + uncertainty.
-        w = TrainingWorker(
-            dataset=fake_dataset,
-            training_config=SimpleNamespace(),
-            output_dir=tmp_path,
-            ensemble_enabled=True,
-            ensemble_size=2,
-        )
-        try:
-            with qtbot.waitSignal(w.finished_ok, timeout=2000) as blocker:
-                w.run()
-            result = blocker.args[0]
-            assert result["assessment"] is None
-            assert result["uncertainty"] is None
         finally:
             if w.isRunning():
                 w.quit()

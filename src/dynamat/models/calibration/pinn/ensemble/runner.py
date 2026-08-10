@@ -641,6 +641,20 @@ class EnsembleResult:
 class EnsembleRunner:
     """Orchestrates N-seed ensemble training and aggregation.
 
+    .. deprecated:: 2026-08-10
+        The **training** entry (:meth:`run`) has no production caller:
+        the GUI's inline ensemble path was replaced by the seed
+        campaign (``workers.campaign_worker``, N exported single-seed
+        runs) plus the model-browser merge (``state.ensemble_merge``).
+        What remains load-bearing are the aggregation + writer halves
+        — :meth:`_aggregate` / :meth:`_write_ensemble_outputs` — which
+        the merge and the snapshot retrofit
+        (``calibration_writer.rewrite_ensemble_artefacts``) drive
+        directly, and the result/aggregation contracts the run-folder
+        loader reconstructs legacy inline ensembles against.  Removing
+        the train loop itself is parked for the publication-audit
+        dead-code pass; do not add new callers.
+
     Parameters
     ----------
     dataset : CalibrationDataset

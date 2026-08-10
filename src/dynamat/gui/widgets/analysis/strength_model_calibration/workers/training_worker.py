@@ -1,13 +1,22 @@
-"""Background worker for PINN training (single-seed or ensemble).
+"""Background worker for a single PINN / SimplifiedFit calibration.
 
 Role
 ----
-Wraps :class:`PINNTrainer` (single-seed) or :class:`EnsembleRunner`
-(multi-seed) in a :class:`QThread` so the GUI stays responsive while
-training runs.  The worker exposes a ``stop_requested``
+Wraps one calibration run in a :class:`QThread` so the GUI stays
+responsive while training runs — cold-start and warm-start (Continue)
+PINN runs plus the SimplifiedFit scipy path.  The single-seed
+pipeline itself is the module-level :func:`run_single_calibration`
+(train + assess + uncertainty + surfaces), shared with the seed
+campaign's :class:`~.campaign_worker.CampaignWorker`, which loops it
+per member.  The worker exposes a ``stop_requested``
 :class:`threading.Event` the GUI sets to cooperatively cancel between
 epochs, and an ``active_csv_path`` the page polls for live progress
 updates.
+
+The inline multi-seed path (EnsembleRunner dispatched from this
+worker) was retired 2026-08-10: ensembles are now built from exported
+campaign runs via the model browser's merge, so nothing trains N
+seeds inside one run any more.
 
 Ontology Terms
 --------------
@@ -26,6 +35,7 @@ Related Modules
 Public API
 ----------
 - :class:`TrainingWorker`
+- :func:`run_single_calibration`
 """
 
 from __future__ import annotations
@@ -409,10 +419,16 @@ def run_single_calibration(
 
 
 class TrainingWorker(QThread):
-    """Run PINN training in a background thread.
+    """Run one PINN (or SimplifiedFit) calibration in a background thread.
 
-    Wraps PINNTrainer (single seed) or EnsembleRunner (multi-seed).
-    The GUI polls epoch_metrics.csv for live progress updates.
+    Wraps :func:`run_single_calibration` (cold or warm-start) or the
+    SimplifiedFit scipy path.  The GUI polls ``epoch_metrics.csv`` for
+    live progress updates.  Multi-seed work moved to
+    :class:`~.campaign_worker.CampaignWorker` on 2026-08-10 — the
+    inline EnsembleRunner dispatch (and the ensemble-only constructor
+    surface that fed it: toggle, size, ontology manager, calibration
+    config, parent URIs, user URI) is retired; ensembles are built
+    from exported campaign runs via the model browser's merge.
 
     Signals:
         seed_started: (seed_index, total_seeds) — emitted before each seed.
@@ -429,51 +445,19 @@ class TrainingWorker(QThread):
         dataset,
         training_config,
         output_dir: Path,
-        ensemble_enabled: bool = False,
-        ensemble_size: int = 5,
-        ontology_manager=None,
         parent=None,
-        calibration_config: dict[str, Any] | None = None,
         parent_checkpoint_path: "Path | None" = None,
-        parent_card_uri: str | None = None,
-        parent_activity_uri: str | None = None,
-        created_by: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.dataset = dataset
         self.training_config = training_config
         self.output_dir = Path(output_dir)
-        self.ensemble_enabled = ensemble_enabled
-        self.ensemble_size = ensemble_size
-        self._om = ontology_manager
-        # CalibrationConfig form-data dict (state.calibration_config_form_data).
-        # Single-seed runs read it from state at finalize via
-        # calibration_writer.py; ensemble runs need it during training
-        # because per-seed TTL is emitted inside EnsembleRunner.
-        self._calibration_config = calibration_config or {}
         # Parent run's final checkpoint — when set, dispatches to
         # _run_continued (warm-start) instead of _run_single.  Continue
-        # Training is single-seed only; ensemble continue is a future
-        # enhancement (would require per-seed checkpoint paths and an
-        # ensemble-shaped from_checkpoint factory).
+        # Training is single-seed only.
         self._parent_checkpoint_path = (
             Path(parent_checkpoint_path) if parent_checkpoint_path else None
         )
-        # Fork / Continue parent URIs — gated by workflow_mode at the
-        # call site (training_config_page) so ensemble runs emit the
-        # correct prov:wasDerivedFrom / prov:wasInformedBy triples in
-        # their activity + card TTLs.  Single-seed runs let
-        # calibration_writer handle this directly off state at
-        # finalize; ensemble runs need it during training because
-        # the runner writes the ensemble TTL inline.
-        self._parent_card_uri = parent_card_uri
-        self._parent_activity_uri = parent_activity_uri
-        # User URI for ``dyn:hasCreatedBy`` / ``dyn:hasModifiedBy`` on
-        # ensemble TTLs.  Single-seed runs let the wizard's
-        # calibration_writer stamp these at finalize via the Export
-        # page; ensemble needs it here because the runner writes the
-        # ensemble TTL inline.
-        self._created_by = created_by
 
         # Stop mechanism — set from GUI via stop_requested.set()
         self.stop_requested = threading.Event()
@@ -484,7 +468,7 @@ class TrainingWorker(QThread):
     def run(self) -> None:
         try:
             # SimplifiedFit (scipy NLLS) is dispatched on the config type —
-            # it is CPU / torch-free and has no ensemble or warm-start path,
+            # it is CPU / torch-free and has no warm-start path,
             # so it short-circuits before the torch import + device probe.
             from dynamat.models.calibration.fit.core.fit import JCFitConfig
             if isinstance(self.training_config, JCFitConfig):
@@ -496,8 +480,6 @@ class TrainingWorker(QThread):
 
             if self._parent_checkpoint_path is not None:
                 result = self._run_continued(device)
-            elif self.ensemble_enabled:
-                result = self._run_ensemble(device)
             else:
                 result = self._run_single(device)
 
@@ -742,48 +724,3 @@ class TrainingWorker(QThread):
             "stopped_early": False,
         }
 
-    def _run_ensemble(self, device: str) -> dict[str, Any]:
-        """Run ensemble training (N seeds)."""
-        from dynamat.models.calibration.pinn import EnsembleConfig, EnsembleRunner
-
-        # ``snapshot_stage`` is left at its default (``best_clean``):
-        # every seed's card, assessment, surfaces and therefore the
-        # consensus are derived from the phase-3 clean latch rather
-        # than the final epoch, with a per-seed fallback to ``final``
-        # where the latch never fired.  The Export page's snapshot
-        # selector is the post-hoc override — rebuilding there
-        # re-derives the whole family at another stage.
-        ensemble_config = EnsembleConfig(
-            n_seeds=self.ensemble_size,
-            training_config=self.training_config,
-        )
-
-        # Per-seed progress callback: emit the GUI signal + track the
-        # active CSV path for live polling.  Replaces a previous
-        # monkey-patch on `runner._run_single_seed` (Decision 9 of the
-        # PINN doc pass — the runner now exposes both `stop_event`
-        # and `on_seed_start` as explicit constructor arguments).
-        def _on_seed_start(seed_idx, total, csv_path):
-            self.seed_started.emit(seed_idx, total)
-            self.active_csv_path = csv_path
-
-        runner = EnsembleRunner(
-            self.dataset, ensemble_config, self.output_dir,
-            ontology_manager=self._om, device=device,
-            stop_event=self.stop_requested,
-            on_seed_start=_on_seed_start,
-            calibration_config=self._calibration_config,
-            parent_card_uri=self._parent_card_uri,
-            parent_activity_uri=self._parent_activity_uri,
-            created_by=self._created_by,
-        )
-
-        ensemble_result = runner.run()
-
-        return {
-            "training_result": ensemble_result,
-            "assessment": None,  # ensemble aggregates internally
-            "uncertainty": None,
-            "output_dir": self.output_dir,
-            "stopped_early": self.stop_requested.is_set(),
-        }

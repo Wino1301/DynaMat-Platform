@@ -438,57 +438,21 @@ class TrainingConfigPage(BaseWizardPage):
         output_dir = Path(tempfile.mkdtemp(prefix="jcpinn_"))
         self.state.output_dir = output_dir
 
-        # Start worker
+        # Start worker.  The single-run worker's surface shrank when
+        # the inline ensemble path retired (2026-08-10): provenance
+        # (parent URIs, user URI) and the CalibrationConfig dict are
+        # read off state by calibration_writer at finalize, so only
+        # the training inputs travel here.
         self._worker = TrainingWorker(
             dataset=self.state.dataset,
             training_config=training_config,
             output_dir=output_dir,
-            ensemble_enabled=self.state.ensemble_enabled,
-            ensemble_size=self.state.ensemble_size,
-            ontology_manager=self.ontology_manager,
             parent=self,
-            # Ensemble runs need this during training (per-seed TTL is
-            # written inside EnsembleRunner, before finalize).  Single-seed
-            # runs ignore it — the wizard's calibration_writer reads
-            # state.calibration_config_form_data directly at finalize.
-            # Pass the fully-merged CalibrationConfig dict (form data
-            # + DQV measurement + assessment criteria) so the
-            # ensemble runner's per-seed and ensemble-level activity
-            # TTLs both carry the criteria the user set on Page 1.
-            calibration_config=self.state.build_calibration_config_dict(),
             # Continue Training: launcher's Continue action populates
             # state.parent_checkpoint_path; worker dispatches to
             # _run_continued (warm-start) when set.  None for New /
             # Fork runs (cold-start).
             parent_checkpoint_path=self.state.parent_checkpoint_path,
-            # Fork / Continue parent URIs — same gating as the
-            # single-seed calibration_writer (Fork: parent_card_uri
-            # only; Continue: both; New: neither).  Only ensemble
-            # runs need these threaded through the worker because
-            # the ensemble TTL is written during training inside the
-            # runner; single-seed Fork/Continue land prov triples via
-            # calibration_writer at finalize.
-            parent_card_uri=(
-                self.state.parent_card_uri
-                if self.state.workflow_mode in ("fork", "continue")
-                else None
-            ),
-            parent_activity_uri=(
-                self.state.parent_activity_uri
-                if self.state.workflow_mode == "continue"
-                else None
-            ),
-            # Current user URI is stamped onto the ensemble activity +
-            # card as ``dyn:hasCreatedBy`` / ``dyn:hasModifiedBy``
-            # (single-seed runs land these via the Export page +
-            # calibration_writer; ensemble needs it during training
-            # because the runner writes the ensemble TTL inline).
-            created_by=(
-                self.wizard().get_current_user()
-                if self.wizard() is not None
-                and hasattr(self.wizard(), "get_current_user")
-                else None
-            ),
         )
         self._worker.seed_started.connect(self._on_seed_started)
         self._worker.finished_ok.connect(self._on_training_finished)
