@@ -215,6 +215,8 @@ _PER_SEED_DQV_METRIC_MAP: tuple[tuple[str, str], ...] = (
     ("surface_f_eps_monotone",          "dyn:SurfaceFEpsMonotoneMetric"),
     ("surface_f_temp_ratio",            "dyn:SurfaceFTempDirectionMetric"),
     ("surface_delta_swing_mpa",         "dyn:SurfaceDeltaSwingMetric"),
+    ("surface_delta_dominance",         "dyn:SurfaceDeltaDominanceMetric"),
+    ("surface_delta_nonlinearity",      "dyn:SurfaceDeltaNonlinearityMetric"),
     ("surface_gate_passed",             "dyn:SurfaceGateMetric"),
 )
 

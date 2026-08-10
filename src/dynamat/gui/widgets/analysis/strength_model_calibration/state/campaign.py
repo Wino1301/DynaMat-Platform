@@ -77,6 +77,8 @@ _SUMMARY_KEYS: tuple[str, ...] = (
     "surface_rate_spread_frac",
     "surface_f_temp_ratio",
     "surface_delta_swing_mpa",
+    "surface_delta_dominance",
+    "surface_delta_nonlinearity",
     "RMSE_median",
     "CCC_median",
 )

@@ -135,6 +135,8 @@ _BROWSE_METRIC_MAP: dict[str, str] = {
     "SurfaceFEpsMonotoneMetric":   "surface_f_eps_monotone",
     "SurfaceFTempDirectionMetric": "surface_f_temp_ratio",
     "SurfaceDeltaSwingMetric":     "surface_delta_swing_mpa",
+    "SurfaceDeltaDominanceMetric": "surface_delta_dominance",
+    "SurfaceDeltaNonlinearityMetric": "surface_delta_nonlinearity",
     "SurfaceGateMetric":           "surface_gate",
 }
 

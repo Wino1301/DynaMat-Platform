@@ -250,6 +250,8 @@ class ExportPage(BaseWizardPage):
         ("Spread",           "surface_rate_spread_frac"),
         ("f_temp ratio",     "surface_f_temp_ratio"),
         ("Delta swing (MPa)", "surface_delta_swing_mpa"),
+        ("Delta dominance",  "surface_delta_dominance"),
+        ("Delta nonlin",     "surface_delta_nonlinearity"),
         ("RMSE",             "RMSE_median"),
         ("CCC",              "CCC_median"),
         ("Detail",           "detail"),

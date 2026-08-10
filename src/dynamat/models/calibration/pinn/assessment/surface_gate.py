@@ -20,8 +20,21 @@ computed at assessment time on the checkpoint being exported:
 - **thermal branch softens** — ``f_temp`` endpoint ratio at most 1,
   rejecting the T*-leakage failure mode where the temperature branch
   carries the strain hardening;
+- **δ stays a correction** — ``max|δ| / median(backbone)`` at most 1.
+  The separable architecture is *premised* on the coupling term being
+  a small non-separable residual; once δ out-carries the backbone,
+  the branch ratios describe a term that no longer produces the
+  stress.  Added 2026-08-11: SS316 run 005 passed every other
+  criterion with a backbone carrying ~20% of σ and ``f_eps``
+  collapsed to a fifth of its siblings' range;
+- **δ stays smooth** — worst deviation from a straight line, over
+  both the ``ln(ε̇)`` and the strain axis, as a fraction of median
+  stress, at most 0.03.  JC's rate term is linear in ``ln(ε̇)``, so
+  curvature against either sweep is structure the constitutive form
+  cannot carry;
 - **coupling swing** (report-only) — the δ table's worst ``max - min``
-  across rates, where run 013's inversions hid.
+  across rates, where run 013's inversions hid.  Magnitude only; the
+  two gates above judge δ's *role* and *shape*.
 
 The boolean conjunction of the gated criteria is ``gate_passed`` —
 the ensemble-merge acceptance flag: a member failing it is a failed
@@ -42,7 +55,7 @@ latch runs uncapped.
 
 Ontology Terms
 --------------
-The result maps onto the seven ``dqv:Metric`` individuals of
+The result maps onto the nine ``dqv:Metric`` individuals of
 ``dyn:SurfacePhysicalityDimension`` (``jc_calibration_individuals.ttl``):
 
 - ``dyn:SurfaceRateInversionMetric`` — ``rate_inversions``
@@ -51,6 +64,8 @@ The result maps onto the seven ``dqv:Metric`` individuals of
 - ``dyn:SurfaceFEpsMonotoneMetric`` — ``f_eps_monotone``
 - ``dyn:SurfaceFTempDirectionMetric`` — ``f_temp_ratio``
 - ``dyn:SurfaceDeltaSwingMetric`` — ``delta_swing_mpa``
+- ``dyn:SurfaceDeltaDominanceMetric`` — ``delta_dominance``
+- ``dyn:SurfaceDeltaNonlinearityMetric`` — ``delta_nonlinearity``
 - ``dyn:SurfaceGateMetric`` — ``gate_passed``
 
 The URI mapping itself is owned by the DQV assembly sites
@@ -75,6 +90,21 @@ Public API
 ----------
 - :func:`evaluate_surface_gate`
 - :class:`SurfaceGateResult`
+
+Notes
+-----
+Thresholds were calibrated on the SS316 clean-restart runs 001-008
+(2026-08-11) and are module constants so a future material can retune
+them in one place.  The two δ gates were added after that measurement
+pass showed the existing four criteria admitting run 005, whose
+coupling term carried ~80% of the stress.
+
+One acknowledged gap: run 007 is rejected by the operator on visual
+inspection of its δ surface, yet measures cleaner than the accepted
+run 006 on every criterion here (dominance 0.037, nonlinearity
+0.014).  Whatever distinguishes it is not δ's role, its curvature, or
+its magnitude — do not tune these thresholds down to catch it, since
+doing so would reject 006 and 002 as well.
 """
 
 from __future__ import annotations
@@ -94,6 +124,7 @@ from .run_battery import (
     band_monotonicity,
     branch_profiles,
     delta_swings,
+    evaluate_components,
     rate_spread,
 )
 
@@ -130,6 +161,30 @@ _GATE_DELTA_STRAINS = 6
 #: float noise.
 _F_TEMP_RATIO_TOL = 1e-3
 
+#: Ceiling on ``max|delta| / median(backbone)``.  The separable
+#: architecture is premised on the coupling term being a *correction*;
+#: at a ratio above 1 it out-carries the backbone it was meant to
+#: correct, and every branch ratio the run reports then describes a
+#: term that no longer produces the stress.  The line is principled
+#: rather than tuned — "delta must not exceed the backbone" — and on
+#: the SS316 001-006 calibration set it clears the legitimate passers
+#: with margin (worst 0.553 on run 002) while rejecting run 005 at
+#: 4.84, whose backbone carried ~20% of sigma.
+_DELTA_DOMINANCE_MAX = 1.0
+
+#: Ceiling on delta's deviation from a straight line, taken over BOTH
+#: the ``ln(edot)`` and the strain sweep.  Johnson-Cook's rate term is
+#: linear in ``ln(edot)``, so curvature in delta against either axis
+#: is structure the constitutive form cannot represent.  Normalised by
+#: stress so one threshold serves every material (a 25 MPa wiggle is
+#: 8% of an A356 flow stress and 2.5% of SS316's).  Calibrated on
+#: SS316 001-008: accepted runs reach 0.021 (run 006), rejected ones
+#: start at 0.044 (003) / 0.051 (004) / 0.068 (008), so the ceiling
+#: sits with ~1.45x margin on each side.  Known miss: run 007 reads
+#: 0.014 -- more linear than run 006 by every deviation measure --
+#: so whatever makes it unacceptable is NOT delta curvature.
+_DELTA_NONLINEARITY_MAX = 0.03
+
 
 class SurfaceGateResult(TypedDict):
     """Quantified gate criteria plus the boolean verdict.
@@ -145,7 +200,72 @@ class SurfaceGateResult(TypedDict):
     f_eps_monotone: float
     f_temp_ratio: float
     delta_swing_mpa: float
+    delta_dominance: float
+    delta_nonlinearity: float
     gate_passed: float
+
+
+def _delta_shape(
+    delta: np.ndarray,
+    backbone: np.ndarray,
+    sigma: np.ndarray,
+    log_rates: np.ndarray,
+    strains: np.ndarray,
+) -> tuple[float, float]:
+    """Coupling-term role + smoothness over an (n_strain, n_rate) mesh.
+
+    Parameters
+    ----------
+    delta, backbone, sigma : np.ndarray
+        Component fields on the mesh, shape ``(n_strain, n_rate)``.
+    log_rates : np.ndarray
+        ``ln`` of the rate axis, shape ``(n_rate,)``.
+
+    strains : np.ndarray
+        The strain axis, shape ``(n_strain,)``.
+
+    Returns
+    -------
+    (float, float)
+        ``(dominance, nonlinearity)`` — ``max|delta| /
+        median(backbone)``, and the worst straight-line deviation
+        over **both** sweep axes (delta vs ``ln(edot)`` along each
+        strain row, and delta vs strain along each rate column) as a
+        fraction of median stress.  Both axes are measured because
+        delta is a function of both and curvature in either is
+        structure the separable form cannot carry; on the SS316
+        001-008 set the strain axis is the more discriminating of the
+        two (run 008 reads 0.030 against rate but 0.068 against
+        strain, which is the difference between a coin-flip verdict
+        and a clear one).  A pure-separable network (delta
+        identically zero) returns ``(0.0, 0.0)``: no coupling means
+        the backbone carries everything, which is what the guards
+        want.  A non-positive median backbone or stress yields
+        ``inf`` for the affected ratio so the gate refuses rather
+        than divides by ~0.
+    """
+    backbone_med = float(np.median(backbone))
+    dominance = (
+        float(np.max(np.abs(delta))) / backbone_med
+        if backbone_med > 0.0 else float("inf")
+    )
+
+    sigma_med = float(np.median(sigma))
+    if sigma_med <= 0.0:
+        return dominance, float("inf")
+
+    def _worst_residual(axis_values: np.ndarray, values: np.ndarray) -> float:
+        """Largest |residual| of a per-column straight-line fit."""
+        design = np.vstack([axis_values, np.ones_like(axis_values)]).T
+        coeffs, *_ = np.linalg.lstsq(design, values, rcond=None)
+        return float(np.max(np.abs(values - design @ coeffs)))
+
+    # Rate axis: one line per strain row (delta.T puts rates down the
+    # rows so every strain is a column of the least-squares solve).
+    worst = _worst_residual(log_rates, delta.T)
+    # Strain axis: one line per rate column.
+    worst = max(worst, _worst_residual(strains, delta))
+    return dominance, worst / sigma_med
 
 
 def _pooled_window(dataset: "CalibrationDataset"):
@@ -266,11 +386,32 @@ def evaluate_surface_gate(
         ),
     )
 
+    # Coupling-term role + smoothness over the full gate mesh.  Kept
+    # separate from ``delta_swings`` above so the long-standing
+    # swing metric keeps its 6-strain definition and does not drift
+    # on rebuilt runs; the extra cost is one component evaluation.
+    delta_grid = np.empty((_GATE_STRAINS, _GATE_RATES), dtype=np.float64)
+    backbone_grid = np.empty_like(delta_grid)
+    sigma_grid = np.empty_like(delta_grid)
+    for i, (strain, tstar) in enumerate(zip(strains, tstars)):
+        fields = evaluate_components(
+            network,
+            np.full(_GATE_RATES, strain), rates, np.full(_GATE_RATES, tstar),
+        )
+        delta_grid[i] = fields["delta"]
+        backbone_grid[i] = fields["backbone"]
+        sigma_grid[i] = fields["sigma"]
+    dominance, nonlinearity = _delta_shape(
+        delta_grid, backbone_grid, sigma_grid, np.log(rates), strains,
+    )
+
     passed = (
         inversions == 0
         and spread_frac >= _CLEAN_MIN_SPREAD
         and f_eps_monotone
         and f_temp_ratio <= 1.0 + _F_TEMP_RATIO_TOL
+        and dominance <= _DELTA_DOMINANCE_MAX
+        and nonlinearity <= _DELTA_NONLINEARITY_MAX
     )
     return {
         "rate_inversions": float(inversions),
@@ -279,5 +420,7 @@ def evaluate_surface_gate(
         "f_eps_monotone": 1.0 if f_eps_monotone else 0.0,
         "f_temp_ratio": float(f_temp_ratio),
         "delta_swing_mpa": float(swings["max_swing_mpa"]),
+        "delta_dominance": float(dominance),
+        "delta_nonlinearity": float(nonlinearity),
         "gate_passed": 1.0 if passed else 0.0,
     }

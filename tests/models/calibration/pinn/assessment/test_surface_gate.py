@@ -8,15 +8,22 @@ that criterion and no other.  Networks are real
 :mod:`test_run_battery` idiom) so every surface is an exact analytic
 function and each verdict has one unambiguous cause.
 
+The two coupling guards (2026-08-11) matter most here: δ
+out-carrying the separable backbone, and δ curving against
+``ln(ε̇)``, both leave the surface monotone with a live rate
+spread — so they are invisible to every earlier criterion, and
+their tests deliberately assert that the *other* criteria still
+pass while the gate refuses.
+
 Also pins the DQV threading contract:
 
-- :meth:`ModelAssessor.assess` folds the seven ``surface_`` keys into
+- :meth:`ModelAssessor.assess` folds the ``surface_`` keys into
   the summary on a decomposable network and *omits* them (without
   raising) on a surrogate the gate cannot decompose.
 - The writer-side maps (``_derive_dqv_metrics`` /
   ``_PER_SEED_DQV_METRIC_MAP``) and the read-side maps
   (``_BROWSE_METRIC_MAP``, the loader's ``_read_dqv_metrics``) agree
-  on the seven ``dyn:Surface*Metric`` URIs, so a value written by one
+  on every ``dyn:Surface*Metric`` URI, so a value written by one
   end is always readable by the other.
 """
 
@@ -40,10 +47,11 @@ EPS_RANGE = (0.0, 0.5)
 RATE_RANGE = (100.0, 4000.0)
 TSTAR_RANGE = (0.0, 1.0)
 
-#: The seven keys every gate result carries.
+#: The nine keys every gate result carries.
 _GATE_KEYS = (
     "rate_inversions", "max_inversion_depth_mpa", "rate_spread_frac",
-    "f_eps_monotone", "f_temp_ratio", "delta_swing_mpa", "gate_passed",
+    "f_eps_monotone", "f_temp_ratio", "delta_swing_mpa",
+    "delta_dominance", "delta_nonlinearity", "gate_passed",
 )
 
 
@@ -60,7 +68,12 @@ class _Affine(nn.Module):
 
 
 class _RateCoupling(nn.Module):
-    """``(eps, rate, T*) -> intercept + slope * rate_norm`` coupling stub."""
+    """``(eps, rate, T*) -> intercept + slope * rate_norm`` coupling stub.
+
+    Linear in the *normalised log* rate, which is exactly the shape
+    the nonlinearity guard treats as clean — so this stub drives
+    dominance without contaminating the nonlinearity reading.
+    """
 
     def __init__(self, intercept: float, slope: float):
         super().__init__()
@@ -69,6 +82,22 @@ class _RateCoupling(nn.Module):
 
     def forward(self, x):
         return self.intercept + self.slope * x[..., 1:2]
+
+
+class _CurvedCoupling(nn.Module):
+    """``-> amp * rate_norm**2`` — monotone in rate but *not* linear.
+
+    Isolates the nonlinearity guard: the quadratic still rises with
+    rate (no inversions, live spread) while deviating from any
+    straight line in ``ln(edot)`` by ``amp/8`` at the mid point.
+    """
+
+    def __init__(self, amp: float):
+        super().__init__()
+        self.amp = float(amp)
+
+    def forward(self, x):
+        return self.amp * x[..., 1:2] ** 2
 
 
 def _network(
@@ -176,11 +205,60 @@ class TestFailureModes:
         assert result["gate_passed"] == 0.0
 
     def test_delta_swing_reported_but_never_gated(self):
-        """The coupling criterion is report-only by design."""
+        """Swing is magnitude-only: a modest coupling still passes.
+
+        The gated coupling criteria are its *role* (dominance) and its
+        *shape* (nonlinearity), not how far it travels.
+        """
         result = evaluate_surface_gate(
             _network(coupling=_RateCoupling(0.0, 2.0)), _dataset(),
         )
         assert result["delta_swing_mpa"] > 0.0
+        assert result["gate_passed"] == 1.0
+
+    def test_delta_that_out_carries_the_backbone_fails(self):
+        """Guard A — delta must stay a correction (SS316 run 005).
+
+        A coupling far larger than the separable backbone still rises
+        with rate, so the surface is monotone with a live spread and
+        every pre-2026-08-11 criterion passes; only dominance
+        objects.
+        """
+        result = evaluate_surface_gate(
+            _network(coupling=_RateCoupling(500.0, 500.0)), _dataset(),
+        )
+        assert result["delta_dominance"] > 1.0
+        assert result["rate_inversions"] == 0.0
+        assert result["rate_spread_frac"] >= 0.02
+        assert result["gate_passed"] == 0.0
+
+    def test_curved_delta_fails_while_staying_monotone(self):
+        """Guard B — delta must be smooth in ln(rate).
+
+        The quadratic coupling never inverts the surface, so this is
+        the failure mode the monotonicity criterion cannot see.
+        """
+        # Amplitude under the backbone median keeps dominance inside
+        # its gate, so this test fails on ONE axis.  The dataset spans
+        # the full normalisation range (a curve only looks curved over
+        # a wide enough span: the quadratic's departure from its
+        # best-fit line goes as ``amp * span**2 / 8``, and the default
+        # 1000-4000 /s stub covers too little of the log-rate axis to
+        # register).
+        result = evaluate_surface_gate(
+            _network(coupling=_CurvedCoupling(2.0)),
+            _dataset(_test_stub(100.0), _test_stub(4000.0)),
+        )
+        assert result["delta_nonlinearity"] > 0.03
+        assert result["rate_inversions"] == 0.0
+        assert result["delta_dominance"] <= 1.0
+        assert result["gate_passed"] == 0.0
+
+    def test_pure_separable_network_scores_zero_on_both_guards(self):
+        """No coupling means the backbone carries everything."""
+        result = evaluate_surface_gate(_network(), _dataset())
+        assert result["delta_dominance"] == 0.0
+        assert result["delta_nonlinearity"] == 0.0
         assert result["gate_passed"] == 1.0
 
     def test_no_windowed_data_raises(self):
@@ -264,13 +342,15 @@ _SURFACE_URIS = (
     "dyn:SurfaceFEpsMonotoneMetric",
     "dyn:SurfaceFTempDirectionMetric",
     "dyn:SurfaceDeltaSwingMetric",
+    "dyn:SurfaceDeltaDominanceMetric",
+    "dyn:SurfaceDeltaNonlinearityMetric",
     "dyn:SurfaceGateMetric",
 )
 
 
 class TestDqvThreading:
 
-    def test_wizard_writer_emits_the_seven(self):
+    def test_wizard_writer_emits_every_surface_metric(self):
         from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_writer import (
             _derive_dqv_metrics,
         )
@@ -281,6 +361,8 @@ class TestDqvThreading:
             "surface_f_eps_monotone": 1.0,
             "surface_f_temp_ratio": 0.98,
             "surface_delta_swing_mpa": 3.2,
+            "surface_delta_dominance": 0.14,
+            "surface_delta_nonlinearity": 0.001,
             "surface_gate_passed": 1.0,
         }
         uris = {m["metric_uri"] for m in _derive_dqv_metrics(summary)}
