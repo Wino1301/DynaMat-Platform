@@ -21,9 +21,15 @@ switch blocked the GUI for a few seconds.
 Ontology Terms
 --------------
 None directly read or written.  Inputs come from
-:class:`CalibrationDataset.tests` + the trained network on
-``state.training_result``; ensemble runs fall back to the median
-seed's network, same heuristic as Pages 5 / 6 / 7 / 8 / 9 / 10.
+:class:`CalibrationDataset.tests` + the trained network(s) on
+``state.training_result``.  On an ensemble's Ensemble row the solve
+runs **once per aggregated member** and the rendered trace is the
+pointwise median across the member predictions (with a p25–p75 band)
+— the strain trajectory is prescribed by the test's measured rate
+profile, so it is identical across members and the per-point
+statistics are well defined (same construction as
+:class:`EnsemblePredictor` Mode 2).  Per-seed rows solve that seed's
+network alone.
 
 Related Modules
 ---------------
@@ -73,6 +79,42 @@ _PER_TEST_N_EVAL: int = 500
 logger = logging.getLogger(__name__)
 
 
+class _EnsembleForwardPrediction:
+    """Pointwise aggregate of N member forward predictions.
+
+    Duck-types the fields the render + status paths read off a single
+    ``constitutive_predict`` result (``strain`` / ``stress`` /
+    ``T_star`` / ``solve_status``), plus the p25/p75 envelopes the
+    ensemble render draws as a band.  The strain grid is taken from
+    the first member: the trajectory is prescribed by the test's
+    measured rate profile, so every member integrates the same
+    strain(t) and the per-point statistics are well defined — the
+    same construction :class:`EnsemblePredictor` Mode 2 relies on.
+    """
+
+    def __init__(self, preds: list) -> None:
+        stress = np.stack([np.asarray(p.stress, dtype=float) for p in preds])
+        tstar = np.stack([np.asarray(p.T_star, dtype=float) for p in preds])
+        self.strain = np.asarray(preds[0].strain, dtype=float)
+        self.stress = np.median(stress, axis=0)
+        self.stress_p25 = np.percentile(stress, 25, axis=0)
+        self.stress_p75 = np.percentile(stress, 75, axis=0)
+        self.T_star = np.median(tstar, axis=0)
+        self.T_star_p25 = np.percentile(tstar, 25, axis=0)
+        self.T_star_p75 = np.percentile(tstar, 75, axis=0)
+        self.n_members = len(preds)
+        statuses = {str(getattr(p, "solve_status", "?")) for p in preds}
+        self.solve_status = (
+            f"median of {self.n_members} members "
+            f"({', '.join(sorted(statuses))})"
+        )
+
+
+def _aggregate_predictions(preds: list) -> _EnsembleForwardPrediction:
+    """Median + IQR envelope across member forward predictions."""
+    return _EnsembleForwardPrediction(preds)
+
+
 class ForwardValidationPage(BaseWizardPage):
     """Per-test forward-solver predictions linked to a test-metrics table.
 
@@ -80,9 +122,10 @@ class ForwardValidationPage(BaseWizardPage):
     ----------
     state : CalibrationState
         Shared wizard state.  Reads ``state.assessment`` for the
-        per-test table (ensemble median-seed fallback), ``state.dataset``
-        for the test arrays + material properties, and
-        ``state.training_result`` for the network.
+        per-test table (cross-seed EnsembleAssessor medians on the
+        Ensemble row), ``state.dataset`` for the test arrays +
+        material properties, and ``state.training_result`` for the
+        network(s).
     ontology_manager, qudt_manager, parent
         Plumbing forwarded to :class:`BaseWizardPage`.
 
@@ -326,9 +369,11 @@ class ForwardValidationPage(BaseWizardPage):
 
         - Single-seed: lone ``TrainingResult.network``.
         - Ensemble + per-seed row: that seed's network.
-        - Ensemble + Ensemble (median) row: median seed's network
-          (canonical representative — true cross-seed forward via
-          :class:`EnsemblePredictor` is parked as a follow-up).
+        - Ensemble + Ensemble row: the *median* seed's network — but
+          the solve path never asks for it there:
+          :meth:`_solve_and_render` routes the Ensemble row through
+          :meth:`_resolve_member_networks` and aggregates.  The
+          median-seed answer survives only as a defensive fallback.
 
         Active-seed resolution delegates to
         :meth:`CalibrationState.active_seed_index`.
@@ -347,6 +392,39 @@ class ForwardValidationPage(BaseWizardPage):
             return None
         tr = getattr(sr, "training_result", None)
         return getattr(tr, "network", None) if tr else None
+
+    def _resolve_member_networks(self) -> list:
+        """Every aggregated member's network, for the Ensemble-row solve.
+
+        The stage-matched subset (``aggregated_seed_indices``) — the
+        same members the card's consensus describes — falling back to
+        every member for results predating the stage bookkeeping.
+        Members without a loaded network are skipped with a warning
+        rather than failing the whole solve.
+        """
+        result = self.state.training_result
+        seed_results = getattr(result, "seed_results", None) or []
+        idx = (
+            getattr(result, "aggregated_seed_indices", None)
+            or list(range(len(seed_results)))
+        )
+        networks = []
+        for i in idx:
+            try:
+                sr = seed_results[i]
+            except (IndexError, TypeError):
+                continue
+            network = getattr(
+                getattr(sr, "training_result", None), "network", None,
+            )
+            if network is None:
+                logger.warning(
+                    "Ensemble member %d has no loaded network; skipped in "
+                    "the forward solve.", i,
+                )
+                continue
+            networks.append(network)
+        return networks
 
     # ------------------------------------------------------------------
     # Population
@@ -476,6 +554,11 @@ class ForwardValidationPage(BaseWizardPage):
         First selection of a test runs ``constitutive_predict``
         (~seconds); subsequent selections of the same test reuse the
         cached prediction so switching back and forth is instant.
+        On the Ensemble row the solve runs once per aggregated member
+        (N × ~seconds, behind the explicit Compute click with a
+        per-member status line) and caches the pointwise aggregate;
+        ``_on_model_selected`` wipes the cache on any row change, so
+        an aggregate is never served to a per-seed view or vice versa.
         Cache is keyed by ``test_id`` and survives until
         :meth:`_clear_display` runs (typically wizard restart).
         """
@@ -516,18 +599,26 @@ class ForwardValidationPage(BaseWizardPage):
             self._update_selection_label(metrics, suffix=f" — import error: {e}")
             return
 
-        network = self._resolve_network()
-        if network is None:
-            self._update_selection_label(metrics, suffix=" — no network in state")
-            return
+        ensemble_row = (
+            self.state.is_ensemble() and self.state.is_ensemble_row_selected()
+        )
+        if ensemble_row:
+            networks = self._resolve_member_networks()
+            if not networks:
+                self._update_selection_label(
+                    metrics, suffix=" — no member networks in state",
+                )
+                return
+        else:
+            network = self._resolve_network()
+            if network is None:
+                self._update_selection_label(
+                    metrics, suffix=" — no network in state",
+                )
+                return
+            networks = [network]
 
         try:
-            try:
-                device_t = next(network.parameters()).device
-            except StopIteration:
-                device_t = torch.device("cpu")
-            device_str = str(device_t)
-
             t_start = float(test.time[mask][0])
             t_end = float(test.time[mask][-1])
 
@@ -536,18 +627,29 @@ class ForwardValidationPage(BaseWizardPage):
                 kind="linear", fill_value=0.0, bounds_error=False,
             )
             material = material_from_dataset(self.state.dataset)
-            network.eval()
 
-            self.set_status(f"{test_id}: solving forward ODE …")
-            pred = constitutive_predict(
-                network=network,
-                strain_rate_profile=edot_fn,
-                material=material,
-                t_span=(t_start, t_end),
-                T0=float(material.T_room),
-                n_eval=_PER_TEST_N_EVAL,
-                device=device_str,
-            )
+            preds = []
+            for k, net in enumerate(networks):
+                try:
+                    device_t = next(net.parameters()).device
+                except StopIteration:
+                    device_t = torch.device("cpu")
+                net.eval()
+                self.set_status(
+                    f"{test_id}: solving forward ODE "
+                    + (f"(member {k + 1}/{len(networks)}) …"
+                       if len(networks) > 1 else "…")
+                )
+                preds.append(constitutive_predict(
+                    network=net,
+                    strain_rate_profile=edot_fn,
+                    material=material,
+                    t_span=(t_start, t_end),
+                    T0=float(material.T_room),
+                    n_eval=_PER_TEST_N_EVAL,
+                    device=str(device_t),
+                ))
+            pred = preds[0] if len(preds) == 1 else _aggregate_predictions(preds)
         except Exception as e:
             logger.warning("Forward solve failed for %s: %s", test_id, e)
             self._update_selection_label(metrics, suffix=f" — solve error: {e}")
@@ -595,12 +697,23 @@ class ForwardValidationPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _render_sigma(self, test, pred, mask: np.ndarray) -> None:
-        """σ vs ε — observed line (faint grey) behind the forward NN line."""
+        """σ vs ε — observed line (faint grey) behind the forward NN line.
+
+        An ensemble aggregate (``pred.n_members`` present) draws the
+        pointwise median with its p25–p75 envelope as two thin dashed
+        lines — line traces rather than a fill so the render stays
+        portable across the matplotlib / plotly backends.
+        """
         plot = self._sigma_plot
         if plot is None:
             return
         plot.clear()
         try:
+            n_members = getattr(pred, "n_members", None)
+            forward_label = (
+                f"Forward (ensemble median NN, N={n_members})"
+                if n_members else "Forward (NN)"
+            )
             specs = [
                 TraceSpec(
                     x=test.strain[mask], y=test.stress[mask],
@@ -612,10 +725,23 @@ class ForwardValidationPage(BaseWizardPage):
                 ),
                 TraceSpec(
                     x=pred.strain, y=pred.stress,
-                    label="Forward (NN)",
+                    label=forward_label,
                     style={"color": "#1f77b4", "linestyle": "-", "linewidth": 1.5},
                 ),
             ]
+            if n_members:
+                band = {
+                    "color": "#1f77b4", "linestyle": "--",
+                    "linewidth": 0.8, "alpha": 0.6,
+                }
+                specs.append(TraceSpec(
+                    x=pred.strain, y=pred.stress_p25,
+                    label="p25–p75 band", style=band,
+                ))
+                specs.append(TraceSpec(
+                    x=pred.strain, y=pred.stress_p75,
+                    label="_p75", style=band,
+                ))
             plot.plot_traces(specs)
             plot.set_title(f"Forward Validation — {test.test_id}")
             plot.set_xlabel("Strain")
@@ -626,12 +752,24 @@ class ForwardValidationPage(BaseWizardPage):
             logger.warning("Failed to render σ panel: %s", e)
 
     def _render_tstar(self, test, pred, mask: np.ndarray) -> None:
-        """T* vs ε — test-data T* underlay + forward T* overlay."""
+        """T* vs ε — test-data T* underlay + forward T* overlay.
+
+        Same ensemble treatment as :meth:`_render_sigma`: median line
+        plus a p25–p75 dashed envelope when the prediction is an
+        aggregate.  The band is genuinely informative here — T* is
+        driven by each member's own σ through the adiabatic term, so
+        member spread in stress becomes member spread in temperature.
+        """
         plot = self._tstar_plot
         if plot is None:
             return
         plot.clear()
         try:
+            n_members = getattr(pred, "n_members", None)
+            forward_label = (
+                f"Forward T* (ensemble median, N={n_members})"
+                if n_members else "Forward T*"
+            )
             specs = [
                 TraceSpec(
                     x=test.strain[mask], y=test.T_star[mask],
@@ -643,10 +781,23 @@ class ForwardValidationPage(BaseWizardPage):
                 ),
                 TraceSpec(
                     x=pred.strain, y=pred.T_star,
-                    label="Forward T*",
+                    label=forward_label,
                     style={"color": "#d62728", "linestyle": "-", "linewidth": 1.5},
                 ),
             ]
+            if n_members:
+                band = {
+                    "color": "#d62728", "linestyle": "--",
+                    "linewidth": 0.8, "alpha": 0.6,
+                }
+                specs.append(TraceSpec(
+                    x=pred.strain, y=pred.T_star_p25,
+                    label="p25–p75 band", style=band,
+                ))
+                specs.append(TraceSpec(
+                    x=pred.strain, y=pred.T_star_p75,
+                    label="_p75", style=band,
+                ))
             plot.plot_traces(specs)
             plot.set_title(f"T* — {test.test_id}")
             plot.set_xlabel("Strain")

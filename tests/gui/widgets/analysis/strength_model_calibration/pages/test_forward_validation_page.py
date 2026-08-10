@@ -64,6 +64,9 @@ from PyQt6.QtWidgets import (
 from dynamat.gui.widgets.analysis.strength_model_calibration.pages._metric_table import (
     tag_row_index,
 )
+from dynamat.gui.widgets.analysis.strength_model_calibration.pages import (
+    forward_validation_page as page_mod,
+)
 from dynamat.gui.widgets.analysis.strength_model_calibration.pages.forward_validation_page import (
     ForwardValidationPage,
 )
@@ -581,3 +584,162 @@ class TestClearDisplay:
         page._clear_display()  # must not raise
         assert page._per_test_cache == []
         assert page._prediction_cache == {}
+
+
+# ============================================================================
+# _resolve_member_networks — who the Ensemble-row solve integrates
+# ============================================================================
+
+class TestResolveMemberNetworks:
+
+    def _ensemble(self, fresh_state, nets, aggregated=None):
+        fresh_state.training_result = SimpleNamespace(
+            consensus_params={"A": 200.0},
+            seed_results=[
+                SimpleNamespace(
+                    training_result=(
+                        SimpleNamespace(network=n) if n is not None else None
+                    ),
+                )
+                for n in nets
+            ],
+            aggregated_seed_indices=aggregated,
+        )
+
+    def test_uses_the_aggregated_subset(self, page, fresh_state):
+        """Stage-matched members only — the card's own subset.
+
+        A fallback seed excluded from the consensus must not move the
+        forward median either, or the plotted curve and the card
+        describe different ensembles.
+        """
+        nets = [object(), object(), object()]
+        self._ensemble(fresh_state, nets, aggregated=[0, 2])
+        assert page._resolve_member_networks() == [nets[0], nets[2]]
+
+    def test_falls_back_to_every_member(self, page, fresh_state):
+        nets = [object(), object()]
+        self._ensemble(fresh_state, nets, aggregated=None)
+        assert page._resolve_member_networks() == nets
+
+    def test_member_without_network_is_skipped(self, page, fresh_state):
+        nets = [object(), None, object()]
+        self._ensemble(fresh_state, nets)
+        assert page._resolve_member_networks() == [nets[0], nets[2]]
+
+    def test_no_result_is_empty(self, page, fresh_state):
+        assert page._resolve_member_networks() == []
+
+
+# ============================================================================
+# _aggregate_predictions — the Ensemble-row forward aggregate
+# ============================================================================
+
+class TestAggregatePredictions:
+    """Median + IQR envelope across member solves.
+
+    The strain grid comes from the first member — the trajectory is
+    prescribed by the test's measured rate profile, so every member
+    integrates the same strain(t) (the EnsemblePredictor Mode 2
+    construction) and per-point statistics are well defined.
+    """
+
+    def _pred(self, level, status="success"):
+        n = 5
+        return SimpleNamespace(
+            strain=np.linspace(0.0, 0.2, n),
+            stress=np.full(n, float(level)),
+            T_star=np.full(n, float(level) / 1e4),
+            solve_status=status,
+        )
+
+    def test_median_and_envelope(self):
+        agg = page_mod._aggregate_predictions(
+            [self._pred(100.0), self._pred(200.0), self._pred(300.0)],
+        )
+        assert np.allclose(agg.stress, 200.0)
+        assert np.allclose(agg.stress_p25, 150.0)
+        assert np.allclose(agg.stress_p75, 250.0)
+        assert np.allclose(agg.T_star, 0.02)
+        assert agg.n_members == 3
+
+    def test_strain_grid_comes_from_the_first_member(self):
+        preds = [self._pred(100.0), self._pred(200.0), self._pred(300.0)]
+        agg = page_mod._aggregate_predictions(preds)
+        assert np.array_equal(agg.strain, preds[0].strain)
+
+    def test_duck_types_the_single_prediction_surface(self):
+        """The render + status paths read these four fields off any pred."""
+        agg = page_mod._aggregate_predictions(
+            [self._pred(100.0), self._pred(200.0), self._pred(300.0)],
+        )
+        for field in ("strain", "stress", "T_star", "solve_status"):
+            assert hasattr(agg, field), field
+
+    def test_solve_status_names_the_member_count(self):
+        agg = page_mod._aggregate_predictions(
+            [self._pred(100.0), self._pred(200.0, status="max_strain"),
+             self._pred(300.0)],
+        )
+        assert "median of 3 members" in agg.solve_status
+        assert "max_strain" in agg.solve_status
+
+
+# ============================================================================
+# Ensemble band rendering
+# ============================================================================
+
+class TestEnsembleRenderBand:
+    """The aggregate renders median + p25/p75 band; a single pred does not."""
+
+    def _test_stub(self):
+        n = 5
+        return SimpleNamespace(
+            test_id="T1",
+            strain=np.linspace(0.0, 0.2, n),
+            stress=np.full(n, 500.0),
+            T_star=np.full(n, 0.02),
+        )
+
+    def _plot_recorder(self):
+        return MagicMock()
+
+    def test_sigma_aggregate_draws_the_band(self, page):
+        page._sigma_plot = self._plot_recorder()
+        agg = page_mod._aggregate_predictions([
+            SimpleNamespace(strain=np.linspace(0.0, 0.2, 5),
+                            stress=np.full(5, s), T_star=np.full(5, 0.02),
+                            solve_status="success")
+            for s in (100.0, 200.0, 300.0)
+        ])
+        mask = np.ones(5, dtype=bool)
+        page._render_sigma(self._test_stub(), agg, mask)
+        specs = page._sigma_plot.plot_traces.call_args[0][0]
+        labels = [s.label for s in specs]
+        assert len(specs) == 4
+        assert any("ensemble median NN, N=3" in lab for lab in labels)
+        assert "p25–p75 band" in labels
+
+    def test_sigma_single_pred_has_no_band(self, page):
+        page._sigma_plot = self._plot_recorder()
+        pred = SimpleNamespace(strain=np.linspace(0.0, 0.2, 5),
+                               stress=np.full(5, 200.0),
+                               T_star=np.full(5, 0.02),
+                               solve_status="success")
+        page._render_sigma(self._test_stub(), pred, np.ones(5, dtype=bool))
+        specs = page._sigma_plot.plot_traces.call_args[0][0]
+        assert len(specs) == 2
+        assert [s.label for s in specs] == ["Observed", "Forward (NN)"]
+
+    def test_tstar_aggregate_draws_the_band(self, page):
+        page._tstar_plot = self._plot_recorder()
+        agg = page_mod._aggregate_predictions([
+            SimpleNamespace(strain=np.linspace(0.0, 0.2, 5),
+                            stress=np.full(5, s), T_star=np.full(5, s / 1e4),
+                            solve_status="success")
+            for s in (100.0, 200.0, 300.0)
+        ])
+        page._render_tstar(self._test_stub(), agg, np.ones(5, dtype=bool))
+        specs = page._tstar_plot.plot_traces.call_args[0][0]
+        assert len(specs) == 4
+        assert any("ensemble median, N=3" in s.label for s in specs)
