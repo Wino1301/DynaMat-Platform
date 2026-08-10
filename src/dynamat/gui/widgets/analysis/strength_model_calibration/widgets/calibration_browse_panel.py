@@ -372,6 +372,12 @@ class CalibrationBrowsePanel(QWidget):
     """
 
     run_selected = pyqtSignal(object)  # CalibrationRunSummary
+    #: Any change to the selected *set* of rows.  ``run_selected``
+    #: carries only the row the cursor landed on, which is enough for
+    #: the single-run actions but blind to a Ctrl-click that adds or
+    #: removes a row; multi-row consumers (ensemble merge) track this
+    #: and read :meth:`selected_summaries`.
+    selection_changed = pyqtSignal()
 
     #: Qt user-data role storing the summary index in column 0 of
     #: each row.  ``UserRole`` survives sorts whereas row-index would
@@ -423,8 +429,14 @@ class CalibrationBrowsePanel(QWidget):
         self._table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
         )
+        # Extended, not Single: an ensemble is built by merging several
+        # runs, so the launcher needs a multi-row selection.  A plain
+        # click still selects exactly one row, which is what every
+        # single-run action (Load / Fork / Continue / Delete / Set
+        # Active) reads via ``current_summary``; Ctrl / Shift extend it
+        # for the merge.
         self._table.setSelectionMode(
-            QAbstractItemView.SelectionMode.SingleSelection
+            QAbstractItemView.SelectionMode.ExtendedSelection
         )
         self._table.setSortingEnabled(False)
         self._table.horizontalHeader().setStretchLastSection(True)
@@ -433,6 +445,10 @@ class CalibrationBrowsePanel(QWidget):
         # which leaves current_summary() reading the stale row.  Same
         # signal choice as ModelBrowserPage for the same reason.
         self._table.currentCellChanged.connect(self._on_current_cell_changed)
+        # Multi-row actions need every selection change, not just the
+        # ones that move the current cell — a Ctrl-click that deselects
+        # a row leaves ``current`` where it was.
+        self._table.itemSelectionChanged.connect(self.selection_changed.emit)
         self._left_stack.addWidget(self._table)  # index 0
 
         # Placeholder shown when query returns empty.
@@ -642,6 +658,25 @@ class CalibrationBrowsePanel(QWidget):
             return
         self._populate_detail(summary)
         self.run_selected.emit(summary)
+
+    def selected_summaries(self) -> list[CalibrationRunSummary]:
+        """Every selected run, in table order.
+
+        The multi-row counterpart to the ``run_selected`` signal, which
+        only ever carries the row the cursor landed on.  Ensemble
+        merging is the consumer: it needs the whole selection, and the
+        order it returns is the order the members are listed on the
+        ensemble card.
+
+        Returns
+        -------
+        list[CalibrationRunSummary]
+            Empty when nothing is selected. A single-row selection
+            returns one entry, so callers that only handle one run can
+            use this too.
+        """
+        rows = sorted({idx.row() for idx in self._table.selectedIndexes()})
+        return [s for s in (self._summary_at(r) for r in rows) if s is not None]
 
     def _summary_at(self, row: int) -> CalibrationRunSummary | None:
         """Resolve the summary for the row using the column-0 user-role index."""

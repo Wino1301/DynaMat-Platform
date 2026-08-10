@@ -27,6 +27,9 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.pages.calibration_l
 from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
     calibration_writer as cw,
 )
+from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
+    ensemble_merge as EM,
+)
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
     CalibrationState,
 )
@@ -296,6 +299,162 @@ class TestSetActiveAction:
         p._on_active_clicked()
         assert errors
         stub_om.bump_disk_reload_count.assert_not_called()
+
+
+class TestMergeIntoEnsemble:
+    """Merge is the launcher's only multi-selection action.
+
+    An ensemble is a median over independently trained networks, so the
+    page must not let a selection that cannot form one reach the engine
+    — and must not silently waive a mismatch either. The override path
+    exists, but it is a question, never a default.
+    """
+
+    def _page_with_selection(self, qtbot, state, stub_om, summaries):
+        p = CalibrationLauncherPage(state, stub_om)
+        qtbot.addWidget(p)
+        p._setup_ui()
+        p._browse_panel.selected_summaries = lambda: list(summaries)
+        p._update_action_buttons()
+        return p
+
+    @staticmethod
+    def _runs(n=3, **over):
+        return [
+            replace(_make_summary(f"run{i}"), is_active=False, **over)
+            for i in range(n)
+        ]
+
+    def test_disabled_below_the_minimum(self, qtbot, state, stub_om):
+        p = self._page_with_selection(qtbot, state, stub_om, self._runs(2))
+        assert not p._btn_merge.isEnabled()
+
+    def test_enabled_at_the_minimum(self, qtbot, state, stub_om):
+        p = self._page_with_selection(qtbot, state, stub_om, self._runs(3))
+        assert p._btn_merge.isEnabled()
+
+    def test_ensembles_do_not_count_toward_the_minimum(
+        self, qtbot, state, stub_om,
+    ):
+        """An ensemble cannot be a member of another ensemble."""
+        runs = self._runs(2) + [replace(_make_summary("ens"), is_ensemble=True)]
+        p = self._page_with_selection(qtbot, state, stub_om, runs)
+        assert not p._btn_merge.isEnabled()
+
+    def test_structural_block_is_refused_outright(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        p = self._page_with_selection(qtbot, state, stub_om, self._runs(3))
+        blocked = EM.MergeVerdict(ok=False, blockers=["Mixed materials: a, b."])
+        monkeypatch.setattr(EM, "check_mergeable", lambda *a, **kw: blocked)
+        merged: list = []
+        monkeypatch.setattr(
+            EM, "merge_runs_into_ensemble",
+            lambda *a, **kw: merged.append(kw) or (Path("/x"), None),
+        )
+        errors: list = []
+        monkeypatch.setattr(p, "show_error", lambda *a, **kw: errors.append(a))
+        p._on_merge_clicked()
+        assert merged == []
+        assert errors and "Mixed materials" in errors[0][1]
+
+    def test_comparability_block_offers_an_override(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        p = self._page_with_selection(qtbot, state, stub_om, self._runs(3))
+        strict = EM.MergeVerdict(ok=False, blockers=["Mixed bounds cards: x, y."])
+        relaxed = EM.MergeVerdict(ok=True)
+        monkeypatch.setattr(
+            EM, "check_mergeable",
+            lambda *a, **kw: relaxed if kw.get("allow_mismatch") else strict,
+        )
+        calls: list = []
+        monkeypatch.setattr(
+            EM, "merge_runs_into_ensemble",
+            lambda *a, **kw: (calls.append(kw), (Path("/calib/ENS_001"), None))[1],
+        )
+        monkeypatch.setattr(
+            CLP.QMessageBox, "question",
+            staticmethod(lambda *a, **kw: CLP.QMessageBox.StandardButton.Yes),
+        )
+        p._on_merge_clicked()
+        assert len(calls) == 1
+        assert calls[0]["allow_mismatch"] is True
+
+    def test_declining_the_override_merges_nothing(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        p = self._page_with_selection(qtbot, state, stub_om, self._runs(3))
+        strict = EM.MergeVerdict(ok=False, blockers=["Mixed bounds cards: x, y."])
+        monkeypatch.setattr(
+            EM, "check_mergeable",
+            lambda *a, **kw: EM.MergeVerdict(ok=True) if kw.get("allow_mismatch")
+            else strict,
+        )
+        calls: list = []
+        monkeypatch.setattr(
+            EM, "merge_runs_into_ensemble",
+            lambda *a, **kw: calls.append(kw),
+        )
+        monkeypatch.setattr(
+            CLP.QMessageBox, "question",
+            staticmethod(lambda *a, **kw: CLP.QMessageBox.StandardButton.No),
+        )
+        p._on_merge_clicked()
+        assert calls == []
+
+    def test_clean_merge_needs_no_confirmation(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        p = self._page_with_selection(qtbot, state, stub_om, self._runs(3))
+        monkeypatch.setattr(
+            EM, "check_mergeable", lambda *a, **kw: EM.MergeVerdict(ok=True),
+        )
+        calls: list = []
+        monkeypatch.setattr(
+            EM, "merge_runs_into_ensemble",
+            lambda *a, **kw: (calls.append(kw), (Path("/calib/ENS_001"), None))[1],
+        )
+
+        def _no_dialog(*a, **kw):
+            raise AssertionError("a conforming merge must not prompt")
+
+        monkeypatch.setattr(CLP.QMessageBox, "question", staticmethod(_no_dialog))
+        p._on_merge_clicked()
+        assert calls[0]["allow_mismatch"] is False
+        stub_om.bump_disk_reload_count.assert_called_once()
+
+    def test_merged_ensemble_is_not_promoted(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        """Promotion stays a separate, deliberate act."""
+        p = self._page_with_selection(qtbot, state, stub_om, self._runs(3))
+        monkeypatch.setattr(
+            EM, "check_mergeable", lambda *a, **kw: EM.MergeVerdict(ok=True),
+        )
+        monkeypatch.setattr(
+            EM, "merge_runs_into_ensemble",
+            lambda *a, **kw: (Path("/calib/ENS_001"), None),
+        )
+        promoted: list = []
+        monkeypatch.setattr(cw, "set_run_active", lambda *a, **kw: promoted.append(a))
+        p._on_merge_clicked()
+        assert promoted == []
+
+    def test_engine_failure_surfaces(self, qtbot, state, stub_om, monkeypatch):
+        p = self._page_with_selection(qtbot, state, stub_om, self._runs(3))
+        monkeypatch.setattr(
+            EM, "check_mergeable", lambda *a, **kw: EM.MergeVerdict(ok=True),
+        )
+
+        def _boom(*a, **kw):
+            raise RuntimeError("only 2 of 3 members reconstructed")
+
+        monkeypatch.setattr(EM, "merge_runs_into_ensemble", _boom)
+        errors: list = []
+        monkeypatch.setattr(p, "show_error", lambda *a, **kw: errors.append(a))
+        p._on_merge_clicked()
+        assert errors and "reconstructed" in errors[0][1]
 
 
 class TestRefreshRuns:

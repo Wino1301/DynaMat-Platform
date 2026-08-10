@@ -92,6 +92,7 @@ from ..constants import (
     view_target_page,
 )
 from ..state.calibration_state import CalibrationState
+from ..state.ensemble_merge import MIN_MEMBERS
 from ..widgets.calibration_browse_panel import (
     CalibrationBrowsePanel,
     CalibrationRunSummary,
@@ -107,6 +108,10 @@ logger = logging.getLogger(__name__)
 # label the tests assert on and the label the button renders cannot drift.
 _SET_ACTIVE_LABEL = "Set Active"
 _CLEAR_ACTIVE_LABEL = "Clear Active"
+
+# Re-exported from the merge engine so the button's enable rule and the
+# contract's own check cannot disagree about what counts as an ensemble.
+_MIN_MERGE_MEMBERS = MIN_MEMBERS
 
 
 def _empty_query_fn(material_uri: str) -> list[CalibrationRunSummary]:
@@ -176,6 +181,7 @@ class CalibrationLauncherPage(BaseWizardPage):
         self._btn_load: QPushButton | None = None
         self._btn_fork: QPushButton | None = None
         self._btn_continue: QPushButton | None = None
+        self._btn_merge: QPushButton | None = None
         self._btn_active: QPushButton | None = None
         self._btn_delete: QPushButton | None = None
         # Target page for the next ``wizard().next()`` call.  Action
@@ -197,6 +203,7 @@ class CalibrationLauncherPage(BaseWizardPage):
 
         self._browse_panel = CalibrationBrowsePanel(self._query_fn, self)
         self._browse_panel.run_selected.connect(self._on_run_selected)
+        self._browse_panel.selection_changed.connect(self._update_action_buttons)
         layout.addWidget(self._browse_panel, stretch=1)
 
         actions_row = QHBoxLayout()
@@ -217,6 +224,17 @@ class CalibrationLauncherPage(BaseWizardPage):
         self._btn_continue = QPushButton("Continue Training")
         self._btn_continue.clicked.connect(self._on_continue_clicked)
         actions_row.addWidget(self._btn_continue)
+
+        self._btn_merge = QPushButton("Merge into Ensemble")
+        self._btn_merge.setToolTip(
+            "Combine the selected runs into a new ensemble: their median "
+            "becomes the consensus parameter card, with prov:hadMember "
+            "links back to each member. Select 3 or more runs (Ctrl-click). "
+            "Members must be comparable — same material, model, method, "
+            "bounds, and dataset."
+        )
+        self._btn_merge.clicked.connect(self._on_merge_clicked)
+        actions_row.addWidget(self._btn_merge)
 
         self._btn_active = QPushButton(_SET_ACTIVE_LABEL)
         self._btn_active.clicked.connect(self._on_active_clicked)
@@ -320,6 +338,13 @@ class CalibrationLauncherPage(BaseWizardPage):
             self._btn_continue.setEnabled(has_selection)
         if self._btn_delete is not None:
             self._btn_delete.setEnabled(has_selection)
+        if self._btn_merge is not None:
+            # Merge is the only multi-selection action; it needs at
+            # least MIN_MEMBERS single-seed runs, and an ensemble can
+            # never be a member of another ensemble.
+            picked = self._selected_runs()
+            mergeable_count = sum(1 for s in picked if not s.is_ensemble)
+            self._btn_merge.setEnabled(mergeable_count >= _MIN_MERGE_MEMBERS)
         if self._btn_active is not None:
             # Label follows the selection: a run that is already the
             # active card can only be cleared, any other can only be
@@ -550,6 +575,109 @@ class CalibrationLauncherPage(BaseWizardPage):
             checkpoint_path,
         )
         wizard.next()
+
+    def _selected_runs(self) -> list[CalibrationRunSummary]:
+        """Every selected run, or the single tracked selection.
+
+        The panel owns the multi-row selection; ``_selected_summary``
+        only ever holds the row the cursor last landed on.  Falls back
+        to that when the panel isn't built yet (tests drive the page
+        without showing it).
+        """
+        if self._browse_panel is not None:
+            picked = self._browse_panel.selected_summaries()
+            if picked:
+                return picked
+        return [self._selected_summary] if self._selected_summary else []
+
+    def _on_merge_clicked(self) -> None:
+        """Merge the selected runs into a new ensemble.
+
+        The mergeability contract is checked first and blocks by
+        default.  A failure that is *purely* about comparability
+        (method, bounds, dataset selection, snapshot stage) is offered
+        as an explicit override, because a knowing user may have a
+        reason; a structural failure (fewer than three runs, mixed
+        materials or models, duplicate seeds) is refused outright,
+        since no override makes that median mean anything.
+
+        Runs synchronously under a wait cursor.  The cost is dominated
+        by loading one checkpoint per member; moving it onto a worker
+        is deferred until a merge is slow enough to be worth the
+        thread — the trigger is a member count where the freeze is
+        noticeable (roughly 8+).
+        """
+        from ..state.ensemble_merge import (
+            MergeBlocked, check_mergeable, merge_runs_into_ensemble,
+        )
+
+        runs = [s for s in self._selected_runs() if not s.is_ensemble]
+        if len(runs) < _MIN_MERGE_MEMBERS:
+            return
+
+        run_dirs = [Path(s.run_dir) for s in runs]
+        verdict = check_mergeable(run_dirs)
+        allow_mismatch = False
+        if not verdict.ok:
+            # Overridable only when relaxing the comparability checks
+            # would clear every blocker.
+            relaxed = check_mergeable(run_dirs, allow_mismatch=True)
+            if not relaxed.ok:
+                self.show_error(
+                    "Cannot Merge These Runs",
+                    "These runs cannot form an ensemble:\n\n"
+                    + "\n".join(f"  • {b}" for b in relaxed.blockers),
+                )
+                return
+            reply = QMessageBox.question(
+                self, "Merge Runs That Do Not Match?",
+                "These runs were not calibrated comparably:\n\n"
+                + "\n".join(f"  • {b}" for b in verdict.blockers)
+                + "\n\nA median across runs trained differently is not a "
+                  "consensus. Merge anyway?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+            allow_mismatch = True
+
+        wizard = self.wizard()
+        created_by = (
+            wizard.get_current_user()
+            if wizard is not None and hasattr(wizard, "get_current_user")
+            else None
+        )
+
+        from PyQt6.QtWidgets import QApplication
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            destination, _merged = merge_runs_into_ensemble(
+                run_dirs, self.ontology_manager,
+                allow_mismatch=allow_mismatch, created_by=created_by,
+            )
+        except MergeBlocked as exc:
+            self.show_error(
+                "Cannot Merge These Runs", "\n".join(exc.verdict.blockers),
+            )
+            return
+        except Exception as exc:  # noqa: BLE001 - surfaced to the user
+            logger.error("Ensemble merge failed: %s", exc, exc_info=True)
+            self.show_error("Merge failed", str(exc))
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        self.ontology_manager.bump_disk_reload_count()
+        self.refresh_runs()
+        self.set_status(
+            f"Merged {len(run_dirs)} runs into {destination.name} "
+            f"(not active — promote it with Set Active)"
+        )
+        logger.info(
+            "CalibrationLauncherPage: merged %s into %s",
+            [s.run_name for s in runs], destination,
+        )
 
     def _on_active_clicked(self) -> None:
         """Promote the selected run to the material's active card, or clear it.
