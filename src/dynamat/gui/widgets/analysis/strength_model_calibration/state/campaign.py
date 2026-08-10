@@ -7,9 +7,11 @@ through the Export page N times.  This module is the headless
 equivalent of that page's validate-first / write-on-pass pipeline,
 one member at a time:
 
-1. :func:`resolve_calibration_destination` — next free
-   ``single_seed/NNN`` slot (members export sequentially, so a
-   campaign lands contiguous numbers by construction).
+1. :func:`claim_calibration_slot` — next free ``single_seed/NNN``
+   slot, *reserved by creating the directory* so concurrent campaigns
+   on one workstation cannot be handed the same number (members
+   export sequentially within a campaign, so it still lands
+   contiguous numbers).
 2. :func:`prepare_calibration_artefacts` — cards written into the
    member's staged tree under the destination's name/URIs.
 3. :func:`verify_staged_artefacts` — card-vs-checkpoint pre-flight.
@@ -131,40 +133,60 @@ def export_campaign_member(
     from ._artefact_preflight import verify_staged_artefacts
     from ._export_validation import validate_export_tree
     from .calibration_writer import (
+        claim_calibration_slot,
         finalize_calibration_export,
         log_wall_time,
         prepare_calibration_artefacts,
-        resolve_calibration_destination,
     )
 
     # Every stage under a wall-time log: a campaign pays this whole
     # gate once per member, back to back, so "where did the gap
     # between seeds go?" must be answerable from the app log alone.
-    with log_wall_time("campaign_export.resolve"):
-        destination = resolve_calibration_destination(
+    #
+    # The slot is CLAIMED (directory created) rather than merely
+    # resolved: concurrent campaigns on one workstation finish members
+    # in near lockstep, and a resolve-only allocation hands both the
+    # same number — after which finalize interleaves their files.
+    with log_wall_time("campaign_export.claim"):
+        destination = claim_calibration_slot(
             member_state, ontology_manager=ontology_manager,
         )
-    staged = prepare_calibration_artefacts(
-        member_state, ontology_manager,
-        destination=destination, is_active=False, created_by=created_by,
-    )
 
-    with log_wall_time("campaign_export.preflight"):
-        issues = verify_staged_artefacts(staged, Path(destination).name)
-    if issues:
-        raise CampaignExportBlocked(
-            [f"pre-flight: {issue}" for issue in issues]
+    try:
+        staged = prepare_calibration_artefacts(
+            member_state, ontology_manager,
+            destination=destination, is_active=False, created_by=created_by,
         )
 
-    with log_wall_time("campaign_export.shacl"):
-        violations: list[str] = []
-        for path, result in validate_export_tree(
-            staged, ontology_manager,
-        ).items():
-            for v in getattr(result, "violations", []):
-                violations.append(f"SHACL {path.name}: {v.message}")
-    if violations:
-        raise CampaignExportBlocked(violations)
+        with log_wall_time("campaign_export.preflight"):
+            issues = verify_staged_artefacts(staged, Path(destination).name)
+        if issues:
+            raise CampaignExportBlocked(
+                [f"pre-flight: {issue}" for issue in issues]
+            )
+
+        with log_wall_time("campaign_export.shacl"):
+            violations: list[str] = []
+            for path, result in validate_export_tree(
+                staged, ontology_manager,
+            ).items():
+                for v in getattr(result, "violations", []):
+                    violations.append(f"SHACL {path.name}: {v.message}")
+        if violations:
+            raise CampaignExportBlocked(violations)
+    except Exception:
+        # Release the reservation so the number is not burned by a
+        # member that never shipped.  ``rmdir`` only succeeds on an
+        # empty directory, so a partially-written slot is left alone
+        # for diagnosis rather than deleted.
+        try:
+            destination.rmdir()
+        except OSError:
+            logger.debug(
+                "Claimed slot %s not empty; leaving it in place.",
+                destination.name,
+            )
+        raise
 
     return finalize_calibration_export(member_state, destination)
 

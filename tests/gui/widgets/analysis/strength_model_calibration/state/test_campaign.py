@@ -89,8 +89,9 @@ def stack(monkeypatch, tmp_path):
     destination = tmp_path / "single_seed" / "JCPINN_SS316_006"
     staged = tmp_path / "staged"
 
-    def _resolve(state, ontology_manager=None, **kw):
-        rec.calls.append("resolve")
+    def _claim(state, ontology_manager=None, base_dir=None):
+        rec.calls.append("claim")
+        destination.mkdir(parents=True, exist_ok=True)
         return destination
 
     def _prepare(state, om, destination=None, is_active=None,
@@ -114,7 +115,7 @@ def stack(monkeypatch, tmp_path):
     rec.shacl_results = {}
 
     monkeypatch.setattr(
-        calibration_writer, "resolve_calibration_destination", _resolve)
+        calibration_writer, "claim_calibration_slot", _claim)
     monkeypatch.setattr(
         calibration_writer, "prepare_calibration_artefacts", _prepare)
     monkeypatch.setattr(
@@ -135,7 +136,7 @@ class TestExportCampaignMember:
         )
         assert result == stack.destination
         assert stack.calls == [
-            "resolve", "prepare(is_active=False)", "verify", "shacl",
+            "claim", "prepare(is_active=False)", "verify", "shacl",
             "finalize",
         ]
 
@@ -164,3 +165,64 @@ class TestExportCampaignMember:
         }
         cp.export_campaign_member(SimpleNamespace(), "OM")
         assert "finalize" in stack.calls
+
+
+# ============================================================================
+# Slot claiming (concurrent campaigns)
+# ============================================================================
+
+class TestSlotClaim:
+    """Two concurrent writers must never be handed the same slot.
+
+    Concurrent seed campaigns on one workstation run the same config
+    on the same hardware, so their members finish in near lockstep and
+    their exports queue together — the collision window is the common
+    case, not a rare one.  A resolve-only allocation hands both the
+    same number and finalize (``copytree(dirs_exist_ok=True)``) then
+    interleaves their files into one folder, producing a run whose
+    card describes one network and whose checkpoint is another.
+    """
+
+    def _state(self, tmp_path):
+        """Minimal state the destination resolver can name a run from."""
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
+            CalibrationState,
+        )
+        s = CalibrationState()
+        s.material_name = "SS316"
+        s.material_uri = "https://dynamat.utep.edu/ontology#SS316"
+        s.method_uri = "https://dynamat.utep.edu/ontology#PINN"
+        return s
+
+    def test_second_claim_skips_the_first(self, tmp_path):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_writer import (
+            claim_calibration_slot,
+        )
+        state = self._state(tmp_path)
+        first = claim_calibration_slot(state, base_dir=tmp_path)
+        # Nothing has been written into `first` yet — exactly the
+        # window a resolve-only allocation would collide in.
+        second = claim_calibration_slot(state, base_dir=tmp_path)
+        assert first != second
+        assert first.exists() and second.exists()
+
+    def test_claims_are_contiguous(self, tmp_path):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_writer import (
+            claim_calibration_slot,
+        )
+        state = self._state(tmp_path)
+        names = [
+            claim_calibration_slot(state, base_dir=tmp_path).name
+            for _ in range(3)
+        ]
+        seqs = [int(n.rsplit("_", 1)[-1]) for n in names]
+        assert seqs == [seqs[0], seqs[0] + 1, seqs[0] + 2]
+
+    def test_blocked_export_releases_the_slot(self, stack):
+        """A member that never ships must not burn its number."""
+        stack.preflight_issues = ["card head != checkpoint head"]
+        with pytest.raises(cp.CampaignExportBlocked):
+            cp.export_campaign_member(SimpleNamespace(), "OM")
+        assert not stack.destination.exists(), (
+            "an empty claimed slot must be released for the next member"
+        )

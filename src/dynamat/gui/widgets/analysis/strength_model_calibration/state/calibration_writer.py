@@ -358,6 +358,99 @@ def _next_run_sequence(
     return (max(used) + 1) if used else 1
 
 
+#: Consecutive taken slots a claim will step over before giving up.
+#: Only a pathological pile-up of concurrent writers reaches double
+#: digits; the ceiling exists so a bug cannot spin forever.
+_MAX_SLOT_CLAIM_ATTEMPTS = 50
+
+
+def claim_calibration_slot(
+    state: "CalibrationState",
+    ontology_manager: "OntologyManager | None" = None,
+    base_dir: Path | str | None = None,
+) -> Path:
+    """Resolve a destination and *reserve it on disk*, atomically.
+
+    :func:`resolve_calibration_destination` only reads the directory
+    listing, so between resolving and finalizing there is a window in
+    which another process resolving the same material sees the same
+    ``max(NNN)`` and picks the same slot.  Both then finalize into it
+    (``copytree(dirs_exist_ok=True)``) and the loser's files are
+    silently interleaved with the winner's — a run whose card
+    describes one network while the checkpoint beside it is another.
+    That window is not hypothetical for concurrent seed campaigns:
+    same config and same hardware means members finish in near
+    lockstep, so their exports queue up together.
+
+    This closes it by making the claim the *creation* of the
+    directory: ``mkdir(exist_ok=False)`` either succeeds — nobody
+    else can now resolve that number, since the listing includes it —
+    or raises, in which case the next sequence is tried.  The
+    check-and-create is a single filesystem operation, which is what
+    makes it safe against a concurrent writer.
+
+    Parameters
+    ----------
+    state : CalibrationState
+        Read for the material / method / run-type naming.
+    ontology_manager : OntologyManager or None
+        Enables export-control routing of the default root.
+    base_dir : pathlib.Path or str or None
+        Calibration-root override, forwarded unchanged.
+
+    Returns
+    -------
+    pathlib.Path
+        The reserved (existing, empty) destination directory.
+
+    Raises
+    ------
+    RuntimeError
+        If :data:`_MAX_SLOT_CLAIM_ATTEMPTS` consecutive sequences are
+        already taken.
+
+    Notes
+    -----
+    Same-filesystem concurrency only.  Two *workstations* exporting
+    through the hub still resolve independently and are reconciled by
+    the sync layer's claim + auto-renumber, which this does not
+    replace.
+
+    An empty reserved directory left behind by a blocked export is
+    the caller's to clean up (see
+    :func:`.campaign.export_campaign_member`); a later claim steps
+    over it rather than reusing it, because an empty directory is
+    indistinguishable from one whose files are still being written.
+    """
+    first = resolve_calibration_destination(
+        state, base_dir, ontology_manager=ontology_manager,
+    )
+    match = _RUN_NAME_RE.match(first.name)
+    start = int(match.group("seq")) if match else 1
+
+    for offset in range(_MAX_SLOT_CLAIM_ATTEMPTS):
+        candidate = resolve_calibration_destination(
+            state, base_dir,
+            ontology_manager=ontology_manager, sequence=start + offset,
+        )
+        try:
+            candidate.mkdir(parents=True, exist_ok=False)
+        except FileExistsError:
+            continue
+        if offset:
+            logger.info(
+                "Slot %s was taken; claimed %s instead (concurrent "
+                "writer on this material).", first.name, candidate.name,
+            )
+        return candidate
+
+    raise RuntimeError(
+        f"Could not claim a calibration slot: sequences "
+        f"{start}-{start + _MAX_SLOT_CLAIM_ATTEMPTS - 1} are all taken "
+        f"under {first.parent}."
+    )
+
+
 def prepare_calibration_artefacts(
     state: "CalibrationState",
     ontology_manager: "OntologyManager",
