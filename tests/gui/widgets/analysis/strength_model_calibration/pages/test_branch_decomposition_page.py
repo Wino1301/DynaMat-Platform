@@ -36,6 +36,9 @@ from unittest.mock import MagicMock
 import pytest
 from PyQt6.QtWidgets import QLabel, QWidget
 
+from dynamat.gui.widgets.analysis.strength_model_calibration.pages import (
+    branch_decomposition_page as page_mod,
+)
 from dynamat.gui.widgets.analysis.strength_model_calibration.pages.branch_decomposition_page import (
     BranchDecompositionPage,
 )
@@ -159,3 +162,130 @@ class TestClearDisplay:
         page._browser = None
         page._model_label = None
         page._clear_display()  # must not raise
+
+
+# ============================================================================
+# _member_overlays + overlay rendering — the ensemble-shaped part
+# ============================================================================
+
+def _fake_profiles(scale=1.0):
+    """A branch_profiles-shaped payload with recognisable values."""
+    import numpy as np
+    grid = np.linspace(0.0, 0.4, 5)
+    return {
+        key: {
+            "grid": grid, "values": grid * scale + scale,
+            "ratio": 1.0 + scale, "monotone": True,
+        }
+        for key in ("eps", "rate", "temp")
+    }
+
+
+class TestMemberOverlays:
+    """Each branch is a per-member 1D function — the one aggregation
+    this page can draw honestly.  Everything else (tables, δ) stays
+    per-network.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _patches(self, monkeypatch):
+        # load_checkpoint is bound into the page module's namespace;
+        # branch_profiles is imported inside _member_overlays from
+        # run_battery, so each is patched where it is read.
+        self.loads: list[str] = []
+
+        def _fake_load(state, member_dir, filename):
+            self.loads.append(member_dir.name)
+            if "BROKEN" in member_dir.name:
+                return None
+            return (object(), object())
+
+        monkeypatch.setattr(page_mod, "load_checkpoint", _fake_load)
+        monkeypatch.setattr(
+            "dynamat.models.calibration.pinn.assessment.run_battery."
+            "branch_profiles",
+            lambda network, e, r, t: _fake_profiles(),
+        )
+
+    def _grids(self):
+        import numpy as np
+        g = np.linspace(0.0, 1.0, 5)
+        return g, g, g
+
+    def _seed_state(self, fresh_state, tmp_path, names, aggregated=None):
+        fresh_state.training_result = SimpleNamespace(
+            consensus_params={"A": 200.0},
+            seed_results=[
+                SimpleNamespace(output_dir=str(tmp_path / n)) for n in names
+            ],
+            aggregated_seed_indices=aggregated,
+        )
+
+    def test_every_aggregated_member_with_target_flag(
+        self, page, fresh_state, tmp_path,
+    ):
+        self._seed_state(
+            fresh_state, tmp_path,
+            ["JCPINN_SS316_001", "JCPINN_SS316_002", "JCPINN_SS316_003"],
+            aggregated=[0, 2],
+        )
+        overlays = page._member_overlays(
+            "checkpoint_best_clean.pt", tmp_path / "JCPINN_SS316_003",
+            *self._grids(),
+        )
+        assert [(label, is_target) for label, _p, is_target in overlays] == [
+            ("001", False), ("003", True),
+        ]
+        # Member 002 is outside the aggregated subset — never loaded.
+        assert self.loads == ["JCPINN_SS316_001", "JCPINN_SS316_003"]
+
+    def test_member_without_the_checkpoint_is_skipped(
+        self, page, fresh_state, tmp_path,
+    ):
+        self._seed_state(
+            fresh_state, tmp_path,
+            ["JCPINN_SS316_001", "BROKEN_002", "JCPINN_SS316_003"],
+        )
+        overlays = page._member_overlays(
+            "checkpoint_final.pt", tmp_path / "JCPINN_SS316_001",
+            *self._grids(),
+        )
+        assert [label for label, _p, _t in overlays] == ["001", "003"]
+
+    def test_fewer_than_two_members_is_none(self, page, fresh_state, tmp_path):
+        """An overlay of one curve is the plot the page already draws."""
+        self._seed_state(
+            fresh_state, tmp_path, ["JCPINN_SS316_001", "BROKEN_002"],
+        )
+        assert page._member_overlays(
+            "checkpoint_final.pt", tmp_path / "JCPINN_SS316_001",
+            *self._grids(),
+        ) is None
+
+
+class TestRenderProfileOverlays:
+
+    def _overlays(self):
+        return [
+            ("001", _fake_profiles(1.0), False),
+            ("002", _fake_profiles(2.0), True),
+            ("003", _fake_profiles(3.0), False),
+        ]
+
+    def test_overlay_draws_one_trace_per_member(self, page):
+        page._plots = {k: MagicMock() for k in ("eps", "rate", "temp")}
+        page._render_profiles(_fake_profiles(2.0), self._overlays())
+        for key in ("eps", "rate", "temp"):
+            specs = page._plots[key].plot_traces.call_args[0][0]
+            assert [s.label for s in specs] == ["001", "002 (median)", "003"]
+            # Target bold, others thin — the bundle-vs-outlier read.
+            assert specs[1].style["linewidth"] > specs[0].style["linewidth"]
+            title = page._plots[key].set_title.call_args[0][0]
+            assert "3 members" in title
+
+    def test_no_overlays_keeps_the_single_trace(self, page):
+        page._plots = {k: MagicMock() for k in ("eps", "rate", "temp")}
+        page._render_profiles(_fake_profiles(2.0), None)
+        for key in ("eps", "rate", "temp"):
+            specs = page._plots[key].plot_traces.call_args[0][0]
+            assert len(specs) == 1

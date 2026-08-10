@@ -58,6 +58,13 @@ decomposes that member — the cross-member comparison this page is
 actually good for (a collapsed ``f_eps`` on one member is exactly
 what the ensemble median masks).
 
+The one ensemble-shaped thing that *is* well defined: each branch is
+a per-member 1D function, so the three profile tabs overlay **every
+aggregated member's curve** on the Ensemble row (target member bold,
+the rest thin, one colour each), swept over the same envelope so the
+curves are comparable.  The tables and the δ tabs stay per-member —
+those are the parts that do not aggregate.
+
 Ontology Terms
 --------------
 None read or written.  Inputs are ``.pt`` checkpoints plus the
@@ -86,6 +93,7 @@ Public API
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -600,7 +608,13 @@ class BranchDecompositionPage(BaseWizardPage):
         capacity = saturation_profile(network, eps_grid, rate_grid, tstar_grid)
         delta_curves = self._delta_curves(network, eps_grid, rate_grid)
 
-        self._render_profiles(profiles)
+        member_overlays = None
+        if self.state.is_ensemble() and self.state.is_ensemble_row_selected():
+            member_overlays = self._member_overlays(
+                filename, artefact_dir, eps_grid, rate_grid, tstar_grid,
+            )
+
+        self._render_profiles(profiles, member_overlays)
         self._render_delta_plots(delta_curves)
         self._populate_ratio_table(profiles)
         self._populate_delta_table(swings)
@@ -619,6 +633,68 @@ class BranchDecompositionPage(BaseWizardPage):
             f"Decomposed {artefact_dir.name} · {filename} · coupling "
             f"{'enabled' if swings['coupling_enabled'] else 'disabled'}."
         )
+
+    def _member_overlays(
+        self,
+        filename: str,
+        target_dir,
+        eps_grid: np.ndarray,
+        rate_grid: np.ndarray,
+        tstar_grid: np.ndarray,
+    ) -> list[tuple[str, dict, bool]] | None:
+        """Branch profiles for every aggregated member, on shared grids.
+
+        Each branch is a per-member 1D function, so overlaying the
+        member curves is meaningful even though the composed ensemble
+        surface does not factor.  Every member is swept over the *same*
+        grids as the target (the dataset envelope), so the curves are
+        comparable point-for-point; a member whose own box differs is
+        simply read over the shared envelope.
+
+        Returns
+        -------
+        list of (label, profiles, is_target) or None
+            One entry per aggregated member whose ``filename``
+            checkpoint loaded, in member order.  ``label`` is the run
+            folder's trailing token (``JCPINN_SS316_003`` → ``003``);
+            ``is_target`` marks the entry whose folder is
+            *target_dir* — the network the tables describe.  ``None``
+            when fewer than two members load (an overlay of one curve
+            is the single-member plot the page already draws).
+        """
+        from dynamat.models.calibration.pinn.assessment.run_battery import (
+            branch_profiles,
+        )
+
+        result = self.state.training_result
+        seed_results = getattr(result, "seed_results", None) or []
+        idx = (
+            getattr(result, "aggregated_seed_indices", None)
+            or list(range(len(seed_results)))
+        )
+        target = Path(target_dir)
+        overlays: list[tuple[str, dict, bool]] = []
+        for i in idx:
+            try:
+                member_dir = Path(seed_results[i].output_dir)
+            except (IndexError, AttributeError, TypeError):
+                continue
+            loaded = load_checkpoint(self.state, member_dir, filename)
+            if loaded is None:
+                logger.warning(
+                    "Member %s has no '%s' checkpoint; left out of the "
+                    "branch overlay.", member_dir.name, filename,
+                )
+                continue
+            member_network, _layer = loaded
+            overlays.append((
+                member_dir.name.rsplit("_", 1)[-1],
+                branch_profiles(
+                    member_network, eps_grid, rate_grid, tstar_grid,
+                ),
+                member_dir == target,
+            ))
+        return overlays if len(overlays) >= 2 else None
 
     def _tstar_fn(self):
         """``(strain, rate) -> T*`` along the dataset's reference test.
@@ -713,19 +789,56 @@ class BranchDecompositionPage(BaseWizardPage):
     # Render
     # ------------------------------------------------------------------
 
-    def _render_profiles(self, profiles) -> None:
-        """Draw one line per branch into its tab."""
+    def _render_profiles(self, profiles, member_overlays=None) -> None:
+        """Draw the branch tabs — one line, or every member overlaid.
+
+        Without *member_overlays* (single-seed runs, per-seed rows, or
+        an overlay that failed to assemble) each tab draws the target
+        network's curve alone, as before.  With overlays — the
+        Ensemble row — every aggregated member's curve is drawn, one
+        colour each, the target member bold and suffixed ``(median)``;
+        the title still reports the target's ratio, because the ratio
+        table below describes that network.  A curve that separates
+        from the bundle is the point of the view: a collapsed branch
+        on one member that the ensemble median masks.
+        """
         for key, display in _BRANCHES:
             plot = self._plots.get(key)
             if plot is None:
                 continue
             profile = profiles[key]
             plot.clear()
-            plot.plot_traces([TraceSpec(
-                x=profile["grid"], y=profile["values"], label=display,
-                style={"color": "#1f77b4", "linestyle": "-", "linewidth": 1.6},
-            )])
-            plot.set_title(f"{display} — max/min {profile['ratio']:.3f}")
+            if member_overlays:
+                specs = []
+                for m_idx, (label, m_profiles, is_target) in enumerate(
+                    member_overlays,
+                ):
+                    m_profile = m_profiles[key]
+                    color = _DELTA_COLORS[m_idx % len(_DELTA_COLORS)]
+                    specs.append(TraceSpec(
+                        x=m_profile["grid"], y=m_profile["values"],
+                        label=f"{label} (median)" if is_target else label,
+                        style={
+                            "color": color, "linestyle": "-",
+                            "linewidth": 2.2 if is_target else 1.0,
+                            "alpha": 1.0 if is_target else 0.75,
+                        },
+                    ))
+                plot.plot_traces(specs)
+                plot.set_title(
+                    f"{display} — {len(member_overlays)} members · "
+                    f"median max/min {profile['ratio']:.3f}"
+                )
+                plot.enable_legend()
+            else:
+                plot.plot_traces([TraceSpec(
+                    x=profile["grid"], y=profile["values"], label=display,
+                    style={
+                        "color": "#1f77b4", "linestyle": "-",
+                        "linewidth": 1.6,
+                    },
+                )])
+                plot.set_title(f"{display} — max/min {profile['ratio']:.3f}")
             plot.set_xlabel(
                 {"eps": "Strain", "rate": "Strain rate (/s)", "temp": "T*"}[key],
             )
