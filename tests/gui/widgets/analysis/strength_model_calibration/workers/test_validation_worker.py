@@ -139,8 +139,7 @@ class TestRunHappyPath:
         )
 
         with patch(
-            "dynamat.gui.widgets.analysis.strength_model_calibration"
-            ".workers.validation_worker.get_cached_contract"
+            "dynamat.gui.widgets.analysis.shared.input_contract.get_cached_contract"
         ) as mock_contract_factory:
             stub_contract = MagicMock()
             stub_contract.ontology_graph = Graph()
@@ -197,8 +196,7 @@ class TestRunHappyPath:
         received_progress: list[tuple[int, int]] = []
 
         with patch(
-            "dynamat.gui.widgets.analysis.strength_model_calibration"
-            ".workers.validation_worker.get_cached_contract"
+            "dynamat.gui.widgets.analysis.shared.input_contract.get_cached_contract"
         ) as mock_factory:
             stub = MagicMock()
             stub.ontology_graph = Graph()
@@ -247,8 +245,7 @@ class TestRunHappyPath:
         catalog.add((EX.CatalogItem, RDF.type, EX.CatalogClass))
 
         with patch(
-            "dynamat.gui.widgets.analysis.strength_model_calibration"
-            ".workers.validation_worker.get_cached_contract"
+            "dynamat.gui.widgets.analysis.shared.input_contract.get_cached_contract"
         ) as mock_factory:
             stub = MagicMock()
             stub.ontology_graph = catalog
@@ -291,8 +288,7 @@ class TestRunFailure:
         )
 
         with patch(
-            "dynamat.gui.widgets.analysis.strength_model_calibration"
-            ".workers.validation_worker.get_cached_contract"
+            "dynamat.gui.widgets.analysis.shared.input_contract.get_cached_contract"
         ) as mock_factory:
             mock_factory.side_effect = RuntimeError("contract build crashed")
 

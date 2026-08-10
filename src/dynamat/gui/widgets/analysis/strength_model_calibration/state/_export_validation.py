@@ -1,26 +1,39 @@
-"""Headless SHACL validation of an export tree — shared by page and campaign.
+"""Headless SHACL validation of an export tree — shared by page, worker, campaign.
 
 Role
 ----
-The per-file-with-cross-reference-closure SHACL pass that gates every
-calibration export.  It lived as private helpers on the Export page
-until the seed campaign needed the identical gate without a page: a
-campaign member is exported unattended, and shipping it un-validated
-would break the wizard's validate-first / write-on-pass contract.
-Moving the core here gives both callers one implementation — the
-Export page's ``_run_shacl_validation`` is now a thin delegate.
+The SHACL pass that gates every calibration export, in its **merged-
+tree partial-graph** form — the only form that is both correct and
+fast against a loaded application session:
 
-Why per-file instead of one merged graph: merging the whole export
-tree scales ``O(focus_nodes x shapes x constraints)`` and cost 298 s
-on a 3-seed ensemble tree.  Instead every TTL validates alone,
-augmented with minimal ``rdf:type`` stubs for URIs it references but
-does not define (the cross-file ``sh:class`` closure — e.g.
-``prov:wasGeneratedBy`` on the parameter card pointing at the
-activity in the sibling TTL).  Per-file attribution stays exact.
+1. Parse every TTL under the tree and merge them into ONE graph, so
+   cross-file references (parameter card → activity) resolve to
+   fully-populated subjects instead of type-only stubs whose missing
+   property triples fire every ``sh:minCount`` (the spurious-
+   violation mode that once pushed a 3-seed export to 30 minutes).
+2. Augment with :func:`augment_with_external_types` — type-only stubs
+   for *catalog* URIs the tree references (materials, methods, DQV
+   metrics) pulled from the ontology graph.
+3. Validate ONCE via :meth:`InputContract.validate_graph` with
+   ``merge_ontology=False`` + ``scope_subjects``.  This is the
+   load-bearing choice: the default full-ontology merge turns every
+   catalog individual into a SHACL focus node, and an application
+   session's ontology graph GROWS as instance data loads (13 k
+   triples fresh → 133 k after one dataset load), which measured
+   587 s on a 2-file export in 2026-08-03 and 373 s again when the
+   seed campaign's first cut of this module regressed to the
+   merge path (2026-08-10).  With the fast path the same tree
+   validates in seconds regardless of session history.
+4. Attribute violations back to files by subject/BNode lookup;
+   unattributable ones (catalog individuals) are dropped — the
+   ``scope_subjects`` filter already removes most.
 
-:class:`InputContract` handles the rest: it merges the ontology graph
-into a working copy so catalog individuals resolve, and adds an
-explicit ``rdfs:subClassOf`` closure under ``inference='none'``.
+History: the per-file-with-closure helpers below
+(:func:`build_type_index` / :func:`augment_with_cross_refs`) are the
+Export page's earlier algorithm, kept for its tests and any
+per-file caller; the tree entry point stopped using them when the
+campaign's live test exposed the session-growth pathology and this
+module converged on :class:`ValidationWorker`'s proven fast path.
 
 Ontology Terms
 --------------
@@ -30,9 +43,10 @@ shape selection is :class:`InputContract`'s.
 Related Modules
 ---------------
 - :mod:`dynamat.gui.widgets.analysis.shared.input_contract` —
-  :func:`get_cached_contract` / :meth:`InputContract.validate_graph`.
-- :mod:`..pages.export_page` — interactive caller (renders the
-  per-file results in its SHACL tab).
+  :func:`get_cached_contract` / :func:`augment_with_external_types` /
+  :meth:`InputContract.validate_graph`.
+- :mod:`..workers.validation_worker` — the Export page's background
+  wrapper; delegates here.
 - :mod:`.campaign` — unattended caller (a violation blocks the
   member's finalize and is recorded on the campaign report).
 
@@ -46,10 +60,11 @@ Public API
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
-from rdflib import Graph, URIRef
+from rdflib import BNode, Graph, URIRef
 from rdflib.namespace import RDF
 
 if TYPE_CHECKING:
@@ -63,8 +78,9 @@ def build_type_index(per_file_graphs: dict[Path, Graph]) -> dict[str, set]:
 
     One pass over all triples — O(total triples).  Consumed by
     :func:`augment_with_cross_refs` to inject minimal type stubs for
-    cross-file references so ``sh:class`` constraints resolve without
-    merging every TTL into one graph.
+    cross-file references.  Retained for per-file callers and tests;
+    the tree entry point (:func:`validate_export_tree`) merges the
+    files instead, which resolves cross-references exactly.
 
     Parameters
     ----------
@@ -97,6 +113,8 @@ def augment_with_cross_refs(
     whose subject is absent from it, inject ``(uri, rdf:type, type)``
     triples from ``type_index`` — the minimal closure ``sh:class``
     needs on cross-file edges.  ``file_graph`` is not mutated.
+    Retained for per-file callers and tests; see
+    :func:`build_type_index`.
 
     Parameters
     ----------
@@ -130,8 +148,9 @@ def augment_with_cross_refs(
 def validate_export_tree(
     destination: Path,
     ontology_manager: "OntologyManager",
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> dict[Path, Any]:
-    """SHACL-validate every ``*.ttl`` under ``destination``.
+    """SHACL-validate every ``*.ttl`` under ``destination`` (fast path).
 
     Parameters
     ----------
@@ -139,18 +158,22 @@ def validate_export_tree(
         The freshly-populated export (or staged) directory.
     ontology_manager : OntologyManager
         Supplies the cached :class:`InputContract`.
+    on_progress : callable or None
+        ``on_progress(done, total)`` — called with ``(0, N)`` before
+        the blocking validate and ``(N, N)`` after.  Per-file progress
+        is not meaningful with merged validation.
 
     Returns
     -------
     dict[Path, ValidationResult]
-        Per-file results, keyed by TTL path.  Empty when the tree
-        holds no parseable TTL.  A file whose validation *crashes*
-        (as opposed to reporting violations) maps to a conforming
-        empty result — the crash is logged, mirroring the page's
-        long-standing behaviour of not blocking an export on a
-        validator bug.
+        Per-file results, keyed by TTL path; violations are
+        attributed to the file owning their focus node.  Empty when
+        the tree holds no parseable TTL.  A crash inside pyshacl is
+        logged and yields all-conforming results — the long-standing
+        do-not-block-on-a-validator-bug behaviour.
     """
     from dynamat.gui.widgets.analysis.shared.input_contract import (
+        augment_with_external_types,
         get_cached_contract,
     )
     from dynamat.ontology import (
@@ -159,20 +182,88 @@ def validate_export_tree(
         ValidationSeverity,
     )
 
-    per_file_graphs: dict[Path, Graph] = {}
+    t_parse = time.perf_counter()
+    per_file_subjects: dict[Path, set[URIRef]] = {}
+    per_file_bnodes: dict[Path, set[str]] = {}
+    merged = Graph()
+    file_order: list[Path] = []
+
     for ttl in sorted(Path(destination).rglob("*.ttl")):
         try:
             g = Graph()
             g.parse(str(ttl), format="turtle")
-            per_file_graphs[ttl] = g
         except Exception as e:
             logger.warning("Could not parse %s: %s", ttl, e)
+            continue
+        per_file_subjects[ttl] = {
+            s for s in g.subjects() if isinstance(s, URIRef)
+        }
+        # BNodes captured as strings so focus_node string compares
+        # work without ambiguity (pyshacl returns focus_node as str).
+        per_file_bnodes[ttl] = (
+            {str(s) for s in g.subjects() if isinstance(s, BNode)}
+            | {str(o) for o in g.objects() if isinstance(o, BNode)}
+        )
+        merged += g
+        file_order.append(ttl)
+    logger.info(
+        "validate_export_tree: parsed + merged %d files in %.2fs (%d triples)",
+        len(file_order), time.perf_counter() - t_parse, len(merged),
+    )
 
-    if not per_file_graphs:
+    if not file_order:
         return {}
 
-    type_index = build_type_index(per_file_graphs)
     contract = get_cached_contract(ontology_manager)
+    if on_progress is not None:
+        on_progress(0, len(file_order))
+
+    t_val = time.perf_counter()
+    scope_subjects = {str(s) for s in merged.subjects()}
+    augmented = augment_with_external_types(merged, contract.ontology_graph)
+    try:
+        report = contract.validate_graph(
+            augmented,
+            merge_ontology=False,
+            scope_subjects=scope_subjects,
+        )
+    except Exception as e:
+        logger.warning("SHACL validation crashed on %s: %s", destination, e)
+        results = {
+            p: ValidationResult(
+                conforms=True, violations=[], warnings=[], infos=[],
+            )
+            for p in file_order
+        }
+        if on_progress is not None:
+            on_progress(len(file_order), len(file_order))
+        return results
+    logger.info(
+        "validate_export_tree: validate_graph (merged, partial-graph) in "
+        "%.2fs (%d violations, %d warnings, %d infos)",
+        time.perf_counter() - t_val,
+        len(report.errors), len(report.warnings), len(report.infos),
+    )
+
+    results: dict[Path, Any] = {
+        p: ValidationResult(conforms=True, violations=[], warnings=[], infos=[])
+        for p in file_order
+    }
+
+    def attribute(focus_str: str) -> Path | None:
+        """Find which file owns ``focus_str`` as a subject."""
+        if not focus_str:
+            return None
+        try:
+            focus_uri = URIRef(focus_str)
+        except Exception:
+            focus_uri = None
+        for p in file_order:
+            if focus_uri is not None and focus_uri in per_file_subjects[p]:
+                return p
+            if focus_str in per_file_bnodes[p]:
+                return p
+        return None
 
     def _as_issue(v, severity):
         return ValidationIssue(
@@ -183,29 +274,25 @@ def validate_export_tree(
             source_shape=v.source_shape,
         )
 
-    results: dict[Path, Any] = {}
-    for path, file_graph in per_file_graphs.items():
-        augmented = augment_with_cross_refs(file_graph, type_index)
-        try:
-            report = contract.validate_graph(augmented)
-        except Exception as e:
-            logger.warning("SHACL validation crashed on %s: %s", path.name, e)
-            results[path] = ValidationResult(
-                conforms=True, violations=[], warnings=[], infos=[],
-            )
+    for v in report.errors:
+        owner = attribute(v.focus_node)
+        if owner is None:
             continue
-
-        results[path] = ValidationResult(
-            conforms=report.conforms,
-            violations=[
-                _as_issue(v, ValidationSeverity.VIOLATION)
-                for v in report.errors
-            ],
-            warnings=[
-                _as_issue(v, ValidationSeverity.WARNING)
-                for v in report.warnings
-            ],
-            infos=[_as_issue(v, ValidationSeverity.INFO) for v in report.infos],
+        results[owner].violations.append(
+            _as_issue(v, ValidationSeverity.VIOLATION),
         )
+        results[owner].conforms = False
+    for v in report.warnings:
+        owner = attribute(v.focus_node)
+        if owner is None:
+            continue
+        results[owner].warnings.append(_as_issue(v, ValidationSeverity.WARNING))
+    for v in report.infos:
+        owner = attribute(v.focus_node)
+        if owner is None:
+            continue
+        results[owner].infos.append(_as_issue(v, ValidationSeverity.INFO))
 
+    if on_progress is not None:
+        on_progress(len(file_order), len(file_order))
     return results
