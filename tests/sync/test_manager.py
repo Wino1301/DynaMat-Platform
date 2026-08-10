@@ -51,10 +51,21 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def _configure(clone: Path, name: str, email: str) -> None:
-    """Give a clone a committer identity and disable signing."""
-    _git(clone, "config", "user.name", name)
-    _git(clone, "config", "user.email", email)
-    _git(clone, "config", "commit.gpgsign", "false")
+    """Give a clone a committer identity and disable signing.
+
+    Written straight into ``.git/config`` rather than shelled out to
+    three ``git config`` calls.  Process spawns dominate this module's
+    runtime on Windows (~150 ms each), and every clone needs all three
+    settings; appending is one file write.  Later blocks win in git's
+    config format, so appending is equivalent to setting them.
+    """
+    config = clone / ".git" / "config"
+    config.write_text(
+        config.read_text(encoding="utf-8")
+        + f"\n[user]\n\tname = {name}\n\temail = {email}\n"
+        + "[commit]\n\tgpgsign = false\n",
+        encoding="utf-8",
+    )
 
 
 def _write(clone: Path, rel: str, content: str) -> None:
@@ -70,14 +81,24 @@ def _specimen(clone: Path, sid: str, content: str = "# specimen\n") -> str:
     return rel
 
 
-@pytest.fixture
-def hub(tmp_path: Path) -> Path:
-    """A bare 'hub' repo seeded with one commit on main, returns its path."""
-    hub_path = tmp_path / "hub.git"
+@pytest.fixture(scope="module")
+def _hub_template(tmp_path_factory) -> Path:
+    """Build the seeded bare hub once for the whole module.
+
+    Constructing it costs eight git subprocesses (init, clone, commit,
+    push and the identity writes on the scratch clone), and every test
+    needs a *pristine, writable* hub — so this builds the article once
+    and :func:`hub` hands out copies.  At 31 tests that is ~250 process
+    spawns removed, which on Windows was most of this module's runtime.
+
+    Never mutated: tests only ever touch their own copy.
+    """
+    root = tmp_path_factory.mktemp("hub_template")
+    hub_path = root / "hub.git"
     subprocess.run(["git", "init", "--bare", "-b", "main", str(hub_path)], check=True,
                    capture_output=True)
     # Seed via a scratch clone so the hub has a main branch to clone from.
-    seed = tmp_path / "seed"
+    seed = root / "seed"
     subprocess.run(["git", "clone", str(hub_path), str(seed)], check=True,
                    capture_output=True)
     _configure(seed, "Seed", "seed@example.com")
@@ -90,8 +111,26 @@ def hub(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
+def hub(tmp_path: Path, _hub_template: Path) -> Path:
+    """A bare 'hub' repo seeded with one commit on main, returns its path.
+
+    A filesystem copy of the module-scoped template — a git repository is
+    just files, so the copy is indistinguishable from a freshly built one
+    and costs no subprocesses.
+    """
+    hub_path = tmp_path / "hub.git"
+    shutil.copytree(_hub_template, hub_path)
+    return hub_path
+
+
+@pytest.fixture
 def clone_factory(tmp_path: Path, hub: Path):
-    """Factory making configured clones of the hub."""
+    """Factory making configured clones of the hub.
+
+    Still a real ``git clone`` so ``origin`` is wired by git itself
+    against this test's own hub copy; only the three identity settings
+    are written directly (see :func:`_configure`).
+    """
     made: list[Path] = []
 
     def _make(label: str, name: str, email: str) -> Path:

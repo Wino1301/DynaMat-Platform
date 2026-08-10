@@ -428,7 +428,31 @@ class TestPackratCacheHardening:
         assert isinstance(ParserElement.packrat_cache, _UnboundedCache)
 
     def test_concurrent_sparql_parsing_does_not_raise(self):
-        """The regression itself: two threads parsing SPARQL at once."""
+        """End-to-end demonstration: four threads parsing SPARQL at once.
+
+        A *supplementary* guard, not the primary one.  This test can only
+        fail probabilistically — it needs the bug present **and** the race
+        to land — so the deterministic contract lives in the two tests
+        above (an ``_UnboundedCache`` with ``size is None`` cannot run an
+        eviction scan, and therefore cannot race).
+
+        Sizing measured 2026-08-10 by reinstalling the buggy size-128
+        ``_FifoCache`` and counting how often the workload raises:
+
+            passes  detection    cost
+                 1       0/8     2.0 s
+                 2       1/8     4.4 s
+                 6       2/6    10.9 s
+                15       0/5    30.0 s   <- the previous sizing
+
+        Detection does not improve with volume, because the unsynchronised
+        ``dict`` iteration in ``_FifoCache.set_`` only races while the
+        cache is still churning through evictions; once the 40 queries are
+        resident the scan stops overlapping.  The old 4 x 15 x 40 sizing
+        therefore paid 30 s (82 s under full-suite contention, the
+        third-slowest file in the suite) for no more detection than 3
+        passes gives.  Kept at 3 as a cheap live demonstration.
+        """
         import threading
 
         from rdflib.plugins.sparql.parser import parseQuery
@@ -443,7 +467,7 @@ class TestPackratCacheHardening:
 
         def worker() -> None:
             try:
-                for _ in range(15):
+                for _ in range(3):
                     for q in queries:
                         parseQuery(q)
             except BaseException as exc:  # noqa: BLE001 - recorded, re-raised below

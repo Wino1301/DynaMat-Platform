@@ -886,5 +886,13 @@ class TestStartBackgroundSyncPrune:
 
         # Dead entry pruned (not carried forward); call did not raise.
         assert all(t is not dead for (t, _k) in owner._sync_threads)
-        # The freshly started worker still delivers its report.
-        qtbot.waitUntil(lambda: bool(owner.done), timeout=3000)
+        # The freshly started worker still delivers its report.  The
+        # contract is *eventual* delivery, not latency: this waits on a
+        # real OS thread to be scheduled, run and signal back, so the
+        # budget has to cover a loaded machine rather than an idle one.
+        # At the previous 3000 ms it failed under a full parallel run
+        # while passing in isolation -- and the isolated run already took
+        # 2.34 s wall, so the margin was under a second.  A genuinely
+        # broken prune or delivery still fails here; it just takes longer
+        # to say so, and only in the failing case.
+        qtbot.waitUntil(lambda: bool(owner.done), timeout=30000)

@@ -146,9 +146,19 @@ class TestAccuracy:
             sig = min(material.elastic_modulus * max(eps, 0.0), sig)
             return [rate, therm * sig * rate]
 
+        # Reference tolerances are set by what this test measures, not by
+        # "as tight as possible".  The assertion compares two errors of
+        # order 1e-7 (serial) and 1e-8 (fused); the reference only has to
+        # be negligible against those.  Measured 2026-08-10, this
+        # reference sits within 1.1e-11 of an rtol=1e-12,
+        # max_step=span/20000 one -- four orders below the smaller of the
+        # two errors, and the err_fused/err_serial ratio the assertion
+        # actually reads is identical (0.100) either way.  The tighter
+        # reference cost 34.6 s against 3.5 s here, for no change in
+        # verdict, and made this the slowest file in the suite.
         ref = solve_ivp(rhs, span, [0.0, 0.0], method="RK45",
-                        rtol=1e-12, atol=1e-14, dense_output=True,
-                        max_step=(span[1] - span[0]) / 20000.0)
+                        rtol=1e-10, atol=1e-13, dense_output=True,
+                        max_step=(span[1] - span[0]) / 2000.0)
         t_eval = np.linspace(*span, 500)
         T_ref = ref.sol(t_eval)[1]
 
