@@ -470,7 +470,12 @@ class ModelAssessor:
             gate = evaluate_surface_gate(
                 self.network, self.dataset, device=str(self.device),
             )
-        except (ValueError, RuntimeError):
+        except Exception:  # noqa: BLE001 — a diagnostic must never sink
+            # the assessment: the gate decomposes SeparableNetwork
+            # internals, so a surrogate network (tests, notebook stubs)
+            # fails with arbitrary exception types.  Logged with
+            # traceback; absent surface_ keys are the "gate unknown"
+            # signal downstream.
             logger.warning(
                 "Surface gate evaluation failed; surface_ metrics omitted.",
                 exc_info=True,
