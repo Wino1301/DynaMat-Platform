@@ -143,6 +143,11 @@ from ...shared.input_contract import InputContract, get_cached_contract
 from ......ontology.validation import ValidationSeverity
 from . import _snapshot_rebuild
 from ..constants import DYN_NS, METHOD_SIMPLIFIED_FIT
+from ..state._export_validation import (
+    augment_with_cross_refs as _augment_with_cross_refs,
+    build_type_index as _build_type_index,
+    validate_export_tree,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -153,84 +158,10 @@ logger = logging.getLogger(__name__)
 _MAX_CLAIM_ATTEMPTS = 3
 
 
-def _build_type_index(
-    per_file_graphs: dict[Path, Graph],
-) -> dict[str, set]:
-    """Build a URI → set-of-rdf:type-objects index from all per-file graphs.
-
-    One pass over all triples — O(total triples).  The index is used by
-    :func:`_augment_with_cross_refs` to inject minimal ``rdf:type`` stubs
-    for cross-file references so ``sh:class`` constraints resolve without
-    merging every TTL into one graph.
-
-    Parameters
-    ----------
-    per_file_graphs : dict[Path, Graph]
-        All parsed TTL graphs from the export directory.
-
-    Returns
-    -------
-    dict[str, set]
-        Maps ``str(uri_subject)`` → ``set`` of ``rdf:type`` objects
-        (``URIRef`` or ``BNode``) found anywhere in ``per_file_graphs``.
-    """
-    from rdflib.namespace import RDF
-
-    index: dict[str, set] = {}
-    for g in per_file_graphs.values():
-        for subj, _, obj in g.triples((None, RDF.type, None)):
-            key = str(subj)
-            if key not in index:
-                index[key] = set()
-            index[key].add(obj)
-    return index
-
-
-def _augment_with_cross_refs(
-    file_graph: Graph,
-    type_index: dict[str, set],
-) -> Graph:
-    """Return a copy of ``file_graph`` augmented with cross-reference type stubs.
-
-    For every URI that appears as an **object** in ``file_graph`` but whose
-    subject is absent from ``file_graph``, inject ``(uri, rdf:type, type)``
-    triples from ``type_index``.  This is the minimal closure needed for
-    ``sh:class`` constraints on cross-file edges (e.g.
-    ``prov:wasGeneratedBy`` pointing at an activity in a sibling TTL)
-    without merging all TTLs together.
-
-    Parameters
-    ----------
-    file_graph : rdflib.Graph
-        The per-file graph to augment.
-    type_index : dict[str, set]
-        URI → rdf:type objects from :func:`_build_type_index`.
-
-    Returns
-    -------
-    rdflib.Graph
-        A new graph containing all triples from ``file_graph`` plus the
-        injected type stubs.  ``file_graph`` is not mutated.
-    """
-    from rdflib import URIRef
-    from rdflib.namespace import RDF
-
-    file_subjects = {str(s) for s in file_graph.subjects()}
-
-    augmented = Graph()
-    for triple in file_graph:
-        augmented.add(triple)
-
-    for _, _, obj in file_graph:
-        if not isinstance(obj, URIRef):
-            continue
-        obj_str = str(obj)
-        if obj_str in file_subjects:
-            continue
-        for type_obj in type_index.get(obj_str, ()):
-            augmented.add((obj, RDF.type, type_obj))
-
-    return augmented
+# _build_type_index / _augment_with_cross_refs moved to
+# ..state._export_validation (2026-08-10) so the seed campaign's
+# unattended export validates through the exact same closure; imported
+# above under their historical names for this module's tests.
 
 
 class ExportPage(BaseWizardPage):
@@ -2487,98 +2418,17 @@ class ExportPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _run_shacl_validation(self, destination: Path) -> dict[Path, Any]:
-        """Validate every ``*.ttl`` under ``destination`` via :class:`InputContract`.
+        """Validate every ``*.ttl`` under ``destination``.
 
-        Uses a **per-file validation with cross-reference closure** approach
-        instead of merging all TTLs into one graph.  Merging the entire export
-        tree into a single graph scales O(focus_nodes × shapes × constraints)
-        and caused a 298-second wall-time on 3-seed ensemble runs.
+        Thin delegate since 2026-08-10 — the per-file-with-closure
+        algorithm moved to the state layer so the seed campaign's
+        unattended export runs the identical gate.
 
-        Algorithm:
-
-        1. Parse every TTL into its own :class:`rdflib.Graph`.
-        2. Build a *type index*: map every URI subject across all per-file
-           graphs to the set of ``rdf:type`` values it carries.  One pass,
-           O(total triples).
-        3. For each per-file graph, build an *augmented* validation graph
-           containing the per-file triples plus ``(uri, rdf:type, type)``
-           stubs for every URI that appears as an **object** in the file but
-           whose subject is not already in that file.  This is the minimal
-           cross-reference closure — just enough for ``sh:class`` checks on
-           cross-file edges (e.g. ``prov:wasGeneratedBy`` on
-           ``parameter_card.ttl`` pointing at the activity in
-           ``calibration_activity.ttl``).
-        4. Validate each augmented per-file graph with :class:`InputContract`.
-           Per-file attribution is exact: violations came from the file being
-           validated.
-
-        :class:`InputContract` still handles the rest:
-
-        - Merges the ontology graph into a working copy so ``sh:class``
-          references on catalog individuals (``dyn:Optimizer_Adam``, etc.)
-          resolve.
-        - Adds an explicit ``rdfs:subClassOf`` closure under
-          ``inference='none'``.
-
-        Parameters
-        ----------
-        destination : pathlib.Path
-            The freshly-populated export directory.
-
-        Returns
-        -------
-        dict[Path, ValidationResult]
-            Per-file SHACL results.  Empty when no TTL files were found.
+        See Also
+        --------
+        dynamat.gui.widgets.analysis.strength_model_calibration.state._export_validation.validate_export_tree
         """
-        from dynamat.ontology import ValidationIssue, ValidationResult
-        from dynamat.ontology import ValidationSeverity
-
-        per_file_graphs: dict[Path, Graph] = {}
-        for ttl in sorted(destination.rglob("*.ttl")):
-            try:
-                g = Graph()
-                g.parse(str(ttl), format="turtle")
-                per_file_graphs[ttl] = g
-            except Exception as e:
-                logger.warning("Could not parse %s: %s", ttl, e)
-
-        if not per_file_graphs:
-            return {}
-
-        type_index = _build_type_index(per_file_graphs)
-
-        contract = get_cached_contract(self.ontology_manager)
-
-        results: dict[Path, Any] = {}
-        for path, file_graph in per_file_graphs.items():
-            augmented = _augment_with_cross_refs(file_graph, type_index)
-            try:
-                report = contract.validate_graph(augmented)
-            except Exception as e:
-                logger.warning("SHACL validation crashed on %s: %s", path.name, e)
-                results[path] = ValidationResult(
-                    conforms=True, violations=[], warnings=[], infos=[],
-                )
-                continue
-
-            def _as_issue(v, severity):
-                return ValidationIssue(
-                    severity=severity,
-                    message=v.message,
-                    focus_node=v.focus_node or None,
-                    result_path=v.path,
-                    source_shape=v.source_shape,
-                )
-
-            vr = ValidationResult(
-                conforms=report.conforms,
-                violations=[_as_issue(v, ValidationSeverity.VIOLATION) for v in report.errors],
-                warnings=[_as_issue(v, ValidationSeverity.WARNING) for v in report.warnings],
-                infos=[_as_issue(v, ValidationSeverity.INFO) for v in report.infos],
-            )
-            results[path] = vr
-
-        return results
+        return validate_export_tree(destination, self.ontology_manager)
 
     @staticmethod
     def _report_to_validation_result(report: Any) -> Any:

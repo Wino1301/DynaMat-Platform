@@ -217,6 +217,12 @@ class CalibrationState:
     forward_predictions: dict[int, Any] | None = None
 
     exported_file_path: Path | None = None
+    # One report row per campaign member (state.campaign.build_report_row
+    # shape): seed, slot, status, surface-gate criteria.  Set by the
+    # training page when a CampaignWorker finishes; rendered by the
+    # Export page's Campaign Report tab.  None outside a campaign
+    # session — the durable record is each member's card, not this.
+    campaign_report: list[dict] | None = None
 
     # Set by the training page when a worker result lands; cleared by
     # ``reset_from_training``.  Never set by ``from_run_folder`` — a
@@ -493,6 +499,7 @@ class CalibrationState:
         self.ensemble_assessment = None
         self.fit_ensemble = None
         self.session_trained = False
+        self.campaign_report = None
         self.page_graphs.pop("results", None)
 
     def has_unexported_run(self) -> bool:

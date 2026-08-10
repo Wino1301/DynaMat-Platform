@@ -504,13 +504,16 @@ class TrainingConfig:
                 )
         # Only checked when it will actually be used — a single-seed run
         # carries whatever the field last held, and rejecting that would
-        # make toggling ensemble mode off a validation error.
-        if self.ensemble_enabled and self.ensemble_size < MIN_ENSEMBLE_MEMBERS:
+        # make toggling campaign mode off a validation error.  Floor is
+        # the CAMPAIGN's (2), not the ensemble's (3), since 2026-08-10:
+        # ensemble_enabled now means "seed campaign" and a small campaign
+        # legitimately tops up an existing pool of gate-passers; the
+        # 3-member rule bites at merge time (ensemble_merge.MIN_MEMBERS).
+        if self.ensemble_enabled and self.ensemble_size < MIN_CAMPAIGN_SIZE:
             raise ValueError(
-                f"ensemble_size must be >= {MIN_ENSEMBLE_MEMBERS} when "
-                f"ensemble_enabled; got {self.ensemble_size}. A median and "
-                "an IQR over fewer members describe nothing, and the "
-                "ensemble card quotes both."
+                f"ensemble_size must be >= {MIN_CAMPAIGN_SIZE} when "
+                f"ensemble_enabled; got {self.ensemble_size}. A campaign "
+                "of one is a single run — turn the toggle off instead."
             )
 
 

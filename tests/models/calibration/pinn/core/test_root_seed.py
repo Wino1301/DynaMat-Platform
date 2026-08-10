@@ -155,19 +155,26 @@ class TestTrainingConfigEnsembleShape:
         cfg = TrainingConfig(ensemble_enabled=True, ensemble_size=7)
         assert (cfg.ensemble_enabled, cfg.ensemble_size) == (True, 7)
 
-    @pytest.mark.parametrize("size", [0, 1, 2])
+    @pytest.mark.parametrize("size", [0, 1])
     def test_too_few_members_rejected_when_enabled(self, size):
+        """Floor is the CAMPAIGN's (2) since 2026-08-10 — a campaign of
+        two legitimately tops up an existing passer pool."""
         with pytest.raises(ValueError, match="ensemble_size must be >="):
             TrainingConfig(ensemble_enabled=True, ensemble_size=size)
 
+    def test_campaign_of_two_is_valid(self):
+        cfg = TrainingConfig(ensemble_enabled=True, ensemble_size=2)
+        assert cfg.ensemble_size == 2
+
     @pytest.mark.parametrize("size", [0, 1, 2])
     def test_size_unchecked_when_disabled(self, size):
-        # Toggling ensemble mode off must not become a validation error
+        # Toggling campaign mode off must not become a validation error
         # over a field the run will never read.
         assert TrainingConfig(ensemble_size=size).ensemble_size == size
 
     def test_floor_matches_the_shacl_shape(self):
         assert MIN_ENSEMBLE_MEMBERS == 3
+        assert MIN_CAMPAIGN_SIZE == 2
 
 
 class TestEnsembleConfigDerivesFromRoot:

@@ -1,0 +1,202 @@
+"""Unattended per-member export + report rows for a seed campaign.
+
+Role
+----
+A campaign trains N single-seed runs back to back; nobody clicks
+through the Export page N times.  This module is the headless
+equivalent of that page's validate-first / write-on-pass pipeline,
+one member at a time:
+
+1. :func:`resolve_calibration_destination` — next free
+   ``single_seed/NNN`` slot (members export sequentially, so a
+   campaign lands contiguous numbers by construction).
+2. :func:`prepare_calibration_artefacts` — cards written into the
+   member's staged tree under the destination's name/URIs.
+3. :func:`verify_staged_artefacts` — card-vs-checkpoint pre-flight.
+4. :func:`validate_export_tree` — the same per-file SHACL closure the
+   Export page runs.
+5. :func:`finalize_calibration_export` — staged tree promoted to the
+   slot.
+
+Any pre-flight issue or SHACL violation raises
+:class:`CampaignExportBlocked` *before* finalize, so a non-conforming
+member never reaches the calibration tree — it is recorded on the
+campaign report instead, and its staged temp tree is left on disk for
+diagnosis.
+
+``mark as active`` is never set by a campaign: members are candidate
+ensemble inputs, not deliverables.
+
+The report row (:func:`build_report_row`) is the campaign's verdict
+record — seed, slot, status, the Surface Physicality gate criteria
+(read from the assessment summary's ``surface_`` keys) and the two
+headline fit metrics.  Rows render on the Export page's Campaign
+Report tab; the durable record is each member's card (the DQV gate
+measurements), not this dict.
+
+Ontology Terms
+--------------
+None directly — everything RDF flows through
+:mod:`.calibration_writer`; the gate values quoted on the report were
+computed by ``evaluate_surface_gate`` during assessment.
+
+Related Modules
+---------------
+- :mod:`..workers.campaign_worker` — drives this per member.
+- :mod:`._export_validation` — the shared SHACL gate.
+- :mod:`.calibration_writer` — destination/prepare/finalize.
+- :mod:`._artefact_preflight` — :func:`verify_staged_artefacts`.
+
+Public API
+----------
+- :func:`export_campaign_member`
+- :func:`build_report_row`
+- :class:`CampaignExportBlocked`
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from dynamat.ontology import OntologyManager
+
+    from .calibration_state import CalibrationState
+
+logger = logging.getLogger(__name__)
+
+#: Report-row keys quoting the assessment summary, in display order.
+#: ``surface_gate_passed`` is the keep/discard verdict; the rest let
+#: the operator see WHY without opening the run.
+_SUMMARY_KEYS: tuple[str, ...] = (
+    "surface_gate_passed",
+    "surface_rate_inversions",
+    "surface_max_inversion_depth_mpa",
+    "surface_rate_spread_frac",
+    "surface_f_temp_ratio",
+    "surface_delta_swing_mpa",
+    "RMSE_median",
+    "CCC_median",
+)
+
+
+class CampaignExportBlocked(RuntimeError):
+    """A member's artefacts failed the pre-flight or SHACL gate.
+
+    Carries the individual reasons so the campaign report can show
+    them; the member's staged tree is left in place for diagnosis.
+    """
+
+    def __init__(self, reasons: list[str]) -> None:
+        super().__init__("; ".join(reasons) or "export blocked")
+        self.reasons = list(reasons)
+
+
+def export_campaign_member(
+    member_state: "CalibrationState",
+    ontology_manager: "OntologyManager",
+    created_by: str | None = None,
+) -> Path:
+    """Export one trained campaign member, validate-first.
+
+    Parameters
+    ----------
+    member_state : CalibrationState
+        A per-member clone of the wizard state: ``training_result`` /
+        ``assessment`` / ``uncertainty`` / ``output_dir`` hold this
+        member's artefacts and ``training_config.seed`` its seed.
+        Mutated exactly like an interactive export would be
+        (``exported_file_path`` stamped by finalize) — pass a clone,
+        never the live wizard state.
+    ontology_manager : OntologyManager
+        Namespace resolution for the writers + the SHACL contract.
+    created_by : str or None
+        Current user URI for the provenance stamps.
+
+    Returns
+    -------
+    pathlib.Path
+        The finalized run folder (``single_seed/<run_name>/``).
+
+    Raises
+    ------
+    CampaignExportBlocked
+        Pre-flight issues or SHACL violations; nothing was finalized.
+    """
+    from ._artefact_preflight import verify_staged_artefacts
+    from ._export_validation import validate_export_tree
+    from .calibration_writer import (
+        finalize_calibration_export,
+        prepare_calibration_artefacts,
+        resolve_calibration_destination,
+    )
+
+    destination = resolve_calibration_destination(
+        member_state, ontology_manager=ontology_manager,
+    )
+    staged = prepare_calibration_artefacts(
+        member_state, ontology_manager,
+        destination=destination, is_active=False, created_by=created_by,
+    )
+
+    issues = verify_staged_artefacts(staged, Path(destination).name)
+    if issues:
+        raise CampaignExportBlocked(
+            [f"pre-flight: {issue}" for issue in issues]
+        )
+
+    violations: list[str] = []
+    for path, result in validate_export_tree(staged, ontology_manager).items():
+        for v in getattr(result, "violations", []):
+            violations.append(f"SHACL {path.name}: {v.message}")
+    if violations:
+        raise CampaignExportBlocked(violations)
+
+    return finalize_calibration_export(member_state, destination)
+
+
+def build_report_row(
+    seed: int,
+    run_name: str | None,
+    status: str,
+    summary: dict[str, Any] | None = None,
+    detail: str = "",
+) -> dict[str, Any]:
+    """One campaign-report row: seed, slot, verdict, and the gate criteria.
+
+    Parameters
+    ----------
+    seed : int
+        The member's training seed.
+    run_name : str or None
+        Finalized slot name (``JCPINN_SS316_006``); ``None`` when the
+        member never reached a slot (training failed, export blocked).
+    status : str
+        ``"exported"`` / ``"stopped"`` / ``"train_failed"`` /
+        ``"export_blocked"``.
+    summary : dict or None
+        The member's assessment summary.  The ``surface_`` gate keys
+        may be absent ("gate unknown") — quoted as ``None``, never
+        fabricated.
+    detail : str
+        Free-text context (block reasons, traceback tail).
+
+    Returns
+    -------
+    dict
+        ``{"seed", "run_name", "status", "detail"}`` plus one key per
+        :data:`_SUMMARY_KEYS` entry.
+    """
+    summary = summary or {}
+    row: dict[str, Any] = {
+        "seed": int(seed),
+        "run_name": run_name,
+        "status": status,
+        "detail": detail,
+    }
+    for key in _SUMMARY_KEYS:
+        value = summary.get(key)
+        row[key] = float(value) if isinstance(value, (int, float)) else None
+    return row

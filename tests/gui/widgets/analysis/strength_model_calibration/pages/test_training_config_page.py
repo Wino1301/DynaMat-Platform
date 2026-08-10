@@ -270,11 +270,14 @@ class TestReadEnsembleShapeFromForm:
         assert fresh_state.ensemble_size == 8
 
     def test_count_never_falls_below_the_floor(self, page, fresh_state):
+        """Floor is the CAMPAIGN's (2) since 2026-08-10 — a campaign of
+        two tops up an existing passer pool; the ensemble's 3-member
+        rule is enforced at merge time, not here."""
         self._page(page, fresh_state, {
             "hasEnsembleEnabled": True, "hasEnsembleMemberCount": 1,
         })
         page._read_ensemble_shape_from_form()
-        assert fresh_state.ensemble_size == 3
+        assert fresh_state.ensemble_size == 2
 
 
 # ============================================================================

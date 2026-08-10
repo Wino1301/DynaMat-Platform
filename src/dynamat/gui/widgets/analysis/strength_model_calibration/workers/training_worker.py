@@ -269,6 +269,145 @@ def _generate_surfaces_safe(*args, **kwargs) -> None:
         )
 
 
+def run_single_calibration(
+    dataset,
+    training_config,
+    output_dir: Path,
+    device: str,
+    stop_event: "threading.Event",
+    on_csv_path=None,
+) -> dict[str, Any]:
+    """One full single-seed pipeline: train, assess, quantify, surface.
+
+    The body of what was :meth:`TrainingWorker._run_single` until
+    2026-08-10, extracted so the seed campaign's worker can loop it per
+    member without duplicating the deliverable-resolution contract.
+    Qt-free — callers own threading and signalling.
+
+    Parameters
+    ----------
+    dataset : CalibrationDataset
+        Loaded dataset (supplies ``model`` and ``elastic_modulus``).
+    training_config : TrainingConfig
+        The run's config; ``seed`` selects the member in a campaign.
+    output_dir : pathlib.Path
+        Fresh output tree for this run's artefacts.
+    device : str
+        Torch device identifier.
+    stop_event : threading.Event
+        Cancellation hook, polled by the trainer per epoch.  A run
+        stopped mid-training returns with ``stopped_early=True`` and
+        no assessment.
+    on_csv_path : callable or None
+        Called once with the live ``epoch_metrics.csv`` path as soon
+        as the trainer's logger exists — the GUI's progress poll hook.
+
+    Returns
+    -------
+    dict
+        ``{"training_result", "assessment", "uncertainty",
+        "output_dir", "derived_stage", "stopped_early"}`` — the
+        result contract every wizard consumer folds from.
+    """
+    # The PINN package's lazy facade re-exports every symbol below; importing
+    # through it keeps consumer paths short + lets the package author
+    # rewire internals without touching the GUI.
+    from dynamat.models.calibration.pinn import (
+        HessianUncertainty, PINNTrainer, ModelAssessor, SurfaceGenerator,
+    )
+    import torch
+
+    output_dir = Path(output_dir)
+
+    # Train — stop_event arg is the explicit cancellation hook
+    # (Decision 9 / Tier-C C of the PINN doc pass).
+    trainer = PINNTrainer(
+        dataset, training_config, output_dir, device,
+        stop_event=stop_event, model=dataset.model,
+    )
+    if on_csv_path is not None:
+        on_csv_path(trainer.logger.logs_dir / "epoch_metrics.csv")
+    training_result = trainer.train()
+
+    if stop_event.is_set():
+        return {
+            "training_result": training_result,
+            "assessment": None,
+            "uncertainty": None,
+            "output_dir": output_dir,
+            "stopped_early": True,
+        }
+
+    # Assessment — dataset.elastic_modulus is already in MPa.  The
+    # ontology stores ``dyn:hasElasticModulus`` directly in
+    # ``unit:MegaPA`` (see material_individuals.ttl) and
+    # ``CalibrationExperimentLoader._get_material_properties``
+    # extracts the numeric value as-is — no GPa↔MPa conversion at
+    # any layer.  The previous worker used a non-existent
+    # ``.elastic_modulus_gpa`` attribute, which crashed at the
+    # assessor boundary on every successful train.
+    E_mpa: float | None = getattr(dataset, "elastic_modulus", None)
+
+    # Resolve the deliverable ONCE, then assess / quantify / surface
+    # against it.  Every artifact below describes this network, so a
+    # run folder cannot end up half best_clean and half final.
+    network, layer, derived_stage, derived_epoch = _resolve_deliverable(
+        training_result, dataset, output_dir, device,
+    )
+    _adopt_deliverable(training_result, network, layer)
+
+    assessor = ModelAssessor(
+        network, layer,
+        dataset, output_dir, device,
+        elastic_modulus=E_mpa,
+    )
+    assessment = assessor.assess()
+
+    # Uncertainty — every input tensor lives on the same device as
+    # the parameter_layer (cuda when available, cpu otherwise).  Omitting
+    # ``device=`` defaults to cpu and crashes inside
+    # ``HessianUncertainty.compute`` with "Expected all tensors to
+    # be on the same device".  Mirrors the ensemble runner's
+    # tensor construction in ``ensemble/runner.py``.
+    hessian = HessianUncertainty(layer, device)
+    device_t = torch.device(device)
+    eps_all, edot_all, Tstar_all, sigma_all = [], [], [], []
+    for test in dataset.tests:
+        mask = test.w_point > 0
+        eps_all.append(torch.tensor(test.strain[mask], dtype=torch.float32, device=device_t))
+        edot_all.append(torch.tensor(test.strain_rate[mask], dtype=torch.float32, device=device_t))
+        Tstar_all.append(torch.tensor(test.T_star[mask], dtype=torch.float32, device=device_t))
+        sigma_all.append(torch.tensor(test.stress[mask], dtype=torch.float32, device=device_t))
+
+    # Pass the trainer's sigmoid_corridor so the
+    # "prior_dominated" identifiability flag uses the same band
+    # the soft-wall penalty was actually enforced over.  The
+    # ensemble runner does the same thing in
+    # ``_run_single_seed``; omitting it falls back to the
+    # uncertainty module's defaults and silently disagrees with
+    # the trainer's corridor.
+    uncertainty = hessian.compute(
+        torch.cat(eps_all), torch.cat(edot_all),
+        torch.cat(Tstar_all), torch.cat(sigma_all),
+        sigmoid_corridor=getattr(training_config, "sigmoid_corridor", None),
+    )
+
+    # Surfaces — from best_clean where it latched, else final.
+    _generate_surfaces_safe(
+        network, layer, dataset, output_dir, device, E_mpa,
+        derived_stage, derived_epoch,
+    )
+
+    return {
+        "training_result": training_result,
+        "assessment": assessment,
+        "uncertainty": uncertainty,
+        "output_dir": output_dir,
+        "derived_stage": derived_stage,
+        "stopped_early": False,
+    }
+
+
 class TrainingWorker(QThread):
     """Run PINN training in a background thread.
 
@@ -482,103 +621,18 @@ class TrainingWorker(QThread):
             )
 
     def _run_single(self, device: str) -> dict[str, Any]:
-        """Run a single-seed training + assessment + uncertainty + surfaces."""
-        # The PINN package's lazy facade re-exports every symbol below; importing
-        # through it keeps consumer paths short + lets the package author
-        # rewire internals without touching the GUI.
-        from dynamat.models.calibration.pinn import (
-            HessianUncertainty, PINNTrainer, ModelAssessor, SurfaceGenerator,
-        )
-        import torch
+        """Run a single-seed training + assessment + uncertainty + surfaces.
 
+        Thin delegate since 2026-08-10 — the body moved to
+        :func:`run_single_calibration` so the seed campaign's worker
+        loops the identical pipeline per member.
+        """
         self.seed_started.emit(1, 1)
-
-        # Train — stop_event arg is the explicit cancellation hook
-        # (Decision 9 / Tier-C C of the PINN doc pass).
-        trainer = PINNTrainer(
+        return run_single_calibration(
             self.dataset, self.training_config, self.output_dir, device,
-            stop_event=self.stop_requested, model=self.dataset.model,
+            stop_event=self.stop_requested,
+            on_csv_path=lambda p: setattr(self, "active_csv_path", p),
         )
-        self.active_csv_path = trainer.logger.logs_dir / "epoch_metrics.csv"
-        training_result = trainer.train()
-
-        if self.stop_requested.is_set():
-            return {
-                "training_result": training_result,
-                "assessment": None,
-                "uncertainty": None,
-                "output_dir": self.output_dir,
-                "stopped_early": True,
-            }
-
-        # Assessment — dataset.elastic_modulus is already in MPa.  The
-        # ontology stores ``dyn:hasElasticModulus`` directly in
-        # ``unit:MegaPA`` (see material_individuals.ttl) and
-        # ``CalibrationExperimentLoader._get_material_properties``
-        # extracts the numeric value as-is — no GPa↔MPa conversion at
-        # any layer.  The previous worker used a non-existent
-        # ``.elastic_modulus_gpa`` attribute, which crashed at the
-        # assessor boundary on every successful train.
-        E_mpa: float | None = getattr(self.dataset, "elastic_modulus", None)
-
-        # Resolve the deliverable ONCE, then assess / quantify / surface
-        # against it.  Every artifact below describes this network, so a
-        # run folder cannot end up half best_clean and half final.
-        network, layer, derived_stage, derived_epoch = _resolve_deliverable(
-            training_result, self.dataset, self.output_dir, device,
-        )
-        _adopt_deliverable(training_result, network, layer)
-
-        assessor = ModelAssessor(
-            network, layer,
-            self.dataset, self.output_dir, device,
-            elastic_modulus=E_mpa,
-        )
-        assessment = assessor.assess()
-
-        # Uncertainty — every input tensor lives on the same device as
-        # the parameter_layer (cuda when available, cpu otherwise).  Omitting
-        # ``device=`` defaults to cpu and crashes inside
-        # ``HessianUncertainty.compute`` with "Expected all tensors to
-        # be on the same device".  Mirrors the ensemble runner's
-        # tensor construction in ``ensemble/runner.py``.
-        hessian = HessianUncertainty(layer, device)
-        device_t = torch.device(device)
-        eps_all, edot_all, Tstar_all, sigma_all = [], [], [], []
-        for test in self.dataset.tests:
-            mask = test.w_point > 0
-            eps_all.append(torch.tensor(test.strain[mask], dtype=torch.float32, device=device_t))
-            edot_all.append(torch.tensor(test.strain_rate[mask], dtype=torch.float32, device=device_t))
-            Tstar_all.append(torch.tensor(test.T_star[mask], dtype=torch.float32, device=device_t))
-            sigma_all.append(torch.tensor(test.stress[mask], dtype=torch.float32, device=device_t))
-
-        # Pass the trainer's sigmoid_corridor so the
-        # "prior_dominated" identifiability flag uses the same band
-        # the soft-wall penalty was actually enforced over.  The
-        # ensemble runner does the same thing in
-        # ``_run_single_seed``; omitting it falls back to the
-        # uncertainty module's defaults and silently disagrees with
-        # the trainer's corridor.
-        uncertainty = hessian.compute(
-            torch.cat(eps_all), torch.cat(edot_all),
-            torch.cat(Tstar_all), torch.cat(sigma_all),
-            sigmoid_corridor=getattr(self.training_config, "sigmoid_corridor", None),
-        )
-
-        # Surfaces — from best_clean where it latched, else final.
-        _generate_surfaces_safe(
-            network, layer, self.dataset, self.output_dir, device, E_mpa,
-            derived_stage, derived_epoch,
-        )
-
-        return {
-            "training_result": training_result,
-            "assessment": assessment,
-            "uncertainty": uncertainty,
-            "output_dir": self.output_dir,
-            "derived_stage": derived_stage,
-            "stopped_early": False,
-        }
 
     def _run_continued(self, device: str) -> dict[str, Any]:
         """Warm-start a single-seed continuation from ``_parent_checkpoint_path``.

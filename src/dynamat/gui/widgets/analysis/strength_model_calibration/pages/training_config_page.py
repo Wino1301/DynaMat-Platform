@@ -26,6 +26,7 @@ from ..constants import (
 )
 from ..workers.training_worker import TrainingWorker
 from dynamat.models.calibration.pinn.core.config import (
+    MIN_CAMPAIGN_SIZE as _MIN_CAMPAIGN_SIZE,
     MIN_ENSEMBLE_MEMBERS as _MIN_ENSEMBLE_MEMBERS,
 )
 
@@ -282,12 +283,8 @@ class TrainingConfigPage(BaseWizardPage):
             size = self.state.ensemble_size
         # The constraint hides this field in single-seed mode, and a
         # hidden field can read back blank; keep the last good value
-        # rather than collapsing to a count the aggregation cannot use.
-        # Still clamped to the ENSEMBLE floor (3), not MIN_CAMPAIGN_SIZE
-        # (2), while the toggle launches the legacy inline runner —
-        # TrainingConfig rejects ensemble_size < 3.  The campaign
-        # worker (Phase 3) relaxes this when it takes over the launch.
-        self.state.ensemble_size = max(size, _MIN_ENSEMBLE_MEMBERS)
+        # rather than collapsing to a count the campaign cannot use.
+        self.state.ensemble_size = max(size, _MIN_CAMPAIGN_SIZE)
 
     def _save_active_form(self) -> None:
         """Persist the currently-visible form's data to the right state field.
@@ -422,6 +419,20 @@ class TrainingConfigPage(BaseWizardPage):
 
         self.state.training_config = training_config
 
+        # Seed campaign: N sequential single-seed runs, each trained and
+        # auto-exported through the validate-first gate; the ensemble is
+        # built later from the passers via the model browser.  PINN-only
+        # (SimplifiedFit never campaigns) and never combined with
+        # Continue (warm-start is single-seed by contract).  This branch
+        # is what retired the inline EnsembleRunner launch (2026-08-10).
+        if (
+            self.state.ensemble_enabled
+            and method_uri == METHOD_PINN
+            and self.state.parent_checkpoint_path is None
+        ):
+            self._start_campaign()
+            return
+
         # Output directory
         import tempfile
         output_dir = Path(tempfile.mkdtemp(prefix="jcpinn_"))
@@ -493,6 +504,127 @@ class TrainingConfigPage(BaseWizardPage):
 
         self._worker.start()
         self._poll_timer.start(500)
+
+    def _start_campaign(self) -> None:
+        """Launch the seed campaign worker over the built config.
+
+        Mirrors the single-run launch below it: same progress poll
+        (the worker republishes each member's ``active_csv_path``),
+        same stop button (cancel lands mid-epoch and between members),
+        same error handler.  The differences are the per-member report
+        rows streaming into the log and the fold at the end —
+        :meth:`_on_campaign_finished` adopts the last *exported*
+        member so the diagnostic pages show a real run.
+        """
+        from ..workers.campaign_worker import CampaignWorker
+
+        self._worker = CampaignWorker(
+            state=self.state,
+            ontology_manager=self.ontology_manager,
+            created_by=(
+                self.wizard().get_current_user()
+                if self.wizard() is not None
+                and hasattr(self.wizard(), "get_current_user")
+                else None
+            ),
+            parent=self,
+        )
+        self._worker.seed_started.connect(self._on_seed_started)
+        self._worker.member_finished.connect(self._on_member_finished)
+        self._worker.finished_ok.connect(self._on_campaign_finished)
+        self._worker.finished_error.connect(self._on_training_error)
+
+        self._training_active = True
+        self._start_btn.setEnabled(False)
+        self._stop_btn.setEnabled(True)
+        self._method_combo.setEnabled(False)
+        self.show_progress(indeterminate=True)
+        self.set_status(
+            f"Campaign started — {self.state.ensemble_size} seeds from "
+            f"{self.state.training_config.seed}...",
+        )
+
+        self._worker.start()
+        self._poll_timer.start(500)
+
+    @staticmethod
+    def _campaign_row_text(row: dict) -> str:
+        """One log line per settled campaign member."""
+        gate = row.get("surface_gate_passed")
+        verdict = (
+            "gate PASS" if gate == 1.0
+            else "gate FAIL" if gate == 0.0
+            else "gate ?"
+        )
+        name = row.get("run_name") or "—"
+        text = (
+            f"seed {row.get('seed')}: {row.get('status')} {name} "
+            f"[{verdict}]"
+        )
+        detail = row.get("detail")
+        return f"{text}  ({detail})" if detail else text
+
+    def _on_member_finished(self, row: dict) -> None:
+        self._log_display.appendPlainText(self._campaign_row_text(row))
+
+    def _on_campaign_finished(self, payload: dict) -> None:
+        """Fold the campaign outcome into state and report the tally.
+
+        The last *exported* member becomes the wizard's current run —
+        its artefacts already live in their finalized slot, so
+        ``output_dir`` and ``exported_file_path`` both point there
+        (which also disarms the unexported-run exit guard: nothing of
+        value remains in temp trees).  The full report lands on
+        ``state.campaign_report`` for the Export page's Campaign
+        Report tab.
+        """
+        self._poll_timer.stop()
+        self._poll_training_progress()
+        self._training_active = False
+
+        self._start_btn.setEnabled(True)
+        self._stop_btn.setEnabled(False)
+        self._method_combo.setEnabled(True)
+        self.hide_progress()
+
+        report = payload.get("report") or []
+        self.state.campaign_report = report
+
+        last = payload.get("last_result")
+        dest = payload.get("last_destination")
+        if last is not None:
+            self.state.training_result = last.get("training_result")
+            self.state.assessment = last.get("assessment")
+            self.state.uncertainty = last.get("uncertainty")
+            self.state.output_dir = Path(dest) if dest else last.get("output_dir")
+            self.state.exported_file_path = Path(dest) if dest else None
+            derived_stage = last.get("derived_stage")
+            if derived_stage:
+                if self.state.calibration_config_form_data is None:
+                    self.state.calibration_config_form_data = {}
+                self.state.calibration_config_form_data[
+                    f"{DYN_NS}hasExportSnapshot"
+                ] = derived_stage
+            self.state.session_trained = True
+
+        exported = sum(1 for r in report if r.get("status") == "exported")
+        passed = sum(
+            1 for r in report
+            if r.get("status") == "exported"
+            and r.get("surface_gate_passed") == 1.0
+        )
+        tally = (
+            f"Campaign finished: {exported}/{len(report)} exported, "
+            f"{passed} passed the surface gate."
+        )
+        if payload.get("stopped_early"):
+            tally += "  (stopped early — exported members are kept)"
+        self.set_status(tally)
+        self._log_display.appendPlainText(f"\n--- {tally} ---")
+        self._log_display.appendPlainText(
+            "Full report on the Export page's Campaign Report tab; "
+            "build the ensemble from the passers via the model browser."
+        )
 
     def _on_stop_early(self) -> None:
         if self._worker:
@@ -864,15 +996,16 @@ class TrainingConfigPage(BaseWizardPage):
             # 42 and silently pinned every run to that seed.
             root_seed=_get("hasRootSeed", 42, int),
             seed=_get("hasRootSeed", 42, int),
-            # The ensemble shape rides on the config so it round-trips
-            # through the hyperparameter TTL.  Read from state rather than
+            # The campaign shape rides on the config so it round-trips
+            # through the hyperparameter TTL (every member's card records
+            # how it came to be).  Read from state rather than
             # re-parsing the form: ``_read_ensemble_shape_from_form`` ran
             # first and already normalised both (``_get(..., bool)`` would
             # read the string "false" as True), and the recorded shape must
             # be the one the worker is actually handed.
             ensemble_enabled=bool(self.state.ensemble_enabled),
             ensemble_size=max(
-                int(self.state.ensemble_size), _MIN_ENSEMBLE_MEMBERS,
+                int(self.state.ensemble_size), _MIN_CAMPAIGN_SIZE,
             ),
             log_interval=_get("hasLogInterval", 100, int),
             # 0 is the "follow log_interval" sentinel, which the config
