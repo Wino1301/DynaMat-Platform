@@ -1459,6 +1459,7 @@ def _derive_dqv_metrics(summary: dict[str, Any]) -> list[dict[str, Any]]:
         ("surface_delta_swing_mpa",         "dyn:SurfaceDeltaSwingMetric"),
         ("surface_delta_dominance",         "dyn:SurfaceDeltaDominanceMetric"),
         ("surface_delta_nonlinearity",      "dyn:SurfaceDeltaNonlinearityMetric"),
+        ("surface_delta_rate_order",        "dyn:SurfaceDeltaRateOrderMetric"),
         ("surface_gate_passed",             "dyn:SurfaceGateMetric"),
     )
     out: list[dict[str, Any]] = []

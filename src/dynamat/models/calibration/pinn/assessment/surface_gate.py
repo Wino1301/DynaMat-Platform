@@ -32,9 +32,16 @@ computed at assessment time on the checkpoint being exported:
   stress, at most 0.03.  JC's rate term is linear in ``ln(ε̇)``, so
   curvature against either sweep is structure the constitutive form
   cannot carry;
+- **δ corrects more at higher rate** — the worst fall in ``|δ|``
+  across the rate sweep, as a fraction of median stress, at most
+  0.003.  When this breaks the per-rate δ curves cross one another,
+  which is the operator-visible symptom; σ stays monotone because the
+  backbone carries the rate response, so no other criterion sees it.
+  Judged on ``|δ|`` because the coupling's sign is a per-run
+  convention.  Added 2026-08-11 from SS316 runs 007/008;
 - **coupling swing** (report-only) — the δ table's worst ``max - min``
   across rates, where run 013's inversions hid.  Magnitude only; the
-  two gates above judge δ's *role* and *shape*.
+  three gates above judge δ's *role*, *shape* and *ordering*.
 
 The boolean conjunction of the gated criteria is ``gate_passed`` —
 the ensemble-merge acceptance flag: a member failing it is a failed
@@ -55,7 +62,7 @@ latch runs uncapped.
 
 Ontology Terms
 --------------
-The result maps onto the nine ``dqv:Metric`` individuals of
+The result maps onto the ten ``dqv:Metric`` individuals of
 ``dyn:SurfacePhysicalityDimension`` (``jc_calibration_individuals.ttl``):
 
 - ``dyn:SurfaceRateInversionMetric`` — ``rate_inversions``
@@ -66,6 +73,7 @@ The result maps onto the nine ``dqv:Metric`` individuals of
 - ``dyn:SurfaceDeltaSwingMetric`` — ``delta_swing_mpa``
 - ``dyn:SurfaceDeltaDominanceMetric`` — ``delta_dominance``
 - ``dyn:SurfaceDeltaNonlinearityMetric`` — ``delta_nonlinearity``
+- ``dyn:SurfaceDeltaRateOrderMetric`` — ``delta_rate_order``
 - ``dyn:SurfaceGateMetric`` — ``gate_passed``
 
 The URI mapping itself is owned by the DQV assembly sites
@@ -99,12 +107,13 @@ them in one place.  The two δ gates were added after that measurement
 pass showed the existing four criteria admitting run 005, whose
 coupling term carried ~80% of the stress.
 
-One acknowledged gap: run 007 is rejected by the operator on visual
-inspection of its δ surface, yet measures cleaner than the accepted
-run 006 on every criterion here (dominance 0.037, nonlinearity
-0.014).  Whatever distinguishes it is not δ's role, its curvature, or
-its magnitude — do not tune these thresholds down to catch it, since
-doing so would reject 006 and 002 as well.
+Run 007 is why the rate-ordering criterion exists.  It measures
+cleaner than the accepted run 006 on dominance (0.037 vs 0.246),
+nonlinearity (0.013 vs 0.019) and swing (20 vs 168 MPa), so no
+amount of tightening those would have caught it without rejecting
+006 and 002 too.  What it actually violates is the ordering
+invariant — its |δ| falls 6 MPa as the rate rises, against at most
+1.4 MPa on any accepted run.
 """
 
 from __future__ import annotations
@@ -172,6 +181,19 @@ _F_TEMP_RATIO_TOL = 1e-3
 #: 4.84, whose backbone carried ~20% of sigma.
 _DELTA_DOMINANCE_MAX = 1.0
 
+#: Ceiling on the worst drop in correction MAGNITUDE ``|delta|`` across
+#: the rate sweep at fixed strain, as a fraction of median stress.
+#: The invariant, stated by the operator 2026-08-11: *a higher strain
+#: rate should correct more*.  Judged on ``|delta|`` rather than on
+#: signed delta because the coupling's sign is a per-run convention —
+#: SS316 runs carry all-positive or mixed-sign delta, and a negative
+#: delta growing more negative with rate is correcting harder, not
+#: misbehaving.  The violation is the operator-visible one: the
+#: per-rate delta curves cross each other.  Calibrated on SS316
+#: 001-008: accepted runs reach 0.0014, rejected ones start at 0.0046
+#: (007), 0.0099 (004), 0.0102 (003), 0.0165 (008) — a 3.3x gap.
+_DELTA_RATE_ORDER_MAX = 0.003
+
 #: Ceiling on delta's deviation from a straight line, taken over BOTH
 #: the ``ln(edot)`` and the strain sweep.  Johnson-Cook's rate term is
 #: linear in ``ln(edot)``, so curvature in delta against either axis
@@ -202,6 +224,7 @@ class SurfaceGateResult(TypedDict):
     delta_swing_mpa: float
     delta_dominance: float
     delta_nonlinearity: float
+    delta_rate_order: float
     gate_passed: float
 
 
@@ -211,8 +234,8 @@ def _delta_shape(
     sigma: np.ndarray,
     log_rates: np.ndarray,
     strains: np.ndarray,
-) -> tuple[float, float]:
-    """Coupling-term role + smoothness over an (n_strain, n_rate) mesh.
+) -> tuple[float, float, float]:
+    """Coupling-term role, smoothness + rate ordering over the mesh.
 
     Parameters
     ----------
@@ -226,23 +249,30 @@ def _delta_shape(
 
     Returns
     -------
-    (float, float)
-        ``(dominance, nonlinearity)`` — ``max|delta| /
-        median(backbone)``, and the worst straight-line deviation
-        over **both** sweep axes (delta vs ``ln(edot)`` along each
-        strain row, and delta vs strain along each rate column) as a
-        fraction of median stress.  Both axes are measured because
-        delta is a function of both and curvature in either is
-        structure the separable form cannot carry; on the SS316
-        001-008 set the strain axis is the more discriminating of the
-        two (run 008 reads 0.030 against rate but 0.068 against
-        strain, which is the difference between a coin-flip verdict
-        and a clear one).  A pure-separable network (delta
-        identically zero) returns ``(0.0, 0.0)``: no coupling means
-        the backbone carries everything, which is what the guards
-        want.  A non-positive median backbone or stress yields
-        ``inf`` for the affected ratio so the gate refuses rather
-        than divides by ~0.
+    (float, float, float)
+        ``(dominance, nonlinearity, rate_order)``:
+
+        - **dominance** — ``max|delta| / median(backbone)``.
+        - **nonlinearity** — worst straight-line deviation over
+          **both** sweep axes (delta vs ``ln(edot)`` along each strain
+          row, and delta vs strain along each rate column) as a
+          fraction of median stress.  Both axes are measured because
+          delta is a function of both and curvature in either is
+          structure the separable form cannot carry; on SS316
+          001-008 the strain axis is the more discriminating (run 008
+          reads 0.030 against rate but 0.068 against strain — the
+          difference between a coin-flip verdict and a clear one).
+        - **rate_order** — worst drop in the correction *magnitude*
+          ``|delta|`` across the rate sweep at fixed strain, as a
+          fraction of median stress.  Encodes "a higher rate should
+          correct more"; ``|delta|`` rather than signed delta because
+          the coupling's sign is a per-run convention.
+
+        A pure-separable network (delta identically zero) returns
+        zeros throughout: no coupling means the backbone carries
+        everything, which is what the guards want.  A non-positive
+        median backbone or stress yields ``inf`` for the affected
+        ratio so the gate refuses rather than divides by ~0.
     """
     backbone_med = float(np.median(backbone))
     dominance = (
@@ -252,7 +282,7 @@ def _delta_shape(
 
     sigma_med = float(np.median(sigma))
     if sigma_med <= 0.0:
-        return dominance, float("inf")
+        return dominance, float("inf"), float("inf")
 
     def _worst_residual(axis_values: np.ndarray, values: np.ndarray) -> float:
         """Largest |residual| of a per-column straight-line fit."""
@@ -265,7 +295,15 @@ def _delta_shape(
     worst = _worst_residual(log_rates, delta.T)
     # Strain axis: one line per rate column.
     worst = max(worst, _worst_residual(strains, delta))
-    return dominance, worst / sigma_med
+
+    # Rate ordering on the correction magnitude: the deepest step in
+    # which |delta| FALLS as the rate rises.  Zero when the correction
+    # grows monotonically with rate (including the all-zero
+    # pure-separable case).
+    magnitude_steps = np.diff(np.abs(delta), axis=1)
+    worst_fall = float(max(0.0, -float(magnitude_steps.min())))
+
+    return dominance, worst / sigma_med, worst_fall / sigma_med
 
 
 def _pooled_window(dataset: "CalibrationDataset"):
@@ -401,7 +439,7 @@ def evaluate_surface_gate(
         delta_grid[i] = fields["delta"]
         backbone_grid[i] = fields["backbone"]
         sigma_grid[i] = fields["sigma"]
-    dominance, nonlinearity = _delta_shape(
+    dominance, nonlinearity, rate_order = _delta_shape(
         delta_grid, backbone_grid, sigma_grid, np.log(rates), strains,
     )
 
@@ -412,6 +450,7 @@ def evaluate_surface_gate(
         and f_temp_ratio <= 1.0 + _F_TEMP_RATIO_TOL
         and dominance <= _DELTA_DOMINANCE_MAX
         and nonlinearity <= _DELTA_NONLINEARITY_MAX
+        and rate_order <= _DELTA_RATE_ORDER_MAX
     )
     return {
         "rate_inversions": float(inversions),
@@ -422,5 +461,6 @@ def evaluate_surface_gate(
         "delta_swing_mpa": float(swings["max_swing_mpa"]),
         "delta_dominance": float(dominance),
         "delta_nonlinearity": float(nonlinearity),
+        "delta_rate_order": float(rate_order),
         "gate_passed": 1.0 if passed else 0.0,
     }

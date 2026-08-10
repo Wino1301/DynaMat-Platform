@@ -252,6 +252,7 @@ class ExportPage(BaseWizardPage):
         ("Delta swing (MPa)", "surface_delta_swing_mpa"),
         ("Delta dominance",  "surface_delta_dominance"),
         ("Delta nonlin",     "surface_delta_nonlinearity"),
+        ("Delta rate-order", "surface_delta_rate_order"),
         ("RMSE",             "RMSE_median"),
         ("CCC",              "CCC_median"),
         ("Detail",           "detail"),

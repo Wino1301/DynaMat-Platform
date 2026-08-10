@@ -47,11 +47,12 @@ EPS_RANGE = (0.0, 0.5)
 RATE_RANGE = (100.0, 4000.0)
 TSTAR_RANGE = (0.0, 1.0)
 
-#: The nine keys every gate result carries.
+#: The ten keys every gate result carries.
 _GATE_KEYS = (
     "rate_inversions", "max_inversion_depth_mpa", "rate_spread_frac",
     "f_eps_monotone", "f_temp_ratio", "delta_swing_mpa",
-    "delta_dominance", "delta_nonlinearity", "gate_passed",
+    "delta_dominance", "delta_nonlinearity", "delta_rate_order",
+    "gate_passed",
 )
 
 
@@ -254,11 +255,43 @@ class TestFailureModes:
         assert result["delta_dominance"] <= 1.0
         assert result["gate_passed"] == 0.0
 
-    def test_pure_separable_network_scores_zero_on_both_guards(self):
+    def test_delta_that_corrects_less_at_higher_rate_fails(self):
+        """Guard C — a higher rate must correct MORE (SS316 run 007).
+
+        The coupling shrinks as the rate rises, so the per-rate delta
+        curves cross.  Stress stays monotone throughout because the
+        separable backbone carries the rate response — which is why
+        the inversion criterion, and every other one, passes here.
+        """
+        # The fall must stay smaller than the backbone's own rise
+        # across the sweep, or sigma inverts and the test would be
+        # failing on two axes instead of isolating this one.
+        result = evaluate_surface_gate(
+            _network(coupling=_RateCoupling(0.8, -0.5)), _dataset(),
+        )
+        assert result["delta_rate_order"] > 0.003
+        assert result["rate_inversions"] == 0.0
+        assert result["delta_dominance"] <= 1.0
+        assert result["delta_nonlinearity"] <= 0.03
+        assert result["gate_passed"] == 0.0
+
+    def test_ordering_is_judged_on_magnitude_not_sign(self):
+        """A negative delta growing MORE negative is correcting harder.
+
+        Signed monotonicity would read this as a violation; the
+        criterion is |delta|, so it passes.
+        """
+        result = evaluate_surface_gate(
+            _network(coupling=_RateCoupling(-0.2, -0.3)), _dataset(),
+        )
+        assert result["delta_rate_order"] == 0.0
+
+    def test_pure_separable_network_scores_zero_on_every_guard(self):
         """No coupling means the backbone carries everything."""
         result = evaluate_surface_gate(_network(), _dataset())
         assert result["delta_dominance"] == 0.0
         assert result["delta_nonlinearity"] == 0.0
+        assert result["delta_rate_order"] == 0.0
         assert result["gate_passed"] == 1.0
 
     def test_no_windowed_data_raises(self):
@@ -344,6 +377,7 @@ _SURFACE_URIS = (
     "dyn:SurfaceDeltaSwingMetric",
     "dyn:SurfaceDeltaDominanceMetric",
     "dyn:SurfaceDeltaNonlinearityMetric",
+    "dyn:SurfaceDeltaRateOrderMetric",
     "dyn:SurfaceGateMetric",
 )
 
@@ -363,6 +397,7 @@ class TestDqvThreading:
             "surface_delta_swing_mpa": 3.2,
             "surface_delta_dominance": 0.14,
             "surface_delta_nonlinearity": 0.001,
+            "surface_delta_rate_order": 0.0005,
             "surface_gate_passed": 1.0,
         }
         uris = {m["metric_uri"] for m in _derive_dqv_metrics(summary)}

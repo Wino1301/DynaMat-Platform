@@ -137,6 +137,7 @@ _BROWSE_METRIC_MAP: dict[str, str] = {
     "SurfaceDeltaSwingMetric":     "surface_delta_swing_mpa",
     "SurfaceDeltaDominanceMetric": "surface_delta_dominance",
     "SurfaceDeltaNonlinearityMetric": "surface_delta_nonlinearity",
+    "SurfaceDeltaRateOrderMetric": "surface_delta_rate_order",
     "SurfaceGateMetric":           "surface_gate",
 }
 
