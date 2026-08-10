@@ -129,6 +129,7 @@ TABLE_COLUMNS: tuple[tuple[str, str], ...] = (
     ("Type",      "text"),
     ("Seeds",     "numeric"),
     ("Basis",     "text"),
+    ("Gate",      "text"),
 ) + tuple(
     (header, "numeric") for header, _key, _fmt in METRIC_COLUMNS
 ) + (
@@ -144,6 +145,21 @@ TABLE_COLUMNS: tuple[tuple[str, str], ...] = (
 #: consensus card).  See the module header.
 BASIS_NN_SURFACE = "NN surface"
 BASIS_MODEL = "Model"
+
+#: Gate-column values — the run's dyn:SurfaceGateMetric verdict
+#: (Surface Physicality DQV).  PASS runs are ensemble-merge
+#: candidates; FAIL runs are degenerate seeds the merge blocks;
+#: em-dash means the card predates the gate (rebuild to certify).
+GATE_PASS = "PASS"
+GATE_FAIL = "FAIL"
+
+_GATE_TOOLTIP = (
+    "Surface Physicality gate (dyn:SurfaceGateMetric): PASS = the "
+    "run's NN surface is rate-monotone with a live rate response and "
+    "physically-signed branches — an ensemble-merge candidate.  FAIL "
+    "= degenerate seed; the merge blocks it.  '—' = exported before "
+    "the gate landed (rebuild the run's assessment to certify)."
+)
 
 #: Header tooltip for the six metric columns — one string, since the
 #: caveat is identical on all of them.
@@ -507,6 +523,9 @@ class CalibrationBrowsePanel(QWidget):
             item = self._table.horizontalHeaderItem(_COLUMN_INDEX[header])
             if item is not None:
                 item.setToolTip(_METRIC_TOOLTIP)
+        gate_header = self._table.horizontalHeaderItem(_COLUMN_INDEX["Gate"])
+        if gate_header is not None:
+            gate_header.setToolTip(_GATE_TOOLTIP)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
@@ -675,6 +694,13 @@ class CalibrationBrowsePanel(QWidget):
         ts = summary.timestamp or ""
         ts_display = ts[:10] if len(ts) > 10 else ts
 
+        gate = metrics.get("surface_gate")
+        gate_text = (
+            GATE_PASS if gate == 1.0
+            else GATE_FAIL if gate == 0.0
+            else "—"
+        )
+
         items: list[QTableWidgetItem] = [
             QTableWidgetItem(summary.run_name),
             QTableWidgetItem(summary.model_label or "—"),
@@ -682,6 +708,7 @@ class CalibrationBrowsePanel(QWidget):
             QTableWidgetItem(type_label),
             NumericTableItem(str(summary.n_seeds), float(summary.n_seeds)),
             QTableWidgetItem(summary.metric_basis or "—"),
+            QTableWidgetItem(gate_text),
         ]
         items += [
             self._metric_item(metrics.get(key), fmt)
@@ -692,8 +719,11 @@ class CalibrationBrowsePanel(QWidget):
             QTableWidgetItem(active_glyph),
             QTableWidgetItem(ts_display),
         ]
-        # Centre the Active glyph for visual scan.
+        # Centre the Active glyph and the Gate verdict for visual scan.
         items[_COLUMN_INDEX["Active"]].setTextAlignment(
+            Qt.AlignmentFlag.AlignCenter,
+        )
+        items[_COLUMN_INDEX["Gate"]].setTextAlignment(
             Qt.AlignmentFlag.AlignCenter,
         )
         return items

@@ -42,6 +42,10 @@ def _identity(name="JCPINN_SS316_001", **over) -> RunIdentity:
         qa_criteria=(),
         seed=1,
         snapshot_stage="final",
+        # Conforming means fully conforming: a passed surface gate.
+        # Gate-specific tests override to 0.0 (degenerate) or None
+        # (pre-gate run).
+        surface_gate=1.0,
     )
     base.update(over)
     return RunIdentity(**base)
@@ -167,6 +171,7 @@ class TestComparabilityBlockers:
         "excluded": ({"excluded_test_uris": ("dyn:T9",)}, "Mixed dataset selections"),
         "gates": ({"qm_criteria": (("ccc", "0.5"),)}, "Mixed DQV"),
         "stage": ({"snapshot_stage": "best_clean"}, "Mixed snapshot stages"),
+        "degenerate": ({"surface_gate": 0.0}, "Degenerate member"),
     }
 
     @pytest.mark.parametrize("key", list(CASES))
@@ -190,6 +195,44 @@ class TestComparabilityBlockers:
         assert any(fragment in w for w in verdict.warnings)
         assert all(w.startswith("Override accepted:") or "no seed" in w
                    for w in verdict.warnings)
+
+
+class TestSurfaceGateScreening:
+    """The seed-screening contract: degenerates blocked, unknowns warned.
+
+    A member whose card records ``dyn:SurfaceGateMetric = 0.0`` is a
+    failed optimisation — blocking it is what makes the ensemble's
+    consensus and IQR mean something.  (The block/override mechanics
+    are covered by the ``degenerate`` case in
+    :class:`TestComparabilityBlockers`.)  A member with *no* gate
+    record predates the gate: it warns without blocking, because the
+    merge feature shipped against runs that carry no gate yet.
+    """
+
+    def test_missing_gate_warns_rather_than_blocks(self, patched_reader):
+        runs = _trio()
+        runs[2] = _identity("JCPINN_SS316_003", seed=3, surface_gate=None)
+        verdict = _check(patched_reader, runs)
+        assert verdict.ok
+        assert any(
+            "No surface-gate record" in w and "JCPINN_SS316_003" in w
+            for w in verdict.warnings
+        )
+
+    def test_degenerate_blocker_names_the_failing_member(self, patched_reader):
+        runs = _trio()
+        runs[1] = _identity("JCPINN_SS316_002", seed=2, surface_gate=0.0)
+        verdict = _check(patched_reader, runs)
+        assert not verdict.ok
+        assert any(
+            "JCPINN_SS316_002" in b and "SurfaceGateMetric" in b
+            for b in verdict.blockers
+        )
+
+    def test_all_passed_gates_raise_nothing(self, patched_reader):
+        verdict = _check(patched_reader, _trio())
+        assert verdict.ok
+        assert not any("surface" in w.lower() for w in verdict.warnings)
 
 
 class TestUnreadableRuns:

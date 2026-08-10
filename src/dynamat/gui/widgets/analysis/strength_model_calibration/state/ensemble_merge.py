@@ -57,10 +57,14 @@ checks in two:
   different material), or the spread it reports would be a fiction
   (the same network counted twice).
 - **Comparability** — mixed methods, bounds cards, dataset selections,
-  or snapshot stages.  Real risks to the meaning of the consensus, but
-  a knowing user may have a reason.  ``allow_mismatch=True`` downgrades
-  these to warnings, which are recorded on the returned verdict so the
-  caller can surface them.
+  snapshot stages, or a member whose card records a *failed* surface
+  gate (``dyn:SurfaceGateMetric`` = 0 — a degenerate seed, see
+  :mod:`dynamat.models.calibration.pinn.assessment.surface_gate`).
+  Real risks to the meaning of the consensus, but a knowing user may
+  have a reason.  ``allow_mismatch=True`` downgrades these to
+  warnings, which are recorded on the returned verdict so the caller
+  can surface them.  A member with *no* gate record (exported before
+  the gate landed) warns without blocking.
 
 Ontology Terms
 --------------
@@ -178,10 +182,10 @@ def check_mergeable(
         member list.
     allow_mismatch : bool, default False
         Downgrade the *comparability* checks (method, bounds, dataset
-        selection, snapshot stage) from blockers to warnings.  The
-        structural checks — member count, material, model, duplicate
-        seeds — are unaffected: no override can make a median across
-        two materials mean something.
+        selection, snapshot stage, failed surface gate) from blockers
+        to warnings.  The structural checks — member count, material,
+        model, duplicate seeds — are unaffected: no override can make
+        a median across two materials mean something.
 
     Returns
     -------
@@ -280,6 +284,33 @@ def check_mergeable(
         comparability.append(
             f"Mixed snapshot stages: {', '.join(stages)}. The aggregation "
             f"excludes members that do not match the requested stage."
+        )
+
+    # --- Surface Physicality gate --------------------------------------
+    # A member whose card records dyn:SurfaceGateMetric = 0.0 is a
+    # degenerate training outcome (rate inversions, T*-leakage, dead
+    # rate branch) — a failed optimisation, not an alternative
+    # calibration.  Averaging it in corrupts both the consensus and the
+    # IQR, so failed members block like any comparability breach (the
+    # allow_mismatch override still applies for a knowing user).  A
+    # member with no gate value predates the gate — warn, never block:
+    # the runs the merge feature shipped against carry no gate yet.
+    failed_gate = [
+        i.run_name for i in identities if i.surface_gate == 0.0
+    ]
+    if failed_gate:
+        comparability.append(
+            f"Degenerate member(s) {', '.join(failed_gate)}: the surface "
+            f"gate (dyn:SurfaceGateMetric) recorded a failed physics "
+            f"check. A median over a degenerate surface corrupts the "
+            f"consensus and misreports the ensemble's spread."
+        )
+    ungated = [i.run_name for i in identities if i.surface_gate is None]
+    if ungated:
+        warnings.append(
+            f"No surface-gate record on {', '.join(ungated)} (exported "
+            f"before the gate landed, or gate not evaluable). Rebuild the "
+            f"run's assessment to certify it before trusting the ensemble."
         )
 
     if allow_mismatch:

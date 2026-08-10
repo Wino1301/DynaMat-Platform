@@ -117,11 +117,12 @@ class TestColumnHeaders:
 
     def test_table_column_count_matches_spec(self, empty_panel):
         assert empty_panel._table.columnCount() == len(TABLE_COLUMNS)
-        assert len(TABLE_COLUMNS) == 15
+        assert len(TABLE_COLUMNS) == 16
 
     def test_column_headers_exact_order(self, empty_panel):
         expected = [
             "Run name", "Model", "Method", "Type", "Seeds", "Basis",
+            "Gate",
             "RMSE", "NRMSE", "CCC", "Bias", "Max err", "rho_e",
             "Tests", "Active", "Timestamp",
         ]
@@ -242,6 +243,27 @@ class TestCellRendering:
         panel.set_material("dyn:X")
         assert panel._table.item(0, COL["CCC"]).text() == "0.9000"
         assert panel._table.item(0, COL["RMSE"]).text() == "—"
+
+    def test_gate_column_renders_the_verdict(self, qtbot):
+        """PASS / FAIL / em-dash from the surface_gate DQV metric.
+
+        Em-dash (gate unknown, pre-gate card) must never render as
+        FAIL — the merge warns on unknown but blocks on failed.
+        """
+        rows = [
+            _make_summary("pass", metrics={"surface_gate": 1.0}),
+            _make_summary("fail", metrics={"surface_gate": 0.0}),
+            _make_summary("unknown", metrics={}),
+        ]
+        panel = CalibrationBrowsePanel(query_fn=lambda _uri: rows)
+        qtbot.addWidget(panel)
+        panel.set_material("dyn:X")
+        rendered = {
+            panel._table.item(i, COL["Run name"]).text():
+            panel._table.item(i, COL["Gate"]).text()
+            for i in range(3)
+        }
+        assert rendered == {"pass": "PASS", "fail": "FAIL", "unknown": "—"}
 
     def test_missing_model_label_renders_em_dash(self, qtbot):
         summary = _make_summary("nolabel", model_label="", metric_basis="")
