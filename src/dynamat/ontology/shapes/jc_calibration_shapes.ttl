@@ -774,31 +774,23 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
         sh:datatype xsd:boolean ;
         sh:maxCount 1 ;
         sh:name "Run Seed Campaign" ;
-        sh:description "Whether this config drives a seed campaign (one independent single-seed run per entry of dyn:hasCampaignSeeds) rather than a single training.  Absent reads as false.  Pre-2026-08-10 runs recorded the inline-ensemble toggle under this same path." ;
+        sh:description "Whether this config drives a seed campaign (dyn:hasEnsembleMemberCount independent single-seed runs on sequential seeds) rather than a single training.  Absent reads as false.  Pre-2026-08-10 runs recorded the inline-ensemble toggle under this same path." ;
     ] ;
 
-    # Syntax only: integers separated by ',' or ';' with optional
-    # whitespace.  Range ([0, 2^31-1]) and duplicate rejection are
-    # parse_seed_list's job — a SHACL pattern cannot compare entries.
-    sh:property [
-        sh:path dyn:hasCampaignSeeds ;
-        sh:datatype xsd:string ;
-        sh:maxCount 1 ;
-        sh:pattern "^\\s*$|^\\s*[0-9]+(\\s*[,;]\\s*[0-9]+)*\\s*$" ;
-        sh:name "Campaign Seeds" ;
-        sh:description "Explicit seed list of a campaign, e.g. \"118; 134; 419\".  Empty is valid (campaign off)." ;
-    ] ;
-
-    # Legacy (inline-ensemble era): requested member count.  Kept so
-    # pre-2026-08-10 activity TTLs stay conformant; new campaigns derive
-    # the count from the seed list and never write this.
+    # Floor of 2: a campaign of one is just a single run — use the
+    # toggle off.  Deliberately BELOW the ensemble's 3-member floor:
+    # a small campaign legitimately tops up an existing pool of
+    # gate-passers (e.g. two more seeds when three passers already
+    # exist), and the 3-member rule is enforced where it belongs, at
+    # merge time (check_mergeable / MIN_MEMBERS).  Legacy
+    # inline-ensemble TTLs all wrote >= 3, so they stay conformant.
     sh:property [
         sh:path dyn:hasEnsembleMemberCount ;
         sh:datatype xsd:integer ;
         sh:maxCount 1 ;
-        sh:minInclusive 3 ;
-        sh:name "Ensemble Member Count (legacy)" ;
-        sh:description "Requested number of seeds of an inline-ensemble run.  The realised count could be lower — the aggregation rules exclude members that never latched the requested snapshot stage — recorded separately as dyn:hasEnsembleSize on the activity." ;
+        sh:minInclusive 2 ;
+        sh:name "Campaign Size" ;
+        sh:description "How many sequential seeds the campaign runs (seed, seed+1, ..., seed+N-1).  Under the pre-2026-08-10 semantics: the requested inline-ensemble member count, whose realised value is recorded separately as dyn:hasEnsembleSize on the activity." ;
     ] ;
 
     # Optional properties with value constraints

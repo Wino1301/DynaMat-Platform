@@ -15,32 +15,33 @@
 # A constraint trigger has to be a field the form builder created, which
 # is why dyn:hasEnsembleEnabled is an ontology property rather than a
 # hand-built QCheckBox on the wizard page (it was the latter until
-# 2026-08-06, and no constraint could see it).  The two rules were
-# repurposed 2026-08-10 from showing/hiding the inline-ensemble member
-# count to showing/hiding the campaign seed list.
+# 2026-08-06, and no constraint could see it).  The two rules kept
+# their target when the group was repurposed 2026-08-10: the count
+# field simply changed meaning from inline-ensemble members to
+# campaign size (seed, seed+1, ..., seed+N-1).
 
 #================================================================
-# 1.0 Campaign seed list
+# 1.0 Campaign size
 #================================================================
 
 gui:calibration_c001 a gui:Constraint ;
-    rdfs:label "Campaign mode: show the seed list" ;
-    rdfs:comment "The seed list only means something when the campaign toggle is on — a single-seed run trains exactly one network regardless of what the field says.  Showing it unconditionally invites the operator to type seeds that are silently ignored.  The root seed stays visible in both modes on purpose: it is the seed a single run trains on, so it is never irrelevant." ;
+    rdfs:label "Campaign mode: show the campaign size" ;
+    rdfs:comment "The campaign size only means something when the campaign toggle is on — a single-seed run trains exactly one network regardless of what the field says.  Showing it unconditionally invites the operator to set a count that is silently ignored.  The seed field stays visible in both modes on purpose: it is the seed a single run trains on AND the campaign's starting seed, so it is never irrelevant." ;
     dc:created "2026-08-06"^^xsd:date ;
     gui:forClass dyn:PINNHyperparameterConfig ;
     gui:triggers dyn:hasEnsembleEnabled ;
     gui:triggerLogic gui:ALL ;
     gui:whenValue ("true") ;
-    gui:showFields (dyn:hasCampaignSeeds) ;
+    gui:showFields (dyn:hasEnsembleMemberCount) ;
     gui:priority 1 .
 
 gui:calibration_c002 a gui:Constraint ;
-    rdfs:label "Single-seed mode: hide the seed list" ;
+    rdfs:label "Single-seed mode: hide the campaign size" ;
     rdfs:comment "Counterpart to gui:calibration_c001 — restores the hidden state when the operator turns campaign mode back off, so toggling twice does not leave a stale control on screen." ;
     dc:created "2026-08-06"^^xsd:date ;
     gui:forClass dyn:PINNHyperparameterConfig ;
     gui:triggers dyn:hasEnsembleEnabled ;
     gui:triggerLogic gui:ALL ;
     gui:whenValue ("false") ;
-    gui:hideFields (dyn:hasCampaignSeeds) ;
+    gui:hideFields (dyn:hasEnsembleMemberCount) ;
     gui:priority 2 .
