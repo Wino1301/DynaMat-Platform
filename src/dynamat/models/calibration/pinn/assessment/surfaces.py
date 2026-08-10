@@ -56,6 +56,7 @@ Related Modules
 Public API
 ----------
 - :class:`SurfaceGenerator`
+- :class:`EnsembleSurfaceGenerator`
 - :func:`binned_rates`
 """
 
@@ -191,6 +192,15 @@ class SurfaceGenerator:
     [eps, edot, Tstar])`` yields the per-point partials in a single
     backward pass per surface — O(2) backward passes total regardless
     of grid size.
+
+    Every generator routes its σ evaluations through four overridable
+    hooks — :meth:`_nn_surface`, :meth:`_model_surface`,
+    :meth:`_nn_partials`, :meth:`_model_partials` (plus
+    :meth:`_normalization_box` for the sidecar) — so a subclass can
+    swap *what* is evaluated while grid construction, elastic capping,
+    CSV schemas, and the sidecar stay identical.
+    :class:`EnsembleSurfaceGenerator` is the one subclass: same files,
+    ensemble semantics.
     """
 
     def __init__(
@@ -219,6 +229,65 @@ class SurfaceGenerator:
         # maps it back to a legend/unit in the visualisation layer.
         model = getattr(parameter_layer, "model", None)
         self.stress_col = getattr(model, "stress_column", "sigma_jc")
+
+    # ------------------------------------------------------------------
+    # σ-evaluation hooks (overridden by EnsembleSurfaceGenerator)
+    # ------------------------------------------------------------------
+
+    def _nn_surface(
+        self, eps_flat: torch.Tensor, edot_flat: torch.Tensor,
+        Ts_flat: torch.Tensor,
+    ) -> np.ndarray:
+        """NN σ over flat grid tensors, as a flat numpy array (MPa)."""
+        return self.network(eps_flat, edot_flat, Ts_flat).cpu().numpy()
+
+    def _model_surface(
+        self, eps_flat: torch.Tensor, edot_flat: torch.Tensor,
+        Ts_flat: torch.Tensor,
+    ) -> np.ndarray:
+        """Analytic-model σ over flat grid tensors, flat numpy (MPa)."""
+        return self.parameter_layer(eps_flat, edot_flat, Ts_flat).cpu().numpy()
+
+    def _normalization_box(self):
+        """The input box the sidecar records — the network's own."""
+        return self.network.get_normalization()
+
+    def _nn_partials(
+        self, eps_np: np.ndarray, edot_mid: float, Tstar_mid: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """NN (∂σ/∂ε, ∂σ/∂ε̇, ∂σ/∂T*) along the strain axis."""
+        return self._autograd_partials(self.network, eps_np, edot_mid, Tstar_mid)
+
+    def _model_partials(
+        self, eps_np: np.ndarray, edot_mid: float, Tstar_mid: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Analytic-model partials along the strain axis."""
+        return self._autograd_partials(
+            self.parameter_layer, eps_np, edot_mid, Tstar_mid,
+        )
+
+    def _autograd_partials(
+        self, fn, eps_np: np.ndarray, edot_mid: float, Tstar_mid: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Per-point partials of ``fn(ε, ε̇, T*)`` via one backward pass.
+
+        ``fn`` must be elementwise-in-batch (no cross-sample coupling)
+        so ``grad(σ.sum(), leaves)`` recovers per-point derivatives —
+        the property both :class:`SeparableNetwork` and
+        :class:`ParameterLayer` were verified to hold at module-design
+        time.
+        """
+        n_pts = len(eps_np)
+        eps_t = torch.tensor(eps_np, dtype=torch.float32, device=self.device,
+                             requires_grad=True)
+        edot_t = torch.full((n_pts,), float(edot_mid), dtype=torch.float32,
+                            device=self.device, requires_grad=True)
+        Ts_t = torch.full((n_pts,), float(Tstar_mid), dtype=torch.float32,
+                          device=self.device, requires_grad=True)
+        sigma = fn(eps_t, edot_t, Ts_t)
+        grads = torch.autograd.grad(sigma.sum(), [eps_t, edot_t, Ts_t],
+                                    create_graph=False)
+        return tuple(g.detach().cpu().numpy() for g in grads)
 
     def generate_all(
         self,
@@ -321,7 +390,7 @@ class SurfaceGenerator:
 
         box: dict[str, list[float]] = {}
         try:
-            eps_box, rate_box, ts_box = self.network.get_normalization()
+            eps_box, rate_box, ts_box = self._normalization_box()
             box = {
                 "eps": [float(eps_box[0]), float(eps_box[1])],
                 "rate": [float(rate_box[0]), float(rate_box[1])],
@@ -399,8 +468,8 @@ class SurfaceGenerator:
         rate_flat = torch.tensor(rate_grid.ravel(), dtype=torch.float32, device=self.device)
         Ts_flat = torch.full_like(eps_flat, Tstar_ref)
 
-        sigma_nn_all = self.network(eps_flat, rate_flat, Ts_flat).cpu().numpy().reshape(n_eps, n_rates)
-        sigma_model_all = self.parameter_layer(eps_flat, rate_flat, Ts_flat).cpu().numpy().reshape(n_eps, n_rates)
+        sigma_nn_all = self._nn_surface(eps_flat, rate_flat, Ts_flat).reshape(n_eps, n_rates)
+        sigma_model_all = self._model_surface(eps_flat, rate_flat, Ts_flat).reshape(n_eps, n_rates)
 
         # Apply elastic cap via the shared helper.
         sigma_nn_all = elastic_cap_array(sigma_nn_all, eps_grid, self.E_mpa)
@@ -439,8 +508,8 @@ class SurfaceGenerator:
         strain_flat = torch.tensor(strain_grid.ravel(), dtype=torch.float32, device=self.device)
         Ts_flat = torch.full_like(edot_flat, Tstar_ref)
 
-        sigma_nn_all = self.network(strain_flat, edot_flat, Ts_flat).cpu().numpy().reshape(n_edot, n_strains)
-        sigma_model_all = self.parameter_layer(strain_flat, edot_flat, Ts_flat).cpu().numpy().reshape(n_edot, n_strains)
+        sigma_nn_all = self._nn_surface(strain_flat, edot_flat, Ts_flat).reshape(n_edot, n_strains)
+        sigma_model_all = self._model_surface(strain_flat, edot_flat, Ts_flat).reshape(n_edot, n_strains)
 
         # Elastic cap via the shared helper.  Broadcast is along
         # the rate axis — the cap is ε-only, identical across the
@@ -490,8 +559,8 @@ class SurfaceGenerator:
             else torch.full_like(eps_flat, float(Tstar_ref))
         )
 
-        sigma_nn_flat = self.network(eps_flat, edot_flat, Ts_flat).cpu().numpy()
-        sigma_model_flat = self.parameter_layer(eps_flat, edot_flat, Ts_flat).cpu().numpy()
+        sigma_nn_flat = self._nn_surface(eps_flat, edot_flat, Ts_flat)
+        sigma_model_flat = self._model_surface(eps_flat, edot_flat, Ts_flat)
 
         # Elastic cap on both surfaces before the residual (shared
         # helper).  Without this, the residual at low ε would track
@@ -555,31 +624,11 @@ class SurfaceGenerator:
             else (Tstar_range[0] + Tstar_range[1]) / 2
         )
 
-        # NN sensitivities — single forward + single backward pass for the
-        # full grid.  grad(σ.sum(), [eps, edot, Tstar]) yields per-point
-        # partials because both networks are elementwise across the batch dim.
-        eps_t = torch.tensor(eps_np, dtype=torch.float32, device=self.device,
-                             requires_grad=True)
-        edot_t = torch.full((n_pts,), float(edot_mid), dtype=torch.float32,
-                            device=self.device, requires_grad=True)
-        Ts_t = torch.full((n_pts,), float(Tstar_mid), dtype=torch.float32,
-                          device=self.device, requires_grad=True)
-        s_nn = self.network(eps_t, edot_t, Ts_t)
-        grads_nn = torch.autograd.grad(s_nn.sum(), [eps_t, edot_t, Ts_t],
-                                       create_graph=False)
-        grads_nn_np = [g.detach().cpu().numpy() for g in grads_nn]
-
-        # JC sensitivities — fresh leaves on the same grid.
-        eps_t2 = torch.tensor(eps_np, dtype=torch.float32, device=self.device,
-                              requires_grad=True)
-        edot_t2 = torch.full((n_pts,), float(edot_mid), dtype=torch.float32,
-                             device=self.device, requires_grad=True)
-        Ts_t2 = torch.full((n_pts,), float(Tstar_mid), dtype=torch.float32,
-                           device=self.device, requires_grad=True)
-        s_jc = self.parameter_layer(eps_t2, edot_t2, Ts_t2)
-        grads_jc = torch.autograd.grad(s_jc.sum(), [eps_t2, edot_t2, Ts_t2],
-                                       create_graph=False)
-        grads_jc_np = [g.detach().cpu().numpy() for g in grads_jc]
+        # One backward pass per surface via the shared hook helper —
+        # grad(σ.sum(), [eps, edot, Tstar]) yields per-point partials
+        # because both evaluators are elementwise across the batch dim.
+        grads_nn_np = self._nn_partials(eps_np, edot_mid, Tstar_mid)
+        grads_jc_np = self._model_partials(eps_np, edot_mid, Tstar_mid)
 
         path = self.output_dir / "sensitivity.csv"
         with open(path, "w", newline="") as f:
@@ -594,4 +643,193 @@ class SurfaceGenerator:
                     float(grads_nn_np[0][i]), float(grads_nn_np[1][i]), float(grads_nn_np[2][i]),
                     float(grads_jc_np[0][i]), float(grads_jc_np[1][i]), float(grads_jc_np[2][i]),
                 ])
+
+
+class EnsembleSurfaceGenerator(SurfaceGenerator):
+    """Ensemble surfaces: pointwise-median NN vs the consensus model.
+
+    Writes the same four CSVs + sidecar as :class:`SurfaceGenerator`,
+    with the σ evaluations swapped for ensemble semantics:
+
+    - ``sigma_nn_*`` columns are the **per-grid-point median across the
+      member networks** — the same aggregation
+      :func:`.._aggregation.surface_uncertainty_grid` and the
+      :class:`..ensemble.predictor.EnsemblePredictor` sweeps use.  No
+      single member's network is ever taken as "the" ensemble NN.
+    - ``sigma_jc_*`` / ``sigma_za_*`` columns evaluate the constitutive
+      model **at the consensus parameter vector** (``model.stress_np``,
+      no NN) — the exact vector the ensemble card reports, matching
+      :func:`.._aggregation.assess_consensus` semantics.
+    - ``residual`` is therefore *median-NN − consensus-model*.
+    - ``sensitivity.csv``'s NN partials are the per-point median of the
+      member sensitivities (the derivative of a pointwise median is not
+      defined where members cross; the median of derivatives is the
+      honest per-point summary).  Model partials come from
+      ``model.stress_torch`` autograd at the consensus vector.
+    - The sidecar's ``box`` is the **intersection** of the member
+      boxes, and an ``ensemble_size`` key names the member count so a
+      reader can tell these CSVs from single-network ones.
+
+    The elastic cap is applied by the base class after the hooks; for
+    the NN median that is equivalent to capping each member first —
+    ``min`` with a constant is monotone, so it commutes with the
+    median.
+
+    Parameters
+    ----------
+    networks : sequence of SeparableNetwork
+        The member networks to aggregate — normally the ensemble's
+        stage-matched (aggregated) subset, in member order.  Each is
+        switched to eval mode.
+    consensus_params : dict[str, float]
+        The ensemble card's consensus parameter vector.
+    model : ConstitutiveModel
+        Resolved constitutive model supplying ``stress_np`` /
+        ``stress_torch`` and the analytic column name.
+    output_dir : pathlib.Path or str
+        As on the base class; surfaces land under
+        ``output_dir/surfaces/``.
+    ctx : ModelContext or None, default None
+        Evaluation context for the analytic backends.  ``None`` uses
+        each backend's default — sufficient for Johnson-Cook only;
+        Zerilli-Armstrong callers must pass one carrying ``T_melt``.
+    device, elastic_modulus, support, stage, epoch
+        As on the base class.
+
+    Raises
+    ------
+    ValueError
+        When ``networks`` is empty.
+    """
+
+    def __init__(
+        self,
+        networks,
+        consensus_params: dict[str, float],
+        model,
+        output_dir: Path | str,
+        ctx=None,
+        device: str = "cpu",
+        elastic_modulus: float | None = None,
+        support: dict[str, tuple[float, float]] | None = None,
+        stage: str | None = None,
+        epoch: int | None = None,
+    ) -> None:
+        if not networks:
+            raise ValueError(
+                "EnsembleSurfaceGenerator needs at least one member network"
+            )
+        super().__init__(
+            network=None, parameter_layer=None, output_dir=output_dir,
+            device=device, elastic_modulus=elastic_modulus,
+            support=support, stage=stage, epoch=epoch,
+        )
+        self.networks = list(networks)
+        for net in self.networks:
+            net.eval()
+        self.consensus_params = dict(consensus_params)
+        self.model = model
+        self.ctx = ctx
+        self.stress_col = getattr(model, "stress_column", "sigma_jc")
+
+    def write_domain(self, *args, **kwargs) -> Path:
+        """Base sidecar plus the ``ensemble_size`` marker.
+
+        See Also
+        --------
+        SurfaceGenerator.write_domain
+        """
+        path = super().write_domain(*args, **kwargs)
+        with open(path, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+        payload["ensemble_size"] = len(self.networks)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+        return path
+
+    def _nn_surface(
+        self, eps_flat: torch.Tensor, edot_flat: torch.Tensor,
+        Ts_flat: torch.Tensor,
+    ) -> np.ndarray:
+        """Per-point median of the member networks' σ.
+
+        See Also
+        --------
+        SurfaceGenerator._nn_surface
+        """
+        stack = np.stack([
+            net(eps_flat, edot_flat, Ts_flat).cpu().numpy()
+            for net in self.networks
+        ])
+        return np.median(stack, axis=0)
+
+    def _model_surface(
+        self, eps_flat: torch.Tensor, edot_flat: torch.Tensor,
+        Ts_flat: torch.Tensor,
+    ) -> np.ndarray:
+        """Constitutive model at the consensus vector, no NN.
+
+        See Also
+        --------
+        SurfaceGenerator._model_surface
+        """
+        args = (
+            self.consensus_params,
+            eps_flat.cpu().numpy(),
+            edot_flat.cpu().numpy(),
+            Ts_flat.cpu().numpy(),
+        )
+        if self.ctx is not None:
+            return np.asarray(self.model.stress_np(*args, self.ctx))
+        return np.asarray(self.model.stress_np(*args))
+
+    def _normalization_box(self):
+        """Intersection of the member boxes.
+
+        See Also
+        --------
+        SurfaceGenerator._normalization_box
+        """
+        boxes = [net.get_normalization() for net in self.networks]
+        return tuple(
+            (max(b[axis][0] for b in boxes), min(b[axis][1] for b in boxes))
+            for axis in range(3)
+        )
+
+    def _nn_partials(
+        self, eps_np: np.ndarray, edot_mid: float, Tstar_mid: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Per-point median of the member sensitivities.
+
+        See Also
+        --------
+        SurfaceGenerator._nn_partials
+        """
+        parts = [
+            self._autograd_partials(net, eps_np, edot_mid, Tstar_mid)
+            for net in self.networks
+        ]
+        return tuple(
+            np.median(np.stack([p[axis] for p in parts]), axis=0)
+            for axis in range(3)
+        )
+
+    def _model_partials(
+        self, eps_np: np.ndarray, edot_mid: float, Tstar_mid: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Autograd partials of the consensus-vector analytic surface.
+
+        See Also
+        --------
+        SurfaceGenerator._model_partials
+        """
+        def consensus_stress(eps_t, edot_t, Ts_t):
+            args = (self.consensus_params, eps_t, edot_t, Ts_t)
+            if self.ctx is not None:
+                return self.model.stress_torch(*args, self.ctx)
+            return self.model.stress_torch(*args)
+
+        return self._autograd_partials(
+            consensus_stress, eps_np, edot_mid, Tstar_mid,
+        )
 

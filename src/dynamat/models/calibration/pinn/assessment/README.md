@@ -43,6 +43,7 @@ The Hessian SE diagnostic threads `TrainingConfig.sigmoid_corridor` through `com
 | `HessianUncertainty` | class | Gauss-Newton SE + covariance + correlation + `m` identifiability flag |
 | `UncertaintyResult` | TypedDict | Shape of `HessianUncertainty.compute()` return; same keys present in both success and failure paths |
 | `SurfaceGenerator` | class | Four grid-based constitutive-surface CSV writers + the `surface_domain.json` sidecar |
+| `EnsembleSurfaceGenerator` | class | Same files, ensemble semantics: `sigma_nn_*` = pointwise median across member networks, analytic columns = the consensus parameter vector (`model.stress_np`, no NN), residual = their difference; sidecar `box` is the member intersection and carries an `ensemble_size` marker. Consumed by the ensemble merge (writes `surfaces/` at the ensemble root) and the OOD Surfaces page's Ensemble-row recompute |
 | `binned_rates` | function | Rate slices on a 500 /s lattice covering a span, low edge floored and high edge ceiled — the MAT_224 sweep's rule, shared so the σ-vs-ε tab and the tabulated deliverable name the same rates |
 | `SNAPSHOT_STAGES` | tuple | Stage tags a run may checkpoint, mirroring the SHACL `sh:in` list of `dyn:hasExportSnapshot` and `run_battery.CHECKPOINT_FILENAMES` — the three registries move together (pinned by a parity test) |
 | `available_snapshot_stages` | function | Stage tags whose `checkpoint_<stage>.pt` exists in a run folder (bare or run-prefixed names) |

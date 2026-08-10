@@ -42,9 +42,12 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from dynamat.models.calibration.pinn.assessment.surfaces import (  # noqa: E402
+    EnsembleSurfaceGenerator,
     SurfaceGenerator,
     binned_rates,
 )
+from dynamat.models.constitutive import JOHNSON_COOK  # noqa: E402
+from dynamat.models.constitutive.base import ModelContext  # noqa: E402
 from dynamat.models.calibration.pinn.core.network import (  # noqa: E402
     SeparableNetwork,
 )
@@ -304,6 +307,189 @@ class TestDomainSidecar:
         assert payload["grid"]["rate"] == [218.0, 4743.5]
         assert payload["rate_step"] == 500.0
         assert payload["tstar_ref"] == pytest.approx(0.04)
+
+
+# ----------------------------------------------------------------------
+# EnsembleSurfaceGenerator
+# ----------------------------------------------------------------------
+
+class _LinearNet:
+    """Stand-in member network: σ = offset + 10·ε + 0.001·ε̇ + 5·T*.
+
+    Linear in every input so the pointwise median across members is
+    exactly the middle member's plane, and every partial derivative is
+    a known constant — which is what lets the aggregation be asserted
+    to the value instead of "looks plausible".  Differentiable, so the
+    sensitivity path exercises real autograd.
+    """
+
+    def __init__(self, offset, box=None):
+        self.offset = float(offset)
+        self.box = box
+
+    def eval(self):
+        return self
+
+    def __call__(self, eps, edot, Ts):
+        return self.offset + 10.0 * eps + 0.001 * edot + 5.0 * Ts
+
+    def get_normalization(self):
+        if self.box is None:
+            raise RuntimeError("no box")
+        return self.box
+
+
+#: Consensus vector + context for the analytic side of the ensemble
+#: surfaces.  m pinned at 1.0 — the campaign convention.
+_CONSENSUS = {"A": 300.0, "B": 100.0, "n": 0.5, "C": 0.01, "m": 1.0}
+_CTX = ModelContext(edot_ref=2000.0)
+
+
+class TestEnsembleSurfaceGenerator:
+
+    _GRID = dict(
+        eps_range=(0.0, 0.4), edot_range=(1000.0, 3000.0),
+        Tstar_range=(0.0, 0.08),
+    )
+
+    def _members(self):
+        """Three members whose pointwise median is the offset-200 plane."""
+        boxes = [
+            ((0.0, 0.40), (900.0, 4500.0), (0.0, 0.080)),
+            ((0.001, 0.41), (1000.0, 4700.0), (0.0, 0.090)),
+            ((0.0005, 0.42), (950.0, 4600.0), (0.0, 0.085)),
+        ]
+        return [
+            _LinearNet(offset, box)
+            for offset, box in zip((100.0, 200.0, 300.0), boxes)
+        ]
+
+    def _generate(self, tmp_path, networks=None, **over):
+        gen = EnsembleSurfaceGenerator(
+            networks if networks is not None else self._members(),
+            _CONSENSUS, JOHNSON_COOK, tmp_path, ctx=_CTX,
+            stage=over.pop("stage", "best_clean"),
+            **over,
+        )
+        gen.generate_all(**self._GRID)
+        return tmp_path / "surfaces"
+
+    def test_empty_member_list_raises(self, tmp_path):
+        with pytest.raises(ValueError, match="at least one member"):
+            EnsembleSurfaceGenerator([], _CONSENSUS, JOHNSON_COOK, tmp_path)
+
+    def test_writes_the_same_file_set_as_the_single_generator(self, tmp_path):
+        surf = self._generate(tmp_path)
+        for name in (
+            "sigma_vs_eps.csv", "sigma_vs_edot.csv",
+            "residual_surface.csv", "sensitivity.csv",
+            "surface_domain.json",
+        ):
+            assert (surf / name).exists(), name
+
+    def test_nn_columns_are_the_pointwise_median(self, tmp_path):
+        """The NN surface is the median plane, not any single member.
+
+        With member offsets 100 / 200 / 300 and shared slopes, the
+        per-point median is exactly the offset-200 plane — so every
+        ``sigma_nn`` value in the residual grid must reproduce it.
+        """
+        surf = self._generate(tmp_path)
+        tstar_ref = 0.04  # midpoint of the T* range
+        with open(surf / "residual_surface.csv", newline="") as f:
+            for row in csv.DictReader(f):
+                eps = float(row["strain"])
+                edot = float(row["strain_rate"])
+                expected = 200.0 + 10.0 * eps + 0.001 * edot + 5.0 * tstar_ref
+                assert float(row["sigma_nn"]) == pytest.approx(
+                    expected, rel=1e-4,
+                )
+
+    def test_model_column_is_the_consensus_vector_no_nn(self, tmp_path):
+        """``sigma_jc`` re-evaluates ``stress_np`` at the consensus θ."""
+        surf = self._generate(tmp_path)
+        with open(surf / "residual_surface.csv", newline="") as f:
+            rows = list(csv.DictReader(f))
+        eps = np.array([float(r["strain"]) for r in rows])
+        edot = np.array([float(r["strain_rate"]) for r in rows])
+        expected = JOHNSON_COOK.stress_np(
+            _CONSENSUS, eps, edot, np.full_like(eps, 0.04), _CTX,
+        )
+        got = np.array([float(r["sigma_jc"]) for r in rows])
+        np.testing.assert_allclose(got, expected, rtol=1e-4)
+
+    def test_residual_is_median_nn_minus_consensus_model(self, tmp_path):
+        surf = self._generate(tmp_path)
+        with open(surf / "residual_surface.csv", newline="") as f:
+            for row in csv.DictReader(f):
+                assert float(row["residual"]) == pytest.approx(
+                    float(row["sigma_nn"]) - float(row["sigma_jc"]),
+                    abs=1e-6,
+                )
+
+    def test_sidecar_box_is_the_member_intersection(self, tmp_path):
+        """Per axis: max of the lows, min of the highs."""
+        surf = self._generate(tmp_path)
+        with open(surf / "surface_domain.json") as f:
+            payload = json.load(f)
+        assert payload["box"]["eps"] == pytest.approx([0.001, 0.40])
+        assert payload["box"]["rate"] == pytest.approx([1000.0, 4500.0])
+        assert payload["box"]["tstar"] == pytest.approx([0.0, 0.080])
+
+    def test_sidecar_carries_ensemble_size_and_stage(self, tmp_path):
+        surf = self._generate(tmp_path)
+        with open(surf / "surface_domain.json") as f:
+            payload = json.load(f)
+        assert payload["ensemble_size"] == 3
+        assert payload["stage"] == "best_clean"
+
+    def test_sensitivity_partials_are_the_member_median(self, tmp_path):
+        """Known slopes: ∂σ/∂ε = 10, ∂σ/∂ε̇ = 0.001, ∂σ/∂T* = 5.
+
+        Every member shares them, so their median must reproduce them
+        exactly — and the model partials must NOT equal them (they
+        come from the consensus analytic surface, a different shape).
+        """
+        surf = self._generate(tmp_path)
+        with open(surf / "sensitivity.csv", newline="") as f:
+            rows = list(csv.DictReader(f))
+        assert rows, "sensitivity.csv is empty"
+        for row in rows:
+            assert float(row["dsigma_deps_nn"]) == pytest.approx(10.0, rel=1e-4)
+            assert float(row["dsigma_dedot_nn"]) == pytest.approx(0.001, rel=1e-3)
+            assert float(row["dsigma_dTstar_nn"]) == pytest.approx(5.0, rel=1e-4)
+        # JC hardening slope B·n·ε^(n−1) is strain-dependent — a
+        # constant 10 would mean the NN hook leaked into the model side.
+        eps_slopes = {float(r["dsigma_deps_jc"]) for r in rows}
+        assert len(eps_slopes) > 1
+
+    def test_real_member_networks_go_through_end_to_end(self, tmp_path):
+        """Three real SeparableNetworks (distinct seeds) also work.
+
+        The stubs pin the math; this pins the integration — real
+        members exercise ``get_normalization`` buffers and the actual
+        forward signature.
+        """
+        networks = []
+        for seed in (0, 1, 2):
+            torch.manual_seed(seed)
+            net = SeparableNetwork(branch_dims=(4, 4), coupling_dims=None)
+            net.set_normalization(
+                eps_range=_SS316_SUPPORT["eps"],
+                edot_range=_SS316_BOX_RATE,
+                Tstar_range=_SS316_SUPPORT["tstar"],
+            )
+            networks.append(net)
+        surf = self._generate(
+            tmp_path, networks=networks, support=_SS316_SUPPORT,
+        )
+        with open(surf / "surface_domain.json") as f:
+            payload = json.load(f)
+        assert payload["ensemble_size"] == 3
+        # Identical boxes intersect to themselves.
+        assert payload["box"]["rate"] == pytest.approx(
+            list(_SS316_BOX_RATE), rel=1e-4,
+        )
 
 
 # ----------------------------------------------------------------------
