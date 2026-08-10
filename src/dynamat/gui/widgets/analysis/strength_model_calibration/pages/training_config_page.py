@@ -247,19 +247,22 @@ class TrainingConfigPage(BaseWizardPage):
         )
 
     def _read_ensemble_shape_from_form(self) -> None:
-        """Pull ensemble mode + member count out of the PINN form into state.
+        """Pull the campaign toggle + size out of the PINN form into state.
 
         These were hand-built widgets on this page until 2026-08-06.  They
         are now ontology fields (``dyn:hasEnsembleEnabled`` /
-        ``dyn:hasEnsembleMemberCount``), which is what lets a
-        ``gui:constraint`` hide the count in single-seed mode — a
+        ``dyn:hasEnsembleMemberCount`` — since 2026-08-10 the Seed
+        Campaign toggle and Campaign Size), which is what lets a
+        ``gui:constraint`` hide the size in single-seed mode — a
         constraint trigger has to be a field the form builder created.
+        The campaign's member seeds are derived, not stored: the form's
+        seed, then +1 per member (``config.sequential_seeds``).
 
         ``state.ensemble_enabled`` / ``ensemble_size`` stay the canonical
         runtime values so every downstream consumer is unchanged; this
         just moves where they are read from.  SimplifiedFit has no
-        Ensemble group, so its form yields nothing and the run stays
-        single-seed.
+        Seed Campaign group, so its form yields nothing and the run
+        stays single-seed.
         """
         form = self.state.pinn_form_data or {}
 
@@ -280,6 +283,10 @@ class TrainingConfigPage(BaseWizardPage):
         # The constraint hides this field in single-seed mode, and a
         # hidden field can read back blank; keep the last good value
         # rather than collapsing to a count the aggregation cannot use.
+        # Still clamped to the ENSEMBLE floor (3), not MIN_CAMPAIGN_SIZE
+        # (2), while the toggle launches the legacy inline runner —
+        # TrainingConfig rejects ensemble_size < 3.  The campaign
+        # worker (Phase 3) relaxes this when it takes over the launch.
         self.state.ensemble_size = max(size, _MIN_ENSEMBLE_MEMBERS)
 
     def _save_active_form(self) -> None:

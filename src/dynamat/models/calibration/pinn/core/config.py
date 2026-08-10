@@ -53,6 +53,9 @@ Public API
 - :class:`TrainingConfig`
 - :func:`parse_fixed_params`
 - :func:`format_fixed_params`
+- :func:`spawn_seeds` / :func:`sequential_seeds`
+- :data:`SEED_MAX` / :data:`MIN_ENSEMBLE_MEMBERS` /
+  :data:`MIN_CAMPAIGN_SIZE`
 """
 
 import math
@@ -540,11 +543,20 @@ def format_fixed_params(fixed: dict[str, float] | None) -> str:
 #: seeders accept without a platform-dependent warning.
 SEED_MAX: int = 2**31 - 1
 
-#: Floor on an ensemble's member count, mirrored by the SHACL
-#: ``sh:minInclusive`` on ``dyn:hasEnsembleMemberCount``.  A median and an
+#: Floor on an ensemble's member count.  A median and an
 #: IQR over fewer members describe nothing, and the ensemble parameter card
-#: quotes both as its consensus and its uncertainty.
+#: quotes both as its consensus and its uncertainty.  Enforced at merge
+#: time (``ensemble_merge.MIN_MEMBERS`` mirrors it) and by the legacy
+#: inline-ensemble config validation.
 MIN_ENSEMBLE_MEMBERS: int = 3
+
+#: Floor on a seed campaign's size, mirrored by the SHACL
+#: ``sh:minInclusive`` on ``dyn:hasEnsembleMemberCount`` (2026-08-10
+#: campaign semantics).  Deliberately BELOW :data:`MIN_ENSEMBLE_MEMBERS`:
+#: a campaign produces *candidate* members, and a small one legitimately
+#: tops up an existing pool of gate-passers — the 3-member rule bites
+#: where it belongs, when the ensemble is merged.
+MIN_CAMPAIGN_SIZE: int = 2
 
 
 def spawn_seeds(root_seed: int, n: int) -> list[int]:
@@ -608,6 +620,59 @@ def spawn_seeds(root_seed: int, n: int) -> list[int]:
     raise ValueError(  # pragma: no cover — needs 9 collisions in a row
         f"could not derive {n} distinct seeds from root_seed={root_seed}"
     )
+
+
+def sequential_seeds(start_seed: int, n: int) -> list[int]:
+    """The seed campaign's member seeds: ``start, start+1, ..., start+n-1``.
+
+    The campaign's contract (decided 2026-08-10) is operator
+    simplicity: the first member trains on the seed the form shows and
+    every subsequent member on the previous seed plus one, so two
+    numbers reproduce the whole campaign and the operator can predict
+    every member's seed without running anything.
+
+    This is a different trade-off from :func:`spawn_seeds`, which
+    derives decorrelated seeds via :class:`numpy.random.SeedSequence`
+    precisely because nearby integer seeds can, in principle, produce
+    correlated streams.  For the campaign that risk is accepted
+    knowingly: the seed feeds ``torch.manual_seed`` for weight init
+    and collocation draws, where consecutive integers are empirically
+    as diverse as spawned ones, and each member's actual seed is
+    recorded on its exported card either way.  Use :func:`spawn_seeds`
+    when decorrelation must be guaranteed by construction.
+
+    Parameters
+    ----------
+    start_seed : int
+        First member's seed, in ``[0, SEED_MAX]``.
+    n : int
+        Number of members, at least 1.  The campaign form enforces its
+        own floor (:data:`MIN_CAMPAIGN_SIZE`); this helper does not,
+        so a single-seed caller can reuse it.
+
+    Returns
+    -------
+    list[int]
+        ``[start_seed, start_seed + 1, ..., start_seed + n - 1]``.
+
+    Raises
+    ------
+    ValueError
+        If ``start_seed`` is out of range, ``n`` is not positive, or
+        the last seed would exceed :data:`SEED_MAX`.
+    """
+    if not (0 <= start_seed <= SEED_MAX):
+        raise ValueError(
+            f"start_seed must be in [0, {SEED_MAX}]; got {start_seed}"
+        )
+    if n < 1:
+        raise ValueError(f"n must be positive; got {n}")
+    if start_seed + n - 1 > SEED_MAX:
+        raise ValueError(
+            f"campaign would overflow SEED_MAX: start_seed={start_seed} "
+            f"with n={n} reaches {start_seed + n - 1} > {SEED_MAX}"
+        )
+    return list(range(start_seed, start_seed + n))
 
 
 def parse_fixed_params(text: str | None) -> dict[str, float] | None:

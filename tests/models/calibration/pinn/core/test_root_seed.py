@@ -22,6 +22,9 @@ count by counting seed directories.
 Validates that:
 - ``spawn_seeds`` is deterministic in ``(root, n)``, moves with the root,
   is prefix-stable in ``n``, and yields distinct in-range seeds;
+- ``sequential_seeds`` (the 2026-08-10 seed-campaign rule: form seed,
+  then +1 per member) yields the exact arithmetic run, and rejects
+  out-of-range starts, non-positive counts, and SEED_MAX overflow;
 - seeds and the ensemble shape are validated at construction;
 - ``EnsembleConfig`` derives its slate from the config's root, still
   honours an explicit slate, and rejects a slate that disagrees with
@@ -33,9 +36,11 @@ from __future__ import annotations
 import pytest
 
 from dynamat.models.calibration.pinn.core.config import (  # noqa: E402
+    MIN_CAMPAIGN_SIZE,
     MIN_ENSEMBLE_MEMBERS,
     SEED_MAX,
     TrainingConfig,
+    sequential_seeds,
     spawn_seeds,
 )
 
@@ -77,6 +82,39 @@ class TestSpawnSeeds:
     def test_non_positive_count_rejected(self, n):
         with pytest.raises(ValueError, match="n must be positive"):
             spawn_seeds(42, n)
+
+
+class TestSequentialSeeds:
+    """Two numbers reproduce a seed campaign: seed, seed+1, ..."""
+
+    def test_exact_arithmetic_run(self):
+        assert sequential_seeds(42, 5) == [42, 43, 44, 45, 46]
+
+    def test_single_member_is_allowed(self):
+        """The helper has no campaign floor — that's the form's job."""
+        assert sequential_seeds(7, 1) == [7]
+
+    def test_last_seed_may_touch_seed_max(self):
+        assert sequential_seeds(SEED_MAX - 2, 3)[-1] == SEED_MAX
+
+    @pytest.mark.parametrize("bad", [-1, SEED_MAX + 1])
+    def test_out_of_range_start_rejected(self, bad):
+        with pytest.raises(ValueError, match="start_seed must be in"):
+            sequential_seeds(bad, 3)
+
+    @pytest.mark.parametrize("n", [0, -1])
+    def test_non_positive_count_rejected(self, n):
+        with pytest.raises(ValueError, match="n must be positive"):
+            sequential_seeds(42, n)
+
+    def test_overflow_past_seed_max_rejected(self):
+        with pytest.raises(ValueError, match="overflow SEED_MAX"):
+            sequential_seeds(SEED_MAX - 1, 3)
+
+    def test_campaign_floor_sits_below_the_ensemble_floor(self):
+        """A campaign may top up an existing passer pool; the 3-member
+        rule bites at merge time, not at campaign time."""
+        assert 1 < MIN_CAMPAIGN_SIZE < MIN_ENSEMBLE_MEMBERS
 
 
 class TestTrainingConfigSeeds:

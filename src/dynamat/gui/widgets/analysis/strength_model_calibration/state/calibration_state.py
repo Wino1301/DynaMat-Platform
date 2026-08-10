@@ -142,9 +142,14 @@ class CalibrationState:
         data-loader worker; the loader resolves the ZA FCC/BCC variant from
         the material's crystal structure and stores it on ``dataset.model``.
     ensemble_enabled : bool
-        Page 3's ensemble toggle state.
+        Page 3's Seed Campaign toggle (``dyn:hasEnsembleEnabled``).
+        Under the pre-2026-08-10 semantics the same flag launched the
+        inline ensemble runner; a loaded legacy ensemble still sets it.
     ensemble_size : int
-        Page 3's seed count when ``ensemble_enabled`` is True.
+        Campaign size when ``ensemble_enabled`` is True: the run count,
+        with member seeds derived as seed, seed+1, ...
+        (``config.sequential_seeds``).  For a loaded legacy inline
+        ensemble: its member count.
     pinn_form_data : dict or None
         ``dyn:PINNHyperparameterConfig`` form body (33 keys + seed).
     simplified_form_data : dict or None
