@@ -315,14 +315,18 @@ By default the cap is prediction-side only: training optimizes the *uncapped* he
 
 ---
 
-## 8. Ensemble runs — uncertainty without bootstraps
+## 8. Seed campaigns + ensembles — uncertainty without bootstraps
 
 A single seed gives you a *point estimate* of `(A, B, n, C, m)`. Two sources of uncertainty matter:
 
 1. **Hessian-based standard errors** — local curvature of `L_jc_direct` at the optimum gives a covariance estimate for `θ`. Computed by `assessment.uncertainty.HessianUncertainty` after the seed finishes. This catches identifiability: a flat direction in the Hessian (small eigenvalue) shows up as a huge SE, which the writer flags as `prior_dominated`.
-2. **Across-seed variability** — train `N` seeds with different random initialisations (`random_jc_init=True`), pointwise-aggregate the predictions, and inspect the interquartile range. This catches multi-modal optima the Hessian can't see.
+2. **Across-seed variability** — train `N` seeds, aggregate their heads and surfaces, and inspect the interquartile range. This catches multi-modal optima the Hessian can't see.
 
-`EnsembleRunner` drives `N` seeds (default 5) and computes three DQV adequacy metrics:
+Since 2026-08-10 the multi-seed flow is a **two-step pipeline**, replacing the earlier inline `EnsembleRunner` mode (which trained N seeds inside one run):
+
+**Step 1 — the seed campaign** (training page: "Run Seed Campaign" + "Campaign Size"). The same configuration runs across sequential seeds — the form's seed, then +1 per member (`config.sequential_seeds`; two numbers reproduce the whole campaign) — one independent single-seed run after another. Each member is trained, assessed, and **auto-exported** into the next free `single_seed/` slot through the same validate-first gate the Export page applies. Not every seed converges to a physical surface: the SS316 campaign measured roughly 1-in-5 seeds reaching the clean basin, and the rest land in documented degenerate modes (T*-leakage, dead rate branch, sub-surface rate inversions). That verdict is computed per member by the **Surface Physicality gate** (`assessment.surface_gate` — a dense-grid generalisation of the `best_clean` probe: rate monotonicity with depth, live rate spread, `f_ε` monotone, `f_temp` softening) and recorded on each card as seven DQV measurements, headlined by `dyn:SurfaceGateMetric` (1 = pass). The campaign report (Export page's Campaign Report tab, and the Gate column in the model browser) tells you which seeds to keep; the acceptance rate itself is a reportable property of the training landscape, not something to hide.
+
+**Step 2 — the merge** (model browser: select the passers → Build Ensemble). `ensemble_merge` reconstructs the selected exported runs and drives the aggregation unchanged; `check_mergeable` refuses degenerate members (`SurfaceGateMetric` = 0) because a median over a failed surface corrupts both the consensus and the IQR. Three DQV adequacy metrics land on the ensemble card:
 
 | Metric | Definition | Interpretation |
 |---|---|---|
@@ -330,7 +334,7 @@ A single seed gives you a *point estimate* of `(A, B, n, C, m)`. Two sources of 
 | `Metric_SurfaceUncertainty` | median IQR of `σ̂` across seeds on a `(ε, ε̇)` grid | extrapolation confidence |
 | `Metric_AdequacyConcordance` | fraction of seeds with `\|ρ_r\| < 0.3` | how many seeds passed the residual-correlation gate |
 
-The ensemble's "consensus parameters" are the **median across seeds**, not the mean — median is robust to a single seed landing on a bad mode. The seed nearest to the median is the **median seed**; its Hessian SE feeds the `qudt:standardUncertainty` on the ensemble parameter card. The across-seed IQR feeds `dyn:hasEnsembleIQR`. So the consumer reading the parameter card sees *both* local-curvature uncertainty and multi-modal spread on every parameter.
+The ensemble's "consensus parameters" are the **median across seeds**, not the mean — median is robust to a single seed landing on a bad mode. The seed nearest to the median is the **median seed**; its Hessian SE feeds the `qudt:standardUncertainty` on the ensemble parameter card. The across-seed IQR feeds `dyn:hasEnsembleIQR`. So the consumer reading the parameter card sees *both* local-curvature uncertainty and multi-modal spread on every parameter — computed over accepted members only, which is the honest scope: the IQR quantifies within-basin spread given convergence to the physical solution, and the campaign report documents the acceptance rate separately.
 
 ---
 
