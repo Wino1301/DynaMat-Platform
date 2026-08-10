@@ -957,3 +957,291 @@ itself landed 2026-08-04.
   ZA run is the data-vs-model discriminator of section 6. The `m`-term
   question applies to ZA identically, with the sign reversed — JC softens
   with T\*, ZA hardens.
+
+---
+
+## 8. Clean-restart campaign, runs 001-007 (2026-08-06)
+
+> **Run numbers restart here.** Every SS316 calibration was removed from the
+> data repository in `73b04af` ("chore(calibration): remove all SS316
+> calibration runs for the clean restart") and numbering began again at 001.
+> Sections 1-7 above describe the **previous** numbering; "run 007" means two
+> different runs depending on which section you are reading. This section is
+> the clean restart, all of it single-seed, seed 42, exported at `best_clean`,
+> Johnson-Cook, `m` fixed at 1.0, bounds card `dyn:SS316_JCBounds` (level 2,
+> `edot_ref = 2000 /s`).
+
+### 8.1 What changed between runs
+
+Every run differs from its predecessor in one or two knobs, so each is a clean
+A/B.
+
+| run | n | epochs | coupling | rate box (/s) | A / B / n / C |
+|---|---|---|---|---|---|
+| 001 | 24 | 20000 | 4,4 | derived | 584.0 / 1459 / 0.7006 / 0.0251 |
+| 002 | 22 | 20000 | 4,4 | derived | 578.2 / 1843 / 0.8290 / 0.0538 |
+| 003 | 22 | 20000 | 4,4 | derived (masked) | 526.8 / 1690 / 0.6801 / 0.0658 |
+| 004 | 22 | 20000 | 4,4 | 200-5000 | 565.5 / 1800 / 0.7775 / 0.0541 |
+| 005 | 22 | 20000 | 4,4 | 500-5000 | 587.4 / 1580 / 0.7396 / 0.0557 |
+| 006 | 22 | 20000 | **none** | 500-5000 | 644.3 / 1946 / 0.9235 / 0.0807 |
+| 007 | 22 | **30000** | 4,4 | 500-5000 | 595.4 / 1624 / 0.7635 / 0.0663 |
+
+- 001 → 002: excluded tests 0028 and 0036 (§8.2).
+- 002 → 003: the input box became `w_point`-masked (`0edd3c70`), §8.3.
+- 003 → 004: rate box widened to cover the 500 /s MAT_224 export.
+- 004 → 005: floor raised 200 → 500; convergence check interval 100 → 1000.
+- 005 → 006: coupling network removed (pure separable).
+- 005 → 007: coupling kept, epochs 20000 → 30000.
+
+Reference point throughout: an **unbounded least-squares fit** on the same
+22 tests, `m` fixed, `edot_ref = 2000` — A=595.64, B=1662.34, n=0.77168,
+C=0.06952, pooled RMS 43.39 MPa. This is the same construction the
+`SS316_JCBounds` card cites as its own provenance.
+
+### 8.2 Tests 0028 and 0036 are reflected-pulse outliers
+
+Excluded from 002 onward. They are **not** a different material — same
+`dyn:SS316`, same `BATCH_SS316_2025_02`, same 6.33 mm nominal diameter as
+their neighbours.
+
+Mean flow stress over eps in [0.10, 0.25], by sustained rate:
+
+| rate /s | sigma MPa | test |
+|---|---|---|
+| 964.7 | 813.1 | 0030 |
+| 1012.3 | 833.3 | 0032 |
+| **1036.2** | **983.6** | **0036 — excluded** |
+| 1053.0 | 844.5 | 0031 |
+| 1077.5 | 877.3 | 0038 |
+| 1159.2 | 882.1 | 0033 |
+
+0036 carries ~120 MPa more than its own rate cohort — the signature of an
+under-scaled reflected pulse, which sets strain and strain-rate while stress
+comes from the transmitted bar, so a bad reflection pairs a correct stress
+with a too-low rate. 0028 corroborates: it is the shallowest test in the
+campaign at `eps_max = 0.077` (next shallowest 0.107, then 0.154). In run 001
+the two carry `RMSE_r` 13.6 and 10.2 against a campaign norm of 4.3-5.6.
+
+**The bounds did not need re-authoring.** Re-running the card's own unbounded
+reference fit on 24 vs 22 tests, measured against the card's authored sigma:
+A 0.90σ, B 0.42σ, n 0.21σ, **C 2.6σ** (0.0387 → 0.0695). Only C relocates;
+every parameter stays interior. The card's authored centre C=0.062 is closer
+to the 22-test value than the 24-test one.
+
+They move B and n for a **second, independent** reason: being the two
+shallowest tests, and `build_window_weights` giving every test equal loss mass
+regardless of strain span, they were injecting 8.3% of the data loss into
+eps < 0.11 only. That band's share of the loss drops 37.1% → 31.4% when they
+leave, and the hardening law rotates about eps ≈ 0.155 — the strain where
+their data ended.
+
+### 8.3 The input box was scaled over a span nothing supervised
+
+`PINNTrainer._set_normalization` took its bounding box from the **raw traces**
+while `_prepare_data`, twelve lines above, masked by `w_point`. Every SHPB
+test ramps through near-zero rate entering the loading window, so the raw
+minimum is that ramp, which `_compute_norm_buffers` clamps to 1 /s.
+
+| run | box (/s) | data share of the `f_rate` axis |
+|---|---|---|
+| 001 | [1.0, 4743.5] | **18.8%** |
+| 002 | [1.0, 4743.5] | **18.8%** |
+| 003 | [964.7, 4743.5] | 100.0% |
+
+The branch resolved the supervised decade at a fifth of its capacity and ran
+free over the rest. Run 002 is where that became visible:
+
+- `f_rate` **non-monotonic across 383-795 /s** — 12 descending steps on a
+  60-point sweep, inside the gap between the plotted floor (218 /s) and the
+  data-support floor (964.7 /s). A rate-hardening factor that decreases with
+  rate.
+- The **anchor divisor collapsed 220x**, `a_rate` 0.5156 (001) → **0.0023**,
+  deep into the softplus exponential tail. Branch anchoring pins the
+  *ratios* `f_rate(edot)/f_rate(edot_ref)` and `f_temp(T*)/f_temp(0)` but not
+  their raw magnitudes, so the three-way scale gauge is still free and drifted
+  onto the rate branch; `f_temp` and `f_eps` absorbed the rescale.
+- The coupling term degenerated into a **rate step** — −50 to −56 MPa at
+  218 /s at every strain, +19 to +45 above 965 — compensating for the dip.
+
+None of it shows in the aggregate metrics: 002 beats 001 on CCC, NRMSE, bias
+and adequacy, because the defect is confined to rates the campaign never held.
+It does reach the deliverable — `mat224/load_curve_500s.csv` is exported from
+inside it.
+
+Fixed in `0edd3c70`: the box is taken over in-window points, the rate edge
+from the **sustained-rate envelope** (smallest per-test median in-window
+`|strain rate|`, robust to the ramp), and `_prepare_data` and
+`_set_normalization` now share one helper so the two boxes cannot drift apart.
+Run 003 confirms: zero non-monotonic steps, `a_rate` back to 0.5764, and the
+branch learned a **log-linear** law — constant +0.0052 per log step, NN/JC
+ratio 0.999-1.007 even at 218 /s, which is nearly a full axis-width below its
+training domain. It extrapolates cleanly because it learned the right
+functional form rather than a wiggly interpolant.
+
+The box became configurable in `c320cd11` (Input Domain form group: six
+editable edges, `None` = derive; the reference rate deliberately stays on the
+bounds card, since a C corridor is authored *for* a reference rate).
+
+### 8.4 Fit quality and decomposition quality are not the same axis
+
+| run | CCC | RMSE | NRMSE | bias | RMSE_r | adequacy |
+|---|---|---|---|---|---|---|
+| 001 | 0.9291 | 51.33 | 0.1057 | −14.63 | 5.083 | 0.1063 |
+| 002 | 0.9443 | 51.73 | 0.0912 | −2.31 | 2.202 | 0.0510 |
+| 003 | 0.9486 | 45.58 | 0.0911 | +12.09 | 2.099 | 0.0491 |
+| 004 | 0.9484 | 44.51 | 0.0918 | +8.57 | 1.351 | 0.0316 |
+| 005 | 0.9468 | 42.05 | 0.0877 | +4.17 | 2.519 | 0.0604 |
+| 006 | 0.9367 | **36.75** | 0.0963 | +15.27 | **0.889** | **0.0250** |
+| 007 | 0.9442 | 40.77 | **0.0875** | +4.75 | 1.733 | 0.0399 |
+
+The decomposition diagnostic that matters is the **realised NN rate slope**
+`d(f_rate)/d(ln edot)` measured over the data range, against the JC head's C.
+They should agree; the ratio says how much rate response the coupling term is
+absorbing instead of the anchored branch.
+
+| run | box | data share | `a_rate` | NN slope | JC C | **NN/JC** |
+|---|---|---|---|---|---|---|
+| 001 | [1.0, 4743.5] | 18.8% | 0.5156 | 0.03706 | 0.02512 | 1.475 |
+| 002 | [1.0, 4743.5] | 18.8% | 0.0023 | 0.04156 | 0.05379 | 0.773 |
+| 003 | [964.7, 4743.5] | 100.0% | 0.5764 | 0.06416 | 0.06580 | **0.975** |
+| 004 | [200, 5000] | 49.5% | 0.5721 | 0.03995 | 0.05412 | 0.738 |
+| 005 | [500, 5000] | 69.2% | 0.4648 | 0.02924 | 0.05571 | 0.525 |
+| 006 | [500, 5000] | 69.2% | 0.8324 | 0.08068 | 0.08068 | **1.000** |
+| 007 | [500, 5000] | 69.2% | 0.5181 | 0.04789 | 0.06629 | 0.722 |
+
+Run 006 is exactly 1.000 and that is **structural, not luck**: with the
+coupling removed the network *is* a separable product, the same form as JC, so
+`f_rate` and the C-term describe the same object. It confirms directly that in
+every coupled run the coupling term is absorbing rate response that belongs in
+the anchored branch. Its cost is elsewhere — worst CCC, worst bias (+15.3
+MPa), and **n = 0.9235 sits at 0.898 of its corridor**, a hair under the 0.90
+soft-wall threshold (`L_bound_raw` still ~0, max 7e-13, so the penalty is not
+yet doing work — but there is no headroom left).
+
+### 8.5 Widening the box buys deliverable coverage and costs convergence
+
+| run | box | converged | drift over last 5000 epochs (A / B / n / C) | moved after the `best_clean` latch |
+|---|---|---|---|---|
+| 001 | derived | True | +5.5% / +8.6% / +20.1% / **−36.4%** | +1.1% / +1.7% / +3.0% / −10.4% |
+| 002 | derived | True | −0.4% / +18.5% / +17.5% / −19.6% | −2.2% / +5.9% / +4.6% / −11.6% |
+| 003 | derived (masked) | True | **−4.4% / +0.0% / −4.4% / +1.5%** | −2.7% / +0.9% / −2.0% / +1.9% |
+| 004 | 200-5000 | True | +2.2% / **+13.4%** / +11.0% / **−17.3%** | +1.4% / +6.4% / +4.2% / −10.0% |
+| 005 | 500-5000 | False | +3.9% / +0.7% / +8.2% / −9.1% | −0.0% / +0.3% / +1.2% / +3.1% |
+| 006 | 500-5000 | False | −1.1% / +3.1% / +1.2% / **+42.1%** | −1.2% / +0.7% / +0.2% / +16.8% |
+| 007 | 500-5000, 30k | False | +11.1% / **−21.8%** / +9.7% / +17.8% | **+19.6% / −25.2% / +14.8% / +36.5%** |
+
+**Run 003 is the only run whose parameters settled** — all four under 4.5%
+with mixed signs. It is also the only run whose box equals its data range.
+
+Two things follow:
+
+1. **More epochs made it worse, not better.** 007 is 005 with 30000 epochs
+   instead of 20000 and it is the least stable run in the campaign: B moved
+   −21.8% over its tail and **−25.2% after the export snapshot latched**. Its
+   card (A=595.4, B=1624, n=0.7635, C=0.0663) is the closest of any run to the
+   LS reference — A within 0.04% — but that card is a lucky snapshot of a
+   moving target; the run ended at A=711.8, B=1213.8, n=0.877, C=0.0905. This
+   settles the question of whether the drift is "needs more training": it is
+   not. It is a slow mode with no data to pin it, and the off-trajectory
+   physics loss over a data-free region is what feeds it.
+
+2. **`converged=True` was not measuring settledness.** `_check_convergence`
+   compares the mean of the last `convergence_check_interval` epochs against
+   the interval before it, at `param_rel_tol = 0.005`. A parameter drifting
+   steadily at ~0.3% per 100 epochs passes every check while moving 13% over
+   the run. Runs 001, 002 and 004 all reported `True` while drifting 17-36% on
+   C. Raising the interval to 1000 (from run 005) makes the check judge a
+   2000-epoch window and it correctly declines to certify 005, 006 and 007.
+   **The export has no gate against shipping an unsettled run** — a net-drift
+   -over-N-epochs check at export time would have flagged 004, 006 and 007.
+
+Inside the measured range all seven agree closely: at eps=0.21 they span
+1085-1105 MPa. They diverge only where they extrapolate — 1670-1858 MPa at
+eps=0.60.
+
+### 8.6 Defects found and fixed during this campaign
+
+| defect | status | commit |
+|---|---|---|
+| Input box scaled over the raw traces, not the supervised span (§8.3) | FIXED | `0edd3c70` |
+| Input domain not configurable; deliverable range could not be covered | FIXED | `c320cd11` |
+| Forked run showed derived defaults instead of the parent's input domain | FIXED | `71d43953` |
+| A continued run truncated its **parent's** logs to bare headers | FIXED | `17cc9ad8` |
+| `_check_convergence` measures local flatness, not settledness (§8.5) | OPEN | — |
+| No export gate against an unsettled run (§8.5) | OPEN | — |
+| `n` reaches the corridor edge under pure-separable (§8.4) | OPEN | — |
+
+The log-truncation defect is worth stating in full because it destroys data
+silently. `TrainingLogger` opens its four CSVs with mode `"w"`;
+`PINNTrainer.__init__` builds one immediately; and `from_checkpoint` used to
+set `output_dir = checkpoint_path.parent` — the *parent run's* folder. The GUI
+worker redirected the logger afterwards, one construction too late. Continuing
+from run 005 emptied all four of its logs; the data repo's "Save data changes"
+(`1bf2f42`) then committed the empty versions. Recovered from LFS at the
+export commit:
+
+```
+git show 68feb9e:<path> | git lfs smudge > <path>
+```
+
+Nothing else in the run folder was affected — checkpoints, cards, surfaces and
+TTL were intact, which is what made it easy to miss. A sweep of the whole
+calibration tree found no other truncated logs.
+
+### 8.7 The C corridor and quasi-static data
+
+Not a bounds problem — a model-form problem, and it will arrive with the first
+quasi-static test. The largest C keeping the rate factor positive is
+`1 / |ln(edot_min / edot_ref)|`:
+
+| slowest rate | ln lever | max safe C | factor at C=0.12 | factor at C=0.066 |
+|---|---|---|---|---|
+| 965 /s (now) | −0.73 | 1.372 | 0.913 | 0.952 |
+| 1 /s | −7.60 | 0.132 | 0.088 | 0.500 |
+| 10⁻² /s | −12.21 | **0.082** | **−0.465** | 0.197 |
+| 10⁻³ /s | −14.51 | **0.069** | **−0.741** | **0.045** |
+
+- The corridor's upper bound of 0.12 admits a **negative** flow stress below
+  ~10⁻² /s. It does not raise: `_RATE_FACTOR_FLOOR = 0.05`
+  (`johnson_cook.py`) clamps and the run completes with a silently wrong rate
+  law.
+- The **currently fitted C already fails**: at 10⁻³ /s, C=0.0658 gives a rate
+  factor of 0.045 — below the floor. That predicts SS316 at ~4.5% of its
+  2000 /s strength.
+
+The cause is structural: JC's rate term is linear in `ln(edot)` with a single
+slope, and adding quasi-static data stretches the lever 9.7x (ln-span 1.59 →
+15.37). One slope cannot serve both regimes.
+
+Recommended handling: keep `edot_ref` dynamic, fit to dynamic data, use
+quasi-static as **validation** and state the validity range explicitly. If the
+gap must be spanned, re-author the corridor with `C_max < 1/ln(edot_ref/edot_min)`
+and expect A and B to move, because at quasi-static rates the rate factor is
+doing real work instead of hovering near 1.
+
+**Ontology gap this exposes:** the bounds card records
+`dyn:hasReferenceStrainRate` but not the rate *span* it was authored over. The
+corridor's validity is a function of both and only one is recorded. A
+calibrated-rate-range annotation on `dyn:JCParameterBounds`, with a loader-side
+warning when a dataset extends past it, would catch this automatically — and
+the Input Domain group is the natural source for those numbers.
+
+### 8.8 Where this leaves the campaign
+
+The trade-off is real and not resolvable by tuning:
+
+- **Box = data range (003)** — converges, honest NN/JC agreement (0.975), but
+  nothing supervises the 500 /s MAT_224 export.
+- **Box widened (004/005/007)** — the export region is supervised, the run
+  does not settle in 30000 epochs, and the card becomes a snapshot of a moving
+  target.
+- **Coupling off (006)** — perfect decomposition (NN/JC = 1.000), best
+  adequacy, but `n` runs to the corridor edge and C is the worst-drifting of
+  all seven.
+
+The untried cell is **006's pure-separable architecture with 003's box** —
+coupling off, rate box left at the derived envelope. It is the only
+combination that could give both a settled run and NN/JC ≈ 1. If export
+coverage below the data still matters after that, extrapolating the
+closed-form JC head down to 500 /s is better defined than training the network
+over a region it has no data for.
