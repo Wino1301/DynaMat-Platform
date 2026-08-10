@@ -1200,3 +1200,57 @@ class TestResolveSnapshotSplit:
         monkeypatch.setattr(page, "show_error", lambda *a, **k: None)
         page._on_rebuild_error("boom")
         assert page._pending_export_after_rebuild is None
+
+
+# ============================================================================
+# Campaign Report tab
+# ============================================================================
+
+class TestCampaignReportTab:
+    """The tab renders state.campaign_report; placeholder otherwise.
+
+    Widgets are seeded directly (the suite's no-_setup_ui idiom); the
+    column count comes from the page's own schema so a schema edit
+    cannot silently truncate rendering.
+    """
+
+    def _seed(self, page):
+        page._campaign_table = QTableWidget(
+            0, len(ExportPage._CAMPAIGN_COLUMNS),
+        )
+        page._campaign_placeholder = QLabel("placeholder")
+
+    def _col(self, header):
+        return [h for h, _k in ExportPage._CAMPAIGN_COLUMNS].index(header)
+
+    def test_no_report_shows_placeholder(self, page):
+        self._seed(page)
+        page.state.campaign_report = None
+        page._populate_campaign_report()
+        assert page._campaign_table.isHidden()
+        assert not page._campaign_placeholder.isHidden()
+        assert page._campaign_table.rowCount() == 0
+
+    def test_rows_render_verdicts_and_gaps(self, page):
+        self._seed(page)
+        page.state.campaign_report = [
+            {"seed": 42, "run_name": "JCPINN_SS316_006",
+             "status": "exported", "surface_gate_passed": 1.0,
+             "surface_rate_spread_frac": 0.2216, "RMSE_median": 51.3,
+             "detail": ""},
+            {"seed": 43, "run_name": None, "status": "export_blocked",
+             "surface_gate_passed": 0.0, "detail": "SHACL: bad card"},
+            {"seed": 44, "run_name": None, "status": "train_failed",
+             "detail": "diverged"},
+        ]
+        page._populate_campaign_report()
+        table = page._campaign_table
+        assert not table.isHidden()
+        assert table.rowCount() == 3
+        gate = self._col("Gate")
+        assert table.item(0, gate).text() == "PASS"
+        assert table.item(1, gate).text() == "FAIL"
+        assert table.item(2, gate).text() == "—"
+        assert table.item(1, self._col("Run")).text() == "—"
+        assert table.item(0, self._col("Spread")).text() == "0.2216"
+        assert table.item(1, self._col("Detail")).text() == "SHACL: bad card"

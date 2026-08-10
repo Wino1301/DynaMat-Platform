@@ -237,6 +237,24 @@ class ExportPage(BaseWizardPage):
         re-running validation.
     """
 
+    #: Campaign Report tab schema: (header, report-row key).  Rows come
+    #: from ``state.campaign.build_report_row``; the verdict + criteria
+    #: mirror what each member's card records as DQV measurements.
+    _CAMPAIGN_COLUMNS: tuple[tuple[str, str], ...] = (
+        ("Seed",             "seed"),
+        ("Run",              "run_name"),
+        ("Status",           "status"),
+        ("Gate",             "surface_gate_passed"),
+        ("Inversions",       "surface_rate_inversions"),
+        ("Depth (MPa)",      "surface_max_inversion_depth_mpa"),
+        ("Spread",           "surface_rate_spread_frac"),
+        ("f_temp ratio",     "surface_f_temp_ratio"),
+        ("Delta swing (MPa)", "surface_delta_swing_mpa"),
+        ("RMSE",             "RMSE_median"),
+        ("CCC",              "CCC_median"),
+        ("Detail",           "detail"),
+    )
+
     def __init__(self, state, ontology_manager, qudt_manager=None, parent=None):
         super().__init__(state, ontology_manager, qudt_manager, parent)
 
@@ -270,6 +288,11 @@ class ExportPage(BaseWizardPage):
         # pattern from :class:`dynamat.gui.widgets.forms.IndividualManagerWidget`.
         self._ttl_preview_tabs: QTabWidget | None = None
         self._ttl_preview_placeholder: QLabel | None = None
+        # Campaign Report tab — one row per seed-campaign member
+        # (state.campaign_report), populated on page entry.  The tab
+        # shows the placeholder outside a campaign session.
+        self._campaign_table: QTableWidget | None = None
+        self._campaign_placeholder: QLabel | None = None
         # Worker slot — set while background validation is running so
         # the button can stay disabled and the worker stays referenced.
         self._validation_worker: Any | None = None
@@ -652,6 +675,38 @@ class ExportPage(BaseWizardPage):
         ttl_layout.addWidget(self._ttl_preview_tabs)
         tabs.addTab(ttl_tab, "TTL Preview")
 
+        # ── Campaign Report tab — one row per campaign member with its
+        # export status and Surface Physicality gate verdict.  Only
+        # meaningful after a seed campaign ran in this session
+        # (state.campaign_report); the durable record is each member's
+        # card, so the tab is a session-scoped convenience, not an
+        # artefact.
+        campaign_tab = QWidget()
+        ctl = QVBoxLayout(campaign_tab)
+        self._campaign_placeholder = QLabel(
+            "No seed campaign in this session.  Enable 'Run Seed "
+            "Campaign' on the training page to run one configuration "
+            "across sequential seeds; each member's export status and "
+            "surface-gate verdict lands here."
+        )
+        self._campaign_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._campaign_placeholder.setWordWrap(True)
+        self._campaign_placeholder.setStyleSheet(
+            "color: gray; font-style: italic; padding: 12px;"
+        )
+        ctl.addWidget(self._campaign_placeholder)
+        self._campaign_table = QTableWidget()
+        self._campaign_table.setColumnCount(len(self._CAMPAIGN_COLUMNS))
+        self._campaign_table.setHorizontalHeaderLabels(
+            [header for header, _key in self._CAMPAIGN_COLUMNS]
+        )
+        self._campaign_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers
+        )
+        self._campaign_table.setVisible(False)
+        ctl.addWidget(self._campaign_table)
+        tabs.addTab(campaign_tab, "Campaign Report")
+
         rp.addWidget(tabs, stretch=1)
         splitter.addWidget(right_pane)
 
@@ -667,8 +722,52 @@ class ExportPage(BaseWizardPage):
     # Page lifecycle
     # ------------------------------------------------------------------
 
+    def _populate_campaign_report(self) -> None:
+        """Fill the Campaign Report tab from ``state.campaign_report``.
+
+        Placeholder outside a campaign session.  Cell rendering:
+        the gate value shows PASS / FAIL / em-dash (unknown), other
+        numerics print with general precision, absent values as
+        em-dash.
+        """
+        if self._campaign_table is None:
+            return
+        report = self.state.campaign_report
+        has_report = bool(report)
+        self._campaign_table.setVisible(has_report)
+        if self._campaign_placeholder is not None:
+            self._campaign_placeholder.setVisible(not has_report)
+        if not has_report:
+            self._campaign_table.setRowCount(0)
+            return
+
+        self._campaign_table.setRowCount(len(report))
+        for row_idx, row in enumerate(report):
+            for col_idx, (_header, key) in enumerate(self._CAMPAIGN_COLUMNS):
+                value = row.get(key)
+                if key == "surface_gate_passed":
+                    text = (
+                        "PASS" if value == 1.0
+                        else "FAIL" if value == 0.0
+                        else "—"
+                    )
+                elif value is None or value == "":
+                    text = "—"
+                elif isinstance(value, float):
+                    text = f"{value:.4g}"
+                else:
+                    text = str(value)
+                self._campaign_table.setItem(
+                    row_idx, col_idx, QTableWidgetItem(text),
+                )
+        self._campaign_table.resizeColumnsToContents()
+
     def _on_page_ready(self) -> None:
         """Populate the summary card + destination preview + planned artefacts."""
+        # Before the training-result guard: a campaign whose every
+        # member failed leaves no result to fold, but its report is
+        # exactly what the user needs to see.
+        self._populate_campaign_report()
         if not self.state.has_training_result():
             self.set_status(
                 "No training result on state; finish training before exporting.",
@@ -680,6 +779,18 @@ class ExportPage(BaseWizardPage):
 
         if self._export_btn is not None:
             self._export_btn.setEnabled(True)
+
+        # A campaign exports every member unattended; the folded last
+        # member already sits in its finalized slot, so a manual Export
+        # here would duplicate it into a fresh one.
+        if self.state.campaign_report and self.state.exported_file_path:
+            if self._export_btn is not None:
+                self._export_btn.setEnabled(False)
+            self.set_status(
+                "Campaign members are already exported — see the "
+                "Campaign Report tab, then build the ensemble from the "
+                "passers via the model browser."
+            )
 
         self._populate_run_block()
         self._populate_param_card()
