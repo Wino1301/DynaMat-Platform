@@ -46,6 +46,18 @@ Compute is button-gated: it loads a ``.pt`` checkpoint and evaluates
 several thousand network points, which is not something to fire on
 page entry.
 
+**A decomposition is per-network, and on ensembles the page says
+which.**  The ensemble's median surface does not factor back into
+branches (the median of per-member products is not a product of
+medians), and dead-unit counts are properties of one network's
+weights — so there is no "ensemble decomposition" to draw.  On an
+ensemble run the page hosts the shared :class:`ModelBrowserWidget`:
+the Ensemble row decomposes the **median member** and a label names
+it (previously this happened silently), and every per-seed row
+decomposes that member — the cross-member comparison this page is
+actually good for (a collapsed ``f_eps`` on one member is exactly
+what the ensemble median masks).
+
 Ontology Terms
 --------------
 None read or written.  Inputs are ``.pt`` checkpoints plus the
@@ -87,6 +99,7 @@ from PyQt6.QtWidgets import (
 
 from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import TraceSpec
+from ..widgets.model_browser_widget import ModelBrowserWidget
 from ._diagnostics_source import (
     CHECKPOINT_CHOICES, evaluation_ranges, load_checkpoint, reference_test,
     resolve_artefact_dir, tstar_along,
@@ -221,8 +234,11 @@ class BranchDecompositionPage(BaseWizardPage):
             "Decompose."
         )
 
+        self._browser_group: QWidget | None = None
+        self._browser: ModelBrowserWidget | None = None
         self._checkpoint_combo: QComboBox | None = None
         self._compute_btn: QPushButton | None = None
+        self._model_label: QLabel | None = None
         self._range_label: QLabel | None = None
         self._ratio_table: QTableWidget | None = None
         self._delta_table: QTableWidget | None = None
@@ -290,6 +306,17 @@ class BranchDecompositionPage(BaseWizardPage):
         lp = QVBoxLayout(left_content)
         lp.setContentsMargins(0, 0, 0, 0)
 
+        # Model browser — ensembles only (toggled on page entry).  A
+        # decomposition is per-network; on the Ensemble row the median
+        # member stands in and the label below the picker says so.
+        self._browser_group = self._create_group_box("Available Models")
+        bg = QVBoxLayout(self._browser_group)
+        self._browser = ModelBrowserWidget(self.state)
+        self._browser.model_selected.connect(self._on_model_selected)
+        bg.addWidget(self._browser)
+        self._browser_group.setVisible(False)
+        lp.addWidget(self._browser_group)
+
         picker_group = self._create_group_box("Checkpoint")
         pg = QFormLayout(picker_group)
         self._checkpoint_combo = QComboBox()
@@ -305,6 +332,13 @@ class BranchDecompositionPage(BaseWizardPage):
             self._on_checkpoint_changed,
         )
         pg.addRow("Snapshot:", self._checkpoint_combo)
+        # Which network the decomposition describes — only shown on
+        # ensembles, where the answer is not obvious.
+        self._model_label = QLabel("")
+        self._model_label.setWordWrap(True)
+        self._model_label.setStyleSheet(_STATUS_STYLE)
+        self._model_label.setVisible(False)
+        pg.addRow(self._model_label)
         lp.addWidget(picker_group)
 
         btn_row = QHBoxLayout()
@@ -450,6 +484,63 @@ class BranchDecompositionPage(BaseWizardPage):
     # Compute
     # ------------------------------------------------------------------
 
+    def _on_page_ready(self) -> None:
+        """Toggle the model browser for ensembles and name the target.
+
+        Nothing is computed on entry — Decompose stays button-gated —
+        but on an ensemble the page must say up front *which* network
+        a click would decompose, and offer the members.
+        """
+        if self._browser_group is not None:
+            self._browser_group.setVisible(self.state.is_ensemble())
+        if self.state.is_ensemble() and self._browser is not None:
+            # populate() re-emits the default selection, which lands in
+            # _on_model_selected and refreshes the target label.
+            self._browser.populate()
+        self._update_model_label()
+
+    def _on_model_selected(self, model_id) -> None:
+        """Clear the decomposition when the browser picks another model.
+
+        The tables and plots describe one network; carrying them across
+        a member switch would caption member A's dead-unit counts with
+        member B's name.  Cheap to clear, explicit to recompute — same
+        contract as the checkpoint combo.
+        """
+        del model_id  # state.selected_model_id is the read source
+        self._clear_results()
+        if self._range_label is not None:
+            self._range_label.setText("Click Decompose to populate.")
+            self._range_label.setStyleSheet(_STATUS_STYLE)
+        self._update_model_label()
+
+    def _update_model_label(self) -> None:
+        """Name the network the next Decompose would load (ensembles only).
+
+        Single-seed runs hide the line — there is only one network and
+        the label would restate the run name.  On ensembles the
+        Ensemble row names the median member and says why a member
+        stands in: the ensemble's median surface does not factor into
+        branches, so a per-network page has nothing else to show.
+        """
+        if self._model_label is None:
+            return
+        if not self.state.is_ensemble():
+            self._model_label.setVisible(False)
+            return
+        target = resolve_artefact_dir(self.state)
+        name = target.name if target is not None else "(unresolved)"
+        if self.state.is_ensemble_row_selected():
+            self._model_label.setText(
+                f"Ensemble row → decomposing the median member ({name}). "
+                f"A branch decomposition is per-network — the ensemble's "
+                f"median surface does not factor into branches; pick a "
+                f"per-seed row to inspect another member."
+            )
+        else:
+            self._model_label.setText(f"Decomposing member: {name}.")
+        self._model_label.setVisible(True)
+
     def _on_checkpoint_changed(self, index: int) -> None:
         """Clear the view when the snapshot choice changes."""
         del index  # the combo itself is the read source
@@ -525,7 +616,7 @@ class BranchDecompositionPage(BaseWizardPage):
             _STATUS_STYLE if ranges.from_dataset else _WARN_STYLE
         )
         self.set_status(
-            f"Decomposed {filename} · coupling "
+            f"Decomposed {artefact_dir.name} · {filename} · coupling "
             f"{'enabled' if swings['coupling_enabled'] else 'disabled'}."
         )
 
@@ -882,6 +973,10 @@ class BranchDecompositionPage(BaseWizardPage):
     def _clear_display(self) -> None:
         """Reset everything after a wizard restart."""
         self._clear_results()
+        if self._browser is not None:
+            self._browser.clear()
+        if self._model_label is not None:
+            self._model_label.setVisible(False)
         if self._range_label is not None:
             self._range_label.setText("Click Decompose to populate.")
             self._range_label.setStyleSheet(_STATUS_STYLE)
