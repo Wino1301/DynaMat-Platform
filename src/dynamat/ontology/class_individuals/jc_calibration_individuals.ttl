@@ -15,10 +15,10 @@
 # DynaMat Platform - JC Calibration Individual Instances
 # For ontology/class_individuals/jc_calibration_individuals.ttl
 #
-# 26 individuals:
+# 34 individuals:
 #   - 2 CalibrationMethod individuals (PINN, SimplifiedFit)
-#   - 4 DQV Dimensions (quality assessment categories)
-#   - 12 DQV Metrics (9 single-run + 3 ensemble)
+#   - 5 DQV Dimensions (quality assessment categories)
+#   - 19 DQV Metrics (16 single-run + 3 ensemble)
 #   - 7 SeriesType individuals (PINN output series)
 #   - 1 JCParameterBounds instance (Level 1 fallback only — Level 2
 #     material-specific cards live in the user catalog at
@@ -60,6 +60,10 @@ dyn:JCAdequacyDimension rdf:type owl:NamedIndividual, dqv:Dimension ;
 dyn:EnsembleRobustnessDimension rdf:type owl:NamedIndividual, dqv:Dimension ;
     rdfs:label "Ensemble Robustness"@en ;
     rdfs:comment "Stability of model outputs across random initializations"@en .
+
+dyn:SurfacePhysicalityDimension rdf:type owl:NamedIndividual, dqv:Dimension ;
+    rdfs:label "Surface Physicality"@en ;
+    rdfs:comment "Whether the trained NN constitutive surface behaves physically over the data envelope — rate-monotone, hardening carried by the strain branch, thermal softening in the right direction.  Gate dimension for ensemble member acceptance: a run failing this dimension is a degenerate training outcome, not an alternative calibration (PINN only)."@en .
 
 #################################################################
 #    DQV Metrics — Fit Quality (3)
@@ -146,6 +150,54 @@ dyn:AdequacyConcordanceMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     rdfs:label "Adequacy Concordance"@en ;
     rdfs:comment "Fraction of seeds agreeing on JC adequacy conclusion (ρ_r threshold). 1.0 = unanimous, <0.8 = fragile"@en ;
     dqv:inDimension dyn:EnsembleRobustnessDimension .
+
+#################################################################
+#    DQV Metrics — Surface Physicality (7)
+#
+#    Computed by evaluate_surface_gate on the run's export-snapshot
+#    checkpoint over the full battery grid (assessment.run_battery),
+#    not the trainer's 48-pt clean probe.  Boolean verdicts are
+#    encoded 1.0 / 0.0 — the DQV read pipeline is float-typed.
+#################################################################
+
+dyn:SurfaceRateInversionMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Surface Rate Inversions"@en ;
+    rdfs:comment "Count of (strain-band, rate-level) cells where NN stress fails to rise with strain rate across the battery grid.  Gate requires 0."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
+
+dyn:SurfaceInversionDepthMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Surface Max Inversion Depth"@en ;
+    rdfs:comment "Largest drop below the running maximum across the rate sweep — depth of the worst inversion.  0 when the surface is rate-monotone; distinguishes a rounding-level defect from a 100 MPa one."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension ;
+    qudt:hasQuantityKind qkdv:Stress ;
+    qudt:unit unit:MegaPA .
+
+dyn:SurfaceRateSpreadMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Surface Rate Spread"@en ;
+    rdfs:comment "Fractional stress spread (highest rate / lowest rate − 1) at the reference strain ~0.10.  Gate requires >= 0.02 so a rate-flat degenerate surface cannot pass as trivially monotone."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
+
+dyn:SurfaceFEpsMonotoneMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Strain Branch Monotone"@en ;
+    rdfs:comment "1.0 when the strain-hardening branch f_eps is monotone non-decreasing over the data envelope, else 0.0 — hardening must be carried by the strain branch, not leaked into f_temp or the coupling."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
+
+dyn:SurfaceFTempDirectionMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Thermal Branch Direction"@en ;
+    rdfs:comment "f_temp endpoint ratio f_temp(T*_max) / f_temp(0) over the data envelope.  Gate requires <= 1.0: the thermal branch must soften, not carry hardening."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
+
+dyn:SurfaceDeltaSwingMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Coupling Delta Swing"@en ;
+    rdfs:comment "Max − min of the coupling output δ across rates at fixed strain, worst strain level.  Report-only (no gate threshold): large swings flag structure hiding in the non-separable term."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension ;
+    qudt:hasQuantityKind qkdv:Stress ;
+    qudt:unit unit:MegaPA .
+
+dyn:SurfaceGateMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Surface Gate"@en ;
+    rdfs:comment "1.0 when every gated Surface Physicality criterion passes (0 inversions, spread >= 0.02, f_eps monotone, f_temp ratio <= 1.0), else 0.0.  The ensemble-merge acceptance flag: members with 0.0 are degenerate seeds and are blocked from merging by default."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
 
 #################################################################
 #    SeriesType Individuals (7) — PINN Output Series
