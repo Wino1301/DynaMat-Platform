@@ -48,6 +48,16 @@ Two context features keep the plots honest:
   are re-read on every browser selection: seeds need not share
   latches.  Both controls are exempt from view mode
   (``viewModeExempt``) so loaded runs can be browsed per-stage.
+- **Ensemble semantics on the Ensemble row**: the NN curves are the
+  pointwise median across the member networks and the analytic
+  curves evaluate the card's consensus parameter vector — the same
+  aggregation the ensemble card, ``surface_uncertainty.csv``, and the
+  MAT_224 export use — via :class:`EnsembleSurfaceGenerator`.  The
+  as-written CSVs come from the ensemble root's ``surfaces/``
+  (written by the merge); the recompute path loads one checkpoint
+  per member (stage combo offers the intersection of member
+  latches).  Only an ensemble predating ensemble-level surfaces
+  falls back to the median member, and the info strip says so.
 - **Extrapolation marking**: the surface grids deliberately overshoot
   the campaign, which is the point of an out-of-distribution view but
   makes it easy to read an extrapolated shoulder as signal.  Every
@@ -118,8 +128,10 @@ class OODSurfacesPage(BaseWizardPage):
     ----------
     state : CalibrationState
         Shared wizard state.  Reads ``state.output_dir`` to locate
-        the ``surfaces/`` directory (single-seed → root, ensemble →
-        median seed; same heuristic as Pages 5 / 6 / 7 / 8).
+        the ``surfaces/`` directory (single-seed → root; Ensemble row
+        → the ensemble root's own cross-member surfaces, falling back
+        to the median member only for runs that predate them; per-seed
+        rows → that seed's folder).
     ontology_manager, qudt_manager, parent
         Plumbing forwarded to :class:`BaseWizardPage`.
 
@@ -382,14 +394,13 @@ class OODSurfacesPage(BaseWizardPage):
     def _populate_snapshot_combo(self) -> None:
         """Offer the stage checkpoints of the currently-selected model.
 
-        The regeneration path evaluates one loaded network, which on
-        an ensemble is whichever row the model browser has selected
-        (a specific seed, or the median seed behind the Ensemble row)
-        — :meth:`_resolve_artefact_dir` already resolves that, so the
-        combo tracks the browser instead of hiding.  The stage list is
-        re-read on every selection change because seeds need not carry
-        the same latches: ``best_clean`` only exists where the phase-3
-        probe actually fired.
+        Per-seed rows offer that seed's own stages.  The Ensemble row
+        offers the **intersection** of the members' stages — its
+        recompute loads one checkpoint per member and aggregates, so a
+        stage is only offerable when every aggregated member latched
+        it.  The stage list is re-read on every selection change
+        because seeds need not carry the same latches: ``best_clean``
+        only exists where the phase-3 probe actually fired.
         """
         combo = self._snapshot_combo
         if combo is None:
@@ -401,7 +412,18 @@ class OODSurfacesPage(BaseWizardPage):
         from dynamat.models.calibration.pinn.assessment.snapshot import (
             available_snapshot_stages,
         )
-        stages = available_snapshot_stages(model_dir)
+        if self.state.is_ensemble() and self.state.is_ensemble_row_selected():
+            member_dirs = self._ensemble_member_dirs()
+            per_member = [available_snapshot_stages(d) for d in member_dirs]
+            common = (
+                set.intersection(*(set(s) for s in per_member))
+                if per_member else set()
+            )
+            # First member's listing preserves the canonical order.
+            stages = [s for s in (per_member[0] if per_member else [])
+                      if s in common]
+        else:
+            stages = available_snapshot_stages(model_dir)
         combo.setVisible(bool(stages))
         current = combo.currentData()
         combo.blockSignals(True)
@@ -530,43 +552,18 @@ class OODSurfacesPage(BaseWizardPage):
         if not generate:
             return None
         try:
-            from dynamat.models.calibration.pinn.assessment.run_battery import (
-                resolve_run_file,
-            )
-            from dynamat.models.calibration.pinn.assessment.surfaces import (
-                SurfaceGenerator,
-            )
-            from dynamat.models.calibration.pinn.forward.checkpoint import (
-                load_constitutive_model,
-            )
-            # Same ctx derivation the run-folder loader uses — sibling
-            # module of the wizard, deliberate private import.
-            from ..state._run_folder_loader import _ctx_from_dataset
-
-            checkpoint = resolve_run_file(
-                model_dir, f"checkpoint_{stage}.pt",
-            )
-            if checkpoint is None:
+            if (
+                self.state.is_ensemble()
+                and self.state.is_ensemble_row_selected()
+            ):
+                generator = self._build_ensemble_generator(stage_root, stage)
+            else:
+                generator = self._build_seed_generator(
+                    model_dir, stage_root, stage,
+                )
+            if generator is None:
                 return None
-            dataset = self.state.dataset
-            network, layer = load_constitutive_model(
-                checkpoint,
-                config=self.state.training_config,
-                device="cpu",
-                model=self.state.model,
-                ctx=_ctx_from_dataset(dataset) if dataset is not None else None,
-            )
             stage_root.mkdir(parents=True, exist_ok=True)
-            generator = SurfaceGenerator(
-                network, layer, stage_root, "cpu",
-                elastic_modulus=getattr(dataset, "elastic_modulus", None),
-                support=(
-                    dataset.data_support()
-                    if dataset is not None and hasattr(dataset, "data_support")
-                    else None
-                ),
-                stage=stage,
-            )
             # Slice at the user's T*_ref, over the data envelope when
             # one is loaded — the generator's own defaults (ε to 0.5,
             # rates 500-5000, T* box (0, 0.3) → ref 0.15) are
@@ -589,6 +586,114 @@ class OODSurfacesPage(BaseWizardPage):
             )
             return None
         return surf_dir if surf_dir.is_dir() else None
+
+    def _build_seed_generator(
+        self, model_dir: Path, stage_root: Path, stage: str,
+    ):
+        """A :class:`SurfaceGenerator` over one loaded checkpoint."""
+        from dynamat.models.calibration.pinn.assessment.run_battery import (
+            resolve_run_file,
+        )
+        from dynamat.models.calibration.pinn.assessment.surfaces import (
+            SurfaceGenerator,
+        )
+        from dynamat.models.calibration.pinn.forward.checkpoint import (
+            load_constitutive_model,
+        )
+        # Same ctx derivation the run-folder loader uses — sibling
+        # module of the wizard, deliberate private import.
+        from ..state._run_folder_loader import _ctx_from_dataset
+
+        checkpoint = resolve_run_file(model_dir, f"checkpoint_{stage}.pt")
+        if checkpoint is None:
+            return None
+        dataset = self.state.dataset
+        network, layer = load_constitutive_model(
+            checkpoint,
+            config=self.state.training_config,
+            device="cpu",
+            model=self.state.model,
+            ctx=_ctx_from_dataset(dataset) if dataset is not None else None,
+        )
+        return SurfaceGenerator(
+            network, layer, stage_root, "cpu",
+            elastic_modulus=getattr(dataset, "elastic_modulus", None),
+            support=(
+                dataset.data_support()
+                if dataset is not None and hasattr(dataset, "data_support")
+                else None
+            ),
+            stage=stage,
+        )
+
+    def _build_ensemble_generator(self, stage_root: Path, stage: str):
+        """An :class:`EnsembleSurfaceGenerator` over the member checkpoints.
+
+        Loads ``checkpoint_<stage>.pt`` from **every aggregated
+        member** and aggregates: NN columns become the pointwise
+        median across the member networks, the analytic columns
+        evaluate the ensemble's consensus parameter vector.  The stage
+        combo only offers stages every member latched, so a missing
+        member checkpoint here means the folder changed under the
+        session — logged and skipped; ``None`` when no member loads.
+        """
+        from dynamat.models.calibration.pinn.assessment.run_battery import (
+            resolve_run_file,
+        )
+        from dynamat.models.calibration.pinn.assessment.surfaces import (
+            EnsembleSurfaceGenerator,
+        )
+        from dynamat.models.calibration.pinn.forward.checkpoint import (
+            load_constitutive_model,
+        )
+        from dynamat.models.constitutive import JOHNSON_COOK
+
+        from ..state._run_folder_loader import _ctx_from_dataset
+
+        dataset = self.state.dataset
+        ctx = _ctx_from_dataset(dataset) if dataset is not None else None
+        member_dirs = self._ensemble_member_dirs()
+        networks = []
+        for member_dir in member_dirs:
+            checkpoint = resolve_run_file(member_dir, f"checkpoint_{stage}.pt")
+            if checkpoint is None:
+                logger.warning(
+                    "No '%s' checkpoint in member %s; skipping it in the "
+                    "ensemble surface recompute.", stage, member_dir.name,
+                )
+                continue
+            network, _layer = load_constitutive_model(
+                checkpoint,
+                config=self.state.training_config,
+                device="cpu",
+                model=self.state.model,
+                ctx=ctx,
+            )
+            networks.append(network)
+        if not networks:
+            return None
+        if len(networks) < len(member_dirs):
+            logger.warning(
+                "Ensemble surfaces recomputed over %d/%d members.",
+                len(networks), len(member_dirs),
+            )
+        consensus = getattr(
+            self.state.training_result, "consensus_params", None,
+        ) or {}
+        return EnsembleSurfaceGenerator(
+            networks, consensus,
+            self.state.model or JOHNSON_COOK,
+            stage_root,
+            ctx=ctx,
+            device="cpu",
+            elastic_modulus=getattr(dataset, "elastic_modulus", None),
+            support=(
+                dataset.data_support()
+                if dataset is not None and hasattr(dataset, "data_support")
+                else None
+            ),
+            stage=stage,
+        )
 
     def _model_abbrev(self) -> str:
         """Active constitutive model's abbreviation (``JC`` / ``ZA``)."""
@@ -692,11 +797,28 @@ class OODSurfacesPage(BaseWizardPage):
             )
         if self.state.is_ensemble():
             if self.state.is_ensemble_row_selected():
-                source = (
-                    f"Ensemble (median seed) — reading surfaces from {surf_dir}.  "
-                    "Cross-seed surface aggregation is a planned follow-up; "
-                    "the median seed is the canonical representative for now."
+                n_members = (self._read_domain_sidecar(surf_dir) or {}).get(
+                    "ensemble_size"
                 )
+                if n_members:
+                    which = (
+                        f"recomputed from checkpoint '{stage}'"
+                        if stage is not None else "as written"
+                    )
+                    source = (
+                        f"Ensemble — pointwise median across {n_members} "
+                        f"member networks vs the consensus-parameter "
+                        f"surface ({which}); reading {surf_dir}"
+                    )
+                else:
+                    # Pre-ensemble-surfaces folder: the median member
+                    # stands in.  Recompute produces the true aggregate.
+                    source = (
+                        f"Ensemble (median seed fallback) — this run has no "
+                        f"ensemble-level surfaces; reading the median "
+                        f"member's from {surf_dir}.  Recompute Surfaces "
+                        f"builds the true cross-member aggregate."
+                    )
             else:
                 sel = self.state.selected_model_id
                 source = (
@@ -920,18 +1042,20 @@ class OODSurfacesPage(BaseWizardPage):
 
         - Single-seed: ``state.output_dir``.
         - Ensemble + per-seed row: that seed's ``output_dir``.
-        - Ensemble + Ensemble (median) row: median seed's ``output_dir``
-          (canonical representative — true cross-seed surface
-          aggregation is parked for a follow-up).
+        - Ensemble + Ensemble row: the ensemble run folder itself
+          (``state.output_dir``).  The Ensemble row means the
+          cross-member aggregate — its surfaces live at the ensemble
+          root (written by the merge) or come out of the multi-member
+          recompute, never out of one member's folder.
 
-        This is the "which network am I looking at?" question, which
+        This is the "which model am I looking at?" question, which
         the checkpoint selector and the regeneration cache key both
         ask.  :meth:`_resolve_artefact_dir` layers the separate
         "…and does it hold as-written surface CSVs?" question on top;
         keeping them apart is what lets a run with checkpoints but no
         exported ``surfaces/`` still offer its stages.
         """
-        if not self.state.is_ensemble():
+        if not self.state.is_ensemble() or self.state.is_ensemble_row_selected():
             return Path(self.state.output_dir) if self.state.output_dir else None
         result = self.state.training_result
         if result is None:
@@ -945,6 +1069,50 @@ class OODSurfacesPage(BaseWizardPage):
         except (IndexError, AttributeError):
             return None
 
+    def _median_seed_dir(self) -> Path | None:
+        """The median member's run folder — the legacy representative.
+
+        Only consulted as the as-written fallback for ensembles that
+        predate ensemble-level surfaces (no ``surfaces/`` at the
+        ensemble root and nothing recomputed yet); the info strip
+        labels that state explicitly.
+        """
+        result = self.state.training_result
+        if result is None:
+            return None
+        try:
+            seed_dir = result.seed_results[
+                getattr(result, "median_seed_index", 0)
+            ].output_dir
+            return Path(seed_dir) if seed_dir else None
+        except (IndexError, AttributeError):
+            return None
+
+    def _ensemble_member_dirs(self) -> list[Path]:
+        """Aggregated members' run folders, in member order.
+
+        The stage-matched subset (``aggregated_seed_indices``) — the
+        same members whose parameters the card's consensus describes —
+        falling back to every member when the result predates the
+        stage bookkeeping.  These folders hold the checkpoints the
+        Ensemble-row recompute loads one network from each.
+        """
+        result = self.state.training_result
+        seed_results = getattr(result, "seed_results", None) or []
+        idx = (
+            getattr(result, "aggregated_seed_indices", None)
+            or list(range(len(seed_results)))
+        )
+        dirs: list[Path] = []
+        for i in idx:
+            try:
+                d = seed_results[i].output_dir
+            except (IndexError, AttributeError):
+                continue
+            if d:
+                dirs.append(Path(d))
+        return dirs
+
     def _resolve_artefact_dir(self) -> Path | None:
         """Read source for the "Exported CSVs (as written)" combo entry.
 
@@ -956,6 +1124,11 @@ class OODSurfacesPage(BaseWizardPage):
         displays for a seed with no exported surfaces, which is a
         separate call from the snapshot work.
 
+        Ensemble row: the ensemble root when it carries ensemble-level
+        ``surfaces/`` (every merged ensemble does), else the median
+        member's folder — the legacy representative for ensembles that
+        predate ensemble surfaces, labelled as such by the info strip.
+
         See Also
         --------
         _resolve_model_dir : the unconditional selection resolver the
@@ -966,6 +1139,11 @@ class OODSurfacesPage(BaseWizardPage):
             if root is None:
                 return None
             return root if (root / "surfaces").exists() else None
+        if self.state.is_ensemble_row_selected():
+            root = self._resolve_model_dir()
+            if root is not None and (root / "surfaces").is_dir():
+                return root
+            return self._median_seed_dir()
         return self._resolve_model_dir()
 
     # ------------------------------------------------------------------

@@ -16,13 +16,18 @@ Validates that:
 - Construction wires title / subtitle, widget slots None, dicts
   empty, residual colorbar slot None.
 - ``_resolve_artefact_dir``: no output_dir → None; output_dir with
-  ``surfaces/`` subdir → returns root; ensemble fallback walks to
-  median seed's output_dir; ensemble + missing seed → None;
-  fallback root returned when neither path resolves.
-- ``_info_text`` breadcrumb: single-seed plain form; ensemble
-  aggregate row via the sentinel and via the ``None`` default both
-  report the median seed; per-seed selection reports a 1-based seed
-  number.  The aggregate-row test goes through
+  ``surfaces/`` subdir → returns root; Ensemble row prefers the
+  ensemble root's own cross-member ``surfaces/`` and only falls back
+  to the median seed's output_dir when none exist (pre-2026-08-10
+  runs); ensemble + missing seed → None.
+- ``_ensemble_member_dirs``: the Ensemble-row recompute aggregates
+  the stage-matched (aggregated) member subset, all members when the
+  result predates the bookkeeping, nothing without a result.
+- ``_info_text`` breadcrumb: single-seed plain form; Ensemble row
+  reports the cross-member aggregate when the sidecar carries
+  ``ensemble_size`` (naming the stage on recompute) and a labelled
+  median-seed *fallback* when it does not; per-seed selection
+  reports a 1-based seed number.  The aggregate-row test goes through
   ``CalibrationState.is_ensemble_row_selected`` rather than an
   inline sentinel comparison.
 - ``_read_rate_indexed_csv`` parses a wide CSV with NN / JC column
@@ -134,10 +139,34 @@ class TestResolveArtefactDir:
         fresh_state.output_dir = tmp_path
         assert page._resolve_artefact_dir() == tmp_path
 
+    def test_ensemble_row_prefers_the_ensemble_roots_own_surfaces(
+        self, page, fresh_state, tmp_path,
+    ):
+        """Ensemble root with ``surfaces/`` → the root, not any member.
+
+        The merge writes cross-member surfaces at the ensemble root;
+        when they exist the Ensemble row must read them — reading a
+        member's folder instead would silently show one network as
+        the ensemble.
+        """
+        (tmp_path / "surfaces").mkdir()
+        fresh_state.output_dir = tmp_path
+        fresh_state.training_result = SimpleNamespace(
+            consensus_params={"A": 200.0},  # marks is_ensemble True
+            median_seed_index=0,
+            seed_results=[SimpleNamespace(output_dir=str(tmp_path / "seed_1"))],
+        )
+        assert page._resolve_artefact_dir() == tmp_path
+
     def test_ensemble_walks_to_median_seed_output_dir(
         self, page, fresh_state, tmp_path,
     ):
-        """Ensemble + default (Ensemble row) → median seed's output_dir."""
+        """No ensemble-level surfaces → legacy median-member fallback.
+
+        Pre-ensemble-surfaces runs (inline-trained, or merged before
+        2026-08-10) carry no ``surfaces/`` at the ensemble root; the
+        median member stands in and ``_info_text`` labels it.
+        """
         fresh_state.output_dir = tmp_path
         median_dir = tmp_path / "seed_2"
         median_sr = SimpleNamespace(output_dir=str(median_dir))
@@ -172,6 +201,51 @@ class TestResolveArtefactDir:
         fresh_state.output_dir = tmp_path
         fresh_state.training_result = SimpleNamespace()
         assert page._resolve_artefact_dir() is None
+
+
+# ============================================================================
+# _ensemble_member_dirs — who the Ensemble-row recompute aggregates
+# ============================================================================
+
+class TestEnsembleMemberDirs:
+
+    def test_uses_the_aggregated_subset(self, page, fresh_state, tmp_path):
+        """Stage-matched members only — the card's own subset.
+
+        A fallback seed excluded from the consensus must not sneak
+        into the surface median either, or the plotted surface and the
+        card describe different ensembles.
+        """
+        seed_results = [
+            SimpleNamespace(output_dir=str(tmp_path / f"seed_{i}"))
+            for i in range(3)
+        ]
+        fresh_state.training_result = SimpleNamespace(
+            consensus_params={"A": 200.0},
+            seed_results=seed_results,
+            aggregated_seed_indices=[0, 2],
+        )
+        assert page._ensemble_member_dirs() == [
+            tmp_path / "seed_0", tmp_path / "seed_2",
+        ]
+
+    def test_falls_back_to_every_member(self, page, fresh_state, tmp_path):
+        """No stage bookkeeping (older result) → all members."""
+        seed_results = [
+            SimpleNamespace(output_dir=str(tmp_path / f"seed_{i}"))
+            for i in range(2)
+        ]
+        fresh_state.training_result = SimpleNamespace(
+            consensus_params={"A": 200.0},
+            seed_results=seed_results,
+            aggregated_seed_indices=None,
+        )
+        assert page._ensemble_member_dirs() == [
+            tmp_path / "seed_0", tmp_path / "seed_1",
+        ]
+
+    def test_no_result_is_empty(self, page, fresh_state):
+        assert page._ensemble_member_dirs() == []
 
 
 # ============================================================================
@@ -214,18 +288,56 @@ class TestInfoText:
         assert "best_clean" in text
         assert "ep 7092" in text
 
-    def test_ensemble_row_sentinel_reports_median_seed(
+    def test_ensemble_row_sentinel_reports_the_fallback(
         self, page, fresh_state, tmp_path,
     ):
-        self._ensemble(fresh_state, SELECTED_MODEL_ENSEMBLE)
-        assert "Ensemble (median seed)" in page._info_text(tmp_path)
+        """No ``ensemble_size`` sidecar → labelled median-seed fallback.
 
-    def test_ensemble_row_default_none_reports_median_seed(
+        Contract change 2026-08-10: the Ensemble row shows the true
+        cross-member aggregate when one exists; a folder without the
+        ``ensemble_size`` marker is a single network standing in, and
+        the breadcrumb must say so rather than calling it canonical.
+        """
+        self._ensemble(fresh_state, SELECTED_MODEL_ENSEMBLE)
+        text = page._info_text(tmp_path)
+        assert "median seed fallback" in text
+        assert "Recompute Surfaces" in text
+
+    def test_ensemble_row_default_none_reports_the_fallback(
         self, page, fresh_state, tmp_path,
     ):
         """None is the initial selection and defaults to the aggregate row."""
         self._ensemble(fresh_state, None)
-        assert "Ensemble (median seed)" in page._info_text(tmp_path)
+        assert "median seed fallback" in page._info_text(tmp_path)
+
+    def test_ensemble_row_with_ensemble_surfaces_reports_the_aggregate(
+        self, page, fresh_state, tmp_path,
+    ):
+        """The ``ensemble_size`` sidecar flips the breadcrumb to the truth.
+
+        Written by ``EnsembleSurfaceGenerator`` (merge path and page
+        recompute alike), so both sources produce the same label.
+        """
+        self._ensemble(fresh_state, SELECTED_MODEL_ENSEMBLE)
+        (tmp_path / "surface_domain.json").write_text(
+            json.dumps({"stage": "best_clean", "ensemble_size": 5}),
+            encoding="utf-8",
+        )
+        text = page._info_text(tmp_path)
+        assert "pointwise median across 5 member networks" in text
+        assert "consensus-parameter surface" in text
+        assert "median seed" not in text
+
+    def test_ensemble_row_recompute_names_the_stage(
+        self, page, fresh_state, tmp_path,
+    ):
+        self._ensemble(fresh_state, SELECTED_MODEL_ENSEMBLE)
+        (tmp_path / "surface_domain.json").write_text(
+            json.dumps({"stage": "best_data", "ensemble_size": 3}),
+            encoding="utf-8",
+        )
+        text = page._info_text(tmp_path, stage="best_data")
+        assert "recomputed from checkpoint 'best_data'" in text
 
     def test_per_seed_selection_reports_one_based_seed(
         self, page, fresh_state, tmp_path,
