@@ -66,6 +66,7 @@ from __future__ import annotations
 import csv
 import json
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -134,6 +135,148 @@ _XSD_TO_PY: dict[URIRef, type] = {
     XSD.string: str,
     XSD.boolean: bool,
 }
+
+
+@dataclass(frozen=True)
+class RunIdentity:
+    """The comparable identity of one exported single-seed run.
+
+    Everything an ensemble *merge* has to agree on before it may take a
+    median across runs, read straight from the run's two TTLs plus its
+    training-card JSON — no dataset reload, no checkpoint load.  The
+    full reconstruction is expensive (it rebuilds the dataset and loads
+    a network per run), so the mergeability contract is checked on
+    these cheap reads first and only then does the merge pay for the
+    heavy pass.
+
+    Attributes
+    ----------
+    run_dir : pathlib.Path
+        The run folder these fields were read from.
+    run_name : str
+        Folder basename — also the run's identity token everywhere else.
+    material_uri : str or None
+        ``dyn:forMaterial`` on the parameter card.
+    model_key : str or None
+        Constitutive-registry key resolved from the card's predicates.
+    method_uri : str or None
+        ``dyn:hasMethod`` on the activity.
+    bounds_uri : str or None
+        The bounds card the run was calibrated against, when recorded.
+    batch_uris, excluded_test_uris : tuple of str
+        The dataset selection — which specimen batches were in scope
+        and which tests the user unchecked.  Together with the criteria
+        below these determine the actual training set.
+    qm_criteria, qa_criteria : tuple
+        DQV metric gates and assessment-label gates, as sorted
+        ``(key, value)`` pairs so two runs compare by value.
+    seed : int or None
+        Per-run reproducibility seed from ``training_card.json``.  Two
+        members sharing a seed are the same network twice.
+    snapshot_stage : str
+        Which checkpoint the run's on-disk numbers describe.
+    """
+
+    run_dir: Path
+    run_name: str
+    material_uri: str | None
+    model_key: str | None
+    method_uri: str | None
+    bounds_uri: str | None
+    batch_uris: tuple[str, ...]
+    excluded_test_uris: tuple[str, ...]
+    qm_criteria: tuple
+    qa_criteria: tuple
+    seed: int | None
+    snapshot_stage: str
+
+
+def _as_sorted_pairs(mapping: Any) -> tuple:
+    """Normalise a criteria dict into a comparable, hashable form."""
+    if not mapping:
+        return ()
+    if isinstance(mapping, dict):
+        return tuple(sorted((str(k), str(v)) for k, v in mapping.items()))
+    return tuple(sorted(str(v) for v in mapping))
+
+
+def read_run_identity(run_dir: Path) -> RunIdentity:
+    """Read one run folder's comparable identity.
+
+    Cheap counterpart to :func:`load_run_folder` — parses the activity
+    and card TTLs plus the training-card JSON and stops there.  Used by
+    the ensemble merge's pre-flight (:func:`.ensemble_merge.check_mergeable`).
+
+    Parameters
+    ----------
+    run_dir : pathlib.Path
+        A single-seed run folder.
+
+    Returns
+    -------
+    RunIdentity
+
+    Raises
+    ------
+    FileNotFoundError
+        When the folder carries no activity or parameter-card TTL.
+    ValueError
+        When *run_dir* holds an ensemble run — an ensemble cannot be a
+        member of another ensemble, and silently treating one as a
+        single seed would double-count its members.
+    """
+    activity_path, is_ensemble = _locate_activity_ttl(run_dir)
+    if is_ensemble:
+        raise ValueError(
+            f"{run_dir.name} is an ensemble run; ensembles cannot be "
+            f"merged into another ensemble."
+        )
+    activity_graph = Graph()
+    activity_graph.parse(str(activity_path), format="turtle")
+
+    card_path = _locate_parameter_card(run_dir, is_ensemble=False)
+    card_graph = Graph()
+    card_graph.parse(str(card_path), format="turtle")
+    card_uri = _find_parameter_card_subject(
+        card_graph, ttl_path=card_path, is_ensemble=False,
+    )
+    run_model = _resolve_run_model(card_graph, card_uri)
+    activity_uri = _find_subject_of_type(
+        activity_graph, _dyn_uri(run_model.activity_class),
+        ttl_path=activity_path,
+    )
+
+    json_data: dict = {}
+    json_path = _locate_training_card_json(run_dir)
+    if json_path is not None:
+        try:
+            json_data = _read_json(json_path)
+        except ValueError:
+            logger.warning(
+                "Unreadable training card in %s; seed unknown.", run_dir,
+            )
+
+    seed = json_data.get("seed")
+    return RunIdentity(
+        run_dir=run_dir,
+        run_name=run_dir.name,
+        material_uri=_read_material_uri(card_graph, card_uri),
+        model_key=getattr(run_model, "key", None),
+        method_uri=_read_method_uri(activity_graph, activity_uri),
+        bounds_uri=_read_used_bounds(activity_graph, activity_uri),
+        batch_uris=tuple(sorted(_parse_batch_filter(activity_graph, activity_uri) or [])),
+        excluded_test_uris=tuple(
+            sorted(_parse_excluded_tests(activity_graph, activity_uri) or [])
+        ),
+        qm_criteria=_as_sorted_pairs(
+            _parse_quality_measurement_criteria(activity_graph, activity_uri)
+        ),
+        qa_criteria=_as_sorted_pairs(
+            _parse_quality_assessment_criteria(activity_graph, activity_uri)
+        ),
+        seed=int(seed) if seed is not None else None,
+        snapshot_stage=str(json_data.get("export_snapshot") or "final"),
+    )
 
 
 def load_run_folder(

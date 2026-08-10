@@ -174,6 +174,7 @@ def resolve_calibration_destination(
     *,
     ontology_manager: "OntologyManager | None" = None,
     sequence: int | None = None,
+    is_ensemble: bool | None = None,
 ) -> Path:
     """Compute the canonical destination path for a finished calibration.
 
@@ -221,6 +222,14 @@ def resolve_calibration_destination(
         escape: two workstations can auto-allocate the same slot, and
         the manual override (or the contested auto-renumber) picks a
         different one.
+    is_ensemble : bool or None, default None
+        Override for ``state.is_ensemble()``.  Needed by the ensemble
+        *merge* path (:mod:`.ensemble_merge`), which must allocate an
+        ``ensemble/`` slot **before** it has an
+        :class:`EnsembleResult` to put in ``state.training_result`` —
+        the aggregation writes into the resolved folder, so the folder
+        has to exist as a name first.  ``None`` keeps the inferred
+        behaviour every other caller relies on.
 
     Returns
     -------
@@ -243,7 +252,8 @@ def resolve_calibration_destination(
 
     material_slug = _material_slug(state.material_name)
     prefix = _run_prefix(state)
-    is_ensemble = state.is_ensemble()
+    if is_ensemble is None:
+        is_ensemble = state.is_ensemble()
 
     sub_dir_name = _ENSEMBLE_SUBDIR if is_ensemble else _SINGLE_SEED_SUBDIR
     sub_dir = base / material_slug / sub_dir_name
