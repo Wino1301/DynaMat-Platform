@@ -33,6 +33,33 @@ os.environ.setdefault("DYNAMAT_NO_SYNC", "1")
 # Must land before the first Qt import below.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+# Pin every native math backend to a single thread.  The suite runs under
+# ``-n 12`` (pytest.ini), and torch / OpenMP / MKL each default to one
+# thread per logical core — twelve workers times thirty-two threads is a
+# thousand-odd runnable threads fighting over thirty-two cores.  Measured
+# on the full suite: total CPU work drops from 1220 s to 869 s and wall
+# time from 169 s to 142 s purely from removing that contention.  Nothing
+# in the suite benefits from intra-op parallelism; the tensors are tiny.
+#
+# These must be set before NumPy or torch is imported anywhere — the
+# runtimes read them once, at load time.  ``setdefault`` so a developer
+# profiling a threaded path can override for one run.
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
+
+# torch caches its own thread count at import, independent of OMP_NUM_THREADS
+# on some builds, so pin it explicitly too.  Guarded: torch is a hard
+# dependency of the platform but the import is expensive and CI images
+# without it should still collect the non-torch tests.
+try:
+    import torch
+
+    torch.set_num_threads(1)
+except ImportError:
+    pass
+
 # Preload PyQt6.QtWebEngineWidgets before any QCoreApplication is created.
 # Required for PlotlyPlotWidget tests: PyQt6 enforces "QtWebEngineWidgets
 # must be imported or Qt.AA_ShareOpenGLContexts must be set before a
