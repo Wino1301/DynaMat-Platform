@@ -1,0 +1,447 @@
+"""Build an ensemble by merging already-exported single-seed runs.
+
+Role
+----
+An ensemble is a **median over independently trained networks**, and
+nothing about that requires the members to have been trained in one
+sitting.  This module forms an ensemble from N runs that already exist
+on disk under ``<material>/single_seed/``: it reconstructs each run,
+runs the same aggregation the inline runner used, and writes the
+ensemble-level artefacts into a fresh ``<material>/ensemble/<run>/``
+slot.
+
+Why this replaces the inline path
+---------------------------------
+The previous design trained N seeds inside one ensemble run, writing
+them into ``seed_NN/`` sub-folders of a staging tree with placeholder
+URIs (``_seed_<N>_CalibCard``), which the export step then scattered
+out to ``single_seed/`` siblings and rewrote to final URIs.  Merging
+removes that entire round trip: the members are *already* final runs in
+their final folders with their final URIs, so the ensemble card's
+``prov:hadMember`` links point at them directly and no file moves or
+URI rewrites are needed.
+
+It also makes the ensemble incremental — train a run, look at it, and
+decide later which runs to combine — instead of committing to a member
+count before the first epoch.
+
+What is reused, unchanged
+-------------------------
+:meth:`EnsembleRunner._aggregate` and
+:meth:`EnsembleRunner._write_ensemble_outputs` do all the statistical
+and RDF work here, driven exactly as
+:func:`..calibration_writer.rewrite_ensemble_artefacts` drives them for
+the snapshot retrofit.  The consensus math, the three DQV metrics, the
+four summary CSVs, and the ensemble TTL/JSON are therefore identical to
+what an inline-trained ensemble produced — this module changes where
+the members come from, not what is computed from them.
+
+The mergeability contract
+-------------------------
+The inline runner got comparability for free: every seed shared one
+config, one dataset, one bounds card.  Merging does not, and a median
+across runs trained on different test sets or against different bounds
+is not an ensemble — it is an average of unlike things.
+:func:`check_mergeable` therefore blocks by default, splitting its
+checks in two:
+
+- **Structural** — fewer than three runs, mixed materials, mixed
+  constitutive models, duplicate seeds.  These are *never* overridable:
+  the aggregation is undefined across them (different parameter names,
+  different material), or the spread it reports would be a fiction
+  (the same network counted twice).
+- **Comparability** — mixed methods, bounds cards, dataset selections,
+  or snapshot stages.  Real risks to the meaning of the consensus, but
+  a knowing user may have a reason.  ``allow_mismatch=True`` downgrades
+  these to warnings, which are recorded on the returned verdict so the
+  caller can surface them.
+
+Ontology Terms
+--------------
+- ``prov:hadMember`` — ensemble card to each member's parameter card.
+- ``dyn:forMaterial`` / ``dyn:hasMethod`` / ``dyn:hasUsedBounds`` —
+  read per member for the contract.
+- Everything the ensemble activity + card carry is written by
+  :class:`EnsembleTTLWriter` through the runner, unchanged.
+
+Related Modules
+---------------
+- :mod:`._run_folder_loader` — :func:`read_run_identity` (the cheap
+  pre-flight read) and ``_reconstruct_seed_results`` (the expensive
+  one), both already used by the Load workflow.
+- :mod:`dynamat.models.calibration.pinn.ensemble.runner` — the
+  aggregation + writer halves this module drives.
+- :mod:`.calibration_writer` — :func:`resolve_calibration_destination`
+  allocates the ``ensemble/`` slot.
+
+Public API
+----------
+- :class:`MergeVerdict`
+- :exc:`MergeBlocked`
+- :func:`check_mergeable`
+- :func:`merge_runs_into_ensemble`
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Sequence
+
+if TYPE_CHECKING:
+    from dynamat.ontology import OntologyManager
+
+    from .calibration_state import CalibrationState
+
+logger = logging.getLogger(__name__)
+
+#: Below this many members the median + IQR the ensemble card reports
+#: is statistically meaningless.  Same threshold the inline runner
+#: enforced on surviving seeds, kept here so the two paths agree on
+#: what counts as an ensemble.
+MIN_MEMBERS = 3
+
+
+@dataclass(frozen=True)
+class MergeVerdict:
+    """Outcome of the mergeability pre-flight.
+
+    Attributes
+    ----------
+    ok : bool
+        ``True`` when the merge may proceed.
+    blockers : list of str
+        Reasons the merge is refused, each naming the runs involved.
+        Empty when ``ok``.
+    warnings : list of str
+        Comparability mismatches that were downgraded by
+        ``allow_mismatch``, or non-blocking notes. Present even when
+        ``ok`` — the caller should surface them.
+    identities : list of RunIdentity
+        The per-run reads the verdict was computed from, in the order
+        given.  Reused by :func:`merge_runs_into_ensemble` so the
+        folders are parsed once.
+    """
+
+    ok: bool
+    blockers: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    identities: list = field(default_factory=list)
+
+
+class MergeBlocked(RuntimeError):
+    """Raised when a merge is attempted against a failing verdict.
+
+    Carries the :class:`MergeVerdict` so a caller that went straight to
+    :func:`merge_runs_into_ensemble` can still render the same
+    explanation a pre-flight would have given.
+    """
+
+    def __init__(self, verdict: MergeVerdict) -> None:
+        super().__init__("; ".join(verdict.blockers) or "merge blocked")
+        self.verdict = verdict
+
+
+def _distinct(identities: Sequence, attr: str) -> list:
+    """Distinct values of *attr* across identities, order-preserving."""
+    seen: list = []
+    for ident in identities:
+        value = getattr(ident, attr)
+        if value not in seen:
+            seen.append(value)
+    return seen
+
+
+def check_mergeable(
+    run_dirs: Sequence[Path | str],
+    *,
+    allow_mismatch: bool = False,
+) -> MergeVerdict:
+    """Decide whether *run_dirs* may be merged into one ensemble.
+
+    Reads each run's identity (cheap — TTL + JSON only, see
+    :func:`.._run_folder_loader.read_run_identity`) and applies the
+    contract described in the module docstring.
+
+    Parameters
+    ----------
+    run_dirs : sequence of pathlib.Path or str
+        Single-seed run folders. Order is preserved into the ensemble's
+        member list.
+    allow_mismatch : bool, default False
+        Downgrade the *comparability* checks (method, bounds, dataset
+        selection, snapshot stage) from blockers to warnings.  The
+        structural checks — member count, material, model, duplicate
+        seeds — are unaffected: no override can make a median across
+        two materials mean something.
+
+    Returns
+    -------
+    MergeVerdict
+    """
+    from ._run_folder_loader import read_run_identity
+
+    blockers: list[str] = []
+    warnings: list[str] = []
+    identities: list = []
+
+    for run_dir in run_dirs:
+        path = Path(run_dir)
+        try:
+            identities.append(read_run_identity(path))
+        except (OSError, ValueError) as exc:
+            blockers.append(f"{path.name}: {exc}")
+        except Exception as exc:  # noqa: BLE001 - one bad run must not hide the rest
+            logger.warning("Could not read %s: %s", path, exc, exc_info=True)
+            blockers.append(f"{path.name}: unreadable run folder ({exc})")
+
+    if blockers:
+        # Identity reads failed; the comparisons below would be
+        # misleading over a partial set.
+        return MergeVerdict(ok=False, blockers=blockers, identities=identities)
+
+    # --- Structural: never overridable ---------------------------------
+    if len(identities) < MIN_MEMBERS:
+        blockers.append(
+            f"An ensemble needs at least {MIN_MEMBERS} members; "
+            f"{len(identities)} selected. The median and IQR the "
+            f"ensemble card reports are meaningless below that."
+        )
+
+    materials = _distinct(identities, "material_uri")
+    if len(materials) > 1:
+        blockers.append(f"Mixed materials: {', '.join(str(m) for m in materials)}.")
+
+    models = _distinct(identities, "model_key")
+    if len(models) > 1:
+        blockers.append(
+            f"Mixed constitutive models: {', '.join(str(m) for m in models)}. "
+            f"Their parameter sets differ, so there is nothing to take a "
+            f"median over."
+        )
+
+    seeds = [i.seed for i in identities if i.seed is not None]
+    repeated = [s for s, n in Counter(seeds).items() if n > 1]
+    if repeated:
+        names = ", ".join(
+            i.run_name for i in identities if i.seed in repeated
+        )
+        blockers.append(
+            f"Duplicate seed(s) {repeated} across {names}. Members trained "
+            f"from the same seed are the same network, and counting one "
+            f"twice understates the ensemble's spread."
+        )
+    if len(seeds) < len(identities):
+        warnings.append(
+            "Some members record no seed; duplicate-network detection is "
+            "incomplete for those."
+        )
+
+    # --- Comparability: overridable ------------------------------------
+    comparability: list[str] = []
+    methods = _distinct(identities, "method_uri")
+    if len(methods) > 1:
+        comparability.append(
+            f"Mixed calibration methods: {', '.join(str(m) for m in methods)}."
+        )
+
+    bounds = _distinct(identities, "bounds_uri")
+    if len(bounds) > 1:
+        comparability.append(
+            f"Mixed bounds cards: {', '.join(str(b) for b in bounds)}. "
+            f"Members were constrained to different physical ranges."
+        )
+
+    selections = _distinct(identities, "batch_uris")
+    exclusions = _distinct(identities, "excluded_test_uris")
+    if len(selections) > 1 or len(exclusions) > 1:
+        comparability.append(
+            "Mixed dataset selections (specimen batches or excluded "
+            "tests). Members were not trained against the same data."
+        )
+
+    if len(_distinct(identities, "qm_criteria")) > 1 or \
+            len(_distinct(identities, "qa_criteria")) > 1:
+        comparability.append(
+            "Mixed DQV / assessment gates. The members' training sets "
+            "were filtered by different criteria."
+        )
+
+    stages = _distinct(identities, "snapshot_stage")
+    if len(stages) > 1:
+        comparability.append(
+            f"Mixed snapshot stages: {', '.join(stages)}. The aggregation "
+            f"excludes members that do not match the requested stage."
+        )
+
+    if allow_mismatch:
+        warnings.extend(f"Override accepted: {c}" for c in comparability)
+    else:
+        blockers.extend(comparability)
+
+    return MergeVerdict(
+        ok=not blockers, blockers=blockers, warnings=warnings,
+        identities=identities,
+    )
+
+
+def merge_runs_into_ensemble(
+    run_dirs: Sequence[Path | str],
+    ontology_manager: "OntologyManager",
+    *,
+    allow_mismatch: bool = False,
+    created_by: str | None = None,
+    destination: Path | None = None,
+    sequence: int | None = None,
+) -> tuple[Path, "CalibrationState"]:
+    """Merge exported single-seed runs into a new ensemble on disk.
+
+    Reconstructs each member, aggregates them through
+    :meth:`EnsembleRunner._aggregate`, and writes the ensemble-level
+    artefacts with :meth:`EnsembleRunner._write_ensemble_outputs` into a
+    freshly allocated ``<material>/ensemble/<run_name>/`` folder.
+
+    The written card carries final URIs from the outset — the members'
+    real ``<run_name>_CalibCard`` URIs under ``prov:hadMember``, and its
+    own ``<ensemble_run>_CalibCard`` — so nothing needs renaming or
+    rewriting afterwards.  The new ensemble is **not** marked active;
+    promotion stays a separate, deliberate act (see
+    :func:`.calibration_writer.set_run_active`).
+
+    Parameters
+    ----------
+    run_dirs : sequence of pathlib.Path or str
+        Member run folders, at least :data:`MIN_MEMBERS` of them.
+    ontology_manager : OntologyManager
+        Required — the TTL writers resolve namespaces through it, and
+        the dataset reload needs it.
+    allow_mismatch : bool, default False
+        Forwarded to :func:`check_mergeable`.
+    created_by : str or None
+        User URI stamped as ``dyn:hasCreatedBy`` on the ensemble
+        artefacts.
+    destination : pathlib.Path or None
+        Explicit output folder. When ``None`` the next free
+        ``ensemble/`` slot for the material is allocated.
+    sequence : int or None
+        Explicit run sequence, as on the Export page's Run # control.
+        Ignored when *destination* is given.
+
+    Returns
+    -------
+    (pathlib.Path, CalibrationState)
+        The ensemble folder written, and a state describing it — the
+        same shape ``CalibrationState.from_run_folder`` would return
+        for that folder, so the wizard can open the result directly.
+
+    Raises
+    ------
+    MergeBlocked
+        When the mergeability contract fails.
+    RuntimeError
+        When fewer than :data:`MIN_MEMBERS` members survive
+        reconstruction (a member whose checkpoint or assessment cannot
+        be read is skipped with a warning rather than failing the
+        merge).
+    """
+    from dynamat.models.calibration.pinn.ensemble.runner import (
+        EnsembleConfig, EnsembleRunner,
+    )
+
+    from ._run_folder_loader import _ctx_from_dataset, _reconstruct_seed_results
+    from .calibration_state import CalibrationState
+    from .calibration_writer import resolve_calibration_destination
+
+    verdict = check_mergeable(run_dirs, allow_mismatch=allow_mismatch)
+    if not verdict.ok:
+        raise MergeBlocked(verdict)
+    for note in verdict.warnings:
+        logger.warning("Ensemble merge: %s", note)
+
+    member_dirs = [Path(r) for r in run_dirs]
+
+    # The first member supplies the shared context: dataset, training
+    # config, method, material.  The contract has already established
+    # that every member agrees on all of it (or that the user knowingly
+    # overrode a mismatch), so any member would do — first is the one
+    # the user listed first.
+    base_state = CalibrationState.from_run_folder(member_dirs[0], ontology_manager)
+    dataset = base_state.dataset
+    model = getattr(dataset, "model", None)
+    ctx = _ctx_from_dataset(dataset)
+
+    seed_results = _reconstruct_seed_results(
+        member_dirs, base_state.training_config, base_state.method_uri,
+        model, ctx,
+    )
+    if len(seed_results) < MIN_MEMBERS:
+        raise RuntimeError(
+            f"Only {len(seed_results)} of {len(member_dirs)} members could be "
+            f"reconstructed (minimum {MIN_MEMBERS}); see the log for which "
+            f"failed and why."
+        )
+
+    if destination is None:
+        destination = resolve_calibration_destination(
+            base_state, ontology_manager=ontology_manager,
+            sequence=sequence, is_ensemble=True,
+        )
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    run_name = destination.name
+
+    # The runner is used purely as an aggregation + writing engine: no
+    # seed is trained here.  ``seeds`` mirrors the members so
+    # EnsembleConfig's own consistency check passes; ``labels`` are the
+    # member folder names, which is what the members are actually
+    # called on disk.
+    runner = EnsembleRunner(
+        dataset,
+        EnsembleConfig(
+            n_seeds=len(seed_results),
+            seeds=[sr.seed for sr in seed_results],
+            training_config=base_state.training_config,
+            labels=[sr.label for sr in seed_results],
+            snapshot_stage=_requested_stage(seed_results),
+        ),
+        destination,
+        ontology_manager=ontology_manager,
+        calibration_config=base_state.calibration_config_form_data or {},
+        created_by=created_by,
+        run_name=run_name,
+    )
+
+    ensemble_result, surface_grid_data = runner._aggregate(seed_results)
+    # Final URIs from the outset — the inline path wrote placeholders
+    # here and rewrote them at export, which is exactly the round trip
+    # merging exists to avoid.
+    ensemble_result.activity_id = f"{run_name}_CalibActivity"
+    ensemble_result.card_id = f"{run_name}_CalibCard"
+    ensemble_result.output_dir = destination
+    runner._write_ensemble_outputs(ensemble_result, surface_grid_data)
+
+    logger.info(
+        "Merged %d runs into ensemble %s (%s).",
+        len(seed_results), run_name,
+        ", ".join(sr.label for sr in seed_results),
+    )
+
+    merged_state = CalibrationState.from_run_folder(destination, ontology_manager)
+    return destination, merged_state
+
+
+def _requested_stage(seed_results: Sequence[Any]) -> str:
+    """The stage to aggregate at: what the members agree on, else final.
+
+    The inline runner *asked* every seed for a stage up front.  A merge
+    has no such request — the members already exist — so the requested
+    stage is inferred from them: their common stage when they share
+    one, ``"final"`` when they do not.  The aggregation then excludes
+    members that do not match, exactly as it did for a mixed-latch
+    inline run.
+    """
+    stages = {getattr(sr, "snapshot_stage", "final") or "final"
+              for sr in seed_results}
+    return stages.pop() if len(stages) == 1 else "final"

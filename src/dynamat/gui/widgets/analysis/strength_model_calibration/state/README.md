@@ -9,6 +9,8 @@
   - **Single-seed**: writes TTL + JSON fresh into `state.output_dir`, then copies the tree to destination.
   - **Ensemble**: `EnsembleRunner.run()` already wrote TTL + JSON during training; helper only copies the tree (Decision 5 of the calibration plan).
 
+- **`ensemble_merge.py`** — builds an ensemble from N already-exported single-seed runs instead of training seeds inline. Reconstructs each member (reusing the Load path's `_reconstruct_seed_results`), drives `EnsembleRunner._aggregate` + `_write_ensemble_outputs` unchanged, and writes into a fresh `ensemble/<run>/` slot. Because the members are already final runs in their final folders, the ensemble card's `prov:hadMember` links point at their real card URIs and **nothing needs moving or renaming** — the inline path's `seed_NN/` staging, placeholder URIs, and export-time scatter exist only to undo a layout merging never creates.
+
 ## Ontology Terms Used
 
 `CalibrationState` itself holds prefixed URIs as plain strings — no direct triples written. The export helper assembles input dicts that the `calibration.io` writers consume; URIs that flow through include:
@@ -29,6 +31,9 @@
 | `SELECTED_MODEL_ENSEMBLE` | constant | Sentinel string (`"ensemble"`) for `state.selected_model_id` meaning "the ensemble aggregate row" |
 | `export_calibration_session(state, om, destination) -> Path` | function | Single export entry; dispatches by mode |
 | `set_run_active(run_dir, *, active=True) -> int` | function | Move `dyn:isActive` on an already-exported run; returns how many other cards the singleton sweep demoted |
+| `check_mergeable(run_dirs, *, allow_mismatch=False) -> MergeVerdict` | function | Mergeability pre-flight over cheap per-run identity reads |
+| `merge_runs_into_ensemble(run_dirs, om, ...) -> (Path, CalibrationState)` | function | Aggregate N exported runs into a new ensemble folder |
+| `MergeVerdict` / `MergeBlocked` | dataclass / exception | Verdict carries blockers + warnings + the parsed identities; the exception carries the verdict |
 
 `CalibrationState` accessors worth pinning:
 
@@ -77,6 +82,8 @@ output_path = export_calibration_session(state, ontology_manager, destination="/
 - **`state.training_config` carries different dataclass types by method.** `TrainingConfig` for PINN runs, `JCFitConfig` for SimplifiedFit runs. The export helper inspects `state.method_uri` (or falls back to type checks) to build the JSON optimizer block. Always use `getattr(cfg, field, default)` rather than typed attribute access to handle the dual-type contract.
 - **`state.is_ensemble()` checks for `consensus_params`.** This is the distinguishing field on `EnsembleResult` vs `TrainingResult`/`FitResult`. Any future result class that needs to participate in the ensemble branch should expose `consensus_params` to opt in.
 - **Single-seed export writes the activity TTL freshly because the trainer doesn't.** `PINNTrainer.train()` writes CSVs + checkpoint but stops short of the RDF + JSON artefacts. The runner DOES write everything for ensemble mode — so the helper has to dispatch.
+- **The mergeability contract splits structural from comparability.** Fewer than three members, mixed materials, mixed constitutive models, and duplicate seeds are *never* overridable — the aggregation is undefined across them (different parameter names, different material) or the spread it reports is a fiction (the same network counted twice). Mixed methods, bounds cards, dataset selections, DQV gates, or snapshot stages are real risks to the meaning of the consensus but a knowing user may have a reason, so `allow_mismatch=True` downgrades them to warnings — recorded on the verdict, never silenced. The Model Browser reads the split by re-checking with the override: if that clears every blocker the mismatch is offered as a question, otherwise it is refused outright.
+- **A merged ensemble is not promoted.** `merge_runs_into_ensemble` never sets `dyn:isActive`; promotion stays a separate deliberate act through `set_run_active`, so a fresh ensemble cannot silently become what the FEA deck builder pulls.
 - **The `dyn:isActive` singleton is enforced in code, not SHACL.** One card per material carries `dyn:isActive true`; both writers of that flag — `finalize_calibration_export` (the Export page checkbox) and `set_run_active` (the Model Browser's Set / Clear Active) — go through `_demote_cards_under`, which walks `<material>/{single_seed,ensemble}/**/*.ttl` and demotes everything outside the promoted run. SHACL would need an `sh:sparql` constraint scoped across all cards of one material to say the same thing. A promote that reports more than one demotion means the tree had drifted past the singleton (hand edit, cross-machine merge) and the action just repaired it. Clearing leaves the material with *no* active card — legitimate, and it blocks that material in the FEA Batch Runner until something is promoted.
 - **`_build_applicability` is duplicated in three places** (PINN runner, Fit writer, this helper). All three implementations are byte-identical. Promoting it to `calibration.io` as a shared helper is deferred — small Tier-C item parked in the doc-pass plan.
 - **`_copy_tree` uses `shutil.copytree(src, dest, dirs_exist_ok=True)`.** Source contents land flat under destination (source basename is not preserved as a subfolder).
