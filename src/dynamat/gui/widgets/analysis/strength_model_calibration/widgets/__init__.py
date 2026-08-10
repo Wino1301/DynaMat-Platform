@@ -7,9 +7,11 @@ wizard-page lifecycle (no ``BaseWizardPage`` inheritance, no
 - :class:`ModelBrowserWidget` — model selection table used by Pages
   4, 5, 7, 9, 10, 11 to pick between per-seed and ensemble-aggregate
   rendering on ensemble runs.
-- :class:`CalibrationBrowsePanel` — Model Browser table + detail pane
-  for the Wave 3 Page 0 launcher; testable without a running
-  ontology manager (consumes an injected ``query_fn``).
+- :class:`CalibrationBrowsePanel` — Page 0 launcher's cross-run
+  comparison table + per-run detail pane; testable without a running
+  ontology manager (consumes an injected ``query_fn``).  Its columns
+  are model-agnostic (six DQV fit metrics + a Basis qualifier); the
+  selected run's own parameters render in the detail pane.
 - :class:`CalibrationRunSummary` — dataclass shape the panel consumes.
 
 Single-seed runs do NOT use ``ModelBrowserWidget``; consumer pages

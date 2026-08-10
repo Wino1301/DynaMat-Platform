@@ -1,21 +1,43 @@
-"""CalibrationBrowsePanel - table + TTL/log detail pane for calibration runs.
+"""CalibrationBrowsePanel - run comparison table + per-run detail pane.
 
 Role
 ----
 Standalone presentation widget that lists trained calibration runs
-for a single material and surfaces per-run artefacts (parameter-card
-TTL + training-log thumbnail) in a right-side detail pane.  Will be
-embedded by a future wizard Page 0 ("Model Browser") to let users
-pick a run before invoking Load / Fork / Continue Training toolbar
-actions.
+for a single material and surfaces the selected run's parameters +
+parameter-card TTL in a right-side detail pane.  Embedded by wizard
+Page 0 (:class:`CalibrationLauncherPage`, titled "Model Browser") to
+let users compare runs before invoking Load / Fork / Continue
+Training / Merge toolbar actions.
+
+Model-agnostic by construction
+------------------------------
+The cohort under one material now spans two constitutive models
+(Johnson-Cook, Zerilli-Armstrong) crossed with two calibration
+methods (PINN, SimplifiedFit), so the table cannot key off any one
+model's parameter names.  Until 2026-08-10 it carried five
+JC-specific columns (``A``/``B``/``n``/``C``/``m``) which rendered as
+em-dashes on every ZA row.  Those moved into the detail pane's
+per-run parameter table — where the row labels come from the run's
+own model — and the freed columns now carry the six DQV fit metrics
+every card writes regardless of model: :data:`METRIC_COLUMNS`.
+
+**Basis column.**  Those six metrics are comparable across models but
+not across methods without a qualifier: a PINN single-seed card
+scores its *NN surface* against the data, while a SimplifiedFit card
+and an ensemble consensus card score the *analytic model* (JC / ZA)
+against the data.  Both are "how well does this run reproduce the
+experiments", but a PINN row's CCC flatters the analytic parameters
+it ships.  The Basis column (:data:`BASIS_NN_SURFACE` /
+:data:`BASIS_MODEL`, resolved by the query function) states which,
+so a row-to-row comparison stays honest.
 
 The widget is *presentation only*.  All data fetching is delegated
 to a ``query_fn: Callable[[str], list[CalibrationRunSummary]]``
-injected at construction - Wave 3 plugs the production on-disk +
-SPARQL lookup; tests mock it.  The widget never imports
-``OntologyManager``, never touches the filesystem outside the TTL +
-log paths inside a returned ``CalibrationRunSummary``, and never
-reads ``CalibrationState``.
+injected at construction - the production on-disk + SPARQL lookup is
+:class:`...ontology.query.CalibrationBrowseQueries`; tests mock it.
+The widget never imports ``OntologyManager``, never touches the
+filesystem outside the TTL inside a returned
+``CalibrationRunSummary``, and never reads ``CalibrationState``.
 
 Ontology Terms
 --------------
@@ -24,6 +46,11 @@ injected query function.
 
 Related Modules
 ---------------
+- :mod:`dynamat.ontology.query.calibration_browse_queries` - the
+  production ``query_fn``; owns the DQV-metric-URI -> metric-key map
+  that fills :attr:`CalibrationRunSummary.metrics` and the
+  method-to-basis rule behind
+  :attr:`CalibrationRunSummary.metric_basis`.
 - :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.pages.model_browser_page`
   - Page 7 of the wizard; shares the per-row-selects-detail-pane
   pattern but is coupled to ``CalibrationState`` and the trainer
@@ -36,21 +63,21 @@ Related Modules
   - home of ``NumericTableItem``, this module's numeric-sort cell.
   It lived here privately until the per-test metric tables on Pages
   5 / 6 / 11 needed the same behaviour.
-- :mod:`dynamat.gui.widgets.plotting.matplotlib_plot_widget` - full
-  ``FigureCanvasQTAgg``-backed plot widget.  This module embeds a
-  small ``FigureCanvasQTAgg`` directly because a 3x2-inch
-  no-legend thumbnail does not need the navigation toolbar / style
-  / multi-series machinery of ``BasePlotWidget``.
+- :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.pages._metric_table`
+  - the per-test metric schema on Pages 5 / 6 / 11.
+  :data:`METRIC_COLUMNS` reuses its format specs so the same number
+  reads identically on the launcher and inside the wizard.
 
 Public API
 ----------
 - :class:`CalibrationRunSummary` - frozen dataclass describing one run.
 - :class:`CalibrationBrowsePanel` - table + detail QWidget.
+- :data:`TABLE_COLUMNS` / :data:`METRIC_COLUMNS` - column schema.
+- :data:`BASIS_NN_SURFACE` / :data:`BASIS_MODEL` - Basis-column values.
 """
 
 from __future__ import annotations
 
-import csv
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -60,6 +87,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QHeaderView,
     QLabel,
     QPlainTextEdit,
     QSplitter,
@@ -75,25 +103,57 @@ from .._table_items import NumericTableItem
 logger = logging.getLogger(__name__)
 
 
+#: ``(header, metric key, format spec)`` for the model-agnostic fit
+#: metrics every parameter card carries in its DQV block.  The keys
+#: are the ones :class:`CalibrationBrowseQueries` derives from the
+#: ``dyn:*Metric`` URIs; the format specs mirror
+#: :data:`...pages._metric_table.TABLE_METRICS` so a value reads the
+#: same here and on the wizard's per-test tables.
+METRIC_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("RMSE",    "RMSE",          "{:.2f}"),
+    ("NRMSE",   "NRMSE",         "{:.4f}"),
+    ("CCC",     "CCC",           "{:.4f}"),
+    ("Bias",    "mean_bias",     "{:.2f}"),
+    ("Max err", "max_abs_error", "{:.2f}"),
+    ("rho_e",   "rho_e",         "{:.3f}"),
+)
+
 #: Column index -> (header label, sort hint).  ``sort_hint`` is
 #: ``"numeric"`` for columns that must sort numerically and
-#: ``"text"`` for everything else.  Order is fixed by the user spec
-#: and consumed by both the population loop and the test suite.
+#: ``"text"`` for everything else.  The metric block is spliced in
+#: from :data:`METRIC_COLUMNS` so the two cannot drift.
 TABLE_COLUMNS: tuple[tuple[str, str], ...] = (
     ("Run name",  "text"),
+    ("Model",     "text"),
     ("Method",    "text"),
     ("Type",      "text"),
     ("Seeds",     "numeric"),
-    ("A",         "numeric"),
-    ("B",         "numeric"),
-    ("n",         "numeric"),
-    ("C",         "numeric"),
-    ("m",         "numeric"),
-    ("CCC",       "numeric"),
+    ("Basis",     "text"),
+) + tuple(
+    (header, "numeric") for header, _key, _fmt in METRIC_COLUMNS
+) + (
     ("Tests",     "numeric"),
     ("Active",    "text"),
     ("Timestamp", "text"),
 )
+
+#: Basis-column values.  ``BASIS_NN_SURFACE`` marks a run whose card
+#: metrics score the trained network's surface against the data
+#: (PINN single-seed); ``BASIS_MODEL`` marks one whose metrics score
+#: the analytic constitutive model (SimplifiedFit, and every ensemble
+#: consensus card).  See the module header.
+BASIS_NN_SURFACE = "NN surface"
+BASIS_MODEL = "Model"
+
+#: Header tooltip for the six metric columns — one string, since the
+#: caveat is identical on all of them.
+_METRIC_TOOLTIP = (
+    "Fit metric read from the run's parameter card. The Basis column "
+    "says what was scored: '{nn}' for PINN single-seed runs (the "
+    "trained network), '{model}' for SimplifiedFit runs and ensemble "
+    "consensus cards (the analytic JC / ZA parameters). Compare "
+    "within a basis first."
+).format(nn=BASIS_NN_SURFACE, model=BASIS_MODEL)
 
 #: Active / inactive glyphs for the Active column.  Unicode black /
 #: white circle - readable in the default Qt monospace font and the
@@ -101,22 +161,29 @@ TABLE_COLUMNS: tuple[tuple[str, str], ...] = (
 ACTIVE_GLYPH = "●"      # filled circle
 INACTIVE_GLYPH = "○"    # open circle
 
+#: Column positions resolved from :data:`TABLE_COLUMNS` by header so
+#: the population loop never carries a bare literal index that a
+#: schema edit would silently invalidate.
+_COLUMN_INDEX: dict[str, int] = {
+    header: idx for idx, (header, _hint) in enumerate(TABLE_COLUMNS)
+}
+
 
 @dataclass(frozen=True)
 class CalibrationRunSummary:
     """One row of the calibration-run table.
 
     Frozen so callers can safely treat instances as hashable cache
-    keys.  Wave 3 production ``query_fn`` will hydrate these from
-    the on-disk artefact tree + SPARQL parameter-card index; tests
-    construct them inline.
+    keys.  The production ``query_fn``
+    (:class:`...ontology.query.CalibrationBrowseQueries`) hydrates
+    these from the on-disk artefact tree; tests construct them inline.
 
     Parameters
     ----------
     run_dir : Path
-        Filesystem root of the run artefact directory.  TTL
-        preview + matplotlib thumbnail are resolved relative to this
-        path (``parameter_card.ttl``, ``logs/epoch_metrics.csv``).
+        Filesystem root of the run artefact directory.  The TTL
+        preview is resolved relative to this path
+        (``*_parameter_card.ttl``).
     run_name : str
         Display name shown in column 1.  Typically the run-id slug
         used in the new artefact-restructure scheme
@@ -130,15 +197,36 @@ class CalibrationRunSummary:
     jc_params : dict[str, float]
         Calibrated parameters keyed by the model's param names
         (Johnson-Cook ``A/B/n/C/m``; Zerilli-Armstrong ``C1…/m`` or
-        ``C1…/n``).  Missing keys render as an em-dash in their column.
+        ``C1…/n``), in the model's canonical order.  Drives the detail
+        pane's parameter table.  The field keeps its ``jc_`` name for
+        back-compat with the FEA resolver and the launcher's
+        deck-readiness check; ``model_key`` says which set it holds.
+    param_uncertainty : dict[str, float]
+        Per-parameter ``qudt:standardUncertainty`` from the card, same
+        keys as ``jc_params``.  Hessian standard error on a single-seed
+        card, across-seed IQR on an ensemble consensus card.  Missing
+        keys simply render without a ``±`` term.
+    param_units : dict[str, str]
+        Per-parameter unit symbol (``"MPa"``, ``""`` for
+        dimensionless), same keys as ``jc_params``.  Resolved by the
+        query function through :class:`QUDTManager` — never hard-coded.
     model_key : str
         Resolved constitutive-model registry key the card was read with
         (``"johnson_cook"`` / ``"zerilli_armstrong_fcc"`` /
         ``"zerilli_armstrong_bcc"``).  Lets downstream consumers (the FEA
         resolver) pick the right parameter set + builder.
-    mean_ccc : float | None
-        Cohort-median CCC; rendered to three decimal places.
-        ``None`` -> em-dash.
+    model_label : str
+        Short display label for the Model column (``"JC"``,
+        ``"ZA (FCC)"``).  Derived from the registry descriptor by the
+        query function so the panel needs no registry import.
+    metrics : dict[str, float]
+        Model-agnostic fit metrics read off the card's DQV block,
+        keyed by the metric keys in :data:`METRIC_COLUMNS`.  Missing
+        keys render as an em-dash and sort to the bottom.
+    metric_basis : str
+        :data:`BASIS_NN_SURFACE` or :data:`BASIS_MODEL` — what
+        ``metrics`` scored.  Empty string when the run carries no
+        metrics at all.
     n_tests : int
         Number of dataset tests the run was calibrated against.
     is_active : bool
@@ -152,15 +240,6 @@ class CalibrationRunSummary:
     activity_uri : str
         Calibration-activity URI; same downstream consumer as
         ``card_uri``.
-    log_csv_path : Path or None
-        Pre-resolved epoch-metrics CSV for the thumbnail.  For
-        single-seed runs this is ``<run_dir>/logs/epoch_metrics.csv``
-        when present.  For ensemble runs the run folder has no
-        ``logs/`` of its own (each constituent seed carries its own
-        log under the sibling ``single_seed/`` tree); the browse query
-        resolves the median seed's log path so the thumbnail shows
-        the cohort's representative training trajectory.  ``None``
-        when no log can be located.
     """
 
     run_dir: Path
@@ -169,38 +248,43 @@ class CalibrationRunSummary:
     is_ensemble: bool
     n_seeds: int
     jc_params: dict[str, float] = field(default_factory=dict)
+    param_uncertainty: dict[str, float] = field(default_factory=dict)
+    param_units: dict[str, str] = field(default_factory=dict)
     model_key: str = "johnson_cook"
-    mean_ccc: float | None = None
+    model_label: str = ""
+    metrics: dict[str, float] = field(default_factory=dict)
+    metric_basis: str = ""
     n_tests: int = 0
     is_active: bool = False
     timestamp: str = ""
     card_uri: str = ""
     activity_uri: str = ""
-    log_csv_path: Path | None = None
 
 
-class _LogThumbnail(QWidget):
-    """Tiny matplotlib canvas for the per-run epoch-loss thumbnail.
+class _ParameterTable(QWidget):
+    """Parameter / value / unit table for the selected run.
 
-    Wraps a 3x2-inch ``FigureCanvasQTAgg`` so the detail pane can
-    show training progress at-a-glance without depending on the
-    full ``BasePlotWidget`` stack (which carries a navigation
-    toolbar, plot-settings dialog, and styling machinery the
-    thumbnail does not need).  Falls back to a plain label when the
-    log CSV is missing or unreadable.
+    Replaces the epoch-loss thumbnail that occupied this slot until
+    2026-08-10.  The thumbnail answered "did training converge",
+    which the loss curves on wizard Page 4 answer in far more detail;
+    what the launcher could not answer was "what parameters does this
+    run actually ship" — the question the table now moved out of the
+    run list needs a home for.
+
+    Rows come from the run's own model, so a ZA run lists
+    ``C1…C5 / m`` and a JC run lists ``A/B/n/C/m`` without the widget
+    knowing either vocabulary.  A parameter carrying a
+    ``qudt:standardUncertainty`` renders as ``value ± u`` — the same
+    idiom :func:`...pages._metric_table.format_metric_cell` uses for
+    ensemble cells.
 
     Parameters
     ----------
     parent : QWidget | None
         Standard Qt parent.
-
-    Notes
-    -----
-    Matplotlib import lives inside ``__init__`` so module import
-    does not pay the matplotlib cost until the panel is actually
-    built (the wizard process already pulls matplotlib for the
-    page-level plots).
     """
+
+    _HEADERS = ("Parameter", "Value", "Unit")
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -210,115 +294,107 @@ class _LogThumbnail(QWidget):
         self._stack = QStackedWidget(self)
         layout.addWidget(self._stack)
 
-        self._placeholder = QLabel("No training log available.", self)
+        self._table = QTableWidget(0, len(self._HEADERS), self)
+        self._table.setHorizontalHeaderLabels(list(self._HEADERS))
+        self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        self._table.verticalHeader().setVisible(False)
+        # No sorting: the row order is the model's canonical parameter
+        # order (A before B before n …), which is how every other
+        # parameter display in the wizard reads.  Alphabetising it
+        # would be strictly worse.
+        self._table.setSortingEnabled(False)
+        self._table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.ResizeToContents,
+        )
+        self._table.horizontalHeader().setStretchLastSection(True)
+
+        self._placeholder = QLabel("No parameters on this card.", self)
         self._placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._placeholder.setStyleSheet("color: gray; font-style: italic;")
 
-        from matplotlib.figure import Figure
-        from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
-
-        self._figure = Figure(figsize=(3.0, 2.0), tight_layout=True)
-        self._canvas = FigureCanvasQTAgg(self._figure)
-        self._ax = self._figure.add_subplot(111)
-
         self._stack.addWidget(self._placeholder)  # index 0
-        self._stack.addWidget(self._canvas)       # index 1
+        self._stack.addWidget(self._table)        # index 1
         self._stack.setCurrentIndex(0)
 
-    def show_placeholder(self, message: str = "No training log available.") -> None:
+    def show_placeholder(self, message: str = "No parameters on this card.") -> None:
         """Switch to the centred grey italic placeholder label."""
         self._placeholder.setText(message)
+        self._table.setRowCount(0)
         self._stack.setCurrentIndex(0)
 
-    def show_log(self, csv_path: Path) -> None:
-        """Render a single-curve loss plot from ``csv_path``.
-
-        Reads the first numeric column that looks like a total loss
-        (``loss`` / ``total_loss`` / first non-epoch column) and
-        plots it against the epoch index.  No legend, minimal axes -
-        the thumbnail is purely a did-training-converge signal.
-        Failures fall back to the placeholder.
+    def show_params(
+        self,
+        params: dict[str, float],
+        uncertainty: dict[str, float] | None = None,
+        units: dict[str, str] | None = None,
+        model_label: str = "",
+    ) -> None:
+        """Fill the table from one run's parameter set.
 
         Parameters
         ----------
-        csv_path : Path
-            Path to the epoch-metrics CSV.  Expected to carry a
-            header row.
+        params : dict[str, float]
+            ``param_name -> value`` in the model's canonical order
+            (``CalibrationRunSummary.jc_params``).  Empty swaps in the
+            placeholder.
+        uncertainty : dict[str, float] or None
+            ``param_name -> standard uncertainty``.  Parameters absent
+            here render as a bare value.
+        units : dict[str, str] or None
+            ``param_name -> unit symbol``.  Absent / empty renders as
+            an em-dash (dimensionless).
+        model_label : str
+            Short model label, appended to the Parameter header so the
+            pane says *which* model's vocabulary is on screen.
         """
-        try:
-            epochs, values = self._read_loss_curve(csv_path)
-        except (OSError, ValueError, StopIteration) as exc:
-            logger.debug("Cannot render epoch log %s: %s", csv_path, exc)
-            self.show_placeholder(f"Cannot read log: {csv_path.name}")
+        if not params:
+            self.show_placeholder()
             return
+        uncertainty = uncertainty or {}
+        units = units or {}
 
-        if not values:
-            self.show_placeholder("Training log is empty.")
-            return
-
-        self._ax.clear()
-        self._ax.plot(epochs, values, linewidth=1.0)
-        self._ax.set_xlabel("epoch", fontsize=8)
-        self._ax.set_ylabel("loss", fontsize=8)
-        self._ax.tick_params(labelsize=7)
-        for spine in ("top", "right"):
-            self._ax.spines[spine].set_visible(False)
-        self._canvas.draw_idle()
+        # Em-dash rather than parentheses: a variant label is already
+        # parenthesised ("ZA (FCC)") and nesting reads as a typo.
+        header = "Parameter" if not model_label else f"Parameter — {model_label}"
+        self._table.setHorizontalHeaderLabels([header, "Value", "Unit"])
+        self._table.setRowCount(0)
+        for name, value in params.items():
+            row = self._table.rowCount()
+            self._table.insertRow(row)
+            self._table.setItem(row, 0, QTableWidgetItem(name))
+            self._table.setItem(
+                row, 1,
+                QTableWidgetItem(_format_param(value, uncertainty.get(name))),
+            )
+            self._table.setItem(row, 2, QTableWidgetItem(units.get(name) or "—"))
+        self._table.resizeColumnsToContents()
         self._stack.setCurrentIndex(1)
 
-    @staticmethod
-    def _read_loss_curve(csv_path: Path) -> tuple[list[int], list[float]]:
-        """Pull (epochs, loss-curve) out of a per-epoch metrics CSV.
 
-        Picks the first column matching the PINN trainer's total-loss
-        column (``L_total``), then Fit's ``loss`` / ``total_loss`` /
-        ``train_loss``.  Falls back to the first numeric column that is
-        not in the well-known non-loss column set (``epoch`` / ``phase``
-        / ``lr`` / ``converged``) — otherwise the PINN log's first
-        non-epoch column is ``phase``, a 1→2→3 curriculum integer that
-        renders as a tiny rising staircase and tricks the eye into
-        thinking training diverged.  Non-numeric rows are skipped.
+def _format_param(value: float | None, uncertainty: float | None) -> str:
+    """Render one parameter value, with ``± u`` when an uncertainty exists.
 
-        Returns
-        -------
-        epochs : list[int]
-            Row index sequence (1-based).
-        values : list[float]
-            Loss values aligned with ``epochs``.
-        """
-        with csv_path.open("r", newline="", encoding="utf-8") as fh:
-            reader = csv.reader(fh)
-            try:
-                header = next(reader)
-            except StopIteration:
-                return [], []
-            header_lc = [h.strip().lower() for h in header]
-
-            loss_idx: int | None = None
-            for candidate in ("l_total", "loss", "total_loss", "train_loss"):
-                if candidate in header_lc:
-                    loss_idx = header_lc.index(candidate)
-                    break
-            if loss_idx is None:
-                _NON_LOSS = {"epoch", "phase", "lr", "converged"}
-                for idx, name in enumerate(header_lc):
-                    if name not in _NON_LOSS:
-                        loss_idx = idx
-                        break
-            if loss_idx is None:
-                return [], []
-
-            epochs: list[int] = []
-            values: list[float] = []
-            for i, row in enumerate(reader, start=1):
-                if loss_idx >= len(row):
-                    continue
-                try:
-                    values.append(float(row[loss_idx]))
-                except ValueError:
-                    continue
-                epochs.append(i)
-            return epochs, values
+    ``:.6g`` rather than a fixed decimal count: one table holds
+    parameters spanning six orders of magnitude (a ZA ``C2`` in the
+    hundreds of MPa beside a ``C4`` around 1e-4), and a fixed ``.3f``
+    prints the latter as ``0.000``.  The uncertainty follows the same
+    spec so the two read on the same scale.
+    """
+    if value is None:
+        return "—"
+    try:
+        text = f"{float(value):.6g}"
+    except (TypeError, ValueError):
+        return str(value)
+    if uncertainty is None:
+        return text
+    try:
+        return f"{text} ± {float(uncertainty):.6g}"
+    except (TypeError, ValueError):
+        return text
 
 
 class CalibrationBrowsePanel(QWidget):
@@ -327,10 +403,10 @@ class CalibrationBrowsePanel(QWidget):
     Construction takes a ``query_fn`` callable that maps a material
     URI to a list of :class:`CalibrationRunSummary` rows; the widget
     itself never queries ontology or filesystem state.  Selecting a
-    row populates the right pane (parameter-card TTL preview + epoch
-    loss thumbnail) and fires :attr:`run_selected` so a future Page 0
-    can wire toolbar actions (Load / Fork / Continue Training) to
-    the current selection.
+    row populates the right pane (the run's parameter table +
+    parameter-card TTL preview) and fires :attr:`run_selected` so
+    Page 0 can wire toolbar actions (Load / Fork / Continue Training
+    / Merge / Set Active / Delete) to the current selection.
 
     Parameters
     ----------
@@ -360,9 +436,9 @@ class CalibrationBrowsePanel(QWidget):
         Right-pane read-only monospace TTL view.  No syntax
         highlighter - matches the precedent set by
         ``IndividualManagerWidget``.
-    _log_thumb : _LogThumbnail
-        Right-pane epoch-loss canvas.  Hidden behind a placeholder
-        when the run has no ``logs/epoch_metrics.csv``.
+    _param_table : _ParameterTable
+        Right-pane per-run parameter table.  Hidden behind a
+        placeholder when the selected card carries no parameters.
     _placeholder : QLabel
         Stacked over the table area when the query returns zero
         rows.  Tracks the "No runs found for this material" state.
@@ -425,6 +501,12 @@ class CalibrationBrowsePanel(QWidget):
         # Table view.
         self._table = QTableWidget(0, len(TABLE_COLUMNS), left)
         self._table.setHorizontalHeaderLabels([h for h, _ in TABLE_COLUMNS])
+        # The six metrics only compare within a basis; the caveat lives
+        # on the headers the user hovers to ask what a column means.
+        for header in ("Basis",) + tuple(h for h, _k, _f in METRIC_COLUMNS):
+            item = self._table.horizontalHeaderItem(_COLUMN_INDEX[header])
+            if item is not None:
+                item.setToolTip(_METRIC_TOOLTIP)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
@@ -461,10 +543,19 @@ class CalibrationBrowsePanel(QWidget):
         self._splitter.addWidget(left)
 
     def _build_right_pane(self) -> None:
-        """Build the TTL preview + log thumbnail stacked vertically."""
+        """Build the parameter table + TTL preview stacked vertically.
+
+        Parameters go on top: they are what the user came to compare
+        once the run list stopped carrying model-specific columns.
+        The TTL preview stays below as the full-provenance fallback.
+        """
         right = QWidget(self._splitter)
         layout = QVBoxLayout(right)
         layout.setContentsMargins(0, 0, 0, 0)
+
+        layout.addWidget(QLabel("Model Parameters"))
+        self._param_table = _ParameterTable(right)
+        layout.addWidget(self._param_table, stretch=2)
 
         layout.addWidget(QLabel("Parameter Card (TTL)"))
         self._ttl_preview = QPlainTextEdit(right)
@@ -476,10 +567,6 @@ class CalibrationBrowsePanel(QWidget):
             "Select a run to preview its parameter card."
         )
         layout.addWidget(self._ttl_preview, stretch=3)
-
-        layout.addWidget(QLabel("Training Log"))
-        self._log_thumb = _LogThumbnail(right)
-        layout.addWidget(self._log_thumb, stretch=2)
 
         self._splitter.addWidget(right)
 
@@ -570,19 +657,17 @@ class CalibrationBrowsePanel(QWidget):
     def _row_items(
         self, summary: CalibrationRunSummary
     ) -> list[QTableWidgetItem]:
-        """Build the 13 column items for one summary.
+        """Build the column items for one summary, in :data:`TABLE_COLUMNS` order.
 
         Numeric columns use :class:`NumericTableItem` so header
         sorts compare floats instead of strings.  ``None`` /
         missing-key values render as em-dash and sort to the end.
+        Every column here is model-agnostic — the run's own parameter
+        values live in the detail pane, not in this table.
         """
-        jc = summary.jc_params or {}
+        metrics = summary.metrics or {}
         type_label = "Ensemble" if summary.is_ensemble else "Single"
         active_glyph = ACTIVE_GLYPH if summary.is_active else INACTIVE_GLYPH
-
-        ccc_text = (
-            f"{summary.mean_ccc:.3f}" if summary.mean_ccc is not None else "—"
-        )
 
         # Truncate ISO-ish timestamps to the date prefix when long
         # ("2026-05-22T14:33:01" -> "2026-05-22").  Anything < 11
@@ -592,36 +677,42 @@ class CalibrationBrowsePanel(QWidget):
 
         items: list[QTableWidgetItem] = [
             QTableWidgetItem(summary.run_name),
+            QTableWidgetItem(summary.model_label or "—"),
             QTableWidgetItem(summary.method),
             QTableWidgetItem(type_label),
             NumericTableItem(str(summary.n_seeds), float(summary.n_seeds)),
-            self._jc_item(jc.get("A")),
-            self._jc_item(jc.get("B")),
-            self._jc_item(jc.get("n")),
-            self._jc_item(jc.get("C")),
-            self._jc_item(jc.get("m")),
-            NumericTableItem(ccc_text, summary.mean_ccc),
+            QTableWidgetItem(summary.metric_basis or "—"),
+        ]
+        items += [
+            self._metric_item(metrics.get(key), fmt)
+            for _header, key, fmt in METRIC_COLUMNS
+        ]
+        items += [
             NumericTableItem(str(summary.n_tests), float(summary.n_tests)),
             QTableWidgetItem(active_glyph),
             QTableWidgetItem(ts_display),
         ]
         # Centre the Active glyph for visual scan.
-        items[11].setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        items[_COLUMN_INDEX["Active"]].setTextAlignment(
+            Qt.AlignmentFlag.AlignCenter,
+        )
         return items
 
     @staticmethod
-    def _jc_item(value: float | None) -> NumericTableItem:
-        """Format a JC parameter cell - em-dash when missing.
+    def _metric_item(value: float | None, fmt: str) -> NumericTableItem:
+        """Format one DQV metric cell - em-dash when missing.
 
-        Three decimal places matches the user-facing precision used
-        on Page 4 (Evaluation) for the same five parameters.
+        ``fmt`` comes from :data:`METRIC_COLUMNS`, which mirrors the
+        per-test table's specs, so the same metric prints with the
+        same precision here and inside the wizard.
         """
         if value is None:
             return NumericTableItem("—", None)
         try:
-            return NumericTableItem(f"{float(value):.3f}", float(value))
+            numeric = float(value)
         except (TypeError, ValueError):
             return NumericTableItem(str(value), None)
+        return NumericTableItem(fmt.format(numeric), numeric)
 
     # ------------------------------------------------------------------
     # Selection / detail population
@@ -691,7 +782,14 @@ class CalibrationBrowsePanel(QWidget):
         return self._summaries[idx]
 
     def _populate_detail(self, summary: CalibrationRunSummary) -> None:
-        """Load TTL + epoch-log thumbnail for ``summary``."""
+        """Load the parameter table + card TTL for ``summary``."""
+        self._param_table.show_params(
+            summary.jc_params or {},
+            summary.param_uncertainty,
+            summary.param_units,
+            summary.model_label,
+        )
+
         # Writer emits ``<run_name>_parameter_card.ttl`` (e.g.
         # ``PINN_A356_005_parameter_card.ttl``); match by glob so
         # the launcher stays agnostic to the run-name slug rule.
@@ -713,18 +811,7 @@ class CalibrationBrowsePanel(QWidget):
                 f"# *_parameter_card.ttl not found under {run_dir}"
             )
 
-        log_path = summary.log_csv_path
-        if log_path is None:
-            # Back-compat path for callers that didn't populate the
-            # field (e.g. older tests / stubs).  Single-seed runs
-            # store the log under ``<run_dir>/logs/epoch_metrics.csv``.
-            log_path = Path(summary.run_dir) / "logs" / "epoch_metrics.csv"
-        if log_path is not None and Path(log_path).is_file():
-            self._log_thumb.show_log(Path(log_path))
-        else:
-            self._log_thumb.show_placeholder("No training log available.")
-
     def _clear_detail(self) -> None:
-        """Wipe TTL preview + log thumbnail back to their empty states."""
+        """Wipe the parameter table + TTL preview back to their empty states."""
         self._ttl_preview.clear()
-        self._log_thumb.show_placeholder("No training log available.")
+        self._param_table.show_placeholder("Select a run to see its parameters.")

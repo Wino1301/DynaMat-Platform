@@ -68,7 +68,7 @@ def _make_summary(run_name="run1") -> CalibrationRunSummary:
         is_ensemble=False,
         n_seeds=1,
         jc_params={"A": 350.0, "B": 100.0, "n": 0.3, "C": 0.014, "m": 1.0},
-        mean_ccc=0.95,
+        metrics={"CCC": 0.95},
         n_tests=13,
         is_active=True,
         timestamp="2026-05-22T10:00:00",
@@ -552,7 +552,7 @@ class TestContinueAction:
             run_dir=tmp_path,  # no checkpoint_final.pt
             run_name="missing_ckpt", method="PINN", is_ensemble=False,
             n_seeds=1, jc_params={"A": 350.0, "B": 100.0, "n": 0.3, "C": 0.014, "m": 1.0},
-            mean_ccc=0.9, n_tests=10, is_active=True,
+            metrics={"CCC": 0.9}, n_tests=10, is_active=True,
             timestamp="2026-05-22T10:00:00",
             card_uri="dyn:missing_ckpt_card",
             activity_uri="dyn:missing_ckpt_activity",
@@ -576,7 +576,7 @@ class TestContinueAction:
             run_dir=tmp_path, run_name="cont1", method="PINN",
             is_ensemble=False, n_seeds=1,
             jc_params={"A": 350.0, "B": 100.0, "n": 0.3, "C": 0.014, "m": 1.0},
-            mean_ccc=0.9, n_tests=10, is_active=True,
+            metrics={"CCC": 0.9}, n_tests=10, is_active=True,
             timestamp="2026-05-22T10:00:00",
             card_uri="dyn:cont1_card", activity_uri="dyn:cont1_activity",
         )
@@ -601,7 +601,7 @@ class TestContinueAction:
             run_dir=tmp_path, run_name="cont2", method="PINN",
             is_ensemble=False, n_seeds=1,
             jc_params={"A": 350.0, "B": 100.0, "n": 0.3, "C": 0.014, "m": 1.0},
-            mean_ccc=0.9, n_tests=10, is_active=True,
+            metrics={"CCC": 0.9}, n_tests=10, is_active=True,
             timestamp="2026-05-22T10:00:00",
             card_uri="dyn:cont2_card", activity_uri="dyn:cont2_activity",
         )
@@ -636,7 +636,7 @@ class TestContinueAction:
             run_dir=tmp_path, run_name="cont3", method="PINN",
             is_ensemble=False, n_seeds=1,
             jc_params={"A": 350.0, "B": 100.0, "n": 0.3, "C": 0.014, "m": 1.0},
-            mean_ccc=0.9, n_tests=10, is_active=True,
+            metrics={"CCC": 0.9}, n_tests=10, is_active=True,
             timestamp="2026-05-22T10:00:00",
             card_uri="dyn:cont3_card", activity_uri="dyn:cont3_activity",
         )
@@ -657,7 +657,7 @@ class TestResolveParentCheckpoint:
         ckpt.write_bytes(b"stub")
         summary = CalibrationRunSummary(
             run_dir=tmp_path, run_name="x", method="PINN", is_ensemble=False,
-            n_seeds=1, jc_params={}, mean_ccc=None, n_tests=0,
+            n_seeds=1, jc_params={}, metrics={}, n_tests=0,
             is_active=False, timestamp="", card_uri="", activity_uri="",
         )
         assert CalibrationLauncherPage._resolve_parent_checkpoint(summary) == ckpt
@@ -678,7 +678,7 @@ class TestResolveParentCheckpoint:
             (seed_dir / "checkpoint_final.pt").write_bytes(b"stub")
         summary = CalibrationRunSummary(
             run_dir=ensemble_run, run_name="ens_001", method="PINN",
-            is_ensemble=True, n_seeds=5, jc_params={}, mean_ccc=None,
+            is_ensemble=True, n_seeds=5, jc_params={}, metrics={},
             n_tests=0, is_active=False, timestamp="", card_uri="",
             activity_uri="",
         )
@@ -690,7 +690,7 @@ class TestResolveParentCheckpoint:
     def test_returns_none_when_no_checkpoint(self, tmp_path):
         summary = CalibrationRunSummary(
             run_dir=tmp_path, run_name="x", method="PINN", is_ensemble=False,
-            n_seeds=1, jc_params={}, mean_ccc=None, n_tests=0,
+            n_seeds=1, jc_params={}, metrics={}, n_tests=0,
             is_active=False, timestamp="", card_uri="", activity_uri="",
         )
         assert CalibrationLauncherPage._resolve_parent_checkpoint(summary) is None

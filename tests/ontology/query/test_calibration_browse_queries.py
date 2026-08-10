@@ -4,12 +4,24 @@ Covers the P6b read-side model resolution: a parameter-card graph is
 mapped to the constitutive model it was written with, so the browse query
 (and the FEA resolver downstream) read the right parameter set.
 
+Also covers the model-agnostic browse schema adopted 2026-08-10, where
+the launcher table stopped carrying JC-specific parameter columns and
+started carrying the six DQV fit metrics every card writes.
+
 Validates that:
 - ``resolve_card_model`` returns Johnson-Cook when the card carries the
   JC yield predicate (or no ZA predicate at all).
 - A card carrying ``dyn:hasZAYieldStrength`` resolves to a Zerilli-Armstrong
   variant — FCC when ``dyn:hasZA_C6`` is absent, BCC when present (the
   card RDF class alone does not distinguish the variant).
+- ``_read_dqv_metrics`` maps the six comparable ``dyn:*Metric`` URIs onto
+  the browse-table keys and ignores the three ensemble-only metrics that
+  share the DQV block (they have no single-seed counterpart).
+- ``_model_label`` renders the short Model-column label, carrying the
+  variant only when the registry key has one beyond the family.
+- ``_unit_symbol`` resolves through the QUDT manager rather than any
+  hard-coded unit string, and degrades to "" (em-dash at the widget)
+  when the manager is absent or the unit is dimensionless.
 """
 
 from __future__ import annotations
@@ -17,10 +29,18 @@ from __future__ import annotations
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
-from dynamat.ontology.query.calibration_browse_queries import resolve_card_model
+from dynamat.models.constitutive import get_model
+from dynamat.ontology.query.calibration_browse_queries import (
+    _BROWSE_METRIC_MAP,
+    _model_label,
+    _read_dqv_metrics,
+    _unit_symbol,
+    resolve_card_model,
+)
 
 DYN = Namespace("https://dynamat.utep.edu/ontology#")
 QUDT = Namespace("http://qudt.org/schema/qudt/")
+DQV = Namespace("http://www.w3.org/ns/dqv#")
 
 
 def _card_with(predicates: list[str], card_type: str = "JCParameterCard") -> tuple[Graph, URIRef]:
@@ -33,6 +53,35 @@ def _card_with(predicates: list[str], card_type: str = "JCParameterCard") -> tup
         g.add((card, DYN[local], bnode))
         g.add((bnode, QUDT.numericValue, Literal(1.0, datatype=XSD.double)))
     return g, card
+
+
+def _card_with_metrics(metrics: dict[str, float]) -> tuple[Graph, URIRef]:
+    """Build a card graph carrying a DQV block of ``{metric local name: value}``."""
+    g = Graph()
+    card = DYN["TestCard"]
+    g.add((card, RDF.type, DYN.JCParameterCard))
+    for local, value in metrics.items():
+        meas = BNode()
+        g.add((card, DQV.hasQualityMeasurement, meas))
+        g.add((meas, DQV.isMeasurementOf, DYN[local]))
+        g.add((meas, DQV.value, Literal(value, datatype=XSD.double)))
+    return g, card
+
+
+class _StubUnit:
+    def __init__(self, symbol):
+        self.symbol = symbol
+
+
+class _StubQUDT:
+    """Minimal stand-in for ``QUDTManager.get_unit_by_uri``."""
+
+    def __init__(self, table):
+        self._table = table
+
+    def get_unit_by_uri(self, uri):
+        symbol = self._table.get(uri)
+        return _StubUnit(symbol) if symbol is not None else None
 
 
 class TestResolveCardModel:
@@ -68,3 +117,93 @@ class TestResolveCardModel:
             card_type="EnsembleParameterCard",
         )
         assert resolve_card_model(g, card).key == "zerilli_armstrong_fcc"
+
+
+class TestReadDQVMetrics:
+
+    def test_reads_all_six_comparable_metrics(self):
+        g, card = _card_with_metrics({
+            "RMSEMetric": 40.3,
+            "NRMSEMetric": 0.0931,
+            "CCCMetric": 0.9481,
+            "MeanBiasMetric": 27.98,
+            "MaxAbsErrorMetric": 82.67,
+            "ResidualAutocorrDataMetric": 0.9997,
+        })
+        metrics = _read_dqv_metrics(g, card)
+        assert metrics == {
+            "RMSE": 40.3, "NRMSE": 0.0931, "CCC": 0.9481,
+            "mean_bias": 27.98, "max_abs_error": 82.67, "rho_e": 0.9997,
+        }
+        assert set(metrics) == set(_BROWSE_METRIC_MAP.values())
+
+    def test_ensemble_only_metrics_are_skipped(self):
+        """The three ensemble metrics share the DQV block but have no column.
+
+        A single-seed card carries no counterpart, so surfacing them
+        would produce a column that is empty on most rows — the exact
+        failure the model-agnostic schema exists to remove.
+        """
+        g, card = _card_with_metrics({
+            "CCCMetric": 0.9,
+            "ParamSpreadMetric": 0.077,
+            "SurfaceUncertaintyMetric": 11.6,
+            "AdequacyConcordanceMetric": 1.0,
+        })
+        assert _read_dqv_metrics(g, card) == {"CCC": 0.9}
+
+    def test_card_without_dqv_block_returns_empty(self):
+        g, card = _card_with(["hasJCYieldStrength"])
+        assert _read_dqv_metrics(g, card) == {}
+
+    def test_non_numeric_metric_value_is_dropped_not_raised(self):
+        g = Graph()
+        card = DYN["TestCard"]
+        meas = BNode()
+        g.add((card, DQV.hasQualityMeasurement, meas))
+        g.add((meas, DQV.isMeasurementOf, DYN.CCCMetric))
+        g.add((meas, DQV.value, Literal("not-a-number")))
+        assert _read_dqv_metrics(g, card) == {}
+
+
+class TestModelLabel:
+
+    def test_single_variant_family_has_no_suffix(self):
+        assert _model_label(get_model("johnson_cook")) == "JC"
+
+    def test_variant_families_carry_the_variant(self):
+        assert _model_label(get_model("zerilli_armstrong_fcc")) == "ZA (FCC)"
+        assert _model_label(get_model("zerilli_armstrong_bcc")) == "ZA (BCC)"
+
+
+class TestUnitSymbol:
+
+    def test_symbol_comes_from_the_qudt_manager(self):
+        qudt = _StubQUDT({"unit:MegaPA": "MPa"})
+        assert _unit_symbol("unit:MegaPA", qudt) == "MPa"
+
+    def test_dimensionless_unit_yields_empty_symbol(self):
+        # QUDT really does ship UNITLESS with the CJK numeral one as its
+        # symbol; it must never reach the Unit column.
+        qudt = _StubQUDT({"unit:UNITLESS": "一"})
+        assert _unit_symbol("unit:UNITLESS", qudt) == ""
+
+    def test_unit_sharing_the_unitless_symbol_is_also_dropped(self):
+        qudt = _StubQUDT({"unit:UNITLESS": "一", "unit:NUM": "一"})
+        assert _unit_symbol("unit:NUM", qudt) == ""
+
+    def test_real_units_survive_alongside_the_dimensionless_guard(self):
+        qudt = _StubQUDT({"unit:UNITLESS": "一", "unit:MegaPA": "MPa"})
+        assert _unit_symbol("unit:MegaPA", qudt) == "MPa"
+
+    def test_no_manager_yields_empty_symbol(self):
+        assert _unit_symbol("unit:MegaPA", None) == ""
+
+    def test_unknown_unit_yields_empty_symbol(self):
+        assert _unit_symbol("unit:NotAUnit", _StubQUDT({})) == ""
+
+    def test_manager_failure_is_swallowed(self):
+        class _Boom:
+            def get_unit_by_uri(self, uri):
+                raise RuntimeError("qudt cache unavailable")
+        assert _unit_symbol("unit:MegaPA", _Boom()) == ""

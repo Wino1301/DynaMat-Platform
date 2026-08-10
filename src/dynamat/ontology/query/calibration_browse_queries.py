@@ -44,15 +44,23 @@ Ontology Terms
   is resolved per card by :func:`resolve_card_model` (ZA detected by
   ``dyn:hasZAYieldStrength``; FCC vs BCC by ``dyn:hasZA_C6``).
 - ``qudt:numericValue`` — scalar extraction from each parameter QV BNode.
+- ``qudt:standardUncertainty`` — per-parameter uncertainty on the same
+  QV BNode; Hessian SE on a single-seed card, across-seed IQR on an
+  ensemble consensus card.  Rendered as the ``± u`` term in the
+  launcher's parameter table.
 - ``prov:startedAtTime`` — drives the Timestamp column.
 - ``prov:used`` — counted as ``n_tests`` (approximate; counts every
   object the activity references, dominated by ``dyn:MechanicalTest``
   but also includes the dataset / bounds individuals).
 - ``dqv:hasQualityMeasurement`` / ``dqv:isMeasurementOf`` /
-  ``dqv:value`` — walked on the parameter card to extract the
-  ``dyn:CCCMetric`` value for the CCC column.  Ensemble cards
-  don't carry ``CCCMetric`` directly; their CCC is the median over
-  the seed cards reachable via ``prov:hadMember``.
+  ``dqv:value`` — walked on the parameter card to extract the six
+  model-agnostic fit metrics in :data:`_BROWSE_METRIC_MAP`
+  (``dyn:RMSEMetric`` / ``dyn:NRMSEMetric`` / ``dyn:CCCMetric`` /
+  ``dyn:MeanBiasMetric`` / ``dyn:MaxAbsErrorMetric`` /
+  ``dyn:ResidualAutocorrDataMetric``).  Ensemble consensus cards carry
+  the same six directly (written from ``assess_consensus``), so both
+  run types are read the same way — see the ``metric_basis`` note in
+  :func:`_parse_run` for what each set actually scored.
 
 Related Modules
 ---------------
@@ -97,6 +105,33 @@ DYN = Namespace("https://dynamat.utep.edu/ontology#")
 QUDT = Namespace("http://qudt.org/schema/qudt/")
 PROV = Namespace("http://www.w3.org/ns/prov#")
 DQV = Namespace("http://www.w3.org/ns/dqv#")
+
+#: ``dyn:*Metric`` local name -> browse-table metric key.  The six
+#: model-agnostic fit metrics every parameter card writes — the same
+#: set (and the same keys) as
+#: :data:`...calibration.fit.assessment.diagnostics._DQV_METRIC_MAP`
+#: and :data:`...calibration.pinn.ensemble._aggregation` emit, minus
+#: the ``_median`` suffix the summary dicts carry.  Keys must match
+#: :data:`...widgets.calibration_browse_panel.METRIC_COLUMNS`.
+_BROWSE_METRIC_MAP: dict[str, str] = {
+    "RMSEMetric":                  "RMSE",
+    "NRMSEMetric":                 "NRMSE",
+    "CCCMetric":                   "CCC",
+    "MeanBiasMetric":              "mean_bias",
+    "MaxAbsErrorMetric":           "max_abs_error",
+    "ResidualAutocorrDataMetric":  "rho_e",
+}
+
+#: QUDT's dimensionless unit.  Parameters mapped to it (JC ``n``/``C``/
+#: ``m``, ZA ``m``/``n``) render with no unit — see :func:`_unit_symbol`
+#: for why the check is symbol-based rather than URI-equality only.
+_DIMENSIONLESS_UNIT = "unit:UNITLESS"
+
+#: ``dyn:hasMethod`` local name of the PINN calibration method.  A
+#: single-seed run of this method is the one case where the card's fit
+#: metrics score the trained network rather than the analytic model —
+#: see the ``metric_basis`` note in :func:`_parse_run`.
+_PINN_METHOD_LOCAL = "PINN"
 
 
 def resolve_card_model(card_graph: Graph, card_uri: URIRef) -> ConstitutiveModel:
@@ -235,7 +270,10 @@ class CalibrationBrowseQueries:
                 for run_dir in sorted(sub.iterdir()):
                     if not run_dir.is_dir():
                         continue
-                    summary = _parse_run(run_dir, resolved, is_ensemble)
+                    summary = _parse_run(
+                        run_dir, resolved, is_ensemble,
+                        qudt_manager=getattr(self._om, "qudt_manager", None),
+                    )
                     if summary is not None:
                         summaries.append(summary)
         return summaries
@@ -263,6 +301,7 @@ def _parse_run(
     run_dir: Path,
     material_uri: str,
     is_ensemble: bool,
+    qudt_manager=None,
 ) -> "CalibrationRunSummary | None":
     """Build one :class:`CalibrationRunSummary` from a run directory.
 
@@ -270,8 +309,38 @@ def _parse_run(
     artefact, the parameter card's ``dyn:forMaterial`` doesn't match,
     or either TTL fails to parse — the listing tolerates partial /
     corrupt runs and surfaces the rest of the cohort.
+
+    Parameters
+    ----------
+    run_dir : pathlib.Path
+        One run folder under ``<material>/{single_seed,ensemble}/``.
+    material_uri : str
+        Resolved material URI; a card whose ``dyn:forMaterial``
+        disagrees is skipped.
+    is_ensemble : bool
+        Which subtree the folder came from.  Selects the card /
+        activity RDF classes and the metric basis.
+    qudt_manager : QUDTManager or None, optional
+        Used to resolve each parameter's unit symbol for the launcher's
+        parameter table.  ``None`` leaves ``param_units`` empty and the
+        table renders an em-dash in the Unit column.
+
+    Notes
+    -----
+    **Metric basis.**  All three run flavours write the same six DQV
+    fit metrics, but they do not score the same predictor.  A PINN
+    single-seed card's metrics come from
+    :meth:`ModelAssessor.assess`, which scores the trained *network
+    surface* against the experiments.  A SimplifiedFit card scores its
+    analytic parameter vector, and an ensemble consensus card scores
+    the aggregated analytic vector (``assess_consensus``).  The
+    ``metric_basis`` field records which, so the launcher's comparison
+    table can say so rather than implying the numbers are
+    interchangeable.
     """
     from ...gui.widgets.analysis.strength_model_calibration.widgets.calibration_browse_panel import (
+        BASIS_MODEL,
+        BASIS_NN_SURFACE,
         CalibrationRunSummary,
     )
 
@@ -358,31 +427,40 @@ def _parse_run(
     # (JC: A/B/n/C/m; ZA: C1…/m or C1…/n).  The field keeps its jc_params
     # name for back-compat; model_key tells consumers which set it holds.
     # ``card_model`` resolved above (drives the activity-type lookup too).
+    # Insertion order is the model's canonical parameter order, which is
+    # the order the launcher's parameter table lists rows in.
     jc_params: dict[str, float] = {}
-    for param, (local, _qk, _unit) in card_model.param_map.items():
+    param_uncertainty: dict[str, float] = {}
+    param_units: dict[str, str] = {}
+    for param, (local, _qk, unit) in card_model.param_map.items():
         qv = _first_object(card_graph, card_uri, DYN[local])
         if qv is None:
             continue
-        for val in card_graph.objects(qv, QUDT.numericValue):
-            if isinstance(val, Literal):
-                try:
-                    jc_params[param] = float(val.toPython())
-                except (TypeError, ValueError):
-                    pass
-                break
+        value = _first_float(card_graph, qv, QUDT.numericValue)
+        if value is None:
+            continue
+        jc_params[param] = value
+        std_u = _first_float(card_graph, qv, QUDT.standardUncertainty)
+        if std_u is not None:
+            param_uncertainty[param] = std_u
+        symbol = _unit_symbol(unit, qudt_manager)
+        if symbol:
+            param_units[param] = symbol
 
     n_tests = (
         sum(1 for _ in activity_graph.objects(activity_uri, PROV.used))
         if activity_uri is not None else 0
     )
 
-    if is_ensemble:
-        mean_ccc = _ensemble_cohort_ccc(card_graph, card_uri, run_dir)
-        log_csv_path = _ensemble_median_seed_log(card_graph, card_uri, run_dir)
+    # Same six metrics on every card flavour — see the Notes above for
+    # what each of them scored.
+    metrics = _read_dqv_metrics(card_graph, card_uri)
+    if not metrics:
+        metric_basis = ""
+    elif is_ensemble or method_label != _PINN_METHOD_LOCAL:
+        metric_basis = BASIS_MODEL
     else:
-        mean_ccc = _read_dqv_metric(card_graph, card_uri, DYN.CCCMetric)
-        candidate_log = run_dir / "logs" / "epoch_metrics.csv"
-        log_csv_path = candidate_log if candidate_log.is_file() else None
+        metric_basis = BASIS_NN_SURFACE
 
     return CalibrationRunSummary(
         run_dir=run_dir,
@@ -391,156 +469,108 @@ def _parse_run(
         is_ensemble=is_ensemble,
         n_seeds=n_seeds,
         jc_params=jc_params,
+        param_uncertainty=param_uncertainty,
+        param_units=param_units,
         model_key=card_model.key,
-        mean_ccc=mean_ccc,
+        model_label=_model_label(card_model),
+        metrics=metrics,
+        metric_basis=metric_basis,
         n_tests=n_tests,
         is_active=is_active,
         timestamp=timestamp,
         card_uri=str(card_uri),
         activity_uri=str(activity_uri) if activity_uri is not None else "",
-        log_csv_path=log_csv_path,
     )
 
 
-def _read_dqv_metric(
-    graph: Graph,
-    card_uri: URIRef,
-    metric_uri: URIRef,
-) -> float | None:
-    """Return the ``dqv:value`` for ``metric_uri`` on ``card_uri``.
+def _model_label(model: ConstitutiveModel) -> str:
+    """Short Model-column label for a registry descriptor.
 
-    Walks ``card_uri dqv:hasQualityMeasurement ?m . ?m
-    dqv:isMeasurementOf <metric_uri> . ?m dqv:value ?v`` and returns
-    the first ``?v`` as ``float``.  Returns ``None`` when the metric
-    is absent or its value is non-numeric.
+    ``"JC"`` for single-variant families, ``"ZA (FCC)"`` /
+    ``"ZA (BCC)"`` where the registry key carries a variant suffix
+    beyond the family name.  Derived from ``abbrev`` + the key/family
+    difference rather than a per-model lookup table, so a new variant
+    labels itself.
     """
-    for meas in graph.objects(card_uri, DQV.hasQualityMeasurement):
-        for of in graph.objects(meas, DQV.isMeasurementOf):
-            if of == metric_uri:
-                for val in graph.objects(meas, DQV.value):
-                    if isinstance(val, Literal):
-                        try:
-                            return float(val.toPython())
-                        except (TypeError, ValueError):
-                            return None
+    variant = model.key[len(model.family):].lstrip("_")
+    abbrev = getattr(model, "abbrev", "") or model.display_name
+    return f"{abbrev} ({variant.upper()})" if variant else abbrev
+
+
+def _unit_symbol(unit_uri: str, qudt_manager) -> str:
+    """Resolve a prefixed unit URI to its display symbol.
+
+    Returns ``""`` for dimensionless units and for anything the QUDT
+    cache cannot resolve — the launcher renders an em-dash for both,
+    which is the right reading either way.  No unit strings are
+    hard-coded here; the symbol comes from the QUDT vocabulary.
+
+    The dimensionless guard is not cosmetic.  QUDT ships
+    :data:`_DIMENSIONLESS_UNIT` with the symbol ``一`` (U+4E00, the CJK
+    numeral one) — a genuine upstream value, not a decoding error.
+    Rendering it in a Unit column beside "MPa" reads as data
+    corruption, so the symbol is compared against whatever the loaded
+    vocabulary says unitless looks like and dropped when it matches.
+    Comparing resolved symbols rather than hard-coding the glyph keeps
+    the rule correct if QUDT ever changes it.
+    """
+    if qudt_manager is None or not unit_uri:
+        return ""
+    try:
+        unit = qudt_manager.get_unit_by_uri(unit_uri)
+        unitless = qudt_manager.get_unit_by_uri(_DIMENSIONLESS_UNIT)
+    except Exception as exc:  # noqa: BLE001 - a listing must not die on units
+        logger.debug("Could not resolve unit %s: %s", unit_uri, exc)
+        return ""
+    if unit is None:
+        return ""
+    symbol = (unit.symbol or "").strip()
+    if unitless is not None and symbol == (unitless.symbol or "").strip():
+        return ""
+    return "" if symbol in ("", "1") else symbol
+
+
+def _first_float(graph: Graph, subject, predicate: URIRef) -> float | None:
+    """First literal object under ``predicate``, as ``float`` or ``None``."""
+    for obj in graph.objects(subject, predicate):
+        if isinstance(obj, Literal):
+            try:
+                return float(obj.toPython())
+            except (TypeError, ValueError):
                 return None
     return None
 
 
-def _ensemble_cohort_ccc(
-    card_graph: Graph,
-    card_uri: URIRef,
-    ensemble_run_dir: Path,
-) -> float | None:
-    """Median ``dyn:CCCMetric`` over the seed cards of an ensemble run.
+def _read_dqv_metrics(graph: Graph, card_uri: URIRef) -> dict[str, float]:
+    """Return the card's model-agnostic fit metrics, keyed for the table.
 
-    Ensemble parameter cards don't carry ``dyn:CCCMetric`` directly
-    (their DQV slot holds the three ensemble-specific metrics:
-    ``ParamSpreadMetric`` / ``SurfaceUncertaintyMetric`` /
-    ``AdequacyConcordanceMetric``).  This walks ``prov:hadMember`` on
-    the ensemble card to recover the seed-card URIs, then locates
-    each on disk by URI-local-name match under the sibling
-    ``single_seed/`` directory and reads each seed's ``CCCMetric``.
+    Walks ``card_uri dqv:hasQualityMeasurement ?m . ?m
+    dqv:isMeasurementOf ?metric . ?m dqv:value ?v`` once and keeps the
+    measurements whose metric is in :data:`_BROWSE_METRIC_MAP`.
+    Ensemble-only metrics (``dyn:ParamSpreadMetric`` /
+    ``dyn:SurfaceUncertaintyMetric`` / ``dyn:AdequacyConcordanceMetric``)
+    sit in the same DQV block and are skipped — they have no
+    single-seed counterpart, so no column can compare them.
 
-    Returns the median of the recovered seed CCCs, or ``None`` when
-    fewer than one seed card can be resolved + parsed.  The
-    intentionally tolerant: a partially-broken ensemble still
-    produces a useful display value as long as one seed is intact.
+    Returns
+    -------
+    dict[str, float]
+        Subset of :data:`_BROWSE_METRIC_MAP`'s values present on the
+        card.  Empty when the card carries no DQV block at all (a run
+        exported before the metrics landed).
     """
-    seed_card_uris: list[str] = []
-    for obj in card_graph.objects(card_uri, PROV.hadMember):
-        if isinstance(obj, URIRef):
-            seed_card_uris.append(str(obj))
-    if not seed_card_uris:
-        return None
-
-    single_seed_root = ensemble_run_dir.parent.parent / "single_seed"
-    if not single_seed_root.is_dir():
-        return None
-
-    seed_local_names = {
-        NamespaceManager.extract_local_name(uri) for uri in seed_card_uris
-    }
-
-    ccc_values: list[float] = []
-    for seed_card_ttl in single_seed_root.glob("*/*_parameter_card.ttl"):
-        try:
-            g = Graph().parse(seed_card_ttl, format="turtle")
-        except Exception as exc:
-            logger.debug("Skip seed card %s: %s", seed_card_ttl, exc)
-            continue
-        seed_card_uri = (
-            _first_subject_of_type(g, DYN.JCParameterCard)
-            or _first_subject_of_type(g, DYN.ZAParameterCard)
-        )
-        if seed_card_uri is None:
-            continue
-        if NamespaceManager.extract_local_name(str(seed_card_uri)) not in seed_local_names:
-            continue
-        val = _read_dqv_metric(g, seed_card_uri, DYN.CCCMetric)
-        if val is not None:
-            ccc_values.append(val)
-
-    if not ccc_values:
-        return None
-    ccc_values.sort()
-    mid = len(ccc_values) // 2
-    if len(ccc_values) % 2 == 1:
-        return ccc_values[mid]
-    return 0.5 * (ccc_values[mid - 1] + ccc_values[mid])
-
-
-def _ensemble_median_seed_log(
-    card_graph: Graph,
-    card_uri: URIRef,
-    ensemble_run_dir: Path,
-) -> Path | None:
-    """Resolve the median seed's epoch-metrics CSV for an ensemble run.
-
-    Ensemble run folders do not carry a ``logs/`` directory of their
-    own — each constituent seed writes its log under the sibling
-    ``single_seed/<seed_run>/logs/epoch_metrics.csv``.  This walks
-    ``prov:hadMember`` on the ensemble card to recover the seed-card
-    URIs, locates each seed-card TTL by URI-local-name match under
-    the sibling ``single_seed/`` tree, sorts the resolved seed-run
-    directories, and returns the median element's
-    ``logs/epoch_metrics.csv`` — the cohort's representative
-    training trajectory.  Returns ``None`` when no seed directory
-    resolves or none carries the expected log file.
-    """
-    seed_local_names: set[str] = set()
-    for obj in card_graph.objects(card_uri, PROV.hadMember):
-        if isinstance(obj, URIRef):
-            seed_local_names.add(NamespaceManager.extract_local_name(str(obj)))
-    if not seed_local_names:
-        return None
-
-    single_seed_root = ensemble_run_dir.parent.parent / "single_seed"
-    if not single_seed_root.is_dir():
-        return None
-
-    seed_run_dirs: list[Path] = []
-    for seed_card_ttl in single_seed_root.glob("*/*_parameter_card.ttl"):
-        try:
-            g = Graph().parse(seed_card_ttl, format="turtle")
-        except Exception as exc:
-            logger.debug("Skip seed card %s: %s", seed_card_ttl, exc)
-            continue
-        seed_card_uri = (
-            _first_subject_of_type(g, DYN.JCParameterCard)
-            or _first_subject_of_type(g, DYN.ZAParameterCard)
-        )
-        if seed_card_uri is None:
-            continue
-        if NamespaceManager.extract_local_name(str(seed_card_uri)) in seed_local_names:
-            seed_run_dirs.append(seed_card_ttl.parent)
-    if not seed_run_dirs:
-        return None
-
-    seed_run_dirs.sort()
-    median_seed_dir = seed_run_dirs[len(seed_run_dirs) // 2]
-    candidate = median_seed_dir / "logs" / "epoch_metrics.csv"
-    return candidate if candidate.is_file() else None
+    metrics: dict[str, float] = {}
+    for meas in graph.objects(card_uri, DQV.hasQualityMeasurement):
+        for of in graph.objects(meas, DQV.isMeasurementOf):
+            key = _BROWSE_METRIC_MAP.get(
+                NamespaceManager.extract_local_name(str(of))
+            )
+            if key is None:
+                continue
+            value = _first_float(graph, meas, DQV.value)
+            if value is not None:
+                metrics[key] = value
+    return metrics
 
 
 def _dyn_uri(prefixed: str) -> URIRef:

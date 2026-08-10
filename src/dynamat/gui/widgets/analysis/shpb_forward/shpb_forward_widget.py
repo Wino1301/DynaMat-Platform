@@ -440,7 +440,11 @@ class ShpbForwardSolverWidget(QWidget):
         for s in self._summaries:
             row = self._run_table.rowCount()
             self._run_table.insertRow(row)
-            ccc = "—" if s.mean_ccc is None else f"{s.mean_ccc:.3f}"
+            # CCC now travels in the summary's model-agnostic metric
+            # dict alongside the other five card metrics; the dedicated
+            # ``mean_ccc`` field was folded into it 2026-08-10.
+            ccc_value = (s.metrics or {}).get("CCC")
+            ccc = "—" if ccc_value is None else f"{ccc_value:.3f}"
             cells = [
                 s.run_name,
                 "Ensemble" if s.is_ensemble else "Single",
