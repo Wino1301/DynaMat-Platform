@@ -42,6 +42,10 @@ Validates that:
 - ``validatePage`` returns True unconditionally.
 - ``_clear_display`` resets param table, ident label, summary
   labels, every plot; defensive against missing widgets.
+- The left column is a single ``QScrollArea`` with horizontal
+  scrolling off; the model browser and parameter card are sized to
+  their rows, and the loss trajectory — the one unbounded block —
+  keeps an internal scroll behind a readable floor.
 - The loss-trajectory table mirrors the logger — Stage / Epoch /
   Phase, the five raw loss terms the figure plots, then the active
   model's parameter columns — reads the whole log at the run's own
@@ -52,19 +56,25 @@ Validates that:
 
 from __future__ import annotations
 
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QLabel,
+    QScrollArea,
     QTableWidget,
     QTableWidgetItem,
 )
 
+from dynamat.gui.widgets.analysis.strength_model_calibration._table_items import (
+    fit_table_height,
+)
+
 from dynamat.gui.widgets.analysis.strength_model_calibration.pages.evaluation_page import (
     EvaluationPage,
+    _LOSS_TABLE_MIN_HEIGHT_PX,
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
     CalibrationState,
@@ -653,3 +663,65 @@ class TestLossTrajectoryTable:
     ):
         # 5M logged epochs at log_interval 10 would be 500k rows.
         assert page._trajectory_stride(5_000_000) > 10
+
+
+# ============================================================================
+# Scrolled left column
+# ============================================================================
+
+class TestLeftColumnLayout:
+    """The left column scrolls; its bounded tables render whole.
+
+    Before 2026-08-10 the four blocks (model browser, parameter card,
+    assessment summary, loss trajectory) shared one viewport's height
+    through a plain ``QVBoxLayout``.  On an ensemble run each of the
+    top three has real content, so Qt resolved the contest by giving
+    every one of them its own two-or-three-row scrollbox — the column
+    read as four scrollbars instead of four tables.
+    """
+
+    def test_left_pane_is_scrollable(self, page):
+        page._setup_ui()
+        scrolls = page.findChildren(QScrollArea)
+        assert len(scrolls) == 1, "expected exactly one scrolled pane (the left column)"
+        assert scrolls[0].widgetResizable()
+
+    def test_left_pane_never_scrolls_horizontally(self, page):
+        """Wide tables scroll inside themselves, not by sliding the column."""
+        page._setup_ui()
+        scroll = page.findChildren(QScrollArea)[0]
+        assert (
+            scroll.horizontalScrollBarPolicy()
+            == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+
+    def test_model_browser_sizes_to_its_rows(self, page):
+        page._setup_ui()
+        assert page._browser._auto_height is not None
+        assert (
+            page._browser._table.verticalScrollBarPolicy()
+            == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+
+    def test_param_card_shows_every_row_not_a_fixed_cap(self, page):
+        """The old 180 px cap was sized for JC's five rows and clipped ZA's."""
+        page._setup_ui()
+        assert (
+            page._param_table.verticalScrollBarPolicy()
+            == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        assert page._param_table.maximumHeight() == page._param_table.height()
+
+    def test_param_card_refits_when_the_model_grows_the_row_count(self, page):
+        """A reloaded ZA run swaps a 5-row card for a 6/7-row one."""
+        page._setup_ui()
+        five_row_height = page._param_table.height()
+        page._param_table.setRowCount(7)
+        fit_table_height(page._param_table)
+        assert page._param_table.height() > five_row_height
+
+    def test_loss_trajectory_keeps_a_readable_floor(self, page):
+        """The one unbounded block: it scrolls internally, but not to nothing."""
+        page._setup_ui()
+        assert page._loss_table.minimumHeight() == _LOSS_TABLE_MIN_HEIGHT_PX
+        assert page._loss_table.maximumHeight() > _LOSS_TABLE_MIN_HEIGHT_PX

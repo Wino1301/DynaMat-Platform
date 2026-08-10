@@ -84,7 +84,7 @@ from typing import Any
 
 from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QComboBox, QLabel, QPushButton, QDialog,
-    QGridLayout, QTableWidget, QTableWidgetItem,
+    QGridLayout, QScrollArea, QTableWidget, QTableWidgetItem,
     QTabWidget, QWidget, QAbstractItemView, QSplitter,
 )
 from PyQt6.QtCore import Qt
@@ -96,6 +96,7 @@ from dynamat.gui.widgets.visualization.aggregate_dialog import (
 
 from ....base.base_wizard_page import BaseWizardPage
 from ...shared.components import SignalSpec, multi_signal_specs
+from .._table_items import fit_table_height
 from ..widgets.model_browser_widget import ModelBrowserWidget
 from ._aggregate_overlay import (
     AggregateSeries, decade_series, render_aggregate, seed_config,
@@ -170,6 +171,13 @@ _LOSS_GROUP_TITLE = "Loss Trajectory"
 #: further and the group-box title says which cadence is on screen —
 #: a silently truncated log would read as a short run.
 _MAX_TRAJECTORY_ROWS = 1000
+
+#: Floor for the trajectory table inside the scrolled left column.  The
+#: three blocks above it are sized to their content, so without a floor
+#: this one — the only elastic block — collapses toward its header when
+#: the column is short.  ~10 rows plus the header: enough to read a
+#: phase transition without scrolling.
+_LOSS_TABLE_MIN_HEIGHT_PX = 320
 
 #: Console-progress cadence assumed when the run's config is not in
 #: state (a reloaded run whose config was not restored).  Matches
@@ -324,8 +332,26 @@ class EvaluationPage(BaseWizardPage):
         layout.addWidget(splitter, stretch=1)
 
         # ── Left pane: model browser + parameter card + summary ──
-        left_pane = QWidget()
-        lp = QVBoxLayout(left_pane)
+        # Scrolled, because the four blocks in this column were
+        # competing for one viewport's worth of height.  On an ensemble
+        # run each of the top three has real content — a row per seed,
+        # a row per parameter, three summary figures — and a plain
+        # QVBoxLayout resolved the contest by squeezing all of them into
+        # their own two-or-three-row scrollboxes, so the column read as
+        # four scrollbars instead of four tables.  Now each bounded
+        # block renders whole (``fit_table_height``) and the *column*
+        # scrolls; only the loss trajectory, whose row count is
+        # unbounded, keeps an internal scroll.  Same idiom as
+        # BranchDecompositionPage's left pane.
+        left_pane = QScrollArea()
+        left_pane.setWidgetResizable(True)
+        left_pane.setFrameShape(QScrollArea.Shape.NoFrame)
+        left_pane.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff,
+        )
+        left_content = QWidget()
+        left_pane.setWidget(left_content)
+        lp = QVBoxLayout(left_content)
         lp.setContentsMargins(0, 0, 0, 0)
 
         # Model browser — first on the left panel.  Visibility is
@@ -336,6 +362,9 @@ class EvaluationPage(BaseWizardPage):
         self._browser_group = self._create_group_box("Available Models")
         bg = QVBoxLayout(self._browser_group)
         self._browser = ModelBrowserWidget(self.state)
+        # Show every seed row rather than a two-row peephole; the
+        # widget re-fits on each populate.
+        self._browser.set_auto_height()
         self._browser.model_selected.connect(self._on_model_selected)
         bg.addWidget(self._browser)
         lp.addWidget(self._browser_group)
@@ -353,9 +382,11 @@ class EvaluationPage(BaseWizardPage):
         # Loss trajectory closes the column and takes the slack the
         # per-test table used to occupy (that table moved to Page 5,
         # ModelAssessorPage, with the Compute Metrics button).  It is
-        # the only variable-height block here, so it gets the stretch
-        # instead of a trailing spacer.  No action buttons on this page
-        # either: Save Parameter Card moved to the Export page.
+        # the only *unbounded* block here — one row per logged epoch, up
+        # to 1000 — so it keeps its internal scroll behind a minimum
+        # height and takes the stretch when the viewport has room to
+        # give.  No action buttons on this page either: Save Parameter
+        # Card moved to the Export page.
         lp.addWidget(self._build_loss_trajectory(), stretch=1)
 
         splitter.addWidget(left_pane)
@@ -395,7 +426,6 @@ class EvaluationPage(BaseWizardPage):
         self._param_table.setHorizontalHeaderLabels(["Parameter", "Value", "± SE", "Sigmoid"])
         self._param_table.horizontalHeader().setStretchLastSection(True)
         self._param_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self._param_table.setMaximumHeight(180)
 
         for row, (name, unit) in enumerate(zip(names, units)):
             label = f"{name} ({unit})" if unit != "—" else name
@@ -404,6 +434,11 @@ class EvaluationPage(BaseWizardPage):
             self._param_table.setItem(row, 2, QTableWidgetItem("—"))
             self._param_table.setItem(row, 3, QTableWidgetItem("—"))
 
+        # Fit rather than the old 180 px cap: that number was sized for
+        # Johnson-Cook's five rows and clipped the sixth and seventh on
+        # a Zerilli-Armstrong run.  Re-fitted in ``_update_param_card``
+        # whenever the active model changes the row count.
+        fit_table_height(self._param_table)
         layout.addWidget(self._param_table)
 
         self._ident_label = QLabel("")
@@ -497,6 +532,13 @@ class EvaluationPage(BaseWizardPage):
             "and the model parameters at that epoch.  Phase starts "
             "and the final epoch are always included and labelled."
         )
+        # The one block on this column that keeps an internal scroll —
+        # its row count is the run length, not a fixed schema.  The
+        # floor is what makes it readable inside a scrolled column:
+        # without it the group collapses toward its header when the
+        # blocks above are sized to their content, which is the state
+        # this layout change exists to fix.
+        self._loss_table.setMinimumHeight(_LOSS_TABLE_MIN_HEIGHT_PX)
         layout.addWidget(self._loss_table, stretch=1)
 
         self._latch_label = QLabel("")
@@ -750,6 +792,9 @@ class EvaluationPage(BaseWizardPage):
             unc.get("identifiability_flags", {}) if isinstance(unc, dict) else {}
         ) or {}
         self._param_table.setRowCount(len(names))
+        # The fitted height is a snapshot of the row count, so re-fit
+        # here: a reloaded ZA run swaps a 5-row table for a 6/7-row one.
+        fit_table_height(self._param_table)
         for row, (name, unit) in enumerate(zip(names, units)):
             label = f"{name} ({unit})" if unit != "—" else name
             name_item = QTableWidgetItem(label)

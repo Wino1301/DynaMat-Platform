@@ -29,6 +29,9 @@ from __future__ import annotations
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
+from dynamat.gui.widgets.analysis.strength_model_calibration.widgets.calibration_browse_panel import (
+    METRIC_COLUMNS,
+)
 from dynamat.models.constitutive import get_model
 from dynamat.ontology.query.calibration_browse_queries import (
     _BROWSE_METRIC_MAP,
@@ -135,7 +138,12 @@ class TestReadDQVMetrics:
             "RMSE": 40.3, "NRMSE": 0.0931, "CCC": 0.9481,
             "mean_bias": 27.98, "max_abs_error": 82.67, "rho_e": 0.9997,
         }
-        assert set(metrics) == set(_BROWSE_METRIC_MAP.values())
+        # Every key the browse table has a column for must be readable.
+        # The map is a superset — it also carries metrics read for other
+        # consumers (the surface-physicality gate) that have no column.
+        assert {key for _h, key, _f in METRIC_COLUMNS} <= set(
+            _BROWSE_METRIC_MAP.values()
+        )
 
     def test_ensemble_only_metrics_are_skipped(self):
         """The three ensemble metrics share the DQV block but have no column.

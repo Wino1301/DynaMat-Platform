@@ -70,12 +70,13 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QFont
 from PyQt6.QtWidgets import (
     QAbstractItemView, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from .._table_items import fit_table_height
 from ..state.calibration_state import SELECTED_MODEL_ENSEMBLE
 
 if TYPE_CHECKING:
@@ -135,7 +136,18 @@ class ModelBrowserWidget(QWidget):
         Parallel-to-rows lookup table — row N's model id at index N.
         Ensemble row contributes the ``"ensemble"`` string at index 0
         when present; subsequent rows carry the integer seed indices.
+    _auto_height : int | None
+        Row cap set by :meth:`set_auto_height`.  ``None`` (default)
+        leaves the widget elastic — it takes whatever height its
+        layout gives it and scrolls internally.
     """
+
+    #: Row cap applied by :meth:`set_auto_height` when the caller does
+    #: not name one.  An ensemble carries the aggregate row plus one
+    #: row per seed; runs beyond this many seeds are rare enough that
+    #: falling back to an internal scrollbar is the right trade against
+    #: a table that would push everything below it off the page.
+    DEFAULT_AUTO_HEIGHT_ROWS = 12
 
     model_selected = pyqtSignal(object)  # int | str
 
@@ -148,7 +160,41 @@ class ModelBrowserWidget(QWidget):
         self.state = state
         self._row_to_model_id: list[int | str] = []
         self._table: QTableWidget | None = None
+        self._auto_height: int | None = None
         self._build_ui()
+
+    def set_auto_height(self, max_rows: int | None = DEFAULT_AUTO_HEIGHT_ROWS) -> None:
+        """Size the table to its rows instead of stretching to fill.
+
+        Opt-in, because it is only right where the widget sits in a
+        *scrolled* column: a page whose left panel is a plain
+        ``QVBoxLayout`` wants the table elastic, and one whose left
+        panel is a ``QScrollArea`` wants it whole so it does not
+        compete for height with the blocks below it.
+
+        Applies immediately and on every subsequent
+        :meth:`populate` / :meth:`clear`.
+
+        Parameters
+        ----------
+        max_rows : int or None, optional
+            Row cap; beyond it the internal scrollbar returns.
+            Defaults to :data:`DEFAULT_AUTO_HEIGHT_ROWS`.  Pass
+            ``None`` to fit every row unconditionally.
+        """
+        self._auto_height = max_rows if max_rows is not None else 0
+        # 0 is the "no cap" sentinel for _apply_auto_height; None on the
+        # attribute means the feature is off entirely, so the two
+        # meanings cannot collide.
+        self._apply_auto_height()
+
+    def _apply_auto_height(self) -> None:
+        """Re-fit the table height when auto-height is enabled; else no-op."""
+        if self._auto_height is None or self._table is None:
+            return
+        fit_table_height(
+            self._table, max_rows=self._auto_height or None,
+        )
 
     def _build_ui(self) -> None:
         """Construct the single-table layout.
@@ -286,6 +332,7 @@ class ModelBrowserWidget(QWidget):
         self._style_ensemble_row(models)
         self._apply_ccc_highlights(models)
         self._table.resizeColumnsToContents()
+        self._apply_auto_height()
 
     def _style_ensemble_row(self, models: list[dict]) -> None:
         """Bold + subtle blue tint on the Ensemble (median) row.
@@ -439,6 +486,7 @@ class ModelBrowserWidget(QWidget):
         if self._table is not None:
             self._table.setRowCount(0)
         self._row_to_model_id = []
+        self._apply_auto_height()
 
 
 # ----------------------------------------------------------------------

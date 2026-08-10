@@ -24,7 +24,7 @@ None directly.  Widgets read in-memory `CalibrationState` / `EnsembleResult` / `
 | `calibration_browse_panel.METRIC_COLUMNS` | constant | `((header, metric key, format spec), …)` for the six DQV fit metrics, spliced into `TABLE_COLUMNS` so the two cannot drift. |
 | `BASIS_NN_SURFACE` / `BASIS_MODEL` | constant | The two Basis-column values. |
 
-`ModelBrowserWidget` also exposes `populate()`, `current_model_id()`, `select_ensemble()`, `select_seed(int)`, and `clear()` for programmatic control by consumer pages.  `CalibrationBrowsePanel` exposes `set_material(uri)`, `current_summary()`, and `selected_summaries()`.
+`ModelBrowserWidget` also exposes `populate()`, `current_model_id()`, `select_ensemble()`, `select_seed(int)`, `set_auto_height(max_rows=12)`, and `clear()` for programmatic control by consumer pages.  `CalibrationBrowsePanel` exposes `set_material(uri)`, `current_summary()`, and `selected_summaries()`.
 
 ## Usage
 
@@ -67,6 +67,7 @@ The widget writes the user's selection to `state.selected_model_id`, which consu
 ## Notes / Gotchas
 
 - **Ensemble-only.** Consumer pages gate on `state.is_ensemble()` before instantiating; defensive single-seed fallback in `_collect_single_seed_models` exists but is dead code in practice.
+- **`set_auto_height()` is opt-in, and only right in a scrolled column.** By default the browser table is elastic — it takes whatever height its layout gives it and scrolls internally, which is what the five pages with a plain `QVBoxLayout` left panel want. Page 4's left panel is a `QScrollArea`, and there an elastic table competes with the parameter card and the loss trajectory for the same pixels; all three ended up as two-row peepholes. Calling `set_auto_height()` fixes the table to its row count via `_table_items.fit_table_height` (re-applied on every `populate()` / `clear()`, since the height is a snapshot of the row count) and caps at `DEFAULT_AUTO_HEIGHT_ROWS = 12` so an unusually large cohort gets its scrollbar back rather than pushing everything below it off the page.
 - **Sorting intentionally disabled.** Row order is semantic (ensemble row first, then seeds in populate-time order) and the parallel `_row_to_model_id` list keys off that order; user-triggered sorting would desync the two without a hidden-data-role workaround.
 - **CCC highlights exclude the ensemble row.**  Ranking iterates per-seed rows only; the aggregate gets its own subtle blue tint via `_style_ensemble_row` so the user can tell at a glance which row is which.
 - **`CalibrationBrowsePanel`'s run table is model-agnostic by construction (2026-08-10).** A material's cohort now spans two constitutive models × two calibration methods, so the table cannot key off any one model's parameter names.  It previously carried five JC columns (`A`/`B`/`n`/`C`/`m`) that were em-dashes on every Zerilli-Armstrong row.  Those moved into the detail pane's per-run parameter table — where the row labels come from the run's own `param_map`, so a ZA run lists `C1…C5 / m` — and the freed columns now carry the six DQV fit metrics every card writes: RMSE / NRMSE / CCC / Bias / Max err / rho_e.  Format specs are shared with `../pages/_metric_table.py` so a number reads the same on the launcher and inside the wizard.

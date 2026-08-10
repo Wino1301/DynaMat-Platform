@@ -10,6 +10,10 @@ Covers:
 - Single-seed defensive fallback: 1 row, no aggregate prefix.
 - ``current_model_id``, ``select_ensemble``, ``select_seed`` helpers.
 - ``clear`` empties the table + the row-id map.
+- ``set_auto_height`` (opt-in) sizes the table to its rows so it can
+  live in a scrolled column without competing for height; the fit is
+  re-applied on every populate / clear, and a row cap restores the
+  internal scrollbar for an unusually large cohort.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from PyQt6.QtCore import Qt
 
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
     CalibrationState,
@@ -314,3 +319,78 @@ class TestExtractCell:
 
     def test_non_numeric_value_falls_back_to_str(self):
         assert _extract_cell({"jc_params": {"A": "N/A"}}, "jc_params.A") == "N/A"
+
+
+# ============================================================================
+# Auto height (opt-in, for pages whose left column is a QScrollArea)
+# ============================================================================
+
+class TestAutoHeight:
+    """``set_auto_height`` makes the table render every seed row.
+
+    Off by default: a page whose left panel is a plain QVBoxLayout
+    wants the table elastic.  Page 4's panel is a QScrollArea, and
+    there an elastic table competes with the parameter card and the
+    loss trajectory for the same pixels — which is the defect the
+    opt-in exists to fix.
+    """
+
+    def test_off_by_default_leaves_the_table_elastic(self, widget_ensemble):
+        widget_ensemble.populate()
+        assert widget_ensemble._auto_height is None
+        assert (
+            widget_ensemble._table.verticalScrollBarPolicy()
+            != Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+
+    def test_enabling_fits_the_current_rows(self, widget_ensemble):
+        widget_ensemble.populate()
+        before = widget_ensemble._table.height()
+        widget_ensemble.set_auto_height()
+        assert (
+            widget_ensemble._table.verticalScrollBarPolicy()
+            == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        assert widget_ensemble._table.height() != before
+
+    def test_refits_on_every_populate(self, qtbot):
+        """A re-populate with more seeds must grow the table, not scroll it."""
+        small = ModelBrowserWidget(_ensemble_state(n_seeds=2))
+        qtbot.addWidget(small)
+        small.set_auto_height()
+        small.populate()
+        short = small._table.height()
+
+        big = ModelBrowserWidget(_ensemble_state(n_seeds=8))
+        qtbot.addWidget(big)
+        big.set_auto_height()
+        big.populate()
+        assert big._table.height() > short
+
+    def test_cap_restores_the_scrollbar_on_a_large_cohort(self, qtbot):
+        w = ModelBrowserWidget(_ensemble_state(n_seeds=30))
+        qtbot.addWidget(w)
+        w.set_auto_height(max_rows=6)
+        w.populate()
+        assert w._table.rowCount() == 31  # aggregate + 30 seeds
+        assert (
+            w._table.verticalScrollBarPolicy()
+            == Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+
+    def test_clear_collapses_the_table(self, widget_ensemble):
+        widget_ensemble.set_auto_height()
+        widget_ensemble.populate()
+        populated = widget_ensemble._table.height()
+        widget_ensemble.clear()
+        assert widget_ensemble._table.height() < populated
+
+    def test_none_cap_fits_every_row(self, qtbot):
+        w = ModelBrowserWidget(_ensemble_state(n_seeds=30))
+        qtbot.addWidget(w)
+        w.set_auto_height(max_rows=None)
+        w.populate()
+        assert (
+            w._table.verticalScrollBarPolicy()
+            == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )

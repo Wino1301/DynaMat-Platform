@@ -16,14 +16,23 @@ Validates that:
   equal rather than raising.
 - Comparison against a plain ``QTableWidgetItem`` falls back to
   Qt's text comparison instead of touching the missing key.
+
+``fit_table_height`` sizes a bounded table to its rows so a column
+of stacked tables scrolls as a column.  Validates that the height
+tracks the row count, that the internal scrollbar is switched off
+(and comes back above ``max_rows``), that an empty table collapses
+to its header, and that the height is a snapshot the caller must
+re-apply after ``setRowCount``.
 """
 
 from __future__ import annotations
 
-from PyQt6.QtWidgets import QTableWidgetItem
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QTableWidget, QTableWidgetItem
 
 from dynamat.gui.widgets.analysis.strength_model_calibration._table_items import (
     NumericTableItem,
+    fit_table_height,
 )
 
 
@@ -67,3 +76,78 @@ class TestPlainItemFallback:
         plain = QTableWidgetItem("9")
         # Qt's text comparison — "10" < "9" lexically.
         assert numeric < plain
+
+
+class TestFitTableHeight:
+    """``fit_table_height`` sizes a bounded table to show every row.
+
+    The helper exists so a column of stacked tables can be scrolled as
+    a column instead of each block getting its own scrollbar — the
+    layout defect it was factored out to fix on Page 4.
+    """
+
+    def _table(self, rows: int) -> QTableWidget:
+        table = QTableWidget(rows, 2)
+        table.setHorizontalHeaderLabels(["a", "b"])
+        return table
+
+    def test_height_grows_with_row_count(self):
+        short = self._table(3)
+        tall = self._table(9)
+        fit_table_height(short)
+        fit_table_height(tall)
+        assert tall.height() > short.height()
+
+    def test_vertical_scrollbar_switched_off_when_fitting(self):
+        table = self._table(5)
+        fit_table_height(table)
+        assert (
+            table.verticalScrollBarPolicy()
+            == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+
+    def test_height_accounts_for_header_and_rows(self):
+        table = self._table(4)
+        fit_table_height(table)
+        row_h = table.verticalHeader().defaultSectionSize()
+        header_h = table.horizontalHeader().height() or 25
+        assert table.height() == header_h + row_h * 4 + 4
+
+    def test_empty_table_collapses_to_its_header(self):
+        """An empty table must not keep a stale height from a prior fit."""
+        table = self._table(0)
+        fit_table_height(table)
+        header_h = table.horizontalHeader().height() or 25
+        assert table.height() == header_h + 4
+
+    def test_refit_after_row_count_change(self):
+        """Height is a snapshot, not a binding — callers must re-fit."""
+        table = self._table(3)
+        fit_table_height(table)
+        before = table.height()
+        table.setRowCount(7)
+        assert table.height() == before  # unchanged until re-fit
+        fit_table_height(table)
+        assert table.height() > before
+
+    def test_max_rows_caps_the_height_and_restores_the_scrollbar(self):
+        table = self._table(50)
+        fit_table_height(table, max_rows=10)
+        row_h = table.verticalHeader().defaultSectionSize()
+        header_h = table.horizontalHeader().height() or 25
+        assert table.height() == header_h + row_h * 10 + 4
+        assert (
+            table.verticalScrollBarPolicy()
+            == Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+
+    def test_row_count_under_the_cap_still_fits_exactly(self):
+        table = self._table(4)
+        fit_table_height(table, max_rows=10)
+        row_h = table.verticalHeader().defaultSectionSize()
+        header_h = table.horizontalHeader().height() or 25
+        assert table.height() == header_h + row_h * 4 + 4
+        assert (
+            table.verticalScrollBarPolicy()
+            == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
