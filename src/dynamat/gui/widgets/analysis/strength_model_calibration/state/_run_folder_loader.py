@@ -175,6 +175,12 @@ class RunIdentity:
         members sharing a seed are the same network twice.
     snapshot_stage : str
         Which checkpoint the run's on-disk numbers describe.
+    surface_gate : float or None
+        The card's ``dyn:SurfaceGateMetric`` DQV value — ``1.0`` when
+        the run's NN surface passed the physics acceptance gate, ``0.0``
+        when it is a degenerate outcome, ``None`` when the card predates
+        the gate (or the gate could not evaluate).  The ensemble merge
+        blocks ``0.0`` members and warns on ``None``.
     """
 
     run_dir: Path
@@ -189,6 +195,8 @@ class RunIdentity:
     qa_criteria: tuple
     seed: int | None
     snapshot_stage: str
+    # Defaulted so pre-gate constructors (tests, fixtures) stay valid.
+    surface_gate: float | None = None
 
 
 def _as_sorted_pairs(mapping: Any) -> tuple:
@@ -276,6 +284,9 @@ def read_run_identity(run_dir: Path) -> RunIdentity:
         ),
         seed=int(seed) if seed is not None else None,
         snapshot_stage=str(json_data.get("export_snapshot") or "final"),
+        surface_gate=_read_dqv_metrics(card_graph, card_uri).get(
+            "SurfaceGateMetric"
+        ),
     )
 
 

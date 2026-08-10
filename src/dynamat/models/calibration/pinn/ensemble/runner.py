@@ -206,6 +206,16 @@ _PER_SEED_DQV_METRIC_MAP: tuple[tuple[str, str], ...] = (
     ("mean_bias_median",     "dyn:MeanBiasMetric"),
     ("max_abs_error_median", "dyn:MaxAbsErrorMetric"),
     ("rho_e_median",         "dyn:ResidualAutocorrDataMetric"),
+    # Surface Physicality gate (assessment.surface_gate, folded into
+    # the summary by ModelAssessor.assess).  Absent on runs whose gate
+    # could not evaluate — skipped like any None.
+    ("surface_rate_inversions",         "dyn:SurfaceRateInversionMetric"),
+    ("surface_max_inversion_depth_mpa", "dyn:SurfaceInversionDepthMetric"),
+    ("surface_rate_spread_frac",        "dyn:SurfaceRateSpreadMetric"),
+    ("surface_f_eps_monotone",          "dyn:SurfaceFEpsMonotoneMetric"),
+    ("surface_f_temp_ratio",            "dyn:SurfaceFTempDirectionMetric"),
+    ("surface_delta_swing_mpa",         "dyn:SurfaceDeltaSwingMetric"),
+    ("surface_gate_passed",             "dyn:SurfaceGateMetric"),
 )
 
 

@@ -53,14 +53,16 @@ Ontology Terms
   object the activity references, dominated by ``dyn:MechanicalTest``
   but also includes the dataset / bounds individuals).
 - ``dqv:hasQualityMeasurement`` / ``dqv:isMeasurementOf`` /
-  ``dqv:value`` — walked on the parameter card to extract the six
-  model-agnostic fit metrics in :data:`_BROWSE_METRIC_MAP`
+  ``dqv:value`` — walked on the parameter card to extract the metrics
+  in :data:`_BROWSE_METRIC_MAP`: the six model-agnostic fit metrics
   (``dyn:RMSEMetric`` / ``dyn:NRMSEMetric`` / ``dyn:CCCMetric`` /
   ``dyn:MeanBiasMetric`` / ``dyn:MaxAbsErrorMetric`` /
-  ``dyn:ResidualAutocorrDataMetric``).  Ensemble consensus cards carry
-  the same six directly (written from ``assess_consensus``), so both
-  run types are read the same way — see the ``metric_basis`` note in
-  :func:`_parse_run` for what each set actually scored.
+  ``dyn:ResidualAutocorrDataMetric``) plus the seven
+  ``dyn:Surface*Metric`` Surface Physicality gate values PINN runs
+  write (absent on older cards).  Ensemble consensus cards carry the
+  same six fit metrics directly (written from ``assess_consensus``),
+  so both run types are read the same way — see the ``metric_basis``
+  note in :func:`_parse_run` for what each set actually scored.
 
 Related Modules
 ---------------
@@ -111,8 +113,12 @@ DQV = Namespace("http://www.w3.org/ns/dqv#")
 #: set (and the same keys) as
 #: :data:`...calibration.fit.assessment.diagnostics._DQV_METRIC_MAP`
 #: and :data:`...calibration.pinn.ensemble._aggregation` emit, minus
-#: the ``_median`` suffix the summary dicts carry.  Keys must match
-#: :data:`...widgets.calibration_browse_panel.METRIC_COLUMNS`.
+#: the ``_median`` suffix the summary dicts carry — plus the seven
+#: Surface Physicality gate metrics PINN runs write.  The first six
+#: keys must match
+#: :data:`...widgets.calibration_browse_panel.METRIC_COLUMNS`; the
+#: gate keys are read by the ensemble merge's member screening and
+#: carried (not rendered) by the browse table.
 _BROWSE_METRIC_MAP: dict[str, str] = {
     "RMSEMetric":                  "RMSE",
     "NRMSEMetric":                 "NRMSE",
@@ -120,6 +126,16 @@ _BROWSE_METRIC_MAP: dict[str, str] = {
     "MeanBiasMetric":              "mean_bias",
     "MaxAbsErrorMetric":           "max_abs_error",
     "ResidualAutocorrDataMetric":  "rho_e",
+    # Surface Physicality gate (PINN runs exported after the gate
+    # landed; absent on older cards).  ``surface_gate`` is the 1.0/0.0
+    # ensemble-merge acceptance flag.
+    "SurfaceRateInversionMetric":  "surface_rate_inversions",
+    "SurfaceInversionDepthMetric": "surface_max_inversion_depth_mpa",
+    "SurfaceRateSpreadMetric":     "surface_rate_spread_frac",
+    "SurfaceFEpsMonotoneMetric":   "surface_f_eps_monotone",
+    "SurfaceFTempDirectionMetric": "surface_f_temp_ratio",
+    "SurfaceDeltaSwingMetric":     "surface_delta_swing_mpa",
+    "SurfaceGateMetric":           "surface_gate",
 }
 
 #: QUDT's dimensionless unit.  Parameters mapped to it (JC ``n``/``C``/

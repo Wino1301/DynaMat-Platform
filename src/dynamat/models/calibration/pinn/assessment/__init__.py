@@ -29,6 +29,11 @@ serve the wizard's per-run diagnostic battery:
 - :mod:`.latch` — torch-free ``logs/epoch_metrics.csv`` reader: the
   phase-boundary loss trajectory and the ``best_data`` /
   ``best_phys`` / ``final`` latch report.
+- :mod:`.surface_gate` — the physics acceptance gate
+  (:func:`evaluate_surface_gate`): dense-grid generalisation of the
+  trainer's ``best_clean`` probe, folded into the assessment summary
+  by :class:`ModelAssessor` and emitted as the seven Surface
+  Physicality DQV metrics the ensemble merge screens members by.
 
 All three are torch-dependent and accept the same ``elastic_modulus``
 kwarg (in MPa); when provided, σ outputs are capped at the elastic
@@ -40,7 +45,9 @@ None directly read or written.  Outputs feed downstream RDF writers:
 
 - :class:`ModelAssessor` metrics → ``dqv:QualityMeasurement`` BNodes
   on the :class:`dyn:JCParameterCard` (via
-  :mod:`dynamat.models.calibration.io.ttl_writer`).
+  :mod:`dynamat.models.calibration.io.ttl_writer`); this includes the
+  seven ``dyn:Surface*Metric`` gate values of
+  ``dyn:SurfacePhysicalityDimension`` (see :mod:`.surface_gate`).
 - :class:`HessianUncertainty` SE values →
   ``qudt:standardUncertainty`` literals on each JC parameter
   :class:`qudt:QuantityValue` BNode; ``identifiability_flag_m`` →
@@ -81,6 +88,7 @@ Public API
 - :class:`SurfaceGenerator`
 - :class:`EnsembleSurfaceGenerator`
 - :func:`binned_rates`
+- :func:`evaluate_surface_gate` / :class:`SurfaceGateResult`
 - :data:`SNAPSHOT_STAGES` / :func:`available_snapshot_stages` /
   :class:`SnapshotBundle` / :func:`rederive_snapshot` — checkpoint
   snapshot re-derivation (see :mod:`.snapshot`)
@@ -101,6 +109,7 @@ from .snapshot import (
     available_snapshot_stages,
     rederive_snapshot,
 )
+from .surface_gate import SurfaceGateResult, evaluate_surface_gate
 from .surfaces import EnsembleSurfaceGenerator, SurfaceGenerator, binned_rates
 from .uncertainty import HessianUncertainty, UncertaintyResult
 
@@ -116,6 +125,8 @@ __all__ = [
     "EnsembleSurfaceGenerator",
     "SurfaceGenerator",
     "binned_rates",
+    "SurfaceGateResult",
+    "evaluate_surface_gate",
     "SNAPSHOT_STAGES",
     "SnapshotBundle",
     "available_snapshot_stages",

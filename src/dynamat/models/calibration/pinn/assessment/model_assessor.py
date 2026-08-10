@@ -68,6 +68,7 @@ import numpy as np
 import torch
 
 from .._elastic import elastic_cap_array
+from .surface_gate import evaluate_surface_gate
 from ...io._metrics import (
     autocorrelation_lag1,
     concordance_correlation,
@@ -349,7 +350,11 @@ class ModelAssessor:
             count columns (``test_id``, ``specimen_id``,
             ``n_points``, ``strain_rate_mean``).  ``summary`` carries
             ``{key}_median`` + ``{key}_iqr`` for every numeric metric
-            plus ``n_tests``.  ``per_test_arrays`` is keyed by raw
+            plus ``n_tests`` and — when the gate evaluates — the seven
+            ``surface_``-prefixed physicality criteria from
+            :func:`~.surface_gate.evaluate_surface_gate` (absent keys
+            mean "gate unknown", not "gate failed").
+            ``per_test_arrays`` is keyed by raw
             ``test_id`` and mirrors the residual CSV column layout
             one-for-one — see :class:`PerTestArrays`.
         """
@@ -454,6 +459,24 @@ class ModelAssessor:
 
         # Aggregate: median ± IQR
         summary = self._aggregate(per_test)
+
+        # Surface physicality gate — the seed-screening criteria the
+        # ensemble merge reads off the card's DQV measurements.  A gate
+        # failure is a *finding* (degenerate surface), so it never blocks
+        # assessment; an evaluation *error* (degenerate dataset, checkpoint
+        # mismatch) is logged and the surface_ keys are simply absent,
+        # which downstream consumers treat as "gate unknown".
+        try:
+            gate = evaluate_surface_gate(
+                self.network, self.dataset, device=str(self.device),
+            )
+        except (ValueError, RuntimeError):
+            logger.warning(
+                "Surface gate evaluation failed; surface_ metrics omitted.",
+                exc_info=True,
+            )
+        else:
+            summary.update({f"surface_{k}": v for k, v in gate.items()})
 
         # Write outputs
         self._write_per_test_csv(per_test)
