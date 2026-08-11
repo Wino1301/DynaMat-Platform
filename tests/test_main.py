@@ -37,6 +37,7 @@ Validates that:
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -88,23 +89,27 @@ class TestSetupLogging:
         assert log_dir.exists()
         assert log_dir.is_dir()
 
-    def test_writes_log_file(self, isolated_log_dir):
+    def test_writes_per_process_log_file(self, isolated_log_dir):
         setup_logging(debug=False)
-        log_path = isolated_log_dir / "logs" / "dynamat.log"
+        log_path = (
+            isolated_log_dir / "logs" / f"dynamat-{os.getpid()}.log"
+        )
         assert log_path.exists()
 
-    def test_rotates_previous_log(self, isolated_log_dir):
-        # First run produces dynamat.log.
+    def test_latest_symlink_points_at_this_process(self, isolated_log_dir):
         setup_logging(debug=False)
-        # Teardown handlers to release the file before re-running.
-        root = logging.getLogger()
-        for handler in list(root.handlers):
-            root.removeHandler(handler)
-            handler.close()
-        # Second run: previous file must rotate to dynamat.log.prev.
+        latest = isolated_log_dir / "logs" / "dynamat-latest.log"
+        assert latest.is_symlink()
+        assert latest.resolve().name == f"dynamat-{os.getpid()}.log"
+
+    def test_a_legacy_dynamat_log_is_left_alone(self, isolated_log_dir):
+        """The old fixed-name log is a previous run's data, not ours."""
+        log_dir = isolated_log_dir / "logs"
+        log_dir.mkdir()
+        legacy = log_dir / "dynamat.log"
+        legacy.write_text("a previous build's session")
         setup_logging(debug=False)
-        prev = isolated_log_dir / "logs" / "dynamat.log.prev"
-        assert prev.exists()
+        assert legacy.read_text() == "a previous build's session"
 
     def test_debug_flag_sets_debug_level(self, isolated_log_dir):
         # logging.basicConfig is a no-op when handlers already exist
@@ -131,31 +136,76 @@ class TestSetupLogging:
                      "matplotlib.font_manager", "PIL"):
             assert logging.getLogger(name).level == logging.WARNING, name
 
-    def test_rotation_failure_is_best_effort(
+    def test_prune_failure_is_best_effort(
         self, isolated_log_dir, monkeypatch,
     ):
-        # If Path.replace raises OSError mid-rotation, setup_logging
-        # must still complete (documented best-effort housekeeping).
-        setup_logging(debug=False)
-        # Detach handlers to release the lock.
-        root = logging.getLogger()
-        for handler in list(root.handlers):
-            root.removeHandler(handler)
-            handler.close()
+        # If unlink raises OSError mid-prune, setup_logging must still
+        # complete (documented best-effort housekeeping).
+        log_dir = isolated_log_dir / "logs"
+        log_dir.mkdir()
+        # A log whose PID cannot be running -> a prune candidate.
+        (log_dir / "dynamat-999999000.log").write_text("stale")
+        calls = [0]
 
-        # Patch Path.replace to raise OSError on the next call.
-        original_replace = Path.replace
-        call_count = [0]
+        def _failing_unlink(self, *a, **k):
+            calls[0] += 1
+            raise OSError("synthetic prune failure")
 
-        def _failing_replace(self, target):
-            call_count[0] += 1
-            raise OSError("synthetic rotation failure")
+        monkeypatch.setattr(cli_mod, "_LOG_RETENTION", 0)
+        monkeypatch.setattr(Path, "unlink", _failing_unlink)
+        setup_logging(debug=False)  # must not raise
+        assert calls[0] >= 1
 
-        monkeypatch.setattr(Path, "replace", _failing_replace)
-        # Must not raise.
-        setup_logging(debug=False)
-        # Rotation was attempted before being swallowed.
-        assert call_count[0] >= 1
+
+class TestSessionLogPruning:
+    """Concurrent sessions must never delete each other's logs.
+
+    The regression this guards: the old fixed-name + ``.prev`` rotation
+    had a second launch rename the first session's *live* log and a
+    third ``unlink`` it, so a running campaign wrote on into a file
+    nobody could find and lost everything on exit.
+    """
+
+    def test_live_session_log_is_never_pruned(self, isolated_log_dir):
+        log_dir = isolated_log_dir / "logs"
+        log_dir.mkdir()
+        mine = log_dir / f"dynamat-{os.getpid()}.log"
+        mine.write_text("a running session's log")
+        cli_mod._prune_session_logs(log_dir, keep=0)
+        assert mine.exists(), "a live PID's log must survive any prune"
+
+    def test_dead_session_logs_prune_to_the_retention_limit(
+        self, isolated_log_dir,
+    ):
+        log_dir = isolated_log_dir / "logs"
+        log_dir.mkdir()
+        made = []
+        for i in range(5):
+            p = log_dir / f"dynamat-99999{i}00.log"
+            p.write_text("stale")
+            os.utime(p, (1_700_000_000 + i, 1_700_000_000 + i))
+            made.append(p)
+        cli_mod._prune_session_logs(log_dir, keep=2)
+        surviving = sorted(p.name for p in log_dir.glob("dynamat-*.log"))
+        assert len(surviving) == 2
+        # The two newest by mtime are the ones kept.
+        assert surviving == sorted(p.name for p in made[-2:])
+
+    def test_non_pid_filenames_are_ignored(self, isolated_log_dir):
+        log_dir = isolated_log_dir / "logs"
+        log_dir.mkdir()
+        odd = log_dir / "dynamat-latest.log"
+        odd.write_text("not a per-pid log")
+        cli_mod._prune_session_logs(log_dir, keep=0)
+        assert odd.exists()
+
+    def test_unreadable_pid_errs_toward_keeping(self, monkeypatch):
+        """PermissionError means "exists, not yours" — keep the log."""
+        def _denied(pid, sig):
+            raise PermissionError("not your process")
+
+        monkeypatch.setattr(cli_mod.os, "kill", _denied)
+        assert cli_mod._pid_is_live(12345) is True
 
 
 # ============================================================================

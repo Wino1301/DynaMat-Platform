@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -66,15 +67,87 @@ from dynamat.ontology import OntologyManager  # noqa: E402
 PROJECT_ROOT: Path = Path(__file__).parent.parent.parent
 
 
+#: Dead sessions' logs to keep when pruning.  A live session's log is
+#: never a pruning candidate regardless of this number.
+_LOG_RETENTION = 10
+
+
+def _pid_is_live(pid: int) -> bool:
+    """Whether ``pid`` names a running process (POSIX signal-0 probe).
+
+    Errs toward ``True``: an ambiguous answer (permission denied, or a
+    recycled PID now owned by something else) keeps the log rather than
+    deleting one a live session is writing.
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _prune_session_logs(log_dir: Path, keep: int | None = None) -> None:
+    """Drop the oldest *dead* session logs, keeping the newest ``keep``.
+
+    ``keep`` defaults to :data:`_LOG_RETENTION`, read at call time so the
+    constant stays tunable (and patchable) rather than frozen into this
+    signature's default.
+
+    Replaces the single-slot ``dynamat.log.prev`` rotation, which could
+    not survive concurrent sessions: a second launch renamed the first
+    session's *live* file and a third ``unlink``-ed it, so the first
+    session went on writing to a file nobody could read and lost the lot
+    when it exited.  Pruning by liveness has no such window — a running
+    session's log is skipped no matter how old it is.
+
+    Best-effort throughout; a logging-housekeeping failure never blocks
+    startup.
+    """
+    keep = _LOG_RETENTION if keep is None else keep
+    dead: list[tuple[float, Path]] = []
+    for path in log_dir.glob("dynamat-*.log"):
+        stem = path.stem.rsplit("-", 1)[-1]
+        if not stem.isdigit():
+            continue
+        if _pid_is_live(int(stem)):
+            continue
+        try:
+            dead.append((path.stat().st_mtime, path))
+        except OSError:
+            continue
+
+    dead.sort(reverse=True)
+    for _mtime, path in dead[keep:]:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
 def setup_logging(debug: bool = False) -> None:
     """
-    Configure root logging to ``logs/dynamat.log`` and stdout.
+    Configure root logging to a per-process log file and stdout.
 
-    Creates the ``logs/`` directory under ``PROJECT_ROOT`` on first call.
-    The file handler opens in write mode (``'w'``) so every launch starts
-    with a clean log — paste-friendly when surfacing bugs to a reviewer
-    or to Claude.  The previous run's log can be recovered from
-    ``dynamat.log.prev`` (rotated in here before truncation).
+    Creates the ``logs/`` directory under ``PROJECT_ROOT`` on first call
+    and opens ``logs/dynamat-<pid>.log``.  The PID in the name is what
+    makes concurrent sessions safe: seed campaigns are routinely run two
+    or three at a time on one workstation, and the previous fixed-name +
+    rotate scheme had them destroying each other's logs — the second
+    launch renamed the first's live file to ``dynamat.log.prev`` (its
+    handle followed the inode, so it kept writing to a file under
+    another name) and a third launch deleted it outright, taking the
+    whole campaign's log with it.
+
+    ``logs/dynamat-latest.log`` is a convenience symlink to the most
+    recent launch's file, for "just show me the log" use.  It is only
+    ever created or replaced when absent or already a symlink, so a
+    pre-existing regular ``dynamat.log`` from an older build is left
+    untouched rather than deleted.
+
+    Old logs are pruned by :func:`_prune_session_logs`, which only ever
+    removes files belonging to processes that are no longer running.
 
     Quiets ``rdflib`` and ``PyQt6`` to WARNING regardless of the requested
     level — both are too chatty at DEBUG to be useful.
@@ -88,19 +161,8 @@ def setup_logging(debug: bool = False) -> None:
     log_dir = PROJECT_ROOT / "logs"
     log_dir.mkdir(exist_ok=True)
 
-    log_path = log_dir / "dynamat.log"
-    prev_path = log_dir / "dynamat.log.prev"
-    # Keep the previous run available as ``dynamat.log.prev`` so a crash
-    # one launch ago isn't lost when the new launch truncates the file.
-    if log_path.exists():
-        try:
-            if prev_path.exists():
-                prev_path.unlink()
-            log_path.replace(prev_path)
-        except OSError:
-            # Best-effort rotation; never block startup on a logging
-            # housekeeping failure.
-            pass
+    log_path = log_dir / f"dynamat-{os.getpid()}.log"
+    _prune_session_logs(log_dir)
 
     logging.basicConfig(
         level=level,
@@ -110,6 +172,17 @@ def setup_logging(debug: bool = False) -> None:
             logging.StreamHandler(sys.stdout),
         ],
     )
+
+    latest = log_dir / "dynamat-latest.log"
+    try:
+        if latest.is_symlink():
+            latest.unlink()
+        if not latest.exists():
+            latest.symlink_to(log_path.name)
+    except OSError:
+        # Symlinks are unavailable on some filesystems / platforms;
+        # the per-PID file is the real log either way.
+        pass
 
     logging.getLogger('rdflib').setLevel(logging.WARNING)
     logging.getLogger('PyQt6').setLevel(logging.WARNING)
