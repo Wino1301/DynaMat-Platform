@@ -167,6 +167,78 @@ class TestExportCampaignMember:
         assert "finalize" in stack.calls
 
 
+def _member(gate):
+    """A member state whose assessment records *gate* (None = absent)."""
+    summary = {} if gate is None else {"surface_gate_passed": gate}
+    return SimpleNamespace(assessment={"summary": summary})
+
+
+class TestDiscardFailingGate:
+    """``dyn:hasDiscardFailingMembers`` — opt-in refusal of gate failures."""
+
+    def test_failing_member_is_refused_without_claiming_a_slot(self, stack):
+        """A discard must cost no run number.
+
+        The slot is claimed by creating the directory, so claiming and
+        then releasing would leave the campaign's contiguous numbering
+        with holes nothing records the meaning of.
+        """
+        with pytest.raises(cp.CampaignExportBlocked) as exc:
+            cp.export_campaign_member(
+                _member(0.0), "OM", discard_failing_gate=True,
+            )
+        assert stack.calls == []
+        assert any(r.startswith("surface gate:") for r in exc.value.reasons)
+
+    def test_passing_member_exports_normally(self, stack):
+        result = cp.export_campaign_member(
+            _member(1.0), "OM", discard_failing_gate=True,
+        )
+        assert result == stack.destination
+        assert "finalize" in stack.calls
+
+    def test_absent_gate_never_discards(self, stack):
+        """Unknown is not failed.
+
+        Dropping a member's artefacts on a reading the assessor could
+        not produce is the one irreversible way to be wrong here, so an
+        unevaluable gate exports and lets the card say nothing.
+        """
+        cp.export_campaign_member(
+            _member(None), "OM", discard_failing_gate=True,
+        )
+        assert "finalize" in stack.calls
+
+    def test_default_keeps_failing_members(self, stack):
+        """Off by default: the failure is a finding, recorded not acted on."""
+        result = cp.export_campaign_member(_member(0.0), "OM")
+        assert result == stack.destination
+        assert "finalize" in stack.calls
+
+    def test_reason_prefix_lets_the_worker_tell_a_discard_from_a_block(
+        self, stack,
+    ):
+        """The worker keys ``gate_discarded`` off this prefix.
+
+        Pinned because the two outcomes travel in the same exception
+        and only the reason text separates "the filter worked" from
+        "the export broke".
+        """
+        with pytest.raises(cp.CampaignExportBlocked) as discard:
+            cp.export_campaign_member(
+                _member(0.0), "OM", discard_failing_gate=True,
+            )
+        stack.preflight_issues = ["card head != checkpoint head"]
+        with pytest.raises(cp.CampaignExportBlocked) as block:
+            cp.export_campaign_member(
+                _member(1.0), "OM", discard_failing_gate=True,
+            )
+        assert all(r.startswith("surface gate:") for r in discard.value.reasons)
+        assert not any(
+            r.startswith("surface gate:") for r in block.value.reasons
+        )
+
+
 # ============================================================================
 # Slot claiming (concurrent campaigns)
 # ============================================================================
