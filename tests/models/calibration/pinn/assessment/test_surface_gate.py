@@ -17,6 +17,16 @@ every criterion that reads σ (which is ``backbone + δ`` together),
 and their tests deliberately assert that the *other* criteria
 still pass while the gate refuses.
 
+The shape criteria added later the same day, after the operator
+reviewed all 18 runs a 174-run campaign had passed and rejected 6 of
+them, follow the same rule and are harder to isolate: a folding
+``f_rate`` drags σ down with it unless a coupling masks it, and a
+mask big enough to restore σ hands over the rate response and trips
+attribution instead — so the stub has to carry a *local* fold on a
+large rise, which is what run 066 actually had.  Likewise the curling
+``f_temp`` stub must end below where it started, or it fails the
+endpoint ratio and stops testing the rebound.
+
 Also pins the DQV threading contract:
 
 - :meth:`ModelAssessor.assess` folds the ``surface_`` keys into
@@ -49,11 +59,13 @@ EPS_RANGE = (0.0, 0.5)
 RATE_RANGE = (100.0, 4000.0)
 TSTAR_RANGE = (0.0, 1.0)
 
-#: The twelve keys every gate result carries.
+#: The sixteen keys every gate result carries.
 _GATE_KEYS = (
     "rate_inversions", "max_inversion_depth_mpa", "rate_spread_frac",
-    "f_eps_monotone", "f_temp_ratio", "delta_swing_mpa",
+    "f_eps_monotone", "f_rate_fall", "f_temp_ratio", "f_temp_rebound",
+    "delta_swing_mpa",
     "delta_dominance", "delta_nonlinearity", "delta_rate_order",
+    "delta_strain_reversal", "delta_band_crossings",
     "backbone_rate_share", "backbone_strain_share",
     "gate_passed",
 )
@@ -121,6 +133,79 @@ class _CurvedCoupling(nn.Module):
         return self.amp * x[..., 1:2] ** 2
 
 
+class _Wiggly(nn.Module):
+    """``x -> base + slope * x + amp * sin(freq * x)`` branch stub.
+
+    A strongly rising branch carrying a small local fold-back.  The
+    fold has to be *local* — a branch that falls globally drags σ down
+    with it and trips the inversion criterion instead, and one masked
+    by a coupling large enough to restore σ hands the rate response to
+    δ and trips attribution instead.  Only a small notch on a large
+    rise isolates the branch-monotonicity criterion, which is also
+    exactly the shape SS316 run 066 carried.
+    """
+
+    def __init__(self, base: float, slope: float, amp: float, freq: float):
+        super().__init__()
+        self.base, self.slope = float(base), float(slope)
+        self.amp, self.freq = float(amp), float(freq)
+
+    def forward(self, x):
+        return self.base + self.slope * x + self.amp * torch.sin(self.freq * x)
+
+
+class _Parabolic(nn.Module):
+    """``x -> 1 - a * x + b * x**2`` branch stub — dips, then curls up.
+
+    Tuned by its callers so the *endpoints* still satisfy the ratio
+    criterion (ends at or below where it started) while the interior
+    turns around, which is the only shape that isolates the rebound
+    criterion from the direction one.
+    """
+
+    def __init__(self, a: float, b: float):
+        super().__init__()
+        self.a, self.b = float(a), float(b)
+
+    def forward(self, x):
+        return 1.0 - self.a * x + self.b * x ** 2
+
+
+class _ArchCoupling(nn.Module):
+    """``-> amp * eps * (2 * peak - eps)`` — δ rises then falls on strain.
+
+    Constant across the rate sweep, so it drives the strain-reversal
+    reading without touching rate ordering, band crossings, or the
+    inversion count.  The operator's "inverse parabola".
+    """
+
+    def __init__(self, amp: float, peak: float):
+        super().__init__()
+        self.amp, self.peak = float(amp), float(peak)
+
+    def forward(self, x):
+        eps = x[..., 0:1]
+        return self.amp * eps * (2.0 * self.peak - eps)
+
+
+class _CrossingCoupling(nn.Module):
+    """``-> amp * (eps - pivot) * rate`` — δ bands fan out through zero.
+
+    Linear on both axes, and ``|δ|`` grows with rate everywhere, so
+    nonlinearity, strain reversal and rate ordering all stay clean.
+    What it does do is flip the sign of the gap between any two rate
+    levels at ``eps == pivot``: every pair of per-rate δ curves crosses
+    there, and nothing but the crossing count sees it.
+    """
+
+    def __init__(self, amp: float, pivot: float):
+        super().__init__()
+        self.amp, self.pivot = float(amp), float(pivot)
+
+    def forward(self, x):
+        return self.amp * (x[..., 0:1] - self.pivot) * x[..., 1:2]
+
+
 def _network(
     *,
     f_eps=(1.0, 3.0),
@@ -128,19 +213,26 @@ def _network(
     f_temp=(1.0, -0.2),
     coupling=None,
 ) -> SeparableNetwork:
-    """A network whose components are exact affine functions.
+    """A network whose components are exact analytic functions.
 
     The defaults describe a *clean* surface: hardening carried by a
     rising ``f_eps``, a live monotone ``f_rate``, and a softening
     ``f_temp``.  Each failure-mode test overrides exactly one branch.
+
+    A branch argument is either an ``(intercept, slope)`` pair, built
+    into an :class:`_Affine`, or a ready-made module for the shape
+    tests that need something an affine cannot express.
     """
+    def _branch(spec):
+        return _Affine(*spec) if isinstance(spec, tuple) else spec
+
     net = SeparableNetwork(
         branch_dims=(2,), coupling_dims=None, activation="tanh",
     )
     net.set_normalization(EPS_RANGE, RATE_RANGE, TSTAR_RANGE)
-    net.branch_eps = _Affine(*f_eps)
-    net.branch_edot = _Affine(*f_rate)
-    net.branch_Tstar = _Affine(*f_temp)
+    net.branch_eps = _branch(f_eps)
+    net.branch_edot = _branch(f_rate)
+    net.branch_Tstar = _branch(f_temp)
     net.coupling = coupling
     net.eval()
     return net
@@ -185,7 +277,14 @@ class TestCleanSurfacePasses:
 
     def test_branch_criteria(self, result):
         assert result["f_eps_monotone"] == 1.0
+        assert result["f_rate_fall"] == 0.0
         assert result["f_temp_ratio"] <= 1.0
+        assert result["f_temp_rebound"] == 0.0
+
+    def test_coupling_shape_criteria_are_zero_without_a_coupling(self, result):
+        """No coupling means nothing for the δ shape guards to object to."""
+        assert result["delta_strain_reversal"] == 0.0
+        assert result["delta_band_crossings"] == 0.0
 
     def test_all_keys_are_floats(self, result):
         assert set(result) == set(_GATE_KEYS)
@@ -224,6 +323,108 @@ class TestFailureModes:
         )
         assert result["f_temp_ratio"] > 1.0
         assert result["gate_passed"] == 0.0
+
+    def test_folding_f_rate_fails_while_sigma_stays_ordered(self):
+        """Guard D — the rate branch must not fold back (SS316 run 066).
+
+        ``branch_profiles`` has always computed this verdict and the
+        gate never read it, so the criterion's whole value is the case
+        where something else restores σ's ordering: here a rising
+        coupling absorbs the branch's local dip, leaving the surface
+        monotone with a live spread.
+
+        The masking coupling is deliberately small enough that the
+        backbone still carries 70% of the rate response — a mask large
+        enough to take the rate response over would fail attribution
+        instead and this test would no longer be about ``f_rate``.
+        """
+        result = evaluate_surface_gate(
+            _network(f_rate=_Wiggly(1.0, 3.0, 0.2, 20.0),
+                     coupling=_RateCoupling(0.0, 3.4)),
+            _dataset(),
+        )
+        assert result["f_rate_fall"] > 0.01
+        assert result["rate_inversions"] == 0.0
+        assert result["rate_spread_frac"] >= 0.02
+        assert result["backbone_rate_share"] >= 0.5
+        assert result["gate_passed"] == 0.0
+
+    def test_curling_f_temp_fails_rebound_while_endpoints_pass(self):
+        """Guard E — softening must hold across the whole envelope.
+
+        The parabola ends *below* where it started, so the endpoint
+        ratio is satisfied and the pre-2026-08-11 gate saw nothing;
+        what it hides is a thermal branch that turns around and rises
+        over the upper half of the T* range.  SS316 runs 029, 092 and
+        148 all failed the operator's review on exactly this and all
+        three carried a ratio under 1.
+        """
+        result = evaluate_surface_gate(
+            _network(f_temp=_Parabolic(0.4, 4.5)), _dataset(),
+        )
+        assert result["f_temp_ratio"] <= 1.0
+        assert result["f_temp_rebound"] > 0.05
+        assert result["rate_inversions"] == 0.0
+        assert result["gate_passed"] == 0.0
+
+    def test_delta_that_turns_around_on_strain_fails(self):
+        """Guard F — δ must not reverse direction against strain.
+
+        The arch rises then falls, which the nonlinearity criterion
+        cannot single out: it measures departure from a straight line
+        and so scores a smooth *monotone* bend the same way.  Here the
+        arch's amplitude is small enough that nonlinearity stays
+        comfortably inside its own ceiling and only the reversal
+        criterion objects.
+        """
+        result = evaluate_surface_gate(
+            _network(coupling=_ArchCoupling(0.5, 0.4)), _dataset(),
+        )
+        assert result["delta_strain_reversal"] > 0.05
+        assert result["delta_nonlinearity"] <= 0.03
+        assert result["delta_dominance"] <= 1.0
+        assert result["rate_inversions"] == 0.0
+        assert result["gate_passed"] == 0.0
+
+    def test_crossing_delta_bands_fail_while_rate_ordering_passes(self):
+        """Guard G — the per-rate δ curves must not cross each other.
+
+        ``|δ|`` grows with rate at every strain, so the rate-ordering
+        criterion — which reads one adjacent step at a time on the
+        magnitude — is satisfied throughout.  What it cannot see is
+        the *signed* gap between two rate levels changing sign along
+        strain, which is what the operator reads off the δ plot as
+        bands crossing.
+        """
+        result = evaluate_surface_gate(
+            _network(coupling=_CrossingCoupling(0.5, 0.4)), _dataset(),
+        )
+        assert result["delta_band_crossings"] > 0.0
+        assert result["delta_rate_order"] <= 0.015
+        assert result["delta_strain_reversal"] <= 0.05
+        assert result["delta_nonlinearity"] <= 0.03
+        assert result["rate_inversions"] == 0.0
+        assert result["gate_passed"] == 0.0
+
+    def test_near_touching_bands_are_not_a_crossing(self):
+        """The 2%-of-peak clearance is what run 160 turned on.
+
+        The operator described its bands as reaching each other
+        without crossing and did not reject it on that basis, so a
+        pair that grazes must not count.
+
+        Moving the pivot below the strain floor keeps the fan shape —
+        the bands still converge, and at the low-strain end their gaps
+        close to well under the tolerance — while the gap never
+        changes sign.  Note the tolerance is a fraction of ``max|δ|``,
+        so simply shrinking the coupling would *not* test this: the
+        criterion is deliberately scale-free.
+        """
+        result = evaluate_surface_gate(
+            _network(coupling=_CrossingCoupling(0.5, 0.0)), _dataset(),
+        )
+        assert result["delta_band_crossings"] == 0.0
+        assert result["gate_passed"] == 1.0
 
     def test_delta_swing_reported_but_never_gated(self):
         """Swing is magnitude-only: a modest coupling still passes.
@@ -480,11 +681,15 @@ _SURFACE_URIS = (
     "dyn:SurfaceInversionDepthMetric",
     "dyn:SurfaceRateSpreadMetric",
     "dyn:SurfaceFEpsMonotoneMetric",
+    "dyn:SurfaceFRateMonotoneMetric",
     "dyn:SurfaceFTempDirectionMetric",
+    "dyn:SurfaceFTempReboundMetric",
     "dyn:SurfaceDeltaSwingMetric",
     "dyn:SurfaceDeltaDominanceMetric",
     "dyn:SurfaceDeltaNonlinearityMetric",
     "dyn:SurfaceDeltaRateOrderMetric",
+    "dyn:SurfaceDeltaStrainReversalMetric",
+    "dyn:SurfaceDeltaBandCrossingMetric",
     "dyn:SurfaceBackboneRateShareMetric",
     "dyn:SurfaceBackboneStrainShareMetric",
     "dyn:SurfaceGateMetric",
@@ -502,11 +707,15 @@ class TestDqvThreading:
             "surface_max_inversion_depth_mpa": 0.0,
             "surface_rate_spread_frac": 0.11,
             "surface_f_eps_monotone": 1.0,
+            "surface_f_rate_fall": 0.0,
             "surface_f_temp_ratio": 0.98,
+            "surface_f_temp_rebound": 0.0,
             "surface_delta_swing_mpa": 3.2,
             "surface_delta_dominance": 0.14,
             "surface_delta_nonlinearity": 0.001,
             "surface_delta_rate_order": 0.0005,
+            "surface_delta_strain_reversal": 0.002,
+            "surface_delta_band_crossings": 0.0,
             "surface_backbone_rate_share": 0.91,
             "surface_backbone_strain_share": 0.90,
             "surface_gate_passed": 1.0,
