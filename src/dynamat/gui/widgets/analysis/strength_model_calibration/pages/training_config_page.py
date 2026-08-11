@@ -248,7 +248,7 @@ class TrainingConfigPage(BaseWizardPage):
         )
 
     def _read_ensemble_shape_from_form(self) -> None:
-        """Pull the campaign toggle + size out of the PINN form into state.
+        """Pull the campaign toggle, size + discard flag into state.
 
         These were hand-built widgets on this page until 2026-08-06.  They
         are now ontology fields (``dyn:hasEnsembleEnabled`` /
@@ -285,6 +285,20 @@ class TrainingConfigPage(BaseWizardPage):
         # hidden field can read back blank; keep the last good value
         # rather than collapsing to a count the campaign cannot use.
         self.state.ensemble_size = max(size, _MIN_CAMPAIGN_SIZE)
+
+        # Same visibility constraint, so the same read-back caution —
+        # but the safe default differs: an unreadable count would break
+        # the campaign, whereas an unreadable discard flag should fall
+        # back to KEEPING artefacts.  Discarding is the irreversible
+        # direction, so a blank read must never choose it.
+        raw_discard = form.get(f"{DYN_NS}hasDiscardFailingMembers", None)
+        if raw_discard is None or raw_discard == "":
+            discard = bool(self.state.discard_failing_members)
+        elif isinstance(raw_discard, str):
+            discard = raw_discard.strip().lower() in ("true", "1", "yes")
+        else:
+            discard = bool(raw_discard)
+        self.state.discard_failing_members = enabled and discard
 
     def _save_active_form(self) -> None:
         """Persist the currently-visible form's data to the right state field.
@@ -525,6 +539,11 @@ class TrainingConfigPage(BaseWizardPage):
         not a malfunction) and FAILED when training diverged or the
         export gate refused it.  Framed by dashes so back-to-back
         members read as blocks, mirroring the seed banner above them.
+
+        A gate DISCARD is its own headline, neither success nor
+        failure: the filter the operator asked for did its job, and
+        reading it as "FAILED" would make a working campaign look
+        broken for nine rows in ten.
         """
         status = row.get("status")
         gate = row.get("surface_gate_passed")
@@ -537,6 +556,11 @@ class TrainingConfigPage(BaseWizardPage):
             headline = (
                 f"SUCCESS — seed {row.get('seed')} exported as "
                 f"{row.get('run_name')}  [{verdict}]"
+            )
+        elif status == "gate_discarded":
+            headline = (
+                f"DISCARDED — seed {row.get('seed')} failed the surface "
+                f"gate; artefacts dropped (verdict kept below)"
             )
         elif status == "stopped":
             headline = f"STOPPED — seed {row.get('seed')} (user stop)"
@@ -600,10 +624,17 @@ class TrainingConfigPage(BaseWizardPage):
             if r.get("status") == "exported"
             and r.get("surface_gate_passed") == 1.0
         )
+        discarded = sum(
+            1 for r in report if r.get("status") == "gate_discarded"
+        )
         tally = (
             f"Campaign finished: {exported}/{len(report)} exported, "
             f"{passed} passed the surface gate."
         )
+        if discarded:
+            tally += (
+                f"  {discarded} gate failure(s) discarded before export."
+            )
         if payload.get("stopped_early"):
             tally += "  (stopped early — exported members are kept)"
         self.set_status(tally)
@@ -994,6 +1025,7 @@ class TrainingConfigPage(BaseWizardPage):
             ensemble_size=max(
                 int(self.state.ensemble_size), _MIN_CAMPAIGN_SIZE,
             ),
+            discard_failing_members=bool(self.state.discard_failing_members),
             log_interval=_get("hasLogInterval", 100, int),
             # 0 is the "follow log_interval" sentinel, which the config
             # expresses as None.  An empty / absent field falls back to the

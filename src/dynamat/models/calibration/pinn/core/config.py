@@ -366,6 +366,13 @@ class TrainingConfig:
     # re-derive the member count by counting seed directories on disk.
     ensemble_enabled: bool = False
     ensemble_size: int = 5
+    #: Whether the campaign refused to export gate-failing members
+    #: (``dyn:hasDiscardFailingMembers``).  Recorded rather than acted
+    #: on here: the campaign worker reads it off the wizard state, and
+    #: this copy is what makes a run's card say whether the seeds that
+    #: are MISSING from a campaign's numbering were discarded or never
+    #: existed.
+    discard_failing_members: bool = False
 
     def __post_init__(self) -> None:
         """Validate field constraints; raise ``ValueError`` on violation.

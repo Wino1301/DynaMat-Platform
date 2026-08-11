@@ -1357,6 +1357,9 @@ _PINN_PROPERTY_TO_FIELD = {
     # activity's own dyn:hasEnsembleSize instead.
     "hasEnsembleEnabled": "ensemble_enabled",
     "hasEnsembleMemberCount": "ensemble_size",
+    # Absent on campaigns run before 2026-08-11, which reconstruct at
+    # False — correct, since those campaigns exported every member.
+    "hasDiscardFailingMembers": "discard_failing_members",
     # --- Dual-read: pre-migration JC-named predicates -> new fields ---
     "hasLambdaJCDirect": "lambda_constitutive_direct",
     "hasJCOptimizer": "constitutive_optimizer",

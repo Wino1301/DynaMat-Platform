@@ -322,10 +322,22 @@ class CampaignWorker(QThread):
                 try:
                     destination = export_campaign_member(
                         member_state, self._om, created_by=self._created_by,
+                        discard_failing_gate=bool(
+                            self._state.discard_failing_members
+                        ),
                     )
                 except CampaignExportBlocked as exc:
+                    # A gate discard is a deliberate outcome, not a
+                    # malfunction: it gets its own status so the report
+                    # (and the operator's log) never reads a working
+                    # filter as an export that went wrong.
+                    discarded = any(
+                        r.startswith("surface gate:") for r in exc.reasons
+                    )
                     row = build_report_row(
-                        seed, None, "export_blocked", summary=summary,
+                        seed, None,
+                        "gate_discarded" if discarded else "export_blocked",
+                        summary=summary,
                         detail="; ".join(exc.reasons),
                     )
                 except Exception as exc:

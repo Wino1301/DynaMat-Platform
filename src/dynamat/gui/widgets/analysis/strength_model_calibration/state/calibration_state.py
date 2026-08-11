@@ -150,6 +150,14 @@ class CalibrationState:
         with member seeds derived as seed, seed+1, ...
         (``config.sequential_seeds``).  For a loaded legacy inline
         ensemble: its member count.
+    discard_failing_members : bool
+        Page 3's "Discard Gate Failures" toggle
+        (``dyn:hasDiscardFailingMembers``).  When True the campaign
+        refuses to export a member whose Surface Physicality gate
+        failed, rather than exporting it with the verdict on its card.
+        Default False keeps every member's checkpoints, which is what
+        makes a later threshold change re-evaluable against the
+        failures.
     pinn_form_data : dict or None
         ``dyn:PINNHyperparameterConfig`` form body (33 keys + seed).
     simplified_form_data : dict or None
@@ -206,6 +214,7 @@ class CalibrationState:
     model_family: str = "johnson_cook"
     ensemble_enabled: bool = False
     ensemble_size: int = 5
+    discard_failing_members: bool = False
     pinn_form_data: dict[str, Any] | None = None
     simplified_form_data: dict[str, Any] | None = None
 
