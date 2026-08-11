@@ -37,6 +37,8 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.widgets.calibration
     CalibrationRunSummary,
 )
 
+DYN = "https://dynamat.utep.edu/ontology#"
+
 
 @pytest.fixture
 def state():
@@ -455,6 +457,273 @@ class TestMergeIntoEnsemble:
         monkeypatch.setattr(p, "show_error", lambda *a, **kw: errors.append(a))
         p._on_merge_clicked()
         assert errors and "reconstructed" in errors[0][1]
+
+
+class TestDeleteRuns:
+    """Delete is the launcher's second multi-row action (2026-08-11).
+
+    It acts on the whole selection, not the cursor row, so these tests
+    pin: the count-carrying button label, the two-dialog gate a
+    multi-row delete goes through, the ``prov:hadMember`` block and the
+    one case a multi-row selection releases it, the ensembles-first
+    ordering, and per-run failure reporting.
+    """
+
+    @staticmethod
+    def _wire_ns(om) -> None:
+        """Real URI helpers on the stub — a MagicMock returns one shared
+        sentinel for every call, which would make every card look like
+        every other and silently pass the exemption check."""
+        om.namespace_manager = SimpleNamespace(
+            resolve_prefixed_uri=lambda u: f"{DYN}{str(u).split(':')[-1]}",
+            extract_local_name=lambda u: str(u).rsplit("#", 1)[-1],
+        )
+
+    def _page_with_selection(self, qtbot, state, stub_om, summaries):
+        self._wire_ns(stub_om)
+        p = CalibrationLauncherPage(state, stub_om)
+        qtbot.addWidget(p)
+        p._setup_ui()
+        p._browse_panel.selected_summaries = lambda: list(summaries)
+        p._selected_summary = summaries[0] if summaries else None
+        p._update_action_buttons()
+        return p
+
+    @staticmethod
+    def _runs(n=3, **over):
+        return [
+            replace(_make_summary(f"run{i}"), is_active=False, **over)
+            for i in range(n)
+        ]
+
+    @staticmethod
+    def _accept(monkeypatch, *, question=True, warning=True) -> None:
+        """Answer both confirm dialogs.  ``warning`` is the second,
+        multi-row-only gate."""
+        yes = CLP.QMessageBox.StandardButton.Yes
+        no = CLP.QMessageBox.StandardButton.No
+        monkeypatch.setattr(
+            CLP.QMessageBox, "question",
+            staticmethod(lambda *a, **kw: yes if question else no),
+        )
+        monkeypatch.setattr(
+            CLP.QMessageBox, "warning",
+            staticmethod(lambda *a, **kw: yes if warning else no),
+        )
+
+    @staticmethod
+    def _capture_deletes(monkeypatch, *, failing: set[str] | None = None) -> list[Path]:
+        """Record every ``safe_delete_path`` call; raise for named dirs."""
+        from dynamat.gui.parsers import rdf_core
+
+        calls: list[Path] = []
+        failing = failing or set()
+
+        def _stub(path):
+            calls.append(Path(path))
+            if Path(path).name in failing:
+                raise OSError("in use by another process")
+            return True
+
+        monkeypatch.setattr(rdf_core, "safe_delete_path", _stub)
+        return calls
+
+    @staticmethod
+    def _stub_blockers(monkeypatch, referrers) -> None:
+        from dynamat.ontology import query as OQ
+
+        monkeypatch.setattr(
+            OQ, "ensembles_referencing_any", lambda om, uris: list(referrers),
+        )
+
+    @staticmethod
+    def _referrer(ensemble_card: str, member_card: str):
+        from dynamat.ontology.query.reference_check import Referrer
+
+        return Referrer(
+            referrer_uri=f"{DYN}{ensemble_card}",
+            file=Path("/tmp/ens.ttl"),
+            predicate="prov:hadMember",
+            target_uri=f"{DYN}{member_card}",
+        )
+
+    # -- button state -------------------------------------------------
+
+    def test_button_disabled_without_selection(self, page):
+        page._setup_ui()
+        assert not page._btn_delete.isEnabled()
+        assert page._btn_delete.text() == CLP._DELETE_LABEL
+
+    def test_label_stays_singular_for_one_run(self, qtbot, state, stub_om):
+        p = self._page_with_selection(qtbot, state, stub_om, self._runs(1))
+        assert p._btn_delete.isEnabled()
+        assert p._btn_delete.text() == CLP._DELETE_LABEL
+
+    def test_label_carries_the_count_for_a_multi_row_selection(
+        self, qtbot, state, stub_om,
+    ):
+        p = self._page_with_selection(qtbot, state, stub_om, self._runs(4))
+        assert p._btn_delete.text() == "Delete 4 Runs"
+
+    # -- the delete itself --------------------------------------------
+
+    def test_no_selection_is_a_noop(self, qtbot, state, stub_om, monkeypatch):
+        p = self._page_with_selection(qtbot, state, stub_om, [])
+        self._accept(monkeypatch)
+        calls = self._capture_deletes(monkeypatch)
+        p._on_delete_clicked()
+        assert calls == []
+
+    def test_every_selected_run_is_deleted(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        runs = self._runs(3)
+        p = self._page_with_selection(qtbot, state, stub_om, runs)
+        self._stub_blockers(monkeypatch, [])
+        self._accept(monkeypatch)
+        calls = self._capture_deletes(monkeypatch)
+        p._on_delete_clicked()
+        assert calls == [Path(s.run_dir) for s in runs]
+        stub_om.bump_disk_reload_count.assert_called_once()
+
+    def test_multi_delete_needs_the_second_confirmation(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        p = self._page_with_selection(qtbot, state, stub_om, self._runs(3))
+        self._stub_blockers(monkeypatch, [])
+        self._accept(monkeypatch, question=True, warning=False)
+        calls = self._capture_deletes(monkeypatch)
+        p._on_delete_clicked()
+        assert calls == []
+
+    def test_declining_the_first_dialog_deletes_nothing(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        p = self._page_with_selection(qtbot, state, stub_om, self._runs(3))
+        self._stub_blockers(monkeypatch, [])
+        self._accept(monkeypatch, question=False)
+        calls = self._capture_deletes(monkeypatch)
+        p._on_delete_clicked()
+        assert calls == []
+
+    def test_single_delete_is_asked_only_once(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        """The extra warning is the multi-row surcharge; one run keeps
+        the original single dialog."""
+        p = self._page_with_selection(qtbot, state, stub_om, self._runs(1))
+        self._stub_blockers(monkeypatch, [])
+        monkeypatch.setattr(
+            CLP.QMessageBox, "question",
+            staticmethod(lambda *a, **kw: CLP.QMessageBox.StandardButton.Yes),
+        )
+
+        def _unexpected(*a, **kw):
+            raise AssertionError("a single-run delete must not double-prompt")
+
+        monkeypatch.setattr(CLP.QMessageBox, "warning", staticmethod(_unexpected))
+        calls = self._capture_deletes(monkeypatch)
+        p._on_delete_clicked()
+        assert len(calls) == 1
+
+    # -- prov:hadMember rule ------------------------------------------
+
+    def test_member_held_by_a_surviving_ensemble_is_blocked(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        runs = self._runs(2)
+        p = self._page_with_selection(qtbot, state, stub_om, runs)
+        self._stub_blockers(monkeypatch, [
+            self._referrer("Ens_001_card", "run1_card"),
+        ])
+        self._accept(monkeypatch)
+        calls = self._capture_deletes(monkeypatch)
+        errors: list = []
+        monkeypatch.setattr(p, "show_error", lambda *a, **kw: errors.append(a))
+        p._on_delete_clicked()
+        assert calls == []
+        assert errors and "run1" in errors[0][1] and "Ens_001_card" in errors[0][1]
+
+    def test_ensemble_in_the_same_selection_releases_its_member(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        """Otherwise "select every run, delete" could never succeed on a
+        material that has ever been merged."""
+        member = replace(_make_summary("run1"), is_active=False)
+        ensemble = replace(
+            _make_summary("Ens_001"), is_active=False, is_ensemble=True,
+        )
+        p = self._page_with_selection(qtbot, state, stub_om, [member, ensemble])
+        self._stub_blockers(monkeypatch, [
+            self._referrer("Ens_001_card", "run1_card"),
+        ])
+        self._accept(monkeypatch)
+        calls = self._capture_deletes(monkeypatch)
+        p._on_delete_clicked()
+        assert set(calls) == {Path(member.run_dir), Path(ensemble.run_dir)}
+
+    def test_ensembles_go_before_their_members(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        """A part-way failure must never leave a surviving ensemble
+        pointing at a card that is already gone."""
+        member = replace(_make_summary("run1"), is_active=False)
+        ensemble = replace(
+            _make_summary("Ens_001"), is_active=False, is_ensemble=True,
+        )
+        p = self._page_with_selection(qtbot, state, stub_om, [member, ensemble])
+        self._stub_blockers(monkeypatch, [])
+        self._accept(monkeypatch)
+        calls = self._capture_deletes(monkeypatch)
+        p._on_delete_clicked()
+        assert calls == [Path(ensemble.run_dir), Path(member.run_dir)]
+
+    # -- failure reporting --------------------------------------------
+
+    def test_a_failed_run_does_not_abort_the_rest(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        runs = self._runs(3)
+        p = self._page_with_selection(qtbot, state, stub_om, runs)
+        self._stub_blockers(monkeypatch, [])
+        self._accept(monkeypatch)
+        calls = self._capture_deletes(monkeypatch, failing={"run1"})
+        errors: list = []
+        monkeypatch.setattr(p, "show_error", lambda *a, **kw: errors.append(a))
+        p._on_delete_clicked()
+        assert calls == [Path(s.run_dir) for s in runs]     # all attempted
+        assert errors and errors[0][0] == "Delete Incomplete"
+        assert "Deleted 2 run(s); 1 could not" in errors[0][1]
+        stub_om.bump_disk_reload_count.assert_called_once()
+
+    def test_total_failure_skips_the_reload(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        runs = self._runs(2)
+        p = self._page_with_selection(qtbot, state, stub_om, runs)
+        self._stub_blockers(monkeypatch, [])
+        self._accept(monkeypatch)
+        self._capture_deletes(monkeypatch, failing={"run0", "run1"})
+        monkeypatch.setattr(p, "show_error", lambda *a, **kw: None)
+        p._on_delete_clicked()
+        stub_om.bump_disk_reload_count.assert_not_called()
+
+
+class TestFormatRunList:
+    """The confirm dialog names runs up to a cap, then counts the rest."""
+
+    def test_short_selection_lists_every_run(self):
+        runs = [_make_summary(f"run{i}") for i in range(3)]
+        text = CLP._format_run_list(runs)
+        assert text.count("•") == 3
+        assert "more" not in text
+
+    def test_long_selection_truncates_with_a_count(self):
+        n = CLP._DELETE_LIST_LIMIT + 5
+        runs = [_make_summary(f"run{i}") for i in range(n)]
+        text = CLP._format_run_list(runs)
+        assert text.count("•") == CLP._DELETE_LIST_LIMIT
+        assert "and 5 more" in text
 
 
 class TestRefreshRuns:

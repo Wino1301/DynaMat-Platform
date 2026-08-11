@@ -32,6 +32,14 @@ page is deliberately the only place the flag moves: promotion is a
 user decision about which calibration is authoritative, not something
 the FEA runner should infer from a list of discovered cards.
 
+**Delete** and **Merge into Ensemble** are the two actions that read the
+whole multi-row selection rather than the cursor row; every other
+action is single-run.  Delete's referential-integrity rule — an
+ensemble's ``prov:hadMember`` blocks its member cards — carries one
+concession to the multi-row case: a member is released when the
+ensemble holding it is in the same delete set, since nothing is left
+pointing at it afterwards.  See :meth:`_prov_blocked_runs`.
+
 The page hosts :class:`CalibrationBrowsePanel` (Agent E's Wave 2
 widget) for the run picker and uses an injected
 ``query_fn: Callable[[str], list[CalibrationRunSummary]]`` so the
@@ -113,6 +121,16 @@ _CLEAR_ACTIVE_LABEL = "Clear Active"
 # contract's own check cannot disagree about what counts as an ensemble.
 _MIN_MERGE_MEMBERS = MIN_MEMBERS
 
+# Delete-button label for a one-row selection.  The multi-row face is
+# built from the count ("Delete 4 Runs") so the button itself says how
+# much is about to go before the user commits to the dialog.
+_DELETE_LABEL = "Delete Run"
+
+# Above this many runs the confirm dialog stops naming each one and
+# reports the overflow as a count: a forty-row list turns the dialog
+# into something that scrolls off-screen and stops being read.
+_DELETE_LIST_LIMIT = 12
+
 
 def _empty_query_fn(material_uri: str) -> list[CalibrationRunSummary]:
     """Default ``query_fn`` returning no runs for any material.
@@ -123,6 +141,29 @@ def _empty_query_fn(material_uri: str) -> list[CalibrationRunSummary]:
     to act on.
     """
     return []
+
+
+def _format_run_list(runs: list[CalibrationRunSummary]) -> str:
+    """Bulleted run names for a confirm dialog, truncated past the limit.
+
+    Parameters
+    ----------
+    runs : list of CalibrationRunSummary
+        Runs to name, in selection order.
+
+    Returns
+    -------
+    str
+        One ``  • name`` line per run up to :data:`_DELETE_LIST_LIMIT`,
+        then a single ``… and N more`` line so the dialog stays a
+        readable height regardless of how much was selected.
+    """
+    shown = runs[:_DELETE_LIST_LIMIT]
+    lines = [f"  • {s.run_name}" for s in shown]
+    remaining = len(runs) - len(shown)
+    if remaining:
+        lines.append(f"  … and {remaining} more")
+    return "\n".join(lines)
 
 
 class CalibrationLauncherPage(BaseWizardPage):
@@ -240,11 +281,12 @@ class CalibrationLauncherPage(BaseWizardPage):
         self._btn_active.clicked.connect(self._on_active_clicked)
         actions_row.addWidget(self._btn_active)
 
-        self._btn_delete = QPushButton("Delete Run")
+        self._btn_delete = QPushButton(_DELETE_LABEL)
         self._btn_delete.setToolTip(
-            "Permanently delete the selected run's folder (TTLs, "
-            "checkpoints, logs). A single-seed run referenced by an "
-            "ensemble is blocked until the ensemble is removed first."
+            "Permanently delete every selected run's folder (TTLs, "
+            "checkpoints, logs). Ctrl / Shift-click to delete several at "
+            "once. A single-seed run referenced by an ensemble is blocked "
+            "unless that ensemble is deleted in the same selection."
         )
         self._btn_delete.clicked.connect(self._on_delete_clicked)
         actions_row.addWidget(self._btn_delete)
@@ -328,6 +370,7 @@ class CalibrationLauncherPage(BaseWizardPage):
 
     def _update_action_buttons(self) -> None:
         has_selection = self._selected_summary is not None
+        picked = self._selected_runs()
         if self._btn_new is not None:
             self._btn_new.setEnabled(True)
         if self._btn_load is not None:
@@ -337,12 +380,18 @@ class CalibrationLauncherPage(BaseWizardPage):
         if self._btn_continue is not None:
             self._btn_continue.setEnabled(has_selection)
         if self._btn_delete is not None:
-            self._btn_delete.setEnabled(has_selection)
+            # Delete is the second multi-selection action: it acts on
+            # the whole selection, not on the cursor row, so the label
+            # carries the count to keep the two visibly distinct from
+            # the single-run actions beside it.
+            n_doomed = len(picked)
+            self._btn_delete.setEnabled(n_doomed > 0)
+            self._btn_delete.setText(
+                _DELETE_LABEL if n_doomed <= 1 else f"Delete {n_doomed} Runs"
+            )
         if self._btn_merge is not None:
-            # Merge is the only multi-selection action; it needs at
-            # least MIN_MEMBERS single-seed runs, and an ensemble can
-            # never be a member of another ensemble.
-            picked = self._selected_runs()
+            # Merge needs at least MIN_MEMBERS single-seed runs, and an
+            # ensemble can never be a member of another ensemble.
             mergeable_count = sum(1 for s in picked if not s.is_ensemble)
             self._btn_merge.setEnabled(mergeable_count >= _MIN_MERGE_MEMBERS)
         if self._btn_active is not None:
@@ -583,6 +632,10 @@ class CalibrationLauncherPage(BaseWizardPage):
         only ever holds the row the cursor last landed on.  Falls back
         to that when the panel isn't built yet (tests drive the page
         without showing it).
+
+        Read by both multi-row actions — :meth:`_on_merge_clicked` and
+        :meth:`_on_delete_clicked` — and by
+        :meth:`_update_action_buttons` for their enable rules.
         """
         if self._browse_panel is not None:
             picked = self._browse_panel.selected_summaries()
@@ -793,64 +846,217 @@ class CalibrationLauncherPage(BaseWizardPage):
         return True
 
     def _on_delete_clicked(self) -> None:
-        """Permanently delete the selected calibration run's folder.
+        """Permanently delete every selected calibration run's folder.
 
-        A single-seed run that an ensemble aggregates (``prov:hadMember``)
-        is blocked — with the ensemble named — until the ensemble is
-        removed first.  Ensemble runs are always deletable: their
+        Acts on the *whole* selection — the second multi-row action
+        after Merge — so a material's worth of abandoned runs clears in
+        one pass instead of one dialog per row.
+
+        A single-seed run that an ensemble aggregates
+        (``prov:hadMember``) is still blocked, with the ensemble named;
+        see :meth:`_prov_blocked_runs` for the one case a multi-row
+        selection releases.  Ensemble runs are always deletable: their
         constituent single-seed runs live in the sibling
         ``single_seed/`` tree and survive the aggregate's removal.
+
+        Deletion is not atomic — each folder goes on its own — so a
+        failure part-way leaves the rest deleted.  Ensembles are removed
+        first for that reason: the ordering means an interrupted run can
+        leave an aggregate without members (recoverable, and the browse
+        query already tolerates it) but never a member card that a
+        surviving ensemble still points at.
         """
-        summary = self._selected_summary
-        if summary is None:
+        from dynamat.gui.parsers import rdf_core
+
+        runs = self._selected_runs()
+        if not runs:
             return
 
-        from dynamat.gui.parsers import rdf_core
-        from dynamat.ontology.query import ensembles_referencing
-
-        run_dir = Path(summary.run_dir)
-
-        if not summary.is_ensemble:
-            blockers = ensembles_referencing(self.ontology_manager, summary.card_uri)
-            if blockers:
-                ns = self.ontology_manager.namespace_manager
-                names = "\n".join(
-                    f"  • {ns.extract_local_name(b.referrer_uri)}" for b in blockers
+        blocked = self._prov_blocked_runs(runs)
+        if blocked:
+            self.show_error(
+                "Delete Blocked — Ensembles Depend On These Runs",
+                "These single-seed runs cannot be deleted because an "
+                "ensemble aggregates them:\n\n"
+                + "\n".join(
+                    f"  • {name} — held by {', '.join(holders)}"
+                    for name, holders in blocked
                 )
-                self.show_error(
-                    "Delete Blocked — Ensemble Depends On This",
-                    "This single-seed run cannot be deleted because an "
-                    f"ensemble aggregates it:\n\n{names}\n\n"
-                    "Delete the ensemble run(s) first, then retry.",
+                + "\n\nDelete the ensemble runs first, or add them to "
+                  "this selection so they go in the same pass.",
+            )
+            return
+
+        if not self._confirm_delete(runs):
+            return
+
+        ordered = sorted(runs, key=lambda s: not s.is_ensemble)
+        deleted: list[str] = []
+        failures: list[tuple[str, str]] = []
+        for summary in ordered:
+            run_dir = Path(summary.run_dir)
+            try:
+                rdf_core.safe_delete_path(run_dir)
+            except Exception as e:  # noqa: BLE001 - reported per run below
+                logger.error(
+                    "Failed to delete run %s: %s", run_dir, e, exc_info=True,
                 )
-                return
+                failures.append((summary.run_name, str(e)))
+                continue
+            deleted.append(summary.run_name)
+            logger.info("CalibrationLauncherPage: deleted run %s", run_dir)
+
+        if deleted:
+            self.ontology_manager.bump_disk_reload_count()
+            # Re-query the panel for the current material so the rows drop.
+            self.refresh_runs()
+
+        if failures:
+            self.show_error(
+                "Delete Incomplete",
+                f"Deleted {len(deleted)} run(s); {len(failures)} could not "
+                "be removed.",
+                details="\n".join(f"{name}: {err}" for name, err in failures),
+            )
+            return
+
+        self.set_status(
+            f"Deleted run {deleted[0]}" if len(deleted) == 1
+            else f"Deleted {len(deleted)} runs"
+        )
+
+    def _prov_blocked_runs(
+        self, runs: list[CalibrationRunSummary],
+    ) -> list[tuple[str, list[str]]]:
+        """Selected single-seed runs an ensemble would still be left pointing at.
+
+        The single-run rule is unchanged: a run whose parameter card an
+        ensemble lists via ``prov:hadMember`` cannot go.  What the
+        multi-row selection adds is the exemption that makes the rule
+        usable at all — when the referring ensemble is *itself* in the
+        same delete set, both disappear together and no dangling
+        reference survives, so the member is released.  Without it,
+        "select everything, delete" could never succeed on a material
+        that has ever been merged.
+
+        One batched scan covers the whole selection; see
+        :func:`...ontology.query.ensembles_referencing_any`.
+
+        Parameters
+        ----------
+        runs : list of CalibrationRunSummary
+            The full selection, ensembles included — the ensemble rows
+            are what grant the exemption.
+
+        Returns
+        -------
+        list[tuple[str, list[str]]]
+            ``(run_name, [ensemble local names])`` per still-blocked
+            run, in selection order.  Empty when the delete may proceed.
+        """
+        from dynamat.ontology.query import ensembles_referencing_any
+
+        members = [s for s in runs if not s.is_ensemble and s.card_uri]
+        if not members:
+            return []
+
+        referrers = ensembles_referencing_any(
+            self.ontology_manager, [s.card_uri for s in members],
+        )
+        if not referrers:
+            return []
+
+        ns = self.ontology_manager.namespace_manager
+        doomed_ensembles = {
+            str(ns.resolve_prefixed_uri(s.card_uri))
+            for s in runs if s.is_ensemble and s.card_uri
+        }
+        holders_by_card: dict[str, set[str]] = {}
+        for ref in referrers:
+            if ref.referrer_uri in doomed_ensembles:
+                continue
+            holders_by_card.setdefault(ref.target_uri, set()).add(
+                ns.extract_local_name(ref.referrer_uri)
+            )
+
+        blocked: list[tuple[str, list[str]]] = []
+        for summary in members:
+            holders = holders_by_card.get(
+                str(ns.resolve_prefixed_uri(summary.card_uri))
+            )
+            if holders:
+                blocked.append((summary.run_name, sorted(holders)))
+        return blocked
+
+    def _confirm_delete(self, runs: list[CalibrationRunSummary]) -> bool:
+        """Confirm-gate the delete; a multi-row selection is asked twice.
+
+        One run keeps the original single dialog, naming the folder that
+        is about to go.  Several runs get that dialog with the run list
+        in place of the folder path, and then a second warning-icon
+        dialog that restates the count and calls out the two things a
+        user is most likely to have swept up by accident: ensembles and
+        the material's active card.  Both default to *No*.
+
+        Parameters
+        ----------
+        runs : list of CalibrationRunSummary
+            The selection about to be deleted; never empty.
+
+        Returns
+        -------
+        bool
+            ``True`` only when every dialog was accepted.
+        """
+        n_doomed = len(runs)
+        if n_doomed == 1:
+            summary = runs[0]
+            reply = QMessageBox.question(
+                self, "Confirm Delete Run",
+                f"Permanently delete calibration run {summary.run_name}?\n\n"
+                f"Folder: {Path(summary.run_dir)}\n\n"
+                "Every TTL, checkpoint, and log in this run is removed. "
+                "This cannot be undone.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            return reply == QMessageBox.StandardButton.Yes
 
         reply = QMessageBox.question(
-            self, "Confirm Delete Run",
-            f"Permanently delete calibration run {summary.run_name}?\n\n"
-            f"Folder: {run_dir}\n\n"
-            "Every TTL, checkpoint, and log in this run is removed. "
+            self, "Confirm Delete Runs",
+            f"Permanently delete {n_doomed} calibration runs?\n\n"
+            f"{_format_run_list(runs)}\n\n"
+            "Every TTL, checkpoint, and log in each run is removed. "
             "This cannot be undone.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         if reply != QMessageBox.StandardButton.Yes:
-            return
+            return False
 
-        try:
-            rdf_core.safe_delete_path(run_dir)
-        except Exception as e:
-            logger.error("Failed to delete run %s: %s", run_dir, e, exc_info=True)
-            self.show_error(
-                "Delete failed", f"Could not delete run: {e}", details=str(run_dir),
+        n_ensembles = sum(1 for s in runs if s.is_ensemble)
+        n_active = sum(1 for s in runs if s.is_active)
+        notes = []
+        if n_ensembles:
+            notes.append(f"  • {n_ensembles} ensemble run(s)")
+        if n_active:
+            notes.append(
+                f"  • {n_active} run(s) currently active for this material — "
+                "the FEA Batch Runner will have no card to pull"
             )
-            return
-
-        self.ontology_manager.bump_disk_reload_count()
-        # Re-query the panel for the current material so the row drops.
-        self.refresh_runs()
-        self.set_status(f"Deleted run {summary.run_name}")
-        logger.info("CalibrationLauncherPage: deleted run %s", run_dir)
+        warning = f"Last chance: {n_doomed} calibration runs are about to go.\n\n"
+        if notes:
+            warning += "The selection includes:\n" + "\n".join(notes) + "\n\n"
+        warning += (
+            "The folders are removed from disk — there is no undo and no "
+            "recycle bin. Delete them?"
+        )
+        confirm = QMessageBox.warning(
+            self, "Delete Multiple Runs — Final Confirmation", warning,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return confirm == QMessageBox.StandardButton.Yes
 
     @staticmethod
     def _resolve_parent_checkpoint(
