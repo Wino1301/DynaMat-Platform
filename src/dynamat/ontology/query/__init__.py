@@ -65,6 +65,7 @@ from .reference_check import (
     Referrer,
     calibrations_using_tests,
     ensembles_referencing,
+    ensembles_referencing_any,
     models_using_design,
 )
 from .shpb_domain_queries import SHPBDomainQueries
@@ -109,5 +110,6 @@ __all__ = [
     "Referrer",
     "calibrations_using_tests",
     "ensembles_referencing",
+    "ensembles_referencing_any",
     "models_using_design",
 ]

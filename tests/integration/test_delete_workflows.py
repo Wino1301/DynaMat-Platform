@@ -60,6 +60,7 @@ from dynamat.gui.parsers import rdf_core
 from dynamat.ontology.query import (
     calibrations_using_tests,
     ensembles_referencing,
+    ensembles_referencing_any,
     models_using_design,
 )
 
@@ -328,6 +329,46 @@ def test_step_6_ensemble_member_blocks(roots, ontology_manager):
 
     # A non-member card is free to delete.
     assert ensembles_referencing(ontology_manager, f"{DYN}PINN_DEL_999_CalibCard") == []
+
+
+def test_step_6_ensemble_member_blocks_batched(roots, ontology_manager):
+    """One scan covers a whole multi-run delete selection.
+
+    The calibration Model Browser deletes every selected run at once, so
+    it checks the selection with ``ensembles_referencing_any`` rather
+    than re-walking the calibration tree per run.  Each ``Referrer``
+    must still carry ``target_uri`` so a blocker can be attributed back
+    to the single run it belongs to.
+    """
+    ens_dir = roots["CALIBRATION_DIR"] / "DEL" / "ensemble" / "PINN_DEL_Ensemble_002"
+    ens_dir.mkdir(parents=True)
+    (ens_dir / "PINN_DEL_Ensemble_002_parameter_card.ttl").write_text(
+        "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+        "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        "\n"
+        "dyn:PINN_DEL_Ensemble_002_CalibCard a owl:NamedIndividual,\n"
+        "        dyn:EnsembleParameterCard ;\n"
+        "    prov:hadMember dyn:PINN_DEL_004_CalibCard,\n"
+        "        dyn:PINN_DEL_005_CalibCard .\n",
+        encoding="utf-8",
+    )
+
+    blockers = ensembles_referencing_any(ontology_manager, [
+        f"{DYN}PINN_DEL_004_CalibCard",
+        f"{DYN}PINN_DEL_005_CalibCard",
+        f"{DYN}PINN_DEL_999_CalibCard",     # not a member
+    ])
+    assert {b.target_uri for b in blockers} == {
+        f"{DYN}PINN_DEL_004_CalibCard", f"{DYN}PINN_DEL_005_CalibCard",
+    }
+    assert {b.referrer_uri for b in blockers} == {
+        f"{DYN}PINN_DEL_Ensemble_002_CalibCard",
+    }
+
+    # Nothing to check short-circuits before the disk walk.
+    assert ensembles_referencing_any(ontology_manager, []) == []
+    assert ensembles_referencing_any(ontology_manager, ["", ""]) == []
 
 
 # ============================================================================

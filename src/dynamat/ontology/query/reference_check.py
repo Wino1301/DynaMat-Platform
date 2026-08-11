@@ -35,11 +35,13 @@ Related Modules
 - :mod:`dynamat.gui.widgets.analysis.shpb.pages.specimen_selection_page`
   — blocks a single-test delete.
 - :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.pages.calibration_launcher_page`
-  — blocks a single-seed run delete referenced by an ensemble.
+  — blocks a single-seed run delete referenced by an ensemble, one run
+  or a whole multi-row selection at a time.
 """
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -168,13 +170,48 @@ def ensembles_referencing(
     list of Referrer
         One entry per ensemble that aggregates the card.  Empty when no
         ensemble depends on it.
+
+    See Also
+    --------
+    ensembles_referencing_any : Same check over a set of cards in one scan.
     """
     if not card_uri:
         return []
+    return ensembles_referencing_any(ontology_manager, [card_uri])
+
+
+def ensembles_referencing_any(
+    ontology_manager: "OntologyManager", card_uris: Iterable[str]
+) -> list[Referrer]:
+    """
+    Return every ensemble card listing *any* of *card_uris* via ``prov:hadMember``.
+
+    Batched counterpart to :func:`ensembles_referencing`, for the
+    multi-run delete on the calibration Model Browser.  The scan cost is
+    dominated by parsing every calibration TTL on disk, so checking a
+    selection one run at a time would re-parse the whole tree once per
+    run; this walks it once for the entire selection.  ``target_uri`` on
+    each returned :class:`Referrer` says which card that referrer holds,
+    so the caller can still attribute a blocker to a specific run.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Active manager; supplies namespace resolution.
+    card_uris : Iterable of str
+        Prefixed or full single-seed parameter-card URIs about to be
+        deleted.  Empty strings are skipped.
+
+    Returns
+    -------
+    list of Referrer
+        One entry per (ensemble, blocking card) pair.  Empty when no
+        ensemble depends on any of them.
+    """
     ns = ontology_manager.namespace_manager
-    target = {ns.resolve_prefixed_uri(card_uri)}
+    targets = {ns.resolve_prefixed_uri(u) for u in card_uris if u}
     return _scan(
-        _ttls_under(config.calibration_roots()), _PROV_HAD_MEMBER, target,
+        _ttls_under(config.calibration_roots()), _PROV_HAD_MEMBER, targets,
         "prov:hadMember",
     )
 
