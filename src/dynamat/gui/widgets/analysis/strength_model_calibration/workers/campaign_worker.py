@@ -47,6 +47,16 @@ nothing is mid-flight:
 Until 2026-08-11 none of the three happened, which is why campaign
 temp trees accumulated across every session since the feature landed.
 
+Each member closes with a resource line (:meth:`_log_resources`)
+reporting the floor it carried out — host RSS, CUDA allocated /
+reserved, and staging trees kept — as a delta against the first
+member's.  It exists because the stage timings alone could not settle
+whether a campaign degrades: they were flat across an 80-member night
+while the workstation was reported as slowing, so the footprint had to
+become measurable too.  On this line a leak is a monotone rise in
+``RSS`` or ``reserved``; a healthy campaign holds both flat and moves
+only in ``peak``.
+
 Ontology Terms
 --------------
 None directly — the member exports carry everything through
@@ -108,6 +118,56 @@ _MEMBER_PREFIX = "jcpinn_campaign_"
 #: session can never delete a tree a *concurrent* session is still
 #: writing into.
 _STALE_TREE_AGE_S = 7 * 24 * 3600
+
+
+def _resource_snapshot(device: str) -> dict[str, float | None]:
+    """Host + device memory as of now, in MB.
+
+    The instrument behind the per-member resource line.  Every value is
+    independently optional: ``psutil`` is not a declared dependency of
+    this project (it happens to be installed in the calibration env),
+    and the CUDA counters are meaningless on a CPU run — a missing
+    reading is reported as ``None`` and logged as ``n/a`` rather than
+    costing the campaign a measurement it *can* take.
+
+    Parameters
+    ----------
+    device : str
+        Torch device identifier; CUDA counters are read only when this
+        names a CUDA device.
+
+    Returns
+    -------
+    dict
+        ``rss`` (resident set size), ``cuda_alloc`` (live tensors),
+        ``cuda_peak`` (high-water mark since the last reset — see
+        :meth:`CampaignWorker._arm_resource_watch`), and
+        ``cuda_reserved`` (what the caching allocator holds against
+        the process, i.e. what a *concurrent* session cannot have).
+        Values in MB, or ``None`` where unreadable.
+    """
+    snap: dict[str, float | None] = {
+        "rss": None, "cuda_alloc": None,
+        "cuda_peak": None, "cuda_reserved": None,
+    }
+    try:
+        import psutil
+
+        snap["rss"] = psutil.Process().memory_info().rss / 1e6
+    except Exception:
+        logger.debug("RSS unreadable.", exc_info=True)
+
+    if not device.startswith("cuda"):
+        return snap
+    try:
+        import torch
+
+        snap["cuda_alloc"] = torch.cuda.memory_allocated() / 1e6
+        snap["cuda_peak"] = torch.cuda.max_memory_allocated() / 1e6
+        snap["cuda_reserved"] = torch.cuda.memory_reserved() / 1e6
+    except Exception:
+        logger.debug("CUDA counters unreadable.", exc_info=True)
+    return snap
 
 
 def _sweep_stale_member_trees(max_age_s: float = _STALE_TREE_AGE_S) -> None:
@@ -232,6 +292,18 @@ class CampaignWorker(QThread):
         #: progress poll reads this, same as on :class:`TrainingWorker`.
         self.active_csv_path: Path | None = None
 
+        #: First member's post-cleanup footprint, the baseline every
+        #: later member's resource line is reported against.  A leak
+        #: reads as a monotone drift away from it; steady-state noise
+        #: reads as a wobble around it.
+        self._baseline: dict[str, float | None] | None = None
+
+        #: Staging trees this campaign deliberately kept (failed
+        #: members).  Reported per member so a growing temp area is
+        #: attributable to failures rather than to the leak that used
+        #: to strand every tree.
+        self._trees_kept = 0
+
     def run(self) -> None:  # noqa: D102 - QThread contract
         try:
             payload = self._run_campaign()
@@ -285,6 +357,7 @@ class CampaignWorker(QThread):
             member_dir = Path(tempfile.mkdtemp(prefix=_MEMBER_PREFIX))
             result = summary = member_state = None
             exported = False
+            self._arm_resource_watch(device)
 
             # Everything below runs under the ``finally``: a member owns
             # a staging tree and a device allocation, and both must be
@@ -359,6 +432,7 @@ class CampaignWorker(QThread):
                 # ``last_result``.
                 result = summary = member_state = None
                 self._release_device_memory(device)
+                self._log_resources(index, len(seeds), seed, device)
 
         return {
             "report": report,
@@ -368,6 +442,69 @@ class CampaignWorker(QThread):
             ),
             "stopped_early": stopped,
         }
+
+    @staticmethod
+    def _arm_resource_watch(device: str) -> None:
+        """Zero the CUDA high-water mark for the member about to start.
+
+        ``max_memory_allocated`` is cumulative until reset, so without
+        this every member would report the same campaign-wide peak and
+        the per-member number would be worthless.  Reset at the member
+        boundary, it answers "how much did *this* member need", which
+        is what tells a genuine growth trend from one unlucky seed.
+        """
+        if not device.startswith("cuda"):
+            return
+        try:
+            import torch
+
+            torch.cuda.reset_peak_memory_stats()
+        except Exception:
+            logger.debug("Could not reset CUDA peak stats.", exc_info=True)
+
+    def _log_resources(
+        self, index: int, total: int, seed: int, device: str,
+    ) -> None:
+        """Emit this member's resource line, against the first member's.
+
+        Read *after* the member's cleanup, so the host/reserved figures
+        are the floor carried into the next member rather than a
+        mid-flight peak: on this line a leak is a monotone rise in
+        ``RSS`` or ``reserved`` across members, while a healthy
+        campaign holds both flat and varies only in ``peak``.
+
+        The deltas are against the first member's floor
+        (:attr:`_baseline`), not the previous member's, because a leak
+        of a few MB per member is invisible member-to-member and
+        obvious over eighty.
+
+        Never raises: instrumentation must not be able to end a
+        campaign.
+        """
+        try:
+            snap = _resource_snapshot(device)
+            if self._baseline is None:
+                self._baseline = snap
+
+            def fmt(key: str, *, delta: bool = True) -> str:
+                value = snap.get(key)
+                if value is None:
+                    return "n/a"
+                base = (self._baseline or {}).get(key)
+                if not delta or base is None or index == 1:
+                    return f"{value:.0f} MB"
+                return f"{value:.0f} MB ({value - base:+.0f})"
+
+            logger.info(
+                "campaign member %d/%d seed=%d resources: RSS %s | "
+                "CUDA alloc %s, peak %s, reserved %s | trees kept %d",
+                index, total, seed,
+                fmt("rss"), fmt("cuda_alloc"),
+                fmt("cuda_peak", delta=False), fmt("cuda_reserved"),
+                self._trees_kept,
+            )
+        except Exception:
+            logger.debug("Resource line failed.", exc_info=True)
 
     def _retire_member(
         self, member_dir: Path, seed: int, *, exported: bool,
@@ -405,6 +542,7 @@ class CampaignWorker(QThread):
             Whether the member reached a finalized slot.
         """
         if not exported:
+            self._trees_kept += 1
             logger.info(
                 "Campaign member seed=%d: staging tree kept for diagnosis "
                 "at %s", seed, member_dir,

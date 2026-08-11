@@ -278,6 +278,74 @@ class TestStagingTreeLifecycle:
         assert stubs.swept == 1
 
 
+class TestResourceLine:
+    """The per-member instrument: one line, never able to end a campaign."""
+
+    def test_one_line_per_member(self, worker, stubs, caplog):
+        with caplog.at_level("INFO", logger=cw_mod.logger.name):
+            worker._run_campaign()
+        lines = [r for r in caplog.records if "resources:" in r.getMessage()]
+        assert len(lines) == 3
+        assert "seed=42" in lines[0].getMessage()
+        assert "seed=44" in lines[-1].getMessage()
+
+    def test_failed_members_are_measured_too(self, worker, stubs, caplog):
+        """A leak that only shows on the failure path must still show."""
+        stubs.fail_train = {43}
+        with caplog.at_level("INFO", logger=cw_mod.logger.name):
+            worker._run_campaign()
+        lines = [r for r in caplog.records if "resources:" in r.getMessage()]
+        assert len(lines) == 3
+
+    def test_retained_trees_are_counted(self, worker, stubs, caplog):
+        stubs.block_export = {42, 43}
+        with caplog.at_level("INFO", logger=cw_mod.logger.name):
+            worker._run_campaign()
+        lines = [r.getMessage() for r in caplog.records
+                 if "resources:" in r.getMessage()]
+        assert "trees kept 1" in lines[0]
+        assert "trees kept 2" in lines[1]
+        assert "trees kept 2" in lines[2]
+
+    def test_deltas_are_against_the_first_member(self, worker, stubs, caplog):
+        """Member 1 sets the baseline, so it carries no delta of its own."""
+        with caplog.at_level("INFO", logger=cw_mod.logger.name):
+            worker._run_campaign()
+        lines = [r.getMessage() for r in caplog.records
+                 if "resources:" in r.getMessage()]
+        assert "(+" not in lines[0] and "(-" not in lines[0]
+
+    def test_unreadable_counters_degrade_to_na(
+        self, worker, stubs, caplog, monkeypatch,
+    ):
+        monkeypatch.setattr(
+            cw_mod, "_resource_snapshot",
+            lambda device: {"rss": None, "cuda_alloc": None,
+                            "cuda_peak": None, "cuda_reserved": None},
+        )
+        with caplog.at_level("INFO", logger=cw_mod.logger.name):
+            payload = worker._run_campaign()
+        lines = [r.getMessage() for r in caplog.records
+                 if "resources:" in r.getMessage()]
+        assert "RSS n/a" in lines[0]
+        assert [r["status"] for r in payload["report"]] == ["exported"] * 3
+
+    def test_a_broken_instrument_never_ends_the_campaign(
+        self, worker, stubs, monkeypatch,
+    ):
+        def _boom(device):
+            raise RuntimeError("psutil exploded")
+
+        monkeypatch.setattr(cw_mod, "_resource_snapshot", _boom)
+        payload = worker._run_campaign()
+        assert [r["status"] for r in payload["report"]] == ["exported"] * 3
+
+    def test_cpu_runs_report_host_memory_only(self):
+        snap = cw_mod._resource_snapshot("cpu")
+        assert snap["cuda_alloc"] is None
+        assert snap["cuda_peak"] is None
+
+
 class TestJanitor:
     """The age-gated backstop for trees kept for diagnosis."""
 
