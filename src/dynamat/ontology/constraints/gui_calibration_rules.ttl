@@ -32,7 +32,7 @@ gui:calibration_c001 a gui:Constraint ;
     gui:triggers dyn:hasEnsembleEnabled ;
     gui:triggerLogic gui:ALL ;
     gui:whenValue ("true") ;
-    gui:showFields (dyn:hasEnsembleMemberCount) ;
+    gui:showFields (dyn:hasEnsembleMemberCount dyn:hasDiscardFailingMembers) ;
     gui:priority 1 .
 
 gui:calibration_c002 a gui:Constraint ;
@@ -43,5 +43,5 @@ gui:calibration_c002 a gui:Constraint ;
     gui:triggers dyn:hasEnsembleEnabled ;
     gui:triggerLogic gui:ALL ;
     gui:whenValue ("false") ;
-    gui:hideFields (dyn:hasEnsembleMemberCount) ;
+    gui:hideFields (dyn:hasEnsembleMemberCount dyn:hasDiscardFailingMembers) ;
     gui:priority 2 .
