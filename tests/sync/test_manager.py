@@ -232,6 +232,45 @@ class TestStatus:
         (tmp_path / "plain").mkdir()
         assert SyncManager(tmp_path / "plain").configure_fast_status() is False
 
+    def test_configure_lfs_transfers(self, clone_factory):
+        from dynamat.sync.manager import _LFS_CONCURRENT_TRANSFERS
+
+        clone = clone_factory("alice", "Alice", "alice@example.com")
+        mgr = SyncManager(clone)
+        assert mgr.configure_lfs_transfers() is True
+        assert _git(
+            clone, "config", "--get", "lfs.concurrenttransfers",
+        ).strip() == str(_LFS_CONCURRENT_TRANSFERS)
+        # idempotent
+        assert mgr.configure_lfs_transfers() is True
+
+    def test_configure_lfs_transfers_never_lowers(self, clone_factory):
+        """A repo tuned higher by hand keeps its value."""
+        from dynamat.sync.manager import _LFS_CONCURRENT_TRANSFERS
+
+        higher = str(_LFS_CONCURRENT_TRANSFERS + 32)
+        clone = clone_factory("alice", "Alice", "alice@example.com")
+        _git(clone, "config", "lfs.concurrenttransfers", higher)
+        assert SyncManager(clone).configure_lfs_transfers() is True
+        assert _git(
+            clone, "config", "--get", "lfs.concurrenttransfers",
+        ).strip() == higher
+
+    def test_configure_lfs_transfers_raises_stock_default(self, clone_factory):
+        """The stock 8 is raised — that is the whole point of the call."""
+        from dynamat.sync.manager import _LFS_CONCURRENT_TRANSFERS
+
+        clone = clone_factory("alice", "Alice", "alice@example.com")
+        _git(clone, "config", "lfs.concurrenttransfers", "8")
+        assert SyncManager(clone).configure_lfs_transfers() is True
+        assert _git(
+            clone, "config", "--get", "lfs.concurrenttransfers",
+        ).strip() == str(_LFS_CONCURRENT_TRANSFERS)
+
+    def test_configure_lfs_transfers_not_a_repo(self, tmp_path):
+        (tmp_path / "plain").mkdir()
+        assert SyncManager(tmp_path / "plain").configure_lfs_transfers() is False
+
     def test_missing_git_degrades(self, tmp_path: Path):
         mgr = SyncManager(tmp_path)
         mgr._git = None  # simulate git absent

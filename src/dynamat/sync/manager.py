@@ -41,7 +41,9 @@ query.
 from __future__ import annotations
 
 import logging
+import os
 import shutil
+import signal
 import subprocess
 from collections import Counter
 from dataclasses import dataclass
@@ -58,6 +60,17 @@ logger = logging.getLogger(__name__)
 _LOCAL_TIMEOUT = 30
 _NETWORK_TIMEOUT = 600
 
+#: Grace given to a timed-out git tree to die between SIGTERM and
+#: SIGKILL, and to be reaped afterwards.
+_TERM_GRACE = 5
+
+#: Concurrent git-lfs transfers to configure on the repo.  git-lfs
+#: defaults to 8, which suits a few large blobs; this tree is the
+#: opposite shape — a calibration run is a couple of dozen objects
+#: averaging ~140 KB, so a sync is bound by per-object HTTP round trips
+#: rather than bandwidth, and concurrency is the only real lever.
+_LFS_CONCURRENT_TRANSFERS = 32
+
 # Return code used when the git binary cannot be launched at all
 # (missing executable, OS error) — distinct from any code git itself
 # emits, so callers can tell "git absent" from "git ran and failed".
@@ -67,6 +80,55 @@ _NO_GIT_RC = 127
 # added file matching this suffix marks a newly synced specimen.
 _SPECIMEN_SUFFIX = "_specimen.ttl"
 _SPECIMENS_DIRNAME = "specimens"
+
+
+def _signal_group(proc: "subprocess.Popen", sig: int) -> bool:
+    """
+    Send ``sig`` to ``proc``'s whole process group.
+
+    Falls back to signalling the direct child where process groups are
+    unavailable (Windows).  Returns ``False`` when there is nothing left
+    alive to signal, so callers can stop escalating.
+    """
+    try:
+        os.killpg(os.getpgid(proc.pid), sig)
+        return True
+    except ProcessLookupError:
+        return False
+    except (AttributeError, OSError):
+        try:
+            proc.send_signal(sig)
+            return True
+        except (ProcessLookupError, ValueError, OSError):
+            return False
+
+
+def _terminate_group(proc: "subprocess.Popen") -> None:
+    """
+    Tear down a timed-out git and everything it spawned.
+
+    SIGTERM first, so git-lfs can drop the partial blob it was streaming
+    rather than leaving it in ``.git/lfs/tmp``; SIGKILL for whatever
+    ignores it.  Always reaps, so a killed git never lingers as a
+    zombie.  Never raises — this runs on an already-failing path.
+    """
+    # SIGKILL is POSIX-only; on Windows there is nothing harder than
+    # SIGTERM to escalate to, so the second pass is a no-op retry.
+    sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+    for sig in (signal.SIGTERM, sigkill):
+        if not _signal_group(proc, sig):
+            break
+        try:
+            proc.communicate(timeout=_TERM_GRACE)
+            return
+        except subprocess.TimeoutExpired:
+            continue  # escalate
+        except (ValueError, OSError):
+            return
+    try:
+        proc.communicate(timeout=_TERM_GRACE)
+    except (subprocess.TimeoutExpired, ValueError, OSError):
+        pass
 
 
 @dataclass(frozen=True)
@@ -220,21 +282,38 @@ class SyncManager:
         Never raises: a missing binary, OS error, or timeout collapses to
         a :class:`_CmdResult` with returncode :data:`_NO_GIT_RC` and the
         error text in ``stderr``.
+
+        A timeout tears down the whole process group, not just the git
+        process itself — see :func:`_terminate_group` for why that
+        matters for ``push``.
         """
         if self._git is None:
             return _CmdResult(_NO_GIT_RC, "", "git executable not found on PATH")
         cmd = [self._git, "-C", str(self.repo_dir), *args]
         try:
-            proc = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=timeout
+            # Own process group, so a timeout can take down the whole
+            # tree.  ``git push`` spawns ``git-lfs pre-push`` and
+            # ``git-remote-https``; killing only the direct child leaves
+            # those uploading, reparented to init, where they contend
+            # with the next attempt for the same LFS objects and make
+            # every retry slower than the last.
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
             )
-        except subprocess.TimeoutExpired:
-            logger.warning("git timed out after %ss: %s", timeout, " ".join(args[:2]))
-            return _CmdResult(_NO_GIT_RC, "", f"git timed out after {timeout}s")
         except OSError as exc:
             logger.warning("git could not be launched: %s", exc)
             return _CmdResult(_NO_GIT_RC, "", str(exc))
-        return _CmdResult(proc.returncode, proc.stdout, proc.stderr)
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _terminate_group(proc)
+            logger.warning("git timed out after %ss: %s", timeout, " ".join(args[:2]))
+            return _CmdResult(_NO_GIT_RC, "", f"git timed out after {timeout}s")
+        return _CmdResult(proc.returncode, stdout, stderr)
 
     def _head(self) -> str | None:
         """Current HEAD commit SHA, or None if unavailable."""
@@ -356,6 +435,46 @@ class SyncManager:
                 "pinning core.fsmonitor=false", self.repo_dir,
             )
             self._run("config", "core.fsmonitor", "false")
+        return True
+
+    def configure_lfs_transfers(self) -> bool:
+        """
+        Raise git-lfs transfer concurrency on the repo.
+
+        See :data:`_LFS_CONCURRENT_TRANSFERS` for why: this tree's blobs
+        are many and small, so pushes are latency-bound and the stock
+        concurrency of 8 leaves most of the wait in round trips.
+
+        Only ever raises the setting — a repo already configured higher
+        (by a user who knows their link) is left alone.  Idempotent,
+        local-only, safe to call on every launch.
+
+        Returns
+        -------
+        bool
+            ``True`` when the repo is configured (now or already),
+            ``False`` when there is no git or the directory is not a
+            repo.
+
+        Notes
+        -----
+        Repo-local config only; touches no global config and no secrets.
+        """
+        if self._git is None:
+            return False
+        if self._run("rev-parse", "--is-inside-work-tree").stdout.strip() != "true":
+            return False
+        current = self._run(
+            "config", "--get", "lfs.concurrenttransfers",
+        ).stdout.strip()
+        try:
+            if int(current) >= _LFS_CONCURRENT_TRANSFERS:
+                return True
+        except ValueError:
+            pass  # unset or unparseable — write a known-good value
+        self._run(
+            "config", "lfs.concurrenttransfers", str(_LFS_CONCURRENT_TRANSFERS),
+        )
         return True
 
     # -- pull ----------------------------------------------------------

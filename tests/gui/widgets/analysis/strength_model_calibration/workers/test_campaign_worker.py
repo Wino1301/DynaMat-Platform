@@ -20,6 +20,7 @@ where torch is absent, mirroring test_training_worker.
 from __future__ import annotations
 
 import dataclasses
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,6 +36,9 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_s
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.workers import (  # noqa: E402
     training_worker as tw_mod,
+)
+from dynamat.gui.widgets.analysis.strength_model_calibration.workers import (  # noqa: E402
+    campaign_worker as cw_mod,
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.workers.campaign_worker import (  # noqa: E402
     CampaignWorker,
@@ -74,13 +78,22 @@ def worker(qtbot, state):
 
 @pytest.fixture
 def stubs(monkeypatch, tmp_path):
-    """Stub the pipeline + export gate; record every member config."""
-    rec = SimpleNamespace(configs=[], exports=[], fail_train=set(),
-                          block_export=set(), stop_on=None)
+    """Stub the pipeline + export gate; record every member config.
+
+    The janitor is stubbed out too: it globs the *real* system temp
+    directory, and a unit test must not reach outside ``tmp_path``.
+    :class:`TestJanitor` exercises it directly against a fake temp root.
+    """
+    rec = SimpleNamespace(configs=[], exports=[], dirs=[], fail_train=set(),
+                          block_export=set(), stop_on=None, swept=0)
 
     def _run_single(dataset, cfg, output_dir, device, stop_event,
                     on_csv_path=None):
         rec.configs.append(cfg)
+        rec.dirs.append(Path(output_dir))
+        # A real run leaves artefacts behind; an empty directory would
+        # let a broken rmtree pass unnoticed.
+        (Path(output_dir) / "checkpoint_final.pt").write_bytes(b"x" * 32)
         if on_csv_path is not None:
             on_csv_path(Path(output_dir) / "logs" / "epoch_metrics.csv")
         if cfg.seed in rec.fail_train:
@@ -97,8 +110,21 @@ def stubs(monkeypatch, tmp_path):
         rec.exports.append((seed, member_state))
         return dest
 
+    def _sweep(*_a, **_k):
+        rec.swept += 1
+
+    # Members stage under ``tmp_path`` rather than the real temp area:
+    # the worker's ``mkdtemp`` is what these tests are about, and a
+    # suite that exercises it must not leave its own trees on the
+    # workstation it is checking for leftover trees.
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    monkeypatch.setattr(
+        cw_mod.tempfile, "gettempdir", lambda: str(staging),
+    )
     monkeypatch.setattr(tw_mod, "run_single_calibration", _run_single)
     monkeypatch.setattr(campaign_mod, "export_campaign_member", _export)
+    monkeypatch.setattr(cw_mod, "_sweep_stale_member_trees", _sweep)
     return rec
 
 
@@ -203,3 +229,114 @@ class TestStop:
         payload = worker._run_campaign()
         assert len(payload["report"]) == 1
         assert payload["stopped_early"] is True
+
+
+class TestStagingTreeLifecycle:
+    """Every member hands its staging tree back, or says why it kept it.
+
+    Before 2026-08-11 none of them did: each member's ``mkdtemp`` tree
+    outlived the campaign, so an overnight run stranded one tree per
+    seed and the temp area only ever grew.
+    """
+
+    def test_exported_members_release_their_tree(self, worker, stubs):
+        worker._run_campaign()
+        assert len(stubs.dirs) == 3
+        assert [d.exists() for d in stubs.dirs] == [False, False, False]
+
+    def test_the_last_member_releases_too(self, worker, stubs):
+        """Finalize already copied it out; the page folds by destination."""
+        payload = worker._run_campaign()
+        assert payload["last_destination"].endswith("JCPINN_SS316_044")
+        assert not stubs.dirs[-1].exists()
+
+    def test_train_failure_keeps_its_tree_for_diagnosis(self, worker, stubs):
+        stubs.fail_train = {43}
+        worker._run_campaign()
+        kept = stubs.dirs[1]
+        assert kept.exists(), "a diverged member's evidence must survive"
+        assert not stubs.dirs[0].exists()
+        assert not stubs.dirs[2].exists()
+
+    def test_blocked_export_keeps_its_tree_for_diagnosis(self, worker, stubs):
+        stubs.block_export = {43}
+        worker._run_campaign()
+        assert stubs.dirs[1].exists()
+        assert not stubs.dirs[0].exists()
+        assert not stubs.dirs[2].exists()
+
+    def test_stopped_member_keeps_its_partial_tree(self, worker, stubs):
+        stubs.stop_on = 43
+        worker._run_campaign()
+        assert not stubs.dirs[0].exists()
+        assert stubs.dirs[1].exists()
+
+    def test_campaign_sweeps_once_before_the_first_member(
+        self, worker, stubs,
+    ):
+        worker._run_campaign()
+        assert stubs.swept == 1
+
+
+class TestJanitor:
+    """The age-gated backstop for trees kept for diagnosis."""
+
+    @pytest.fixture
+    def temp_root(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(
+            cw_mod.tempfile, "gettempdir", lambda: str(tmp_path),
+        )
+        return tmp_path
+
+    @staticmethod
+    def _tree(root, name, age_s):
+        import os
+
+        d = root / name
+        d.mkdir()
+        (d / "checkpoint_final.pt").write_bytes(b"x" * 16)
+        stamp = time.time() - age_s
+        os.utime(d, (stamp, stamp))
+        return d
+
+    def test_removes_trees_past_the_age_gate(self, temp_root):
+        old = self._tree(temp_root, "jcpinn_campaign_old", 10 * 24 * 3600)
+        cw_mod._sweep_stale_member_trees()
+        assert not old.exists()
+
+    def test_keeps_trees_inside_the_window(self, temp_root):
+        """A concurrent session's live tree is never a sweep target."""
+        fresh = self._tree(temp_root, "jcpinn_campaign_live", 3600)
+        cw_mod._sweep_stale_member_trees()
+        assert fresh.exists()
+
+    def test_never_touches_single_run_trees(self, temp_root):
+        """``jcpinn_`` trees hold unexported runs — not ours to collect."""
+        single = self._tree(temp_root, "jcpinn_abc123", 30 * 24 * 3600)
+        cw_mod._sweep_stale_member_trees()
+        assert single.exists()
+
+    def test_ignores_unrelated_entries(self, temp_root):
+        other = self._tree(temp_root, "dynamat_ood_surfaces_x", 30 * 24 * 3600)
+        stray = temp_root / "jcpinn_campaign_notadir"
+        stray.write_text("file, not a directory")
+        cw_mod._sweep_stale_member_trees()
+        assert other.exists()
+        assert stray.exists()
+
+    def test_one_undeletable_tree_does_not_stop_the_sweep(
+        self, temp_root, monkeypatch,
+    ):
+        first = self._tree(temp_root, "jcpinn_campaign_aaa", 10 * 24 * 3600)
+        second = self._tree(temp_root, "jcpinn_campaign_bbb", 10 * 24 * 3600)
+        real_rmtree = cw_mod.shutil.rmtree
+
+        def _rmtree(path, *a, **k):
+            if Path(path) == first:
+                raise OSError("permission denied")
+            return real_rmtree(path, *a, **k)
+
+        monkeypatch.setattr(cw_mod.shutil, "rmtree", _rmtree)
+        cw_mod._sweep_stale_member_trees()
+        assert first.exists()
+        assert not second.exists()
