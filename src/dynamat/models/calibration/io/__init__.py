@@ -98,10 +98,12 @@ Public API
 - :class:`TrainingCardWriter`
 - :data:`JC_PARAM_MAP` — shared JC-parameter → ontology mapping
   (consumed by both TTL writers).
-- :class:`RunName`, :func:`parse_run_name`, :func:`run_display_label`,
+- :class:`RunName`, :func:`parse_run_name`, :func:`renumbered_run_name`,
+  :func:`run_display_label`, :func:`card_local_name`,
   :func:`run_name_from_card_uri`, :data:`RUN_NAME_RE` — the run-name
   identity token these writers embed in every card / activity URI,
-  parsed back out for display (see :mod:`.run_names`).
+  parsed back out for display, renumbered in place, and mapped to and
+  from the card URI it names (see :mod:`.run_names`).
 """
 
 from .ensemble_writer import EnsembleTTLWriter
@@ -109,7 +111,9 @@ from .json_writer import TrainingCardWriter
 from .run_names import (
     RUN_NAME_RE,
     RunName,
+    card_local_name,
     parse_run_name,
+    renumbered_run_name,
     run_display_label,
     run_name_from_card_uri,
 )
@@ -122,7 +126,9 @@ __all__ = [
     "JC_PARAM_MAP",
     "RUN_NAME_RE",
     "RunName",
+    "card_local_name",
     "parse_run_name",
+    "renumbered_run_name",
     "run_display_label",
     "run_name_from_card_uri",
 ]
