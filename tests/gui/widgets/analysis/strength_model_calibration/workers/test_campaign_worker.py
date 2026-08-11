@@ -85,7 +85,8 @@ def stubs(monkeypatch, tmp_path):
     :class:`TestJanitor` exercises it directly against a fake temp root.
     """
     rec = SimpleNamespace(configs=[], exports=[], dirs=[], fail_train=set(),
-                          block_export=set(), stop_on=None, swept=0)
+                          block_export=set(), discard_seeds=set(),
+                          discard_flags=[], stop_on=None, swept=0)
 
     def _run_single(dataset, cfg, output_dir, device, stop_event,
                     on_csv_path=None):
@@ -100,11 +101,19 @@ def stubs(monkeypatch, tmp_path):
             raise RuntimeError(f"diverged at seed {cfg.seed}")
         return _result(Path(output_dir), stopped=cfg.seed == rec.stop_on)
 
-    def _export(member_state, om, created_by=None):
+    def _export(member_state, om, created_by=None,
+                discard_failing_gate=False):
         seed = member_state.training_config.seed
+        rec.discard_flags.append(discard_failing_gate)
         if seed in rec.block_export:
             raise campaign_mod.CampaignExportBlocked(
                 [f"SHACL: bad card for {seed}"]
+            )
+        if seed in rec.discard_seeds:
+            # Mirrors the real refusal, prefix included — the worker
+            # keys its status off that prefix.
+            raise campaign_mod.CampaignExportBlocked(
+                [f"surface gate: member failed for {seed}"]
             )
         dest = tmp_path / f"JCPINN_SS316_{seed:03d}"
         rec.exports.append((seed, member_state))
@@ -204,6 +213,58 @@ class TestFailureContainment:
         assert payload["last_destination"] is None
 
 
+class TestDiscardFailingMembers:
+    """Page 3's "Discard Gate Failures" toggle, end to end in the loop."""
+
+    def test_flag_is_forwarded_from_state(self, worker, state, stubs):
+        state.discard_failing_members = True
+        worker._run_campaign()
+        assert stubs.discard_flags == [True, True, True]
+
+    def test_default_forwards_false(self, worker, stubs):
+        worker._run_campaign()
+        assert stubs.discard_flags == [False, False, False]
+
+    def test_discarded_member_gets_its_own_status(self, worker, state, stubs):
+        """A working filter must not report as a broken export.
+
+        At the measured ~10% pass rate this status is what nine rows in
+        ten will carry, so conflating it with ``export_blocked`` would
+        make a healthy campaign read as near-total failure.
+        """
+        state.discard_failing_members = True
+        stubs.discard_seeds = {43}
+        payload = worker._run_campaign()
+        statuses = {r["seed"]: r["status"] for r in payload["report"]}
+        assert statuses == {
+            42: "exported", 43: "gate_discarded", 44: "exported",
+        }
+
+    def test_discard_and_block_stay_distinct_in_one_campaign(
+        self, worker, state, stubs,
+    ):
+        state.discard_failing_members = True
+        stubs.discard_seeds = {43}
+        stubs.block_export = {44}
+        payload = worker._run_campaign()
+        statuses = {r["seed"]: r["status"] for r in payload["report"]}
+        assert statuses == {
+            42: "exported", 43: "gate_discarded", 44: "export_blocked",
+        }
+
+    def test_discarded_member_keeps_its_verdict_on_the_report(
+        self, worker, state, stubs,
+    ):
+        """Artefacts are dropped; the finding is not."""
+        state.discard_failing_members = True
+        stubs.discard_seeds = {43}
+        payload = worker._run_campaign()
+        row = [r for r in payload["report"] if r["seed"] == 43][0]
+        assert row["run_name"] is None
+        assert row["surface_gate_passed"] == 1.0  # from the stub summary
+        assert "surface gate" in row["detail"]
+
+
 class TestStop:
 
     def test_mid_training_stop_keeps_prior_exports(self, worker, stubs):
@@ -218,8 +279,8 @@ class TestStop:
         """A stop set while member 1 settles skips every later member."""
         original = campaign_mod.export_campaign_member
 
-        def _export_then_stop(member_state, om, created_by=None):
-            dest = original(member_state, om, created_by=created_by)
+        def _export_then_stop(member_state, om, created_by=None, **kw):
+            dest = original(member_state, om, created_by=created_by, **kw)
             worker.stop_requested.set()
             return dest
 

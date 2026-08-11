@@ -192,6 +192,18 @@ dyn:hasEnsembleMemberCount rdf:type owl:DatatypeProperty, owl:FunctionalProperty
     gui:hasDefaultValue 5 ;
     rdfs:comment "How many sequential seeds the campaign runs (seed, seed+1, ..., seed+N-1), one exported single-seed run each.  Under the pre-2026-08-10 inline-ensemble semantics this same URI recorded the requested inline member count, so legacy activity TTLs stay readable unchanged.  Distinct from dyn:hasEnsembleSize, which records the realised member count on a completed dyn:EnsembleCalibrationActivity."@en .
 
+dyn:hasDiscardFailingMembers rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:boolean ;
+    gui:hasFieldName "discard_failing_members" ;
+    rdfs:label "Discard Gate Failures"@en ;
+    gui:hasDisplayName "Discard Gate Failures" ;
+    gui:hasFormGroup "Seed Campaign" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 3 ;
+    gui:hasDefaultValue "false"^^xsd:boolean ;
+    rdfs:comment "Refuse to export a campaign member whose Surface Physicality gate failed, instead of exporting it with the failure recorded on its card.  Off (default) is the diagnostic setting: every member lands in its own single_seed/ slot and dyn:SurfaceGateMetric tells passers from degenerates, which is what lets a later threshold change be re-evaluated against the checkpoints of runs that failed under the old rules.  On is the yield setting: at a ~10% pass rate a 100-seed campaign otherwise writes 90 folders the operator must delete by hand.  Either way the member's seed and every gate criterion are recorded on the campaign report, so a discarded member is still visible as a finding — only its artefacts are dropped.  Turn it on once the thresholds are trusted; leave it off for the first campaign after any change to them.  Added 2026-08-11."@en .
+
 #################################################################
 #    PINNHyperparameterConfig — Curriculum (groupOrder 3)
 #################################################################

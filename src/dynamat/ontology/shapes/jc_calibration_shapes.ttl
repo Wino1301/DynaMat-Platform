@@ -793,6 +793,14 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
         sh:description "How many sequential seeds the campaign runs (seed, seed+1, ..., seed+N-1).  Under the pre-2026-08-10 semantics: the requested inline-ensemble member count, whose realised value is recorded separately as dyn:hasEnsembleSize on the activity." ;
     ] ;
 
+    sh:property [
+        sh:path dyn:hasDiscardFailingMembers ;
+        sh:datatype xsd:boolean ;
+        sh:maxCount 1 ;
+        sh:name "Discard Gate Failures" ;
+        sh:description "Whether the campaign refused to export members failing the Surface Physicality gate.  Absent reads as false (export everything, record the verdict) — which is what every pre-2026-08-11 campaign did, so legacy configs stay conformant." ;
+    ] ;
+
     # Optional properties with value constraints
     sh:property [
         sh:path dyn:hasPhase1Epochs ;

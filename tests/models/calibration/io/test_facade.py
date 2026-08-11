@@ -54,6 +54,10 @@ _EXPECTED_ALL = {
     "parse_run_name",
     "run_display_label",
     "run_name_from_card_uri",
+    # Token surgery: substituting the sequence (the Export page's
+    # renumber) and minting the card URI a run name names.
+    "renumbered_run_name",
+    "card_local_name",
 }
 
 

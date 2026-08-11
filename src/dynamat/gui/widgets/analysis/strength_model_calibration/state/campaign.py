@@ -7,6 +7,9 @@ through the Export page N times.  This module is the headless
 equivalent of that page's validate-first / write-on-pass pipeline,
 one member at a time:
 
+0. the Surface Physicality verdict, when the campaign asked for it
+   (``discard_failing_gate``) — checked before anything is claimed or
+   written, so a refused member costs no run number.
 1. :func:`claim_calibration_slot` — next free ``single_seed/NNN``
    slot, *reserved by creating the directory* so concurrent campaigns
    on one workstation cannot be handed the same number (members
@@ -24,7 +27,9 @@ Any pre-flight issue or SHACL violation raises
 :class:`CampaignExportBlocked` *before* finalize, so a non-conforming
 member never reaches the calibration tree — it is recorded on the
 campaign report instead, and its staged temp tree is left on disk for
-diagnosis.
+diagnosis.  The same exception carries the optional gate discard
+(step 0), which the worker tells apart by its reason prefix so the
+report can call it ``gate_discarded`` rather than a block.
 
 ``mark as active`` is never set by a campaign: members are candidate
 ensemble inputs, not deliverables.
@@ -105,6 +110,7 @@ def export_campaign_member(
     member_state: "CalibrationState",
     ontology_manager: "OntologyManager",
     created_by: str | None = None,
+    discard_failing_gate: bool = False,
 ) -> Path:
     """Export one trained campaign member, validate-first.
 
@@ -121,6 +127,17 @@ def export_campaign_member(
         Namespace resolution for the writers + the SHACL contract.
     created_by : str or None
         Current user URI for the provenance stamps.
+    discard_failing_gate : bool, default False
+        When true, refuse a member whose assessment recorded
+        ``surface_gate_passed == 0.0`` (``dyn:hasDiscardFailingMembers``).
+        The default keeps every member and lets its card carry the
+        verdict, which is what makes a later threshold change
+        re-evaluable against the failures' checkpoints.
+
+        A *missing* gate value never discards: an unevaluable gate is
+        "unknown", not "failed", and dropping artefacts on a reading
+        the assessor could not produce would be the one irreversible
+        way to be wrong here.
 
     Returns
     -------
@@ -130,7 +147,8 @@ def export_campaign_member(
     Raises
     ------
     CampaignExportBlocked
-        Pre-flight issues or SHACL violations; nothing was finalized.
+        The gate refused the member (when *discard_failing_gate*), or
+        pre-flight issues / SHACL violations; nothing was finalized.
     """
     from ._artefact_preflight import verify_staged_artefacts
     from ._export_validation import validate_export_tree
@@ -140,6 +158,19 @@ def export_campaign_member(
         log_wall_time,
         prepare_calibration_artefacts,
     )
+
+    # Checked BEFORE the slot is claimed: a discarded member must not
+    # burn a run number, or the campaign's contiguous numbering turns
+    # into a sequence with holes whose meaning nothing records.
+    if discard_failing_gate:
+        summary = (member_state.assessment or {}).get("summary") or {}
+        gate = summary.get("surface_gate_passed")
+        if gate == 0.0:
+            raise CampaignExportBlocked([
+                "surface gate: member failed the Surface Physicality "
+                "check and 'Discard Gate Failures' is on — artefacts "
+                "dropped, verdict kept on the campaign report"
+            ])
 
     # Every stage under a wall-time log: a campaign pays this whole
     # gate once per member, back to back, so "where did the gap
@@ -211,7 +242,9 @@ def build_report_row(
         member never reached a slot (training failed, export blocked).
     status : str
         ``"exported"`` / ``"stopped"`` / ``"train_failed"`` /
-        ``"export_blocked"``.
+        ``"export_blocked"`` / ``"gate_discarded"`` (the member failed
+        the surface gate and the campaign was asked to drop such
+        members — a deliberate outcome, not an error).
     summary : dict or None
         The member's assessment summary.  The ``surface_`` gate keys
         may be absent ("gate unknown") — quoted as ``None``, never

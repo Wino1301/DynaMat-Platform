@@ -72,6 +72,8 @@ Both TTL writers **require** an `OntologyManager` at construction (Decision 8 of
 | `RunName` | NamedTuple | Decomposed run name — `model` / `method` / `material` / `sequence` / `is_ensemble` |
 | `parse_run_name(name)` | function | `RunName` or `None`; never raises on a name that predates the scheme |
 | `run_display_label(name)` | function | `"JCPINN_SS316_003"` → `"JC-PINN 003"` (ensembles get `E001`); material dropped as context-fixed |
+| `renumbered_run_name(name, sequence)` | function | `"JCPINN_SS316_287"`, `3` → `"JCPINN_SS316_003"`; substitutes the `NNN` field and nothing else, so a renumber cannot move a run between materials, models or counters. `None` for an unparseable name or a sequence outside 1-999 |
+| `card_local_name(run_name)` | function | `<run>` → `<run>_CalibCard`; the inverse of `run_name_from_card_uri`, for a caller holding only a folder name that needs to ask referential-integrity questions about its card |
 | `run_name_from_card_uri(uri)` | function | `dyn:<run>_CalibCard` → `<run>`; how a downstream `prov:used` link recovers the run identity |
 
 ## Usage

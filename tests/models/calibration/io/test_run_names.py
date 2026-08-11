@@ -82,6 +82,68 @@ class TestRunDisplayLabel:
         assert RN.run_display_label("garbage") is None
 
 
+class TestRenumberedRunName:
+
+    @pytest.mark.parametrize(
+        "name, sequence, expected",
+        [
+            ("JCPINN_SS316_287", 3, "JCPINN_SS316_003"),
+            ("JCPINN_SS316_003", 287, "JCPINN_SS316_287"),
+            ("ZAFIT_A356_Ensemble_002", 11, "ZAFIT_A356_Ensemble_011"),
+            ("JCPINN_Al6061-T6_017", 999, "JCPINN_Al6061-T6_999"),
+        ],
+    )
+    def test_substitutes_only_the_sequence(self, name, sequence, expected):
+        assert RN.renumbered_run_name(name, sequence) == expected
+
+    def test_everything_but_the_sequence_survives(self):
+        """The Run # control promises exactly this and nothing more.
+
+        A renumber that could alter the prefix or the material slug
+        would silently move a run between models or materials.
+        """
+        original = RN.parse_run_name("ZAPINN_Al6061-T6_042")
+        moved = RN.parse_run_name(
+            RN.renumbered_run_name("ZAPINN_Al6061-T6_042", 7)
+        )
+        assert (moved.prefix, moved.material, moved.is_ensemble) == (
+            original.prefix, original.material, original.is_ensemble
+        )
+        assert moved.sequence == 7
+
+    @pytest.mark.parametrize("sequence", [0, -1, 1000, 12345])
+    def test_out_of_range_sequence_returns_none(self, sequence):
+        assert RN.renumbered_run_name("JCPINN_SS316_003", sequence) is None
+
+    @pytest.mark.parametrize("name", ["", None, "not-a-run"])
+    def test_unparseable_returns_none(self, name):
+        assert RN.renumbered_run_name(name, 3) is None
+
+    def test_renumbering_to_the_same_sequence_is_the_identity(self):
+        assert RN.renumbered_run_name("JCPINN_SS316_003", 3) == "JCPINN_SS316_003"
+
+
+class TestCardLocalName:
+
+    def test_round_trips_with_run_name_from_card_uri(self):
+        run = "ZAFIT_A356_Ensemble_002"
+        assert RN.run_name_from_card_uri(RN.card_local_name(run)) == run
+
+    def test_bare_local_name_not_a_prefixed_uri(self):
+        """Callers hand this to ``resolve_prefixed_uri``, which defaults to dyn:."""
+        assert RN.card_local_name("JCPINN_SS316_003") == (
+            "JCPINN_SS316_003_CalibCard"
+        )
+
+    @pytest.mark.parametrize("name", ["", None])
+    def test_empty_returns_none(self, name):
+        assert RN.card_local_name(name) is None
+
+    def test_accepts_a_name_that_predates_the_scheme(self):
+        """A folder name is not re-validated — the caller already holds it."""
+        assert RN.card_local_name("legacy-run") == "legacy-run_CalibCard"
+
+
 class TestRunNameFromCardUri:
 
     @pytest.mark.parametrize(

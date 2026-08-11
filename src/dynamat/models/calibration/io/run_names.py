@@ -45,7 +45,9 @@ Public API
 - :data:`RUN_NAME_RE`
 - :class:`RunName`
 - :func:`parse_run_name`
+- :func:`renumbered_run_name`
 - :func:`run_display_label`
+- :func:`card_local_name`
 - :func:`run_name_from_card_uri`
 """
 
@@ -165,6 +167,46 @@ def parse_run_name(name: str | None) -> RunName | None:
     )
 
 
+def renumbered_run_name(name: str | None, sequence: int) -> str | None:
+    """Same run name with a different 3-digit sequence.
+
+    Substitution, not re-minting: the prefix, material slug and any
+    ``_Ensemble`` segment are carried over verbatim from *name*, so a
+    renumber can never silently move a run between materials, models or
+    counters.  That is the whole contract the Export page's Run # control
+    advertises — "only the NNN sequence is adjustable".
+
+    Parameters
+    ----------
+    name : str or None
+        Run name to renumber.
+    sequence : int
+        New sequence, 1-999 (the zero-padded 3-digit field the scheme
+        reserves).
+
+    Returns
+    -------
+    str or None
+        ``None`` when *name* doesn't parse or *sequence* is outside the
+        representable range — callers treat both as "cannot renumber"
+        rather than emitting a malformed name.
+
+    Examples
+    --------
+    >>> renumbered_run_name("JCPINN_SS316_287", 3)
+    'JCPINN_SS316_003'
+    >>> renumbered_run_name("ZAFIT_A356_Ensemble_002", 11)
+    'ZAFIT_A356_Ensemble_011'
+    >>> renumbered_run_name("JCPINN_SS316_287", 1000) is None
+    True
+    """
+    parsed = parse_run_name(name)
+    if parsed is None or not 1 <= sequence <= 999:
+        return None
+    marker = "_Ensemble" if parsed.is_ensemble else ""
+    return f"{parsed.prefix}_{parsed.material}{marker}_{sequence:03d}"
+
+
 def run_display_label(name: str | None) -> str | None:
     """Short human label for a run name — ``"JC-PINN 003"``.
 
@@ -198,6 +240,39 @@ def run_display_label(name: str | None) -> str | None:
     family = f"{parsed.model}-{parsed.method}" if parsed.model else parsed.method
     marker = "E" if parsed.is_ensemble else ""
     return f"{family} {marker}{parsed.sequence:03d}"
+
+
+def card_local_name(run_name: str | None) -> str | None:
+    """Parameter-card URI local name for *run_name* — the inverse map.
+
+    :func:`run_name_from_card_uri` reads a run identity *out* of a card
+    URI; this writes one *in*, so a caller holding only a run folder can
+    ask referential-integrity questions about its card without
+    re-spelling the writers' ``_CalibCard`` suffix.  Returns a bare local
+    name, not a prefixed or absolute URI: the reference-check helpers
+    resolve whatever they are handed through
+    :meth:`~dynamat.ontology.core.namespace_manager.NamespaceManager.resolve_prefixed_uri`.
+
+    Parameters
+    ----------
+    run_name : str or None
+        Run name, e.g. ``"JCPINN_SS316_003"``.  Not validated against
+        :data:`RUN_NAME_RE` — a caller that already holds a folder name
+        should not have it rejected for predating the scheme.
+
+    Returns
+    -------
+    str or None
+        ``None`` for empty input.
+
+    Examples
+    --------
+    >>> card_local_name("JCPINN_SS316_003")
+    'JCPINN_SS316_003_CalibCard'
+    """
+    if not run_name:
+        return None
+    return f"{run_name}{_CARD_URI_SUFFIX}"
 
 
 def run_name_from_card_uri(card_uri: str | None) -> str | None:

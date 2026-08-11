@@ -18,7 +18,7 @@ None directly.  Widgets read in-memory `CalibrationState` / `EnsembleResult` / `
 |---|---|---|
 | `ModelBrowserWidget(state, parent=None)` | class | Per-model selection table; prepends an "Ensemble (median)" row on ensemble runs.  Emits `model_selected(object)` on row click — payload is either an `int` seed index or the `SELECTED_MODEL_ENSEMBLE` sentinel. |
 | `model_browser_widget.TABLE_COLUMNS` | constant | `((header, key), …)` schema describing the 9-column model table (Model label + 5 JC params + 3 assessment medians). |
-| `CalibrationBrowsePanel(query_fn, parent=None)` | class | Page 0 launcher's cross-run comparison table + detail pane.  Emits `run_selected(CalibrationRunSummary)` on row change and `selection_changed()` on any change to the selected set (Merge reads the latter via `selected_summaries()`). |
+| `CalibrationBrowsePanel(query_fn, parent=None)` | class | Page 0 launcher's cross-run comparison table + detail pane.  Emits `run_selected(CalibrationRunSummary)` on row change and `selection_changed()` on any change to the selected set (Merge and Delete read the latter via `selected_summaries()`). |
 | `CalibrationRunSummary` | dataclass | Frozen per-run row: identity, model (`model_key` / `model_label`), `jc_params` + `param_uncertainty` + `param_units`, `metrics` + `metric_basis`, and the card / activity URIs the toolbar acts on. |
 | `calibration_browse_panel.TABLE_COLUMNS` | constant | `((header, sort_hint), …)` schema for the 15-column run table.  **Model-agnostic** — no per-model parameter columns. |
 | `calibration_browse_panel.METRIC_COLUMNS` | constant | `((header, metric key, format spec), …)` for the six DQV fit metrics, spliced into `TABLE_COLUMNS` so the two cannot drift. |

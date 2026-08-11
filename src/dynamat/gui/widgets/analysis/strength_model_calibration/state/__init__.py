@@ -21,6 +21,12 @@ Two modules:
   is how ensembles are built; members are ordinary runs on disk, not
   seeds trained inside an ensemble.
 
+- :mod:`.run_renumber` — moves an already-exported single-seed run to a
+  different run sequence, rewriting its identity token everywhere and
+  retargeting the artefacts that reference it.  The step after the
+  Model Browser's multi-delete when a seed campaign leaves its
+  survivors scattered across a sparse range.
+
 Public API
 ----------
 - :class:`CalibrationState`
@@ -29,6 +35,9 @@ Public API
 - :func:`set_run_active`
 - :func:`check_mergeable`, :func:`merge_runs_into_ensemble`,
   :class:`MergeVerdict`, :exc:`MergeBlocked`
+- :func:`check_renumberable`, :func:`renumber_run`,
+  :class:`RenumberVerdict`, :class:`RenumberResult`,
+  :exc:`RenumberBlocked`
 """
 
 from .calibration_state import CalibrationState
@@ -43,6 +52,13 @@ from .ensemble_merge import (
     check_mergeable,
     merge_runs_into_ensemble,
 )
+from .run_renumber import (
+    RenumberBlocked,
+    RenumberResult,
+    RenumberVerdict,
+    check_renumberable,
+    renumber_run,
+)
 
 __all__ = [
     "CalibrationState",
@@ -53,4 +69,9 @@ __all__ = [
     "MergeVerdict",
     "check_mergeable",
     "merge_runs_into_ensemble",
+    "RenumberBlocked",
+    "RenumberResult",
+    "RenumberVerdict",
+    "check_renumberable",
+    "renumber_run",
 ]
