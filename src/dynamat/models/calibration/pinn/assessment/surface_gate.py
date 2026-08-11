@@ -33,15 +33,26 @@ computed at assessment time on the checkpoint being exported:
   curvature against either sweep is structure the constitutive form
   cannot carry;
 - **δ corrects more at higher rate** — the worst fall in ``|δ|``
-  across the rate sweep, as a fraction of median stress, at most
-  0.003.  When this breaks the per-rate δ curves cross one another,
-  which is the operator-visible symptom; σ stays monotone because the
-  backbone carries the rate response, so no other criterion sees it.
-  Judged on ``|δ|`` because the coupling's sign is a per-run
-  convention.  Added 2026-08-11 from SS316 runs 007/008;
+  across the rate sweep, as a fraction of ``max|δ|``, at most 0.015.
+  When this breaks the per-rate δ curves cross one another, which is
+  the operator-visible symptom; σ stays monotone because the backbone
+  carries the rate response, so no other criterion sees it.  Judged on
+  ``|δ|`` because the coupling's sign is a per-run convention, and
+  normalised by δ's *own* peak because the question is about δ's
+  shape, not its size.  Added 2026-08-11 from SS316 runs 007/008;
+- **the backbone carries the rate response** — at least half of σ's
+  rise across the rate sweep must come from the separable backbone
+  rather than from δ.  Nothing above asks this: the rate-spread
+  criterion is measured on σ, which already contains δ, so a run whose
+  ``f_rate`` has gone flat can still show a healthy spread;
+- **the backbone carries the hardening** — the strain-axis companion,
+  and what ``f_eps`` monotonicity cannot say.  A monotone ``f_eps``
+  asserts the branch rises, not that it rises *enough* to be the
+  hardening;
 - **coupling swing** (report-only) — the δ table's worst ``max - min``
   across rates, where run 013's inversions hid.  Magnitude only; the
-  three gates above judge δ's *role*, *shape* and *ordering*.
+  gates above judge δ's *role*, *shape* and *ordering*, and the two
+  attribution criteria judge what is left for the backbone.
 
 The boolean conjunction of the gated criteria is ``gate_passed`` —
 the ensemble-merge acceptance flag: a member failing it is a failed
@@ -62,7 +73,7 @@ latch runs uncapped.
 
 Ontology Terms
 --------------
-The result maps onto the ten ``dqv:Metric`` individuals of
+The result maps onto the twelve ``dqv:Metric`` individuals of
 ``dyn:SurfacePhysicalityDimension`` (``jc_calibration_individuals.ttl``):
 
 - ``dyn:SurfaceRateInversionMetric`` — ``rate_inversions``
@@ -74,6 +85,8 @@ The result maps onto the ten ``dqv:Metric`` individuals of
 - ``dyn:SurfaceDeltaDominanceMetric`` — ``delta_dominance``
 - ``dyn:SurfaceDeltaNonlinearityMetric`` — ``delta_nonlinearity``
 - ``dyn:SurfaceDeltaRateOrderMetric`` — ``delta_rate_order``
+- ``dyn:SurfaceBackboneRateShareMetric`` — ``backbone_rate_share``
+- ``dyn:SurfaceBackboneStrainShareMetric`` — ``backbone_strain_share``
 - ``dyn:SurfaceGateMetric`` — ``gate_passed``
 
 The URI mapping itself is owned by the DQV assembly sites
@@ -103,8 +116,8 @@ Notes
 -----
 Thresholds were calibrated on the SS316 clean-restart runs 001-008
 (2026-08-11) and are module constants so a future material can retune
-them in one place.  The two δ gates were added after that measurement
-pass showed the existing four criteria admitting run 005, whose
+them in one place.  The δ gates were added after that measurement
+pass showed the original four criteria admitting run 005, whose
 coupling term carried ~80% of the stress.
 
 Run 007 is why the rate-ordering criterion exists.  It measures
@@ -112,8 +125,16 @@ cleaner than the accepted run 006 on dominance (0.037 vs 0.246),
 nonlinearity (0.013 vs 0.019) and swing (20 vs 168 MPa), so no
 amount of tightening those would have caught it without rejecting
 006 and 002 too.  What it actually violates is the ordering
-invariant — its |δ| falls 6 MPa as the rate rises, against at most
-1.4 MPa on any accepted run.
+invariant — its |δ| falls 4.6 MPa as the rate rises, which is 12% of
+its own coupling peak against at most 0.4% on any accepted run.
+
+Run 006 is why the attribution criteria exist.  It cleared all six of
+the earlier criteria while its ``f_rate`` branch spanned 0.079 against
+a surface spreading 21% across the same sweep — δ supplying 61% of
+the rate response, worse attribution than any run the operator had
+rejected.  The lesson generalises: every criterion that reads σ reads
+``backbone + δ`` together, so none of them can tell which term is
+doing the work.  Attribution has to be measured on the decomposition.
 """
 
 from __future__ import annotations
@@ -182,17 +203,55 @@ _F_TEMP_RATIO_TOL = 1e-3
 _DELTA_DOMINANCE_MAX = 1.0
 
 #: Ceiling on the worst drop in correction MAGNITUDE ``|delta|`` across
-#: the rate sweep at fixed strain, as a fraction of median stress.
+#: the rate sweep at fixed strain, as a fraction of ``max|delta|``.
 #: The invariant, stated by the operator 2026-08-11: *a higher strain
 #: rate should correct more*.  Judged on ``|delta|`` rather than on
 #: signed delta because the coupling's sign is a per-run convention —
 #: SS316 runs carry all-positive or mixed-sign delta, and a negative
 #: delta growing more negative with rate is correcting harder, not
 #: misbehaving.  The violation is the operator-visible one: the
-#: per-rate delta curves cross each other.  Calibrated on SS316
-#: 001-008: accepted runs reach 0.0014, rejected ones start at 0.0046
-#: (007), 0.0099 (004), 0.0102 (003), 0.0165 (008) — a 3.3x gap.
-_DELTA_RATE_ORDER_MAX = 0.003
+#: per-rate delta curves cross each other.
+#:
+#: Normalised by delta's OWN peak, not by stress: the criterion asks
+#: whether delta's *shape* is ordered, and dividing by stress made the
+#: answer depend on delta's *size* — a small thoroughly-broken coupling
+#: then scored better than a large well-ordered one, which is backwards.
+#: Calibrated on SS316 001-008: accepted runs reach 0.0036, rejected
+#: ones run 0.067 (004) / 0.069 (008) / 0.088 (003) / 0.124 (007), an
+#: 18x gap where the stress-normalised form gave 3.3x.  The ceiling
+#: sits with ~4.2x margin on each side.
+_DELTA_RATE_ORDER_MAX = 0.015
+
+#: Floor on the ``max|delta|`` denominator of the rate-ordering ratio,
+#: as a fraction of median stress.  A near-separable network's delta is
+#: numerically negligible and its ordering is meaningless; without a
+#: floor the ratio would divide a rounding-scale fall by a
+#: rounding-scale peak and manufacture a violation.  1% of stress is
+#: ~10 MPa on SS316, two orders below every run's actual coupling peak,
+#: so on real runs the floor never binds.
+_DELTA_NEGLIGIBLE_FRAC = 0.01
+
+#: Floor on the fraction of sigma's rise — across the rate sweep and
+#: along the strain axis — carried by the separable BACKBONE rather
+#: than by the coupling term.  Every other criterion reads sigma, which
+#: is ``backbone + delta`` together, so none of them can say which term
+#: produces the physics; attribution has to be measured on the
+#: decomposition.  A run whose ``f_rate`` has gone flat while delta
+#: supplies the spread is separable in name only, and the analytic head
+#: fit against it is fit against structure the branches do not express.
+#:
+#: One-sided: shares above 1 are legitimate (a delta opposing a
+#: backbone that over-carries — SS316 runs 002 and 007 both read ~1.05
+#: on the rate axis).  Calibrated on SS316 001-008, where it rejects
+#: exactly run 006 (0.371 on rate, an 8% ``f_rate`` span against a 21%
+#: surface spread) and run 005 (0.367 on strain); the tightest accepted
+#: margin is run 002's 0.582.
+_BACKBONE_SHARE_MIN = 0.5
+
+#: Stress rise (MPa) below which a mesh row/column is treated as flat
+#: and dropped from the attribution medians — there is nothing to
+#: attribute.  Well under any real material's numerical noise floor.
+_RISE_EPS = 1e-6
 
 #: Ceiling on delta's deviation from a straight line, taken over BOTH
 #: the ``ln(edot)`` and the strain sweep.  Johnson-Cook's rate term is
@@ -225,7 +284,51 @@ class SurfaceGateResult(TypedDict):
     delta_dominance: float
     delta_nonlinearity: float
     delta_rate_order: float
+    backbone_rate_share: float
+    backbone_strain_share: float
     gate_passed: float
+
+
+def _backbone_shares(
+    backbone: np.ndarray, sigma: np.ndarray,
+) -> tuple[float, float]:
+    """Fraction of sigma's rise the separable backbone carries.
+
+    Parameters
+    ----------
+    backbone, sigma : np.ndarray
+        Component fields on the mesh, shape ``(n_strain, n_rate)``.
+
+    Returns
+    -------
+    (float, float)
+        ``(rate_share, strain_share)``.  The rate share is the median
+        over strain rows of ``Δbackbone / Δsigma`` across the rate
+        sweep; the strain share is the median over rate columns of the
+        same ratio along the strain axis.  A *median* rather than a
+        single reference row so one anomalous slice cannot decide the
+        verdict.
+
+        Rows whose ``|Δsigma|`` is below :data:`_RISE_EPS` are dropped
+        — there is no rise to attribute.  When *every* row is flat the
+        share is ``0.0``, which fails the gate: a surface with no rate
+        response is exactly what the spread criterion rejects, and
+        claiming the backbone carried something that did not happen
+        would be worse than refusing.
+    """
+    def _share(delta_b: np.ndarray, delta_s: np.ndarray) -> float:
+        usable = np.abs(delta_s) > _RISE_EPS
+        if not usable.any():
+            return 0.0
+        return float(np.median(delta_b[usable] / delta_s[usable]))
+
+    rate_share = _share(
+        backbone[:, -1] - backbone[:, 0], sigma[:, -1] - sigma[:, 0],
+    )
+    strain_share = _share(
+        backbone[-1, :] - backbone[0, :], sigma[-1, :] - sigma[0, :],
+    )
+    return rate_share, strain_share
 
 
 def _delta_shape(
@@ -264,9 +367,12 @@ def _delta_shape(
           difference between a coin-flip verdict and a clear one).
         - **rate_order** — worst drop in the correction *magnitude*
           ``|delta|`` across the rate sweep at fixed strain, as a
-          fraction of median stress.  Encodes "a higher rate should
-          correct more"; ``|delta|`` rather than signed delta because
-          the coupling's sign is a per-run convention.
+          fraction of ``max|delta|`` (floored at
+          :data:`_DELTA_NEGLIGIBLE_FRAC` of median stress).  Encodes
+          "a higher rate should correct more"; ``|delta|`` rather than
+          signed delta because the coupling's sign is a per-run
+          convention, and delta's own peak rather than stress because
+          the question is about delta's shape, not its size.
 
         A pure-separable network (delta identically zero) returns
         zeros throughout: no coupling means the backbone carries
@@ -303,7 +409,16 @@ def _delta_shape(
     magnitude_steps = np.diff(np.abs(delta), axis=1)
     worst_fall = float(max(0.0, -float(magnitude_steps.min())))
 
-    return dominance, worst / sigma_med, worst_fall / sigma_med
+    # Scale against delta's own peak so the ratio measures SHAPE, with
+    # a stress-relative floor for near-separable networks whose peak is
+    # numerically negligible (there the ordering carries no meaning and
+    # an unfloored ratio would manufacture a violation out of noise).
+    delta_scale = max(
+        float(np.max(np.abs(delta))), _DELTA_NEGLIGIBLE_FRAC * sigma_med,
+    )
+    rate_order = worst_fall / delta_scale if delta_scale > 0.0 else 0.0
+
+    return dominance, worst / sigma_med, rate_order
 
 
 def _pooled_window(dataset: "CalibrationDataset"):
@@ -442,6 +557,7 @@ def evaluate_surface_gate(
     dominance, nonlinearity, rate_order = _delta_shape(
         delta_grid, backbone_grid, sigma_grid, np.log(rates), strains,
     )
+    rate_share, strain_share = _backbone_shares(backbone_grid, sigma_grid)
 
     passed = (
         inversions == 0
@@ -451,6 +567,8 @@ def evaluate_surface_gate(
         and dominance <= _DELTA_DOMINANCE_MAX
         and nonlinearity <= _DELTA_NONLINEARITY_MAX
         and rate_order <= _DELTA_RATE_ORDER_MAX
+        and rate_share >= _BACKBONE_SHARE_MIN
+        and strain_share >= _BACKBONE_SHARE_MIN
     )
     return {
         "rate_inversions": float(inversions),
@@ -462,5 +580,7 @@ def evaluate_surface_gate(
         "delta_dominance": float(dominance),
         "delta_nonlinearity": float(nonlinearity),
         "delta_rate_order": float(rate_order),
+        "backbone_rate_share": float(rate_share),
+        "backbone_strain_share": float(strain_share),
         "gate_passed": 1.0 if passed else 0.0,
     }

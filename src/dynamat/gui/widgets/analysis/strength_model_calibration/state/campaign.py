@@ -82,6 +82,8 @@ _SUMMARY_KEYS: tuple[str, ...] = (
     "surface_delta_dominance",
     "surface_delta_nonlinearity",
     "surface_delta_rate_order",
+    "surface_backbone_rate_share",
+    "surface_backbone_strain_share",
     "RMSE_median",
     "CCC_median",
 )

@@ -253,6 +253,8 @@ class ExportPage(BaseWizardPage):
         ("Delta dominance",  "surface_delta_dominance"),
         ("Delta nonlin",     "surface_delta_nonlinearity"),
         ("Delta rate-order", "surface_delta_rate_order"),
+        ("Backbone rate",    "surface_backbone_rate_share"),
+        ("Backbone strain",  "surface_backbone_strain_share"),
         ("RMSE",             "RMSE_median"),
         ("CCC",              "CCC_median"),
         ("Detail",           "detail"),

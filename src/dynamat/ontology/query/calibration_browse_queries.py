@@ -138,6 +138,8 @@ _BROWSE_METRIC_MAP: dict[str, str] = {
     "SurfaceDeltaDominanceMetric": "surface_delta_dominance",
     "SurfaceDeltaNonlinearityMetric": "surface_delta_nonlinearity",
     "SurfaceDeltaRateOrderMetric": "surface_delta_rate_order",
+    "SurfaceBackboneRateShareMetric":   "surface_backbone_rate_share",
+    "SurfaceBackboneStrainShareMetric": "surface_backbone_strain_share",
     "SurfaceGateMetric":           "surface_gate",
 }
 
