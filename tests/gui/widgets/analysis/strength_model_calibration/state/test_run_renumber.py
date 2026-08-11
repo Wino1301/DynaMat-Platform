@@ -1,0 +1,403 @@
+"""Tests for moving an exported calibration run to a different sequence.
+
+A renumber rewrites an identity token that the folder name, every
+filename, and the ``dyn:<run>_Calib*`` URIs all share.  Two failure
+modes make it worth pinning tightly:
+
+- **Silent member substitution.**  An ensemble's ``prov:hadMember``
+  names a card URI derived from a folder name.  Overwrite that folder
+  with a different run and the link still resolves — to the wrong card.
+  Nothing downstream can detect it, so the pre-flight refuses the move
+  rather than warning about it.  The mirror case (moving a run that is
+  *itself* a member) is allowed, because the referrer sweep retargets
+  the link in the same pass; the tests pin both directions.
+- **Losing a run that was never selected for deletion.**  Freeing an
+  occupied slot deletes its occupant.  The occupant is therefore moved
+  *aside* first and only removed once the rename has succeeded, so a
+  failed renumber cannot cost the user a second run.
+
+The rename engine itself (``sync.reconcile``) is covered by
+``tests/sync/test_reconcile.py``; these tests exercise the guards, the
+ordering, and the post-move verification around it.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
+    run_renumber as RR,
+)
+from dynamat.ontology.core.namespace_manager import NamespaceManager
+
+DYN = "https://dynamat.utep.edu/ontology#"
+PROV = "http://www.w3.org/ns/prov#"
+
+_CARD_TTL = """\
+@prefix dyn: <{dyn}> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+dyn:{run}_CalibCard a dyn:JCParameterCard ;
+    dyn:isActive {active} ;
+    dyn:hasRunFolder "{run}" .
+"""
+
+_ACTIVITY_TTL = """\
+@prefix dyn: <{dyn}> .
+
+dyn:{run}_CalibActivity a dyn:JCCalibrationActivity ;
+    dyn:hasParameterCard dyn:{run}_CalibCard .
+"""
+
+_ENSEMBLE_TTL = """\
+@prefix dyn: <{dyn}> .
+@prefix prov: <{prov}> .
+
+dyn:{ens}_CalibCard a dyn:JCParameterCard ;
+    prov:hadMember {members} .
+"""
+
+
+# ----------------------------------------------------------------------
+# Fixtures
+# ----------------------------------------------------------------------
+
+@pytest.fixture
+def om():
+    """Ontology-manager stub carrying the real namespace resolver.
+
+    A ``MagicMock`` will not do: ``check_renumberable`` compares the
+    resolved moved-card URI against each referrer's ``target_uri`` to
+    decide which of the two membership questions a hit answers, and a
+    mock returns one shared sentinel for every call — every hit would
+    look like both.
+    """
+    return SimpleNamespace(namespace_manager=NamespaceManager())
+
+
+@pytest.fixture
+def tree(tmp_path, monkeypatch):
+    """A calibration root with one material, wired as the only data root.
+
+    Returns the ``single_seed/`` directory.  Both modules that read the
+    roots — this one and the reference scanner it calls — are pointed at
+    the tmp tree, as is ``safe_delete_path``'s guard, so the real delete
+    runs instead of a stub.
+    """
+    root = tmp_path / "calibration"
+    single = root / "SS316" / "single_seed"
+    single.mkdir(parents=True)
+    (root / "SS316" / "ensemble").mkdir()
+
+    fake_config = SimpleNamespace(
+        calibration_roots=lambda: (root,),
+        specimen_roots=lambda: (tmp_path / "specimens",),
+        batches_roots=lambda: (tmp_path / "batches",),
+    )
+    monkeypatch.setattr(RR, "config", fake_config)
+    monkeypatch.setattr(
+        "dynamat.ontology.query.reference_check.config", fake_config,
+    )
+    monkeypatch.setattr(
+        "dynamat.gui.parsers.rdf_core._resolved_data_roots",
+        lambda: (tmp_path.resolve(),),
+    )
+    return single
+
+
+def _make_run(single: Path, name: str, *, active: str = "false") -> Path:
+    """Write a minimal but realistic single-seed run folder."""
+    run = single / name
+    (run / "logs").mkdir(parents=True)
+    (run / f"{name}_parameter_card.ttl").write_text(
+        _CARD_TTL.format(dyn=DYN, run=name, active=active), encoding="utf-8",
+    )
+    (run / f"{name}_calibration_activity.ttl").write_text(
+        _ACTIVITY_TTL.format(dyn=DYN, run=name), encoding="utf-8",
+    )
+    (run / f"{name}_training_card.json").write_text(
+        '{"run_name": "%s"}' % name, encoding="utf-8",
+    )
+    (run / f"{name}_checkpoint_final.pt").write_bytes(b"weights")
+    (run / "logs" / "epoch_metrics.csv").write_text("epoch,loss\n1,0.5\n")
+    return run
+
+
+def _make_ensemble(single: Path, name: str, members: list[str]) -> Path:
+    """Write an ensemble card that aggregates *members* by card URI."""
+    ens = single.parent / "ensemble" / name
+    ens.mkdir(parents=True)
+    (ens / f"{name}_parameter_card.ttl").write_text(
+        _ENSEMBLE_TTL.format(
+            dyn=DYN, prov=PROV, ens=name,
+            members=", ".join(f"dyn:{m}_CalibCard" for m in members),
+        ),
+        encoding="utf-8",
+    )
+    return ens
+
+
+# ----------------------------------------------------------------------
+# Pre-flight: refusals
+# ----------------------------------------------------------------------
+
+class TestBlockers:
+
+    def test_missing_folder(self, tree, om):
+        verdict = RR.check_renumberable(tree / "nope", 3, om)
+        assert verdict.ok is False
+        assert "not a directory" in verdict.blockers[0]
+
+    def test_outside_calibration_root(self, tree, om, tmp_path):
+        stray = tmp_path / "staging" / "JCPINN_SS316_287"
+        stray.mkdir(parents=True)
+        verdict = RR.check_renumberable(stray, 3, om)
+        assert verdict.ok is False
+        assert "calibration root" in verdict.blockers[0]
+
+    def test_unparseable_run_name(self, tree, om):
+        odd = tree / "not-a-run"
+        odd.mkdir()
+        verdict = RR.check_renumberable(odd, 3, om)
+        assert verdict.ok is False
+        assert "run-name scheme" in verdict.blockers[0]
+
+    def test_ensemble_refused(self, tree, om):
+        """An aggregate renumbers as a family; that is not wired."""
+        ens = _make_ensemble(tree, "JCPINN_SS316_Ensemble_001", [])
+        verdict = RR.check_renumberable(ens, 5, om)
+        assert verdict.ok is False
+        assert "ensemble" in verdict.blockers[0].lower()
+
+    @pytest.mark.parametrize("sequence", [0, -1, 1000])
+    def test_sequence_out_of_range(self, tree, om, sequence):
+        run = _make_run(tree, "JCPINN_SS316_287")
+        verdict = RR.check_renumberable(run, sequence, om)
+        assert verdict.ok is False
+        assert "3-digit range" in verdict.blockers[0]
+
+    def test_same_sequence(self, tree, om):
+        run = _make_run(tree, "JCPINN_SS316_287")
+        verdict = RR.check_renumberable(run, 287, om)
+        assert verdict.ok is False
+        assert "already holds" in verdict.blockers[0]
+
+    def test_occupant_is_an_ensemble_member(self, tree, om):
+        """The rule the multi-delete enforces, applied to replacement.
+
+        Overwriting slot 003 would leave the ensemble's hadMember
+        resolving to run 287's card under run 003's URI.
+        """
+        _make_run(tree, "JCPINN_SS316_003")
+        _make_ensemble(tree, "JCPINN_SS316_Ensemble_001", ["JCPINN_SS316_003"])
+        run = _make_run(tree, "JCPINN_SS316_287")
+
+        verdict = RR.check_renumberable(run, 3, om)
+        assert verdict.ok is False
+        assert "prov:hadMember" in verdict.blockers[0]
+        assert "JCPINN_SS316_Ensemble_001_CalibCard" in verdict.blockers[0]
+
+
+# ----------------------------------------------------------------------
+# Pre-flight: confirms
+# ----------------------------------------------------------------------
+
+class TestWarnings:
+
+    def test_free_slot_has_no_warnings(self, tree, om):
+        run = _make_run(tree, "JCPINN_SS316_287")
+        verdict = RR.check_renumberable(run, 3, om)
+        assert verdict.ok is True
+        assert verdict.warnings == []
+        assert verdict.occupant is None
+        assert verdict.new_name == "JCPINN_SS316_003"
+        assert verdict.new_dir == tree / "JCPINN_SS316_003"
+
+    def test_occupied_slot_warns(self, tree, om):
+        _make_run(tree, "JCPINN_SS316_003")
+        run = _make_run(tree, "JCPINN_SS316_287")
+        verdict = RR.check_renumberable(run, 3, om)
+        assert verdict.ok is True
+        assert verdict.occupant == tree / "JCPINN_SS316_003"
+        assert "not empty" in verdict.warnings[0]
+
+    def test_active_occupant_warns_twice(self, tree, om):
+        _make_run(tree, "JCPINN_SS316_003", active="true")
+        run = _make_run(tree, "JCPINN_SS316_287")
+        verdict = RR.check_renumberable(run, 3, om)
+        assert verdict.occupant_is_active is True
+        assert len(verdict.warnings) == 2
+        assert "active card" in verdict.warnings[1]
+
+    def test_empty_target_folder_is_not_an_occupant(self, tree, om):
+        """Nothing to lose, so nothing to confirm — but see the move test."""
+        (tree / "JCPINN_SS316_003").mkdir()
+        run = _make_run(tree, "JCPINN_SS316_287")
+        verdict = RR.check_renumberable(run, 3, om)
+        assert verdict.ok is True
+        assert verdict.occupant is None
+        assert verdict.warnings == []
+
+    def test_moved_run_that_is_a_member_is_allowed(self, tree, om):
+        """The mirror of the refusal: the link is retargeted, not broken."""
+        run = _make_run(tree, "JCPINN_SS316_287")
+        _make_ensemble(tree, "JCPINN_SS316_Ensemble_001", ["JCPINN_SS316_287"])
+        verdict = RR.check_renumberable(run, 3, om)
+        assert verdict.ok is True
+        assert verdict.member_of == ["JCPINN_SS316_Ensemble_001_CalibCard"]
+        assert "retargeted" in verdict.warnings[0]
+
+
+# ----------------------------------------------------------------------
+# The move
+# ----------------------------------------------------------------------
+
+class TestRenumberRun:
+
+    def test_folder_files_and_uris_all_move(self, tree, om):
+        run = _make_run(tree, "JCPINN_SS316_287")
+        result = RR.renumber_run(run, 3, om)
+
+        new = tree / "JCPINN_SS316_003"
+        assert result.new_dir == new
+        assert not run.exists()
+        assert (new / "JCPINN_SS316_003_parameter_card.ttl").is_file()
+        assert (new / "JCPINN_SS316_003_checkpoint_final.pt").is_file()
+        card = (new / "JCPINN_SS316_003_parameter_card.ttl").read_text()
+        assert "JCPINN_SS316_003_CalibCard" in card
+        assert "287" not in card
+        assert result.residual == []
+
+    def test_json_content_follows(self, tree, om):
+        run = _make_run(tree, "JCPINN_SS316_287")
+        RR.renumber_run(run, 3, om)
+        payload = (
+            tree / "JCPINN_SS316_003" / "JCPINN_SS316_003_training_card.json"
+        ).read_text()
+        assert '"JCPINN_SS316_003"' in payload
+
+    def test_ensemble_member_link_is_retargeted(self, tree, om):
+        run = _make_run(tree, "JCPINN_SS316_287")
+        ens = _make_ensemble(
+            tree, "JCPINN_SS316_Ensemble_001", ["JCPINN_SS316_287"],
+        )
+        result = RR.renumber_run(run, 3, om)
+
+        card = (ens / "JCPINN_SS316_Ensemble_001_parameter_card.ttl").read_text()
+        assert "JCPINN_SS316_003_CalibCard" in card
+        assert "JCPINN_SS316_287" not in card
+        assert result.referrers
+
+    def test_occupant_is_deleted(self, tree, om):
+        doomed = _make_run(tree, "JCPINN_SS316_003")
+        (doomed / "marker.txt").write_text("gone soon")
+        run = _make_run(tree, "JCPINN_SS316_287")
+
+        result = RR.renumber_run(run, 3, om)
+        assert result.replaced == doomed
+        assert not (tree / "JCPINN_SS316_003" / "marker.txt").exists()
+        assert (
+            tree / "JCPINN_SS316_003" / "JCPINN_SS316_003_checkpoint_final.pt"
+        ).read_bytes() == b"weights"
+        # No scratch folder left behind by the move-aside.
+        assert [p.name for p in tree.iterdir()] == ["JCPINN_SS316_003"]
+
+    def test_empty_target_folder_is_cleared(self, tree, om):
+        """An empty dir raises no warning but still blocks Path.rename."""
+        (tree / "JCPINN_SS316_003").mkdir()
+        run = _make_run(tree, "JCPINN_SS316_287")
+        RR.renumber_run(run, 3, om)
+        assert (
+            tree / "JCPINN_SS316_003" / "JCPINN_SS316_003_parameter_card.ttl"
+        ).is_file()
+
+    def test_failed_rename_restores_the_occupant(self, tree, om, monkeypatch):
+        """A run the user never selected for deletion must survive a crash."""
+        doomed = _make_run(tree, "JCPINN_SS316_003")
+        (doomed / "marker.txt").write_text("must survive")
+        run = _make_run(tree, "JCPINN_SS316_287")
+
+        def _boom(*_a, **_k):
+            raise OSError("checkpoint locked")
+
+        monkeypatch.setattr(
+            "dynamat.sync.reconcile.rename_calibration_run", _boom,
+        )
+        with pytest.raises(OSError):
+            RR.renumber_run(run, 3, om)
+
+        assert (tree / "JCPINN_SS316_003" / "marker.txt").read_text() == (
+            "must survive"
+        )
+        assert run.is_dir()
+        assert not (tree / "JCPINN_SS316_003__replaced").exists()
+
+    def test_blocked_verdict_raises_without_touching_disk(self, tree, om):
+        _make_run(tree, "JCPINN_SS316_003")
+        _make_ensemble(tree, "JCPINN_SS316_Ensemble_001", ["JCPINN_SS316_003"])
+        run = _make_run(tree, "JCPINN_SS316_287")
+
+        with pytest.raises(RR.RenumberBlocked) as exc:
+            RR.renumber_run(run, 3, om)
+        assert exc.value.verdict.ok is False
+        assert run.is_dir()
+        assert (tree / "JCPINN_SS316_003").is_dir()
+
+    def test_supplied_verdict_is_not_rescanned(self, tree, om, monkeypatch):
+        """The page passes the verdict it already showed the user."""
+        run = _make_run(tree, "JCPINN_SS316_287")
+        verdict = RR.check_renumberable(run, 3, om)
+
+        calls = []
+        monkeypatch.setattr(
+            RR, "check_renumberable",
+            lambda *a, **k: calls.append(a) or verdict,
+        )
+        RR.renumber_run(run, 3, om, verdict=verdict)
+        assert calls == []
+
+
+class TestResidualSweep:
+
+    def test_csv_content_is_reported_as_a_name_hit_only(self, tree, om):
+        """The engine renames CSV files but does not rewrite their text.
+
+        Pinning the documented limit: a CSV whose *name* carried the
+        token is renamed, and its body — which the engine never claimed
+        to touch — is not swept, so it raises no false residual.
+        """
+        run = _make_run(tree, "JCPINN_SS316_287")
+        (run / "logs" / "JCPINN_SS316_287_diagnostics.csv").write_text(
+            "run,loss\nJCPINN_SS316_287,0.1\n", encoding="utf-8",
+        )
+        result = RR.renumber_run(run, 3, om)
+
+        renamed = (
+            tree / "JCPINN_SS316_003" / "logs"
+            / "JCPINN_SS316_003_diagnostics.csv"
+        )
+        assert renamed.is_file()
+        assert "JCPINN_SS316_287" in renamed.read_text()
+        assert result.residual == []
+
+    def test_stale_ttl_token_is_reported(self, tree, om, monkeypatch):
+        """A rewrite that silently missed a file must not read as success."""
+        run = _make_run(tree, "JCPINN_SS316_287")
+
+        def _rename_then_poison(run_dir, old, new):
+            from dynamat.sync.reconcile import _rename_bundle
+            new_dir = _rename_bundle(Path(run_dir), [(old, new)])
+            (new_dir / "leftover.ttl").write_text(
+                f"# {old}\n", encoding="utf-8",
+            )
+            return new_dir
+
+        monkeypatch.setattr(
+            "dynamat.sync.reconcile.rename_calibration_run",
+            _rename_then_poison,
+        )
+        result = RR.renumber_run(run, 3, om)
+        assert result.residual == ["leftover.ttl"]
