@@ -17,9 +17,18 @@ computed at assessment time on the checkpoint being exported:
   (trivially monotone; campaign runs 025/035) cannot pass;
 - **strain branch carries the hardening** — ``f_eps`` monotone
   non-decreasing over the data envelope;
+- **rate branch does not fold back** — worst down-step in ``f_rate``
+  at most 1% of the branch's own span.  ``branch_profiles`` has always
+  computed this verdict; the gate simply never read it, so a rate
+  branch that reversed could pass whenever the coupling term restored
+  σ's ordering;
 - **thermal branch softens** — ``f_temp`` endpoint ratio at most 1,
   rejecting the T*-leakage failure mode where the temperature branch
   carries the strain hardening;
+- **thermal branch softens all the way** — ``f_temp`` rises at most 5%
+  of its span above its own running minimum.  The endpoint ratio sees
+  two points; a branch that dips and curls back up satisfies it while
+  carrying a rising thermal response over the upper envelope;
 - **δ stays a correction** — ``max|δ| / median(backbone)`` at most 1.
   The separable architecture is *premised* on the coupling term being
   a small non-separable residual; once δ out-carries the backbone,
@@ -40,6 +49,18 @@ computed at assessment time on the checkpoint being exported:
   ``|δ|`` because the coupling's sign is a per-run convention, and
   normalised by δ's *own* peak because the question is about δ's
   shape, not its size.  Added 2026-08-11 from SS316 runs 007/008;
+- **δ does not turn around against strain** — δ retraces at most 5% of
+  ``max|δ|`` along the strain axis, measured as total variation minus
+  net change.  Zero for any monotone curve however strongly it bends,
+  which is what the nonlinearity criterion cannot say: straight-line
+  deviation scores a smooth monotone bend and an inverse parabola
+  alike;
+- **the per-rate δ bands do not cross** — no pair of rate levels may
+  have its signed δ curves cross along strain, at a 2%-of-peak
+  clearance so a near-touch is not a crossing.  The rate-ordering
+  criterion reads the same defect one adjacent step at a time and on
+  ``|δ|``; a pair that separates, crosses and re-crosses without any
+  single step falling far is invisible to it;
 - **the backbone carries the rate response** — at least half of σ's
   rise across the rate sweep must come from the separable backbone
   rather than from δ.  Nothing above asks this: the rate-spread
@@ -73,18 +94,22 @@ latch runs uncapped.
 
 Ontology Terms
 --------------
-The result maps onto the twelve ``dqv:Metric`` individuals of
+The result maps onto the sixteen ``dqv:Metric`` individuals of
 ``dyn:SurfacePhysicalityDimension`` (``jc_calibration_individuals.ttl``):
 
 - ``dyn:SurfaceRateInversionMetric`` — ``rate_inversions``
 - ``dyn:SurfaceInversionDepthMetric`` — ``max_inversion_depth_mpa``
 - ``dyn:SurfaceRateSpreadMetric`` — ``rate_spread_frac``
 - ``dyn:SurfaceFEpsMonotoneMetric`` — ``f_eps_monotone``
+- ``dyn:SurfaceFRateMonotoneMetric`` — ``f_rate_fall``
 - ``dyn:SurfaceFTempDirectionMetric`` — ``f_temp_ratio``
+- ``dyn:SurfaceFTempReboundMetric`` — ``f_temp_rebound``
 - ``dyn:SurfaceDeltaSwingMetric`` — ``delta_swing_mpa``
 - ``dyn:SurfaceDeltaDominanceMetric`` — ``delta_dominance``
 - ``dyn:SurfaceDeltaNonlinearityMetric`` — ``delta_nonlinearity``
 - ``dyn:SurfaceDeltaRateOrderMetric`` — ``delta_rate_order``
+- ``dyn:SurfaceDeltaStrainReversalMetric`` — ``delta_strain_reversal``
+- ``dyn:SurfaceDeltaBandCrossingMetric`` — ``delta_band_crossings``
 - ``dyn:SurfaceBackboneRateShareMetric`` — ``backbone_rate_share``
 - ``dyn:SurfaceBackboneStrainShareMetric`` — ``backbone_strain_share``
 - ``dyn:SurfaceGateMetric`` — ``gate_passed``
@@ -135,6 +160,24 @@ the rate response, worse attribution than any run the operator had
 rejected.  The lesson generalises: every criterion that reads σ reads
 ``backbone + δ`` together, so none of them can tell which term is
 doing the work.  Attribution has to be measured on the decomposition.
+
+The branch-shape and δ-ordering criteria were added later the same day,
+after the operator reviewed the surfaces of all 18 runs that passed the
+nine-criterion gate across a 174-run campaign and rejected 6 of them.
+Each rejection named a shape no criterion was reading: ``f_temp``
+curling back up (029, 092, 148), ``f_rate`` folding back (066), δ
+turning around against strain (011, 046) and the per-rate δ bands
+crossing (029, 148).  Every one is a *shape* defect on a surface whose
+*magnitudes* were already acceptable, which is the recurring pattern —
+the first six criteria bound how big each term is, and it took three
+rounds of operator review to bound where each term goes.
+
+A caution on run numbers.  Those cited above (001-008) are the
+pre-renumber clean-restart set.  After the 2026-08-11 review the
+surviving runs were compacted into the free low slots, so run folders
+003-010 on disk today are the former 009/043/087/093/103/123/156/159
+and no longer the runs these notes describe.  The numbers here are
+historical labels for the measurements, not paths to fetch.
 """
 
 from __future__ import annotations
@@ -253,6 +296,69 @@ _BACKBONE_SHARE_MIN = 0.5
 #: attribute.  Well under any real material's numerical noise floor.
 _RISE_EPS = 1e-6
 
+#: Ceiling on the worst DOWN-step in the rate branch ``f_rate``, as a
+#: fraction of the branch's own span.  ``f_eps`` has been gated on
+#: monotonicity since the gate existed and ``branch_profiles`` has
+#: always computed the same verdict for ``f_rate`` — the gate simply
+#: never read it, so a surface whose rate branch folded back could pass
+#: provided the coupling term restored sigma's ordering.
+#:
+#: Quantified rather than boolean, and scaled by the branch's own span,
+#: so a legitimately near-flat branch cannot be failed by float noise.
+#: Calibrated on the operator's 2026-08-11 review of the 18
+#: gate-passing SS316 runs: every accepted run reads exactly 0 and the
+#: single rejected one (066) reads 0.0255, so the ceiling has 2.5x
+#: margin above and the whole accepted pool sitting on the floor.
+_F_RATE_FALL_MAX = 0.01
+
+#: Ceiling on how far ``f_temp`` rises back above its own running
+#: minimum across the T* sweep, as a fraction of the branch's span.
+#: :data:`_F_TEMP_RATIO_TOL` guards the *endpoints* only, which a
+#: parabola walks straight through: a branch that dips and curls back
+#: up finishes at or below where it started while carrying a RISING
+#: thermal response over the upper half of the envelope.  Monotone
+#: softening scores exactly 0.
+#:
+#: Calibrated on the 2026-08-11 review, which rejected SS316 runs 029,
+#: 092 and 148 on exactly this shape.  They read 0.273 / 0.160 / 0.218
+#: against endpoint ratios of 0.982 / 0.908 / 0.978 — all three
+#: comfortably inside the old criterion — while every accepted run
+#: reads 0.  The ceiling sits 3.2x below the mildest rejection.
+_F_TEMP_REBOUND_MAX = 0.05
+
+#: Ceiling on how far delta retraces along the STRAIN axis at fixed
+#: rate, as a fraction of ``max|delta|``.  Measured as total variation
+#: minus net change, halved — exactly zero for any monotone curve no
+#: matter how strongly it bends, which is what makes it independent of
+#: :data:`_DELTA_NONLINEARITY_MAX`.  That criterion measures departure
+#: from a straight line and so cannot tell a smooth monotone bend from
+#: a turning point; this one fires only on the turn, which is the
+#: operator's actual complaint ("delta rises then falls, an inverse
+#: parabola").
+#:
+#: Normalised by delta's own peak for the same reason the rate-ordering
+#: ceiling is: the question is delta's shape, not its size.
+#:
+#: Calibrated on the 2026-08-11 review.  Rejections: 046 (0.243), 066
+#: (0.137), 029 (0.084), 148 (0.070), 011 (0.062).  The accepted pool
+#: reads at or below 0.032 with one exception — run 007 at 0.060, twice
+#: the next-worst accepted run — so this criterion also nominated the
+#: one member of the ten-run pool the operator had independently
+#: decided to retire.  The ceiling sits 1.6x above the accepted pool
+#: and 1.2x below the mildest rejection; that lower margin is the
+#: tightest in the module and the reason the metric is normalised by
+#: delta rather than by stress, which does not separate the two at all.
+_DELTA_STRAIN_REVERSAL_MAX = 0.05
+
+#: Clearance, as a fraction of ``max|delta|``, that two per-rate delta
+#: curves must each reach past the other before they count as having
+#: CROSSED rather than merely touched.  Without it, curves that graze
+#: within float noise would register as a defect; the operator draws
+#: the same distinction by eye, and run 160 — described as "the bands
+#: do not cross, yet reach each other" — scores 0 crossings at this
+#: tolerance while runs 029 and 148 score 20 and 21.
+_DELTA_CROSS_TOL_FRAC = 0.02
+
 #: Ceiling on delta's deviation from a straight line, taken over BOTH
 #: the ``ln(edot)`` and the strain sweep.  Johnson-Cook's rate term is
 #: linear in ``ln(edot)``, so curvature in delta against either axis
@@ -279,14 +385,122 @@ class SurfaceGateResult(TypedDict):
     max_inversion_depth_mpa: float
     rate_spread_frac: float
     f_eps_monotone: float
+    f_rate_fall: float
     f_temp_ratio: float
+    f_temp_rebound: float
     delta_swing_mpa: float
     delta_dominance: float
     delta_nonlinearity: float
     delta_rate_order: float
+    delta_strain_reversal: float
+    delta_band_crossings: float
     backbone_rate_share: float
     backbone_strain_share: float
     gate_passed: float
+
+
+def _branch_fall(values: np.ndarray) -> float:
+    """Worst down-step in a branch sweep, over the branch's own span.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Branch outputs along its sweep, shape ``(n,)``.
+
+    Returns
+    -------
+    float
+        ``max(0, -min(diff))`` divided by ``max - min``.  ``0.0`` for a
+        monotone non-decreasing branch and for a perfectly flat one,
+        where there is no span to measure a fall against and nothing
+        has gone wrong.
+    """
+    span = float(np.max(values) - np.min(values))
+    if span <= 0.0:
+        return 0.0
+    return float(max(0.0, -float(np.diff(values).min())) / span)
+
+
+def _branch_rebound(values: np.ndarray) -> float:
+    """Worst rise above a branch's own running minimum, over its span.
+
+    The interior companion to an endpoint ratio.  A branch that falls
+    and then curls back up finishes at or below where it started — so
+    the ratio clears — while carrying a rising response over part of
+    the envelope; this reads that rise directly.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Branch outputs along its sweep, shape ``(n,)``.
+
+    Returns
+    -------
+    float
+        ``max(values - running_min(values)) / (max - min)``.  Exactly
+        ``0.0`` for a monotone non-increasing branch, and ``0.0`` for a
+        flat one.  A branch that only *rises* scores ``1.0``, but the
+        endpoint criterion rejects that case first.
+    """
+    span = float(np.max(values) - np.min(values))
+    if span <= 0.0:
+        return 0.0
+    return float(np.max(values - np.minimum.accumulate(values)) / span)
+
+
+def _delta_ordering(delta: np.ndarray) -> tuple[float, float]:
+    """Coupling-term reversal along strain, and per-rate band crossings.
+
+    Parameters
+    ----------
+    delta : np.ndarray
+        Coupling field on the mesh, shape ``(n_strain, n_rate)``.
+
+    Returns
+    -------
+    (float, float)
+        ``(strain_reversal, band_crossings)``:
+
+        - **strain_reversal** — worst retracing of ``delta`` along the
+          strain axis at fixed rate, as a fraction of ``max|delta|``.
+          Computed as total variation minus net change, halved, which
+          is exactly the amount a curve doubles back; it is ``0`` for
+          any monotone curve however strongly it bends, so it measures
+          something :func:`_delta_shape`'s straight-line deviation
+          structurally cannot — that metric scores a smooth monotone
+          bend and a turning point alike.
+        - **band_crossings** — how many rate-level *pairs* have their
+          signed ``delta`` curves cross along strain, counting only
+          pairs where each curve clears the other by more than
+          :data:`_DELTA_CROSS_TOL_FRAC` of ``max|delta|``.  Judged on
+          signed ``delta`` and over all pairs, where
+          :func:`_delta_shape`'s rate ordering is judged on ``|delta|``
+          one adjacent step at a time: a pair that separates, crosses
+          and re-crosses without any single step falling far shows up
+          here and nowhere else.
+
+        A pure-separable network (``delta`` identically zero) returns
+        ``(0.0, 0.0)``.
+    """
+    scale = float(np.max(np.abs(delta)))
+    if scale <= 0.0:
+        return 0.0, 0.0
+
+    diffs = np.diff(delta, axis=0)
+    retrace = (
+        np.sum(np.abs(diffs), axis=0) - np.abs(np.sum(diffs, axis=0))
+    ) / 2.0
+    strain_reversal = float(np.max(retrace) / scale)
+
+    tol = _DELTA_CROSS_TOL_FRAC * scale
+    crossings = 0
+    n_rates = delta.shape[1]
+    for a in range(n_rates):
+        for b in range(a + 1, n_rates):
+            gap = delta[:, b] - delta[:, a]
+            if float(gap.min()) < -tol and float(gap.max()) > tol:
+                crossings += 1
+    return strain_reversal, float(crossings)
 
 
 def _backbone_shares(
@@ -498,9 +712,11 @@ def evaluate_surface_gate(
         np.linspace(0.0, max(float(ts_all.max()), 1e-6), _GATE_TSTARS),
     )
     f_eps_monotone = bool(profiles["eps"]["monotone"])
+    f_rate_fall = _branch_fall(profiles["rate"]["values"])
     temp_values = profiles["temp"]["values"]
     first = float(temp_values[0])
     f_temp_ratio = float(temp_values[-1]) / first if first > 0.0 else float("inf")
+    f_temp_rebound = _branch_rebound(temp_values)
 
     def _t(values: np.ndarray) -> torch.Tensor:
         return torch.tensor(values, dtype=torch.float32, device=dev)
@@ -558,15 +774,20 @@ def evaluate_surface_gate(
         delta_grid, backbone_grid, sigma_grid, np.log(rates), strains,
     )
     rate_share, strain_share = _backbone_shares(backbone_grid, sigma_grid)
+    strain_reversal, band_crossings = _delta_ordering(delta_grid)
 
     passed = (
         inversions == 0
         and spread_frac >= _CLEAN_MIN_SPREAD
         and f_eps_monotone
+        and f_rate_fall <= _F_RATE_FALL_MAX
         and f_temp_ratio <= 1.0 + _F_TEMP_RATIO_TOL
+        and f_temp_rebound <= _F_TEMP_REBOUND_MAX
         and dominance <= _DELTA_DOMINANCE_MAX
         and nonlinearity <= _DELTA_NONLINEARITY_MAX
         and rate_order <= _DELTA_RATE_ORDER_MAX
+        and strain_reversal <= _DELTA_STRAIN_REVERSAL_MAX
+        and band_crossings == 0
         and rate_share >= _BACKBONE_SHARE_MIN
         and strain_share >= _BACKBONE_SHARE_MIN
     )
@@ -575,11 +796,15 @@ def evaluate_surface_gate(
         "max_inversion_depth_mpa": float(max_depth),
         "rate_spread_frac": float(spread_frac),
         "f_eps_monotone": 1.0 if f_eps_monotone else 0.0,
+        "f_rate_fall": float(f_rate_fall),
         "f_temp_ratio": float(f_temp_ratio),
+        "f_temp_rebound": float(f_temp_rebound),
         "delta_swing_mpa": float(swings["max_swing_mpa"]),
         "delta_dominance": float(dominance),
         "delta_nonlinearity": float(nonlinearity),
         "delta_rate_order": float(rate_order),
+        "delta_strain_reversal": float(strain_reversal),
+        "delta_band_crossings": float(band_crossings),
         "backbone_rate_share": float(rate_share),
         "backbone_strain_share": float(strain_share),
         "gate_passed": 1.0 if passed else 0.0,
