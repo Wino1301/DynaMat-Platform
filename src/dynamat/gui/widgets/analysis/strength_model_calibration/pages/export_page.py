@@ -18,6 +18,13 @@ file list) and SHACL Validation (severity-tagged issue list).  The
 Export button gates both writes and validation; clicking it triggers
 the full pipeline and re-renders the tabs.
 
+The left column is a :class:`QScrollArea`, and its bounded tables are
+fixed to their row count rather than left elastic — the Page 4 idiom.
+Eight stacked blocks in one ``QVBoxLayout`` divide the viewport between
+themselves, which is how the parameter card ended up showing less than
+one row and the Snapshot / Destination group boxes collapsed to their
+frames even maximised.
+
 What gets written, by mode:
 
 - **Single-seed**: calibration_activity.ttl, parameter_card.ttl,
@@ -148,9 +155,9 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QGridLayout, QHBoxLayout,
-    QHeaderView, QLabel, QPlainTextEdit, QPushButton, QSpinBox, QSplitter,
-    QTabWidget, QTableWidget, QTableWidgetItem, QTreeWidget,
-    QTreeWidgetItem, QVBoxLayout, QWidget,
+    QHeaderView, QLabel, QPlainTextEdit, QPushButton, QScrollArea,
+    QSpinBox, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem,
+    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from rdflib import Graph
@@ -163,6 +170,7 @@ from ......models.calibration.io.run_names import (
 )
 from ......ontology.validation import ValidationSeverity
 from . import _snapshot_rebuild
+from .._table_items import fit_table_height
 from ..constants import DYN_NS, METHOD_SIMPLIFIED_FIT
 from ..state._export_validation import (
     augment_with_cross_refs as _augment_with_cross_refs,
@@ -183,6 +191,40 @@ _MAX_CLAIM_ATTEMPTS = 3
 # ..state._export_validation (2026-08-10) so the seed campaign's
 # unattended export validates through the exact same closure; imported
 # above under their historical names for this module's tests.
+
+
+def _scrolled_column(parent: QWidget | None = None) -> tuple[QScrollArea, QVBoxLayout]:
+    """A vertically scrolling container for a stacked left column.
+
+    Blocks stacked in a plain ``QVBoxLayout`` share one viewport's
+    height, and past roughly four of them Qt resolves the contest by
+    squeezing every block at once — which on this page meant a
+    parameter table showing less than one row and two group boxes
+    collapsed to their frames on a maximised window.  Scrolling the
+    column instead lets each block render at its own height.
+
+    Returns
+    -------
+    (QScrollArea, QVBoxLayout)
+        The area to hand to the splitter, and the layout to add blocks
+        to.  Horizontal scrolling is off: a wide child scrolls inside
+        itself rather than sliding the whole column sideways.
+
+    See Also
+    --------
+    .._table_items.fit_table_height : the other half of the idiom —
+        bounded tables must be fixed to their row count, or they simply
+        reproduce the squeeze one level down as internal scrollboxes.
+    """
+    area = QScrollArea(parent)
+    area.setWidgetResizable(True)
+    area.setFrameShape(QScrollArea.Shape.NoFrame)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    content = QWidget()
+    area.setWidget(content)
+    layout = QVBoxLayout(content)
+    layout.setContentsMargins(0, 0, 0, 0)
+    return area, layout
 
 
 class ExportPage(BaseWizardPage):
@@ -396,9 +438,17 @@ class ExportPage(BaseWizardPage):
         layout.addWidget(splitter, stretch=1)
 
         # ── Left pane: summary card ──
-        left_pane = QWidget()
-        lp = QVBoxLayout(left_pane)
-        lp.setContentsMargins(0, 0, 0, 0)
+        # Scrolled, not elastic.  The column has grown to eight stacked
+        # blocks (run, parameter card, snapshot, assessment,
+        # applicability, destination, two checkboxes, Export) and a
+        # plain QVBoxLayout divides the viewport between them however
+        # it must to fit — which at eight blocks means the parameter
+        # card showing less than one row and the Snapshot / Destination
+        # group boxes collapsing to their frames, even maximised.
+        # Scrolling the *column* lets every block render at its own
+        # height; same idiom as Page 4 (Evaluation) and Page 6 (Branch
+        # Decomposition), which hit this first.
+        left_pane, lp = _scrolled_column()
 
         run_group = self._create_group_box("Run")
         rg = QGridLayout(run_group)
@@ -425,12 +475,17 @@ class ExportPage(BaseWizardPage):
         self._param_table.setHorizontalHeaderLabels(["Parameter", "Value", "± SE"])
         self._param_table.horizontalHeader().setStretchLastSection(True)
         self._param_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self._param_table.setMaximumHeight(180)
         for row, (name, unit) in enumerate(zip(names, units)):
             label = f"{name} ({unit})" if unit != "—" else name
             self._param_table.setItem(row, 0, QTableWidgetItem(label))
             self._param_table.setItem(row, 1, QTableWidgetItem("—"))
             self._param_table.setItem(row, 2, QTableWidgetItem("—"))
+        # Fixed to its row count, not capped at a maximum: the row count
+        # is bounded and small (5 for JC, 6-7 for ZA), so an internal
+        # scrollbar only hides parameters behind a gesture.  Re-applied
+        # on every populate — the height is a snapshot of the row count,
+        # and a reloaded ZA run resizes the table.
+        fit_table_height(self._param_table)
         pg.addWidget(self._param_table)
         lp.addWidget(param_group)
 
@@ -933,6 +988,8 @@ class ExportPage(BaseWizardPage):
                 ),
             )
         self._param_table.resizeColumnsToContents()
+        # After setRowCount above — fit_table_height snapshots the count.
+        fit_table_height(self._param_table)
 
     def _populate_summary(self) -> None:
         """Fill the median RMSE / CCC / Adequacy labels with ensemble fallback."""

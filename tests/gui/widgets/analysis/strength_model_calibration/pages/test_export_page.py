@@ -63,6 +63,11 @@ Validates that:
   deferred; a pin with no checkpoint offers no rebuild button; a
   failed rebuild drops the deferral rather than exporting the state
   the user declined.
+- The left column scrolls (one `QScrollArea`, `widgetResizable`, no
+  horizontal scrollbar) and the parameter table is fixed to its row
+  count rather than capped, re-fitting when a reloaded ZA run changes
+  the count — the two halves of the eight-blocks-in-one-viewport
+  squeeze.
 - The Renumber affordance on a loaded run: the button is hidden
   outside view mode and on ensembles, disabled at the run's own
   sequence and while a worker runs, and labelled with the target
@@ -85,6 +90,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
     QLabel,
@@ -93,6 +99,7 @@ from PyQt6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTreeWidget,
+    QWidget,
 )
 
 from dynamat.gui.widgets.analysis.strength_model_calibration.pages import (
@@ -1266,6 +1273,74 @@ class TestCampaignReportTab:
         assert table.item(1, self._col("Run")).text() == "—"
         assert table.item(0, self._col("Spread")).text() == "0.2216"
         assert table.item(1, self._col("Detail")).text() == "SHACL: bad card"
+
+
+# ============================================================================
+# Left-pane layout
+# ============================================================================
+
+class TestLeftPaneLayout:
+    """The left column scrolls; its bounded table renders whole.
+
+    Eight stacked blocks in one `QVBoxLayout` divide the viewport
+    between themselves, which is how the parameter card ended up
+    showing less than one row and the Snapshot / Destination group
+    boxes collapsed to their frames even maximised.  Both halves of the
+    fix are pinned here — a later block added to the column must not
+    quietly re-introduce the squeeze.
+    """
+
+    def test_scrolled_column_is_resizable(self, qtbot):
+        """`_setup_ui` is not called here on purpose.
+
+        Building the page's whole widget tree inside a test leaves a
+        parentless pile for the autouse `close_stray_windows` teardown
+        to walk while pytest-qt is also cleaning up, and under `-n auto`
+        that raced badly enough to kill a worker mid-file.  The
+        structural decision lives in one small factory precisely so it
+        can be asserted without standing up the page.
+        """
+        holder = QWidget()
+        qtbot.addWidget(holder)
+        area, layout = export_mod._scrolled_column(holder)
+        assert area.widgetResizable() is True
+        assert area.widget() is layout.parentWidget()
+
+    def test_column_never_scrolls_sideways(self, qtbot):
+        holder = QWidget()
+        qtbot.addWidget(holder)
+        area, _layout = export_mod._scrolled_column(holder)
+        assert area.horizontalScrollBarPolicy() == (
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+
+    def test_param_table_is_fixed_to_its_rows(self, page, fresh_state):
+        """Fixed, not capped: a maximum still lets siblings squeeze it."""
+        _seed_param_table(page)
+        page._populate_param_card()
+        table = page._param_table
+        assert table.minimumHeight() == table.maximumHeight()
+        assert table.verticalScrollBarPolicy() == (
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        row_h = table.verticalHeader().defaultSectionSize()
+        assert table.height() >= row_h * table.rowCount()
+
+    def test_height_refits_when_the_row_count_changes(
+        self, page, fresh_state, monkeypatch,
+    ):
+        """A reloaded ZA run has 6-7 parameters against JC's 5."""
+        _seed_param_table(page)
+        page._populate_param_card()
+        jc_height = page._param_table.height()
+
+        za = ["C1", "C2", "C3", "C4", "C5", "n", "m"]
+        monkeypatch.setattr(fresh_state, "param_names", lambda: za)
+        monkeypatch.setattr(fresh_state, "param_units", lambda: ["—"] * len(za))
+        page._populate_param_card()
+
+        assert page._param_table.rowCount() == 7
+        assert page._param_table.height() > jc_height
 
 
 # ============================================================================
