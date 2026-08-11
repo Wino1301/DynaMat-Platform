@@ -8,12 +8,14 @@ that criterion and no other.  Networks are real
 :mod:`test_run_battery` idiom) so every surface is an exact analytic
 function and each verdict has one unambiguous cause.
 
-The two coupling guards (2026-08-11) matter most here: δ
-out-carrying the separable backbone, and δ curving against
-``ln(ε̇)``, both leave the surface monotone with a live rate
-spread — so they are invisible to every earlier criterion, and
-their tests deliberately assert that the *other* criteria still
-pass while the gate refuses.
+The decomposition criteria (2026-08-11) matter most here — δ
+out-carrying the separable backbone, δ curving against ``ln(ε̇)``,
+δ correcting *less* at higher rate, and the backbone failing to
+carry the rate response or the hardening.  All five leave the
+surface monotone with a live rate spread, so they are invisible to
+every criterion that reads σ (which is ``backbone + δ`` together),
+and their tests deliberately assert that the *other* criteria
+still pass while the gate refuses.
 
 Also pins the DQV threading contract:
 
@@ -47,11 +49,12 @@ EPS_RANGE = (0.0, 0.5)
 RATE_RANGE = (100.0, 4000.0)
 TSTAR_RANGE = (0.0, 1.0)
 
-#: The ten keys every gate result carries.
+#: The twelve keys every gate result carries.
 _GATE_KEYS = (
     "rate_inversions", "max_inversion_depth_mpa", "rate_spread_frac",
     "f_eps_monotone", "f_temp_ratio", "delta_swing_mpa",
     "delta_dominance", "delta_nonlinearity", "delta_rate_order",
+    "backbone_rate_share", "backbone_strain_share",
     "gate_passed",
 )
 
@@ -83,6 +86,23 @@ class _RateCoupling(nn.Module):
 
     def forward(self, x):
         return self.intercept + self.slope * x[..., 1:2]
+
+
+class _StrainCoupling(nn.Module):
+    """``-> intercept + slope * eps_norm`` coupling stub.
+
+    Constant across the rate sweep, so it drives the *strain*
+    attribution reading without touching rate ordering, rate
+    nonlinearity, or the inversion count.
+    """
+
+    def __init__(self, intercept: float, slope: float):
+        super().__init__()
+        self.intercept = float(intercept)
+        self.slope = float(slope)
+
+    def forward(self, x):
+        return self.intercept + self.slope * x[..., 0:1]
 
 
 class _CurvedCoupling(nn.Module):
@@ -208,11 +228,16 @@ class TestFailureModes:
     def test_delta_swing_reported_but_never_gated(self):
         """Swing is magnitude-only: a modest coupling still passes.
 
-        The gated coupling criteria are its *role* (dominance) and its
-        *shape* (nonlinearity), not how far it travels.
+        The gated coupling criteria are its *role* (dominance,
+        attribution) and its *shape* (nonlinearity, ordering), not how
+        far it travels.  The slope is kept well under the backbone's
+        own rate rise so the run passes attribution — a coupling that
+        travels far enough to take over the rate response is a
+        different failure, pinned by
+        :meth:`test_flat_rate_branch_fails_attribution_while_spread_stays_live`.
         """
         result = evaluate_surface_gate(
-            _network(coupling=_RateCoupling(0.0, 2.0)), _dataset(),
+            _network(coupling=_RateCoupling(0.0, 0.2)), _dataset(),
         )
         assert result["delta_swing_mpa"] > 0.0
         assert result["gate_passed"] == 1.0
@@ -269,11 +294,33 @@ class TestFailureModes:
         result = evaluate_surface_gate(
             _network(coupling=_RateCoupling(0.8, -0.5)), _dataset(),
         )
-        assert result["delta_rate_order"] > 0.003
+        assert result["delta_rate_order"] > 0.015
         assert result["rate_inversions"] == 0.0
         assert result["delta_dominance"] <= 1.0
         assert result["delta_nonlinearity"] <= 0.03
         assert result["gate_passed"] == 0.0
+
+    def test_rate_order_scales_by_delta_not_by_stress(self):
+        """The reading is delta's SHAPE, so it is size-invariant.
+
+        Two couplings with identical shape but a 10x amplitude ratio
+        must score the same.  Under the pre-2026-08-11 normalisation
+        (worst fall / median stress) the larger one scored 10x worse,
+        which let a small thoroughly-broken coupling — SS316 run 007,
+        12% of its own peak — read cleaner than a large well-ordered
+        one.
+        """
+        small = evaluate_surface_gate(
+            _network(coupling=_RateCoupling(0.8, -0.5)), _dataset(),
+        )
+        large = evaluate_surface_gate(
+            _network(coupling=_RateCoupling(8.0, -5.0)), _dataset(),
+        )
+        # rel tolerance is float32 network precision, not slack in the
+        # invariant: the two readings agree to ~2e-6 relative.
+        assert large["delta_rate_order"] == pytest.approx(
+            small["delta_rate_order"], rel=1e-4,
+        )
 
     def test_ordering_is_judged_on_magnitude_not_sign(self):
         """A negative delta growing MORE negative is correcting harder.
@@ -286,12 +333,72 @@ class TestFailureModes:
         )
         assert result["delta_rate_order"] == 0.0
 
+    def test_flat_rate_branch_fails_attribution_while_spread_stays_live(self):
+        """Guard D — the backbone must carry the rate response (run 006).
+
+        The rate branch is nearly dead but the coupling supplies the
+        rate rise, so the surface is monotone *and* the spread reads
+        healthy: the spread criterion is measured on sigma, which
+        already contains delta, so it cannot see which term produced
+        the response.  Attribution has to be read off the
+        decomposition, which is why this criterion exists.
+        """
+        # Coupling slope sized to stay under the backbone median so
+        # dominance keeps its own gate: this test must fail on the
+        # attribution axis alone.
+        result = evaluate_surface_gate(
+            _network(f_rate=(1.0, 0.01), coupling=_RateCoupling(0.0, 1.0)),
+            _dataset(),
+        )
+        assert result["backbone_rate_share"] < 0.5
+        # Everything the earlier criteria can see still looks clean.
+        assert result["rate_inversions"] == 0.0
+        assert result["rate_spread_frac"] >= 0.02
+        assert result["f_eps_monotone"] == 1.0
+        assert result["delta_dominance"] <= 1.0
+        assert result["delta_nonlinearity"] <= 0.03
+        assert result["delta_rate_order"] <= 0.015
+        assert result["gate_passed"] == 0.0
+
+    def test_flat_strain_branch_fails_attribution_while_f_eps_monotone(self):
+        """Guard E — the backbone must carry the hardening (run 005).
+
+        ``f_eps`` still *rises*, so the monotonicity criterion passes;
+        it just does not rise enough to BE the hardening, which the
+        coupling supplies instead.  That gap is exactly what
+        monotonicity cannot express.
+        """
+        result = evaluate_surface_gate(
+            _network(f_eps=(3.0, 0.1), coupling=_StrainCoupling(0.0, 4.0)),
+            _dataset(),
+        )
+        assert result["backbone_strain_share"] < 0.5
+        assert result["f_eps_monotone"] == 1.0
+        assert result["rate_inversions"] == 0.0
+        assert result["delta_dominance"] <= 1.0
+        assert result["gate_passed"] == 0.0
+
+    def test_attribution_above_one_is_accepted(self):
+        """A delta OPPOSING the backbone leaves a share above 1.
+
+        The backbone is then over-carrying and delta trims it back —
+        physically fine, and the reason the criterion is one-sided.
+        SS316 runs 002 and 007 both read ~1.05 on the rate axis.
+        """
+        result = evaluate_surface_gate(
+            _network(coupling=_RateCoupling(0.3, -0.05)), _dataset(),
+        )
+        assert result["backbone_rate_share"] > 1.0
+        assert result["gate_passed"] == 1.0
+
     def test_pure_separable_network_scores_zero_on_every_guard(self):
         """No coupling means the backbone carries everything."""
         result = evaluate_surface_gate(_network(), _dataset())
         assert result["delta_dominance"] == 0.0
         assert result["delta_nonlinearity"] == 0.0
         assert result["delta_rate_order"] == 0.0
+        assert result["backbone_rate_share"] >= 1.0
+        assert result["backbone_strain_share"] >= 1.0
         assert result["gate_passed"] == 1.0
 
     def test_no_windowed_data_raises(self):
@@ -365,7 +472,7 @@ class TestAssessorFolding:
 
 
 # ============================================================================
-# DQV threading — writer and reader maps agree on the seven URIs
+# DQV threading — writer and reader maps agree on the twelve URIs
 # ============================================================================
 
 _SURFACE_URIS = (
@@ -378,6 +485,8 @@ _SURFACE_URIS = (
     "dyn:SurfaceDeltaDominanceMetric",
     "dyn:SurfaceDeltaNonlinearityMetric",
     "dyn:SurfaceDeltaRateOrderMetric",
+    "dyn:SurfaceBackboneRateShareMetric",
+    "dyn:SurfaceBackboneStrainShareMetric",
     "dyn:SurfaceGateMetric",
 )
 
@@ -398,6 +507,8 @@ class TestDqvThreading:
             "surface_delta_dominance": 0.14,
             "surface_delta_nonlinearity": 0.001,
             "surface_delta_rate_order": 0.0005,
+            "surface_backbone_rate_share": 0.91,
+            "surface_backbone_strain_share": 0.90,
             "surface_gate_passed": 1.0,
         }
         uris = {m["metric_uri"] for m in _derive_dqv_metrics(summary)}
