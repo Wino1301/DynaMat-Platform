@@ -15,10 +15,10 @@
 # DynaMat Platform - JC Calibration Individual Instances
 # For ontology/class_individuals/jc_calibration_individuals.ttl
 #
-# 37 individuals:
+# 39 individuals:
 #   - 2 CalibrationMethod individuals (PINN, SimplifiedFit)
 #   - 5 DQV Dimensions (quality assessment categories)
-#   - 22 DQV Metrics (19 single-run + 3 ensemble)
+#   - 24 DQV Metrics (21 single-run + 3 ensemble)
 #   - 7 SeriesType individuals (PINN output series)
 #   - 1 JCParameterBounds instance (Level 1 fallback only — Level 2
 #     material-specific cards live in the user catalog at
@@ -63,7 +63,7 @@ dyn:EnsembleRobustnessDimension rdf:type owl:NamedIndividual, dqv:Dimension ;
 
 dyn:SurfacePhysicalityDimension rdf:type owl:NamedIndividual, dqv:Dimension ;
     rdfs:label "Surface Physicality"@en ;
-    rdfs:comment "Whether the trained NN constitutive surface behaves physically over the data envelope — rate-monotone, hardening carried by the strain branch, thermal softening in the right direction.  Gate dimension for ensemble member acceptance: a run failing this dimension is a degenerate training outcome, not an alternative calibration (PINN only)."@en .
+    rdfs:comment "Whether the trained NN constitutive surface behaves physically over the data envelope — rate-monotone, hardening carried by the strain branch, thermal softening in the right direction, and the separable backbone (not the coupling correction) actually producing both responses.  Gate dimension for ensemble member acceptance: a run failing this dimension is a degenerate training outcome, not an alternative calibration (PINN only)."@en .
 
 #################################################################
 #    DQV Metrics — Fit Quality (3)
@@ -152,7 +152,7 @@ dyn:AdequacyConcordanceMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     dqv:inDimension dyn:EnsembleRobustnessDimension .
 
 #################################################################
-#    DQV Metrics — Surface Physicality (10)
+#    DQV Metrics — Surface Physicality (12)
 #
 #    Computed by evaluate_surface_gate on the run's export-snapshot
 #    checkpoint over the full battery grid (assessment.run_battery),
@@ -201,7 +201,17 @@ dyn:SurfaceDeltaDominanceMetric rdf:type owl:NamedIndividual, dqv:Metric ;
 
 dyn:SurfaceDeltaRateOrderMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     rdfs:label "Coupling Delta Rate Ordering"@en ;
-    rdfs:comment "Worst drop in the correction MAGNITUDE |δ| across the rate sweep at fixed strain, as a fraction of the median stress.  The invariant is that a higher strain rate should correct MORE: δ's own sign is a per-run convention (runs carry all-positive or mixed-sign coupling), so the ordering is judged on |δ| rather than on δ.  When it breaks, the per-rate δ curves cross one another — the operator-visible symptom — while σ stays monotone because the separable backbone carries the rate response, which is why no earlier criterion sees it.  Gate requires <= 0.003.  Added 2026-08-11 from SS316 runs 007/008."@en ;
+    rdfs:comment "Worst drop in the correction MAGNITUDE |δ| across the rate sweep at fixed strain, as a fraction of max|δ| itself.  The invariant is that a higher strain rate should correct MORE: δ's own sign is a per-run convention (runs carry all-positive or mixed-sign coupling), so the ordering is judged on |δ| rather than on δ.  When it breaks, the per-rate δ curves cross one another — the operator-visible symptom — while σ stays monotone because the separable backbone carries the rate response, which is why no earlier criterion sees it.  Normalised by δ's OWN peak rather than by stress so the metric reads δ's SHAPE independently of δ's size: a small coupling term whose ordering is thoroughly broken (SS316 run 007, 12% of its own peak) scores worse than a large well-ordered one, which the stress-normalised form got backwards.  A floor of 1% of the median stress guards the ratio on near-separable networks whose δ is numerically negligible.  Gate requires <= 0.015.  Added 2026-08-11 from SS316 runs 007/008; re-normalised 2026-08-11 after the audit showed the stress-normalised form separating passers from failures by only 3.3x against 18x for this one."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
+
+dyn:SurfaceBackboneRateShareMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Backbone Rate Attribution"@en ;
+    rdfs:comment "Fraction of the surface's rate response carried by the separable backbone rather than by the coupling term: median over strain levels of (backbone at the highest rate − backbone at the lowest) / (σ at the highest rate − σ at the lowest).  A separable calibration is only meaningful if f_rate actually produces the rate sensitivity; when the backbone's rate branch goes flat and δ supplies the spread instead, the run is separable in name only and the analytic rate coefficient C is fit against structure the branch does not express.  Values above 1 are legitimate (δ opposing a backbone that over-carries).  Gate requires >= 0.5.  Added 2026-08-11 after SS316 run 006 passed every δ criterion with an f_rate branch spanning 8% while its surface spread 21%, δ carrying 61% of the rate response."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
+
+dyn:SurfaceBackboneStrainShareMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Backbone Hardening Attribution"@en ;
+    rdfs:comment "Fraction of the surface's strain hardening carried by the separable backbone rather than by the coupling term: median over rate levels of (backbone at the highest strain − backbone at the lowest) / (σ at the highest strain − σ at the lowest).  The strain-axis companion to dyn:SurfaceBackboneRateShareMetric, and the criterion dyn:SurfaceFEpsMonotoneMetric cannot supply — a monotone f_eps says the branch rises, not that it rises ENOUGH to be the hardening.  Gate requires >= 0.5.  Added 2026-08-11; on SS316 it rejects run 005, whose backbone carried 37% of the hardening."@en ;
     dqv:inDimension dyn:SurfacePhysicalityDimension .
 
 dyn:SurfaceDeltaNonlinearityMetric rdf:type owl:NamedIndividual, dqv:Metric ;
@@ -211,7 +221,7 @@ dyn:SurfaceDeltaNonlinearityMetric rdf:type owl:NamedIndividual, dqv:Metric ;
 
 dyn:SurfaceGateMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     rdfs:label "Surface Gate"@en ;
-    rdfs:comment "1.0 when every gated Surface Physicality criterion passes (0 inversions, spread >= 0.02, f_eps monotone, f_temp ratio <= 1.0, delta dominance <= 1.0, delta nonlinearity <= 0.03, delta rate-order <= 0.003), else 0.0.  The ensemble-merge acceptance flag: members with 0.0 are degenerate seeds and are blocked from merging by default."@en ;
+    rdfs:comment "1.0 when every gated Surface Physicality criterion passes (0 inversions, spread >= 0.02, f_eps monotone, f_temp ratio <= 1.0, delta dominance <= 1.0, delta nonlinearity <= 0.03, delta rate-order <= 0.015, backbone rate share >= 0.5, backbone strain share >= 0.5), else 0.0.  The ensemble-merge acceptance flag: members with 0.0 are degenerate seeds and are blocked from merging by default."@en ;
     dqv:inDimension dyn:SurfacePhysicalityDimension .
 
 #################################################################
