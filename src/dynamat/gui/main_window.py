@@ -74,21 +74,15 @@ logger = logging.getLogger(__name__)
 _DYN_NS = "https://dynamat.utep.edu/ontology#"
 _USER_CLASS_URI = f"{_DYN_NS}User"
 
-# Bound the GUI's tolerance for a hung hub: each launch/exit git network
-# call gives up after this many seconds (shorter than the headless/CLI
-# default so startup and shutdown never wedge).  Real failures (no route,
-# refused) return in seconds; this ceiling only bites a black-hole TCP.
-_SYNC_NETWORK_TIMEOUT = 90
-
-# The exit push runs *synchronously* on the UI thread (closeEvent), so its
-# ceiling is the worst-case freeze the user feels when closing right after
-# a save/calibration run left local commits to publish.  Kept well below
-# the launch timeout: the commit is local and always completes, and any
-# push the short window cannot finish against a slow/flaky hub is retried
-# by the next launch's ahead-check (see _on_launch_synced).  A responsive
-# hub finishes an incremental push in a few seconds; this only caps the
-# pathological slow-handshake case.
-_SYNC_EXIT_NETWORK_TIMEOUT = 20
+# Bound the GUI's tolerance for a hung hub: each launch git network call
+# gives up after this many seconds.  Every network sync now runs on a
+# background thread (exit commits locally and publishes nothing — see
+# _sync_on_exit), so this ceiling costs no UI responsiveness and is set
+# generously: the launch ahead-check is the sole publisher of anything
+# an earlier session left local, and starving it is what turns a backlog
+# into one that never drains.  Real failures (no route, refused) still
+# return in seconds; this only bites a black-hole TCP.
+_SYNC_NETWORK_TIMEOUT = 600
 
 
 class MainWindow(QMainWindow):
@@ -1292,6 +1286,10 @@ class MainWindow(QMainWindow):
         # ignored multi-GB processed/ tree is not re-scanned on every
         # dirty check.  Idempotent; cheap when already configured.
         self.sync_manager.configure_fast_status()
+        # Calibration artefacts are many small LFS blobs, so pushes are
+        # bound by per-object round trips; raise transfer concurrency.
+        # Idempotent; cheap when already configured.
+        self.sync_manager.configure_lfs_transfers()
         # Warm the daemon off-thread now (see _warm_fast_status) so the
         # first cold `git status` is paid here, in the background, and
         # never on the synchronous exit path.
@@ -1499,12 +1497,28 @@ class MainWindow(QMainWindow):
 
     def _sync_on_exit(self) -> None:
         """
-        Commit touched bundles and push to the hub before closing.
+        Commit touched bundles before closing; publish at next launch.
+
+        Deliberately local-only.  ``closeEvent`` runs on the UI thread, so
+        anything here is a freeze the user feels — and a push is the one
+        step whose duration nobody can bound: it scales with whatever LFS
+        the session produced.  A campaign leaves hundreds of megabytes of
+        checkpoints, which no close-time ceiling can publish, so the old
+        exit push could only ever time out; worse, each timed-out attempt
+        left git-lfs uploaders running (see
+        :func:`~dynamat.sync.manager._terminate_group`) to contend with
+        the next one, so the backlog drained slower the harder it tried.
+
+        The commit is local, completes in milliseconds, and is the part
+        that actually protects the work.  Publishing is left to the two
+        paths that can afford to wait: each calibration export pushes
+        itself as it lands, and the next launch's ahead-check (see
+        :meth:`_on_launch_synced`) republishes whatever is still local,
+        on a background thread.
 
         Skips entirely when the folder is not a synced clone or when there
-        is nothing to push (clean tree, nothing ahead) — avoiding a
-        needless network round trip on every close.  Fail-soft: an offline
-        hub leaves work committed locally and still lets the window close.
+        is nothing to save (clean tree, nothing ahead).  Fail-soft: a
+        failed commit still lets the window close.
         """
         if self._exit_synced or self.sync_manager is None:
             return
@@ -1517,19 +1531,7 @@ class MainWindow(QMainWindow):
         self._exit_synced = True
         self.sync_indicator.set_syncing()
         self.sync_indicator.repaint()  # synchronous paint; no event re-entrancy
-        # Bound the close-time freeze: a slow/flaky hub blocks the UI for at
-        # most the exit timeout, not the full launch ceiling.  The commit is
-        # local and always completes; an unfinished push is republished by
-        # the next launch's ahead-check.  Guarded with getattr so a test
-        # double without ``network_timeout`` is unaffected.
-        prev_timeout = getattr(self.sync_manager, "network_timeout", None)
-        if prev_timeout is not None:
-            self.sync_manager.network_timeout = _SYNC_EXIT_NETWORK_TIMEOUT
-        try:
-            report = self.sync_manager.sync_out("Save data changes")
-        finally:
-            if prev_timeout is not None:
-                self.sync_manager.network_timeout = prev_timeout
+        report = self.sync_manager.commit("Save data changes")
         self.sync_indicator.set_report(report)
         if not report.ok:
-            logger.warning("Exit sync did not complete: %s", report.message)
+            logger.warning("Exit commit did not complete: %s", report.message)

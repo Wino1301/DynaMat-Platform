@@ -579,6 +579,9 @@ class _FakeSyncManager:
         self.sync_out_called = False
         self.sync_out_message: str | None = None
         self.sync_out_paths = None
+        self.commit_called = False
+        self.commit_message: str | None = None
+        self.commit_paths = None
         # network_timeout observed at the moment sync_out ran — lets a test
         # assert the close path bounds the wait without touching real git.
         self.sync_out_timeout: int | None = None
@@ -588,6 +591,15 @@ class _FakeSyncManager:
 
     def configure_fast_status(self) -> bool:
         return True
+
+    def configure_lfs_transfers(self) -> bool:
+        return True
+
+    def commit(self, message: str, paths=None) -> SyncReport:
+        self.commit_called = True
+        self.commit_message = message
+        self.commit_paths = paths
+        return self._report
 
     def is_dirty(self) -> bool:
         return self._dirty
@@ -668,23 +680,21 @@ class TestSyncWiring:
 
         evt = _SpyEvent()
         w.closeEvent(evt)
-        assert fake.sync_out_called is True
-        assert fake.sync_out_message == "Save data changes"
+        assert fake.commit_called is True
+        assert fake.commit_message == "Save data changes"
         assert evt.accepted is True
 
-    def test_exit_push_uses_bounded_timeout_then_restores(
+    def test_exit_commits_locally_and_never_pushes(
         self, qtbot, patch_activity_widgets, ontology_manager
     ):
-        # The exit push runs synchronously on the UI thread, so it must use
-        # the short exit ceiling (not the 90s launch one) to cap the freeze
-        # the user feels closing right after a save/calibration run.  The
-        # original timeout is restored afterwards.
-        from dynamat.gui.main_window import _SYNC_EXIT_NETWORK_TIMEOUT
-
-        report = SyncReport(action="sync_out", ok=True, message="Synced to hub.",
-                            committed=True, pushed=True)
-        fake = _FakeSyncManager(report=report, status=_READY, dirty=True,
-                                network_timeout=90)
+        # closeEvent runs on the UI thread, and a push scales with whatever
+        # LFS the session produced — a campaign's checkpoints cannot be
+        # published inside any close-time budget.  So exit commits (local,
+        # milliseconds) and publishes nothing; the launch ahead-check and
+        # the per-export pushes are what reach the hub.
+        report = SyncReport(action="commit", ok=True, message="Saved locally.",
+                            committed=True)
+        fake = _FakeSyncManager(report=report, status=_READY, dirty=True)
         w = MainWindow(ontology_manager, sync_manager=fake)
         qtbot.addWidget(w)
 
@@ -696,8 +706,9 @@ class TestSyncWiring:
                 self.accepted = True
 
         w.closeEvent(_SpyEvent())
-        assert fake.sync_out_timeout == _SYNC_EXIT_NETWORK_TIMEOUT
-        assert fake.network_timeout == 90  # restored
+        assert fake.commit_called is True
+        assert fake.sync_out_called is False
+        assert fake.push_called is False
 
     def test_exit_skips_when_clean(
         self, qtbot, patch_activity_widgets, ontology_manager

@@ -22,6 +22,31 @@ config / results / output tree; the page folds the last successful
 member's result into the live state on ``finished_ok``, exactly as it
 folds a single run's.
 
+Resource lifecycle
+------------------
+A campaign is the one caller that runs this pipeline tens of times in
+a single process, so anything a run merely *forgets* to release stops
+being negligible and becomes the campaign's steady-state cost.  Three
+things are handed back at every member boundary — the one moment
+nothing is mid-flight:
+
+- **The staging tree.**  Released once the member is exported (finalize
+  already copied every artefact into the calibration slot, and the page
+  folds by ``last_destination``, never by the temp path), and *kept*
+  when the member failed, because then it is the only record of why.
+  Retained trees are reclaimed a week later by
+  :func:`_sweep_stale_member_trees`, which runs once at campaign start.
+- **Device memory.**  Torch's caching allocator holds freed blocks
+  against the process; trimming at the boundary is what lets a second
+  session on the same workstation see the card actually free between
+  members.
+- **The member's Python handles.**  ``result`` holds a network,
+  optimiser states, and the assessment arrays; left bound it survives
+  the whole of the *next* member's training.
+
+Until 2026-08-11 none of the three happened, which is why campaign
+temp trees accumulated across every session since the feature landed.
+
 Ontology Terms
 --------------
 None directly — the member exports carry everything through
@@ -50,8 +75,10 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import shutil
 import tempfile
 import threading
+import time
 import traceback
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -64,6 +91,76 @@ if TYPE_CHECKING:
     from ..state.calibration_state import CalibrationState
 
 logger = logging.getLogger(__name__)
+
+#: Prefix for every member's staging tree.  Named once because the
+#: janitor below matches on it — the sweep must never widen to the
+#: single-run ``jcpinn_`` trees, whose lifetime is deliberately open
+#: (``CalibrationState.has_unexported_run``: that tree is the *only*
+#: copy of a trained-but-unexported run, and the wizard prompts before
+#: stranding it).
+_MEMBER_PREFIX = "jcpinn_campaign_"
+
+#: How long a *retained* member tree (one kept for diagnosis after a
+#: failed train or a blocked export) stays before the janitor reclaims
+#: it.  Deliberately generous: the window has to outlast a weekend so
+#: a Friday-night campaign is still diagnosable on Monday, and it has
+#: to be far longer than any single campaign so a sweep started by one
+#: session can never delete a tree a *concurrent* session is still
+#: writing into.
+_STALE_TREE_AGE_S = 7 * 24 * 3600
+
+
+def _sweep_stale_member_trees(max_age_s: float = _STALE_TREE_AGE_S) -> None:
+    """Delete campaign staging trees older than ``max_age_s``.
+
+    The backstop for the trees :meth:`CampaignWorker._retire_member`
+    deliberately keeps — a blocked member's evidence is worth a week,
+    not forever.  Scoped three ways so it can never take something
+    live:
+
+    - only the system temp directory, only entries whose name carries
+      :data:`_MEMBER_PREFIX`, and only directories;
+    - only entries older than ``max_age_s``, which at a week is orders
+      of magnitude beyond any single campaign — so a sweep run by one
+      session cannot touch a tree a *concurrent* session is writing
+      into, which is the case that made this problem visible;
+    - each removal is independent and fail-soft, so one undeletable
+      tree does not abort the sweep or the campaign.
+
+    Parameters
+    ----------
+    max_age_s : float
+        Age threshold in seconds, from the tree's modification time.
+    """
+    root = Path(tempfile.gettempdir())
+    cutoff = time.time() - max_age_s
+    removed = 0
+    freed = 0
+    try:
+        candidates = list(root.glob(f"{_MEMBER_PREFIX}*"))
+    except OSError:
+        logger.debug("Could not list %s for sweeping.", root, exc_info=True)
+        return
+
+    for tree in candidates:
+        try:
+            if not tree.is_dir() or tree.stat().st_mtime > cutoff:
+                continue
+            size = sum(
+                f.stat().st_size for f in tree.rglob("*") if f.is_file()
+            )
+            shutil.rmtree(tree)
+        except OSError:
+            logger.debug("Skipped stale tree %s.", tree, exc_info=True)
+            continue
+        removed += 1
+        freed += size
+
+    if removed:
+        logger.info(
+            "Campaign janitor: removed %d stale staging tree(s), %.1f MB.",
+            removed, freed / 1e6,
+        )
 
 
 class CampaignWorker(QThread):
@@ -79,6 +176,10 @@ class CampaignWorker(QThread):
         Writers + SHACL contract for the unattended exports.
     created_by : str or None
         Current user URI for provenance stamps on every member.
+    sync_manager : SyncManager or None
+        Hub sync for publishing each member as it lands.  ``None``
+        (sync off / unwired) keeps the pre-sync behaviour: members stay
+        local until something else pushes them.
     parent : QObject or None
         Qt parent.
 
@@ -114,12 +215,14 @@ class CampaignWorker(QThread):
         state: "CalibrationState",
         ontology_manager,
         created_by: str | None = None,
+        sync_manager=None,
         parent=None,
     ) -> None:
         super().__init__(parent)
         self._state = state
         self._om = ontology_manager
         self._created_by = created_by
+        self._sync_manager = sync_manager
 
         #: Cancellation hook — shared with each member's trainer, so a
         #: stop lands mid-epoch, and polled again between members.
@@ -162,6 +265,12 @@ class CampaignWorker(QThread):
         last_destination: Path | None = None
         stopped = False
 
+        # Reclaim what earlier campaigns retained for diagnosis and
+        # nobody came back for.  Done once, before the first member, so
+        # an overnight campaign starts against a temp area it did not
+        # inherit from the previous ten.
+        _sweep_stale_member_trees()
+
         for index, seed in enumerate(seeds, start=1):
             if self.stop_requested.is_set():
                 stopped = True
@@ -173,60 +282,83 @@ class CampaignWorker(QThread):
             member_cfg = dataclasses.replace(
                 base_cfg, seed=seed, root_seed=base_cfg.seed,
             )
-            member_dir = Path(tempfile.mkdtemp(prefix="jcpinn_campaign_"))
+            member_dir = Path(tempfile.mkdtemp(prefix=_MEMBER_PREFIX))
+            result = summary = member_state = None
+            exported = False
 
+            # Everything below runs under the ``finally``: a member owns
+            # a staging tree and a device allocation, and both must be
+            # handed back before the next member starts whichever way
+            # this one ends — including the ``continue`` and ``break``
+            # paths, which is why the cleanup is a finally and not a
+            # line at the bottom of the body.
             try:
-                result = run_single_calibration(
-                    self._state.dataset, member_cfg, member_dir, device,
-                    stop_event=self.stop_requested,
-                    on_csv_path=lambda p: setattr(
-                        self, "active_csv_path", p,
-                    ),
-                )
-            except Exception as exc:
-                logger.exception("Campaign member seed=%d failed.", seed)
-                row = build_report_row(
-                    seed, None, "train_failed", detail=f"{exc}",
-                )
+                try:
+                    result = run_single_calibration(
+                        self._state.dataset, member_cfg, member_dir, device,
+                        stop_event=self.stop_requested,
+                        on_csv_path=lambda p: setattr(
+                            self, "active_csv_path", p,
+                        ),
+                    )
+                except Exception as exc:
+                    logger.exception("Campaign member seed=%d failed.", seed)
+                    row = build_report_row(
+                        seed, None, "train_failed", detail=f"{exc}",
+                    )
+                    report.append(row)
+                    self.member_finished.emit(row)
+                    continue
+
+                if result.get("stopped_early"):
+                    stopped = True
+                    row = build_report_row(seed, None, "stopped")
+                    report.append(row)
+                    self.member_finished.emit(row)
+                    break
+
+                summary = (result.get("assessment") or {}).get("summary") or {}
+                member_state = self._member_state(member_cfg, result)
+                try:
+                    destination = export_campaign_member(
+                        member_state, self._om, created_by=self._created_by,
+                    )
+                except CampaignExportBlocked as exc:
+                    row = build_report_row(
+                        seed, None, "export_blocked", summary=summary,
+                        detail="; ".join(exc.reasons),
+                    )
+                except Exception as exc:
+                    logger.exception(
+                        "Campaign member seed=%d export crashed.", seed,
+                    )
+                    row = build_report_row(
+                        seed, None, "export_blocked", summary=summary,
+                        detail=f"{exc}",
+                    )
+                else:
+                    row = build_report_row(
+                        seed, Path(destination).name, "exported",
+                        summary=summary,
+                    )
+                    last_result = result
+                    last_destination = Path(destination)
+                    self._publish_member(last_destination)
+                    exported = True
                 report.append(row)
                 self.member_finished.emit(row)
-                continue
-
-            if result.get("stopped_early"):
-                stopped = True
-                row = build_report_row(seed, None, "stopped")
-                report.append(row)
-                self.member_finished.emit(row)
-                break
-
-            summary = (result.get("assessment") or {}).get("summary") or {}
-            member_state = self._member_state(member_cfg, result)
-            try:
-                destination = export_campaign_member(
-                    member_state, self._om, created_by=self._created_by,
-                )
-            except CampaignExportBlocked as exc:
-                row = build_report_row(
-                    seed, None, "export_blocked", summary=summary,
-                    detail="; ".join(exc.reasons),
-                )
-            except Exception as exc:
-                logger.exception(
-                    "Campaign member seed=%d export crashed.", seed,
-                )
-                row = build_report_row(
-                    seed, None, "export_blocked", summary=summary,
-                    detail=f"{exc}",
-                )
-            else:
-                row = build_report_row(
-                    seed, Path(destination).name, "exported",
-                    summary=summary,
-                )
-                last_result = result
-                last_destination = Path(destination)
-            report.append(row)
-            self.member_finished.emit(row)
+            finally:
+                self._retire_member(member_dir, seed, exported=exported)
+                # Drop this member's handles before the next one
+                # allocates.  ``result`` is a function-scoped binding:
+                # without this it stays alive — network, optimiser
+                # states, and the assessment's arrays — for the whole
+                # of the *next* member's training, doubling the
+                # campaign's steady-state footprint for no reason.
+                # The one member that must survive is already held by
+                # ``last_result``.
+                result = summary = member_state = None
+                self._release_device_memory(device)
 
         return {
             "report": report,
@@ -236,6 +368,126 @@ class CampaignWorker(QThread):
             ),
             "stopped_early": stopped,
         }
+
+    def _retire_member(
+        self, member_dir: Path, seed: int, *, exported: bool,
+    ) -> None:
+        """Release one member's staging tree, or keep it for diagnosis.
+
+        An **exported** member's tree is redundant the moment
+        :func:`finalize_calibration_export` returns: finalize copies
+        every artefact into the calibration slot, and the page folds
+        the campaign's outcome using ``last_destination`` — never
+        ``last_result["output_dir"]`` — so nothing downstream reads the
+        temp tree back (see
+        :meth:`TrainingConfigPage._on_campaign_finished`, whose
+        docstring already states "nothing of value remains in temp
+        trees").  Before this, that redundant copy was simply left
+        behind: an 80-member overnight campaign stranded 80 of them,
+        every campaign since 2026-08-04 was still on disk, and nothing
+        but a reboot ever collected them.
+
+        A **failed** member's tree is the opposite — it is the only
+        record of why the member diverged or why the gate refused its
+        cards — so it is kept and its path logged, and the janitor
+        (:func:`_sweep_stale_member_trees`) reclaims it a week later.
+
+        Never raises: a campaign must not die because a temp tree
+        would not delete.
+
+        Parameters
+        ----------
+        member_dir : pathlib.Path
+            The member's staging tree.
+        seed : int
+            The member's seed, for the log line.
+        exported : bool
+            Whether the member reached a finalized slot.
+        """
+        if not exported:
+            logger.info(
+                "Campaign member seed=%d: staging tree kept for diagnosis "
+                "at %s", seed, member_dir,
+            )
+            return
+        try:
+            shutil.rmtree(member_dir)
+        except OSError:
+            logger.warning(
+                "Campaign member seed=%d: could not remove staging tree %s; "
+                "left for the janitor.", seed, member_dir, exc_info=True,
+            )
+
+    @staticmethod
+    def _release_device_memory(device: str) -> None:
+        """Hand this member's device memory back before the next starts.
+
+        Torch's caching allocator keeps freed blocks reserved to the
+        *process*, which is invisible while one campaign owns the
+        workstation and decisive when two do: the second session sees
+        a card whose free memory never recovers between members, even
+        though the first is between runs and using none of it.
+        Trimming the cache at the member boundary — the one moment
+        nothing is allocated and the cost cannot be paid mid-training —
+        is what makes concurrent campaigns share the GPU.
+
+        Never raises; a driver that refuses the trim is not a reason to
+        abandon a night of training.
+        """
+        if not device.startswith("cuda"):
+            return
+        try:
+            import torch
+
+            torch.cuda.empty_cache()
+        except Exception:
+            logger.debug("empty_cache failed; continuing.", exc_info=True)
+
+    def _publish_member(self, destination: Path) -> None:
+        """Commit + push one finalized member to the hub, fail-soft.
+
+        The campaign's durability boundary.  Without it a 100-member
+        campaign stays entirely local until the window closes, where the
+        exit sync tries to publish the whole batch under a ceiling it
+        cannot meet for that much LFS — and each timed-out attempt used
+        to leave uploaders contending with the next one.  One member is
+        a couple of dozen LFS objects and settles in seconds.
+
+        Runs inline on the worker thread: this is already off the GUI
+        thread, and serialising the push against the next member's
+        training keeps two members from pushing at once.
+
+        Never raises, and never renumbers on a contested slot the way
+        the interactive claim does — a member that cannot publish (hub
+        down, or another workstation holding the number) stays local and
+        rides along with the next successful sync.  Losing a night of
+        GPU time to a sync hiccup would be the worse failure.
+        """
+        mgr = self._sync_manager
+        if mgr is None:
+            return
+        try:
+            repo = Path(mgr.repo_dir).resolve()
+            if not destination.resolve().is_relative_to(repo):
+                return  # restricted tree — never synced
+        except (OSError, ValueError):
+            return
+        try:
+            report = mgr.sync_out(
+                f"calibration: export {destination.name}",
+                paths=[destination],
+            )
+        except Exception:
+            logger.exception(
+                "Campaign member %s: sync raised; left local.",
+                destination.name,
+            )
+            return
+        if report is not None and not getattr(report, "ok", False):
+            logger.warning(
+                "Campaign member %s not published: %s",
+                destination.name, getattr(report, "message", ""),
+            )
 
     def _member_state(
         self, member_cfg, result: dict[str, Any],

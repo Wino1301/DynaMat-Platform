@@ -491,6 +491,11 @@ class TrainingConfigPage(BaseWizardPage):
                 and hasattr(self.wizard(), "get_current_user")
                 else None
             ),
+            # Publish each member as it lands, rather than letting a
+            # whole campaign pile up for the exit sync to push at once.
+            sync_manager=getattr(
+                self.get_main_window(), "sync_manager", None,
+            ),
             parent=self,
         )
         self._worker.seed_started.connect(self._on_seed_started)
