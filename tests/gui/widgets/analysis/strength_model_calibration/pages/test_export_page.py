@@ -63,6 +63,18 @@ Validates that:
   deferred; a pin with no checkpoint offers no rebuild button; a
   failed rebuild drops the deferral rather than exporting the state
   the user declined.
+- The Renumber affordance on a loaded run: the button is hidden
+  outside view mode and on ensembles, disabled at the run's own
+  sequence and while a worker runs, and labelled with the target
+  sequence; the Destination label and the Run # spinner follow the
+  loaded run rather than the auto slot.  On the action, a blocking
+  verdict refuses without touching disk, a free slot asks once and an
+  occupied one twice (either dialog declined moves nothing), a
+  completed move re-points ``state.output_dir`` and pushes **both**
+  paths without going through the auto-renumbering run claim, and a
+  pending rebuild folds its in-place re-export into the same confirm.
+  The move engine itself is covered by
+  ``tests/gui/.../state/test_run_renumber.py``.
 """
 
 from __future__ import annotations
@@ -1254,3 +1266,377 @@ class TestCampaignReportTab:
         assert table.item(1, self._col("Run")).text() == "—"
         assert table.item(0, self._col("Spread")).text() == "0.2216"
         assert table.item(1, self._col("Detail")).text() == "SHACL: bad card"
+
+
+# ============================================================================
+# Renumber (loaded run)
+# ============================================================================
+
+class TestRenumberControls:
+    """Visibility, labelling and gating of the Run # move affordance.
+
+    The button is the only thing between "spinner moved" and a
+    destructive filesystem operation on a run the user is merely
+    browsing, so its enable rule is pinned as tightly as the dialogs.
+    """
+
+    def _loaded(self, page, tmp_path, name="JCPINN_SS316_287"):
+        run = tmp_path / name
+        run.mkdir()
+        page.state.output_dir = run
+        page._view_mode_active = True
+        page._run_seq_spin = QSpinBox()
+        page._run_seq_spin.setRange(0, 999)
+        page._run_seq_spin.setValue(287)
+        page._renumber_btn = QPushButton("Renumber Run")
+        page._destination_label = QLabel("—")
+        return run
+
+    def test_loaded_run_dir_is_none_outside_view_mode(self, page, tmp_path):
+        self._loaded(page, tmp_path)
+        page._view_mode_active = False
+        assert page._loaded_run_dir() is None
+
+    def test_loaded_run_dir_is_none_when_the_folder_is_gone(self, page, tmp_path):
+        run = self._loaded(page, tmp_path)
+        run.rmdir()
+        assert page._loaded_run_dir() is None
+
+    def test_target_is_none_at_the_runs_own_sequence(self, page, tmp_path):
+        self._loaded(page, tmp_path)
+        assert page._renumber_target() is None
+
+    def test_target_is_a_sibling_folder(self, page, tmp_path):
+        run = self._loaded(page, tmp_path)
+        page._run_seq_spin.setValue(3)
+        target, name = page._renumber_target()
+        assert name == "JCPINN_SS316_003"
+        assert target == run.with_name("JCPINN_SS316_003")
+
+    def test_button_hidden_outside_view_mode(self, page, tmp_path):
+        self._loaded(page, tmp_path)
+        page._view_mode_active = False
+        page._sync_renumber_controls()
+        assert page._renumber_btn.isHidden()
+        assert page._renumber_btn.isEnabled() is False
+
+    def test_button_hidden_for_an_ensemble(self, page, tmp_path):
+        """An aggregate renumbers as a family; the pre-flight refuses it."""
+        self._loaded(page, tmp_path, name="JCPINN_SS316_Ensemble_001")
+        page._sync_renumber_controls()
+        assert page._renumber_btn.isHidden()
+
+    def test_button_disabled_at_the_current_sequence(self, page, tmp_path):
+        self._loaded(page, tmp_path)
+        page._sync_renumber_controls()
+        assert page._renumber_btn.isEnabled() is False
+        assert page._renumber_btn.text() == "Renumber Run"
+
+    def test_button_labels_the_target_sequence(self, page, tmp_path):
+        self._loaded(page, tmp_path)
+        page._run_seq_spin.setValue(3)
+        page._sync_renumber_controls()
+        assert page._renumber_btn.isEnabled() is True
+        assert page._renumber_btn.text() == "Renumber Run to 003…"
+
+    def test_button_disabled_while_a_worker_runs(self, page, tmp_path):
+        self._loaded(page, tmp_path)
+        page._run_seq_spin.setValue(3)
+        page._rebuild_worker = object()
+        page._sync_renumber_controls()
+        assert page._renumber_btn.isEnabled() is False
+
+    def test_destination_label_follows_the_move_target(self, page, tmp_path):
+        run = self._loaded(page, tmp_path)
+        page._show_loaded_destination(run)
+        assert page._destination_label.text() == str(run)
+        page._run_seq_spin.setValue(3)
+        page._show_loaded_destination(run)
+        assert page._destination_label.text().endswith("JCPINN_SS316_003")
+
+    def test_refresh_destination_seeds_the_spinner_from_the_loaded_run(
+        self, page, tmp_path,
+    ):
+        """Not from the auto scan — that names a slot the run is not in."""
+        run = self._loaded(page, tmp_path)
+        page._run_seq_spin.setValue(999)
+        page._run_seq_user_set = False
+        page._refresh_destination()
+        assert page._run_seq_spin.value() == 287
+        assert page._destination_label.text() == str(run)
+
+
+class TestRenumberAction:
+    """The dialogs, the refusals, and what a completed move re-points."""
+
+    def _wire(self, page, tmp_path, monkeypatch, name="JCPINN_SS316_287"):
+        from PyQt6.QtWidgets import QMessageBox
+
+        run = tmp_path / name
+        run.mkdir()
+        page.state.output_dir = run
+        page._view_mode_active = True
+        page._run_seq_spin = QSpinBox()
+        page._run_seq_spin.setRange(0, 999)
+        page._run_seq_spin.setValue(3)
+        page._renumber_btn = QPushButton()
+        page._destination_label = QLabel("—")
+
+        log = SimpleNamespace(
+            errors=[], warnings=[], status=[], confirms=[], boxes=[],
+            pushes=[], bumped=0, exports=[],
+        )
+        monkeypatch.setattr(
+            page, "show_error", lambda t, m, **k: log.errors.append((t, m)),
+        )
+        monkeypatch.setattr(
+            page, "show_warning", lambda t, m, **k: log.warnings.append((t, m)),
+        )
+        monkeypatch.setattr(
+            page, "set_status", lambda m, **k: log.status.append(m),
+        )
+        monkeypatch.setattr(
+            page, "confirm_action",
+            lambda t, m: log.confirms.append((t, m)) or True,
+        )
+        monkeypatch.setattr(
+            QMessageBox, "exec",
+            lambda self: log.boxes.append(self.text())
+            or QMessageBox.StandardButton.Yes,
+        )
+        monkeypatch.setattr(
+            export_mod, "push_saved_paths",
+            lambda mw, msg, paths: log.pushes.append((msg, list(paths))),
+        )
+
+        def _bump():
+            log.bumped += 1
+
+        monkeypatch.setattr(
+            page.ontology_manager, "bump_disk_reload_count", _bump,
+        )
+        return run, log
+
+    def _stub_engine(self, monkeypatch, verdict, result=None):
+        """Route the page at a canned pre-flight + move."""
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
+            run_renumber as RR,
+        )
+        calls: list[tuple] = []
+        monkeypatch.setattr(RR, "check_renumberable", lambda *a, **k: verdict)
+
+        def _move(run_dir, sequence, om, **kw):
+            calls.append((Path(run_dir), sequence))
+            return result
+
+        monkeypatch.setattr(RR, "renumber_run", _move)
+        return calls
+
+    def _verdict(self, **over):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
+            run_renumber as RR,
+        )
+        base = dict(
+            ok=True, old_name="JCPINN_SS316_287", new_name="JCPINN_SS316_003",
+        )
+        base.update(over)
+        return RR.RenumberVerdict(**base)
+
+    def _result(self, tmp_path, **over):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
+            run_renumber as RR,
+        )
+        base = dict(
+            old_dir=tmp_path / "JCPINN_SS316_287",
+            new_dir=tmp_path / "JCPINN_SS316_003",
+            old_name="JCPINN_SS316_287",
+            new_name="JCPINN_SS316_003",
+        )
+        base.update(over)
+        return RR.RenumberResult(**base)
+
+    def test_blocked_verdict_refuses_and_moves_nothing(
+        self, page, tmp_path, monkeypatch,
+    ):
+        _run, log = self._wire(page, tmp_path, monkeypatch)
+        calls = self._stub_engine(
+            monkeypatch,
+            self._verdict(ok=False, blockers=["slot 003 is an ensemble member"]),
+        )
+        page._on_renumber_clicked()
+        assert calls == []
+        assert log.errors and log.errors[0][0] == "Renumber Blocked"
+        assert log.confirms == []
+
+    def test_declining_the_first_dialog_moves_nothing(
+        self, page, tmp_path, monkeypatch,
+    ):
+        _run, _log = self._wire(page, tmp_path, monkeypatch)
+        calls = self._stub_engine(
+            monkeypatch, self._verdict(), self._result(tmp_path),
+        )
+        monkeypatch.setattr(page, "confirm_action", lambda t, m: False)
+        page._on_renumber_clicked()
+        assert calls == []
+
+    def test_free_slot_asks_once(self, page, tmp_path, monkeypatch):
+        """No occupant, no destructive dialog — one confirm is the gate."""
+        _run, log = self._wire(page, tmp_path, monkeypatch)
+        self._stub_engine(monkeypatch, self._verdict(), self._result(tmp_path))
+        page._on_renumber_clicked()
+        assert len(log.confirms) == 1
+        assert log.boxes == []
+
+    def test_occupied_slot_asks_twice(self, page, tmp_path, monkeypatch):
+        _run, log = self._wire(page, tmp_path, monkeypatch)
+        occupant = tmp_path / "JCPINN_SS316_003"
+        occupant.mkdir()
+        calls = self._stub_engine(
+            monkeypatch,
+            self._verdict(
+                occupant=occupant,
+                warnings=["Slot 003 is not empty: JCPINN_SS316_003 …"],
+            ),
+            self._result(tmp_path, replaced=occupant),
+        )
+        page._on_renumber_clicked()
+        assert len(log.confirms) == 1
+        assert len(log.boxes) == 1
+        assert "permanently deleted" in log.boxes[0]
+        assert calls
+
+    def test_declining_the_final_confirmation_moves_nothing(
+        self, page, tmp_path, monkeypatch,
+    ):
+        from PyQt6.QtWidgets import QMessageBox
+
+        _run, _log = self._wire(page, tmp_path, monkeypatch)
+        occupant = tmp_path / "JCPINN_SS316_003"
+        occupant.mkdir()
+        calls = self._stub_engine(
+            monkeypatch,
+            self._verdict(occupant=occupant),
+            self._result(tmp_path, replaced=occupant),
+        )
+        monkeypatch.setattr(
+            QMessageBox, "exec", lambda self: QMessageBox.StandardButton.No,
+        )
+        page._on_renumber_clicked()
+        assert calls == []
+
+    def test_warnings_reach_the_first_dialog(self, page, tmp_path, monkeypatch):
+        _run, log = self._wire(page, tmp_path, monkeypatch)
+        self._stub_engine(
+            monkeypatch,
+            self._verdict(
+                member_of=["JCPINN_SS316_Ensemble_001_CalibCard"],
+                warnings=["… is a member of JCPINN_SS316_Ensemble_001_CalibCard."],
+            ),
+            self._result(tmp_path),
+        )
+        page._on_renumber_clicked()
+        assert "Ensemble_001" in log.confirms[0][1]
+
+    def test_busy_page_refuses(self, page, tmp_path, monkeypatch):
+        _run, log = self._wire(page, tmp_path, monkeypatch)
+        calls = self._stub_engine(
+            monkeypatch, self._verdict(), self._result(tmp_path),
+        )
+        page._validation_worker = object()
+        page._on_renumber_clicked()
+        assert calls == []
+        assert log.warnings and log.warnings[0][0] == "Still Working"
+
+    def test_success_repoints_state_and_reloads(
+        self, page, tmp_path, monkeypatch,
+    ):
+        _run, log = self._wire(page, tmp_path, monkeypatch)
+        self._stub_engine(monkeypatch, self._verdict(), self._result(tmp_path))
+        page._on_renumber_clicked()
+
+        new_dir = tmp_path / "JCPINN_SS316_003"
+        assert page.state.output_dir == new_dir
+        assert page.state.exported_file_path == new_dir
+        assert log.bumped == 1
+        assert page._run_seq_user_set is False
+
+    def test_push_carries_both_paths(self, page, tmp_path, monkeypatch):
+        """A rename is a delete plus an add; staging only the new folder
+        leaves the hub holding a ghost under the old name."""
+        _run, log = self._wire(page, tmp_path, monkeypatch)
+        self._stub_engine(monkeypatch, self._verdict(), self._result(tmp_path))
+        page._on_renumber_clicked()
+
+        assert len(log.pushes) == 1
+        _msg, paths = log.pushes[0]
+        assert paths == [
+            tmp_path / "JCPINN_SS316_287", tmp_path / "JCPINN_SS316_003",
+        ]
+
+    def test_no_run_claim_on_a_deliberate_slot_choice(
+        self, page, tmp_path, monkeypatch,
+    ):
+        """The claim's contested branch auto-renumbers to the next free
+        slot — the one thing a deliberate renumber must never do."""
+        _run, _log = self._wire(page, tmp_path, monkeypatch)
+        self._stub_engine(monkeypatch, self._verdict(), self._result(tmp_path))
+        claims = []
+        monkeypatch.setattr(page, "_attempt_run_claim", claims.append)
+        page._on_renumber_clicked()
+        assert claims == []
+
+    def test_residual_token_is_surfaced(self, page, tmp_path, monkeypatch):
+        _run, log = self._wire(page, tmp_path, monkeypatch)
+        self._stub_engine(
+            monkeypatch,
+            self._verdict(),
+            self._result(tmp_path, residual=["logs/stale.ttl"]),
+        )
+        page._on_renumber_clicked()
+        assert log.warnings and log.warnings[0][0] == "Renumber Incomplete"
+
+    def test_pending_rebuild_folds_the_reexport_into_the_same_confirm(
+        self, page, tmp_path, monkeypatch,
+    ):
+        _run, log = self._wire(page, tmp_path, monkeypatch)
+        self._stub_engine(monkeypatch, self._verdict(), self._result(tmp_path))
+        page._reexport_btn = QPushButton()
+        page._reexport_btn.setVisible(True)
+        page._derived_stage = "best_clean"
+        monkeypatch.setattr(
+            page, "_on_export",
+            lambda: log.exports.append(page._pending_in_place),
+        )
+        page._on_renumber_clicked()
+
+        assert "best_clean" in log.confirms[0][1]
+        assert log.exports == [True]
+        assert page._pending_in_place is False
+
+    def test_no_reexport_without_a_pending_rebuild(
+        self, page, tmp_path, monkeypatch,
+    ):
+        _run, log = self._wire(page, tmp_path, monkeypatch)
+        self._stub_engine(monkeypatch, self._verdict(), self._result(tmp_path))
+        monkeypatch.setattr(page, "_on_export", lambda: log.exports.append(True))
+        page._on_renumber_clicked()
+        assert log.exports == []
+
+    def test_engine_failure_is_surfaced_not_swallowed(
+        self, page, tmp_path, monkeypatch,
+    ):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
+            run_renumber as RR,
+        )
+        _run, log = self._wire(page, tmp_path, monkeypatch)
+        monkeypatch.setattr(
+            RR, "check_renumberable", lambda *a, **k: self._verdict(),
+        )
+
+        def _boom(*_a, **_k):
+            raise OSError("checkpoint locked")
+
+        monkeypatch.setattr(RR, "renumber_run", _boom)
+        page._on_renumber_clicked()
+        assert log.errors and log.errors[0][0] == "Renumber Failed"
+        assert page.state.output_dir == tmp_path / "JCPINN_SS316_287"

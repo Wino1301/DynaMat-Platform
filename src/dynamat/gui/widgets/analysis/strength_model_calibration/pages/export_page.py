@@ -56,6 +56,20 @@ cards.  On a loaded (view-mode) run the controls stay interactive
 hub slot, claim machinery skipped in favour of a plain fail-soft
 push.
 
+**Renumber** (view mode) is the other thing the Run # control does.  A
+seed campaign allocates sequentially and most members fail their gate,
+so once the failures are deleted the survivors sit scattered across a
+sparse range that ``_next_run_sequence`` — which returns ``max + 1`` and
+never fills a hole — will not reclaim.  On a loaded run the spinner
+stays live (``viewModeExempt``) and moving it reveals *Renumber Run to
+NNN…*, which **moves** the run to that slot: a rename, not a second
+export, because the file prefixes and the ``dyn:<run>_Calib*`` URIs come
+from the folder name while the trainer tree already on disk carries the
+old token.  Guards, dialogs, and the ``prov:hadMember`` rules live in
+:mod:`..state.run_renumber`; :meth:`ExportPage._on_renumber_clicked` is
+the presentation half.  A renumber with a snapshot rebuild pending folds
+the in-place re-export into the same confirm rather than asking twice.
+
 One network, two pins: the tabulated surrogate follows
 ``dyn:hasForwardCheckpoint`` (Page 10's Compute) and the cards follow
 ``dyn:hasExportSnapshot``, so the two can name different stages.  Page
@@ -96,6 +110,10 @@ Related Modules
   predictions on ``state.forward_predictions`` for the MAT_224
   emission this page performs, and pins the checkpoint tag those
   predictions came from.
+- :mod:`..state.run_renumber` — :func:`check_renumberable` /
+  :func:`renumber_run`, the pre-flight and the move behind the Renumber
+  button.  The module decides; this page only renders blockers as a
+  refusal and warnings as confirm text.
 - :mod:`..state._artefact_preflight` — three pre-export guards run
   from :meth:`ExportPage._on_export`: a blocking card-vs-checkpoint
   comparison (ensemble-aware — this page supplies the seed folders,
@@ -140,6 +158,9 @@ from rdflib import Graph
 from ....base.base_wizard_page import BaseWizardPage
 from .....sync_ui import push_saved_paths, start_background_sync
 from ...shared.input_contract import InputContract, get_cached_contract
+from ......models.calibration.io.run_names import (
+    parse_run_name, renumbered_run_name,
+)
 from ......ontology.validation import ValidationSeverity
 from . import _snapshot_rebuild
 from ..constants import DYN_NS, METHOD_SIMPLIFIED_FIT
@@ -205,7 +226,14 @@ class ExportPage(BaseWizardPage):
         is skipped ("suggest" layer) — and stays user-overridable for
         deliberate slot choices.  The export's hub push doubles as the
         slot claim ("confirm" layer): a conflict auto-renumbers the
-        run to the next free sequence via the sync rename engine.
+        run to the next free sequence via the sync rename engine.  On
+        a **loaded** run the spinner stays live (``viewModeExempt``)
+        and seeds to that run's own sequence: there it names where the
+        run would be *moved*, not where a new one would be written.
+    _renumber_btn : QPushButton
+        Moves a loaded single-seed run to the spinner's slot.  Visible
+        in view mode only, enabled once the spinner differs from the
+        run's own sequence.  See :meth:`_on_renumber_clicked`.
     _artefact_tree : QTreeWidget
         Planned-then-written artefact list.
     _shacl_table : QTableWidget
@@ -310,6 +338,7 @@ class ExportPage(BaseWizardPage):
         # fields carry the contested-slot resolution across the
         # background sync callback.
         self._run_seq_spin: QSpinBox | None = None
+        self._renumber_btn: QPushButton | None = None
         self._run_seq_user_set: bool = False
         self._pending_run_claim: Path | None = None
         self._claim_attempts: int = 0
@@ -503,18 +532,43 @@ class ExportPage(BaseWizardPage):
         # (e.g. one agreed with another workstation).
         self._run_seq_spin.setRange(0, 999)
         self._run_seq_spin.setSpecialValueText("auto")
+        # Live on a loaded run too: there it selects the slot to *move*
+        # the run to, which is the campaign-cleanup path the Renumber
+        # button below implements.  Without the exemption the base
+        # class's read-only sweep would freeze it at the loaded value.
+        self._run_seq_spin.setProperty("viewModeExempt", True)
         self._run_seq_spin.setToolTip(
             "Run sequence for this export.  Defaults to the next free "
             "slot for this material + method (refreshed from the hub "
             "on page entry when sync is on).  Override it only to "
             "claim a specific slot — if the hub already holds the "
             "chosen slot when the export pushes, the run is "
-            "automatically renumbered to the next free one."
+            "automatically renumbered to the next free one.\n\n"
+            "On a loaded run this names the slot to move it to; press "
+            "Renumber to carry out the move."
         )
         self._run_seq_spin.valueChanged.connect(self._on_run_seq_changed)
         seq_row.addWidget(self._run_seq_spin)
         seq_row.addStretch(1)
         dl.addLayout(seq_row)
+        self._renumber_btn = QPushButton("Renumber Run")
+        self._renumber_btn.setProperty("viewModeExempt", True)
+        self._renumber_btn.setVisible(False)
+        self._renumber_btn.setEnabled(False)
+        self._renumber_btn.setToolTip(
+            "Move this loaded run to the Run # above: the folder, every "
+            "filename, and the activity / card URIs are rewritten to the "
+            "new sequence, and the artefacts that reference it "
+            "(ensembles, FEA bundles) are retargeted in the same pass.  "
+            "The old slot is freed — this moves the run, it does not "
+            "copy it.\n\n"
+            "Use it to compact a seed campaign's survivors after the "
+            "failures have been deleted.  An occupied target slot is "
+            "confirmed twice and then permanently deleted; a slot whose "
+            "run an ensemble aggregates is refused outright."
+        )
+        self._renumber_btn.clicked.connect(self._on_renumber_clicked)
+        dl.addWidget(self._renumber_btn)
         self._destination_label = QLabel("—")
         self._destination_label.setWordWrap(True)
         self._destination_label.setStyleSheet(
@@ -806,6 +860,11 @@ class ExportPage(BaseWizardPage):
         # auto slot; a manual override only sticks within one visit.
         self._run_seq_user_set = False
         self._refresh_destination()
+        # Unconditional, not only on the view-mode branch of
+        # _refresh_destination: leaving view mode must take the button
+        # away again, and set_view_mode(False) does not touch a widget
+        # that opted out of its sweep.
+        self._sync_renumber_controls()
         self._populate_artefact_tree(written=False)
         self._reset_validation_view()
 
@@ -1014,6 +1073,10 @@ class ExportPage(BaseWizardPage):
             self._export_btn.setEnabled(not pending)
         if self._reexport_btn is not None and pending:
             self._reexport_btn.setVisible(False)
+        # Reached on rebuild completion and failure as well as on a
+        # combo change, so it doubles as the Renumber button's
+        # re-enable once the worker slot clears.
+        self._sync_renumber_controls()
 
     def _resolve_surface_tstar_ref(self) -> float:
         """T*_ref for the rebuilt surface CSVs.
@@ -1110,6 +1173,7 @@ class ExportPage(BaseWizardPage):
         self._rebuild_worker.finished_error.connect(self._on_rebuild_error)
         self._rebuild_worker.progress.connect(self._on_rebuild_progress)
         self._rebuild_worker.start()
+        self._sync_renumber_controls()
         return True
 
     def _on_rebuild_progress(
@@ -1373,8 +1437,25 @@ class ExportPage(BaseWizardPage):
         (``_run_seq_user_set``) — so a hub pull completing in the
         background moves the default forward without clobbering a
         deliberate manual choice.
+
+        A **loaded** run takes the other branch entirely: it is already
+        on disk, so its destination is its own folder, and the spinner
+        seeds to its own sequence.  Running the auto scan there showed a
+        next-free slot the loaded run has nothing to do with — harmless
+        while Export was hidden and the spinner frozen, misleading now
+        that the spinner drives the Renumber move.
         """
         if self._destination_label is None:
+            return
+        run_dir = self._loaded_run_dir()
+        if run_dir is not None:
+            if self._run_seq_spin is not None and not self._run_seq_user_set:
+                seq = self._sequence_of(run_dir.name)
+                if seq is not None:
+                    self._run_seq_spin.blockSignals(True)
+                    self._run_seq_spin.setValue(seq)
+                    self._run_seq_spin.blockSignals(False)
+            self._show_loaded_destination(run_dir)
             return
         try:
             auto_dest = self._resolve_auto_destination()
@@ -1399,10 +1480,17 @@ class ExportPage(BaseWizardPage):
         """Manual Run # override — re-resolve the destination + planned tree.
 
         Marks the spinner user-set so background hub refreshes stop
-        resetting it for the rest of this page visit.
+        resetting it for the rest of this page visit.  On a loaded run
+        the spinner names a *move* target instead, so the label follows
+        the renumber destination and the planned tree — which describes
+        a write that is not going to happen — is left alone.
         """
         self._run_seq_user_set = True
         if self._destination_label is None:
+            return
+        run_dir = self._loaded_run_dir()
+        if run_dir is not None:
+            self._show_loaded_destination(run_dir)
             return
         try:
             dest = self._resolve_destination()
@@ -1417,6 +1505,279 @@ class ExportPage(BaseWizardPage):
         """Trailing 3-digit sequence of a run name, or ``None``."""
         m = re.search(r"_(\d{3})$", run_name)
         return int(m.group(1)) if m else None
+
+    # ------------------------------------------------------------------
+    # Renumber (loaded run)
+    # ------------------------------------------------------------------
+
+    def _loaded_run_dir(self) -> Path | None:
+        """The loaded run's own on-disk folder, or ``None``.
+
+        ``None`` outside view mode (a live session's ``output_dir`` is a
+        temp staging tree, not a run slot) and when the folder has since
+        gone.
+        """
+        if not self._view_mode_active or not self.state.output_dir:
+            return None
+        path = Path(self.state.output_dir)
+        return path if path.is_dir() else None
+
+    def _renumber_target(self) -> tuple[Path, str] | None:
+        """``(target folder, new run name)`` the spinner names, or ``None``.
+
+        ``None`` when there is nothing to move to: no loaded run, an
+        unparseable name, a sequence outside 1-999, or the run's own
+        sequence.  Only the ``NNN`` field is substituted — see
+        :func:`~dynamat.models.calibration.io.run_names.renumbered_run_name`
+        — so the target is always a sibling of the source.
+        """
+        run_dir = self._loaded_run_dir()
+        if run_dir is None or self._run_seq_spin is None:
+            return None
+        new_name = renumbered_run_name(run_dir.name, self._run_seq_spin.value())
+        if new_name is None or new_name == run_dir.name:
+            return None
+        return run_dir.with_name(new_name), new_name
+
+    def _show_loaded_destination(self, run_dir: Path) -> None:
+        """Point the Destination label at the run, or at its move target."""
+        if self._destination_label is None:
+            return
+        target = self._renumber_target()
+        self._destination_label.setText(str(target[0] if target else run_dir))
+        self._destination_label.setStyleSheet("color: white; padding: 4px;")
+        self._sync_renumber_controls()
+
+    def _work_in_flight(self) -> bool:
+        """Whether a background rebuild or SHACL pass is still running."""
+        return (
+            self._rebuild_worker is not None
+            or self._validation_worker is not None
+        )
+
+    def _sync_renumber_controls(self) -> None:
+        """Show / label the Renumber button for the current spinner value.
+
+        Hidden unless a loaded **single-seed** run is on screen: an
+        ensemble renumbers as a family (its folder plus its member
+        slots), which is not wired — the pre-flight refuses it, and
+        offering a button that always refuses is worse than not offering
+        one.  The label carries the target sequence so the move is
+        legible before the dialog opens.
+        """
+        if self._renumber_btn is None:
+            return
+        run_dir = self._loaded_run_dir()
+        parsed = parse_run_name(run_dir.name) if run_dir is not None else None
+        eligible = parsed is not None and not parsed.is_ensemble
+        self._renumber_btn.setVisible(eligible)
+        if not eligible:
+            self._renumber_btn.setEnabled(False)
+            return
+        target = self._renumber_target()
+        self._renumber_btn.setEnabled(
+            target is not None and not self._work_in_flight()
+        )
+        self._renumber_btn.setText(
+            f"Renumber Run to {target[1].rsplit('_', 1)[-1]}…" if target
+            else "Renumber Run"
+        )
+
+    def _on_renumber_clicked(self) -> None:
+        """Move the loaded run to the Run # slot, guards and dialogs first.
+
+        Presentation only — every decision comes from
+        :func:`..state.run_renumber.check_renumberable`: blockers are
+        rendered as a refusal, warnings as the confirm body.  An
+        occupied target adds a second, destructive-role confirmation,
+        because that is the one branch that permanently deletes a run
+        the user did not select for deletion.
+
+        A pending snapshot rebuild is folded in rather than asked
+        separately: the rebuilt cards are written into the new slot by
+        the same in-place export the Re-export button would have run,
+        and the renumber confirm says so.
+        """
+        from ..state.run_renumber import (
+            RenumberBlocked, check_renumberable, renumber_run,
+        )
+        from PyQt6.QtWidgets import QApplication
+
+        run_dir = self._loaded_run_dir()
+        target = self._renumber_target()
+        if run_dir is None or target is None or self._run_seq_spin is None:
+            return
+        if self._work_in_flight():
+            self.show_warning(
+                "Still Working",
+                "A rebuild or validation pass is running — wait for it "
+                "to finish before moving the run.",
+            )
+            return
+
+        sequence = self._run_seq_spin.value()
+        verdict = check_renumberable(run_dir, sequence, self.ontology_manager)
+        if not verdict.ok:
+            logger.warning(
+                "Renumber of %s to %03d refused: %s",
+                run_dir.name, sequence, "; ".join(verdict.blockers),
+            )
+            self.show_error(
+                "Renumber Blocked", "\n\n".join(verdict.blockers),
+            )
+            self.set_status(
+                f"Renumber to {sequence:03d} blocked.", is_error=True,
+            )
+            return
+
+        reexport = self._reexport_btn is not None and self._reexport_btn.isVisible()
+        if not self._confirm_renumber(verdict, reexport=reexport):
+            return
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            result = renumber_run(
+                run_dir, sequence, self.ontology_manager, verdict=verdict,
+            )
+        except RenumberBlocked as exc:
+            self.show_error("Renumber Blocked", "\n\n".join(exc.verdict.blockers))
+            return
+        except Exception as exc:  # noqa: BLE001 - surfaced with the traceback
+            logger.error(
+                "Renumber of %s to %03d failed: %s",
+                run_dir.name, sequence, exc, exc_info=True,
+            )
+            self.show_error(
+                "Renumber Failed",
+                "The run could not be moved.  Its folder may be partly "
+                "renamed — the rewrite is idempotent, so retrying "
+                "completes it.",
+                details=str(exc),
+            )
+            self.set_status("Renumber failed.", is_error=True)
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        self._after_renumber(result, reexport=reexport)
+
+    def _confirm_renumber(self, verdict, *, reexport: bool) -> bool:
+        """Confirm the move; ask twice when a run is about to be replaced.
+
+        Parameters
+        ----------
+        verdict : RenumberVerdict
+            A passing pre-flight.  Its ``warnings`` are the body of the
+            first dialog; a non-``None`` ``occupant`` triggers the
+            second.
+        reexport : bool
+            Whether a snapshot rebuild is pending, in which case the
+            in-place re-export runs after the move and the first dialog
+            says so.
+
+        Returns
+        -------
+        bool
+            ``True`` to proceed.  Both dialogs default to *No*.
+        """
+        from PyQt6.QtWidgets import QMessageBox
+
+        body = (
+            f"Move\n  {verdict.old_name}\nto\n  {verdict.new_name}\n\n"
+            "The folder, every filename inside it, and the activity / "
+            "card URIs are rewritten.  The old slot is freed."
+        )
+        if verdict.warnings:
+            body += "\n\n" + "\n\n".join(verdict.warnings)
+        if reexport:
+            body += (
+                f"\n\nThe rebuilt '{self._derived_stage}' cards are "
+                "written into the new slot as part of this move."
+            )
+        if not self.confirm_action("Renumber Run", body):
+            return False
+
+        if verdict.occupant is None:
+            return True
+
+        # Second gate.  Everything above is reversible by renumbering
+        # back; this branch is not — a run the user never selected for
+        # deletion is about to go, and on Windows there is no recycle
+        # bin behind safe_delete_path.
+        active_note = (
+            "\n\nIt is this material's ACTIVE card."
+            if verdict.occupant_is_active else ""
+        )
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Replace Run — Final Confirmation")
+        box.setText(
+            f"{verdict.new_name} will be permanently deleted to free "
+            f"slot {verdict.new_name.rsplit('_', 1)[-1]}."
+        )
+        box.setInformativeText(
+            f"{verdict.old_name} then takes its place, its name, and its "
+            f"card URI.{active_note}\n\nThis cannot be undone."
+        )
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        return box.exec() == QMessageBox.StandardButton.Yes
+
+    def _after_renumber(self, result, *, reexport: bool) -> None:
+        """Re-point state + the page at the moved run, then push it.
+
+        The hub push carries **both** paths.  A rename is a delete plus
+        an add, and staging only the new folder would leave the hub — and
+        every other workstation — holding a ghost copy under the old
+        name.  It is a plain fail-soft push, not
+        :meth:`_attempt_run_claim`: the claim's contested branch
+        auto-renumbers to the next free slot, which is exactly what a
+        deliberate slot choice must not do.
+        """
+        self.state.output_dir = result.new_dir
+        self.state.exported_file_path = result.new_dir
+        self.ontology_manager.bump_disk_reload_count()
+        # The move consumed the override; the spinner now *is* the run's
+        # own sequence, so let the next refresh track it again.
+        self._run_seq_user_set = False
+        self._show_loaded_destination(result.new_dir)
+        self._populate_artefact_tree(written=True)
+        self._populate_ttl_preview(result.new_dir)
+
+        detail = (
+            f", {len(result.referrers)} referrer(s) retargeted"
+            if result.referrers else ""
+        )
+        replaced = f", replaced {result.replaced.name}" if result.replaced else ""
+        self._last_export_status = (
+            f"Renumbered {result.old_name} → {result.new_name}"
+            f"{replaced}{detail}"
+        )
+        self.set_status(self._last_export_status)
+
+        if result.residual:
+            self.show_warning(
+                "Renumber Incomplete",
+                f"{len(result.residual)} path(s) under {result.new_name} "
+                f"still mention {result.old_name}.  The run's identity is "
+                "inconsistent — inspect it before relying on the graph.",
+                details="\n".join(result.residual),
+            )
+
+        push_saved_paths(
+            self.get_main_window(),
+            f"calibration: renumber {result.old_name} -> {result.new_name}",
+            [result.old_dir, result.new_dir],
+        )
+
+        if reexport:
+            self._pending_in_place = True
+            try:
+                self._on_export()
+            finally:
+                self._pending_in_place = False
 
     def _resolve_destination(self) -> Path:
         """Return the export path, honouring the Run # spinner override.
@@ -1480,9 +1841,16 @@ class ExportPage(BaseWizardPage):
         # Run-name prefix derived from the resolved destination — the
         # writer prefixes every top-level file with the destination
         # folder name (e.g. PINN_A356_001) so the planned-tree
-        # display matches what will land on disk.
+        # display matches what will land on disk.  A loaded run is its
+        # own destination; resolving one there would name the next free
+        # slot and prefix the whole listing with a run that does not
+        # exist.
         try:
-            run_name = self._resolve_destination().name
+            run_dir = self._loaded_run_dir()
+            run_name = (
+                run_dir.name if run_dir is not None
+                else self._resolve_destination().name
+            )
         except Exception:
             run_name = "<run>"
         prefix = f"{run_name}_"
@@ -2764,6 +3132,10 @@ class ExportPage(BaseWizardPage):
             self._destination_label.setStyleSheet(
                 "color: #cccccc; font-style: italic; padding: 4px;"
             )
+        if self._renumber_btn is not None:
+            self._renumber_btn.setVisible(False)
+            self._renumber_btn.setEnabled(False)
+            self._renumber_btn.setText("Renumber Run")
         if self._artefact_tree is not None:
             self._artefact_tree.clear()
         self._reset_validation_view()
