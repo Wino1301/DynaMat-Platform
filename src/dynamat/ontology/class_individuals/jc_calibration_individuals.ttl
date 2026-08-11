@@ -15,10 +15,10 @@
 # DynaMat Platform - JC Calibration Individual Instances
 # For ontology/class_individuals/jc_calibration_individuals.ttl
 #
-# 39 individuals:
+# 43 individuals:
 #   - 2 CalibrationMethod individuals (PINN, SimplifiedFit)
 #   - 5 DQV Dimensions (quality assessment categories)
-#   - 24 DQV Metrics (21 single-run + 3 ensemble)
+#   - 28 DQV Metrics (25 single-run + 3 ensemble)
 #   - 7 SeriesType individuals (PINN output series)
 #   - 1 JCParameterBounds instance (Level 1 fallback only — Level 2
 #     material-specific cards live in the user catalog at
@@ -152,7 +152,7 @@ dyn:AdequacyConcordanceMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     dqv:inDimension dyn:EnsembleRobustnessDimension .
 
 #################################################################
-#    DQV Metrics — Surface Physicality (12)
+#    DQV Metrics — Surface Physicality (16)
 #
 #    Computed by evaluate_surface_gate on the run's export-snapshot
 #    checkpoint over the full battery grid (assessment.run_battery),
@@ -219,9 +219,29 @@ dyn:SurfaceDeltaNonlinearityMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     rdfs:comment "Worst deviation of δ from a straight line in ln(strain rate), taken over the strain rows and expressed as a fraction of the median stress.  Johnson-Cook's own rate term is linear in ln(edot), so a δ that curves or wiggles against it is encoding structure the constitutive form cannot represent.  Normalised by stress rather than quoted in MPa so the threshold is material-agnostic.  Gate requires <= 0.03."@en ;
     dqv:inDimension dyn:SurfacePhysicalityDimension .
 
+dyn:SurfaceFRateMonotoneMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Rate Branch Monotone"@en ;
+    rdfs:comment "Worst DOWN-step in the rate branch f_rate across the rate sweep, as a fraction of the branch's own span.  The strain branch has been gated on monotonicity since the gate existed (dyn:SurfaceFEpsMonotoneMetric); the rate branch never was, even though branch_profiles has always computed it, so a surface whose f_rate folds back could pass provided the coupling term restored σ's ordering.  Quantified rather than boolean, and normalised by the branch's own span, so the threshold survives float noise on a branch that is legitimately near-flat.  Gate requires <= 0.01.  Added 2026-08-11 from the operator's review of the 18 gate-passing SS316 runs, where it is the only criterion that rejects run 066; every accepted run reads exactly 0."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
+
+dyn:SurfaceFTempReboundMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Thermal Branch Rebound"@en ;
+    rdfs:comment "Worst rise of f_temp above its own running minimum across the T* sweep, as a fraction of the branch's span.  dyn:SurfaceFTempDirectionMetric compares only the two ENDPOINTS, so a thermal branch that dips and then curls back up — a parabola — reads a ratio at or below 1 and passes while carrying a rising thermal response over part of the envelope.  This metric reads the interior.  Monotone softening scores exactly 0.  Gate requires <= 0.05.  Added 2026-08-11 from the operator's review, which rejected SS316 runs 029, 092 and 148 on a curling f_temp; they read 0.27, 0.16 and 0.22 against endpoint ratios of 0.982, 0.908 and 0.978, while every accepted run reads 0."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
+
+dyn:SurfaceDeltaStrainReversalMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Coupling Delta Strain Reversal"@en ;
+    rdfs:comment "How far δ retraces along the strain axis at fixed rate — total variation minus net change, halved, as a fraction of max|δ|, worst rate column.  Exactly 0 for any monotone curve however curved, which is what separates it from dyn:SurfaceDeltaNonlinearityMetric: that metric measures departure from a straight line and so scores a smooth monotone bend and a turning point alike, while this one fires only when δ changes direction.  The operator's rejection is 'δ rises then falls, an inverse parabola'.  Normalised by δ's own peak for the same reason the rate-ordering metric is — the question is δ's shape, not its size.  Gate requires <= 0.05.  Added 2026-08-11; on the 18-run review it rejects SS316 runs 046 (0.243), 066 (0.137), 029 (0.084), 148 (0.070) and 011 (0.062), with the accepted pool at or below 0.032 once run 007 (0.060) is retired."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
+
+dyn:SurfaceDeltaBandCrossingMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Coupling Delta Band Crossings"@en ;
+    rdfs:comment "Count of rate-level PAIRS whose signed δ curves cross one another along the strain axis, counted only when both curves clear the other by more than 2% of max|δ| so a near-touch is not a crossing.  dyn:SurfaceDeltaRateOrderMetric reads the same defect one adjacent rate step at a time and on |δ|; this reads it globally and on signed δ, catching a pair that separates, crosses and re-crosses without any single step falling far.  Gate requires 0.  Added 2026-08-11; on the 18-run review SS316 runs 029 and 148 cross 20 and 21 times and every other run — including run 160, whose bands the operator described as reaching each other without crossing — reads 0."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
+
 dyn:SurfaceGateMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     rdfs:label "Surface Gate"@en ;
-    rdfs:comment "1.0 when every gated Surface Physicality criterion passes (0 inversions, spread >= 0.02, f_eps monotone, f_temp ratio <= 1.0, delta dominance <= 1.0, delta nonlinearity <= 0.03, delta rate-order <= 0.015, backbone rate share >= 0.5, backbone strain share >= 0.5), else 0.0.  The ensemble-merge acceptance flag: members with 0.0 are degenerate seeds and are blocked from merging by default."@en ;
+    rdfs:comment "1.0 when every gated Surface Physicality criterion passes (0 inversions, spread >= 0.02, f_eps monotone, f_rate fall <= 0.01, f_temp ratio <= 1.0, f_temp rebound <= 0.05, delta dominance <= 1.0, delta nonlinearity <= 0.03, delta rate-order <= 0.015, delta strain reversal <= 0.05, delta band crossings = 0, backbone rate share >= 0.5, backbone strain share >= 0.5), else 0.0.  The ensemble-merge acceptance flag: members with 0.0 are degenerate seeds and are blocked from merging by default."@en ;
     dqv:inDimension dyn:SurfacePhysicalityDimension .
 
 #################################################################
