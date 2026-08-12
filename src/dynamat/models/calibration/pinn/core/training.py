@@ -1014,25 +1014,48 @@ class PINNTrainer:
             self._test_tensors.append(td)
             self._total_data_points += len(test.stress)
 
+        # Points the data loss can actually see.  compute_data_loss is
+        # sum(w_norm * residual^2) and w_norm is zero outside each test's
+        # loading window, so a masked point contributes nothing to the loss
+        # and nothing to any gradient — yet it used to buy a full network
+        # forward AND backward every epoch, and backward is ~86% of a step.
+        # On SS316 that was 293,170 of 550,000 rows (53%) computed and
+        # multiplied by zero, 20,000 times per run.
+        #
+        # Dropping them is exact, not an approximation.  The surviving
+        # weights are unchanged: build_window_weights normalizes each test
+        # by its own w.sum(), which the zeros do not contribute to.  Only
+        # exact zeros are dropped, so a tapered (non-binary) w_point keeps
+        # every point it actually weights.
+        keep = [td["w_point"] > 0 for td in self._test_tensors]
+
         # Build batched tensors for vectorized forward pass (1 call instead of N)
-        self._batch_strain = torch.cat([td["strain"] for td in self._test_tensors])
-        self._batch_strain_rate = torch.cat([td["strain_rate"] for td in self._test_tensors])
-        self._batch_T_star = torch.cat([td["T_star"] for td in self._test_tensors])
-        self._batch_stress = torch.cat([td["stress"] for td in self._test_tensors])
+        self._batch_strain = torch.cat(
+            [td["strain"][m] for td, m in zip(self._test_tensors, keep)])
+        self._batch_strain_rate = torch.cat(
+            [td["strain_rate"][m] for td, m in zip(self._test_tensors, keep)])
+        self._batch_T_star = torch.cat(
+            [td["T_star"][m] for td, m in zip(self._test_tensors, keep)])
+        self._batch_stress = torch.cat(
+            [td["stress"][m] for td, m in zip(self._test_tensors, keep)])
 
         # Pre-compute normalized weights for the fully vectorized data
         # loss.  The formula lives in losses.build_window_weights so the
-        # weight and the loss that consumes it have one definition.
+        # weight and the loss that consumes it have one definition.  Fed
+        # the same filtered points as the tensors above, so index order
+        # matches and every entry is now nonzero.
         self._batch_w_norm = build_window_weights(
-            [td["w_point"] for td in self._test_tensors],
+            [td["w_point"][m] for td, m in zip(self._test_tensors, keep)],
             [td["w_test"] for td in self._test_tensors],
         )
 
         # Valid-window data tensors for L_jc_direct — uses loading window
-        # (w_point > 0 marks the loading window set by the loader)
+        # (w_point > 0 marks the loading window set by the loader).  Same
+        # mask as the data batch above; kept as separate tensors because
+        # the two losses are independent — a future change to either
+        # window must not silently retarget the other.
         vw_strain, vw_rate, vw_Tstar, vw_stress = [], [], [], []
-        for td in self._test_tensors:
-            mask = td["w_point"] > 0
+        for td, mask in zip(self._test_tensors, keep):
             vw_strain.append(td["strain"][mask])
             vw_rate.append(td["strain_rate"][mask])
             vw_Tstar.append(td["T_star"][mask])
@@ -1041,6 +1064,13 @@ class PINNTrainer:
         self._vw_rate = torch.cat(vw_rate)
         self._vw_Tstar = torch.cat(vw_Tstar)
         self._vw_stress = torch.cat(vw_stress)
+
+        logger.info(
+            f"Data batch: {len(self._batch_strain)} weighted points "
+            f"({self._total_data_points} recorded, "
+            f"{self._total_data_points - len(self._batch_strain)} outside "
+            f"every loading window and dropped)"
+        )
 
         logger.info(f"Valid-window data for L_jc_direct: {len(self._vw_strain)} points")
 
