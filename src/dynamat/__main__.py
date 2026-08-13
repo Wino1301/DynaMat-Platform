@@ -71,13 +71,30 @@ PROJECT_ROOT: Path = Path(__file__).parent.parent.parent
 #: never a pruning candidate regardless of this number.
 _LOG_RETENTION = 10
 
+# Windows process-probe constants (see _pid_is_live_windows).
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000  # weakest OpenProcess right; cannot terminate
+_STILL_ACTIVE = 259  # GetExitCodeProcess exit code while a process runs
+_ERROR_ACCESS_DENIED = 5  # OpenProcess failure that still proves the PID is owned
+
 
 def _pid_is_live(pid: int) -> bool:
-    """Whether ``pid`` names a running process (POSIX signal-0 probe).
+    """Whether ``pid`` names a running process.
 
     Errs toward ``True``: an ambiguous answer (permission denied, or a
     recycled PID now owned by something else) keeps the log rather than
     deleting one a live session is writing.
+    """
+    if sys.platform == "win32":
+        return _pid_is_live_windows(pid)
+    return _pid_is_live_posix(pid)
+
+
+def _pid_is_live_posix(pid: int) -> bool:
+    """POSIX signal-0 liveness probe.
+
+    See Also
+    --------
+    _pid_is_live : platform dispatch and the err-toward-live contract.
     """
     try:
         os.kill(pid, 0)
@@ -86,6 +103,52 @@ def _pid_is_live(pid: int) -> bool:
     except OSError:
         return True
     return True
+
+
+def _pid_is_live_windows(pid: int) -> bool:
+    """Windows liveness probe via a query-only process handle.
+
+    ``os.kill(pid, 0)`` is NOT a probe on Windows: any signal other than
+    the two console-control events maps to ``TerminateProcess``, so it
+    would kill the very concurrent session it was checking on — and for
+    a dead PID CPython surfaces the ``OpenProcess`` failure as
+    ``SystemError`` (WinError 87 chained underneath), which escapes
+    ``except OSError`` and crashes startup.  Opening the process with
+    the weakest access right instead can terminate nothing; the
+    ``STILL_ACTIVE`` exit-code check catches PIDs kept allocated only
+    by an open handle to an already-exited process.
+
+    See Also
+    --------
+    _pid_is_live : platform dispatch and the err-toward-live contract.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetExitCodeProcess.argtypes = (
+        wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD),
+    )
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    handle = kernel32.OpenProcess(
+        _PROCESS_QUERY_LIMITED_INFORMATION, False, pid,
+    )
+    if not handle:
+        # ERROR_INVALID_PARAMETER -> no such process.  ACCESS_DENIED
+        # proves something owns the PID -> err toward live.
+        return ctypes.get_last_error() == _ERROR_ACCESS_DENIED
+    try:
+        exit_code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return True
+        return exit_code.value == _STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def _prune_session_logs(log_dir: Path, keep: int | None = None) -> None:

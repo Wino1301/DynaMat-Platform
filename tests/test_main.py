@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import logging
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -97,6 +98,20 @@ class TestSetupLogging:
         assert log_path.exists()
 
     def test_latest_symlink_points_at_this_process(self, isolated_log_dir):
+        """Contract: the symlink is best-effort (source swallows OSError),
+        so this only asserts it on platforms that permit symlinks at all
+        — probed independently, not via the code under test.  Windows
+        denies unprivileged symlink creation unless Developer Mode is on.
+        """
+        probe_target = isolated_log_dir / "symlink-probe-target"
+        probe_target.write_text("x")
+        try:
+            (isolated_log_dir / "symlink-probe").symlink_to(
+                probe_target.name
+            )
+        except OSError:
+            pytest.skip("platform denies symlink creation; "
+                        "setup_logging's symlink is documented best-effort")
         setup_logging(debug=False)
         latest = isolated_log_dir / "logs" / "dynamat-latest.log"
         assert latest.is_symlink()
@@ -205,7 +220,37 @@ class TestSessionLogPruning:
             raise PermissionError("not your process")
 
         monkeypatch.setattr(cli_mod.os, "kill", _denied)
-        assert cli_mod._pid_is_live(12345) is True
+        assert cli_mod._pid_is_live_posix(12345) is True
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows-only probe")
+class TestPidIsLiveWindows:
+    """The Windows probe must never route through ``os.kill``.
+
+    The regression this guards (2026-08-13): ``os.kill(pid, 0)`` on
+    Windows is ``TerminateProcess``, not a probe — it killed live
+    concurrent sessions, and for dead PIDs crashed startup with
+    ``SystemError`` (WinError 87) that ``except OSError`` cannot catch.
+    """
+
+    def test_own_pid_is_live(self):
+        assert cli_mod._pid_is_live_windows(os.getpid()) is True
+
+    def test_exited_process_is_dead(self):
+        # Popen keeps a handle open, so the PID stays allocated but the
+        # exit code is no longer STILL_ACTIVE — the exact zombie-handle
+        # case the probe must classify as dead.
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        assert cli_mod._pid_is_live_windows(proc.pid) is False
+
+    def test_dispatch_uses_windows_probe(self, monkeypatch):
+        # os.kill must be unreachable from _pid_is_live on win32.
+        def _boom(pid, sig):
+            raise AssertionError("os.kill reached on Windows")
+
+        monkeypatch.setattr(cli_mod.os, "kill", _boom)
+        assert cli_mod._pid_is_live(os.getpid()) is True
 
 
 # ============================================================================
