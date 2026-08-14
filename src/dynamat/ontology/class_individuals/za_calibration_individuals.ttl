@@ -11,9 +11,13 @@
 # DynaMat Platform - ZA Calibration Individual Instances
 # For ontology/class_individuals/za_calibration_individuals.ttl
 #
-# Level-1 fallback Zerilli-Armstrong bounds, keyed by crystal structure.
-# Material-specific (Level-2, hasTargetMaterial) cards are authored later
-# via the catalog editor as ZA calibrations are run and refined.
+# 2 individuals:
+#   - 1 ZAParameterBounds instance (Level-1 fallback, keyed by crystal
+#     structure; material-specific Level-2 cards are authored later via
+#     the catalog editor as ZA calibrations are run and refined)
+#   - 1 SurfacePhysicalityProfile (ZA; the JC profile and the shared
+#     dqv:Metric / dqv:Dimension individuals both models' cards
+#     reference live in jc_calibration_individuals.ttl)
 # =============================================================================
 
 ###  Level 1 — FCC metals (wide fallback)
@@ -67,3 +71,23 @@ dyn:FCCMetalZABounds rdf:type owl:NamedIndividual, dyn:ZAParameterBounds ;
         qudt:lowerBound "0.05"^^xsd:double ;
         qudt:upperBound "1.5"^^xsd:double
     ] .
+
+#################################################################
+#    Surface Physicality Profile (1) — Zerilli-Armstrong
+#
+#    Executable source of truth: ZA_SURFACE_PROFILE in
+#    models/calibration/pinn/assessment/surface_gate.py — a pytest
+#    pins this individual's values to the dataclass constants.
+#    Immutable once referenced by any card; a threshold change adds
+#    a new individual and links this one via dyn:supersededBy.
+#################################################################
+
+dyn:ZASurfaceProfile_2026_08_14 rdf:type owl:NamedIndividual, dyn:SurfacePhysicalityProfile ;
+    rdfs:label "ZA Surface Profile 2026-08-14"@en ;
+    rdfs:comment "Zerilli-Armstrong Surface Physicality thresholds, calibrated on the SS316 ZA campaigns (9 C3+C5-pinned + 342 C5-pinned runs reviewed 2026-08).  Two departures from the Johnson-Cook profile, which applied unchanged rejects 116 of 116 latched ZA runs including all nine operator-accepted pinned ones.  (1) Rate inversions gate on depth, not count: dyn:hasMaxInversionDepthFraction 0.0016 means the worst inversion may not exceed 0.16% of the mesh's median stress — set AT the deepest accepted inversion (1.578 MPa = 0.158%, run 001), with rejections on visible inversions starting at 2.5 MPa; the margin above the accepted maximum is deliberately thin and should be revisited as more ZA surfaces are reviewed.  (2) dyn:gatesDeltaRateOrder false: accepted ZA values (0.0380-0.1402) sit 5.7x above the entire accepted JC range and no threshold reproduces the operator's verdicts, so the metric is reported but cannot decide.  Known blind spots the profile does NOT encode (operator review 2026-08-14): the f_rate knee near 500/s (run 102), delta inversions confined to the largest rate regimes (048), delta flat-then-drop against strain rate (025), and near-collapsing per-rate delta curves (013/016, flagged but unmeasured after three metric attempts)."@en ;
+    dyn:appliesToConstitutiveModel dyn:ZerilliArmstrong ;
+    dyn:hasProfileVersion "2026-08-14" ;
+    dyn:hasFTempReboundMax "0.0165"^^xsd:double ;
+    dyn:hasDeltaRateOrderMax "0.015"^^xsd:double ;
+    dyn:gatesDeltaRateOrder false ;
+    dyn:hasMaxInversionDepthFraction "0.0016"^^xsd:double .

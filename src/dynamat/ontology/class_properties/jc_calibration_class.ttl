@@ -19,7 +19,8 @@
 #
 # Classes: CalibrationActivity, JCCalibrationActivity, JCParameterCard,
 #          JCParameterBounds, CalibrationConfig, EnsembleCalibrationActivity,
-#          EnsembleParameterCard, CalibrationMethod
+#          EnsembleParameterCard, CalibrationMethod, BoundsDerivationActivity,
+#          SurfacePhysicalityProfile
 #
 # Reused properties (NOT defined here), all in material_class.ttl:
 #   - 5 JC params on JCParameterCard/Bounds: hasJCYieldStrength (A),
@@ -474,11 +475,13 @@ dyn:hasProposalSigmaMultiplier rdf:type owl:DatatypeProperty, owl:FunctionalProp
 
 dyn:supersededBy rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
-                  owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds ) ] ;
+                  owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds
+                                dyn:SurfacePhysicalityProfile ) ] ;
     rdfs:range [ rdf:type owl:Class ;
-                 owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds ) ] ;
+                 owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds
+                               dyn:SurfacePhysicalityProfile ) ] ;
     rdfs:label "Superseded By"@en ;
-    rdfs:comment "Versioning chain between bounds cards of the same model family and material.  Presence means this card is no longer offered for NEW runs (the selector defaults to the newest card without one); the card itself stays resolvable forever so past runs' dyn:usedJCBounds / dyn:usedZABounds links keep their meaning — cards are immutable, superseded, never edited in place."@en .
+    rdfs:comment "Versioning chain between immutable artefacts of the same kind — bounds cards of one model family and material, or surface profiles of one constitutive model.  Presence means this artefact is no longer offered for NEW runs (consumers default to the newest one without it); it stays resolvable forever so past runs' dyn:usedJCBounds / dyn:usedZABounds / dyn:usedSurfaceProfile links keep their meaning — superseded, never edited in place."@en .
 
 dyn:isDeprecated rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
@@ -525,6 +528,79 @@ dyn:hasCorridorProvenanceFlag rdf:type owl:DatatypeProperty ;
     rdfs:range xsd:string ;
     rdfs:label "Corridor Provenance Flag"@en ;
     rdfs:comment "Per-parameter provenance marker as 'param=source', repeatable (e.g. 'm=carried_over').  'derived' (the default when absent) means the corridor came from this card's own unbounded fit; 'carried_over' means it was copied from the predecessor card because the parameter is not identifiable from this dataset — the standing case being m on adiabatic SHPB data, where T* is strain-collinear and spans ~8% of homologous range.  A carried-over corridor must not be read as evidence the dataset constrains that parameter."@en .
+
+#################################################################
+#    Surface Physicality Profile — per-model gate thresholds
+#################################################################
+#
+# The Surface Physicality gate (models/calibration/pinn/assessment/
+# surface_gate.py) judges a trained PINN surface on 13 gated criteria.
+# Most thresholds transfer across constitutive models, but two do not:
+# applied unchanged, the JC-calibrated gate rejects 116 of 116
+# Zerilli-Armstrong runs, including all nine the operator accepted on
+# surface review.  A profile is the named, versioned record of the
+# per-model differences; the criteria that DO transfer keep their
+# shared in-code thresholds and are not repeated here.
+#
+# Division of authority: the CODE is the executable source of truth
+# (JC_SURFACE_PROFILE / ZA_SURFACE_PROFILE constants in
+# surface_gate.py) — the trainer never reads these individuals.  They
+# are the citable artefact a card's verdict points at; a pytest pins
+# the two representations to each other so drift fails the suite.
+#
+# Immutability follows the bounds-card rule: a threshold change adds a
+# NEW individual (URI carries the version) and marks the old one
+# dyn:supersededBy, so a stored dyn:SurfaceGateMetric verdict stays
+# traceable to the thresholds that produced it.  The training-card
+# JSON mirrors the link as assessment_summary.surface_profile /
+# .surface_profile_version.
+
+dyn:SurfacePhysicalityProfile rdf:type owl:Class ;
+    rdfs:label "Surface Physicality Profile"@en ;
+    rdfs:comment "Named, versioned set of per-model Surface Physicality gate thresholds.  A dyn:SurfaceGateMetric value of 1.0 is only interpretable together with the profile that produced it — the same surface can pass one model's profile and fail another's — so parameter cards record theirs via dyn:usedSurfaceProfile.  Individuals live in the platform ontology (jc/za_calibration_individuals.ttl), one per constitutive model per version, immutable once referenced by any card."@en .
+
+dyn:usedSurfaceProfile rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:JCParameterCard dyn:ZAParameterCard ) ] ;
+    rdfs:range dyn:SurfacePhysicalityProfile ;
+    rdfs:label "Used Surface Profile"@en ;
+    rdfs:comment "The profile whose thresholds produced this card's Surface Physicality measurements and dyn:SurfaceGateMetric verdict.  On the card rather than the activity because the DQV measurements it qualifies live on the card and the ensemble merge reads only the card TTL.  Absent on cards written before 2026-08-14; their verdicts were measured on a 16-level T* sweep against Johnson-Cook thresholds and are not comparable with profiled ones."@en .
+
+dyn:appliesToConstitutiveModel rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SurfacePhysicalityProfile ;
+    rdfs:range dyn:ConstitutiveModel ;
+    rdfs:label "Applies To Constitutive Model"@en ;
+    rdfs:comment "The constitutive model this profile's thresholds were calibrated for (dyn:JohnsonCook / dyn:ZerilliArmstrong).  Runs of a model with no profile are judged under the Johnson-Cook profile — the stricter of the two — so an unknown model cannot be waved through on Zerilli-Armstrong's relaxations."@en .
+
+dyn:hasProfileVersion rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SurfacePhysicalityProfile ;
+    rdfs:range xsd:string ;
+    rdfs:label "Profile Version"@en ;
+    rdfs:comment "Date-stamped version identifier (e.g. '2026-08-14'), bumped whenever any threshold changes.  Stored gate verdicts are only comparable against others carrying the same version: the 2026-08-11 shape criteria and the 2026-08-14 T*-resolution change both silently altered what earlier verdicts meant."@en .
+
+dyn:hasFTempReboundMax rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SurfacePhysicalityProfile ;
+    rdfs:range xsd:double ;
+    rdfs:label "f_temp Rebound Ceiling"@en ;
+    rdfs:comment "Ceiling on the thermal branch's worst rise above its own running minimum across the T* sweep (dyn:SurfaceFTempReboundMetric), as a fraction of the branch span.  Shared across models but recorded per profile because its calibration window is narrow: the accepted maximum (0.01403, JC run 006) and the mildest operator rejection (0.01943, JC run 421) differ by only 1.38x."@en .
+
+dyn:hasDeltaRateOrderMax rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SurfacePhysicalityProfile ;
+    rdfs:range xsd:double ;
+    rdfs:label "Delta Rate-Order Ceiling"@en ;
+    rdfs:comment "Ceiling on the coupling term's rate-ordering defect (dyn:SurfaceDeltaRateOrderMetric).  Only meaningful when dyn:gatesDeltaRateOrder is true."@en .
+
+dyn:gatesDeltaRateOrder rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SurfacePhysicalityProfile ;
+    rdfs:range xsd:boolean ;
+    rdfs:label "Gates Delta Rate Order"@en ;
+    rdfs:comment "Whether dyn:SurfaceDeltaRateOrderMetric blocks the verdict.  False on Zerilli-Armstrong: the accepted ranges are disjoint between models (ZA 0.0380-0.1402 against JC 0.0000-0.0066) AND no threshold reproduces the operator's ZA verdicts — run 048 was rejected at 0.0621 while 010 was accepted at 0.1287 — so the criterion is reported for ZA but cannot decide."@en .
+
+dyn:hasMaxInversionDepthFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SurfacePhysicalityProfile ;
+    rdfs:range xsd:double ;
+    rdfs:label "Max Inversion Depth Fraction"@en ;
+    rdfs:comment "When present, rate inversions are gated on the worst inversion DEPTH as a fraction of the mesh's median stress rather than on dyn:SurfaceRateInversionMetric being zero.  ABSENT means the zero-count criterion applies (the Johnson-Cook rule, where every accepted run reads exactly 0).  Set on Zerilli-Armstrong because the count fires at the float32 noise floor and became uninformative there: the operator accepted runs carrying up to 19 sub-visible inversions (worst depth 0.158% of median stress) while every rejection on visible inversions sits at 0.25% and above."@en .
 
 #################################################################
 #    Properties — EnsembleCalibrationActivity

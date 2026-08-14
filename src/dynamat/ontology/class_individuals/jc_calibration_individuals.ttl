@@ -15,10 +15,12 @@
 # DynaMat Platform - JC Calibration Individual Instances
 # For ontology/class_individuals/jc_calibration_individuals.ttl
 #
-# 43 individuals:
+# 44 individuals:
 #   - 2 CalibrationMethod individuals (PINN, SimplifiedFit)
 #   - 5 DQV Dimensions (quality assessment categories)
 #   - 28 DQV Metrics (25 single-run + 3 ensemble)
+#   - 1 SurfacePhysicalityProfile (JC; the ZA profile lives in
+#     za_calibration_individuals.ttl)
 #   - 7 SeriesType individuals (PINN output series)
 #   - 1 JCParameterBounds instance (Level 1 fallback only — Level 2
 #     material-specific cards live in the user catalog at
@@ -162,7 +164,7 @@ dyn:AdequacyConcordanceMetric rdf:type owl:NamedIndividual, dqv:Metric ;
 
 dyn:SurfaceRateInversionMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     rdfs:label "Surface Rate Inversions"@en ;
-    rdfs:comment "Count of (strain-band, rate-level) cells where NN stress fails to rise with strain rate across the battery grid.  Gate requires 0."@en ;
+    rdfs:comment "Count of (strain-band, rate-level) cells where NN stress fails to rise with strain rate across the battery grid, at a 1e-3 MPa tolerance — the float32 noise floor, so it fires on drops no operator can see.  How it gates is profile-dependent (2026-08-14): Johnson-Cook requires 0; Zerilli-Armstrong gates the worst inversion DEPTH against the profile's dyn:hasMaxInversionDepthFraction instead and reports this count as a diagnostic, because the operator accepted ZA runs carrying up to 19 sub-visible inversions."@en ;
     dqv:inDimension dyn:SurfacePhysicalityDimension .
 
 dyn:SurfaceInversionDepthMetric rdf:type owl:NamedIndividual, dqv:Metric ;
@@ -241,8 +243,27 @@ dyn:SurfaceDeltaBandCrossingMetric rdf:type owl:NamedIndividual, dqv:Metric ;
 
 dyn:SurfaceGateMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     rdfs:label "Surface Gate"@en ;
-    rdfs:comment "1.0 when every gated Surface Physicality criterion passes (0 inversions, spread >= 0.02, f_eps monotone, f_rate fall <= 0.01, f_temp ratio <= 1.0, f_temp rebound <= 0.05, delta dominance <= 1.0, delta nonlinearity <= 0.03, delta rate-order <= 0.015, delta strain reversal <= 0.05, delta band crossings = 0, backbone rate share >= 0.5, backbone strain share >= 0.5), else 0.0.  The ensemble-merge acceptance flag: members with 0.0 are degenerate seeds and are blocked from merging by default."@en ;
+    rdfs:comment "1.0 when every gated Surface Physicality criterion passes, else 0.0.  Since 2026-08-14 the thresholds — and WHICH criteria gate — come from the per-model dyn:SurfacePhysicalityProfile the card records via dyn:usedSurfaceProfile (before that, all runs were judged under the Johnson-Cook thresholds at 16 T* levels; those verdicts are not comparable).  Shared criteria at the profiles' common version: spread >= 0.02, f_eps monotone, f_rate fall <= 0.01, f_temp ratio <= 1.0, delta dominance <= 1.0, delta nonlinearity <= 0.03, delta strain reversal <= 0.05, delta band crossings = 0, backbone rate share >= 0.5, backbone strain share >= 0.5; inversion handling, the f_temp rebound ceiling and delta rate-order gating are per-profile.  The ensemble-merge acceptance flag: members with 0.0 are degenerate seeds and are blocked from merging by default."@en ;
     dqv:inDimension dyn:SurfacePhysicalityDimension .
+
+#################################################################
+#    Surface Physicality Profile (1) — Johnson-Cook
+#
+#    Executable source of truth: JC_SURFACE_PROFILE in
+#    models/calibration/pinn/assessment/surface_gate.py — a pytest
+#    pins this individual's values to the dataclass constants.
+#    Immutable once referenced by any card; a threshold change adds
+#    a new individual and links this one via dyn:supersededBy.
+#################################################################
+
+dyn:JCSurfaceProfile_2026_08_14 rdf:type owl:NamedIndividual, dyn:SurfacePhysicalityProfile ;
+    rdfs:label "JC Surface Profile 2026-08-14"@en ;
+    rdfs:comment "Johnson-Cook Surface Physicality thresholds: every criterion gated, at the values calibrated on the SS316 JC campaigns (518 unpinned + 112 m-pinned runs reviewed 2026-08).  The f_temp rebound ceiling 0.0165 is the geometric midpoint of the accepted maximum (0.01403, run 006) and the mildest operator rejection (0.01943, run 421), measured on the 256-level T* sweep.  The delta rate-order ceiling 0.015 separates accepted runs (max 0.0066) from rejections by 18x.  Rate inversions gate on count = 0 (dyn:hasMaxInversionDepthFraction deliberately absent): every accepted JC run reads exactly zero."@en ;
+    dyn:appliesToConstitutiveModel dyn:JohnsonCook ;
+    dyn:hasProfileVersion "2026-08-14" ;
+    dyn:hasFTempReboundMax "0.0165"^^xsd:double ;
+    dyn:hasDeltaRateOrderMax "0.015"^^xsd:double ;
+    dyn:gatesDeltaRateOrder true .
 
 #################################################################
 #    SeriesType Individuals (7) — PINN Output Series
