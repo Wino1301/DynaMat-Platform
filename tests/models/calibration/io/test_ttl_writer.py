@@ -783,6 +783,44 @@ class TestWriteParameterCard:
         # The QV still carries its numeric value (flag is additive).
         assert list(g.objects(a_qv, QUDT.numericValue))
 
+    def test_surface_profile_link_emitted_when_supplied(self, writer, tmp_path):
+        # The card names the profile whose thresholds produced its
+        # surface-gate verdict (dyn:usedSurfaceProfile).
+        out = tmp_path / "card.ttl"
+        data = {
+            "card_id": "TestCard_profile",
+            "material_uri": "dyn:SS316",
+            "surface_profile_uri": "dyn:ZASurfaceProfile_2026_08_14",
+        }
+        writer.write_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        card_uri = DYN["TestCard_profile"]
+        assert list(g.objects(card_uri, DYN.usedSurfaceProfile)) == [
+            DYN["ZASurfaceProfile_2026_08_14"]
+        ]
+
+    def test_absent_surface_profile_emits_no_link(self, writer, tmp_path):
+        # Fit cards and gate-unknown runs carry no profile claim: both
+        # the missing key and the writer-side empty-string default must
+        # stay silent.
+        DYN = writer._ns.DYN
+        for suffix, data in (
+            ("missing", {"card_id": "TestCard_noprof1",
+                         "material_uri": "dyn:SS316"}),
+            ("empty", {"card_id": "TestCard_noprof2",
+                       "material_uri": "dyn:SS316",
+                       "surface_profile_uri": ""}),
+        ):
+            out = tmp_path / f"card_{suffix}.ttl"
+            writer.write_parameter_card(data, out)
+            g = Graph()
+            g.parse(str(out), format="turtle")
+            assert not list(g.objects(DYN[data["card_id"]],
+                                      DYN.usedSurfaceProfile))
+
 
 class TestWriteZAParameterCard:
     """P6: a ZA model on the payload makes the writer emit a

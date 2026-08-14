@@ -53,9 +53,15 @@ from dynamat.models.calibration.pinn.assessment.surface_gate import (  # noqa: E
     SurfaceGateResult,
     evaluate_surface_gate,
     profile_for_model,
+    profile_individual_uri,
 )
 from dynamat.models.calibration.pinn.core.network import (  # noqa: E402
     SeparableNetwork,
+)
+from dynamat.models.constitutive.johnson_cook import JOHNSON_COOK  # noqa: E402
+from dynamat.models.constitutive.zerilli_armstrong import (  # noqa: E402
+    ZERILLI_ARMSTRONG_BCC,
+    ZERILLI_ARMSTRONG_FCC,
 )
 
 EPS_RANGE = (0.0, 0.5)
@@ -461,6 +467,34 @@ class TestFailureModes:
         assert profile_for_model(None) is JC_SURFACE_PROFILE
         assert profile_for_model("MTS") is JC_SURFACE_PROFILE
 
+    def test_profile_resolves_a_constitutive_model_descriptor(self):
+        """A registry descriptor resolves, not just its local name.
+
+        ``ConstitutiveModel`` has no ``name`` field, so resolving via
+        ``str()`` alone stringified the whole dataclass repr and handed
+        back the JC profile for every descriptor — including ZA.  The
+        call site passes a descriptor, and the fallback is a valid
+        profile rather than an error, so nothing surfaced: all 37
+        ZAPINN_SS316 runs exported 2026-08-14 carry JC verdicts.
+        """
+        assert profile_for_model(JOHNSON_COOK) is JC_SURFACE_PROFILE
+        assert profile_for_model(ZERILLI_ARMSTRONG_FCC) is ZA_SURFACE_PROFILE
+        assert profile_for_model(ZERILLI_ARMSTRONG_BCC) is ZA_SURFACE_PROFILE
+
+    def test_profile_is_per_family_not_per_crystal_structure(self):
+        """Both ZA branches share the ZA profile.
+
+        The thresholds describe the surface physics of the
+        Zerilli-Armstrong FORM, which the FCC and BCC branches share;
+        the registry ``key`` distinguishes them (``zerilli_armstrong_fcc``
+        / ``_bcc``) and neither spelling may fall through to JC.
+        """
+        assert ZERILLI_ARMSTRONG_FCC.family == ZERILLI_ARMSTRONG_BCC.family
+        for model in (ZERILLI_ARMSTRONG_FCC, ZERILLI_ARMSTRONG_BCC):
+            assert profile_for_model(model.key) is ZA_SURFACE_PROFILE
+            assert profile_for_model(model.family) is ZA_SURFACE_PROFILE
+            assert profile_for_model(model.abbrev) is ZA_SURFACE_PROFILE
+
     def test_f_temp_rebound_ceiling_separates_the_reviewed_runs(self):
         """The 0.0165 ceiling is the midpoint of a measured window.
 
@@ -473,6 +507,110 @@ class TestFailureModes:
             _F_TEMP_REBOUND_MAX,
         )
         assert 0.01403 < _F_TEMP_REBOUND_MAX < 0.01943
+
+
+# ----------------------------------------------------------------------
+# Ontology <-> code profile sync
+# ----------------------------------------------------------------------
+
+class TestOntologyProfileSync:
+    """The ontology individuals mirror the in-code profiles exactly.
+
+    Code is the executable source of truth (the trainer never reads
+    the TTL); the ``dyn:SurfacePhysicalityProfile`` individuals in
+    ``jc/za_calibration_individuals.ttl`` are the citable record cards
+    point at via ``dyn:usedSurfaceProfile``.  Two representations of
+    one set of thresholds is drift waiting to happen — this class is
+    the pin that turns divergence into a test failure.  A threshold
+    change must touch code, the corresponding individual (as a NEW
+    version, superseding the old) and this suite together.
+    """
+
+    _DYN = "https://dynamat.utep.edu/ontology#"
+    _PROFILES = {"JC": JC_SURFACE_PROFILE, "ZA": ZA_SURFACE_PROFILE}
+    _MODEL_LOCAL = {"JC": "JohnsonCook", "ZA": "ZerilliArmstrong"}
+
+    @pytest.fixture(scope="class")
+    def graph(self):
+        """Both individuals files in one graph, as the manager loads them."""
+        from pathlib import Path
+
+        from rdflib import Graph
+
+        import dynamat
+
+        base = Path(dynamat.__file__).parent / "ontology" / "class_individuals"
+        g = Graph()
+        g.parse(base / "jc_calibration_individuals.ttl", format="turtle")
+        g.parse(base / "za_calibration_individuals.ttl", format="turtle")
+        return g
+
+    def _individual(self, graph, profile):
+        from rdflib import URIRef
+
+        prefixed = profile_individual_uri(profile.name, profile.version)
+        assert prefixed.startswith("dyn:")
+        subject = URIRef(self._DYN + prefixed.split(":", 1)[1])
+        assert (subject, None, None) in graph, (
+            f"no individual {prefixed} in the ontology — the URI rule "
+            "and the TTL have diverged"
+        )
+        return subject
+
+    def _value(self, graph, subject, local):
+        from rdflib import URIRef
+
+        return graph.value(subject, URIRef(self._DYN + local))
+
+    @pytest.mark.parametrize("name", ["JC", "ZA"])
+    def test_individual_exists_under_the_derived_uri(self, graph, name):
+        """``profile_individual_uri`` resolves to a real individual."""
+        self._individual(graph, self._PROFILES[name])
+
+    @pytest.mark.parametrize("name", ["JC", "ZA"])
+    def test_version_matches(self, graph, name):
+        profile = self._PROFILES[name]
+        s = self._individual(graph, profile)
+        assert str(self._value(graph, s, "hasProfileVersion")) == profile.version
+
+    @pytest.mark.parametrize("name", ["JC", "ZA"])
+    def test_thresholds_match(self, graph, name):
+        profile = self._PROFILES[name]
+        s = self._individual(graph, profile)
+        assert float(self._value(graph, s, "hasFTempReboundMax")) == (
+            pytest.approx(profile.f_temp_rebound_max)
+        )
+        assert float(self._value(graph, s, "hasDeltaRateOrderMax")) == (
+            pytest.approx(profile.delta_rate_order_max)
+        )
+        assert bool(self._value(graph, s, "gatesDeltaRateOrder").toPython()) is (
+            profile.gate_delta_rate_order
+        )
+
+    @pytest.mark.parametrize("name", ["JC", "ZA"])
+    def test_inversion_depth_presence_mirrors_the_dataclass(self, graph, name):
+        """The property is present exactly when the code gates on depth.
+
+        Absence IS the JC zero-count rule, so an individual that grows
+        the property (or loses it) silently changes which criterion the
+        record claims was applied.
+        """
+        profile = self._PROFILES[name]
+        s = self._individual(graph, profile)
+        depth = self._value(graph, s, "hasMaxInversionDepthFraction")
+        if profile.max_inversion_depth_frac is None:
+            assert depth is None
+        else:
+            assert float(depth) == pytest.approx(profile.max_inversion_depth_frac)
+
+    @pytest.mark.parametrize("name", ["JC", "ZA"])
+    def test_applies_to_the_right_constitutive_model(self, graph, name):
+        from rdflib import URIRef
+
+        s = self._individual(graph, self._PROFILES[name])
+        assert self._value(graph, s, "appliesToConstitutiveModel") == (
+            URIRef(self._DYN + self._MODEL_LOCAL[name])
+        )
 
     def test_early_f_temp_inversion_is_resolved_by_the_tstar_sweep(self):
         """The T* sweep must be fine enough to land inside an early bump.

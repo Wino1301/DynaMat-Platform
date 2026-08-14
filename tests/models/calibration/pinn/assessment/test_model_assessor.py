@@ -44,6 +44,14 @@ from dynamat.models.calibration.pinn.assessment.model_assessor import (  # noqa:
     ModelAssessor,
     _scatter,
 )
+from dynamat.models.calibration.pinn.assessment.surface_gate import (  # noqa: E402
+    JC_SURFACE_PROFILE,
+    ZA_SURFACE_PROFILE,
+)
+from dynamat.models.constitutive.johnson_cook import JOHNSON_COOK  # noqa: E402
+from dynamat.models.constitutive.zerilli_armstrong import (  # noqa: E402
+    ZERILLI_ARMSTRONG_FCC,
+)
 from dynamat.ontology.query.calibration_experiment_loader import (  # noqa: E402
     TestData as CalibTestData,  # rename: pytest collects classes named ``Test*``
 )
@@ -313,3 +321,124 @@ class TestResidualCsv:
         assert inside
         for row in inside:
             assert float(row["sigma_nn"]) == pytest.approx(_IN_WINDOW_SIGMA)
+
+
+# ----------------------------------------------------------------------
+# Surface-gate profile wiring
+# ----------------------------------------------------------------------
+
+class TestSurfaceGateProfile:
+    """The gate is scored against the calibrated model's own profile.
+
+    ``evaluate_surface_gate`` defaults to the JC profile, and until this
+    was wired the assessor took that default for every model.  The
+    thresholds were all fit on Johnson-Cook campaigns and two do not
+    transfer, so Zerilli-Armstrong runs were scored against criteria
+    calibrated on someone else's surfaces: 116 of 116 ZA runs rejected,
+    including all nine the operator had accepted on surface review.
+
+    The failure was invisible from the call site — a wrong profile is
+    still a valid profile, so nothing raised and nothing logged, and the
+    verdict written to the card looked exactly like a real one.  All 37
+    ``ZAPINN_SS316_017``-``053`` runs exported 2026-08-14 carry JC
+    verdicts because of it.
+    """
+
+    def _profile_used(self, monkeypatch, tmp_path, model):
+        """Assess one run with a stub gate and return the profile it saw."""
+        import dynamat.models.calibration.pinn.assessment.model_assessor as ma
+
+        seen = {}
+
+        def _fake_gate(network, dataset, device="cpu", profile=None):
+            seen["profile"] = profile
+            return {"gate_passed": 1.0}
+
+        monkeypatch.setattr(ma, "evaluate_surface_gate", _fake_gate)
+
+        layer = _RecordingModel(offset=25.0)
+        layer.model = model
+        result = ma.ModelAssessor(
+            _RecordingModel(), layer, _dataset(_make_test()), tmp_path, "cpu",
+        ).assess()
+        # The stub's verdict must reach the summary under the surface_
+        # prefix the DQV writer reads.
+        assert result["summary"]["surface_gate_passed"] == 1.0
+        return seen["profile"]
+
+    def test_zerilli_armstrong_run_is_scored_with_the_za_profile(
+        self, monkeypatch, tmp_path,
+    ):
+        assert self._profile_used(
+            monkeypatch, tmp_path, ZERILLI_ARMSTRONG_FCC,
+        ) is ZA_SURFACE_PROFILE
+
+    def test_johnson_cook_run_is_scored_with_the_jc_profile(
+        self, monkeypatch, tmp_path,
+    ):
+        assert self._profile_used(
+            monkeypatch, tmp_path, JOHNSON_COOK,
+        ) is JC_SURFACE_PROFILE
+
+    def test_a_profile_is_always_passed_explicitly(self, monkeypatch, tmp_path):
+        """Never rely on the callee's default.
+
+        ``evaluate_surface_gate``'s default is the JC profile; if the
+        assessor stops passing one, ZA runs silently regress to exactly
+        the verdicts this fix corrected.
+        """
+        assert self._profile_used(
+            monkeypatch, tmp_path, ZERILLI_ARMSTRONG_FCC,
+        ) is not None
+
+    def test_gate_failure_does_not_block_assessment(self, monkeypatch, tmp_path):
+        """A layer with no model descriptor still assesses.
+
+        The surface_ keys are absent — the established "gate unknown"
+        signal — rather than the run failing outright.
+        """
+        result = ModelAssessor(
+            _RecordingModel(), _RecordingModel(offset=25.0),
+            _dataset(_make_test()), tmp_path, "cpu",
+        ).assess()
+        assert result["per_test"], "assessment must still produce metrics"
+        assert "surface_gate_passed" not in result["summary"]
+
+    def test_profile_identity_is_stamped_on_the_summary(
+        self, monkeypatch, tmp_path,
+    ):
+        """The summary names the thresholds that judged it.
+
+        The card writer turns these two strings into the card's
+        ``dyn:usedSurfaceProfile`` link; without them a stored verdict
+        cannot be traced to a threshold set — which is how every card
+        written before 2026-08-14 became incomparable overnight.
+        """
+        import dynamat.models.calibration.pinn.assessment.model_assessor as ma
+
+        monkeypatch.setattr(
+            ma, "evaluate_surface_gate",
+            lambda network, dataset, device="cpu", profile=None:
+                {"gate_passed": 1.0},
+        )
+        layer = _RecordingModel(offset=25.0)
+        layer.model = ZERILLI_ARMSTRONG_FCC
+        summary = ma.ModelAssessor(
+            _RecordingModel(), layer, _dataset(_make_test()), tmp_path, "cpu",
+        ).assess()["summary"]
+        assert summary["surface_profile"] == ZA_SURFACE_PROFILE.name
+        assert summary["surface_profile_version"] == ZA_SURFACE_PROFILE.version
+
+    def test_gate_unknown_runs_carry_no_profile_claim(self, tmp_path):
+        """No verdict, no thresholds.
+
+        A profile stamp on a run whose gate never evaluated would claim
+        a judgement that never happened; the stamps must live and die
+        with the surface_ keys.
+        """
+        summary = ModelAssessor(
+            _RecordingModel(), _RecordingModel(offset=25.0),
+            _dataset(_make_test()), tmp_path, "cpu",
+        ).assess()["summary"]
+        assert "surface_profile" not in summary
+        assert "surface_profile_version" not in summary

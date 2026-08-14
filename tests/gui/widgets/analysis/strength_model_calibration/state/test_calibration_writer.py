@@ -888,6 +888,32 @@ class TestBuildCardData:
         data = cw._build_card_data(state=s, activity_id="A", card_id="C")
         assert data["edot_ref"] == 1.0
 
+    def test_surface_profile_uri_derived_from_the_stamped_strings(self):
+        # From the assessment-time stamps, NOT the current in-code
+        # profile: re-exporting a run judged under a superseded profile
+        # must link the individual that actually produced its verdict.
+        s = CalibrationState(
+            method_uri=METHOD_PINN,
+            training_result=SimpleNamespace(jc_params={"A": 350.0}),
+            assessment={"summary": {
+                "surface_profile": "ZA",
+                "surface_profile_version": "2026-08-14",
+            }},
+        )
+        data = cw._build_card_data(state=s, activity_id="A", card_id="C")
+        assert data["surface_profile_uri"] == "dyn:ZASurfaceProfile_2026_08_14"
+
+    def test_surface_profile_uri_empty_without_stamps(self):
+        # Fit runs and gate-unknown runs stamp nothing — the card must
+        # not claim a profile.
+        s = CalibrationState(
+            method_uri=METHOD_PINN,
+            training_result=SimpleNamespace(jc_params={"A": 350.0}),
+            assessment={"summary": {"RMSE_median": 12.5}},
+        )
+        data = cw._build_card_data(state=s, activity_id="A", card_id="C")
+        assert data["surface_profile_uri"] == ""
+
 
 # ============================================================================
 # _build_mat224_tables
