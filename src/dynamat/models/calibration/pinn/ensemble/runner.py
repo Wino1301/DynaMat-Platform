@@ -1525,10 +1525,9 @@ class EnsembleRunner:
     def _model_context(self):
         """Scalar :class:`ModelContext` for checkpoint reconstruction.
 
-        Built from the dataset's own fields, mirroring
-        :meth:`PINNTrainer.__init__` and the wizard's
-        ``_run_folder_loader._ctx_from_dataset``: ``edot_ref`` for
-        every model, plus ``T_room`` / ``T_melt`` so a
+        Built from the dataset's own fields via the shared
+        :func:`~dynamat.models.constitutive.context_from_dataset`:
+        ``edot_ref`` for every model, plus ``T_room`` / ``T_melt`` so a
         Zerilli-Armstrong head can reconstruct absolute temperature
         (``mu_coeffs`` stays the T-independent default).  Johnson-Cook
         ignores the extra fields.
@@ -1540,14 +1539,9 @@ class EnsembleRunner:
         ctx — which JC tolerates and ZA rejects, failing every seed of
         a ZA ensemble *after* it had finished training.
         """
-        from dynamat.models.constitutive import ModelContext
+        from dynamat.models.constitutive import context_from_dataset
 
-        ds = self.dataset
-        return ModelContext(
-            edot_ref=float(getattr(ds, "edot_ref", 1.0) or 1.0),
-            T_room=float(getattr(ds, "T_room", 293.0) or 293.0),
-            T_melt=getattr(ds, "melting_point", None),
-        )
+        return context_from_dataset(self.dataset)
 
     def _surface_tstar_ref(self) -> float:
         """Constant T* the regenerated surface CSVs are sliced at.

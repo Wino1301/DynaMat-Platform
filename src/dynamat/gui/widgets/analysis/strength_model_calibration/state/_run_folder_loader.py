@@ -434,17 +434,13 @@ def _find_parameter_card_subject(
 def _ctx_from_dataset(dataset: Any):
     """Build the :class:`ModelContext` for a reloaded run's stress backend.
 
-    Mirrors :meth:`PINNTrainer.__init__`: ``edot_ref`` for every model;
-    Zerilli-Armstrong additionally reconstructs absolute temperature from
-    ``T_room`` / ``melting_point`` (``mu_coeffs`` stays the T-independent
-    default).  Johnson-Cook ignores the extra fields.
+    Thin alias for :func:`~dynamat.models.constitutive.context_from_dataset`
+    — kept as a module-local name because the reload paths below read as
+    a unit.  ``edot_ref`` for every model; Zerilli-Armstrong additionally
+    reconstructs absolute temperature from ``T_room`` / ``melting_point``.
     """
-    from dynamat.models.constitutive import ModelContext
-    return ModelContext(
-        edot_ref=getattr(dataset, "edot_ref", 1.0),
-        T_room=getattr(dataset, "T_room", 293.0),
-        T_melt=getattr(dataset, "melting_point", None),
-    )
+    from dynamat.models.constitutive import context_from_dataset
+    return context_from_dataset(dataset)
 
 
 # ----------------------------------------------------------------------

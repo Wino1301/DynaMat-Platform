@@ -397,15 +397,12 @@ class CalibrationState:
         ``edot_ref`` for every model; Zerilli-Armstrong additionally needs
         ``T_room`` / ``T_melt`` to reconstruct absolute temperature (its
         ``mu_coeffs`` stays the T-independent default).  Built from the
-        attached dataset; safe defaults when fields are absent.
+        attached dataset through the shared
+        :func:`~dynamat.models.constitutive.context_from_dataset`, which
+        also handles ``dataset is None`` and absent fields.
         """
-        from dynamat.models.constitutive import ModelContext
-        ds = self.dataset
-        return ModelContext(
-            edot_ref=getattr(ds, "edot_ref", 1.0) if ds is not None else 1.0,
-            T_room=getattr(ds, "T_room", 293.0) if ds is not None else 293.0,
-            T_melt=getattr(ds, "melting_point", None) if ds is not None else None,
-        )
+        from dynamat.models.constitutive import context_from_dataset
+        return context_from_dataset(self.dataset)
 
     def param_units(self) -> tuple[str, ...]:
         """Short display unit per parameter, derived from the model's param_map.

@@ -102,7 +102,7 @@ if TYPE_CHECKING:
 from dynamat.models.constitutive import (
     JOHNSON_COOK,
     ConstitutiveModel,
-    ModelContext,
+    context_from_dataset,
 )
 from .config import TrainingConfig
 from .network import SeparableNetwork
@@ -458,11 +458,9 @@ class PINNTrainer:
         # Scalar context: edot_ref for all models; ZA additionally reconstructs
         # absolute T from T_room/T_melt (mu_coeffs stays the T-independent
         # default until the mu(T) handbook coefficients are plumbed through).
-        ctx = ModelContext(
-            edot_ref=self.edot_ref,
-            T_room=getattr(dataset, "T_room", 293.0),
-            T_melt=getattr(dataset, "melting_point", None),
-        )
+        # Shared builder, so a trainer, a reloaded run and the fit branch
+        # cannot drift on which fields the context carries.
+        ctx = context_from_dataset(dataset)
         # Init: warm-start (init_params) > random (cfg flag) > midpoint.
         # Mutual exclusion is enforced above; both paths default to midpoint
         # via the ParameterLayer's own defaults when neither is active.

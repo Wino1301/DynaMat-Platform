@@ -709,13 +709,16 @@ class UnboundedFitPage(BaseWizardPage):
         model = self.state.fit_model
         if result is None or ds is None or model is None or not ds.tests:
             return
-        from dynamat.models.constitutive import ModelContext
+        from dataclasses import replace
 
-        ctx = ModelContext(
-            edot_ref=self._fit_edot_ref or getattr(ds, "edot_ref", 1.0),
-            T_room=getattr(ds, "T_room", 293.0),
-            T_melt=getattr(ds, "melting_point", None),
-        )
+        from dynamat.models.constitutive import context_from_dataset
+
+        # Shared dataset-derived context, then the page's own edot_ref
+        # override (the unbounded fit may have run at a rate other than
+        # the dataset's declared reference).
+        ctx = context_from_dataset(ds)
+        if self._fit_edot_ref:
+            ctx = replace(ctx, edot_ref=float(self._fit_edot_ref))
         tests = ds.tests
         mean_rates = [float(np.mean(np.abs(t.strain_rate))) for t in tests]
         colors = DatasetExplorationPage._rate_colors(mean_rates)

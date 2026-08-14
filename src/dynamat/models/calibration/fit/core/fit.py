@@ -69,7 +69,7 @@ from scipy.optimize import least_squares
 from dynamat.models.constitutive import (
     JOHNSON_COOK,
     ConstitutiveModel,
-    ModelContext,
+    context_from_dataset,
 )
 
 if TYPE_CHECKING:
@@ -345,15 +345,9 @@ def fit_parameters(
             " ".join(free_names),
         )
 
-    edot_ref = getattr(dataset, "edot_ref", 1.0)
-
     # Scalar evaluation context: Johnson-Cook uses only edot_ref;
     # Zerilli-Armstrong also reconstructs absolute T from T_room/T_melt.
-    ctx = ModelContext(
-        edot_ref=edot_ref,
-        T_room=getattr(dataset, "T_room", 293.0),
-        T_melt=getattr(dataset, "melting_point", None),
-    )
+    ctx = context_from_dataset(dataset)
 
     # Build concatenated arrays for all tests
     eps_all, edot_all, Ts_all, stress_all, w_point_all, w_test_all = [], [], [], [], [], []

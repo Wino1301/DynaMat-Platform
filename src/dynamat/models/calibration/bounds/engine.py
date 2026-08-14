@@ -48,7 +48,7 @@ import numpy as np
 from scipy.optimize import least_squares
 
 from dynamat.models.constitutive import (
-    JOHNSON_COOK, ConstitutiveModel, ModelContext,
+    JOHNSON_COOK, ConstitutiveModel, context_from_dataset,
 )
 
 if TYPE_CHECKING:
@@ -162,11 +162,7 @@ def run_unbounded_fit(
     if not free_names:
         raise ValueError("fixed_params fixes every parameter — nothing to fit")
 
-    ctx = ModelContext(
-        edot_ref=getattr(dataset, "edot_ref", 1.0),
-        T_room=getattr(dataset, "T_room", 293.0),
-        T_melt=getattr(dataset, "melting_point", None),
-    )
+    ctx = context_from_dataset(dataset)
 
     eps = np.concatenate([t.strain for t in dataset.tests])
     edot = np.concatenate([t.strain_rate for t in dataset.tests])

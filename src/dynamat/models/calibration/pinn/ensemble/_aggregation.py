@@ -487,10 +487,15 @@ def assess_consensus(
         Resolved constitutive model; falls back to ``dataset.model``,
         then Johnson-Cook.
     ctx : ModelContext or None, default None
-        Evaluation context.  When ``None`` a minimal context carrying
-        ``dataset.edot_ref`` is built — sufficient for Johnson-Cook;
-        Zerilli-Armstrong callers must pass a ctx carrying
-        ``T_melt`` (the ZA backends raise otherwise).
+        Evaluation context.  When ``None`` it is derived from the
+        dataset via
+        :func:`~dynamat.models.constitutive.context_from_dataset`,
+        which carries ``T_room`` / ``T_melt`` as well as ``edot_ref``
+        — so a Zerilli-Armstrong consensus resolves its absolute
+        temperature instead of raising.  The old fallback built
+        ``ModelContext(edot_ref=...)`` only, which JC tolerates and ZA
+        rejects: every ZA ensemble failed here *after* all seeds had
+        trained.
 
     Returns
     -------
@@ -500,8 +505,7 @@ def assess_consensus(
         median/IQR aggregate, and the DQV re-shape keyed by
         :data:`CONSENSUS_DQV_METRIC_URIS`.
     """
-    from dynamat.models.constitutive import JOHNSON_COOK
-    from dynamat.models.constitutive.base import ModelContext
+    from dynamat.models.constitutive import JOHNSON_COOK, context_from_dataset
 
     from ...io._metrics import (
         autocorrelation_lag1,
@@ -514,7 +518,7 @@ def assess_consensus(
 
     model = model or getattr(dataset, "model", None) or JOHNSON_COOK
     if ctx is None:
-        ctx = ModelContext(edot_ref=float(getattr(dataset, "edot_ref", 1.0)))
+        ctx = context_from_dataset(dataset)
 
     per_test: list[dict[str, Any]] = []
     for test in dataset.tests:
