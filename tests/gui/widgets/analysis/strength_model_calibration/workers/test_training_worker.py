@@ -357,17 +357,22 @@ class TestSimplifiedFitDispatch:
                 identifiability_flag_m="identified",
             )
 
-        def _fake_assess(params, dataset):
+        calls: dict = {}
+
+        # ``model=`` is passed explicitly at both call sites so the fit
+        # and its assessment cannot be pointed at different models; the
+        # doubles record it so the assertions can pin that.
+        def _fake_assess(params, dataset, model=None):
+            calls["assess_model"] = model
             return SimpleNamespace(
                 per_test=[{"test_id": "T1", "RMSE": 10.0}],
                 summary={"RMSE_median": 10.0, "n_tests": 1},
                 dqv_metrics=[{"metric_uri": "dyn:RMSEMetric", "value": 10.0}],
             )
 
-        calls: dict = {}
-
-        def _fake_write(result, params, dataset, output_dir):
+        def _fake_write(result, params, dataset, output_dir, model=None):
             calls["write"] = (params, output_dir)
+            calls["write_model"] = model
 
         monkeypatch.setattr(jcf, "fit_parameters", _fake_fit, raising=False)
         monkeypatch.setattr(jcf, "compute_uncertainty", _fake_unc, raising=False)
@@ -416,6 +421,17 @@ class TestSimplifiedFitDispatch:
         params, output_dir = patch_jc_fit_stack["write"]
         assert output_dir == simplified_worker.output_dir
         assert params["A"] == 350.0
+
+    def test_assessment_runs_against_the_datasets_model(
+        self, simplified_worker, patch_jc_fit_stack, fake_dataset,
+    ):
+        # Both assessment entry points get the SAME model the fit ran on.
+        # Before this was threaded through, assess_fit hard-coded the JC
+        # five-vector and a Zerilli-Armstrong run died with KeyError: 'A'
+        # after converging — losing the run.
+        simplified_worker.run()
+        assert patch_jc_fit_stack["assess_model"] is fake_dataset.model
+        assert patch_jc_fit_stack["write_model"] is fake_dataset.model
 
 
 # ============================================================================

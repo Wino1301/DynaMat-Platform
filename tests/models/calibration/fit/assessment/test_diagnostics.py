@@ -27,6 +27,13 @@ Validates that:
   (``time, strain, strain_rate, T_star, sigma_obs, sigma_model,
   residual, in_window``).
 - ``edot_ref`` defaults to 1.0 when absent on the dataset.
+- Both entry points are **model-agnostic**: they predict through
+  ``model.stress_np`` over ``model.param_names``, resolving the model
+  from the explicit argument, then ``dataset.model``, then Johnson-Cook
+  — so a Zerilli-Armstrong fit assesses instead of dying on
+  ``KeyError: 'A'``.
+- The scalar context carries ``T_room`` / ``T_melt`` as well as
+  ``edot_ref``, which ZA requires and JC ignores.
 """
 
 from __future__ import annotations
@@ -47,6 +54,11 @@ from dynamat.models.calibration.fit.assessment.diagnostics import (
     write_assessment_csvs,
 )
 from dynamat.models.calibration.fit.core.jc_model import jc_stress
+from dynamat.models.constitutive import (
+    JOHNSON_COOK,
+    ZERILLI_ARMSTRONG_FCC,
+    context_from_dataset,
+)
 # Renamed on import: pytest collects module-level classes named ``Test*``.
 # Same idiom as tests/models/calibration/pinn/core/test_warm_start.py.
 from dynamat.ontology.query.calibration_experiment_loader import (
@@ -350,3 +362,128 @@ class TestEdotRefPropagation:
         assert not hasattr(ds, "edot_ref")
         r = assess_fit(_THETA, ds)
         assert r.per_test[0]["RMSE"] == pytest.approx(0.0, abs=1e-6)
+
+
+# ============================================================================
+# Model agnosticism
+# ============================================================================
+
+_ZA_MODEL = ZERILLI_ARMSTRONG_FCC
+# FCC: sigma = C1 + (C2*eps**m * exp[(-C3 + C4*ln(edot*))*T] + C5) * mu.
+# `m` is the STRAIN exponent (not JC's thermal one), so it must stay ~0.5 --
+# a large m drives eps**m to zero and flattens sigma to C1 + C5, which would
+# make every assertion below pass against a constant.
+_ZA_THETA = {
+    "C1": 150.0, "C2": 1500.0, "C3": 0.003,
+    "C4": 0.0002, "C5": 20.0, "m": 0.5,
+}
+# ZA reconstructs absolute T from T_room/T_melt and raises without T_melt,
+# so a ZA dataset must carry both -- see ModelContext / context_from_dataset.
+_ZA_DATASET_FIELDS = {"edot_ref": 1.0, "T_room": 293.0, "melting_point": 1700.0}
+
+
+def _make_za_test(test_id="Z1"):
+    """A test whose stress is ZA-exact at ``_ZA_THETA`` (residual ~0)."""
+    eps = np.linspace(0.01, 0.30, 50)
+    edot = np.full_like(eps, 500.0)
+    T_star = np.full_like(eps, 0.05)
+    ctx = context_from_dataset(SimpleNamespace(**_ZA_DATASET_FIELDS))
+    sigma = _ZA_MODEL.stress_np(_ZA_THETA, eps, edot, T_star, ctx)
+    return _make_test_node(
+        test_id, strain=eps, strain_rate=edot, T_star=T_star, stress=sigma,
+    )
+
+
+def _make_za_dataset(tests=None):
+    ds = SimpleNamespace(tests=tests or [_make_za_test()], model=_ZA_MODEL)
+    for name, value in _ZA_DATASET_FIELDS.items():
+        setattr(ds, name, value)
+    return ds
+
+
+class TestModelAgnosticAssessment:
+    """``assess_fit`` predicts through ``model.stress_np``, not JC.
+
+    Regression pin: both entry points used to build the JC five-vector
+    ``[A, B, n, C, m]`` unconditionally, so a Zerilli-Armstrong fit --
+    which ``fit_parameters`` already supported -- converged and then died
+    with ``KeyError: 'A'`` in assessment, before the run could be saved.
+    """
+
+    def test_za_params_assess_without_jc_keys(self):
+        ds = _make_za_dataset()
+        r = assess_fit(_ZA_THETA, ds)
+        assert r.summary["n_tests"] == 1
+        # ZA-exact synthetic data -> the ZA backend reproduces it exactly.
+        assert r.per_test[0]["RMSE"] == pytest.approx(0.0, abs=1e-6)
+        assert r.per_test[0]["CCC"] == pytest.approx(1.0, abs=1e-9)
+
+    def test_model_resolved_from_dataset_when_not_passed(self):
+        # dataset.model carries the resolved ConstitutiveModel; the
+        # 2-arg call (the wizard's) must honour it.
+        ds = _make_za_dataset()
+        assert assess_fit(_ZA_THETA, ds).per_test[0]["RMSE"] == pytest.approx(
+            assess_fit(_ZA_THETA, ds, model=_ZA_MODEL).per_test[0]["RMSE"]
+        )
+
+    def test_explicit_model_argument_overrides_dataset(self):
+        ds = _make_za_dataset()
+        ds.model = JOHNSON_COOK          # deliberately wrong on the dataset
+        r = assess_fit(_ZA_THETA, ds, model=_ZA_MODEL)
+        assert r.per_test[0]["RMSE"] == pytest.approx(0.0, abs=1e-6)
+
+    def test_dataset_without_model_falls_back_to_johnson_cook(self):
+        # Pre-registry doubles (and any dataset built before dataset.model
+        # existed) must keep assessing as Johnson-Cook.
+        ds = _make_dataset([_make_perfect_test("T1")])
+        assert not hasattr(ds, "model")
+        assert assess_fit(_THETA, ds).per_test[0]["RMSE"] == pytest.approx(
+            0.0, abs=1e-6
+        )
+
+    def test_params_missing_a_model_parameter_raises_keyerror(self):
+        # A params/model mismatch is a wiring bug, not something to
+        # paper over by evaluating a partial parameter set.
+        ds = _make_za_dataset()
+        with pytest.raises(KeyError, match="C1"):
+            assess_fit(_THETA, ds)          # JC params, ZA dataset
+
+    def test_za_residual_csvs_use_the_za_backend(self, tmp_path):
+        ds = _make_za_dataset([_make_za_test("Z1")])
+        r = assess_fit(_ZA_THETA, ds)
+        write_assessment_csvs(r, _ZA_THETA, ds, tmp_path)
+        path = tmp_path / "assessment" / "residuals" / "Z1_residual.csv"
+        with path.open() as f:
+            rows = list(csv.DictReader(f))
+        assert rows
+        # sigma_model must reproduce sigma_obs -- if the writer had fallen
+        # back to JC it could not, since JC has no C1..C5.
+        for row in rows:
+            assert float(row["sigma_model"]) == pytest.approx(
+                float(row["sigma_obs"]), rel=1e-9
+            )
+
+
+class TestZerilliContextPropagation:
+    """T_room / T_melt reach the backend, not just edot_ref.
+
+    ZA raises when ``ctx.T_melt`` is unset, so an assessment that built
+    ``ModelContext(edot_ref=...)`` alone would fail on every ZA dataset.
+    """
+
+    def test_melting_point_absent_raises_from_the_za_backend(self):
+        ds = _make_za_dataset()
+        del ds.melting_point
+        with pytest.raises(ValueError, match="T_melt"):
+            assess_fit(_ZA_THETA, ds)
+
+    def test_t_room_reaches_the_backend(self):
+        # Same params, different T_room -> different predicted stress,
+        # which proves T_room is not being defaulted away.
+        ds_a = _make_za_dataset()
+        ds_b = _make_za_dataset()
+        ds_b.T_room = 400.0
+        rmse_a = assess_fit(_ZA_THETA, ds_a).per_test[0]["RMSE"]
+        rmse_b = assess_fit(_ZA_THETA, ds_b).per_test[0]["RMSE"]
+        assert rmse_a == pytest.approx(0.0, abs=1e-6)
+        assert rmse_b > 1.0

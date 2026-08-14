@@ -1,4 +1,4 @@
-"""Per-test and aggregate quality metrics for a JC simplified fit.
+"""Per-test and aggregate quality metrics for a simplified fit.
 
 Role
 ----
@@ -27,6 +27,15 @@ want CSVs invoke :func:`write_assessment_csvs` afterwards.  Previously
 the function took an ``output_dir`` kwarg that mixed return-value
 semantics with file emission.
 
+**Model-agnostic.**  Both entry points predict through
+``model.stress_np`` with a ``theta`` keyed by ``model.param_names``,
+resolving the model from ``dataset.model`` (Johnson-Cook when absent).
+They previously hard-coded the JC five-vector ``[A, B, n, C, m]``,
+which meant a Zerilli-Armstrong fit — already supported end-to-end by
+:func:`~dynamat.models.calibration.fit.core.fit.fit_parameters` — died
+with ``KeyError: 'A'`` in assessment *after* converging, taking the
+run's export with it.
+
 Ontology Terms
 --------------
 Emits no triples directly.  The DQV URIs returned in
@@ -48,8 +57,13 @@ Related Modules
 ---------------
 - :mod:`dynamat.models.calibration.io._metrics` — shared NumPy
   scalar metric primitives consumed inside :func:`assess_fit`.
-- :mod:`dynamat.models.calibration.fit.core.jc_model` — :func:`jc_stress`
-  re-evaluated at the fitted parameters to produce predicted curves.
+- :mod:`dynamat.models.constitutive` — supplies the
+  :class:`ConstitutiveModel` whose ``stress_np`` backend is
+  re-evaluated at the fitted parameters to produce predicted curves,
+  and :func:`context_from_dataset` for the scalar evaluation context.
+- :mod:`dynamat.models.calibration.fit.core.fit` — sibling consumer of
+  the same model + context pair; assessment must evaluate what the fit
+  minimised.
 - :mod:`dynamat.models.calibration.fit.io.writer` — consumes
   :class:`DiagnosticsResult.dqv_metrics` + ``summary``.
 
@@ -68,6 +82,12 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from dynamat.models.constitutive import (
+    JOHNSON_COOK,
+    ConstitutiveModel,
+    context_from_dataset,
+)
+
 from ...io._metrics import (
     autocorrelation_lag1,
     concordance_correlation,
@@ -76,7 +96,6 @@ from ...io._metrics import (
     nrmse,
     rmse,
 )
-from ..core.jc_model import PARAM_NAMES, jc_stress
 
 if TYPE_CHECKING:
     from dynamat.ontology.query.calibration_experiment_loader import (
@@ -84,6 +103,48 @@ if TYPE_CHECKING:
     )
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_model(
+    dataset: "CalibrationDataset",
+    model: ConstitutiveModel | None,
+) -> ConstitutiveModel:
+    """Pick the model to evaluate: explicit argument > dataset > JC.
+
+    The dataset the fit ran on carries the resolved
+    :class:`ConstitutiveModel` in ``.model``, so the common call
+    ``assess_fit(fit_result.params, dataset)`` needs no third argument
+    and still assesses the model that was actually fitted.  Hand-built
+    doubles without a ``.model`` fall back to Johnson-Cook, which is
+    what every pre-registry caller meant.
+    """
+    if model is not None:
+        return model
+    return getattr(dataset, "model", None) or JOHNSON_COOK
+
+
+def _theta_for(
+    params: dict[str, float],
+    model: ConstitutiveModel,
+) -> dict[str, float]:
+    """Narrow a parameter dict to the model's canonical parameter set.
+
+    Raises
+    ------
+    KeyError
+        When ``params`` is missing a parameter the model requires — a
+        mismatch between the fitted model and the one being assessed,
+        which is worth failing loudly rather than evaluating a partial
+        parameter set.
+    """
+    missing = [name for name in model.param_names if name not in params]
+    if missing:
+        raise KeyError(
+            f"params is missing {missing} required by {model.key} "
+            f"({', '.join(model.param_names)}); got {sorted(params)}. "
+            "The params dict and the model must come from the same fit."
+        )
+    return {name: float(params[name]) for name in model.param_names}
 
 
 @dataclass
@@ -117,35 +178,56 @@ class DiagnosticsResult:
 def assess_fit(
     params: dict[str, float],
     dataset: "CalibrationDataset",
+    model: ConstitutiveModel | None = None,
 ) -> DiagnosticsResult:
-    """Compute per-test and aggregate quality metrics for a JC fit.
+    """Compute per-test and aggregate quality metrics for a fit.
 
     Pure compute — returns a :class:`DiagnosticsResult` with no file
     emission.  Callers that want CSV artefacts invoke
     :func:`write_assessment_csvs` afterwards with the same
     ``params`` + ``dataset`` + the returned result.
 
+    Model-agnostic: the predicted stress comes from
+    ``model.stress_np`` over a ``theta`` keyed by ``model.param_names``,
+    so Johnson-Cook (5 params) and Zerilli-Armstrong FCC/BCC (6/7)
+    assess through the same path as they fit through
+    :func:`~dynamat.models.calibration.fit.core.fit.fit_parameters`.
+
     Parameters
     ----------
     params : dict[str, float]
-        Fitted JC parameter values keyed by name.
+        Fitted parameter values keyed by name — normally
+        ``FitResult.params``.  Must cover every ``model.param_names``
+        entry.
     dataset : CalibrationDataset
-        Output of :class:`CalibrationExperimentLoader`; supplies
-        the ``.tests`` to assess and (optionally) ``.edot_ref``.
+        Output of :class:`CalibrationExperimentLoader`; supplies the
+        ``.tests`` to assess, the resolved ``.model``, and the scalar
+        context (``.edot_ref``, plus ``.T_room`` / ``.melting_point``
+        for the Zerilli-Armstrong absolute-temperature reconstruction).
+    model : ConstitutiveModel, optional
+        The model the parameters belong to.  ``None`` (default) reads
+        ``dataset.model``, falling back to :data:`JOHNSON_COOK` for a
+        dataset that predates the registry.
 
     Returns
     -------
     DiagnosticsResult
         Per-test rows, aggregate summary, and the DQV metric list
         ready for the writer.
+
+    Raises
+    ------
+    KeyError
+        When ``params`` does not cover the model's parameter set.
     """
-    params_array = np.array([params[p] for p in PARAM_NAMES])
-    edot_ref = getattr(dataset, "edot_ref", 1.0)
+    model = _resolve_model(dataset, model)
+    theta = _theta_for(params, model)
+    ctx = context_from_dataset(dataset)
 
     per_test: list[dict] = []
     for test in dataset.tests:
-        sigma_model = jc_stress(
-            params_array, test.strain, test.strain_rate, test.T_star, edot_ref
+        sigma_model = model.stress_np(
+            theta, test.strain, test.strain_rate, test.T_star, ctx
         )
 
         # Science window -> w_point > 0 -> all points, via the shared
@@ -183,6 +265,7 @@ def write_assessment_csvs(
     params: dict[str, float],
     dataset: "CalibrationDataset",
     output_dir: Path | str,
+    model: ConstitutiveModel | None = None,
 ) -> None:
     """Emit ``assessment/per_test_metrics.csv``, ``material_summary.csv``,
     and per-test residual CSVs.
@@ -199,15 +282,19 @@ def write_assessment_csvs(
         Output of :func:`assess_fit` for the same ``params`` +
         ``dataset``.
     params : dict[str, float]
-        Same JC params used in :func:`assess_fit`.  Required to
-        re-evaluate :func:`jc_stress` for the per-test residual
-        CSVs (every time sample, not just the windowed subset).
+        Same params used in :func:`assess_fit`.  Required to
+        re-evaluate the model for the per-test residual CSVs (every
+        time sample, not just the windowed subset).
     dataset : CalibrationDataset
         Same dataset used in :func:`assess_fit`.
     output_dir : pathlib.Path or str
         Root for the CSVs; the function creates
         ``<output_dir>/assessment/`` and
         ``<output_dir>/assessment/residuals/`` as needed.
+    model : ConstitutiveModel, optional
+        Same resolution rule as :func:`assess_fit` — pass the same
+        value (or nothing) so ``sigma_model`` in the residual CSVs
+        matches the metrics in ``result``.
     """
     output_dir = Path(output_dir)
     assessment_dir = output_dir / "assessment"
@@ -230,11 +317,12 @@ def write_assessment_csvs(
         writer.writerow(result.summary)
 
     # Per-test residual CSVs
-    params_array = np.array([params[p] for p in PARAM_NAMES])
-    edot_ref = getattr(dataset, "edot_ref", 1.0)
+    model = _resolve_model(dataset, model)
+    theta = _theta_for(params, model)
+    ctx = context_from_dataset(dataset)
     for test in dataset.tests:
-        sigma_model = jc_stress(
-            params_array, test.strain, test.strain_rate, test.T_star, edot_ref
+        sigma_model = model.stress_np(
+            theta, test.strain, test.strain_rate, test.T_star, ctx
         )
         mask = test.w_point > 0
         if not np.any(mask):

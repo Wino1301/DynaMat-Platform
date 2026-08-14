@@ -500,11 +500,14 @@ class TrainingWorker(QThread):
             self.finished_error.emit(msg)
 
     def _run_simplified_fit(self) -> dict[str, Any]:
-        """Run the SimplifiedFit (scipy least-squares) JC calibration.
+        """Run the SimplifiedFit (scipy least-squares) calibration.
 
-        The baseline cross-check method (``models.calibration.fit``): fit five JC
-        parameters via ``scipy.optimize.least_squares``, derive
-        Jacobian-based uncertainty, and assess per-test fit quality.
+        The baseline cross-check method (``models.calibration.fit``): fit
+        the resolved model's parameters via ``scipy.optimize.least_squares``
+        (Johnson-Cook's five, Zerilli-Armstrong FCC/BCC's six/seven), derive
+        Jacobian-based uncertainty, and assess per-test fit quality.  Fit,
+        assessment and residual CSVs all run against ``dataset.model``, so
+        the branch is model-agnostic end to end.
         Returns the same result-dict contract the PINN paths emit so the
         wizard's downstream consumers (``CalibrationState`` getters +
         ``calibration_writer``) need no special-casing:
@@ -553,8 +556,15 @@ class TrainingWorker(QThread):
             )
             unc = compute_uncertainty(fit_result)
 
-        diag = assess_fit(fit_result.params, self.dataset)
-        write_assessment_csvs(diag, fit_result.params, self.dataset, self.output_dir)
+        # Assess through the SAME model the fit ran on.  Passing it
+        # explicitly (rather than leaning on the dataset fallback) keeps
+        # this call site symmetric with fit_parameters above, so the two
+        # cannot be pointed at different models by a later edit.
+        diag = assess_fit(fit_result.params, self.dataset, model=self.dataset.model)
+        write_assessment_csvs(
+            diag, fit_result.params, self.dataset, self.output_dir,
+            model=self.dataset.model,
+        )
 
         # Published standard errors come from the ensemble when one ran;
         # `uncertainty_source` travels with them so a downstream reader
