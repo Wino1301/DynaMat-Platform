@@ -28,7 +28,7 @@ Related Modules
 Public API
 ----------
 - :class:`ConstitutiveModel`, :class:`ParameterBounds`, :class:`ModelContext`
-- :data:`DEFAULT_CONTEXT`
+- :data:`DEFAULT_CONTEXT`, :func:`context_from_dataset`
 - :data:`JOHNSON_COOK`, :data:`JC_PARAM_NAMES`
 - :data:`ZERILLI_ARMSTRONG_FCC`, :data:`ZERILLI_ARMSTRONG_BCC`
 - :func:`jc_stress_np`, :func:`jc_stress_torch`
@@ -47,6 +47,7 @@ from .base import (
     ConstitutiveModel,
     ModelContext,
     ParameterBounds,
+    context_from_dataset,
 )
 from .johnson_cook import (
     JC_PARAM_NAMES,
@@ -74,6 +75,7 @@ __all__ = [
     "ParameterBounds",
     "ModelContext",
     "DEFAULT_CONTEXT",
+    "context_from_dataset",
     "JOHNSON_COOK",
     "JC_PARAM_NAMES",
     "ZERILLI_ARMSTRONG_FCC",

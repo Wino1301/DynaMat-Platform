@@ -46,6 +46,7 @@ Public API
 - :class:`ConstitutiveModel`
 - :class:`ParameterBounds`
 - :class:`ModelContext`
+- :func:`context_from_dataset`
 - :data:`StressFn`, :data:`DEFAULT_CONTEXT`
 
 Notes
@@ -114,6 +115,50 @@ class ModelContext:
 #: Shared default context (edot_ref=1, T-independent) — frozen, so safe to
 #: use as a function default argument.
 DEFAULT_CONTEXT = ModelContext()
+
+
+def context_from_dataset(obj: object) -> ModelContext:
+    """Build the :class:`ModelContext` a dataset implies.
+
+    Single source for the ``edot_ref`` / ``T_room`` / ``T_melt`` triple
+    every caller that evaluates a stress backend against a
+    :class:`~dynamat.ontology.query.calibration_experiment_loader.CalibrationDataset`
+    needs.  Johnson-Cook reads only ``edot_ref`` and ignores the rest;
+    Zerilli-Armstrong **requires** ``T_melt`` and raises without it — so
+    a caller that builds ``ModelContext(edot_ref=...)`` by hand works for
+    JC and fails for ZA.  That asymmetry is why this exists: the two
+    fields ZA needs are exactly the two a JC-era call site forgets.
+
+    Attributes are read defensively so hand-built doubles
+    (``SimpleNamespace(tests=[...])`` in tests, partially-populated
+    reload snapshots) resolve to the documented defaults instead of
+    raising.
+
+    Parameters
+    ----------
+    obj : object
+        Anything carrying ``edot_ref`` / ``T_room`` / ``melting_point``
+        attributes — normally a ``CalibrationDataset``.  ``None`` yields
+        the all-defaults context.
+
+    Returns
+    -------
+    ModelContext
+        ``edot_ref`` (default 1.0), ``T_room`` (default 293.0 K), and
+        ``T_melt`` from ``melting_point`` (default ``None``).
+        ``mu_coeffs`` stays the temperature-independent ``(1, 0, 0)``
+        until the mu(T) handbook coefficients are plumbed through the
+        ontology.
+    """
+    if obj is None:
+        return ModelContext()
+    edot_ref = getattr(obj, "edot_ref", None)
+    T_room = getattr(obj, "T_room", None)
+    return ModelContext(
+        edot_ref=float(edot_ref) if edot_ref else 1.0,
+        T_room=float(T_room) if T_room else 293.0,
+        T_melt=getattr(obj, "melting_point", None),
+    )
 
 
 @dataclass
