@@ -1,8 +1,12 @@
-"""Wireframe visualization of the JC-PINN architecture.
+"""Wireframe visualization of the PINN architecture with a Johnson-Cook head.
 
 Renders a line-only schematic of the separable-backbone SeparableNetwork
-together with the parallel JCParameterLayer, as defined in
-``src/dynamat/models/JC_PINN/network.py`` and ``jc_layer.py``.
+together with the parallel ParameterLayer, as defined in
+``src/dynamat/models/calibration/pinn/core/network.py`` and
+``parameter_layer.py``.
+
+The schematic draws the Johnson-Cook head specifically; the layer itself
+is model-agnostic since the rename and also backs Zerilli-Armstrong.
 
 Usage:
     python tools/visualize_jc_pinn_architecture.py
@@ -118,8 +122,12 @@ def _branch_column(ax, x_center: float, y_top: float, y_bot: float,
 def draw(branch_dims=BRANCH_DIMS, coupling_dims=COUPLING_DIMS,
          activation=ACTIVATION, out_activation=OUT_ACTIVATION,
          save_path: Path | None = None, show: bool = True):
-    fig, ax = plt.subplots(figsize=(15, 11))
-    ax.set_xlim(-0.5, 17)
+    # The canvas has to hold three stacks side by side -- backbone
+    # (0.9-11.1), coupling delta, and the JC head -- and the axes use
+    # aspect="equal", so widening xlim without widening figsize would
+    # shrink everything vertically instead of spreading it out.
+    fig, ax = plt.subplots(figsize=(18, 11))
+    ax.set_xlim(-0.5, 20.5)
     ax.set_ylim(-0.5, 13)
     ax.set_aspect("equal")
     ax.axis("off")
@@ -132,11 +140,11 @@ def draw(branch_dims=BRANCH_DIMS, coupling_dims=COUPLING_DIMS,
                          width=1.2, height=0.5, fontsize=11, fontweight="bold", lw=1.4)
     in_Tstar = _draw_box(ax, 10.0, y_in, r"$T^*$",
                          width=1.2, height=0.5, fontsize=11, fontweight="bold", lw=1.4)
-    in_jc    = _draw_box(ax, 14.5, y_in, r"$(\varepsilon,\dot\varepsilon,T^*)$",
+    in_jc    = _draw_box(ax, 17.2, y_in, r"$(\varepsilon,\dot\varepsilon,T^*)$",
                          width=2.2, height=0.5, fontsize=10, fontweight="bold", lw=1.4)
 
     # Normalization row
-    y_norm = 11.1
+    y_norm = 11.45
     norm_nn = _draw_box(ax, 6.0, y_norm,
                         r"Input normalization: $\log\dot\varepsilon$, scale to [0,1]",
                         width=9.2, height=0.48, fontsize=9)
@@ -147,9 +155,12 @@ def draw(branch_dims=BRANCH_DIMS, coupling_dims=COUPLING_DIMS,
     # ------------------ Group boxes ------------------
     _draw_group(ax, 0.9, 3.9, 10.2, 7.05,
                 label="Separable neural backbone")
-    _draw_group(ax, 11.9, 3.9, 3.2, 7.05,
+    # Disjoint x spans: 11.5-14.7 and 15.1-19.7.  These two groups used
+    # to be 11.9-15.1 and 12.8-16.2, which overlapped across 2.3 units
+    # and drew the whole coupling stack on top of the JC stack.
+    _draw_group(ax, 11.5, 3.9, 3.2, 7.05,
                 label="Coupling δ")
-    _draw_group(ax, 12.8, 0.4, 3.4, 10.2,
+    _draw_group(ax, 15.1, 0.4, 4.6, 10.6,
                 label="JC physics layer")
 
     # ------------------ Three branch columns ------------------
@@ -177,7 +188,7 @@ def draw(branch_dims=BRANCH_DIMS, coupling_dims=COUPLING_DIMS,
                        (col_in[0], col_in[1] + col_in[3] / 2), lw=0.9)
 
     # ------------------ Coupling network column ------------------
-    coup_x = 13.5
+    coup_x = 13.1
     coup_layers: List[Tuple[str, str]] = [
         ("input", r"$(\tilde\varepsilon,\widetilde{\log\dot\varepsilon},\tilde T^*)$")
     ]
@@ -245,7 +256,7 @@ def draw(branch_dims=BRANCH_DIMS, coupling_dims=COUPLING_DIMS,
                    (sigma_nn[0], sigma_nn[1] + sigma_nn[3] / 2), lw=1.2)
 
     # ------------------ JC physics branch ------------------
-    jc_x = 14.5
+    jc_x = 17.4
     jc_raw = _draw_box(ax, jc_x, 10.2,
                        r"Raw $\delta \in \mathbb{R}^5$  (trainable)",
                        width=3.6, height=0.5, fontsize=9, lw=1.0)
@@ -277,9 +288,9 @@ def draw(branch_dims=BRANCH_DIMS, coupling_dims=COUPLING_DIMS,
 
     # (ε, ε̇, T*) raw inputs also feed JC equation — dotted side path
     _draw_line(ax, (in_jc[0] + in_jc[2] / 2, in_jc[1]),
-                   (16.3, in_jc[1]), lw=0.8, ls=":", color=DASH_COLOR)
-    _draw_line(ax, (16.3, in_jc[1]), (16.3, jc_eq[1]), lw=0.8, ls=":", color=DASH_COLOR)
-    _draw_line(ax, (16.3, jc_eq[1]), (jc_eq[0] + jc_eq[2] / 2, jc_eq[1]),
+                   (20.0, in_jc[1]), lw=0.8, ls=":", color=DASH_COLOR)
+    _draw_line(ax, (20.0, in_jc[1]), (20.0, jc_eq[1]), lw=0.8, ls=":", color=DASH_COLOR)
+    _draw_line(ax, (20.0, jc_eq[1]), (jc_eq[0] + jc_eq[2] / 2, jc_eq[1]),
                lw=0.8, ls=":", color=DASH_COLOR)
 
     _draw_line(ax, (jc_eq[0], jc_eq[1] - jc_eq[3] / 2),
@@ -303,7 +314,10 @@ def draw(branch_dims=BRANCH_DIMS, coupling_dims=COUPLING_DIMS,
             ha="center", va="center", fontsize=13.5, fontweight="bold",
             color=LINE_COLOR)
     ax.text(8.0, 12.48,
-            r"$\hat\sigma = \mathrm{softplus}\!\big(f_\varepsilon(\varepsilon)\cdot f_{\dot\varepsilon}(\dot\varepsilon)\cdot f_T(T^*) + \delta(\varepsilon,\dot\varepsilon,T^*)\big)$",
+            # \big / \! are LaTeX-only macros that matplotlib's mathtext
+            # parser rejects outside usetex -- \left( ... \right) is the
+            # portable spelling for auto-sized delimiters.
+            r"$\hat\sigma = \mathrm{softplus}\left(f_\varepsilon(\varepsilon)\cdot f_{\dot\varepsilon}(\dot\varepsilon)\cdot f_T(T^*) + \delta(\varepsilon,\dot\varepsilon,T^*)\right)$",
             ha="center", va="center", fontsize=11, color=LINE_COLOR)
 
     plt.tight_layout()
