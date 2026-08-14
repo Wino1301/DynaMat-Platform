@@ -1052,10 +1052,27 @@ def _build_card_data(
     se = state.get_standard_errors() or {}
     unc = state.uncertainty or {}
     assessment = state.assessment or {}
+    summary = assessment.get("summary") or {}
     dqv_metrics = (
         assessment.get("dqv_metrics")  # Fit-shaped DiagnosticsResult
-        or _derive_dqv_metrics(assessment.get("summary") or {})
+        or _derive_dqv_metrics(summary)
     )
+
+    # The Surface Physicality profile that judged this run — resolved
+    # from the strings the assessor stamped at gate time, NOT from the
+    # current in-code profile, so re-exporting a run assessed under a
+    # superseded profile links the individual that actually produced
+    # its verdict.  Absent on fit cards and on "gate unknown" runs.
+    profile_name = summary.get("surface_profile")
+    profile_version = summary.get("surface_profile_version")
+    surface_profile_uri = ""
+    if profile_name and profile_version:
+        from dynamat.models.calibration.pinn.assessment import (
+            profile_individual_uri,
+        )
+        surface_profile_uri = profile_individual_uri(
+            str(profile_name), str(profile_version),
+        )
 
     card_data: dict[str, Any] = {
         "card_id": card_id,
@@ -1073,6 +1090,7 @@ def _build_card_data(
         "edot_ref": getattr(state.dataset, "edot_ref", 1.0),
         "applicability": _build_applicability(state.dataset),
         "dqv_metrics": dqv_metrics,
+        "surface_profile_uri": surface_profile_uri,
         "identifiability_flags": unc.get("identifiability_flags", {}),
         "identifiability_flag_m": unc.get("identifiability_flag_m", ""),
         # Which estimator produced ``standard_errors`` above.  A bare SE

@@ -500,12 +500,48 @@ ZA_SURFACE_PROFILE = SurfaceProfile(
 #: Model identity (``dyn:ConstitutiveModel`` local name, case-folded) to
 #: profile.  Unknown models fall back to the JC profile, which is the
 #: stricter of the two.
+#:
+#: Carries the registry's ``key`` spellings alongside the ontology local
+#: names because a profile is per model FAMILY: both Zerilli-Armstrong
+#: crystal-structure branches share the ZA surface physics, so
+#: ``zerilli_armstrong_fcc`` and ``_bcc`` must not fall through to JC.
 _PROFILES = {
     "johnsoncook": JC_SURFACE_PROFILE,
     "jc": JC_SURFACE_PROFILE,
     "zerilliarmstrong": ZA_SURFACE_PROFILE,
+    "zerilliarmstrongfcc": ZA_SURFACE_PROFILE,
+    "zerilliarmstrongbcc": ZA_SURFACE_PROFILE,
     "za": ZA_SURFACE_PROFILE,
 }
+
+#: Attributes probed, in order, when ``model`` is a descriptor rather
+#: than a string.  ``family`` first because the profile is per family;
+#: ``abbrev`` ("JC" / "ZA") and ``key`` are the registry's other stable
+#: identity fields, and ``name`` serves callers passing a plain object
+#: that carries its identity there.  NOT ``display_name``: "Zerilli-
+#: Armstrong (FCC)" normalises to ``zerilliarmstrong(fcc)`` and matches
+#: nothing.
+_IDENTITY_ATTRS = ("family", "abbrev", "key", "name")
+
+
+def _normalize(raw: object) -> str:
+    """Case-fold a model identity to a :data:`_PROFILES` lookup key.
+
+    Strips any namespace prefix (so a full ontology URI reduces to its
+    local name) and removes the separators that distinguish otherwise
+    identical spellings.
+
+    Parameters
+    ----------
+    raw : object
+        Identity string, or anything ``str()`` renders as one.
+
+    Returns
+    -------
+    str
+        Lookup key: local name, case-folded, ``-`` and ``_`` removed.
+    """
+    return str(raw).rsplit("#", 1)[-1].replace("-", "").replace("_", "").lower()
 
 
 def profile_for_model(model: object | None) -> SurfaceProfile:
@@ -514,8 +550,11 @@ def profile_for_model(model: object | None) -> SurfaceProfile:
     Parameters
     ----------
     model : object or None
-        Model identity — a string, or anything whose ``name`` attribute
-        or ``str()`` carries it.  ``None`` selects the default.
+        Model identity.  Either a string (``dyn:ConstitutiveModel``
+        local name or full URI), or a descriptor carrying its identity
+        on one of :data:`_IDENTITY_ATTRS` — which is what
+        :class:`~dynamat.models.constitutive.base.ConstitutiveModel`
+        does.  ``None`` selects the default.
 
     Returns
     -------
@@ -524,17 +563,60 @@ def profile_for_model(model: object | None) -> SurfaceProfile:
         model is unrecognised.  Falling back to the stricter profile
         keeps an unknown model from being waved through on ZA's
         relaxations; the fallback is logged.
+
+    Notes
+    -----
+    The attribute probe exists because a ``ConstitutiveModel`` has no
+    ``name`` field.  Resolving through ``str()`` alone stringified the
+    whole dataclass repr and silently returned the JC profile for every
+    descriptor — the exact failure the profiles were added to fix, and
+    invisible at the call site because the fallback is a valid profile
+    rather than an error.
     """
     if model is None:
         return JC_SURFACE_PROFILE
-    raw = getattr(model, "name", None) or str(model)
-    key = str(raw).rsplit("#", 1)[-1].replace("-", "").replace("_", "").lower()
-    profile = _PROFILES.get(key)
-    if profile is None:
-        logger.debug("no surface profile for model %r; using %s",
-                     raw, JC_SURFACE_PROFILE.name)
-        return JC_SURFACE_PROFILE
-    return profile
+
+    candidates = [
+        value for attr in _IDENTITY_ATTRS
+        if (value := getattr(model, attr, None))
+    ] or [model]
+    for candidate in candidates:
+        profile = _PROFILES.get(_normalize(candidate))
+        if profile is not None:
+            return profile
+
+    logger.debug("no surface profile for model %r; using %s",
+                 candidates[0], JC_SURFACE_PROFILE.name)
+    return JC_SURFACE_PROFILE
+
+
+def profile_individual_uri(name: str, version: str) -> str:
+    """Prefixed URI of the ontology individual recording a profile.
+
+    The single place the naming rule lives:
+    ``dyn:{name}SurfaceProfile_{version with - as _}`` — e.g.
+    ``dyn:JCSurfaceProfile_2026_08_14``.  The card writer derives the
+    card's ``dyn:usedSurfaceProfile`` link from the
+    ``surface_profile`` / ``surface_profile_version`` strings stamped
+    on the assessment summary, so re-exporting a run assessed under a
+    superseded profile links the OLD individual — profiles are
+    immutable and stay resolvable forever, per the bounds-card
+    precedent.  A pytest pins this rule to the individuals actually
+    present in the platform ontology.
+
+    Parameters
+    ----------
+    name : str
+        Profile name as stamped on the run (``"JC"`` / ``"ZA"``).
+    version : str
+        Date-stamped profile version (``"2026-08-14"``).
+
+    Returns
+    -------
+    str
+        Prefixed ``dyn:`` URI of the profile individual.
+    """
+    return f"dyn:{name}SurfaceProfile_{version.replace('-', '_')}"
 
 
 class SurfaceGateResult(TypedDict):

@@ -428,6 +428,11 @@ class CalibrationTTLWriter:
             - ``applicability`` : list[dict] — bounds QV with
               ``{quantity_kind, lower, upper, unit}``.
             - ``dqv_metrics`` : list[dict] — ``{metric_uri, value}``.
+            - ``surface_profile_uri`` : str, optional — prefixed URI of
+              the ``dyn:SurfacePhysicalityProfile`` individual whose
+              thresholds produced the surface-gate measurements;
+              emitted as ``dyn:usedSurfaceProfile``.  Empty/absent on
+              fit cards and gate-unknown runs.
             - ``identifiability_flag_m`` : str.
 
         Returns
@@ -501,6 +506,16 @@ class CalibrationTTLWriter:
         # DQV quality measurements
         for m in data.get("dqv_metrics", []):
             self._write_dqv_measurement(g, card_uri, m)
+
+        # The Surface Physicality profile whose thresholds produced the
+        # dyn:SurfaceGateMetric verdict above.  A gate value of 1.0 is
+        # only interpretable together with its profile — the same
+        # surface can pass one model's profile and fail another's.
+        # Absent on fit cards (no surface gate) and on runs whose gate
+        # could not evaluate.
+        if data.get("surface_profile_uri"):
+            g.add((card_uri, DYN.usedSurfaceProfile,
+                   self._uri(data["surface_profile_uri"])))
 
         # Identifiability flag for the JC thermal-softening exponent.
         # Johnson-Cook family ONLY: dyn:hasIdentifiabilityFlag_M declares

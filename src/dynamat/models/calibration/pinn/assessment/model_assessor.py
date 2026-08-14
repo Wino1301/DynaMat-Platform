@@ -68,7 +68,7 @@ import numpy as np
 import torch
 
 from .._elastic import elastic_cap_array
-from .surface_gate import evaluate_surface_gate
+from .surface_gate import evaluate_surface_gate, profile_for_model
 from ...io._metrics import (
     autocorrelation_lag1,
     concordance_correlation,
@@ -208,7 +208,9 @@ class ModelAssessor:
     network : SeparableNetwork
         Trained network in eval mode (assessor calls ``.eval()`` defensively).
     parameter_layer : ParameterLayer
-        Trained JC layer in eval mode.
+        Trained parameter layer in eval mode.  Its ``model`` descriptor
+        also selects the Surface Physicality gate's threshold profile —
+        see :func:`~.surface_gate.profile_for_model`.
     dataset : CalibrationDataset
         Source dataset; iterates ``dataset.tests`` and consumes each
         test's ``strain``, ``strain_rate``, ``T_star``, ``stress``,
@@ -350,10 +352,12 @@ class ModelAssessor:
             count columns (``test_id``, ``specimen_id``,
             ``n_points``, ``strain_rate_mean``).  ``summary`` carries
             ``{key}_median`` + ``{key}_iqr`` for every numeric metric
-            plus ``n_tests`` and — when the gate evaluates — the seven
+            plus ``n_tests`` and — when the gate evaluates — the
             ``surface_``-prefixed physicality criteria from
-            :func:`~.surface_gate.evaluate_surface_gate` (absent keys
-            mean "gate unknown", not "gate failed").
+            :func:`~.surface_gate.evaluate_surface_gate` together with
+            the ``surface_profile`` / ``surface_profile_version``
+            strings naming the thresholds that judged them (absent
+            keys mean "gate unknown", not "gate failed").
             ``per_test_arrays`` is keyed by raw
             ``test_id`` and mirrors the residual CSV column layout
             one-for-one — see :class:`PerTestArrays`.
@@ -466,9 +470,26 @@ class ModelAssessor:
         # assessment; an evaluation *error* (degenerate dataset, checkpoint
         # mismatch) is logged and the surface_ keys are simply absent,
         # which downstream consumers treat as "gate unknown".
+        #
+        # The profile comes from the calibrated model: the thresholds
+        # were all fit on Johnson-Cook campaigns and two do not transfer,
+        # so scoring a Zerilli-Armstrong surface against them rejected
+        # 116 of 116 ZA runs — every one the operator had accepted on
+        # surface review included.  Every MEASURED value is
+        # profile-independent; only ``gate_passed`` moves.
+        #
+        # ``getattr`` rather than attribute access: a real ParameterLayer
+        # always carries ``model``, but surrogate layers (tests, notebook
+        # stubs) do not, and an identity we cannot read is the resolver's
+        # documented ``None`` input — not a reason to discard fifteen
+        # MEASURED values, every one of them profile-independent.
         try:
+            profile = profile_for_model(
+                getattr(self.parameter_layer, "model", None),
+            )
             gate = evaluate_surface_gate(
                 self.network, self.dataset, device=str(self.device),
+                profile=profile,
             )
         except Exception:  # noqa: BLE001 — a diagnostic must never sink
             # the assessment: the gate decomposes SeparableNetwork
@@ -482,6 +503,13 @@ class ModelAssessor:
             )
         else:
             summary.update({f"surface_{k}": v for k, v in gate.items()})
+            # A stored verdict is only interpretable with the thresholds
+            # that produced it: the card writer turns these two strings
+            # into the card's dyn:usedSurfaceProfile link.  Stamped only
+            # when the gate evaluated — a "gate unknown" run must not
+            # carry a profile claim.
+            summary["surface_profile"] = profile.name
+            summary["surface_profile_version"] = profile.version
 
         # Write outputs
         self._write_per_test_csv(per_test)

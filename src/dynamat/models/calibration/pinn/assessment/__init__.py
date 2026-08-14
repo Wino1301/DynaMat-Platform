@@ -116,6 +116,7 @@ from .surface_gate import (
     SurfaceProfile,
     evaluate_surface_gate,
     profile_for_model,
+    profile_individual_uri,
 )
 from .surfaces import EnsembleSurfaceGenerator, SurfaceGenerator, binned_rates
 from .uncertainty import HessianUncertainty, UncertaintyResult
@@ -138,6 +139,7 @@ __all__ = [
     "SurfaceProfile",
     "evaluate_surface_gate",
     "profile_for_model",
+    "profile_individual_uri",
     "SNAPSHOT_STAGES",
     "SnapshotBundle",
     "available_snapshot_stages",
