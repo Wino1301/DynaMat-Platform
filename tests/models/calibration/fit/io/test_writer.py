@@ -120,6 +120,13 @@ def _make_uncertainty_result():
         covariance_matrix=np.eye(5) * 0.01,
         correlation_matrix=np.eye(5),
         residual_variance=0.001,
+        # Both flag carriers, matching the real UncertaintyResult:
+        # the per-parameter dict (model-agnostic, and the only one a
+        # Zerilli-Armstrong card gets) and the JC-scoped m alias.
+        identifiability_flags={
+            "A": "identified", "B": "identified", "n": "identified",
+            "C": "poorly_identified", "m": "identified",
+        },
         identifiability_flag_m="identified",
     )
 

@@ -214,6 +214,14 @@ def write_outputs(
         "edot_ref": getattr(dataset, "edot_ref", 1.0),
         "applicability": _build_applicability(dataset),
         "dqv_metrics": diagnostics_result.dqv_metrics,
+        # Per-parameter flags (dyn:hasIdentifiabilityFlag on each
+        # parameter's QV BNode) — the model-agnostic carrier, and the
+        # ONLY one for Zerilli-Armstrong, whose card does not get the
+        # JC-scoped dyn:hasIdentifiabilityFlag_M below.  Omitting this
+        # key left a ZA card written from a notebook with no
+        # identifiability information at all; the GUI writer always
+        # passed it, so this closes a writer-parity gap.
+        "identifiability_flags": uncertainty_result.identifiability_flags,
         "identifiability_flag_m": uncertainty_result.identifiability_flag_m,
     }
 

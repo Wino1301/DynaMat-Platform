@@ -81,7 +81,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ..core.jc_model import PARAM_NAMES
+from dynamat.models.constitutive import JOHNSON_COOK
 
 if TYPE_CHECKING:
     from ..core.fit import FitResult
@@ -113,8 +113,14 @@ class UncertaintyResult:
         estimated, so identifiability does not apply — it matches the
         PINN's vocabulary for the same situation.
     identifiability_flag_m : str
-        Back-compat alias for ``identifiability_flags["m"]`` (absent →
-        ``"unidentifiable"``).
+        Back-compat alias for ``identifiability_flags["m"]``, scoped to
+        the Johnson-Cook thermal-softening exponent.  ``""`` when the
+        model has no ``m`` (Zerilli-Armstrong BCC) — a model without the
+        parameter gets *no claim*, not a default verdict.  Note ZA-FCC's
+        ``m`` is the strain exponent, a different quantity; the writer
+        emits ``dyn:hasIdentifiabilityFlag_M`` for the Johnson-Cook
+        family only.  Every model's per-parameter flags travel in
+        ``identifiability_flags``.
     """
 
     standard_errors: dict[str, float]
@@ -175,7 +181,7 @@ def compute_uncertainty(result: "FitResult") -> UncertaintyResult:
     # Model-driven parameter set: the fit keys result.params by the active
     # model's param_names (JC A/B/n/C/m; ZA C1…); fall back to JC names for a
     # malformed/empty result.
-    param_names = list(result.params.keys()) or list(PARAM_NAMES)
+    param_names = list(result.params.keys()) or list(JOHNSON_COOK.param_names)
 
     # Fixed parameters were never optimised: the Jacobian has no column
     # for them, they consume no degree of freedom, and their standard
@@ -253,8 +259,14 @@ def compute_uncertainty(result: "FitResult") -> UncertaintyResult:
             identifiability_flags[name] = "poorly_identified"
         else:
             identifiability_flags[name] = "identified"
-    # Back-compat: the JC m-flag is the m entry (absent for ZA-BCC).
-    flag_m = identifiability_flags.get("m", "unidentifiable")
+    # Back-compat: the JC m-flag is the m entry.  Empty string when the
+    # model has no "m" (ZA-BCC): the previous "unidentifiable" default
+    # fabricated a diagnostic verdict about a parameter that does not
+    # exist, and the writer emitted it onto the ZA card.  The writer now
+    # gates this on the Johnson-Cook family; the empty value is the
+    # second guard, so a non-JC consumer reading the dataclass directly
+    # also sees "no claim" rather than a false one.
+    flag_m = identifiability_flags.get("m", "")
 
     return UncertaintyResult(
         standard_errors=standard_errors,

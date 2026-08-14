@@ -502,10 +502,21 @@ class CalibrationTTLWriter:
         for m in data.get("dqv_metrics", []):
             self._write_dqv_measurement(g, card_uri, m)
 
-        # Identifiability flag
-        if "identifiability_flag_m" in data:
+        # Identifiability flag for the JC thermal-softening exponent.
+        # Johnson-Cook family ONLY: dyn:hasIdentifiabilityFlag_M declares
+        # rdfs:domain dyn:JCParameterCard and its comment scopes it to the
+        # JC thermal exponent.  Emitting it unconditionally stamped a
+        # JC-domain claim on every dyn:ZAParameterCard -- and since ZA-BCC
+        # has no "m" at all, the value was the fabricated "unidentifiable"
+        # default rather than a measured verdict.  ZA-FCC does carry an
+        # "m", but it is the STRAIN exponent, so reusing this predicate
+        # would assert the wrong quantity.  Per-parameter identifiability
+        # travels on each QV BNode via dyn:hasIdentifiabilityFlag above,
+        # which is model-agnostic and covers ZA properly.
+        flag_m = data.get("identifiability_flag_m")
+        if flag_m and model.family == "johnson_cook":
             g.add((card_uri, DYN.hasIdentifiabilityFlag_M,
-                   Literal(data["identifiability_flag_m"], datatype=XSD.string)))
+                   Literal(flag_m, datatype=XSD.string)))
 
         # Which estimator produced the standardUncertainty values above.
         # A bare standard error is uninterpretable without this: the
