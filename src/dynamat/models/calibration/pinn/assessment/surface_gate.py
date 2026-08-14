@@ -190,6 +190,7 @@ historical labels for the measurements, not paths to fetch.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypedDict
 
 import numpy as np
@@ -340,8 +341,24 @@ _F_RATE_FALL_MAX = 0.01
 #: 092 and 148 on exactly this shape.  They read 0.273 / 0.160 / 0.218
 #: against endpoint ratios of 0.982 / 0.908 / 0.978 — all three
 #: comfortably inside the old criterion — while every accepted run
-#: reads 0.  The ceiling sits 3.2x below the mildest rejection.
-_F_TEMP_REBOUND_MAX = 0.05
+#: reads 0.  The ceiling sat 3.2x below the mildest rejection.
+#:
+#: Tightened 0.05 -> 0.0165 on 2026-08-14, after :data:`_GATE_TSTARS`
+#: went to 256.  Those 2026-08-11 figures were read on the 16-level
+#: sweep, where early inversions scored exactly 0 and "every accepted
+#: run reads 0" was partly an artefact of the grid.  Re-measured across
+#: all 34 runs the operator has accepted in both models, the accepted
+#: maximum is 0.01403 (JC 006) and the mildest rejection is 0.01943
+#: (JC 421); this value is the geometric midpoint and separates the two
+#: populations completely — 34/34 accepted pass, 6/6 rejections fail
+#: (JC 421/484/017, ZA 020/059/102).
+#:
+#: The window is only 1.38x wide, so the margin is ~15% on each side
+#: rather than the 3.2x the original had.  Shared across models: ZA's
+#: accepted maximum (0.00755) sits below JC's, so one value serves both
+#: and this criterion needs no per-model override.  Revisit as runs
+#: accumulate — a single accepted run above 0.0165 would break it.
+_F_TEMP_REBOUND_MAX = 0.0165
 
 #: Ceiling on how far delta retraces along the STRAIN axis at fixed
 #: rate, as a fraction of ``max|delta|``.  Measured as total variation
@@ -388,6 +405,136 @@ _DELTA_CROSS_TOL_FRAC = 0.02
 #: 0.014 -- more linear than run 006 by every deviation measure --
 #: so whatever makes it unacceptable is NOT delta curvature.
 _DELTA_NONLINEARITY_MAX = 0.03
+
+
+#: Inversion depth ceiling for Zerilli-Armstrong, as a fraction of the
+#: mesh's median stress.  ``rate_inversions`` COUNTS cells whose stress
+#: fails to rise with rate, at a tolerance of ``_MONOTONE_TOL_MPA``
+#: (1e-3 MPa — 1e-6 relative, the float32 noise floor), so it fires on
+#: drops no operator can see.  On the ZA campaign that made the count
+#: uninformative: the operator accepted run 001 carrying 19 inversions
+#: whose worst depth is 1.578 MPa, 0.158% of sigma, alongside 004 (1 at
+#: 0.078%) and 008 (1 at 0.021%), while every run the operator rejected
+#: on visible inversions sits at 0.25% and above.  Depth separates those
+#: populations where the count does not, so the ZA profile gates on
+#: depth and leaves the count as a reported diagnostic.
+#:
+#: 0.16% admits run 001 — the deepest inversion the operator has
+#: accepted in either model — and rejects the next runs up, which start
+#: at 2.5 MPa.  The margin above 001 is thin (1.3%) by construction: the
+#: value is set AT the accepted maximum, not between populations, so it
+#: should be revisited once more ZA surfaces are reviewed.
+#:
+#: NOT applied to Johnson-Cook, where every accepted run reads exactly
+#: zero inversions and the count criterion is doing real work.
+_ZA_INVERSION_DEPTH_FRAC = 0.0016
+
+
+@dataclass(frozen=True)
+class SurfaceProfile:
+    """Per-model thresholds and gating decisions for the gate.
+
+    The gate's thresholds were all calibrated on Johnson-Cook runs, and
+    two of them do not transfer to Zerilli-Armstrong: applied unchanged
+    the gate rejects 116 of 116 ZA runs, including all nine the operator
+    accepted on surface review.  A profile carries the differences so
+    each model is judged by thresholds calibrated on its own surfaces,
+    while the eleven criteria that DO transfer stay shared.
+
+    Mirrors how parameter bounds reach the trainer: the ontology holds a
+    named, versioned card, the loader resolves it to plain values, and
+    the numerical code consumes those values without importing the
+    ontology.
+
+    Attributes
+    ----------
+    name : str
+        Profile identity, recorded on the run so a verdict can be traced
+        to the thresholds that produced it.
+    version : str
+        Bumped whenever any threshold changes.  A stored ``gate_passed``
+        is only comparable against others carrying the same version —
+        the 2026-08-11 shape criteria and the 2026-08-14 T*-resolution
+        change both silently altered what earlier verdicts meant.
+    f_temp_rebound_max : float
+        Ceiling on the thermal branch's worst rise above its own running
+        minimum.  Shared across models.
+    delta_rate_order_max : float
+        Ceiling on the coupling term's rate-ordering defect.
+    gate_delta_rate_order : bool
+        Whether ``delta_rate_order`` blocks the verdict.  ``False`` on
+        ZA: the accepted ranges are disjoint between models (ZA
+        0.0380-0.1402 against JC 0.0000-0.0066) AND no threshold orders
+        the operator's ZA verdicts — run 048 was rejected at 0.0621
+        while 010 was accepted at 0.1287 — so the criterion is reported
+        for ZA but cannot decide.
+    max_inversion_depth_frac : float or None
+        When set, ``rate_inversions`` is gated on the worst inversion
+        DEPTH as a fraction of median stress rather than on the count
+        being zero.  ``None`` keeps the count criterion.
+    """
+
+    name: str
+    version: str
+    f_temp_rebound_max: float = _F_TEMP_REBOUND_MAX
+    delta_rate_order_max: float = _DELTA_RATE_ORDER_MAX
+    gate_delta_rate_order: bool = True
+    max_inversion_depth_frac: float | None = None
+
+
+#: Johnson-Cook: every criterion gated, at the thresholds calibrated on
+#: the JC campaigns.
+JC_SURFACE_PROFILE = SurfaceProfile(name="JC", version="2026-08-14")
+
+#: Zerilli-Armstrong: ``delta_rate_order`` reported but not gated, and
+#: rate inversions judged on depth.  With these two changes the gate
+#: passes all nine operator-accepted pinned runs and all seven ensemble
+#: members, and no run the operator rejected.
+ZA_SURFACE_PROFILE = SurfaceProfile(
+    name="ZA",
+    version="2026-08-14",
+    gate_delta_rate_order=False,
+    max_inversion_depth_frac=_ZA_INVERSION_DEPTH_FRAC,
+)
+
+#: Model identity (``dyn:ConstitutiveModel`` local name, case-folded) to
+#: profile.  Unknown models fall back to the JC profile, which is the
+#: stricter of the two.
+_PROFILES = {
+    "johnsoncook": JC_SURFACE_PROFILE,
+    "jc": JC_SURFACE_PROFILE,
+    "zerilliarmstrong": ZA_SURFACE_PROFILE,
+    "za": ZA_SURFACE_PROFILE,
+}
+
+
+def profile_for_model(model: object | None) -> SurfaceProfile:
+    """Resolve the surface profile for a constitutive model.
+
+    Parameters
+    ----------
+    model : object or None
+        Model identity — a string, or anything whose ``name`` attribute
+        or ``str()`` carries it.  ``None`` selects the default.
+
+    Returns
+    -------
+    SurfaceProfile
+        The matching profile, or :data:`JC_SURFACE_PROFILE` when the
+        model is unrecognised.  Falling back to the stricter profile
+        keeps an unknown model from being waved through on ZA's
+        relaxations; the fallback is logged.
+    """
+    if model is None:
+        return JC_SURFACE_PROFILE
+    raw = getattr(model, "name", None) or str(model)
+    key = str(raw).rsplit("#", 1)[-1].replace("-", "").replace("_", "").lower()
+    profile = _PROFILES.get(key)
+    if profile is None:
+        logger.debug("no surface profile for model %r; using %s",
+                     raw, JC_SURFACE_PROFILE.name)
+        return JC_SURFACE_PROFILE
+    return profile
 
 
 class SurfaceGateResult(TypedDict):
@@ -679,6 +826,7 @@ def evaluate_surface_gate(
     network: "SeparableNetwork",
     dataset: "CalibrationDataset",
     device: str = "cpu",
+    profile: SurfaceProfile | None = None,
 ) -> SurfaceGateResult:
     """Evaluate the physics acceptance gate on a trained network.
 
@@ -693,6 +841,13 @@ def evaluate_surface_gate(
         spans and the pooled (strain, T*) trajectory.
     device : str, default "cpu"
         Torch device for the single forward pass.
+    profile : SurfaceProfile, optional
+        Per-model thresholds.  Defaults to :data:`JC_SURFACE_PROFILE`,
+        which is the historical behaviour and the stricter of the two —
+        pass :data:`ZA_SURFACE_PROFILE` (or use :func:`profile_for_model`)
+        for Zerilli-Armstrong, whose surfaces the JC thresholds reject
+        wholesale.  Every measured value is independent of the profile;
+        only ``gate_passed`` depends on it.
 
     Returns
     -------
@@ -704,6 +859,7 @@ def evaluate_surface_gate(
     ValueError
         When no test contributes windowed data (degenerate dataset).
     """
+    profile = profile or JC_SURFACE_PROFILE
     network.eval()
     eps_all, rate_all, ts_all = _pooled_window(dataset)
 
@@ -793,16 +949,29 @@ def evaluate_surface_gate(
     rate_share, strain_share = _backbone_shares(backbone_grid, sigma_grid)
     strain_reversal, band_crossings = _delta_ordering(delta_grid)
 
+    # Rate monotonicity: count, or depth against median stress when the
+    # profile says so.  ZA accepts shallow inversions the count cannot
+    # distinguish from visible ones (see _ZA_INVERSION_DEPTH_FRAC).
+    if profile.max_inversion_depth_frac is None:
+        monotone_ok = inversions == 0
+    else:
+        sigma_median = float(np.median(sigma_grid))
+        monotone_ok = (
+            max_depth <= profile.max_inversion_depth_frac * sigma_median
+            if sigma_median > 0.0 else inversions == 0
+        )
+
     passed = (
-        inversions == 0
+        monotone_ok
         and spread_frac >= _CLEAN_MIN_SPREAD
         and f_eps_monotone
         and f_rate_fall <= _F_RATE_FALL_MAX
         and f_temp_ratio <= 1.0 + _F_TEMP_RATIO_TOL
-        and f_temp_rebound <= _F_TEMP_REBOUND_MAX
+        and f_temp_rebound <= profile.f_temp_rebound_max
         and dominance <= _DELTA_DOMINANCE_MAX
         and nonlinearity <= _DELTA_NONLINEARITY_MAX
-        and rate_order <= _DELTA_RATE_ORDER_MAX
+        and (rate_order <= profile.delta_rate_order_max
+             or not profile.gate_delta_rate_order)
         and strain_reversal <= _DELTA_STRAIN_REVERSAL_MAX
         and band_crossings == 0
         and rate_share >= _BACKBONE_SHARE_MIN

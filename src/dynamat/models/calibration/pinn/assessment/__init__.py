@@ -109,7 +109,14 @@ from .snapshot import (
     available_snapshot_stages,
     rederive_snapshot,
 )
-from .surface_gate import SurfaceGateResult, evaluate_surface_gate
+from .surface_gate import (
+    JC_SURFACE_PROFILE,
+    ZA_SURFACE_PROFILE,
+    SurfaceGateResult,
+    SurfaceProfile,
+    evaluate_surface_gate,
+    profile_for_model,
+)
 from .surfaces import EnsembleSurfaceGenerator, SurfaceGenerator, binned_rates
 from .uncertainty import HessianUncertainty, UncertaintyResult
 
@@ -125,8 +132,12 @@ __all__ = [
     "EnsembleSurfaceGenerator",
     "SurfaceGenerator",
     "binned_rates",
+    "JC_SURFACE_PROFILE",
+    "ZA_SURFACE_PROFILE",
     "SurfaceGateResult",
+    "SurfaceProfile",
     "evaluate_surface_gate",
+    "profile_for_model",
     "SNAPSHOT_STAGES",
     "SnapshotBundle",
     "available_snapshot_stages",
