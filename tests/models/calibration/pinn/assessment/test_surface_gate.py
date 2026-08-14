@@ -171,6 +171,35 @@ class _Parabolic(nn.Module):
         return 1.0 - self.a * x + self.b * x ** 2
 
 
+class _EarlyBump(nn.Module):
+    """Falling branch carrying one narrow rise near ``x = 0``.
+
+    Models the shape the 16-level T* sweep used to step over: a thermal
+    branch that softens overall but inverts briefly at the very start of
+    the range.  The bump is a Gaussian at ``centre`` whose width is a
+    small fraction of the sweep, so it is only visible to a grid fine
+    enough to place a sample inside it.
+
+    Parameters
+    ----------
+    slope : float
+        Downward slope of the underlying monotone branch.
+    amp : float
+        Height of the bump, in branch units.
+    centre, width : float
+        Position and standard deviation of the bump along ``x``.
+    """
+
+    def __init__(self, slope: float, amp: float, centre: float, width: float):
+        super().__init__()
+        self.slope, self.amp = float(slope), float(amp)
+        self.centre, self.width = float(centre), float(width)
+
+    def forward(self, x):
+        bump = self.amp * torch.exp(-(((x - self.centre) / self.width) ** 2))
+        return 1.0 - self.slope * x + bump
+
+
 class _ArchCoupling(nn.Module):
     """``-> amp * eps * (2 * peak - eps)`` — δ rises then falls on strain.
 
@@ -366,6 +395,35 @@ class TestFailureModes:
         assert result["f_temp_rebound"] > 0.05
         assert result["rate_inversions"] == 0.0
         assert result["gate_passed"] == 0.0
+
+    def test_early_f_temp_inversion_is_resolved_by_the_tstar_sweep(self):
+        """The T* sweep must be fine enough to land inside an early bump.
+
+        Pins the 2026-08-14 change of ``_GATE_TSTARS`` from 16 to 256.
+        A thermal branch that softens overall but inverts briefly near
+        ``T* = 0`` scored exactly ``0.0`` on the old grid: the rise sat
+        between the first two samples.  SS316 run 421 read 0.00000 at 16
+        levels and 0.01943 once resolved, and was an operator rejection
+        the gate saw as perfectly monotone.
+
+        The stub's T* range tops out at 0.08, so 16 levels step 0.0053 at
+        a time; the bump is 0.0006 wide at T* = 0.004, narrow enough to
+        fall between the first two samples.  It reads exactly 0.0 at both
+        16 and 32 levels and 0.53 from 64 upward, so this fails if the
+        sweep is ever coarsened back toward the old value.
+
+        Asserting a *positive* rebound rather than a specific value keeps
+        the test about resolution: it does not re-pin the threshold,
+        which this change deliberately left alone.
+        """
+        bump = _EarlyBump(slope=0.3, amp=0.03, centre=0.004, width=0.0006)
+        result = evaluate_surface_gate(
+            _network(f_temp=bump), _dataset(),
+        )
+        assert result["f_temp_ratio"] <= 1.0, "endpoints must still pass"
+        assert result["f_temp_rebound"] > 0.0, (
+            "early inversion invisible — T* sweep too coarse to sample it"
+        )
 
     def test_delta_that_turns_around_on_strain_fails(self):
         """Guard F — δ must not reverse direction against strain.
