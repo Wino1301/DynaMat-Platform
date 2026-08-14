@@ -28,7 +28,14 @@ computed at assessment time on the checkpoint being exported:
 - **thermal branch softens all the way** — ``f_temp`` rises at most 5%
   of its span above its own running minimum.  The endpoint ratio sees
   two points; a branch that dips and curls back up satisfies it while
-  carrying a rising thermal response over the upper envelope;
+  carrying a rising thermal response over the upper envelope.  The
+  reading is only as good as the sweep: at the original 16 T* levels an
+  early inversion confined to the first few percent of the range fell
+  between samples and scored 0.0, so ``_GATE_TSTARS`` is 256 (see its
+  comment).  Note the criterion still reads a *fraction of the branch's
+  span*, which dilutes a small early rise on a steeply-falling branch —
+  SS316 runs 421 and 484 are operator rejections that clear 5% even
+  when fully resolved;
 - **δ stays a correction** — ``max|δ| / median(backbone)`` at most 1.
   The separable architecture is *premised* on the coupling term being
   a small non-separable residual; once δ out-carries the backbone,
@@ -221,8 +228,18 @@ _GATE_STRAINS = 48
 #: probe can step over.
 _GATE_RATES = 12
 
-#: T* levels for the ``f_temp`` branch sweep.
-_GATE_TSTARS = 16
+#: T* levels for the ``f_temp`` branch sweep.  Raised 16 -> 256 on
+#: 2026-08-14: at 16 the sweep stepped straight over early thermal
+#: inversions living in the first 1-3% of the T* range, and
+#: ``f_temp_rebound`` read exactly 0.0 for branches the operator
+#: rejected on sight.  SS316 run 421 scored 0.00000 at 16 levels and
+#: 0.01943 once resolved; run 017 went 0.01866 -> 0.05521, crossing
+#: ``_F_TEMP_REBOUND_MAX``.  The reading is converged by 128 levels and
+#: flat to 2048 (017: 0.05516 / 0.05535 / 0.05535 at 128 / 512 / 2048),
+#: so 256 sits clear of the knee without paying for the tail — the same
+#: argument that set ``_GATE_RATES`` above the trainer's 8-level probe.
+#: One extra no_grad branch forward; the mesh forward is unaffected.
+_GATE_TSTARS = 256
 
 #: Strain levels of the delta-swing table — coarse is fine, the
 #: readout is a single worst-row swing.
