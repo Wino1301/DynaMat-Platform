@@ -58,6 +58,8 @@ venv.bak/
 # IDEs
 .vscode/
 .idea/
+# multi-root workspace: holds machine-specific absolute path to the data hub
+*.code-workspace
 *.swp
 *.swo
 .DS_Store
