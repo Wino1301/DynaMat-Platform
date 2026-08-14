@@ -48,8 +48,11 @@ torch = pytest.importorskip("torch")
 import torch.nn as nn  # noqa: E402
 
 from dynamat.models.calibration.pinn.assessment.surface_gate import (  # noqa: E402
+    JC_SURFACE_PROFILE,
+    ZA_SURFACE_PROFILE,
     SurfaceGateResult,
     evaluate_surface_gate,
+    profile_for_model,
 )
 from dynamat.models.calibration.pinn.core.network import (  # noqa: E402
     SeparableNetwork,
@@ -395,6 +398,81 @@ class TestFailureModes:
         assert result["f_temp_rebound"] > 0.05
         assert result["rate_inversions"] == 0.0
         assert result["gate_passed"] == 0.0
+
+    def test_shallow_rate_inversion_passes_za_but_fails_jc(self):
+        """ZA gates inversions on depth; JC on count.
+
+        ``rate_inversions`` counts any drop above ``_MONOTONE_TOL_MPA``
+        (1e-3 MPa, ~1e-6 of sigma), so it fires on drops nobody can see.
+        That made it uninformative on Zerilli-Armstrong, where the
+        operator accepted run 001 carrying 19 inversions 1.578 MPa deep
+        while rejecting runs whose inversions start at 2.5 MPa.  The ZA
+        profile therefore judges depth; the JC profile still judges the
+        count, where every accepted run reads exactly zero.
+
+        A faintly folding rate branch gives a real but shallow
+        inversion: JC must reject it on the count, ZA must accept it
+        because the depth stays under its ceiling.
+
+        The wiggle amplitude is tuned so the branch just folds: below
+        0.026 there is no inversion at all (the fold needs
+        ``amp * freq > slope``), and by 0.030 the fold is deep enough to
+        trip ``f_rate_fall`` instead, which would mask the criterion
+        under test.  At 0.028 the only failing criterion is the one this
+        test is about.
+        """
+        net = _network(f_rate=_Wiggly(1.0, 0.5, 0.028, 20.0))
+        jc = evaluate_surface_gate(net, _dataset(),
+                                   profile=JC_SURFACE_PROFILE)
+        za = evaluate_surface_gate(net, _dataset(),
+                                   profile=ZA_SURFACE_PROFILE)
+        assert jc["rate_inversions"] > 0, "test needs a real inversion"
+        assert jc["max_inversion_depth_mpa"] > 0.0
+        assert jc["f_rate_fall"] <= 0.01, "fold must not trip f_rate_fall"
+        # the measurement is profile-independent; only the verdict moves
+        assert za["rate_inversions"] == jc["rate_inversions"]
+        assert za["max_inversion_depth_mpa"] == jc["max_inversion_depth_mpa"]
+        assert jc["gate_passed"] == 0.0, "JC gates on the count"
+        assert za["gate_passed"] == 1.0, "ZA gates on the depth"
+
+    def test_za_profile_does_not_gate_delta_rate_order(self):
+        """delta_rate_order is reported for ZA but cannot block.
+
+        Its accepted ranges are disjoint between models — ZA
+        0.0380-0.1402 against JC 0.0000-0.0066 — and no threshold orders
+        the operator's ZA verdicts: run 048 was rejected at 0.0621 while
+        010 was accepted at 0.1287.  So the ZA profile reports it and
+        stops there.
+        """
+        assert JC_SURFACE_PROFILE.gate_delta_rate_order is True
+        assert ZA_SURFACE_PROFILE.gate_delta_rate_order is False
+        assert (ZA_SURFACE_PROFILE.delta_rate_order_max
+                == JC_SURFACE_PROFILE.delta_rate_order_max), (
+            "the threshold is unchanged — only whether it gates"
+        )
+
+    def test_profile_defaults_to_jc_and_resolves_by_model(self):
+        """Unknown models fall back to the stricter profile."""
+        assert profile_for_model("JohnsonCook") is JC_SURFACE_PROFILE
+        assert profile_for_model("ZerilliArmstrong") is ZA_SURFACE_PROFILE
+        assert profile_for_model(
+            "https://dynamat.utep.edu/ontology#ZerilliArmstrong"
+        ) is ZA_SURFACE_PROFILE
+        assert profile_for_model(None) is JC_SURFACE_PROFILE
+        assert profile_for_model("MTS") is JC_SURFACE_PROFILE
+
+    def test_f_temp_rebound_ceiling_separates_the_reviewed_runs(self):
+        """The 0.0165 ceiling is the midpoint of a measured window.
+
+        Accepted maximum across all 34 operator-accepted runs in both
+        models is 0.01403 (JC 006); the mildest rejection is 0.01943
+        (JC 421).  Pins both sides so a future edit cannot quietly move
+        the ceiling past either population.
+        """
+        from dynamat.models.calibration.pinn.assessment.surface_gate import (
+            _F_TEMP_REBOUND_MAX,
+        )
+        assert 0.01403 < _F_TEMP_REBOUND_MAX < 0.01943
 
     def test_early_f_temp_inversion_is_resolved_by_the_tstar_sweep(self):
         """The T* sweep must be fine enough to land inside an early bump.
