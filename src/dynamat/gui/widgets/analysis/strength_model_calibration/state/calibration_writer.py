@@ -1173,7 +1173,7 @@ def _build_json_data(
                 ) if hasattr(t, "assessment_mask") else 0.0,
             })
 
-    return {
+    json_data = {
         "method": method_label,
         "material_uri": state.material_uri or "",
         "material_name": state.material_name or "",
@@ -1230,6 +1230,14 @@ def _build_json_data(
     # replicate distribution on disk so the interval can be re-derived
     # or re-plotted without re-running minutes of scipy fits, and keeps
     # the superseded analytic SEs alongside for comparison.
+    #
+    # This block used to sit after a bare ``return`` of the dict literal
+    # above, so it never ran: every bootstrap / multistart run exported a
+    # training card with no ``ensemble``, no ``analytic_standard_errors``,
+    # and ``uncertainty_source`` taken from the analytic estimator -- the
+    # replicates were computed and then discarded at write time.  The
+    # notebook writer (fit.io.writer.write_outputs) always did this
+    # correctly; only the GUI path was affected.
     ens = getattr(state, "fit_ensemble", None)
     if ens is not None:
         from dynamat.models.calibration.fit.io.writer import (
@@ -1240,6 +1248,8 @@ def _build_json_data(
             ens.analytic_uncertainty.standard_errors
         )
         json_data["uncertainty_source"] = ens.uncertainty_source
+
+    return json_data
 
 
 def _build_optimizer_block(
