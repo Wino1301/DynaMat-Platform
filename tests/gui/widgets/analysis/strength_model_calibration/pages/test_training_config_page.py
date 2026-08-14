@@ -16,8 +16,9 @@ attribute surface (``seed_started``, ``finished_ok``,
 Validates that:
 - Construction wires title / subtitle, training-active flag False,
   worker / timer slots None, all widget slots None.
-- ``_on_method_changed`` saves the current form, swaps the
-  QStackedWidget index, restores the new form, and updates
+- ``_on_method_changed`` saves the form it is *leaving* (tracked on
+  ``_active_method_uri``, not read off the already-moved combo), swaps
+  the QStackedWidget index, restores the new form, and updates
   ``state.method_uri`` from the combo's UserRole.
 - ``_on_ensemble_toggled`` enables the seed spinner when checked,
   disables it when unchecked, and mirrors the flag to
@@ -194,19 +195,20 @@ class TestOnMethodChanged:
 
         calls: list = []
         monkeypatch.setattr(
-            page, "_save_active_form", lambda: calls.append("save"),
+            page, "_save_form_for_method",
+            lambda method_uri: calls.append(("save", method_uri)),
         )
         monkeypatch.setattr(
-            page, "_restore_active_form", lambda: calls.append("restore"),
+            page, "_restore_active_form", lambda: calls.append(("restore", None)),
         )
 
         # Switch to SimplifiedFit (combo idx 1).
         page._method_combo.setCurrentIndex(1)
         page._on_method_changed(1)
 
-        # Save fired before the swap; restore after.
-        assert calls == ["save", "restore", "save", "restore"] or \
-               calls == ["save", "restore"]
+        # Save fired before the swap — for the method being LEFT, not the
+        # one arrived at — and restore after.
+        assert calls == [("save", METHOD_PINN), ("restore", None)]
         # state.method_uri reflects the new combo selection.
         assert fresh_state.method_uri == METHOD_SIMPLIFIED_FIT
         assert page._form_stack.currentIndex() == 1
@@ -1313,3 +1315,130 @@ class TestSaveActiveFormDoesNotWipeRestoredState:
         page._save_active_form()
 
         assert fresh_state.pinn_form_data == {"x": 1}
+
+
+# ============================================================================
+# A method switch saves the form it LEAVES, not the one it arrives at
+# ============================================================================
+
+class TestMethodSwitchSavesTheFormBeingLeft:
+    """Regression: forking a SimplifiedFit run lost every hyperparameter.
+
+    ``currentIndexChanged`` fires *after* the combo has moved, so asking
+    the combo "which form is active?" inside ``_on_method_changed``
+    names the method being switched **to**.  Saving that form wrote its
+    ontology ``gui:hasDefaultValue`` defaults over the state slot the
+    Fork had just populated — and the guard in ``_save_form_for_method``
+    does not catch it, because a defaults-filled read is not empty.
+
+    Only SimplifiedFit was visibly affected: ``initializePage`` restores
+    the combo from ``state.method_uri``, which moves it (and fires the
+    signal) for a SimplifiedFit run and leaves it alone for a PINN one.
+    """
+
+    def _stack(self, page):
+        page._form_stack = QStackedWidget()
+        page._form_stack.addWidget(QWidget())
+        page._form_stack.addWidget(QWidget())
+
+    def test_switch_to_simplified_keeps_the_forked_simplified_state(
+        self, page, fresh_state,
+    ):
+        _seed_method_combo(page, METHOD_PINN)
+        self._stack(page)
+        page._pinn_builder = MagicMock()
+        page._pinn_builder.get_form_data.return_value = {"pinn": "edited"}
+        page._pinn_form = MagicMock()
+        page._simplified_builder = MagicMock()
+        # What a freshly built SimplifiedFit form reads back: defaults.
+        page._simplified_builder.get_form_data.return_value = {
+            f"{DYN_NS}hasResampleCount": 200,
+        }
+        page._simplified_form = MagicMock()
+        fresh_state.simplified_form_data = {
+            f"{DYN_NS}hasResampleCount": 500,
+            f"{DYN_NS}hasFixedParameters": "m=1.0",
+        }
+
+        # Qt moves the combo first, then emits.
+        page._method_combo.setCurrentIndex(1)
+        page._on_method_changed(1)
+
+        # The forked values survived and were pushed into the widgets.
+        assert fresh_state.simplified_form_data == {
+            f"{DYN_NS}hasResampleCount": 500,
+            f"{DYN_NS}hasFixedParameters": "m=1.0",
+        }
+        page._simplified_builder.set_form_data.assert_called_once_with(
+            page._simplified_form, fresh_state.simplified_form_data,
+        )
+        # The form actually being left is the one that got saved.
+        assert fresh_state.pinn_form_data == {"pinn": "edited"}
+        assert page._active_method_uri == METHOD_SIMPLIFIED_FIT
+
+    def test_switch_back_to_pinn_saves_the_simplified_form(
+        self, page, fresh_state,
+    ):
+        _seed_method_combo(page, METHOD_SIMPLIFIED_FIT)
+        page._active_method_uri = METHOD_SIMPLIFIED_FIT
+        self._stack(page)
+        page._pinn_builder = MagicMock()
+        page._pinn_builder.get_form_data.return_value = {"pinn": "defaults"}
+        page._pinn_form = MagicMock()
+        page._simplified_builder = MagicMock()
+        page._simplified_builder.get_form_data.return_value = {"fit": "edited"}
+        page._simplified_form = MagicMock()
+        fresh_state.pinn_form_data = {"pinn": "forked"}
+
+        page._method_combo.setCurrentIndex(0)
+        page._on_method_changed(0)
+
+        assert fresh_state.simplified_form_data == {"fit": "edited"}
+        assert fresh_state.pinn_form_data == {"pinn": "forked"}
+        assert page._active_method_uri == METHOD_PINN
+
+    def test_forked_fit_hyperparameters_survive_initialize_page(
+        self, qtbot, ontology_manager,
+    ):
+        """End-to-end over the real ontology forms + real signal wiring.
+
+        Builds the page for real (both hyperparameter forms from the
+        T-Box, combo signal connected) and replays what Fork does:
+        ``state.method_uri`` + ``simplified_form_data`` come from the
+        parent run's activity TTL, then the wizard shows the page.  The
+        values must reach the widgets, not the T-Box defaults.
+        """
+        state = CalibrationState()
+        state.method_uri = METHOD_SIMPLIFIED_FIT
+        state.workflow_mode = "fork"
+        forked = {
+            f"{DYN_NS}hasOptimizerMethod":
+                f"{DYN_NS}OptimizerMethod_TRF",
+            f"{DYN_NS}hasFTol": 0.0001,
+            f"{DYN_NS}hasXTol": 0.0001,
+            f"{DYN_NS}hasGTol": 0.0001,
+            f"{DYN_NS}hasMaxFunctionEvaluations": 10000,
+            f"{DYN_NS}hasFixedParameters": "m=1.0",
+            f"{DYN_NS}hasEnsembleMode": f"{DYN_NS}EnsembleMode_Bootstrap",
+            f"{DYN_NS}hasResampleCount": 200,
+            f"{DYN_NS}hasResampleSeed": 42,
+        }
+        state.simplified_form_data = dict(forked)
+
+        p = TrainingConfigPage(state=state, ontology_manager=ontology_manager)
+        qtbot.addWidget(p)
+        p.initializePage()
+
+        assert p._method_combo.currentData() == METHOD_SIMPLIFIED_FIT
+        # State kept, widgets populated, and the built config matches the
+        # parent run rather than JCFitConfig's defaults.
+        assert state.simplified_form_data == forked
+        assert p._read_form(p._simplified_builder, p._simplified_form) == forked
+        cfg = p._build_simplified_fit_config()
+        assert cfg.method == "trf"
+        assert cfg.ftol == 0.0001
+        assert cfg.max_nfev == 10000
+        assert cfg.fixed_params == {"m": 1.0}
+        assert cfg.ensemble_mode == "bootstrap"
+        assert cfg.n_members == 200
+        assert cfg.seed == 42

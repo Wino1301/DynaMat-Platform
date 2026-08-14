@@ -50,6 +50,12 @@ class TrainingConfigPage(BaseWizardPage):
         self.setSubTitle("Configure hyperparameters and run calibration.")
 
         self._method_combo: QComboBox | None = None
+        # Method whose form is currently loaded into the stack.  Tracked
+        # separately from the combo because ``currentIndexChanged`` fires
+        # *after* the combo has moved: the save half of a method switch
+        # has to write back the form the user was editing, not the one
+        # being switched to.  See :meth:`_on_method_changed`.
+        self._active_method_uri: str = METHOD_PINN
         self._form_stack: QStackedWidget | None = None
         self._pinn_form: QWidget | None = None
         self._simplified_form: QWidget | None = None
@@ -178,13 +184,30 @@ class TrainingConfigPage(BaseWizardPage):
         self._form_stack.addWidget(self._simplified_form)
 
     def _on_method_changed(self, index: int) -> None:
-        """Switch the visible form when method changes."""
-        # Save current form data before switching
-        self._save_active_form()
+        """Switch the visible form when method changes.
+
+        The save half writes back ``self._active_method_uri`` — the
+        method whose form is still loaded — **not** the combo's current
+        selection.  ``currentIndexChanged`` fires after the combo has
+        already moved, so saving "the active form" by asking the combo
+        reads the form being switched *to*, which at that moment holds
+        only the ontology's ``gui:hasDefaultValue`` defaults, and writes
+        those over the target method's state slot.
+
+        That is not hypothetical: :meth:`initializePage` restores the
+        method combo from ``state.method_uri``, so every Fork / Load of a
+        SimplifiedFit run moved the combo PINN -> Simplified Fit and, on
+        the old ordering, replaced the freshly restored
+        ``simplified_form_data`` with form defaults before the user ever
+        saw the page.  PINN runs were unaffected only because the combo
+        already sits on PINN and the signal never fired.
+        """
+        self._save_form_for_method(self._active_method_uri)
+        method_uri = self._method_combo.currentData()
+        self._active_method_uri = method_uri
         self._form_stack.setCurrentIndex(index)
         self._restore_active_form()
 
-        method_uri = self._method_combo.currentData()
         self.state.method_uri = method_uri
 
         # SimplifiedFit (scipy least-squares) has no ensemble path — it is a
@@ -303,6 +326,16 @@ class TrainingConfigPage(BaseWizardPage):
     def _save_active_form(self) -> None:
         """Persist the currently-visible form's data to the right state field.
 
+        Thin wrapper over :meth:`_save_form_for_method` for the callers
+        (start-training, ``validatePage``, ``cleanupPage``) where the
+        combo's selection *is* the loaded form.  The method-switch path
+        must not use it — see :meth:`_on_method_changed`.
+        """
+        self._save_form_for_method(self._method_combo.currentData())
+
+    def _save_form_for_method(self, method_uri: str | None) -> None:
+        """Persist *method_uri*'s form data to the matching state field.
+
         Reads with ``ignore_visibility=True``: ``FormManager.get_form_data``
         otherwise drops every field whose widget is not shown, and this is
         called from paths that can run while the page is not yet visible —
@@ -322,7 +355,6 @@ class TrainingConfigPage(BaseWizardPage):
         replaced with debug logging during the doc-pass commit so the
         failures are at least diagnosable.
         """
-        method_uri = self._method_combo.currentData()
         if method_uri == METHOD_PINN and self._pinn_builder and self._pinn_form:
             try:
                 data = self._read_form(self._pinn_builder, self._pinn_form)
