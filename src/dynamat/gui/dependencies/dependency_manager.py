@@ -534,7 +534,7 @@ class DependencyManager:
 
         Material properties (``dyn:hasWaveSpeed``,
         ``dyn:hasElasticModulus``, ``dyn:hasDensity``,
-        ``dyn:hasPoissonRatio``, ``dyn:hasYieldStrength``) live on the
+        ``dyn:hasPoissonsRatio``, ``dyn:hasYieldStrength``) live on the
         :class:`dyn:Material` individual, so when populating from a bar
         the ``dyn:hasMaterial`` link must be followed.
 
@@ -554,7 +554,7 @@ class DependencyManager:
             'hasWaveSpeed', 'WaveSpeed',
             'hasElasticModulus', 'ElasticModulus',
             'hasDensity', 'Density',
-            'hasPoissonRatio', 'PoissonRatio',
+            'hasPoissonsRatio', 'PoissonsRatio',
             'hasYieldStrength', 'YieldStrength',
         ]
 

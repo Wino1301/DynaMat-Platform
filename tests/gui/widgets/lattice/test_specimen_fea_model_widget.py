@@ -289,6 +289,18 @@ class TestForceModelNumberOverwrite:
 # ---------------------------------------------------------------------------
 
 
+def _authored_poissons_ratio(graph, material_uri: str) -> float | None:
+    """The ``dyn:hasPoissonsRatio`` scalar authored on a material, or None."""
+    from rdflib import URIRef
+
+    dyn_ratio = URIRef("https://dynamat.utep.edu/ontology#hasPoissonsRatio")
+    numeric = URIRef("http://qudt.org/schema/qudt/numericValue")
+    for qv in graph.objects(URIRef(material_uri), dyn_ratio):
+        for val in graph.objects(qv, numeric):
+            return float(val.toPython())
+    return None
+
+
 class TestMaterialKfileProps:
     """The (ro, e, pr) k-file placeholder resolved from a material individual."""
 
@@ -305,7 +317,17 @@ class TestMaterialKfileProps:
         ro, e, pr = props
         assert ro == pytest.approx(2.713e-9, rel=1e-3)  # g/cm^3 -> tonne/mm^3
         assert e == pytest.approx(68948.0, rel=1e-3)     # MPa, unchanged
-        assert pr == pytest.approx(0.3)                   # default (none stored)
+        # Regression: this read ``dyn:hasPoissonRatio`` while every material
+        # is authored with ``dyn:hasPoissonsRatio``, so the lookup never hit
+        # and the placeholder card always shipped _MONO_DEFAULT_POISSON.
+        # Read off the graph rather than hard-coded, so a material-property
+        # edit does not silently re-pin the fallback.
+        authored = _authored_poissons_ratio(
+            ontology_manager.graph, "https://dynamat.utep.edu/ontology#A356",
+        )
+        assert authored is not None, "A356 should carry dyn:hasPoissonsRatio"
+        assert pr == pytest.approx(authored)
+        assert pr != pytest.approx(0.3), "0.3 is the fallback, not A356's ratio"
 
     def test_missing_material_returns_none(self, ontology_manager):
         from dynamat.gui.widgets.lattice.specimen_fea_model_widget import (

@@ -47,14 +47,6 @@ dyn:hasPoissonsRatio rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:requiresProvenance true ;
     rdfs:comment "Poisson's ratio"@en .
 
-dyn:hasPoissonRatio rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
-    rdfs:range qudt:QuantityValue ;
-    qudt:hasQuantityKind qkdv:DimensionlessRatio ;
-    dyn:hasUnit "unit:UNITLESS" ;
-    rdfs:label "Poisson Ratio"@en ;
-    rdfs:comment "Poisson's ratio (data-facing spelling twin of dyn:hasPoissonsRatio). The material form and the SHPB metric queries read hasPoissonsRatio, while the FEA k-file exporter (gui/widgets/lattice/specimen_fea_model_widget.py) and the SHPB sim resolver (mechanical/shpb/sim/resolver.py) read hasPoissonRatio. Declared so the runtime predicate is visible to the T-Box; intentionally NOT GUI-annotated so the material form does not grow a duplicate field. Converging the two spellings onto one predicate (code + data migration) is a pending cleanup."@en .
-
 dyn:hasShearModulus rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;

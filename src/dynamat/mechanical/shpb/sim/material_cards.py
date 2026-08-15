@@ -30,7 +30,7 @@ Ontology Terms
 - ``dyn:ZAParameterCard`` — the Zerilli-Armstrong counterpart; its
   ``dyn:hasCrystalStructure`` picks :data:`MODEL_ZA_FCC` vs
   :data:`MODEL_ZA_BCC`
-- ``dyn:hasDensity`` / ``dyn:hasElasticModulus`` / ``dyn:hasPoissonRatio``
+- ``dyn:hasDensity`` / ``dyn:hasElasticModulus`` / ``dyn:hasPoissonsRatio``
   — the material properties carried on the spec, read from
   ``qudt:QuantityValue`` BNodes by :mod:`.resolver` and converted to deck
   units here

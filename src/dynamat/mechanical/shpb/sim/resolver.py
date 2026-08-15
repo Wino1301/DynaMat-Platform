@@ -24,9 +24,9 @@ label or directory name. The active calibration run is found via
 :class:`...ontology.query.calibration_browse_queries.CalibrationBrowseQueries`
 (``dyn:isActive`` flag); its A/B/n/C come from the run summary and its
 reference strain rate from the parameter-card TTL. Density / elastic
-modulus come from the material individual's QuantityValue BNodes;
-Poisson's ratio is not stored on any material individual today, so a
-default is applied with a warning.
+modulus come from the material individual's QuantityValue BNodes, as does
+Poisson's ratio; a material carrying no ratio falls back to a default with
+a warning.
 
 Mesh readiness
 --------------
@@ -53,7 +53,7 @@ Ontology Terms
   parameter QV BNodes (A / B / n / C); A and n are gray-zone subproperties.
 - ``dyn:hasReferenceStrainRate`` — JC reference strain rate QV BNode.
 - ``dyn:hasDensity`` / ``dyn:hasElasticModulus`` /
-  ``dyn:hasPoissonRatio`` — material QV BNodes.
+  ``dyn:hasPoissonsRatio`` — material QV BNodes.
 - ``qudt:numericValue`` — scalar extraction from each QV BNode.
 
 Public API
@@ -455,7 +455,7 @@ def resolve_material_card_spec(
     mat = URIRef(resolved)
     density_gcc = qv_numeric(om.graph, mat, DYN.hasDensity)
     e_mpa = qv_numeric(om.graph, mat, DYN.hasElasticModulus)
-    poisson = qv_numeric(om.graph, mat, DYN.hasPoissonRatio)
+    poisson = qv_numeric(om.graph, mat, DYN.hasPoissonsRatio)
 
     if density_gcc is None or e_mpa is None:
         logger.info(
