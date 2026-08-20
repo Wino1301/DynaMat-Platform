@@ -1,0 +1,30 @@
+# DynaMat publication figure theme — distilled from the aggregate SHPB
+# response figure in Aggregate_Calibration_Response.ipynb.  Apply through
+# figstyle.context() so the rcParams never leak into other notebook sections.
+#
+# Typography hierarchy: title 30 / axis labels 26 / ticks + legend 24
+# (+4 then +2 across the board 2026-08-19 for half-width legibility).
+# Canvas: whitesmoke figure behind white axes, light default grid.
+# Palette: tableau-colorblind10 (colorblind-safe), inlined so this one file
+# is the whole theme.
+
+figure.figsize: 12.4, 8
+figure.facecolor: whitesmoke
+savefig.facecolor: whitesmoke
+axes.facecolor: white
+
+font.size: 24
+axes.titlesize: 30
+axes.labelsize: 26
+xtick.labelsize: 24
+ytick.labelsize: 24
+legend.fontsize: 24
+
+axes.grid: True
+grid.linewidth: 0.8
+
+# Keep SVG text as text so a vector editor can restyle without re-rendering.
+svg.fonttype: none
+
+axes.prop_cycle: cycler('color', ['006BA4', 'FF800E', 'ABABAB', '595959', '5F9ED1', 'C85200', '898989', 'A2C8EC', 'FFBC79', 'CFCFCF'])
+patch.facecolor: 006BA4
