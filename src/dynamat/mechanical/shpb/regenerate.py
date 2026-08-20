@@ -72,7 +72,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -83,6 +83,9 @@ from .core import PulseDetector, PulseAligner
 from .io import TestTTLLoader, build_calculator, resolve_equipment
 from .io.sampling import measure_sampling_interval
 from .io.specimen_loader import SpecimenLoader
+
+if TYPE_CHECKING:
+    from dynamat.ontology import OntologyManager
 
 logger = logging.getLogger(__name__)
 
@@ -150,35 +153,35 @@ class RegenState:
     """
 
     # -- written by TestTTLLoader ---------------------------------------
-    raw_df: Optional[pd.DataFrame] = None
-    csv_file_path: Optional[Path] = None
-    total_samples: Optional[int] = None
-    column_mapping: Dict[str, str] = field(default_factory=dict)
-    gauge_mapping: Dict[str, Optional[str]] = field(default_factory=dict)
-    sampling_interval: Optional[float] = None       # microseconds (μs)
-    raw_file_metadata: Optional[Dict[str, Any]] = None
-    daq_config: Optional[Dict[str, Dict[str, Any]]] = None
-    equipment_form_data: Optional[Dict[str, Any]] = None
-    detection_form_data: Dict[str, Dict[str, Any]] = field(default_factory=dict)
-    segmentation_form_data: Optional[Dict[str, Any]] = None
-    alignment_form_data: Optional[Dict[str, Any]] = None
-    metrics_form_data: Optional[Dict[str, Any]] = None
-    equilibrium_form_data: Optional[Dict[str, Any]] = None
-    export_form_data: Optional[Dict[str, Any]] = None
-    test_id: Optional[str] = None
+    raw_df: pd.DataFrame | None = None
+    csv_file_path: Path | None = None
+    total_samples: int | None = None
+    column_mapping: dict[str, str] = field(default_factory=dict)
+    gauge_mapping: dict[str, str | None] = field(default_factory=dict)
+    sampling_interval: float | None = None       # microseconds (μs)
+    raw_file_metadata: dict[str, Any] | None = None
+    daq_config: dict[str, dict[str, Any]] | None = None
+    equipment_form_data: dict[str, Any] | None = None
+    detection_form_data: dict[str, dict[str, Any]] = field(default_factory=dict)
+    segmentation_form_data: dict[str, Any] | None = None
+    alignment_form_data: dict[str, Any] | None = None
+    metrics_form_data: dict[str, Any] | None = None
+    equilibrium_form_data: dict[str, Any] | None = None
+    export_form_data: dict[str, Any] | None = None
+    test_id: str | None = None
     _loaded_from_previous: bool = False
 
     # -- filled by the regeneration stages -------------------------------
-    raw_dt_ms: Optional[float] = None
+    raw_dt_ms: float | None = None
     """Sample spacing measured off the raw time column, in milliseconds."""
     is_elastic: bool = False
-    specimen_uri: Optional[str] = None
-    specimen_data: Optional[Dict[str, Any]] = None
-    equipment_properties: Optional[Dict[str, Any]] = None
-    pulse_windows: Dict[str, tuple] = field(default_factory=dict)
-    segmented_pulses: Dict[str, np.ndarray] = field(default_factory=dict)
-    aligned_pulses: Dict[str, Optional[np.ndarray]] = field(default_factory=dict)
-    time_vector: Optional[np.ndarray] = None
+    specimen_uri: str | None = None
+    specimen_data: dict[str, Any] | None = None
+    equipment_properties: dict[str, Any] | None = None
+    pulse_windows: dict[str, tuple] = field(default_factory=dict)
+    segmented_pulses: dict[str, np.ndarray] = field(default_factory=dict)
+    aligned_pulses: dict[str, np.ndarray | None] = field(default_factory=dict)
+    time_vector: np.ndarray | None = None
 
 
 @dataclass
@@ -187,18 +190,19 @@ class RegenerateResult:
 
     specimen_id: str
     written: list = field(default_factory=list)
-    rows: Optional[int] = None
-    columns: Optional[int] = None
-    gate: Optional["GateReport"] = None
-    skipped: Optional[str] = None
+    rows: int | None = None
+    columns: int | None = None
+    gate: "GateReport" | None = None
+    skipped: str | None = None
     """Reason the specimen was skipped, or ``None`` when it was processed."""
 
     @property
     def ok(self) -> bool:
+        """True when the specimen was regenerated rather than skipped."""
         return self.skipped is None
 
     @property
-    def gate_max_rel_error(self) -> Optional[float]:
+    def gate_max_rel_error(self) -> float | None:
         """Worst relative error across compared columns, if a gate ran."""
         return self.gate.max_error if self.gate else None
 
@@ -240,7 +244,7 @@ def _k_trials(value: Any) -> tuple:
     )
 
 
-def _num(props: Dict[str, Any], name: str, default=None):
+def _num(props: dict[str, Any], name: str, default=None):
     """Read a numeric parameter, unwrapping a QuantityValue dict."""
     value = props.get(f"{_DYN_NS}{name}", default)
     if isinstance(value, dict):
@@ -253,8 +257,8 @@ def _num(props: Dict[str, Any], name: str, default=None):
 # ----------------------------------------------------------------------
 
 def resolve_raw_column(
-    raw_df: pd.DataFrame, channel: str, column_mapping: Dict[str, str],
-) -> Optional[str]:
+    raw_df: pd.DataFrame, channel: str, column_mapping: dict[str, str],
+) -> str | None:
     """The column in ``raw_df`` holding *channel*, or ``None``.
 
     Resolution order — **canonical name first**:
@@ -272,6 +276,22 @@ def resolve_raw_column(
     lookup key fails on every test imported from a DAQ that did not already
     use the canonical names: 53 of 157 specimens in the synced tree, among
     them all 24 AL6061T6.
+
+    Parameters
+    ----------
+    raw_df : pandas.DataFrame
+        The stored ``raw/`` frame. ``None`` is tolerated and yields ``None``.
+    channel : str
+        Canonical channel name — ``'time'``, ``'incident'`` or ``'transmitted'``.
+    column_mapping : dict of str to str
+        Canonical name → the operator's original DAQ column name. Provenance
+        about the source export, consulted only as the last resort above.
+
+    Returns
+    -------
+    str or None
+        The matching column label in ``raw_df``, or ``None`` when no stage of
+        the resolution order matches.
     """
     if raw_df is None:
         return None
@@ -374,8 +394,8 @@ def _as_int(value):
 
 
 def measure_raw_dt_ms(
-    raw_df: pd.DataFrame, time_column: Optional[str], series_unit: Optional[str],
-) -> Optional[float]:
+    raw_df: pd.DataFrame, time_column: str | None, series_unit: str | None,
+) -> float | None:
     """Sample spacing measured off the raw time column, in milliseconds.
 
     Delegates to
@@ -388,6 +408,23 @@ def measure_raw_dt_ms(
     ``series_unit`` is the ``dyn:hasSeriesUnit`` declared for that column; an
     unrecognised or absent unit falls back to milliseconds, the wizard's
     convention.
+
+    Parameters
+    ----------
+    raw_df : pandas.DataFrame
+        The stored ``raw/`` frame. ``None`` yields ``None``.
+    time_column : str or None
+        Label of the time column within ``raw_df``, as resolved by
+        :func:`resolve_raw_column`.
+    series_unit : str or None
+        The column's ``dyn:hasSeriesUnit`` URI. Unrecognised or absent units
+        are assumed to be milliseconds and logged at warning level.
+
+    Returns
+    -------
+    float or None
+        Sample spacing in milliseconds, or ``None`` when the column is absent
+        or the estimator cannot produce a finite positive spacing.
     """
     if raw_df is None or not time_column or time_column not in raw_df.columns:
         return None
@@ -520,7 +557,7 @@ def _align(state: RegenState) -> None:
     state.time_vector = time_aligned
 
 
-def _calculate(state: RegenState, ontology_manager) -> Dict[str, Any]:
+def _calculate(state: RegenState, ontology_manager) -> dict[str, Any]:
     """Run the stress/strain calculation and convert to the stored units.
 
     Mirrors ``results_page._calculate_results``: the calculator returns SI,
@@ -550,7 +587,7 @@ def _calculate(state: RegenState, ontology_manager) -> Dict[str, Any]:
     if state.is_elastic:
         rename.pop('reflected', None)
 
-    results: Dict[str, Any] = {}
+    results: dict[str, Any] = {}
     for key, arr in results_si.items():
         out_key = rename.get(key, key)
         meta = series_meta.get(key) or windowed_meta.get(out_key)
@@ -570,13 +607,13 @@ class GateReport:
     the two must never collapse into the same value.
     """
 
-    reference: Optional[Path] = None
-    per_column: Dict[str, float] = field(default_factory=dict)
+    reference: Path | None = None
+    per_column: dict[str, float] = field(default_factory=dict)
     """Max relative error per shared column."""
     only_in_reference: list = field(default_factory=list)
     only_in_regenerated: list = field(default_factory=list)
-    length_mismatch: Optional[tuple] = None
-    unreadable: Optional[str] = None
+    length_mismatch: tuple | None = None
+    unreadable: str | None = None
 
     @property
     def decided(self) -> bool:
@@ -584,16 +621,18 @@ class GateReport:
         return bool(self.per_column)
 
     @property
-    def max_error(self) -> Optional[float]:
+    def max_error(self) -> float | None:
+        """Largest per-column relative error, or None when nothing was compared."""
         return max(self.per_column.values()) if self.per_column else None
 
     @property
-    def worst_column(self) -> Optional[str]:
+    def worst_column(self) -> str | None:
+        """Name of the column carrying :attr:`max_error`, or None if empty."""
         if not self.per_column:
             return None
         return max(self.per_column, key=self.per_column.get)
 
-    def drifted(self, tolerance: float = GATE_TOLERANCE) -> Dict[str, float]:
+    def drifted(self, tolerance: float = GATE_TOLERANCE) -> dict[str, float]:
         """Columns exceeding *tolerance*, worst first."""
         over = {k: v for k, v in self.per_column.items() if v > tolerance}
         return dict(sorted(over.items(), key=lambda kv: kv[1], reverse=True))
@@ -655,7 +694,7 @@ def _max_rel_error(a: np.ndarray, b: np.ndarray) -> float:
 def gate_refusal(
     gate: "GateReport", reference: Path, *, force: bool,
     tolerance: float = GATE_TOLERANCE,
-) -> Optional[str]:
+) -> str | None:
     """Why the write is refused, or ``None`` to allow it.
 
     Two distinct refusals, and collapsing them is how a stale reference
@@ -669,6 +708,24 @@ def gate_refusal(
     - **Drifted.**  The comparison ran and disagreed past *tolerance*.
 
     ``force`` overrides both, for when the reference is the stale side.
+
+    Parameters
+    ----------
+    gate : GateReport
+        Outcome of comparing the regenerated frame against *reference*.
+    reference : pathlib.Path
+        The existing processed CSV the regeneration would overwrite; only its
+        name is used, for the message.
+    force : bool, keyword-only
+        Override both refusals and allow the write.
+    tolerance : float, optional
+        Relative-error threshold above which a column counts as drifted.
+        Defaults to :data:`GATE_TOLERANCE`.
+
+    Returns
+    -------
+    str or None
+        A human-readable refusal reason, or ``None`` when the write may proceed.
     """
     if force:
         return None
@@ -696,6 +753,22 @@ def compare_to_existing(frame: pd.DataFrame, existing: Path) -> GateReport:
        disagree", not "the regeneration is wrong".  Interpreting it the
        other way round is how a stale golden set silently becomes the
        specification.
+
+    Parameters
+    ----------
+    frame : pandas.DataFrame
+        The freshly regenerated processed frame.
+    existing : pathlib.Path
+        Reference file to compare against; ``.parquet`` is read as parquet,
+        anything else as CSV.
+
+    Returns
+    -------
+    GateReport
+        Per-column relative errors plus the reasons the comparison could not
+        run — unreadable reference, row-count mismatch, or non-shared columns.
+        An undecided report is distinct from an agreeing one; see
+        :func:`gate_refusal`.
     """
     report = GateReport(reference=existing)
     try:
@@ -740,12 +813,12 @@ def compare_to_existing(frame: pd.DataFrame, existing: Path) -> GateReport:
 
 def regenerate_specimen(
     specimen_id: str,
-    ontology_manager,
+    ontology_manager: "OntologyManager",
     *,
     apply: bool = False,
-    specimens_dir: Optional[Path] = None,
+    specimens_dir: Path | None = None,
     force: bool = False,
-    specimen_loader=None,
+    specimen_loader: SpecimenLoader | None = None,
 ) -> RegenerateResult:
     """Regenerate one specimen's ``processed/`` files from ``raw/`` + TTL.
 
@@ -897,14 +970,14 @@ def _is_elastic(graph: Graph) -> bool:
     return False
 
 
-def _specimens_root(specimens_dir: Optional[Path] = None) -> Path:
+def _specimens_root(specimens_dir: Path | None = None) -> Path:
     if specimens_dir is None:
         from ...config import Config
         specimens_dir = Path(Config.SPECIMENS_DIR)
     return Path(specimens_dir)
 
 
-def discover_specimens(specimens_dir: Optional[Path] = None) -> list:
+def discover_specimens(specimens_dir: Path | None = None) -> list:
     """Every specimen folder holding an SHPB test TTL, sorted.
 
     Backs ``--regenerate --all``: a fresh clone needs the whole tree rebuilt,
@@ -920,7 +993,7 @@ def discover_specimens(specimens_dir: Optional[Path] = None) -> list:
 
 
 def has_processed_output(
-    specimen_id: str, specimens_dir: Optional[Path] = None,
+    specimen_id: str, specimens_dir: Path | None = None,
 ) -> bool:
     """True when *specimen_id* already holds a ``processed/`` signal file.
 
@@ -941,7 +1014,7 @@ def has_processed_output(
     )
 
 
-def discover_missing(specimens_dir: Optional[Path] = None) -> list:
+def discover_missing(specimens_dir: Path | None = None) -> list:
     """Specimens with an SHPB test TTL but no ``processed/`` output.
 
     Backs ``--regenerate --missing``, the fresh-clone workflow: ``processed/``
@@ -956,7 +1029,7 @@ def discover_missing(specimens_dir: Optional[Path] = None) -> list:
     ]
 
 
-def _load_specimen_data(specimen_uri: str, ontology_manager) -> Optional[Dict[str, Any]]:
+def _load_specimen_data(specimen_uri: str, ontology_manager) -> dict[str, Any] | None:
     """Specimen properties, flat-keyed by full ``dyn:`` URI.
 
     :func:`build_calculator` reads ``dyn:hasOriginalCrossSection`` /
@@ -982,7 +1055,7 @@ def _load_specimen_data(specimen_uri: str, ontology_manager) -> Optional[Dict[st
     return data
 
 
-def _time_series_unit(graph: Graph) -> Optional[str]:
+def _time_series_unit(graph: Graph) -> str | None:
     """``dyn:hasSeriesUnit`` of the raw Time signal, if declared."""
     for signal in graph.subjects(RDF.type, _DYN.RawSignal):
         for series_type in graph.objects(signal, _DYN.hasSeriesType):
@@ -993,7 +1066,7 @@ def _time_series_unit(graph: Graph) -> Optional[str]:
     return None
 
 
-def _specimen_uri(graph: Graph) -> Optional[str]:
+def _specimen_uri(graph: Graph) -> str | None:
     """The ``dyn:performedOn`` specimen, if the test names one."""
     for obj in graph.objects(None, _DYN.performedOn):
         return str(obj)

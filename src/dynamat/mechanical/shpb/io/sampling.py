@@ -47,9 +47,9 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Optional
 
 import numpy as np
+import numpy.typing as npt
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +79,7 @@ def round_significant(value: float, figures: int = SIGNIFICANT_FIGURES) -> float
     return round(value, -(exponent - figures + 1))
 
 
-def measure_sampling_interval(time) -> Optional[float]:
+def measure_sampling_interval(time: npt.ArrayLike) -> float | None:
     """Sample spacing of *time*, in whatever unit *time* is expressed in.
 
     Estimated across the **span between the first and last finite samples**,

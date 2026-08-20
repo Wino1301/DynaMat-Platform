@@ -46,14 +46,18 @@ Related Modules
 - :mod:`dynamat.mechanical.shpb.reprocess` — the uncertainty reprocessor;
   reads ``processed/`` rather than re-deriving it from ``raw/``
 """
+from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Optional, Dict, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import pandas as pd
 from rdflib import Graph, Namespace, Literal, URIRef, BNode
 from rdflib.namespace import RDF
+
+if TYPE_CHECKING:
+    from dynamat.ontology.qudt import QUDTManager
 
 logger = logging.getLogger(__name__)
 
@@ -117,31 +121,61 @@ class SHPBStateLike(Protocol):
     """
 
     # -- raw signal + its provenance ------------------------------------
-    raw_df: Optional[pd.DataFrame]
-    csv_file_path: Optional[Path]
-    total_samples: Optional[int]
-    column_mapping: Dict[str, str]
-    gauge_mapping: Dict[str, Optional[str]]
-    sampling_interval: Optional[float]        # microseconds (μs)
-    raw_file_metadata: Optional[Dict[str, Any]]
-    daq_config: Optional[Dict[str, Dict[str, Any]]]
+    raw_df: pd.DataFrame | None
+    csv_file_path: Path | None
+    total_samples: int | None
+    column_mapping: dict[str, str]
+    gauge_mapping: dict[str, str | None]
+    sampling_interval: float | None        # microseconds (μs)
+    raw_file_metadata: dict[str, Any] | None
+    daq_config: dict[str, dict[str, Any]] | None
 
     # -- per-stage form data --------------------------------------------
-    equipment_form_data: Optional[Dict[str, Any]]
-    detection_form_data: Dict[str, Dict[str, Any]]
-    segmentation_form_data: Optional[Dict[str, Any]]
-    alignment_form_data: Optional[Dict[str, Any]]
-    metrics_form_data: Optional[Dict[str, Any]]
-    equilibrium_form_data: Optional[Dict[str, Any]]   # legacy
-    export_form_data: Optional[Dict[str, Any]]
+    equipment_form_data: dict[str, Any] | None
+    detection_form_data: dict[str, dict[str, Any]]
+    segmentation_form_data: dict[str, Any] | None
+    alignment_form_data: dict[str, Any] | None
+    metrics_form_data: dict[str, Any] | None
+    equilibrium_form_data: dict[str, Any] | None   # legacy
+    export_form_data: dict[str, Any] | None
 
     # -- identity + load flag -------------------------------------------
-    test_id: Optional[str]
+    test_id: str | None
     _loaded_from_previous: bool
 
 
 class TestTTLLoader:
-    """Parses a test TTL file and populates :class:`SHPBStateLike` fields."""
+    """
+    Parse an exported SHPB test TTL back into per-stage analysis state.
+
+    Reads a ``dyn:SHPBCompression`` instance and its linked sub-instances
+    (detection, segmentation, alignment, DAQ config, trust card) and writes
+    each one back into the corresponding ``*_form_data`` dict on a
+    :class:`SHPBStateLike`.  One loader instance holds the parsed graph for
+    the duration of a single :meth:`load` call; call it again for another
+    TTL rather than sharing state across files.
+
+    Parameters
+    ----------
+    qudt_manager : QUDTManager or None, optional
+        Ontology-driven unit converter, used for unit-sensitive extractions
+        such as ``dyn:hasSamplingInterval`` → microseconds.  When omitted,
+        those extractions fall back to the raw numeric value in the TTL
+        with no unit conversion applied.
+
+    Attributes
+    ----------
+    _graph : rdflib.Graph or None
+        The parsed TTL, set by :meth:`load`.
+    _test_uri : rdflib.URIRef or None
+        The ``dyn:SHPBCompression`` subject located in the graph.
+    _specimen_dir : pathlib.Path or None
+        Directory holding the TTL; relative data-file paths resolve against it.
+
+    See Also
+    --------
+    dynamat.mechanical.shpb.reprocess : Reads ``processed/`` instead of re-deriving.
+    """
 
     # Opt out of pytest's collection by class-name pattern.  The `Test*`
     # prefix is meaningful here (the class loads SHPB *Test* TTLs, not
@@ -154,29 +188,40 @@ class TestTTLLoader:
     # Surfaced 2026-05-18 while writing the test_ttl_loader test pass.
     __test__ = False
 
-    def __init__(self, qudt_manager=None):
-        """Args:
-            qudt_manager: Optional QUDTManager for ontology-driven unit
-                conversion (e.g. hasSamplingInterval → μs).  If omitted,
-                unit-sensitive extractions fall back to raw numeric values.
-        """
-        self._graph: Optional[Graph] = None
-        self._test_uri: Optional[URIRef] = None
-        self._specimen_dir: Optional[Path] = None
+    def __init__(self, qudt_manager: "QUDTManager | None" = None) -> None:
+        self._graph: Graph | None = None
+        self._test_uri: URIRef | None = None
+        self._specimen_dir: Path | None = None
         self._converter = None
         if qudt_manager is not None:
             from dynamat.ontology.qudt import QUDTConverter
             self._converter = QUDTConverter(qudt_manager)
 
     def load(self, ttl_path: Path, state: SHPBStateLike) -> bool:
-        """Load a test TTL file into analysis state.
+        """
+        Parse a test TTL and populate every stage's form data on ``state``.
 
-        Args:
-            ttl_path: Path to the test TTL file.
-            state: SHPBStateLike to populate.
+        Locates the ``dyn:SHPBCompression`` subject, then runs each per-stage
+        extractor in wizard order.  On success sets ``state._loaded_from_previous``
+        so each page's ``_restore_*`` hook prefers the loaded values over
+        re-discovering them.  Parse and extraction failures are logged and
+        collapsed into a ``False`` return rather than propagating, so a
+        malformed TTL cannot abort the wizard.
 
-        Returns:
-            True if loading succeeded, False otherwise.
+        Parameters
+        ----------
+        ttl_path : pathlib.Path
+            The test TTL to read.  Its parent directory becomes the root for
+            resolving relative data-file references.
+        state : SHPBStateLike
+            Target object; every populated field is written in place.
+
+        Returns
+        -------
+        bool
+            ``True`` if a ``dyn:SHPBCompression`` instance was found and the
+            extractors ran, ``False`` on a parse error or a missing test
+            instance.  ``state`` may be partially populated when ``False``.
         """
         try:
             self._graph = Graph()
@@ -314,7 +359,7 @@ class TestTTLLoader:
             f"{DYN_NS}hasTriggerThreshold": 'trigger_threshold',
         }
 
-        daq: Dict[str, Dict[str, Any]] = {}
+        daq: dict[str, dict[str, Any]] = {}
         for channel, link_prop in channel_links:
             cfg_uri = next(
                 self._graph.objects(self._test_uri, link_prop), None
@@ -322,7 +367,7 @@ class TestTTLLoader:
             if cfg_uri is None:
                 continue
             props = self._extract_properties(cfg_uri)
-            channel_cfg: Dict[str, Any] = {}
+            channel_cfg: dict[str, Any] = {}
             for prop_uri, value in props.items():
                 key = prop_to_key.get(prop_uri)
                 if key is not None:
@@ -420,8 +465,8 @@ class TestTTLLoader:
 
     @classmethod
     def _classify_detection(
-        cls, uri_str: str, props: Dict[str, Any]
-    ) -> Optional[str]:
+        cls, uri_str: str, props: dict[str, Any]
+    ) -> str | None:
         """Map one PulseDetectionParams to ``incident`` / ``transmitted`` /
         ``reflected``, or ``None`` when it cannot be placed.
 
@@ -506,7 +551,7 @@ class TestTTLLoader:
     # RDF helpers
     # ------------------------------------------------------------------
 
-    def _extract_properties(self, subject: URIRef) -> Dict[str, Any]:
+    def _extract_properties(self, subject: URIRef) -> dict[str, Any]:
         """Extract all properties of a subject into a URI-keyed dict.
 
         Skips rdf:type triples.  For QuantityValue/DQV BNodes, returns
@@ -533,7 +578,7 @@ class TestTTLLoader:
 
     def _read_sampling_interval_us(
         self, signal_uri: URIRef
-    ) -> Optional[float]:
+    ) -> float | None:
         """Extract hasSamplingInterval and normalize to microseconds via
         :class:`QUDTConverter`.
 
@@ -594,7 +639,7 @@ class TestTTLLoader:
                 return qv.get('value')
         return None
 
-    def _get_object(self, subject: URIRef, predicate: URIRef) -> Optional[URIRef]:
+    def _get_object(self, subject: URIRef, predicate: URIRef) -> URIRef | None:
         """Get a single object (URI or Literal) for subject+predicate."""
         for obj in self._graph.objects(subject, predicate):
             return obj
@@ -621,7 +666,7 @@ class TestTTLLoader:
             return False
         return (node, RDF.type, QUDT.QuantityValue) in self._graph
 
-    def _extract_quantity_value(self, bnode: BNode) -> Dict[str, Any]:
+    def _extract_quantity_value(self, bnode: BNode) -> dict[str, Any]:
         """Extract measurement dict from a QuantityValue BNode.
 
         Returns dict compatible with QuantityValueWidget.getData() format:
@@ -658,12 +703,12 @@ class TestTTLLoader:
             return False
         return (node, RDF.type, DQV.QualityMeasurement) in self._graph
 
-    def _extract_quality_measurement(self, bnode: BNode) -> Dict[str, Any]:
+    def _extract_quality_measurement(self, bnode: BNode) -> dict[str, Any]:
         """Extract dict from a dqv:QualityMeasurement BNode.
 
         Returns dict compatible with InstanceWriter's quality_measurement pattern.
         """
-        result: Dict[str, Any] = {'pattern': 'quality_measurement'}
+        result: dict[str, Any] = {'pattern': 'quality_measurement'}
 
         for obj in self._graph.objects(bnode, DQV.isMeasurementOf):
             result['metric'] = str(obj)
@@ -700,12 +745,12 @@ class TestTTLLoader:
             return False
         return (node, RDF.type, DQV.QualityCertificate) in self._graph
 
-    def _extract_quality_annotation(self, bnode: BNode) -> Dict[str, Any]:
+    def _extract_quality_annotation(self, bnode: BNode) -> dict[str, Any]:
         """Extract dict from a dqv:QualityCertificate BNode.
 
         Returns dict compatible with InstanceWriter's quality_annotation pattern.
         """
-        result: Dict[str, Any] = {'pattern': 'quality_annotation'}
+        result: dict[str, Any] = {'pattern': 'quality_annotation'}
 
         for obj in self._graph.objects(bnode, OA.hasTarget):
             result['target'] = str(obj)

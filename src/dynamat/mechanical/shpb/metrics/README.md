@@ -2,13 +2,13 @@
 
 Pure-Python computation layer that scores an SHPB test against ~30 named contextual-validity metrics, organised across 9 stages, and emits the form-data dict consumed by `InstanceWriter` for DQV trust-card serialisation.
 
-## Role
+## Role in the Platform
 
 Bridge `state.calculation_results_si` (calculator SI output) + `state.specimen_data` / `state.equipment_properties` / `state.alignment_form_data` (setup metadata) into a `MetricsResult` aggregate, then translate that into a flat `dyn:hasQualityMeasurement` / `dyn:hasQualityAnnotation` BNode-list form-data dict.
 
 The package operates entirely on pre-extracted SI scalars + numpy arrays — **no RDF, no Qt**.  All ontology coupling lives in `bridge.py` at the boundaries.
 
-## Ontology Terms
+## Ontology Terms Used
 
 None directly read or written by the orchestration layer.  At form-data assembly time `bridge.metrics_result_to_form_data` produces these:
 

@@ -2,7 +2,7 @@
 
 Bridges between raw CSV / RDF and the SHPB analysis pipeline. Five modules: validate raw signals on the way in, query specimens + equipment from the ontology, build the stress-strain calculator from wizard state, and write the calculator's outputs back as RDF.
 
-## Role
+## Role in the Platform
 
 Five-module package wiring the SHPB pipeline to its inputs and outputs:
 
@@ -12,7 +12,7 @@ Five-module package wiring the SHPB pipeline to its inputs and outputs:
 - `calculator_builder.py` — assembles a configured `StressStrainCalculator` from `SHPBAnalysisState`, doing the SI roundtrip on every numeric input.
 - `results_graph_builder.py` — emits the windowed + processed `dyn:DataSeries` RDF graph from calculator outputs, with `dyn:derivedFrom` / `qudt:relativeStandardUncertainty` provenance from `SHPB_PROVENANCE_RULES`.
 
-## Ontology Terms
+## Ontology Terms Used
 
 Bound by the consumer modules:
 
@@ -34,8 +34,11 @@ Bound by the consumer modules:
 | `SpecimenLoader` | Specimen TTL ingestion; filtered specimen discovery (`find_specimens`); flat-bucket specimen reads (`get_specimen_data`); generic equipment-individual property reads (delegating to `SHPBDomainQueries`). |
 | `build_calculator(*, equipment, specimen_data, aligned_pulses, time_vector, ontology_manager, is_elastic, time_unit='unit:MilliSEC')` | Build a configured `StressStrainCalculator` from wizard state with SI conversion of every numeric input. Returns the calculator, the SI-converted pulses + time, and the `QUDTConverter` for the outbound roundtrip. |
 | `build_series_graph(*, results, test_id, is_elastic, gauge_mapping, raw_series_uris, instance_writer)` | Emit the windowed + processed `dyn:DataSeries` graph with provenance + uncertainty triples. |
+| `TestTTLLoader` | Parse an exported `dyn:SHPBCompression` TTL back into per-stage `*_form_data` dicts. The single TTL→params parser for SHPB. |
+| `SHPBStateLike` | Structural `Protocol` naming the attribute surface `TestTTLLoader` writes to — lets this Qt-free layer populate the wizard state without importing `gui`. |
+| `resolve_equipment(*, equipment_form_data, gauge_mapping, specimen_loader, dyn_ns=DYN_NS)` | Resolve bar / gauge / material properties into the `equipment_properties` mapping. Returns `None` (never partial) when a required bar is unreferenced. |
 
-`series_config.get_series_metadata(om)` / `get_windowed_series_metadata(om)` are also importable for callers that need the raw ontology-backed metadata dicts directly.
+`series_config.get_series_metadata(om)` / `get_windowed_series_metadata(om)` are also importable for callers that need the raw ontology-backed metadata dicts directly, as is `sampling.measure_sampling_interval(time)` — the span-based `dt` estimator (deliberately not `median(diff(t))`; see that module's docstring).
 
 ## Usage
 

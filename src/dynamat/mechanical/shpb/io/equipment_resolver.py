@@ -40,7 +40,10 @@ Related Modules
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from dynamat.mechanical.shpb.io.specimen_loader import SpecimenLoader
 
 logger = logging.getLogger(__name__)
 
@@ -113,11 +116,11 @@ _GAUGE_UNC = {
 
 def resolve_equipment(
     *,
-    equipment_form_data: Optional[Dict[str, Any]],
-    gauge_mapping: Optional[Dict[str, Optional[str]]],
-    specimen_loader,
+    equipment_form_data: dict[str, Any] | None,
+    gauge_mapping: dict[str, str | None] | None,
+    specimen_loader: "SpecimenLoader | None",
     dyn_ns: str = DYN_NS,
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """Resolve bar / gauge / material properties into an equipment dict.
 
     Parameters
@@ -160,7 +163,7 @@ def resolve_equipment(
         )
         return None
 
-    equipment: Dict[str, Any] = {}
+    equipment: dict[str, Any] = {}
     for slot, uri in bar_uris.items():
         if not uri:
             continue
@@ -175,10 +178,10 @@ def resolve_equipment(
     return equipment
 
 
-def _resolve_bar(uri: str, specimen_loader) -> Dict[str, Any]:
+def _resolve_bar(uri: str, specimen_loader) -> dict[str, Any]:
     """Geometry + material properties for one bar, uncertainties included."""
     props = specimen_loader.get_multiple_properties(uri, _BAR_GEOMETRY)
-    bar: Dict[str, Any] = {'uri': uri}
+    bar: dict[str, Any] = {'uri': uri}
     for prop, key in _BAR_GEOMETRY_KEYS.items():
         bar[key] = props.get(prop)
 
@@ -194,18 +197,18 @@ def _resolve_bar(uri: str, specimen_loader) -> Dict[str, Any]:
     return bar
 
 
-def _resolve_gauge(uri: str, specimen_loader) -> Dict[str, Any]:
+def _resolve_gauge(uri: str, specimen_loader) -> dict[str, Any]:
     """Calibration properties for one strain gauge.
 
     Gauge uncertainties are nested under ``uncertainties`` rather than
     flattened, matching what :func:`build_calculator` expects.
     """
     props = specimen_loader.get_multiple_properties(uri, _GAUGE_PROPS)
-    gauge: Dict[str, Any] = {'uri': uri}
+    gauge: dict[str, Any] = {'uri': uri}
     for prop, key in _GAUGE_KEYS.items():
         gauge[key] = props.get(prop)
 
-    uncertainties: Dict[str, Any] = {}
+    uncertainties: dict[str, Any] = {}
     _attach_uncertainties(uncertainties, uri, _GAUGE_UNC, specimen_loader)
     gauge['uncertainties'] = uncertainties
     return gauge
