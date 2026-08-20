@@ -26,6 +26,14 @@ output — not reproducible in CI. ``solve=False`` assembles the deck and
 writes a ``Planned`` bundle without solving, useful for inspecting the
 assembled deck off-workstation.
 
+Ontology Terms
+--------------
+- ``dyn:hasOriginalHeight`` / ``dyn:hasOriginalCrossSection`` /
+  ``dyn:hasOriginalDiameter`` — specimen geometry read by
+  :func:`specimen_geometry` for the stress-strain reduction
+- ``dyn:SHPBSimulationActivity`` — the run record written per solve via
+  :mod:`dynamat.gui.parsers.simulation_writer`
+
 Related Modules
 ---------------
 - :mod:`dynamat.mechanical.shpb.sim.resolver` — input resolution
@@ -37,6 +45,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -96,7 +105,23 @@ def strip_materials_from_kfile(text: str) -> str:
 
 
 def write_material_free_mesh(src_kfile: Path, dst_kfile: Path) -> Path:
-    """Write a ``*MAT``-stripped copy of *src_kfile* to *dst_kfile*."""
+    """
+    Write a ``*MAT``-stripped copy of *src_kfile* to *dst_kfile*.
+
+    Parameters
+    ----------
+    src_kfile : pathlib.Path
+        The sets-bearing mesh k-file, which carries a placeholder ``*MAT``.
+    dst_kfile : pathlib.Path
+        Destination for the stripped copy; parent directories are created.
+
+    Returns
+    -------
+    pathlib.Path
+        ``dst_kfile``. The deck ``*INCLUDE``s this copy and owns the
+        calibrated material card itself — leaving the placeholder in place
+        would duplicate the ``mid`` and error in LS-DYNA.
+    """
     src_kfile = Path(src_kfile)
     dst_kfile = Path(dst_kfile)
     dst_kfile.parent.mkdir(parents=True, exist_ok=True)
@@ -115,6 +140,17 @@ def specimen_geometry(specimen_dir: Path) -> tuple[float | None, float | None]:
     (``dyn:hasOriginalHeight`` + ``dyn:hasOriginalCrossSection``). When the
     cross-section is absent it is derived from ``dyn:hasOriginalDiameter``
     (πd²/4). Either element may be ``None`` when the specimen TTL lacks it.
+
+    Parameters
+    ----------
+    specimen_dir : pathlib.Path
+        Specimen folder; the first ``*_specimen.ttl`` in it is read.
+
+    Returns
+    -------
+    tuple of (float or None, float or None)
+        ``(height_mm, cross_section_mm2)``. Both are ``None`` when no
+        specimen TTL is present or it fails to parse.
     """
     ttl = next(Path(specimen_dir).glob("*_specimen.ttl"), None)
     if ttl is None:
@@ -273,6 +309,17 @@ def solve_lsdyna(
     reference notebook (``memory_unit=2`` = GB, ``stream=True``). Runs in
     the deck's directory so solver outputs (``binout`` / ``d3plot``) land
     beside it.
+
+    Parameters
+    ----------
+    deck_path : pathlib.Path
+        The assembled ``.k`` deck to solve.
+    exe : str, keyword-only
+        Path to the LS-DYNA executable.
+    ncpu : int, keyword-only
+        Processor count passed to the solver.
+    memory_gb : int, keyword-only
+        Memory allocation in GB (``memory_unit=2``).
     """
     from ansys.dyna.core.run import run_dyna
 
@@ -301,10 +348,27 @@ def postprocess_run(
     specimen geometry (:func:`...postprocess.compute_stress_strain`, pure),
     and writes the CSV.
 
+    Parameters
+    ----------
+    binout_path : pathlib.Path
+        The solver's ``binout`` file.
+    specimen_dir : pathlib.Path, keyword-only
+        Specimen folder whose TTL supplies height + cross-section for the
+        stress-strain reduction.
+    out_csv : pathlib.Path, keyword-only
+        Destination CSV path; parent directories are created.
+
+    Returns
+    -------
+    pathlib.Path
+        The written CSV path (``out_csv``, resolved).
+
     Raises
     ------
     ValueError
-        When the specimen geometry can't be read.
+        When the specimen geometry can't be read — a missing height or
+        cross-section makes the reduction meaningless rather than merely
+        imprecise, so it fails loudly instead of emitting a wrong curve.
     """
     from .postprocess import compute_stress_strain, read_binout_series
 
@@ -518,7 +582,7 @@ def run_batch(
     solve: bool = True,
     operator_uri: str | None = None,
     app_version: str | None = None,
-    progress=None,
+    progress: Callable[[int, int, SimRunOutcome], None] | None = None,
 ) -> list[SimRunOutcome]:
     """
     Run :func:`run_specimen_simulation` over the (specimen, mesh) run plan.

@@ -10,6 +10,12 @@ central :class:`~dynamat.ontology.manager.OntologyManager` index. This
 module holds the two idioms they share so they stay a single source of
 truth: a logging-safe turtle parse and a QuantityValue-BNode numeric read.
 
+Ontology Terms
+--------------
+- ``qudt:QuantityValue`` — the measurement BNode pattern :func:`qv_numeric`
+  reads; see the project measurement pattern in ``CLAUDE.md``
+- ``qudt:numericValue`` — the scalar pulled off that BNode
+
 Note
 ----
 A graph-level ``qudt:numericValue`` reader of this exact shape recurs in

@@ -573,6 +573,19 @@ def list_batch_mesh_candidates(
     Populates the FEA Batch Runner's mesh-variant panel — the shared meshes
     that apply to all of the batch's specimens. Empty when the batch folder
     is absent or has no mesh bundles.
+
+    Parameters
+    ----------
+    om : OntologyManager
+        Loaded ontology, used to resolve the batch folder.
+    batch_uri : str
+        URI of the ``dyn:SpecimenBatchID`` whose mesh variants are listed;
+        accepted either prefixed or absolute.
+
+    Returns
+    -------
+    list of MeshCandidate
+        Sorted candidates with ``source="batch"``; empty when none exist.
     """
     from dynamat.config import config
     from ....ontology.core.namespace_manager import NamespaceManager
@@ -600,6 +613,19 @@ def list_specimen_mesh_candidates(
     are listed first, then the specimen's own ``*_ModelGen_*`` overrides — the
     order the runner solves them in (assigning SimRun slots first-come). Used
     by the runner to expand a specimen into its (specimen, mesh) run set.
+
+    Parameters
+    ----------
+    om : OntologyManager
+        Loaded ontology, used to resolve the specimen and its batch.
+    specimen_id : str
+        Specimen identifier, e.g. ``"DYNML-SS316A356-0001"``.
+
+    Returns
+    -------
+    list of MeshCandidate
+        Batch variants (``source="batch"``) followed by specimen overrides
+        (``source="specimen"``), in the order the runner solves them.
     """
     from dynamat.config import config
 

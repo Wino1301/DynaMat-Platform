@@ -30,12 +30,18 @@ Related Modules
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
+from typing import TYPE_CHECKING
 
 from .deck_config import SimDeckConfig
 from .ic import IncidentVelocity
 from .material_cards import MaterialCardSpec, build_material_card
+
+if TYPE_CHECKING:
+    # ``ansys.dyna.core`` is an optional dependency imported lazily inside
+    # the functions below; this branch never executes at runtime.
+    from ansys.dyna.core import Deck
 
 
 def build_deck(
@@ -45,7 +51,7 @@ def build_deck(
     incident_velocity: IncidentVelocity,
     config: SimDeckConfig | None = None,
     title: str = "DynaMat SHPB Simulation",
-):
+) -> "Deck":
     """
     Build an ``ansys.dyna.core.Deck`` for one SHPB specimen run.
 
@@ -175,8 +181,22 @@ def build_deck(
     return deck
 
 
-def export_deck(deck, path: str | Path) -> Path:
-    """Write *deck* to *path* (creating parents); return the path."""
+def export_deck(deck: "Deck", path: str | Path) -> Path:
+    """
+    Write *deck* to *path* (creating parents); return the path.
+
+    Parameters
+    ----------
+    deck : ansys.dyna.core.Deck
+        An assembled deck, as returned by :func:`build_deck`.
+    path : str or pathlib.Path
+        Destination ``.k`` file; parent directories are created.
+
+    Returns
+    -------
+    pathlib.Path
+        The written path, as a :class:`~pathlib.Path`.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     deck.export_file(str(path))

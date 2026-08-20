@@ -35,8 +35,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
+
+if TYPE_CHECKING:
+    # pandas is imported lazily inside ``to_dataframe``.
+    import pandas as pd
 
 #: kN/mm^2 (GPa) -> MPa, matching the experimental processed stress unit.
 _GPA_TO_MPA: float = 1000.0
@@ -69,8 +74,15 @@ class SimStressStrain:
     true_strain: np.ndarray
     true_stress: np.ndarray
 
-    def to_dataframe(self):
-        """Return the response as a pandas DataFrame (for CSV export)."""
+    def to_dataframe(self) -> "pd.DataFrame":
+        """
+        Return the response as a pandas DataFrame (for CSV export).
+
+        Returns
+        -------
+        pandas.DataFrame
+            One column per series on this record, in emission order.
+        """
         import pandas as pd
         return pd.DataFrame({
             "time": self.time,

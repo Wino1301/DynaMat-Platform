@@ -1,12 +1,32 @@
 """
 SHPB LS-DYNA simulation deck assembly + initial conditions.
 
+Role
+----
 Builds a full LS-DYNA SHPB simulation deck programmatically (no template
 include) from a material-free mesh, calibrated material card(s), and the
 incident-velocity initial condition read from a specimen's processed
 parquet. ``ansys.dyna.core`` is required only for the deck *assembly*
 (:func:`build_deck` / :func:`export_deck`) and is imported lazily there,
 so the config / IC / material-spec surfaces import without it.
+
+Consumes calibrated parameter cards written by the calibration layer and
+is driven by :mod:`.runner`, which owns run-folder allocation, the solve
+gate, and the SimRun bundle TTL.
+
+Ontology Terms
+--------------
+- ``dyn:SHPBSimulationActivity`` — the run record :mod:`.runner` writes per
+  solve (via :mod:`dynamat.gui.parsers.simulation_writer`)
+- ``dyn:JCParameterCard`` / ``dyn:ZAParameterCard`` — the calibration cards
+  a :class:`MaterialCardSpec` is resolved from
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.sim.runner` — drives this package end to end
+- :mod:`dynamat.gui.parsers.simulation_writer` — writes the SimRun bundle TTL
+- :mod:`dynamat.models.constitutive` — the model keys shared with the
+  material-card builder registry
 
 Public API
 ----------

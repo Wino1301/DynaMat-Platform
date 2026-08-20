@@ -23,6 +23,18 @@ These factors were validated against the reference template (SS316
 A=0.324 GPa = 324 MPa, ro=7.944e-6 kg/mm^3 = 7944 kg/m^3,
 E=193.974 GPa).
 
+Ontology Terms
+--------------
+- ``dyn:JCParameterCard`` — the Johnson-Cook calibration card a
+  :class:`MaterialCardSpec` is resolved from (see :mod:`.resolver`)
+- ``dyn:ZAParameterCard`` — the Zerilli-Armstrong counterpart; its
+  ``dyn:hasCrystalStructure`` picks :data:`MODEL_ZA_FCC` vs
+  :data:`MODEL_ZA_BCC`
+- ``dyn:hasDensity`` / ``dyn:hasElasticModulus`` / ``dyn:hasPoissonRatio``
+  — the material properties carried on the spec, read from
+  ``qudt:QuantityValue`` BNodes by :mod:`.resolver` and converted to deck
+  units here
+
 Related Modules
 ---------------
 - :mod:`dynamat.mechanical.shpb.sim.deck_builder` — consumes the cards
@@ -36,7 +48,12 @@ Related Modules
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+
+if TYPE_CHECKING:
+    # ``ansys.dyna.core`` is an optional dependency and every builder defers
+    # its import into ``build``; this branch never executes at runtime.
+    from ansys.dyna.core import keywords as kwd
 
 #: MPa -> GPa (deck stress/modulus unit).
 _MPA_TO_GPA: float = 1.0e-3
@@ -108,6 +125,22 @@ def to_deck_units(spec: MaterialCardSpec) -> dict[str, float]:
     (``spec.params["A"/"B"/"n"/"C"]``) and returns the
     ``*MAT_SIMPLIFIED_JOHNSON_COOK`` field set (``ro`` kg/mm^3, ``e`` /
     ``a`` / ``b`` GPa, ``pr`` / ``n`` / ``c`` dimensionless, ``epso`` 1/s).
+
+    Parameters
+    ----------
+    spec : MaterialCardSpec
+        Calibrated spec carrying JC params ``{"A", "B", "n", "C"}``.
+
+    Returns
+    -------
+    dict of str to float
+        Deck-unit field values keyed by ``*MAT_SIMPLIFIED_JOHNSON_COOK``
+        field name: ``ro``, ``e``, ``pr``, ``a``, ``b``, ``n``, ``c``, ``epso``.
+
+    Raises
+    ------
+    KeyError
+        If ``spec.params`` is missing any of ``A``, ``B``, ``n``, ``C``.
     """
     p = spec.params
     return {
@@ -128,7 +161,22 @@ class MaterialCardBuilder(Protocol):
 
     model: str
 
-    def build(self, spec: MaterialCardSpec):  # -> ansys.dyna.core keyword
+    def build(self, spec: MaterialCardSpec) -> Any:
+        """
+        Build the ``*MAT_*`` keyword for *spec*.
+
+        Parameters
+        ----------
+        spec : MaterialCardSpec
+            Calibrated parameters in calibration units (MPa, kg/m^3).
+
+        Returns
+        -------
+        Any
+            An ``ansys.dyna.core.keywords`` material keyword in deck units.
+            Typed loosely because ``ansys`` is an optional dependency and
+            each implementation returns a different keyword class.
+        """
         ...
 
 
@@ -143,7 +191,24 @@ class SimplifiedJohnsonCookBuilder:
 
     model = MODEL_SIMPLIFIED_JC
 
-    def build(self, spec: MaterialCardSpec):
+    def build(self, spec: MaterialCardSpec) -> "kwd.MatSimplifiedJohnsonCook":
+        """
+        Map *spec* onto a titled ``*MAT_SIMPLIFIED_JOHNSON_COOK`` keyword.
+
+        Parameters
+        ----------
+        spec : MaterialCardSpec
+            Must carry JC params ``{"A", "B", "n", "C"}``.
+
+        Returns
+        -------
+        kwd.MatSimplifiedJohnsonCook
+            The keyword in deck units (GPa stresses, kg/mm^3 density).
+
+        See Also
+        --------
+        to_deck_units : The unit arithmetic this delegates to.
+        """
         from ansys.dyna.core import keywords as kwd
 
         fields = to_deck_units(spec)
@@ -188,12 +253,40 @@ class ZerilliArmstrongBuilder:
     ``e0`` carries ``reference_strain_rate`` with no time-unit conversion,
     matching the existing ``*MAT_SIMPLIFIED_JOHNSON_COOK`` ``epso`` field
     (the mm-ms-kg deck-time-unit caveat is shared by both and deferred).
+
+    Parameters
+    ----------
+    model : str
+        Registry key this instance answers to — :data:`MODEL_ZA_FCC` or
+        :data:`MODEL_ZA_BCC`. Both keys map to this one class; the actual
+        FCC/BCC branch is read from ``spec.params`` at build time, so the
+        key selects the registry entry rather than the equation.
+
+    Attributes
+    ----------
+    model : str
+        The registry key passed in.
     """
 
-    def __init__(self, model: str):
+    def __init__(self, model: str) -> None:
         self.model = model
 
-    def build(self, spec: MaterialCardSpec):
+    def build(self, spec: MaterialCardSpec) -> "kwd.MatModifiedZerilliArmstrong":
+        """
+        Map *spec* onto a titled ``*MAT_MODIFIED_ZERILLI_ARMSTRONG`` keyword.
+
+        Parameters
+        ----------
+        spec : MaterialCardSpec
+            Must carry ``{"C1".."C5"}`` plus either ``"n"`` + ``"C6"`` (BCC)
+            or ``"m"`` (FCC). The presence of ``"n"`` selects the branch.
+
+        Returns
+        -------
+        kwd.MatModifiedZerilliArmstrong
+            The keyword in deck units, with ``n = 0`` encoding the FCC branch
+            per MAT_065 semantics.
+        """
         from ansys.dyna.core import keywords as kwd
 
         p = spec.params
@@ -243,18 +336,44 @@ _REGISTRY: dict[str, MaterialCardBuilder] = {
 
 
 def register_material_builder(builder: MaterialCardBuilder) -> None:
-    """Register (or replace) a builder for ``builder.model``."""
+    """
+    Register (or replace) a builder for ``builder.model``.
+
+    Parameters
+    ----------
+    builder : MaterialCardBuilder
+        Any object satisfying the protocol; its ``model`` attribute is the
+        registry key. Registering an existing key replaces the builder.
+    """
     _REGISTRY[builder.model] = builder
 
 
 def available_models() -> tuple[str, ...]:
-    """Model keys with a registered builder."""
+    """
+    Model keys with a registered builder.
+
+    Returns
+    -------
+    tuple of str
+        Sorted registry keys, suitable for an error message or a GUI combo.
+    """
     return tuple(sorted(_REGISTRY))
 
 
-def build_material_card(spec: MaterialCardSpec):
+def build_material_card(spec: MaterialCardSpec) -> Any:
     """
     Build the ``*MAT_*`` keyword for *spec* via its registered builder.
+
+    Parameters
+    ----------
+    spec : MaterialCardSpec
+        Calibrated spec; ``spec.model`` selects the builder.
+
+    Returns
+    -------
+    Any
+        The ``ansys.dyna.core.keywords`` material keyword produced by the
+        selected builder — the concrete class varies by model.
 
     Raises
     ------
