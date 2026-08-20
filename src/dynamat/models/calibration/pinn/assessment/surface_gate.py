@@ -139,6 +139,11 @@ Related Modules
   — the consumer: ``check_mergeable`` blocks members whose card
   records ``gate_passed == 0``.
 
+``docs/SURFACE_PHYSICALITY_GATE.md`` is the experimental record behind
+every threshold here: which run forced each criterion, the ideas that
+were tried and refuted, the known blind spots, and the re-scoring rule
+for a profile change.
+
 Public API
 ----------
 - :func:`evaluate_surface_gate`
