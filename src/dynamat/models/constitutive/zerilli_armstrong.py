@@ -234,9 +234,32 @@ def za_stress_bcc_np(
 
     ``sigma = C1 + C2*exp[(-C3 + C4*ln(edot*))*T] + ( C5*eps**n + C6 ) * mu``.
 
+    Parameters
+    ----------
+    theta : Mapping[str, float]
+        Values keyed by :data:`ZA_BCC_PARAM_NAMES` (C1, C2, C3, C4, C5, C6,
+        n).  Note this differs from the FCC set: BCC carries the extra
+        athermal term ``C6`` and the hardening exponent ``n`` where FCC
+        carries ``m``.
+    eps, edot, Tstar : numpy.ndarray
+        Plastic strain, strain rate /s, homologous temperature.
+    ctx : ModelContext, default DEFAULT_CONTEXT
+        Uses ``edot_ref``, ``T_room``, ``T_melt`` (required), ``mu_coeffs``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Flow stress in MPa.
+
+    Raises
+    ------
+    ValueError
+        If ``ctx.T_melt`` is unset — the homologous-temperature
+        reconstruction has no scale without it.
+
     See Also
     --------
-    za_stress_fcc_np : the FCC branch; same ``ctx`` context.
+    za_stress_fcc_np : the FCC branch; same ``ctx`` context, different theta.
     """
     C1, C2, C3, C4, C5, C6, n = (theta[k] for k in ZA_BCC_PARAM_NAMES)
     B1, B2, B3 = ctx.mu_coeffs
