@@ -43,6 +43,9 @@ STYLE_PATH = Path(__file__).with_name("dynamat_figures.mplstyle")
 # Print widths.  A standard one-column A4 document: 210 mm page minus 25 mm
 # margins each side leaves a 160 mm text block; "half" is a half-width float.
 A4_TEXT_WIDTH_MM = 160.0
+# The one sanctioned departure from the landscape canvas: 3D axes need a
+# square frame or the projection collapses under the theme typography.
+FIGSIZE_SQUARE = (10.0, 10.0)
 SIZES_MM = {"full": A4_TEXT_WIDTH_MM, "half": A4_TEXT_WIDTH_MM / 2}
 PNG_PPI = 600  # raster print resolution at the target width (line-art grade)
 _MM_PER_IN = 25.4
