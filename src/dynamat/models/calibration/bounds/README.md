@@ -1,0 +1,93 @@
+# bounds — versioned parameter-bounds cards from unbounded fits
+
+Derives the `dyn:JCParameterBounds` / `dyn:ZAParameterBounds` corridor cards the calibration methods consume.
+
+## Role in the Platform
+
+Third member of the calibration umbrella, beside `pinn` and `fit` — but inverted: the other two *consume* a bounds card, this one *produces* it. A derivation runs a free (box-less) Levenberg-Marquardt reference fit over a DQV-gated dataset, proposes a corridor per parameter as `center ± k·sigma`, lets the operator edit those corridors, and writes a versioned card plus its `dyn:BoundsDerivationActivity` under `calibration/<material-slug>/bounds/`.
+
+The fit's own parameters are never a calibration deliverable — they are corridor-authoring evidence and are never exported to FEA. Cards written here are discovered by `dynamat.ontology.query.bounds_card_index`, which also resolves which card is currently active for a material.
+
+## Ontology Terms Used
+
+Classes:
+- `dyn:JCParameterBounds` / `dyn:ZAParameterBounds` — the versioned corridor cards produced
+- `dyn:BoundsDerivationActivity` — the activity recorded per derivation
+- `dyn:UnboundedFit` — the method individual stamped on that activity
+
+Properties:
+- `qudt:lowerBound` / `qudt:upperBound` — corridor endpoints, one BNode per `model.bounds_props` entry
+- `dyn:hasProposalSigmaMultiplier` — the `k` in `center ± k·sigma`
+- `dyn:hasSurfaceTstarRef` — informational reference `T*` on the card
+- `dyn:hasCorridorProvenanceFlag` — marks corridors carried over from another card
+- `dyn:hasTargetMaterial` — card → material
+- `dyn:supersededBy` — predecessor chaining
+- `prov:wasGeneratedBy` / `prov:used` — card → activity, activity → each included test
+
+Patterns:
+- `qudt:QuantityValue` — the point-valued reference strain rate (see `rdf_core`)
+
+## Public API
+
+Classes:
+- `UnboundedFitResult` — `params`, `sigma`, `rms_residual`, `n_tests`, `n_effective`, `fixed_params`, `model_key` for one free fit
+
+Functions:
+- `run_unbounded_fit(dataset, model=JOHNSON_COOK, fixed_params=None, x0=None) -> UnboundedFitResult` — free Levenberg-Marquardt reference fit
+- `propose_corridors(result, k=2.0, carry_over=None, sigma_override=None) -> dict` — turn fitted theta ± `k`·sigma into `(lower, upper)` per parameter
+- `cluster_bootstrap_sigma(dataset, ...) -> dict` — whole-test bootstrap sigma; supersedes the Jacobian estimate, which treats ~250k correlated points as independent and proposes corridors a fraction of an MPa wide
+
+`writer` is imported directly rather than re-exported through `__init__`:
+- `allocate_bounds_slot(bounds_root, family, material_slug) -> tuple[str, int]` — next free `<PREFIX>BOUNDS_<MAT>_<NNN>` slot
+- `write_bounds_derivation(...) -> Path` — write one derivation folder (card TTL + activity TTL + JSON record)
+- `mark_superseded(card_folder, successor_uri) -> None` — amend a folder card in place with `dyn:supersededBy`
+
+## Usage
+
+```python
+from pathlib import Path
+
+from dynamat.models.calibration.bounds import run_unbounded_fit, propose_corridors
+from dynamat.models.calibration.bounds.writer import write_bounds_derivation
+from dynamat.models.constitutive import JOHNSON_COOK
+
+# 1. Free reference fit over a gated dataset
+result = run_unbounded_fit(dataset, model=JOHNSON_COOK)
+
+# 2. Propose corridors as center +/- k*sigma (the operator may edit these)
+corridors = propose_corridors(result, k=2.0)
+
+# 3. Write the versioned dyn:JCParameterBounds card + its activity
+folder = write_bounds_derivation(
+    calibration_root=Path("calibration"),
+    material_slug="SS316",
+    material_uri="https://dynamat.utep.edu/ontology#SS316",
+    model=JOHNSON_COOK,
+    result=result,
+    corridors=corridors,
+    sigma_multiplier=2.0,
+)
+```
+
+## Dependencies
+
+- **Upstream** (what this module imports from):
+  - `dynamat.models.constitutive` — `ConstitutiveModel` descriptors supplying `param_names` / `bounds_props`
+  - `scipy.optimize.least_squares` — the Levenberg-Marquardt driver
+  - `rdflib` — card + activity serialisation
+- **Downstream** (what imports this module):
+  - `dynamat.gui.widgets.analysis.bounds_derivation` — the derivation wizard (`state`, `workers`, `pages.unbounded_fit_page`, `pages.export_page`)
+  - `dynamat.ontology.query.bounds_card_index` — reads the folders written here
+
+## Notes / Gotchas
+
+- **Slots are never reused.** `allocate_bounds_slot` takes `max(NNN) + 1`, matching the run-finalize allocator — an occupied slot stays occupied even if its folder is later removed.
+- **`write_bounds_derivation` fails loudly on a partial or inverted corridor set.** A card missing a parameter, or with `lower > upper`, would be rejected by the discovery layer's consumers anyway; failing at write time keeps the folder tree free of dead cards.
+- **Predecessor chaining is half the caller's job.** Passing `predecessor_uri` records the link on the *new* card; amending the *old* one is separate — `mark_superseded` for a folder card, manual for a legacy graph card in `user_data/individuals/`.
+- The card TTL shape is pinned by `tests/ontology/query/test_bounds_card_index.py` — that test is the discovery contract, so changing the emitted shape means changing it there first.
+
+## See Also
+
+- `src/dynamat/models/calibration/README.md`
+- `src/dynamat/models/constitutive/README.md`
+- `src/dynamat/ontology/query/bounds_card_index.py`

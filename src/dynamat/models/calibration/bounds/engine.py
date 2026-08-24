@@ -42,7 +42,8 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Mapping
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.optimize import least_squares
@@ -185,7 +186,8 @@ def run_unbounded_fit(
         start.update({k: float(v) for k, v in x0.items() if k in start})
     x0_vec = np.array([start[n] for n in free_names])
 
-    def residual(free_vec):
+    def residual(free_vec: np.ndarray) -> np.ndarray:
+        """Weighted stress residual for the free-parameter vector."""
         theta = dict(zip(free_names, free_vec))
         theta.update(fixed)
         return (model.stress_np(theta, eps, edot, tstar, ctx) - stress) * weight
@@ -235,7 +237,7 @@ def cluster_bootstrap_sigma(
     fixed_params: Mapping[str, float] | None = None,
     n_replicates: int = 200,
     seed: int = 0,
-    progress_cb=None,
+    progress_cb: Callable[[int, int], None] | None = None,
 ) -> dict:
     """Per-parameter corridor sigma via cluster (whole-test) bootstrap.
 

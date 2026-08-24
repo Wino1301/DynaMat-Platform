@@ -12,6 +12,22 @@ its :class:`dyn:BoundsDerivationActivity` under
 ``calibration/<material>/bounds/`` — discovered from there by
 :mod:`dynamat.ontology.query.bounds_card_index`.
 
+Ontology Terms
+--------------
+- ``dyn:JCParameterBounds`` / ``dyn:ZAParameterBounds`` — the versioned
+  corridor cards this package derives
+- ``dyn:BoundsDerivationActivity`` — the activity recorded per derivation
+- ``qudt:lowerBound`` / ``qudt:upperBound`` — the corridor endpoints
+  written onto each parameter path
+
+Related Modules
+---------------
+- :mod:`dynamat.ontology.query.bounds_card_index` — discovers the cards
+  written here and resolves the active one
+- :mod:`dynamat.models.calibration.pinn`,
+  :mod:`dynamat.models.calibration.fit` — the two methods that consume
+  the corridors
+
 Public API
 ----------
 - :class:`UnboundedFitResult`, :func:`run_unbounded_fit`,

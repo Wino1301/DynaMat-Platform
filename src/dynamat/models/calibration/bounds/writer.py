@@ -26,6 +26,20 @@ Predecessor chaining: when ``predecessor_uri`` is given, the OLD card's
 graph card lives in ``user_data/individuals/``; a folder card's TTL can
 be amended in place by :func:`mark_superseded`).
 
+Ontology Terms
+--------------
+- ``dyn:BoundsDerivationActivity`` — the activity written per derivation
+- ``dyn:UnboundedFit`` — the method individual recorded on that activity
+- ``qudt:lowerBound`` / ``qudt:upperBound`` — the corridor BNodes emitted
+  per entry in ``model.bounds_props``
+- ``dyn:hasProposalSigmaMultiplier`` — the ``k`` in ``center +/- k*sigma``
+- ``dyn:hasSurfaceTstarRef`` — informational reference ``T*`` on the card
+- ``dyn:hasCorridorProvenanceFlag`` — per-corridor provenance markers
+- ``dyn:supersededBy`` — predecessor chaining, amended by
+  :func:`mark_superseded`
+- ``prov:wasGeneratedBy`` / ``prov:used`` — card → activity, activity →
+  each included test
+
 Related Modules
 ---------------
 - :mod:`.engine` — produces the fit result + corridors written here.
@@ -88,6 +102,16 @@ def allocate_bounds_slot(
     run-finalize allocator's behaviour (an ensemble finalize allocates
     around occupied slots rather than renumbering).
 
+    Parameters
+    ----------
+    bounds_root : pathlib.Path
+        The material's ``bounds/`` directory. A missing directory yields
+        slot 1.
+    family : str
+        Model family key selecting the folder prefix (e.g. ``"jc"``).
+    material_slug : str
+        Material slug embedded in the folder name.
+
     Returns
     -------
     tuple[str, int]
@@ -147,6 +171,52 @@ def write_bounds_derivation(
     ``carried_over`` maps parameter name → source card URI string for
     corridors not derived from this dataset (emitted as
     ``dyn:hasCorridorProvenanceFlag "param=carried_over"``).
+
+    Parameters
+    ----------
+    calibration_root : pathlib.Path
+        The ``calibration/`` root; the folder lands under
+        ``<root>/<material_slug>/bounds/``.
+    material_slug : str
+        Material slug used in the folder and card names.
+    material_uri : str
+        ``dyn:Material`` URI recorded as ``dyn:hasTargetMaterial``.
+    model : ConstitutiveModel
+        Registry descriptor supplying ``param_names`` and ``bounds_props``.
+    result : UnboundedFitResult
+        The free-fit result from :func:`~.engine.run_unbounded_fit`.
+    corridors : Mapping[str, tuple]
+        Operator-authored ``(lower, upper)`` per parameter, post-editing.
+        The untouched proposal is recorded separately in the JSON.
+    bootstrap_sigma : Mapping[str, float] or None, optional
+        Per-parameter bootstrap sigma, recorded alongside the Jacobian one.
+    n_bootstrap, bootstrap_seed : int or None, optional
+        Replicate count and seed, recorded for reproducibility.
+    sigma_multiplier : float, optional
+        The ``k`` in ``center +/- k*sigma``. Defaults to 2.0.
+    carried_over : Mapping[str, str] or None, optional
+        Parameter name → source card URI for corridors not derived here.
+    edot_ref : float or None, optional
+        Reference strain rate written as a point QuantityValue.
+    surface_tstar_ref : float or None, optional
+        Informational reference ``T*`` written on the card.
+    derivation_ranges : Mapping[str, tuple] or None, optional
+        Dataset envelope keyed ``"strain"`` / ``"strain_rate"`` / ``"tstar"``.
+    window_settings : Mapping[str, object] or None, optional
+        Loader window settings recorded on the activity's config BNode.
+    test_manifest : list or None, optional
+        Manifest rows from ``CalibrationDataset.manifest_records``; each
+        becomes a ``prov:used`` link.
+    created_by_uri : str or None, optional
+        Operator URI recorded as the activity's creator.
+    predecessor_uri : str or None, optional
+        Prior card this one supersedes. Amending the *old* card is the
+        caller's responsibility — see :func:`mark_superseded`.
+
+    Returns
+    -------
+    pathlib.Path
+        The created derivation folder.
 
     Raises
     ------
@@ -309,6 +379,14 @@ def mark_superseded(card_folder: Path, successor_uri: str) -> None:
     the card's *offer* status, not its meaning.  Legacy graph cards
     (``user_data/individuals/``) are the caller's problem; this only
     handles folder cards.
+
+    Parameters
+    ----------
+    card_folder : pathlib.Path
+        Derivation folder holding exactly one ``*_bounds_card.ttl``.
+    successor_uri : str
+        URI of the card that supersedes this one. Any existing
+        ``dyn:supersededBy`` triple is replaced, not appended.
 
     Raises
     ------
