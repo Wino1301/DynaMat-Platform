@@ -87,6 +87,8 @@ docs/_missing_integrations/
 *.txt
 # ...but the pip dependency list must ship
 !requirements.txt
+# ...and the publication figure tables exported by the JC-PINN notebooks
+!notebooks/JC-PINN/figures/**/*.csv
 *.stl
 *.h5
 *.hdf5
