@@ -8,6 +8,16 @@ solver — :func:`dynamat.models.calibration.pinn.forward.solver.shpb_predict` �
 against a saved calibration run.  Mirrors notebook
 ``JC_PINN_Evaluation.ipynb`` Section 8.2.
 
+Related Modules
+---------------
+- :mod:`dynamat.models.calibration.pinn.forward.solver` — the Level-2
+  forward solver this activity drives
+- :mod:`..strength_model_calibration` — supplies the run browse panel
+  and ``CalibrationState.from_run_folder`` used by the run picker
+- :mod:`.shpb_forward_worker` — runs the solve off the UI thread
+
+Submodules
+----------
 - :mod:`.shpb_forward_widget` — :class:`ShpbForwardSolverWidget`, the
   activity widget: run picker (reusing the calibration wizard's browse
   panel + ``CalibrationState.from_run_folder``), editable bar / striker /

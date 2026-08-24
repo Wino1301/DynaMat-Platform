@@ -11,6 +11,11 @@ parquet checkmarks plus the blocking-issue verdict the table renders and
 the run gate consults. Keeping this Qt-free makes the readiness logic
 unit-testable without a ``QApplication``.
 
+Ontology Terms
+--------------
+- ``dyn:hasSpecimenBatchID`` — resolves a manufacturing batch to the
+  specimens in scope
+
 Related Modules
 ---------------
 - :mod:`dynamat.mechanical.shpb.sim.resolver` — the per-specimen verdict
@@ -162,6 +167,20 @@ def build_readiness_rows(
     One :func:`resolve_specimen_sim_inputs` call per id; a resolver that
     raises is captured as a non-ready row carrying the error so one bad
     specimen never blanks the whole table.
+
+    Parameters
+    ----------
+    om : OntologyManager
+        Loaded ontology, passed through to the resolver.
+    specimen_ids : list of str
+        Specimen local names, in the order the table should show them.
+
+    Returns
+    -------
+    list of ReadinessRow
+        One row per input id, order preserved. A row whose resolver
+        raised carries ``is_ready=False`` and the exception text in
+        ``verdict`` rather than being dropped.
     """
     rows: list[ReadinessRow] = []
     for sid in specimen_ids:

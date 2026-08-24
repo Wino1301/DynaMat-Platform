@@ -22,6 +22,13 @@ link appended onto the specimen TTL (by the writer), so the specimen form's
 read-only "Simulations" group lists it; "Delete Sim Run…" removes a run
 folder and strips that link (round-trip pair).
 
+Ontology Terms
+--------------
+- ``dyn:hasSimulation`` — the specimen → activity back-link appended on
+  write and stripped by "Delete Sim Run…" (round-trip pair)
+- ``dyn:TrueStress`` / ``dyn:TrueStrain`` — the series plotted against
+  the measured curve
+
 Related Modules
 ---------------
 - :mod:`dynamat.gui.widgets.analysis.shpb_sim.readiness_rows` — data layer

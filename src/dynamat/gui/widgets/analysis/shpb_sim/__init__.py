@@ -1,10 +1,29 @@
 """
 FEA Batch Runner — GUI for assembling + solving SHPB LS-DYNA simulations.
 
+Role
+----
 Picks specimens (all, or a manufacturing batch's members), verdicts each
 one's sim-readiness (mesh boundary sets / active calibration card /
 incident-velocity parquet), and assembles + solves the selected ones
 through :mod:`dynamat.mechanical.shpb.sim` off the UI thread.
+
+Ontology Terms
+--------------
+- ``dyn:hasSpecimenBatchID`` — resolves a batch to its member specimens
+- ``dyn:hasSimulation`` — the specimen → activity back-link a solved run
+  appends
+- ``dyn:TrueStress`` / ``dyn:TrueStrain`` — the series plotted against
+  the measured curve
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.sim` — the resolver / deck builder /
+  runner this drives
+- :mod:`dynamat.gui.parsers.simulation_writer` — writes the SimRun
+  bundle each solve produces
+- :mod:`dynamat.ontology.query.bounds_card_index` — the active
+  calibration card the readiness check requires
 
 Public API
 ----------

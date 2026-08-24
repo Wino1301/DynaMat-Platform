@@ -39,6 +39,17 @@ Fit) times two constitutive models (Johnson-Cook, Zerilli-Armstrong)
 puts four physically distinct curves under one mesh, which the old
 mesh-only label collapsed into four identical legend entries.
 
+Ontology Terms
+--------------
+- ``prov:used`` — the two identities that travel with a SimRun bundle
+  (mesh model and calibration card), read to build the adaptive label
+- ``rdfs:label`` — the mesh model's user-set name, preferred over the
+  URI local-name
+
+Calibration-card individuals are referenced by URI only, never by class;
+their local names (``dyn:JCPINN_SS316_003_CalibCard``) are parsed for the
+run name rather than looked up.
+
 Related Modules
 ---------------
 - :mod:`dynamat.mechanical.shpb.sim.postprocess` — wrote the sim CSV
