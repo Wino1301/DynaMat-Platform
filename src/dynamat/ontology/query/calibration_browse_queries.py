@@ -173,6 +173,20 @@ def resolve_card_model(card_graph: Graph, card_uri: URIRef) -> ConstitutiveModel
     only needs the resolved model's ``family`` to re-load the dataset under
     the right model; this is the single predicate-detection rule for both
     the cohort listing and single-run reconstruction.
+
+    Parameters
+    ----------
+    card_graph : rdflib.Graph
+        Parsed parameter-card TTL.
+    card_uri : rdflib.URIRef
+        The card individual within that graph.
+
+    Returns
+    -------
+    ConstitutiveModel
+        The registry descriptor matching the card's predicates —
+        ``zerilli_armstrong_bcc`` / ``zerilli_armstrong_fcc`` for a ZA
+        card, otherwise Johnson-Cook as the fallback.
     """
     is_za = _first_object(card_graph, card_uri, DYN.hasZAYieldStrength) is not None
     if not is_za:

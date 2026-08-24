@@ -63,7 +63,9 @@ from rdflib.namespace import XSD
 # non-equal during SPARQL term-equality matching.  Bare ``"value"``
 # interpolation in legacy f-string SPARQL parses to plain literals, so
 # the helpers default to plain to preserve existing match semantics.
-_PLAIN = None
+#: Sentinel for a *plain* literal — no datatype, matching the legacy
+#: bare-string f-string semantics these helpers replaced.
+_PLAIN: URIRef | None = None
 
 __all__ = [
     "bind_uri",
@@ -117,7 +119,9 @@ def bind_uri(bindings: dict, value: Any) -> str:
     return f"?{var}"
 
 
-def bind_literal(bindings: dict, value: Any, *, datatype=_PLAIN) -> str:
+def bind_literal(
+    bindings: dict, value: Any, *, datatype: URIRef | None = _PLAIN,
+) -> str:
     """
     Register *value* as a ``Literal`` binding and return its SPARQL reference.
 
@@ -181,7 +185,7 @@ def filter_literal(
     pred_uri: str,
     value: Any,
     *,
-    datatype=_PLAIN,
+    datatype: URIRef | None = _PLAIN,
 ) -> None:
     """Append a literal-valued triple with the binding registered.
 
@@ -199,7 +203,7 @@ def filter_literal_path(
     path: str,
     value: Any,
     *,
-    datatype=_PLAIN,
+    datatype: URIRef | None = _PLAIN,
 ) -> None:
     """
     Append a property-path triple ``{subj} {path} ?_bN`` with the binding registered.
@@ -328,5 +332,15 @@ def finalize(bindings: dict) -> dict:
 
     Use immediately before handing the dict to
     :meth:`SPARQLExecutor.execute_query` as the ``bindings`` keyword.
+
+    Parameters
+    ----------
+    bindings : dict
+        The accumulated binding map, still carrying the internal counter.
+
+    Returns
+    -------
+    dict
+        A copy without the counter key. The input is left untouched.
     """
     return {k: v for k, v in bindings.items() if k != _COUNTER_KEY}

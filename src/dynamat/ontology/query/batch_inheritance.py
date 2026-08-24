@@ -1,5 +1,7 @@
 """Specimen -> SpecimenBatchID predicate inheritance.
 
+Role
+----
 Single source of truth for the set of predicates owned by
 ``dyn:SpecimenBatchID`` and inherited by linked specimens via
 ``dyn:hasSpecimenBatchID``.  The same set is consumed by:
@@ -46,12 +48,21 @@ Ontology Terms
   ``dyn:hasMachiningTolerance`` / ``dyn:hasMoltenMetalTemperature`` /
   ``dyn:hasMoldTemperature`` / ``dyn:hasCastCoolingDuration`` -- the
   eight batch-owned predicates that inherit through the link
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.forms.specimen_form` -- strips the set from
+  ``form_data`` before write
+- :mod:`dynamat.ontology.query.instance_query_builder` -- merges the set
+  back in at read time
+- :mod:`dynamat.mechanical.shpb.io.specimen_loader` -- same merge for the
+  notebook / test consumer surface
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any, Dict
+from typing import Any
 
 from rdflib import Graph, URIRef
 from rdflib.namespace import RDF
@@ -93,7 +104,7 @@ _BATCH_LINK_KEYS: frozenset[str] = frozenset({
 })
 
 
-def strip_batch_owned_for_export(form_data: Dict[str, Any]) -> Dict[str, Any]:
+def strip_batch_owned_for_export(form_data: dict[str, Any]) -> dict[str, Any]:
     """Drop batch-owned keys from *form_data* when a batch link is present.
 
     No-op when ``dyn:hasSpecimenBatchID`` is absent or empty.  Matches
@@ -127,10 +138,10 @@ def strip_batch_owned_for_export(form_data: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def merge_batch_inherited(
-    data: Dict[str, Any],
+    data: dict[str, Any],
     graph: Graph,
     ns_manager: NamespaceManager,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Fill batch-owned keys from the linked batch when missing on *data*.
 
     Walks ``graph`` for the batch URI's triples and copies any of the
@@ -174,7 +185,7 @@ def merge_batch_inherited(
     if (batch_ref, RDF.type, None) not in graph:
         return data
 
-    inherited: Dict[str, list] = defaultdict(list)
+    inherited: dict[str, list] = defaultdict(list)
     for pred, obj in graph.predicate_objects(batch_ref):
         pred_str = str(pred)
         if pred_str not in BATCH_OWNED_PREDICATE_URIS:

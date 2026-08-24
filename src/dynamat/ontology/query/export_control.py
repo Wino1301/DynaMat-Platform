@@ -108,6 +108,19 @@ def specimens_root_for_material(
     ``Config.SPECIMENS_DIR`` otherwise (including when *material_uri*
     is ``None`` — a specimen with no material yet cannot be controlled).
 
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Loaded ontology, used to read the material's control flag.
+    material_uri : str or None
+        The specimen's material, or ``None`` when not yet assigned.
+
+    Returns
+    -------
+    pathlib.Path
+        ``Config.RESTRICTED_SPECIMENS_DIR`` when controlled, otherwise
+        ``Config.SPECIMENS_DIR``.
+
     See Also
     --------
     dynamat.config.Config.resolve_specimen_dir : existence-based
@@ -126,6 +139,19 @@ def calibration_root_for_material(
 
     Restricted root when the material is flagged; the syncable
     ``Config.CALIBRATION_DIR`` otherwise.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Loaded ontology, used to read the material's control flag.
+    material_uri : str or None
+        The run's target material, or ``None``.
+
+    Returns
+    -------
+    pathlib.Path
+        ``Config.RESTRICTED_CALIBRATION_DIR`` when controlled, otherwise
+        ``Config.CALIBRATION_DIR``.
     """
     if material_uri and is_material_export_controlled(ontology_manager, material_uri):
         return config.RESTRICTED_CALIBRATION_DIR
@@ -186,6 +212,20 @@ def lattice_designs_root_for_materials(
     to) a controlled material — a lattice design passes its
     ``dyn:hasPhaseDescription`` URI here, a monolithic design its
     ``dyn:hasDesignMaterial`` URI.  Falsy entries are skipped.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Loaded ontology, used to resolve each material and its one-hop links.
+    material_uris : list of (str or None)
+        Candidate material URIs; a single controlled entry restricts the
+        whole design. Falsy entries are skipped.
+
+    Returns
+    -------
+    pathlib.Path
+        The restricted design root when any entry is controlled,
+        otherwise the syncable one.
     """
     for uri in material_uris:
         if uri and references_export_controlled_material(ontology_manager, uri):
@@ -201,6 +241,19 @@ def batches_root_for_batch(
 
     Restricted root when the ``dyn:SpecimenBatchID`` individual links
     (via ``dyn:hasMaterial``, one hop) to a controlled material.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Loaded ontology, used to follow the batch's ``dyn:hasMaterial``.
+    batch_uri : str or None
+        The batch the bundle belongs to, or ``None``.
+
+    Returns
+    -------
+    pathlib.Path
+        ``Config.RESTRICTED_BATCHES_DIR`` when the batch's material is
+        controlled, otherwise ``Config.BATCHES_DIR``.
     """
     if batch_uri and references_export_controlled_material(ontology_manager, batch_uri):
         return config.RESTRICTED_BATCHES_DIR

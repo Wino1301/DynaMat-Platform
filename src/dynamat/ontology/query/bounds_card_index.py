@@ -54,9 +54,9 @@ Public API
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 
 from rdflib import RDF, Graph, URIRef
 
@@ -120,13 +120,13 @@ class BoundsCardSummary:
     model_family: str
     target_material_uri: str
     bounds: dict = field(default_factory=dict)
-    edot_ref: Optional[float] = None
-    surface_tstar_ref: Optional[float] = None
+    edot_ref: float | None = None
+    surface_tstar_ref: float | None = None
     derivation_ranges: dict = field(default_factory=dict)
-    superseded_by: Optional[str] = None
+    superseded_by: str | None = None
     is_deprecated: bool = False
     provenance_flags: dict = field(default_factory=dict)
-    generated_by: Optional[str] = None
+    generated_by: str | None = None
 
     @property
     def is_live(self) -> bool:
@@ -134,7 +134,7 @@ class BoundsCardSummary:
         return self.superseded_by is None and not self.is_deprecated
 
 
-def _float_of(graph: Graph, subject, predicate) -> Optional[float]:
+def _float_of(graph: Graph, subject, predicate) -> float | None:
     """First object of ``(subject, predicate)`` as float, else ``None``."""
     for obj in graph.objects(subject, predicate):
         try:
@@ -144,7 +144,7 @@ def _float_of(graph: Graph, subject, predicate) -> Optional[float]:
     return None
 
 
-def _range_of(graph: Graph, subject, predicate) -> Optional[tuple]:
+def _range_of(graph: Graph, subject, predicate) -> tuple | None:
     """``(qudt:lowerBound, qudt:upperBound)`` of a BNode-valued predicate."""
     lo_p = URIRef(f"{_QUDT}lowerBound")
     hi_p = URIRef(f"{_QUDT}upperBound")
@@ -156,7 +156,7 @@ def _range_of(graph: Graph, subject, predicate) -> Optional[tuple]:
     return None
 
 
-def _parse_card_file(ttl_path: Path) -> Optional[BoundsCardSummary]:
+def _parse_card_file(ttl_path: Path) -> BoundsCardSummary | None:
     """Parse one ``*_bounds_card.ttl`` into a summary, or ``None`` on failure.
 
     Fault isolation matches the run browser: a corrupt card logs a
@@ -263,7 +263,7 @@ def _parse_card_file(ttl_path: Path) -> Optional[BoundsCardSummary]:
 
 
 def list_bounds_cards(
-    calibration_roots,
+    calibration_roots: Iterable[Path],
     material_slug: str,
     material_uri: str,
     model_family: str | None = None,
@@ -325,7 +325,7 @@ def list_bounds_cards(
 
 
 def runs_referencing_card(
-    calibration_roots,
+    calibration_roots: Iterable[Path],
     material_slug: str,
     card_uri: str,
 ) -> list[str]:
@@ -340,6 +340,16 @@ def runs_referencing_card(
     ``*_calibration_activity.ttl``; an unparseable file is skipped with
     a WARNING (it cannot testify either way — same fault isolation as
     card discovery).
+
+    Parameters
+    ----------
+    calibration_roots : iterable of Path
+        Calibration tree roots (``Config.CALIBRATION_DIR`` and, when it
+        exists, the restricted twin).
+    material_slug : str
+        On-disk material directory name (e.g. ``"SS316"``).
+    card_uri : str
+        The bounds-card URI to search for.
 
     Returns
     -------
@@ -380,11 +390,11 @@ def runs_referencing_card(
 
 
 def resolve_active_card(
-    calibration_roots,
+    calibration_roots: Iterable[Path],
     material_slug: str,
     material_uri: str,
     model_family: str,
-) -> Optional[BoundsCardSummary]:
+) -> BoundsCardSummary | None:
     """The card a NEW run should consume: newest live card, or ``None``.
 
     "Live" means neither ``dyn:supersededBy`` nor ``dyn:isDeprecated``.
@@ -392,6 +402,24 @@ def resolve_active_card(
     (:meth:`CalibrationExperimentLoader._resolve_bounds`), which still
     serves the hand-authored individuals and the Level-1 fallbacks —
     the folder index only takes over once a versioned card exists.
+
+    Parameters
+    ----------
+    calibration_roots : iterable of Path
+        Calibration tree roots (``Config.CALIBRATION_DIR`` and, when it
+        exists, the restricted twin).
+    material_slug : str
+        On-disk material directory name (e.g. ``"SS316"``).
+    material_uri : str
+        Full material URI the card must target.
+    model_family : str
+        ``"johnson_cook"`` / ``"zerilli_armstrong"``.
+
+    Returns
+    -------
+    BoundsCardSummary or None
+        The newest live card, or ``None`` when no versioned card exists
+        — which sends the caller down the legacy graph walk.
     """
     live = [
         c for c in list_bounds_cards(
