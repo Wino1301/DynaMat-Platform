@@ -17,6 +17,11 @@ identical across pipelines so observed-porosity targets propagate
 faithfully between Lattice and Monolithic FEA instances at the
 :class:`dyn:SpecimenBatchID` level.
 
+Ontology Terms
+--------------
+- ``dyn:SpecimenBatchID`` — the level at which an observed-porosity
+  target propagates between Lattice and Monolithic FEA instances
+
 Related Modules
 ---------------
 - :mod:`dynamat.lattice_generation.porosity.injector` — borrows

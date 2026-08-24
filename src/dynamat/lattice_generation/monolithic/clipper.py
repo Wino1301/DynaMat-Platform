@@ -14,6 +14,11 @@ monolithic parts. The SHACL shape on
 :class:`dyn:MonolithicManufacturingInstance` mirrors this by
 forbidding ring properties altogether.
 
+Ontology Terms
+--------------
+- ``dyn:MonolithicManufacturingInstance`` — the class whose SHACL shape
+  forbids the ring properties this clipper deliberately omits
+
 Related Modules
 ---------------
 - :mod:`dynamat.lattice_generation.shaping.clipper` — sibling

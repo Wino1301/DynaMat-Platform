@@ -226,6 +226,20 @@ class MonolithicGenerator:
         """
         Stage 4a (optional) — symmetry crop. Reuses :class:`SymmetryCropper`.
 
+        Parameters
+        ----------
+        voxels : VoxelResult
+            Grid to crop, normally the shape-clipped output of
+            :meth:`shape_specimen`.
+        mode : str or None, keyword-only, optional
+            Symmetry mode. ``None`` falls back to the orchestrator's
+            ``ExportConfig.symmetry``.
+
+        Returns
+        -------
+        VoxelResult
+            The cropped grid.
+
         Raises
         ------
         RuntimeError

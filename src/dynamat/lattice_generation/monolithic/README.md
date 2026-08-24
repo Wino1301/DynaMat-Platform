@@ -6,6 +6,19 @@ pipeline. Same per-stage method shape on
 writers / GUI / notebooks can dispatch on instance class without
 branching on pipeline shape.
 
+## Role in the Platform
+
+The single-material counterpart to the lattice pipeline, producing the
+voxel grid and exported artefacts behind a `dyn:MonolithicDesign` run.
+It consumes the shared `ExportConfig` and `SymmetryCropper`, borrows the
+lattice pipeline's void-carving helper so porosity semantics stay
+identical across both, and hands its `MonolithicResult` to
+`gui.parsers.model_writer`, which writes the TTL bundle.
+
+Every stage carries the same method name as its `LatticeGenerator`
+counterpart, so the writers, GUI and notebooks dispatch on instance class
+rather than branching on pipeline shape.
+
 ## Why a sibling pipeline (not a special-case lattice run)?
 
 The full lattice pipeline carries baggage that doesn't apply to
@@ -55,7 +68,31 @@ MonolithicConfig + (optional) MonolithicPorosityConfig + (optional) ExportConfig
                        MonolithicResult
 ```
 
-## Ontology bindings
+## Public API
+
+Classes:
+- `MonolithicConfig` — geometry inputs; derives `target_shape_voxels` (half-up rounding, floored at one voxel per axis)
+- `MonolithicPorosityConfig` — optional bulk-phase-1 porosity; fraction bounded to [0, 1]
+- `MonolithicVoxelBuilder` — stage 1, uniform phase-1 fill
+- `MonolithicPorosityInjector` — stage 2, optional void carving
+- `MonolithicClipper` — stage 3, specimen-shape clip (no ring features)
+- `MonolithicGenerator` — orchestrator plus per-stage entry points
+- `MonolithicResult` — the bundle `generate()` returns
+
+`ExportConfig` and `SymmetryCropper` are reused unchanged from the lattice pipeline.
+
+## Dependencies
+
+- **Upstream** (what this module imports from):
+  - `dynamat.lattice_generation.voxelization` — `VoxelResult`, the grid carrier
+  - `dynamat.lattice_generation.porosity.injector` — `PorosityInjector._inject_voids`, the shared carving algorithm
+  - `dynamat.lattice_generation.config.export` — `ExportConfig`
+  - `dynamat.lattice_generation.shaping.symmetry` — `SymmetryCropper`
+- **Downstream** (what imports this module):
+  - `dynamat.gui.parsers.model_writer` — writes the TTL bundle for a run
+  - `dynamat.gui.widgets.lattice` — the manufacturing / FEA model forms
+
+## Ontology Terms Used
 
 - :class:`dyn:MonolithicDesign` — reusable design (single material).
   Read by the future ``ManufacturingModelWriter`` to source the
