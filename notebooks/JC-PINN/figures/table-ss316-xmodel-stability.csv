@@ -1,5 +1,0 @@
-Model,members,surface uncertainty (MPa),parameter spread (CV),adequacy concordance,worst rel. IQR
-JC ($m$ pinned),9,15.4,0.147,1.0,0.065 (n)
-JC ($m$ free),9,21.2,0.146,1.0,0.123 (C)
-ZA ($C_3$ pinned),9,10.5,0.112,1.0,0.148 (C4)
-ZA ($C_3$ free),9,16.8,0.306,1.0,0.388 (C3)

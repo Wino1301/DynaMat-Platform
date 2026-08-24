@@ -1,0 +1,9 @@
+Model,Method,sigma(0.10) (MPa),sigma(0.30) (MPa),hardening slope (MPa),rate sens. (MPa/decade),thermal sens. (MPa)
+JC ($m$ pinned),Fit,832.3,1188.4,2059.7,134.8,-866.9
+JC ($m$ pinned),Ensemble,847.3,1196.5,2099.1,133.6,-882.6
+JC ($m$ free),Fit,840.7,1183.1,2009.6,134.7,-601.5
+JC ($m$ free),Ensemble,852.4,1211.0,2150.8,126.7,-852.3
+ZA ($C_3$ pinned),Fit,848.0,1181.8,1957.9,102.1,-354.2
+ZA ($C_3$ pinned),Ensemble,852.7,1199.5,2002.9,114.5,-350.6
+ZA ($C_3$ free),Fit,844.6,1185.6,1967.3,100.2,-459.7
+ZA ($C_3$ free),Ensemble,857.8,1197.8,2032.6,122.5,-404.5
