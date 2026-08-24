@@ -227,6 +227,7 @@ class ResolvedChain:
         self.notes: list[str] = []
 
     def add_note(self, msg: str) -> None:
+        """Append one human-readable note about how the chain resolved."""
         self.notes.append(msg)
 
 
@@ -863,6 +864,20 @@ class _FEASubForm(QWidget):
         edit_target's existing ``_ModelGen_{NNN}/`` slot (after a
         confirmation prompt).  When *edit_target* is ``None``, the
         form runs the normal fresh flow.
+
+        Parameters
+        ----------
+        specimen_uri : str, keyword-only
+            The ``dyn:Specimen`` this model is being built for.
+        specimen_data : dict
+            The specimen's measured geometry + material payload, as
+            loaded by the picker.
+        resolved : ResolvedChain
+            Result of the design/batch chain walk, carrying the design
+            URI and any notes accumulated while resolving it.
+        edit_target : ExistingModelInfo or None, keyword-only, optional
+            When given, load that saved bundle into the form and switch
+            to overwrite mode instead of preparing a fresh run.
         """
         self._specimen_uri = specimen_uri
         self._specimen_id = resolved.specimen_id
@@ -1874,6 +1889,20 @@ class _FEAConfigStep(QWidget):
         edit_target's family — overriding the chain-resolved family
         when the user is editing a model whose design is in a different
         family than the chain walk found.
+
+        Parameters
+        ----------
+        specimen_uri : str, keyword-only
+            The ``dyn:Specimen`` this model is being built for.
+        specimen_data : dict
+            The specimen's measured geometry + material payload, as
+            loaded by the picker.
+        resolved : ResolvedChain
+            Result of the design/batch chain walk, carrying the design
+            URI and any notes accumulated while resolving it.
+        edit_target : ExistingModelInfo or None, keyword-only, optional
+            When given, load that saved bundle into the form and switch
+            to overwrite mode instead of preparing a fresh run.
         """
         edit_family: str | None = None
         if edit_target is not None:

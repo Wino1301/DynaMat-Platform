@@ -1,6 +1,8 @@
 """
 TTL Inspect tab — explore saved instance metadata as a navigable RDF graph.
 
+Role
+----
 Sibling to the numeric Visualize tab.  Where Visualize plots ``raw/`` and
 ``processed/`` data columns, the Inspect tab renders the saved ``*.ttl``
 metadata (specimen + test files) as a subject-grouped tree: blank-node
@@ -25,6 +27,12 @@ Qt-free data layer is what this package exports:
   :func:`~dynamat.gui.widgets.inspection.ttl_model.build_backlinks`, and the
   node dataclasses (``ObjectRef`` / ``PropertyNode`` / ``SubjectNode`` /
   ``EntityNode`` / ``EntitySection``).
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.visualization` — the numeric twin of this
+  activity; Visualize plots the data columns, Inspect renders the TTL
+- :mod:`dynamat.config` — the data roots the subject index is built over
 """
 from __future__ import annotations
 

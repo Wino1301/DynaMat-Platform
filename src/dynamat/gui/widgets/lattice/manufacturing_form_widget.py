@@ -351,6 +351,15 @@ class _VoxelPreviewPanel(QWidget):
         the standard VoxelResult stats — used by the FEA Run-preview
         path to surface MeshStats (element/node counts) and porosity
         targets when the GenerationResult carries them.
+
+        Parameters
+        ----------
+        npz_path : pathlib.Path
+            The saved voxel archive to render. A missing file is a
+            no-op with a status update, not an error.
+        extra_summary_lines : list of str or None, keyword-only, optional
+            Appended to the Summary tab below the standard VoxelResult
+            stats.
         """
         if (not _MATPLOTLIB_AVAILABLE
                 or self.cross_plot is None or self.longitudinal_plot is None):

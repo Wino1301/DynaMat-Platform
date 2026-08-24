@@ -110,14 +110,17 @@ class TestFiles:
 
     @property
     def has_raw(self) -> bool:
+        """True when a ``raw/`` CSV was discovered for this test."""
         return self.raw_csv is not None
 
     @property
     def has_processed(self) -> bool:
+        """True when a ``processed/`` CSV or parquet was discovered."""
         return self.processed_csv is not None or self.processed_parquet is not None
 
     @property
     def has_sim(self) -> bool:
+        """True when at least one simulation result CSV was discovered."""
         return bool(self.sim_csvs)
 
 
@@ -207,6 +210,7 @@ class PlotDataSource:
 
     @property
     def columns(self) -> list[str]:
+        """Column names of the loaded frame, in file order."""
         return list(self.dataframe.columns)
 
 

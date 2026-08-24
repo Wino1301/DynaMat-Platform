@@ -26,6 +26,15 @@ subject URI across all data roots to the file that defines it, so the inspector
 can resolve a ``prov:used dyn:JCPINN_SS316_001_CalibCard`` link to its file and
 load it on demand.
 
+Ontology Terms
+--------------
+- ``prov:used`` — the cross-file link this module resolves to a file on
+  disk, so the Inspect tab can navigate from an activity to the
+  calibration card it consumed
+
+Referenced individuals (calibration cards, models) are resolved by URI
+local-name rather than by class, so no class URI is looked up here.
+
 Related Modules
 ---------------
 - :mod:`dynamat.config` — ``specimen_roots()`` + the calibration / lattice /

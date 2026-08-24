@@ -9,6 +9,13 @@ companion to a plot whose traces are coloured by a scalar quantity
 the colormap encoding without occupying space inside the plot itself
 and without depending on backend-specific colorbar support.
 
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.plotting.aggregate_band` — the sibling
+  overlay widget these legends usually accompany
+- :mod:`dynamat.gui.widgets.visualization.visualization_widget` — the
+  Visualize activity that composes both
+
 The widget is consumed by the dataset-exploration page of the
 strength-model calibration wizard today; the SHPB analysis pages and
 future preview screens can reuse it as soon as they introduce

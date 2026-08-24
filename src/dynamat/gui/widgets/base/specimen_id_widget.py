@@ -1,6 +1,8 @@
 """
 Editable specimen-ID widget: fixed prefix + editable sequence spin box.
 
+Role
+----
 Renders ``dyn:hasSpecimenID`` as a locked ``DYNML-{code}-`` prefix label
 beside a :class:`QSpinBox` for the sequence number, so a user can override
 the auto-suggested next sequence to match the physical lab book (the true
