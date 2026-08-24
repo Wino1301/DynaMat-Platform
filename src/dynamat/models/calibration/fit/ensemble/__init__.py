@@ -1,5 +1,7 @@
 """Ensemble runs for the SimplifiedFit calibration method.
 
+Role
+----
 A scipy least-squares fit is deterministic, so an "ensemble" here can
 not mean the PINN's seed sweep.  Two modes, answering different
 questions and *not* interchangeable:
@@ -20,6 +22,20 @@ questions and *not* interchangeable:
 See :mod:`.resample` for why the bootstrap resamples tests rather than
 points, and :mod:`._aggregation` for why the bootstrap point estimate is
 the original-data fit rather than the replicate median.
+
+Ontology Terms
+--------------
+- ``dyn:SimplifiedFit`` — the calibration method these runs belong to
+- ``dyn:EnsembleCalibrationActivity`` — the activity an ensemble records
+- ``dyn:EnsembleParameterCard`` — the aggregated parameter card written
+
+Related Modules
+---------------
+- :mod:`dynamat.models.calibration.fit` — the single-fit method this
+  wraps
+- :mod:`dynamat.models.calibration.io` — the activity + card writers
+- :mod:`dynamat.models.calibration.bounds` — supplies the corridors each
+  member fit is constrained by
 
 Public API
 ----------

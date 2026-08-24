@@ -8,6 +8,59 @@ record which one produced its numbers cannot be interpreted.
 | `bootstrap` | which **tests** are drawn (with replacement) | sampling variability | **yes — the SE of record** |
 | `multistart` | the optimiser's **starting point** | shape of the objective surface | no |
 
+## Role in the Platform
+
+The uncertainty layer for the `dyn:SimplifiedFit` calibration method.
+Where the PINN method gets its spread from a seed sweep, a deterministic
+least-squares fit has no such knob — so this package supplies the two
+perturbations that *do* mean something, and records which one produced a
+given card. Its `bootstrap` standard error is what lands on the
+parameter card as the SE of record, superseding the analytic
+`s²(JᵀJ)⁻¹` estimate. Consumes `fit`'s single-fit core and the corridors
+from `calibration.bounds`; feeds `calibration.io`, which writes the
+resulting `dyn:EnsembleParameterCard`.
+
+## Ontology Terms Used
+
+Classes:
+- `dyn:SimplifiedFit` — the calibration method these runs belong to
+- `dyn:EnsembleCalibrationActivity` — the activity an ensemble run records
+- `dyn:EnsembleParameterCard` — the aggregated parameter card written
+
+Properties:
+- `dyn:usedJCBounds` — activity → the bounds card each member was constrained by
+
+Patterns:
+- `qudt:QuantityValue` — each aggregated parameter, with `qudt:standardUncertainty` carrying the bootstrap SE
+
+## Public API
+
+Classes:
+- `FitEnsembleConfig` — mode, member count, and seed for one ensemble run
+- `FitEnsembleResult` — per-member parameters plus the chosen summary
+- `BootstrapSummary` — `point_params`, `standard_errors`, `ci_lower` / `ci_upper`, `bias`, `n_failed`, `degenerate`
+- `MultistartSummary` — `point_params`, `best_cost`, `param_range`, `unique_fraction`, `distinct_optima`; carries **no** standard error
+
+Functions:
+- `run_fit_ensemble(dataset, config=None, model=JOHNSON_COOK, progress_cb=None) -> FitEnsembleResult` — drive one ensemble run
+- `bootstrap_indices(n_tests, n_members, rng)` / `multistart_points(bounds, param_names, n_members, rng, fixed_params=None)` / `resample_dataset(dataset, indices)` — the perturbation primitives
+- `summarise_bootstrap(...) -> BootstrapSummary` / `summarise_multistart(...) -> MultistartSummary` — aggregation
+
+Constants:
+- `MODE_BOOTSTRAP` / `MODE_MULTISTART` / `ENSEMBLE_MODES` — the two modes and their tuple
+- `SOURCE_BOOTSTRAP` / `SOURCE_JACOBIAN` — which estimator produced a card's SE
+- `DEFAULT_N_MEMBERS` — default replicate count
+
+## Dependencies
+
+- **Upstream** (what this module imports from):
+  - `dynamat.models.calibration.fit` — the single-fit core each member calls
+  - `dynamat.models.constitutive` — the `ConstitutiveModel` being fitted
+  - `numpy` / `scipy.optimize` — resampling and the least-squares driver
+- **Downstream** (what imports this module):
+  - `dynamat.models.calibration.io` — writes the ensemble activity + card
+  - `dynamat.gui.widgets.analysis.strength_model_calibration` — the calibration wizard's ensemble path
+
 ## Why an ensemble at all
 
 A scipy least-squares fit is deterministic. `x0` is the midpoint of the

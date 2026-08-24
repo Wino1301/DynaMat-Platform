@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -254,7 +255,7 @@ def run_fit_ensemble(
     dataset: "CalibrationDataset",
     config: FitEnsembleConfig | None = None,
     model: ConstitutiveModel = JOHNSON_COOK,
-    progress_cb=None,
+    progress_cb: Callable[[int, int], None] | None = None,
 ) -> FitEnsembleResult:
     """Run an ensemble of least-squares fits and summarise it.
 

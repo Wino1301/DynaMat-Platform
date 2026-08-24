@@ -78,7 +78,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from dynamat.models.constitutive import ConstitutiveModel
+    from dynamat.models.constitutive import ConstitutiveModel, ParameterBounds
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +151,7 @@ def bootstrap_indices(
 
 
 def multistart_points(
-    bounds,
+    bounds: "ParameterBounds",
     param_names: tuple[str, ...],
     n_members: int,
     rng: np.random.Generator,
