@@ -1340,7 +1340,10 @@ class OODSurfacesPage(BaseWizardPage):
                 try:
                     plot.get_axes().set_xscale("log")
                 except Exception:
-                    pass
+                    logger.debug(
+                        "Log x-scale unavailable on this backend; staying linear",
+                        exc_info=True,
+                    )
             plot.refresh()
             self._overlay_envelope(plot, "rate", surf_dir)
 
@@ -1372,7 +1375,9 @@ class OODSurfacesPage(BaseWizardPage):
             try:
                 self._residual_cbar.remove()
             except Exception:
-                pass
+                logger.debug(
+                    "Prior residual colorbar could not be removed", exc_info=True,
+                )
             self._residual_cbar = None
         plot.clear()
 
@@ -1427,7 +1432,10 @@ class OODSurfacesPage(BaseWizardPage):
             try:
                 ax.set_xscale("log")
             except Exception:
-                pass
+                logger.debug(
+                    "Log x-scale unavailable on the heatmap axes; staying linear",
+                    exc_info=True,
+                )
             ax.set_xlabel("Strain Rate (/s)")
             ax.set_ylabel("Strain")
             # σ_JC / σ_ZA per the active model's analytic-stress column.
@@ -1438,7 +1446,9 @@ class OODSurfacesPage(BaseWizardPage):
                     im, ax=ax, label="MPa",
                 )
             except Exception:
-                pass
+                logger.debug(
+                    "Residual colorbar could not be attached", exc_info=True,
+                )
             plot.refresh()
             self._overlay_envelope(plot, "heatmap", surf_dir)
         except Exception as e:
@@ -1507,7 +1517,10 @@ class OODSurfacesPage(BaseWizardPage):
                         alpha=0.7, label="0",
                     )
                 except Exception:
-                    pass
+                    logger.debug(
+                        "Zero reference line skipped (backend lacks support)",
+                        exc_info=True,
+                    )
             plot.set_xlabel("Strain")
             plot.set_ylabel("dσ/dε (MPa)")
             plot.set_title(f"Strain Hardening Rate: NN vs {self._model_abbrev()}")
@@ -1590,7 +1603,10 @@ class OODSurfacesPage(BaseWizardPage):
             try:
                 self._residual_cbar.remove()
             except Exception:
-                pass
+                logger.debug(
+                    "Heatmap colorbar could not be removed during reset",
+                    exc_info=True,
+                )
             self._residual_cbar = None
         for plot in self._plots.values():
             if plot:

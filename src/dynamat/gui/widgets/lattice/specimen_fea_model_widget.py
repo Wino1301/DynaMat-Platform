@@ -1558,7 +1558,10 @@ class _FEASubForm(QWidget):
                         if u:
                             return u
                     except Exception:
-                        pass
+                        logger.debug(
+                            "Operator-URI getter on %s raised; trying parent",
+                            type(widget).__name__, exc_info=True,
+                        )
             widget = widget.parent()
         return None
 
@@ -1785,7 +1788,10 @@ class _FEASubForm(QWidget):
             try:
                 shutil.rmtree(self._temp_dir, ignore_errors=True)
             except Exception:
-                pass
+                logger.debug(
+                    "Staged temp dir %s could not be removed", self._temp_dir,
+                    exc_info=True,
+                )
         self._temp_dir = None
         self._pending_run = None
         if self.save_btn is not None:

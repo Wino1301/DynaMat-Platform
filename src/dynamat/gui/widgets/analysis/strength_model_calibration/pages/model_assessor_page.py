@@ -421,7 +421,10 @@ class ModelAssessorPage(BaseWizardPage):
                         alpha=0.7, label=f"median = {median_rmse:.2f}",
                     )
                 except Exception:
-                    pass
+                    logger.debug(
+                        "Median reference line skipped (backend lacks support)",
+                        exc_info=True,
+                    )
             plot.set_xlabel("Mean |Strain Rate| (/s)")
             plot.set_ylabel("RMSE (MPa)")
             plot.enable_grid()
@@ -473,7 +476,10 @@ class ModelAssessorPage(BaseWizardPage):
                         alpha=0.7, label="CCC = 0.95",
                     )
                 except Exception:
-                    pass
+                    logger.debug(
+                        "CCC reference line skipped (backend lacks support)",
+                        exc_info=True,
+                    )
             plot.set_xlabel("Mean |Strain Rate| (/s)")
             plot.set_ylabel("CCC")
             plot.enable_grid()

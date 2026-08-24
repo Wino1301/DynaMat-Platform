@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Dict, MutableMapping, Optional
+from typing import MutableMapping
 
 from PyQt6.QtCore import QByteArray, QSettings
 
@@ -162,8 +162,8 @@ def save_ui_scale(scale: float) -> float:
 
 
 def apply_ui_scale_env(
-    environ: Optional[MutableMapping[str, str]] = None,
-) -> Optional[float]:
+    environ: MutableMapping[str, str] | None = None,
+) -> float | None:
     """
     Export the saved UI scale as ``QT_SCALE_FACTOR``.
 
@@ -204,8 +204,8 @@ def apply_ui_scale_env(
 
 
 def child_environment(
-    environ: Optional[MutableMapping[str, str]] = None,
-) -> Dict[str, str]:
+    environ: MutableMapping[str, str] | None = None,
+) -> dict[str, str]:
     """
     Build the environment for a relaunched DynaMat process.
 
@@ -233,7 +233,7 @@ def child_environment(
     return env
 
 
-def load_geometry() -> Optional[QByteArray]:
+def load_geometry() -> QByteArray | None:
     """
     Read the saved main-window geometry blob.
 

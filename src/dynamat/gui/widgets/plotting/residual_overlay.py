@@ -188,7 +188,10 @@ def plot_residual_overlay_arrays(
                         color=window_color, linestyle=":", alpha=0.5,
                     )
                 except Exception:
-                    pass
+                    logger.debug(
+                        "Window reference lines skipped (backend lacks support)",
+                        exc_info=True,
+                    )
 
         if title is not None:
             plot_widget.set_title(title)
