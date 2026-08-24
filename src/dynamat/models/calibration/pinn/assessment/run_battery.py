@@ -97,9 +97,10 @@ import logging
 import math
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
 import numpy as np
+import numpy.typing as npt
 import torch
 import torch.nn as nn
 
@@ -110,6 +111,9 @@ import torch.nn as nn
 # here would be a second source of truth for the one transform that
 # must agree with training.
 from ..core.network import _normalize_inputs
+
+if TYPE_CHECKING:
+    from ..core.network import SeparableNetwork
 
 logger = logging.getLogger(__name__)
 
@@ -440,7 +444,12 @@ def _numpy(tensor: torch.Tensor, shape: tuple[int, ...]) -> np.ndarray:
     return tensor.detach().cpu().numpy().astype(np.float64).reshape(shape)
 
 
-def evaluate_components(network, eps, rate, tstar) -> ComponentFields:
+def evaluate_components(
+    network: "SeparableNetwork",
+    eps: npt.ArrayLike,
+    rate: npt.ArrayLike,
+    tstar: npt.ArrayLike,
+) -> ComponentFields:
     """Decompose the forward pass into its four components.
 
     The three inputs are broadcast against each other, so a scalar
@@ -588,10 +597,10 @@ def _profile(grid: np.ndarray, values: np.ndarray) -> BranchProfile:
 
 
 def branch_profiles(
-    network,
-    eps_grid,
-    rate_grid,
-    tstar_grid,
+    network: "SeparableNetwork",
+    eps_grid: npt.ArrayLike,
+    rate_grid: npt.ArrayLike,
+    tstar_grid: npt.ArrayLike,
 ) -> BranchProfiles:
     """Sweep each 1D branch over a caller-supplied range.
 
@@ -641,9 +650,9 @@ def branch_profiles(
 # ======================================================================
 
 def delta_swings(
-    network,
-    strains,
-    rates,
+    network: "SeparableNetwork",
+    strains: npt.ArrayLike,
+    rates: npt.ArrayLike,
     tstar_fn: Callable[[float, float], float],
 ) -> DeltaSwings:
     """Coupling output across rates at each fixed strain.
@@ -887,7 +896,7 @@ def _is_monotone(values: np.ndarray) -> bool:
 
 
 def counterfactual_attribution(
-    network,
+    network: "SeparableNetwork",
     curves: Mapping[float, tuple[Any, Any]],
     bands: Sequence[tuple[float, float]] = DEFAULT_STRAIN_BANDS,
     reference_rate: float = DEFAULT_REFERENCE_RATE,
@@ -998,9 +1007,9 @@ def counterfactual_attribution(
 # ======================================================================
 
 def hardening_attribution(
-    network,
-    strains,
-    tstars,
+    network: "SeparableNetwork",
+    strains: npt.ArrayLike,
+    tstars: npt.ArrayLike,
     rate: float,
 ) -> HardeningAttribution:
     """Split cumulative hardening between the strain and temperature branches.
@@ -1099,11 +1108,11 @@ def _analytic_values(analytic, eps: np.ndarray, rate: np.ndarray,
 
 
 def model_comparison(
-    network,
-    analytic,
-    strains,
+    network: "SeparableNetwork",
+    analytic: Callable[..., torch.Tensor],
+    strains: npt.ArrayLike,
     rate: float,
-    tstars,
+    tstars: npt.ArrayLike,
 ) -> list[ComparisonRow]:
     """Compare the network against the analytic head along a trajectory.
 

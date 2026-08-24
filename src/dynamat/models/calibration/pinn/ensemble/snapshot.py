@@ -329,6 +329,40 @@ def rederive_seed_snapshot(
     that applies :func:`resolve_seed_stage` first and records both the
     requested and the effective stage.  See that function for the
     parameter contract; every argument is forwarded unchanged.
+
+    Parameters
+    ----------
+    seed_dir : pathlib.Path or str
+        One seed's run directory.
+    stage : str
+        Requested stage. When absent from the seed it falls back to
+        ``final``; both the requested and effective stage are recorded.
+    dataset : CalibrationDataset
+        Dataset the snapshot is re-derived against.
+    config : TrainingConfig or None, optional
+        Training config; read from the seed directory when omitted.
+    device : str, optional
+        Torch device for the re-derivation. Defaults to ``"cpu"``.
+    model : ConstitutiveModel or None, optional
+        Constitutive model; falls back to the dataset's.
+    ctx : ModelContext or None, optional
+        Model context. ZA callers must thread one carrying ``T_melt``.
+    tstar_ref : float or None, optional
+        Reference homologous temperature for the emitted surfaces.
+    write_surfaces : bool, optional
+        Write surface artifacts alongside the snapshot. Defaults to ``True``.
+
+    Returns
+    -------
+    SeedSnapshot
+        The re-derived bundle plus the requested and effective stages —
+        compare them (or read :attr:`SeedSnapshot.fell_back`) to detect
+        a fallback.
+
+    See Also
+    --------
+    dynamat.models.calibration.pinn.assessment.snapshot.rederive_snapshot
+        The underlying re-derivation this wraps.
     """
     seed_dir = Path(seed_dir)
     effective = resolve_seed_stage(seed_dir, stage)
@@ -444,6 +478,31 @@ def aggregate_snapshot_consensus(
     :func:`rederive_ensemble_snapshot`'s parameters; ZA callers must
     thread a ctx carrying ``T_melt`` or the consensus re-assessment
     raises inside the ZA backend.
+
+    Parameters
+    ----------
+    seeds : list of SeedSnapshot
+        Already re-derived seeds. Their effective stages are passed
+        through to the aggregator, which does the stage filtering.
+    dataset : CalibrationDataset
+        Dataset the consensus is re-assessed against.
+    requested_stage : str
+        The stage originally asked for, used to flag a mixed-stage
+        ensemble.
+    device : str, optional
+        Torch device for the consensus re-assessment. Defaults to ``"cpu"``.
+    model : ConstitutiveModel or None, optional
+        Constitutive model; falls back to ``dataset.model``.
+    ctx : ModelContext or None, optional
+        Model context. ZA callers must thread one carrying ``T_melt``.
+
+    Returns
+    -------
+    EnsembleSnapshotBundle
+        Consensus parameters, IQR uncertainty, majority identifiability
+        flags, and the consensus re-assessment — byte-for-byte what a
+        freshly-trained ensemble produces, since both go through
+        :func:`.._aggregation.aggregate_ensemble`.
     """
     uncertainties = [s.bundle.uncertainty or {} for s in seeds]
     agg = aggregate_ensemble(
