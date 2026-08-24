@@ -116,7 +116,14 @@ class MonolithicResult:
         return self.voxel_result.phases
 
     def summary(self) -> str:
-        """Multi-line string describing the result + any written artefacts."""
+        """
+        Multi-line string describing the result + any written artefacts.
+
+        Returns
+        -------
+        str
+            The voxel summary, followed by one line per exported file.
+        """
         lines = [self.voxel_result.summary()]
         if self.export_paths:
             lines.append("Exports:")
@@ -193,12 +200,29 @@ class MonolithicGenerator:
     # ------------------------------------------------------------------
 
     def build_voxels(self) -> VoxelResult:
-        """Stage 1 — uniform-fill phase-1 grid at ``target_shape_voxels``."""
+        """
+        Stage 1 — uniform-fill phase-1 grid at ``target_shape_voxels``.
+
+        Returns
+        -------
+        VoxelResult
+            A dense phase-1 grid sized from the config.
+        """
         return self._builder.build()
 
     def inject_porosity(self, voxels: VoxelResult) -> VoxelResult:
         """
         Stage 2 (optional) — bulk-phase-1 porosity injection.
+
+        Parameters
+        ----------
+        voxels : VoxelResult
+            The dense grid from :meth:`build_voxels`.
+
+        Returns
+        -------
+        VoxelResult
+            A new grid with voids carved. The input is not mutated.
 
         Raises
         ------
@@ -214,7 +238,19 @@ class MonolithicGenerator:
         return self._injector.inject(voxels)
 
     def shape_specimen(self, voxels: VoxelResult) -> VoxelResult:
-        """Stage 3 — cylindrical clip (no ring features for monolithic)."""
+        """
+        Stage 3 — cylindrical clip (no ring features for monolithic).
+
+        Parameters
+        ----------
+        voxels : VoxelResult
+            Grid to clip.
+
+        Returns
+        -------
+        VoxelResult
+            The clipped grid, or the input unchanged for a block specimen.
+        """
         return self._clipper.clip(voxels)
 
     def apply_symmetry(
@@ -262,6 +298,17 @@ class MonolithicGenerator:
         Same format dispatch as :meth:`LatticeGenerator.export`. For
         the mesh exporters, ``phase_names`` is overridden to
         ``(config.material_name, "")`` so only one phase emits.
+
+        Parameters
+        ----------
+        voxels : VoxelResult
+            The final grid, after every enabled pipeline stage.
+
+        Returns
+        -------
+        dict of str to list of pathlib.Path
+            Written paths keyed by format name. Mesh stats collected on
+            the way are stashed for :class:`MonolithicResult`.
 
         Raises
         ------

@@ -47,8 +47,12 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from dynamat.lattice_generation.voxelization import VoxelResult
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +62,7 @@ logger = logging.getLogger(__name__)
 _FORMAT_VERSION: int = 3
 
 
-def save_voxels(voxel_result, path) -> Path:
+def save_voxels(voxel_result: VoxelResult, path: str | Path) -> Path:
     """
     Persist a :class:`VoxelResult` to a compressed ``.npz`` file.
 
@@ -109,7 +113,7 @@ def save_voxels(voxel_result, path) -> Path:
     return path
 
 
-def load_voxels(path):
+def load_voxels(path: str | Path) -> VoxelResult:
     """
     Load a :class:`VoxelResult` from a compressed ``.npz`` file.
 

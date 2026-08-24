@@ -189,7 +189,14 @@ class MonolithicConfig:
         )
 
     def summary(self) -> str:
-        """Multi-line string describing the config + derived voxel geometry."""
+        """
+        Multi-line string describing the config + derived voxel geometry.
+
+        Returns
+        -------
+        str
+            One line per input, ending with ``target_shape_voxels``.
+        """
         lines = [
             "MonolithicConfig:",
             f"  material_name:      {self.material_name!r}",

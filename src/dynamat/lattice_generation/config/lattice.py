@@ -417,6 +417,11 @@ class LatticeConfig:
         Includes the topology label, primary inputs, every derived
         voxel-space quantity, and any enabled specimen-shape / ring
         features. Used by :class:`LatticeGenerator` logging.
+
+        Returns
+        -------
+        str
+            One line per input and derived quantity, topology label first.
         """
         lines = [
             f"LatticeConfig ({self.topology_type}):",

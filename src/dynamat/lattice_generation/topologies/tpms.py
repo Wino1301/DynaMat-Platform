@@ -45,7 +45,7 @@ Related Modules
 """
 from __future__ import annotations
 
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 import numpy as np
 
@@ -61,6 +61,9 @@ from dynamat.lattice_generation.topologies.transforms import (
     compute_crop_slices,
     compute_n_build,
 )
+
+if TYPE_CHECKING:
+    from dynamat.lattice_generation.config.lattice import LatticeConfig
 
 
 def _gyroid(x: np.ndarray, y: np.ndarray, z: np.ndarray) -> np.ndarray:
@@ -158,6 +161,12 @@ class TPMSTopology(TopologyBase):
 
     @property
     def name(self) -> str:
+        """The active TPMS surface name.
+
+        See Also
+        --------
+        Topology.name : Base contract.
+        """
         return self._surface_name
 
     def evaluate(
@@ -251,7 +260,9 @@ class TPMSTopology(TopologyBase):
         slices = compute_crop_slices(build_shape, target_shape)
         return field[slices[0], slices[1], slices[2]]
 
-    def assign_phases(self, field: np.ndarray, config) -> np.ndarray:
+    def assign_phases(
+        self, field: np.ndarray, config: LatticeConfig,
+    ) -> np.ndarray:
         """
         Threshold the scalar field into two material phases.
 
@@ -279,7 +290,7 @@ class TPMSTopology(TopologyBase):
     def get_interface_mask(
         self,
         field: np.ndarray,
-        config,
+        config: LatticeConfig,
         interface_width_pct: float = 0.05,
     ) -> np.ndarray:
         """

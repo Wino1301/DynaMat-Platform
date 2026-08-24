@@ -130,7 +130,14 @@ class LatticeResult:
         return self.voxel_result.phases
 
     def summary(self) -> str:
-        """Multi-line string describing the result + any written artefacts."""
+        """
+        Multi-line string describing the result + any written artefacts.
+
+        Returns
+        -------
+        str
+            The voxel summary, followed by one line per exported file.
+        """
         lines = [self.voxel_result.summary()]
         if self.export_paths:
             lines.append("Exports:")

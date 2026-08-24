@@ -57,7 +57,7 @@ interface porosity without touching the core of the strut.
 from __future__ import annotations
 
 from itertools import product as _product
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
 
@@ -73,6 +73,9 @@ from dynamat.lattice_generation.topologies.transforms import (
     compute_crop_slices,
     compute_n_build,
 )
+
+if TYPE_CHECKING:
+    from dynamat.lattice_generation.config.lattice import LatticeConfig
 
 #: Squared-length threshold under which a strut segment is treated as
 #: degenerate (start ≈ end). Below this, SDF painters short-circuit
@@ -631,6 +634,12 @@ class StrutTopology(TopologyBase):
 
     @property
     def name(self) -> str:
+        """The active strut cell name.
+
+        See Also
+        --------
+        Topology.name : Base contract.
+        """
         return self._cell_name
 
     def _get_cell(self) -> dict[str, Any]:
@@ -738,7 +747,9 @@ class StrutTopology(TopologyBase):
             config=config,
         )
 
-    def assign_phases(self, field: np.ndarray, config) -> np.ndarray:
+    def assign_phases(
+        self, field: np.ndarray, config: LatticeConfig,
+    ) -> np.ndarray:
         """
         Map the binary strut field to a two-phase grid.
 
@@ -766,7 +777,7 @@ class StrutTopology(TopologyBase):
     def get_interface_mask(
         self,
         field: np.ndarray,
-        config,
+        config: LatticeConfig,
         interface_width_pct: float = 0.05,
     ) -> np.ndarray:
         """

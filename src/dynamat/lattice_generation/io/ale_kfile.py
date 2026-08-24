@@ -60,8 +60,12 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from dynamat.lattice_generation.voxelization import VoxelResult
 
 logger = logging.getLogger(__name__)
 
@@ -95,8 +99,8 @@ class AleKFileExporter:
 
     def export(
         self,
-        voxel_result,
-        path,
+        voxel_result: VoxelResult,
+        path: str | Path,
         phase_titles: tuple[str, str] = ("Phase1", "Phase2"),
         air_title: str = "Air",
     ) -> Path:

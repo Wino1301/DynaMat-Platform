@@ -140,6 +140,12 @@ class VoxelResult:
         Used by :class:`VoxelGridBuilder` and :class:`LatticeGenerator`
         for end-of-stage logging. Mirrors the format expected by the
         notebook's stage-by-stage print helpers.
+
+        Returns
+        -------
+        str
+            Grid extent in voxels and millimetres, followed by the
+            per-phase counts and the volume fraction.
         """
         sx, sy, sz = self.shape_mm
         return (

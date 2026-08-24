@@ -185,7 +185,7 @@ def _as_res_tuple(resolution) -> tuple[int, int, int]:
 
 def build_total_transform(
     cell_lengths_mm: tuple[float, float, float],
-    resolution,
+    resolution: int | tuple[int, int, int],
     beta_deg: float = 90.0,
     orientation_hkl: tuple[int, int, int] | None = None,
 ) -> np.ndarray:
@@ -250,7 +250,7 @@ def build_total_transform(
 def compute_n_build(
     n_cells: tuple[float, float, float],
     M_total: np.ndarray,
-    resolution,
+    resolution: int | tuple[int, int, int],
     origin_offset: tuple[float, float, float] = (0.0, 0.0, 0.0),
     *,
     pad_for_offset: bool = True,
@@ -320,7 +320,7 @@ def compute_n_build(
 def compute_build_shape(
     M_total: np.ndarray,
     n_build: tuple[int, int, int],
-    resolution,
+    resolution: int | tuple[int, int, int],
 ) -> tuple[int, int, int]:
     """
     Axis-aligned bounding box (in voxels) of the transformed super-cell.

@@ -53,11 +53,14 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Sequence
+from typing import Sequence, TYPE_CHECKING
 
 import numpy as np
 
 from dynamat.lattice_generation.io.mesh_stats import MeshStats
+
+if TYPE_CHECKING:
+    from dynamat.lattice_generation.voxelization import VoxelResult
 
 logger = logging.getLogger(__name__)
 
@@ -124,8 +127,8 @@ class KFileExporter:
 
     def export(
         self,
-        voxel_result,
-        path,
+        voxel_result: VoxelResult,
+        path: str | Path,
         phase_names: tuple[str, str] = ("Phase1", "Phase2"),
         materials: Sequence[tuple[float, float, float]] | None = None,
         emit_boundary_sets: bool = True,
