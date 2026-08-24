@@ -62,6 +62,30 @@ Pages 1 and 3 are the ontology-heavy ones; Pages 4 – 12 are display-only or wr
 
 Pages are instantiated by `calibration_wizard.CalibrationWizard._create_pages` and never by user code directly.
 
+## Usage
+
+```python
+from dynamat.gui.widgets.analysis.strength_model_calibration.pages import (
+    CalibrationLauncherPage, DQVSetupPage, DatasetExplorationPage,
+)
+
+# CalibrationWizard._build_pages registers each page against its id from
+# constants.py, rather than appending in order — the launcher's nextId()
+# jumps to whichever target the New / Load / Fork / Continue action chose,
+# so the ids must stay stable and the sequence is not linear.
+self.launcher_page = CalibrationLauncherPage(
+    self.state, self.ontology_manager, self.qudt_manager,
+    query_fn=self._query_fn, parent=self,
+)
+self.setPage(PAGE_LAUNCHER, self.launcher_page)
+
+# Every later page takes the same positional quartet.
+self.dqv_page = DQVSetupPage(
+    self.state, self.ontology_manager, self.qudt_manager, self,
+)
+self.setPage(PAGE_DQV_SETUP, self.dqv_page)
+```
+
 ## Dependencies
 
 **Upstream**:
