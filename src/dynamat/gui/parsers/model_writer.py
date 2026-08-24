@@ -63,10 +63,17 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from rdflib import BNode, Graph, Literal, URIRef
 from rdflib.namespace import RDF
+
+if TYPE_CHECKING:
+    from dynamat.lattice_generation.config.export import ExportConfig
+    from dynamat.lattice_generation.config.lattice import LatticeConfig
+    from dynamat.lattice_generation.config.porosity import PorosityConfig
+    from dynamat.lattice_generation.monolithic.config import MonolithicConfig
+    from dynamat.ontology import OntologyManager
 
 from . import rdf_core
 from .lattice_writer_helpers import (
@@ -856,7 +863,7 @@ class ManufacturingModelWriter:
         references via ``dyn:usedDesign``.
     """
 
-    def __init__(self, ontology_manager):
+    def __init__(self, ontology_manager: "OntologyManager") -> None:
         self.ontology = ontology_manager
         logger.info("ManufacturingModelWriter initialized")
 
@@ -867,11 +874,11 @@ class ManufacturingModelWriter:
     def generate_lattice_artifacts(
         self,
         *,
-        config,
+        config: "LatticeConfig | MonolithicConfig",
         design_uri: str,
         batch_id: str,
         batch_uri: str,
-        export_config,
+        export_config: "ExportConfig",
         temp_dir: Path,
         operator_uri: str | None = None,
         progress_callback: Callable[[str], None] | None = None,
@@ -885,10 +892,38 @@ class ManufacturingModelWriter:
         Save. Pair with :meth:`finalize_lattice_model` to promote a
         staged run into a saved instance.
 
-        Parameters mirror :meth:`write_lattice_model` minus
-        ``batch_folder`` (the final folder is decided at finalize-time)
-        and ``skip_validation`` (validation is the finalizer's
-        responsibility).
+        Parameters
+        ----------
+        config : LatticeConfig or MonolithicConfig
+            Runtime pipeline configuration, typically built from a GUI form.
+        design_uri : str
+            ``dyn:GeometryDesign`` URI this model instantiates.
+        batch_id : str
+            Local name of the owning batch; also the export ``project_name``.
+        batch_uri : str
+            Full URI of the batch, linked from the model bundle.
+        export_config : ExportConfig
+            Export settings; ``output_dir`` / ``project_name`` /
+            ``specimen_name`` are overridden to stage into *temp_dir* under
+            the stable ``model_000`` stem.
+        temp_dir : pathlib.Path
+            Staging directory, created if absent. The caller owns its
+            lifecycle; the finalizer treats it as immutable input.
+        operator_uri : str or None, optional
+            Current user URI, recorded as run provenance.
+        progress_callback : callable, optional
+            Called with a status string as the pipeline advances.
+
+        Returns
+        -------
+        GenerationResult
+            Staged artifacts plus the metadata the finalizer needs to
+            compose the TTL bundle without re-running the pipeline.
+
+        See Also
+        --------
+        finalize_lattice_model : Promotes the result into a saved instance.
+        write_lattice_model : One-shot generate-and-save equivalent.
         """
         from dataclasses import replace as dc_replace
         from dynamat.lattice_generation import LatticeGenerator
@@ -929,16 +964,27 @@ class ManufacturingModelWriter:
     def generate_monolithic_artifacts(
         self,
         *,
-        config,
+        config: "LatticeConfig | MonolithicConfig",
         design_uri: str,
         batch_id: str,
         batch_uri: str,
-        export_config,
+        export_config: "ExportConfig",
         temp_dir: Path,
         operator_uri: str | None = None,
         progress_callback: Callable[[str], None] | None = None,
     ) -> GenerationResult:
-        """Monolithic counterpart of :meth:`generate_lattice_artifacts`."""
+        """
+        Monolithic counterpart of :meth:`generate_lattice_artifacts`.
+
+        Returns
+        -------
+        GenerationResult
+            Staged artifacts with ``family="monolithic"``.
+
+        See Also
+        --------
+        generate_lattice_artifacts : Full parameter documentation.
+        """
         from dataclasses import replace as dc_replace
         from dynamat.lattice_generation.monolithic import MonolithicGenerator
 
@@ -994,6 +1040,32 @@ class ManufacturingModelWriter:
         ``_ModelGen_{NNN}`` slot instead of the next free one — the
         edit-existing overwrite path (the writer ``rmtree``s the target
         folder before re-creating it).
+
+        Parameters
+        ----------
+        generation_result : GenerationResult
+            A staged lattice run from :meth:`generate_lattice_artifacts`.
+        batch_folder : pathlib.Path
+            Destination batch folder, scanned for the next free slot.
+        skip_validation : bool, optional
+            Bypass SHACL validation. Defaults to ``False``; the artifacts
+            move only on a valid graph unless this is set.
+        progress_callback : callable, optional
+            Called with a status string as the finalizer advances.
+        force_model_number : int or None, optional
+            Target a specific ``_ModelGen_{NNN}`` slot, overwriting it,
+            instead of taking the next free one.
+
+        Returns
+        -------
+        dict of str to pathlib.Path
+            The written bundle paths, keyed by role.
+
+        Raises
+        ------
+        ValueError
+            If *generation_result* is not a lattice run, or if SHACL
+            validation blocks the write.
         """
         if generation_result.family != "lattice":
             raise ValueError(
@@ -1018,7 +1090,24 @@ class ManufacturingModelWriter:
         progress_callback: Callable[[str], None] | None = None,
         force_model_number: int | None = None,
     ) -> dict[str, Path]:
-        """Monolithic counterpart of :meth:`finalize_lattice_model`."""
+        """
+        Monolithic counterpart of :meth:`finalize_lattice_model`.
+
+        Returns
+        -------
+        dict of str to pathlib.Path
+            The written bundle paths, keyed by role.
+
+        Raises
+        ------
+        ValueError
+            If *generation_result* is not a monolithic run, or if SHACL
+            validation blocks the write.
+
+        See Also
+        --------
+        finalize_lattice_model : Full parameter documentation.
+        """
         if generation_result.family != "monolithic":
             raise ValueError(
                 "finalize_monolithic_model requires a monolithic GenerationResult"
@@ -1159,6 +1248,18 @@ class ManufacturingModelWriter:
         can see exactly what will land on disk before clicking Save.
         Used by the manufacturing widget's TTL Preview tab to render
         the staged bundle as Turtle.
+
+        Parameters
+        ----------
+        generation_result : GenerationResult
+            A staged run of either family; ``family`` selects the instance
+            class and form-data builder.
+
+        Returns
+        -------
+        rdflib.Graph
+            The assembled bundle, using ``ModelGen_000`` / ``Model_000``
+            placeholder URIs rather than the slot it would occupy on save.
         """
         if generation_result.family == "lattice":
             instance_form_builder = lattice_instance_form_data
@@ -1212,11 +1313,11 @@ class ManufacturingModelWriter:
     def write_lattice_model(
         self,
         *,
-        config,
+        config: "LatticeConfig | MonolithicConfig",
         design_uri: str,
         batch_id: str,
         batch_uri: str,
-        export_config,
+        export_config: "ExportConfig",
         batch_folder: Path,
         operator_uri: str | None = None,
         progress_callback: Callable[[str], None] | None = None,
@@ -1284,11 +1385,11 @@ class ManufacturingModelWriter:
     def write_monolithic_model(
         self,
         *,
-        config,
+        config: "LatticeConfig | MonolithicConfig",
         design_uri: str,
         batch_id: str,
         batch_uri: str,
-        export_config,
+        export_config: "ExportConfig",
         batch_folder: Path,
         operator_uri: str | None = None,
         progress_callback: Callable[[str], None] | None = None,
@@ -1299,8 +1400,35 @@ class ManufacturingModelWriter:
 
         Combines :meth:`generate_monolithic_artifacts` +
         :meth:`finalize_monolithic_model`. Mirror of
-        :meth:`write_lattice_model` — see that method for parameter
-        docs and the rationale for the staged-vs-bundled API split.
+        :meth:`write_lattice_model` — see that method for the rationale
+        behind the staged-vs-bundled API split.
+
+        Parameters
+        ----------
+        config : LatticeConfig or MonolithicConfig
+            Runtime config; porosity fields are ignored (manufacturing
+            forbids porosity per SHACL).
+        design_uri : str
+            URI of the ``dyn:MonolithicDesign`` this instance references.
+        batch_id : str
+            Local name of the batch; prefix for the model local names.
+        batch_uri : str
+            Full URI of the batch, linked from the model bundle.
+        export_config : ExportConfig
+            Export settings for the generated artifacts.
+        batch_folder : pathlib.Path
+            Destination batch folder, scanned for the next free slot.
+        operator_uri : str or None, optional
+            Current user URI, recorded as run provenance.
+        progress_callback : callable, optional
+            Called with a status string as the run advances.
+        skip_validation : bool, optional
+            Bypass SHACL validation. Defaults to ``False``.
+
+        Returns
+        -------
+        dict of str to pathlib.Path
+            The written bundle paths, keyed by role.
         """
         import tempfile
 
@@ -1506,10 +1634,10 @@ class FEAModelWriter:
         specimen_uri: str,
         specimen_id: str,
         specimen_folder: Path,
-        base_config,
-        porosity_config,
+        base_config: "LatticeConfig | MonolithicConfig",
+        porosity_config: "PorosityConfig | None",
         design_uri: str,
-        export_config,
+        export_config: "ExportConfig",
         temp_dir: Path,
         operator_uri: str | None = None,
         wasinformedby_batch_uri: str | None = None,
@@ -1528,6 +1656,48 @@ class FEAModelWriter:
         :meth:`_extract_specimen_geometry`; ``base_config``'s
         ``specimen_size_mm``, ``specimen_shape``, ``cylinder_radius_mm``
         are overridden.  Every other field passes through.
+
+        Parameters
+        ----------
+        specimen_uri : str
+            ``dyn:Specimen`` URI whose measured geometry drives the run.
+        specimen_id : str
+            Specimen local name; also the export ``project_name``.
+        specimen_folder : pathlib.Path
+            The specimen's ``user_data`` folder, scanned at finalize-time
+            for the next free model slot.
+        base_config : LatticeConfig or MonolithicConfig
+            Pipeline configuration; its geometry fields are overridden
+            from the specimen TTL as described above.
+        porosity_config : PorosityConfig or None
+            Explicit porosity override. ``None`` falls back to the
+            batch-observed porosity.
+        design_uri : str
+            ``dyn:GeometryDesign`` URI this model instantiates.
+        export_config : ExportConfig
+            Export settings; staged into *temp_dir*.
+        temp_dir : pathlib.Path
+            Staging directory, created if absent.
+        operator_uri : str or None, optional
+            Current user URI, recorded as run provenance.
+        wasinformedby_batch_uri : str or None, optional
+            Optional batch URI recorded as ``prov:wasInformedBy``.
+        progress_callback : callable, optional
+            Called with a status string as the pipeline advances.
+        specimen_transform : dict or None, optional
+            Optional rotation / translation applied to the specimen
+            geometry before voxelisation.
+
+        Returns
+        -------
+        GenerationResult
+            Staged artifacts with ``family="lattice"`` and the specimen
+            fields populated (``batch_id`` / ``batch_uri`` stay ``None``
+            apart from the optional informing-batch link).
+
+        See Also
+        --------
+        finalize_lattice_fea_model : Promotes the result into a saved instance.
         """
         from dataclasses import replace as dc_replace
         from dynamat.lattice_generation import LatticeGenerator
@@ -1555,17 +1725,28 @@ class FEAModelWriter:
         specimen_uri: str,
         specimen_id: str,
         specimen_folder: Path,
-        base_config,
-        porosity_config,
+        base_config: "LatticeConfig | MonolithicConfig",
+        porosity_config: "PorosityConfig | None",
         design_uri: str,
-        export_config,
+        export_config: "ExportConfig",
         temp_dir: Path,
         operator_uri: str | None = None,
         wasinformedby_batch_uri: str | None = None,
         progress_callback: Callable[[str], None] | None = None,
         specimen_transform: dict | None = None,
     ) -> GenerationResult:
-        """Monolithic counterpart of :meth:`generate_lattice_fea_artifacts`."""
+        """
+        Monolithic counterpart of :meth:`generate_lattice_fea_artifacts`.
+
+        Returns
+        -------
+        GenerationResult
+            Staged artifacts with ``family="monolithic"``.
+
+        See Also
+        --------
+        generate_lattice_fea_artifacts : Full parameter documentation.
+        """
         from dynamat.lattice_generation.monolithic import MonolithicGenerator
 
         return self._generate_fea(
@@ -1593,10 +1774,10 @@ class FEAModelWriter:
         specimen_uri: str,
         specimen_id: str,
         specimen_folder: Path,
-        base_config,
-        porosity_config,
+        base_config: "LatticeConfig | MonolithicConfig",
+        porosity_config: "PorosityConfig | None",
         design_uri: str,
-        export_config,
+        export_config: "ExportConfig",
         temp_dir: Path,
         operator_uri: str | None,
         wasinformedby_batch_uri: str | None,
@@ -1677,6 +1858,31 @@ class FEAModelWriter:
         Used by the edit-existing flow to overwrite a previously
         saved model in place — the writer ``rmtree``s the target
         folder before re-creating it.
+
+        Parameters
+        ----------
+        generation_result : GenerationResult
+            A staged lattice-FEA run from
+            :meth:`generate_lattice_fea_artifacts`.
+        skip_validation : bool, optional
+            Bypass SHACL validation. Defaults to ``False``; the artifacts
+            move only on a valid graph unless this is set.
+        progress_callback : callable, optional
+            Called with a status string as the finalizer advances.
+        force_model_number : int or None, optional
+            Target a specific ``_ModelGen_{NNN}`` slot, overwriting it,
+            instead of taking the next free one.
+
+        Returns
+        -------
+        dict of str to pathlib.Path
+            The written bundle paths, keyed by role.
+
+        Raises
+        ------
+        ValueError
+            If *generation_result* is not a lattice run, or if SHACL
+            validation blocks the write.
         """
         if generation_result.family != "lattice":
             raise ValueError(
@@ -1699,7 +1905,24 @@ class FEAModelWriter:
         progress_callback: Callable[[str], None] | None = None,
         force_model_number: int | None = None,
     ) -> dict[str, Path]:
-        """Monolithic counterpart of :meth:`finalize_lattice_fea_model`."""
+        """
+        Monolithic counterpart of :meth:`finalize_lattice_fea_model`.
+
+        Returns
+        -------
+        dict of str to pathlib.Path
+            The written bundle paths, keyed by role.
+
+        Raises
+        ------
+        ValueError
+            If *generation_result* is not a monolithic run, or if SHACL
+            validation blocks the write.
+
+        See Also
+        --------
+        finalize_lattice_fea_model : Full parameter documentation.
+        """
         if generation_result.family != "monolithic":
             raise ValueError(
                 "finalize_monolithic_fea_model requires a monolithic GenerationResult"
@@ -1786,10 +2009,10 @@ class FEAModelWriter:
         *,
         batch_id: str,
         batch_uri: str,
-        base_config,
-        porosity_config,
+        base_config: "LatticeConfig | MonolithicConfig",
+        porosity_config: "PorosityConfig | None",
         design_uri: str,
-        export_config,
+        export_config: "ExportConfig",
         temp_dir: Path,
         operator_uri: str | None = None,
         progress_callback: Callable[[str], None] | None = None,
@@ -1802,6 +2025,42 @@ class FEAModelWriter:
         batch: geometry comes straight from ``base_config`` (user input),
         not from a specimen TTL.  Pair with
         :meth:`finalize_lattice_batch_fea_model`.
+
+        Parameters
+        ----------
+        batch_id : str
+            Local name of the batch; also the export ``project_name``.
+        batch_uri : str
+            Full URI of the batch, linked from the model bundle.
+        base_config : LatticeConfig or MonolithicConfig
+            Pipeline configuration. Unlike the per-specimen variant, its
+            geometry fields are used as-is (they are user input, not
+            derived from a specimen TTL).
+        porosity_config : PorosityConfig or None
+            Explicit porosity override, or ``None`` for none.
+        design_uri : str
+            ``dyn:GeometryDesign`` URI this variant instantiates.
+        export_config : ExportConfig
+            Export settings; staged into *temp_dir*.
+        temp_dir : pathlib.Path
+            Staging directory, created if absent.
+        operator_uri : str or None, optional
+            Current user URI, recorded as run provenance.
+        progress_callback : callable, optional
+            Called with a status string as the pipeline advances.
+        specimen_transform : dict or None, optional
+            Optional rotation / translation applied before voxelisation.
+
+        Returns
+        -------
+        GenerationResult
+            Staged artifacts with ``family="lattice"`` and the batch
+            fields populated instead of the specimen ones.
+
+        See Also
+        --------
+        generate_lattice_fea_artifacts : Per-specimen equivalent, which
+            derives geometry from the specimen TTL instead.
         """
         from dynamat.lattice_generation import LatticeGenerator
 
@@ -1825,16 +2084,27 @@ class FEAModelWriter:
         *,
         batch_id: str,
         batch_uri: str,
-        base_config,
-        porosity_config,
+        base_config: "LatticeConfig | MonolithicConfig",
+        porosity_config: "PorosityConfig | None",
         design_uri: str,
-        export_config,
+        export_config: "ExportConfig",
         temp_dir: Path,
         operator_uri: str | None = None,
         progress_callback: Callable[[str], None] | None = None,
         specimen_transform: dict | None = None,
     ) -> GenerationResult:
-        """Monolithic counterpart of :meth:`generate_lattice_batch_fea_artifacts`."""
+        """
+        Monolithic counterpart of :meth:`generate_lattice_batch_fea_artifacts`.
+
+        Returns
+        -------
+        GenerationResult
+            Staged artifacts with ``family="monolithic"``.
+
+        See Also
+        --------
+        generate_lattice_batch_fea_artifacts : Full parameter documentation.
+        """
         from dynamat.lattice_generation.monolithic import MonolithicGenerator
 
         return self._generate_batch_fea(
@@ -1860,9 +2130,9 @@ class FEAModelWriter:
         batch_id: str,
         batch_uri: str,
         config,
-        porosity_config,
+        porosity_config: "PorosityConfig | None",
         design_uri: str,
-        export_config,
+        export_config: "ExportConfig",
         temp_dir: Path,
         operator_uri: str | None,
         progress_callback: Callable[[str], None] | None,
@@ -1931,6 +2201,30 @@ class FEAModelWriter:
         the Model to the batch via ``dyn:hasModelBatch``.  See
         :meth:`finalize_lattice_fea_model` for the validation + overwrite
         semantics (``force_model_number``).
+
+        Parameters
+        ----------
+        generation_result : GenerationResult
+            A staged batch lattice-FEA run.
+        batch_folder : pathlib.Path
+            Destination batch folder, scanned for the next free slot.
+        skip_validation : bool, optional
+            Bypass SHACL validation. Defaults to ``False``.
+        progress_callback : callable, optional
+            Called with a status string as the finalizer advances.
+        force_model_number : int or None, optional
+            Target a specific ``_ModelGen_{NNN}`` slot, overwriting it.
+
+        Returns
+        -------
+        dict of str to pathlib.Path
+            The written bundle paths, keyed by role.
+
+        Raises
+        ------
+        ValueError
+            If *generation_result* is not a lattice run, or if SHACL
+            validation blocks the write.
         """
         if generation_result.family != "lattice":
             raise ValueError(
@@ -1954,7 +2248,24 @@ class FEAModelWriter:
         progress_callback: Callable[[str], None] | None = None,
         force_model_number: int | None = None,
     ) -> dict[str, Path]:
-        """Monolithic counterpart of :meth:`finalize_lattice_batch_fea_model`."""
+        """
+        Monolithic counterpart of :meth:`finalize_lattice_batch_fea_model`.
+
+        Returns
+        -------
+        dict of str to pathlib.Path
+            The written bundle paths, keyed by role.
+
+        Raises
+        ------
+        ValueError
+            If *generation_result* is not a monolithic run, or if SHACL
+            validation blocks the write.
+
+        See Also
+        --------
+        finalize_lattice_batch_fea_model : Full parameter documentation.
+        """
         if generation_result.family != "monolithic":
             raise ValueError(
                 "finalize_monolithic_batch_fea_model requires a monolithic GenerationResult"
@@ -2031,6 +2342,17 @@ class FEAModelWriter:
         batch id for the staged ``ModelGen_000`` / ``Model_000`` URI
         stubs and emits the ``dyn:hasModelBatch`` back-link instead of
         ``dyn:wasDerivedFromSpecimen``.
+
+        Parameters
+        ----------
+        generation_result : GenerationResult
+            A staged batch-FEA run of either family.
+
+        Returns
+        -------
+        rdflib.Graph
+            The assembled bundle, using placeholder URIs rather than the
+            slot it would occupy on save.
         """
         if generation_result.batch_id is None:
             raise ValueError(
@@ -2102,6 +2424,17 @@ class FEAModelWriter:
         :meth:`finalize_monolithic_fea_model` would produce, but with
         the staged ``ModelGen_000`` / ``Model_000`` URI stubs so the
         user can preview exactly what will land on disk before Save.
+
+        Parameters
+        ----------
+        generation_result : GenerationResult
+            A staged per-specimen FEA run of either family.
+
+        Returns
+        -------
+        rdflib.Graph
+            The assembled bundle, using placeholder URIs rather than the
+            slot it would occupy on save.
         """
         if generation_result.specimen_id is None:
             raise ValueError(

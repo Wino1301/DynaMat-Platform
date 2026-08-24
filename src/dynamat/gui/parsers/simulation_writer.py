@@ -80,12 +80,15 @@ import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import RDF
 
 from . import rdf_core
+
+if TYPE_CHECKING:
+    from dynamat.ontology import OntologyManager
 
 logger = logging.getLogger(__name__)
 
@@ -111,22 +114,78 @@ _SIMRUN_PATTERN = re.compile(r"_SimRun_(\d{3})$")
 # ----------------------------------------------------------------------
 
 def simrun_local_name(base_id: str, n: int) -> str:
-    """Return the ``{base_id}_SimRun_{NNN}`` activity URI local-name / folder."""
+    """
+    Return the ``{base_id}_SimRun_{NNN}`` activity URI local-name / folder.
+
+    Parameters
+    ----------
+    base_id : str
+        Specimen or batch local name the run belongs to.
+    n : int
+        Slot number, zero-padded to three digits.
+
+    Returns
+    -------
+    str
+        The local name, also used verbatim as the activity folder name.
+    """
     return f"{base_id}_SimRun_{n:03d}"
 
 
 def sim_result_local_name(base_id: str, n: int) -> str:
-    """Return the ``{base_id}_SimResult_{NNN}`` result URI local-name."""
+    """
+    Return the ``{base_id}_SimResult_{NNN}`` result URI local-name.
+
+    Parameters
+    ----------
+    base_id : str
+        Specimen or batch local name the run belongs to.
+    n : int
+        Slot number, zero-padded to three digits.
+
+    Returns
+    -------
+    str
+        The ``dyn:SHPBSimulationResult`` local name for that slot.
+    """
     return f"{base_id}_SimResult_{n:03d}"
 
 
 def sim_deck_filename(base_id: str, n: int) -> str:
-    """Return the canonical assembled-deck filename ``{base_id}_Sim_{NNN}.k``."""
+    """
+    Return the canonical assembled-deck filename ``{base_id}_Sim_{NNN}.k``.
+
+    Parameters
+    ----------
+    base_id : str
+        Specimen or batch local name the run belongs to.
+    n : int
+        Slot number, zero-padded to three digits.
+
+    Returns
+    -------
+    str
+        The deck filename, relative to the activity folder.
+    """
     return f"{base_id}_Sim_{n:03d}.k"
 
 
 def result_csv_filename(base_id: str, n: int) -> str:
-    """Return the processed stress-strain CSV filename."""
+    """
+    Return the processed stress-strain CSV filename.
+
+    Parameters
+    ----------
+    base_id : str
+        Specimen or batch local name the run belongs to.
+    n : int
+        Slot number, zero-padded to three digits.
+
+    Returns
+    -------
+    str
+        The CSV filename, relative to the activity folder.
+    """
     return f"{base_id}_Sim_{n:03d}_stress_strain.csv"
 
 
@@ -135,6 +194,19 @@ def next_simrun_number(folder: Path, base_id: str) -> int:
 
     Mirrors :func:`...lattice_writer_helpers._select_next_model_number`
     for the SimRun namespace. Missing folder returns 1.
+
+    Parameters
+    ----------
+    folder : pathlib.Path
+        Directory scanned for existing ``{base_id}_SimRun_NNN`` entries.
+        A missing directory is treated as empty.
+    base_id : str
+        Specimen or batch local name whose slots are being counted.
+
+    Returns
+    -------
+    int
+        The lowest unused slot number, starting at 1.
 
     Raises
     ------
@@ -190,6 +262,7 @@ class SimArtifact:
     attach_to: str = "activity"
 
     def resolved_format(self) -> str:
+        """Explicit ``file_format``, else one inferred from the suffix."""
         if self.file_format:
             return self.file_format
         return _FORMAT_BY_EXT.get(Path(self.path).suffix.lower(), self.role)
@@ -284,7 +357,7 @@ def _qv(value: float, unit: str, quantity_kind: str) -> dict[str, Any]:
 
 
 def build_sim_run_graph(
-    ontology_manager,
+    ontology_manager: "OntologyManager",
     record: SimRunRecord,
     *,
     activity_local: str,
@@ -330,7 +403,8 @@ def build_sim_run_graph(
     result_artifacts = [a for a in record.artifacts if a.attach_to == "result"]
     activity_artifacts = [a for a in record.artifacts if a.attach_to != "result"]
 
-    def add(subj, prop, value):
+    def add(subj: URIRef, prop: str, value: object) -> None:
+        """Add one triple, resolving *prop* and coercing *value*."""
         rdf_core.add_value_to_graph(graph, subj, prop, value, og, ns)
 
     # ── Activity ─────────────────────────────────────────────
@@ -399,7 +473,8 @@ def build_sim_run_graph(
     artifact_class = rdf_core.resolve_uri("dyn:SHPBSimulationArtifact", ns)
     has_analysis_file = "dyn:hasAnalysisFile"
 
-    def emit_artifact(art: SimArtifact, owner_ref: URIRef):
+    def emit_artifact(art: SimArtifact, owner_ref: URIRef) -> None:
+        """Emit one ``dyn:SHPBSimulationArtifact`` node under *owner_ref*."""
         file_local = f"{activity_local}_{art.role}"
         file_ref = rdf_core.create_instance_uri(file_local, ns)
         graph.add((file_ref, RDF.type, artifact_class))
@@ -451,7 +526,10 @@ def _specimen_ttl_path(specimen_id: str) -> Path:
 
 
 def link_specimen_simulation(
-    ontology_manager, specimen_id: str, specimen_uri: str, activity_uri: str,
+    ontology_manager: "OntologyManager",
+    specimen_id: str,
+    specimen_uri: str,
+    activity_uri: str,
 ) -> bool:
     """Append ``<specimen> dyn:hasSimulation <activity>`` to the specimen TTL.
 
@@ -500,7 +578,7 @@ def link_specimen_simulation(
 
 
 def unlink_specimen_simulation(
-    ontology_manager, specimen_id: str, activity_uri: str,
+    ontology_manager: "OntologyManager", specimen_id: str, activity_uri: str,
 ) -> bool:
     """Strip ``<?> dyn:hasSimulation <activity>`` from the specimen TTL.
 
@@ -508,6 +586,15 @@ def unlink_specimen_simulation(
     SimRun is deleted (mirrors FEA's ``dyn:hasModel`` strip on delete).
     Removes the link by object regardless of subject, so the caller need not
     know the specimen URI.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Supplies the namespace manager used to resolve the predicate.
+    specimen_id : str
+        Specimen local name, used to locate its TTL.
+    activity_uri : str
+        The ``dyn:SHPBSimulationActivity`` URI to unlink.
 
     Returns
     -------
@@ -533,7 +620,7 @@ def unlink_specimen_simulation(
 
 
 def write_sim_run_bundle(
-    ontology_manager,
+    ontology_manager: "OntologyManager",
     record: SimRunRecord,
     *,
     run_number: int | None = None,

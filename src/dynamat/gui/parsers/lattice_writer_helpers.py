@@ -41,12 +41,19 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import TYPE_CHECKING
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from rdflib import Literal, URIRef
+from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import RDF
+
+if TYPE_CHECKING:
+    from dynamat.lattice_generation.config.lattice import LatticeConfig
+    from dynamat.lattice_generation.config.porosity import PorosityConfig
+    from dynamat.lattice_generation.monolithic.config import MonolithicConfig
+    from dynamat.ontology.core.namespace_manager import NamespaceManager
 
 # Re-exported so existing call sites (tests, model_writer) keep
 # `from dynamat.gui.parsers.lattice_writer_helpers import MeshStats`
@@ -96,7 +103,7 @@ STRUT_LATTICE_TYPE_URIS: frozenset[str] = frozenset({
 # ----------------------------------------------------------------------
 
 def code_name_to_uri(
-    code_name: str, enum_class_uri: str, ontology_graph,
+    code_name: str, enum_class_uri: str, ontology_graph: Graph,
 ) -> URIRef:
     """
     Resolve a Python string literal to its enum-individual URI.
@@ -147,27 +154,53 @@ def code_name_to_uri(
     )
 
 
-def topology_to_uri(topology_type: str, ontology_graph) -> URIRef:
-    """Resolve a Python topology string (``"gyroid"`` etc.) to a :class:`dyn:LatticeType` URI."""
+def topology_to_uri(topology_type: str, ontology_graph: Graph) -> URIRef:
+    """
+    Resolve a topology string (``"gyroid"``) to a ``dyn:LatticeType`` URI.
+
+    See Also
+    --------
+    code_name_to_uri : The generic lookup; full parameter documentation.
+    """
     return code_name_to_uri(topology_type, _DYN_NS + "LatticeType", ontology_graph)
 
 
-def rasterizer_to_uri(rasterizer: str, ontology_graph) -> URIRef:
-    """Resolve a Python rasterizer string (``"bresenham"`` etc.) to a :class:`dyn:StrutRasterizer` URI."""
+def rasterizer_to_uri(rasterizer: str, ontology_graph: Graph) -> URIRef:
+    """
+    Resolve a rasterizer string (``"bresenham"``) to ``dyn:StrutRasterizer``.
+
+    See Also
+    --------
+    code_name_to_uri : The generic lookup; full parameter documentation.
+    """
     return code_name_to_uri(rasterizer, _DYN_NS + "StrutRasterizer", ontology_graph)
 
 
-def symmetry_to_uri(symmetry: str, ontology_graph) -> URIRef:
-    """Resolve a Python symmetry string (``"full"`` etc.) to a :class:`dyn:SymmetryMode` URI."""
+def symmetry_to_uri(symmetry: str, ontology_graph: Graph) -> URIRef:
+    """
+    Resolve a symmetry string (``"full"``) to a ``dyn:SymmetryMode`` URI.
+
+    See Also
+    --------
+    code_name_to_uri : The generic lookup; full parameter documentation.
+    """
     return code_name_to_uri(symmetry, _DYN_NS + "SymmetryMode", ontology_graph)
 
 
-def export_format_to_uri(fmt: str, ontology_graph) -> URIRef:
-    """Resolve a Python format string (``"kfile"`` etc.) to a :class:`dyn:LatticeExportFormat` URI."""
+def export_format_to_uri(fmt: str, ontology_graph: Graph) -> URIRef:
+    """
+    Resolve a format string (``"kfile"``) to ``dyn:LatticeExportFormat``.
+
+    See Also
+    --------
+    code_name_to_uri : The generic lookup; full parameter documentation.
+    """
     return code_name_to_uri(fmt, _DYN_NS + "LatticeExportFormat", ontology_graph)
 
 
-def shape_uri_to_pipeline(shape_uri: str, ns_manager=None) -> str:
+def shape_uri_to_pipeline(
+    shape_uri: str, ns_manager: "NamespaceManager | None" = None,
+) -> str:
     """
     Map a :class:`dyn:Shape` URI to the lattice pipeline's specimen-shape string.
 
@@ -355,7 +388,9 @@ def qv(value: float, unit: str, quantity_kind: str | None = None) -> dict[str, A
     return payload
 
 
-def lattice_design_form_data(config, ontology_graph) -> dict[str, Any]:
+def lattice_design_form_data(
+    config: "LatticeConfig", ontology_graph: Graph,
+) -> dict[str, Any]:
     """
     Build the form-data dict for a :class:`dyn:LatticeDesign` instance from a :class:`LatticeConfig`.
 
@@ -445,12 +480,12 @@ def monolithic_design_form_data(material_uri: str) -> dict[str, Any]:
 
 
 def lattice_instance_form_data(
-    config,
+    config: "LatticeConfig",
     *,
     design_uri: str,
-    ontology_graph,
+    ontology_graph: Graph,
     is_manufacturing: bool,
-    porosity_config=None,
+    porosity_config: "PorosityConfig | None" = None,
 ) -> dict[str, Any]:
     """
     Build the form-data dict for a lattice instance (Mfg or FEA).
@@ -544,12 +579,12 @@ def lattice_instance_form_data(
 
 
 def monolithic_instance_form_data(
-    config,
+    config: "MonolithicConfig",
     *,
     design_uri: str,
-    ontology_graph,
+    ontology_graph: Graph,
     is_manufacturing: bool,
-    porosity_config=None,
+    porosity_config: "PorosityConfig | None" = None,
 ) -> dict[str, Any]:
     """
     Build the form-data dict for a monolithic instance (Mfg or FEA).
@@ -609,7 +644,7 @@ def monolithic_instance_form_data(
 # back into a dict of LatticeConfig / MonolithicConfig fields.
 # ----------------------------------------------------------------------
 
-def uri_to_code_name(uri: str, ontology_graph) -> str | None:
+def uri_to_code_name(uri: str, ontology_graph: Graph) -> str | None:
     """
     Inverse of :func:`code_name_to_uri` — return the ``dyn:hasCodeName``
     literal for an individual, or ``None`` when no annotation exists.
@@ -700,7 +735,7 @@ def scan_design_files(designs_dir: Path) -> list[DesignFileInfo]:
 
 
 def load_lattice_design_fields(
-    design_path: Path, ontology_graph,
+    design_path: Path, ontology_graph: Graph,
 ) -> dict[str, Any]:
     """
     Read a :class:`dyn:LatticeDesign` ttl and extract LatticeConfig fields.
@@ -739,6 +774,7 @@ def load_lattice_design_fields(
         raise ValueError(f"No dyn:LatticeDesign found in {design_path}")
 
     def P(local: str) -> URIRef:
+        """Expand a local name into a ``dyn:`` predicate URIRef."""
         return URIRef(_DYN_NS + local)
 
     fields: dict[str, Any] = {}
@@ -921,7 +957,7 @@ class ModelGenFile:
 
 def format_run_summary_lines(
     *,
-    porosity_config=None,
+    porosity_config: "PorosityConfig | None" = None,
     mesh_stats: "MeshStats | None" = None,
     specimen_transform: dict | None = None,
 ) -> list[str]:
@@ -1068,7 +1104,7 @@ def build_model_gen_files(
 
 
 def get_phase_uris_for_design(
-    design_uri: str, ontology_graph,
+    design_uri: str, ontology_graph: Graph,
 ) -> tuple[str | None, str | None]:
     """
     Resolve a :class:`dyn:LatticeDesign`'s phase materials to ``(phase1, phase2)`` URIs.

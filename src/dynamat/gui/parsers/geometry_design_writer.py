@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from rdflib import Graph
 
@@ -42,6 +43,9 @@ from .lattice_writer_helpers import (
     lattice_design_form_data,
     monolithic_design_form_data,
 )
+
+if TYPE_CHECKING:
+    from dynamat.lattice_generation.config.lattice import LatticeConfig
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +103,7 @@ class GeometryDesignWriter:
     def write_lattice_design(
         self,
         *,
-        config,
+        config: "LatticeConfig",
         name: str,
         phase1_material_uri: str,
         phase2_material_uri: str,
