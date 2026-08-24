@@ -1,6 +1,8 @@
 """
 Headless git orchestration for the syncable user-data tree.
 
+Role
+----
 :class:`SyncManager` wraps the handful of git operations the application
 performs against the Gitea-hosted ``dynamat-data`` repository so that the
 GUI can keep data in sync without ever exposing git to the user (roadmap
@@ -36,6 +38,15 @@ Ontology Terms
 None directly.  Operates on specimen *bundle* paths
 (``specimens/<DYNML-...>/``) by filename convention, not by ontology
 query.
+
+Related Modules
+---------------
+- :mod:`dynamat.sync.reconcile` — the collision reconciliation this
+  module's pull/push cycle feeds
+- :mod:`dynamat.config` — ``USER_DATA_DIR`` (the repo root) and the
+  restricted sibling outside it
+- :mod:`dynamat.gui.sync_ui` — the passive indicator that surfaces a
+  failed report rather than raising
 """
 
 from __future__ import annotations
@@ -230,6 +241,7 @@ class SyncReport:
 
     @property
     def new_specimen_count(self) -> int:
+        """How many specimen bundles this sync brought in."""
         return len(self.new_specimens)
 
 

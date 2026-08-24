@@ -1159,8 +1159,8 @@ def model_comparison(
 
 
 def corner_probes(
-    network,
-    analytic,
+    network: "SeparableNetwork",
+    analytic: Callable[..., torch.Tensor],
     eps_range: tuple[float, float],
     tstar_range: tuple[float, float],
     rate: float,
@@ -1290,10 +1290,10 @@ def _sub_network_saturation(
 
 
 def saturation_profile(
-    network,
-    eps_grid,
-    rate_grid,
-    tstar_grid,
+    network: "SeparableNetwork",
+    eps_grid: npt.ArrayLike,
+    rate_grid: npt.ArrayLike,
+    tstar_grid: npt.ArrayLike,
     *,
     saturation_tol: float = _SATURATION_TOL,
     constant_range: float = _CONSTANT_UNIT_RANGE,

@@ -1,6 +1,8 @@
 """
 Qt adapter for :class:`dynamat.sync.SyncManager`.
 
+Role
+----
 Bridges the Qt-free, fail-soft sync core to the GUI:
 
 - :class:`SyncStatusIndicator` — a compact, colour-coded toolbar label
@@ -64,11 +66,13 @@ class SyncStatusIndicator(QLabel):
         self.setStyleSheet(f"color: {colour}; padding: 0 8px;")
 
     def set_checking(self) -> None:
+        """Show the idle-coloured "checking" state while a pull runs."""
         self.setText("Hub: checking…")
         self.setToolTip("Checking the data hub for updates")
         self._apply(_COLOUR_IDLE)
 
     def set_syncing(self) -> None:
+        """Show the idle-coloured "syncing" state while a push runs."""
         self.setText("Hub: syncing…")
         self.setToolTip("Sending your changes to the data hub")
         self._apply(_COLOUR_IDLE)
@@ -144,6 +148,19 @@ def start_background_sync(
     access.  The thread and task are parked on ``owner._sync_threads`` so
     they are not garbage-collected mid-run; finished entries are pruned on
     the next call.
+
+    Parameters
+    ----------
+    owner : QObject
+        Main-thread object the worker thread is parked on, via its
+        ``_sync_threads`` list.
+    fn : callable
+        Zero-argument sync operation, run on the worker thread. Must be
+        fail-soft — it returns a :class:`SyncReport` rather than raising.
+    on_done : callable
+        Called with the report on the UI thread. MUST be a bound method
+        of a main-thread :class:`QObject`; a plain closure would run on
+        the worker thread and crash on any GUI access.
 
     Notes
     -----

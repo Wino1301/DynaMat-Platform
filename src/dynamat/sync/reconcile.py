@@ -2,6 +2,8 @@
 Specimen-bundle reconciliation: classify and merge two copies of a
 specimen that share an ID.
 
+Role
+----
 When two workstations independently produce a ``DYNML-{code}-{seq}``
 specimen bundle with the same ID, one of three things is true and this
 module decides which (roadmap Track 0, "reconcile"):
@@ -43,6 +45,13 @@ None queried directly — the specimen identity token
 URI, literal, filename and folder of a bundle, so :func:`rename_specimen`
 rewrites that token throughout rather than reasoning about specific
 predicates.
+
+Related Modules
+---------------
+- :mod:`dynamat.sync.manager` — the pull/push cycle that surfaces the
+  collisions reconciled here
+- :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.state.run_renumber`
+  — drives :func:`rename_calibration_run`, the same rename engine
 """
 
 from __future__ import annotations
@@ -96,6 +105,7 @@ class BundleComparison:
 
     @property
     def summary(self) -> str:
+        """One-line human-readable verdict for the reconciliation dialog."""
         if self.verdict is Verdict.DEDUPE:
             return f"{self.specimen_id}: identical (dedupe)"
         if self.verdict is Verdict.UNION:
@@ -204,6 +214,14 @@ def union_into(local_dir: Path, incoming_dir: Path) -> list[str]:
     (e.g. their test TTLs added to a copied base specimen) into the local
     bundle without touching files that already exist locally. Shared files
     are left as-is (classification guarantees they were isomorphic).
+
+    Parameters
+    ----------
+    local_dir : pathlib.Path
+        The bundle that receives the missing files; existing files are
+        never overwritten.
+    incoming_dir : pathlib.Path
+        The collaborator's copy, read only.
 
     Returns
     -------
