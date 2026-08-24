@@ -7,7 +7,16 @@ calls. Johnson-Cook and Zerilli-Armstrong (FCC/BCC) both ship numpy +
 torch stress backends, bounds/selector metadata, and registry entries.
 This is the seam through which any future model plugs in.
 
-## Why it exists
+## Role in the Platform
+
+The seam between the calibration *methods* (`pinn`, `fit`) and the
+equations they fit. Methods stay model-agnostic by receiving a
+`ConstitutiveModel` descriptor and calling `stress_np` / `stress_torch`
+through it, so adding a model means registering a descriptor rather than
+branching every optimizer. Consumed by `models.calibration.*` for
+training and by `mechanical.shpb.sim.material_cards` for FEA card
+emission; consumes nothing from the platform beyond numpy (torch stays
+optional and lazily imported).
 
 Before this package the Johnson-Cook equation lived twice — a numpy
 copy in `calibration/fit/core/jc_model.py` and a torch copy in
@@ -15,6 +24,52 @@ copy in `calibration/fit/core/jc_model.py` and a torch copy in
 to the one implementation here, so a single edit changes both backends
 and a parameter vector evaluates identically whichever method produced
 it.
+
+## Ontology Terms Used
+
+Classes:
+- `dyn:JCParameterBounds` / `dyn:ZAParameterBounds` — the corridor cards each descriptor's `bounds_class` names
+- `dyn:JCParameterCard` / `dyn:ZAParameterCard` — the calibrated-parameter cards (`card_class`)
+- `dyn:JCCalibrationActivity` / `dyn:ZACalibrationActivity` — the per-model activity classes
+- `dyn:EnsembleParameterCard` / `dyn:EnsembleCalibrationActivity` — the ensemble counterparts
+
+Properties:
+- `dyn:hasJCYieldStrength`, `dyn:hasHardeningConstant`, `dyn:hasJCHardeningExponent`, `dyn:hasStrainRateCoefficient`, `dyn:hasThermalSofteningCoefficient` — the JC parameter paths in `bounds_props` / `param_map`
+- `dyn:hasZAYieldStrength` and the ZA `C1..C6` / exponent paths — the ZA equivalents
+- `dyn:usedJCBounds` — activity → bounds card (`bounds_link_prop`)
+- `dyn:hasCrystalStructure` — resolves the FCC vs BCC variant (`selector="crystal_structure"`)
+
+Patterns:
+- `qudt:QuantityValue` — every parameter is written as a QV BNode with the unit named in `param_map` (`unit:MegaPA` for stress-like terms, `unit:UNITLESS` otherwise)
+
+## Public API
+
+Classes:
+- `ConstitutiveModel` — the frozen registry descriptor a method treats as data
+- `ParameterBounds` — dict-backed `(lower, upper)` corridor the optimizers consume
+- `ModelContext` — the fifth stress argument (`edot_ref`, `T_room`, `T_melt`, `mu_coeffs`)
+
+Functions:
+- `context_from_dataset(dataset) -> ModelContext` — the one builder for a ZA-critical context
+- `get_model(key) -> ConstitutiveModel` / `register_model(model)` / `available_models() -> tuple[str, ...]` / `models_for_family(family)` — registry access
+- `jc_stress_np` / `jc_stress_torch` — Johnson-Cook backends
+- `za_stress_fcc_np` / `za_stress_fcc_torch` / `za_stress_bcc_np` / `za_stress_bcc_torch` — MAT_065 backends
+
+Constants:
+- `JOHNSON_COOK`, `ZERILLI_ARMSTRONG_FCC`, `ZERILLI_ARMSTRONG_BCC` — the shipped descriptors
+- `JC_PARAM_NAMES` — `("A", "B", "n", "C", "m")`
+- `DEFAULT_CONTEXT` — `ModelContext` with `edot_ref=1.0` and a temperature-independent `mu`
+
+## Dependencies
+
+- **Upstream** (what this module imports from):
+  - `numpy` — the always-available backend
+  - `torch` — optional, imported lazily inside the `*_torch` functions only
+- **Downstream** (what imports this module):
+  - `dynamat.models.calibration.pinn` — trains through `stress_torch`
+  - `dynamat.models.calibration.fit` — fits through `stress_np`
+  - `dynamat.models.calibration.bounds` — reads `param_names` / `bounds_props` to derive corridors
+  - `dynamat.mechanical.shpb.sim.material_cards` — maps model keys onto `*MAT_*` builders
 
 ## Layout
 
