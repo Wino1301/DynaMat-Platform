@@ -304,7 +304,13 @@ class CampaignWorker(QThread):
         #: to strand every tree.
         self._trees_kept = 0
 
-    def run(self) -> None:  # noqa: D102 - QThread contract
+    def run(self) -> None:
+        """Run the seed campaign, emitting the payload or the traceback.
+
+        See Also
+        --------
+        PyQt6.QtCore.QThread.run : Base contract.
+        """
         try:
             payload = self._run_campaign()
         except Exception:

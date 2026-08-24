@@ -1,5 +1,7 @@
 """Shared widgets used by multiple calibration-wizard pages.
 
+Role
+----
 Houses standalone QWidgets that pages compose but that don't carry
 wizard-page lifecycle (no ``BaseWizardPage`` inheritance, no
 ``CalibrationState`` coupling).
@@ -17,6 +19,12 @@ wizard-page lifecycle (no ``BaseWizardPage`` inheritance, no
 Single-seed runs do NOT use ``ModelBrowserWidget``; consumer pages
 gate on :meth:`CalibrationState.is_ensemble` and instantiate it only
 when the state carries an ensemble training result.
+
+Related Modules
+---------------
+- :mod:`..pages` — the wizard pages that compose these widgets
+- :mod:`dynamat.ontology.query.calibration_browse_queries` — supplies the
+  ``query_fn`` the browse panel consumes
 """
 
 from __future__ import annotations

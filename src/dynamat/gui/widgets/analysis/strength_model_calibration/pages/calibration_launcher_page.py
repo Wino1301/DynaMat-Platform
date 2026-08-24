@@ -297,6 +297,15 @@ class CalibrationLauncherPage(BaseWizardPage):
         self._update_action_buttons()
 
     def initializePage(self) -> None:
+        """Populate materials once and restore downstream page editability.
+
+        The restore matters when the user navigated Back out of a
+        Load-mode browsing session, which had locked those pages.
+
+        See Also
+        --------
+        PyQt6.QtWidgets.QWizardPage.initializePage : Base behaviour.
+        """
         super().initializePage()
         if not self._materials:
             self._populate_materials()
@@ -307,6 +316,12 @@ class CalibrationLauncherPage(BaseWizardPage):
             wizard._apply_view_mode_all_pages(False)
 
     def nextId(self) -> int:
+        """Return the page id the action buttons selected.
+
+        See Also
+        --------
+        PyQt6.QtWidgets.QWizardPage.nextId : Base behaviour.
+        """
         return self._next_target_id
 
     def refresh_runs(self) -> None:
@@ -1095,7 +1110,13 @@ class CalibrationLauncherPage(BaseWizardPage):
         return None
 
     def validatePage(self) -> bool:
-        # The launcher itself never blocks navigation — the action
-        # buttons drive page advancement explicitly; Next on this page
-        # is equivalent to the New action.
+        """Always allow leaving; the launcher never blocks navigation.
+
+        The action buttons drive page advancement explicitly, so Next on
+        this page is equivalent to the New action.
+
+        See Also
+        --------
+        PyQt6.QtWidgets.QWizardPage.validatePage : Base behaviour.
+        """
         return True

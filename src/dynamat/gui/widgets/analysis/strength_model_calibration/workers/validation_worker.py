@@ -91,6 +91,12 @@ class ValidationWorker(QThread):
         self._ontology_manager = ontology_manager
 
     def run(self) -> None:
+        """Validate the destination, emitting results or the traceback.
+
+        See Also
+        --------
+        PyQt6.QtCore.QThread.run : Base contract.
+        """
         try:
             results = self._validate(self._destination, self._ontology_manager)
             self.finished_ok.emit(results)

@@ -52,9 +52,17 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..constants import DYN_NS
+
+if TYPE_CHECKING:
+    from dynamat.models.calibration.pinn.assessment.snapshot import SnapshotBundle
+    from dynamat.models.calibration.pinn.ensemble.snapshot import (
+        EnsembleSnapshotBundle,
+    )
+
+    from ..state.calibration_state import CalibrationState
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +140,9 @@ def launch_rebuild(
     return worker
 
 
-def apply_single_seed_bundle(state, bundle) -> tuple[str, str]:
+def apply_single_seed_bundle(
+    state: "CalibrationState", bundle: "SnapshotBundle",
+) -> tuple[str, str]:
     """Patch state from a :class:`SnapshotBundle`; return ``(stage, detail)``."""
     tr = state.training_result
     if tr is not None:
@@ -146,7 +156,9 @@ def apply_single_seed_bundle(state, bundle) -> tuple[str, str]:
     return bundle.stage, f"epoch {bundle.epoch}"
 
 
-def apply_ensemble_bundle(state, bundle) -> tuple[str, str]:
+def apply_ensemble_bundle(
+    state: "CalibrationState", bundle: "EnsembleSnapshotBundle",
+) -> tuple[str, str]:
     """Patch state from an :class:`EnsembleSnapshotBundle`.
 
     Every field the ensemble result carries is replaced from the
@@ -162,6 +174,23 @@ def apply_ensemble_bundle(state, bundle) -> tuple[str, str]:
     (``ExportPage._rewrite_ensemble_seed_cards``), because a fresh
     run's cards are written from the snapshot already and only a
     loaded run needs the retrofit.
+
+    Parameters
+    ----------
+    state : CalibrationState
+        Patched in place.
+    bundle : EnsembleSnapshotBundle
+        The re-derived ensemble, as produced by
+        :func:`~dynamat.models.calibration.pinn.ensemble.snapshot.aggregate_snapshot_consensus`.
+
+    Returns
+    -------
+    tuple of (str, str)
+        ``(stage, detail)`` for the status line, following this module's
+        convention.  The stage is the *effective* one — what
+        ``dyn:hasExportSnapshot`` records — so a rebuild where the latch
+        fired in no seed reports ``final`` rather than claiming the
+        stage that was asked for.
     """
     result = state.training_result
     if result is None:
@@ -219,14 +248,18 @@ def apply_ensemble_bundle(state, bundle) -> tuple[str, str]:
     return bundle.effective_stage(), bundle.stage_summary()
 
 
-def apply_bundle(state, bundle) -> tuple[str, str]:
+def apply_bundle(
+    state: "CalibrationState", bundle: Any,
+) -> tuple[str, str]:
     """Dispatch to the ensemble or single-seed applier by run shape."""
     if state.is_ensemble():
         return apply_ensemble_bundle(state, bundle)
     return apply_single_seed_bundle(state, bundle)
 
 
-def record_stage(state, stage: str, tstar_ref: float | None = None) -> None:
+def record_stage(
+    state: "CalibrationState", stage: str, tstar_ref: float | None = None,
+) -> None:
     """Pin the derived stage (and σ-slice T*_ref) onto the config form.
 
     ``dyn:hasExportSnapshot`` is the wizard's single record of which
@@ -242,7 +275,7 @@ def record_stage(state, stage: str, tstar_ref: float | None = None) -> None:
         ] = tstar_ref
 
 
-def current_stage(state) -> str:
+def current_stage(state: "CalibrationState") -> str:
     """Stage the artefacts currently describe, defaulting to ``"final"``."""
     return (
         (state.calibration_config_form_data or {}).get(

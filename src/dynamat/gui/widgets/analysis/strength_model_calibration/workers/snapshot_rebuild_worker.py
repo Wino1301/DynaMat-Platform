@@ -152,7 +152,13 @@ class SnapshotRebuildWorker(QThread):
             [Path(d) for d in seed_dirs] if seed_dirs else None
         )
 
-    def run(self) -> None:  # noqa: D102 - QThread contract
+    def run(self) -> None:
+        """Rebuild the snapshot bundle, ensemble or single-seed by construction.
+
+        See Also
+        --------
+        PyQt6.QtCore.QThread.run : Base contract.
+        """
         try:
             bundle = (
                 self._run_ensemble() if self._seed_dirs

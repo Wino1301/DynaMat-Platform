@@ -311,6 +311,13 @@ def load_run_folder(
         Existence checked by the caller.
     ontology_manager : OntologyManager
         Required for material-label resolution + dataset reload.
+
+    Returns
+    -------
+    CalibrationState
+        A fully populated instance of ``state_cls``. The ensemble and
+        single-seed shapes are distinguished by the activity TTL found
+        in ``run_dir``, not by the caller.
     """
     activity_path, is_ensemble = _locate_activity_ttl(run_dir)
     activity_graph = Graph()
@@ -1741,6 +1748,19 @@ def resolve_run_artefact(run_dir: Path, basename: str) -> Path | None:
     package can share the resolution rule — currently
     :class:`CalibrationLauncherPage._resolve_parent_checkpoint` and
     :class:`ModelBrowserPage._render_progression`.
+
+    Parameters
+    ----------
+    run_dir : pathlib.Path
+        The run folder to search. Not required to exist.
+    basename : str
+        Bare artefact name, e.g. ``"checkpoint_final.pt"``.
+
+    Returns
+    -------
+    pathlib.Path or None
+        The first match in the documented search order, or ``None`` when
+        no form of the name is present.
     """
     prefixed = run_dir / f"{run_dir.name}_{basename}"
     if prefixed.is_file():

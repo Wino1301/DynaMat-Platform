@@ -54,8 +54,15 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import numpy.typing as npt
+
+if TYPE_CHECKING:
+    from dynamat.ontology.query.calibration_experiment_loader import TestData
+
+    from ..state.calibration_state import CalibrationState
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +120,7 @@ class EvaluationRanges:
         return self.source == DATASET_SOURCE_LABEL
 
 
-def resolve_artefact_dir(state) -> Path | None:
+def resolve_artefact_dir(state: "CalibrationState") -> Path | None:
     """Artefact directory of the model the wizard currently has selected.
 
     Parameters
@@ -145,7 +152,9 @@ def resolve_artefact_dir(state) -> Path | None:
     return Path(seed_dir) if seed_dir else None
 
 
-def load_checkpoint(state, artefact_dir: Path, filename: str):
+def load_checkpoint(
+    state: "CalibrationState", artefact_dir: Path, filename: str,
+) -> tuple[Any, Any]:
     """Reconstruct ``(network, analytic_layer)`` from one checkpoint.
 
     Parameters
@@ -183,7 +192,9 @@ def load_checkpoint(state, artefact_dir: Path, filename: str):
         return None
 
 
-def evaluation_ranges(state, network) -> EvaluationRanges:
+def evaluation_ranges(
+    state: "CalibrationState", network: Any,
+) -> EvaluationRanges:
     """Data-range sweep envelope, falling back to the normalization box.
 
     Parameters
@@ -225,7 +236,7 @@ def evaluation_ranges(state, network) -> EvaluationRanges:
     )
 
 
-def test_mean_rate(test) -> float | None:
+def test_mean_rate(test: "TestData") -> float | None:
     """Mean strain rate over a test's loading window, ``None`` if empty."""
     mask = getattr(test, "w_point", None)
     if mask is None:
@@ -236,7 +247,7 @@ def test_mean_rate(test) -> float | None:
     return float(np.mean(np.abs(np.asarray(test.strain_rate)[inside])))
 
 
-def reference_test(state):
+def reference_test(state: "CalibrationState") -> "TestData | None":
     """Test whose mean rate is closest to the cohort median.
 
     The hardening and on-manifold probes have to walk a *real*
@@ -270,7 +281,7 @@ def reference_test(state):
     return min(rated, key=lambda pair: abs(pair[1] - median))
 
 
-def tstar_along(test, strains) -> np.ndarray:
+def tstar_along(test: "TestData", strains: npt.ArrayLike) -> np.ndarray:
     """Interpolate a test's homologous temperature onto ``strains``.
 
     Parameters

@@ -42,6 +42,7 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -229,7 +230,7 @@ def seed_config(
 
 
 def render_aggregate(
-    plot,
+    plot: Any,
     series: list[AggregateSeries],
     cfg: AggregateConfig,
     *,
@@ -248,6 +249,19 @@ def render_aggregate(
     Per-series and per-config ``show_band`` are ANDed — so the global
     "Show band" toggle can hide every band while a model series that never
     carried one stays a plain line.
+
+    Parameters
+    ----------
+    plot : plot widget
+        Target widget; cleared before drawing.
+    series : list of AggregateSeries
+        One entry per model / method series to overlay.
+    cfg : AggregateConfig
+        Grid, reducer, band and ``min_runs`` settings applied to all series.
+    title : str, keyword-only
+        Plot title.
+    xlabel, ylabel : str, keyword-only
+        Axis labels; default to True Strain / Stress (MPa).
 
     Returns
     -------
