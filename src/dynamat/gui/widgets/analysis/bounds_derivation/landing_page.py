@@ -1,5 +1,7 @@
 """Bounds landing page — versioned-card table + entry to a new derivation.
 
+Role
+----
 The first page of the bounds-derivation activity: a per-material table of
 every versioned card discovered under ``calibration/<slug>/bounds/``
 (live, superseded, and deprecated alike — the chain is the point), plus

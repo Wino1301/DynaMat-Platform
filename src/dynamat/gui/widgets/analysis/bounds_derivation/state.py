@@ -9,6 +9,13 @@ pages (which read the calibration fields) and the new fit / export pages
 calibration-run fields (``method_uri``, ``training_result``, …) stay at
 their defaults — a derivation is not a calibration run.
 
+Ontology Terms
+--------------
+- ``dyn:hasReferenceStrainRate`` — the rate the authored card anchors at
+- ``dyn:hasProposalSigmaMultiplier`` — the ``k`` in ``center +/- k*sigma``
+- ``dyn:hasSurfaceTstarRef`` — informational reference ``T*`` carried
+  onto the card
+
 Related Modules
 ---------------
 - :mod:`dynamat.models.calibration.bounds.engine` — produces

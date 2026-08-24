@@ -1,5 +1,7 @@
 """Bounds derivation setup page — DQV filters without the bounds preview.
 
+Role
+----
 Page 1 of the bounds-derivation wizard.  Direct reuse of the
 calibration wizard's :class:`DQVSetupPage` — material selector,
 manufacturing-method / batch filters, DQV assessment + metric gates, and
@@ -8,6 +10,11 @@ identically (they populate the same state fields the shared
 data-loader worker consumes).  The one structural difference: the
 Parameter Bounds preview group is omitted, because this workflow
 *authors* the bounds card rather than consuming one.
+
+Ontology Terms
+--------------
+- ``dyn:CalibrationConfig`` — the window-settings form this page
+  populates, shared verbatim with the calibration wizard's setup page
 
 Related Modules
 ---------------

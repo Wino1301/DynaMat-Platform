@@ -1,5 +1,7 @@
 """Unbounded fit page — free reference fit, bootstrap sigma, corridor proposal.
 
+Role
+----
 Page 3 of the bounds-derivation wizard.  The user picks the model
 family, the reference strain rate the card will anchor at, which
 parameters are held (m is unidentifiable from adiabatic SHPB data and
@@ -262,6 +264,15 @@ class UnboundedFitPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def initializePage(self) -> None:
+        """Load fit defaults once, on first entry only.
+
+        Re-entry leaves the user's edits alone — the guard is what makes
+        stepping back from Export non-destructive.
+
+        See Also
+        --------
+        PyQt6.QtWidgets.QWizardPage.initializePage : Base behaviour.
+        """
         super().initializePage()
         if not self._defaults_loaded:
             self._load_defaults()

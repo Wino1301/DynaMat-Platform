@@ -1,5 +1,7 @@
 """Bounds export page — validate-then-write of the derivation folder.
 
+Role
+----
 Page 4 (final) of the bounds-derivation wizard.  Shows the assembled
 card — corridors, references, dataset envelope, provenance — with the
 destination the slot allocator will use, and a Write button that calls
@@ -127,6 +129,12 @@ class BoundsExportPage(BaseWizardPage):
         return Path(root), _material_slug(self.state.material_name)
 
     def initializePage(self) -> None:
+        """Rebuild the card summary from state on every entry.
+
+        See Also
+        --------
+        PyQt6.QtWidgets.QWizardPage.initializePage : Base behaviour.
+        """
         super().initializePage()
         self._refresh_summary()
 

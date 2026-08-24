@@ -9,6 +9,15 @@ Calibration submenu (Material Bounds entry) beside the
 model-calibration wizard — see
 :meth:`dynamat.gui.main_window.MainWindow._show_bounds_derivation_activity`.
 
+Related Modules
+---------------
+- :mod:`dynamat.models.calibration.bounds` — the engine + writer this is
+  the GUI face of
+- :mod:`dynamat.ontology.query.bounds_card_index` — the discovery layer
+  the landing table renders
+- :mod:`..strength_model_calibration` — the sibling calibration wizard,
+  whose setup / exploration pages this activity reuses
+
 Public API
 ----------
 - :class:`BoundsDerivationWidget`
@@ -106,6 +115,7 @@ class BoundsDerivationWidget(QWidget):
         self._landing.refresh()
 
     def refresh(self) -> None:
+        """Re-scan the bounds tree and repopulate the landing table."""
         self._landing.refresh()
 
 

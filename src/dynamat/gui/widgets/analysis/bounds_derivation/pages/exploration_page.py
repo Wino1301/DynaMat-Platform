@@ -1,5 +1,7 @@
 """Bounds dataset exploration page — full preview + manual exclusion.
 
+Role
+----
 Page 2 of the bounds-derivation wizard.  Direct reuse of the
 calibration wizard's :class:`DatasetExplorationPage` — Load Data,
 manifest table with Include checkboxes, row-highlight, and all three
