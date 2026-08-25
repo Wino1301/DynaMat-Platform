@@ -454,6 +454,57 @@ class TestResolveMaterialCardSpecRealData:
         assert prov.get("card_uri")
         assert prov.get("run_name")
 
+    def test_poisson_comes_from_the_material_not_the_fallback(
+        self, ontology_manager,
+    ):
+        """The deck must carry the material's own ratio.
+
+        Regression: the resolver read ``dyn:hasPoissonRatio`` while every
+        material individual is authored with ``dyn:hasPoissonsRatio`` (the
+        GUI-annotated, SHACL-shaped spelling). The lookup never hit, so
+        every deck silently shipped the ``_DEFAULT_POISSON`` fallback —
+        with only a warning to show for it. Asserted against the graph
+        rather than a literal so it survives a material-property edit.
+        """
+        from dynamat.mechanical.shpb.sim._rdf import qv_numeric
+
+        mat = URIRef(str(
+            ontology_manager.namespace_manager.resolve_prefixed_uri("dyn:SS316")
+        ))
+        authored = qv_numeric(ontology_manager.graph, mat, DYN.hasPoissonsRatio)
+        if authored is None:
+            pytest.skip("dyn:SS316 carries no Poisson's ratio")
+
+        warnings: list[str] = []
+        spec = R.resolve_material_card_spec(
+            ontology_manager, "dyn:SS316", warnings=warnings,
+        )
+        if spec is None:
+            pytest.skip("No active calibration card on disk for dyn:SS316")
+
+        assert spec.poisson_ratio == pytest.approx(authored)
+        assert not [w for w in warnings if "Poisson" in w]
+
+    def test_material_without_a_ratio_falls_back_with_a_warning(
+        self, ontology_manager, monkeypatch,
+    ):
+        """The fallback path still works — it just must not be the norm."""
+        from dynamat.mechanical.shpb.sim._rdf import qv_numeric as real_qv
+
+        monkeypatch.setattr(
+            R, "qv_numeric",
+            lambda g, s, p: None if p == DYN.hasPoissonsRatio
+            else real_qv(g, s, p),
+        )
+        warnings: list[str] = []
+        spec = R.resolve_material_card_spec(
+            ontology_manager, "dyn:SS316", warnings=warnings,
+        )
+        if spec is None:
+            pytest.skip("No active calibration card on disk for dyn:SS316")
+        assert spec.poisson_ratio == R._DEFAULT_POISSON
+        assert [w for w in warnings if "Poisson" in w]
+
 
 class TestDeckBinding:
     """The one place that answers "is this card deck-ready?".

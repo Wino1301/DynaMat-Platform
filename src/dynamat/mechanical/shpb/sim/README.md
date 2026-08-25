@@ -28,7 +28,7 @@ Properties:
 - `dyn:isActive` / `dyn:forMaterial` — selects the active calibration card
 - `dyn:hasJCYieldStrength` / `dyn:hasHardeningConstant` / `dyn:hasJCHardeningExponent` / `dyn:hasStrainRateCoefficient` — JC A / B / n / C (A/n are gray-zone subproperties)
 - `dyn:hasReferenceStrainRate` — JC reference strain rate (`epso`)
-- `dyn:hasDensity` / `dyn:hasElasticModulus` / `dyn:hasPoissonRatio` — material properties
+- `dyn:hasDensity` / `dyn:hasElasticModulus` / `dyn:hasPoissonsRatio` — material properties
 - `dyn:hasOriginalHeight` / `dyn:hasOriginalCrossSection` / `dyn:hasOriginalDiameter` — specimen geometry for the reduction
 - `dyn:hasSpecimenBatchID` — links a specimen to its shared batch-level mesh
 

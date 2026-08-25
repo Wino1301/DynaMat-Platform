@@ -143,7 +143,7 @@ _RDFS_LABEL = "http://www.w3.org/2000/01/rdf-schema#label"
 _QUDT_NUMERIC = URIRef("http://qudt.org/schema/qudt/numericValue")
 #: g/cm^3 -> tonne/mm^3 (k-file mm-tonne-s-MPa density unit).
 _GCC_TO_TONNE_MM3 = 1.0e-9
-#: Poisson fallback — no material individual carries dyn:hasPoissonRatio yet.
+#: Poisson fallback for a material individual carrying no dyn:hasPoissonsRatio.
 _MONO_DEFAULT_POISSON = 0.3
 
 
@@ -153,7 +153,7 @@ def _material_kfile_props(
     """Return ``(ro, e, pr)`` k-file placeholder props for a material.
 
     Reads ``dyn:hasDensity`` (g/cm^3) + ``dyn:hasElasticModulus`` (MPa) +
-    ``dyn:hasPoissonRatio`` (dimensionless) QuantityValue BNodes from the
+    ``dyn:hasPoissonsRatio`` (dimensionless) QuantityValue BNodes from the
     ontology graph and converts to the k-file's mm-tonne-s-MPa units
     (density tonne/mm^3, modulus MPa, Poisson dimensionless). Poisson
     defaults to :data:`_MONO_DEFAULT_POISSON` when unset. Returns ``None``
@@ -175,7 +175,7 @@ def _material_kfile_props(
     modulus_mpa = _qv("hasElasticModulus")
     if density_gcc is None or modulus_mpa is None:
         return None
-    poisson = _qv("hasPoissonRatio")
+    poisson = _qv("hasPoissonsRatio")
     if poisson is None:
         poisson = _MONO_DEFAULT_POISSON
     return (density_gcc * _GCC_TO_TONNE_MM3, modulus_mpa, poisson)
