@@ -998,3 +998,65 @@ class TestRunFolderModelAwareness:
             g, card, get_model("johnson_cook"),
         )
         assert unc2["identifiability_flags"] == {"A": "poorly_identified"}
+
+
+# ============================================================================
+# _reconstruct_uncertainty -- estimator basis round-trip
+# ============================================================================
+
+class TestReconstructUncertaintyBasis:
+    """Reopening a run must not silently relabel its error bars.
+
+    ``calibration_writer._uncertainty_source`` reads exactly
+    ``uncertainty_source`` / ``uncertainty_basis``.  If the loader drops
+    them, a reopened cluster-robust run re-exports with no
+    ``dyn:hasUncertaintySource`` triple -- which reads as the i.i.d.
+    estimator it replaced.  The values would be right and the label wrong.
+    """
+
+    @staticmethod
+    def _reconstruct(json_data):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
+            _run_folder_loader as loader,
+        )
+        return loader._reconstruct_uncertainty(json_data)
+
+    def test_basis_fields_round_trip(self):
+        out = self._reconstruct({
+            "standard_errors": {"A": 26.8},
+            "standard_errors_curvature": {"A": 0.536},
+            "uncertainty_source": "cluster_robust",
+            "uncertainty_basis": "cluster_robust",
+            "n_clusters": 22,
+        })
+        assert out["standard_errors"] == {"A": 26.8}
+        assert out["standard_errors_curvature"] == {"A": 0.536}
+        assert out["uncertainty_source"] == "cluster_robust"
+        assert out["uncertainty_basis"] == "cluster_robust"
+        assert out["n_clusters"] == 22
+
+    def test_reexport_stamp_survives_the_round_trip(self):
+        """End to end: JSON on disk -> state -> the writer's stamp."""
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
+            calibration_writer as writer,
+        )
+        out = self._reconstruct({
+            "standard_errors": {"A": 26.8},
+            "uncertainty_basis": "cluster_robust",
+        })
+        assert writer._uncertainty_source(out) == "cluster_robust"
+
+    def test_robust_correlation_matrix_becomes_an_array(self):
+        out = self._reconstruct({
+            "standard_errors": {"A": 1.0},
+            "robust_correlation_matrix": [[1.0, 0.73], [0.73, 1.0]],
+        })
+        assert out["robust_correlation_matrix"].shape == (2, 2)
+
+    def test_pre_2026_08_card_reconstructs_without_the_new_keys(self):
+        """Back-compat: an older card simply carries no basis."""
+        out = self._reconstruct({"standard_errors": {"A": 0.53}})
+        assert out["standard_errors"] == {"A": 0.53}
+        for key in ("uncertainty_source", "uncertainty_basis", "n_clusters",
+                    "standard_errors_curvature"):
+            assert key not in out

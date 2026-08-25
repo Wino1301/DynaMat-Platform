@@ -968,6 +968,43 @@ def _resolve_method_label(state: "CalibrationState") -> str:
     return "PINN"
 
 
+#: ``UncertaintyResult["uncertainty_basis"]`` -> the ``dyn:hasUncertaintySource``
+#: vocabulary.  The estimator module names its own bases and knows nothing of
+#: the ontology; this writer is the layer that owns the translation.
+_BASIS_TO_SOURCE: dict[str, str] = {
+    "cluster_robust": "cluster_robust",
+    "iid_curvature": "hessian",
+}
+
+
+def _uncertainty_source(unc: dict[str, Any]) -> str:
+    """Resolve ``dyn:hasUncertaintySource`` for the published SEs.
+
+    The Fit path sets ``uncertainty_source`` outright (its ensemble
+    runner picks between the analytic form and the cluster bootstrap).
+    The PINN path instead reports which basis
+    :class:`~dynamat.models.calibration.pinn.assessment.uncertainty.HessianUncertainty`
+    fell back to, so map that.  ``""`` when neither is present — the
+    writers omit the triple rather than guess, and a reader treats
+    absence as "jacobian" on a fit card and "hessian" on a PINN card.
+
+    Parameters
+    ----------
+    unc : dict
+        ``state.uncertainty`` — a Fit uncertainty dict or a PINN
+        ``UncertaintyResult``.
+
+    Returns
+    -------
+    str
+        One of the ``dyn:hasUncertaintySource`` values, or ``""``.
+    """
+    explicit = unc.get("uncertainty_source")
+    if explicit:
+        return str(explicit)
+    return _BASIS_TO_SOURCE.get(unc.get("uncertainty_basis", ""), "")
+
+
 def _build_activity_data(
     state: "CalibrationState",
     activity_id: str,
@@ -1095,11 +1132,12 @@ def _build_card_data(
         "identifiability_flag_m": unc.get("identifiability_flag_m", ""),
         # Which estimator produced ``standard_errors`` above.  A bare SE
         # is uninterpretable without it: the analytic Jacobian form and
-        # the cluster bootstrap differ by 15-59x on the SS316 campaign.
-        # Absent on runs predating the selector -> the writer omits the
-        # triple, and a reader treats absence as "jacobian" for a fit
-        # card and "hessian" for a PINN card.
-        "uncertainty_source": unc.get("uncertainty_source", ""),
+        # the cluster bootstrap differ by 15-59x on the SS316 campaign,
+        # and the PINN's cluster-robust sandwich runs 50-80x its own
+        # curvature form.  Absent on runs predating the selector -> the
+        # writer omits the triple, and a reader treats absence as
+        # "jacobian" for a fit card and "hessian" for a PINN card.
+        "uncertainty_source": _uncertainty_source(unc),
         "mat224_tables": _build_mat224_tables(state, card_id),
     }
     # Parent card URI for prov:wasDerivedFrom — populated by the
@@ -1220,11 +1258,12 @@ def _build_json_data(
         "identifiability_flag_m": unc.get("identifiability_flag_m", ""),
         # Which estimator produced ``standard_errors`` above.  A bare SE
         # is uninterpretable without it: the analytic Jacobian form and
-        # the cluster bootstrap differ by 15-59x on the SS316 campaign.
-        # Absent on runs predating the selector -> the writer omits the
-        # triple, and a reader treats absence as "jacobian" for a fit
-        # card and "hessian" for a PINN card.
-        "uncertainty_source": unc.get("uncertainty_source", ""),
+        # the cluster bootstrap differ by 15-59x on the SS316 campaign,
+        # and the PINN's cluster-robust sandwich runs 50-80x its own
+        # curvature form.  Absent on runs predating the selector -> the
+        # writer omits the triple, and a reader treats absence as
+        # "jacobian" for a fit card and "hessian" for a PINN card.
+        "uncertainty_source": _uncertainty_source(unc),
         "seed": _resolve_seed(state),
         "timestamp": timestamp,
         # Stage the head / SE / assessment above describe after an
@@ -1243,6 +1282,30 @@ def _build_json_data(
         "n_points": sum(t.get("n_points", 0) for t in tests_payload),
         "generator": f"{_model_abbrev(state)}-{method_label} (DynaMat GUI Calibration Wizard)",
     }
+
+    # Cluster-robust audit trail (PINN only -- the Fit path has no
+    # curvature twin, so these keys stay absent on a fit card rather
+    # than landing as nulls).  Three things a reader cannot reconstruct
+    # from the published SE alone:
+    #
+    # - ``standard_errors_curvature`` is the superseded i.i.d. bar.
+    #   Every figure and table produced before 2026-08-25 quotes it, so
+    #   dropping it would make an old draft irreconcilable with a
+    #   re-exported card.
+    # - ``n_clusters`` is G.  Intervals off a sandwich want t(G-1)
+    #   critical values, not 1.96, and G is not recoverable from the
+    #   card -- a test excluded after training changes it.
+    # - ``robust_correlation_matrix`` is the only record that clustering
+    #   changed the *shape* of the uncertainty and not just its scale
+    #   (SS316_001: C-B reads 0.19 curvature against 0.73 robust).
+    #   ``correlation_matrix`` above stays the curvature one, because
+    #   that is what the identifiability flags key off.
+    for key in (
+        "standard_errors_curvature", "uncertainty_basis", "n_clusters",
+        "robust_correlation_matrix",
+    ):
+        if unc.get(key) is not None:
+            json_data[key] = unc[key]
 
     # Uncertainty-ensemble block for a SimplifiedFit run.  Keeps the
     # replicate distribution on disk so the interval can be re-derived

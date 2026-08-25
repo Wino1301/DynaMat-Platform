@@ -1704,7 +1704,12 @@ def _reconstruct_uncertainty(json_data):
     out = {}
     if "standard_errors" in json_data:
         out["standard_errors"] = dict(json_data["standard_errors"] or {})
-    for matrix_key in ("covariance_matrix", "correlation_matrix"):
+    if "standard_errors_curvature" in json_data:
+        out["standard_errors_curvature"] = dict(
+            json_data["standard_errors_curvature"] or {}
+        )
+    for matrix_key in ("covariance_matrix", "correlation_matrix",
+                       "robust_correlation_matrix"):
         if json_data.get(matrix_key) is not None:
             try:
                 out[matrix_key] = np.array(
@@ -1718,6 +1723,14 @@ def _reconstruct_uncertainty(json_data):
         out["identifiability_flags"] = dict(json_data["identifiability_flags"] or {})
     if "identifiability_flag_m" in json_data:
         out["identifiability_flag_m"] = json_data["identifiability_flag_m"]
+    # Which estimator the SEs above came from.  Restored so a reopened
+    # run re-exports under its own basis instead of silently dropping
+    # ``dyn:hasUncertaintySource`` -- the writer reads exactly these two
+    # keys (``calibration_writer._uncertainty_source``), so leaving them
+    # out relabels a cluster-robust card as the i.i.d. one it supersedes.
+    for key in ("uncertainty_source", "uncertainty_basis", "n_clusters"):
+        if json_data.get(key) is not None:
+            out[key] = json_data[key]
     return out or None
 
 

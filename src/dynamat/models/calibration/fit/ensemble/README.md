@@ -212,10 +212,25 @@ single_seed/JCFIT_SS316_002/
   assessment/
 ```
 
-`dyn:hasUncertaintySource` (`"jacobian"` / `"bootstrap"` / `"hessian"`)
-rides on the card because a bare standard error is uninterpretable
-without it — the two estimators differ by 15–59× on SS316, so a reader
-assuming the wrong one misreads the error bar by an order of magnitude.
+`dyn:hasUncertaintySource` rides on the card because a bare standard
+error is uninterpretable without it — the estimators differ by 15–59× on
+SS316, so a reader assuming the wrong one misreads the error bar by an
+order of magnitude.  Five values, of which only the middle three are ever
+written by this package:
+
+| value | estimator | assumes i.i.d. residuals |
+|---|---|---|
+| `jacobian` | analytic least-squares `s²(JᵀJ)⁻¹` | yes |
+| `bootstrap` | cluster-bootstrap replicate SD — this module | no |
+| `hessian` | PINN Gauss-Newton curvature | yes |
+| `cluster_robust` | PINN sandwich over whole tests (from 2026-08-25) | no |
+| `ensemble_iqr` | across-seed IQR on an ensemble card | n/a — between-minima |
+
+The two `no` rows are the ones that treat a test, rather than a sample,
+as the independent experimental unit.  This module's cluster bootstrap
+got there first; the PINN followed on 2026-08-25, which is what made the
+two methods' error bars comparable in a cross-method table.
+
 Absent on cards written before the selector existed; read those as
 `jacobian` for a fit card and `hessian` for a PINN card.
 

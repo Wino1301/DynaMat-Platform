@@ -161,16 +161,15 @@ dyn:hasSeed rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:comment "Random seed used for this calibration run (ensures reproducibility). Domain-free — used on both JCParameterCard and PINNHyperparameterConfig. SHACL enforces per-class."@en .
 
 dyn:hasUncertaintySource rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:JCParameterCard ;
     rdfs:range xsd:string ;
     rdfs:label "Uncertainty Source"@en ;
     gui:hasDisplayName "Uncertainty Source" ;
     gui:hasFormGroup "Results" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 4 ;
-    gui:hasValidValues "jacobian,bootstrap,hessian" ;
+    gui:hasValidValues "jacobian,bootstrap,hessian,cluster_robust,ensemble_iqr" ;
     gui:isReadOnly true ;
-    rdfs:comment "Which estimator produced the qudt:standardUncertainty values on this card.  'jacobian' = the analytic least-squares form s^2 (J^T J)^-1; 'bootstrap' = the standard deviation of cluster-bootstrap replicates; 'hessian' = the PINN's autograd Hessian.  Recorded because the three are NOT interchangeable and a bare standard error cannot be interpreted without knowing which one it is - on the 25-test SS316 campaign the bootstrap SE runs 15-59x the analytic SE on four of five JC parameters, since the analytic form assumes iid homoscedastic residuals at an interior optimum.  Absent on cards written before the estimator became selectable; read those as 'jacobian' for a SimplifiedFit card and 'hessian' for a PINN card."@en .
+    rdfs:comment "Which estimator produced the qudt:standardUncertainty values on this card.  'jacobian' = the analytic least-squares form s^2 (J^T J)^-1; 'bootstrap' = the standard deviation of cluster-bootstrap replicates; 'hessian' = the PINN's autograd Gauss-Newton curvature, same iid assumption as 'jacobian'; 'cluster_robust' = the sandwich (J^T J)^-1 (sum_k g_k g_k^T) (J^T J)^-1 over whole tests, which is what the PINN reports since 2026-08-25; 'ensemble_iqr' = the across-seed interquartile range published as the standard uncertainty on an ensemble card, a between-minima spread rather than a within-minimum curvature and the only one of the five that measures optimiser variability.  Recorded because the five are NOT interchangeable and a bare standard error cannot be interpreted without knowing which one it is - on the 25-test SS316 campaign the bootstrap SE runs 15-59x the analytic SE on four of five JC parameters, and the cluster-robust SE runs 50-80x the curvature SE, since both iid forms assume independent residuals at an interior optimum while an SHPB loading curve is one autocorrelated experimental unit.  Domain-free (like dyn:hasSeed): dyn:ZAParameterCard and the two ensemble card classes carry it too, so SHACL enforces per class rather than rdfs:domain.  Absent on cards written before the estimator became selectable; read those as 'jacobian' for a SimplifiedFit card and 'hessian' for a PINN card."@en .
 
 dyn:hasIdentifiabilityFlag_M rdf:type owl:DatatypeProperty ;
     rdfs:domain dyn:JCParameterCard ;

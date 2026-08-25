@@ -1733,3 +1733,112 @@ class TestExportFailures:
         )
         with pytest.raises(ValueError, match="no longer exists"):
             cw.export_calibration_session(s, ontology_manager=None, destination=tmp_path / "dest")
+
+
+# ============================================================================
+# dyn:hasUncertaintySource resolution
+# ============================================================================
+
+class TestUncertaintySource:
+    """Which estimator stamp rides on the published standard errors.
+
+    The Fit path names its own estimator; the PINN path instead reports
+    the basis ``HessianUncertainty`` fell back to, so the writer owns the
+    translation.  Getting this wrong is silent: a cluster-robust SE with
+    no stamp reads, by the ontology's documented convention for an absent
+    marker on a PINN card, as the i.i.d. curvature bar it supersedes -- a
+    50-80x misread with nothing to warn on.
+    """
+
+    def test_cluster_robust_basis_maps_to_the_card_vocabulary(self):
+        assert cw._uncertainty_source(
+            {"uncertainty_basis": "cluster_robust"},
+        ) == "cluster_robust"
+
+    def test_iid_curvature_basis_maps_to_hessian(self):
+        """``iid_curvature`` is the estimator the ontology calls "hessian"."""
+        assert cw._uncertainty_source(
+            {"uncertainty_basis": "iid_curvature"},
+        ) == "hessian"
+
+    def test_explicit_source_wins_over_basis(self):
+        """The Fit ensemble sets the source outright; never second-guess it."""
+        assert cw._uncertainty_source({
+            "uncertainty_source": "bootstrap",
+            "uncertainty_basis": "iid_curvature",
+        }) == "bootstrap"
+
+    def test_absent_on_both_yields_empty_not_a_guess(self):
+        """Writers omit the triple rather than assert an estimator."""
+        assert cw._uncertainty_source({}) == ""
+        assert cw._uncertainty_source({"standard_errors": {"A": 1.0}}) == ""
+
+    def test_card_data_carries_the_stamp_for_a_pinn_run(self):
+        state = CalibrationState(
+            material_uri=DYN_NS + "SS316",
+            method_uri=METHOD_PINN,
+            training_result=SimpleNamespace(jc_params={"A": 350.0}),
+            uncertainty={
+                "standard_errors": {"A": 26.8},
+                "uncertainty_basis": "cluster_robust",
+            },
+        )
+        data = cw._build_card_data(state=state, activity_id="A", card_id="C")
+        assert data["uncertainty_source"] == "cluster_robust"
+
+
+class TestBuildJsonDataUncertaintyAudit:
+    """The audit trail the TTL card has no room for.
+
+    A card publishes one number per parameter.  Reproducing a
+    pre-2026-08-25 figure, or quoting a t(G-1) interval, needs the
+    superseded bar and G -- neither recoverable from the card.
+    """
+
+    @staticmethod
+    def _state(uncertainty):
+        return CalibrationState(
+            material_uri=DYN_NS + "SS316",
+            method_uri=METHOD_PINN,
+            training_config=SimpleNamespace(seed=1),
+            training_result=SimpleNamespace(jc_params={"A": 350.0}),
+            uncertainty=uncertainty,
+            dataset=SimpleNamespace(
+                jc_bounds=SimpleNamespace(source_uri="dyn:B", names=lambda: []),
+                tests=[],
+            ),
+        )
+
+    def test_curvature_bar_and_cluster_count_survive_to_disk(self):
+        import numpy as np
+
+        state = self._state({
+            "standard_errors": {"A": 26.8},
+            "standard_errors_curvature": {"A": 0.536},
+            "uncertainty_basis": "cluster_robust",
+            "n_clusters": 22,
+            "robust_correlation_matrix": np.eye(2),
+        })
+        data = cw._build_json_data(
+            state=state, method_label="PINN", timestamp="ts",
+        )
+        assert data["standard_errors"] == {"A": 26.8}
+        assert data["standard_errors_curvature"] == {"A": 0.536}
+        assert data["uncertainty_basis"] == "cluster_robust"
+        assert data["n_clusters"] == 22
+        assert data["uncertainty_source"] == "cluster_robust"
+        assert data["robust_correlation_matrix"] is not None
+
+    def test_fit_run_gains_no_null_audit_keys(self):
+        """The Fit path has no curvature twin -- absent, not None."""
+        state = self._state({
+            "standard_errors": {"A": 5.0},
+            "uncertainty_source": "bootstrap",
+        })
+        data = cw._build_json_data(
+            state=state, method_label="SimplifiedFit", timestamp="ts",
+        )
+        assert data["uncertainty_source"] == "bootstrap"
+        for key in ("standard_errors_curvature", "uncertainty_basis",
+                    "n_clusters", "robust_correlation_matrix"):
+            assert key not in data

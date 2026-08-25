@@ -37,9 +37,10 @@ dyn:JCParameterCardShape a sh:NodeShape ;
         sh:datatype xsd:string ;
         sh:maxCount 1 ;
         sh:in ( "jacobian"^^xsd:string "bootstrap"^^xsd:string
-                "hessian"^^xsd:string ) ;
+                "hessian"^^xsd:string "cluster_robust"^^xsd:string
+                "ensemble_iqr"^^xsd:string ) ;
         sh:name "Uncertainty Source" ;
-        sh:description "Which estimator produced this card's qudt:standardUncertainty values: the analytic least-squares Jacobian, a cluster bootstrap, or the PINN's autograd Hessian.  Absent on cards written before the estimator became selectable - read those as 'jacobian' for a SimplifiedFit card and 'hessian' for a PINN card." ;
+        sh:description "Which estimator produced this card's qudt:standardUncertainty values: the analytic least-squares Jacobian, a cluster bootstrap, the PINN's autograd Gauss-Newton curvature, the cluster-robust sandwich over whole tests, or an ensemble's across-seed IQR.  'jacobian' and 'hessian' share the iid-residual assumption and are the two narrow ones.  Absent on cards written before the estimator became selectable - read those as 'jacobian' for a SimplifiedFit card and 'hessian' for a PINN card." ;
     ] ;
     rdfs:comment "Validates fitted Johnson-Cook parameter cards" ;
 

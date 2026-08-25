@@ -17,7 +17,15 @@ artifacts produced after an N-seed ensemble run completes:
   to the across-seed inter-quartile range (policy 2026-08-05: the
   median seed's Hessian SE understates the seed-to-seed spread by
   orders of magnitude, so the card quotes the honest epistemic
-  spread; the seed-local SEs stay on each per-seed card).
+  spread; the seed-local SEs stay on each per-seed card).  The card
+  says so in RDF via ``dyn:hasUncertaintySource "ensemble_iqr"``
+  (:data:`SOURCE_ENSEMBLE_IQR`), emitted unconditionally because
+  this writer has exactly one uncertainty policy.  Without it the
+  IQR was indistinguishable from a per-seed SE to any reader, which
+  mattered once the per-seed estimator became cluster-robust
+  (2026-08-25) and the two stopped differing by orders of magnitude:
+  on the SS316 ensembles the seed SE and the ensemble IQR now agree
+  to within a factor of ~1.5, for entirely unrelated reasons.
   ``prov:hadMember`` links each per-seed parameter card.  The DQV
   block carries the three ensemble metrics
   (``dyn:ParamSpreadMetric`` / ``dyn:SurfaceUncertaintyMetric`` /
@@ -71,6 +79,11 @@ from dynamat.models.constitutive import JOHNSON_COOK
 from .ttl_writer import JC_PARAM_MAP, CalibrationTTLWriter  # noqa: F401  (JC_PARAM_MAP re-exported)
 
 logger = logging.getLogger(__name__)
+
+#: ``dyn:hasUncertaintySource`` value for every card this writer emits.
+#: The ensemble's published standard uncertainty is the across-seed IQR,
+#: never a per-seed curvature or sandwich estimate.
+SOURCE_ENSEMBLE_IQR = "ensemble_iqr"
 
 
 class EnsembleTTLWriter(CalibrationTTLWriter):
@@ -222,6 +235,9 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         across-seed IQR as ``standard_errors``, see the module
         docstring's uncertainty policy) AND the ensemble-specific
         ``dyn:hasEnsembleIQR`` literal appended after construction.
+        The card itself gets ``dyn:hasUncertaintySource
+        "ensemble_iqr"``, not taken from ``data`` — the policy is the
+        writer's, not the caller's.
 
         Parameters
         ----------
@@ -349,6 +365,17 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         if "identifiability_flag_m" in data:
             g.add((card_uri, DYN.hasIdentifiabilityFlag_M,
                    Literal(data["identifiability_flag_m"], datatype=XSD.string)))
+
+        # Which estimator produced the standardUncertainty values above.
+        # Unconditional, because this writer has exactly one uncertainty
+        # policy: ``standard_errors`` IS the across-seed IQR (see the
+        # module docstring).  A reader who assumes the seed cards' own
+        # estimator misreads it -- the IQR is a between-minima spread
+        # over optimiser restarts, not a within-minimum curvature, and
+        # on the SS316 ensembles it happens to land near the seeds'
+        # cluster-robust SE for entirely different reasons.
+        g.add((card_uri, DYN.hasUncertaintySource,
+               Literal(SOURCE_ENSEMBLE_IQR, datatype=XSD.string)))
 
         # Canonical ``dyn:Entity`` metadata stamps (parent helper).
         self._write_entity_metadata(g, card_uri, data)

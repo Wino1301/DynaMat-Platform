@@ -463,3 +463,46 @@ class TestEnsembleModelDriven:
         DYN = writer._ns.DYN
         assert (DYN["JCEnsembleAct_default"], RDF.type,
                 DYN.EnsembleCalibrationActivity) in g
+
+
+# ============================================================================
+# dyn:hasUncertaintySource
+# ============================================================================
+
+class TestEnsembleUncertaintySource:
+    """The ensemble card names its own estimator, unconditionally.
+
+    ``standard_errors`` on this writer IS the across-seed IQR -- a
+    between-minima spread over optimiser restarts, not a within-minimum
+    curvature.  It used to ship unlabelled, which was survivable only
+    while the per-seed SE was orders of magnitude narrower and so
+    obviously a different quantity.  Since the seeds went cluster-robust
+    (2026-08-25) the two are within a factor of ~1.5 on SS316, and a
+    reader can no longer tell them apart by magnitude.
+    """
+
+    def test_source_is_stamped(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        data = {"card_id": "EnsCard_Src", "ensemble_size": 3,
+                "material_uri": "dyn:A356"}
+        writer.write_ensemble_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        source = list(g.objects(DYN["EnsCard_Src"], DYN.hasUncertaintySource))
+        assert [str(v) for v in source] == ["ensemble_iqr"]
+
+    def test_caller_cannot_override_the_writer_policy(self, writer, tmp_path):
+        """The policy belongs to the writer, not to the payload."""
+        out = tmp_path / "card.ttl"
+        data = {"card_id": "EnsCard_Override", "ensemble_size": 3,
+                "material_uri": "dyn:A356",
+                "uncertainty_source": "cluster_robust"}
+        writer.write_ensemble_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        source = list(g.objects(DYN["EnsCard_Override"], DYN.hasUncertaintySource))
+        assert [str(v) for v in source] == ["ensemble_iqr"]
