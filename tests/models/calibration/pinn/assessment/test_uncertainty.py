@@ -38,6 +38,32 @@ Validates that:
 - Fail-soft contract: empty input and a NaN-producing Jacobian both
   return ``_empty_result`` with the full key set plus ``failed`` /
   ``failure_reason``, and never raise.
+- **Cluster-robust standard errors.**  Supplying ``cluster_ids``
+  switches ``standard_errors`` / ``covariance_matrix`` to the sandwich
+  ``(JᵀJ)⁻¹(Σ g_k g_kᵀ)(JᵀJ)⁻¹``; omitting them reproduces the
+  pre-existing curvature numbers exactly, and the curvature pair stays
+  available under ``standard_errors_curvature`` either way.
+  ``correlation_matrix`` and every identifiability flag are invariant
+  to the switch — the flags rest on curvature, not on the residual
+  clustering.
+- **The property that motivates it**: a shared per-test offset inflates
+  the bar (i.i.d. averages it away, the sandwich does not), genuinely
+  i.i.d. residuals do *not* inflate it (so this is not a blanket
+  multiplier), and decimating the sampling rate shrinks the curvature
+  SE like ``sqrt(stride)`` while leaving the cluster SE put.
+- Degenerate cluster inputs — fewer than ``MIN_CLUSTERS`` distinct
+  tests, or an id vector whose length disagrees with the data — fall
+  back to the curvature estimate rather than reporting a
+  plausible-looking wrong number.
+- :func:`build_cluster_inputs` emits ids that are contiguous, in
+  ``dataset.tests`` order, and aligned row-for-row with the
+  loading-window-masked data.  A misaligned id vector still produces a
+  believable SE, so the alignment is asserted directly.
+
+The clustered fixture gives each synthetic test **one** strain rate
+with strain sweeping, because that is what an SHPB test is.  Randomising
+the rate within a cluster makes the Jacobian average to nearly zero over
+that cluster, which destroys the very structure these tests probe.
 """
 
 from __future__ import annotations
@@ -50,6 +76,7 @@ torch = pytest.importorskip("torch")
 from dynamat.models.constitutive import ModelContext, get_model  # noqa: E402
 from dynamat.models.calibration.pinn.assessment.uncertainty import (  # noqa: E402
     HessianUncertainty,
+    build_cluster_inputs,
 )
 from dynamat.models.calibration.pinn.core.parameter_layer import (  # noqa: E402
     ParameterLayer,
@@ -603,3 +630,256 @@ class TestModelAgnostic:
         assert set(res["standard_errors"]) == set(bounds)
         assert res["covariance_matrix"].shape == (6, 6)
         assert set(res["identifiability_flags"]) == set(bounds)
+
+
+# ============================================================================
+# Cluster-robust standard errors
+# ============================================================================
+
+
+def _clustered(layer, n_tests=12, per_test=400, offset_mpa=0.0, noise=NOISE_MPA,
+               seed=3):
+    """Synthetic multi-test campaign with an optional shared per-test offset.
+
+    ``offset_mpa`` is the model-form error the cluster-robust estimator
+    exists to catch: one draw per *test*, added to every point of that
+    test, so the residual is a shared offset rather than independent
+    noise.  ``offset_mpa=0`` gives genuinely i.i.d. residuals, which is
+    the control case where the sandwich must *not* inflate.
+    """
+    g = torch.Generator().manual_seed(seed)
+    rng = np.random.default_rng(seed)
+    # One rate and one T* per test, strain sweeping to a test-specific
+    # maximum -- the shape of a real SHPB test.  This matters: with the
+    # rate randomised *within* a cluster the Jacobian averages to nearly
+    # zero over that cluster, the per-test offset stops projecting onto
+    # the score, and the fixture no longer exhibits the clustering the
+    # estimator exists to handle.
+    rates = np.exp(np.linspace(np.log(500.0), np.log(2500.0), n_tests))
+    eps_l, edot_l, ts_l, sig_l, cid_l = [], [], [], [], []
+    for k in range(n_tests):
+        eps_max = 0.20 + 0.16 * (k % 5) / 4.0
+        eps = torch.linspace(0.01, eps_max, per_test)
+        edot = torch.full((per_test,), float(rates[k]))
+        Tstar = torch.full((per_test,), 0.01 + 0.06 * k / max(n_tests - 1, 1))
+        with torch.no_grad():
+            clean = layer(eps, edot, Tstar)
+        obs = clean + noise * torch.randn(per_test, generator=g)
+        if offset_mpa:
+            obs = obs + float(rng.normal(0.0, offset_mpa))
+        eps_l.append(eps)
+        edot_l.append(edot)
+        ts_l.append(Tstar)
+        sig_l.append(obs)
+        cid_l.append(torch.full((per_test,), k, dtype=torch.int64))
+    return (torch.cat(eps_l), torch.cat(edot_l), torch.cat(ts_l),
+            torch.cat(sig_l), torch.cat(cid_l))
+
+
+class TestClusterRobustBasis:
+    """The reported basis, and back-compatibility when clusters are absent."""
+
+    def test_cluster_ids_switch_the_basis_and_report_the_count(self):
+        layer = _make_layer()
+        eps, edot, ts, obs, cid = _clustered(layer, n_tests=9)
+        res = HessianUncertainty(layer).compute(
+            eps, edot, ts, obs, cluster_ids=cid,
+        )
+        assert res["uncertainty_basis"] == "cluster_robust"
+        assert res["n_clusters"] == 9
+
+    def test_omitting_clusters_keeps_the_curvature_estimate(self):
+        """Back-compat: no cluster_ids gives exactly the pre-existing numbers."""
+        layer = _make_layer()
+        eps, edot, ts, obs, _ = _clustered(layer, n_tests=9)
+        res = HessianUncertainty(layer).compute(eps, edot, ts, obs)
+        assert res["uncertainty_basis"] == "iid_curvature"
+        assert res["n_clusters"] == 0
+        assert res["standard_errors"] == res["standard_errors_curvature"]
+        np.testing.assert_allclose(
+            res["covariance_matrix"], res["covariance_matrix_curvature"],
+        )
+        assert all(v == 1.0 for v in res["cluster_se_inflation"].values())
+
+    def test_curvature_pair_survives_the_switch(self):
+        """The demoted i.i.d. bar stays available for audit + reporting."""
+        layer = _make_layer()
+        eps, edot, ts, obs, cid = _clustered(layer, n_tests=9)
+        h = HessianUncertainty(layer)
+        plain = h.compute(eps, edot, ts, obs)
+        clustered = h.compute(eps, edot, ts, obs, cluster_ids=cid)
+        for name in layer.param_names:
+            assert clustered["standard_errors_curvature"][name] == pytest.approx(
+                plain["standard_errors"][name], rel=1e-12,
+            )
+
+    def test_identifiability_correlation_is_untouched_by_clustering(self):
+        """``correlation_matrix`` stays the curvature diagnostic.
+
+        The flags key off it and the B-n ridge argument rests on it, so
+        turning on the sandwich must not move a single flag.  The
+        robust correlation is reported separately, under its own key.
+        """
+        layer = _make_layer()
+        eps, edot, ts, obs, cid = _clustered(layer, n_tests=9, offset_mpa=40.0)
+        h = HessianUncertainty(layer)
+        plain = h.compute(eps, edot, ts, obs)
+        clustered = h.compute(eps, edot, ts, obs, cluster_ids=cid)
+        np.testing.assert_allclose(
+            clustered["correlation_matrix"], plain["correlation_matrix"],
+            atol=1e-12,
+        )
+        assert clustered["identifiability_flags"] == plain["identifiability_flags"]
+        assert (clustered["robust_correlation_matrix"].shape
+                == clustered["correlation_matrix"].shape)
+
+
+class TestClusterRobustBehaviour:
+    """What the sandwich is *for*: shared per-test error, not sample count."""
+
+    def test_shared_per_test_offset_inflates_the_bar(self):
+        """A whole-test offset is one error, not ``per_test`` errors.
+
+        The i.i.d. formula averages it away; the sandwich must not.
+        """
+        layer = _make_layer()
+        eps, edot, ts, obs, cid = _clustered(
+            layer, n_tests=16, per_test=500, offset_mpa=45.0,
+        )
+        res = HessianUncertainty(layer).compute(
+            eps, edot, ts, obs, cluster_ids=cid,
+        )
+        free = [n for n in layer.param_names
+                if res["standard_errors_curvature"][n] > 0]
+        assert free, "fixture produced no free parameter"
+        inflation = [res["cluster_se_inflation"][n] for n in free]
+        assert min(inflation) > 3.0, (
+            f"shared per-test offset barely moved the SE: {inflation}"
+        )
+
+    def test_genuinely_iid_residuals_do_not_inflate(self):
+        """Control: with no shared offset the sandwich agrees with i.i.d.
+
+        This is what stops the estimator from being a blanket
+        SE-multiplier: it inflates because of clustering structure, not
+        merely because it is cluster-robust.
+        """
+        layer = _make_layer()
+        eps, edot, ts, obs, cid = _clustered(
+            layer, n_tests=40, per_test=250, offset_mpa=0.0,
+        )
+        res = HessianUncertainty(layer).compute(
+            eps, edot, ts, obs, cluster_ids=cid,
+        )
+        free = [n for n in layer.param_names
+                if res["standard_errors_curvature"][n] > 0]
+        for name in free:
+            assert 0.3 < res["cluster_se_inflation"][name] < 3.0, (
+                f"{name} moved on i.i.d. residuals: "
+                f"{res['cluster_se_inflation'][name]}"
+            )
+
+    @pytest.mark.parametrize("stride", [2, 4, 8])
+    def test_cluster_se_is_invariant_to_the_sampling_rate(self, stride):
+        """The property that motivates the whole change.
+
+        Decimating the record collects strictly fewer samples but no
+        less *physical information*: the per-test offset is unchanged.
+        The i.i.d. SE nonetheless shrinks like sqrt(stride), which is
+        the proof that it measures the DAQ setting rather than the
+        experiment.  The cluster-robust SE must stay put.
+        """
+        layer = _make_layer()
+        eps, edot, ts, obs, cid = _clustered(
+            layer, n_tests=16, per_test=800, offset_mpa=45.0,
+        )
+        h = HessianUncertainty(layer)
+        full = h.compute(eps, edot, ts, obs, cluster_ids=cid)
+        keep = torch.zeros(len(eps), dtype=torch.bool)
+        for k in range(int(cid.max()) + 1):
+            idx = torch.nonzero(cid == k, as_tuple=True)[0]
+            keep[idx[::stride]] = True
+        thin = h.compute(
+            eps[keep], edot[keep], ts[keep], obs[keep], cluster_ids=cid[keep],
+        )
+        free = [n for n in layer.param_names
+                if full["standard_errors_curvature"][n] > 0]
+        for name in free:
+            curv_ratio = (thin["standard_errors_curvature"][name]
+                          / full["standard_errors_curvature"][name])
+            rob_ratio = (thin["standard_errors"][name]
+                         / full["standard_errors"][name])
+            assert curv_ratio == pytest.approx(np.sqrt(stride), rel=0.15), (
+                f"curvature SE for {name} did not track sqrt(N): {curv_ratio}"
+            )
+            assert rob_ratio == pytest.approx(1.0, rel=0.15), (
+                f"cluster SE for {name} moved with the sampling rate: {rob_ratio}"
+            )
+
+
+class TestClusterRobustFallback:
+    """Degenerate cluster inputs fall back rather than reporting nonsense."""
+
+    def test_too_few_clusters_reports_the_curvature_estimate(self):
+        layer = _make_layer()
+        eps, edot, ts, obs, cid = _clustered(layer, n_tests=2, per_test=300)
+        res = HessianUncertainty(layer).compute(
+            eps, edot, ts, obs, cluster_ids=cid,
+        )
+        assert res["uncertainty_basis"] == "iid_curvature"
+        assert res["n_clusters"] == 0
+        assert res["standard_errors"] == res["standard_errors_curvature"]
+
+    def test_misaligned_cluster_ids_are_refused_not_silently_used(self):
+        """A wrong-length id vector would still produce a plausible SE."""
+        layer = _make_layer()
+        eps, edot, ts, obs, cid = _clustered(layer, n_tests=6, per_test=200)
+        res = HessianUncertainty(layer).compute(
+            eps, edot, ts, obs, cluster_ids=cid[:-10],
+        )
+        assert res["uncertainty_basis"] == "iid_curvature"
+
+
+class TestBuildClusterInputs:
+    """The shared builder: the ids must match the data, row for row."""
+
+    class _Test:
+        def __init__(self, n, in_window):
+            rng = np.random.default_rng(n)
+            self.strain = rng.random(n).astype(np.float32)
+            self.strain_rate = rng.random(n).astype(np.float32) * 1000.0
+            self.T_star = rng.random(n).astype(np.float32) * 0.05
+            self.stress = rng.random(n).astype(np.float32) * 500.0
+            self.w_point = np.zeros(n)
+            self.w_point[:in_window] = 1.0
+
+    class _Dataset:
+        def __init__(self, tests):
+            self.tests = tests
+
+    def test_ids_align_with_the_masked_concatenation(self):
+        sizes = [(50, 30), (80, 45), (60, 60)]
+        ds = self._Dataset([self._Test(n, w) for n, w in sizes])
+        eps, edot, ts, sigma, cid = build_cluster_inputs(ds)
+        expected = [w for _, w in sizes]
+        assert len(eps) == sum(expected)
+        assert [int(x) for x in torch.bincount(cid)] == expected
+        # Contiguous, and in dataset.tests order.
+        assert torch.equal(cid, torch.repeat_interleave(
+            torch.arange(len(sizes)), torch.tensor(expected),
+        ))
+        for tensor in (eps, edot, ts, sigma):
+            assert tensor.shape == cid.shape
+
+    def test_only_loading_window_points_survive(self):
+        ds = self._Dataset([self._Test(40, 10)])
+        eps, _, _, _, cid = build_cluster_inputs(ds)
+        assert len(eps) == 10 and len(cid) == 10
+        np.testing.assert_allclose(
+            eps.numpy(), ds.tests[0].strain[:10], rtol=1e-6,
+        )
+
+    def test_empty_dataset_yields_empty_tensors_not_a_crash(self):
+        eps, edot, ts, sigma, cid = build_cluster_inputs(self._Dataset([]))
+        assert all(len(t) == 0 for t in (eps, edot, ts, sigma, cid))
+        assert cid.dtype == torch.int64

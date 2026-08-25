@@ -11,7 +11,7 @@ The package is organised into five subpackages plus one leaf helper:
 | Subpackage | Purpose | Detailed README |
 |---|---|---|
 | **`core/`** | Numerical core: separable network, differentiable JC layer, loss primitives, EMA balancer, CSV logger, curriculum schedules, 3-phase trainer | [`core/README.md`](core/README.md) |
-| **`assessment/`** | Post-training diagnostics: per-test fit + JC adequacy, Hessian-based parameter SE + identifiability, constitutive surface CSVs | [`assessment/README.md`](assessment/README.md) |
+| **`assessment/`** | Post-training diagnostics: per-test fit + JC adequacy, cluster-robust parameter SE + identifiability, constitutive surface CSVs | [`assessment/README.md`](assessment/README.md) |
 | **`forward/`** | Forward prediction: checkpoint loading, Level 1 constitutive ODE, Level 2 SHPB ODE with incident/reflected/transmitted pulses | [`forward/README.md`](forward/README.md) |
 | **`ensemble/`** | Multi-seed orchestration (training-mode runner) + multi-checkpoint inference (aggregate trajectory + MAT_224 prediction) | [`ensemble/README.md`](ensemble/README.md) |
 
@@ -86,7 +86,7 @@ Lazy (torch + scipy required, materialised on first attribute access):
 | Subpackage | Symbols |
 |---|---|
 | **Core training** | `SeparableNetwork`, `ParameterLayer`, `EMANormalizer`, `PINNTrainer`, `TrainingResult`, `compute_data_loss`, `compute_physics_loss`, `compute_model_direct_loss`, `compute_bound_penalty`, `grad_norm`, `grad_max`, `per_layer_grad_norms` |
-| **Assessment** | `ModelAssessor`, `HessianUncertainty`, `SurfaceGenerator`, `TestMetrics`, `AssessmentResult`, `UncertaintyResult` |
+| **Assessment** | `ModelAssessor`, `HessianUncertainty`, `SurfaceGenerator`, `build_cluster_inputs`, `TestMetrics`, `AssessmentResult`, `UncertaintyResult` |
 | **Forward** | `MaterialProperties`, `BarConfig`, `SpecimenGeometry`, `StrikerPulse`, `MeasuredPulse`, `ConstitutivePredictionResult`, `SHPBPredictionResult`, `load_constitutive_model`, `material_from_dataset`, `constitutive_predict`, `shpb_predict` |
 | **Ensemble** | `EnsembleConfig`, `EnsembleRunner`, `EnsembleResult`, `SeedResult`, `EnsemblePredictor`, `EnsemblePrediction`, `Mode1Curve`, `Mode2Curve`, `aggregate_jc_params` |
 | **IO** | `EnsembleTTLWriter` |

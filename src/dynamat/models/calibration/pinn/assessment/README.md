@@ -8,7 +8,7 @@ Post-training diagnostics for a trained PINN model: per-test fit quality + JC ad
 
 1. **`model_assessor.py`** — `ModelAssessor.assess()` iterates every test in the dataset, computes 9 numeric metrics (RMSE, NRMSE, Lin's CCC, mean bias, max absolute error, lag-1 residual autocorrelation ρ_e, JC-adequacy residual RMSE_r, adequacy_ratio = RMSE_r/RMSE, lag-1 adequacy autocorrelation ρ_r), and writes them as `assessment/per_test_metrics.csv` (one row per test) plus an aggregate median ± IQR table at `assessment/material_summary.csv`.  Per-test residual time series go to `assessment/residuals/{test_id}_residual.csv` for diagnostic plotting.  Reduces over `TestData.assessment_mask`: the **training window** (`w_point > 0`), falling back to all points only when that is empty.  The models are evaluated on that window and nowhere else — the four model-derived columns (`sigma_nn`, `sigma_model`, `residual_data`, `residual_adequacy`) are **NaN outside it**, in both the CSV and the in-memory `per_test_arrays` bundle, while the measured columns and `in_window` stay finite on every row.
 
-2. **`uncertainty.py`** — `HessianUncertainty.compute()` builds the Gauss-Newton Hessian `H_GN = (2/N) · Jᵀ J` of the profile loss w.r.t. the unbounded δ parameters, ridge-regularises with `RIDGE_RCOND · λ_max`, inverts to a covariance matrix, maps δ-space SE to θ-space via the sigmoid chain rule, and reports the 5×5 correlation matrix.  An `identifiability_flag_m` (`"identified"`/`"prior_dominated"`/`"unidentifiable"`) summarises whether the thermal exponent `m` is data-constrained.  Always runs on CPU in float64 — CUDA float32 autograd through `torch.pow(x, n)` with small `x` produces NaN in the second backward pass because `d²(x^n)/dn² = x^n · ln(x)²` diverges at `x = 0`.
+2. **`uncertainty.py`** — `HessianUncertainty.compute()` builds the Gauss-Newton Hessian `H_GN = (2/N) · Jᵀ J` of the profile loss w.r.t. the unbounded δ parameters, ridge-regularises with `RIDGE_RCOND · λ_max`, inverts to a covariance matrix, maps δ-space SE to θ-space via the sigmoid chain rule, and reports the 5×5 correlation matrix.  When the caller supplies `cluster_ids` (via `build_cluster_inputs`), the **reported** SE + covariance are instead the cluster-robust sandwich over tests — see *Cluster-robust standard errors* under Notes; the curvature pair stays available as `standard_errors_curvature` / `covariance_matrix_curvature`.  An `identifiability_flag_m` (`"identified"`/`"prior_dominated"`/`"unidentifiable"`) summarises whether the thermal exponent `m` is data-constrained.  Always runs on CPU in float64 — CUDA float32 autograd through `torch.pow(x, n)` with small `x` produces NaN in the second backward pass because `d²(x^n)/dn² = x^n · ln(x)²` diverges at `x = 0`.
 
 3. **`surfaces.py`** — `SurfaceGenerator.generate_all()` writes four grid-based surface CSVs (σ vs ε at fixed rates, σ vs ε̇ at fixed strains, NN-vs-JC residual surface at T*=0, ∂σ/∂{ε, ε̇, T*} sensitivity along the strain axis) plus a `surface_domain.json` sidecar. The σ-vs-ε rate slices sit on a 500 /s lattice (`binned_rates`), the same one the MAT_224 export sweeps, binned over the campaign's sustained span with the low edge rounded down and the high edge up — so the first and last slice are extrapolations by construction. The sidecar records which checkpoint stage the CSVs describe plus three spans per axis: the network's input `box`, the campaign's `support`, and their `supported` intersection, which is what consumers mark against. Without it a reader holding only the CSVs cannot say which slices were extrapolated, and a run reopened without its dataset loses the distinction silently.  Every grid method is vectorised: single forward pass for σ surfaces; O(2) backward passes total for the sensitivity surface via batched `grad(σ.sum(), [eps, edot, Tstar])` — pointwise correct because both `SeparableNetwork` and `ParameterLayer` are elementwise-in-batch.
 
@@ -40,7 +40,8 @@ The Hessian SE diagnostic threads `TrainingConfig.sigmoid_corridor` through `com
 | `EnsembleAssessor` | class | Cross-seed aggregator — takes N per-seed `AssessmentResult` dicts and produces median + IQR per metric per test plus a test-balanced summary median.  No torch; pure data aggregation. |
 | `EnsembleTestMetrics` | TypedDict | Per-test row in the ensemble result — same identifier fields as `TestMetrics` plus `{field}_median` / `{field}_iqr` companions for each numeric metric. |
 | `EnsembleAssessmentResult` | TypedDict | Shape of `EnsembleAssessor.assess()` return: `{per_test, summary, per_test_arrays}` where `per_test_arrays` is two-deep keyed by `(test_id, seed_idx)` so the GUI's Residual Overlay page (Page 6) can overlay all N seeds for a picked test. |
-| `HessianUncertainty` | class | Gauss-Newton SE + covariance + correlation + `m` identifiability flag |
+| `HessianUncertainty` | class | Cluster-robust (or Gauss-Newton curvature) SE + covariance + correlation + `m` identifiability flag |
+| `build_cluster_inputs` | function | Concatenated loading-window `(eps, edot, Tstar, sigma, cluster_ids)` for a dataset — the one place the per-test cluster ids are built, so they cannot drift out of alignment with the data |
 | `UncertaintyResult` | TypedDict | Shape of `HessianUncertainty.compute()` return; same keys present in both success and failure paths |
 | `SurfaceGenerator` | class | Four grid-based constitutive-surface CSV writers + the `surface_domain.json` sidecar |
 | `EnsembleSurfaceGenerator` | class | Same files, ensemble semantics: `sigma_nn_*` = pointwise median across member networks, analytic columns = the consensus parameter vector (`model.stress_np`, no NN), residual = their difference; sidecar `box` is the member intersection and carries an `ensemble_size` marker. Consumed by the ensemble merge (writes `surfaces/` at the ensemble root) and the OOD Surfaces page's Ensemble-row recompute |
@@ -85,7 +86,7 @@ The Hessian SE diagnostic threads `TrainingConfig.sigmoid_corridor` through `com
 ```python
 from pathlib import Path
 from dynamat.models.calibration.pinn.assessment import (
-    ModelAssessor, HessianUncertainty, SurfaceGenerator,
+    ModelAssessor, HessianUncertainty, SurfaceGenerator, build_cluster_inputs,
 )
 
 # After training: result.network and result.parameter_layer are eval-mode tensors.
@@ -102,15 +103,20 @@ assessor = ModelAssessor(
 assessment = assessor.assess()
 print(f"median RMSE: {assessment['summary']['RMSE_median']:.1f} MPa")
 
-# 2. Hessian-based SE — thread the trainer's corridor so the
-# prior_dominated flag agrees with the convergence check.
+# 2. Parameter SE — cluster-robust over tests.  Thread the trainer's
+# corridor so the prior_dominated flag agrees with the convergence check,
+# and pass cluster_ids or the bar is the i.i.d. one (see Notes).
+eps, edot, Ts, stress, clusters = build_cluster_inputs(dataset, device="cpu")
 hessian = HessianUncertainty(result.parameter_layer, device="cpu")
 uncertainty = hessian.compute(
-    eps=vw_eps, edot=vw_edot, Tstar=vw_Ts,
-    sigma_obs=vw_stress,
+    eps, edot, Ts, stress,
     sigmoid_corridor=cfg.sigmoid_corridor,
+    cluster_ids=clusters,
 )
-print(f"SE(A) = {uncertainty['standard_errors']['A']:.3f} MPa")
+print(f"SE(A) = {uncertainty['standard_errors']['A']:.3f} MPa "
+      f"({uncertainty['uncertainty_basis']}, G={uncertainty['n_clusters']})")
+print(f"i.i.d. would say {uncertainty['standard_errors_curvature']['A']:.3f} "
+      f"MPa ({uncertainty['cluster_se_inflation']['A']:.0f}x narrower)")
 print(f"m flag = {uncertainty['identifiability_flag_m']}")
 
 # 3. Constitutive surfaces — four CSVs + the domain sidecar
@@ -167,7 +173,7 @@ On run 014 that prints an `f_eps` ratio of 1.000 against an `f_temp` of 1.67 —
 ## Dependencies
 
 **Upstream** (imports from):
-- `torch`, `torch.autograd.functional.jacobian`, `numpy`, `numpy.linalg` — Hessian computation + surface forward/backward passes.
+- `torch`, `torch.autograd.functional.jvp`, `numpy`, `numpy.linalg` — Hessian computation + surface forward/backward passes.  The Jacobian is built **forward-mode**, one `jvp` per free parameter, so its cost scales with `p` (4–7) rather than with `N`.
 - `csv`, `pathlib` — stdlib I/O.
 - `dynamat.models.calibration.pinn.core.network.SeparableNetwork`,
   `dynamat.models.calibration.pinn.core.parameter_layer.ParameterLayer` — type-only via `TYPE_CHECKING`.
@@ -201,12 +207,16 @@ On run 014 that prints an `f_eps` ratio of 1.000 against an `f_temp` of 1.67 —
 - **Branch ratios are only meaningful with their grid.**  `branch_profiles` has no opinion about what it is handed, so a ratio quoted without naming its sweep range is unfalsifiable.  The convention (data range, not box) lives with the caller; the GUI labels its box fallback `"box (no dataset loaded)"` verbatim for that reason.  Campaign entries written before 2026-08 that describe `f_rate` as "identified" were reading the box number and are superseded.
 - **`counterfactual_attribution` takes T\* curves, not stress curves**, unlike `band_monotonicity` next to it.  The counterfactuals need the temperature each rate curve actually walked in order to freeze it; stress is recomputed from the network.  Passing stress where T\* is expected produces plausible-looking nonsense, so the parameter is documented on both functions.
 - **`latch_report`'s `lambda_phys_fraction` is against the run's own maximum**, i.e. the ramp's observed plateau, not against a configured target.  A run stopped mid-ramp therefore reports a fraction near 1.0 at its last epoch; read it together with `mid_curriculum`, which is the phase-based signal and does not depend on the ramp ever completing.
-- **The Hessian computation subsamples to `MAX_HESSIAN_PTS = 20000`.**  Curvature estimation converges well below the cap; additional samples cost memory + time without changing the result.  The profile-loss evaluation (used for the variance scale `s² = 2·L*/dof`) uses the **full** input.  Subsampling needs no compensating factor: `H_GN` is a *mean* Hessian, so a subsample estimates full-data curvature directly — verified to within sampling noise by `TestSubsampling`.
+- **`MAX_HESSIAN_PTS` is a memory guard, not a speed knob** (`2_000_000`; it was `20000` while the Jacobian was reverse-mode).  A full 256 830-point SS316 campaign now costs 0.8 s and an 8 MB float64 `J`, against ~14 s for the old reverse-mode pass over a 20 000-point subsample — 18× faster on 12.8× more data.  Removing the subsample also removed its noise: the reported SE used to depend on `SUBSAMPLE_SEED` at the 1–3 % level, so two `compute()` calls on one checkpoint could disagree.  The profile-loss evaluation (variance scale `s² = 2·L*/dof`) uses the full input either way.  Should the guard ever trip, both estimators survive it: `H_GN` is a *mean* Hessian (`TestSubsampling`), and the sandwich is scale-invariant because the bread picks up `1/f` twice against the meat's `f²` (measured <1 % bias, 1–3 % draw-to-draw CV on SS316_001).
 
 ## See Also
 
 - `src/dynamat/models/calibration/pinn/core/` — supplies the trained models consumed by every class here.
 - `src/dynamat/models/calibration/pinn/ensemble/runner.py` — per-seed orchestrator; consult for the canonical call sequence.
 - `src/dynamat/models/calibration/io/ttl_writer.py` — consumes assessor + uncertainty dicts for the calibration / parameter-card TTL.
+- **Cluster-robust standard errors: the test is the independent unit, not the sample.**  `Cov = s²(JᵀJ)⁻¹` assumes each residual is an independent draw of noise, so information accumulates per *sample* and SE shrinks like `1/√N`.  SHPB data breaks that twice: a loading curve sampled at MHz rates has a residual integrated autocorrelation time of ≈2000 samples (~7 independent stretches per ~11 700-point test), and the misfit is largely a whole-test offset — on SS316_001 the per-test mean residual runs −58…+17 MPa against per-test RMSE 25–61, a median `|mean|/RMSE` of 0.63 where white noise would give 0.009.  The decisive symptom is that the i.i.d. SE tracks the **DAQ setting**: decimating the campaign 64× (no physical information lost) shrinks it by exactly 8.00× = √64 while the cluster-robust SE moves 0.8 %.  So `compute(..., cluster_ids=...)` reports the sandwich `(JᵀJ)⁻¹(Σ_k g_k g_kᵀ)(JᵀJ)⁻¹ · c_fs`, `g_k = Jₖᵀrₖ`, `c_fs = [G/(G−1)]·[(N−1)/(N−p)]`.  On SS316_001 that inflates SE by 50–80× (A: 0.54 → 26.8 MPa) and lands on the 9-seed ensemble IQR (20.4 / 39.7 MPa across the two SS316 ensembles) — an independent between-minima estimate of the same quantity.  This also puts the PINN on the same footing as the Fit method, whose `ensemble.resample` cluster bootstrap already resampled whole tests; before this the baseline resampled tests while the PINN counted points, so the two error bars in a cross-method table were not comparable.  Heteroskedasticity is *not* the driver: HC0 (robust but unclustered) inflates only 0.87–1.57×.
+- **What clustering does and does not change.**  `correlation_matrix` stays the **curvature** correlation: it is the identifiability diagnostic, it is scale-free, and every `identifiability_flags` verdict keys off it, so switching bases moves no flag (verified on SS316_001 — all four free parameters stay `identified`, `m` stays `fixed`).  The sandwich's own correlation is reported separately as `robust_correlation_matrix`, and it is genuinely different rather than a rescale: on SS316_001 `C↔B` reads 0.19 in curvature and 0.73 robust, `C↔n` 0.05 against 0.67.  That is physically sensible — moving between tests moves the strain rate, which is `C`'s lever arm.  The `B↔n` ridge survives and strengthens (0.76 → 0.83).
+- **Small `G` caveat.**  The sandwich is downward-biased when clusters are few; the literature wants `G ≥ 30–50` and SS316 has 22, so `CLUSTER_WARN_THRESHOLD = 30` logs the count.  Checked two ways on SS316_001: the delete-one-cluster jackknife (CR3) agrees with CR1 within 20 % (0.80–1.11×), and leave-one-test-out moves the SE by 16–21 %, so no single test drives it.  Report intervals with `t(G−1)` critical values, not 1.96.  Below `MIN_CLUSTERS = 4`, or when the id vector's length disagrees with the data, `compute` falls back to the curvature estimate rather than emitting a plausible-looking wrong number.
+- **The estimating equation is not exactly zero.**  Training minimises a *joint* loss, so δ* does not solve `Σ rᵢJᵢ = 0` (1.4–9.7 % of scale on SS316_001) while the M-estimator sandwich formally assumes it does.  Sensitivity: centering the cluster scores moves `A` by 26 % and every other parameter by <1 %, so the uncentered (standard) form is reported.  Worth stating in a write-up rather than leaving for a referee to find.
 - `improvements/project_jcpinn_ontology_audit.md` — proposed DQV expansion for Hessian-rank / -condition-number / -min-eigenvalue metrics on `dyn:JCParameterCard`.
 - `memory/project_jcpinn_doc_pass_plan.md` — plan + per-file commit log for the doc pass this README closes the assessment leg of.

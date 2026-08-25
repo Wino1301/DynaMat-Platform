@@ -229,7 +229,7 @@ def rederive_snapshot(
     from ..forward.checkpoint import load_constitutive_model
     from .model_assessor import ModelAssessor
     from .surfaces import SurfaceGenerator
-    from .uncertainty import HessianUncertainty
+    from .uncertainty import HessianUncertainty, build_cluster_inputs
 
     if model is None:
         model = getattr(dataset, "model", None)
@@ -265,22 +265,13 @@ def rederive_snapshot(
     # device as the parameter layer (mirrors the worker; omitting
     # device= crashes on CUDA runs).
     hessian = HessianUncertainty(parameter_layer, device)
-    device_t = torch.device(device)
-    eps_all, edot_all, tstar_all, sigma_all = [], [], [], []
-    for test in dataset.tests:
-        mask = test.w_point > 0
-        eps_all.append(torch.tensor(
-            test.strain[mask], dtype=torch.float32, device=device_t))
-        edot_all.append(torch.tensor(
-            test.strain_rate[mask], dtype=torch.float32, device=device_t))
-        tstar_all.append(torch.tensor(
-            test.T_star[mask], dtype=torch.float32, device=device_t))
-        sigma_all.append(torch.tensor(
-            test.stress[mask], dtype=torch.float32, device=device_t))
+    eps_all, edot_all, tstar_all, sigma_all, cluster_all = build_cluster_inputs(
+        dataset, device,
+    )
     uncertainty = hessian.compute(
-        torch.cat(eps_all), torch.cat(edot_all),
-        torch.cat(tstar_all), torch.cat(sigma_all),
+        eps_all, edot_all, tstar_all, sigma_all,
         sigmoid_corridor=getattr(config, "sigmoid_corridor", None),
+        cluster_ids=cluster_all,
     )
 
     if write_surfaces:

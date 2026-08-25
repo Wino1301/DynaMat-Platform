@@ -84,6 +84,7 @@ Public API
 - :class:`EnsembleTestMetrics`
 - :class:`EnsembleAssessmentResult`
 - :class:`HessianUncertainty`
+- :func:`build_cluster_inputs`
 - :class:`UncertaintyResult`
 - :class:`SurfaceGenerator`
 - :class:`EnsembleSurfaceGenerator`
@@ -119,7 +120,11 @@ from .surface_gate import (
     profile_individual_uri,
 )
 from .surfaces import EnsembleSurfaceGenerator, SurfaceGenerator, binned_rates
-from .uncertainty import HessianUncertainty, UncertaintyResult
+from .uncertainty import (
+    HessianUncertainty,
+    UncertaintyResult,
+    build_cluster_inputs,
+)
 
 __all__ = [
     "ModelAssessor",
@@ -129,6 +134,7 @@ __all__ = [
     "EnsembleTestMetrics",
     "EnsembleAssessmentResult",
     "HessianUncertainty",
+    "build_cluster_inputs",
     "UncertaintyResult",
     "EnsembleSurfaceGenerator",
     "SurfaceGenerator",

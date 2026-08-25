@@ -19,6 +19,52 @@ Two purposes downstream:
   with any other parameter flags ``identifiability_flag_m =
   "unidentifiable"``.
 
+Why the reported SE is **cluster-robust**, not ``s²(JᵀJ)⁻¹``
+------------------------------------------------------------
+The textbook covariance treats every residual as an independent draw
+of noise, so information accumulates with every sample and SE shrinks
+like ``1/√N``.  SHPB calibration data violates that twice:
+
+1. *Sampling autocorrelation.*  A loading curve is a smooth trajectory
+   sampled at MHz rates; adjacent points are near-identical.  Measured
+   on the SS316 campaign the residual integrated autocorrelation time
+   is ≈2000 samples, i.e. ~7 independent stretches per ~11 700-point
+   test.
+2. *Shared model-form error.*  Per-test residual means run −58…+17 MPa
+   against per-test RMSE of 25–61 MPa: the model sits above or below a
+   whole test's curve.  Median ``|mean| / RMSE`` is 0.63, where white
+   noise within a test would give ~0.009 — the misfit is ~67× more
+   "shared offset" than independent noise.
+
+The decisive symptom is that the i.i.d. SE measures the *DAQ setting*
+rather than the physics: decimating the campaign 64× (collecting
+exactly zero less physical information) shrinks every i.i.d. SE by
+8.00× = √64, while the cluster-robust SE moves 0.8 %.
+
+So the test — not the sample — is the independent experimental unit,
+and the covariance of record is the cluster-robust sandwich::
+
+    Cov_rob = (JᵀJ)⁻¹ · (Σ_k g_k g_kᵀ) · (JᵀJ)⁻¹ · c_fs
+    g_k = Σ_{i ∈ test k} rᵢ · Jᵢ          (summed score per test)
+    c_fs = [G / (G − 1)] · [(N − 1) / (N − p)]
+
+This is the same estimand the Fit method's cluster bootstrap targets
+(:mod:`dynamat.models.calibration.fit.ensemble.resample`), so the two
+methods' error bars are finally on the same footing — previously the
+baseline resampled tests while the PINN counted points.
+
+On SS316_001 the sandwich inflates SE by 50–80× over i.i.d.
+(A: 0.54 → 26.8 MPa) and lands on the 9-seed ensemble IQR
+(20.4 / 39.7 MPa across the two SS316 ensembles), which is the
+independent between-minima estimate of the same quantity.
+
+What is *not* cluster-robust: ``correlation_matrix`` stays the
+Gauss-Newton curvature correlation.  It answers a different question
+(which directions the loss surface fails to constrain — the B↔n
+ridge), it is scale-free, and the identifiability flags key off it.
+The sandwich's own correlation is reported alongside as
+``robust_correlation_matrix``.
+
 Why Gauss-Newton (not the *true* second derivative): training
 minimises a *joint* loss (data + phys + jc_direct + phys_off + bound),
 so δ* is **not** a stationary point of the profile loss alone.  The
@@ -61,6 +107,7 @@ Related Modules
 Public API
 ----------
 - :class:`HessianUncertainty`
+- :func:`build_cluster_inputs`
 """
 
 import logging
@@ -73,6 +120,9 @@ from ..core.parameter_layer import _EDOT_FLOOR, _RATE_FACTOR_FLOOR
 
 if TYPE_CHECKING:
     from dynamat.models.calibration.pinn.core.parameter_layer import ParameterLayer
+    from dynamat.ontology.query.calibration_experiment_loader import (
+        CalibrationDataset,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +139,12 @@ class UncertaintyResult(TypedDict, total=False):
     standard_errors: dict[str, float]
     covariance_matrix: np.ndarray
     correlation_matrix: np.ndarray
+    robust_correlation_matrix: np.ndarray
+    standard_errors_curvature: dict[str, float]
+    covariance_matrix_curvature: np.ndarray
+    uncertainty_basis: str
+    n_clusters: int
+    cluster_se_inflation: dict[str, float]
     hessian_rank: int
     hessian_eigvals: list[float]
     profile_loss: float
@@ -96,6 +152,61 @@ class UncertaintyResult(TypedDict, total=False):
     identifiability_flag_m: str
     failed: bool
     failure_reason: str
+
+
+def build_cluster_inputs(
+    dataset: "CalibrationDataset",
+    device: str = "cpu",
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Concatenated loading-window tensors plus per-test cluster ids.
+
+    Every caller of :meth:`HessianUncertainty.compute` needs the same
+    five tensors, built the same way — the loading-window mask
+    (``w_point > 0``) applied per test, concatenated, on the parameter
+    layer's device.  The cluster ids are the reason this is shared
+    rather than inlined: the sandwich is only correct if the id vector
+    is built from exactly the same mask, in exactly the same order, as
+    the data vectors.  Three copies of that invariant is three chances
+    to drift, and the drift would be silent — a misaligned id vector
+    still produces a plausible-looking SE.
+
+    Parameters
+    ----------
+    dataset : CalibrationDataset
+        Source of ``tests``; each :class:`TestData` supplies
+        ``strain`` / ``strain_rate`` / ``T_star`` / ``stress`` and the
+        ``w_point`` loading-window mask.
+    device : str, default "cpu"
+        Torch device for the returned tensors.  Must match the
+        parameter layer's device — omitting it on a CUDA run raises
+        "Expected all tensors to be on the same device" inside
+        ``compute``.
+
+    Returns
+    -------
+    tuple of torch.Tensor
+        ``(eps, edot, Tstar, sigma, cluster_ids)``, each shape ``(M,)``
+        where ``M`` is the total in-window point count.  ``cluster_ids``
+        is int64, holding each point's index into ``dataset.tests``.
+    """
+    device_t = torch.device(device)
+    eps, edot, tstar, sigma, clusters = [], [], [], [], []
+    for index, test in enumerate(dataset.tests):
+        mask = test.w_point > 0
+        eps.append(torch.tensor(test.strain[mask], dtype=torch.float32, device=device_t))
+        edot.append(torch.tensor(test.strain_rate[mask], dtype=torch.float32, device=device_t))
+        tstar.append(torch.tensor(test.T_star[mask], dtype=torch.float32, device=device_t))
+        sigma.append(torch.tensor(test.stress[mask], dtype=torch.float32, device=device_t))
+        clusters.append(torch.full(
+            (int(mask.sum()),), index, dtype=torch.int64, device=device_t,
+        ))
+    if not eps:
+        empty = torch.empty(0, dtype=torch.float32, device=device_t)
+        return empty, empty, empty, empty, torch.empty(0, dtype=torch.int64, device=device_t)
+    return (
+        torch.cat(eps), torch.cat(edot), torch.cat(tstar),
+        torch.cat(sigma), torch.cat(clusters),
+    )
 
 
 def _per_param_flags(
@@ -165,6 +276,26 @@ class HessianUncertainty:
     visible as *large* SE rather than crushing them to zero (which is
     what naive pinv would do).
 
+    ``Cov_δ`` above is the **curvature** covariance: it assumes i.i.d.
+    residuals, which SHPB data violates (see module docstring).  When
+    ``cluster_ids`` names each point's test, the reported covariance is
+    instead the cluster-robust sandwich::
+
+        Cov_rob = (JᵀJ)⁻¹ · (Σ_k g_k g_kᵀ) · (JᵀJ)⁻¹ · c_fs
+        g_k = Jₖᵀ rₖ,   c_fs = [G/(G−1)] · [(N−1)/(N−p)]
+
+    and the curvature pair is retained under
+    ``standard_errors_curvature`` / ``covariance_matrix_curvature``.
+    ``correlation_matrix`` always stays the curvature correlation —
+    it is the identifiability diagnostic and is scale-free.
+
+    **Forward-mode Jacobian.**  ``J`` is built with ``p`` ``jvp``
+    passes (one per free parameter), not ``N`` reverse-mode passes.
+    On SS316_001 that is 0.8 s over all 256 830 points versus 14 s
+    over a 20 000-point subsample — 18× faster on 12.8× more data —
+    so :attr:`MAX_HESSIAN_PTS` is now only a memory guard and the
+    cluster sums are exact rather than subsample estimates.
+
     Parameters
     ----------
     parameter_layer : ParameterLayer
@@ -190,10 +321,29 @@ class HessianUncertainty:
     directions).
     """
 
-    #: Subsample cap for the Jacobian computation.  Curvature
-    #: estimation converges with a few thousand samples; further
-    #: points cost memory + time without changing the result.
-    MAX_HESSIAN_PTS: int = 20000
+    #: Memory guard on the Jacobian row count.  Since the Jacobian is
+    #: built forward-mode (``p`` jvp passes, cost independent of ``N``),
+    #: this is no longer a speed knob: a full 256 830-point SS316
+    #: campaign costs 0.8 s and an 8 MB float64 ``J``.  The cap only
+    #: bounds memory on campaigns an order of magnitude larger.
+    #: Subsampling is unbiased for the sandwich (measured <1 % bias,
+    #: 1–3 % draw-to-draw CV on SS316_001) because the bread scales
+    #: 1/f and the meat f², but it adds noise for no speed gain — so
+    #: the cap sits far above any real campaign.
+    MAX_HESSIAN_PTS: int = 2_000_000
+
+    #: Minimum distinct clusters (tests) for a cluster-robust sandwich.
+    #: The meat matrix has rank ≤ G, so below this the estimate is not
+    #: usable and the curvature SE is reported instead.
+    MIN_CLUSTERS: int = 4
+
+    #: Below this many clusters the sandwich is known to be
+    #: downward-biased and should be paired with t(G−1) critical values
+    #: rather than 1.96.  Logged, not enforced: at G = 22 (SS316) the
+    #: delete-one-cluster jackknife (CR3) agrees with CR1 to within
+    #: 20 %, so the bias is small in practice — but the reader deserves
+    #: to know G.
+    CLUSTER_WARN_THRESHOLD: int = 30
 
     #: Ridge regularization scale, relative to the largest eigenvalue
     #: of ``J^T J``.  Small enough not to perturb identifiable
@@ -237,6 +387,7 @@ class HessianUncertainty:
         Tstar: torch.Tensor,
         sigma_obs: torch.Tensor | None = None,
         sigmoid_corridor: tuple[float, float] | None = None,
+        cluster_ids: torch.Tensor | None = None,
     ) -> UncertaintyResult:
         """Compute Hessian-based uncertainty estimates.
 
@@ -269,6 +420,16 @@ class HessianUncertainty:
             default.  The ensemble runner threads
             ``cfg.sigmoid_corridor`` here so the flag agrees with the
             convergence-healthy check.
+        cluster_ids : torch.Tensor or None, default None
+            Integer test index per point, shape ``(M,)`` — the
+            independent experimental unit.  Callers build it alongside
+            the concatenated inputs (one ``full_like`` per
+            ``dataset.tests`` entry).  When given, the reported
+            ``standard_errors`` / ``covariance_matrix`` are the
+            cluster-robust sandwich; when ``None`` they fall back to
+            the i.i.d. curvature estimate, which is known to be
+            overconfident by ~50–80× on SHPB data (see module
+            docstring) and is retained only for back-compatibility.
 
         Returns
         -------
@@ -276,9 +437,29 @@ class HessianUncertainty:
             TypedDict with keys:
 
             - ``standard_errors`` — ``{A: SE, B: SE, n: SE, C: SE,
-              m: SE}`` in θ-space.
-            - ``covariance_matrix`` — ``(5, 5)`` ndarray.
-            - ``correlation_matrix`` — ``(5, 5)`` ndarray.
+              m: SE}`` in θ-space.  Cluster-robust when
+              ``cluster_ids`` was supplied, else curvature.
+            - ``covariance_matrix`` — ``(5, 5)`` ndarray, same basis
+              as ``standard_errors``.
+            - ``correlation_matrix`` — ``(5, 5)`` ndarray.  **Always**
+              the Gauss-Newton curvature correlation: the
+              identifiability diagnostic, scale-free, and the source
+              of ``identifiability_flags``.
+            - ``robust_correlation_matrix`` — the sandwich's own
+              correlation (equals ``correlation_matrix`` when no
+              clusters were supplied).  On SS316_001 it exposes a
+              C↔B coupling of 0.73 that the curvature matrix reports
+              as 0.19.
+            - ``standard_errors_curvature`` /
+              ``covariance_matrix_curvature`` — the i.i.d. pair,
+              retained for audit and for reporting the demotion.
+            - ``uncertainty_basis`` — ``"cluster_robust"`` or
+              ``"iid_curvature"``.
+            - ``n_clusters`` — number of distinct tests behind the
+              sandwich (0 when curvature).
+            - ``cluster_se_inflation`` — per-parameter
+              robust / curvature SE ratio; the headline diagnostic for
+              how badly the i.i.d. formula understates the bar.
             - ``hessian_rank`` — numerical rank of ``J^T J`` with
               tolerance :attr:`RIDGE_RCOND` ``· λ_max``.
             - ``hessian_eigvals`` — list of floats, ascending.
@@ -331,7 +512,21 @@ class HessianUncertainty:
 
         target = sigma_obs.detach()
 
-        # Subsample for Hessian efficiency (full data not needed for curvature)
+        # Memory guard only — the forward-mode Jacobian below costs p
+        # passes regardless of N, so a real campaign never trips this.
+        # Cluster ids ride the same draw so the sandwich's per-test sums
+        # stay aligned with the Jacobian rows.
+        cluster_np: np.ndarray | None = None
+        if cluster_ids is not None:
+            cluster_np = cluster_ids.detach().cpu().numpy().astype(np.int64)
+            if cluster_np.shape[0] != n_pts:
+                logger.warning(
+                    "cluster_ids length %d != input length %d; ignoring "
+                    "clusters and reporting the i.i.d. curvature SE.",
+                    cluster_np.shape[0], n_pts,
+                )
+                cluster_np = None
+
         if n_pts > self.MAX_HESSIAN_PTS:
             idx = self._rng.choice(n_pts, self.MAX_HESSIAN_PTS, replace=False)
             idx.sort()
@@ -339,6 +534,8 @@ class HessianUncertainty:
             edot_h = edot[idx]
             Tstar_h = Tstar[idx]
             target_h = target[idx]
+            if cluster_np is not None:
+                cluster_np = cluster_np[idx]
         else:
             eps_h = eps
             edot_h = edot
@@ -405,6 +602,12 @@ class HessianUncertainty:
                 "standard_errors": {n_: 0.0 for n_ in param_names},
                 "covariance_matrix": np.zeros((p, p)),
                 "correlation_matrix": np.eye(p),
+                "robust_correlation_matrix": np.eye(p),
+                "standard_errors_curvature": {n_: 0.0 for n_ in param_names},
+                "covariance_matrix_curvature": np.zeros((p, p)),
+                "uncertainty_basis": "iid_curvature",
+                "n_clusters": 0,
+                "cluster_se_inflation": {n_: 1.0 for n_ in param_names},
                 "hessian_rank": 0,
                 "hessian_eigvals": [],
                 "profile_loss": L_star,
@@ -442,9 +645,27 @@ class HessianUncertainty:
                     j += 1
             return model.stress_torch(theta, eps_safe, edot_safe, Tstar_safe, ctx)
 
+        # Forward-mode: one jvp per free parameter yields one Jacobian
+        # COLUMN, so cost scales with p (4-7) instead of the N reverse
+        # passes torch.autograd.functional.jacobian would take.  On
+        # SS316_001 this is 0.8 s over all 256 830 points against 14 s
+        # over a 20 000-point subsample.  The primal comes back free,
+        # giving the residuals the sandwich needs on exactly these rows.
+        p_free_cols = delta_star.shape[0]
         try:
-            J = torch.autograd.functional.jacobian(predict_fn, delta_star)
-            J = J.detach().numpy()
+            cols = []
+            pred_h: torch.Tensor | None = None
+            for k in range(p_free_cols):
+                basis = torch.zeros_like(delta_star)
+                basis[k] = 1.0
+                primal, tangent = torch.autograd.functional.jvp(
+                    predict_fn, delta_star, basis,
+                )
+                if pred_h is None:
+                    pred_h = primal.detach()
+                cols.append(tangent.detach())
+            J = torch.stack(cols, dim=1).numpy()
+            resid_h = (pred_h - target_cpu).numpy()
         except (RuntimeError, ValueError) as e:
             logger.warning(f"Jacobian computation failed: {e}", exc_info=True)
             return self._empty_result(reason=f"jacobian_failed: {e}")
@@ -494,6 +715,54 @@ class HessianUncertainty:
             H_inv = np.linalg.pinv(H + ridge * np.eye(p_free))
         Cov_free = s2 * H_inv
 
+        # Cluster-robust sandwich.  The curvature covariance above spends
+        # one degree of freedom per SAMPLE; the independent experimental
+        # unit is the TEST (see module docstring for the measured
+        # autocorrelation + shared-misfit evidence).  Bread (JᵀJ)⁻¹,
+        # meat Σ_k g_k g_kᵀ over per-test summed scores g_k = Jₖᵀ rₖ.
+        #
+        # Note this is scale-invariant under subsampling — the bread
+        # picks up 1/f twice and the meat f² — so it stays valid if the
+        # MAX_HESSIAN_PTS guard ever trips.
+        Cov_rob_free: np.ndarray | None = None
+        n_clusters = 0
+        if cluster_np is not None:
+            labels = np.unique(cluster_np)
+            n_clusters = int(labels.size)
+            if n_clusters < self.MIN_CLUSTERS:
+                logger.warning(
+                    "Only %d distinct test(s) in cluster_ids (need >= %d) — "
+                    "reporting the i.i.d. curvature SE, which is "
+                    "overconfident on autocorrelated SHPB data.",
+                    n_clusters, self.MIN_CLUSTERS,
+                )
+                n_clusters = 0
+            else:
+                JtJ = J.T @ J
+                ridge_J = self.RIDGE_RCOND * float(
+                    np.linalg.eigvalsh(JtJ)[-1]
+                )
+                bread = np.linalg.inv(JtJ + ridge_J * np.eye(p_free))
+                scores = np.empty((n_clusters, p_free))
+                for row, label in enumerate(labels):
+                    sel = cluster_np == label
+                    scores[row] = J[sel].T @ resid_h[sel]
+                meat = scores.T @ scores
+                # Stata-style finite-sample correction: G/(G-1) for the
+                # cluster count, (N-1)/(N-p) for the parameter count.
+                n_rows = J.shape[0]
+                c_fs = (n_clusters / (n_clusters - 1.0)) * (
+                    (n_rows - 1.0) / max(n_rows - p_free, 1)
+                )
+                Cov_rob_free = c_fs * (bread @ meat @ bread)
+                if n_clusters < self.CLUSTER_WARN_THRESHOLD:
+                    logger.info(
+                        "Cluster-robust SE from only G=%d tests: the "
+                        "sandwich is downward-biased at small G — pair it "
+                        "with t(%d) critical values, not 1.96.",
+                        n_clusters, n_clusters - 1,
+                    )
+
         if rank < p_free:
             logger.info(
                 f"Gauss-Newton H rank-deficient: rank={rank}/{p_free}, "
@@ -501,35 +770,64 @@ class HessianUncertainty:
                 f"Unidentifiable directions will show large SE."
             )
 
-        # Standard errors (all PSD → non-negative by construction; floor as safety)
-        diag_cov = np.diag(Cov_free)
-        se_raw = np.sqrt(np.maximum(diag_cov, 0.0))
-
         # Map SE from δ-space to θ-space via chain rule:
         # ∂θ/∂δ = (θ_max - θ_min) · σ(δ) · (1 - σ(δ))
         sig_vals = torch.sigmoid(self.parameter_layer.delta).detach().cpu().numpy()
         theta_min_np = self.parameter_layer.theta_min.cpu().numpy()
         theta_max_np = self.parameter_layer.theta_max.cpu().numpy()
         jacobian = (theta_max_np - theta_min_np) * sig_vals * (1.0 - sig_vals)
+        chain_free = np.abs(jacobian[free_idx])
 
-        se_theta_free = se_raw * np.abs(jacobian[free_idx])
+        def _se_and_corr(cov: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            """θ-space SE + correlation from a free-subspace δ covariance."""
+            diag = np.diag(cov)
+            se = np.sqrt(np.maximum(diag, 0.0)) * chain_free
+            scale = np.sqrt(np.maximum(diag, 1e-20))
+            corr = cov / np.outer(scale, scale)
+            np.fill_diagonal(corr, 1.0)
+            return se, corr
 
-        # Correlation matrix on the free subspace
-        diag_se = np.sqrt(np.maximum(diag_cov, 1e-20))
-        R_free = Cov_free / np.outer(diag_se, diag_se)
-        np.fill_diagonal(R_free, 1.0)
+        # Curvature basis — always computed: it carries the
+        # identifiability signal and the demoted i.i.d. bar.
+        se_curv_free, R_free = _se_and_corr(Cov_free)
+
+        if Cov_rob_free is not None:
+            se_theta_free, R_rob_free = _se_and_corr(Cov_rob_free)
+            Cov_reported = Cov_rob_free
+            basis = "cluster_robust"
+        else:
+            se_theta_free, R_rob_free = se_curv_free, R_free
+            Cov_reported = Cov_free
+            basis = "iid_curvature"
 
         # Expand back to the full parameter set: SE 0 / zero covariance
         # rows / identity correlation for fixed entries — held by fiat,
         # they carry no statistical uncertainty and no coupling.
         se_theta = np.zeros(p)
         se_theta[free_idx] = se_theta_free
+        se_curv = np.zeros(p)
+        se_curv[free_idx] = se_curv_free
         Cov = np.zeros((p, p))
-        Cov[np.ix_(free_idx, free_idx)] = Cov_free
+        Cov[np.ix_(free_idx, free_idx)] = Cov_reported
+        Cov_curv = np.zeros((p, p))
+        Cov_curv[np.ix_(free_idx, free_idx)] = Cov_free
         R = np.eye(p)
         R[np.ix_(free_idx, free_idx)] = R_free
+        R_rob = np.eye(p)
+        R_rob[np.ix_(free_idx, free_idx)] = R_rob_free
 
         standard_errors = {name: float(se_theta[i]) for i, name in enumerate(param_names)}
+        standard_errors_curvature = {
+            name: float(se_curv[i]) for i, name in enumerate(param_names)
+        }
+        # Per-parameter robust/curvature ratio — how badly the i.i.d.
+        # formula understates the bar.  1.0 for fixed params (both 0).
+        cluster_se_inflation = {
+            name: (
+                float(se_theta[i] / se_curv[i]) if se_curv[i] > 0.0 else 1.0
+            )
+            for i, name in enumerate(param_names)
+        }
 
         # Per-parameter identifiability flags (generalises the old m-only
         # flag).  A parameter is "unidentifiable" when highly correlated with
@@ -555,13 +853,21 @@ class HessianUncertainty:
             f"Gauss-Newton H: rank={rank}/{p_free}, cond={np.linalg.cond(H):.2e}, "
             f"diag={np.diag(H)}, "
             f"fixed={[param_names[i] for i in np.flatnonzero(fixed_np)] or None}, "
-            f"SE(θ)={[f'{v:.4f}' for v in se_theta]}"
+            f"basis={basis}, G={n_clusters}, "
+            f"SE(θ)={[f'{v:.4f}' for v in se_theta]}, "
+            f"SE_curvature(θ)={[f'{v:.4f}' for v in se_curv]}"
         )
 
         return {
             "standard_errors": standard_errors,
             "covariance_matrix": Cov,
             "correlation_matrix": R,
+            "robust_correlation_matrix": R_rob,
+            "standard_errors_curvature": standard_errors_curvature,
+            "covariance_matrix_curvature": Cov_curv,
+            "uncertainty_basis": basis,
+            "n_clusters": n_clusters,
+            "cluster_se_inflation": cluster_se_inflation,
             "hessian_rank": rank,
             "hessian_eigvals": eigvals.tolist(),
             "profile_loss": L_star,
@@ -584,6 +890,12 @@ class HessianUncertainty:
             "standard_errors": {n: float("nan") for n in names},
             "covariance_matrix": np.full((p, p), float("nan")),
             "correlation_matrix": np.full((p, p), float("nan")),
+            "robust_correlation_matrix": np.full((p, p), float("nan")),
+            "standard_errors_curvature": {n: float("nan") for n in names},
+            "covariance_matrix_curvature": np.full((p, p), float("nan")),
+            "uncertainty_basis": "failed",
+            "n_clusters": 0,
+            "cluster_se_inflation": {n: float("nan") for n in names},
             "hessian_rank": 0,
             "hessian_eigvals": [],
             "profile_loss": float("nan"),

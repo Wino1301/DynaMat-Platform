@@ -324,6 +324,7 @@ def run_single_calibration(
     # rewire internals without touching the GUI.
     from dynamat.models.calibration.pinn import (
         HessianUncertainty, PINNTrainer, ModelAssessor, SurfaceGenerator,
+        build_cluster_inputs,
     )
     import time
     import torch
@@ -386,14 +387,9 @@ def run_single_calibration(
     # tensor construction in ``ensemble/runner.py``.
     _t0 = time.perf_counter()
     hessian = HessianUncertainty(layer, device)
-    device_t = torch.device(device)
-    eps_all, edot_all, Tstar_all, sigma_all = [], [], [], []
-    for test in dataset.tests:
-        mask = test.w_point > 0
-        eps_all.append(torch.tensor(test.strain[mask], dtype=torch.float32, device=device_t))
-        edot_all.append(torch.tensor(test.strain_rate[mask], dtype=torch.float32, device=device_t))
-        Tstar_all.append(torch.tensor(test.T_star[mask], dtype=torch.float32, device=device_t))
-        sigma_all.append(torch.tensor(test.stress[mask], dtype=torch.float32, device=device_t))
+    eps_all, edot_all, Tstar_all, sigma_all, cluster_all = build_cluster_inputs(
+        dataset, device,
+    )
 
     # Pass the trainer's sigmoid_corridor so the
     # "prior_dominated" identifiability flag uses the same band
@@ -402,10 +398,14 @@ def run_single_calibration(
     # ``_run_single_seed``; omitting it falls back to the
     # uncertainty module's defaults and silently disagrees with
     # the trainer's corridor.
+    #
+    # ``cluster_ids`` makes the reported SE cluster-robust over tests
+    # rather than i.i.d. over samples — without it the bar is the
+    # DAQ-sampling-rate artifact documented in the uncertainty module.
     uncertainty = hessian.compute(
-        torch.cat(eps_all), torch.cat(edot_all),
-        torch.cat(Tstar_all), torch.cat(sigma_all),
+        eps_all, edot_all, Tstar_all, sigma_all,
         sigmoid_corridor=getattr(training_config, "sigmoid_corridor", None),
+        cluster_ids=cluster_all,
     )
     logger.info("run_single: hessian %.1fs", time.perf_counter() - _t0)
 
@@ -659,6 +659,7 @@ class TrainingWorker(QThread):
         """
         from dynamat.models.calibration.pinn import (
             HessianUncertainty, PINNTrainer, ModelAssessor, SurfaceGenerator,
+            build_cluster_inputs,
         )
         import torch
 
@@ -714,19 +715,14 @@ class TrainingWorker(QThread):
         assessment = assessor.assess()
 
         hessian = HessianUncertainty(layer, device)
-        device_t = torch.device(device)
-        eps_all, edot_all, Tstar_all, sigma_all = [], [], [], []
-        for test in self.dataset.tests:
-            mask = test.w_point > 0
-            eps_all.append(torch.tensor(test.strain[mask], dtype=torch.float32, device=device_t))
-            edot_all.append(torch.tensor(test.strain_rate[mask], dtype=torch.float32, device=device_t))
-            Tstar_all.append(torch.tensor(test.T_star[mask], dtype=torch.float32, device=device_t))
-            sigma_all.append(torch.tensor(test.stress[mask], dtype=torch.float32, device=device_t))
+        eps_all, edot_all, Tstar_all, sigma_all, cluster_all = build_cluster_inputs(
+            self.dataset, device,
+        )
 
         uncertainty = hessian.compute(
-            torch.cat(eps_all), torch.cat(edot_all),
-            torch.cat(Tstar_all), torch.cat(sigma_all),
+            eps_all, edot_all, Tstar_all, sigma_all,
             sigmoid_corridor=getattr(trainer.cfg, "sigmoid_corridor", None),
+            cluster_ids=cluster_all,
         )
 
         _generate_surfaces_safe(

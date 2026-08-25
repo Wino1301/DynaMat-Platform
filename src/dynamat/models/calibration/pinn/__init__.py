@@ -186,6 +186,7 @@ _LAZY = {
     "TestMetrics":                   ".assessment.model_assessor",
     "AssessmentResult":              ".assessment.model_assessor",
     "UncertaintyResult":             ".assessment.uncertainty",
+    "build_cluster_inputs":          ".assessment.uncertainty",
     "SNAPSHOT_STAGES":               ".assessment.snapshot",
     "SnapshotBundle":                ".assessment.snapshot",
     "available_snapshot_stages":     ".assessment.snapshot",
