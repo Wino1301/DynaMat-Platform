@@ -306,13 +306,17 @@ class KFileExporter:
             else:
                 f.write(f"$ {phase_names[0]} = Part 1\n")
 
-            # Parts — pid, secid, mid, eosid, hgid, grav, adpopt, tmid
+            # Parts — pid, secid, mid, eosid, hgid, grav, adpopt, tmid.
+            # 8I10, not the I8 used for *ELEMENT_SOLID / *NODE below: an
+            # 8-wide card parses only while every field after `mid` is
+            # zero, and reads back shifted once one is not (a downstream
+            # EOSID stamp would land across fields 4 and 5).
             for pid, title in enumerate(phase_names[:n_phases], start=1):
                 f.write("*PART\n")
                 f.write(f"{title}\n")
                 f.write(
-                    f"{pid:8d}{pid:8d}{pid:8d}"
-                    f"{0:8d}{0:8d}{0:8d}{0:8d}{0:8d}\n"
+                    f"{pid:10d}{pid:10d}{pid:10d}"
+                    f"{0:10d}{0:10d}{0:10d}{0:10d}{0:10d}\n"
                 )
 
             # Sections — elform=1 (constant-stress solid hex)

@@ -219,8 +219,13 @@ class AleKFileExporter:
             # One PART per phase so LS-PrePost can colour/select each region.
             # All three share SECID 1 (ELFORM=11); AMMG declarations below
             # unify them into the MMALE advection.
+            # 8I10 — the width LS-DYNA reads *PART card 2 at, unlike the I8
+            # used for *ELEMENT_SOLID / *NODE. An 8-wide card parses only
+            # while every field after `mid` is zero; a non-zero EOSID would
+            # read back merged across fields 4 and 5.
             _part_row = (
-                "{pid:8d}{secid:8d}{mid:8d}{eos:8d}{hg:8d}{gr:8d}{ad:8d}{tm:8d}\n"
+                "{pid:10d}{secid:10d}{mid:10d}{eos:10d}"
+                "{hg:10d}{gr:10d}{ad:10d}{tm:10d}\n"
             )
             for pid, title in (
                 (1, phase_titles[0]),
