@@ -17,7 +17,12 @@ from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
 from dynamat.mechanical.shpb.sim import resolver as R
-from dynamat.mechanical.shpb.sim.material_cards import MaterialCardSpec
+from dynamat.mechanical.shpb.sim.material_cards import (
+    MODEL_SIMPLIFIED_JC,
+    MODEL_ZA_BCC,
+    MODEL_ZA_FCC,
+    MaterialCardSpec,
+)
 
 DYN = Namespace("https://dynamat.utep.edu/ontology#")
 QUDT = Namespace("http://qudt.org/schema/qudt/")
@@ -416,6 +421,14 @@ class TestMeshCandidates:
         assert R.list_batch_mesh_candidates(ontology_manager, "dyn:BATCH_NOPE") == []
 
 
+#: Parameters each constitutive model's card must resolve, by model key.
+_REQUIRED_PARAMS: dict[str, set[str]] = {
+    MODEL_SIMPLIFIED_JC: {"A", "B", "n", "C"},
+    MODEL_ZA_FCC: {"C1", "C2", "C3", "C4", "C5", "m"},
+    MODEL_ZA_BCC: {"C1", "C2", "C3", "C4", "C5", "C6", "n"},
+}
+
+
 class TestResolveMaterialCardSpecRealData:
 
     @pytest.mark.parametrize(
@@ -425,13 +438,24 @@ class TestResolveMaterialCardSpecRealData:
     def test_active_card_builds_spec(
         self, ontology_manager, material_uri, expect_ref_rate,
     ):
+        """The resolver reads whichever card is flagged active on disk.
+
+        That may be Johnson-Cook or Zerilli-Armstrong, so the parameter
+        contract is asserted per resolved model rather than against a fixed
+        key set -- pinning JC keys here made the test a hostage of which
+        calibration happened to be active (it broke when SS316's active
+        card became ZA).
+        """
         warnings: list[str] = []
         spec = R.resolve_material_card_spec(
             ontology_manager, material_uri, warnings=warnings,
         )
         if spec is None:
             pytest.skip(f"No active calibration card on disk for {material_uri}")
-        assert spec.params["A"] > 0
+        required = _REQUIRED_PARAMS[spec.model]
+        assert required <= set(spec.params)
+        # The leading flow-stress term is positive in every model.
+        assert spec.params["A" if spec.model == MODEL_SIMPLIFIED_JC else "C1"] > 0
         assert spec.density_kg_m3 > 1000.0      # kg/m^3, not g/cm^3
         assert spec.youngs_modulus_mpa > 1000.0  # MPa
         assert 0.0 < spec.poisson_ratio < 0.5
