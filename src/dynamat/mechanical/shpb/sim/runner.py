@@ -45,7 +45,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -67,6 +67,28 @@ logger = logging.getLogger(__name__)
 #: A *MAT keyword whose block is dropped when stripping a mesh for a deck.
 _MAT_KEYWORD = re.compile(r"^\s*\*MAT", re.IGNORECASE)
 _KEYWORD = re.compile(r"^\s*\*")
+#: The *PART keyword whose data cards carry the EOSID field to be stamped.
+_PART_KEYWORD = re.compile(r"^\s*\*PART\b", re.IGNORECASE)
+#: A *PART data card: whitespace-separated integers (pid, secid, mid, ...).
+_PART_DATA = re.compile(r"^\s*\d+(?:\s+\d+)+\s*$")
+#: LS-DYNA reads *PART card 2 as 8I10 — ten columns per field, unlike the
+#: I8 used for *ELEMENT_SOLID / *NODE. A card written 8-wide still parses
+#: while every field after `mid` is zero (the spaces absorb the shift), but
+#: a non-zero EOSID lands half in field 4 and half in field 5: an 8-wide
+#: "...       1       0" reads back as EOS ID 10, not 1. Cards are always
+#: re-emitted at this width, whatever the source used.
+_PART_FIELD_WIDTH = 10
+
+#: LS-DYNA prints its termination banner letter-spaced ("E r r o r   t ...").
+_ERROR_TERMINATION = re.compile(
+    r"E\s+r\s+r\s+o\s+r\s+t\s+e\s+r\s+m\s+i\s+n\s+a\s+t\s+i\s+o\s+n"
+)
+#: A solver diagnostic header, e.g. "*** Error 20386 (STR+386)".
+_SOLVER_ERROR = re.compile(r"^\s*\*\*\*\s+Error\s+\d+", re.IGNORECASE)
+#: Solver outputs scanned for an error termination, in reporting order.
+_SOLVER_LOGS: tuple[str, ...] = ("messag", "lsrun.out.txt", "d3hsp")
+#: Cap on solver-error lines quoted into the raised message.
+_MAX_REPORTED_ERROR_LINES = 12
 
 
 # ----------------------------------------------------------------------
@@ -104,7 +126,72 @@ def strip_materials_from_kfile(text: str) -> str:
     return "".join(out)
 
 
-def write_material_free_mesh(src_kfile: Path, dst_kfile: Path) -> Path:
+def set_part_eos_ids(text: str, eos_by_mid: Mapping[int, int]) -> str:
+    """
+    Stamp the ``EOSID`` field of ``*PART`` cards whose ``mid`` needs an EOS.
+
+    A ``*PART`` data card is ``pid, secid, mid, eosid, hgid, grav, adpopt,
+    tmid``; the mesh exporter writes ``eosid = 0`` because it does not know
+    the material. Deviatoric-only materials (``*MAT_MODIFIED_ZERILLI_
+    ARMSTRONG``) need the part to point at their EOS or LS-DYNA aborts the
+    input phase with ``*** Error 20386``, so the deck assembler stamps the
+    field on its own stripped copy of the mesh.
+
+    A rewritten card is re-emitted at :data:`_PART_FIELD_WIDTH` regardless
+    of the source's column layout — the width the solver actually reads, and
+    the one an 8-wide mesh card silently violates once ``EOSID`` is non-zero.
+    Parts whose ``mid`` is absent from *eos_by_mid* pass through
+    byte-identical, so the function is a no-op for self-contained materials
+    and idempotent.
+
+    Parameters
+    ----------
+    text : str
+        Full k-file contents.
+    eos_by_mid : mapping of int to int
+        ``{mid: eosid}``, as returned by
+        :func:`~dynamat.mechanical.shpb.sim.material_cards.eos_ids_for_specs`.
+
+    Returns
+    -------
+    str
+        The k-file with the matching ``*PART`` cards updated.
+
+    Notes
+    -----
+    Only the plain ``*PART`` keyword is handled — its optional variants
+    (``*PART_CONTACT`` and friends) carry extra data cards that would need
+    their own card-position tracking. The lattice exporter writes plain
+    ``*PART`` cards only.
+    """
+    if not eos_by_mid:
+        return text
+
+    out: list[str] = []
+    in_part = False
+    for line in text.splitlines(keepends=True):
+        if _KEYWORD.match(line):
+            in_part = bool(_PART_KEYWORD.match(line))
+        if in_part and _PART_DATA.match(line):
+            fields = line.split()
+            eosid = eos_by_mid.get(int(fields[2]))
+            if eosid is not None:
+                while len(fields) < 4:
+                    fields.append("0")
+                fields[3] = str(eosid)
+                line = "".join(
+                    f"{f:>{_PART_FIELD_WIDTH}}" for f in fields
+                ) + "\n"
+        out.append(line)
+    return "".join(out)
+
+
+def write_material_free_mesh(
+    src_kfile: Path,
+    dst_kfile: Path,
+    *,
+    eos_by_mid: Mapping[int, int] | None = None,
+) -> Path:
     """
     Write a ``*MAT``-stripped copy of *src_kfile* to *dst_kfile*.
 
@@ -114,6 +201,11 @@ def write_material_free_mesh(src_kfile: Path, dst_kfile: Path) -> Path:
         The sets-bearing mesh k-file, which carries a placeholder ``*MAT``.
     dst_kfile : pathlib.Path
         Destination for the stripped copy; parent directories are created.
+    eos_by_mid : mapping of int to int, optional
+        ``{mid: eosid}`` for materials whose card needs a paired ``*EOS_*``;
+        the matching ``*PART`` cards get their ``EOSID`` stamped
+        (:func:`set_part_eos_ids`). Omit when every material is
+        self-contained.
 
     Returns
     -------
@@ -125,11 +217,85 @@ def write_material_free_mesh(src_kfile: Path, dst_kfile: Path) -> Path:
     src_kfile = Path(src_kfile)
     dst_kfile = Path(dst_kfile)
     dst_kfile.parent.mkdir(parents=True, exist_ok=True)
-    dst_kfile.write_text(
-        strip_materials_from_kfile(src_kfile.read_text(errors="ignore")),
-        encoding="utf-8",
-    )
+    text = strip_materials_from_kfile(src_kfile.read_text(errors="ignore"))
+    if eos_by_mid:
+        text = set_part_eos_ids(text, eos_by_mid)
+    dst_kfile.write_text(text, encoding="utf-8")
     return dst_kfile
+
+
+def scan_solver_output(text: str) -> tuple[bool, list[str]]:
+    """
+    Read an LS-DYNA log for an error termination and its diagnostics.
+
+    Pure — takes the log text so it is testable without a solver.
+
+    Parameters
+    ----------
+    text : str
+        Contents of a solver log (``messag``, ``lsrun.out.txt``, ``d3hsp``).
+
+    Returns
+    -------
+    tuple[bool, list[str]]
+        ``(error_terminated, error_lines)``. The lines are the ``*** Error
+        NNNNN`` headers with their indented continuation text, whitespace-
+        collapsed and de-duplicated in first-seen order — the solver repeats
+        each diagnostic across its logs.
+    """
+    lines = text.splitlines()
+    errors: list[str] = []
+    i = 0
+    while i < len(lines):
+        if _SOLVER_ERROR.match(lines[i]):
+            block = [lines[i].strip()]
+            i += 1
+            # Continuation lines are indented and non-empty.
+            while i < len(lines) and lines[i].startswith(" ") and lines[i].strip():
+                block.append(lines[i].strip())
+                i += 1
+            message = " ".join(block)
+            if message not in errors:
+                errors.append(message)
+        else:
+            i += 1
+    return bool(_ERROR_TERMINATION.search(text)), errors
+
+
+def check_error_termination(work_dir: Path) -> None:
+    """
+    Raise if LS-DYNA error-terminated in *work_dir*.
+
+    Scans :data:`_SOLVER_LOGS` in order and raises on the first log that
+    reports an error termination, quoting the solver's own ``*** Error``
+    diagnostics so the failure is actionable without opening the run folder.
+    Silent when no log reports one — including when no log exists at all,
+    since a solve that never started is caught by the caller's own failure.
+
+    Parameters
+    ----------
+    work_dir : pathlib.Path
+        The run folder the solver wrote into.
+
+    Raises
+    ------
+    RuntimeError
+        When a log reports an error termination.
+    """
+    for name in _SOLVER_LOGS:
+        log = Path(work_dir) / name
+        if not log.is_file():
+            continue
+        terminated, errors = scan_solver_output(log.read_text(errors="ignore"))
+        if not terminated:
+            continue
+        detail = (
+            "; ".join(errors[:_MAX_REPORTED_ERROR_LINES])
+            if errors else "no *** Error diagnostic in the log"
+        )
+        raise RuntimeError(
+            f"LS-DYNA error termination (see {log.name}): {detail}"
+        )
 
 
 def specimen_geometry(specimen_dir: Path) -> tuple[float | None, float | None]:
@@ -232,6 +398,10 @@ def prepare_deck(
     the stripped mesh by basename so the run folder is portable). Requires
     a sim-ready :class:`ResolvedSimInputs` (mesh + spec + parquet present).
 
+    When the resolved material is deviatoric-only (Zerilli-Armstrong /
+    MAT_065) the mesh copy also gets its ``*PART`` ``EOSID`` stamped, to
+    match the ``*EOS_*`` card the deck assembler emits beside the material.
+
     Parameters
     ----------
     resolved : ResolvedSimInputs
@@ -259,6 +429,7 @@ def prepare_deck(
     """
     from .deck_builder import build_deck, export_deck
     from .ic import read_incident_velocity
+    from .material_cards import eos_ids_for_specs
 
     if resolved.mesh_kfile is None:
         raise ValueError("resolved.mesh_kfile is None — nothing to assemble")
@@ -270,15 +441,19 @@ def prepare_deck(
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    mesh_path = write_material_free_mesh(
-        resolved.mesh_kfile, run_dir / mesh_filename,
-    )
     ic = read_incident_velocity(resolved.processed_parquet)
 
     spec = resolved.material_spec
     if spec.mid != mid:
         from dataclasses import replace
         spec = replace(spec, mid=mid)
+
+    # Stamp *PART EOSID before writing the mesh — deviatoric-only materials
+    # (MAT_065) need the part to reference the EOS the deck emits.
+    mesh_path = write_material_free_mesh(
+        resolved.mesh_kfile, run_dir / mesh_filename,
+        eos_by_mid=eos_ids_for_specs([spec]),
+    )
 
     deck = build_deck(
         mesh_filename=mesh_filename,
@@ -320,6 +495,15 @@ def solve_lsdyna(
         Processor count passed to the solver.
     memory_gb : int, keyword-only
         Memory allocation in GB (``memory_unit=2``).
+
+    Raises
+    ------
+    RuntimeError
+        When LS-DYNA error-terminated. ``run_dyna`` returns normally on a
+        failed solve, so the solver logs are scanned afterwards
+        (:func:`check_error_termination`); without that the run is recorded
+        ``Completed`` and the failure only surfaces downstream as an opaque
+        post-processing error on the ``binout`` that was never written.
     """
     from ansys.dyna.core.run import run_dyna
 
@@ -332,6 +516,7 @@ def solve_lsdyna(
         working_directory=str(deck_path.parent),
         stream=True,
     )
+    check_error_termination(deck_path.parent)
 
 
 def postprocess_run(

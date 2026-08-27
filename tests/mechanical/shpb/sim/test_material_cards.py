@@ -15,7 +15,9 @@ from dynamat.mechanical.shpb.sim.material_cards import (
     MODEL_ZA_FCC,
     MaterialCardSpec,
     available_models,
+    build_eos_card,
     build_material_card,
+    eos_ids_for_specs,
     register_material_builder,
     to_deck_units,
 )
@@ -139,9 +141,12 @@ class TestBuildZACard:
         # FCC branch: n field 0, m field carries the FCC exponent.
         assert mat.n == pytest.approx(0.0)
         assert mat.m == pytest.approx(0.45)
-        # Derived isotropic elastics (E=193.974 GPa, nu=0.29).
+        # Derived isotropic shear modulus (E=193.974 GPa, nu=0.29).
         assert mat.g == pytest.approx(193.974 / (2 * 1.29))
-        assert mat.bulk == pytest.approx(193.974 / (3 * (1 - 0.58)))
+        # MAT_065's `bulk` is a shells-only field ("do not input for solid
+        # elements") and the SHPB decks are *SECTION_SOLID, so it is left
+        # unset -- the bulk modulus reaches the solver via the paired EOS.
+        assert not mat.bulk
         # Temperature-independent mu(T)/mu(293).
         assert mat.b1 == pytest.approx(1.0)
         assert mat.b2 == pytest.approx(0.0)
@@ -164,3 +169,43 @@ class TestBuildZACard:
         assert mat.n == pytest.approx(0.5)     # BCC exponent in n field
         assert mat.m == pytest.approx(0.0)
         assert mat.c6 == pytest.approx(0.040)  # MPa -> GPa
+
+
+class TestEosPairing:
+    """MAT_065 is deviatoric-only: LS-DYNA rejects it on solid elements
+    without an equation of state (``*** Error 20386``), so a ZA spec must
+    yield an ``*EOS_LINEAR_POLYNOMIAL`` and declare the ``*PART`` EOSID.
+    """
+
+    def test_simplified_jc_needs_no_eos(self):
+        pytest.importorskip("ansys.dyna.core")
+        assert build_eos_card(_ss316_spec()) is None
+
+    def test_za_emits_linear_polynomial_with_bulk_modulus(self):
+        pytest.importorskip("ansys.dyna.core")
+        eos = build_eos_card(_za_fcc_spec(mid=3))
+        # eosid mirrors the mid -- the pairing eos_ids_for_specs assumes.
+        assert eos.eosid == 3
+        # c1 = K = E / (3(1-2nu)) in GPa, so p = K*mu (linear elastic).
+        assert eos.c1 == pytest.approx(193.974 / (3 * (1 - 0.58)))
+        # Every other coefficient zero -- no shock / energy terms.
+        for coeff in ("c0", "c2", "c3", "c4", "c5", "c6", "e0"):
+            assert getattr(eos, coeff) == pytest.approx(0.0)
+        # Unstressed reference state.
+        assert eos.v0 == pytest.approx(1.0)
+
+    def test_eos_ids_map_only_eos_requiring_mids(self):
+        # Pure -- no ansys import, so the mesh writer can call it early.
+        specs = [_ss316_spec(mid=1), _za_fcc_spec(mid=2)]
+        assert eos_ids_for_specs(specs) == {2: 2}
+
+    def test_eos_ids_empty_for_self_contained_materials(self):
+        assert eos_ids_for_specs([_ss316_spec(mid=1)]) == {}
+
+    def test_eos_ids_skips_unregistered_model(self):
+        # build_material_card raises on these later with a better message.
+        spec = MaterialCardSpec(
+            mid=9, name="nope", density_kg_m3=1.0, youngs_modulus_mpa=1.0,
+            poisson_ratio=0.3, params={}, model="not_a_registered_model",
+        )
+        assert eos_ids_for_specs([spec]) == {}

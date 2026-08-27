@@ -25,6 +25,7 @@ _MESH_WITH_MAT = """\
 *PART
 $#  title
 part one
+       1       1       1       0       0       0       0       0
 *SECTION_SOLID
 $#   secid    elform
        1       1
@@ -81,6 +82,122 @@ class TestStripMaterials:
         dst = R.write_material_free_mesh(src, tmp_path / "out" / "mesh.k")
         assert dst.exists()
         assert "*MAT_ELASTIC" not in dst.read_text()
+
+
+# ----------------------------------------------------------------------
+# *PART EOSID stamp
+# ----------------------------------------------------------------------
+
+class TestSetPartEosIds:
+    """Deviatoric-only materials (MAT_065) need their *PART to point at an
+    EOS; the mesh exporter writes EOSID=0 because it has no material, so
+    the deck assembler stamps it. Without it LS-DYNA aborts the input phase
+    with *** Error 20386 and no binout is ever written.
+    """
+
+    def test_stamps_eosid_for_mapped_mid(self):
+        out = R.set_part_eos_ids(_MESH_WITH_MAT, {1: 1})
+        part = [ln for ln in out.splitlines() if ln.strip().startswith("1")][0]
+        assert part.split() == ["1", "1", "1", "1", "0", "0", "0", "0"]
+
+    def test_emits_i10_columns(self):
+        # LS-DYNA reads *PART card 2 as 8I10. An 8-wide card with a
+        # non-zero EOSID reads back as EOS ID 10 (fields 4 and 5 merge),
+        # which the solver rejects with *** Error 10305.
+        out = R.set_part_eos_ids(_MESH_WITH_MAT, {1: 1})
+        stamped = [
+            ln for ln in out.splitlines()
+            if ln.strip().startswith("1") and len(ln.split()) == 8
+        ][0]
+        assert stamped == "         1         1         1         1" + "         0" * 4
+
+    def test_unmapped_mid_untouched(self):
+        assert R.set_part_eos_ids(_MESH_WITH_MAT, {7: 7}) == _MESH_WITH_MAT
+
+    def test_empty_map_is_noop(self):
+        assert R.set_part_eos_ids(_MESH_WITH_MAT, {}) == _MESH_WITH_MAT
+
+    def test_idempotent(self):
+        once = R.set_part_eos_ids(_MESH_WITH_MAT, {1: 1})
+        assert R.set_part_eos_ids(once, {1: 1}) == once
+
+    def test_ignores_data_outside_part_block(self):
+        # The *ELEMENT_SOLID row also parses as all-integers; only cards
+        # inside the *PART block may be rewritten.
+        out = R.set_part_eos_ids(_MESH_WITH_MAT, {1: 1})
+        assert "       1       1       1       2       3       4" in out
+        # ...and *ELEMENT_SOLID keeps its own I8 layout.
+
+    def test_free_format_card_reemitted_fixed_width(self):
+        text = "*KEYWORD\n*PART\ntitle\n1 1 2 0\n*END\n"
+        out = R.set_part_eos_ids(text, {2: 2})
+        assert "         1         1         2         2" in out
+
+
+# ----------------------------------------------------------------------
+# Solver error termination
+# ----------------------------------------------------------------------
+
+# Trimmed from a real DYNML-SS316 ZA run that error-terminated at input
+# phase (SimRun_007, 2026-08-27) -- the banner is letter-spaced.
+_ERROR_LOG = """ expanding   memory to      107318 d    12976729 sensor_control for curve
+
+ *** Error 20386 (STR+386)
+     The part with ID 1, material ID 1, has a material type 65
+     that requires an equation of state
+
+ *** Error 20018 (STR+18)
+     input phase completed with 1 fatal errors
+     please check messag file
+
+ E r r o r   t e r m i n a t i o n                             08/27/26 10:49:31
+"""
+
+_NORMAL_LOG = """ *** Warning 40000 something benign
+
+ N o r m a l    t e r m i n a t i o n                          08/27/26 11:02:00
+"""
+
+
+class TestScanSolverOutput:
+
+    def test_detects_error_termination(self):
+        terminated, errors = R.scan_solver_output(_ERROR_LOG)
+        assert terminated is True
+        assert len(errors) == 2
+        assert "20386" in errors[0]
+        assert "requires an equation of state" in errors[0]
+
+    def test_normal_termination_is_clean(self):
+        terminated, errors = R.scan_solver_output(_NORMAL_LOG)
+        assert terminated is False
+        assert errors == []
+
+    def test_deduplicates_repeated_diagnostics(self):
+        terminated, errors = R.scan_solver_output(_ERROR_LOG + _ERROR_LOG)
+        assert terminated is True
+        assert len(errors) == 2
+
+
+class TestCheckErrorTermination:
+
+    def test_raises_with_solver_diagnostic(self, tmp_path):
+        (tmp_path / "messag").write_text(_ERROR_LOG, encoding="utf-8")
+        with pytest.raises(RuntimeError, match="20386"):
+            R.check_error_termination(tmp_path)
+
+    def test_silent_on_normal_termination(self, tmp_path):
+        (tmp_path / "messag").write_text(_NORMAL_LOG, encoding="utf-8")
+        R.check_error_termination(tmp_path)
+
+    def test_silent_when_no_logs(self, tmp_path):
+        R.check_error_termination(tmp_path)
+
+    def test_falls_through_to_later_log(self, tmp_path):
+        (tmp_path / "messag").write_text(_NORMAL_LOG, encoding="utf-8")
+        (tmp_path / "lsrun.out.txt").write_text(_ERROR_LOG, encoding="utf-8")
+        with pytest.raises(RuntimeError, match="lsrun.out.txt"):
+            R.check_error_termination(tmp_path)
 
 
 # ----------------------------------------------------------------------

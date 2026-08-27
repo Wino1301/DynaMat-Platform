@@ -47,6 +47,7 @@ Related Modules
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -157,9 +158,23 @@ def to_deck_units(spec: MaterialCardSpec) -> dict[str, float]:
 
 @runtime_checkable
 class MaterialCardBuilder(Protocol):
-    """Builds an ``ansys.dyna.core`` ``*MAT_*`` keyword from a spec."""
+    """Builds an ``ansys.dyna.core`` ``*MAT_*`` keyword from a spec.
+
+    Attributes
+    ----------
+    model : str
+        Registry key this builder answers to.
+    requires_eos : bool
+        Whether the card is a deviatoric-only (hydrodynamic) material whose
+        pressure must come from a paired ``*EOS_*`` card. When True the deck
+        assembler emits :meth:`build_eos` alongside the ``*MAT_*`` card and
+        the mesh's ``*PART`` must point its ``EOSID`` at ``spec.mid`` --
+        LS-DYNA errors out at input phase otherwise (``*** Error 20386``).
+        Builders registered without the attribute are read as False.
+    """
 
     model: str
+    requires_eos: bool
 
     def build(self, spec: MaterialCardSpec) -> Any:
         """
@@ -179,6 +194,28 @@ class MaterialCardBuilder(Protocol):
         """
         ...
 
+    def build_eos(self, spec: MaterialCardSpec) -> Any | None:
+        """
+        Build the paired ``*EOS_*`` keyword for *spec*, or None.
+
+        Only meaningful when ``requires_eos`` is True; self-contained
+        materials return None. The keyword's ``eosid`` must equal
+        ``spec.mid`` -- :func:`eos_ids_for_specs` assumes that pairing when
+        it stamps the mesh's ``*PART`` cards.
+
+        Parameters
+        ----------
+        spec : MaterialCardSpec
+            The same spec passed to :meth:`build`.
+
+        Returns
+        -------
+        Any or None
+            An ``ansys.dyna.core.keywords`` EOS keyword, or None when the
+            material carries its own volumetric response.
+        """
+        ...
+
 
 class SimplifiedJohnsonCookBuilder:
     """``*MAT_SIMPLIFIED_JOHNSON_COOK`` builder (the reference default).
@@ -190,6 +227,8 @@ class SimplifiedJohnsonCookBuilder:
     """
 
     model = MODEL_SIMPLIFIED_JC
+    #: Self-contained: E / nu give the volumetric response, no EOS needed.
+    requires_eos = False
 
     def build(self, spec: MaterialCardSpec) -> "kwd.MatSimplifiedJohnsonCook":
         """
@@ -225,6 +264,16 @@ class SimplifiedJohnsonCookBuilder:
         mat.title = spec.name
         return mat
 
+    def build_eos(self, spec: MaterialCardSpec) -> None:
+        """
+        No EOS -- MAT_098 carries its own volumetric response.
+
+        See Also
+        --------
+        MaterialCardBuilder.build_eos : The protocol contract.
+        """
+        return None
+
 
 class ZerilliArmstrongBuilder:
     """``*MAT_MODIFIED_ZERILLI_ARMSTRONG`` (MAT_065) builder, FCC + BCC.
@@ -239,8 +288,11 @@ class ZerilliArmstrongBuilder:
     -------------
     - ``c1``, ``c2``, ``c5``, ``c6`` are flow-stress terms (MPa → GPa);
       ``c3``, ``c4`` are per-Kelvin (unchanged); ``m`` / ``n`` dimensionless.
-    - Elastic constants are derived from ``E`` / ``ν`` (isotropic):
-      shear ``g = E / (2(1+ν))``, ``bulk = E / (3(1-2ν))`` (both GPa).
+    - Shear modulus ``g = E / (2(1+ν))`` (GPa) is derived from ``E`` / ``ν``.
+      The card's ``bulk`` field is deliberately left unset: MAT_065 defines
+      it for shell elements only ("do not input for solid elements"), and
+      the SHPB decks are all ``*SECTION_SOLID``. The bulk modulus reaches
+      the solver through the paired EOS instead (:meth:`build_eos`).
     - ``b1, b2, b3 = (1, 0, 0)`` — the temperature-independent shear-modulus
       ratio ``μ(T)/μ(293)`` (matches the calibration's first-cut choice; the
       handbook μ(T) coefficients are a later refinement).
@@ -250,6 +302,13 @@ class ZerilliArmstrongBuilder:
 
     Notes
     -----
+    MAT_065 is deviatoric-only: it supplies the flow stress and leaves the
+    pressure to an equation of state. On solid elements LS-DYNA rejects the
+    deck at input phase without one (``*** Error 20386``), so this builder
+    also emits an ``*EOS_LINEAR_POLYNOMIAL`` (:meth:`build_eos`) and sets
+    ``requires_eos``, which makes the deck assembler write the EOS card and
+    the mesh writer stamp the ``*PART`` ``EOSID``.
+
     ``e0`` carries ``reference_strain_rate`` with no time-unit conversion,
     matching the existing ``*MAT_SIMPLIFIED_JOHNSON_COOK`` ``epso`` field
     (the mm-ms-kg deck-time-unit caveat is shared by both and deferred).
@@ -266,7 +325,12 @@ class ZerilliArmstrongBuilder:
     ----------
     model : str
         The registry key passed in.
+    requires_eos : bool
+        Always True -- see the Notes above.
     """
+
+    #: MAT_065 is deviatoric-only; pressure comes from the paired EOS.
+    requires_eos = True
 
     def __init__(self, model: str) -> None:
         self.model = model
@@ -299,7 +363,8 @@ class ZerilliArmstrongBuilder:
         mat.mid = spec.mid
         mat.ro = spec.density_kg_m3 * _KG_M3_TO_KG_MM3
         mat.g = e_gpa / (2.0 * (1.0 + nu))
-        mat.bulk = e_gpa / (3.0 * (1.0 - 2.0 * nu))
+        # `bulk` is a shells-only field on MAT_065; on the solid SHPB decks
+        # the volumetric response comes from `build_eos` instead.
         mat.e0 = spec.reference_strain_rate
         mat.troom = _T_ROOM_K
 
@@ -325,6 +390,52 @@ class ZerilliArmstrongBuilder:
 
         mat.title = spec.name
         return mat
+
+    def build_eos(self, spec: MaterialCardSpec) -> "kwd.EosLinearPolynomial":
+        """
+        Build the paired ``*EOS_LINEAR_POLYNOMIAL`` for *spec*.
+
+        Only ``c1`` is populated, with the isotropic bulk modulus
+        ``K = E / (3(1-2ν))`` in GPa; every other coefficient stays zero,
+        so the pressure law collapses to ``p = K·μ``. That is a linear
+        elastic volumetric response -- the same one
+        ``*MAT_SIMPLIFIED_JOHNSON_COOK`` applies internally from ``E`` /
+        ``ν`` -- which keeps the ZA decks comparable to the JC decks and is
+        adequate at SHPB pressures (a shock EOS would add nothing here).
+
+        Parameters
+        ----------
+        spec : MaterialCardSpec
+            Supplies ``youngs_modulus_mpa``, ``poisson_ratio``, and the
+            ``mid`` the ``eosid`` mirrors.
+
+        Returns
+        -------
+        kwd.EosLinearPolynomial
+            The EOS keyword, ``eosid = spec.mid``, in deck units (GPa).
+
+        Notes
+        -----
+        ``v0 = 1.0`` and ``e0 = 0.0`` set an unstressed, unheated initial
+        state -- the specimen starts at its reference volume.
+        """
+        from ansys.dyna.core import keywords as kwd
+
+        nu = spec.poisson_ratio
+        k_gpa = (spec.youngs_modulus_mpa * _MPA_TO_GPA) / (3.0 * (1.0 - 2.0 * nu))
+
+        eos = kwd.EosLinearPolynomial()
+        eos.eosid = spec.mid
+        eos.c0 = 0.0
+        eos.c1 = k_gpa
+        eos.c2 = 0.0
+        eos.c3 = 0.0
+        eos.c4 = 0.0
+        eos.c5 = 0.0
+        eos.c6 = 0.0
+        eos.e0 = 0.0
+        eos.v0 = 1.0
+        return eos
 
 
 # Registry keyed by model string — register a builder to extend coverage.
@@ -387,3 +498,76 @@ def build_material_card(spec: MaterialCardSpec) -> Any:
             f"available: {available_models()}"
         )
     return builder.build(spec)
+
+
+def build_eos_card(spec: MaterialCardSpec) -> Any | None:
+    """
+    Build the ``*EOS_*`` keyword paired with *spec*'s material card.
+
+    Parameters
+    ----------
+    spec : MaterialCardSpec
+        Calibrated spec; ``spec.model`` selects the builder.
+
+    Returns
+    -------
+    Any or None
+        The EOS keyword (``eosid == spec.mid``), or None when the material
+        is self-contained. Builders registered without a ``build_eos``
+        method are read as None -- the hook is optional so third-party
+        builders predating it keep working.
+
+    Raises
+    ------
+    ValueError
+        If no builder is registered for ``spec.model``.
+
+    See Also
+    --------
+    build_material_card : The ``*MAT_*`` half of the pair.
+    eos_ids_for_specs : The mid -> eosid map the mesh's ``*PART`` needs.
+    """
+    builder = _REGISTRY.get(spec.model)
+    if builder is None:
+        raise ValueError(
+            f"No material-card builder registered for model {spec.model!r}; "
+            f"available: {available_models()}"
+        )
+    build_eos = getattr(builder, "build_eos", None)
+    return None if build_eos is None else build_eos(spec)
+
+
+def eos_ids_for_specs(
+    specs: Iterable[MaterialCardSpec],
+) -> dict[int, int]:
+    """
+    Map ``mid -> eosid`` for the specs whose material needs an EOS.
+
+    Pure -- reads the builders' ``requires_eos`` flag and never imports
+    ``ansys`` -- so the mesh writer can stamp ``*PART`` ``EOSID`` fields
+    before the deck is assembled. The pairing is one EOS per material, so
+    ``eosid == mid``.
+
+    Parameters
+    ----------
+    specs : iterable of MaterialCardSpec
+        The deck's specs, one per mesh ``mid``.
+
+    Returns
+    -------
+    dict of int to int
+        ``{mid: eosid}`` for EOS-requiring materials only; empty when every
+        material is self-contained. Specs whose model has no registered
+        builder are skipped -- :func:`build_material_card` raises on them
+        later with a better message.
+
+    See Also
+    --------
+    dynamat.mechanical.shpb.sim.runner.set_part_eos_ids : The consumer.
+    """
+    out: dict[int, int] = {}
+    for spec in specs:
+        builder = _REGISTRY.get(spec.model)
+        if builder is not None and getattr(builder, "requires_eos", False):
+            out[spec.mid] = spec.mid
+    return out

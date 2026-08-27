@@ -36,7 +36,9 @@ from typing import TYPE_CHECKING
 
 from .deck_config import SimDeckConfig
 from .ic import IncidentVelocity
-from .material_cards import MaterialCardSpec, build_material_card
+from .material_cards import (
+    MaterialCardSpec, build_eos_card, build_material_card,
+)
 
 if TYPE_CHECKING:
     # ``ansys.dyna.core`` is an optional dependency imported lazily inside
@@ -62,7 +64,10 @@ def build_deck(
         (``KFileExporter.export(..., emit_materials=False)``) carrying the
         ``*NODE`` / ``*ELEMENT_SOLID`` / ``*PART`` / ``*SECTION_SOLID`` +
         the boundary sets. Written into the deck verbatim (keep it
-        relative to the deck for a portable run folder).
+        relative to the deck for a portable run folder). When a spec's
+        model needs an EOS, that mesh's ``*PART`` must already carry
+        ``EOSID = mid`` — see
+        :func:`~dynamat.mechanical.shpb.sim.runner.set_part_eos_ids`.
     material_specs : sequence of MaterialCardSpec
         One spec per ``mid`` in the mesh (monolithic: one; lattice: two).
     incident_velocity : IncidentVelocity
@@ -173,9 +178,14 @@ def build_deck(
     })
     keywords.append(curve)
 
-    # Material card(s) — one per mid.
+    # Material card(s) — one per mid, each with its EOS when the model is
+    # deviatoric-only (MAT_065). The mesh's *PART must point EOSID at the
+    # mid; `runner.prepare_deck` stamps that from `eos_ids_for_specs`.
     for spec in material_specs:
         keywords.append(build_material_card(spec))
+        eos = build_eos_card(spec)
+        if eos is not None:
+            keywords.append(eos)
 
     deck.extend(keywords)
     return deck
