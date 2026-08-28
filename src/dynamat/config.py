@@ -77,7 +77,8 @@ _UNSET = object()
 #       "restricted_dir": "C:/dynamat-restricted",
 #       "lsdyna_exe": "C:/Program Files/ANSYS Inc/v241/ansys/bin/winx64/lsdyna_dp.exe",
 #       "sim_ncpu": 24,
-#       "sim_memory_gb": 80
+#       "sim_memory_gb": 80,
+#       "sim_cpu_affinity": "8-23"
 #     }
 _CONFIG_DIR: Path = Path(platformdirs.user_config_dir(appname="dynamat", appauthor=""))
 _PATHS_FILE: Path = _CONFIG_DIR / "paths.json"
@@ -151,7 +152,50 @@ def _load_solver_settings() -> dict:
             continue
         if isinstance(value, (int, float)) and value > 0:
             out[key] = int(value)
+    affinity = data.get("sim_cpu_affinity")
+    if isinstance(affinity, str) and affinity.strip():
+        out["sim_cpu_affinity"] = affinity.strip()
     return out
+
+
+def parse_cpu_list(spec: str) -> set[int]:
+    """
+    Parse a ``taskset``-style CPU list into a set of core indices.
+
+    Accepts comma-separated indices and inclusive ranges, e.g.
+    ``"8-23"``, ``"0,2,4"``, ``"0-3,8-11"``.
+
+    Parameters
+    ----------
+    spec : str
+        The CPU list.
+
+    Returns
+    -------
+    set of int
+        The selected core indices.
+
+    Raises
+    ------
+    ValueError
+        If *spec* is malformed or selects no cores.
+    """
+    cores: set[int] = set()
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            lo, _, hi = part.partition("-")
+            start, stop = int(lo), int(hi)
+            if start > stop:
+                raise ValueError(f"inverted CPU range {part!r} in {spec!r}")
+            cores.update(range(start, stop + 1))
+        else:
+            cores.add(int(part))
+    if not cores:
+        raise ValueError(f"CPU list {spec!r} selects no cores")
+    return cores
 
 
 class Config:
@@ -537,12 +581,27 @@ class Config:
         return _load_solver_settings().get("sim_memory_gb", _DEFAULT_SIM_MEMORY_GB)
 
     @classmethod
+    def sim_cpu_affinity(cls) -> str | None:
+        """
+        ``taskset``-style CPU list to pin the solver to, or ``None``.
+
+        Machine-local because it encodes one box's core topology. On a
+        hybrid CPU the right set is not always "all cores": this
+        workstation's LS-DYNA runs ~2.7x faster on its 16 E-cores
+        (``"8-23"``) than on its 8 P-cores at matched thread count, and
+        spanning both is slower than the E-cores alone. Unset means the
+        OS places threads freely.
+        """
+        return _load_solver_settings().get("sim_cpu_affinity")
+
+    @classmethod
     def set_solver_settings(
         cls,
         *,
         lsdyna_exe: str | Path | None = _UNSET,
         sim_ncpu: int | None = _UNSET,
         sim_memory_gb: int | None = _UNSET,
+        sim_cpu_affinity: str | None = _UNSET,
     ) -> Path:
         """
         Persist LS-DYNA solver settings to the machine-local ``paths.json``.
@@ -562,6 +621,9 @@ class Config:
         sim_memory_gb : int or None, optional
             Solver memory allocation in GB (must be positive), ``None`` to
             clear.
+        sim_cpu_affinity : str or None, optional
+            ``taskset``-style CPU list (e.g. ``"8-23"``) to pin the solver
+            to, ``None`` to clear, or omit to leave.
 
         Returns
         -------
@@ -571,7 +633,8 @@ class Config:
         Raises
         ------
         ValueError
-            If ``sim_ncpu`` or ``sim_memory_gb`` is non-positive.
+            If ``sim_ncpu`` or ``sim_memory_gb`` is non-positive, or
+            ``sim_cpu_affinity`` is not a parseable CPU list.
         """
         data = _read_pointer_file()
         if lsdyna_exe is not _UNSET:
@@ -589,6 +652,14 @@ class Config:
                 if ivalue <= 0:
                     raise ValueError(f"{key} must be positive, got {value!r}")
                 data[key] = ivalue
+        if sim_cpu_affinity is not _UNSET:
+            if sim_cpu_affinity is None:
+                data.pop("sim_cpu_affinity", None)
+            else:
+                # Parse for validation only — a bad list must fail here,
+                # not at solve time after the deck is already assembled.
+                parse_cpu_list(sim_cpu_affinity)
+                data["sim_cpu_affinity"] = sim_cpu_affinity
         _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         _PATHS_FILE.write_text(
             json.dumps(data, indent=2) + "\n", encoding="utf-8"

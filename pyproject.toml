@@ -44,11 +44,19 @@ test = [
     "pytest-timeout>=2.3.0",
 ]
 # LS-DYNA simulation: deck assembly (ansys.dyna.core) + binout
-# post-processing (ansys.dpf.core). Workstation-only — required to build
-# and run SHPB simulation decks (the FEA Batch Runner); the rest of the
-# platform imports without these.
+# post-processing. Workstation-only — required to build and run SHPB
+# simulation decks (the FEA Batch Runner); the rest of the platform
+# imports without these.
+#
+# ``lasso-python`` reads the binout in-process. ``ansys-dpf-core`` can do
+# the same but only against a DPF *server*, which ships with a unified
+# Ansys install or the ``ansys-dpf-server-*`` wheels on Ansys' private
+# feed — neither is available on a standalone LS-DYNA workstation, where
+# it fails with "Unable to locate any Ansys installation". It is kept as
+# an optional fallback for machines that do have one.
 sim = [
     "ansys-dyna-core>=0.8.0",
+    "lasso-python>=2.0",
     "ansys-dpf-core>=0.10.0",
 ]
 
