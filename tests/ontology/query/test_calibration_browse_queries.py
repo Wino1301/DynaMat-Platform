@@ -22,10 +22,15 @@ Validates that:
 - ``_unit_symbol`` resolves through the QUDT manager rather than any
   hard-coded unit string, and degrades to "" (em-dash at the widget)
   when the manager is absent or the unit is dimensionless.
+- ``_read_reference_strain_rate`` reads the rate off any card class,
+  including ``dyn:ZAEnsembleParameterCard`` -- the class whose omission
+  from a downstream card-class list silently shipped FEA decks at the
+  1.0 /s default.
 """
 
 from __future__ import annotations
 
+import pytest
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
@@ -37,6 +42,7 @@ from dynamat.ontology.query.calibration_browse_queries import (
     _BROWSE_METRIC_MAP,
     _model_label,
     _read_dqv_metrics,
+    _read_reference_strain_rate,
     _unit_symbol,
     resolve_card_model,
 )
@@ -120,6 +126,43 @@ class TestResolveCardModel:
             card_type="EnsembleParameterCard",
         )
         assert resolve_card_model(g, card).key == "zerilli_armstrong_fcc"
+
+
+class TestReadReferenceStrainRate:
+    """The rate must resolve off *any* card class, present or future.
+
+    Regression cover for the ZA-ensemble defect: the FEA resolver carried
+    its own list of card classes (JC / ZA / Ensemble) and had never heard
+    of ``dyn:ZAEnsembleParameterCard``, so those cards resolved to ``None``
+    and the deck fell back to ``epso = 1.0``. MAT_065 feeds
+    ``ln(edot/e0)`` into the thermal exponent, so that default silently
+    rescaled the flow stress. This reader is class-agnostic by design.
+    """
+
+    def _card(self, card_type: str, rate: float | None = 1700.0):
+        g = Graph()
+        card = DYN["TestCard"]
+        g.add((card, RDF.type, DYN[card_type]))
+        if rate is not None:
+            qv = BNode()
+            g.add((card, DYN.hasReferenceStrainRate, qv))
+            g.add((qv, QUDT.numericValue, Literal(rate, datatype=XSD.double)))
+        return g, card
+
+    @pytest.mark.parametrize("card_type", [
+        "JCParameterCard",
+        "ZAParameterCard",
+        "EnsembleParameterCard",
+        "ZAEnsembleParameterCard",
+        "SomeCardClassInventedNextYear",
+    ])
+    def test_rate_resolves_for_every_card_class(self, card_type):
+        g, card = self._card(card_type)
+        assert _read_reference_strain_rate(g, card) == pytest.approx(1700.0)
+
+    def test_absent_rate_returns_none(self):
+        g, card = self._card("ZAEnsembleParameterCard", rate=None)
+        assert _read_reference_strain_rate(g, card) is None
 
 
 class TestReadDQVMetrics:

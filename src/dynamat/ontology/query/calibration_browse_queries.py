@@ -486,6 +486,8 @@ def _parse_run(
         if symbol:
             param_units[param] = symbol
 
+    reference_strain_rate = _read_reference_strain_rate(card_graph, card_uri)
+
     n_tests = (
         sum(1 for _ in activity_graph.objects(activity_uri, PROV.used))
         if activity_uri is not None else 0
@@ -519,6 +521,7 @@ def _parse_run(
         timestamp=timestamp,
         card_uri=str(card_uri),
         activity_uri=str(activity_uri) if activity_uri is not None else "",
+        reference_strain_rate=reference_strain_rate,
     )
 
 
@@ -620,6 +623,43 @@ def _dyn_uri(prefixed: str) -> URIRef:
     URIRefs against the local :data:`DYN` namespace.
     """
     return DYN[prefixed.split(":", 1)[1]]
+
+
+def _read_reference_strain_rate(
+    card_graph: Graph, card_uri: URIRef,
+) -> float | None:
+    """The card's ``dyn:hasReferenceStrainRate`` numeric value (1/s), or None.
+
+    Reads the predicate straight off *card_uri* with no card-class check,
+    deliberately: this is the single reader for the reference rate, and it
+    must keep working for every card class that exists now or later
+    (``dyn:JCParameterCard``, ``dyn:ZAParameterCard``,
+    ``dyn:EnsembleParameterCard``, ``dyn:ZAEnsembleParameterCard``, ...).
+
+    The FEA deck resolver used to re-parse the card TTL with its own
+    hardcoded list of three card classes; ``dyn:ZAEnsembleParameterCard``
+    was never on it, so those cards resolved to ``None`` and shipped decks
+    at the 1.0 /s default -- a silent 1700x error in a term that scales the
+    flow stress. Consumers read this field off
+    :class:`CalibrationRunSummary` instead of re-parsing the card.
+
+    Parameters
+    ----------
+    card_graph : rdflib.Graph
+        Parsed parameter-card TTL.
+    card_uri : rdflib.URIRef
+        The card individual within that graph.
+
+    Returns
+    -------
+    float or None
+        The reference strain rate in 1/s, or ``None`` when the card
+        carries no such QV (older cards / rate-flat fits).
+    """
+    qv = _first_object(card_graph, card_uri, DYN.hasReferenceStrainRate)
+    if qv is None:
+        return None
+    return _first_float(card_graph, qv, QUDT.numericValue)
 
 
 def _first_subject_of_type(graph: Graph, type_uri: URIRef) -> URIRef | None:

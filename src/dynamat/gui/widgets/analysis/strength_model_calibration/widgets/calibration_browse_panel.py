@@ -256,6 +256,13 @@ class CalibrationRunSummary:
     activity_uri : str
         Calibration-activity URI; same downstream consumer as
         ``card_uri``.
+    reference_strain_rate : float or None
+        The card's ``dyn:hasReferenceStrainRate`` in 1/s, or ``None``
+        when the card carries none.  Load-bearing physics: a parameter
+        set is only meaningful against the rate its rate term was
+        calibrated at, so the two travel together on the card and the
+        FEA resolver reads the rate from here rather than re-parsing
+        the card TTL (see the note on :mod:`...shpb.sim.resolver`).
     """
 
     run_dir: Path
@@ -275,6 +282,7 @@ class CalibrationRunSummary:
     timestamp: str = ""
     card_uri: str = ""
     activity_uri: str = ""
+    reference_strain_rate: float | None = None
 
 
 class _ParameterTable(QWidget):
