@@ -666,8 +666,9 @@ class CalibrationLauncherPage(BaseWizardPage):
         (method, bounds, dataset selection, snapshot stage) is offered
         as an explicit override, because a knowing user may have a
         reason; a structural failure (fewer than three runs, mixed
-        materials or models, duplicate seeds) is refused outright,
-        since no override makes that median mean anything.
+        materials or models, a repeated network — same seed *and* same
+        constitutive-init mode) is refused outright, since no override
+        makes that median mean anything.
 
         Runs synchronously under a wait cursor.  The cost is dominated
         by loading one checkpoint per member; moving it onto a worker

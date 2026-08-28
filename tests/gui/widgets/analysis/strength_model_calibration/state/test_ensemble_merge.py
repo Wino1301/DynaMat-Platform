@@ -46,6 +46,10 @@ def _identity(name="JCPINN_SS316_001", **over) -> RunIdentity:
         # Gate-specific tests override to 0.0 (degenerate) or None
         # (pre-gate run).
         surface_gate=1.0,
+        # Midpoint constitutive init — the default the runs carry.
+        # Paired with the seed, this is what the duplicate-network
+        # check keys on.
+        random_constitutive_init=False,
     )
     base.update(over)
     return RunIdentity(**base)
@@ -152,6 +156,62 @@ class TestStructuralBlockers:
         runs = _trio()
         runs[2] = _identity("JCPINN_SS316_003", seed=1)
         assert not _check(patched_reader, runs, allow_mismatch=True).ok
+
+    def test_shared_seed_with_opposed_init_modes_merges(self, patched_reader):
+        """One seed, midpoint vs random init — different networks.
+
+        The pair that motivated keying on the mode: the constitutive
+        parameters start at different vectors and every RNG draw after
+        diverges, so the median is over genuinely distinct members.
+        """
+        runs = _trio()
+        runs[2] = _identity(
+            "JCPINN_SS316_003", seed=1, random_constitutive_init=True,
+        )
+        verdict = _check(patched_reader, runs)
+        assert verdict.ok
+        assert verdict.blockers == []
+
+    def test_shared_seed_with_opposed_init_modes_warns(self, patched_reader):
+        """Distinct, but sharing a weight init — correlated, so say so."""
+        runs = _trio()
+        runs[2] = _identity(
+            "JCPINN_SS316_003", seed=1, random_constitutive_init=True,
+        )
+        verdict = _check(patched_reader, runs)
+        assert any("correlated draws" in w for w in verdict.warnings)
+
+    def test_same_seed_and_same_init_mode_still_blocks(self, patched_reader):
+        """Keying on the pair must not open a hole for real duplicates."""
+        runs = _trio()
+        runs[2] = _identity(
+            "JCPINN_SS316_003", seed=1, random_constitutive_init=False,
+        )
+        verdict = _check(patched_reader, runs)
+        assert not verdict.ok
+        assert any("Duplicate seed" in b for b in verdict.blockers)
+
+    def test_blocked_duplicate_does_not_also_warn(self, patched_reader):
+        """A repeat is one message, not a blocker plus a contradiction."""
+        runs = _trio()
+        runs[2] = _identity("JCPINN_SS316_003", seed=1)
+        verdict = _check(patched_reader, runs)
+        assert not any("correlated draws" in w for w in verdict.warnings)
+
+    def test_unrecorded_init_mode_is_its_own_value(self, patched_reader):
+        """``None`` (pre-predicate run) must not collapse into False.
+
+        Treating an unrecorded mode as midpoint would silently merge a
+        run whose init is unknown with one known to be midpoint, on the
+        same seed — exactly the double-count the check exists to stop.
+        """
+        runs = _trio()
+        runs[2] = _identity(
+            "JCPINN_SS316_003", seed=1, random_constitutive_init=None,
+        )
+        verdict = _check(patched_reader, runs)
+        assert verdict.ok
+        assert any("correlated draws" in w for w in verdict.warnings)
 
     def test_missing_seeds_warn_rather_than_block(self, patched_reader):
         runs = _trio()

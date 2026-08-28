@@ -171,8 +171,17 @@ class RunIdentity:
         DQV metric gates and assessment-label gates, as sorted
         ``(key, value)`` pairs so two runs compare by value.
     seed : int or None
-        Per-run reproducibility seed from ``training_card.json``.  Two
-        members sharing a seed are the same network twice.
+        Per-run reproducibility seed from ``training_card.json``.
+    random_constitutive_init : bool or None
+        ``dyn:hasRandomConstitutiveInit`` off the activity's
+        hyperparameter config — whether the constitutive parameters
+        started at the midpoint of their bounds (``False``) or were
+        sampled within them (``True``).  ``None`` when the activity
+        predates the predicate.  Read for the merge contract because
+        it, not the seed alone, decides whether two runs are the same
+        network: a shared seed with opposed init modes starts from a
+        different parameter vector and diverges in every RNG draw
+        after it.
     snapshot_stage : str
         Which checkpoint the run's on-disk numbers describe.
     surface_gate : float or None
@@ -197,6 +206,10 @@ class RunIdentity:
     snapshot_stage: str
     # Defaulted so pre-gate constructors (tests, fixtures) stay valid.
     surface_gate: float | None = None
+    # Same: defaulted so callers built before the init mode joined the
+    # contract keep constructing.  ``None`` reads as "unrecorded", which
+    # the merge treats as its own value, not as False.
+    random_constitutive_init: bool | None = None
 
 
 def _as_sorted_pairs(mapping: Any) -> tuple:
@@ -286,6 +299,9 @@ def read_run_identity(run_dir: Path) -> RunIdentity:
         snapshot_stage=str(json_data.get("export_snapshot") or "final"),
         surface_gate=_read_dqv_metrics(card_graph, card_uri).get(
             "SurfaceGateMetric"
+        ),
+        random_constitutive_init=_read_random_constitutive_init(
+            activity_graph, activity_uri,
         ),
     )
 
@@ -919,6 +935,33 @@ def _read_used_bounds(g, activity_uri):
         obj = g.value(activity_uri, URIRef(f"{_DYN}{local}"))
         if obj is not None:
             return str(obj)
+    return None
+
+
+def _read_random_constitutive_init(g, activity_uri):
+    """Read the constitutive-init mode off an activity, or ``None``.
+
+    Lives on the ``dyn:hasHyperparameterConfig`` BNode, so it is read
+    there rather than off the activity itself.  Probes the current
+    ``dyn:hasRandomConstitutiveInit`` then the pre-migration
+    ``dyn:hasRandomJCInit`` — the same dual-read
+    ``_PINN_PROPERTY_TO_FIELD`` does for the full reconstruction, kept
+    here so the cheap identity pass agrees with it on older runs.
+
+    Returns ``None`` — distinct from ``False`` — when neither predicate
+    is present, so the merge can tell "midpoint init" from "unrecorded".
+    """
+    hp_bnode = g.value(activity_uri, URIRef(f"{_DYN}hasHyperparameterConfig"))
+    if hp_bnode is None:
+        return None
+    for local in ("hasRandomConstitutiveInit", "hasRandomJCInit"):
+        obj = g.value(hp_bnode, URIRef(f"{_DYN}{local}"))
+        if obj is None:
+            continue
+        try:
+            return bool(obj.toPython())
+        except (AttributeError, ValueError):
+            return str(obj).strip().lower() == "true"
     return None
 
 

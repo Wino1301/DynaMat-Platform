@@ -52,10 +52,20 @@ is not an ensemble — it is an average of unlike things.
 checks in two:
 
 - **Structural** — fewer than three runs, mixed materials, mixed
-  constitutive models, duplicate seeds.  These are *never* overridable:
-  the aggregation is undefined across them (different parameter names,
-  different material), or the spread it reports would be a fiction
-  (the same network counted twice).
+  constitutive models, repeated networks.  These are *never*
+  overridable: the aggregation is undefined across them (different
+  parameter names, different material), or the spread it reports would
+  be a fiction (the same network counted twice).
+
+  "Repeated" is keyed on the seed *and* the constitutive-init mode,
+  not the seed alone.  A seed feeds the network weights, but the
+  constitutive parameters start either at their bounds' midpoint or
+  sampled within them, so two runs on one seed with opposed init modes
+  begin at different parameter vectors and diverge in every RNG draw
+  after — different networks, legitimately mergeable.  They still
+  share their weight initialisation, so the merge warns that those
+  members are correlated draws and the reported spread runs slightly
+  tight.
 - **Comparability** — mixed methods, bounds cards, dataset selections,
   snapshot stages, or a member whose card records a *failed* surface
   gate (``dyn:SurfaceGateMetric`` = 0 — a degenerate seed, see
@@ -184,8 +194,9 @@ def check_mergeable(
         Downgrade the *comparability* checks (method, bounds, dataset
         selection, snapshot stage, failed surface gate) from blockers
         to warnings.  The structural checks — member count, material,
-        model, duplicate seeds — are unaffected: no override can make
-        a median across two materials mean something.
+        model, repeated networks (seed *and* constitutive-init mode) —
+        are unaffected: no override can make a median across two
+        materials mean something.
 
     Returns
     -------
@@ -232,18 +243,59 @@ def check_mergeable(
             f"median over."
         )
 
-    seeds = [i.seed for i in identities if i.seed is not None]
-    repeated = [s for s, n in Counter(seeds).items() if n > 1]
+    # What makes two members the same network is the whole
+    # initialisation path, not the seed alone: the seed feeds
+    # ``torch.manual_seed`` for the network weights, but the
+    # constitutive parameters start either at the midpoint of their
+    # bounds or sampled within them, per
+    # ``TrainingConfig.random_constitutive_init``.  Two runs on one
+    # seed with opposed init modes therefore begin at different
+    # parameter vectors, and because the random branch draws from the
+    # same generator, every RNG-fed step after it (collocation
+    # resampling included) diverges too.  They are genuinely distinct
+    # draws, so the duplicate check keys on the pair.
+    fingerprints = [
+        (i.seed, i.random_constitutive_init)
+        for i in identities
+        if i.seed is not None
+    ]
+    repeated = [fp for fp, n in Counter(fingerprints).items() if n > 1]
     if repeated:
         names = ", ".join(
-            i.run_name for i in identities if i.seed in repeated
+            i.run_name for i in identities
+            if (i.seed, i.random_constitutive_init) in repeated
         )
+        seeds_repeated = sorted({fp[0] for fp in repeated})
         blockers.append(
-            f"Duplicate seed(s) {repeated} across {names}. Members trained "
-            f"from the same seed are the same network, and counting one "
+            f"Duplicate seed(s) {seeds_repeated} across {names}, at the same "
+            f"constitutive-init mode. Members trained from the same seed and "
+            f"the same initialisation are the same network, and counting one "
             f"twice understates the ensemble's spread."
         )
-    if len(seeds) < len(identities):
+
+    # A shared seed that survived the check above still means the
+    # members share their network weight initialisation, so they are
+    # correlated draws rather than independent ones.  Worth saying —
+    # the spread the card reports is a little tighter than N truly
+    # independent members would give — but not worth blocking, since
+    # the networks really do differ.
+    blocked_seeds = {fp[0] for fp in repeated}
+    shared_seed_split_init = sorted({
+        seed for seed, n in Counter(
+            seed for seed, _init in fingerprints
+        ).items()
+        if n > 1 and seed not in blocked_seeds  # already a blocker
+    })
+    if shared_seed_split_init:
+        warnings.append(
+            f"Seed(s) {shared_seed_split_init} appear on more than one "
+            f"member, differing only in constitutive-init mode. Those "
+            f"members are distinct networks but share their weight "
+            f"initialisation, so they are correlated draws and the "
+            f"ensemble's spread is slightly understated."
+        )
+
+    if len(fingerprints) < len(identities):
         warnings.append(
             "Some members record no seed; duplicate-network detection is "
             "incomplete for those."
