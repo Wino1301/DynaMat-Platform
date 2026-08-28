@@ -1,0 +1,20 @@
+\begin{tabular}{lllllll}
+\toprule
+Route & Ensemble & Seen & RMSE (MPa) & NRMSE & Peak err (MPa) & $\varepsilon$ reach \\
+\midrule
+\multirow{4}{*}{Blind SHPB} & 001 & yes & 35.4 & 0.0805 & 27.6 & 0.2162 \\
+ & 002 & yes & 37.7 & 0.0856 & 28.7 & 0.2137 \\
+ & 003 & yes & 44.0 & 0.0999 & -64.5 & 0.2347 \\
+ & 004 & no & 40.4 & 0.0918 & 29.3 & 0.2119 \\
+\addlinespace
+\multirow{4}{*}{Prescribed rate} & 001 & yes & 55.7 & 0.1266 & 93.1 & 0.2451 \\
+ & 002 & yes & 54.3 & 0.1233 & 93.4 & 0.2451 \\
+ & 003 & yes & 35.9 & 0.0815 & -44.4 & 0.2451 \\
+ & 004 & no & 58.4 & 0.1327 & 93.6 & 0.2451 \\
+\addlinespace
+\multirow{4}{*}{Surface on trajectory} & 001 & yes & 55.4 & 0.1258 & 94.0 & 0.2476 \\
+ & 002 & yes & 53.7 & 0.1219 & 91.7 & 0.2476 \\
+ & 003 & yes & 47.4 & 0.1077 & 76.8 & 0.2476 \\
+ & 004 & no & 57.9 & 0.1315 & 92.3 & 0.2476 \\
+\bottomrule
+\end{tabular}

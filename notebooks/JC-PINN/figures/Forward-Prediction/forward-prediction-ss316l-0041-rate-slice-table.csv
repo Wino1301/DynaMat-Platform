@@ -1,0 +1,5 @@
+Ensemble,Saw target,sigma at 1612/s (MPa),Max dev. from log-linear (MPa),Rate-monotone,Has best_clean
+001,yes,861.7,1.7,yes,yes
+002,yes,854.0,0.4,yes,yes
+003,yes,863.4,28.0,no,no
+004,no,855.0,4.9,yes,yes
