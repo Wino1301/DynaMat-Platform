@@ -1,0 +1,13 @@
+Route,Ensemble,Saw target,RMSE (MPa),NRMSE,Peak err (MPa),eps reach
+Blind SHPB,001,yes,31.3,0.0756,-6.3,0.2174
+Blind SHPB,002,yes,31.4,0.076,-3.9,0.2174
+Blind SHPB,003,yes,60.3,0.1458,-91.8,0.2381
+Blind SHPB,004,no,32.7,0.079,0.9,0.218
+Prescribed rate,001,yes,32.7,0.0791,32.8,0.2357
+Prescribed rate,002,yes,33.8,0.0818,35.3,0.2357
+Prescribed rate,003,yes,57.1,0.1381,-80.6,0.2357
+Prescribed rate,004,no,35.0,0.0847,45.1,0.2357
+Surface on trajectory,001,yes,32.7,0.0791,32.8,0.2381
+Surface on trajectory,002,yes,34.1,0.0824,35.6,0.2381
+Surface on trajectory,003,yes,21.2,0.0513,-0.3,0.2381
+Surface on trajectory,004,no,36.3,0.0876,46.6,0.2381
