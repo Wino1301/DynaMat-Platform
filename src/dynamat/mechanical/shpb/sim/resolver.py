@@ -22,8 +22,10 @@ triple — the canonical individual URI (which uses underscores, e.g.
 drives the on-disk calibration slug). It is never reconstructed from a
 label or directory name. The active calibration run is found via
 :class:`...ontology.query.calibration_browse_queries.CalibrationBrowseQueries`
-(``dyn:isActive`` flag); its A/B/n/C come from the run summary and its
-reference strain rate from the parameter-card TTL. Density / elastic
+(``dyn:isActive`` flag); its A/B/n/C **and** its reference strain rate
+both come from that one run summary -- the card TTL is parsed once, by a
+card-class-agnostic reader, so a newly added card class cannot silently
+drop a field here. Density / elastic
 modulus come from the material individual's QuantityValue BNodes, as does
 Poisson's ratio; a material carrying no ratio falls back to a default with
 a warning.
@@ -246,28 +248,6 @@ def _read_specimen_material(
     return SpecimenMaterial(specimen_uri, material_uri, name)
 
 
-def _reference_strain_rate(card_ttl: Path) -> float | None:
-    """Parse ``dyn:hasReferenceStrainRate`` from a parameter-card TTL.
-
-    Handles both single-seed (``dyn:JCParameterCard``) and ensemble
-    (``dyn:EnsembleParameterCard``) cards. Returns ``None`` when the card
-    carries no reference-rate QV (older cards / rate-flat fits).
-    """
-    g = parse_ttl(card_ttl)
-    if g is None:
-        return None
-    from rdflib.namespace import RDF
-
-    for card_type in (DYN.JCParameterCard, DYN.ZAParameterCard,
-                      DYN.EnsembleParameterCard):
-        for card in g.subjects(RDF.type, card_type):
-            if isinstance(card, URIRef):
-                rate = qv_numeric(g, card, DYN.hasReferenceStrainRate)
-                if rate is not None:
-                    return rate
-    return None
-
-
 def _subject_of_type(ttl: Path, type_uri: URIRef) -> str | None:
     """First URIRef subject of *type_uri* in a TTL file, or None."""
     from rdflib.namespace import RDF
@@ -374,17 +354,25 @@ def resolve_material_card_spec(
     *,
     mid: int = 1,
     warnings: list[str] | None = None,
+    issues: list[str] | None = None,
     provenance: CardProvenance | None = None,
 ) -> MaterialCardSpec | None:
     """
     Build a deck-ready :class:`MaterialCardSpec` from a material's active card.
 
     Locates the active calibration run for *material_uri*, reads its JC
-    parameters + reference strain rate, and pulls density / elastic
-    modulus / Poisson from the material individual. Non-fatal gaps
-    (missing reference rate, missing Poisson) are appended to *warnings*
-    and filled with defaults; fatal gaps (no active card, missing JC
-    parameters, missing density / modulus) return ``None``.
+    parameters + reference strain rate off the run summary, and pulls
+    density / elastic modulus / Poisson from the material individual.
+    Non-fatal gaps (missing Poisson) are appended to *warnings* and
+    filled with defaults; fatal gaps (no active card, missing JC
+    parameters, missing reference strain rate, missing density /
+    modulus) append to *issues* and return ``None``.
+
+    A missing reference strain rate is deliberately fatal rather than
+    defaulted: it scales the flow stress (MAT_065 feeds
+    ``ln(edot/e0)`` straight into the thermal exponent), so substituting
+    a placeholder changes the simulated physics instead of degrading a
+    cosmetic field.
 
     Parameters
     ----------
@@ -397,6 +385,10 @@ def resolve_material_card_spec(
         Material id for the card — must match the mesh ``*PART`` mid.
     warnings : list of str, optional
         Sink for non-blocking notes; created when omitted.
+    issues : list of str, optional
+        Sink for blocking reasons; created when omitted. Populated
+        alongside a ``None`` return so the caller can surface *why* the
+        card was unusable rather than a generic message.
     provenance : dict of str, optional
         When given, ``provenance['card_uri']`` is set to the active
         card's URI (for the simulation activity's ``prov:used``).
@@ -409,6 +401,7 @@ def resolve_material_card_spec(
     from ....ontology.query.calibration_browse_queries import CalibrationBrowseQueries
 
     warnings = warnings if warnings is not None else []
+    issues = issues if issues is not None else []
 
     runs = CalibrationBrowseQueries(om).list_runs_for_material(material_uri)
     active = [r for r in runs if r.is_active]
@@ -442,14 +435,23 @@ def resolve_material_card_spec(
         )
         return None
 
-    card_ttl = next(Path(run.run_dir).glob("*_parameter_card.ttl"), None)
-    ref_rate = _reference_strain_rate(card_ttl) if card_ttl is not None else None
-    if ref_rate is None:
-        warnings.append(
-            f"Active card {run.run_name} has no reference strain rate; "
-            f"defaulting epso to 1.0"
+    # Read off the run summary -- the one card-class-agnostic reader (see
+    # CalibrationBrowseQueries).  Never re-parse the card here: a second
+    # reader with its own card-class list is what silently defaulted every
+    # dyn:ZAEnsembleParameterCard deck to 1.0 /s.
+    ref_rate = run.reference_strain_rate
+    if ref_rate is None or ref_rate <= 0.0:
+        # Blocking, not a defaulted warning.  The reference rate scales the
+        # flow stress (MAT_065 puts ln(edot/e0) straight in the thermal
+        # exponent), so a substituted 1.0 silently changes the physics
+        # rather than degrading a cosmetic field.
+        msg = (
+            f"Active card {run.run_name} carries no reference strain rate "
+            f"(dyn:hasReferenceStrainRate); refusing to substitute a default"
         )
-        ref_rate = 1.0
+        logger.info(msg)
+        issues.append(msg)
+        return None
 
     resolved = str(om.namespace_manager.resolve_prefixed_uri(material_uri))
     mat = URIRef(resolved)
@@ -764,11 +766,12 @@ def resolve_specimen_sim_inputs(
     spec: MaterialCardSpec | None = None
     card_provenance: CardProvenance = {}
     if material_uri is not None:
+        before = len(issues)
         spec = resolve_material_card_spec(
-            om, material_uri, mid=mid, warnings=warnings,
+            om, material_uri, mid=mid, warnings=warnings, issues=issues,
             provenance=card_provenance,
         )
-        if spec is None:
+        if spec is None and len(issues) == before:
             issues.append(
                 f"No usable active calibration card for material {material_uri}"
             )

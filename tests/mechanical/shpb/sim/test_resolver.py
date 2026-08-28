@@ -87,32 +87,61 @@ class TestSelectModelBundle:
         assert R._select_model_bundle(tmp_path, None) is None
 
 
-class TestReferenceStrainRate:
+class TestReferenceStrainRateIsNotDefaulted:
+    """The reference rate rides on the run summary and is never substituted.
 
-    def _card(self, path, *, card_type=DYN.JCParameterCard, rate=3000.0):
-        g = Graph()
-        card = DYN.SomeCard
-        g.add((card, RDF.type, card_type))
-        if rate is not None:
-            qv = BNode()
-            g.add((card, DYN.hasReferenceStrainRate, qv))
-            g.add((qv, QUDT.numericValue, Literal(rate, datatype=XSD.double)))
-        g.serialize(path, format="turtle")
-        return path
+    Regression cover for the ``dyn:ZAEnsembleParameterCard`` defect: the
+    resolver used to re-parse the card TTL through its own hardcoded
+    card-class list, so a card class the list had never heard of resolved
+    to ``None`` and silently shipped a deck at ``epso = 1.0``. The rate now
+    comes off :class:`CalibrationRunSummary` (read card-class-agnostically
+    by ``CalibrationBrowseQueries``), and its absence is blocking.
+    """
 
-    def test_single_seed_card(self, tmp_path):
-        p = self._card(tmp_path / "c.ttl", rate=2000.0)
-        assert R._reference_strain_rate(p) == pytest.approx(2000.0)
+    def _run(self, rate):
+        class _Run:
+            run_dir = Path("/nonexistent")
+            run_name = "ZAPINN_SS316_Ensemble_001"
+            jc_params = {"C1": 590.0, "C2": 2100.0, "C3": 1e-3,
+                         "C4": 5e-4, "C5": 0.0, "m": 0.77}
+            model_key = MODEL_ZA_FCC
+            is_active = True
+            card_uri = "dyn:ZAPINN_SS316_Ensemble_001_CalibCard"
+            reference_strain_rate = rate
+        return _Run()
 
-    def test_ensemble_card(self, tmp_path):
-        p = self._card(
-            tmp_path / "c.ttl", card_type=DYN.EnsembleParameterCard, rate=5000.0,
+    def _patch(self, monkeypatch, run):
+        class _Q:
+            def __init__(self, om):
+                pass
+
+            def list_runs_for_material(self, material_uri):
+                return [run]
+
+        import dynamat.ontology.query.calibration_browse_queries as M
+        monkeypatch.setattr(M, "CalibrationBrowseQueries", _Q)
+
+    def test_rate_from_summary_reaches_the_spec(self, monkeypatch, ontology_manager):
+        self._patch(monkeypatch, self._run(1700.0))
+        spec = R.resolve_material_card_spec(ontology_manager, "dyn:SS316")
+        assert spec is not None
+        assert spec.reference_strain_rate == pytest.approx(1700.0)
+
+    @pytest.mark.parametrize("rate", [None, 0.0])
+    def test_missing_rate_is_blocking_not_defaulted(
+        self, monkeypatch, ontology_manager, rate,
+    ):
+        self._patch(monkeypatch, self._run(rate))
+        issues: list[str] = []
+        spec = R.resolve_material_card_spec(
+            ontology_manager, "dyn:SS316", issues=issues,
         )
-        assert R._reference_strain_rate(p) == pytest.approx(5000.0)
+        assert spec is None
+        assert any("reference strain rate" in i for i in issues)
 
-    def test_absent_rate_returns_none(self, tmp_path):
-        p = self._card(tmp_path / "c.ttl", rate=None)
-        assert R._reference_strain_rate(p) is None
+    def test_second_card_reader_is_gone(self):
+        """No re-parse of the card TTL: one reader, no class list to go stale."""
+        assert not hasattr(R, "_reference_strain_rate")
 
 
 # ----------------------------------------------------------------------
