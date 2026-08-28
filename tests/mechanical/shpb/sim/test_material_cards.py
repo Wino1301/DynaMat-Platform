@@ -57,14 +57,22 @@ class TestToDeckUnits:
         assert du["c"] == pytest.approx(0.015)
         assert du["pr"] == pytest.approx(0.29)
 
-    def test_reference_strain_rate_default_and_override(self):
-        assert to_deck_units(_ss316_spec())["epso"] == 1.0
+    def test_reference_strain_rate_converted_to_deck_time_unit(self):
+        """``epso`` is 1/ms, not the spec's 1/s.
+
+        The deck is mm-ms-kg, so LS-DYNA reads the reference rate per-ms.
+        Writing the calibration's 1/s value verbatim made it 1000x too
+        large, pushing every solved rate three decades below the
+        reference: MAT_098 clamped its multiplier at 1 and ran
+        rate-independent, MAT_065 scaled its hardening block by ~0.37.
+        """
+        assert to_deck_units(_ss316_spec())["epso"] == pytest.approx(1.0e-3)
         spec = MaterialCardSpec(
             mid=1, name="x", density_kg_m3=1.0, youngs_modulus_mpa=1.0,
             poisson_ratio=0.3, params={"A": 1.0, "B": 1.0, "n": 0.1, "C": 0.0},
-            reference_strain_rate=1000.0,
+            reference_strain_rate=1700.0,
         )
-        assert to_deck_units(spec)["epso"] == 1000.0
+        assert to_deck_units(spec)["epso"] == pytest.approx(1.7)
 
 
 class TestRegistry:
@@ -169,6 +177,25 @@ class TestBuildZACard:
         assert mat.n == pytest.approx(0.5)     # BCC exponent in n field
         assert mat.m == pytest.approx(0.0)
         assert mat.c6 == pytest.approx(0.040)  # MPa -> GPa
+
+    def test_e0_is_in_deck_time_units(self):
+        """MAT_065 ``e0`` is 1/ms -- the field the ZA runs mis-carried.
+
+        MAT_065 has no sub-reference clamp: ``ln(edot/e0)`` goes straight
+        into the thermal exponent, so a 1/s value written verbatim into an
+        mm-ms-kg deck scaled the hardening block by ``exp(C4*T*ln(1e-3))``
+        and flattened the flow curve by ~25% at eps=0.15.
+        """
+        pytest.importorskip("ansys.dyna.core")
+        spec = MaterialCardSpec(
+            mid=1, name="SS316 ZA-FCC",
+            density_kg_m3=7944.0, youngs_modulus_mpa=193974.0,
+            poisson_ratio=0.29,
+            params={"C1": 120.0, "C2": 400.0, "C3": 0.002, "C4": 0.0003,
+                    "C5": 80.0, "m": 0.45},
+            reference_strain_rate=1700.0, model=MODEL_ZA_FCC,
+        )
+        assert build_material_card(spec).e0 == pytest.approx(1.7)
 
 
 class TestEosPairing:

@@ -21,13 +21,13 @@ Runner (`gui.widgets.analysis.shpb_sim`) is the primary consumer.
 
 Classes:
 - `dyn:ModelInstance` — the FEA mesh bundle (`prov:used` on the sim activity)
-- `dyn:JCParameterCard` / `dyn:EnsembleParameterCard` — calibrated material card the spec is read from
+- `dyn:JCParameterCard` / `dyn:ZAParameterCard` / `dyn:EnsembleParameterCard` / `dyn:ZAEnsembleParameterCard` — calibrated material card the spec is read from. Nothing here enumerates these classes: the card is resolved by predicate presence (`resolve_card_model`), because a hardcoded class list is how ZA ensemble cards once lost their reference strain rate
 
 Properties:
 - `dyn:hasMaterial` — specimen → material individual (canonical, underscore-form URI)
 - `dyn:isActive` / `dyn:forMaterial` — selects the active calibration card
 - `dyn:hasJCYieldStrength` / `dyn:hasHardeningConstant` / `dyn:hasJCHardeningExponent` / `dyn:hasStrainRateCoefficient` — JC A / B / n / C (A/n are gray-zone subproperties)
-- `dyn:hasReferenceStrainRate` — JC reference strain rate (`epso`)
+- `dyn:hasReferenceStrainRate` — reference strain rate the rate term was calibrated against, in 1/s. Reaches the spec through `CalibrationRunSummary` (one card-class-agnostic reader) and is converted to the deck's 1/ms on the way into `epso` (MAT_098) / `e0` (MAT_065)
 - `dyn:hasDensity` / `dyn:hasElasticModulus` / `dyn:hasPoissonsRatio` — material properties
 - `dyn:hasOriginalHeight` / `dyn:hasOriginalCrossSection` / `dyn:hasOriginalDiameter` — specimen geometry for the reduction
 - `dyn:hasSpecimenBatchID` — links a specimen to its shared batch-level mesh

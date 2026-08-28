@@ -17,7 +17,18 @@ the deck is mm-ms-kg, so cards carry GPa and kg/mm^3:
 
 - stress / modulus: MPa -> GPa  (x 1e-3)
 - density:          kg/m^3 -> kg/mm^3  (x 1e-9)
+- strain rate:      1/s -> 1/ms  (x 1e-3)
 - exponents / rate constants (n, C) are dimensionless — unchanged.
+
+The strain-rate conversion is load-bearing, not cosmetic. LS-DYNA reads
+the reference rate (``epso`` / ``e0``) in the deck's own time unit, so a
+calibration value in 1/s written verbatim is 1000x too large and every
+solved rate lands three decades below the reference. The two material
+models then diverge: ``*MAT_SIMPLIFIED_JOHNSON_COOK`` clamps its rate
+multiplier at 1 for sub-reference rates and silently absorbs the error
+(the deck runs rate-independent), while ``*MAT_MODIFIED_ZERILLI_ARMSTRONG``
+has no such clamp and feeds ``ln(edot*)`` straight into the thermal
+exponent, scaling the hardening block by ``exp(C4*T*ln(1e-3))`` ~ 0.37.
 
 These factors were validated against the reference template (SS316
 A=0.324 GPa = 324 MPa, ro=7.944e-6 kg/mm^3 = 7944 kg/m^3,
@@ -60,6 +71,8 @@ if TYPE_CHECKING:
 _MPA_TO_GPA: float = 1.0e-3
 #: kg/m^3 -> kg/mm^3 (deck density unit).
 _KG_M3_TO_KG_MM3: float = 1.0e-9
+#: 1/s -> 1/ms (deck time unit is ms, so solver strain rates are per-ms).
+_PER_SEC_TO_PER_MS: float = 1.0e-3
 
 #: MAT_065 room-temperature reference (K) — the μ(293) denominator and the
 #: absolute-temperature reconstruction baseline (matches the calibration).
@@ -125,7 +138,7 @@ def to_deck_units(spec: MaterialCardSpec) -> dict[str, float]:
     testable on its own. Reads the JC calibration params
     (``spec.params["A"/"B"/"n"/"C"]``) and returns the
     ``*MAT_SIMPLIFIED_JOHNSON_COOK`` field set (``ro`` kg/mm^3, ``e`` /
-    ``a`` / ``b`` GPa, ``pr`` / ``n`` / ``c`` dimensionless, ``epso`` 1/s).
+    ``a`` / ``b`` GPa, ``pr`` / ``n`` / ``c`` dimensionless, ``epso`` 1/ms).
 
     Parameters
     ----------
@@ -136,7 +149,9 @@ def to_deck_units(spec: MaterialCardSpec) -> dict[str, float]:
     -------
     dict of str to float
         Deck-unit field values keyed by ``*MAT_SIMPLIFIED_JOHNSON_COOK``
-        field name: ``ro``, ``e``, ``pr``, ``a``, ``b``, ``n``, ``c``, ``epso``.
+        field name: ``ro``, ``e``, ``pr``, ``a``, ``b``, ``n``, ``c``,
+        ``epso``. ``epso`` is in 1/ms (the deck time unit), converted
+        from the spec's 1/s.
 
     Raises
     ------
@@ -152,7 +167,7 @@ def to_deck_units(spec: MaterialCardSpec) -> dict[str, float]:
         "b": p["B"] * _MPA_TO_GPA,
         "n": p["n"],
         "c": p["C"],
-        "epso": spec.reference_strain_rate,
+        "epso": spec.reference_strain_rate * _PER_SEC_TO_PER_MS,
     }
 
 
@@ -309,9 +324,12 @@ class ZerilliArmstrongBuilder:
     ``requires_eos``, which makes the deck assembler write the EOS card and
     the mesh writer stamp the ``*PART`` ``EOSID``.
 
-    ``e0`` carries ``reference_strain_rate`` with no time-unit conversion,
-    matching the existing ``*MAT_SIMPLIFIED_JOHNSON_COOK`` ``epso`` field
-    (the mm-ms-kg deck-time-unit caveat is shared by both and deferred).
+    ``e0`` carries ``reference_strain_rate`` converted from the
+    calibration's 1/s to the deck's 1/ms, matching the
+    ``*MAT_SIMPLIFIED_JOHNSON_COOK`` ``epso`` field. MAT_065 is the model
+    that makes this conversion load-bearing: it has no sub-reference
+    clamp, so an unconverted rate scales the whole hardening block by
+    ``exp(C4*T*ln(1e-3))``. See the module Units section.
 
     Parameters
     ----------
@@ -365,7 +383,7 @@ class ZerilliArmstrongBuilder:
         mat.g = e_gpa / (2.0 * (1.0 + nu))
         # `bulk` is a shells-only field on MAT_065; on the solid SHPB decks
         # the volumetric response comes from `build_eos` instead.
-        mat.e0 = spec.reference_strain_rate
+        mat.e0 = spec.reference_strain_rate * _PER_SEC_TO_PER_MS
         mat.troom = _T_ROOM_K
 
         mat.c1 = p["C1"] * _MPA_TO_GPA
