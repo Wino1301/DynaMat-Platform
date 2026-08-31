@@ -95,6 +95,12 @@ BQI_ACCEPTABLE = 0.005
 # =============================================================================
 GDI_OPTIMAL_LOW = 0.5     # L/D below = friction risk (kept for annotations)
 GDI_OPTIMAL_HIGH = 2.0    # L/D above = inertia risk (kept for annotations)
+# Impedance match ratio bands.  Non-monotonic: a specimen far softer than
+# the bars transmits nothing, one far stiffer dominates the response, so
+# only the middle band passes.
+IMR_HIGHLY_MISMATCHED = 0.1
+IMR_MATCHED_LOW = 0.5
+IMR_MATCHED_HIGH = 2.0
 DSI_PASS = 0.10
 DSI_ACCEPTABLE = 0.15
 SRI_SAFE = 1.5
@@ -104,6 +110,7 @@ SRI_OVERLAP = 1.0
 # Stage 3: Equilibrium & Timing
 # =============================================================================
 REI_ADEQUATE = 1.0
+REI_BORDERLINE = 0.8      # shelf below REI_ADEQUATE that still reads Acceptable
 REI_REVERBERATIONS_REQUIRED = 3  # conservative minimum
 
 # =============================================================================
@@ -211,6 +218,7 @@ TAYLOR_QUINNEY_BETA = 0.9
 
 
 def assess_fbc(value: float) -> Assessment:
+    """Band force balance — higher is better, cut at ``FBC_PASS`` / ``FBC_ACCEPTABLE``."""
     if value >= FBC_PASS:
         return Assessment("HighTrust", "Pass")
     elif value >= FBC_ACCEPTABLE:
@@ -220,6 +228,7 @@ def assess_fbc(value: float) -> Assessment:
 
 
 def assess_srcv(value: float) -> Assessment:
+    """Band strain-rate scatter — lower is better, cut at ``SRCV_PASS`` / ``SRCV_ACCEPTABLE``."""
     if value <= SRCV_PASS:
         return Assessment("Excellent", "Pass")
     elif value <= SRCV_ACCEPTABLE:
@@ -229,6 +238,7 @@ def assess_srcv(value: float) -> Assessment:
 
 
 def assess_rpfi_trend(value: float) -> Assessment:
+    """Band reflected-pulse drift — lower is better; failing label is ``SignificantTrend``."""
     if value < RPFI_PASS:
         return Assessment("Good", "Pass")
     elif value < RPFI_ACCEPTABLE:
@@ -238,6 +248,7 @@ def assess_rpfi_trend(value: float) -> Assessment:
 
 
 def assess_rpfi_noise(value: float) -> Assessment:
+    """Band reflected-pulse noise — lower is better; failing label is ``SignificantNoise``."""
     if value < RPFI_PASS:
         return Assessment("Good", "Pass")
     elif value < RPFI_ACCEPTABLE:
@@ -247,6 +258,7 @@ def assess_rpfi_noise(value: float) -> Assessment:
 
 
 def assess_ccc(value: float) -> Assessment:
+    """Band stress concordance — higher is better, cut at ``CCC_PASS`` / ``CCC_ACCEPTABLE``."""
     if value >= CCC_PASS:
         return Assessment("HighTrust", "Pass")
     elif value >= CCC_ACCEPTABLE:
@@ -256,6 +268,7 @@ def assess_ccc(value: float) -> Assessment:
 
 
 def assess_nrmse(value: float) -> Assessment:
+    """Band normalised RMS disagreement — lower is better."""
     if value < NRMSE_PASS:
         return Assessment("Good", "Pass")
     elif value < NRMSE_ACCEPTABLE:
@@ -265,6 +278,7 @@ def assess_nrmse(value: float) -> Assessment:
 
 
 def assess_isc(value: float) -> Assessment:
+    """Band the inertial stress share — lower is better; labels name the inertia level."""
     if value <= ISC_NEGLIGIBLE:
         return Assessment("NegligibleInertia", "Pass")
     elif value <= ISC_SIGNIFICANT:
@@ -274,6 +288,7 @@ def assess_isc(value: float) -> Assessment:
 
 
 def assess_e_bal(value: float) -> Assessment:
+    """Band energy balance two-sided about 1.0 — both directions fail alike."""
     if E_BAL_LOW <= value <= E_BAL_HIGH:
         return Assessment("EnergyConserved", "Pass")
     elif E_BAL_ACCEPTABLE_LOW <= value <= E_BAL_ACCEPTABLE_HIGH:
@@ -283,6 +298,7 @@ def assess_e_bal(value: float) -> Assessment:
 
 
 def assess_mci(value: float) -> Assessment:
+    """Band momentum balance two-sided about 1.0 — both directions fail alike."""
     if MCI_LOW <= value <= MCI_HIGH:
         return Assessment("MomentumConserved", "Pass")
     elif MCI_ACCEPTABLE_LOW <= value <= MCI_ACCEPTABLE_HIGH:
@@ -292,6 +308,7 @@ def assess_mci(value: float) -> Assessment:
 
 
 def assess_kei(value: float) -> Assessment:
+    """Band residual kinetic energy — lower is better; the top two bands both fail."""
     if value <= KEI_COMPLETE:
         return Assessment("TestComplete", "Pass")
     elif value <= KEI_MINOR:
@@ -303,6 +320,7 @@ def assess_kei(value: float) -> Assessment:
 
 
 def assess_svc(value: float) -> Assessment:
+    """Band strain agreement two-sided about 1.0; the failing label names the direction."""
     if SVC_LOW <= value <= SVC_HIGH:
         return Assessment("AcceptableStrainAgreement", "Pass")
     elif value > SVC_HIGH:
@@ -312,22 +330,25 @@ def assess_svc(value: float) -> Assessment:
 
 
 def assess_psc(value: float) -> Assessment:
-    if value >= 1.0:
+    """Gate pulse separation — below ``PSC_CRITICAL`` is a critical fail, not a Failed tier."""
+    if value >= PSC_CRITICAL:
         return Assessment("PulsesSeparated", "Pass")
     else:
         return Assessment("CriticalFail", "Critical")
 
 
 def assess_rei(value: float) -> Assessment:
+    """Band reverberation adequacy — higher is better, with a borderline shelf at ``REI_BORDERLINE``."""
     if value > REI_ADEQUATE:
         return Assessment("AdequateReverberations", "Pass")
-    elif value >= 0.8:
+    elif value >= REI_BORDERLINE:
         return Assessment("Borderline", "Acceptable")
     else:
         return Assessment("InsufficientReverberations", "Failed")
 
 
 def assess_snr(value: float) -> Assessment:
+    """Band transmitted-signal SNR in dB — higher is better."""
     if value >= SNR_TRS_GOOD:
         return Assessment("GoodSNR", "Pass")
     elif value >= SNR_TRS_ACCEPTABLE:
@@ -337,17 +358,19 @@ def assess_snr(value: float) -> Assessment:
 
 
 def assess_imr(value: float) -> Assessment:
-    if value < 0.1:
+    """Band impedance match — non-monotonic: only ``[IMR_MATCHED_LOW, IMR_MATCHED_HIGH)`` passes."""
+    if value < IMR_HIGHLY_MISMATCHED:
         return Assessment("HighlyMismatched", "Failed")
-    elif value < 0.5:
+    elif value < IMR_MATCHED_LOW:
         return Assessment("ModeratelyMismatched", "Acceptable")
-    elif value < 2.0:
+    elif value < IMR_MATCHED_HIGH:
         return Assessment("WellMatched", "Pass")
     else:
         return Assessment("SpecimenDominant", "Failed")
 
 
 def assess_dsi(value: float) -> Assessment:
+    """Band dispersion severity — lower is better; labels escalate the correction advice."""
     if value < DSI_PASS:
         return Assessment("DispersionNegligible", "Pass")
     elif value < DSI_ACCEPTABLE:
@@ -357,6 +380,7 @@ def assess_dsi(value: float) -> Assessment:
 
 
 def assess_sri(value: float) -> Assessment:
+    """Band secondary-reflection margin — higher is better."""
     if value > SRI_SAFE:
         return Assessment("NoSecondaryReflectionRisk", "Pass")
     elif value > SRI_OVERLAP:
@@ -370,6 +394,7 @@ def assess_sri(value: float) -> Assessment:
 # =============================================================================
 
 def assess_vci_vel(value: float) -> Assessment:
+    """Band velocity consistency two-sided about 1.0."""
     if VCI_VEL_GOOD_LOW <= value <= VCI_VEL_GOOD_HIGH:
         return Assessment("Good", "Pass")
     elif VCI_VEL_ACCEPTABLE_LOW <= value <= VCI_VEL_ACCEPTABLE_HIGH:
@@ -379,6 +404,7 @@ def assess_vci_vel(value: float) -> Assessment:
 
 
 def assess_ecc(value: float) -> Assessment:
+    """Band energy concordance — higher is better; same bounds as stress CCC."""
     if value >= ECC_PASS:
         return Assessment("HighTrust", "Pass")
     elif value >= ECC_ACCEPTABLE:
@@ -388,6 +414,7 @@ def assess_ecc(value: float) -> Assessment:
 
 
 def assess_pdc(value: float) -> Assessment:
+    """Band power-density concordance — higher is better; relaxed for multiplicative noise."""
     if value >= PDC_PASS:
         return Assessment("Good", "Pass")
     elif value >= PDC_ACCEPTABLE:
@@ -397,6 +424,7 @@ def assess_pdc(value: float) -> Assessment:
 
 
 def assess_whr_ccc(value: float) -> Assessment:
+    """Band work-hardening-rate concordance — higher is better; most relaxed of the concordances."""
     if value >= WHR_CCC_PASS:
         return Assessment("Good", "Pass")
     elif value >= WHR_CCC_ACCEPTABLE:
@@ -406,6 +434,7 @@ def assess_whr_ccc(value: float) -> Assessment:
 
 
 def assess_vdc(value: float) -> Assessment:
+    """Band the velocity-deformation cross-check (an NRMSE) — lower is better."""
     if value < VDC_PASS:
         return Assessment("Good", "Pass")
     elif value < VDC_ACCEPTABLE:
@@ -415,6 +444,7 @@ def assess_vdc(value: float) -> Assessment:
 
 
 def assess_cpi(value: float) -> Assessment:
+    """Band contact persistence — higher is better; below ``CPI_BRIEF_SEPARATION`` is loss of contact."""
     if value >= CPI_MAINTAINED:
         return Assessment("ContactMaintained", "Pass")
     elif value >= CPI_BRIEF_SEPARATION:
@@ -424,6 +454,7 @@ def assess_cpi(value: float) -> Assessment:
 
 
 def assess_whr_snr(value: float) -> Assessment:
+    """Band work-hardening-rate SNR in dB — higher is better."""
     if value >= WHR_SNR_GOOD:
         return Assessment("Good", "Pass")
     elif value >= WHR_SNR_ACCEPTABLE:
@@ -433,6 +464,7 @@ def assess_whr_snr(value: float) -> Assessment:
 
 
 def assess_tc(value: float) -> Assessment:
+    """Band bar-to-bar transmission two-sided about 1.0."""
     if TC_PASS_LOW <= value <= TC_PASS_HIGH:
         return Assessment("ExcellentTransmission", "Pass")
     elif TC_ACCEPTABLE_LOW <= value <= TC_ACCEPTABLE_HIGH:
