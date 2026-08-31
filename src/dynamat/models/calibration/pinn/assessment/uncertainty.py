@@ -110,6 +110,8 @@ Public API
 - :func:`build_cluster_inputs`
 """
 
+from __future__ import annotations
+
 import logging
 from typing import TYPE_CHECKING, TypedDict
 
@@ -155,7 +157,7 @@ class UncertaintyResult(TypedDict, total=False):
 
 
 def build_cluster_inputs(
-    dataset: "CalibrationDataset",
+    dataset: CalibrationDataset,
     device: str = "cpu",
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Concatenated loading-window tensors plus per-test cluster ids.
@@ -370,7 +372,7 @@ class HessianUncertainty:
 
     def __init__(
         self,
-        parameter_layer: "ParameterLayer",
+        parameter_layer: ParameterLayer,
         device: str = "cpu",
         subsample_seed: int | None = None,
     ) -> None:

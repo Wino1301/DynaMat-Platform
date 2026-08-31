@@ -44,9 +44,20 @@ import logging
 import threading
 import traceback
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from PyQt6.QtCore import QThread, pyqtSignal
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from collections.abc import Callable
+
+    from PyQt6.QtCore import QObject
+
+    from dynamat.models.calibration.fit.core.fit import JCFitConfig
+    from dynamat.models.calibration.pinn.core.config import TrainingConfig
+    from dynamat.ontology.query.calibration_experiment_loader import (
+        CalibrationDataset,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -280,12 +291,12 @@ def _generate_surfaces_safe(*args, **kwargs) -> None:
 
 
 def run_single_calibration(
-    dataset,
-    training_config,
+    dataset: CalibrationDataset,
+    training_config: TrainingConfig,
     output_dir: Path,
     device: str,
-    stop_event: "threading.Event",
-    on_csv_path=None,
+    stop_event: threading.Event,
+    on_csv_path: Callable[[Path], None] | None = None,
 ) -> dict[str, Any]:
     """One full single-seed pipeline: train, assess, quantify, surface.
 
@@ -439,10 +450,31 @@ class TrainingWorker(QThread):
     config, parent URIs, user URI) is retired; ensembles are built
     from exported campaign runs via the model browser's merge.
 
-    Signals:
-        seed_started: (seed_index, total_seeds) — emitted before each seed.
-        finished_ok: dict with training_result, assessment, uncertainty, output_dir.
-        finished_error: traceback string.
+    Parameters
+    ----------
+    dataset : CalibrationDataset
+        The run's loaded dataset (supplies ``model`` and
+        ``elastic_modulus``).
+    training_config : TrainingConfig or JCFitConfig
+        The run's config.  A ``JCFitConfig`` is what switches
+        :meth:`run` onto the torch-free SimplifiedFit branch.
+    output_dir : pathlib.Path
+        Fresh output tree for this run's artefacts.
+    parent : QObject or None, default None
+        Qt parent, forwarded to :class:`QThread`.
+    parent_checkpoint_path : pathlib.Path or None, default None
+        Parent run's final checkpoint.  When set, :meth:`run`
+        warm-starts from it (Continue Training) instead of running
+        cold; single-seed only.
+
+    Signals
+    -------
+    seed_started : (int, int)
+        ``(1-based index, total)``, emitted before each seed.
+    finished_ok : dict
+        The result contract from :func:`run_single_calibration`.
+    finished_error : str
+        Formatted traceback.
     """
 
     seed_started = pyqtSignal(int, int)     # (1-based index, total)
@@ -451,11 +483,11 @@ class TrainingWorker(QThread):
 
     def __init__(
         self,
-        dataset,
-        training_config,
+        dataset: CalibrationDataset,
+        training_config: TrainingConfig | JCFitConfig,
         output_dir: Path,
-        parent=None,
-        parent_checkpoint_path: "Path | None" = None,
+        parent: QObject | None = None,
+        parent_checkpoint_path: Path | None = None,
     ) -> None:
         super().__init__(parent)
         self.dataset = dataset
@@ -475,6 +507,16 @@ class TrainingWorker(QThread):
         self.active_csv_path: Path | None = None
 
     def run(self) -> None:
+        """Dispatch the calibration by config type, emitting result or traceback.
+
+        Three branches: a ``JCFitConfig`` short-circuits to the torch-free
+        SimplifiedFit path, a set ``parent_checkpoint_path`` warm-starts from
+        the parent run, and everything else is a fresh single-seed PINN run.
+
+        See Also
+        --------
+        PyQt6.QtCore.QThread.run : Base contract.
+        """
         try:
             # SimplifiedFit (scipy NLLS) is dispatched on the config type —
             # it is CPU / torch-free and has no warm-start path,
