@@ -44,6 +44,7 @@ Related Modules
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -89,6 +90,10 @@ _SOLVER_ERROR = re.compile(r"^\s*\*\*\*\s+Error\s+\d+", re.IGNORECASE)
 _SOLVER_LOGS: tuple[str, ...] = ("messag", "lsrun.out.txt", "d3hsp")
 #: Cap on solver-error lines quoted into the raised message.
 _MAX_REPORTED_ERROR_LINES = 12
+
+#: Whether this platform can pin the solver to a CPU set. The
+#: sched_*affinity pair is Linux-only — absent on Windows and macOS.
+_CAN_PIN_CPUS: bool = hasattr(os, "sched_setaffinity")
 
 
 # ----------------------------------------------------------------------
@@ -476,14 +481,29 @@ def solve_lsdyna(
     exe: str,
     ncpu: int,
     memory_gb: int,
+    cpu_affinity: str | None = None,
 ) -> None:
     """
     Run LS-DYNA on *deck_path* (gated — needs the solver + ansys.dyna.core).
 
-    Thin wrapper over ``ansys.dyna.core.run.run_dyna`` mirroring the
-    reference notebook (``memory_unit=2`` = GB, ``stream=True``). Runs in
-    the deck's directory so solver outputs (``binout`` / ``d3plot``) land
-    beside it.
+    Thin wrapper over ``ansys.dyna.core.run.run_dyna``. Runs in the deck's
+    directory so solver outputs (``binout`` / ``d3plot``) land beside it.
+
+    The configured *exe* is passed through as ``executable``; without it
+    ``run_dyna`` ignores our path entirely and probes for a unified Ansys
+    install, which this workstation does not have (LS-DYNA is a standalone
+    ``/opt/lsdyna`` tree), raising ``ValueError: No Ansys installation
+    found``.
+
+    ``memory_unit`` is ``MemoryUnit.MB`` and *not* ``.GB``, despite the
+    caller's value being named ``memory_gb`` — do not "fix" this. pydyna
+    only appends a suffix (``m`` / ``G``); LS-DYNA reads the number as a
+    count of **words**, not bytes, and the workstation solver is single
+    precision (I4R4), so its word count must fit in a 32-bit int. ``16G``
+    is 1.6e10 words and dies before the input phase with ``*** Error 10904
+    ... Integer in *KEYWORD or command line overflows the machine limits``.
+    ``16m`` is 16 Mwords = 64 MB, which is what the run actually gets. See
+    the ``memory_gb`` note below.
 
     Parameters
     ----------
@@ -494,7 +514,25 @@ def solve_lsdyna(
     ncpu : int, keyword-only
         Processor count passed to the solver.
     memory_gb : int, keyword-only
-        Memory allocation in GB (``memory_unit=2``).
+        Solver memory pool. Named GB for historical reasons but passed as
+        Mwords (see above) — 16 is 64 MB, not 16 GB. LS-DYNA reports the
+        pool it actually needs in ``d3hsp`` when the allocation is short.
+        Measured flat from 6m to 400m on a 58k-element specimen deck, so
+        it is a floor to clear, not a knob to tune.
+    cpu_affinity : str or None, keyword-only
+        ``taskset``-style CPU list (e.g. ``"8-23"``) to confine the solver
+        to, or ``None`` to let the OS place threads. Applied with
+        :func:`os.sched_setaffinity` on the calling thread rather than by
+        wrapping the command, because ``run_dyna`` shells out through
+        ``os.system`` and the child inherits the forking thread's mask.
+        The previous mask is restored afterwards so a GUI worker thread
+        does not leak the pin.
+
+        ``os.sched_setaffinity`` is Linux-only. On Windows and macOS the
+        request is logged and skipped rather than raised: pinning is a
+        throughput optimisation, not a correctness requirement, so a
+        ``paths.json`` shared between a Linux and a Windows workstation
+        must not turn into a failed solve on the latter.
 
     Raises
     ------
@@ -506,16 +544,34 @@ def solve_lsdyna(
         post-processing error on the ``binout`` that was never written.
     """
     from ansys.dyna.core.run import run_dyna
+    from ansys.dyna.core.run.options import MemoryUnit
 
     deck_path = Path(deck_path)
-    run_dyna(
-        str(deck_path),
-        ncpu=ncpu,
-        memory=memory_gb,
-        memory_unit=2,
-        working_directory=str(deck_path.parent),
-        stream=True,
-    )
+    previous_mask: set[int] | None = None
+    if cpu_affinity and not _CAN_PIN_CPUS:
+        logger.warning(
+            "Ignoring sim_cpu_affinity=%s: CPU pinning needs "
+            "os.sched_setaffinity, which this platform does not provide.",
+            cpu_affinity,
+        )
+    elif cpu_affinity:
+        from ....config import parse_cpu_list
+        previous_mask = os.sched_getaffinity(0)
+        os.sched_setaffinity(0, parse_cpu_list(cpu_affinity))
+        logger.info("Pinned LS-DYNA to CPUs %s", cpu_affinity)
+    try:
+        run_dyna(
+            str(deck_path),
+            executable=str(exe),
+            ncpu=ncpu,
+            memory=memory_gb,
+            memory_unit=MemoryUnit.MB,
+            working_directory=str(deck_path.parent),
+            stream=True,
+        )
+    finally:
+        if previous_mask is not None:
+            os.sched_setaffinity(0, previous_mask)
     check_error_termination(deck_path.parent)
 
 
@@ -672,7 +728,10 @@ def run_specimen_simulation(
         import time as _time
         t0 = _time.perf_counter()
         try:
-            solve_lsdyna(deck_path, exe=exe, ncpu=ncpu, memory_gb=memory_gb)
+            solve_lsdyna(
+                deck_path, exe=exe, ncpu=ncpu, memory_gb=memory_gb,
+                cpu_affinity=config.sim_cpu_affinity(),
+            )
             status = "Completed"
         except Exception as exc:
             status = "Failed"
