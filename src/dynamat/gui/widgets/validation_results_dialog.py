@@ -27,10 +27,22 @@ Related Modules
 - :mod:`dynamat.gui.widgets.analysis.shared.input_contract` — wizard-
   era replacement that produces the structurally-equivalent
   :class:`ValidationReport`
+
+Notes
+-----
+The ``⛔`` / ``⚠️`` / ``ℹ️`` / ``✓`` glyphs in the summary line and the
+section headers are severity markers, not decoration, and are kept
+deliberately against the project's no-emoji rule — the same standing
+decision as the readiness column in
+:mod:`~dynamat.gui.widgets.analysis.shpb_sim.fea_batch_runner_widget`.
+Severity is already carried by colour (``_COLOR_VIOLATION`` and
+siblings); the glyph is what survives a greyscale screenshot and what
+makes the collapsed summary line scannable at a glance.
 """
 
+from __future__ import annotations
+
 import logging
-from typing import List
 
 from PyQt6.QtCore import Qt, QSize
 from PyQt6.QtGui import QFont
@@ -218,7 +230,7 @@ class ValidationResultsDialog(QDialog):
     def _add_severity_section(
         self,
         title: str,
-        issues: List[ValidationIssue],
+        issues: list[ValidationIssue],
         color: str,
         icon: str,
     ) -> None:
@@ -392,7 +404,7 @@ class ValidationResultsDialog(QDialog):
     def _format_section(
         lines: list[str],
         title: str,
-        issues: List[ValidationIssue],
+        issues: list[ValidationIssue],
     ) -> None:
         """Append a plain-text severity section to the clipboard buffer."""
         if not issues:
