@@ -1040,7 +1040,7 @@ class EvaluationPage(BaseWizardPage):
                     alpha=0.5, label="P1/P2",
                 )
             except Exception:
-                pass
+                logger.debug("P1/P2 phase marker not drawn", exc_info=True)
         if p3 is not None:
             try:
                 plot.add_reference_line(
@@ -1048,7 +1048,7 @@ class EvaluationPage(BaseWizardPage):
                     alpha=0.5, label="P2/P3",
                 )
             except Exception:
-                pass
+                logger.debug("P2/P3 phase marker not drawn", exc_info=True)
 
     #: Loss-column metadata shared by ``_plot_losses`` single-seed and
     #: ensemble paths — keeps the column / label / color mapping in
@@ -1326,7 +1326,10 @@ class EvaluationPage(BaseWizardPage):
             try:
                 plot.set_yscale("log")
             except Exception:
-                pass
+                logger.debug(
+                    "Loss plot stays linear — backend refused log scale",
+                    exc_info=True,
+                )
         self._add_phase_reference_lines(plot)
         plot.set_xlabel("Epoch")
         plot.set_ylabel("Loss (log scale)")
@@ -1674,7 +1677,7 @@ class EvaluationPage(BaseWizardPage):
                     "h", hi, color="orange", linestyle="--", alpha=0.6,
                 )
             except Exception:
-                pass
+                logger.debug("Sigmoid corridor band not drawn", exc_info=True)
 
         self._add_phase_reference_lines(plot)
         plot.set_xlabel("Epoch")
@@ -1996,7 +1999,10 @@ class EvaluationPage(BaseWizardPage):
             try:
                 self._param_correlation_cbar.remove()
             except Exception:
-                pass
+                logger.debug(
+                    "Stale parameter-correlation colorbar already gone",
+                    exc_info=True,
+                )
             self._param_correlation_cbar = None
 
         unc = self._resolve_uncertainty()

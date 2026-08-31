@@ -299,7 +299,9 @@ class FitAssessmentPage(BaseWizardPage):
                         alpha=0.7, label=ref_label,
                     )
                 except Exception:
-                    pass
+                    logger.debug(
+                        "Reference line %s not drawn", ref_label, exc_info=True,
+                    )
             plot.set_xlabel("Mean |Strain Rate| (/s)")
             plot.set_ylabel(ylabel)
             plot.enable_grid()
@@ -367,7 +369,10 @@ class FitAssessmentPage(BaseWizardPage):
                                 linestyle=":", alpha=0.5,
                             )
                         except Exception:
-                            pass
+                            logger.debug(
+                                "Loading-window edge %.4g not drawn",
+                                float(edge), exc_info=True,
+                            )
 
             plot.set_xlabel("True Strain")
             plot.set_ylabel("Stress (MPa)")

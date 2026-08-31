@@ -580,7 +580,9 @@ class FitSummaryPage(BaseWizardPage):
             try:
                 self._corr_cbar.remove()
             except Exception:
-                pass
+                logger.debug(
+                    "Stale correlation colorbar already gone", exc_info=True,
+                )
             self._corr_cbar = None
 
         ax = plot.get_axes()

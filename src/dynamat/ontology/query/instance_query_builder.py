@@ -434,7 +434,10 @@ class InstanceQueryBuilder:
                 if unit is not None and unit.symbol:
                     return unit.symbol
         except Exception:
-            pass
+            logger.debug(
+                "QUDT symbol lookup failed for %s; falling back to local name",
+                unit_uri, exc_info=True,
+            )
         # NamespaceManager.extract_local_name handles the # / path /
         # bare-form URI shapes consistently.
         try:
