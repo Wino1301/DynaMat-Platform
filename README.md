@@ -32,7 +32,7 @@ Requires Python 3.11+ and a working PyQt6 install (with a system-level Qt 6 if y
 `environment.yml` provisions Python 3.11, the Qt 6 + PyQt6 stack, PyTorch + CUDA 12.1 (Linux/Windows), and the heavy numeric stack in one shot. macOS gets CPU PyTorch automatically.
 
 ```bash
-git clone https://github.com/utep-research/DynaMat-Platform.git
+git clone https://github.com/Wino1301/DynaMat-Platform.git
 cd DynaMat-Platform
 
 conda env create -f environment.yml          # creates `pinn311`
@@ -45,7 +45,7 @@ To refresh an existing env after a pull: `conda env update -f environment.yml --
 ### Option B — pip / venv (lighter, CPU-only PyTorch)
 
 ```bash
-git clone https://github.com/utep-research/DynaMat-Platform.git
+git clone https://github.com/Wino1301/DynaMat-Platform.git
 cd DynaMat-Platform
 
 python -m venv .venv
@@ -153,7 +153,7 @@ Every Python subpackage under `src/dynamat/` carries its own `README.md` written
 
 ## Citation
 
-If you use DynaMat Platform, its ontology, or results produced with it in research, please cite it using the metadata in [`CITATION.cff`](CITATION.cff) (GitHub renders a "Cite this repository" button from it). The `preferred-citation` entry there points at the journal article describing the platform; cite that where a paper is the appropriate reference and the software record where the code is. For questions, contact `research@utep.edu`.
+If you use DynaMat Platform, its ontology, or results produced with it in research, please cite it using the metadata in [`CITATION.cff`](CITATION.cff) (GitHub renders a "Cite this repository" button from it). The `preferred-citation` entry there points at the journal article describing the platform; cite that where a paper is the appropriate reference and the software record where the code is. For questions, contact `ecazares3@miners.utep.edu`.
 
 ## License
 

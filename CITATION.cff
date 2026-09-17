@@ -1,13 +1,44 @@
 cff-version: 1.2.0
-message: "If you use this software, please cite it as below."
+message: >-
+  If you use DynaMat Platform, its ontology, or results produced with it,
+  please cite this software record. A journal article describing the
+  platform is in preparation; a preferred-citation entry pointing at it
+  will be added here once it is published.
 type: software
 title: "DynaMat Platform"
+abstract: >-
+  Ontology-driven desktop platform for dynamic materials testing data.
+  An RDF/OWL ontology is the application schema: PyQt6 forms, validation
+  rules, units and labels are generated from GUI annotations on the
+  ontology rather than hard-coded, and every record is stored as Turtle
+  with QUDT-typed measurements, PROV-O provenance and DQV quality
+  assessments. Analysis modules cover Split Hopkinson Pressure Bar signal
+  processing (pulse detection, alignment, stress-strain reconstruction,
+  trust-card metrics) and constitutive-model calibration (Johnson-Cook and
+  Zerilli-Armstrong via classical least-squares fit or a physics-informed
+  neural network), plus a voxel-based lattice generation pipeline.
 version: 0.1.0
+date-released: "2026-07-17"
 authors:
   - given-names: Erwin
     family-names: Cazares
     affiliation: "University of Texas at El Paso"
-    email: research@utep.edu
-repository-code: "https://github.com/utep-research/DynaMat-Platform"
-license: MIT
-date-released: "2026-07-17"
+    email: ecazares3@miners.utep.edu
+repository-code: "https://github.com/Wino1301/DynaMat-Platform"
+license:
+  - MIT
+  - CC-BY-4.0
+keywords:
+  - dynamic materials testing
+  - split Hopkinson pressure bar
+  - SHPB
+  - ontology
+  - FAIR data
+  - RDF
+  - SHACL
+  - QUDT
+  - physics-informed neural network
+  - Johnson-Cook
+  - Zerilli-Armstrong
+  - constitutive model calibration
+  - lattice structures
