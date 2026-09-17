@@ -1,0 +1,22 @@
+# REUSE (https://reuse.software) machine-readable licensing map.
+#
+# DynaMat Platform is licensed by artefact type:
+#   - software (everything not matched below)      -> MIT
+#   - the ontology: T-Box, SHACL shapes, GUI constraint vocabulary and
+#     predefined individuals under src/dynamat/ontology/**/*.ttl  -> CC-BY-4.0
+#
+# Later tables win for files matched by more than one table, so the
+# catch-all comes first. Licence texts live in LICENSES/.
+version = 1
+
+[[annotations]]
+path = "**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 University of Texas at El Paso"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "src/dynamat/ontology/**/*.ttl"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 University of Texas at El Paso"
+SPDX-License-Identifier = "CC-BY-4.0"

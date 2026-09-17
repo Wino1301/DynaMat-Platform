@@ -153,8 +153,27 @@ Every Python subpackage under `src/dynamat/` carries its own `README.md` written
 
 ## Citation
 
-If you use DynaMat Platform in research, please cite it using the metadata in [`CITATION.cff`](CITATION.cff) (GitHub renders a "Cite this repository" button from it). For questions, contact `research@utep.edu`.
+If you use DynaMat Platform, its ontology, or results produced with it in research, please cite it using the metadata in [`CITATION.cff`](CITATION.cff) (GitHub renders a "Cite this repository" button from it). The `preferred-citation` entry there points at the journal article describing the platform; cite that where a paper is the appropriate reference and the software record where the code is. For questions, contact `research@utep.edu`.
 
 ## License
 
-MIT. See [`LICENSE`](LICENSE).
+DynaMat Platform is licensed by artefact type. The split is machine-readable in [`REUSE.toml`](REUSE.toml) and every file under the ontology tree carries an SPDX header.
+
+| Artefact | Paths | Licence |
+|---|---|---|
+| Software: Python packages, tools, tests, notebooks, docs | everything not listed below | [MIT](LICENSES/MIT.txt) (also at [`LICENSE`](LICENSE)) |
+| Ontology: core T-Box, class properties, SHACL shapes, GUI constraint vocabulary, predefined individuals | `src/dynamat/ontology/**/*.ttl` | [CC BY 4.0](LICENSES/CC-BY-4.0.txt) |
+
+The ontology is CC BY 4.0 because that is the norm for reusable vocabularies (QUDT, DCMI, schema.org) and because it carries an attribution requirement: if you reuse or adapt the schema, credit DynaMat Platform, which the citation above satisfies. The SHACL shapes and GUI constraint vocabulary sit under the same licence as the schema they constrain, by path, rather than being carved out as configuration. The core ontology also states its licence in-graph as a `dc:license` triple on `<https://dynamat.utep.edu/ontology#>`.
+
+## Third-party vocabularies
+
+The ontology references the following external vocabularies by URI. None are redistributed in this repository; the QUDT vocabulary is downloaded from `qudt.org` at first run and cached locally (see the first-run note above).
+
+| Vocabulary | Used for | Licence |
+|---|---|---|
+| [QUDT 2.1](https://qudt.org/) (`qudt:`, `unit:`, `quantitykind:`) | units and quantity kinds on every measurement | CC BY 4.0 |
+| [W3C PROV-O](https://www.w3.org/TR/prov-o/) (`prov:`) | activity / entity / agent provenance | W3C Software and Document Licence |
+| [W3C DQV](https://www.w3.org/TR/vocab-dqv/) (`dqv:`) | quality measurements on tests and calibrations | W3C Software and Document Licence |
+| [DCMI Metadata Terms](https://www.dublincore.org/specifications/dublin-core/dcmi-terms/) (`dc:`) | creator, licence, source annotations | CC BY 4.0 |
+| [W3C SHACL](https://www.w3.org/TR/shacl/), OWL 2, RDFS | validation shapes and the schema language itself | W3C Software and Document Licence |
