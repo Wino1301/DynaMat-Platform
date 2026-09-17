@@ -69,3 +69,14 @@ dynamat = "dynamat.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+# Only the dynamat package tree is distributable. Without this filter
+# setuptools' namespace-package discovery also picks up any sibling
+# directory under src/ (e.g. lab-internal tooling) as a top-level package.
+include = ["dynamat*"]
+
+[tool.setuptools.package-data]
+# The ontology (T-Box, class properties, individuals, SHACL shapes) is
+# read at runtime from inside the package, so every .ttl must ship in
+# the wheel or OntologyManager() has nothing to load. The .qss file is
+# the GUI stylesheet.
+dynamat = ["**/*.ttl", "**/*.qss"]
