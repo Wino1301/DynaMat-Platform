@@ -10,7 +10,9 @@ Validates that:
   every documented attribute.
 - ``ONTOLOGY_DIR`` resolves to the installed-package ontology tree
   (a real directory carrying ``DynaMat_core.ttl``).
-- ``QUDT_CACHE_DIR`` sits under ``ONTOLOGY_DIR / 'qudt' / 'cache'``.
+- ``QUDT_CACHE_DIR`` sits under the platformdirs per-user cache directory,
+  never inside the installed package (site-packages may be read-only and
+  is wiped on upgrade).
 - ``PROJECT_ROOT`` resolves to the repo root (carries ``src/`` +
   ``pyproject.toml``).
 - ``USER_DATA_DIR`` and its four subdirectory paths (specimens,
@@ -45,6 +47,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import platformdirs
 import pytest
 
 from dynamat import config as config_mod
@@ -116,8 +119,12 @@ class TestPathResolution:
         # The core TTL anchors the directory.
         assert (Config.ONTOLOGY_DIR / "core" / "DynaMat_core.ttl").is_file()
 
-    def test_qudt_cache_dir_under_ontology_dir(self):
-        assert Config.QUDT_CACHE_DIR == Config.ONTOLOGY_DIR / "qudt" / "cache"
+    def test_qudt_cache_dir_is_per_user_cache_not_in_package(self):
+        expected = Path(platformdirs.user_cache_dir(
+            appname=Config.APP_NAME, appauthor="", version=Config.VERSION,
+        )) / "qudt"
+        assert Config.QUDT_CACHE_DIR == expected
+        assert Config.ONTOLOGY_DIR not in Config.QUDT_CACHE_DIR.parents
 
     def test_user_data_dir_under_root(self):
         # Contract: USER_DATA_DIR is USER_DATA_ROOT/data UNLESS a

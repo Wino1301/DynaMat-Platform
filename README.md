@@ -61,7 +61,7 @@ For CUDA-enabled PyTorch under venv: `pip install torch --index-url https://down
 
 ### First-run note
 
-The first ontology load will populate the QUDT unit cache (~10 MB) under the platform-appropriate per-user data directory; subsequent loads are instant.
+The first ontology load downloads the QUDT 2.1 unit vocabulary from `https://qudt.org` (~10 MB) and caches it under the platform-appropriate per-user cache directory (`dynamat --info` prints the path); subsequent loads are instant and offline. `tools/rebuild_qudt_cache.py` refreshes or clears it.
 
 ### Verify
 

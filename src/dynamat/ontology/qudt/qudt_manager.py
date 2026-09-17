@@ -4,8 +4,9 @@ Load, cache, and query the QUDT units vocabulary.
 Role
 ----
 Reads the QUDT 2.1 online vocabulary, extracts the units relevant to
-materials testing, and persists the result as a JSON cache under
-``~/.dynamat/qudt_cache/`` for fast subsequent loads.  Owns the two
+materials testing, and persists the result as a JSON cache under the
+per-user cache directory (``Config.QUDT_CACHE_DIR``) for fast subsequent
+loads.  Owns the two
 URI-keyed indexes (``units_by_uri``, ``units_by_quantity_kind``) that
 every higher-level converter and widget queries.  Supplements the
 online vocabulary with a small manual list (``SUPPLEMENTAL_UNITS``) for
@@ -148,7 +149,8 @@ class QUDTManager:
     ----------
     cache_dir : Path, optional
         Directory for cache files.  Defaults to
-        :data:`Config.QUDT_CACHE_DIR` (``~/.dynamat/qudt_cache``).
+        :data:`Config.QUDT_CACHE_DIR` (the platformdirs per-user cache
+        directory).
 
     Attributes
     ----------

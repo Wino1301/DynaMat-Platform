@@ -6,7 +6,7 @@ QUDT vocabulary loader, cache, and three-layer unit-conversion stack.
 
 Ontology-driven unit handling for the whole platform.  Sits below every widget, calculator, and writer that needs to turn a user-entered value into SI or a stored value into a display unit.  Two responsibilities:
 
-1. **Vocabulary** — `QUDTManager` downloads the QUDT 2.1 online unit vocabulary, filters it to the ~30 engineering quantity kinds relevant to materials testing, persists the result as a JSON cache under `~/.dynamat/qudt_cache/`, and exposes two URI-keyed indexes (`units_by_uri`, `units_by_quantity_kind`).  Supplements the online vocabulary with a small manual list for quantity kinds that have no entries in QUDT online (e.g. `qkdv:StrainRate`, `qkdv:VolumeRatio`).
+1. **Vocabulary** — `QUDTManager` downloads the QUDT 2.1 online unit vocabulary, filters it to the ~30 engineering quantity kinds relevant to materials testing, persists the result as a JSON cache under the per-user cache directory (`Config.QUDT_CACHE_DIR`, resolved via `platformdirs.user_cache_dir`), and exposes two URI-keyed indexes (`units_by_uri`, `units_by_quantity_kind`).  Supplements the online vocabulary with a small manual list for quantity kinds that have no entries in QUDT online (e.g. `qkdv:StrainRate`, `qkdv:VolumeRatio`).
 2. **Conversion** — three progressively higher-level layers on top of the manager:
    - **Layer 1 `QUDTConverter`** — scalar and numpy-array conversion, SI auto-resolution, ratio-scale conversion-factor helper.
    - **Layer 2 `PropertyUnitResolver`** — reads `dyn:hasUnit` / `qudt:hasQuantityKind` from the RDF graph for a property URI and runs Layer-1 conversions against those defaults.  URI resolution goes through `NamespaceManager` for consistency with the rest of the platform.
@@ -107,7 +107,7 @@ QVHelper(conv).qv_to_si(qv)  # 0.0065
 - **`PropertyUnitResolver` constructs a local `NamespaceManager` when one is not injected**, so all 7 existing callers keep working unchanged.  Inject your own when you already have one to avoid duplicate prefix-registration work.
 - **`QVHelper` only requires `value` and `unit` keys** on the dict; extra keys (`unit_symbol`, `quantity_kind`, `pattern`, `uncertainty`) are ignored.  `QuantityValueDict` marks them all `NotRequired`.
 - **Units indexed under multiple quantity kinds.** Pa is both `qkdv:Pressure` and `qkdv:Stress`, so it appears in both lists.  Dedup is enforced during index build.
-- **Cache files** live at `~/.dynamat/qudt_cache/qudt_units_cache.json` plus `cache_metadata.json`.  Safe to delete for a fresh download.
+- **Cache files** live at `Config.QUDT_CACHE_DIR / "qudt_units_cache.json"` plus `cache_metadata.json`, under the platformdirs per-user cache directory (`dynamat --info` prints it).  Safe to delete for a fresh download.
 
 ## See Also
 

@@ -218,7 +218,8 @@ class Config:
         Installed-package ontology TTL tree at ``src/dynamat/ontology/``.
     QUDT_CACHE_DIR : Path
         On-disk cache for QUDT unit lookups, used by
-        :class:`QUDTManager`.
+        :class:`QUDTManager`. Resolved via :func:`platformdirs.user_cache_dir`
+        so it is writable for an installed wheel and disposable.
     USER_DATA_ROOT, USER_DATA_DIR : Path
         Per-user OS-appropriate data location resolved via
         :mod:`platformdirs`. Contents survive across upgrades.
@@ -270,9 +271,18 @@ class Config:
     # Project root: assumes this file lives at src/dynamat/config.py
     PROJECT_ROOT: Path = Path(__file__).parent.parent.parent
 
-    # Installed-package ontology + cache
+    # Installed-package ontology
     ONTOLOGY_DIR: Path = Path(__file__).parent / "ontology"
-    QUDT_CACHE_DIR: Path = ONTOLOGY_DIR / "qudt" / "cache"
+
+    # QUDT vocabulary cache: per-user OS cache location, never inside the
+    # package. site-packages may be read-only for an installed wheel and
+    # is wiped on upgrade; a cache is disposable, so it belongs in the
+    # user's cache dir rather than next to USER_DATA_ROOT.
+    QUDT_CACHE_DIR: Path = Path(platformdirs.user_cache_dir(
+        appname=APP_NAME,
+        appauthor="",
+        version=VERSION,
+    )) / "qudt"
 
     # Per-user data (platformdirs resolves the OS-appropriate location)
     USER_DATA_ROOT: Path = Path(platformdirs.user_data_dir(

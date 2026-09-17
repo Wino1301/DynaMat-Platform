@@ -334,7 +334,7 @@ Four cache layers.  The first three are invalidated by `manager.reload_ontology(
 
 - **Metadata cache** (in-memory) — `ClassMetadata` payloads keyed by class URI (see `cache/README.md`)
 - **Query cache** (in-memory) — SPARQL query *results* keyed by query text + `initNs`; opt-in per call via `use_cache=True`
-- **QUDT cache** (disk, 7-day TTL) — units ontology at `~/.dynamat/qudt_cache/`
+- **QUDT cache** (disk, 7-day TTL) — units ontology at `Config.QUDT_CACHE_DIR` (platformdirs per-user cache directory)
 - **Compiled-query cache** (in-memory, always on) — the `prepareQuery` text→algebra translation, keyed on the prefixed query text.  Holds no results and is graph-independent, so it cannot go stale; `clear_caches()` deliberately leaves it intact.  This is the single largest startup win in the layer: compiling a short query costs ~20-50 ms against ~single-digit ms to evaluate it, so building the specimen form went from 124 compiles to 6 (~2.5 s saved).  See `query/README.md` for the thread-safety contract.
 
 Inspect via `manager.get_statistics()` — `execution.cache_operations` carries hit ratios and per-cache sizes.
