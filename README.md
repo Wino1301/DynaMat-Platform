@@ -32,7 +32,7 @@ Requires Python 3.11+ and a working PyQt6 install (with a system-level Qt 6 if y
 `environment.yml` provisions Python 3.11, the Qt 6 + PyQt6 stack, PyTorch + CUDA 12.1 (Linux/Windows), and the heavy numeric stack in one shot. macOS gets CPU PyTorch automatically.
 
 ```bash
-git clone https://github.com/Wino1301/DynaMat-Platform.git
+git clone --depth 1 https://github.com/Wino1301/DynaMat-Platform.git   # drop --depth 1 if you want full history
 cd DynaMat-Platform
 
 conda env create -f environment.yml          # creates `pinn311`
@@ -45,7 +45,7 @@ To refresh an existing env after a pull: `conda env update -f environment.yml --
 ### Option B — pip / venv (lighter, CPU-only PyTorch)
 
 ```bash
-git clone https://github.com/Wino1301/DynaMat-Platform.git
+git clone --depth 1 https://github.com/Wino1301/DynaMat-Platform.git   # drop --depth 1 if you want full history
 cd DynaMat-Platform
 
 python -m venv .venv
@@ -126,7 +126,7 @@ DynaMat-Platform/
 ├── user_data/                    # Generated lab data (specimens, individuals)
 ├── docs/                         # Standards + reference notes
 ├── guides/                       # Tutorial notebooks
-├── notebooks/                    # Analysis notebooks (lattice, SHPB)
+├── notebooks/                    # Analysis + figure notebooks (JC-PINN, lattice, SHPB); rendered figures are not tracked, run the notebook
 ├── tools/                        # Validation scripts + knowledge-graph build
 └── CLAUDE.md                     # Internal-developer guide
 ```
