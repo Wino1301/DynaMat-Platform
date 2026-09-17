@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 University of Texas at El Paso
+# SPDX-License-Identifier: CC-BY-4.0
 @prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
