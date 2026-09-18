@@ -922,10 +922,18 @@ class TestExtractReferenceStrainRate:
     SS316's card was re-authored 2026-06-09 and A356's 2026-06-11, both in
     the dynamic convention (2000 /s and 3000 /s respectively); Al6061-T6's
     card carries no annotation and must return ``None`` so the loader keeps
-    its 1.0 /s fallback (back-compat for quasi-static-convention cards)."""
+    its 1.0 /s fallback (back-compat for quasi-static-convention cards).
+
+    The bounds cards are user-contributed individuals in the user-data tree,
+    not shipped ontology, so the class skips through
+    ``require_user_materials`` where that tree is absent (CI, a fresh
+    clone). Without the guard the first two tests fail there and the third
+    passes vacuously, because an absent card also yields ``None``."""
 
     @pytest.fixture
-    def real_loader(self, ontology_manager) -> CalibrationExperimentLoader:
+    def real_loader(
+        self, ontology_manager, require_user_materials,
+    ) -> CalibrationExperimentLoader:
         return CalibrationExperimentLoader(ontology_manager)
 
     def test_ss316_card_declares_2000(self, real_loader):

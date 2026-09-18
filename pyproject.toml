@@ -45,6 +45,14 @@ test = [
     "pytest-xdist>=3.0.0",
     # Required, not optional: pytest.ini defaults to `--timeout=120`.
     "pytest-timeout>=2.3.0",
+    # tests/test_fixtures_smoke.py reads the golden parquet fixture.
+    "pyarrow>=14.0.0",
+]
+# Parquet twins of the processed SHPB CSVs. Soft dependency: every writer
+# falls back to CSV-only with a logged warning when pyarrow is absent, and
+# readers only open a .parquet that a pyarrow-equipped run produced.
+parquet = [
+    "pyarrow>=14.0.0",
 ]
 # LS-DYNA simulation: deck assembly (ansys.dyna.core) + binout
 # post-processing. Workstation-only — required to build and run SHPB

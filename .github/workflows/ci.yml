@@ -6,15 +6,30 @@ on:
   pull_request:
     branches: [ "main", "develop" ]
 
+# A newer push to the same ref supersedes the run in flight.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    # Hard ceiling so a wedged worker cannot hold a runner for the 6 h default.
+    timeout-minutes: 45
     strategy:
       matrix:
         python-version: ["3.11"]
 
+    env:
+      PYTHONUTF8: "1"
+      # tests/conftest.py already selects Qt's offscreen platform plugin, so
+      # no X server (xvfb) is needed. QtWebEngine's Chromium sandbox does not
+      # start inside the runner container; the tests never load remote
+      # content, so it is disabled rather than worked around.
+      QTWEBENGINE_DISABLE_SANDBOX: "1"
+
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
       with:
         # Pull LFS-tracked binary fixtures under tests/fixtures/ (golden
         # parquet + CSV). Without lfs:true the runner only sees pointer
@@ -23,7 +38,7 @@ jobs:
         lfs: true
 
     - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v6
       with:
         python-version: ${{ matrix.python-version }}
         cache: 'pip'
@@ -31,31 +46,38 @@ jobs:
     - name: Install system dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xinput0 libxcb-xfixes0 libxcb-shape0 xvfb
+        # Qt xcb/EGL runtime, plus the libraries QtWebEngine (Chromium)
+        # links against when PyQt6-WebEngine is imported by the plot widgets.
+        sudo apt-get install -y \
+          libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
+          libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 \
+          libxcb-xinput0 libxcb-xfixes0 libxcb-shape0 \
+          libnss3 libxcomposite1 libxdamage1 libxrandr2 libxtst6 libasound2t64
 
     - name: Install Dependencies
       run: |
         python -m pip install --upgrade pip
-        # Install in editable mode with test dependencies
+        # CPU-only PyTorch first. A plain `pip install torch` on Linux pulls
+        # the CUDA build: ~2.5 GB of wheels the runner cannot use, several
+        # minutes of install, and a real disk-space risk.
+        pip install torch --index-url https://download.pytorch.org/whl/cpu
+        # Editable install with the test extra (pytest plugins + pyarrow).
         pip install -e .[test]
-        # Ensure pyshacl + pyarrow (parquet reader) are installed; pyarrow
-        # is required by tests/test_fixtures_smoke.py::TestFixtureFiles
-        # for the golden parquet read.
-        pip install pyshacl pyarrow
-        
+
     - name: SPARQL binding hardening lint
       # Walks every f-string SPARQL query under src/dynamat and fails
       # the build when an interpolation is not bound via
       # dynamat.ontology.query.binding_helpers (or otherwise classified
       # SAFE).  See tools/kg/extractors/sparql_binding.py for the
-      # classification rules and memory/project_sparql_fstring_hardening
-      # for the migration history.
+      # classification rules.
       run: |
-        PYTHONUTF8=1 python tools/kg/extractors/sparql_binding.py
+        python tools/kg/extractors/sparql_binding.py
 
     - name: Run Tests
+      # pytest.ini is tuned for a 32-core workstation (`-n 12`,
+      # `--timeout=120`). The runner has 2-4 cores, where 12 workers each
+      # importing torch + PyQt6 thrash memory and a 54 s test can cross
+      # 120 s under contention. The flags below override addopts for CI
+      # only (last occurrence wins); pytest.ini stays workstation-tuned.
       run: |
-        # Run ontology tests specifically, then all tests
-        # Use xvfb-run for Qt-related tests with auto-servernum for reliability
-        xvfb-run --auto-servernum pytest tests/ontology/ -v
-        xvfb-run --auto-servernum pytest tests/ -v
+        pytest tests/ -n auto --timeout=300
