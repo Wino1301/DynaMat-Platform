@@ -121,7 +121,11 @@ class TestReferenceStrainRateIsNotDefaulted:
         import dynamat.ontology.query.calibration_browse_queries as M
         monkeypatch.setattr(M, "CalibrationBrowseQueries", _Q)
 
-    def test_rate_from_summary_reaches_the_spec(self, monkeypatch, ontology_manager):
+    def test_rate_from_summary_reaches_the_spec(
+        self, monkeypatch, ontology_manager, require_user_materials,
+    ):
+        # The run is patched in, but the spec still needs dyn:SS316's density
+        # and modulus from the user-data material individual.
         self._patch(monkeypatch, self._run(1700.0))
         spec = R.resolve_material_card_spec(ontology_manager, "dyn:SS316")
         assert spec is not None

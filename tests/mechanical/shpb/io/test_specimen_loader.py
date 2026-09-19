@@ -260,10 +260,11 @@ class TestGetSpecimenData:
         assert 'Cylindrical' in data['material']['hasShape']
 
     def test_material_follow_up_carries_name(
-        self, loader_with_specimen, specimen_uri
+        self, loader_with_specimen, specimen_uri, require_user_materials,
     ):
         data = loader_with_specimen.get_specimen_data(specimen_uri)
-        # materialName is populated by the follow-up SPARQL
+        # materialName is populated by the follow-up SPARQL, which joins on
+        # the dyn:SS316 material individual from the user-data tree.
         assert 'materialName' in data['material']
 
     def test_dimensions_are_numeric(self, loader_with_specimen, specimen_uri):

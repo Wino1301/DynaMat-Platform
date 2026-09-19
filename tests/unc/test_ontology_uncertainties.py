@@ -10,6 +10,12 @@ Validates that:
 import pytest
 from rdflib import Namespace
 
+# Every assertion here reads lab individuals (materials, bars, strain
+# gauges) from the user-data tree, which is a separate repository and is
+# absent on CI and on a fresh clone.  Skip the module there instead of
+# failing; it runs wherever the data tree is present.
+pytestmark = pytest.mark.usefixtures("require_user_materials")
+
 QUDT = Namespace("http://qudt.org/schema/qudt/")
 DYN = Namespace("https://dynamat.utep.edu/ontology#")
 

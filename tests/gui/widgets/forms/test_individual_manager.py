@@ -571,6 +571,10 @@ class TestUriStrategyJCBounds:
 # _conflicting_bounds_card — one Level-2 bounds set per material
 # ============================================================================
 
+# The A356 / SS316 bounds cards are user-contributed individuals: without
+# the user-data tree the "blocks" tests fail and the "allowed" tests pass
+# for the wrong reason (nothing exists to conflict with).
+@pytest.mark.usefixtures("require_user_materials")
 class TestDuplicateBoundsGuard:
     """Block a second JCParameterBounds card for an already-targeted material.
 

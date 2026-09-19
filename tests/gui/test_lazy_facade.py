@@ -92,13 +92,19 @@ _PROBE_TIMEOUT_S = 300
 def _run(code: str) -> subprocess.CompletedProcess:
     """Execute *code* in a fresh interpreter with a non-Qt backend.
 
-    ``MPLBACKEND`` is set to the inline backend so that a QtAgg reading
-    can only come from application code calling ``matplotlib.use``,
-    never from matplotlib's own environment-based default.
+    ``MPLBACKEND`` is pinned to ``agg`` so that a QtAgg reading can only
+    come from application code calling ``matplotlib.use``, never from
+    matplotlib's own environment-based default.  ``agg`` rather than the
+    Jupyter inline backend this used until 2026-09-19: inline lives in
+    ``matplotlib_inline``, which arrives with ipykernel in a notebook
+    environment but is no dependency of this package, so on a plain
+    ``pip install -e .[test]`` (CI) matplotlib rejected the value at import
+    and every probe died before observing anything.  ``agg`` ships inside
+    matplotlib and the assertions only need "not Qt".
     """
     env = dict(
         os.environ,
-        MPLBACKEND="module://matplotlib_inline.backend_inline",
+        MPLBACKEND="agg",
         PYTHONIOENCODING="utf-8",
     )
     return subprocess.run(
