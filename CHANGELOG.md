@@ -15,6 +15,7 @@ Preparation of the first public release.
 - Continuous integration: the full test suite and a wheel install smoke test run on every push and pull request.
 - `dynamat --set-sync on|off|default` and `dynamat --sync` to opt in to multi-machine data sync.
 - `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, issue and pull request templates.
+- A documentation import lint (`tools/check_readme_imports.py`) in CI, and a `tools/README.md` index.
 
 ### Changed
 
@@ -31,4 +32,5 @@ Preparation of the first public release.
 
 ### Removed
 
+- Ad-hoc test scripts under `tools/` that duplicated the pytest suite; one-shot data migrations moved to `tools/migrations/`.
 - The Autodyn post-processing scripts under `src/postprocessing/`, which were unrelated to the platform and now live in their own repository.

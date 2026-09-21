@@ -73,6 +73,13 @@ jobs:
       run: |
         python tools/kg/extractors/sparql_binding.py
 
+    - name: Documentation import lint
+      # Imports every `from dynamat... import ...` line found in tracked
+      # Markdown and fails when a documented name no longer exists, so a
+      # rename cannot leave a copy-paste ImportError in a README.
+      run: |
+        python tools/check_readme_imports.py
+
     - name: Run Tests
       # pytest.ini is tuned for a 32-core workstation (`-n 12`,
       # `--timeout=120`). The runner has 2-4 cores, where 12 workers each

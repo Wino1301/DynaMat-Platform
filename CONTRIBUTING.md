@@ -45,13 +45,16 @@ Notes:
 - Binary fixtures under `tests/fixtures/` are stored with Git LFS. Run `git lfs pull` if a fixture test reports a pointer file.
 - CI runs the full suite plus a wheel install smoke test on every push and pull request. Both must be green before merge.
 
-One extra gate runs in CI and is worth running locally if you touched a SPARQL query:
+Two lints also run in CI and are worth running locally:
 
 ```bash
-python tools/kg/extractors/sparql_binding.py
+python tools/kg/extractors/sparql_binding.py   # if you touched a SPARQL query
+python tools/check_readme_imports.py           # if you renamed or moved a public name
 ```
 
-It fails when an f-string SPARQL query interpolates a value that is not bound through `dynamat.ontology.query.binding_helpers`.
+The first fails when an f-string SPARQL query interpolates a value that is not bound through `dynamat.ontology.query.binding_helpers`. The second imports every `from dynamat... import ...` line found in the Markdown docs and fails when a documented name no longer exists.
+
+The other scripts under `tools/` are indexed in [`tools/README.md`](tools/README.md).
 
 ## Code conventions
 

@@ -1,0 +1,54 @@
+# tools
+
+Development and maintenance scripts. None of this is part of the installed `dynamat` package; run everything from the repository root with the package installed (`pip install -e .`).
+
+## CI lints
+
+Both run on every push and pull request, and are worth running locally before you open one.
+
+| Script | What it checks |
+|---|---|
+| `kg/extractors/sparql_binding.py` | Every f-string SPARQL query under `src/dynamat/` binds its interpolated values through `dynamat.ontology.query.binding_helpers`. |
+| `check_readme_imports.py` | Every `from dynamat... import ...` line in tracked Markdown still resolves, so a rename cannot leave a broken copy-paste example in a README. |
+
+## Validators
+
+Read-only checks over ontology or data files. Safe to run against any tree.
+
+| Script | What it does |
+|---|---|
+| `validate_ttl.py` | SHACL-validates a TTL file or folder against the platform shapes, with a readable violation report. |
+| `validate_constraints.py` | Loads the GUI constraint definitions for a class and reports what the dependency engine will do with them. |
+| `validate_statistics.py` | Checks that a manager's `get_statistics()` payload follows `STATISTICS_SPEC.md`. |
+| `validate_widget.py` | For one property of a class, shows which widget the factory creates and checks its configuration and constraints against the ontology definition. |
+| `validate_export_boundary.py` | Confirms no export-controlled material data sits inside the syncable data tree. |
+| `audit_property_domains.py` | Verifies every `dyn:` property in a set of TTL files sits on a node of the correct domain class. |
+| `validators/` | The reusable functions behind the scripts above (`statistics_validator`, `unit_value_widget_validator`, `convert_units`). `tests/integration/test_statistics_spec_conformance.py` runs the statistics validator across the managers. |
+| `STATISTICS_SPEC.md` | The unified statistics structure the managers report. |
+
+## Inspection and utilities
+
+| Script | What it does |
+|---|---|
+| `inspect_instance_index.py` | Points `InstanceQueryBuilder` at a folder of TTL files and prints the resulting index (text or `--json`). Useful when an entity does not appear in a selector. |
+| `lookup_qudt_unit.py` | Looks up a QUDT unit by name, symbol or quantity kind. |
+| `rebuild_qudt_cache.py` | Refreshes or clears the per-user QUDT vocabulary cache. |
+| `bench_mesh_decimation.py` | Benchmarks the lattice STL decimation modes across a standard structure set. |
+| `visualize_jc_pinn_architecture.py` | Renders a wireframe figure of the PINN architecture with a Johnson-Cook head. |
+
+## Data-tree maintenance
+
+These write to a user data tree. Both are dry-run by default; read `--help` first.
+
+| Script | What it does |
+|---|---|
+| `rename_specimen.py` | Renumbers a specimen within one data tree and rewrites every cross-bundle reference to it. |
+| `reconcile_user_data.py` | Merges one specimen tree into another, reconciling IDs the two share. |
+
+## Subfolders
+
+| Folder | Contents |
+|---|---|
+| `kg/` | The federated knowledge graph over code, ontology and docs: build, query and the extractors. See `kg/README.md`. |
+| `gitea/` | Setup guide and data-repository templates for the optional multi-machine data sync. See `gitea/README.md`. |
+| `migrations/` | Historical one-shot data migrations, kept for provenance. Not needed for a new installation. See `migrations/README.md`. |

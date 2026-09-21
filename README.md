@@ -132,7 +132,7 @@ DynaMat-Platform/
 ├── docs/                         # Standards + reference notes
 ├── guides/                       # Tutorial notebooks
 ├── notebooks/                    # Analysis + figure notebooks (JC-PINN, lattice, SHPB); rendered figures are not tracked, run the notebook
-└── tools/                        # Validation scripts + knowledge-graph build
+└── tools/                        # Validators, CI lints, knowledge-graph build (indexed in tools/README.md)
 ```
 
 Every Python subpackage under `src/dynamat/` carries its own `README.md` written to the `docs/DOCUMENTATION_STANDARDS.md` schema. Start there for module-level API references — for example:
@@ -155,6 +155,7 @@ Every Python subpackage under `src/dynamat/` carries its own `README.md` written
 | PINN calibration concepts (architecture, losses, curriculum) | `docs/JC_PINN_WORKFLOW.md` |
 | Ontology authoring steps | `src/dynamat/ontology/README.md` ("Adding New Properties") |
 | Tutorial notebooks | `guides/` |
+| Development tools index | `tools/README.md` |
 | Knowledge-graph build | `tools/kg/README.md` |
 
 ## Citation
