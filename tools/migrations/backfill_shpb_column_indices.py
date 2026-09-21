@@ -26,8 +26,8 @@ The tool is idempotent: a re-run after the writer fix produces zero changes.
 
 Usage
 -----
-    python tools/backfill_shpb_column_indices.py --materials SS316 A356 AL6061T6
-    python tools/backfill_shpb_column_indices.py --dry-run
+    python tools/migrations/backfill_shpb_column_indices.py --materials SS316 A356 AL6061T6
+    python tools/migrations/backfill_shpb_column_indices.py --dry-run
 
 Exits non-zero only on hard I/O / parse errors; per-specimen issues
 (missing CSV, missing ColumnName triple) are logged and skipped.

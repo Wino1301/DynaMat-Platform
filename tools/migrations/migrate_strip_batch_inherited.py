@@ -32,10 +32,10 @@ For every ``*_specimen.ttl`` under ``config.SPECIMENS_DIR``:
 
 Usage
 -----
-    python tools/migrate_strip_batch_inherited.py                  # dry-run
-    python tools/migrate_strip_batch_inherited.py --apply          # write in place
-    python tools/migrate_strip_batch_inherited.py --apply --backup # write + .bak
-    python tools/migrate_strip_batch_inherited.py --dir <path>     # custom dir
+    python tools/migrations/migrate_strip_batch_inherited.py                  # dry-run
+    python tools/migrations/migrate_strip_batch_inherited.py --apply          # write in place
+    python tools/migrations/migrate_strip_batch_inherited.py --apply --backup # write + .bak
+    python tools/migrations/migrate_strip_batch_inherited.py --dir <path>     # custom dir
 
 Idempotent: a second run finds nothing to strip.
 """
@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any
 
 # Make `dynamat` importable when run as a script.
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))

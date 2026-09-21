@@ -77,10 +77,10 @@ Usage
 -----
 Dry run by default::
 
-    python tools/backfill_cluster_robust_se.py
-    python tools/backfill_cluster_robust_se.py --materials SS316
-    python tools/backfill_cluster_robust_se.py --runs JCPINN_SS316_001
-    python tools/backfill_cluster_robust_se.py --apply
+    python tools/migrations/backfill_cluster_robust_se.py
+    python tools/migrations/backfill_cluster_robust_se.py --materials SS316
+    python tools/migrations/backfill_cluster_robust_se.py --runs JCPINN_SS316_001
+    python tools/migrations/backfill_cluster_robust_se.py --apply
 
 Needs an environment where PyQt6 imports (the run-folder loader lives under
 ``gui/``); on this project that is the ``pinn311`` conda env.

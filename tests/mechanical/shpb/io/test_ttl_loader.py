@@ -225,7 +225,7 @@ class TestRetiredTukeyVocabulary:
 
     The taper was written to ``state.tapered_pulses``, which nothing
     read, so no analysis output depended on it.  The fixture was
-    migrated by ``tools/migrate_drop_tukey.py``; this pins that the
+    migrated by ``tools/migrations/migrate_drop_tukey.py``; this pins that the
     loader neither looks for the predicate nor leaks it into another
     form-data dict if an un-migrated file still carries it.
     """

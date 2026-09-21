@@ -63,9 +63,9 @@ Usage
 Dry run by default, matching ``--reprocess`` / ``--regenerate`` rather than the
 older ``tools/backfill_*`` scripts, which apply unless told not to::
 
-    python tools/backfill_sampling_interval.py                    # dry run
-    python tools/backfill_sampling_interval.py --materials SS316 A356
-    python tools/backfill_sampling_interval.py --apply            # write
+    python tools/migrations/backfill_sampling_interval.py                    # dry run
+    python tools/migrations/backfill_sampling_interval.py --materials SS316 A356
+    python tools/migrations/backfill_sampling_interval.py --apply            # write
 
 Exits non-zero only on hard I/O / parse errors; per-specimen issues (missing
 raw CSV, no sampling-interval triple) are logged and skipped.

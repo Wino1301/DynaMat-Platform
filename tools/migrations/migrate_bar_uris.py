@@ -32,16 +32,16 @@ Usage
 -----
 
     # default: dry-run, scans Config.USER_DATA_DIR
-    python tools/migrate_bar_uris.py
+    python tools/migrations/migrate_bar_uris.py
 
     # write the changes
-    python tools/migrate_bar_uris.py --apply
+    python tools/migrations/migrate_bar_uris.py --apply
 
     # write + leave .bak alongside each modified TTL
-    python tools/migrate_bar_uris.py --apply --backup
+    python tools/migrations/migrate_bar_uris.py --apply --backup
 
     # custom scan root
-    python tools/migrate_bar_uris.py --dir /path/to/user_data
+    python tools/migrations/migrate_bar_uris.py --dir /path/to/user_data
 
 Idempotent: a second run finds nothing to substitute and exits clean.
 """
@@ -56,7 +56,7 @@ from collections import Counter
 from pathlib import Path
 
 # Make ``dynamat`` importable when run as a script.
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))

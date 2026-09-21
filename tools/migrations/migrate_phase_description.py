@@ -34,9 +34,9 @@ additional changes (the old patterns are gone after the first pass).
 
 Usage
 -----
-    python tools/migrate_phase_description.py                    # dry-run
-    python tools/migrate_phase_description.py --apply             # write in place
-    python tools/migrate_phase_description.py --apply --backup    # write + .bak
+    python tools/migrations/migrate_phase_description.py                    # dry-run
+    python tools/migrations/migrate_phase_description.py --apply             # write in place
+    python tools/migrations/migrate_phase_description.py --apply --backup    # write + .bak
 
 By default the migration walks ``config.USER_DATA_DIR`` recursively.
 Pass ``--dir <path>`` to scope the run to a specific subtree.
@@ -50,7 +50,7 @@ import sys
 from pathlib import Path
 
 # Make `dynamat` importable when run as a script.
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))

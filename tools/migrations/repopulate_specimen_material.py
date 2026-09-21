@@ -25,9 +25,9 @@ Dry-run by default; ``--apply`` writes in place; ``--backup`` writes
 
 Usage
 -----
-    python tools/repopulate_specimen_material.py                  # dry-run
-    python tools/repopulate_specimen_material.py --apply          # write
-    python tools/repopulate_specimen_material.py --apply --backup # + .bak
+    python tools/migrations/repopulate_specimen_material.py                  # dry-run
+    python tools/migrations/repopulate_specimen_material.py --apply          # write
+    python tools/migrations/repopulate_specimen_material.py --apply --backup # + .bak
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))

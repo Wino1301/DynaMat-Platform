@@ -10,7 +10,7 @@ Affected files per specimen:
   - *SHPBTest*.ttl — rename DataSeries URIs, add new series, update hasDataSeries links
 
 Usage:
-    python tools/migrate_bar_displacement_to_particle_velocity.py [--dry-run]
+    python tools/migrations/migrate_bar_displacement_to_particle_velocity.py [--dry-run]
 
 The script reads hasPulseSpeed from each test TTL to get the bar wave speed,
 and computes dt from the time_windowed column in the CSV.
@@ -31,7 +31,7 @@ from rdflib.namespace import RDF, XSD
 
 # Resolve paths
 SCRIPT_DIR = Path(__file__).resolve().parent
-PROJECT_ROOT = SCRIPT_DIR.parent
+PROJECT_ROOT = SCRIPT_DIR.parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from dynamat.config import config

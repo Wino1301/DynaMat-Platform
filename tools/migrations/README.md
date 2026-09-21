@@ -1,0 +1,37 @@
+# tools/migrations
+
+Historical one-shot scripts. Each one rewrote existing user-data TTL files once, to follow a change in the ontology or in how the SHPB pipeline stores a value. They are kept for provenance: the data repository's history refers to the changes they made, and reading the script is the quickest way to see exactly what a given schema change did to the data.
+
+**You do not need any of these for a new installation.** Data written by the current application already has the current shape. They matter only if you hold a data tree that predates the change in question.
+
+## Conventions
+
+- **The write default is not uniform. Check the table before running anything.** Nine scripts are a dry run by default and write only with `--apply`. Four older ones **write by default** and take `--dry-run` to preview instead. Always preview first, and work on a copy or a committed tree.
+- Seven of the `--apply` scripts accept `--backup` (leave a `.bak` beside each rewritten file) and `--dir` (target a tree other than the configured data directory). `migrate_jc_predicates.py` backs up by default and takes `--no-backup`.
+- Each is written to be safe to re-run over already-migrated data, but none has a test that pins that; treat a second run as something to preview too.
+- Run them from the repository root, for example `python tools/migrations/migrate_drop_tukey.py --dir <data tree>`.
+- They are not part of the installed package and are not imported by it. `src/` and `tests/` mention some of them by path in comments, as the pointer to "how old data was brought forward".
+
+## Scripts
+
+Dates are the last change to the script, which is close to when the migration was run.
+
+| Script | Date | Default | What it changed |
+|---|---|---|---|
+| `migrate_bar_displacement_to_particle_velocity.py` | 2026-04-10 | **writes** (`--dry-run` to preview) | Renamed the mislabelled `bar_displacement` series to `particle_velocity` and computed the real bar displacement. |
+| `backfill_rise_time.py` | 2026-04-12 | **writes** (`--dry-run` to preview) | Added `dyn:hasPulseRiseTime` to SHPB test TTLs written before the writer recorded it. |
+| `migrate_phase_description.py` | 2026-05-22 | dry run (`--apply` to write) | Renamed `CompositePhaseDescription` to `PhaseDescription` across user-data TTLs. |
+| `migrate_strip_batch_inherited.py` | 2026-05-24 | dry run (`--apply` to write) | Removed batch-owned predicates from specimen TTLs once specimens inherit them from their batch. |
+| `repopulate_specimen_material.py` | 2026-05-24 | dry run (`--apply` to write) | Follow-up to the previous script: re-attached `dyn:hasMaterial` where the strip went too far. |
+| `migrate_bar_uris.py` | 2026-05-26 | dry run (`--apply` to write) | Rewrote legacy `dyn:{Incident,Striker,Transmission}Bar_C350_*` URIs to the current naming scheme. |
+| `migrate_pulse_shaper_uris.py` | 2026-05-26 | dry run (`--apply` to write) | Rewrote legacy `dyn:PulseShaper_Copper_*` URIs to the current naming scheme. |
+| `migrate_to_quantity_value.py` | 2026-05-28 | dry run (`--apply` to write) | The large one: converted measurement literals to `qudt:QuantityValue` blank nodes, the pattern all measurements use today. |
+| `backfill_shpb_column_indices.py` | 2026-05-28 | **writes** (`--dry-run` to preview) | Set `dyn:hasColumnIndex` on SHPB data series to match the actual CSV column positions. |
+| `migrate_jc_predicates.py` | 2026-06-22 | **writes** (`--dry-run` to preview) | Moved Johnson-Cook calibration cards and bounds to the model-specific subproperties introduced with the constitutive-model registry. |
+| `migrate_drop_tukey.py` | 2026-07-30 | dry run (`--apply` to write) | Stripped the retired Tukey-window vocabulary. The TTL loader still tolerates the old terms and points here. |
+| `backfill_sampling_interval.py` | 2026-08-04 | dry run (`--apply` to write) | Recomputed `dyn:hasSamplingInterval` from each specimen's raw time column. |
+| `backfill_cluster_robust_se.py` | 2026-08-25 | dry run (`--apply` to write) | Recomputed PINN parameter standard errors on the cluster-robust (per-test) basis and recorded `dyn:hasUncertaintySource`. |
+
+## Adding one
+
+A new migration belongs here when a released ontology change makes existing data invalid or ambiguous. Follow the conventions above (dry run by default, idempotent, `--dir`), add a row to the table, and mention the script by path in the loader or writer that tolerates the old shape, so the next reader can find it.

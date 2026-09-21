@@ -40,7 +40,7 @@ Related Modules
 - :mod:`dynamat.mechanical.shpb.io.csv_data_handler` — writes the ``%.6f``
   raw CSV whose quantisation this compensates for
 - :mod:`dynamat.mechanical.shpb.regenerate` — replays the stored interval
-- ``tools/backfill_sampling_interval.py`` — rewrites literals produced by
+- ``tools/migrations/backfill_sampling_interval.py`` — rewrites literals produced by
   the superseded median estimator
 """
 from __future__ import annotations

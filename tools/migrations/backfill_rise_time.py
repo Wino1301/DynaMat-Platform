@@ -18,12 +18,12 @@ QV BNode) is removed first so the script is idempotent.
 
 Usage
 -----
-    python tools/backfill_rise_time.py                 # process both dirs
-    python tools/backfill_rise_time.py --dry-run       # preview only
-    python tools/backfill_rise_time.py --only-missing  # skip files that
+    python tools/migrations/backfill_rise_time.py                 # process both dirs
+    python tools/migrations/backfill_rise_time.py --dry-run       # preview only
+    python tools/migrations/backfill_rise_time.py --only-missing  # skip files that
                                                        # already have QV
-    python tools/backfill_rise_time.py --specimens-only
-    python tools/backfill_rise_time.py --elastic-only
+    python tools/migrations/backfill_rise_time.py --specimens-only
+    python tools/migrations/backfill_rise_time.py --elastic-only
 """
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ import pandas as pd
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from dynamat.config import config  # noqa: E402

@@ -30,10 +30,10 @@ Usage
 -----
 ::
 
-    python tools/migrate_drop_tukey.py                       # dry-run, repo fixtures
-    python tools/migrate_drop_tukey.py --dir D:/dynamat-data/data
-    python tools/migrate_drop_tukey.py --dir <path> --apply
-    python tools/migrate_drop_tukey.py --dir <path> --apply --backup
+    python tools/migrations/migrate_drop_tukey.py                       # dry-run, repo fixtures
+    python tools/migrations/migrate_drop_tukey.py --dir D:/dynamat-data/data
+    python tools/migrations/migrate_drop_tukey.py --dir <path> --apply
+    python tools/migrations/migrate_drop_tukey.py --dir <path> --apply --backup
 
 Dry-run is the default and writes nothing.  ``--dir`` accepts any path
 on disk, so the per-user ``platformdirs`` data location and the separate
@@ -198,7 +198,7 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    root = args.dir or (Path(__file__).resolve().parent.parent / "tests" / "fixtures")
+    root = args.dir or (Path(__file__).resolve().parents[2] / "tests" / "fixtures")
     if not root.exists():
         logger.error(f"No such directory: {root}")
         return 1

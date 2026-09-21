@@ -20,11 +20,11 @@ Migrates old-format specimen and test TTL files to the new format with:
   18. Added qudt:relativeStandardUncertainty on processed series
 
 Usage:
-    python tools/migrate_to_quantity_value.py                      # dry-run
-    python tools/migrate_to_quantity_value.py --apply               # apply in-place
-    python tools/migrate_to_quantity_value.py --apply --backup      # apply + .bak
-    python tools/migrate_to_quantity_value.py --dir user_data/specimens/DYNML-A356-0001
-    python tools/migrate_to_quantity_value.py --specimens-only      # skip test files
+    python tools/migrations/migrate_to_quantity_value.py                      # dry-run
+    python tools/migrations/migrate_to_quantity_value.py --apply               # apply in-place
+    python tools/migrations/migrate_to_quantity_value.py --apply --backup      # apply + .bak
+    python tools/migrations/migrate_to_quantity_value.py --dir user_data/specimens/DYNML-A356-0001
+    python tools/migrations/migrate_to_quantity_value.py --specimens-only      # skip test files
 
 Note: ``--dir`` accepts a path anywhere on disk (e.g. the per-user
 platformdirs ``user_data`` location), not only paths under the repo root.
@@ -1097,7 +1097,7 @@ def main():
 
     # Locate project root
     script_dir = Path(__file__).parent
-    project_root = script_dir.parent
+    project_root = script_dir.parent.parent
     ontology_dir = project_root / "src" / "dynamat" / "ontology"
 
     # Discover measurement properties from ontology

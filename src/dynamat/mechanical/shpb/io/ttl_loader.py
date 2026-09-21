@@ -403,7 +403,7 @@ class TestTTLLoader:
             # (they go into their own form data dicts)
             if pred_str in (
                 f"{DYN_NS}hasTestID",
-                # Retired Tukey vocabulary.  tools/migrate_drop_tukey.py
+                # Retired Tukey vocabulary.  tools/migrations/migrate_drop_tukey.py
                 # strips it, but a TTL authored elsewhere or restored
                 # from a pre-migration copy can still carry it; skipping
                 # keeps the stray triple out of equipment_form_data.

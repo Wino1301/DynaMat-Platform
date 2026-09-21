@@ -18,7 +18,7 @@ at via ``--set-data-dir``); user_data lives outside the code repo.
 
 Usage
 -----
-    python tools/migrate_jc_predicates.py <data_dir> [--dry-run] [--no-backup]
+    python tools/migrations/migrate_jc_predicates.py <data_dir> [--dry-run] [--no-backup]
 
 ``--dry-run`` reports what would change without writing.  By default each
 modified file is backed up to ``<file>.bak`` before rewriting.

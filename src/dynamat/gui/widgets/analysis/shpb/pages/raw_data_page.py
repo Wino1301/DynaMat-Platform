@@ -627,7 +627,7 @@ class RawDataPage(BaseSHPBPage):
         time-integrated result, and the value this page writes to
         ``dyn:hasSamplingInterval`` is the one the alignment page later
         builds its time axis from.  See that module and
-        ``tools/backfill_sampling_interval.py``.
+        ``tools/migrations/backfill_sampling_interval.py``.
 
         Returns:
             Sampling interval in μs, or None if the time column is missing.
