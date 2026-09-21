@@ -1,0 +1,34 @@
+# Changelog
+
+All notable changes to this project are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0 onward.
+
+Development before the first public release is recorded in the git history rather than here.
+
+## [Unreleased]
+
+Preparation of the first public release.
+
+### Added
+
+- `CITATION.cff` with abstract, keywords and licence metadata; a "Citation" section in the README.
+- REUSE-compliant licensing: `REUSE.toml`, `LICENSES/`, and an SPDX header on every ontology file.
+- Continuous integration: the full test suite and a wheel install smoke test run on every push and pull request.
+- `dynamat --set-sync on|off|default` and `dynamat --sync` to opt in to multi-machine data sync.
+- `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, issue and pull request templates.
+
+### Changed
+
+- Licensing is now split by artefact type: source code under MIT, ontology files under CC BY 4.0.
+- Data sync is opt-in and off by default. A default install never runs git or touches the network beyond the one-time QUDT download, and shows no hub indicator.
+- The QUDT vocabulary cache moved out of the installed package into the per-user cache directory, so it works with a read-only install and survives upgrades.
+- Rendered notebook figures are no longer tracked; run the notebook to regenerate them.
+
+### Fixed
+
+- A non-editable `pip install` shipped no ontology files and a stray top-level package; the wheel now contains every ontology and stylesheet file, and CI checks it against git.
+- The test suite no longer assumes the lab data tree or a notebook environment is present; tests that need lab data skip on a fresh clone.
+- Module READMEs referred to functions that had been renamed (`fit_parameters`, `aggregate_params`, `get_params`, `rebuild_cache`) and to files outside the repository.
+
+### Removed
+
+- The Autodyn post-processing scripts under `src/postprocessing/`, which were unrelated to the platform and now live in their own repository.
