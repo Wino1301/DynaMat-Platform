@@ -10,22 +10,22 @@ This tool tests the InstanceQueryBuilder functionality by:
 
 Usage:
     # Test specimens with default settings
-    python tools/test_instance_index.py specimens/
+    python tools/inspect_instance_index.py specimens/
 
     # Test with custom class URI
-    python tools/test_instance_index.py tests/ --class-uri dyn:MechanicalTest
+    python tools/inspect_instance_index.py tests/ --class-uri dyn:MechanicalTest
 
     # Test with custom file pattern
-    python tools/test_instance_index.py specimens/ --pattern "SPN-*.ttl"
+    python tools/inspect_instance_index.py specimens/ --pattern "SPN-*.ttl"
 
     # Verbose output showing full property details
-    python tools/test_instance_index.py specimens/ --verbose
+    python tools/inspect_instance_index.py specimens/ --verbose
 
     # JSON output for automation
-    python tools/test_instance_index.py specimens/ --json
+    python tools/inspect_instance_index.py specimens/ --json
 
     # Test specific instance by ID
-    python tools/test_instance_index.py specimens/ --test-id "DYNML-A356-00001"
+    python tools/inspect_instance_index.py specimens/ --test-id "DYNML-A356-00001"
 """
 
 import sys
@@ -95,7 +95,7 @@ def extract_display_value(value: Any) -> str:
     return str(value) if value else ""
 
 
-def test_instance_index(
+def inspect_instance_index(
     entity_dir: Path,
     class_uri: str = "https://dynamat.utep.edu/ontology#Specimen",
     file_pattern: str = "*_specimen.ttl",
@@ -332,22 +332,22 @@ def main():
         epilog="""
 Examples:
   # Test specimens with default settings
-  python tools/test_instance_index.py specimens/
+  python tools/inspect_instance_index.py specimens/
 
   # Test with custom class URI
-  python tools/test_instance_index.py tests/ --class-uri dyn:MechanicalTest
+  python tools/inspect_instance_index.py tests/ --class-uri dyn:MechanicalTest
 
   # Test with custom file pattern
-  python tools/test_instance_index.py specimens/ --pattern "*_specimen.ttl"
+  python tools/inspect_instance_index.py specimens/ --pattern "*_specimen.ttl"
 
   # Verbose output showing full property details
-  python tools/test_instance_index.py specimens/ --verbose
+  python tools/inspect_instance_index.py specimens/ --verbose
 
   # JSON output for automation
-  python tools/test_instance_index.py specimens/ --json
+  python tools/inspect_instance_index.py specimens/ --json
 
   # Test specific instance by ID
-  python tools/test_instance_index.py specimens/ --test-id "DYNML-A356-00001"
+  python tools/inspect_instance_index.py specimens/ --test-id "DYNML-A356-00001"
 
 Exit Codes:
   0 - All tests passed
@@ -395,7 +395,7 @@ Exit Codes:
         display_properties = [p.strip() for p in args.display_properties.split(',')]
 
     # Run tests
-    passed = test_instance_index(
+    passed = inspect_instance_index(
         entity_dir=args.entity_dir,
         class_uri=class_uri,
         file_pattern=args.file_pattern,
