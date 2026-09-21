@@ -316,4 +316,3 @@ Both skills follow the standard defined above. They draft; you edit.
 - [PEP 257 — Docstring Conventions](https://peps.python.org/pep-0257/)
 - [PEP 484 — Type Hints](https://peps.python.org/pep-0484/)
 - `tools/kg/README.md` — how the KG consumes these docs
-- `.claude/agents/ontology-semantic-validator.md` — ontology annotation standard

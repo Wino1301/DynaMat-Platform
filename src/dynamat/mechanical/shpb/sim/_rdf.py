@@ -13,7 +13,7 @@ truth: a logging-safe turtle parse and a QuantityValue-BNode numeric read.
 Ontology Terms
 --------------
 - ``qudt:QuantityValue`` — the measurement BNode pattern :func:`qv_numeric`
-  reads; see the project measurement pattern in ``CLAUDE.md``
+  reads; see the measurement pattern in ``src/dynamat/ontology/README.md``
 - ``qudt:numericValue`` — the scalar pulled off that BNode
 
 Note

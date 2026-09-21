@@ -64,7 +64,7 @@ The wizard emits `calibration_completed(Path)` when the user saves and `calibrat
 - `dynamat.ontology.qudt` — supplies `QUDTManager` to other consumers; the training worker no longer needs the converter directly because `dataset.elastic_modulus` is already in MPa as stored in the ontology.
 - `dynamat.ontology.query.calibration_experiment_loader.CalibrationExperimentLoader` — the data loader the data-loader worker wraps.
 - `dynamat.models.calibration.pinn` — lazy facade re-exporting `PINNTrainer`, `ModelAssessor`, `HessianUncertainty`, `SurfaceGenerator`, `EnsembleRunner`, `EnsembleConfig`, `TrainingConfig`.
-- `dynamat.models.calibration.fit.core.fit.JCFitConfig` — config dataclass for the SimplifiedFit branch (worker integration pending).
+- `dynamat.models.calibration.fit.core.fit.JCFitConfig` — config dataclass for the SimplifiedFit branch.
 - `dynamat.models.calibration.io.ttl_writer.CalibrationTTLWriter` / `json_writer.TrainingCardWriter` — invoked by the export helper.
 - `dynamat.gui.widgets.base.base_wizard_page.BaseWizardPage` — page scaffolding (layout helpers, plot factory, status bar, lifecycle template).
 - `dynamat.gui.widgets.builders.customizable_form_builder.CustomizableFormBuilder` — auto-builds the three ontology-driven forms (CalibrationConfig + PINNHyperparameterConfig + SimplifiedFitHyperparameterConfig).
@@ -82,7 +82,7 @@ The wizard emits `calibration_completed(Path)` when the user saves and `calibrat
 - **State typing via TYPE_CHECKING.** `CalibrationState` field types refer to dataclasses from `calibration.pinn` / `calibration.fit` / `calibration.io` via `TYPE_CHECKING` only; the state module stays importable without torch / scipy / rdflib at module-load time.
 - **Cooperative training cancellation.** `TrainingWorker.stop_requested` is a `threading.Event` the page sets when the user clicks Stop Early; both `PINNTrainer` and `EnsembleRunner` poll it between epochs / between seeds (Decision 9 of the PINN doc pass).
 - **No CSS / theming.** Pages use Qt's default styles; visual polish is out of scope for the analysis subtree and lives in the main window's stylesheet if anywhere.
-- **SimplifiedFit GUI worker support is partial.** Page 3's form selector switches to the SimplifiedFit form, and `_build_simplified_fit_config` returns a valid `JCFitConfig`, but `training_worker._run_single` / `_run_ensemble` only wrap `PINNTrainer` / `EnsembleRunner`. Wiring `fit_jc_parameters` through the worker is deferred; the export helper already handles the dispatch when it lands.
+- **SimplifiedFit runs through the same worker.** Page 3's form selector switches to the SimplifiedFit form and `_build_simplified_fit_config` returns a `JCFitConfig`; `TrainingWorker.run()` dispatches on the config type and short-circuits to `_run_simplified_fit` (`fit_parameters` → `compute_uncertainty` → `assess_fit`), returning the same result-dict contract as the PINN paths. See `workers/README.md`.
 
 ## See Also
 

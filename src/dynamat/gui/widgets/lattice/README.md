@@ -95,4 +95,3 @@ model_designer = ModelDesignerWidget(om)  # Batch Mfg + Specimen FEA tabs
 - `src/dynamat/gui/parsers/model_writer.py` — `ManufacturingModelWriter` + `FEAModelWriter`
 - `src/dynamat/gui/widgets/forms/specimen_form.py` — read-only `GeometryModels` display of linked models (authoring lives in the Model Designer)
 - `src/dynamat/lattice_generation/README.md` — voxel pipeline this GUI drives
-- `~/.claude/projects/D--DynaMat-Platform/memory/project_lattice_ontology_pass.md` — full architectural log

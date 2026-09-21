@@ -692,8 +692,6 @@ Use `tools/validate_statistics.py` to validate conformance.
 
 - Review manager examples above
 - Check `tools/validate_statistics.py` for validation logic
-- See `STATISTICS_IMPLEMENTATION_SUMMARY.md` for implementation details
-- Consult CLAUDE.md for overall project guidance
 
 **Last Updated**: 2025-01-14
 **Version**: 1.0

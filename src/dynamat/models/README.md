@@ -43,7 +43,7 @@ from dynamat.models.calibration.io import (
 from dynamat.models.calibration.pinn import TrainingConfig, PINNTrainer, EnsembleRunner
 
 # Simplified fit baseline (requires scipy)
-from dynamat.models.calibration.fit import fit_jc_parameters, write_outputs
+from dynamat.models.calibration.fit import fit_parameters, write_outputs
 ```
 
 ## Dependencies

@@ -315,9 +315,7 @@ Behavior constraints that live outside SHACL — generation templates, dependenc
 
 ## Adding New Properties
 
-A full authoring checklist (PascalCase naming, measurement-pattern rules, GUI annotation completeness, SHACL invariants) lives in [`.claude/agents/ontology-semantic-validator.md`](../../../.claude/agents/ontology-semantic-validator.md).
-
-The short version:
+The steps:
 
 1. Decide the owning class and open `class_properties/<class>_class.ttl`.
 2. For a measurement property: range `qudt:QuantityValue`, add `qudt:hasQuantityKind` + `dyn:hasUnit`. For a plain scalar: range an XSD type. For an enumeration: range an ontology class with individuals declared in `class_individuals/`.
@@ -363,7 +361,7 @@ Pair it with lazy acquisition at the consumer (see `SpecimenFormWidget.instance_
 |---|---|---|
 | Form missing a field | Property lacks `gui:hasFormGroup` | Add the annotation — properties without `gui:hasFormGroup` are filtered out |
 | Form not updating after TTL edit | Caches hold stale metadata | `manager.reload_ontology()` (or `clear_caches()` if graph unchanged) |
-| QUDT units empty | First run, no internet, or cache expired | Force rebuild via `qudt_manager.reload_cache()` or check connectivity |
+| QUDT units empty | First run, no internet, or cache expired | Force rebuild via `qudt_manager.rebuild_cache()` or check connectivity |
 | SHACL validation unexpected | `pyshacl` not installed, or shape misconfigured | `pip install pyshacl`; inspect the shape file in `shapes/` |
 | SPARQL returns nothing | Prefixed URI not recognized | Use full URI, or verify `NamespaceManager` has the prefix registered |
 
@@ -386,7 +384,6 @@ Pair it with lazy acquisition at the consumer (see `SpecimenFormWidget.instance_
 ## See Also
 
 - [`docs/DOCUMENTATION_STANDARDS.md`](../../../docs/DOCUMENTATION_STANDARDS.md) — the standard this README conforms to
-- [`.claude/agents/ontology-semantic-validator.md`](../../../.claude/agents/ontology-semantic-validator.md) — detailed authoring guide for TTL properties, individuals, and shapes
 - Sub-package READMEs (see table above)
 - Design docs in `improvements/` — phase-level plans for ontology refactors (PINN vocabulary, hybrid storage architecture, etc.)
 - External vocabularies:

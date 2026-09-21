@@ -119,11 +119,10 @@ print(
 - **`resolve_prefixed_uri` falls back to `dyn:`** for bare local names without a prefix.  Callers that want strict resolution should pre-check the input contains `:`.
 - **`extract_local_name` is a pure `@staticmethod`.**  Callable as `NamespaceManager.extract_local_name(uri)` without an instance.  Handles `#`-fragment URIs (`…#Specimen` → `Specimen`), path-style URIs (`…/MilliM` → `MilliM`), prefixed short forms (`dyn:Specimen` → `Specimen`), and bare local names (pass-through).  Any code that needs the local name of a URI — form labels, validation messages, combo-box display text — should delegate here instead of re-implementing `split('#')[-1]`.
 - **TTL files co-located here** (`DynaMat_core.ttl`, `annotation_vocabulary.ttl`) are data, not code.  The loader is the only Python consumer; every other query / write layer reaches the terms through the loaded graph, never by re-parsing these files.
-- **No per-directory READMEs inside `class_properties/` / `shapes/` / `class_individuals/`** — the TTL-authoring guide lives in `.claude/agents/ontology-semantic-validator.md`, and the top-level `ontology/README.md` carries the "TTL File Organization" section.  This module's README covers only the loader + namespace layer, not the ontology schema itself.
+- **No per-directory READMEs inside `class_properties/` / `shapes/` / `class_individuals/`** — the top-level `ontology/README.md` carries the "TTL File Organization" and "Adding New Properties" sections.  This module's README covers only the loader + namespace layer, not the ontology schema itself.
 
 ## See Also
 
 - `src/dynamat/ontology/README.md` — package-level overview and public API
 - `src/dynamat/ontology/cache/README.md` — sibling module, similar shape
 - `src/dynamat/ontology/manager.py` — primary consumer that glues core, cache, query, and schema together
-- `.claude/agents/ontology-semantic-validator.md` — authoring guide for the TTL files this loader picks up

@@ -220,7 +220,7 @@ See `gui.widgets.analysis.strength_model_calibration.workers.training_worker` fo
 
 **QV BNode creation routes through `rdf_core.create_quantity_value`** (Decision 7).  The TTL writers do NOT construct `qudt:QuantityValue` BNodes via direct rdflib triples — every QV emission goes through the platform helper.  `_jc_param_qv` is a thin wrapper that filters NaN uncertainties and forwards the rest.
 
-**Aggregation primitive shared between training + inference paths** (post-C4 Item A).  `aggregate_jc_params(per_seed) -> (median, iqr, median_seed_index)` in `_aggregation.py` is the single audit point for cross-seed median + IQR + median-seed-selection math.  Consumed by both `EnsembleRunner._aggregate` and `EnsemblePredictor._extract_jc_params`.
+**Aggregation primitive shared between training + inference paths** (post-C4 Item A).  `aggregate_params(per_seed) -> (median, iqr, median_seed_index)` in `_aggregation.py` is the single audit point for cross-seed median + IQR + median-seed-selection math.  Consumed by both `EnsembleRunner._aggregate` and `EnsemblePredictor._extract_jc_params`.
 
 ### Deferred Tier-C items (parking lot)
 

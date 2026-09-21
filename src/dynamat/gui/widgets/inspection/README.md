@@ -59,7 +59,7 @@ subjects = build_subject_tree(graph, backdrop=om.graph)
 backlinks = build_backlinks(graph)
 
 # The Qt widget:
-from dynamat.gui.widgets.inspection import TtlInspectorWidget
+from dynamat.gui.widgets.inspection.ttl_inspector_widget import TtlInspectorWidget
 ```
 
 ## Dependencies

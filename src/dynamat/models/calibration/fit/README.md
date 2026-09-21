@@ -26,7 +26,7 @@ The package facade is a torch-free lazy table mirroring the PINN's pattern: `PAR
 
 Upstream the loader resolves the JC bounds:
 
-- **`dyn:JCBoundsIndividual`** — Level 1 family-defaults or Level 2 per-material override; consumed by `fit_jc_parameters` as the `(min, max)` corridor for the scipy `bounds=` argument.
+- **`dyn:JCBoundsIndividual`** — Level 1 family-defaults or Level 2 per-material override; consumed by `fit_parameters` as the `(min, max)` corridor for the scipy `bounds=` argument.
 
 ## Public API
 
@@ -44,7 +44,7 @@ Lazy (scipy required, imported on first attribute access):
 |---|---|---|
 | `JCFitConfig` | dataclass | scipy `least_squares` configuration (method / tolerances / max_nfev / verbose) |
 | `FitResult` | dataclass | Fit output — params + Jacobian + scipy diagnostics |
-| `fit_jc_parameters(dataset, config=None)` | function | Run the least-squares fit |
+| `fit_parameters(dataset, config=None)` | function | Run the least-squares fit |
 | `UncertaintyResult` | dataclass | Covariance + SE + correlation + `identifiability_flag_m` |
 | `compute_uncertainty(fit_result)` | function | Jacobian-based covariance estimate |
 | `DiagnosticsResult` | dataclass | Per-test + aggregate fit quality + DQV metric list |
@@ -59,7 +59,7 @@ from pathlib import Path
 from dynamat.ontology import OntologyManager
 from dynamat.ontology.query.calibration_experiment_loader import CalibrationExperimentLoader
 from dynamat.models.calibration.fit import (
-    fit_jc_parameters, JCFitConfig,
+    fit_parameters, JCFitConfig,
     compute_uncertainty,
     assess_fit, write_assessment_csvs,
     write_outputs,
@@ -72,7 +72,7 @@ dataset = loader.load("dyn:A356", ...)
 
 # 2. Fit
 fit_config = JCFitConfig(method="trf", verbose=1)
-fit_result = fit_jc_parameters(dataset, fit_config)
+fit_result = fit_parameters(dataset, fit_config)
 
 # 3. Uncertainty
 unc = compute_uncertainty(fit_result)
@@ -97,7 +97,7 @@ paths = write_outputs(fit_result, unc, diag, dataset,
 - `scipy.optimize.least_squares` — the only scipy dependency, gated behind the lazy facade.
 - `rdflib` (via `calibration.io.ttl_writer`) — TTL emission.
 - `dynamat.ontology.OntologyManager` — required by `CalibrationTTLWriter`.
-- `dynamat.ontology.query.calibration_experiment_loader.CalibrationDataset` — input type for `fit_jc_parameters` + `assess_fit` + `write_outputs`.
+- `dynamat.ontology.query.calibration_experiment_loader.CalibrationDataset` — input type for `fit_parameters` + `assess_fit` + `write_outputs`.
 - `dynamat.models.calibration.io._metrics` — shared scalar metric primitives.
 
 **Downstream consumers**:
@@ -108,7 +108,7 @@ paths = write_outputs(fit_result, unc, diag, dataset,
 - **Compute / IO separation in assessment.**  `assess_fit` is pure (returns a `DiagnosticsResult`); `write_assessment_csvs` is the explicit IO entry — Tier-C C of the doc pass.  Notebooks that just want the numbers skip the CSV path; the writer pipeline invokes it explicitly when CSV artefacts are needed as `dyn:AnalysisFile` references.
 - **Shared metric primitives with the PINN** (Tier-C A, closed 2026-05-13).  `RMSE` / `NRMSE` / `CCC` / `mean_bias` / `max_abs_error` / `autocorrelation_lag1` come from `dynamat.models.calibration.io._metrics`.  Both calibration methods compute fit quality identically.
 - **Midpoint init matches the PINN.**  The least-squares initial guess is `0.5 · (lower + upper)` for every JC parameter — same as the PINN's default sigmoid(0) → midpoint init.  Side-by-side runs on the same dataset start from the same parameter values.
-- **Reference strain rate.**  `fit_jc_parameters` reads `dataset.edot_ref` (defaulting to 1.0 /s when absent) and threads it through every `jc_stress` evaluation.  This is the same `ε̇_ref` the PINN's `ParameterLayer` uses, so the two methods produce the same stress for the same JC vector.  The loader populates `dataset.edot_ref` from the bounds card's `dyn:hasReferenceStrainRate` annotation when present (e.g. SS316's dynamic-convention card at 2000 /s); cards without the annotation stay in the quasi-static 1.0 /s convention.
+- **Reference strain rate.**  `fit_parameters` reads `dataset.edot_ref` (defaulting to 1.0 /s when absent) and threads it through every `jc_stress` evaluation.  This is the same `ε̇_ref` the PINN's `ParameterLayer` uses, so the two methods produce the same stress for the same JC vector.  The loader populates `dataset.edot_ref` from the bounds card's `dyn:hasReferenceStrainRate` annotation when present (e.g. SS316's dynamic-convention card at 2000 /s); cards without the annotation stay in the quasi-static 1.0 /s convention.
 - **Identifiability thresholds** (in `assessment.uncertainty`).  ``"unidentifiable"`` when `max |R_mi|` ≥ 0.95 across the other four parameters; ``"poorly_identified"`` when `SE(m) / |m|` > 0.5; otherwise ``"identified"``.  Same thresholds as `calibration.pinn.assessment.uncertainty.HessianUncertainty` so the cross-method comparison agrees on what counts as a problem.
 
 ## See Also

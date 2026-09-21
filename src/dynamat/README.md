@@ -5,7 +5,7 @@ The DynaMat Platform package — ontology-driven dynamic-materials testing data 
 ## Role in the Platform
 
 The umbrella Python package. For the platform vision, architecture, and module
-map, see the repository-root `README.md` and `CLAUDE.md` — this file documents
+map, see the repository-root `README.md` — this file documents
 only the package-level surface that lives directly under `src/dynamat/`:
 the central configuration (`config`) and the command-line entry point
 (`__main__`). Everything else is a subpackage with its own README (ontology,
@@ -75,6 +75,6 @@ python -m dynamat --validate                       # SHACL-validate the ontology
 
 ## See Also
 
-- repository-root `README.md`, `CLAUDE.md` — platform vision + module map
+- repository-root `README.md` — platform vision + module map
 - `src/dynamat/sync/README.md` — consumes `Config.USER_DATA_DIR` as the sync boundary
 - `tools/gitea/README.md` — second-workstation data-tree relocation walkthrough

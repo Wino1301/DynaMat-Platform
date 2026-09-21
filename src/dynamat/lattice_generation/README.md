@@ -134,5 +134,3 @@ print(result.summary())
 - `notebooks/lattice/Lattice_Pipeline_Run.ipynb` — canonical pipeline walkthrough.
 - `tools/bench_mesh_decimation.py` — STL decimation tuning benchmark.
 - `docs/DOCUMENTATION_STANDARDS.md` — per-module docstring + README schema this file follows.
-- The top-level `CLAUDE.md` — internal-developer guide.
-- `improvements/` directory (if present) — design docs for in-progress / future module work.

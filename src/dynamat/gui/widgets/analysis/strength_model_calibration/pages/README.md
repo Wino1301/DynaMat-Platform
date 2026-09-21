@@ -148,5 +148,3 @@ self.setPage(PAGE_DQV_SETUP, self.dqv_page)
 - `src/dynamat/gui/widgets/plotting/README.md` — shared rendering primitives (`plot_residual_overlay`, `ColormapLegend`, `TraceSpec`).
 - `src/dynamat/gui/widgets/analysis/shpb/pages/` — sister-wizard pages (SHPB analysis; 8 pages with the same `BaseWizardPage` parent).
 - `src/dynamat/gui/widgets/analysis/strength_model_calibration/state/README.md` — `CalibrationState` field reference + export helper details.
-- `~/.claude/projects/D--DynaMat-Platform/memory/project_calibration_wizard_evaluation_pages.md` — Pages 4-11 build log, TODOs, and notebook-cell coverage map.
-- `~/.claude/projects/D--DynaMat-Platform/memory/feedback_calibration_wizard_patterns.md` — page-architecture conventions captured from the 2026-05-15 → 2026-05-16 session.

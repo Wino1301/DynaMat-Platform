@@ -74,4 +74,3 @@ wrote = runner.run(material_uri, "hasWaveSpeed")
 
 - `src/dynamat/ontology/README.md`
 - `src/dynamat/gui/parsers/rdf_core.py` — shared QuantityValue BNode construction
-- `CLAUDE.md` — "Consensus module" entry under QuantityValue Pattern

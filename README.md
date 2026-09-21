@@ -21,7 +21,7 @@ The ontology lives at `src/dynamat/ontology/` as Turtle files and uses the `dyn:
 - `gui:hasDisplayName`, `gui:hasFormGroup`, `gui:hasDisplayOrder` — annotations that drive form generation.
 - `dqv:QualityMeasurement` — adequacy assessments attached to tests and calibration results via `dyn:hasScienceTrustCard`.
 
-For the ontology curation workflow, see `.claude/agents/ontology-semantic-validator.md`. For the per-module documentation standard, see `docs/DOCUMENTATION_STANDARDS.md`.
+For the ontology authoring steps, see "Adding New Properties" in `src/dynamat/ontology/README.md`. For the per-module documentation standard, see `docs/DOCUMENTATION_STANDARDS.md`.
 
 ## Installation
 
@@ -129,12 +129,10 @@ DynaMat-Platform/
 │   ├── lattice_generation/       # Voxel-based lattice structures
 │   ├── config.py                 # Paths, cache toggles, plot backend
 │   └── __main__.py               # CLI entry point
-├── user_data/                    # Generated lab data (specimens, individuals)
 ├── docs/                         # Standards + reference notes
 ├── guides/                       # Tutorial notebooks
 ├── notebooks/                    # Analysis + figure notebooks (JC-PINN, lattice, SHPB); rendered figures are not tracked, run the notebook
-├── tools/                        # Validation scripts + knowledge-graph build
-└── CLAUDE.md                     # Internal-developer guide
+└── tools/                        # Validation scripts + knowledge-graph build
 ```
 
 Every Python subpackage under `src/dynamat/` carries its own `README.md` written to the `docs/DOCUMENTATION_STANDARDS.md` schema. Start there for module-level API references — for example:
@@ -149,17 +147,19 @@ Every Python subpackage under `src/dynamat/` carries its own `README.md` written
 | Audience | Document |
 |---|---|
 | External user / collaborator | This file |
-| Internal developer | `CLAUDE.md` |
+| Contributor | `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` |
+| Security policy + what the app does on your machine | `SECURITY.md` |
+| Release notes | `CHANGELOG.md` |
 | Per-module API | `src/dynamat/<module>/README.md` |
 | Docstring + README standard | `docs/DOCUMENTATION_STANDARDS.md` |
 | PINN calibration concepts (architecture, losses, curriculum) | `docs/JC_PINN_WORKFLOW.md` |
-| Ontology curation workflow | `.claude/agents/ontology-semantic-validator.md` |
+| Ontology authoring steps | `src/dynamat/ontology/README.md` ("Adding New Properties") |
 | Tutorial notebooks | `guides/` |
 | Knowledge-graph build | `tools/kg/README.md` |
 
 ## Citation
 
-If you use DynaMat Platform, its ontology, or results produced with it in research, please cite it using the metadata in [`CITATION.cff`](CITATION.cff) (GitHub renders a "Cite this repository" button from it). The `preferred-citation` entry there points at the journal article describing the platform; cite that where a paper is the appropriate reference and the software record where the code is. For questions, contact `ecazares3@miners.utep.edu`.
+If you use DynaMat Platform, its ontology, or results produced with it in research, please cite it using the metadata in [`CITATION.cff`](CITATION.cff) (GitHub renders a "Cite this repository" button from it). A journal article describing the platform is in preparation; once it is published, `CITATION.cff` will name it as the preferred citation. For questions, contact `ecazares3@miners.utep.edu`.
 
 ## License
 
