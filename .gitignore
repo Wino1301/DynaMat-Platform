@@ -82,13 +82,11 @@ docs/_static/
 docs/_templates/
 docs/_missing_integrations/
 
-# Data files (to be added later)
+# Data files. Lab data lives in the separate dynamat-data repository;
+# test fixtures re-admit their own CSVs further down. There is no blanket
+# *.txt rule on purpose: it silently hid LICENSES/*.txt once, and nothing
+# else in the tree needed it (egg-info has its own rule above).
 *.csv
-*.txt
-# ...but the pip dependency list must ship
-!requirements.txt
-# REUSE licence texts (LICENSES/<SPDX-ID>.txt)
-!LICENSES/*.txt
 *.stl
 *.h5
 *.hdf5
