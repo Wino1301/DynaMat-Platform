@@ -69,7 +69,9 @@ if report.conflict:                       # overlapping edit — needs human rec
 - **Credential/TLS-agnostic.** The self-signed hub cert and the push token live in the machine's ambient git config (set up once per `tools/gitea/README.md`); this module shells out to `git` and inherits them. **It never handles secrets.**
 - **Export-controlled data** (`Config.RESTRICTED_DATA_DIR`) is a sibling *outside* `USER_DATA_DIR` and is structurally invisible to every git command here — the sync boundary is the filesystem boundary.
 - **New-specimen detection** keys off the `specimens/<ID>/<ID>_specimen.ttl` filename convention, not an ontology query.
-- **Push triggers live in the GUI, not here** (`MainWindow` / `sync_ui.py`): pull-on-launch (+ retry stranded pushes / auto-reconcile), push-on-save (synchronous forms + async generator success slots + SimRun bundles + completed calibrations), and a blocking push-on-exit flush. Gated by `Config.SYNC_ENABLED` / `DYNAMAT_NO_SYNC` / `--no-sync`.
+- **Push triggers live in the GUI, not here** (`MainWindow` / `sync_ui.py`): pull-on-launch (+ retry stranded pushes / auto-reconcile), push-on-save (synchronous forms + async generator success slots + SimRun bundles + completed calibrations), and a blocking push-on-exit flush.
+- **Opt-in, off by default.** A fresh install never runs git or touches the network, and the toolbar shows no hub read-out. Turn sync on per machine with `dynamat --set-sync on` (writes `"sync_enabled": true` to the machine-local `paths.json`, read into `Config.SYNC_ENABLED` at import) or per session with `dynamat --sync`; `--no-sync` overrides a machine-level opt-in for one session, and a non-empty `DYNAMAT_NO_SYNC` environment variable (test suite, CI) vetoes every opt-in. When sync is off but the data tree is a git clone with a remote and nobody recorded a choice, launch logs a one-line notice pointing at `--set-sync`; `--set-sync off` silences it.
+- **`reconcile` is not sync-gated.** `rename_specimen` / `rename_calibration_run` / `rewrite_referrers` are the platform's rename engine (specimen-ID change, calibration-run renumber) and run with sync off.
 
 ## See Also
 

@@ -198,10 +198,18 @@ separately.
 
 ```
 python -m dynamat --set-data-dir "E:\dynamat-data"
+python -m dynamat --set-sync on                      # in-app sync is opt-in
 python -m dynamat --show-paths                       # verify
 ```
 
-This writes a machine-local pointer file in the OS config directory. It is
+In-app sync (pull on launch, push on save and exit) is **off by default**, so
+`--set-sync on` is required once per workstation. Without it the app still
+works against the clone but nothing is pulled or pushed; launch logs a one-line
+notice saying so until the machine records a choice (`--set-sync off` records a
+deliberate opt-out). `--sync` / `--no-sync` override the setting for a single
+session.
+
+Both commands write a machine-local pointer file in the OS config directory. It is
 never committed and travels with the machine, not the project. **Restart the
 app** for it to take effect. Passing `"default"` reverts to the platformdirs
 location. Mechanism: the `src/dynamat/config.py` module docstring,
@@ -331,7 +339,7 @@ surfaces as a conflict for a human. Details: `src/dynamat/sync/README.md`.
   `data-repo/.gitattributes.template` (drop the `.template` suffix on copy)
 - **Path / relocation config + CLI**: `src/dynamat/config.py`,
   `src/dynamat/__main__.py` (`--set-data-dir`, `--set-restricted-dir`,
-  `--show-paths`, `--no-sync`)
+  `--show-paths`, `--set-sync`, `--sync`, `--no-sync`)
 - **In-app sync**: `src/dynamat/sync/` (`SyncManager`); Qt adapter in
   `src/dynamat/gui/sync_ui.py`
 

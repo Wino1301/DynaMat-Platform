@@ -323,6 +323,13 @@ def show_data_paths() -> None:
     print(f"  sim_ncpu = {Config.sim_ncpu()}")
     print(f"  sim_memory_gb = {Config.sim_memory_gb()}")
 
+    setting = Config.sync_setting()
+    print("\nHub sync (paths.json):")
+    if setting is None:
+        print("  sync_enabled = (unset — sync is off; enable with --set-sync on)")
+    else:
+        print(f"  sync_enabled = {str(setting).lower()}")
+
 
 def set_data_path(*, data_dir: str | None = None, restricted_dir: str | None = None) -> None:
     """
@@ -397,6 +404,62 @@ def set_solver_settings_cli(
             print(f"  {key} cleared")
         else:
             print(f"  {key} -> {value}")
+
+
+def set_sync_cli(choice: str) -> None:
+    """
+    Persist this machine's hub-sync choice to the pointer file.
+
+    Used by ``--set-sync``.  Mirrors :func:`set_data_path` (CLI-tool
+    style, stdout) and delegates to :meth:`Config.set_sync_enabled`.
+
+    Parameters
+    ----------
+    choice : str
+        ``"on"``, ``"off"``, or ``"default"`` (remove the setting; sync
+        stays off and the launch notice may show again).
+    """
+    enabled = {"on": True, "off": False, "default": None}[choice]
+    pointer = Config.set_sync_enabled(enabled)
+    print(f"Updated {pointer}")
+    print(f"  sync_enabled {'removed' if enabled is None else '-> ' + str(enabled).lower()}")
+    print("Restart the application for the change to take effect.")
+
+
+def sync_off_notice(*, explicit_off: bool) -> str | None:
+    """
+    One-line launch notice for a hub-linked data tree that is not syncing.
+
+    Hub sync is opt-in, so a machine that synced under the old on-by-default
+    behaviour would otherwise stop silently after an upgrade.  The notice
+    fires only when nobody chose "off": sync is disabled, no ``--no-sync``
+    flag or ``DYNAMAT_NO_SYNC`` variable asked for that, ``paths.json``
+    carries no ``sync_enabled`` key, and the data tree is a git clone with
+    a remote.  A plain local data folder never sees it.
+
+    Parameters
+    ----------
+    explicit_off : bool
+        Whether the session was started with ``--no-sync``.
+
+    Returns
+    -------
+    str or None
+        The notice text, or ``None`` when there is nothing to say.
+    """
+    if (
+        Config.SYNC_ENABLED
+        or explicit_off
+        or os.environ.get("DYNAMAT_NO_SYNC")
+        or Config.sync_setting() is not None
+        or not Config.hub_remote_configured()
+    ):
+        return None
+    return (
+        f"Hub sync is off, but {config.USER_DATA_DIR} is linked to a git "
+        "remote: changes stay local. Run 'dynamat --set-sync on' to sync on "
+        "every launch, or '--set-sync off' to silence this notice."
+    )
 
 
 def show_system_info() -> None:
@@ -650,12 +713,30 @@ Examples:
             'platforms.'
         ),
     )
-    parser.add_argument(
+    sync_mode = parser.add_mutually_exclusive_group()
+    sync_mode.add_argument(
+        '--sync', action='store_true',
+        help=(
+            'Enable in-app hub sync for this session (pull on launch, push '
+            'on save and exit).  Sync is off by default; use --set-sync on '
+            'to enable it permanently on this machine.'
+        ),
+    )
+    sync_mode.add_argument(
         '--no-sync', action='store_true',
         help=(
-            'Disable in-app hub sync for this session (no pull on launch, '
-            'no push on exit).  The app is fully usable offline; the data '
-            'tree stays exactly as it is on disk.'
+            'Disable in-app hub sync for this session, overriding a '
+            'machine-level --set-sync on.  The app is fully usable offline; '
+            'the data tree stays exactly as it is on disk.'
+        ),
+    )
+    parser.add_argument(
+        '--set-sync', choices=('on', 'off', 'default'),
+        help=(
+            'Persist the hub-sync choice for this machine.  "on" syncs the '
+            'data tree with its git remote on every launch; "off" records a '
+            'deliberate opt-out; "default" removes the setting (sync off).  '
+            'Writes paths.json and exits; takes effect next launch.'
         ),
     )
     parser.add_argument(
@@ -737,6 +818,9 @@ Examples:
             sim_memory_gb=args.set_sim_memory,
         )
         return 0
+    if args.set_sync is not None:
+        set_sync_cli(args.set_sync)
+        return 0
     if args.show_paths:
         show_data_paths()
         return 0
@@ -744,7 +828,9 @@ Examples:
     Config.ensure_directories()
     if args.allow_power_throttling:
         Config.DISABLE_POWER_THROTTLING = False
-    if args.no_sync:
+    if args.sync:
+        Config.SYNC_ENABLED = True
+    elif args.no_sync:
         Config.SYNC_ENABLED = False
     setup_logging(args.debug)
     logger = logging.getLogger(__name__)
@@ -786,6 +872,9 @@ Examples:
             print("Use --help for available options.")
             return 0
 
+        notice = sync_off_notice(explicit_off=args.no_sync)
+        if notice:
+            logger.warning(notice)
         logger.info("Launching GUI application")
         return gui_main()
 

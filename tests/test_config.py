@@ -508,3 +508,68 @@ class TestSolverSettings:
             "restricted_dir": str(Path("F:/restricted")),
         }
         assert Config.sim_ncpu() == 16
+
+
+# ============================================================================
+# Hub-sync opt-in
+# ============================================================================
+
+class TestSyncOptIn:
+    """Hub sync is off unless this machine's pointer file opts in.
+
+    ``Config.SYNC_ENABLED`` itself is resolved at import from the real
+    pointer file, so a lab workstation legitimately has it ``True``; the
+    contract is pinned on the loader that feeds it instead.
+    """
+
+    def test_absent_key_means_never_chose(self, isolated_pointer):
+        assert Config.sync_setting() is None
+        assert (config_mod._load_sync_setting() is True) is False
+
+    def test_set_on_and_off_round_trip(self, isolated_pointer):
+        Config.set_sync_enabled(True)
+        assert Config.sync_setting() is True
+        Config.set_sync_enabled(False)
+        assert Config.sync_setting() is False
+
+    def test_none_removes_the_key(self, isolated_pointer):
+        Config.set_sync_enabled(True)
+        Config.set_sync_enabled(None)
+        assert "sync_enabled" not in json.loads(
+            isolated_pointer.read_text(encoding="utf-8")
+        )
+        assert Config.sync_setting() is None
+
+    def test_non_boolean_value_is_ignored(self, isolated_pointer):
+        # A hand-edited "yes" / 1 must not switch sync on.
+        isolated_pointer.parent.mkdir(parents=True, exist_ok=True)
+        for bogus in ("true", 1):
+            isolated_pointer.write_text(
+                json.dumps({"sync_enabled": bogus}) + "\n", encoding="utf-8",
+            )
+            assert Config.sync_setting() is None
+
+    def test_setting_preserves_sibling_keys(self, isolated_pointer):
+        Config.set_path_overrides(data_dir="E:/dynamat-data")
+        Config.set_solver_settings(sim_ncpu=16)
+        Config.set_sync_enabled(True)
+        Config.set_path_overrides(restricted_dir="F:/restricted")
+
+        data = json.loads(isolated_pointer.read_text(encoding="utf-8"))
+        assert data["data_dir"] == str(Path("E:/dynamat-data"))
+        assert data["sim_ncpu"] == 16
+        assert data["sync_enabled"] is True
+
+    def test_hub_remote_configured(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(Config, "USER_DATA_DIR", tmp_path)
+        # Plain folder, then a repo without a remote, then one with.
+        assert Config.hub_remote_configured() is False
+        git_dir = tmp_path / ".git"
+        git_dir.mkdir()
+        (git_dir / "config").write_text("[core]\n\tbare = false\n", encoding="utf-8")
+        assert Config.hub_remote_configured() is False
+        (git_dir / "config").write_text(
+            '[core]\n\tbare = false\n[remote "origin"]\n\turl = http://hub/x.git\n',
+            encoding="utf-8",
+        )
+        assert Config.hub_remote_configured() is True

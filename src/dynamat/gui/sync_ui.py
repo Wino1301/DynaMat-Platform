@@ -31,11 +31,15 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
 from PyQt6.QtWidgets import QLabel, QWidget
 
-from ..sync import SyncReport, SyncStatus
+if TYPE_CHECKING:
+    # Every form imports this module for ``push_saved_paths``; hub sync is
+    # opt-in, so the sync package loads only when a task actually runs.
+    from ..sync import SyncReport, SyncStatus
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +58,9 @@ class SyncStatusIndicator(QLabel):
     drives it via the ``set_*`` methods as launch / exit sync runs.  The
     text is short (fits the toolbar) and the colour encodes severity:
     green = in step, amber = offline (work saved locally), red =
-    reconciliation needed, grey = idle / not a synced folder.
+    reconciliation needed, grey = idle / not a synced folder.  The window
+    creates it only when hub sync is on; with sync off (the default) the
+    toolbar carries no hub read-out at all.
     """
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -95,12 +101,6 @@ class SyncStatusIndicator(QLabel):
             self.setToolTip(report.message)
             self._apply(_COLOUR_OFFLINE)
 
-    def set_off(self) -> None:
-        """Render the deliberate 'sync turned off' state."""
-        self.setText("Hub: sync off")
-        self.setToolTip("Hub sync is disabled for this session")
-        self._apply(_COLOUR_IDLE)
-
     def set_disabled(self, status: SyncStatus) -> None:
         """Render a non-syncable state (no git, not a repo, no remote)."""
         if not status.git_available:
@@ -128,6 +128,8 @@ class _SyncTask(QObject):
             report = self._fn()
         except Exception as exc:  # defensive: the core is fail-soft, but never crash the UI
             logger.error("Background sync task failed: %s", exc, exc_info=True)
+            from ..sync import SyncReport
+
             report = SyncReport(action="error", ok=False, message="Sync failed unexpectedly.")
         self.finished.emit(report)
 

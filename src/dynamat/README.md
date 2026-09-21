@@ -34,10 +34,12 @@ and invoked as `python -m dynamat`):
 - `Config.resolve_specimen_dir(id)` / `resolve_batch_dir(id)` — locate a bundle across both trees
 - `Config.set_path_overrides(...)` — write the machine-local `paths.json` relocation pointer
 - `Config.lsdyna_exe()` / `sim_ncpu()` / `sim_memory_gb()` / `set_solver_settings(...)` — machine-local LS-DYNA solver settings
+- `Config.sync_setting()` / `set_sync_enabled(...)` / `hub_remote_configured()` — machine-local hub-sync opt-in (off by default)
 - `Config.ensure_directories()` — create the user-data tree on first launch
 
 CLI (`python -m dynamat`):
-- launch the GUI (default), `--nogui`, `--no-sync`, `--debug`
+- launch the GUI (default), `--nogui`, `--debug`
+- `--set-sync on|off|default` (persist the hub-sync opt-in), `--sync` / `--no-sync` (one session)
 - `--validate` (ontology SHACL check), `--info` (system diagnostics)
 - `--show-paths`, `--set-data-dir`, `--set-restricted-dir` (data-tree relocation)
 - `--set-lsdyna-exe`, `--set-sim-ncpu`, `--set-sim-memory` (solver settings)

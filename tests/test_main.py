@@ -50,9 +50,11 @@ from dynamat.__main__ import (
     main,
     set_data_path,
     set_solver_settings_cli,
+    set_sync_cli,
     setup_logging,
     show_data_paths,
     show_system_info,
+    sync_off_notice,
     validate_ontology,
 )
 from dynamat.config import Config
@@ -486,6 +488,96 @@ class TestDataPathCommands:
         result = main()
         assert result == 0
         assert "DynaMat data locations" in capsys.readouterr().out
+
+
+class TestSyncOptIn:
+    """``--sync`` / ``--no-sync`` / ``--set-sync`` and the launch notice."""
+
+    @pytest.fixture
+    def hub_linked(self, tmp_path, monkeypatch):
+        """A data tree that is a git clone with a remote, sync undecided."""
+        git_dir = tmp_path / "data" / ".git"
+        git_dir.mkdir(parents=True)
+        (git_dir / "config").write_text(
+            '[remote "origin"]\n\turl = http://hub/x.git\n', encoding="utf-8",
+        )
+        monkeypatch.setattr(Config, "USER_DATA_DIR", tmp_path / "data")
+        monkeypatch.setattr(Config, "SYNC_ENABLED", False)
+        monkeypatch.delenv("DYNAMAT_NO_SYNC", raising=False)
+
+    def test_set_sync_on_off_default(self, capsys, isolated_pointer):
+        import json
+        set_sync_cli("on")
+        assert json.loads(isolated_pointer.read_text())["sync_enabled"] is True
+        set_sync_cli("off")
+        assert json.loads(isolated_pointer.read_text())["sync_enabled"] is False
+        set_sync_cli("default")
+        assert "sync_enabled" not in json.loads(isolated_pointer.read_text())
+        assert "Restart the application" in capsys.readouterr().out
+
+    def test_main_set_sync_exits_zero_before_ensure_dirs(
+        self, capsys, isolated_log_dir, isolated_pointer, monkeypatch,
+    ):
+        def _boom():
+            raise AssertionError("ensure_directories should not run")
+        monkeypatch.setattr(Config, "ensure_directories", staticmethod(_boom))
+        monkeypatch.setattr(sys, "argv", ["dynamat", "--set-sync", "on"])
+        assert main() == 0
+        assert Config.sync_setting() is True
+
+    def test_show_paths_reports_sync_setting(self, capsys, isolated_pointer):
+        show_data_paths()
+        assert "sync is off" in capsys.readouterr().out
+        set_sync_cli("on")
+        show_data_paths()
+        assert "sync_enabled = true" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("flag, expected", [("--sync", True), ("--no-sync", False)])
+    def test_session_flags_set_the_gate(
+        self, flag, expected, isolated_log_dir, monkeypatch,
+    ):
+        monkeypatch.setattr(Config, "SYNC_ENABLED", not expected)
+        monkeypatch.setattr(sys, "argv", ["dynamat", flag, "--nogui"])
+        assert main() == 0
+        assert Config.SYNC_ENABLED is expected
+
+    def test_sync_and_no_sync_are_mutually_exclusive(self, monkeypatch, capsys):
+        monkeypatch.setattr(sys, "argv", ["dynamat", "--sync", "--no-sync"])
+        with pytest.raises(SystemExit):
+            main()
+
+    def test_notice_fires_for_undecided_hub_linked_tree(
+        self, isolated_pointer, hub_linked,
+    ):
+        notice = sync_off_notice(explicit_off=False)
+        assert notice is not None
+        assert "--set-sync on" in notice
+        assert "\n" not in notice
+
+    def test_notice_silent_when_someone_chose(
+        self, isolated_pointer, hub_linked, monkeypatch,
+    ):
+        # --no-sync this session.
+        assert sync_off_notice(explicit_off=True) is None
+        # A recorded opt-out on this machine.
+        Config.set_sync_enabled(False)
+        assert sync_off_notice(explicit_off=False) is None
+        Config.set_sync_enabled(None)
+        # The environment veto (test suite, CI).
+        monkeypatch.setenv("DYNAMAT_NO_SYNC", "1")
+        assert sync_off_notice(explicit_off=False) is None
+        monkeypatch.delenv("DYNAMAT_NO_SYNC")
+        # Sync is actually on.
+        monkeypatch.setattr(Config, "SYNC_ENABLED", True)
+        assert sync_off_notice(explicit_off=False) is None
+
+    def test_notice_silent_for_plain_local_folder(
+        self, isolated_pointer, tmp_path, monkeypatch,
+    ):
+        monkeypatch.setattr(Config, "USER_DATA_DIR", tmp_path)
+        monkeypatch.setattr(Config, "SYNC_ENABLED", False)
+        monkeypatch.delenv("DYNAMAT_NO_SYNC", raising=False)
+        assert sync_off_notice(explicit_off=False) is None
 
 
 class TestPackratCacheHardening:

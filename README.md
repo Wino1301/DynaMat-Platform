@@ -63,6 +63,12 @@ For CUDA-enabled PyTorch under venv: `pip install torch --index-url https://down
 
 The first ontology load downloads the QUDT 2.1 unit vocabulary from `https://qudt.org` (~10 MB) and caches it under the platform-appropriate per-user cache directory (`dynamat --info` prints the path); subsequent loads are instant and offline. `tools/rebuild_qudt_cache.py` refreshes or clears it.
 
+That download is the only network access a default install makes. Your data is written as plain TTL / CSV files to a per-user folder (`dynamat --show-paths` prints it) and stays there.
+
+### Optional: multi-machine data sync
+
+A lab that shares one data tree across workstations can keep it in a git repository (any remote; we use a self-hosted Gitea hub) and let the app pull on launch and push on save. This is opt-in and off by default: enable it per machine with `dynamat --set-sync on`, or for one session with `dynamat --sync`. Setup is covered in [`tools/gitea/README.md`](tools/gitea/README.md).
+
 ### Verify
 
 ```bash

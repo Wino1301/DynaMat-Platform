@@ -58,7 +58,9 @@ from PyQt6.QtWidgets import QComboBox, QLabel, QMainWindow, QWidget
 
 from dynamat.gui import main_window as mw_mod
 from dynamat.gui import view_settings
+from dynamat.config import Config
 from dynamat.gui.main_window import MainWindow
+from dynamat.gui.sync_ui import SyncStatusIndicator
 from dynamat.sync import SyncReport, SyncStatus
 
 
@@ -638,11 +640,23 @@ _READY_AHEAD = SyncStatus(
 class TestSyncWiring:
 
     def test_disabled_when_gated_off(self, qtbot, patch_activity_widgets, ontology_manager):
-        # Conftest sets DYNAMAT_NO_SYNC=1, so no injection => no manager.
+        # Conftest sets DYNAMAT_NO_SYNC=1, so no injection => no manager,
+        # and with no manager the toolbar carries no hub read-out at all.
         w = MainWindow(ontology_manager)
         qtbot.addWidget(w)
         assert w.sync_manager is None
-        qtbot.waitUntil(lambda: "off" in w.sync_indicator.text().lower(), timeout=2000)
+        assert w.sync_indicator is None
+        assert not w.activity_toolbar.findChildren(SyncStatusIndicator)
+
+    def test_env_veto_wins_over_opt_in(
+        self, qtbot, patch_activity_widgets, ontology_manager, monkeypatch
+    ):
+        # DYNAMAT_NO_SYNC is a hard off-switch: an opted-in machine still
+        # builds no manager under the test suite / CI.
+        monkeypatch.setattr(Config, "SYNC_ENABLED", True)
+        w = MainWindow(ontology_manager)
+        qtbot.addWidget(w)
+        assert w.sync_manager is None
 
     def test_launch_pull_updates_indicator(
         self, qtbot, patch_activity_widgets, ontology_manager

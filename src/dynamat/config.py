@@ -78,7 +78,8 @@ _UNSET = object()
 #       "lsdyna_exe": "C:/Program Files/ANSYS Inc/v241/ansys/bin/winx64/lsdyna_dp.exe",
 #       "sim_ncpu": 24,
 #       "sim_memory_gb": 80,
-#       "sim_cpu_affinity": "8-23"
+#       "sim_cpu_affinity": "8-23",
+#       "sync_enabled": true
 #     }
 _CONFIG_DIR: Path = Path(platformdirs.user_config_dir(appname="dynamat", appauthor=""))
 _PATHS_FILE: Path = _CONFIG_DIR / "paths.json"
@@ -156,6 +157,18 @@ def _load_solver_settings() -> dict:
     if isinstance(affinity, str) and affinity.strip():
         out["sim_cpu_affinity"] = affinity.strip()
     return out
+
+
+def _load_sync_setting() -> bool | None:
+    """
+    Read the ``sync_enabled`` choice from the pointer file.
+
+    Returns ``None`` when the key is absent or is not a JSON boolean, so
+    callers can tell "this machine never chose" (hub sync stays at its
+    off default) from an explicit ``false``.
+    """
+    value = _read_pointer_file().get("sync_enabled")
+    return value if isinstance(value, bool) else None
 
 
 def parse_cpu_list(spec: str) -> set[int]:
@@ -263,6 +276,10 @@ class Config:
     USE_SCHEMA_CACHE : bool
         Gate for the GUI schema cache in
         :class:`GUISchemaBuilder`.
+    SYNC_ENABLED : bool
+        Gate for in-app hub sync.  Opt-in: ``False`` unless ``paths.json``
+        carries ``"sync_enabled": true`` (see :meth:`set_sync_enabled`) or
+        the session was started with ``dynamat --sync``.
     """
 
     APP_NAME: str = "dynamat"
@@ -350,14 +367,16 @@ class Config:
     USE_SCHEMA_CACHE: bool = True
 
     # Hub sync: gate for the in-app SyncManager wiring in the main
-    # window (pull on launch, commit+push on exit).  Default on; the GUI
+    # window (pull on launch, commit+push on save/exit).  Opt-in: off
+    # unless this machine's ``paths.json`` carries ``"sync_enabled": true``
+    # (``dynamat --set-sync on``) or the session is started with
+    # ``dynamat --sync``.  A fresh install therefore never touches git or
+    # the network, and no hub is needed to use the app.  The GUI
     # additionally treats a non-empty ``DYNAMAT_NO_SYNC`` environment
-    # variable as a hard off-switch (used by the test-suite conftest and
-    # by ``dynamat --no-sync``) so automated runs and deliberate
-    # offline-only sessions never touch the network or the real data
-    # repository.  When off, the app is fully usable; the toolbar shows a
-    # neutral "sync off" indicator.
-    SYNC_ENABLED: bool = True
+    # variable as a hard off-switch (set by the test-suite conftest) that
+    # wins over every opt-in.  When off, the toolbar shows no hub
+    # indicator at all.
+    SYNC_ENABLED: bool = _load_sync_setting() is True
 
     # Windows-only: opt out of EcoQoS / process power throttling so
     # background calibration training doesn't get slowed to a crawl
@@ -559,6 +578,73 @@ class Config:
     def active_overrides(cls) -> dict[str, str]:
         """Path overrides currently on disk, freshly read from the pointer file."""
         return _load_path_overrides()
+
+    # ------------------------------------------------------------------
+    # Hub sync opt-in (machine-local, in the same paths.json)
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def sync_setting(cls) -> bool | None:
+        """
+        This machine's persisted hub-sync choice, freshly read.
+
+        Returns
+        -------
+        bool or None
+            The ``sync_enabled`` value in ``paths.json``; ``None`` when the
+            machine never chose, in which case sync stays off.
+        """
+        return _load_sync_setting()
+
+    @classmethod
+    def set_sync_enabled(cls, enabled: bool | None) -> Path:
+        """
+        Persist the hub-sync opt-in to the machine-local ``paths.json``.
+
+        Mirrors :meth:`set_path_overrides`: sibling keys are preserved and
+        the change takes effect on the next process start, because
+        ``SYNC_ENABLED`` is resolved once at import.
+
+        Parameters
+        ----------
+        enabled : bool or None
+            ``True`` to sync with the hub on every launch, ``False`` to
+            record a deliberate opt-out (which also silences the launch
+            notice), ``None`` to remove the key.
+
+        Returns
+        -------
+        Path
+            The pointer file that was written.
+        """
+        data = _read_pointer_file()
+        if enabled is None:
+            data.pop("sync_enabled", None)
+        else:
+            data["sync_enabled"] = bool(enabled)
+        _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        _PATHS_FILE.write_text(
+            json.dumps(data, indent=2) + "\n", encoding="utf-8"
+        )
+        return _PATHS_FILE
+
+    @classmethod
+    def hub_remote_configured(cls) -> bool:
+        """
+        Whether the syncable data tree is a git clone that has a remote.
+
+        Reads ``USER_DATA_DIR/.git/config`` directly rather than invoking
+        git, so the check is free, works without git installed, and never
+        touches the network.  Used only to decide whether the "sync is
+        off" launch notice is worth showing: a plain local folder has
+        nothing to sync and gets no notice.
+        """
+        git_config = cls.USER_DATA_DIR / ".git" / "config"
+        try:
+            text = git_config.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+        return '[remote "' in text
 
     # ------------------------------------------------------------------
     # LS-DYNA solver settings (machine-local, in the same paths.json)

@@ -35,10 +35,12 @@ Related Modules
   PyTorch on startup)
 """
 
+from __future__ import annotations
+
 import logging
 import os
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from PyQt6.QtCore import QEvent, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QActionGroup, QFont, QGuiApplication
@@ -59,7 +61,6 @@ from PyQt6.QtWidgets import (
 from ..config import Config, config
 from ..ontology import OntologyManager
 from ..ontology.core.namespace_manager import NamespaceManager
-from ..sync import SyncManager, SyncReport
 from . import view_settings
 from .sync_ui import SyncStatusIndicator, start_background_sync
 from .widgets.analysis.shpb import SHPBAnalysisWizard
@@ -68,6 +69,11 @@ from .widgets.forms.specimen_form import SpecimenFormWidget
 from .widgets.lattice import LatticeDesignFormWidget, ModelDesignerWidget
 from .widgets.visualization import VisualizationWidget
 from .widgets.inspection.ttl_inspector_widget import TtlInspectorWidget
+
+if TYPE_CHECKING:
+    # Hub sync is opt-in; the sync package is imported at runtime only on
+    # the paths that actually have a manager.
+    from ..sync import SyncManager, SyncReport
 
 logger = logging.getLogger(__name__)
 
@@ -166,12 +172,13 @@ class MainWindow(QMainWindow):
         # immediately; read by DynaMatApp.run after the event loop exits.
         self.restart_requested = False
 
-        # Hub sync.  Enabled by default; an injected manager (tests) wins,
-        # otherwise it is constructed unless gated off by Config or the
-        # DYNAMAT_NO_SYNC env var (test conftest / ``--no-sync``) — that
-        # gate is what keeps automated runs from touching the network or
-        # the real data repository.  When off, ``sync_manager`` is None
-        # and every launch/exit hook is a no-op.
+        # Hub sync.  Opt-in (see Config.SYNC_ENABLED); an injected manager
+        # (tests) wins, otherwise one is constructed only when the machine
+        # or the session opted in and the DYNAMAT_NO_SYNC env var (test
+        # conftest) does not veto it — that veto is what keeps automated
+        # runs from touching the network or the real data repository.
+        # When off, ``sync_manager`` is None, every launch/exit hook is a
+        # no-op, and the toolbar carries no hub indicator.
         self._exit_synced = False
         # Latched by closeEvent so the launch pull queued below cannot
         # start a worker on a window that is already going away — see
@@ -182,6 +189,8 @@ class MainWindow(QMainWindow):
         elif Config.SYNC_ENABLED and not os.environ.get("DYNAMAT_NO_SYNC"):
             # Bounded network timeout keeps launch/exit responsive.
             # Operates on Config.USER_DATA_DIR (the syncable tree).
+            from ..sync import SyncManager
+
             self.sync_manager = SyncManager(network_timeout=_SYNC_NETWORK_TIMEOUT)
         else:
             self.sync_manager = None
@@ -583,9 +592,14 @@ class MainWindow(QMainWindow):
         )
 
         # ----- Hub sync indicator (far left, before the user selector) -----
-        self.sync_indicator = SyncStatusIndicator()
-        self.activity_toolbar.addWidget(self.sync_indicator)
-        self.activity_toolbar.addSeparator()
+        # Only when sync is on: every other use of the indicator sits
+        # behind a ``sync_manager is None`` guard, and a user with no hub
+        # should not be shown a "Hub:" read-out at all.
+        self.sync_indicator: SyncStatusIndicator | None = None
+        if self.sync_manager is not None:
+            self.sync_indicator = SyncStatusIndicator()
+            self.activity_toolbar.addWidget(self.sync_indicator)
+            self.activity_toolbar.addSeparator()
 
         # ----- User selector (left-aligned) -----
         self.activity_toolbar.addWidget(QLabel("User:"))
@@ -1276,7 +1290,6 @@ class MainWindow(QMainWindow):
             logger.debug("Window is closing; skipping the queued launch pull.")
             return
         if self.sync_manager is None:
-            self.sync_indicator.set_off()
             return
         status = self.sync_manager.status()
         if not status.ready:
@@ -1312,6 +1325,8 @@ class MainWindow(QMainWindow):
         the close fast.  The returned report is a throwaway; only the side
         effect on the daemon matters.
         """
+        from ..sync import SyncReport
+
         dirty = bool(self.sync_manager and self.sync_manager.is_dirty())
         return SyncReport(
             action="warm", ok=True, message=("dirty" if dirty else "clean")
