@@ -25,66 +25,16 @@
 #    Annotation properties
 #################################################################
 
-###  http://purl.org/dc/terms/creator
-dc:creator rdf:type owl:AnnotationProperty .
-
-
-###  http://purl.org/dc/terms/license
-dc:license rdf:type owl:AnnotationProperty .
-
-
-###  dyn:hasUnit is declared once, in core/annotation_vocabulary.ttl
-###  (the single source of truth for annotation properties) — the
-###  duplicate declaration that used to live here was removed.
-
-
-###  https://dynamat.utep.edu/ontology/gui#hasDisplayName
-gui:hasDisplayName rdf:type owl:AnnotationProperty ;
-                   rdfs:comment "Human-readable display name for GUI forms"@en ;
-                   rdfs:label "Display Name"@en ;
-                   rdfs:range xsd:string .
-
-
-###  https://dynamat.utep.edu/ontology/gui#hasDisplayOrder
-gui:hasDisplayOrder rdf:type owl:AnnotationProperty ;
-                    rdfs:comment "Display order in GUI forms (lower numbers first)"@en ;
-                    rdfs:label "Display Order"@en ;
-                    rdfs:range xsd:integer .
-
-
-###  https://dynamat.utep.edu/ontology/gui#hasFormGroup
-gui:hasFormGroup rdf:type owl:AnnotationProperty ;
-                 rdfs:comment "Form group for organizing properties in GUI sections"@en ;
-                 rdfs:label "Form Group"@en ;
-                 rdfs:range xsd:string .
-
-###  https://dynamat.utep.edu/ontology/gui#hasGroupOrder
-gui:hasGroupOrder rdf:type owl:AnnotationProperty ;
-                  rdfs:domain owl:Class ;
-                  rdfs:range xsd:integer ;
-                  rdfs:comment "Defines the display order for form groups within a class"@en ;
-                  rdfs:label "Group Order"@en .
-
-
-###  https://dynamat.utep.edu/ontology/gui#allowsUserCreation
-gui:allowsUserCreation rdf:type owl:AnnotationProperty ;
-                       rdfs:domain owl:Class ;
-                       rdfs:range xsd:boolean ;
-                       rdfs:comment "Indicates whether users can create new individuals of this class through the GUI. Classes without this annotation or with false value have fixed individuals defined in the ontology."@en ;
-                       rdfs:label "Allows User Creation"@en .
-
-
-###  https://dynamat.utep.edu/ontology/gui#hasValidValues
-gui:hasValidValues rdf:type owl:AnnotationProperty ;
-                   rdfs:comment "List of valid values for dropdown selections"@en ;
-                   rdfs:label "Valid Values"@en .
-
-
-###  https://dynamat.utep.edu/ontology/gui#isReadOnly
-gui:isReadOnly rdf:type owl:AnnotationProperty ;
-               rdfs:comment "Indicates if a property should be read-only in GUI forms"@en ;
-               rdfs:label "Read Only"@en ;
-               rdfs:range xsd:boolean .
+###  Annotation properties are declared once, in
+###  core/annotation_vocabulary.ttl (the single source of truth — see that
+###  file's header). The duplicate declarations that used to live here were
+###  removed 2026-09-22: dc:creator, dc:license, gui:hasDisplayName,
+###  gui:hasDisplayOrder, gui:hasFormGroup, gui:hasGroupOrder,
+###  gui:allowsUserCreation, gui:hasValidValues, gui:isReadOnly — joining
+###  dyn:hasUnit, which had already been converged. Seven of them carried an
+###  rdfs:comment that disagreed with the vocabulary's, so the merged graph
+###  held two competing comments per property. This file defines classes;
+###  it does not declare annotation properties.
 
 
 #################################################################
@@ -742,11 +692,8 @@ dyn:SpecimenRole rdf:type owl:Class ;
 #    Versioning Annotation Property
 #################################################################
 
-###  https://dynamat.utep.edu/ontology#hasVersion
-dyn:hasVersion rdf:type owl:AnnotationProperty ;
-               rdfs:comment "Version identifier for configurations and simulation tools"@en ;
-               rdfs:label "Version"@en ;
-               rdfs:range xsd:string .
+###  dyn:hasVersion is declared once, in core/annotation_vocabulary.ttl
+###  (duplicate removed 2026-09-22 — see the note above).
 
 # NOTE: dyn:hasCreatedDate is defined as owl:DatatypeProperty with xsd:dateTime range
 # at lines 184-190. Do not redeclare as AnnotationProperty here.

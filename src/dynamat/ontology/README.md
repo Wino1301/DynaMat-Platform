@@ -87,7 +87,8 @@ dynamat/ontology/
 ├── core/                            # TTL loader + namespace registry
 │   ├── ontology_loader.py
 │   ├── namespace_manager.py
-│   └── DynaMat_core.ttl            # Core ontology definition
+│   ├── annotation_vocabulary.ttl   # Annotation properties (single source of truth)
+│   └── DynaMat_core.ttl            # Class definitions
 │
 ├── query/                           # SPARQL + domain queries + instance index
 │   ├── sparql_executor.py
@@ -108,22 +109,27 @@ dynamat/ontology/
 │   └── qudt_converter.py
 │
 ├── consensus/                       # Inverse-variance aggregation of QV values
-│   └── runner.py
+│   ├── aggregation.py
+│   └── consensus_runner.py          # ConsensusRunner
 │
 ├── class_properties/                # dyn: property definitions, one file per class
 │   ├── specimen_class.ttl
 │   ├── mechanical_testing_class.ttl
 │   ├── material_class.ttl
 │   ├── simulation_class.ttl
-│   └── information_object_class.ttl
+│   ├── information_object_class.ttl
+│   └── …                            # 23 files total
 │
 ├── class_individuals/               # Predefined catalog individuals
-│   ├── material_individuals.ttl     # Al6061-T6, SS316L, A356, …
 │   ├── mechanical_testing_individuals.ttl
 │   ├── specimen_individuals.ttl
 │   ├── simulation_individuals.ttl
 │   ├── information_object_individuals.ttl
-│   └── strain_guages_individuals.ttl
+│   └── …                            # 11 files total
+│
+│   # Lab-owned catalogs (materials, bars, strain gauges, pulse shapers,
+│   # users, parameter bounds) are NOT here — they live in the separate
+│   # dynamat-data repository under individuals/. See tools/gitea/README.md.
 │
 ├── shapes/                          # SHACL validation shapes
 │   ├── core_shapes.ttl
@@ -131,7 +137,8 @@ dynamat/ontology/
 │   ├── mechanical_testing_shapes.ttl
 │   ├── material_shapes.ttl
 │   ├── simulation_shapes.ttl
-│   └── information_object_shapes.ttl
+│   ├── information_object_shapes.ttl
+│   └── …                            # 18 files total
 │
 └── constraints/                     # GUI-behavior constraint vocabulary
     ├── gui_constraint_vocabulary.ttl
@@ -224,20 +231,31 @@ For querying, validating, and unit conversion use-cases see the sub-package READ
 
 ### Core Ontology (`core/DynaMat_core.ttl`)
 
-Defines every base class and annotation property referenced elsewhere:
+Defines every base class referenced elsewhere:
 
 ```turtle
 dyn:Specimen rdf:type owl:Class ;
     rdfs:subClassOf dyn:PhysicalObject ;
     rdfs:label "Specimen"@en ;
     rdfs:comment "Physical sample prepared for testing"@en .
-
-gui:hasDisplayName rdf:type owl:AnnotationProperty .
-gui:hasFormGroup  rdf:type owl:AnnotationProperty .
-gui:hasDisplayOrder rdf:type owl:AnnotationProperty .
 ```
 
-`core/annotation_vocabulary.ttl` carries the auxiliary annotation properties (`dyn:hasVersion`, GUI annotations, visualization type). Both files are loaded ahead of anything else by `OntologyLoader`.
+### Annotation Vocabulary (`core/annotation_vocabulary.ttl`)
+
+The **single source of truth for annotation properties** — all 21 of them: Dublin Core (`dc:creator`, `dc:license`), the GUI annotations (`gui:hasDisplayName`, `gui:hasFormGroup`, `gui:hasDisplayOrder`, `gui:hasGroupOrder`, `gui:isReadOnly`, `gui:hasDefaultValue`, `gui:hasSelectorRole`, `gui:allowsUserCreation`, …), the measurement annotations (`dyn:hasUnit`, `qudt:hasQuantityKind`), the validation hints (`dyn:isRequired`, `dyn:hasMinValue`, `dyn:hasMaxValue`, `dyn:hasWidgetType`), and `dyn:hasVersion`.
+
+```turtle
+gui:hasDisplayName rdf:type owl:AnnotationProperty ;
+    rdfs:comment "Human-readable display name for GUI forms. Used as the label shown to users in form fields."@en ;
+    rdfs:label "Display Name"@en ;
+    rdfs:range xsd:string .
+```
+
+No other TTL file declares an annotation property — they only *use* them. `DynaMat_core.ttl` used to redeclare ten, with `rdfs:comment` text that disagreed, which left seven properties carrying two competing comments in the merged graph; those duplicates were removed 2026-09-22.
+
+`OntologyLoader` loads `annotation_vocabulary.ttl` first, then `DynaMat_core.ttl`, ahead of everything else.
+
+The GUI *constraint* vocabulary (`gui:triggers`, `gui:whenValue`, `gui:showFields`, …) is a separate namespace of `rdf:Property` terms declared in `constraints/gui_constraint_vocabulary.ttl`.
 
 ### Class Properties (`class_properties/*.ttl`)
 
