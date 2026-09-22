@@ -103,6 +103,18 @@ dyn:SeriesType rdf:type owl:Class ;
                rdfs:comment "Type of physical quantity represented by a data series (e.g., stress, strain, force, displacement)"@en .
 
 
+###  https://dynamat.utep.edu/ontology/gui#VisualizationType
+###  Moved here 2026-09-22 from core/annotation_vocabulary.ttl, which holds
+###  annotation properties only. Its individuals (gui:VisualizationType_Curve
+###  / _Table / _Log / _Binary / _JSON) are in
+###  class_individuals/data_series_individuals.ttl and dyn:AnalysisFileShape
+###  (shapes/data_series_shapes.ttl) bounds the link, so the whole term now
+###  sits with the class it describes.
+gui:VisualizationType rdf:type owl:Class ;
+                      rdfs:label "Visualization Type"@en ;
+                      rdfs:comment "GUI dispatch cue for rendering analysis files. Not ontological — controls which viewer widget the GUI instantiates for a given AnalysisFile." .
+
+
 #################################################################
 #    Properties for SeriesType Metadata (CSV-to-RDF Mapping)
 #################################################################
@@ -248,6 +260,15 @@ dyn:hasPulseDetectionParams rdf:type owl:ObjectProperty ;
                             gui:hasDisplayName "Pulse Detection Params" ;
                             gui:hasDisplayOrder 3 ;
                             gui:hasFormGroup "ProcessingProvenance" .
+
+
+###  https://dynamat.utep.edu/ontology/gui#hasVisualizationType
+###  Moved here 2026-09-22 from core/annotation_vocabulary.ttl — it is an
+###  owl:ObjectProperty, not an annotation property.
+gui:hasVisualizationType rdf:type owl:ObjectProperty ;
+                         rdfs:range gui:VisualizationType ;
+                         rdfs:label "Visualization Type"@en ;
+                         rdfs:comment "GUI dispatch cue linking an AnalysisFile to a viewer widget type. Domain-free — SHACL enforces usage on AnalysisFile." .
 
 
 #################################################################
