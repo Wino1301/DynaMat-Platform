@@ -1,4 +1,34 @@
-"""Audit migrated TTL files: verify every dyn: property sits on the correct domain node."""
+"""Audit migrated TTL files: verify every dyn: property sits on the correct domain node.
+
+HISTORICAL — does not run as written. Moved here 2026-09-22.
+
+Written as the companion check for the April 2026 migration pass (commit
+df1ac33c, "Extend migration tool with 18 transformations and add domain
+audit"), to confirm a rewrite had put each predicate on the right subject.
+It is not a general-purpose validator and should not be treated as one.
+
+Two things stop it being useful today:
+
+1. ``main()`` targets ``Path("user_data/specimens")`` — a repo-relative path
+   that stopped existing when user data left git tracking (commit a6a104ad)
+   and moved to the separate dynamat-data repository. ``Path.rglob`` on a
+   missing directory yields nothing *without raising*, so the script reports
+   "Files checked: 0 / ALL PROPERTIES ON CORRECT DOMAIN NODES" and exits 0.
+   A false pass, not a failure. Point it at ``config.SPECIMENS_DIR`` to run
+   it at all.
+
+2. ``DOMAIN_MAP`` and ``TYPE_PARENTS`` below are a hand-written snapshot of
+   ``rdfs:domain`` and ``rdfs:subClassOf`` as the ontology stood in April
+   2026 — roughly 143 domains and 3 subclass edges, against 455 and 98 in
+   the ontology today. Pointed at the current data tree it reports ~6,500
+   violations, nearly all false: it does not know that
+   ``dyn:SHPBSimulationArtifact`` is a ``dyn:AnalysisFile``, or that
+   provenance stamps are now used platform-wide.
+
+Reviving it means deleting both maps and reading domains and subclass
+closure from the loaded ontology instead, so it cannot drift again. Nothing
+currently depends on it, so that rewrite is deferred until something does.
+"""
 
 from rdflib import Graph, Namespace, URIRef, Literal, BNode
 from rdflib.namespace import RDF, XSD

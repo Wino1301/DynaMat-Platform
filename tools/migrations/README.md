@@ -32,6 +32,14 @@ Dates are the last change to the script, which is close to when the migration wa
 | `backfill_sampling_interval.py` | 2026-08-04 | dry run (`--apply` to write) | Recomputed `dyn:hasSamplingInterval` from each specimen's raw time column. |
 | `backfill_cluster_robust_se.py` | 2026-08-25 | dry run (`--apply` to write) | Recomputed PINN parameter standard errors on the cluster-robust (per-test) basis and recorded `dyn:hasUncertaintySource`. |
 
+## Companion audit
+
+| Script | Date | Default | What it does |
+|---|---|---|---|
+| `audit_property_domains.py` | 2026-04 | read-only | Checked that the migration pass above had put each `dyn:` predicate on a subject of the right domain class. |
+
+**It does not run as written** — see its module docstring. It targets `user_data/specimens`, a path that stopped existing when user data left git tracking, and `Path.rglob` on a missing directory returns empty *without raising*, so it prints "Files checked: 0 / ALL PROPERTIES ON CORRECT DOMAIN NODES" and exits 0. Fixing the path is not enough either: its `DOMAIN_MAP` and `TYPE_PARENTS` are a hand-written April-2026 snapshot of `rdfs:domain` and `rdfs:subClassOf` (≈143 domains and 3 subclass edges, against 455 and 98 today), so against the current tree it reports ~6,500 violations that are nearly all false. Reviving it means reading both from the loaded ontology instead of hardcoding them.
+
 ## Adding one
 
 A new migration belongs here when a released ontology change makes existing data invalid or ambiguous. Follow the conventions above (dry run by default, idempotent, `--dir`), add a row to the table, and mention the script by path in the loader or writer that tolerates the old shape, so the next reader can find it.

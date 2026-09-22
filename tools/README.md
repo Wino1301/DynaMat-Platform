@@ -22,7 +22,6 @@ Read-only checks over ontology or data files. Safe to run against any tree.
 | `validate_statistics.py` | Checks that a manager's `get_statistics()` payload follows `STATISTICS_SPEC.md`. |
 | `validate_widget.py` | For one property of a class, shows which widget the factory creates and checks its configuration and constraints against the ontology definition. |
 | `validate_export_boundary.py` | Confirms no export-controlled material data sits inside the syncable data tree. |
-| `audit_property_domains.py` | Verifies every `dyn:` property in a set of TTL files sits on a node of the correct domain class. |
 | `validators/` | The reusable functions behind the scripts above (`statistics_validator`, `unit_value_widget_validator`, `convert_units`). `tests/integration/test_statistics_spec_conformance.py` runs the statistics validator across the managers. |
 | `STATISTICS_SPEC.md` | The unified statistics structure the managers report. |
 
