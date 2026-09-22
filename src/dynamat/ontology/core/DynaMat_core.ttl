@@ -449,13 +449,6 @@ dyn:Equipment rdf:type owl:Class ;
               rdfs:label "Equipment"@en .
 
 
-###  https://dynamat.utep.edu/ontology#FEMesh
-dyn:FEMesh rdf:type owl:Class ;
-           rdfs:subClassOf dyn:InformationObject ;
-           rdfs:comment "Finite element mesh and geometry"@en ;
-           rdfs:label "FE Mesh"@en .
-
-
 ###  https://dynamat.utep.edu/ontology#InformationObject
 dyn:InformationObject rdf:type owl:Class ;
                       rdfs:subClassOf dyn:Entity ;
@@ -609,14 +602,6 @@ dyn:SHPBCompression rdf:type owl:Class ;
 
 
 
-###  https://dynamat.utep.edu/ontology#Simulation
-dyn:Simulation rdf:type owl:Class ;
-               rdfs:subClassOf dyn:Activity ;
-               owl:deprecated true ;
-               rdfs:comment "DEPRECATED 2026-06-12 — superseded by dyn:SHPBSimulationActivity (Activity/Artifact-aligned, see simulation_activity_class.ttl). This 'thing'-shaped class predates the current Activity/Artifact + JCParameterCard architecture and was never instantiated (only commented reference examples in simulation_individuals.ttl). Its reusable individuals (dyn:LSDYNA_R14, MaterialModel / BoundaryCondition / ContactModel individuals) and generic predicates (dyn:hasSoftwareModel, dyn:hasMaterialModel, dyn:hasProcessorCount, dyn:hasSimulationStatus) live on; the class itself is retained only to avoid dangling rdfs:domain references and should not be used for new instances."@en ;
-               rdfs:label "Simulation (deprecated)"@en .
-
-
 ###  https://dynamat.utep.edu/ontology#SoftwareModel
 dyn:SoftwareModel rdf:type owl:Class ;
                   rdfs:subClassOf dyn:InformationObject ;
@@ -752,16 +737,6 @@ dyn:SpecimenRole rdf:type owl:Class ;
                  rdfs:subClassOf dyn:Entity ;
                  rdfs:comment "Defines the purpose/role of the specimen in testing"@en ;
                  rdfs:label "Specimen Role"@en .
-
-dyn:BoundaryCondition rdf:type owl:Class ;
-     rdfs:subClassOf dyn:InformationObject ;
-     rdfs:comment "Boundary condition for finite element simulation"@en ;
-     rdfs:label "Boundary Condition"@en .
-
-dyn:ContactModel rdf:type owl:Class ;
-     rdfs:subClassOf dyn:InformationObject ;
-     rdfs:comment "Contact model for surface interactions in simulation"@en ;
-     rdfs:label "Contact Model"@en .
 
 #################################################################
 #    Versioning Annotation Property

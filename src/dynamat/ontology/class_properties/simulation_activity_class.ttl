@@ -15,8 +15,9 @@
 # SHPB SIMULATION ACTIVITY CLASS PROPERTIES
 # Run record + on-disk artifact bundle for one LS-DYNA SHPB simulation of
 # a single specimen. Activity/Artifact-aligned (mirrors the
-# ModelGenerationActivity / ModelGenArtifact pattern), NOT the legacy
-# dyn:Simulation "thing" shape (deprecated 2026-06-12 in DynaMat_core.ttl).
+# ModelGenerationActivity / ModelGenArtifact pattern). Supersedes the
+# legacy dyn:Simulation "thing" shape, deprecated 2026-06-12 and removed
+# from DynaMat_core.ttl 2026-09-22.
 #
 # Architecture:
 #   SHPBSimulationActivity (subClassOf dyn:Activity, prov:Activity) — one
@@ -47,11 +48,11 @@
 #     activity-folder relative for portability. prov:wasGeneratedBy
 #     back-link to the source activity.
 #
-# Reused predicates (defined elsewhere, used here on the activity — the
-# platform is SHACL/SPARQL-driven, not OWL-reasoned, so cross-domain reuse
-# is harmless and the shapes target SHPBSimulationActivity explicitly):
+# Predicates defined elsewhere, used here on the activity:
 #   dyn:hasSoftwareModel, dyn:hasMaterialModel, dyn:hasSimulationStatus,
-#   dyn:hasProcessorCount (simulation_class.ttl); prov:used / generated /
+#   dyn:hasProcessorCount (simulation_class.ttl — rdfs:domain
+#   dyn:SHPBSimulationActivity since 2026-09-22, when the legacy
+#   dyn:Simulation domain was removed); prov:used / generated /
 #   wasInformedBy / wasGeneratedBy / startedAtTime / endedAtTime;
 #   dyn:hasAnalysisFile (data_series_class.ttl); dyn:hasOperator /
 #   hasCreatedBy / hasCreatedDate / hasAppVersion / hasModifiedBy /
@@ -115,4 +116,4 @@ dyn:hasMemoryAllocation rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 2 ;
     dyn:hasUnit "unit:GigaBYTE" ;
-    rdfs:comment "Memory allocated to the LS-DYNA solve (the run_dyna memory argument, GB). A solver-settings provenance stamp — does not affect the result. Distinct from the legacy dyn:hasMemoryUsage (peak usage measured post-run)."@en .
+    rdfs:comment "Memory allocated to the LS-DYNA solve (the run_dyna memory argument, GB). A solver-settings provenance stamp — does not affect the result; it is the requested allocation, not peak usage measured post-run."@en .

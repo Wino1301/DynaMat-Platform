@@ -15,7 +15,7 @@ This package is the **producer and validator** of every ``dyn:*`` class and prop
 Classes:
 - ``dyn:Specimen``, ``dyn:Material``, ``dyn:SpecimenBatchID`` — physical-sample domain
 - ``dyn:MechanicalTesting`` and subclasses (``dyn:SHPBCompression``, ``dyn:QuasistaticTest``, …) — test domain
-- ``dyn:Simulation``, ``dyn:TestConfiguration``, ``dyn:InformationObject`` — supporting domain
+- ``dyn:SHPBSimulationActivity``, ``dyn:TestConfiguration``, ``dyn:InformationObject`` — supporting domain
 - ``owl:NamedIndividual`` — filter used across queries to distinguish catalog entities from class declarations
 
 Properties:

@@ -2,8 +2,9 @@
 
 Pins the P1 ontology of the LS-DYNA Run Package (see the
 project_lsdyna_run_package memory): the Activity/Artifact-aligned
-simulation vocabulary that supersedes the deprecated legacy
-``dyn:Simulation`` class.
+simulation vocabulary that superseded the legacy ``dyn:Simulation``
+class, deprecated 2026-06-12 and removed from ``DynaMat_core.ttl``
+2026-09-22.
 
 - ``SHPBSimulationActivityShape`` requires at least one ``prov:used``
   input and at least one emitted ``dyn:hasAnalysisFile``; bounds the

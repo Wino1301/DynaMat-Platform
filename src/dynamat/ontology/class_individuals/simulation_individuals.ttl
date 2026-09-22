@@ -22,17 +22,19 @@
 #     dyn:hasMaterialModel as a model selector/label (calibration values
 #     now flow from the dyn:JCParameterCard, not the JC_* literals here).
 #
-# REMOVED 2026-06-17 (dead weight from the deprecated dyn:Simulation
-# "thing" shape — see DynaMat_core.ttl dyn:Simulation owl:deprecated):
+# REMOVED 2026-06-17 (dead weight from the legacy dyn:Simulation "thing"
+# shape, deprecated 2026-06-12 and deleted from DynaMat_core.ttl
+# 2026-09-22):
 #   - dyn:CylindricalMesh_Standard (FEMesh) — superseded by the lattice
 #     dyn:ModelInstance mesh that the activity prov:used.
 #   - FixedSupport / SymmetryBC / VelocityBC (BoundaryCondition) and
 #     Contact_AutomaticSingle / _Tied / _Eroding (ContactModel) — boundary
 #     conditions and contacts are emitted programmatically into the k-file.
 #   - the commented SIM_AL001 example block.
-# The FEMesh / BoundaryCondition / ContactModel *classes* + their property
-# defs are retained in core / simulation_class.ttl to avoid dangling
-# domain references; only the unreferenced individuals were dropped.
+# The FEMesh / BoundaryCondition / ContactModel *classes* and their
+# property defs followed on 2026-09-22 — no individuals, no run links, no
+# code. Live mesh statistics are dyn:FEAMeshDescriptor in
+# lattice_generation_activity_class.ttl.
 # =============================================================================
 
 #################################################################

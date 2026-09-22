@@ -12,115 +12,77 @@
 @prefix dc: <http://purl.org/dc/terms/> .
 
 # =============================================================================
-# SIMULATION CLASS PROPERTIES
+# SIMULATION SUPPORT PROPERTIES
 # For DynaMat Platform - Dynamic Materials Testing Ontology
 # Properties only - no individual instances
+#
+# SCOPE (trimmed 2026-09-22, when the deprecated dyn:Simulation "thing"
+# class and its dyn:FEMesh / dyn:BoundaryCondition / dyn:ContactModel
+# satellites were removed from DynaMat_core.ttl): the solver /
+# material-model predicates the live FEA pipeline writes onto
+# dyn:SHPBSimulationActivity (simulation_activity_class.ttl), plus the
+# catalog metadata carried by the dyn:SoftwareModel / dyn:MaterialModel
+# individuals in simulation_individuals.ttl. Nothing else belongs here.
+#
+# Mesh statistics are NOT defined here. dyn:hasElementCount /
+# hasNodeCount / hasElementType live on dyn:FEAMeshDescriptor in
+# lattice_generation_activity_class.ttl, which is the declaration the
+# writers and the data actually use.
 # =============================================================================
 
 #################################################################
-#    Object Properties (Relationships)
+#    SHPBSimulationActivity Predicates
+#    Written per run by the FEA Batch Runner (mechanical/shpb/sim +
+#    gui/parsers/simulation_writer.py). Bounded by
+#    dyn:SHPBSimulationActivityShape in
+#    shapes/simulation_activity_shapes.ttl.
 #################################################################
 
-# Specific simulation relationships based on test existence
-dyn:hasReproductionSimulation rdf:type owl:ObjectProperty ;
-    rdfs:domain dyn:MechanicalTest ;
-    rdfs:range dyn:Simulation ;
-    rdfs:label "Reproduction Simulation"@en ;
-    gui:hasDisplayName "Reproduction Simulation" ;
-    gui:hasFormGroup "SimulationInfo" ;
-    gui:hasDisplayOrder 1 ;
-    rdfs:comment "Simulation that reproduces this experimental test"@en .
-
-dyn:hasValidationSimulation rdf:type owl:ObjectProperty ;
-    rdfs:domain dyn:MechanicalTest ;
-    rdfs:range dyn:Simulation ;
-    rdfs:label "Validation Simulation"@en ;
-    gui:hasDisplayName "Validation Simulation" ;
-    gui:hasFormGroup "SimulationInfo" ;
-    gui:hasDisplayOrder 2 ;
-    rdfs:comment "Simulation used to validate model against test data"@en .
-
-# NOTE: Virtual simulations are identified by absence of test-linking properties
-# No hasReproductionSimulation or hasValidationSimulation = Virtual simulation
-
-# Software and model relationships (object properties only - link to individuals)
 dyn:hasSoftwareModel rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Simulation ;
+    rdfs:domain dyn:SHPBSimulationActivity ;
     rdfs:range dyn:SoftwareModel ;
     rdfs:label "Software Model"@en ;
     gui:hasDisplayName "Software Model" ;
-    gui:hasFormGroup "SoftwareInfo" ;
+    gui:hasFormGroup "Solver" ;
+    gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 1 ;
-    rdfs:comment "Software package used for simulation"@en .
+    rdfs:comment "Solver package used for the run (reuses dyn:LSDYNA_R14)."@en .
 
 dyn:hasMaterialModel rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Simulation ;
+    rdfs:domain dyn:SHPBSimulationActivity ;
     rdfs:range dyn:MaterialModel ;
     rdfs:label "Material Model"@en ;
     gui:hasDisplayName "Material Model" ;
-    gui:hasFormGroup "MaterialModel" ;
-    gui:hasDisplayOrder 1 ;
-    rdfs:comment "Constitutive model used for material behavior"@en .
+    gui:hasFormGroup "Solver" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 3 ;
+    rdfs:comment "Constitutive model selector for the run. Calibrated parameter values flow from the dyn:JCParameterCard the activity prov:used, not from this individual."@en .
 
-dyn:hasFEMesh rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Simulation ;
-    rdfs:range dyn:FEMesh ;
-    rdfs:label "FE Mesh"@en ;
-    gui:hasDisplayName "FE Mesh" ;
-    gui:hasFormGroup "MeshInfo" ;
-    gui:hasDisplayOrder 1 ;
-    rdfs:comment "Finite element mesh used for simulation"@en .
+dyn:hasProcessorCount rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SHPBSimulationActivity ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Processor Count"@en ;
+    gui:hasDisplayName "Number of Processors" ;
+    gui:hasFormGroup "Solver" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 4 ;
+    rdfs:comment "Number of CPU cores the solve was launched with."@en .
 
-# Specimen relationships
-dyn:simulatesSpecimen rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Simulation ;
-    rdfs:range dyn:Specimen ;
-    rdfs:label "Simulates Specimen"@en ;
-    gui:hasDisplayName "Simulates Specimen" ;
-    gui:hasFormGroup "SpecimenInfo" ;
-    gui:hasDisplayOrder 1 ;
-    rdfs:comment "Physical specimen being simulated"@en .
-
-dyn:reproducesTest rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Simulation ;
-    rdfs:range dyn:MechanicalTest ;
-    rdfs:label "Reproduces Test"@en ;
-    gui:hasDisplayName "Reproduces Test" ;
-    gui:hasFormGroup "SpecimenInfo" ;
+dyn:hasSimulationStatus rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SHPBSimulationActivity ;
+    rdfs:range xsd:string ;
+    rdfs:label "Simulation Status"@en ;
+    gui:hasDisplayName "Status" ;
+    gui:hasFormGroup "Runtime" ;
+    gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 2 ;
-    rdfs:comment "Experimental test that simulation reproduces"@en .
+    gui:hasValidValues "Planned,Running,Completed,Failed,Cancelled" ;
+    rdfs:comment "Current status of the run."@en .
 
-dyn:validatesAgainst rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Simulation ;
-    rdfs:range dyn:MechanicalTest ;
-    rdfs:label "Validates Against"@en ;
-    gui:hasDisplayName "Validates Against Test" ;
-    gui:hasFormGroup "Validation" ;
-    gui:hasDisplayOrder 1 ;
-    rdfs:comment "Experimental test used for validation"@en .
+#################################################################
+#    MaterialModel Parameter Linkage
+#################################################################
 
-# File relationships (using information object properties)
-dyn:hasKeywordFile rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Simulation ;
-    rdfs:range dyn:DataFile ;
-    rdfs:label "Keyword File"@en ;
-    gui:hasDisplayName "Keyword File" ;
-    gui:hasFormGroup "SimulationFiles" ;
-    gui:hasDisplayOrder 1 ;
-    rdfs:comment "Input file (e.g., LS-DYNA keyword file)"@en .
-
-dyn:hasMeshFile rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:FEMesh ;
-    rdfs:range dyn:DataFile ;
-    rdfs:label "Mesh File"@en ;
-    gui:hasDisplayName "Mesh File" ;
-    gui:hasFormGroup "MeshFiles" ;
-    gui:hasDisplayOrder 1 ;
-    rdfs:comment "Mesh geometry file (e.g., .k, .inp)"@en .
-
-# NOTE: Results files use general hasDataFile property from information_object_class
-
-# Material model parameter linkage
 dyn:hasModelParameter rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:MaterialModel ;
     rdfs:range dyn:PropertyValue ;
@@ -139,168 +101,11 @@ dyn:requiresProperty rdf:type owl:ObjectProperty ;
     gui:hasDisplayOrder 2 ;
     rdfs:comment "Material property required by this model"@en .
 
-# NOTE: Simulation type is determined by specific object properties:
-# - hasReproductionSimulation: reproduces existing test
-# - hasValidationSimulation: validates model against test data
-# - NO test-linking properties: virtual simulation (no prior physical test)
-
 #################################################################
-#    Data Properties - Mesh and Element Information
+#    Catalog metadata on SoftwareModel / MaterialModel individuals
+#    (simulation_individuals.ttl) — data-facing, no GUI annotations.
 #################################################################
 
-# Mesh statistics
-dyn:hasElementCount rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:FEMesh ;
-    rdfs:range xsd:integer ;
-    rdfs:label "Element Count"@en ;
-    gui:hasDisplayName "Number of Elements" ;
-    gui:hasFormGroup "MeshStatistics" ;
-    gui:hasDisplayOrder 1 ;
-    rdfs:comment "Total number of finite elements in mesh"@en .
-
-dyn:hasNodeCount rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:FEMesh ;
-    rdfs:range xsd:integer ;
-    rdfs:label "Node Count"@en ;
-    gui:hasDisplayName "Number of Nodes" ;
-    gui:hasFormGroup "MeshStatistics" ;
-    gui:hasDisplayOrder 2 ;
-    rdfs:comment "Total number of nodes in mesh"@en .
-
-dyn:hasElementType rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:FEMesh ;
-    rdfs:range xsd:string ;
-    rdfs:label "Element Type"@en ;
-    gui:hasDisplayName "Element Type" ;
-    gui:hasFormGroup "MeshInfo" ;
-    gui:hasDisplayOrder 2 ;
-    gui:hasValidValues "Hex8,Tet4,Tet10,Hex20,Shell" ;
-    rdfs:comment "Type of finite elements used"@en .
-
-dyn:hasElementSize rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:FEMesh ;
-    rdfs:range xsd:double ;
-    qudt:hasQuantityKind qkdv:Length ;
-    rdfs:label "Element Size"@en ;
-    gui:hasDisplayName "Element Size (mm)" ;
-    gui:hasFormGroup "MeshInfo" ;
-    gui:hasDisplayOrder 3 ;
-    dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Characteristic element size"@en .
-
-dyn:hasMeshQuality rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:FEMesh ;
-    rdfs:range xsd:double ;
-    rdfs:label "Mesh Quality"@en ;
-    gui:hasDisplayName "Mesh Quality" ;
-    gui:hasFormGroup "MeshStatistics" ;
-    gui:hasDisplayOrder 3 ;
-    rdfs:comment "Mesh quality metric (0-1, higher is better)"@en .
-
-#################################################################
-#    Data Properties - Simulation Execution
-#################################################################
-
-# Runtime and performance
-dyn:hasRunTime rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Simulation ;
-    rdfs:range xsd:double ;
-    qudt:hasQuantityKind qkdv:Time ;
-    rdfs:label "Runtime"@en ;
-    gui:hasDisplayName "Runtime (hours)" ;
-    gui:hasFormGroup "Performance" ;
-    gui:hasDisplayOrder 1 ;
-    dyn:hasUnit "unit:HR" ;
-    rdfs:comment "Computational time for simulation"@en .
-
-dyn:hasProcessorCount rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Simulation ;
-    rdfs:range xsd:integer ;
-    rdfs:label "Processor Count"@en ;
-    gui:hasDisplayName "Number of Processors" ;
-    gui:hasFormGroup "Performance" ;
-    gui:hasDisplayOrder 2 ;
-    rdfs:comment "Number of CPU cores/processors used"@en .
-
-dyn:hasMemoryUsage rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Simulation ;
-    rdfs:range xsd:double ;
-    qudt:hasQuantityKind qkdv:Information ;
-    rdfs:label "Memory Usage"@en ;
-    gui:hasDisplayName "Memory Usage (GB)" ;
-    gui:hasFormGroup "Performance" ;
-    gui:hasDisplayOrder 3 ;
-    dyn:hasUnit "unit:GigaBYTE" ;
-    rdfs:comment "Peak memory usage during simulation"@en .
-
-# Simulation parameters
-dyn:hasTimeStep rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Simulation ;
-    rdfs:range xsd:double ;
-    qudt:hasQuantityKind qkdv:Time ;
-    rdfs:label "Time Step"@en ;
-    gui:hasDisplayName "Time Step (μs)" ;
-    gui:hasFormGroup "SimulationParameters" ;
-    gui:hasDisplayOrder 1 ;
-    dyn:hasUnit "unit:MicroSEC" ;
-    rdfs:comment "Simulation time step size"@en .
-
-dyn:hasSimulationDuration rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Simulation ;
-    rdfs:range xsd:double ;
-    qudt:hasQuantityKind qkdv:Time ;
-    rdfs:label "Simulation Duration"@en ;
-    gui:hasDisplayName "Simulation Duration (ms)" ;
-    gui:hasFormGroup "SimulationParameters" ;
-    gui:hasDisplayOrder 2 ;
-    dyn:hasUnit "unit:MilliSEC" ;
-    rdfs:comment "Total simulated time duration"@en .
-
-dyn:hasConvergenceCriteria rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Simulation ;
-    rdfs:range xsd:string ;
-    rdfs:label "Convergence Criteria"@en ;
-    gui:hasDisplayName "Convergence Criteria" ;
-    gui:hasFormGroup "SimulationParameters" ;
-    gui:hasDisplayOrder 3 ;
-    rdfs:comment "Convergence criteria for iterative solvers"@en .
-
-#################################################################
-#    Data Properties - File and Documentation
-#################################################################
-
-# File properties (basic identification - detailed properties from DataFile)
-dyn:hasJobName rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Simulation ;
-    rdfs:range xsd:string ;
-    rdfs:label "Job Name"@en ;
-    gui:hasDisplayName "Job Name" ;
-    gui:hasFormGroup "SimulationInfo" ;
-    gui:hasDisplayOrder 3 ;
-    rdfs:comment "Name/identifier for simulation job"@en .
-
-dyn:hasSimulationNotes rdf:type owl:DatatypeProperty ;
-    rdfs:domain dyn:Simulation ;
-    rdfs:range xsd:string ;
-    rdfs:label "Simulation Notes"@en ;
-    gui:hasDisplayName "Simulation Notes" ;
-    gui:hasFormGroup "SimulationInfo" ;
-    gui:hasDisplayOrder 4 ;
-    rdfs:comment "Additional notes about simulation setup or results"@en .
-
-# Status and validation
-dyn:hasSimulationStatus rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Simulation ;
-    rdfs:range xsd:string ;
-    rdfs:label "Simulation Status"@en ;
-    gui:hasDisplayName "Status" ;
-    gui:hasFormGroup "SimulationInfo" ;
-    gui:hasDisplayOrder 5 ;
-    gui:hasValidValues "Planned,Running,Completed,Failed,Cancelled" ;
-    rdfs:comment "Current status of simulation"@en .
-
-# Catalog metadata on SoftwareModel / MaterialModel individuals
-# (simulation_individuals.ttl) — data-facing, no GUI annotations.
 dyn:hasSoftwareType rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SoftwareModel ;
     rdfs:range xsd:string ;
@@ -319,84 +124,3 @@ dyn:hasValidationStatus rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Validation Status"@en ;
     rdfs:comment "Free-text validation state of a MaterialModel individual (e.g. 'Validated'). Distinct from the dyn:ValidationStatus catalog class in information_object_class.ttl."@en .
 
-dyn:isValidated rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Simulation ;
-    rdfs:range xsd:boolean ;
-    rdfs:label "Validated"@en ;
-    gui:hasDisplayName "Validated Against Experiment" ;
-    gui:hasFormGroup "Validation" ;
-    gui:hasDisplayOrder 2 ;
-    rdfs:comment "Whether simulation has been validated against experimental data"@en .
-
-dyn:hasValidationAccuracy rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Simulation ;
-    rdfs:range xsd:double ;
-    rdfs:label "Validation Accuracy"@en ;
-    gui:hasDisplayName "Validation Accuracy (%)" ;
-    gui:hasFormGroup "Validation" ;
-    gui:hasDisplayOrder 3 ;
-    rdfs:comment "Accuracy of simulation compared to experimental results"@en .
-
-#################################################################
-#    BoundaryCondition Class and Properties
-#################################################################
-
-dyn:hasBoundaryCondition rdf:type owl:ObjectProperty ;
-    rdfs:domain dyn:Simulation ;
-    rdfs:range dyn:BoundaryCondition ;
-    rdfs:label "Boundary Condition"@en ;
-    gui:hasDisplayName "Boundary Conditions" ;
-    gui:hasFormGroup "BoundaryConditions" ;
-    gui:hasDisplayOrder 1 ;
-    rdfs:comment "Boundary condition applied in simulation"@en .
-
-dyn:hasConstraintType rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:BoundaryCondition ;
-    rdfs:range xsd:string ;
-    rdfs:label "Constraint Type"@en ;
-    gui:hasDisplayName "Constraint Type" ;
-    gui:hasFormGroup "BoundaryConditionDetails" ;
-    gui:hasDisplayOrder 1 ;
-    gui:hasValidValues "Displacement, Velocity, Acceleration, Symmetry, Periodic" ;
-    rdfs:comment "Type of constraint (Displacement, Velocity, Symmetry, etc.)"@en .
-
-#################################################################
-#    ContactModel Class and Properties
-#################################################################
-
-dyn:hasContactModel rdf:type owl:ObjectProperty ;
-    rdfs:domain dyn:Simulation ;
-    rdfs:range dyn:ContactModel ;
-    rdfs:label "Contact Model"@en ;
-    gui:hasDisplayName "Contact Models" ;
-    gui:hasFormGroup "ContactDefinitions" ;
-    gui:hasDisplayOrder 1 ;
-    rdfs:comment "Contact model used in simulation"@en .
-
-dyn:hasContactType rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:ContactModel ;
-    rdfs:range xsd:string ;
-    rdfs:label "Contact Type"@en ;
-    gui:hasDisplayName "Contact Algorithm" ;
-    gui:hasFormGroup "ContactModelDetails" ;
-    gui:hasDisplayOrder 1 ;
-    gui:hasValidValues "Automatic_Single_Surface, Automatic_Surface_to_Surface, Tied, Eroding_Single_Surface" ;
-    rdfs:comment "Type of contact algorithm"@en .
-
-dyn:hasStaticFriction rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:ContactModel ;
-    rdfs:range xsd:double ;
-    rdfs:label "Static Friction"@en ;
-    gui:hasDisplayName "Static Friction Coefficient" ;
-    gui:hasFormGroup "ContactModelDetails" ;
-    gui:hasDisplayOrder 2 ;
-    rdfs:comment "Static friction coefficient (dimensionless)"@en .
-
-dyn:hasDynamicFriction rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:ContactModel ;
-    rdfs:range xsd:double ;
-    rdfs:label "Dynamic Friction"@en ;
-    gui:hasDisplayName "Dynamic Friction Coefficient" ;
-    gui:hasFormGroup "ContactModelDetails" ;
-    gui:hasDisplayOrder 3 ;
-    rdfs:comment "Dynamic friction coefficient (dimensionless)"@en .
