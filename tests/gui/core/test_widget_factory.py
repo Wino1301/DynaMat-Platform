@@ -12,15 +12,21 @@ Validates that:
   every branch (read-only string -> label, compatible_units ->
   unit_value, object property branches, suggested-widget fallback).
 - ``WidgetFactory`` construction wires the ontology manager and
-  initialises every creator entry + zeroed counters.
+  initialises every creator entry, with no build report yet.
 - ``create_widget`` returns the right Qt widget type per metadata.
 - ``_apply_common_properties`` honours ``is_read_only`` for each
   widget shape (setReadOnly / QLabel native / QComboBox no-focus).
 - ``create_widgets_for_properties`` parents widgets to the supplied
   parent and never raises (errors produce styled error labels).
-- ``get_statistics`` returns the four documented top-level sections
-  with the right shape.
-- ``get_widget_type_coverage`` mirrors the creation counter.
+- Every build yields a fresh ``WidgetBuildReport`` (``last_build``):
+  one ``WidgetBuildRecord`` per property with requested vs created
+  type, requested_by_type / created_by_type counts, mismatch detection
+  (error label, degraded unit_value, unknown widget type), instance-
+  query outcome, reset between builds, and ``record_build`` joining.
+  The report's own behaviour (landed check, summary formats, logging)
+  is tested in isolation in ``test_widget_ledger.py``.
+- ``get_statistics`` returns the four documented top-level sections,
+  derived from the last build only, JSON-serialisable.
 """
 
 from __future__ import annotations
@@ -29,10 +35,8 @@ import pytest
 
 from dynamat.ontology import PropertyMetadata
 from dynamat.ontology.schema.metadata import UnitInfo
-from dynamat.gui.core.widget_factory import (
-    WidgetFactory,
-    resolve_widget_type,
-)
+from dynamat.gui.core.widget_factory import WidgetFactory, resolve_widget_type
+from dynamat.gui.core.widget_ledger import WidgetBuildRecord, WidgetBuildReport
 
 
 # ============================================================================
@@ -83,6 +87,11 @@ def _unit_info(symbol: str = "mm", uri: str = "unit:MilliM") -> UnitInfo:
         quantity_kind="qkdv:Length", is_default=True,
     )
 
+
+# DomainQueries.get_instances_of_class takes a full class URI (its
+# documented contract); the schema layer always supplies range_class
+# in that form, so population tests use it too.
+_MATERIAL_CLASS = "https://dynamat.utep.edu/ontology#Material"
 
 # ============================================================================
 # Pure-logic: resolve_widget_type priority chain
@@ -195,11 +204,9 @@ class TestFactoryConstruction:
         }
         assert set(factory.widget_creators) == expected
 
-    def test_starts_with_zero_counters(self, ontology_manager):
+    def test_starts_with_no_build_report(self, ontology_manager):
         factory = WidgetFactory(ontology_manager)
-        assert len(factory._widget_creation_counts) == 0
-        assert len(factory._widget_type_determinations) == 0
-        assert len(factory._creation_errors) == 0
+        assert factory.last_build is None
 
 
 # ============================================================================
@@ -271,16 +278,19 @@ class TestCreateWidget:
         qtbot.addWidget(widget)
         assert isinstance(widget, QLabel)
 
-    def test_counter_increments_on_creation(self, factory, qtbot):
+    def test_single_create_is_its_own_one_record_build(self, factory, qtbot):
         widget = factory.create_widget(_make_property(data_type="string"))
         qtbot.addWidget(widget)
-        assert factory._widget_creation_counts["line_edit"] == 1
+        report = factory.last_build
+        assert report is not None
+        assert report.total_widgets == 1
+        assert report.created_by_type == {"line_edit": 1}
 
-    def test_decision_path_counter_records_resolution(self, factory, qtbot):
+    def test_record_carries_decision_path(self, factory, qtbot):
         widget = factory.create_widget(_make_property(data_type="string"))
         qtbot.addWidget(widget)
         # The suggested->line_edit path fired
-        assert any("suggested" in p for p in factory._widget_type_determinations)
+        assert factory.last_build.records[0].decision_path == "suggested->line_edit"
 
 
 # ============================================================================
@@ -372,7 +382,167 @@ class TestCreateWidgetsForProperties:
 
 
 # ============================================================================
-# get_statistics + get_widget_type_coverage
+# Build ledger — WidgetBuildRecord / WidgetBuildReport
+# ============================================================================
+
+class TestBuildLedger:
+    """How the factory fills each build's report (requested -> created).
+
+    Report behaviour that needs no factory lives in test_widget_ledger.py.
+    """
+
+    @pytest.fixture
+    def factory(self, ontology_manager):
+        return WidgetFactory(ontology_manager)
+
+    @pytest.fixture
+    def parent(self, qtbot):
+        from PyQt6.QtWidgets import QWidget
+        widget = QWidget()
+        qtbot.addWidget(widget)
+        return widget
+
+    def test_record_contents_for_a_clean_property(self, factory, parent):
+        prop = _make_property(name="hasCount", data_type="integer")
+        factory.create_widgets_for_properties([prop], parent=parent)
+        assert factory.last_build.records == [
+            WidgetBuildRecord(
+                property_uri=prop.uri,
+                property_name="hasCount",
+                requested_type="spinbox",
+                decision_path="suggested->spinbox",
+                created_type="spinbox",
+                created_class="QSpinBox",
+                is_error=False,
+                message=None,
+                population=None,
+            ),
+        ]
+        assert factory.last_build.mismatches == []
+
+    def test_requested_and_created_by_type_counts(self, factory, parent):
+        props = [
+            _make_property(name="a", data_type="string"),
+            _make_property(name="b", data_type="string"),
+            _make_property(name="c", data_type="boolean"),
+            _make_property(name="d", data_type="double", compatible_units=[_unit_info()]),
+        ]
+        factory.create_widgets_for_properties(props, parent=parent)
+        report = factory.last_build
+        assert report.total_widgets == 4
+        assert report.requested_by_type == {"line_edit": 2, "checkbox": 1, "unit_value": 1}
+        assert report.created_by_type == report.requested_by_type
+        created_classes = {r.property_name: r.created_class for r in report.records}
+        assert created_classes["d"] == "QuantityValueWidget"
+
+    def test_creator_raising_is_recorded_as_error_mismatch(self, factory, parent, monkeypatch):
+        def _boom(prop):
+            raise RuntimeError("spinbox exploded")
+        monkeypatch.setitem(factory.widget_creators, "spinbox", _boom)
+
+        widgets = factory.create_widgets_for_properties(
+            [_make_property(name="hasCount", data_type="integer"),
+             _make_property(name="hasName", data_type="string")],
+            parent=parent,
+        )
+        from PyQt6.QtWidgets import QLabel
+        report = factory.last_build
+        [record] = report.mismatches
+        assert record.property_name == "hasCount"
+        assert record.requested_type == "spinbox"
+        assert record.created_type == "error"
+        assert record.created_class == "QLabel"
+        assert record.is_error is True
+        assert "spinbox exploded" in record.message
+        assert report.errors == [record]
+        assert report.created_by_type == {"error": 1, "line_edit": 1}
+        assert isinstance(widgets[record.property_uri], QLabel)
+
+    def test_unit_value_without_units_degrades_to_double_spinbox(self, factory, parent):
+        """Explicit ``unit_value`` with no compatible units: the QV creator
+        raises and the degraded fallback builds a double spin box.  Before
+        the ledger this fallback was silent; now it is a mismatch."""
+        from PyQt6.QtWidgets import QDoubleSpinBox
+        prop = _make_property(name="hasLen", data_type="double", widget_type="unit_value")
+        widgets = factory.create_widgets_for_properties([prop], parent=parent)
+        assert isinstance(widgets[prop.uri], QDoubleSpinBox)
+        [record] = factory.last_build.records
+        assert record.requested_type == "unit_value"
+        assert record.created_type == "double_spinbox"
+        assert record.is_error is False
+        assert record.is_mismatch is True
+        assert "no compatible units" in record.message
+
+    def test_unknown_widget_type_falls_back_to_line_edit_as_mismatch(self, factory, parent):
+        from PyQt6.QtWidgets import QLineEdit
+        prop = _make_property(name="hasOdd", widget_type="no_such_widget")
+        widgets = factory.create_widgets_for_properties([prop], parent=parent)
+        assert isinstance(widgets[prop.uri], QLineEdit)
+        [record] = factory.last_build.mismatches
+        assert (record.requested_type, record.created_type) == ("no_such_widget", "line_edit")
+        assert "no creator" in record.message
+
+    def test_object_combo_records_population_success(self, factory, parent):
+        prop = _make_property(name="hasMaterial", data_type="object", range_class=_MATERIAL_CLASS)
+        factory.create_widgets_for_properties([prop], parent=parent)
+        [record] = factory.last_build.records
+        assert record.created_type == "object_combo"
+        assert record.population == "success"
+        assert factory.last_build.population_counts == {"success": 1, "empty": 0, "failed": 0}
+
+    def test_failed_instance_query_is_a_problem(self, factory, parent, monkeypatch):
+        def _raise(*args, **kwargs):
+            raise RuntimeError("query down")
+        monkeypatch.setattr(
+            factory.ontology_manager.domain_queries, "get_instances_of_class", _raise,
+        )
+        prop = _make_property(name="hasMaterial", data_type="object", range_class=_MATERIAL_CLASS)
+        factory.create_widgets_for_properties([prop], parent=parent)
+        report = factory.last_build
+        assert report.records[0].population == "failed"
+        # The widget is still the requested combo (with an error placeholder).
+        assert report.mismatches == []
+        assert report.has_problems is True
+        assert "instance query failed: hasMaterial" in report.problem_summary()
+
+    def test_each_build_replaces_the_previous_report(self, factory, parent):
+        factory.create_widgets_for_properties(
+            [_make_property(name="a"), _make_property(name="b")], parent=parent,
+        )
+        first = factory.last_build
+        factory.create_widgets_for_properties(
+            [_make_property(name="c", data_type="boolean")], parent=parent,
+        )
+        assert factory.last_build is not first
+        assert factory.last_build.total_widgets == 1
+        assert factory.last_build.created_by_type == {"checkbox": 1}
+        # The old report is untouched, not merged into.
+        assert first.total_widgets == 2
+
+    def test_record_build_groups_calls_and_joins_nested_builds(self, factory, qtbot):
+        with factory.record_build("dyn:Specimen") as report:
+            w1 = factory.create_widget(_make_property(name="a"))
+            with factory.record_build("ignored") as inner:
+                w2 = factory.create_widget(_make_property(name="b", data_type="boolean"))
+            assert inner is report
+            # Not published until the outermost block exits.
+            assert factory.last_build is not report
+        for w in (w1, w2):
+            qtbot.addWidget(w)
+        assert factory.last_build is report
+        assert report.label == "dyn:Specimen"
+        assert [r.property_name for r in report.records] == ["a", "b"]
+
+    def test_empty_build(self, factory):
+        assert factory.create_widgets_for_properties([]) == {}
+        report = factory.last_build
+        assert isinstance(report, WidgetBuildReport)
+        assert report.total_widgets == 0
+        assert report.summary() == "Widget build: requested 0 -> created 0 -> landed unchecked"
+
+
+# ============================================================================
+# get_statistics — STATISTICS_SPEC shape, derived from the last build
 # ============================================================================
 
 class TestGetStatistics:
@@ -380,6 +550,13 @@ class TestGetStatistics:
     @pytest.fixture
     def factory(self, ontology_manager):
         return WidgetFactory(ontology_manager)
+
+    @pytest.fixture
+    def parent(self, qtbot):
+        from PyQt6.QtWidgets import QWidget
+        widget = QWidget()
+        qtbot.addWidget(widget)
+        return widget
 
     def test_top_level_keys_exact(self, factory):
         stats = factory.get_statistics()
@@ -392,37 +569,54 @@ class TestGetStatistics:
         assert "unit_value" in cfg["available_widget_types"]
         assert cfg["ontology_manager_connected"] is True
 
-    def test_execution_section_after_creations(self, factory, qtbot):
-        for dt in ("string", "integer", "double"):
-            widget = factory.create_widget(_make_property(data_type=dt))
-            qtbot.addWidget(widget)
+    def test_zeroed_before_first_build(self, factory):
+        stats = factory.get_statistics()
+        assert stats["execution"]["total_widgets"] == 0
+        assert stats["execution"]["total_landed"] is None
+        assert stats["execution"]["created_by_type"] == {}
+        assert stats["errors"] == {"total_errors": 0, "recent_errors": []}
+        assert stats["health"]["build_consistent"] is True
+
+    def test_execution_section_reflects_last_build_only(self, factory, parent, monkeypatch):
+        factory.create_widgets_for_properties(
+            [_make_property(name=f"old{i}") for i in range(5)], parent=parent,
+        )
+
+        def _boom(prop):
+            raise RuntimeError("boom")
+        monkeypatch.setitem(factory.widget_creators, "checkbox", _boom)
+        with factory.record_build("dyn:Specimen") as report:
+            factory.create_widgets_for_properties(
+                [_make_property(name="s", data_type="string"),
+                 _make_property(name="i", data_type="integer"),
+                 _make_property(name="flag", data_type="boolean")],
+                parent=parent,
+            )
+        report.reconcile_landed(parent)
+
         stats = factory.get_statistics()
         ex = stats["execution"]
-        assert ex["total_widgets"] == 3
-        assert ex["widgets_created"]["line_edit"] == 1
-        assert ex["widgets_created"]["spinbox"] == 1
-        assert ex["widgets_created"]["double_spinbox"] == 1
+        assert ex["build_label"] == "dyn:Specimen"
+        assert ex["total_widgets"] == 3  # not 8: nothing accumulates
+        assert ex["total_landed"] == 3
+        assert ex["requested_by_type"] == {"line_edit": 1, "spinbox": 1, "checkbox": 1}
+        assert ex["created_by_type"] == {"line_edit": 1, "spinbox": 1, "error": 1}
+        assert ex["mismatches"] == [("flag", "checkbox", "error")]
+        assert ex["not_landed"] == []
+        assert stats["health"]["build_consistent"] is False
+        assert stats["errors"]["total_errors"] == 1
+        assert stats["errors"]["recent_errors"] == [("flag", "boom")]
+
+    def test_statistics_are_json_serialisable(self, factory, parent):
+        import json
+        factory.create_widgets_for_properties(
+            [_make_property(name="m", data_type="object", range_class=_MATERIAL_CLASS)],
+            parent=parent,
+        )
+        stats = factory.get_statistics()
+        json.dumps(stats)
+        assert stats["execution"]["combo_population"] == {"success": 1, "failed": 0, "empty": 0}
 
     def test_health_combo_rate_bounded_zero_to_one(self, factory):
         stats = factory.get_statistics()
         assert 0.0 <= stats["health"]["combo_success_rate"] <= 1.0
-
-
-class TestGetWidgetTypeCoverage:
-
-    @pytest.fixture
-    def factory(self, ontology_manager):
-        return WidgetFactory(ontology_manager)
-
-    def test_empty_before_creations(self, factory):
-        assert factory.get_widget_type_coverage() == {}
-
-    def test_mirrors_counter_after_creations(self, factory, qtbot):
-        for _ in range(2):
-            widget = factory.create_widget(_make_property(data_type="string"))
-            qtbot.addWidget(widget)
-        widget = factory.create_widget(_make_property(data_type="boolean"))
-        qtbot.addWidget(widget)
-        coverage = factory.get_widget_type_coverage()
-        assert coverage["line_edit"] == 2
-        assert coverage["checkbox"] == 1

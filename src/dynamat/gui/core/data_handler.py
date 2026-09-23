@@ -40,6 +40,7 @@ Related Modules
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from datetime import date, datetime
 from typing import Any, Dict, List, Union
 
@@ -162,8 +163,9 @@ class FormDataHandler:
         ----------
         form_widget : QWidget
             The form widget produced by
-            :meth:`dynamat.gui.core.form_manager.FormManager.create_form`.
-            Must expose a ``form_fields`` attribute
+            :meth:`dynamat.gui.core.form_manager.FormManager.create_form`
+            (or a ``build_form`` facade); read through its
+            ``form_fields`` contract attribute
             (``dict[str, FormField]``).
         ignore_visibility : bool, optional
             When True, include values from every field regardless of
@@ -177,6 +179,8 @@ class FormDataHandler:
             Property-URI-keyed dict with one entry per non-empty,
             non-placeholder visible field.  Value types vary by widget:
             str, int, float, bool, list[str], or a QuantityValue dict.
+            Empty (with an ``ERROR`` log) when *form_widget* is not a
+            form widget, e.g. ``None`` or a bare placeholder label.
 
         Notes
         -----
@@ -188,29 +192,23 @@ class FormDataHandler:
         data: Dict[str, Any] = {}
 
         try:
-            if hasattr(form_widget, 'form_fields'):
-                form_fields = form_widget.form_fields
+            for property_uri, form_field in form_widget.form_fields.items():
+                try:
+                    widget = form_field.widget
 
-                for property_uri, form_field in form_fields.items():
-                    try:
-                        widget = form_field.widget
+                    if not ignore_visibility and not self._is_widget_visible(widget):
+                        logger.debug(f"Skipping {property_uri}: widget not visible")
+                        continue
 
-                        if not ignore_visibility and not self._is_widget_visible(widget):
-                            logger.debug(f"Skipping {property_uri}: widget not visible")
-                            continue
+                    value = self.get_widget_value(widget)
 
-                        value = self.get_widget_value(widget)
+                    if value is not None and value != "" and not self._is_placeholder_value(value, widget):
+                        data[property_uri] = value
+                    else:
+                        logger.debug(f"Skipping {property_uri}: placeholder/empty value")
 
-                        if value is not None and value != "" and not self._is_placeholder_value(value, widget):
-                            data[property_uri] = value
-                        else:
-                            logger.debug(f"Skipping {property_uri}: placeholder/empty value")
-
-                    except Exception as e:
-                        logger.error(f"Error extracting value for {property_uri}: {e}")
-
-            else:
-                logger.warning("Form widget has no form_fields attribute")
+                except Exception as e:
+                    logger.error(f"Error extracting value for {property_uri}: {e}")
 
         except Exception as e:
             logger.error(f"Error extracting form data: {e}")
@@ -226,7 +224,8 @@ class FormDataHandler:
         Parameters
         ----------
         form_widget : QWidget
-            The form widget (must expose ``form_fields``).
+            The form widget; read through its ``form_fields`` contract
+            attribute.
         data : dict[str, Any]
             Property-URI → value payload, typically produced by
             :meth:`extract_form_data` on another form or loaded from a
@@ -238,6 +237,8 @@ class FormDataHandler:
             True when at least one field was populated successfully.
             Unknown keys log a warning and are skipped; per-field
             failures log but do not abort the rest of the population.
+            False (with an ``ERROR`` log) when *form_widget* is not a
+            form widget.
 
         Notes
         -----
@@ -247,10 +248,6 @@ class FormDataHandler:
         rendering whatever fields successfully populated.
         """
         try:
-            if not hasattr(form_widget, 'form_fields'):
-                logger.error("Form widget has no form_fields attribute")
-                return False
-
             form_fields = form_widget.form_fields
             populated_count = 0
 
@@ -291,7 +288,8 @@ class FormDataHandler:
         dict[str, list[str]]
             Property-URI → list of error messages.  Empty when every
             required field has a value.  A sentinel ``"form"`` key is
-            used when the form itself is malformed (no ``form_fields``).
+            used when the check itself fails, including when
+            *form_widget* is not a form widget (no ``form_fields``).
 
         Notes
         -----
@@ -307,12 +305,7 @@ class FormDataHandler:
         errors: Dict[str, List[str]] = {}
 
         try:
-            if not hasattr(form_widget, 'form_fields'):
-                return {"form": ["Form has no fields to validate"]}
-
-            form_fields = form_widget.form_fields
-
-            for property_uri, form_field in form_fields.items():
+            for property_uri, form_field in form_widget.form_fields.items():
                 field_errors: List[str] = []
 
                 try:
@@ -1020,7 +1013,8 @@ class FormDataHandler:
             Keys: ``total_fields``, ``filled_fields``, ``empty_fields``,
             ``error_fields`` (per-field extraction errors),
             ``field_types`` (widget-class-name → count).  An
-            ``"error"`` key is added if the summary itself failed.
+            ``"error"`` key is added if the summary itself failed,
+            including when *form_widget* is not a form widget.
         """
         summary: Dict[str, Any] = {
             'total_fields': 0,
@@ -1031,22 +1025,21 @@ class FormDataHandler:
         }
 
         try:
-            if hasattr(form_widget, 'form_fields'):
-                form_fields = form_widget.form_fields
-                summary['total_fields'] = len(form_fields)
+            form_fields = form_widget.form_fields
+            summary['total_fields'] = len(form_fields)
+            summary['field_types'] = dict(
+                Counter(type(form_field.widget).__name__ for form_field in form_fields.values())
+            )
 
-                for property_uri, form_field in form_fields.items():
-                    widget_type = type(form_field.widget).__name__
-                    summary['field_types'][widget_type] = summary['field_types'].get(widget_type, 0) + 1
-
-                    try:
-                        value = self.get_widget_value(form_field.widget)
-                        if value is not None and value != "":
-                            summary['filled_fields'] += 1
-                        else:
-                            summary['empty_fields'] += 1
-                    except Exception:
-                        summary['error_fields'] += 1
+            for form_field in form_fields.values():
+                try:
+                    value = self.get_widget_value(form_field.widget)
+                    if value is not None and value != "":
+                        summary['filled_fields'] += 1
+                    else:
+                        summary['empty_fields'] += 1
+                except Exception:
+                    summary['error_fields'] += 1
 
         except Exception as e:
             summary['error'] = str(e)

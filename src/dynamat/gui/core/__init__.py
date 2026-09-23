@@ -32,6 +32,15 @@ Related Modules
 - :mod:`dynamat.gui.widgets.base.quantity_value_widget` — custom
   compound widget produced by :class:`WidgetFactory` for measurement
   properties.
+- :mod:`dynamat.gui.core.widget_ledger` — the per-build
+  :class:`WidgetBuildReport` / :class:`WidgetBuildRecord` ledger that
+  :class:`WidgetFactory` fills and :class:`FormManager` attaches to
+  every form as ``build_report``.
+- :mod:`dynamat.gui.core.form_contract` — the nine-attribute
+  form-widget contract (:data:`FORM_WIDGET_CONTRACT`), its single
+  writer :func:`attach_form_contract`, and the
+  :func:`validate_form_contract` check both ``build_form`` facades in
+  :mod:`dynamat.gui.builders` run on every widget they return.
 - :mod:`dynamat.gui.parsers.instance_writer` — downstream consumer;
   uses :class:`SHACLValidator` to validate serialised RDF before
   save.
@@ -51,14 +60,17 @@ Architecture
                       ┌───────────────────────┼────────────────────────┐
                       ▼                       ▼                        ▼
               FormDataHandler         FormManager caches         SHACLValidator
-              (extract / populate      (form + metadata,         (SHACL shapes,
+              (extract / populate      (metadata only,           (SHACL shapes,
               / reset values)          reload_count driven)       severity split)
 
 Public API
 ----------
 >>> from dynamat.gui.core import (
 ...     WidgetFactory, resolve_widget_type,
+...     WidgetBuildReport, WidgetBuildRecord, PopulationOutcome,
 ...     FormManager, FormStyle, FormField,
+...     FORM_WIDGET_CONTRACT, FormContractError,
+...     attach_form_contract, validate_form_contract,
 ...     FormDataHandler,
 ... )
 
@@ -70,7 +82,14 @@ shape TTLs; import it from there:
 """
 
 from .widget_factory import WidgetFactory, resolve_widget_type
+from .widget_ledger import PopulationOutcome, WidgetBuildRecord, WidgetBuildReport
 from .form_field import FormField
+from .form_contract import (
+    FORM_WIDGET_CONTRACT,
+    FormContractError,
+    attach_form_contract,
+    validate_form_contract,
+)
 from .form_manager import FormManager, FormStyle
 from .data_handler import FormDataHandler
 
@@ -78,10 +97,19 @@ __all__ = [
     # Widget construction
     'WidgetFactory',
     'resolve_widget_type',
+    # Per-build widget ledger (WidgetFactory.record_build / last_build)
+    'WidgetBuildReport',
+    'WidgetBuildRecord',
+    'PopulationOutcome',
     # Form orchestration
     'FormManager',
     'FormStyle',
     'FormField',
+    # Form-widget contract (writer + validator)
+    'FORM_WIDGET_CONTRACT',
+    'FormContractError',
+    'attach_form_contract',
+    'validate_form_contract',
     # Value I/O
     'FormDataHandler',
 ]

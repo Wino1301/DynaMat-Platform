@@ -8,10 +8,17 @@ Glue layer between :class:`WidgetFactory` (widget construction),
 :class:`FormDataHandler` (value I/O).  Owns the per-session metadata
 cache, tracks :attr:`OntologyManager.reload_count` so cached metadata
 stays consistent across ontology reloads, and attaches the full
-form-widget contract — ``class_uri`` / ``class_metadata`` /
-``form_style`` / ``form_fields`` / ``widgets_created`` /
-``widgets_added`` / ``groups_created`` / ``creation_timestamp`` —
+form-widget contract (:data:`~dynamat.gui.core.form_contract.FORM_WIDGET_CONTRACT`:
+``form_fields`` / ``class_uri`` / ``class_metadata`` /
+``form_style`` / ``widgets_created`` / ``widgets_added`` /
+``groups_created`` / ``build_report`` / ``creation_timestamp``)
+through :func:`~dynamat.gui.core.form_contract.attach_form_contract`
 on every widget it returns (happy path, fallback, or error).
+``build_report`` is the per-build
+requested -> created -> landed reconciliation
+(:class:`~dynamat.gui.core.widget_ledger.WidgetBuildReport`), the
+live debugging signal for "did every property get the widget the
+ontology asked for, and is it on screen?".
 
 Ontology Terms
 --------------
@@ -22,13 +29,20 @@ lives one layer up in :mod:`dynamat.ontology.schema.gui_schema_builder`.
 Related Modules
 ---------------
 - :mod:`dynamat.gui.core.widget_factory` — produces widgets from
-  property metadata.
+  property metadata and fills the
+  :class:`~dynamat.gui.core.widget_ledger.WidgetBuildReport` ledger
+  (defined in :mod:`dynamat.gui.core.widget_ledger`) that
+  :meth:`FormManager.create_form` completes with the landed check.
 - :mod:`dynamat.gui.builders.layout_manager` — composes widgets
   into grouped / tabbed / simple / two-column layouts.  Imported
   lazily in :meth:`FormManager.__init__` because ``gui.builders``
   depends on ``gui.core`` (top-level import would be a true cycle).
 - :mod:`dynamat.gui.core.data_handler` — extracts / populates /
   resets form values.
+- :mod:`dynamat.gui.core.form_contract` — the form-widget contract
+  (attribute names, the :func:`attach_form_contract` writer used here,
+  and the :func:`validate_form_contract` check the ``build_form``
+  facades run).
 - :mod:`dynamat.ontology.manager.OntologyManager` — supplies
   :class:`ClassMetadata` via :meth:`get_class_metadata_for_form`;
   its :attr:`reload_count` sentinel drives cache invalidation here.
@@ -44,6 +58,14 @@ Notes
   targeted simplification.  Metadata caching via
   :class:`OntologyManager.get_class_metadata_for_form` is where the
   real speedup lives.
+- The empty-layout fallback is triggered by an identity-based landed
+  check (:meth:`WidgetBuildReport.reconcile_landed`), not by counting
+  Qt input classes.  The former class-inventory count
+  (``_count_widgets_in_form``) also counted the sub-widgets inside
+  compound widgets — a 52-field ``dyn:Specimen`` form scored 163 —
+  and scored forms made only of ``QLabel`` / ``QListWidget`` widgets
+  as empty, so it was neither a widget count nor a reliable trigger;
+  it was removed with its sole consumer.
 """
 from __future__ import annotations
 
@@ -54,13 +76,13 @@ from typing import Any
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDateEdit, QDoubleSpinBox, QFormLayout, QLabel,
-    QLineEdit, QScrollArea, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
+    QFormLayout, QLabel, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from ...config import Config
 from ...ontology import ClassMetadata, OntologyManager
 from .data_handler import FormDataHandler
+from .form_contract import attach_form_contract
 from .form_field import FormField
 from .widget_factory import WidgetFactory
 
@@ -124,22 +146,31 @@ class FormManager:
     Notes
     -----
     - **Form-widget contract**.  Every :class:`QWidget` returned by
-      :meth:`create_form` carries the same eight attributes —
-      ``class_uri``, ``class_metadata``, ``form_style``,
-      ``widgets_created``, ``form_fields``, ``groups_created``,
-      ``widgets_added``, ``creation_timestamp`` — populated through
-      :meth:`_attach_form_attributes`.  This holds on the happy path,
-      on the :meth:`_create_fallback_form` path, and on
-      :meth:`_create_error_widget`.  Downstream consumers can probe
-      any of these without ``hasattr`` guards.
+      :meth:`create_form` carries the nine
+      :data:`~dynamat.gui.core.form_contract.FORM_WIDGET_CONTRACT`
+      attributes — ``form_fields``, ``class_uri``,
+      ``class_metadata``, ``form_style``, ``widgets_created``,
+      ``widgets_added``, ``groups_created``, ``build_report``,
+      ``creation_timestamp`` — written by
+      :func:`~dynamat.gui.core.form_contract.attach_form_contract`.
+      This holds on the happy path, on the
+      :meth:`_create_fallback_form` path, and on
+      :meth:`_create_error_widget` (``None`` metadata / style /
+      report, zero counts).  Downstream consumers read these without
+      ``hasattr`` guards; the ``build_form`` facades enforce the
+      contract with
+      :func:`~dynamat.gui.core.form_contract.validate_form_contract`.
     - **``widgets_created`` vs ``widgets_added``**.  Not the same
       count.  ``widgets_created`` is the number of widgets
       :class:`WidgetFactory` produced for the class; ``widgets_added``
       is the number actually wired into the final layout by
       :class:`LayoutManager` (or by the fallback form).  They agree
       on the happy path post-layout but can diverge if a widget was
-      built but skipped during layout — the two numbers tell you
-      where the loss happened.
+      built but skipped during layout.  ``build_report`` names the
+      properties behind any gap: ``build_report.not_landed`` lists
+      created widgets that are not inside the form, and
+      ``build_report.mismatches`` lists properties whose created
+      widget type differs from the type the ontology requested.
     - **Metadata caching is gated by** :data:`Config.USE_METADATA_CACHE`.
       When enabled, :class:`ClassMetadata` is fetched from the
       ontology once per distinct class URI and reused across
@@ -225,23 +256,44 @@ class FormManager:
         -------
         QWidget
             The form widget with the full form-widget contract
-            attached: ``class_uri``, ``class_metadata``,
-            ``form_style``, ``widgets_created``, ``form_fields``,
-            ``groups_created``, ``widgets_added``,
-            ``creation_timestamp``.  On ontology-error or build-error
-            an error widget with the same attribute shape (safe-default
-            values) is returned.
+            (:data:`~dynamat.gui.core.form_contract.FORM_WIDGET_CONTRACT`)
+            attached: ``form_fields``, ``class_uri``,
+            ``class_metadata``, ``form_style``, ``widgets_created``,
+            ``widgets_added``, ``groups_created``, ``build_report``,
+            ``creation_timestamp``.  On
+            ontology-error or build-error an error widget with the
+            same attribute shape (safe-default values,
+            ``build_report=None``) is returned.
 
         Notes
         -----
         Starts with an :meth:`_invalidate_if_ontology_reloaded` check
         so a stale metadata-cache entry is dropped before the lookup.
-        When :meth:`_count_widgets_in_form` reports zero after layout,
-        the build falls back to :meth:`_create_fallback_form` so the
-        user never sees an empty form.
+
+        Widget creation runs inside
+        :meth:`WidgetFactory.record_build`, so the returned
+        ``build_report`` (a
+        :class:`~dynamat.gui.core.widget_ledger.WidgetBuildReport`)
+        holds one requested-versus-created record per property.  After
+        layout, :meth:`WidgetBuildReport.reconcile_landed` checks by
+        object identity that each created widget is a descendant of
+        the form.  When *none* landed although widgets were created,
+        the build falls back to :meth:`_create_fallback_form` (and
+        re-runs the landed check on it) so the user never sees an
+        empty form.  A partial loss does not trigger the fallback; it
+        is reported instead.
+
+        Logging: one ``INFO`` line per build from
+        :meth:`WidgetBuildReport.summary`, e.g.
+        ``Form dyn:Specimen: requested 52 -> created 52 (unit_value 28,
+        object_combo 13, ...) -> landed 52``, plus one ``WARNING`` from
+        :meth:`WidgetBuildReport.problem_summary` naming the
+        properties whose created type differs from the requested one,
+        that fell back to an error label, whose instance query failed,
+        or that did not land.
         """
         try:
-            logger.info(f"Creating form for class: {class_uri} with style: {style.value}")
+            logger.debug(f"Creating form for class: {class_uri} with style: {style.value}")
 
             self._invalidate_if_ontology_reloaded()
 
@@ -249,36 +301,41 @@ class FormManager:
             if metadata is None:
                 return self._create_error_widget(f"Could not load metadata for class: {class_uri}")
 
-            logger.info(
+            logger.debug(
                 f"Retrieved metadata for {metadata.name}: {len(metadata.properties)} properties"
             )
 
-            # Build widgets and lay them out.
-            widgets = self._create_widgets(metadata)
-            logger.info(f"Created {len(widgets)} widgets")
-
+            # Build widgets as one recorded build (requested -> created),
+            # then lay them out.
+            with self.widget_factory.record_build(class_uri) as report:
+                widgets = self._create_widgets(metadata)
             if not widgets:
                 logger.warning(f"No widgets created for {class_uri}")
-                widgets = {}
 
             form_widget = self._create_form_by_style(metadata, widgets, style, parent)
 
-            # Defensive re-check: if nothing landed in the layout,
-            # fall back to a simple QFormLayout so the user still
-            # sees every field.  _create_fallback_form itself sets
+            # Landed check by widget identity: a created widget has
+            # landed when it is a descendant of the returned form.  If
+            # none landed, fall back to a simple QFormLayout so the user
+            # still sees every field.  _create_fallback_form itself sets
             # form_fields / groups_created / widgets_added on its
             # returned widget, matching LayoutManager's contract.
-            actual_widget_count = self._count_widgets_in_form(form_widget)
-            logger.info(f"Widgets in form after layout: {actual_widget_count}")
-            if actual_widget_count == 0 and len(widgets) > 0:
-                logger.error("CRITICAL: Widgets created but not added to form layout!")
+            report.reconcile_landed(form_widget)
+            if widgets and report.total_landed == 0:
+                logger.error(
+                    f"Form {class_uri}: none of the {len(widgets)} created widgets "
+                    f"landed in the {style.value} layout; building the fallback form"
+                )
                 form_widget = self._create_fallback_form(metadata, widgets, parent)
+                report.reconcile_landed(form_widget)
+
+            report.log_to(logger)
 
             # Attach the FormManager-owned attributes on top of the
             # LayoutManager (or fallback) attributes.  LayoutManager's
             # form_fields / groups_created / widgets_added flow
             # through unchanged.
-            self._attach_form_attributes(
+            attach_form_contract(
                 form_widget,
                 class_uri=class_uri,
                 class_metadata=metadata,
@@ -287,10 +344,8 @@ class FormManager:
                 form_fields=form_widget.form_fields,
                 groups_created=form_widget.groups_created,
                 widgets_added=form_widget.widgets_added,
+                build_report=report,
             )
-
-            final_widget_count = self._count_widgets_in_form(form_widget)
-            logger.info(f"FINAL: Form for {class_uri} has {final_widget_count} active widgets")
 
             return form_widget
 
@@ -420,63 +475,6 @@ class FormManager:
     # INTERNAL FORM CREATION
     # ============================================================================
 
-    def _attach_form_attributes(
-        self,
-        widget: QWidget,
-        *,
-        class_uri: str | None,
-        class_metadata: ClassMetadata | None,
-        form_style: FormStyle | None,
-        widgets_created: int,
-        form_fields: dict[str, FormField],
-        groups_created: int,
-        widgets_added: int,
-    ) -> None:
-        """
-        Attach the full form-widget contract on *widget* in one call.
-
-        Every path that returns a form widget to callers — built by
-        :class:`LayoutManager`, produced by
-        :meth:`_create_fallback_form`, or produced by
-        :meth:`_create_error_widget` — routes through this helper so
-        drift between paths is impossible.  All eight attributes are
-        assigned unconditionally; on the happy path callers pass
-        through LayoutManager's ``form_fields`` / ``groups_created``
-        / ``widgets_added`` values (idempotent), on error and
-        fallback paths they supply explicit values.
-
-        Parameters
-        ----------
-        widget : QWidget
-            Target widget.
-        class_uri : str or None
-            Prefixed or full ontology class URI; ``None`` on the
-            error-widget path.
-        class_metadata : ClassMetadata or None
-            Parsed metadata payload; ``None`` on the error-widget
-            path.
-        form_style : FormStyle or None
-            Layout style used; ``None`` on the error-widget path.
-        widgets_created : int
-            Total widgets the factory produced.
-        form_fields : dict[str, FormField]
-            Property-URI → :class:`FormField` mapping.  Empty on the
-            error-widget path.
-        groups_created : int
-            Non-empty groups actually rendered (LayoutManager's count,
-            not the raw ``len(metadata.form_groups)``).
-        widgets_added : int
-            Widgets actually wired into the final layout.
-        """
-        widget.class_uri = class_uri
-        widget.class_metadata = class_metadata
-        widget.form_style = form_style
-        widget.widgets_created = widgets_created
-        widget.form_fields = form_fields
-        widget.groups_created = groups_created
-        widget.widgets_added = widgets_added
-        widget.creation_timestamp = datetime.now()
-
     def _invalidate_if_ontology_reloaded(self) -> None:
         """
         Drop the metadata cache when :attr:`OntologyManager.reload_count` has advanced.
@@ -598,7 +596,7 @@ class FormManager:
         error_widget.setWordWrap(True)
         error_widget.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        self._attach_form_attributes(
+        attach_form_contract(
             error_widget,
             class_uri=None,
             class_metadata=None,
@@ -607,45 +605,9 @@ class FormManager:
             form_fields={},
             groups_created=0,
             widgets_added=0,
+            build_report=None,
         )
         return error_widget
-
-    def _count_widgets_in_form(self, form_widget: QWidget) -> int:
-        """
-        Count input widgets in *form_widget* — sanity check after layout.
-
-        ``QWidget.findChildren(QWidget)`` recurses the full widget
-        tree, so a single comprehension over the standard Qt input
-        types is enough.
-
-        Notes
-        -----
-        **M2 — known-incomplete widget inventory.**  The
-        ``input_types`` tuple covers the basic Qt widget classes
-        produced by :class:`WidgetFactory`: ``QLineEdit``,
-        ``QComboBox``, ``QSpinBox``, ``QDoubleSpinBox``,
-        ``QTextEdit``, ``QCheckBox``, ``QDateEdit``.  Custom
-        compound widgets — notably ``QuantityValueWidget`` — are
-        not counted, and multi-select list widgets are currently
-        absent.  If a class ever produces a form made entirely of
-        uncounted widget types, this sanity check returns ``0``
-        and :meth:`create_form` spuriously falls through to
-        :meth:`_create_fallback_form`.  Low probability on current
-        classes; revisit when the widget-factory pass lands a new
-        custom widget family.
-        """
-        try:
-            input_types = (
-                QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox,
-                QTextEdit, QCheckBox, QDateEdit,
-            )
-            return sum(
-                1 for child in form_widget.findChildren(QWidget)
-                if isinstance(child, input_types)
-            )
-        except Exception as e:
-            logger.error(f"Error counting widgets: {e}")
-            return 0
 
     def _create_fallback_form(
         self,
@@ -659,8 +621,9 @@ class FormManager:
         Attaches the three LayoutManager-owned attributes
         (``form_fields``, ``groups_created``, ``widgets_added``) on
         the returned widget so the caller in :meth:`create_form` can
-        route it through :meth:`_attach_form_attributes` without
-        special-casing.  ``groups_created`` is ``0`` (the fallback is
+        route it through
+        :func:`~dynamat.gui.core.form_contract.attach_form_contract`
+        without special-casing.  ``groups_created`` is ``0`` (the fallback is
         a flat layout with no groups); ``widgets_added`` equals the
         number of property-widget pairs actually rendered.  Labels
         are built through the shared
@@ -738,7 +701,7 @@ class FormManager:
         form_widget.groups_created = 0
         form_widget.widgets_added = len(form_fields)
 
-        logger.info(f"Fallback form created with {len(form_fields)} widgets")
+        logger.debug(f"Fallback form created with {len(form_fields)} widgets")
         return form_widget
 
     # ============================================================================

@@ -12,8 +12,16 @@ Validates that:
   layout_manager, data_handler) and snapshots the reload counter.
 - ``create_form`` returns a QWidget carrying the full form-widget
   contract (class_uri / class_metadata / form_style / form_fields /
-  widgets_created / widgets_added / groups_created / creation_timestamp).
+  widgets_created / widgets_added / groups_created / build_report /
+  creation_timestamp).
 - ``create_form`` produces a non-empty form for known classes.
+- The landed check is identity-based: the fallback form is built only
+  when *none* of the created widgets landed in the layout; a partial
+  loss is reported (``build_report.not_landed`` + one WARNING) instead;
+  forms made only of QLabel / QListWidget / QuantityValueWidget widgets
+  (which the removed ``_count_widgets_in_form`` class inventory
+  mis-scored) do not trip the fallback.
+- Each build logs exactly one INFO summary line.
 - ``get_form_data`` / ``set_form_data`` round-trip through the
   data_handler.
 - ``validate_form`` runs the required-fields tripwire.
@@ -27,10 +35,15 @@ Validates that:
 
 from __future__ import annotations
 
+import logging
+
 import pytest
-from PyQt6.QtWidgets import QLineEdit, QWidget
+from PyQt6.QtWidgets import QLineEdit, QVBoxLayout, QWidget
 
 from dynamat.gui.core.form_manager import FormManager, FormStyle
+from dynamat.gui.core.widget_ledger import WidgetBuildReport
+from dynamat.ontology import ClassMetadata, PropertyMetadata
+from dynamat.ontology.schema.metadata import UnitInfo
 
 
 # ============================================================================
@@ -145,6 +158,20 @@ class TestCreateForm:
         form = manager.create_form(SPECIMEN_URI)  # no style arg
         qtbot.addWidget(form)
         assert form.form_style == FormStyle.GROUPED
+
+    def test_attaches_build_report(self, manager, qtbot):
+        form = manager.create_form(SPECIMEN_URI)
+        qtbot.addWidget(form)
+        report = form.build_report
+        assert isinstance(report, WidgetBuildReport)
+        assert report is manager.widget_factory.last_build
+        assert report.label == SPECIMEN_URI
+        assert report.total_widgets == form.widgets_created
+        # Real Specimen form: every requested widget is created as
+        # requested and lands in the grouped layout.
+        assert report.mismatches == []
+        assert report.not_landed == []
+        assert report.total_landed == report.total_widgets
 
     def test_form_for_material(self, manager, qtbot):
         """Different class, same contract."""
@@ -319,3 +346,144 @@ class TestFormStyleEnum:
         assert "tabbed" in values
         # grouped is the documented default
         assert any(s.name == "GROUPED" for s in FormStyle)
+
+
+# ============================================================================
+# Landed check + fallback trigger + build logging
+# ============================================================================
+
+_FM_LOGGER = "dynamat.gui.core.form_manager"
+_SYNTH_CLASS = "https://example.org/test#SynthClass"
+
+
+def _synth_prop(name: str, **overrides) -> PropertyMetadata:
+    fields = dict(
+        uri=f"https://example.org/test#{name}", name=name, display_name=name,
+        form_group="Main", display_order=1, group_order=1, data_type="string",
+        is_functional=True, is_required=False, valid_values=[],
+        default_unit=None, range_class=None, domain_class=_SYNTH_CLASS,
+        description="",
+    )
+    fields.update(overrides)
+    return PropertyMetadata(**fields)
+
+
+def _synth_metadata(props: list[PropertyMetadata]) -> ClassMetadata:
+    return ClassMetadata(
+        uri=_SYNTH_CLASS, name="SynthClass", label="Synth", description="",
+        parent_classes=[], properties=props, form_groups={"Main": props},
+    )
+
+
+@pytest.fixture
+def synth_manager(ontology_manager, monkeypatch):
+    """FormManager whose metadata lookup returns a synthetic class.
+
+    Set ``synth_manager.synth_props`` before calling ``create_form``.
+    """
+    manager = FormManager(ontology_manager)
+    manager.synth_props = []
+    monkeypatch.setattr(
+        manager, "_get_class_metadata",
+        lambda uri: _synth_metadata(manager.synth_props),
+    )
+    return manager
+
+
+def _layout_some(widgets_to_place):
+    """Stand-in for _create_form_by_style that places only *widgets_to_place*."""
+    def _create(metadata, widgets, style, parent):
+        form = QWidget(parent)
+        layout = QVBoxLayout(form)
+        for widget in widgets_to_place(widgets):
+            layout.addWidget(widget)
+        form.form_fields = {}
+        form.groups_created = 1
+        form.widgets_added = layout.count()
+        return form
+    return _create
+
+
+class TestLandedCheck:
+
+    def test_fallback_when_nothing_landed(self, synth_manager, monkeypatch, qtbot, caplog):
+        synth_manager.synth_props = [_synth_prop("a"), _synth_prop("b")]
+        monkeypatch.setattr(synth_manager, "_create_form_by_style", _layout_some(lambda w: []))
+        with caplog.at_level(logging.ERROR, logger=_FM_LOGGER):
+            form = synth_manager.create_form(_SYNTH_CLASS)
+        qtbot.addWidget(form)
+        assert any("none of the 2 created widgets landed" in r.getMessage() for r in caplog.records)
+        # Fallback form: flat, no groups, every field wired in.
+        assert form.groups_created == 0
+        assert form.widgets_added == 2
+        # The landed check re-ran against the fallback form.
+        assert form.build_report.not_landed == []
+        assert form.build_report.total_landed == 2
+
+    def test_partial_loss_is_reported_not_fallback(self, synth_manager, monkeypatch, qtbot, caplog):
+        synth_manager.synth_props = [_synth_prop("kept"), _synth_prop("lost")]
+        keep_first = _layout_some(lambda w: [w[_synth_prop("kept").uri]])
+        monkeypatch.setattr(synth_manager, "_create_form_by_style", keep_first)
+        with caplog.at_level(logging.WARNING, logger=_FM_LOGGER):
+            form = synth_manager.create_form(_SYNTH_CLASS)
+        qtbot.addWidget(form)
+        # No fallback: the stand-in layout (groups_created=1) is returned.
+        assert form.groups_created == 1
+        report = form.build_report
+        assert report.total_landed == 1
+        assert [r.property_name for r in report.not_landed] == ["lost"]
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert any("not landed: lost" in m for m in warnings)
+
+    @pytest.mark.parametrize(
+        ("props", "expected_class"),
+        [
+            pytest.param(
+                [_synth_prop("ro1", is_read_only=True), _synth_prop("ro2", is_read_only=True)],
+                "QLabel", id="label-only",
+            ),
+            pytest.param(
+                [_synth_prop("tags", data_type="object", is_functional=False,
+                             range_class="https://dynamat.utep.edu/ontology#Material")],
+                "QListWidget", id="multi-select-only",
+            ),
+            pytest.param(
+                [_synth_prop("len", data_type="double", compatible_units=[UnitInfo(
+                    symbol="mm", uri="unit:MilliM", name="Millimeter",
+                    quantity_kind="qkdv:Length", is_default=True,
+                )])],
+                "QuantityValueWidget", id="quantity-value-only",
+            ),
+        ],
+    )
+    def test_single_family_forms_do_not_trip_fallback(
+        self, synth_manager, qtbot, caplog, props, expected_class,
+    ):
+        """The removed class-inventory count scored label-only and
+        multi-select-only forms as 0 widgets and fell back spuriously;
+        the identity check sees every widget land in the grouped layout."""
+        synth_manager.synth_props = props
+        with caplog.at_level(logging.WARNING, logger=_FM_LOGGER):
+            form = synth_manager.create_form(_SYNTH_CLASS)
+        qtbot.addWidget(form)
+        report = form.build_report
+        assert {r.created_class for r in report.records} == {expected_class}
+        assert report.total_landed == len(props)
+        assert form.groups_created == 1  # LayoutManager's grouped form, not the fallback
+        assert not any(r.levelno >= logging.WARNING for r in caplog.records)
+
+    def test_error_widget_carries_no_build_report(self, manager, monkeypatch, qtbot):
+        monkeypatch.setattr(manager, "_get_class_metadata", lambda uri: None)
+        form = manager.create_form(SPECIMEN_URI)
+        qtbot.addWidget(form)
+        assert form.build_report is None
+
+    def test_one_info_summary_line_per_build(self, manager, qtbot, caplog):
+        with caplog.at_level(logging.INFO, logger=_FM_LOGGER):
+            form = manager.create_form(SPECIMEN_URI)
+        qtbot.addWidget(form)
+        info = [r.getMessage() for r in caplog.records
+                if r.name == _FM_LOGGER and r.levelno == logging.INFO]
+        assert info == [form.build_report.summary()]
+        assert info[0].startswith(f"Form {SPECIMEN_URI}: requested ")
+        assert info[0].endswith(f"-> landed {form.build_report.total_widgets}")

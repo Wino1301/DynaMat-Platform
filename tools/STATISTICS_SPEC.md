@@ -6,7 +6,7 @@ This document defines the **unified statistics structure** that all managers in 
 
 **Version**: 1.0
 **Status**: Active
-**Last Updated**: 2025-01-14
+**Last Updated**: 2026-09-23
 
 ---
 
@@ -84,7 +84,7 @@ All managers **MUST** return this base structure:
 - `total_widgets`
 - `total_forms_created`
 - `total_evaluations`
-- `widgets_created` (breakdown dict)
+- `created_by_type` (breakdown dict)
 
 #### `health`
 **Purpose**: Component health and operational status
@@ -121,13 +121,12 @@ Managers **MAY** include these standardized optional categories:
 }
 ```
 
-**Example** (WidgetFactory):
+**Example** (WidgetFactory, last build):
 ```python
 'errors': {
-    'total_errors': 3,
+    'total_errors': 1,
     'recent_errors': [
-        ('hasInvalidProp', 'Property not found in ontology'),
-        ('hasMissingType', 'Data type not specified')
+        ('hasTestCount', 'spinbox exploded')
     ]
 }
 ```
@@ -318,6 +317,14 @@ Each metric belongs to **exactly one** category. No duplication.
 
 ### WidgetFactory (Reference Implementation)
 
+WidgetFactory statistics describe **the last build only** (the most recent
+form build, `create_widgets_for_properties` call, or top-level `create_widget`
+call); nothing accumulates across builds.  They are a JSON view of
+`WidgetFactory.last_build`, the `WidgetBuildReport` that is also attached to
+every form widget as `form.build_report`.  Error labels count under the
+`'error'` key of `created_by_type`.  `total_landed` is `None` when no landed
+check ran (e.g. after a bare `create_widget` call).
+
 ```python
 {
     'configuration': {
@@ -327,34 +334,38 @@ Each metric belongs to **exactly one** category. No duplication.
         'ontology_manager_connected': True
     },
     'execution': {
-        'total_widgets': 42,
-        'widgets_created': {
-            'unit_value': 15,
-            'object_combo': 12,
-            'line_edit': 10,
-            'checkbox': 5
+        'build_label': 'dyn:Specimen',
+        'total_widgets': 52,            # requested == created (error labels included)
+        'total_landed': 51,             # created widgets inside the form; None if unchecked
+        'requested_by_type': {          # widget type resolved from the ontology
+            'unit_value': 28,
+            'object_combo': 13,
+            'object_multi_select': 5,
+            ...
         },
-        'widget_type_determinations': {
-            'measurement_property_path': 15,
-            'object_property_path': 12,
-            'data_property_path': 15
+        'created_by_type': {            # widget type actually built
+            'unit_value': 27,
+            'double_spinbox': 1,        # degraded unit_value
+            'object_combo': 13,
+            ...
         },
-        'combo_population': {
-            'success': 10,
-            'failed': 2,
-            'empty': 0
+        'mismatches': [                 # (property, requested, created)
+            ('hasOriginalLength', 'unit_value', 'double_spinbox')
+        ],
+        'not_landed': ['hasNotes'],     # created but not inside the form
+        'combo_population': {           # object-widget instance queries
+            'success': 16,
+            'failed': 0,
+            'empty': 2
         }
     },
     'health': {
-        'creation_errors': 2,
-        'combo_success_rate': 0.83
+        'build_consistent': False,      # any mismatch, unlanded widget, or failed query
+        'combo_success_rate': 0.89
     },
     'errors': {
-        'total_errors': 2,
-        'recent_errors': [
-            ('hasInvalidProp', 'Property not found'),
-            ('hasBadRange', 'Range class missing')
-        ]
+        'total_errors': 0,              # error-label fallbacks in the last build
+        'recent_errors': []             # (property, message), at most 5
     }
 }
 ```
@@ -632,8 +643,9 @@ Each metric belongs to **exactly one** category. No duplication.
 
 | Metric | Manager | Category | Full Path |
 |--------|---------|----------|-----------|
-| Total widgets created | WidgetFactory | execution | `execution.total_widgets` |
-| Widget creation errors | WidgetFactory | errors | `errors.total_errors` |
+| Widgets in last build | WidgetFactory | execution | `execution.total_widgets` |
+| Requested vs created type mismatches (last build) | WidgetFactory | execution | `execution.mismatches` |
+| Widget creation errors (last build) | WidgetFactory | errors | `errors.total_errors` |
 | Metadata builds | GUISchemaBuilder | execution | `execution.metadata_builds.total_builds` |
 | Constraint evaluations | DependencyManager | execution | `execution.total_evaluations` |
 | Forms created | OntologyFormBuilder | execution | `execution.total_forms_created` |
@@ -693,5 +705,5 @@ Use `tools/validate_statistics.py` to validate conformance.
 - Review manager examples above
 - Check `tools/validate_statistics.py` for validation logic
 
-**Last Updated**: 2025-01-14
+**Last Updated**: 2026-09-23
 **Version**: 1.0

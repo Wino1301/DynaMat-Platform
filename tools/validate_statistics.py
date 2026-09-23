@@ -102,7 +102,7 @@ def test_widget_factory(verbose: bool = False) -> Tuple[bool, Dict[str, Any]]:
         if types_passed:
             print_result(True, "Counter types valid")
 
-        # Validate specific keys - WidgetFactory uses 'widgets_created' not 'widget_creation_counts'
+        # Validate specific keys - WidgetFactory execution is the last build's reconciliation
         config_passed, config_errors = validate_category(
             stats, 'configuration',
             {'available_widget_types'},
@@ -113,7 +113,7 @@ def test_widget_factory(verbose: bool = False) -> Tuple[bool, Dict[str, Any]]:
 
         exec_passed, exec_errors = validate_category(
             stats, 'execution',
-            {'total_widgets'},  # widgets_created is optional
+            {'total_widgets'},  # requested_by_type / created_by_type are the breakdowns
             manager_name
         )
         for error in exec_errors:

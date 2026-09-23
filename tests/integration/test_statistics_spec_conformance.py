@@ -39,11 +39,15 @@ def manager_statistics(qapp, ontology_manager):
     Building a form first matters: counters that are only populated by
     work (widgets created, forms built) are then present in the payload,
     so the structural check sees the populated shape, not an empty one.
+    The WidgetFactory payload is therefore taken from the builder's own
+    factory, whose ``last_build`` is the Specimen build — a separate,
+    unused ``WidgetFactory`` would only ever report the empty shape.
     """
-    factory = WidgetFactory(ontology_manager)
     builder = OntologyFormBuilder(ontology_manager)
     form = builder.build_form(_SPECIMEN_URI)
     assert form is not None
+    factory: WidgetFactory = builder.form_manager.widget_factory
+    assert factory.last_build is form.build_report
     return {
         "OntologyManager": ontology_manager.get_statistics(),
         "GUISchemaBuilder": ontology_manager.gui_schema_builder.get_statistics(),
