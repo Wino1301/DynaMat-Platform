@@ -19,10 +19,11 @@
 # For DynaMat Platform - JC-PINN Calibration Ontology
 # Classes + properties for Johnson-Cook constitutive model calibration
 #
-# Classes: CalibrationActivity, JCCalibrationActivity, JCParameterCard,
-#          JCParameterBounds, CalibrationConfig, EnsembleCalibrationActivity,
-#          EnsembleParameterCard, CalibrationMethod, BoundsDerivationActivity,
-#          SurfacePhysicalityProfile
+# Classes: CalibrationActivity, EnsembleAggregationActivity,
+#          JCCalibrationActivity, JCParameterCard, JCParameterBounds,
+#          CalibrationConfig, EnsembleCalibrationActivity,
+#          EnsembleAggregationCard, EnsembleParameterCard, CalibrationMethod,
+#          BoundsDerivationActivity, SurfacePhysicalityProfile
 #
 # Reused properties (NOT defined here), all in material_class.ttl:
 #   - 5 JC params on JCParameterCard/Bounds: hasJCYieldStrength (A),
@@ -48,7 +49,12 @@
 dyn:CalibrationActivity rdf:type owl:Class ;
     rdfs:subClassOf dyn:Activity ;
     rdfs:label "Calibration Activity"@en ;
-    rdfs:comment "Base class for constitutive model calibration activities. Shared properties: hasMethod, hasCalibrationConfig, usedJCBounds."@en .
+    rdfs:comment "Base class for constitutive model calibration activities. Shared properties: hasMethod, hasCalibrationConfig, usedJCBounds. Inherits the Identification (dyn:performedOn) and UserSelection (dyn:hasUser) form groups from dyn:Activity, but a calibration run is not performed on one specimen and its writers record who ran it as dyn:hasCreatedBy, so any form built for this class or a subclass must leave both groups out (exclude_groups={'Identification', 'UserSelection'}). No page builds such a form as of 2026-09-23; the calibration wizard renders only the hyperparameter and config classes."@en .
+
+dyn:EnsembleAggregationActivity rdf:type owl:Class ;
+    rdfs:subClassOf dyn:CalibrationActivity ;
+    rdfs:label "Ensemble Aggregation Activity"@en ;
+    rdfs:comment "Model-agnostic parent of every ensemble calibration activity: a run that aggregates N member calibration runs into consensus parameters. Carries the properties an ensemble has whatever model it calibrates (dyn:hasEnsembleSize, shared with the card-side mirror dyn:EnsembleAggregationCard). Each model's ensemble activity subclasses both its model's single-seed activity and this class (dyn:EnsembleCalibrationActivity for Johnson-Cook, dyn:ZAEnsembleCalibrationActivity for Zerilli-Armstrong), so a future model's ensemble activity inherits the ensemble properties by declaring rdfs:subClassOf dyn:EnsembleAggregationActivity, with no edit to the properties. Not instantiated directly: writers type an ensemble with its model's class. Named apart from dyn:EnsembleCalibrationActivity because that name already belongs to the Johnson-Cook ensemble; repurposing it would strip the dyn:JCCalibrationActivity typing that existing JC ensemble records and dyn:JCParameterCardShape rely on."@en .
 
 dyn:JCCalibrationActivity rdf:type owl:Class ;
     rdfs:subClassOf dyn:CalibrationActivity ;
@@ -69,14 +75,19 @@ dyn:CalibrationConfig rdf:type owl:Class ;
     rdfs:comment "Threshold and weighting configuration for calibration quality gating. Serialized as a blank node attached to CalibrationActivity via hasCalibrationConfig."@en .
 
 dyn:EnsembleCalibrationActivity rdf:type owl:Class ;
-    rdfs:subClassOf dyn:JCCalibrationActivity ;
+    rdfs:subClassOf dyn:JCCalibrationActivity, dyn:EnsembleAggregationActivity ;
     rdfs:label "Ensemble Calibration Activity"@en ;
-    rdfs:comment "Aggregates N single-seed JCCalibrationActivity runs into consensus parameters with robustness metrics. Subclasses JCCalibrationActivity so the EnsembleParameterCard's prov:wasGeneratedBy link to the ensemble activity satisfies the sh:class constraint on JCParameterCardShape (which EnsembleParameterCard inherits via subclass targeting)."@en .
+    rdfs:comment "Aggregates N single-seed JCCalibrationActivity runs into consensus parameters with robustness metrics. Subclasses JCCalibrationActivity so the EnsembleParameterCard's prov:wasGeneratedBy link to the ensemble activity satisfies the sh:class constraint on JCParameterCardShape (which EnsembleParameterCard inherits via subclass targeting). Also subclasses the model-agnostic dyn:EnsembleAggregationActivity, which supplies dyn:hasEnsembleSize. Despite the unprefixed name, this is the Johnson-Cook ensemble only."@en .
+
+dyn:EnsembleAggregationCard rdf:type owl:Class ;
+    rdfs:subClassOf prov:Collection ;
+    rdfs:label "Ensemble Aggregation Card"@en ;
+    rdfs:comment "Model-agnostic parent of every ensemble consensus parameter card: the card an ensemble run generates, a prov:Collection whose members are the per-seed cards it aggregates. The card-side mirror of dyn:EnsembleAggregationActivity, and with it the domain of dyn:hasEnsembleSize. Each model's ensemble card subclasses both its model's single-seed card and this class (dyn:EnsembleParameterCard for Johnson-Cook, dyn:ZAEnsembleParameterCard for Zerilli-Armstrong), so a future model's ensemble card inherits the ensemble properties by declaring rdfs:subClassOf dyn:EnsembleAggregationCard, with no edit to the properties. Not instantiated directly: writers type a card with its model's class, and each model's card shape keeps its own sh:class check on prov:hadMember. Named apart from dyn:EnsembleParameterCard because that name already belongs to the Johnson-Cook ensemble card; repurposing it would strip the dyn:JCParameterCard typing that existing JC ensemble cards and dyn:JCParameterCardShape rely on."@en .
 
 dyn:EnsembleParameterCard rdf:type owl:Class ;
-    rdfs:subClassOf dyn:JCParameterCard, prov:Collection ;
+    rdfs:subClassOf dyn:JCParameterCard, dyn:EnsembleAggregationCard ;
     rdfs:label "Ensemble Parameter Card"@en ;
-    rdfs:comment "Consensus JC parameters from ensemble of seed runs. Also a prov:Collection whose members are per-seed JCParameterCards."@en .
+    rdfs:comment "Consensus JC parameters from ensemble of seed runs. Also a prov:Collection (through the model-agnostic dyn:EnsembleAggregationCard, which also supplies dyn:hasEnsembleSize) whose members are per-seed JCParameterCards. Despite the unprefixed name, this is the Johnson-Cook ensemble card only."@en .
 
 dyn:CalibrationMethod rdf:type owl:Class ;
     rdfs:label "Calibration Method"@en ;
@@ -200,12 +211,7 @@ dyn:supersedes rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:JCParameterCard ;
     rdfs:range dyn:JCParameterCard ;
     rdfs:label "Supersedes"@en ;
-    gui:hasDisplayName "Supersedes" ;
-    gui:hasFormGroup "Provenance" ;
-    gui:hasGroupOrder 2 ;
-    gui:hasDisplayOrder 1 ;
-    gui:isReadOnly true ;
-    rdfs:comment "Links to the parameter card that this card replaces (versioning chain)."@en .
+    rdfs:comment "Links to the parameter card that this card replaces (versioning chain). Provenance, not user input: it is set at write time by the card writer that creates the successor, so it carries no gui: form annotations (the Provenance form group was dropped 2026-09-23)."@en .
 
 dyn:hasMAT224Table rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:JCParameterCard ;
@@ -601,18 +607,21 @@ dyn:hasMaxInversionDepthFraction rdf:type owl:DatatypeProperty, owl:FunctionalPr
     rdfs:comment "When present, rate inversions are gated on the worst inversion DEPTH as a fraction of the mesh's median stress rather than on dyn:SurfaceRateInversionMetric being zero.  ABSENT means the zero-count criterion applies (the Johnson-Cook rule, where every accepted run reads exactly 0).  Set on Zerilli-Armstrong because the count fires at the float32 noise floor and became uninformative there: the operator accepted runs carrying up to 19 sub-visible inversions (worst depth 0.158% of median stress) while every rejection on visible inversions sits at 0.25% and above."@en .
 
 #################################################################
-#    Properties — EnsembleCalibrationActivity
+#    Properties — EnsembleAggregationActivity /
+#    EnsembleAggregationCard (every ensemble, any model)
 #################################################################
 
 dyn:hasEnsembleSize rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:EnsembleCalibrationActivity ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:EnsembleAggregationActivity
+                                dyn:EnsembleAggregationCard ) ] ;
     rdfs:range xsd:integer ;
     rdfs:label "Ensemble Size"@en ;
     gui:hasDisplayName "Number of Seeds" ;
     gui:hasFormGroup "EnsembleConfig" ;
-    gui:hasGroupOrder 1 ;
+    gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 1 ;
-    rdfs:comment "Number of single-seed calibration runs in this ensemble."@en .
+    rdfs:comment "Number of single-seed calibration runs in this ensemble. The ensemble writer stamps it on both the ensemble activity and its consensus card, and the card shapes (dyn:EnsembleParameterCardShape, dyn:ZAEnsembleParameterCardShape) require it. Domained on the union of the two model-agnostic bases, dyn:EnsembleAggregationActivity and dyn:EnsembleAggregationCard, so every ensemble activity and every ensemble card carries it, whatever model it calibrates, and a new model inherits it by subclassing the bases. The EnsembleConfig group (order 2) follows the Method group on the ensemble activities and ties the Provenance group on the ensemble cards, where the alphabetical tie-break places it before Provenance."@en .
 
 #################################################################
 #    Properties — QuantityValue Extension (ensemble)

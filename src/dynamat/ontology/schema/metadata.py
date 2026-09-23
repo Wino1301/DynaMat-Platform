@@ -8,7 +8,9 @@ Home for the public data model produced by
 consumed across the GUI layer — widget factory, form manager, layout
 manager, and group builders. Keeping the data shapes separate from the
 builder lets consumers import the types without pulling the SPARQL /
-QUDT / cache dependencies that the builder needs.
+QUDT / cache dependencies that the builder needs. Also hosts
+:func:`order_form_groups`, the one rule for ordering form groups by
+``gui:hasGroupOrder``, so the metadata and GUI layers cannot drift.
 
 Ontology Terms
 --------------
@@ -33,6 +35,8 @@ Related Modules
   :class:`PropertyMetadata` to pick widgets
 - :mod:`dynamat.gui.builders.group_builder` — consumes form groups
   from :class:`ClassMetadata`
+- :mod:`dynamat.gui.builders.layout_manager` —
+  ``get_group_display_order`` delegates to :func:`order_form_groups`
 """
 
 from dataclasses import dataclass, field
@@ -150,6 +154,10 @@ class PropertyMetadata:
         Regex pattern constraint.
     group_order : int or None
         ``gui:hasGroupOrder`` — ordering of the group the property sits in.
+        Required for form properties (checked by
+        :class:`~dynamat.ontology.schema.gui_schema_builder.GUISchemaBuilder`);
+        ``None`` only on hand-built metadata, which
+        :func:`order_form_groups` rejects with a :class:`TypeError`.
     is_read_only : bool
         ``True`` if ``gui:isReadOnly`` is asserted.
     requires_provenance : bool
@@ -286,6 +294,83 @@ class PropertyMetadata:
             return "line_edit"
 
 
+# Sort key for a group with no properties: after every ontology-declared
+# gui:hasGroupOrder, which are small integers in practice.
+_EMPTY_GROUP_ORDER = 999
+
+
+def order_form_groups(
+    form_groups: dict[str, list[PropertyMetadata]],
+) -> list[str]:
+    """
+    Order form group names by their minimum ``gui:hasGroupOrder``.
+
+    The single implementation of form-group ordering.  A group's
+    position is the smallest ``group_order`` among its properties, so
+    moving one high-priority property into a group pulls the whole
+    group forward.  Empty groups sort last (``_EMPTY_GROUP_ORDER``);
+    ties break alphabetically, case-insensitively.
+    :meth:`ClassMetadata.get_ordered_groups` applies it to a class's
+    groups, and
+    :func:`dynamat.gui.builders.layout_manager.get_group_display_order`
+    delegates to it for the layout layer, which holds only the
+    ``form_groups`` mapping (often a subset of a class's groups).
+
+    Parameters
+    ----------
+    form_groups : dict of str to list of PropertyMetadata
+        Mapping of ``gui:hasFormGroup`` name to the group's properties.
+
+    Returns
+    -------
+    list of str
+        Group names in display order.
+
+    Raises
+    ------
+    TypeError
+        If any property in a non-empty group has ``group_order=None``
+        (no ``gui:hasGroupOrder``).  The message names the group and
+        every property lacking the annotation.  ``gui:hasGroupOrder``
+        is required on every form property and
+        :class:`~dynamat.ontology.schema.gui_schema_builder.GUISchemaBuilder`
+        checks it at the source, so reaching this error means a
+        :class:`PropertyMetadata` was built by hand or bypassed that
+        check.
+
+    Examples
+    --------
+    >>> def prop(name, group_order):
+    ...     return PropertyMetadata(
+    ...         uri=f"dyn:{name}", name=name, display_name="", form_group="",
+    ...         display_order=1, data_type="string", is_functional=True,
+    ...         is_required=False, valid_values=[], default_unit=None,
+    ...         range_class=None, domain_class=None, description="",
+    ...         group_order=group_order,
+    ...     )
+    >>> order_form_groups({
+    ...     "Geometry": [prop("hasLength", 3), prop("hasShape", 1)],
+    ...     "Identification": [prop("hasName", 2)],
+    ...     "Empty": [],
+    ... })
+    ['Geometry', 'Identification', 'Empty']
+    """
+    def group_order(group_name: str) -> int:
+        props = form_groups[group_name]
+        if not props:
+            return _EMPTY_GROUP_ORDER
+        unordered = [p.name for p in props if p.group_order is None]
+        if unordered:
+            raise TypeError(
+                f"Cannot order form group {group_name!r}: "
+                f"{len(unordered)} of its {len(props)} properties have no "
+                f"gui:hasGroupOrder (group_order is None): {', '.join(unordered)}"
+            )
+        return min(p.group_order for p in props)
+
+    return sorted(form_groups, key=lambda g: (group_order(g), g.lower()))
+
+
 @dataclass
 class ClassMetadata:
     """
@@ -349,26 +434,31 @@ class ClassMetadata:
         """
         return [prop for prop in self.properties if prop.is_required]
 
-    def get_ordered_groups(self) -> List[str]:
+    def get_ordered_groups(self) -> list[str]:
         """
-        Return form group names ordered by their minimum ``gui:hasGroupOrder``.
+        Return this class's form group names in display order.
 
-        A group's order is defined as the smallest ``group_order`` among
-        its properties. Groups with no ordering fall back to ``999``.
+        Applies :func:`order_form_groups` to :attr:`form_groups`: groups
+        sort by their minimum ``gui:hasGroupOrder``, empty groups last,
+        ties alphabetically.
 
         Returns
         -------
         list of str
-            Form group names sorted by their resolved group order.
+            Form group names in display order.
+
+        Raises
+        ------
+        TypeError
+            If a property in a non-empty group has ``group_order=None``;
+            see :func:`order_form_groups`.
         """
-        def get_group_order(group_name: str) -> int:
-            group_props = self.form_groups.get(group_name, [])
-            return min(prop.group_order for prop in group_props) if group_props else 999
-        return sorted(self.form_groups.keys(), key=get_group_order)
+        return order_form_groups(self.form_groups)
 
 
 __all__ = [
     "UnitInfo",
     "PropertyMetadata",
     "ClassMetadata",
+    "order_form_groups",
 ]

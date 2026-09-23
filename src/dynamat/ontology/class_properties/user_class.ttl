@@ -33,6 +33,7 @@ dyn:hasFirstName rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "First Name"@en ;
     gui:hasDisplayName "First Name" ;
     gui:hasFormGroup "UserInfo" ;
+    gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
     rdfs:comment "First name of the user"@en .
 
@@ -42,6 +43,7 @@ dyn:hasMiddleName rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Middle Name"@en ;
     gui:hasDisplayName "Middle Name" ;
     gui:hasFormGroup "UserInfo" ;
+    gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 2 ;
     rdfs:comment "Middle name of the user"@en .
 
@@ -51,6 +53,7 @@ dyn:hasLastName rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Last Name"@en ;
     gui:hasDisplayName "Last Name" ;
     gui:hasFormGroup "UserInfo" ;
+    gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 3 ;
     rdfs:comment "Last name of the user"@en .
 
@@ -60,6 +63,7 @@ dyn:hasEmail rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Email"@en ;
     gui:hasDisplayName "Email Address" ;
     gui:hasFormGroup "UserInfo" ;
+    gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 4 ;
     rdfs:comment "Email address of the user"@en .
 
@@ -69,6 +73,7 @@ dyn:hasAffiliation rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Affiliation"@en ;
     gui:hasDisplayName "Affiliation" ;
     gui:hasFormGroup "UserInfo" ;
+    gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 5 ;
     rdfs:comment "Institutional affiliation of the user"@en .
 
@@ -79,6 +84,7 @@ dyn:hasORCID rdf:type owl:DatatypeProperty , owl:FunctionalProperty ;
              rdfs:label "ORCID"@en ;
              gui:hasDisplayName "ORCID" ;
              gui:hasDisplayOrder 6 ;
+             gui:hasGroupOrder 1 ;
              gui:hasFormGroup "UserInfo" .
 
 #################################################################
@@ -91,5 +97,6 @@ dyn:hasLaboratory rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "Laboratory"@en ;
     gui:hasDisplayName "Laboratory" ;
     gui:hasFormGroup "UserInfo" ;
+    gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 7 ;
     rdfs:comment "Laboratory where the user conducts research"@en .

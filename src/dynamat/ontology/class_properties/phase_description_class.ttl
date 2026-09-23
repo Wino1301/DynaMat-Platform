@@ -58,7 +58,7 @@ dyn:hasPhase1VolumeFraction rdf:type owl:DatatypeProperty, owl:FunctionalPropert
     gui:hasFormGroup "MaterialProperties" ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 6 ;
-    rdfs:comment "Volume fraction of phase 1 material as a decimal in [0, 1] (e.g., 0.60 for 60%). User-specified for composites (mandatory) and lattices (optional — emergent from topology + cell geometry for rasterised lattices). Plain xsd:double — no qudt:hasQuantityKind / dyn:hasUnit annotations so the form-builder renders a simple spinbox instead of a UnitValueWidget (the SHACL shape requires xsd:double literal, not a qudt:QuantityValue BNode). Populated read-only from the selected PhaseDescription on both forms."@en .
+    rdfs:comment "Volume fraction of phase 1 material as a decimal in [0, 1] (e.g., 0.60 for 60%). User-specified for composites (mandatory) and lattices (optional — emergent from topology + cell geometry for rasterised lattices). Plain xsd:double — no qudt:hasQuantityKind / dyn:hasUnit annotations so the form-builder renders a simple spinbox instead of a QuantityValueWidget (the SHACL shape requires xsd:double literal, not a qudt:QuantityValue BNode). Populated read-only from the selected PhaseDescription on both forms."@en .
 
 dyn:hasPhase2VolumeFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PhaseDescription ;

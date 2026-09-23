@@ -76,9 +76,8 @@ gui:hasFormGroup rdf:type owl:AnnotationProperty ;
 
 ###  https://dynamat.utep.edu/ontology/gui#hasGroupOrder
 gui:hasGroupOrder rdf:type owl:AnnotationProperty ;
-                  rdfs:comment "Display order for form groups within a class (lower numbers first). Controls vertical ordering of sections."@en ;
+                  rdfs:comment "Position of the form group a property belongs to within its class form (lower numbers first). Set on every property that carries gui:hasFormGroup, next to it; the form builder refuses a form property without one. A group sits at the smallest value among its properties, so every property of a group carries the same value. Also orders the metric-gate groups on dqv:Metric individuals."@en ;
                   rdfs:label "Group Order"@en ;
-                  rdfs:domain owl:Class ;
                   rdfs:range xsd:integer .
 
 ###  https://dynamat.utep.edu/ontology/gui#isReadOnly

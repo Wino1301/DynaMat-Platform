@@ -61,7 +61,7 @@ dyn:hasStrikerBar rdf:type owl:ObjectProperty ,
                   rdfs:label "Striker Bar"@en ;
                   gui:hasDisplayName "Striker Bar" ;
                   gui:hasFormGroup "BarConfiguration" ;
-                  gui:hasGroupOrder 3 ;
+                  gui:hasGroupOrder 2 ;
                   gui:hasDisplayOrder 1 .
 
 
@@ -100,7 +100,7 @@ dyn:hasIncidentStrainGauge rdf:type owl:ObjectProperty ,
                            rdfs:label "Incident Strain Gauge"@en ;
                            gui:hasDisplayName "Incident Strain Gauge" ;
                            gui:hasFormGroup "StrainGaugeConfiguration" ;
-                           gui:hasGroupOrder 4 ;
+                           gui:hasGroupOrder 3 ;
                            gui:hasDisplayOrder 1 .
 
 

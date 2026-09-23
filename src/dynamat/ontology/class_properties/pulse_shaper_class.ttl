@@ -48,7 +48,7 @@ dyn:hasRiseTime rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "Rise Time"@en ;
     gui:hasDisplayName "Typical Rise Time" ;
     gui:hasFormGroup "Performance" ;
-    gui:hasGroupOrder 2 ;
+    gui:hasGroupOrder 3 ;
     gui:hasDisplayOrder 1 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MicroSEC" ;

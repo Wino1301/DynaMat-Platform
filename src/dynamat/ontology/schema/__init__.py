@@ -26,6 +26,7 @@ from .metadata import ClassMetadata, PropertyMetadata, UnitInfo
 from .gui_schema_builder import (
     DisplayPropertyEntry,
     GUISchemaBuilder,
+    MissingGroupOrderError,
     SchemaBuilderStatistics,
     SchemaBuilderSummary,
     SelectorRoleEntry,
@@ -36,6 +37,7 @@ __all__ = [
     "PropertyMetadata",
     "UnitInfo",
     "GUISchemaBuilder",
+    "MissingGroupOrderError",
     "SelectorRoleEntry",
     "DisplayPropertyEntry",
     "SchemaBuilderStatistics",

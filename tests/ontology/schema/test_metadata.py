@@ -1,7 +1,8 @@
 """Unit tests for dynamat.ontology.schema.metadata.
 
-Three dataclasses (UnitInfo, PropertyMetadata, ClassMetadata) plus a
-private camelCase → human-label helper. All pure-Python, no I/O. Tests
+Three dataclasses (UnitInfo, PropertyMetadata, ClassMetadata), the
+shared ``order_form_groups`` function, and a private camelCase →
+human-label helper. All pure-Python, no I/O. Tests
 pin __post_init__ normalisation, the widget-type resolution cascade,
 and the form-group ordering logic.
 
@@ -13,8 +14,11 @@ Validates that:
 - ``suggested_widget_type`` resolves in the documented precedence order:
   explicit override → object/valid_values combo → data-property combo →
   primitive type fallbacks → text_area for notes → line_edit default.
-- ``ClassMetadata.get_ordered_groups`` sorts groups by minimum
-  ``group_order`` and falls back to 999 for unordered groups.
+- ``order_form_groups`` (and ``ClassMetadata.get_ordered_groups``,
+  which applies it) sorts groups by minimum ``group_order``, puts empty
+  groups last, breaks ties alphabetically (case-insensitive), and
+  raises a ``TypeError`` naming the group and properties when any
+  property has ``group_order=None`` (no ``gui:hasGroupOrder``).
 - Dataclass defaults use ``default_factory`` (no shared-mutable trap).
 """
 
@@ -25,6 +29,7 @@ from dynamat.ontology.schema.metadata import (
     PropertyMetadata,
     UnitInfo,
     _extract_display_name,
+    order_form_groups,
 )
 
 
@@ -338,70 +343,125 @@ class TestGetRequiredProperties:
 
 
 # ============================================================================
-# ClassMetadata.get_ordered_groups
+# order_form_groups / ClassMetadata.get_ordered_groups
 # ============================================================================
 
+class TestOrderFormGroups:
+    """``order_form_groups`` is the single group-ordering implementation.
+
+    ``ClassMetadata.get_ordered_groups`` and the layout layer's
+    ``get_group_display_order`` both delegate to it, so the ordering
+    rule and the missing-annotation error are pinned here once.
+    """
+
+    def test_empty_form_groups(self):
+        assert order_form_groups({}) == []
+
+    def test_sorts_by_minimum_group_order(self):
+        """Each group's order is the *minimum* group_order across its
+        properties. Groups sort by that minimum, ascending."""
+        form_groups = {
+            "A": [
+                _make_prop(name="a1", form_group="A", group_order=10),
+                _make_prop(name="a2", form_group="A", group_order=20),
+            ],
+            "B": [_make_prop(name="b1", form_group="B", group_order=5)],
+            "C": [_make_prop(name="c1", form_group="C", group_order=15)],
+        }
+        # B (5) < A (min 10) < C (15)
+        assert order_form_groups(form_groups) == ["B", "A", "C"]
+
+    def test_minimum_pulls_group_forward(self):
+        """One low-order property ahead of a high one pulls its group first."""
+        form_groups = {
+            "A": [
+                _make_prop(name="a1", group_order=100),
+                _make_prop(name="a2", group_order=1),
+            ],
+            "B": [_make_prop(name="b1", group_order=50)],
+        }
+        assert order_form_groups(form_groups) == ["A", "B"]
+
+    def test_empty_group_sorts_last(self):
+        form_groups = {
+            "Empty": [],
+            "A": [_make_prop(name="p", form_group="A", group_order=10)],
+        }
+        assert order_form_groups(form_groups) == ["A", "Empty"]
+
+    def test_alphabetical_tiebreak_case_insensitive(self):
+        """Equal minimum group_order: alphabetical, ignoring case, not
+        insertion order (``Beta`` is inserted first)."""
+        form_groups = {
+            "Beta": [_make_prop(name="b", group_order=5)],
+            "alpha": [_make_prop(name="a", group_order=5)],
+        }
+        assert order_form_groups(form_groups) == ["alpha", "Beta"]
+
+    def test_group_without_group_order_raises_named_type_error(self):
+        """Every property None: explicit TypeError, not min()'s opaque one."""
+        form_groups = {
+            "A": [_make_prop(name="a1", group_order=1)],
+            "Unordered": [
+                _make_prop(name="hasFirst", group_order=None),
+                _make_prop(name="hasSecond", group_order=None),
+            ],
+        }
+        with pytest.raises(TypeError) as excinfo:
+            order_form_groups(form_groups)
+        assert str(excinfo.value) == (
+            "Cannot order form group 'Unordered': 2 of its 2 properties have no "
+            "gui:hasGroupOrder (group_order is None): hasFirst, hasSecond"
+        )
+
+    def test_partially_unordered_group_also_raises(self):
+        """One None among ordered properties is still a missing annotation,
+        and min() over a mixed int/None list would fail opaquely too."""
+        form_groups = {
+            "Mixed": [
+                _make_prop(name="hasOrdered", group_order=3),
+                _make_prop(name="hasLoose", group_order=None),
+            ],
+        }
+        with pytest.raises(
+            TypeError, match=r"'Mixed': 1 of its 2 properties .*: hasLoose$"
+        ):
+            order_form_groups(form_groups)
+
+
 class TestGetOrderedGroups:
+    """``ClassMetadata.get_ordered_groups`` applies ``order_form_groups``
+    to the class's own ``form_groups``."""
 
     def test_empty_form_groups(self):
         c = _make_class(form_groups={})
         assert c.get_ordered_groups() == []
 
-    def test_sorts_by_minimum_group_order(self):
-        """Each group's order is the *minimum* group_order across its
-        properties. Groups sort by that minimum, ascending."""
-        p_a1 = _make_prop(name="a1", form_group="A", group_order=10)
-        p_a2 = _make_prop(name="a2", form_group="A", group_order=20)
-        p_b1 = _make_prop(name="b1", form_group="B", group_order=5)
-        p_c1 = _make_prop(name="c1", form_group="C", group_order=15)
-        cls = _make_class(
-            properties=[p_a1, p_a2, p_b1, p_c1],
-            form_groups={"A": [p_a1, p_a2], "B": [p_b1], "C": [p_c1]},
-        )
-        # B (5) < A (min 10) < C (15)
-        assert cls.get_ordered_groups() == ["B", "A", "C"]
-
-    def test_group_with_no_properties_uses_fallback_999(self):
-        """An empty group hits the ``else 999`` branch — sorts last."""
-        p = _make_prop(name="p", form_group="A", group_order=10)
-        cls = _make_class(
-            properties=[p],
-            form_groups={"A": [p], "Empty": []},
-        )
-        # A (10) < Empty (999 fallback)
-        assert cls.get_ordered_groups() == ["A", "Empty"]
-
-    def test_property_without_group_order_treated_as_default(self):
-        """A property whose group_order is None... actually the ``min()``
-        builtin would crash on a None mixed with ints. But this method
-        accesses prop.group_order directly via min(); None comparisons
-        with ints raise TypeError in Python 3. So mixed-with-None inside
-        a group is unsupported. Verify the all-None group sorts via the
-        empty fallback when the group has properties with None group_order."""
-        # When all properties in a group have group_order=None,
-        # min(None, None, ...) returns None, and then sorting would
-        # compare None with int. So this test verifies what happens
-        # when *every* group_order is None — both groups get None min,
-        # and Python sorts Nones equal to each other.
-        # Simpler: verify that supplying integer group_orders is the
-        # supported contract; this is a documentation test.
-        p1 = _make_prop(name="p1", form_group="A", group_order=1)
-        cls = _make_class(properties=[p1], form_groups={"A": [p1]})
-        assert cls.get_ordered_groups() == ["A"]
-
-    def test_stable_within_same_group_order(self):
-        """Two groups with identical minimum group_order — Python's
-        sorted() is stable so original key order is preserved."""
-        p_a = _make_prop(name="a", form_group="A", group_order=5)
+    def test_orders_class_form_groups(self):
+        p_a = _make_prop(name="a", form_group="A", group_order=10)
         p_b = _make_prop(name="b", form_group="B", group_order=5)
         cls = _make_class(
             properties=[p_a, p_b],
-            form_groups={"A": [p_a], "B": [p_b]},
+            form_groups={"A": [p_a], "Empty": [], "B": [p_b]},
         )
-        result = cls.get_ordered_groups()
-        # Both have order 5; sorted is stable on equal keys
-        assert sorted(result) == ["A", "B"]
-        assert len(result) == 2
+        assert cls.get_ordered_groups() == ["B", "A", "Empty"]
+
+    def test_same_result_as_order_form_groups(self):
+        """Tie-break included: the method is the shared function, not a copy."""
+        p_z = _make_prop(name="z", form_group="Zeta", group_order=5)
+        p_a = _make_prop(name="a", form_group="alpha", group_order=5)
+        form_groups = {"Zeta": [p_z], "alpha": [p_a]}
+        cls = _make_class(properties=[p_z, p_a], form_groups=form_groups)
+        assert cls.get_ordered_groups() == order_form_groups(form_groups)
+        assert cls.get_ordered_groups() == ["alpha", "Zeta"]
+
+    def test_missing_group_order_raises(self):
+        """The method surfaces the named TypeError rather than min()'s
+        ``'<' not supported between 'NoneType' and 'int'``."""
+        p = _make_prop(name="hasLoose", form_group="G", group_order=None)
+        cls = _make_class(properties=[p], form_groups={"G": [p]})
+        with pytest.raises(TypeError, match=r"Cannot order form group 'G'"):
+            cls.get_ordered_groups()
 
 
 # ============================================================================
@@ -410,8 +470,9 @@ class TestGetOrderedGroups:
 
 class TestModuleExports:
 
-    def test_all_lists_public_dataclasses(self):
+    def test_all_lists_public_api(self):
+        """The three dataclasses plus the shared group-ordering function."""
         from dynamat.ontology.schema import metadata
         assert set(metadata.__all__) == {
-            "UnitInfo", "PropertyMetadata", "ClassMetadata"
+            "UnitInfo", "PropertyMetadata", "ClassMetadata", "order_form_groups",
         }

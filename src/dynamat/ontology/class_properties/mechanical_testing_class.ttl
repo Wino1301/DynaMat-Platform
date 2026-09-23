@@ -45,6 +45,7 @@ dyn:hasTestingMachine rdf:type owl:ObjectProperty ,
                       rdfs:label "Testing Machine"@en ;
                       gui:hasDisplayName "Testing Machine" ;
                       gui:hasDisplayOrder 1 ;
+                      gui:hasGroupOrder 2 ;
                       gui:hasFormGroup "EquipmentConfiguration" .
 
 
@@ -81,6 +82,7 @@ dyn:hasDisplacementRate rdf:type owl:DatatypeProperty ;
                         dyn:hasUnit "unit:MilliM-PER-SEC" ;
                         gui:hasDisplayName "Crosshead Speed" ;
                         gui:hasDisplayOrder 2 ;
+                        gui:hasGroupOrder 5 ;
                         gui:hasFormGroup "TestConditions" .
 
 
@@ -93,6 +95,7 @@ dyn:hasExtensometerType rdf:type owl:DatatypeProperty ,
                         rdfs:label "Extensometer Type"@en ;
                         gui:hasDisplayName "Extensometer Type" ;
                         gui:hasDisplayOrder 1 ;
+                        gui:hasGroupOrder 2 ;
                         gui:hasFormGroup "EquipmentConfiguration" .
 
 
@@ -117,6 +120,7 @@ dyn:hasGaugeLength rdf:type owl:DatatypeProperty ;
                    dyn:hasUnit "unit:MilliM" ;
                    gui:hasDisplayName "Gauge Length" ;
                    gui:hasDisplayOrder 1 ;
+                   gui:hasGroupOrder 5 ;
                    gui:hasFormGroup "TestConditions" .
 
 
@@ -132,7 +136,7 @@ dyn:hasHeatingRate rdf:type owl:DatatypeProperty ;
                    dyn:hasUnit "unit:DEG_C-PER-MIN" ;
                    gui:hasDisplayName "Heating Rate" ;
                    gui:hasDisplayOrder 2 ;
-                   gui:hasGroupOrder 6 ;
+                   gui:hasGroupOrder 7 ;
                    gui:hasFormGroup "HighTemperatureTesting" .
 
 
@@ -148,6 +152,7 @@ dyn:hasLoadingRate rdf:type owl:DatatypeProperty ;
                    dyn:hasUnit "unit:PA-PER-SEC" ;
                    gui:hasDisplayName "Loading Rate" ;
                    gui:hasDisplayOrder 1 ;
+                   gui:hasGroupOrder 5 ;
                    gui:hasFormGroup "TestConditions" .
 
 
@@ -181,6 +186,7 @@ dyn:hasMaximumLoad rdf:type owl:DatatypeProperty ;
                    dyn:hasUnit "unit:N" ;
                    gui:hasDisplayName "Maximum Load" ;
                    gui:hasDisplayOrder 3 ;
+                   gui:hasGroupOrder 5 ;
                    gui:hasFormGroup "TestConditions" .
 
 
@@ -196,7 +202,7 @@ dyn:hasTemperatureStabilizationTime rdf:type owl:DatatypeProperty ;
                                     dyn:hasUnit "unit:MIN" ;
                                     gui:hasDisplayName "Stabilization Time" ;
                                     gui:hasDisplayOrder 3 ;
-                                    gui:hasGroupOrder 6 ;
+                                    gui:hasGroupOrder 7 ;
                                     gui:hasFormGroup "HighTemperatureTesting" .
 
 
@@ -225,7 +231,7 @@ dyn:hasTestTemperature rdf:type owl:DatatypeProperty ;
                        dyn:hasUnit "unit:DEG_C" ;
                        gui:hasDisplayName "Test Temperature" ;
                        gui:hasDisplayOrder 1 ;
-                       gui:hasGroupOrder 6 ;
+                       gui:hasGroupOrder 7 ;
                        gui:hasFormGroup "HighTemperatureTesting" .
 
 ###  https://dynamat.utep.edu/ontology#hasTestType
@@ -237,6 +243,7 @@ dyn:hasTestType rdf:type owl:ObjectProperty ,
                 rdfs:label "Test Type"@en ;
                 gui:hasDisplayName "Test Type" ;
                 gui:hasDisplayOrder 5 ;
+                gui:hasGroupOrder 1 ;
                 gui:hasFormGroup "Identification" .
 
 

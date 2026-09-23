@@ -32,6 +32,7 @@ dyn:hasElasticModulus rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "Elastic Modulus"@en ;
     gui:hasDisplayName "Elastic Modulus" ;
     gui:hasFormGroup "ElasticProperties" ;
+    gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 1 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
@@ -45,6 +46,7 @@ dyn:hasPoissonsRatio rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "Poisson's Ratio"@en ;
     gui:hasDisplayName "Poisson's Ratio" ;
     gui:hasFormGroup "ElasticProperties" ;
+    gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 2 ;
     gui:requiresProvenance true ;
     rdfs:comment "Poisson's ratio"@en .
@@ -56,6 +58,7 @@ dyn:hasShearModulus rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "Shear Modulus"@en ;
     gui:hasDisplayName "Shear Modulus (G)" ;
     gui:hasFormGroup "ElasticProperties" ;
+    gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 3 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
@@ -73,6 +76,7 @@ dyn:hasYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "Yield Strength"@en ;
     gui:hasDisplayName "Yield Strength" ;
     gui:hasFormGroup "MechanicalProperties" ;
+    gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 2 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
@@ -87,6 +91,7 @@ dyn:hasJCYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "Yield Strength (JC A)"@en ;
     gui:hasDisplayName "Yield Strength (JC: A)" ;
     gui:hasFormGroup "MechanicalProperties" ;
+    gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 2 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
@@ -101,6 +106,7 @@ dyn:hasZAYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "Yield Strength (ZA C1)"@en ;
     gui:hasDisplayName "Athermal Stress (ZA: C1)" ;
     gui:hasFormGroup "MechanicalProperties" ;
+    gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 2 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
@@ -114,6 +120,7 @@ dyn:hasHardeningConstant rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "Hardening Constant"@en ;
     gui:hasDisplayName "Hardening Constant (JC: B)" ;
     gui:hasFormGroup "MechanicalProperties" ;
+    gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 3 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
@@ -128,6 +135,7 @@ dyn:hasHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "Hardening Exponent"@en ;
     gui:hasDisplayName "Hardening Exponent" ;
     gui:hasFormGroup "MechanicalProperties" ;
+    gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 4 ;
     gui:requiresProvenance true ;
     rdfs:comment "Strain-hardening exponent of a material. Abstract parent of model-specific calibrated values (Johnson-Cook n via dyn:hasJCHardeningExponent); Zerilli-Armstrong's BCC n / FCC m strain exponent will add dyn:hasZAHardeningExponent under the same parent."@en .
@@ -142,6 +150,7 @@ dyn:hasJCHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "Hardening Exponent (JC n)"@en ;
     gui:hasDisplayName "Hardening Exponent (JC: n)" ;
     gui:hasFormGroup "MechanicalProperties" ;
+    gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 4 ;
     gui:requiresProvenance true ;
     rdfs:comment "Johnson-Cook n parameter (strain-hardening exponent) on a JCParameterCard, or its corridor on a JCParameterBounds. Subproperty of dyn:hasHardeningExponent so consensus stays scoped to the JC child."@en .
@@ -156,6 +165,7 @@ dyn:hasZAHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "Hardening Exponent (ZA n/m)"@en ;
     gui:hasDisplayName "Strain Exponent (ZA: n/m)" ;
     gui:hasFormGroup "MechanicalProperties" ;
+    gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 4 ;
     gui:requiresProvenance true ;
     rdfs:comment "Zerilli-Armstrong strain-hardening exponent (MAT_065) — n on the BCC branch (N>0), m on the FCC branch (N=0). On a ZAParameterCard or its corridor on a ZAParameterBounds. Subproperty of dyn:hasHardeningExponent."@en .
@@ -169,6 +179,7 @@ dyn:hasStrainRateCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty
     rdfs:label "Strain Rate Coefficient"@en ;
     gui:hasDisplayName "Strain Rate Coefficient (JC: C)" ;
     gui:hasFormGroup "MechanicalProperties" ;
+    gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 5 ;
     gui:requiresProvenance true ;
     rdfs:comment "Strain rate coefficient (Johnson-Cook C parameter)"@en .
@@ -182,6 +193,7 @@ dyn:hasThermalSofteningCoefficient rdf:type owl:ObjectProperty, owl:FunctionalPr
     rdfs:label "Thermal Softening Coefficient"@en ;
     gui:hasDisplayName "Thermal Softening Coefficient (JC: m)" ;
     gui:hasFormGroup "MechanicalProperties" ;
+    gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 6 ;
     gui:requiresProvenance true ;
     rdfs:comment "Thermal softening coefficient (Johnson-Cook m parameter)"@en .
@@ -194,6 +206,7 @@ dyn:hasTaylorQuinneyCoefficient rdf:type owl:ObjectProperty, owl:FunctionalPrope
     rdfs:label "Taylor-Quinney Coefficient"@en ;
     gui:hasDisplayName "Taylor-Quinney Coefficient (β)" ;
     gui:hasFormGroup "ThermalProperties" ;
+    gui:hasGroupOrder 6 ;
     gui:hasDisplayOrder 4 ;
     gui:requiresProvenance true ;
     rdfs:comment "Fraction of plastic work converted to heat (typically 0.9 for metals)"@en .
@@ -218,6 +231,7 @@ dyn:hasMaterialName rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Material Name"@en ;
     gui:hasDisplayName "Material Name" ;
     gui:hasFormGroup "Identification" ;
+    gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
     rdfs:comment "Standard material designation (e.g., Al6061-T6, SS316L)"@en .
 
@@ -227,6 +241,7 @@ dyn:hasMaterialCode rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Material Code"@en ;
     gui:hasDisplayName "Material Code" ;
     gui:hasFormGroup "Identification" ;
+    gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 2 ;
     rdfs:comment "Internal material identification code"@en .
 
@@ -236,6 +251,7 @@ dyn:hasPlottingLabel rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Plotting Label"@en ;
     gui:hasDisplayName "Plotting Label" ;
     gui:hasFormGroup "Identification" ;
+    gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 3 ;
     rdfs:comment "Short label used for plots and visualizations"@en .
 
@@ -245,6 +261,7 @@ dyn:hasSupplier rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Supplier"@en ;
     gui:hasDisplayName "Supplier" ;
     gui:hasFormGroup "Identification" ;
+    gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 5 ;
     rdfs:comment "Material supplier or source"@en .
 
@@ -254,6 +271,7 @@ dyn:isExportControlled rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Export Controlled"@en ;
     gui:hasDisplayName "Export Controlled (local-only)" ;
     gui:hasFormGroup "Identification" ;
+    gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 6 ;
     rdfs:comment "When true, this material and everything derived from it (specimens, tests, calibration runs, consensus values) is written to the local-only restricted data tree and excluded from lab-hub synchronization. Set at material creation; the flag is the routing root for the platform's export-control boundary."@en .
 
@@ -279,6 +297,7 @@ dyn:hasDensity rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "Density"@en ;
     gui:hasDisplayName "Density" ;
     gui:hasFormGroup "PhysicalProperties" ;
+    gui:hasGroupOrder 3 ;
     gui:hasDisplayOrder 1 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:GM-PER-CentiM3" ;
@@ -291,6 +310,7 @@ dyn:hasMeltingPoint rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "Melting Point"@en ;
     gui:hasDisplayName "Melting Point (°C)" ;
     gui:hasFormGroup "ThermalProperties" ;
+    gui:hasGroupOrder 6 ;
     gui:hasDisplayOrder 1 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:DEG_C" ;
@@ -303,6 +323,7 @@ dyn:hasThermalConductivity rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "Thermal Conductivity"@en ;
     gui:hasDisplayName "Thermal Conductivity (W/m·K)" ;
     gui:hasFormGroup "ThermalProperties" ;
+    gui:hasGroupOrder 6 ;
     gui:hasDisplayOrder 2 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:W-PER-M-K" ;
@@ -315,6 +336,7 @@ dyn:hasSpecificHeat rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "Specific Heat"@en ;
     gui:hasDisplayName "Specific Heat (J/kg·K)" ;
     gui:hasFormGroup "ThermalProperties" ;
+    gui:hasGroupOrder 6 ;
     gui:hasDisplayOrder 3 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:J-PER-KiloGM-K" ;
@@ -327,6 +349,7 @@ dyn:hasWaveSpeed rdf:type owl:ObjectProperty ;
     rdfs:label "Wave Speed"@en ;
     gui:hasDisplayName "Elastic Wave Speed (m/s)" ;
     gui:hasFormGroup "MechanicalProperties" ;
+    gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 1 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:M-PER-SEC" ;
@@ -342,6 +365,7 @@ dyn:hasAlloyDesignation rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Alloy Designation"@en ;
     gui:hasDisplayName "Alloy Designation" ;
     gui:hasFormGroup "Composition" ;
+    gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 1 ;
     rdfs:comment "Standard alloy designation (e.g., 6061, 316L)"@en .
 
@@ -351,6 +375,7 @@ dyn:hasTemper rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Temper"@en ;
     gui:hasDisplayName "Temper Condition" ;
     gui:hasFormGroup "Composition" ;
+    gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 2 ;
     rdfs:comment "Heat treatment condition or temper"@en .
 
@@ -360,6 +385,7 @@ dyn:hasChemicalComposition rdf:type owl:DatatypeProperty, owl:FunctionalProperty
     rdfs:label "Chemical Composition"@en ;
     gui:hasDisplayName "Chemical Composition" ;
     gui:hasFormGroup "Composition" ;
+    gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 3 ;
     rdfs:comment "Chemical composition description or certificate reference"@en .
 
@@ -385,6 +411,7 @@ dyn:hasCrystalStructure rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "Crystal Structure"@en ;
     gui:hasDisplayName "Crystal Structure" ;
     gui:hasFormGroup "Composition" ;
+    gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 4 ;
     rdfs:comment "Crystallographic lattice type of the material's primary phase (FCC/BCC). Material descriptor that resolves the Zerilli-Armstrong calibration variant; not a fitted parameter."@en .
 

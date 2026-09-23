@@ -18,7 +18,10 @@ Ontology Terms
 - ``gui:hasDisplayName`` — widget label
 - ``gui:hasFormGroup`` — section a property belongs to (properties without
   this annotation are filtered out of forms)
-- ``gui:hasDisplayOrder`` / ``gui:hasGroupOrder`` — widget ordering
+- ``gui:hasDisplayOrder`` / ``gui:hasGroupOrder`` — widget ordering;
+  ``gui:hasGroupOrder`` is required on every property that carries
+  ``gui:hasFormGroup``: a class with a form property lacking it raises
+  :class:`MissingGroupOrderError` and its form does not build
 - ``gui:isReadOnly`` — renders the widget as read-only
 - ``gui:requiresProvenance`` — routes the widget factory to the
   ProvenancedQuantityValueWidget for catalog-class measurements
@@ -76,6 +79,44 @@ from ..qudt import QUDTManager
 from .metadata import ClassMetadata, PropertyMetadata, UnitInfo
 
 logger = logging.getLogger(__name__)
+
+
+class MissingGroupOrderError(ValueError):
+    """
+    Form properties of a class lack the required ``gui:hasGroupOrder``.
+
+    Every property that carries ``gui:hasFormGroup`` (and so appears in
+    a form) must also carry ``gui:hasGroupOrder``; the form layer
+    orders groups by it and cannot order a group whose properties lack
+    it.  Raised by :class:`GUISchemaBuilder` while building a class's
+    :class:`ClassMetadata`, naming every violating property at once.
+
+    Parameters
+    ----------
+    class_uri : str
+        Class whose metadata was being built (e.g. the expansion of
+        ``dyn:Material``).
+    property_uris : list of str
+        Full URIs of the form properties without ``gui:hasGroupOrder``,
+        in query order.
+
+    Attributes
+    ----------
+    class_uri : str
+        See the parameter of the same name.
+    property_uris : list[str]
+        See the parameter of the same name.
+    """
+
+    def __init__(self, class_uri: str, property_uris: List[str]):
+        self.class_uri = class_uri
+        self.property_uris = list(property_uris)
+        names = ", ".join(NamespaceManager.extract_local_name(u) for u in self.property_uris)
+        super().__init__(
+            f"{NamespaceManager.extract_local_name(class_uri)}: "
+            f"{len(self.property_uris)} form properties have gui:hasFormGroup but no "
+            f"gui:hasGroupOrder: {names}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -278,6 +319,13 @@ class GUISchemaBuilder:
         ClassMetadata
             Fully populated metadata, including properties organised into
             form groups.
+
+        Raises
+        ------
+        MissingGroupOrderError
+            If a property with ``gui:hasFormGroup`` lacks
+            ``gui:hasGroupOrder``.  Checked when the metadata is built; a
+            cached :class:`ClassMetadata` is returned without re-checking.
         """
         from ...config import Config
 
@@ -420,6 +468,16 @@ class GUISchemaBuilder:
         """
         Discover all properties in a class's domain and wrap each as :class:`PropertyMetadata`.
 
+        Properties without ``gui:hasFormGroup`` are dropped.  Every
+        remaining (form) property must carry ``gui:hasGroupOrder``;
+        violators are collected over the whole class and raised once.
+
+        Raises
+        ------
+        MissingGroupOrderError
+            If any form property of the class lacks ``gui:hasGroupOrder``;
+            names every such property.
+
         SPARQL Bindings
         ---------------
         Value bindings (via ``initBindings``):
@@ -504,10 +562,18 @@ class GUISchemaBuilder:
         results = self.sparql.execute_query(query, bindings=finalize(bindings))
 
         properties = []
+        missing_group_order: List[str] = []
         for result in results:
             # Skip properties without formGroup annotation - they shouldn't appear in forms
             if not result.get('formGroup'):
                 logger.debug(f"Skipping property {result.get('property')} - no formGroup annotation")
+                continue
+
+            # A form property must say where its group sits (gui:hasGroupOrder).
+            # Keep scanning so the error names every violator of the class.
+            if result.get('groupOrder') is None:
+                if result['property'] not in missing_group_order:
+                    missing_group_order.append(result['property'])
                 continue
 
             # Extract property name with fallback
@@ -544,7 +610,7 @@ class GUISchemaBuilder:
                 widget_type=result.get('widgetType'),
                 min_value=float(result['minValue']) if result.get('minValue') else None,
                 max_value=float(result['maxValue']) if result.get('maxValue') else None,
-                group_order=int(result.get('groupOrder', 999)),
+                group_order=int(result['groupOrder']),
                 default_value=result.get('defaultValue')
             )
             
@@ -563,7 +629,10 @@ class GUISchemaBuilder:
             self._widget_type_inferences[data_type][widget_type] = self._widget_type_inferences[data_type].get(widget_type, 0) + 1
 
             properties.append(prop_metadata)
-        
+
+        if missing_group_order:
+            raise MissingGroupOrderError(class_uri, missing_group_order)
+
         return properties
 
     def _extract_name_from_uri(self, uri: str) -> str:

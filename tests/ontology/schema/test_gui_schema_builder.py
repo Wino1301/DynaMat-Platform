@@ -18,11 +18,20 @@ Validates that:
 - ``get_statistics`` returns the full TypedDict shape with all four
   top-level sections; ``get_class_metadata_summary`` aggregates the
   flat summary.
+- A form property (``gui:hasFormGroup``) without ``gui:hasGroupOrder``
+  fails the class build with one ``MissingGroupOrderError`` naming
+  every violator.  ``TestGroupOrderCoverage`` runs that check over
+  every class of the real ontology.
 """
 
+import logging
+
 import pytest
+from rdflib import OWL, RDF, URIRef
 
 from dynamat.ontology import ClassMetadata, PropertyMetadata
+from dynamat.ontology.schema import gui_schema_builder as gsb
+from dynamat.ontology.schema import GUISchemaBuilder, MissingGroupOrderError
 
 
 # ============================================================================
@@ -399,3 +408,173 @@ class TestBoundsDiscrimination:
         names = {p.name for p in md.properties}
         assert "hasMaterialClass" not in names
         assert "hasTargetMaterial" in names
+
+
+# ============================================================================
+# gui:hasGroupOrder producer check
+# ============================================================================
+
+_DYN = "https://dynamat.utep.edu/ontology#"
+_SYNTH_CLASS = f"{_DYN}SynthClass"
+
+
+def _row(name: str, *, group: str | None = "Main", order: int | None = 1) -> dict:
+    """One SPARQL result row as ``_get_class_properties_for_class`` receives it.
+
+    Unbound OPTIONAL variables are omitted, matching ``SPARQLExecutor``.
+    """
+    row = {"property": f"{_DYN}{name}", "propertyName": name, "range": "xsd:string"}
+    if group is not None:
+        row["formGroup"] = group
+    if order is not None:
+        row["groupOrder"] = order
+    return row
+
+
+class _FakeExecutor:
+    def __init__(self, rows: list[dict]):
+        self.rows = rows
+
+    def execute_query(self, query, bindings=None):
+        return list(self.rows)
+
+
+def _fresh_builder(ontology_manager) -> GUISchemaBuilder:
+    """A builder sharing the session's components but not its statistics."""
+    return GUISchemaBuilder(
+        ontology_manager.sparql_executor,
+        ontology_manager.namespace_manager,
+        ontology_manager.cache,
+        ontology_manager.qudt_manager,
+    )
+
+
+@pytest.fixture
+def synth_builder(ontology_manager, monkeypatch):
+    """A fresh builder whose property query returns ``synth_builder.rows``."""
+    builder = _fresh_builder(ontology_manager)
+    fake = _FakeExecutor([])
+    monkeypatch.setattr(builder, "sparql", fake)
+    monkeypatch.setattr(builder, "_is_functional_property", lambda uri: True)
+    monkeypatch.setattr(builder, "_get_valid_values_for_property", lambda uri: [])
+    builder.rows = fake.rows
+    return builder
+
+
+class TestMissingGroupOrderCheck:
+
+    def test_raises_naming_class_and_every_violator(self, synth_builder):
+        synth_builder.rows.extend([
+            _row("hasOrdered", order=2),
+            _row("hasFirstLoose", order=None),
+            _row("hasFirstLoose", order=None),  # DISTINCT can still repeat a property
+            _row("hasNotInForm", group=None, order=None),  # no form group: not a form property
+            _row("hasSecondLoose", group="Other", order=None),
+        ])
+        with pytest.raises(MissingGroupOrderError) as excinfo:
+            synth_builder._get_class_properties_for_class(_SYNTH_CLASS)
+        error = excinfo.value
+        assert isinstance(error, ValueError)
+        assert error.class_uri == _SYNTH_CLASS
+        assert error.property_uris == [f"{_DYN}hasFirstLoose", f"{_DYN}hasSecondLoose"]
+        assert str(error) == (
+            "SynthClass: 2 form properties have gui:hasFormGroup but no "
+            "gui:hasGroupOrder: hasFirstLoose, hasSecondLoose"
+        )
+
+    def test_fully_ordered_class_reports_nothing(self, synth_builder, caplog):
+        synth_builder.rows.extend([_row("hasA", order=1), _row("hasB", group="Other", order=2)])
+        with caplog.at_level(logging.ERROR, logger=gsb.__name__):
+            props = synth_builder._get_class_properties_for_class(_SYNTH_CLASS)
+        assert [p.group_order for p in props] == [1, 2]
+        assert not caplog.records
+
+
+def _group_order_violations(ontology_manager) -> tuple[int, list[tuple[str, str]]]:
+    """Run the producer's group-order check over every ``owl:Class``.
+
+    Returns ``(classes_with_form_properties, [(class, property), ...])``
+    with URIs shortened to local names.  Calls
+    ``_get_class_properties_for_class`` on a fresh builder: that is where
+    the check runs, and it bypasses the metadata cache.
+    """
+    builder = _fresh_builder(ontology_manager)
+    classes = sorted({
+        str(c) for c in ontology_manager.graph.subjects(RDF.type, OWL.Class)
+        if isinstance(c, URIRef)
+    })
+    form_classes = 0
+    violations: list[tuple[str, str]] = []
+    for class_uri in classes:
+        try:
+            properties = builder._get_class_properties_for_class(class_uri)
+        except MissingGroupOrderError as error:
+            form_classes += 1
+            violations.extend(
+                (class_uri.split("#")[-1], uri.split("#")[-1]) for uri in error.property_uris
+            )
+        else:
+            form_classes += bool(properties)
+    return form_classes, violations
+
+
+# 70 classes had at least one form property on 2026-09-23; the floor guards
+# against the loop silently visiting nothing (e.g. after a namespace change).
+_MIN_FORM_CLASSES = 60
+
+
+class TestGroupOrderCoverage:
+
+    def test_every_form_property_has_group_order(self, ontology_manager):
+        """Every property with ``gui:hasFormGroup`` declares ``gui:hasGroupOrder``.
+
+        Runs the producer's own check over every ``owl:Class`` in the
+        real ontology.  The rule is always enforced (the 2026-09-23
+        backfill annotated the last 62 properties, 252 class/property
+        pairs across 30 classes), so a new form property without the
+        annotation fails here and stops its class's form from building.
+        """
+        form_classes, violations = _group_order_violations(ontology_manager)
+        assert form_classes >= _MIN_FORM_CLASSES, form_classes
+        assert violations == [], (
+            f"{len(violations)} (class, property) pairs lack gui:hasGroupOrder: {violations}"
+        )
+
+
+class TestResolvedGroupOrderTies:
+    """Group orders chosen from the page that renders or fills the class.
+
+    Each case was a tie on ``gui:hasGroupOrder`` settled by the
+    alphabetical fallback until 2026-09-23; the value now carries the
+    intent, so a tie-break change cannot move these groups.
+    """
+
+    @pytest.mark.parametrize("class_name, before, after", [
+        # Pulse characteristics are read-only values computed from the
+        # TestConditions striker velocity (gui_shpb_rules.ttl shpb_calc_00x);
+        # the equipment page provides them right after it.  The shared
+        # HighTemperatureTesting group moved to 7, still last on every
+        # other MechanicalTest class.
+        ("SHPBCompression", "TestConditions", "PulseCharacteristics"),
+        ("SHPBCompression", "PulseCharacteristics", "HighTemperatureTesting"),
+        # The calibration wizard picks the method before the ensemble shape
+        # (training page controls, export page "Run" block).  The group
+        # reaches every model's ensemble through the model-agnostic
+        # dyn:EnsembleAggregationActivity, so ZA sorts the same way.
+        ("EnsembleCalibrationActivity", "Method", "EnsembleConfig"),
+        ("ZAEnsembleCalibrationActivity", "Method", "EnsembleConfig"),
+        # The catalog editor names a pulse shaper from its material and
+        # geometry; the consensus-sourced rise time follows the material.
+        ("PulseShaper", "MaterialProperties", "Performance"),
+    ])
+    def test_group_precedes(self, ontology_manager, class_name, before, after):
+        metadata = ontology_manager.get_class_metadata_for_form(
+            f"https://dynamat.utep.edu/ontology#{class_name}"
+        )
+        groups = metadata.get_ordered_groups()
+        orders = {
+            name: min(p.group_order for p in props)
+            for name, props in metadata.form_groups.items()
+        }
+        assert orders[before] < orders[after], (orders, groups)
+        assert groups.index(before) < groups.index(after), groups

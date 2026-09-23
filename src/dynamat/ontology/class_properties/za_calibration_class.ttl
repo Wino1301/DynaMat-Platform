@@ -53,7 +53,10 @@ dyn:ZAParameterBounds rdf:type owl:Class ;
 #    activity classes so process-specific properties can diverge from
 #    the JC process; the shared properties (hasMethod, hasConstitutiveModel,
 #    hasCalibrationConfig, hasHyperparameterConfig) are inherited from the
-#    dyn:CalibrationActivity parent defined in jc_calibration_class.ttl.
+#    dyn:CalibrationActivity parent defined in jc_calibration_class.ttl,
+#    and the ensemble properties (hasEnsembleSize) from the model-agnostic
+#    dyn:EnsembleAggregationActivity / dyn:EnsembleAggregationCard bases
+#    defined there.
 #################################################################
 
 dyn:ZACalibrationActivity rdf:type owl:Class ;
@@ -62,14 +65,14 @@ dyn:ZACalibrationActivity rdf:type owl:Class ;
     rdfs:comment "Single-seed Zerilli-Armstrong (MAT_065) calibration run using PINN or SimplifiedFit. Sibling of dyn:JCCalibrationActivity under dyn:CalibrationActivity; differs in the bounds link it carries (dyn:usedZABounds vs dyn:usedJCBounds) and produces dyn:ZAParameterCard outputs."@en .
 
 dyn:ZAEnsembleCalibrationActivity rdf:type owl:Class ;
-    rdfs:subClassOf dyn:ZACalibrationActivity ;
+    rdfs:subClassOf dyn:ZACalibrationActivity, dyn:EnsembleAggregationActivity ;
     rdfs:label "ZA Ensemble Calibration Activity"@en ;
-    rdfs:comment "Aggregates N single-seed ZACalibrationActivity runs into consensus ZA parameters with robustness metrics. Sibling-parallel to dyn:EnsembleCalibrationActivity; subclasses dyn:ZACalibrationActivity (not the JC ensemble activity) so a ZA ensemble is never mistyped as a JC run."@en .
+    rdfs:comment "Aggregates N single-seed ZACalibrationActivity runs into consensus ZA parameters with robustness metrics. Sibling-parallel to dyn:EnsembleCalibrationActivity; subclasses dyn:ZACalibrationActivity (not the JC ensemble activity) so a ZA ensemble is never mistyped as a JC run, and the model-agnostic dyn:EnsembleAggregationActivity, which supplies dyn:hasEnsembleSize."@en .
 
 dyn:ZAEnsembleParameterCard rdf:type owl:Class ;
-    rdfs:subClassOf dyn:ZAParameterCard, prov:Collection ;
+    rdfs:subClassOf dyn:ZAParameterCard, dyn:EnsembleAggregationCard ;
     rdfs:label "ZA Ensemble Parameter Card"@en ;
-    rdfs:comment "Consensus Zerilli-Armstrong parameters from an ensemble of seed runs. Also a prov:Collection whose members are per-seed dyn:ZAParameterCards. Sibling-parallel to dyn:EnsembleParameterCard."@en .
+    rdfs:comment "Consensus Zerilli-Armstrong parameters from an ensemble of seed runs. Also a prov:Collection (through the model-agnostic dyn:EnsembleAggregationCard, which also supplies dyn:hasEnsembleSize) whose members are per-seed dyn:ZAParameterCards. Sibling-parallel to dyn:EnsembleParameterCard; subclasses dyn:ZAParameterCard (not the JC ensemble card) so a ZA card is never mistyped as a JC card."@en .
 
 dyn:usedZABounds rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:ZACalibrationActivity ;
@@ -98,6 +101,7 @@ dyn:hasZA_C2 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "ZA C2"@en ;
     gui:hasDisplayName "Thermal Stress Coefficient (ZA: C2)" ;
     gui:hasFormGroup "ZAKinetics" ;
+    gui:hasGroupOrder 6 ;
     gui:hasDisplayOrder 1 ;
     gui:requiresProvenance true ;
     rdfs:comment "Zerilli-Armstrong C2 (stress coefficient of the thermally-activated term, MAT_065). FCC: multiplies the strain prefactor inside the coupled exponential; BCC: multiplies the bare exponential. Stress-dimensioned."@en .
@@ -111,6 +115,7 @@ dyn:hasZA_C3 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "ZA C3"@en ;
     gui:hasDisplayName "Thermal Softening Rate (ZA: C3)" ;
     gui:hasFormGroup "ZAKinetics" ;
+    gui:hasGroupOrder 6 ;
     gui:hasDisplayOrder 2 ;
     gui:requiresProvenance true ;
     rdfs:comment "Zerilli-Armstrong C3 (temperature coefficient in the exponent (-C3 + C4*ln edot*)*T, MAT_065). Per-kelvin. Identifiable only with C4 from multi-rate data (the two enter as one lumped factor at a single strain rate)."@en .
@@ -124,6 +129,7 @@ dyn:hasZA_C4 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "ZA C4"@en ;
     gui:hasDisplayName "Rate-Temperature Coupling (ZA: C4)" ;
     gui:hasFormGroup "ZAKinetics" ;
+    gui:hasGroupOrder 6 ;
     gui:hasDisplayOrder 3 ;
     gui:requiresProvenance true ;
     rdfs:comment "Zerilli-Armstrong C4 (strain-rate / temperature coupling coefficient in the exponent, MAT_065). Per-kelvin. Pairs with C3 — see its identifiability note."@en .
@@ -137,6 +143,7 @@ dyn:hasZA_C5 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "ZA C5"@en ;
     gui:hasDisplayName "Hardening Stress Coefficient (ZA: C5)" ;
     gui:hasFormGroup "ZAKinetics" ;
+    gui:hasGroupOrder 6 ;
     gui:hasDisplayOrder 4 ;
     gui:requiresProvenance true ;
     rdfs:comment "Zerilli-Armstrong C5 (MAT_065). FCC: additive stress constant inside the mu-ratio braces; BCC: coefficient of the strain-hardening term C5*(eps^p)^n. Stress-dimensioned in both branches."@en .
@@ -150,6 +157,7 @@ dyn:hasZA_C6 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "ZA C6"@en ;
     gui:hasDisplayName "Athermal Hardening Constant (ZA: C6)" ;
     gui:hasFormGroup "ZAKinetics" ;
+    gui:hasGroupOrder 6 ;
     gui:hasDisplayOrder 5 ;
     gui:requiresProvenance true ;
     rdfs:comment "Zerilli-Armstrong C6 (additive constant in the BCC strain-hardening bracket [C5*(eps^p)^n + C6], MAT_065). BCC-only — omitted on FCC cards. Stress-dimensioned."@en .

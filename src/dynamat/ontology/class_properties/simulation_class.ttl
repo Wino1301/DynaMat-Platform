@@ -88,6 +88,7 @@ dyn:hasModelParameter rdf:type owl:ObjectProperty ;
     rdfs:label "Model Parameter"@en ;
     gui:hasDisplayName "Model Parameter" ;
     gui:hasFormGroup "ModelParameters" ;
+    gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
     rdfs:comment "Parameter values for this material model"@en .
 
@@ -97,6 +98,7 @@ dyn:requiresProperty rdf:type owl:ObjectProperty ;
     rdfs:label "Requires Property"@en ;
     gui:hasDisplayName "Required Property" ;
     gui:hasFormGroup "ModelParameters" ;
+    gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 2 ;
     rdfs:comment "Material property required by this model"@en .
 

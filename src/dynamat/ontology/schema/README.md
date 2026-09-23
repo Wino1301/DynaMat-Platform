@@ -25,7 +25,7 @@ Properties (GUI annotations — `gui:`):
 - `gui:hasDisplayName` — widget label
 - `gui:hasFormGroup` — section a property belongs to; properties without this annotation are filtered out of forms
 - `gui:hasDisplayOrder` — ordering within a form group
-- `gui:hasGroupOrder` — ordering of groups within a form
+- `gui:hasGroupOrder` — ordering of groups within a form; **required** on every property that carries `gui:hasFormGroup` (see Notes)
 - `gui:isReadOnly` — renders the widget as read-only
 - `gui:hasDefaultValue` — initial widget value
 - `gui:hasSelectorRole` — marks a property as `column`, `detail`, or `filter` in selector dialogs
@@ -44,7 +44,10 @@ Properties (QUDT):
 Dataclasses (from `dynamat.ontology.schema.metadata`):
 - `UnitInfo` — a QUDT unit (`symbol`, `uri`, `name`, `quantity_kind`, `is_default`)
 - `PropertyMetadata` — full metadata for one property, including resolved data type, GUI hints, bounds, and pre-expanded compatible units
-- `ClassMetadata` — top-level payload for a class: identity, parent chain, ordered property list, and `form_groups` mapping. Exposes `get_required_properties()` and `get_ordered_groups()`.
+- `ClassMetadata` — top-level payload for a class: identity, parent chain, ordered property list, and `form_groups` mapping. Exposes `get_required_properties()` and `get_ordered_groups()` (applies `order_form_groups` to the class's `form_groups`).
+
+Function (from `dynamat.ontology.schema.metadata`):
+- `order_form_groups(form_groups) -> list[str]` — the one form-group ordering rule: groups by their minimum `gui:hasGroupOrder`, empty groups last, ties alphabetical (case-insensitive); raises `TypeError` naming the group and properties when a property has `group_order=None`. `ClassMetadata.get_ordered_groups()` and `gui.builders.layout_manager.get_group_display_order` both delegate to it.
 
 Builder (from `dynamat.ontology.schema.gui_schema_builder`):
 - `GUISchemaBuilder(sparql_executor, namespace_manager, cache, qudt_manager)` — produces `ClassMetadata` bundles. Public methods:
@@ -53,6 +56,9 @@ Builder (from `dynamat.ontology.schema.gui_schema_builder`):
   - `get_display_properties(class_uri)` — properties that carry `gui:hasDisplayName`, sorted
   - `get_statistics()` — accumulated build / extraction / unit-lookup counters
   - `get_class_metadata_summary()` — condensed summary dict
+
+Exceptions (from `dynamat.ontology.schema.gui_schema_builder`):
+- `MissingGroupOrderError(ValueError)` — a class's form properties lack `gui:hasGroupOrder`; carries `class_uri` and `property_uris` (every violator of the class at once)
 
 TypedDicts (local to `gui_schema_builder.py`, returned by public methods):
 - `SelectorRoleEntry`, `DisplayPropertyEntry` — row shapes
@@ -112,6 +118,7 @@ print(f"\nSelector roles: {sorted(roles.keys())}")
 ## Notes / Gotchas
 
 - **Properties without `gui:hasFormGroup` are silently dropped** during `_get_class_properties_for_class`. This is intentional — forms only show annotated properties — but it means a missing annotation yields no error, just a missing widget.
+- **`gui:hasGroupOrder` is required on every form property, and the check is enforced.**  `_get_class_properties_for_class` collects every property that has `gui:hasFormGroup` but no `gui:hasGroupOrder` and raises `MissingGroupOrderError` once per class build, naming all of them.  There is no switch and no fallback order: the class's form does not build until every form property is annotated (enforced since 2026-09-23, after the ontology backfill annotated the last 62 properties across 30 classes).  `TestGroupOrderCoverage` in `tests/ontology/schema/test_gui_schema_builder.py` runs the check over every class of the real ontology.  The value is the position of the property's *group*: a group sits at the smallest value among its properties, so give every property of a group the same value.  Downstream, `gui.builders.layout_manager.get_group_display_order` raises a `TypeError` naming the group and properties if a `PropertyMetadata` with `group_order=None` still reaches it.
 - **Cache invalidation is external.** `MetadataCache` does not auto-invalidate; `OntologyManager.reload_ontology()` / `clear_caches()` are what clear it. Callers should not try to flush the cache themselves.
 - **SPARQL queries here interpolate URIs via f-strings.** Tracked in the `project_sparql_fstring_hardening` memo — deferred to a dedicated cross-module pass.
 - **The builder's `get_selector_roles` / `get_display_properties` rely on `SPARQLExecutor` to prepend `PREFIX` declarations** from the `NamespaceManager` registry. Do not add manual `PREFIX gui: …` blocks to new queries in this module.
