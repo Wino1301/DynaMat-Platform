@@ -31,9 +31,9 @@ Both TTL writers **require** an `OntologyManager` at construction (Decision 8 of
 
 **Classes**:
 - `dyn:JCCalibrationActivity` — per-seed PROV-O activity.
-- `dyn:EnsembleCalibrationActivity` — ensemble-level PROV-O activity (subclass-style relationship via shared schema).
+- `dyn:EnsembleCalibrationActivity` — ensemble-level PROV-O activity for Johnson-Cook (`dyn:ZAEnsembleCalibrationActivity` for Zerilli-Armstrong); the writer takes the class from the model's `ensemble_activity_class`.  Both subclass their model's single-seed activity and the model-agnostic `dyn:EnsembleAggregationActivity`, the domain of `dyn:hasEnsembleSize`.
 - `dyn:JCParameterCard` — per-seed fitted-parameters output.
-- `dyn:EnsembleParameterCard` — consensus output across N seeds.
+- `dyn:EnsembleParameterCard` — consensus output across N seeds for Johnson-Cook (`dyn:ZAEnsembleParameterCard` for Zerilli-Armstrong); the writer takes the class from the model's `ensemble_card_class`.  Both subclass their model's single-seed card and the model-agnostic `dyn:EnsembleAggregationCard` (a `prov:Collection`), which with `dyn:EnsembleAggregationActivity` forms the `owl:unionOf` domain of `dyn:hasEnsembleSize`, so the size stamped on both the activity and the card is in-domain for every model.
 - `dyn:CalibrationConfig` — BNode carrying DQV gating + weighting parameters.
 - `dyn:PINNHyperparameterConfig` — BNode carrying the 33-field training config.
 - `dyn:AnalysisFile` — referenced CSV outputs with `dyn:hasFilePath`.

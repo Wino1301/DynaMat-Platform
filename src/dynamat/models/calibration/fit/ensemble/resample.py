@@ -52,9 +52,12 @@ is an honest description rather than a broken one.
 
 Ontology Terms
 --------------
-None emitted here.  :mod:`.runner` records the mode as
-``dyn:hasEnsembleMode`` and the member count as
-``dyn:hasEnsembleSize``.
+None emitted here.  The mode reaches the TTL as ``dyn:hasEnsembleMode``
+and the requested member count as ``dyn:hasResampleCount``, both on the
+activity's ``dyn:SimplifiedFitHyperparameterConfig``; the converged
+member count is written to the training-card JSON only
+(``ensemble.n_converged``), never as ``dyn:hasEnsembleSize``.  See
+:mod:`.runner` for the full list.
 
 Related Modules
 ---------------

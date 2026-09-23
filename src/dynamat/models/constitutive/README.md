@@ -31,7 +31,8 @@ Classes:
 - `dyn:JCParameterBounds` / `dyn:ZAParameterBounds` — the corridor cards each descriptor's `bounds_class` names
 - `dyn:JCParameterCard` / `dyn:ZAParameterCard` — the calibrated-parameter cards (`card_class`)
 - `dyn:JCCalibrationActivity` / `dyn:ZACalibrationActivity` — the per-model activity classes
-- `dyn:EnsembleParameterCard` / `dyn:EnsembleCalibrationActivity` — the ensemble counterparts
+- `dyn:EnsembleParameterCard` / `dyn:EnsembleCalibrationActivity` (JC) and `dyn:ZAEnsembleParameterCard` / `dyn:ZAEnsembleCalibrationActivity` (ZA) — the ensemble counterparts (`ensemble_card_class` / `ensemble_activity_class`)
+- `dyn:EnsembleAggregationActivity` / `dyn:EnsembleAggregationCard` — model-agnostic parents of every ensemble activity class and every ensemble card class; `dyn:hasEnsembleSize` is domained on their `owl:unionOf`.  A new model's `ensemble_activity_class` declares `dyn:EnsembleAggregationActivity` as a second `rdfs:subClassOf` next to the model's single-seed activity, and its `ensemble_card_class` declares `dyn:EnsembleAggregationCard` next to the model's `card_class`; both then inherit the ensemble properties with no edit to them
 
 Properties:
 - `dyn:hasJCYieldStrength`, `dyn:hasHardeningConstant`, `dyn:hasJCHardeningExponent`, `dyn:hasStrainRateCoefficient`, `dyn:hasThermalSofteningCoefficient` — the JC parameter paths in `bounds_props` / `param_map`

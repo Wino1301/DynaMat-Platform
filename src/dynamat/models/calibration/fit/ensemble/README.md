@@ -17,18 +17,26 @@ perturbations that *do* mean something, and records which one produced a
 given card. Its `bootstrap` standard error is what lands on the
 parameter card as the SE of record, superseding the analytic
 `s²(JᵀJ)⁻¹` estimate. Consumes `fit`'s single-fit core and the corridors
-from `calibration.bounds`; feeds `calibration.io`, which writes the
-resulting `dyn:EnsembleParameterCard`.
+from `calibration.bounds`; feeds the run's writers (`fit.io.writer` and
+the calibration wizard's `calibration_writer`, both through
+`calibration.io`), which record it on an ordinary single-seed activity
+and parameter card — see "Wizard wiring" below.
 
 ## Ontology Terms Used
 
 Classes:
 - `dyn:SimplifiedFit` — the calibration method these runs belong to
-- `dyn:EnsembleCalibrationActivity` — the activity an ensemble run records
-- `dyn:EnsembleParameterCard` — the aggregated parameter card written
+- `dyn:JCCalibrationActivity` / `dyn:ZACalibrationActivity` — the single-seed activity a fit-ensemble run is recorded as; never a `dyn:EnsembleCalibrationActivity`
+- `dyn:JCParameterCard` / `dyn:ZAParameterCard` — the one parameter card it writes; never a `dyn:EnsembleParameterCard`
+- `dyn:SimplifiedFitHyperparameterConfig` — carries the three ensemble settings below
+- `dyn:EnsembleMode` — `dyn:EnsembleMode_None` / `dyn:EnsembleMode_Bootstrap` / `dyn:EnsembleMode_Multistart`
 
 Properties:
 - `dyn:usedJCBounds` — activity → the bounds card each member was constrained by
+- `dyn:hasEnsembleMode`, `dyn:hasResampleCount` (members requested), `dyn:hasResampleSeed` — on the hyperparameter config
+- `dyn:hasUncertaintySource` — on the card, `"bootstrap"` or `"jacobian"`
+
+Not written: `dyn:hasEnsembleSize`, which counts the member *runs* of a merged ensemble (`dyn:EnsembleAggregationActivity` / `dyn:EnsembleAggregationCard`); a fit ensemble is one run whose members are statistical draws.  The converged member count goes to the training-card JSON as `ensemble.n_converged`.
 
 Patterns:
 - `qudt:QuantityValue` — each aggregated parameter, with `qudt:standardUncertainty` carrying the bootstrap SE
@@ -57,9 +65,9 @@ Constants:
   - `dynamat.models.calibration.fit` — the single-fit core each member calls
   - `dynamat.models.constitutive` — the `ConstitutiveModel` being fitted
   - `numpy` / `scipy.optimize` — resampling and the least-squares driver
-- **Downstream** (what imports this module):
-  - `dynamat.models.calibration.io` — writes the ensemble activity + card
-  - `dynamat.gui.widgets.analysis.strength_model_calibration` — the calibration wizard's ensemble path
+- **Downstream** (what imports this module, or consumes its result):
+  - `dynamat.models.calibration.fit.io.writer` — `write_outputs(ensemble_result=...)` puts the published SEs and `dyn:hasUncertaintySource` on the card and the `ensemble` block in the JSON
+  - `dynamat.gui.widgets.analysis.strength_model_calibration` — the training worker runs it; `calibration_writer` serialises `state.fit_ensemble` the same way
 
 ## Why an ensemble at all
 

@@ -24,15 +24,31 @@ so nothing is lost by choosing the ensemble path.
 
 Ontology Terms
 --------------
-- ``dyn:hasEnsembleMode`` — ``"bootstrap"`` or ``"multistart"``, so a
-  card states what its spread is evidence of.  A bootstrap SE and a
-  multi-start range are not interchangeable and must not be readable
-  as if they were.
-- ``dyn:hasEnsembleSize`` — converged member count (shared with the
-  PINN ensemble).
-- ``dyn:hasSeed`` — the RNG seed, so a resample draw reproduces.
-- ``dyn:hasUncertaintySource`` — which estimator produced the published
-  ``qudt:standardUncertainty``: ``"bootstrap"`` or ``"jacobian"``.
+None emitted here: this module returns a :class:`FitEnsembleResult`
+and the run's writers (:func:`dynamat.models.calibration.fit.io.writer.write_outputs`
+and the calibration wizard's ``calibration_writer``) serialise it.  A
+fit ensemble stays a single-seed run on disk (a
+``dyn:JCCalibrationActivity`` / ``dyn:ZACalibrationActivity`` and its
+single ``dyn:JCParameterCard`` / ``dyn:ZAParameterCard``), not a
+merged ensemble (``dyn:EnsembleAggregationActivity`` /
+``dyn:EnsembleAggregationCard``); in particular ``dyn:hasEnsembleSize``,
+which counts a merged ensemble's member runs, is never written.  What
+reaches the TTL:
+
+- ``dyn:hasEnsembleMode`` (``dyn:EnsembleMode_Bootstrap`` /
+  ``dyn:EnsembleMode_Multistart``), ``dyn:hasResampleCount`` (members
+  *requested*) and ``dyn:hasResampleSeed`` (the RNG seed, so a resample
+  draw reproduces) — on the activity's
+  ``dyn:SimplifiedFitHyperparameterConfig``, shadowed from the
+  :class:`JCFitConfig` fields ``ensemble_mode`` / ``n_members`` /
+  ``seed``, so a card's spread says what it is evidence of.
+- ``dyn:hasUncertaintySource`` — on the parameter card, which estimator
+  produced the published ``qudt:standardUncertainty``:
+  ``"bootstrap"`` or ``"jacobian"``.
+
+The converged member count (:meth:`FitEnsembleResult.n_converged`) is
+written to the training-card JSON only, as ``ensemble.n_converged``
+beside ``n_requested``, ``seed``, ``mode`` and the member distribution.
 
 Related Modules
 ---------------

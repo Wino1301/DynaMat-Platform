@@ -265,11 +265,20 @@ class ConstitutiveModel:
         Prefixed ``dyn:`` RDF class of the **ensemble** calibration activity
         (``"dyn:EnsembleCalibrationActivity"`` /
         ``"dyn:ZAEnsembleCalibrationActivity"``) — the N-seed aggregate,
-        sibling-parallel to :attr:`activity_class`.
+        sibling-parallel to :attr:`activity_class`.  In the ontology it
+        subclasses both :attr:`activity_class` and the model-agnostic
+        ``dyn:EnsembleAggregationActivity``, which carries
+        ``dyn:hasEnsembleSize``; a new model's ensemble class needs both
+        parents.
     ensemble_card_class : str
         Prefixed ``dyn:`` RDF class of the **ensemble** consensus parameter
         card (``"dyn:EnsembleParameterCard"`` /
-        ``"dyn:ZAEnsembleParameterCard"``).
+        ``"dyn:ZAEnsembleParameterCard"``).  In the ontology it subclasses
+        both :attr:`card_class` and the model-agnostic
+        ``dyn:EnsembleAggregationCard`` (a ``prov:Collection``, and with
+        ``dyn:EnsembleAggregationActivity`` the domain of
+        ``dyn:hasEnsembleSize``); a new model's ensemble card needs both
+        parents.
     stress_np : StressFn or None
         Pure-numpy flow-stress backend.  ``None`` when the backend has
         not landed yet (ZA before P4).
