@@ -1,203 +1,194 @@
 """
-DynaMat Platform - Widget Validation Tool
-Validates widget creation and configuration against ontology definitions.
+Show which widget the factory builds for one property and check it against the ontology.
 
-Usage:
-    python tools/validate_widget.py dyn:hasOriginalDiameter --class dyn:Specimen
-    python tools/validate_widget.py dyn:hasMaterial --class dyn:Specimen --verbose
-    python tools/validate_widget.py dyn:hasMatrixMaterial --class dyn:Specimen --show-constraints
-    python tools/validate_widget.py dyn:hasOriginalDiameter --class dyn:Specimen --json
+Role
+----
+Diagnostic CLI for "why does this field render as X?".  Loads the
+class's form metadata, builds the property's widget through
+:meth:`WidgetFactory.create_widget`, and reads the factory's per-build
+ledger (:attr:`WidgetFactory.last_build`, a
+:class:`~dynamat.gui.core.widget_ledger.WidgetBuildReport`) for the
+decision: the widget type the ontology *requested*, the
+:func:`~dynamat.gui.core.widget_factory.resolve_widget_type` branch
+that chose it, and the type and class the factory actually *created*.
+A requested/created mismatch fails the check.  It then checks the
+widget's initial value, runs the measurement-widget checks from
+:mod:`tools.validators.unit_value_widget_validator` for ``unit_value``
+widgets, and lists the GUI constraints that trigger on, show / hide,
+calculate, generate, or filter the property.
+
+Ontology Terms
+--------------
+- ``qudt:QuantityValue`` — range of the measurement properties that
+  request a ``unit_value`` widget (``QuantityValueWidget``).
+- ``dyn:Specimen`` / ``dyn:hasOriginalLength`` — the examples below;
+  any class / property pair with form annotations works.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.core.widget_factory` — builds the widget and fills
+  the ledger this tool reads.
+- :mod:`dynamat.gui.core.widget_ledger` — :class:`WidgetBuildRecord`
+  (``requested_type``, ``decision_path``, ``created_type``,
+  ``created_class``, ``is_mismatch``, ``message``, ``population``).
+- :mod:`dynamat.gui.dependencies.constraint_manager` — source of the
+  constraint analysis.
+- :mod:`tools.validators.unit_value_widget_validator` — measurement
+  widget checks.
+
+Usage
+-----
+Run from the repository root with ``src`` and the root on the path::
+
+    PYTHONPATH="src;." python tools/validate_widget.py dyn:hasOriginalLength --class dyn:Specimen
+    PYTHONPATH="src;." python tools/validate_widget.py dyn:hasMaterial --class dyn:Specimen --verbose
+    PYTHONPATH="src;." python tools/validate_widget.py dyn:hasMatrixMaterial --class dyn:Specimen --show-constraints
+    PYTHONPATH="src;." python tools/validate_widget.py dyn:hasOriginalDiameter --class dyn:Specimen --json
+
+Exit status is 0 when every check passes, 1 otherwise.
 """
+from __future__ import annotations
 
-import sys
 import argparse
 import json
-from pathlib import Path
-from typing import Optional, Dict, Any, List
+import sys
+from typing import Any
 
+from PyQt6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QDateEdit, QDoubleSpinBox, QLabel,
+    QLineEdit, QListWidget, QSpinBox,
+)
 
-
-from dynamat.ontology import OntologyManager, PropertyMetadata
-from dynamat.gui.dependencies import ConstraintManager
 from dynamat.gui.core import WidgetFactory
-
-from PyQt6.QtWidgets import QApplication, QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit, QCheckBox, QLabel, QDateEdit, QListWidget
-from PyQt6.QtCore import QDate
-
-# Import UnitValueWidget validator
+from dynamat.gui.dependencies import ConstraintManager
+from dynamat.ontology import OntologyManager, PropertyMetadata
 from tools.validators import validate_unit_value_widget
 
 
-# URI namespace mappings
-NAMESPACES = {
-    'dyn': 'https://dynamat.utep.edu/ontology#',
-    'gui': 'https://dynamat.utep.edu/ontology/gui#',
-}
-
-
-def expand_uri(short_uri: str) -> str:
-    """
-    Expand short-form URI to full URI.
-
-    Args:
-        short_uri: Short URI like 'dyn:Specimen' or full URI
-
-    Returns:
-        Full URI string
-    """
-    if short_uri.startswith('http'):
-        return short_uri
-
-    for prefix, namespace in NAMESPACES.items():
-        if short_uri.startswith(f'{prefix}:'):
-            return short_uri.replace(f'{prefix}:', namespace)
-
-    return short_uri
-
-
-def print_section(title: str):
+def print_section(title: str) -> None:
     """Print a section header."""
     print("\n" + "=" * 70)
     print(title)
     print("=" * 70)
 
 
-def print_subsection(title: str):
+def print_subsection(title: str) -> None:
     """Print a subsection header."""
     print("\n" + "-" * 70)
     print(title)
     print("-" * 70)
 
 
-def print_result(passed: bool, message: str):
-    """Print a test result."""
+def print_result(passed: bool, message: str) -> None:
+    """Print a PASS / FAIL line."""
     status = "PASS" if passed else "FAIL"
     print(f"{status}: {message}")
 
 
-def print_info(label: str, value: Any):
-    """Print an info line."""
+def print_info(label: str, value: Any) -> None:
+    """Print an indented label / value line."""
     print(f"  {label}: {value}")
 
 
-def get_widget_initial_value(widget, widget_type: str) -> str:
+def get_widget_initial_value(widget: Any) -> str:
     """
-    Get the initial/default value of a widget.
+    Describe a widget's initial value for display.
 
-    Args:
-        widget: The PyQt6 widget instance
-        widget_type: Type of widget
+    Parameters
+    ----------
+    widget : QWidget
+        The widget the factory built.
 
-    Returns:
-        String representation of initial value
+    Returns
+    -------
+    str
+        Human-readable description of the current value.
     """
     try:
         if isinstance(widget, QComboBox):
-            current_text = widget.currentText()
-            current_data = widget.currentData()
-            item_count = widget.count()
-            return f"'{current_text}' (data: {current_data}, {item_count} items)"
-
-        elif isinstance(widget, QListWidget):
-            item_count = widget.count()
-            selected_count = len(widget.selectedItems())
-            return f"({selected_count} selected, {item_count} total items)"
-
-        elif isinstance(widget, QSpinBox):
+            return (
+                f"'{widget.currentText()}' (data: {widget.currentData()}, "
+                f"{widget.count()} items)"
+            )
+        if isinstance(widget, QListWidget):
+            return f"({len(widget.selectedItems())} selected, {widget.count()} total items)"
+        if isinstance(widget, (QSpinBox, QDoubleSpinBox)):
             return str(widget.value())
-
-        elif isinstance(widget, QDoubleSpinBox):
-            return str(widget.value())
-
-        elif isinstance(widget, QLineEdit):
+        if isinstance(widget, (QLineEdit, QLabel)):
             text = widget.text()
             return f"'{text}'" if text else "(empty)"
-
-        elif isinstance(widget, QCheckBox):
+        if isinstance(widget, QCheckBox):
             return "checked" if widget.isChecked() else "unchecked"
-
-        elif isinstance(widget, QLabel):
-            text = widget.text()
-            return f"'{text}'" if text else "(empty)"
-
-        elif isinstance(widget, QDateEdit):
+        if isinstance(widget, QDateEdit):
             return widget.date().toString("yyyy-MM-dd")
-
-        else:
-            return f"(unknown widget type: {type(widget).__name__})"
-
+        return f"(no value display for {type(widget).__name__})"
     except Exception as e:
         return f"(error reading value: {e})"
 
 
-def validate_initial_value(widget, widget_type: str, prop: PropertyMetadata) -> tuple[bool, str]:
+def validate_initial_value(widget: Any, prop: PropertyMetadata) -> tuple[bool, str]:
     """
-    Validate that initial value matches expectations.
+    Check that a freshly built widget starts in its empty state.
 
-    Args:
-        widget: The PyQt6 widget instance
-        widget_type: Type of widget
-        prop: Property metadata
+    Parameters
+    ----------
+    widget : QWidget
+        The widget the factory built.
+    prop : PropertyMetadata
+        Metadata of the property the widget was built for.
 
-    Returns:
-        (passed, message) tuple
+    Returns
+    -------
+    tuple of (bool, str)
+        ``(passed, message)``.
     """
     try:
         if isinstance(widget, QComboBox):
-            # Check if non-required has "(Select...)" option
+            # A non-required combo must offer an empty "(Select...)" entry.
             if not prop.is_required:
                 first_text = widget.itemText(0) if widget.count() > 0 else ""
                 if first_text != "(Select...)":
                     return False, f"Non-required combo should start with '(Select...)' but has '{first_text}'"
                 if widget.itemData(0) != "":
                     return False, f"First item data should be empty string, got: {widget.itemData(0)}"
-
-            # If it's a unit combo, check for default unit
-            if prop.is_measurement_property and prop.default_unit:
-                # Unit combos are handled by UnitValueWidget, not directly accessible here
-                return True, "Unit combo (validated by UnitValueWidget)"
-
             return True, "Combo initialized correctly"
 
-        elif isinstance(widget, QListWidget):
-            # QListWidget should have no selections initially
+        if isinstance(widget, QListWidget):
             selected_count = len(widget.selectedItems())
             if selected_count != 0:
                 return False, f"QListWidget should have no selections initially, got {selected_count}"
-            # Should have items populated from ontology
             if widget.count() == 0:
                 return False, "QListWidget should have items populated from ontology"
             return True, f"QListWidget initialized correctly with {widget.count()} items"
 
-        elif isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+        if isinstance(widget, (QSpinBox, QDoubleSpinBox)):
             initial = widget.value()
             if initial != 0:
                 return False, f"Spinbox should initialize to 0, got {initial}"
             return True, "Spinbox initialized to 0"
 
-        elif isinstance(widget, QLineEdit):
+        if isinstance(widget, QLineEdit):
             text = widget.text()
             if text != "":
                 return False, f"LineEdit should be empty, got '{text}'"
             return True, "LineEdit is empty"
 
-        elif isinstance(widget, QCheckBox):
+        if isinstance(widget, QCheckBox):
             if widget.isChecked():
                 return False, "Checkbox should be unchecked initially"
             return True, "Checkbox is unchecked"
 
-        elif isinstance(widget, QLabel):
+        if isinstance(widget, QLabel):
             text = widget.text()
             if text != "":
                 return False, f"Label should be empty, got '{text}'"
             return True, "Label is empty"
 
-        elif isinstance(widget, QDateEdit):
-            # Date widgets typically initialize to current date
+        if isinstance(widget, QDateEdit):
+            # Date widgets initialize to the current date.
             return True, f"Date initialized to {widget.date().toString('yyyy-MM-dd')}"
 
-        else:
-            return True, f"No initial value check for {type(widget).__name__}"
+        return True, f"No initial value check for {type(widget).__name__}"
 
     except Exception as e:
         return False, f"Error validating initial value: {e}"
@@ -205,72 +196,66 @@ def validate_initial_value(widget, widget_type: str, prop: PropertyMetadata) -> 
 
 def validate_widget_for_property(
     property_uri: str,
-    class_uri: Optional[str] = None,
+    class_uri: str,
     verbose: bool = False,
     show_constraints: bool = False,
-    json_output: bool = False
+    json_output: bool = False,
 ) -> bool:
     """
-    Validate widget creation for a specific property.
+    Build the widget for one property of one class and check it.
 
-    Args:
-        property_uri: URI of the property to validate
-        class_uri: Optional class URI (will auto-detect if not provided)
-        verbose: Show detailed output
-        show_constraints: Show constraint details
-        json_output: Output in JSON format instead of text
+    Parameters
+    ----------
+    property_uri : str
+        Property URI, prefixed (``dyn:hasOriginalLength``) or full.
+    class_uri : str
+        Class URI whose form metadata supplies the property, prefixed
+        (``dyn:Specimen``) or full.
+    verbose : bool, optional
+        Print descriptions, compatible units, constraint details, and a
+        traceback on failure.
+    show_constraints : bool, optional
+        Print the constraints affecting the property.
+    json_output : bool, optional
+        Print one JSON document instead of the text report.
 
-    Returns:
-        True if validation passed
+    Returns
+    -------
+    bool
+        True when the created widget type matches the requested type,
+        the initial value check passes, and (for ``unit_value``
+        widgets) the measurement-widget checks pass.
     """
-    full_property_uri = expand_uri(property_uri)
-    full_class_uri = expand_uri(class_uri) if class_uri else None
-
     if not json_output:
         print_section(f"Widget Validation - {property_uri}")
 
     try:
-        # Initialize managers
         ontology_manager = OntologyManager()
         constraint_manager = ConstraintManager()
-
-        # Require class to be provided (auto-detection not implemented)
-        if not full_class_uri:
-            if not json_output:
-                print_result(False, "Class URI is required. Use --class to specify the class.")
-                print("Example: python tools/validate_widget.py dyn:hasOriginalDiameter --class dyn:Specimen")
-            else:
-                error_data = {"error": "Class URI is required"}
-                print(json.dumps(error_data, indent=2))
-            return False
+        resolve = ontology_manager.namespace_manager.resolve_prefixed_uri
+        full_property_uri = str(resolve(property_uri))
+        full_class_uri = str(resolve(class_uri))
 
         if not json_output:
-            print_info("Target class", class_uri or full_class_uri)
-
-        # Get property metadata
-        if not json_output:
+            print_info("Target class", class_uri)
             print("\nLoading property metadata...")
         class_metadata = ontology_manager.get_class_metadata_for_form(full_class_uri)
 
-        # Find the property in class metadata
-        property_metadata = None
-        for prop in class_metadata.properties:
-            if prop.uri == full_property_uri:
-                property_metadata = prop
-                break
-
-        if not property_metadata:
-            if not json_output:
-                print_result(False, f"Property {property_uri} not found in class metadata")
+        property_metadata = next(
+            (prop for prop in class_metadata.properties if prop.uri == full_property_uri),
+            None,
+        )
+        if property_metadata is None:
+            message = f"Property {property_uri} not found in the form metadata of {class_uri}"
+            if json_output:
+                print(json.dumps({"error": message}, indent=2))
             else:
-                error_data = {"error": f"Property {property_uri} not found in class metadata"}
-                print(json.dumps(error_data, indent=2))
+                print_result(False, message)
             return False
 
         if not json_output:
-            print_result(True, f"Property metadata loaded")
+            print_result(True, "Property metadata loaded")
 
-            # Display property information
             print_subsection("Property Metadata")
             print_info("URI", property_metadata.uri)
             print_info("Name", property_metadata.name)
@@ -289,19 +274,17 @@ def validate_widget_for_property(
                 if property_metadata.valid_values:
                     print_info("Valid Values", property_metadata.valid_values)
 
-            # Display measurement information if applicable
             if property_metadata.is_measurement_property:
                 print_subsection("Measurement Configuration")
                 print_info("Quantity Kind", property_metadata.quantity_kind)
                 print_info("Default Unit", property_metadata.default_unit)
                 if verbose and property_metadata.compatible_units:
                     print(f"  Compatible Units ({len(property_metadata.compatible_units)}):")
-                    for unit_info in property_metadata.compatible_units[:5]:  # Show first 5
+                    for unit_info in property_metadata.compatible_units[:5]:
                         print(f"    - {unit_info.name} ({unit_info.symbol})")
                     if len(property_metadata.compatible_units) > 5:
                         print(f"    ... and {len(property_metadata.compatible_units) - 5} more")
 
-            # Display constraints from property metadata
             if property_metadata.min_value is not None or property_metadata.max_value is not None:
                 print_subsection("Property Constraints")
                 if property_metadata.min_value is not None:
@@ -313,114 +296,80 @@ def validate_widget_for_property(
                 if property_metadata.pattern:
                     print_info("Pattern", property_metadata.pattern)
 
-            # Create widget using WidgetFactory
-            print_subsection("Widget Creation")
+            print_subsection("Widget Creation (requested -> created)")
 
-        # Need QApplication for widget creation
+        # Widget creation needs a QApplication.
         app = QApplication.instance()
         if app is None:
             app = QApplication(sys.argv)
 
+        # A top-level create_widget call is its own one-record build, so
+        # last_build.records[0] is this property's requested-vs-created record.
         widget_factory = WidgetFactory(ontology_manager)
-
-        # Determine expected widget type
-        expected_widget_type = widget_factory._determine_widget_type(property_metadata)
-        if not json_output:
-            print_info("Expected Widget Type", expected_widget_type)
-
-        # Create the widget
         widget = widget_factory.create_widget(property_metadata)
-
-        if widget is None:
-            if not json_output:
-                print_result(False, "Widget creation returned None")
-            else:
-                error_data = {"error": "Widget creation returned None"}
-                print(json.dumps(error_data, indent=2))
-            return False
-
-        actual_widget_class = type(widget).__name__
-        if not json_output:
-            print_result(True, f"Widget created: {actual_widget_class}")
-
-        # Validate widget type matches expectation
-        widget_type_map = {
-            'label': QLabel,
-            'line_edit': QLineEdit,
-            'combo': QComboBox,
-            'object_combo': QComboBox,
-            'object_multi_select': QListWidget,
-            'spinbox': QSpinBox,
-            'double_spinbox': QDoubleSpinBox,
-            'checkbox': QCheckBox,
-            'date': QDateEdit,
-            'unit_value': 'UnitValueWidget',  # Custom widget
-        }
-
-        expected_class = widget_type_map.get(expected_widget_type)
-        if expected_class == 'UnitValueWidget':
-            # UnitValueWidget is a composite widget, check differently
-            widget_matches = widget.__class__.__name__ == 'UnitValueWidget'
-        else:
-            widget_matches = isinstance(widget, expected_class) if expected_class else False
+        record = widget_factory.last_build.records[0]
+        type_matches = not record.is_mismatch
 
         if not json_output:
-            if widget_matches:
-                print_result(True, f"Widget type matches expectation")
+            print_info("Requested Type", record.requested_type)
+            print_info("Decision Path", record.decision_path)
+            print_info("Created Type", record.created_type)
+            print_info("Created Class", record.created_class)
+            if record.population is not None:
+                print_info("Instance Query", record.population)
+            if record.message:
+                print_info("Message", record.message)
+            if type_matches:
+                print_result(True, f"Created type matches requested type ({record.created_type})")
+            elif record.is_error:
+                print_result(False, f"Widget creation failed; an error label was built instead ({record.message})")
             else:
-                print_result(False, f"Widget type mismatch: expected {expected_class}, got {actual_widget_class}")
+                print_result(
+                    False,
+                    f"Widget type mismatch: requested {record.requested_type}, "
+                    f"created {record.created_type} ({record.created_class})",
+                )
 
-        # Special handling for UnitValueWidget
-        if actual_widget_class == 'UnitValueWidget' and not json_output:
-            print_subsection("UnitValueWidget Detailed Validation")
-
+        # Measurement-widget checks for unit_value (QuantityValueWidget).
+        unit_widget_passed = True
+        if record.created_type == "unit_value":
             unit_widget_passed, unit_widget_details = validate_unit_value_widget(
                 widget, property_metadata, verbose
             )
+            if not json_output:
+                print_subsection("QuantityValueWidget Detailed Validation")
+                spinbox_info = unit_widget_details.get('value_spinbox_info', {})
+                combobox_info = unit_widget_details.get('unit_combobox_info', {})
+                print_info("Value Spinbox", f"value={spinbox_info.get('value', 'N/A')}")
+                print_info(
+                    "Unit Combobox",
+                    f"count={combobox_info.get('count', 'N/A')}, "
+                    f"current={combobox_info.get('current_text', 'N/A')}",
+                )
+                print("\nValidation Checks:")
+                for check_name, passed in unit_widget_details.get('validation_checks', {}).items():
+                    print(f"  {'PASS' if passed else 'FAIL'}: {check_name}")
+                if unit_widget_details.get('errors'):
+                    print("\nErrors:")
+                    for error in unit_widget_details['errors']:
+                        print(f"  - {error}")
+                if unit_widget_details.get('warnings'):
+                    print("\nWarnings:")
+                    for warning in unit_widget_details['warnings']:
+                        print(f"  - {warning}")
+                print_result(
+                    unit_widget_passed,
+                    "QuantityValueWidget validation "
+                    + ("passed" if unit_widget_passed else "failed"),
+                )
 
-            # Display summary information
-            spinbox_info = unit_widget_details.get('value_spinbox_info', {})
-            combobox_info = unit_widget_details.get('unit_combobox_info', {})
-
-            print_info("Value Spinbox", f"value={spinbox_info.get('value', 'N/A')}")
-            print_info("Unit Combobox",
-                      f"count={combobox_info.get('count', 'N/A')}, "
-                      f"current={combobox_info.get('current_text', 'N/A')}")
-
-            # Display all validation checks
-            print("\nValidation Checks:")
-            for check_name, passed in unit_widget_details.get('validation_checks', {}).items():
-                status = "PASS" if passed else "FAIL"
-                print(f"  {status}: {check_name}")
-
-            # Display errors
-            if unit_widget_details.get('errors'):
-                print("\nErrors:")
-                for error in unit_widget_details['errors']:
-                    print(f"  - {error}")
-
-            # Display warnings
-            if unit_widget_details.get('warnings'):
-                print("\nWarnings:")
-                for warning in unit_widget_details['warnings']:
-                    print(f"  - {warning}")
-
-            if not unit_widget_passed:
-                print_result(False, "UnitValueWidget validation failed")
-                checks_passed = False
-            else:
-                print_result(True, "UnitValueWidget validation passed")
-
-        # Check initial value
-        value_passed, value_message = validate_initial_value(widget, expected_widget_type, property_metadata)
+        value_passed, value_message = validate_initial_value(widget, property_metadata)
 
         if not json_output:
             print_subsection("Initial Value Validation")
-            initial_value = get_widget_initial_value(widget, expected_widget_type)
-            print_info("Initial Value", initial_value)
+            print_info("Initial Value", get_widget_initial_value(widget))
             print_result(value_passed, value_message)
 
-            # Check widget properties
             print_subsection("Widget Properties")
             print_info("Enabled", widget.isEnabled())
             print_info("Visible", widget.isVisible())
@@ -428,8 +377,7 @@ def validate_widget_for_property(
 
             if property_metadata.is_read_only:
                 print_info("Read-only Mode", "Expected: True")
-                # Check if widget is properly disabled or styled for read-only
-                # QLabel widgets are always enabled, so skip this check for labels
+                # QLabel widgets are always enabled, so skip the check for labels.
                 if isinstance(widget, QLabel):
                     print_result(True, "Label widget for read-only display")
                 elif not widget.isEnabled():
@@ -437,33 +385,35 @@ def validate_widget_for_property(
                 else:
                     print_result(False, "Read-only widget should be disabled")
 
-            # Load constraints that affect this property
             print_subsection("Constraint Analysis")
         all_constraints = constraint_manager.get_constraints_for_class(full_class_uri)
 
-        # Find constraints that trigger on this property
+        # Constraints that trigger on this property
         triggered_by_this = [c for c in all_constraints if full_property_uri in c.triggers]
         if not json_output:
             print_info("Constraints triggered by this field", len(triggered_by_this))
 
-        # Find constraints that show/hide this property
-        visibility_constraints = [c for c in all_constraints if c.has_visibility_ops()]
+        # Constraints that show / hide this property
         affects_visibility = []
-        for c in visibility_constraints:
+        for c in all_constraints:
+            if not c.has_visibility_ops():
+                continue
             if c.show_fields and full_property_uri in c.show_fields:
                 affects_visibility.append((c, 'show'))
             if c.hide_fields and full_property_uri in c.hide_fields:
                 affects_visibility.append((c, 'hide'))
 
-        # Find constraints that calculate this property
-        calculation_constraints = [c for c in all_constraints
-                                   if c.has_calculation_op() and c.calculation_target == full_property_uri]
+        # Constraints that calculate / generate this property
+        calculation_constraints = [
+            c for c in all_constraints
+            if c.has_calculation_op() and c.calculation_target == full_property_uri
+        ]
+        generation_constraints = [
+            c for c in all_constraints
+            if c.has_generation_op() and c.generation_target == full_property_uri
+        ]
 
-        # Find constraints that generate this property
-        generation_constraints = [c for c in all_constraints
-                                 if c.has_generation_op() and c.generation_target == full_property_uri]
-
-        # Find constraints where this property is an input
+        # Constraints where this property is an input
         used_as_input = []
         for c in all_constraints:
             if c.calculation_inputs and full_property_uri in c.calculation_inputs:
@@ -471,9 +421,11 @@ def validate_widget_for_property(
             if c.generation_inputs and full_property_uri in c.generation_inputs:
                 used_as_input.append((c, 'generation'))
 
-        # Find filtering constraints that apply to this field
-        filter_constraints = [c for c in all_constraints
-                             if c.has_filter_op() and c.apply_to_fields and full_property_uri in c.apply_to_fields]
+        # Filtering constraints that apply to this field
+        filter_constraints = [
+            c for c in all_constraints
+            if c.has_filter_op() and c.apply_to_fields and full_property_uri in c.apply_to_fields
+        ]
 
         if not json_output:
             print_info("Constraints affecting visibility", len(affects_visibility))
@@ -482,7 +434,6 @@ def validate_widget_for_property(
             print_info("Constraints using this as input", len(used_as_input))
             print_info("Filter constraints applying to this field", len(filter_constraints))
 
-        # Detailed constraint output
         if (show_constraints or verbose) and not json_output:
             if triggered_by_this:
                 print("\n  Constraints triggered by this field:")
@@ -541,7 +492,8 @@ def validate_widget_for_property(
                         if c.filter_by_classes:
                             print(f"      Filters by: {c.filter_by_classes}")
 
-        # Collect JSON output if requested
+        checks_passed = type_matches and value_passed and unit_widget_passed
+
         if json_output:
             json_data = {
                 "property_uri": full_property_uri,
@@ -555,12 +507,17 @@ def validate_widget_for_property(
                     "is_required": property_metadata.is_required,
                     "is_functional": property_metadata.is_functional,
                     "is_read_only": property_metadata.is_read_only,
-                    "is_measurement_property": property_metadata.is_measurement_property
+                    "is_measurement_property": property_metadata.is_measurement_property,
                 },
                 "widget": {
-                    "expected_type": expected_widget_type,
-                    "actual_type": actual_widget_class,
-                    "type_matches": widget_matches
+                    "requested_type": record.requested_type,
+                    "decision_path": record.decision_path,
+                    "created_type": record.created_type,
+                    "created_class": record.created_class,
+                    "is_mismatch": record.is_mismatch,
+                    "is_error": record.is_error,
+                    "message": record.message,
+                    "population": record.population,
                 },
                 "constraints": {
                     "triggered_by_this": len(triggered_by_this),
@@ -568,25 +525,27 @@ def validate_widget_for_property(
                     "calculates_this": len(calculation_constraints),
                     "generates_this": len(generation_constraints),
                     "uses_as_input": len(used_as_input),
-                    "filter_constraints": len(filter_constraints)
+                    "filter_constraints": len(filter_constraints),
                 },
                 "validation": {
-                    "passed": widget_matches and value_passed
-                }
+                    "type_matches": type_matches,
+                    "initial_value_passed": value_passed,
+                    "unit_value_widget_passed": unit_widget_passed,
+                    "passed": checks_passed,
+                },
             }
 
-            # Add measurement info if applicable
             if property_metadata.is_measurement_property:
                 json_data["property_metadata"]["quantity_kind"] = property_metadata.quantity_kind
                 json_data["property_metadata"]["default_unit"] = property_metadata.default_unit
-                json_data["property_metadata"]["compatible_units_count"] = len(property_metadata.compatible_units) if property_metadata.compatible_units else 0
+                json_data["property_metadata"]["compatible_units_count"] = len(
+                    property_metadata.compatible_units or []
+                )
 
             print(json.dumps(json_data, indent=2))
-            return widget_matches and value_passed
+            return checks_passed
 
         print_subsection("Validation Summary")
-        checks_passed = widget_matches and value_passed
-
         if checks_passed:
             print_result(True, "All validation checks passed")
         else:
@@ -596,8 +555,7 @@ def validate_widget_for_property(
 
     except Exception as e:
         if json_output:
-            error_data = {"error": str(e)}
-            print(json.dumps(error_data, indent=2))
+            print(json.dumps({"error": str(e)}, indent=2))
             return False
 
         print_result(False, f"Validation failed with error: {e}")
@@ -607,71 +565,60 @@ def validate_widget_for_property(
         return False
 
 
-def main():
-    """Main entry point for widget validation."""
+def main() -> None:
+    """Parse arguments, run the validation, and exit 0 on pass / 1 on fail."""
     parser = argparse.ArgumentParser(
-        description='Validate DynaMat widget creation and configuration',
+        description='Show which widget the factory builds for a property and check it',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python tools/validate_widget.py dyn:hasOriginalDiameter
-  python tools/validate_widget.py dyn:hasMaterial --class dyn:Specimen
-  python tools/validate_widget.py dyn:hasMatrixMaterial --verbose
-  python tools/validate_widget.py dyn:hasOriginalLength --show-constraints
-        """
+  python tools/validate_widget.py dyn:hasOriginalLength --class dyn:Specimen
+  python tools/validate_widget.py dyn:hasMaterial --class dyn:Specimen --verbose
+  python tools/validate_widget.py dyn:hasMatrixMaterial --class dyn:Specimen --show-constraints
+  python tools/validate_widget.py dyn:hasOriginalDiameter --class dyn:Specimen --json
+        """,
     )
 
     parser.add_argument(
         'property_uri',
-        help='Property URI to validate (e.g., dyn:hasOriginalDiameter)'
+        help='Property URI to validate (e.g., dyn:hasOriginalDiameter)',
     )
-
     parser.add_argument(
         '--class', '-c',
         dest='class_uri',
         required=True,
-        help='Class URI (e.g., dyn:Specimen) [REQUIRED]'
+        help='Class URI (e.g., dyn:Specimen) [REQUIRED]',
     )
-
     parser.add_argument(
         '--verbose', '-v',
         action='store_true',
-        help='Show detailed output for debugging'
+        help='Show detailed output for debugging',
     )
-
     parser.add_argument(
         '--show-constraints',
         action='store_true',
-        help='Show detailed constraint information'
+        help='Show detailed constraint information',
     )
-
     parser.add_argument(
         '--json',
         action='store_true',
-        help='Output property metadata and validation results in JSON format'
+        help='Output property metadata and validation results in JSON format',
     )
 
     args = parser.parse_args()
 
-    # Run validation
     passed = validate_widget_for_property(
         property_uri=args.property_uri,
         class_uri=args.class_uri,
         verbose=args.verbose,
         show_constraints=args.show_constraints,
-        json_output=args.json
+        json_output=args.json,
     )
 
-    # Exit with appropriate code
     if not args.json:
-        if passed:
-            print("\n" + "=" * 70)
-            print("VALIDATION PASSED")
-            print("=" * 70)
-        else:
-            print("\n" + "=" * 70)
-            print("VALIDATION FAILED")
-            print("=" * 70)
+        print("\n" + "=" * 70)
+        print("VALIDATION PASSED" if passed else "VALIDATION FAILED")
+        print("=" * 70)
 
     sys.exit(0 if passed else 1)
 

@@ -20,9 +20,9 @@ Read-only checks over ontology or data files. Safe to run against any tree.
 | `validate_ttl.py` | SHACL-validates a TTL file or folder against the platform shapes, with a readable violation report. |
 | `validate_constraints.py` | Loads the GUI constraint definitions for a class and reports what the dependency engine will do with them. |
 | `validate_statistics.py` | Checks that a manager's `get_statistics()` payload follows `STATISTICS_SPEC.md`. |
-| `validate_widget.py` | For one property of a class, shows which widget the factory creates and checks its configuration and constraints against the ontology definition. |
+| `validate_widget.py` | For one property of a class, builds its widget and reads the factory's per-build ledger (`WidgetFactory.last_build`): the widget type the ontology requested, the decision path that chose it, and the type and class actually created (a mismatch fails). Also checks the initial value, runs the `QuantityValueWidget` checks for measurement properties, and lists the GUI constraints touching the property. Needs `PYTHONPATH="src;."`. |
 | `validate_export_boundary.py` | Confirms no export-controlled material data sits inside the syncable data tree. |
-| `validators/` | The reusable functions behind the scripts above (`statistics_validator`, `unit_value_widget_validator`, `convert_units`). `tests/integration/test_statistics_spec_conformance.py` runs the statistics validator across the managers. |
+| `validators/` | The reusable functions behind the scripts above (`statistics_validator`, `unit_value_widget_validator` for `QuantityValueWidget`, `convert_units`). `tests/integration/test_statistics_spec_conformance.py` runs the statistics validator across the managers. |
 | `STATISTICS_SPEC.md` | The unified statistics structure the managers report. |
 
 ## Inspection and utilities

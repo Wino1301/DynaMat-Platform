@@ -1,6 +1,13 @@
 """
-DynaMat Platform - UnitValueWidget Validator
-Specialized validation for UnitValueWidget instances.
+DynaMat Platform - measurement-widget validator.
+
+Checks a ``QuantityValueWidget`` (the widget ``WidgetFactory`` builds
+for ``unit_value`` properties, i.e. ``qudt:QuantityValue`` measurements)
+against its property metadata: value spinbox range / decimals / step,
+unit combo population and default unit, read-only state.  Used by
+``tools/validate_widget.py``.  The module keeps its historical
+``unit_value_widget`` name, which matches the ``unit_value`` widget-type
+key; the ``UnitValueWidget`` class it was written for no longer exists.
 """
 
 from typing import Dict, Any, List, Tuple, Optional
@@ -11,6 +18,11 @@ from PyQt6.QtCore import Qt
 
 logger = logging.getLogger(__name__)
 
+# QuantityValueWidget value-spinbox range when the property declares no
+# min / max (measurements are non-negative by default).
+_QV_DEFAULT_MINIMUM = 0.0
+_QV_DEFAULT_MAXIMUM = 1e10
+
 
 def validate_unit_value_widget(
     widget: Any,
@@ -18,10 +30,10 @@ def validate_unit_value_widget(
     verbose: bool = False
 ) -> Tuple[bool, Dict[str, Any]]:
     """
-    Validate a UnitValueWidget instance against its property metadata.
+    Validate a QuantityValueWidget instance against its property metadata.
 
     Args:
-        widget: The UnitValueWidget instance to validate
+        widget: The QuantityValueWidget instance to validate
         property_metadata: PropertyMetadata for this widget
         verbose: Enable detailed logging
 
@@ -47,9 +59,13 @@ def validate_unit_value_widget(
 
     all_passed = True
 
-    # Check that widget is actually a UnitValueWidget
-    if widget.__class__.__name__ != 'UnitValueWidget':
-        details['errors'].append(f"Widget is not UnitValueWidget, got {type(widget).__name__}")
+    # Imported here, not at module scope, so importing tools.validators
+    # (e.g. for the statistics validator) does not load the GUI widgets.
+    from dynamat.gui.widgets.base.quantity_value_widget import QuantityValueWidget
+
+    # Check that widget is actually a QuantityValueWidget (or a subclass)
+    if not isinstance(widget, QuantityValueWidget):
+        details['errors'].append(f"Widget is not a QuantityValueWidget, got {type(widget).__name__}")
         return False, details
 
     # Validate Value Spinbox
@@ -174,22 +190,30 @@ def _validate_value_spinbox(
         info['errors'].append(f"Initial value should be 0.0, got {spinbox.value()}")
         all_passed = False
 
-    # Check minimum
+    # Check minimum: the property's declared min, else the widget default
+    expected_min = (
+        property_metadata.min_value
+        if property_metadata.min_value is not None else _QV_DEFAULT_MINIMUM
+    )
     info['minimum'] = spinbox.minimum()
-    if spinbox.minimum() == -1e10:
+    if spinbox.minimum() == expected_min:
         info['checks']['value_spinbox_minimum_correct'] = True
     else:
         info['checks']['value_spinbox_minimum_correct'] = False
-        info['errors'].append(f"Minimum should be -1e10, got {spinbox.minimum()}")
+        info['errors'].append(f"Minimum should be {expected_min}, got {spinbox.minimum()}")
         all_passed = False
 
-    # Check maximum
+    # Check maximum: the property's declared max, else the widget default
+    expected_max = (
+        property_metadata.max_value
+        if property_metadata.max_value is not None else _QV_DEFAULT_MAXIMUM
+    )
     info['maximum'] = spinbox.maximum()
-    if spinbox.maximum() == 1e10:
+    if spinbox.maximum() == expected_max:
         info['checks']['value_spinbox_maximum_correct'] = True
     else:
         info['checks']['value_spinbox_maximum_correct'] = False
-        info['errors'].append(f"Maximum should be 1e10, got {spinbox.maximum()}")
+        info['errors'].append(f"Maximum should be {expected_max}, got {spinbox.maximum()}")
         all_passed = False
 
     # Check decimals
