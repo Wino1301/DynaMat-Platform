@@ -620,13 +620,34 @@ class GUISchemaBuilder:
 
     def _get_valid_values_for_property(self, property_uri: str) -> List[str]:
         """
-        List the labels of individuals whose type matches the property's range.
+        List the enumerated values a property may take.
+
+        Two sources, in order:
+
+        1. The labels of individuals whose type matches the property's
+           ``rdfs:range`` — how every object property gets its dropdown.
+        2. Failing that, the members of a SHACL ``sh:in`` list on a property
+           shape whose ``sh:path`` is this property.
+
+        The second case covers string enums. Their range is ``xsd:string``,
+        which has no individuals, so step 1 finds nothing and the field used
+        to fall through to a free-text ``line_edit`` — see
+        :meth:`PropertyMetadata.infer_widget_type`. ``sh:in`` is the single
+        source of truth for those vocabularies: it is what SHACL validates
+        on save, so a dropdown built from it cannot offer a value the
+        validator will reject.
+
+        This deliberately does *not* read ``gui:hasValidValues``. That
+        annotation was a second, unvalidated copy of the same lists, and it
+        drifted: the flag enums it declared had lost ``"fixed"``, the most
+        common value in the data. It was removed 2026-09-22.
 
         SPARQL Bindings
         ---------------
         Value bindings (via ``initBindings``):
         - ``property_uri`` → ``URIRef`` in the ``rdfs:range`` subject
-          position.
+          position, and in the ``sh:path`` object position for the
+          ``sh:in`` fallback.
         """
         bindings: dict = {}
         prop_ref = bind_uri(bindings, property_uri)
@@ -656,10 +677,55 @@ class GUISchemaBuilder:
             for result in results:
                 label = result.get('label') or self._extract_name_from_uri(result['individual'])
                 values.append(label)
-            return values
+            if values:
+                return values
         except Exception as exc:
             logger.debug(f"Valid-values lookup failed for {property_uri}: {exc}")
             return []
+
+        return self._get_shacl_enum_for_property(property_uri)
+
+    def _get_shacl_enum_for_property(self, property_uri: str) -> List[str]:
+        """
+        Members of a SHACL ``sh:in`` list constraining this property.
+
+        The fallback behind :meth:`_get_valid_values_for_property` for string
+        enums. Returns ``[]`` when no property shape carries an ``sh:in`` for
+        this path, which is the common case.
+
+        List order is preserved — ``sh:in`` is an RDF collection, so the
+        ``rdf:rest*/rdf:first`` walk yields the authored order, and that is
+        the order the combo box shows. Ordering the query would scramble a
+        deliberately ordered vocabulary.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``property_uri`` → ``URIRef`` in the ``sh:path`` object position.
+        """
+        bindings: dict = {}
+        prop_ref = bind_uri(bindings, property_uri)
+
+        query = f"""
+        SELECT ?value
+        WHERE {{
+            ?propertyShape sh:path {prop_ref} ;
+                           sh:in/rdf:rest*/rdf:first ?value .
+        }}
+        """
+
+        try:
+            results = self.sparql.execute_query(query, bindings=finalize(bindings))
+        except Exception as exc:
+            logger.debug(f"SHACL enum lookup failed for {property_uri}: {exc}")
+            return []
+
+        values: List[str] = []
+        for result in results:
+            value = str(result['value'])
+            if value not in values:      # a path constrained by two shapes
+                values.append(value)
+        return values
 
     def _is_functional_property(self, property_uri: str) -> bool:
         """
