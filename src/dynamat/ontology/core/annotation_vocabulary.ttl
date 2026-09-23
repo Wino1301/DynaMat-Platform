@@ -81,12 +81,6 @@ gui:hasGroupOrder rdf:type owl:AnnotationProperty ;
                   rdfs:domain owl:Class ;
                   rdfs:range xsd:integer .
 
-###  https://dynamat.utep.edu/ontology/gui#hasValidValues
-gui:hasValidValues rdf:type owl:AnnotationProperty ;
-                   rdfs:comment "Comma-separated list of valid values for dropdown selections. Used to constrain input options in forms."@en ;
-                   rdfs:label "Valid Values"@en ;
-                   rdfs:range xsd:string .
-
 ###  https://dynamat.utep.edu/ontology/gui#isReadOnly
 gui:isReadOnly rdf:type owl:AnnotationProperty ;
                rdfs:comment "Indicates if a property should be read-only in GUI forms. Read-only fields are displayed but cannot be edited."@en ;

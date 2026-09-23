@@ -343,7 +343,6 @@ dyn:hasAlloyDesignation rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDisplayName "Alloy Designation" ;
     gui:hasFormGroup "Composition" ;
     gui:hasDisplayOrder 1 ;
-    gui:hasValidValues "1100, 2024, 3003, 5052, 6061, 6063, 7075, 316L, 304, 410, Ti-6Al-4V, Other" ;
     rdfs:comment "Standard alloy designation (e.g., 6061, 316L)"@en .
 
 dyn:hasTemper rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -353,7 +352,6 @@ dyn:hasTemper rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDisplayName "Temper Condition" ;
     gui:hasFormGroup "Composition" ;
     gui:hasDisplayOrder 2 ;
-    gui:hasValidValues "O, H14, H32, T4, T6, T651, Annealed, Other" ;
     rdfs:comment "Heat treatment condition or temper"@en .
 
 dyn:hasChemicalComposition rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;

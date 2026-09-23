@@ -169,7 +169,6 @@ dyn:hasUncertaintySource rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Results" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 4 ;
-    gui:hasValidValues "jacobian,bootstrap,hessian,cluster_robust,ensemble_iqr" ;
     gui:isReadOnly true ;
     rdfs:comment "Which estimator produced the qudt:standardUncertainty values on this card.  'jacobian' = the analytic least-squares form s^2 (J^T J)^-1; 'bootstrap' = the standard deviation of cluster-bootstrap replicates; 'hessian' = the PINN's autograd Gauss-Newton curvature, same iid assumption as 'jacobian'; 'cluster_robust' = the sandwich (J^T J)^-1 (sum_k g_k g_k^T) (J^T J)^-1 over whole tests, which is what the PINN reports since 2026-08-25; 'ensemble_iqr' = the across-seed interquartile range published as the standard uncertainty on an ensemble card, a between-minima spread rather than a within-minimum curvature and the only one of the five that measures optimiser variability.  Recorded because the five are NOT interchangeable and a bare standard error cannot be interpreted without knowing which one it is - on the 25-test SS316 campaign the bootstrap SE runs 15-59x the analytic SE on four of five JC parameters, and the cluster-robust SE runs 50-80x the curvature SE, since both iid forms assume independent residuals at an interior optimum while an SHPB loading curve is one autocorrelated experimental unit.  Domain-free (like dyn:hasSeed): dyn:ZAParameterCard and the two ensemble card classes carry it too, so SHACL enforces per class rather than rdfs:domain.  Absent on cards written before the estimator became selectable; read those as 'jacobian' for a SimplifiedFit card and 'hessian' for a PINN card."@en .
 
@@ -181,7 +180,6 @@ dyn:hasIdentifiabilityFlag_M rdf:type owl:DatatypeProperty ;
     gui:hasFormGroup "Results" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 3 ;
-    gui:hasValidValues "identified,prior_dominated,unidentifiable" ;
     gui:isReadOnly true ;
     rdfs:comment "Identifiability flag for thermal softening exponent m. Values: 'identified' (max off-diagonal correlation with m below 0.95), 'prior_dominated' (sigmoid saturated near a bound), 'unidentifiable' (Hessian correlation >= 0.95 with another parameter). Derived from Gauss-Newton covariance analysis; does NOT reflect physical data coverage (e.g., narrow T* range). Card-level, JC m-only — superseded by the per-parameter dyn:hasIdentifiabilityFlag carried on each parameter's QuantityValue (retained for back-compatibility)."@en .
 
@@ -190,7 +188,6 @@ dyn:hasIdentifiabilityFlag rdf:type owl:DatatypeProperty ;
     rdfs:range xsd:string ;
     rdfs:label "Identifiability Flag"@en ;
     gui:isReadOnly true ;
-    gui:hasValidValues "identified,prior_dominated,poorly_identified,unidentifiable" ;
     rdfs:comment "Per-parameter identifiability flag carried on a fitted parameter's QuantityValue (any model: JC A/B/n/C/m, ZA C1...). Values: 'identified', 'prior_dominated' (sigmoid pinned to a bound), 'poorly_identified' (large relative SE, SimplifiedFit), 'unidentifiable' (Hessian correlation with another parameter >= 0.95). Generalises dyn:hasIdentifiabilityFlag_M to every parameter; for ZA it surfaces the C3/C4 collinearity, not just m. Derived from Gauss-Newton (PINN) or Jacobian (SimplifiedFit) covariance — not physical data coverage."@en .
 
 dyn:hasApplicabilityCondition rdf:type owl:ObjectProperty ;

@@ -34,7 +34,7 @@ Prefixes registered by `NamespaceManager`:
 Terms declared in the co-located TTL files:
 
 - `qudt:QuantityValue` — external class declaration; imported from QUDT, re-declared locally so SHACL shapes can target it
-- `gui:hasDisplayName`, `gui:hasDisplayOrder`, `gui:hasFormGroup`, `gui:hasGroupOrder`, `gui:allowsUserCreation`, `gui:hasValidValues`, `gui:isReadOnly` — GUI form-annotation properties consumed by the schema builder
+- `gui:hasDisplayName`, `gui:hasDisplayOrder`, `gui:hasFormGroup`, `gui:hasGroupOrder`, `gui:allowsUserCreation`, `gui:isReadOnly` — GUI form-annotation properties consumed by the schema builder. Enumerated values are *not* among them: a dropdown's options come from the individuals of the property's range, or from a SHACL `sh:in` list. `gui:hasValidValues` was removed 2026-09-22 — nothing read it.
 - `dyn:hasUnit` — annotation property; the default-unit hint read by the form builder for measurement widgets
 - `dyn:appliesTo`, `dyn:hasDataSeries`, `dyn:hasUser` — core object properties that link tests, series, and activities
 - **PROV-O alignment** — `dyn:hasUser rdfs:subPropertyOf prov:wasAssociatedWith` and `dyn:hasCreatedBy rdfs:subPropertyOf prov:wasAttributedTo`, with `dyn:User rdfs:subClassOf prov:Agent` and `dyn:Entity rdfs:subClassOf prov:Entity` (mirroring the existing `dyn:Activity rdfs:subClassOf prov:Activity`). The DynaMat terms stay primary (they carry the GUI annotations + domain/range the form builder reads); a PROV-aware consumer running RDFS inference derives the standard `prov:` triples for free. `dyn:hasModifiedBy` has no PROV-O equivalent and is intentionally left unmapped.

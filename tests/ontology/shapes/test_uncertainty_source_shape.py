@@ -14,10 +14,13 @@ Two things are pinned here:
 - The enum accepts every value the writers emit and rejects anything
   else.  ``cluster_robust`` (PINN, from 2026-08-25) and ``ensemble_iqr``
   (ensemble cards) are the two newest.
-- The SHACL ``sh:in`` list and the GUI's ``gui:hasValidValues`` string
-  stay in step.  They are two hand-maintained lists of the same
-  vocabulary in two files, so they drift silently -- the form would offer
-  a value that fails validation on save, or omit one that is legal.
+- The ``sh:in`` list is the *only* declaration of the vocabulary.  It used
+  to be mirrored by a ``gui:hasValidValues`` string on the property, and
+  this module pinned the two in step, because two hand-maintained lists in
+  two files drift silently -- the form would offer a value that fails
+  validation on save, or omit one that is legal.  The annotation was
+  removed 2026-09-22 (nothing read it; the form builder now reads ``sh:in``
+  directly), so there is one list and nothing left to keep in step.
 
 Also covers the domain: the predicate is deliberately domain-free (the
 ``dyn:hasSeed`` precedent), because ``dyn:ZAParameterCard`` is not a
@@ -126,32 +129,67 @@ class TestVocabularyClosed:
         assert _source_violations(_card_graph("sandwich"), shapes_graph)
 
 
-class TestListsStayInStep:
-    """``sh:in`` and ``gui:hasValidValues`` are the same vocabulary, twice."""
+def _shacl_enum(shapes_graph, predicate):
+    """The ``sh:in`` members constraining ``predicate``, as a set of strings."""
+    from rdflib.collection import Collection
 
-    def test_gui_valid_values_matches_the_shacl_enum(
-        self, shapes_graph, class_graph,
-    ):
-        SH = Namespace("http://www.w3.org/ns/shacl#")
-        shacl_values = set()
-        for shape in shapes_graph.subjects(SH.path, DYN.hasUncertaintySource):
-            for collection in shapes_graph.objects(shape, SH["in"]):
-                from rdflib.collection import Collection
-                shacl_values |= {
-                    str(v) for v in Collection(shapes_graph, collection)
-                }
-        gui_value = class_graph.value(
-            DYN.hasUncertaintySource, GUI.hasDisplayName,
+    SH = Namespace("http://www.w3.org/ns/shacl#")
+    values: set[str] = set()
+    for shape in shapes_graph.subjects(SH.path, predicate):
+        for collection in shapes_graph.objects(shape, SH["in"]):
+            values |= {str(v) for v in Collection(shapes_graph, collection)}
+    return values
+
+
+class TestOneListOnly:
+    """``sh:in`` is the single declaration of this vocabulary."""
+
+    def test_shacl_enum_covers_every_emitted_value(self, shapes_graph):
+        """The list a writer can emit into and the list SHACL accepts agree.
+
+        This is the assertion that used to be split across ``sh:in`` and
+        ``gui:hasValidValues``.  With one list it is a single comparison.
+        """
+        assert _shacl_enum(shapes_graph, DYN.hasUncertaintySource) == set(
+            EMITTED_VALUES
         )
-        assert gui_value is not None, "property lost its GUI annotation"
-        raw = class_graph.value(DYN.hasUncertaintySource, GUI.hasValidValues)
-        gui_values = {v.strip() for v in str(raw).split(",") if v.strip()}
-        assert gui_values == shacl_values
 
-    def test_both_lists_cover_every_emitted_value(self, class_graph):
-        raw = class_graph.value(DYN.hasUncertaintySource, GUI.hasValidValues)
-        gui_values = {v.strip() for v in str(raw).split(",") if v.strip()}
-        assert set(EMITTED_VALUES) == gui_values
+    def test_property_declares_no_gui_valid_values(self, class_graph):
+        """The retired annotation must not come back.
+
+        ``gui:hasValidValues`` was a second, unvalidated copy of this list.
+        Re-adding it would reintroduce exactly the drift the enum above
+        exists to prevent, and silently: nothing reads it, so a wrong list
+        would never surface in the GUI.
+        """
+        assert (
+            class_graph.value(DYN.hasUncertaintySource, GUI.hasValidValues)
+            is None
+        )
+        assert class_graph.value(
+            DYN.hasUncertaintySource, GUI.hasDisplayName
+        ) is not None, "property lost its GUI annotation"
+
+    def test_form_builder_would_offer_exactly_the_legal_values(
+        self, shapes_graph,
+    ):
+        """The dropdown is built from the same list SHACL validates against.
+
+        Pins the mechanism, not just the data: ``GUISchemaBuilder`` walks
+        ``sh:path`` -> ``sh:in`` -> ``rdf:rest*/rdf:first`` for a string
+        property whose range yields no individuals.  Reproduced here over
+        the shapes graph so a change to the traversal is caught.
+        """
+        rows = shapes_graph.query(
+            """
+            SELECT ?value WHERE {
+                ?propertyShape sh:path dyn:hasUncertaintySource ;
+                               sh:in/rdf:rest*/rdf:first ?value .
+            }
+            """,
+            initNs={"sh": Namespace("http://www.w3.org/ns/shacl#"), "dyn": DYN},
+        )
+        assert {str(row["value"]) for row in rows} == set(EMITTED_VALUES)
 
 
 class TestDomainFree:

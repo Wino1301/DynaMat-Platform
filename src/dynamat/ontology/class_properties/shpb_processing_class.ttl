@@ -114,19 +114,10 @@ dyn:hasShiftValue rdf:type owl:DatatypeProperty ,
                   gui:isReadOnly true .
 
 
-###  https://dynamat.utep.edu/ontology#hasShiftDirection
-dyn:hasShiftDirection rdf:type owl:DatatypeProperty ,
-                               owl:FunctionalProperty ;
-                      rdfs:domain dyn:PulseShift ;
-                      rdfs:range xsd:string ;
-                      rdfs:comment "Direction of shift applied to signal"@en ;
-                      rdfs:label "Shift Direction"@en ;
-                      gui:hasDisplayName "Shift Direction" ;
-                      gui:hasFormGroup "ShiftParameters" ;
-                      gui:hasGroupOrder 1 ;
-                      gui:hasDisplayOrder 2 ;
-                      gui:hasValidValues "forward,backward" ;
-                      gui:isReadOnly true .
+###  dyn:hasShiftDirection removed 2026-09-22. It duplicated the sign
+###  of dyn:hasShiftValue above ("Positive = forward/right, negative =
+###  backward/left"), and nothing ever wrote it: no Python reference,
+###  and no dyn:PulseShift node exists in the data tree.
 
 
 #################################################################

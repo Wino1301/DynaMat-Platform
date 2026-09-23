@@ -76,7 +76,6 @@ dyn:hasSimulationStatus rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Runtime" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 2 ;
-    gui:hasValidValues "Planned,Running,Completed,Failed,Cancelled" ;
     rdfs:comment "Current status of the run."@en .
 
 #################################################################

@@ -242,7 +242,7 @@ dyn:Specimen rdf:type owl:Class ;
 
 ### Annotation Vocabulary (`core/annotation_vocabulary.ttl`)
 
-The **single source of truth for annotation properties** — all 21 of them: Dublin Core (`dc:creator`, `dc:license`), the GUI annotations (`gui:hasDisplayName`, `gui:hasFormGroup`, `gui:hasDisplayOrder`, `gui:hasGroupOrder`, `gui:isReadOnly`, `gui:hasDefaultValue`, `gui:hasSelectorRole`, `gui:allowsUserCreation`, …), the measurement annotations (`dyn:hasUnit`, `qudt:hasQuantityKind`), the validation hints (`dyn:isRequired`, `dyn:hasMinValue`, `dyn:hasMaxValue`, `dyn:hasWidgetType`), and `dyn:hasVersion`.
+The **single source of truth for annotation properties** — all 20 of them: Dublin Core (`dc:creator`, `dc:license`), the GUI annotations (`gui:hasDisplayName`, `gui:hasFormGroup`, `gui:hasDisplayOrder`, `gui:hasGroupOrder`, `gui:isReadOnly`, `gui:hasDefaultValue`, `gui:hasSelectorRole`, `gui:allowsUserCreation`, …), the measurement annotations (`dyn:hasUnit`, `qudt:hasQuantityKind`), the validation hints (`dyn:isRequired`, `dyn:hasMinValue`, `dyn:hasMaxValue`, `dyn:hasWidgetType`), and `dyn:hasVersion`.
 
 ```turtle
 gui:hasDisplayName rdf:type owl:AnnotationProperty ;

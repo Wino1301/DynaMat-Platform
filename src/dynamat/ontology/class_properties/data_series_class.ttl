@@ -280,12 +280,11 @@ dyn:hasAnalysisMethod rdf:type owl:DatatypeProperty ,
                                owl:FunctionalProperty ;
                       rdfs:domain dyn:DataSeries ;
                       rdfs:range xsd:string ;
-                      rdfs:comment "Analysis method used to calculate this data series (e.g., 1-wave, 2-wave, 3-wave for SHPB, Oliver-Pharr for indentation)"@en ;
+                      rdfs:comment "Analysis method used to calculate this data series. The permitted values are the sh:in list on dyn:DataSeriesShape (shapes/data_series_shapes.ttl) - currently 1-wave and 3-wave, the two SHPB reductions the pipeline emits. That list is also what the form builder offers in the dropdown."@en ;
                       rdfs:label "Analysis Method"@en ;
                       gui:hasDisplayName "Analysis Method" ;
                       gui:hasDisplayOrder 2 ;
-                      gui:hasFormGroup "SeriesMetadata" ;
-                      gui:hasValidValues "1-wave, 2-wave, 3-wave, Oliver-Pharr, Crosshead-Displacement, Custom" .
+                      gui:hasFormGroup "SeriesMetadata" .
 
 
 #################################################################
