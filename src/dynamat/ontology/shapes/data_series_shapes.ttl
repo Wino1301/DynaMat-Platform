@@ -71,7 +71,14 @@ dyn:DataSeriesShape a sh:NodeShape ;
 
     sh:property [ sh:path dyn:hasColumnIndex ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     sh:property [ sh:path dyn:hasLegendName ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
-    sh:property [ sh:path dyn:hasAnalysisMethod ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    # sh:in is the single source of truth for this enum — the form builder
+    # reads dropdown values from it. Trimmed 2026-09-22 to the two methods
+    # the SHPB reduction actually emits; the retired list also named
+    # 2-wave / Oliver-Pharr / Crosshead-Displacement / Custom, none of which
+    # appears on any series in the data tree. Add a value here (not to a
+    # separate annotation) when a new reduction ships.
+    sh:property [ sh:path dyn:hasAnalysisMethod ; sh:maxCount 1 ; sh:datatype xsd:string ;
+                  sh:in ( "1-wave"^^xsd:string "3-wave"^^xsd:string ) ] ;
     sh:property [ sh:path dyn:hasSeriesUnit ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ;
     sh:property [ sh:path dyn:hasQuantityKind ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ;
     sh:property [ sh:path dyn:hasDataPointCount ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;

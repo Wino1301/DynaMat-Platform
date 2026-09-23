@@ -63,6 +63,31 @@ dyn:QuantityValueShape a sh:NodeShape ;
         sh:name "Standard Uncertainty" ;
         sh:message "Standard uncertainty must be a non-negative xsd:double when present" ;
         sh:severity sh:Violation ;
+    ] ;
+
+    # Per-parameter identifiability verdict, carried on a calibration
+    # parameter's QuantityValue (dyn:hasIdentifiabilityFlag declares
+    # rdfs:domain qudt:QuantityValue). Optional — only calibration QVs
+    # carry it — so this constraint is inert on measurement QVs.
+    #
+    # sh:in added 2026-09-22 and is the single source of truth for this
+    # enum. Five values, the union of both calibration engines:
+    # 'identified' and 'unidentifiable' from either, 'prior_dominated'
+    # from the PINN (sigmoid outside the corridor), 'poorly_identified'
+    # from the fit (large relative SE), and 'fixed' when the parameter
+    # was pinned by the user so identifiability does not apply. The
+    # retired gui:hasValidValues list named four and omitted 'fixed',
+    # which was already the third most common value in the data.
+    sh:property [
+        sh:path dyn:hasIdentifiabilityFlag ;
+        sh:datatype xsd:string ;
+        sh:maxCount 1 ;
+        sh:in ( "identified"^^xsd:string "fixed"^^xsd:string
+                "prior_dominated"^^xsd:string "poorly_identified"^^xsd:string
+                "unidentifiable"^^xsd:string ) ;
+        sh:name "Identifiability Flag" ;
+        sh:message "Identifiability flag must be one of identified / fixed / prior_dominated / poorly_identified / unidentifiable; omit the triple to make no claim" ;
+        sh:severity sh:Violation ;
     ] .
 
 

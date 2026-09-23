@@ -363,10 +363,18 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         for m in data.get("dqv_metrics", []):
             self._write_dqv_measurement(g, card_uri, m)
 
-        # Identifiability flag
-        if "identifiability_flag_m" in data:
+        # Identifiability flag.  Guarded on the value, not on key presence:
+        # when no seed in the aggregated set carried an "m" verdict,
+        # _aggregation.consensus_flags falls back to the placeholder
+        # "unknown", and an empty string reaches here the same way.  Neither
+        # is a verdict, and dyn:hasIdentifiabilityFlag_M is bounded by an
+        # sh:in of the five real flags, so writing either would fail SHACL
+        # on an otherwise valid ensemble card.  Absent means no claim --
+        # the convention the single-seed writer already follows.
+        flag_m = data.get("identifiability_flag_m")
+        if flag_m and flag_m != "unknown":
             g.add((card_uri, DYN.hasIdentifiabilityFlag_M,
-                   Literal(data["identifiability_flag_m"], datatype=XSD.string)))
+                   Literal(flag_m, datatype=XSD.string)))
 
         # Which estimator produced the standardUncertainty values above.
         # Unconditional, because this writer has exactly one uncertainty

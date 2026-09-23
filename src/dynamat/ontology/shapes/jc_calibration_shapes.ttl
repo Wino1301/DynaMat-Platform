@@ -44,6 +44,26 @@ dyn:JCParameterCardShape a sh:NodeShape ;
         sh:name "Uncertainty Source" ;
         sh:description "Which estimator produced this card's qudt:standardUncertainty values: the analytic least-squares Jacobian, a cluster bootstrap, the PINN's autograd Gauss-Newton curvature, the cluster-robust sandwich over whole tests, or an ensemble's across-seed IQR.  'jacobian' and 'hessian' share the iid-residual assumption and are the two narrow ones.  Absent on cards written before the estimator became selectable - read those as 'jacobian' for a SimplifiedFit card and 'hessian' for a PINN card." ;
     ] ;
+
+    # Identifiability verdict for the Johnson-Cook thermal exponent.
+    # sh:in added 2026-09-22 and is the single source of truth for this
+    # enum. The five values are the union of both calibration engines:
+    # 'identified' and 'unidentifiable' from either; 'prior_dominated' from
+    # the PINN (sigmoid outside the corridor); 'poorly_identified' from the
+    # fit (large relative SE); 'fixed' when the parameter was pinned by the
+    # user, so identifiability does not apply. 'fixed' was the most common
+    # value already in the data and was named by neither of the two retired
+    # gui:hasValidValues lists.
+    sh:property [
+        sh:path dyn:hasIdentifiabilityFlag_M ;
+        sh:datatype xsd:string ;
+        sh:maxCount 1 ;
+        sh:in ( "identified"^^xsd:string "fixed"^^xsd:string
+                "prior_dominated"^^xsd:string "poorly_identified"^^xsd:string
+                "unidentifiable"^^xsd:string ) ;
+        sh:name "Identifiability Flag (m)" ;
+        sh:description "Whether the data constrained the Johnson-Cook thermal-softening exponent. Absent means no claim — a model without an 'm', or a run whose consensus could not be taken. Never write a placeholder such as 'unknown' or an empty string; omit the triple instead." ;
+    ] ;
     rdfs:comment "Validates fitted Johnson-Cook parameter cards" ;
 
     # 5 JC parameters — required QV with value range constraints
