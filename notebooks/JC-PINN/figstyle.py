@@ -88,7 +88,8 @@ def save_fig(draw, stem, out_dir, sizes=("full", "half")):
     at the theme's canvas size and scaled uniformly to the target width from
     :data:`SIZES_MM`: the SVG (text kept as text) gets its declared
     width/height rewritten to the target millimetres, and the PNG is
-    rasterized with enough pixels to print at :data:`PNG_PPI` at that width.
+    rasterized with enough pixels to print at :data:`PNG_PPI` at that width
+    and carries :data:`PNG_PPI` in its ``pHYs`` metadata.
     No ``bbox_inches='tight'`` — the declared sizes stay exact.
 
     The figures are left open so a trailing ``plt.show()`` displays every
@@ -103,7 +104,11 @@ def save_fig(draw, stem, out_dir, sizes=("full", "half")):
         width_in = width_mm / _MM_PER_IN
         with plt.rc_context({"svg.fonttype": "none", "savefig.facecolor": "whitesmoke"}):
             png_path = out_dir / f"{stem}-{size}.png"
-            fig.savefig(png_path, dpi=PNG_PPI * width_in / fig_w)
+            # The rasterization dpi scales the canvas to the target width; the
+            # pil_kwargs dpi is what lands in the PNG pHYs chunk, so the file
+            # is labelled at the print resolution rather than the canvas one.
+            fig.savefig(png_path, dpi=PNG_PPI * width_in / fig_w,
+                        pil_kwargs={"dpi": (PNG_PPI, PNG_PPI)})
             svg_path = out_dir / f"{stem}-{size}.svg"
             fig.savefig(svg_path)
         _resize_svg(svg_path, width_mm, width_mm * fig_h / fig_w)
