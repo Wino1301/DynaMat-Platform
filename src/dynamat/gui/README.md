@@ -35,10 +35,10 @@ Application chrome:
 
 Form-building façade:
 - `OntologyFormBuilder` — top-level entry point; `build_form(class_uri, style=FormStyle.GROUPED) -> QWidget`, plus `get_form_data` / `set_form_data` / `validate_form`
-- `LayoutManager` / `LayoutStyle` — layout strategies (grouped, tabbed, single-column, two-column, grid)
+- `LayoutManager` — layout strategies (grouped, tabbed, two-column, single-group); dispatched by `FormManager` on `FormStyle`
 
 Core form primitives:
-- `WidgetFactory` — creates Qt widgets from `PropertyMetadata`; supports `register_widget_type` for extensions
+- `WidgetFactory` — creates Qt widgets from `PropertyMetadata`; `record_build(label)` / `last_build` expose each build's requested → created → landed `WidgetBuildReport`, which every built form also carries as `form.build_report` (see `core/README.md`)
 - `FormManager` / `FormField` — orchestrates form creation and tracks `{property_uri → widget}` bindings
 - `FormDataHandler` — extracts / populates / validates form data across every widget type
 
@@ -141,7 +141,7 @@ wizard.show()
 - **The `widgets ↔ dependencies` import cycle is real, and is now broken at two call sites.** `dependencies/widget_values.py` imports the base widgets at module scope (for `isinstance` dispatch), so anything that imports `dependencies` first walks into `widgets` and back. The eager facade used to hide this by always loading `widgets` first. Two edges now defer their import to call time — `widgets/base/base_wizard_page.py` (`set_widget_enabled`) and `widgets/analysis/shpb/pages/equipment_page.py` (`DependencyManager`, `TYPE_CHECKING` for the annotation). Moving either back to module scope makes `import dynamat.gui.dependencies` fail; `TestSubpackagesImportStandalone` catches it. The underlying layering inversion — infrastructure (`dependencies`) importing UI (`widgets`) — is still there and wants its own pass.
 - **`QuantityValueWidget.getData()` returns a `{value, unit, unit_symbol}` dict** — that's the *widget surface*. The persisted form is a `qudt:QuantityValue` BNode created by `rdf_core.create_quantity_value`, which adds `numericValue` / `unit` / `quantity_kind` / `standardUncertainty` / optional `dc:source` + `prov:wasDerivedFrom`. Do not write the widget's flat dict directly into RDF — always go through `rdf_core`.
 - **Three-tier validation cadence in the wizards**: pages do widget-level readiness checks; the wizard enforces the slot dependencies each page declares as `BaseWizardPage.REQUIRES` / `PROVIDES` before every forward transition; full SHACL validation only fires at save time inside `analysis/shared/InputContract`. Per-page SHACL chains were ripped out in Phase 5e.5 — do not reintroduce them.
-- **Ontology reload propagation is sentinel-driven.** `FormManager._form_cache` snapshots `OntologyManager.reload_count` and invalidates lazily on next read. There is no observer / listener pattern; trigger reloads through `OntologyManager.reload()` and let the sentinel do the work.
+- **Ontology reload propagation is sentinel-driven.** `FormManager._metadata_cache` (it caches `ClassMetadata`, not forms) snapshots `OntologyManager.reload_count` and invalidates lazily on next read. There is no observer / listener pattern; trigger reloads through `OntologyManager.reload_ontology()` and let the sentinel do the work.
 - **One canonical `gui:` namespace.** Both form-annotation terms (`gui:hasFormGroup`, `gui:hasDisplayName`, …) and constraint terms (`gui:Constraint`, `gui:triggers`, `gui:showFields`, …) live under `https://dynamat.utep.edu/ontology/gui#`. There is no name overlap between the 11 annotation terms and the 26 constraint terms; both are bound by `NamespaceManager` and resolved consistently across the platform.
 - **Activities are cached, not destroyed.** `MainWindow._switch_activity` hides cached widgets rather than deleting them, so re-selecting an activity preserves in-progress state. The exception is the visualisation placeholder, which is a stub.
 

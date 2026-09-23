@@ -20,6 +20,9 @@ Related Modules
 - :mod:`dynamat.ontology` — source of class metadata and URI resolution.
 - :mod:`dynamat.gui.core.form_manager` — widget-creation component
   invoked for every ``build_form`` call.
+- :mod:`dynamat.gui.core.form_contract` — the form-widget contract;
+  this module writes it on the error form and validates every
+  ``build_form`` result against it.
 - :mod:`dynamat.gui.dependencies.dependency_manager` — optional
   constraint-based dependency wiring, lazy-imported to avoid a circular
   dependency between ``gui.builders`` and ``gui.dependencies``.
@@ -38,7 +41,7 @@ from PyQt6.QtWidgets import QLabel, QWidget
 
 from ...config import Config
 from ...ontology import ClassMetadata, OntologyManager
-from ..core import FormManager
+from ..core import FormManager, attach_form_contract, validate_form_contract
 
 logger = logging.getLogger(__name__)
 
@@ -163,18 +166,30 @@ class OntologyFormBuilder:
 
     See Also
     --------
-    FormManager : Widget creation + 8-attribute form-widget contract.
+    FormManager : Widget creation; writes the form-widget contract.
+    dynamat.gui.core.form_contract.FORM_WIDGET_CONTRACT :
+        The nine attributes every returned form widget carries.
     dynamat.gui.dependencies.dependency_manager.DependencyManager :
         Optional TTL-driven field-dependency engine.
 
     Notes
     -----
-    - Per the FormManager 8-attribute contract (commit ``4a6da26``),
-      every widget returned by :meth:`build_form` carries ``form_fields``,
-      ``class_uri``, ``class_metadata``, ``form_style``, ``layout_style``,
-      ``groups_created``, ``widgets_created``, and ``widgets_added``.
-      The error-form path (:meth:`_create_error_form`) attaches a subset
-      sufficient for downstream introspection.
+    - Every widget returned by :meth:`build_form` carries the nine
+      :data:`~dynamat.gui.core.form_contract.FORM_WIDGET_CONTRACT`
+      attributes: ``form_fields``, ``class_uri``, ``class_metadata``,
+      ``form_style``, ``widgets_created``, ``widgets_added``,
+      ``groups_created``, ``build_report`` (the per-build requested ->
+      created -> landed
+      :class:`~dynamat.gui.core.widget_ledger.WidgetBuildReport`), and
+      ``creation_timestamp``.  :meth:`FormManager.create_form` writes
+      them on the success path; :meth:`_create_error_form` writes the
+      full set too (empty ``form_fields``, ``None`` metadata / style /
+      report, zero counts).  :meth:`build_form` then runs
+      :func:`~dynamat.gui.core.form_contract.validate_form_contract`
+      on whichever widget it is about to return, outside its
+      error-converting ``try``, so a missing attribute raises
+      :class:`~dynamat.gui.core.form_contract.FormContractError`
+      instead of becoming an error form.
     - Build failures are surfaced through four channels: (1) a traceback
       logged to the configured handlers (see ``__main__.py`` —
       ``dynamat.log`` + stdout), (2) the ``_form_errors`` counter
@@ -270,11 +285,17 @@ class OntologyFormBuilder:
         QWidget
             The populated form widget on success, or the error-form
             widget from :meth:`_create_error_form` on failure. In both
-            cases the widget carries ``form_fields`` and ``class_uri``
-            attributes.
+            cases the widget carries every
+            :data:`~dynamat.gui.core.form_contract.FORM_WIDGET_CONTRACT`
+            attribute.
 
         Raises
         ------
+        FormContractError
+            If the widget about to be returned lacks a contract
+            attribute.  A programming error in a form-producing path;
+            it is raised to the caller, never converted to an error
+            form.
         ValueError
             If ``class_uri`` is empty or not a ``str``. Raised from
             inside the ``try`` block, then converted to an error form
@@ -308,7 +329,6 @@ class OntologyFormBuilder:
             self._forms_created_count[class_uri] += 1
 
             logger.info(f"Form built successfully for {class_uri}")
-            return form_widget
 
         except Exception as e:
             error_msg = f"Failed to build form for {class_uri!r}: {e}"
@@ -316,7 +336,12 @@ class OntologyFormBuilder:
 
             self._form_errors[class_uri] += 1
 
-            return self._create_error_form(error_msg, class_uri)
+            form_widget = self._create_error_form(error_msg, class_uri)
+
+        # Outside the try: a contract miss is a programming error and
+        # must reach the caller, not become an error form.
+        validate_form_contract(form_widget)
+        return form_widget
 
     def enable_dependencies(self, config_path: str | Path | None = None) -> None:
         """
@@ -504,7 +529,15 @@ class OntologyFormBuilder:
     # ============================================================================
 
     def _create_error_form(self, error_message: str, class_uri: str = "") -> QWidget:
-        """Build a red-styled ``QLabel`` to stand in for a failed form build."""
+        """
+        Build a red-styled ``QLabel`` to stand in for a failed form build.
+
+        The label carries the full form-widget contract through
+        :func:`~dynamat.gui.core.form_contract.attach_form_contract`:
+        the caller's ``class_uri``, empty ``form_fields``, ``None``
+        metadata / style / ``build_report``, zero counts, and a
+        ``creation_timestamp``.
+        """
         error_widget = QLabel(f"Form Creation Error:\n\n{error_message}")
         error_widget.setStyleSheet("""
             color: red;
@@ -516,11 +549,17 @@ class OntologyFormBuilder:
         error_widget.setWordWrap(True)
         error_widget.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        error_widget.form_fields = {}
-        error_widget.class_uri = class_uri
-        error_widget.form_style = None
-        error_widget.class_metadata = None
-
+        attach_form_contract(
+            error_widget,
+            class_uri=class_uri,
+            class_metadata=None,
+            form_style=None,
+            widgets_created=0,
+            form_fields={},
+            groups_created=0,
+            widgets_added=0,
+            build_report=None,
+        )
         return error_widget
 
     def get_available_classes(self) -> list[str]:

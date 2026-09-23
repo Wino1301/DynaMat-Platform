@@ -75,7 +75,6 @@ _SYMBOL_MODULES = {
     # Form-building façade
     "OntologyFormBuilder": ".builders",
     "LayoutManager": ".builders",
-    "LayoutStyle": ".builders",
 
     # Core form primitives
     "WidgetFactory": ".core",
@@ -141,7 +140,6 @@ __all__ = [
     # Form-building façade
     'OntologyFormBuilder',
     'LayoutManager',
-    'LayoutStyle',
 
     # Core form primitives
     'WidgetFactory',

@@ -16,8 +16,10 @@ Validates that:
   and returns "Unknown" on empty input.
 - ``sort_properties_by_display_order`` is a stable sort by display_order
   with ``None`` orders pushed to the end.
-- ``get_group_display_order`` sorts by minimum ``group_order`` across
-  each group's properties with alphabetical tiebreaking.
+- ``get_group_display_order`` delegates to
+  ``dynamat.ontology.schema.metadata.order_form_groups``; the ordering
+  rule and its ``TypeError`` are pinned in
+  ``tests/ontology/schema/test_metadata.py``.
 - ``build_field_label_text`` appends "* " for required properties and
   uses ``display_name`` -> formatted name fallback chain.
 - ``make_error_label`` returns a QLabel carrying the documented
@@ -34,6 +36,7 @@ from PyQt6.QtWidgets import (
     QGroupBox, QLabel, QLineEdit, QTabWidget, QWidget,
 )
 
+from dynamat.gui.builders import layout_manager
 from dynamat.gui.builders.layout_manager import (
     LayoutManager,
     build_field_label_text,
@@ -164,47 +167,22 @@ class TestSortPropertiesByDisplayOrder:
 # ============================================================================
 
 class TestGetGroupDisplayOrder:
+    """The ordering rule and its ``TypeError`` are pinned once, on
+    ``order_form_groups`` in ``tests/ontology/schema/test_metadata.py``;
+    this helper only delegates."""
 
-    def test_sorts_by_minimum_group_order(self):
-        form_groups = {
-            "A": [_make_prop(name="a1", group_order=10)],
-            "B": [_make_prop(name="b1", group_order=5)],
-            "C": [_make_prop(name="c1", group_order=20)],
-        }
-        order = get_group_display_order(form_groups)
-        assert order == ["B", "A", "C"]
+    def test_delegates_to_order_form_groups(self, monkeypatch):
+        """The call goes through the metadata function, argument untouched."""
+        form_groups = {"A": [_make_prop(name="a1", group_order=1)]}
+        calls = []
 
-    def test_empty_groups_sort_last(self):
-        form_groups = {
-            "A": [_make_prop(name="a1", group_order=10)],
-            "Empty": [],
-        }
-        order = get_group_display_order(form_groups)
-        assert order == ["A", "Empty"]
+        def _spy(arg):
+            calls.append(arg)
+            return ["sentinel"]
 
-    def test_alphabetical_tiebreak(self):
-        """Same group_order → tie broken alphabetically (case-insensitive)."""
-        form_groups = {
-            "Beta": [_make_prop(name="b", group_order=5)],
-            "alpha": [_make_prop(name="a", group_order=5)],
-        }
-        order = get_group_display_order(form_groups)
-        # alpha (lowercase 'a' < 'b' case-insensitively)
-        assert order == ["alpha", "Beta"]
-
-    def test_minimum_across_multiple_props(self):
-        """Minimum group_order across a group's properties pulls the
-        group forward."""
-        form_groups = {
-            "A": [
-                _make_prop(name="a1", group_order=100),
-                _make_prop(name="a2", group_order=1),  # min in A
-            ],
-            "B": [_make_prop(name="b1", group_order=50)],
-        }
-        order = get_group_display_order(form_groups)
-        # A's min is 1 → first
-        assert order == ["A", "B"]
+        monkeypatch.setattr(layout_manager, "order_form_groups", _spy)
+        assert get_group_display_order(form_groups) == ["sentinel"]
+        assert calls == [form_groups]
 
 
 # ============================================================================

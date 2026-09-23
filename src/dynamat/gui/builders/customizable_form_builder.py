@@ -8,9 +8,11 @@ single-shot :meth:`FormManager.create_form` call for a per-group
 dispatch loop.  Used by the SHPB and PINN wizard pages so that
 selected groups can be rendered by bespoke widgets while the rest of
 the form is still ontology-driven.  Inherits build telemetry,
-dependency wiring, error-form fallback, loading mode, ``set_form_data``
-loading-mode wrapping, and the 8-attribute form-widget contract from
-the parent — the only added affordances are per-group renderer
+dependency wiring, error-form fallback, loading mode, and
+``set_form_data`` loading-mode wrapping from the parent, and returns
+widgets carrying the same nine-attribute form-widget contract
+(:data:`~dynamat.gui.core.form_contract.FORM_WIDGET_CONTRACT`) — the
+only added affordances are per-group renderer
 registration (``register_group_builder``), form-time group filtering
 (``include_groups`` / ``exclude_groups``), and a scroll-area toggle.
 
@@ -31,7 +33,11 @@ Related Modules
 - :mod:`dynamat.gui.builders.default_group_builder` — fallback
   renderer used when no custom builder is registered for a group.
 - :mod:`dynamat.gui.builders.layout_manager` — supplies
-  :func:`get_group_display_order` for ordering rendered groups.
+  :func:`get_group_display_order` for ordering rendered groups (a
+  delegate to :func:`dynamat.ontology.schema.metadata.order_form_groups`).
+- :mod:`dynamat.gui.core.form_contract` — :func:`attach_form_contract`
+  writes the contract on the per-group form;
+  :func:`validate_form_contract` checks every ``build_form`` result.
 """
 from __future__ import annotations
 
@@ -40,6 +46,7 @@ from typing import TYPE_CHECKING
 
 from PyQt6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
 
+from ..core import attach_form_contract, validate_form_contract
 from .default_group_builder import DefaultGroupBuilder
 from .layout_manager import get_group_display_order
 from .ontology_form_builder import OntologyFormBuilder
@@ -213,16 +220,45 @@ class CustomizableFormBuilder(OntologyFormBuilder):
         QWidget
             The populated form widget on success, or the error-form
             widget from :meth:`OntologyFormBuilder._create_error_form`
-            on failure.  In both cases the widget carries the
-            :class:`FormManager` 8-attribute contract
-            (``form_fields``, ``class_uri``, ``class_metadata``,
-            ``form_style``, ``layout_style``, ``groups_created``,
-            ``widgets_created``, ``widgets_added``); ``form_style``
-            and ``layout_style`` are always ``None`` for this builder
-            because dispatch is not :class:`FormStyle`-driven.
+            on failure.  In both cases the widget carries every
+            :data:`~dynamat.gui.core.form_contract.FORM_WIDGET_CONTRACT`
+            attribute (``form_fields``, ``class_uri``,
+            ``class_metadata``, ``form_style``, ``widgets_created``,
+            ``widgets_added``, ``groups_created``, ``build_report``,
+            ``creation_timestamp``).  ``form_style`` is always
+            ``None`` for this builder because dispatch is not
+            :class:`FormStyle`-driven; the error form carries
+            ``build_report=None``.
+
+        Raises
+        ------
+        FormContractError
+            If the widget about to be returned lacks a contract
+            attribute (a programming error, e.g. a
+            :meth:`_build_grouped_form` change that stops setting a
+            layout-owned attribute).  Raised to the caller, never
+            converted to an error form.
 
         Notes
         -----
+        The group loop runs inside
+        :meth:`WidgetFactory.record_build`, so every widget a group
+        builder obtains from the shared factory (``create_widget`` /
+        ``create_widgets_for_group``) is recorded in one
+        :class:`~dynamat.gui.core.widget_ledger.WidgetBuildReport`.
+        After the loop, the report's landed check runs against the
+        finished form and one summary line is logged, the same as on
+        the :meth:`FormManager.create_form` path.  The contract is
+        then written through
+        :func:`~dynamat.gui.core.form_contract.attach_form_contract`
+        (the same writer :class:`FormManager` uses), passing through
+        the three layout-owned attributes :meth:`_build_grouped_form`
+        set.  ``widgets_created`` is the report's widget count
+        (widgets the factory produced); ``widgets_added`` is the
+        number of ``FormField`` entries the group builders returned.
+        Widgets a custom group builder constructs without the factory
+        are outside the report.
+
         Cannot delegate to ``super().build_form`` because the parent
         calls :meth:`FormManager.create_form` which consumes every
         group via the default renderer in one shot — the per-group
@@ -252,14 +288,26 @@ class CustomizableFormBuilder(OntologyFormBuilder):
                     k: v for k, v in form_groups.items() if k in include_groups
                 }
 
-            form_widget = self._build_grouped_form(
-                form_groups, parent, use_scroll_area=use_scroll_area
-            )
+            # One recorded build: every factory.create_widget call made
+            # by the group builders joins this report.
+            with self.widget_factory.record_build(class_uri) as report:
+                form_widget = self._build_grouped_form(
+                    form_groups, parent, use_scroll_area=use_scroll_area
+                )
+            report.reconcile_landed(form_widget)
+            report.log_to(logger)
 
-            form_widget.class_uri = class_uri
-            form_widget.class_metadata = metadata
-            form_widget.form_style = None
-            form_widget.layout_style = None
+            attach_form_contract(
+                form_widget,
+                class_uri=class_uri,
+                class_metadata=metadata,
+                form_style=None,
+                widgets_created=report.total_widgets,
+                form_fields=form_widget.form_fields,
+                groups_created=form_widget.groups_created,
+                widgets_added=form_widget.widgets_added,
+                build_report=report,
+            )
 
             if self.dependency_manager:
                 try:
@@ -270,13 +318,17 @@ class CustomizableFormBuilder(OntologyFormBuilder):
 
             self._forms_created_count[class_uri] += 1
             logger.info(f"Customised form built successfully for {class_uri}")
-            return form_widget
 
         except Exception as exc:
             error_msg = f"Failed to build customised form for {class_uri!r}: {exc}"
             logger.error(error_msg, exc_info=True)
             self._form_errors[class_uri] += 1
-            return self._create_error_form(error_msg, class_uri)
+            form_widget = self._create_error_form(error_msg, class_uri)
+
+        # Outside the try: a contract miss is a programming error and
+        # must reach the caller, not become an error form.
+        validate_form_contract(form_widget)
+        return form_widget
 
     def _build_grouped_form(
         self,
@@ -284,7 +336,15 @@ class CustomizableFormBuilder(OntologyFormBuilder):
         parent: QWidget | None = None,
         use_scroll_area: bool = True,
     ) -> QWidget:
-        """Compose the group widgets into a scrollable or flat form container."""
+        """
+        Compose the group widgets into a scrollable or flat form container.
+
+        Sets the three layout-owned attributes (``form_fields``,
+        ``groups_created``, ``widgets_added``) on the returned widget,
+        like the :class:`LayoutManager` entry points; :meth:`build_form`
+        passes them through
+        :func:`~dynamat.gui.core.form_contract.attach_form_contract`.
+        """
         form_widget = QWidget(parent)
         layout = QVBoxLayout(form_widget)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -321,7 +381,6 @@ class CustomizableFormBuilder(OntologyFormBuilder):
 
         form_widget.form_fields = all_form_fields
         form_widget.groups_created = groups_created
-        form_widget.widgets_created = len(all_form_fields)
         form_widget.widgets_added = len(all_form_fields)
 
         return form_widget

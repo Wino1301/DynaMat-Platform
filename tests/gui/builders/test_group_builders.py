@@ -15,6 +15,9 @@ Validates that:
 - Required fields get the ``" *"`` label suffix.
 - ``CustomizableFormBuilder`` registers / unregisters group builders by
   group-name key.
+- ``CustomizableFormBuilder.build_form`` records the whole group loop as
+  one ``WidgetBuildReport`` (attached as ``build_report``), and its
+  landed check names widgets a group builder created but never placed.
 - A custom ``GroupBuilder`` subclass can inject arbitrary widgets
   alongside the standard field set.
 - ``format_group_name`` (shared helper) handles camelCase / underscores /
@@ -243,3 +246,41 @@ class TestCustomGroupBuilder:
             "CustomGroup", sample_properties,
         )
         assert len(form_fields) == len(sample_properties)
+
+
+# ============================================================================
+# CustomizableFormBuilder — per-build report
+# ============================================================================
+
+_SPECIMEN_URI = "dyn:Specimen"
+
+
+class TestCustomizableBuildReport:
+
+    def test_build_form_attaches_reconciled_report(self, ontology_manager, qtbot):
+        builder = CustomizableFormBuilder(ontology_manager)
+        form = builder.build_form(_SPECIMEN_URI)
+        qtbot.addWidget(form)
+        report = form.build_report
+        assert report is builder.widget_factory.last_build
+        assert report.label == _SPECIMEN_URI
+        assert report.total_widgets == form.widgets_created == form.widgets_added
+        assert report.mismatches == []
+        assert report.not_landed == []
+
+    def test_unplaced_widgets_from_a_group_builder_are_reported(
+        self, ontology_manager, qtbot,
+    ):
+        """``_CustomTestGroupBuilder`` creates widgets through the factory
+        but never puts them in its container; the landed check says so."""
+        group = next(iter(
+            ontology_manager.get_class_metadata_for_form(_SPECIMEN_URI).form_groups
+        ))
+        builder = CustomizableFormBuilder(ontology_manager)
+        builder.register_group_builder(group, _CustomTestGroupBuilder(builder.widget_factory))
+        form = builder.build_form(_SPECIMEN_URI, include_groups={group})
+        qtbot.addWidget(form)
+        report = form.build_report
+        assert report.total_widgets > 0
+        assert report.total_landed == 0
+        assert len(report.not_landed) == report.total_widgets

@@ -41,24 +41,24 @@ Related Modules
   module-level formatter helpers to match this module's output.
 - :mod:`dynamat.gui.builders.customizable_form_builder` — reuses
   :func:`get_group_display_order` and :func:`format_group_name`.
+- :mod:`dynamat.ontology.schema.metadata` — owns the group-ordering
+  rule; :func:`get_group_display_order` delegates to its
+  :func:`~dynamat.ontology.schema.metadata.order_form_groups`.
 
 Notes
 -----
-- :class:`LayoutStyle` is kept for backward compatibility but is not
-  the enum :class:`FormManager` dispatches against — that is
-  :class:`~dynamat.gui.core.form_manager.FormStyle`.  Dual-enum
-  consolidation is tracked separately; consumers today treat
-  :class:`LayoutStyle` as a tracking tag.
 - Every entry point — including :func:`make_error_label` — attaches
-  the same three attributes to its returned widget:
+  the same three layout-owned attributes to its returned widget:
   ``form_fields`` (``dict[str, FormField]``), ``groups_created``
-  (``int``), and ``widgets_added`` (``int``).  Callers never need
-  to guard with ``hasattr``.
+  (``int``), and ``widgets_added`` (``int``).  They are inputs to
+  :func:`~dynamat.gui.core.form_contract.attach_form_contract`,
+  which :class:`~dynamat.gui.core.form_manager.FormManager` calls on
+  the returned widget to complete the nine-attribute form-widget
+  contract.
 - ``groups_created`` reflects the count of *non-empty* groups
   actually rendered, not the raw count declared in
   :class:`ClassMetadata`.  :class:`~dynamat.gui.core.form_manager.FormManager`
-  flows this value through unchanged (resolved 2026-04-23 in
-  commit ``4a6da26``).
+  passes this value through unchanged.
 - Error handling is centralised at the outermost
   :meth:`LayoutManager.create_grouped_form` catch and at the
   per-group inner try inside the same method; inner helpers
@@ -68,7 +68,6 @@ from __future__ import annotations
 
 import logging
 import re
-from enum import Enum
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
@@ -83,6 +82,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ...ontology import PropertyMetadata
+from ...ontology.schema.metadata import order_form_groups
 from ..core import FormField
 
 logger = logging.getLogger(__name__)
@@ -109,10 +109,9 @@ _REQUIRED_FIELD_STYLESHEET = "border-left: 3px solid orange;"
 
 _ERROR_LABEL_STYLESHEET = "color: red; padding: 20px;"
 
-# Properties / groups without an ontology-declared order sort to the
+# Properties without an ontology-declared display order sort to the
 # end.  Kept high enough that numeric orders never collide.
 _DEFAULT_DISPLAY_ORDER = 999
-_DEFAULT_GROUP_ORDER = 999
 
 # Precompiled camelCase splitter: inserts a space between a lowercase
 # → uppercase transition so "hasOriginalLength" → "has Original Length".
@@ -204,11 +203,14 @@ def get_group_display_order(
     """
     Return group names ordered for display.
 
-    A group's position is driven by the minimum ``group_order``
-    across its properties — so moving a single high-priority property
-    into a group pulls the whole group forward.  Empty groups sort
-    to the end (:data:`_DEFAULT_GROUP_ORDER`); ties break
-    alphabetically.
+    Thin delegate to
+    :func:`~dynamat.ontology.schema.metadata.order_form_groups`, which
+    owns the rule (minimum ``gui:hasGroupOrder`` per group, empty
+    groups last, alphabetical tie-break) and its ``TypeError`` for a
+    property with ``group_order=None``.  Kept because the layout layer
+    holds only a ``form_groups`` mapping — often a subset of a class's
+    groups (tabbed and two-column forms recurse on sub-mappings) — not
+    the :class:`~dynamat.ontology.schema.ClassMetadata`.
 
     Parameters
     ----------
@@ -219,14 +221,13 @@ def get_group_display_order(
     -------
     list of str
         Group names in display order.
-    """
-    def order(group_name: str) -> int:
-        props = form_groups.get(group_name, [])
-        if not props:
-            return _DEFAULT_GROUP_ORDER
-        return min(p.group_order for p in props)
 
-    return sorted(form_groups.keys(), key=lambda g: (order(g), g.lower()))
+    Raises
+    ------
+    TypeError
+        See :func:`~dynamat.ontology.schema.metadata.order_form_groups`.
+    """
+    return order_form_groups(form_groups)
 
 
 def build_field_label_text(prop: PropertyMetadata) -> str:
@@ -292,42 +293,6 @@ def make_error_label(message: str) -> QLabel:
     label.groups_created = 0
     label.widgets_added = 0
     return label
-
-
-# ───────────────── LayoutStyle enum ─────────────────
-
-class LayoutStyle(Enum):
-    """
-    Legacy layout-style enum kept for backward compatibility.
-
-    Attributes
-    ----------
-    GROUPED_FORM : str
-        Groups rendered inside ``QGroupBox`` — the default.
-    TABBED_FORM : str
-        Each group becomes a tab in a ``QTabWidget``.
-    SINGLE_COLUMN : str
-        Single-column layout without grouping.
-    TWO_COLUMN : str
-        Two columns with groups split between them.
-    GRID_LAYOUT : str
-        Grid-based layout for compact display (reserved; not implemented).
-
-    Notes
-    -----
-    Run-time dispatch inside :class:`~dynamat.gui.core.form_manager.FormManager`
-    keys against :class:`~dynamat.gui.core.form_manager.FormStyle`, not
-    this enum.  Any ``LayoutStyle`` value a caller passes to
-    :class:`~dynamat.gui.builders.ontology_form_builder.OntologyFormBuilder`
-    is treated as a tracking tag only; a consolidation pass on the
-    dual-enum is tracked separately.
-    """
-
-    GROUPED_FORM = "grouped_form"
-    TABBED_FORM = "tabbed_form"
-    SINGLE_COLUMN = "single_column"
-    TWO_COLUMN = "two_column"
-    GRID_LAYOUT = "grid_layout"
 
 
 # ───────────────── LayoutManager class ─────────────────
@@ -645,4 +610,4 @@ class LayoutManager:
         return group_box, form_fields
 
 
-__all__ = ["LayoutManager", "LayoutStyle"]
+__all__ = ["LayoutManager"]
