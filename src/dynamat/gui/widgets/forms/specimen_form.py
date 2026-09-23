@@ -377,26 +377,16 @@ class SpecimenFormWidget(QWidget):
             self._clear_content_layout()
             self.content_layout.addWidget(self.form_widget)
             
-            # Enhanced debugging: Check form widget attributes
-            expected_attrs = ['form_fields', 'class_uri', 'form_style', 'widgets_created']
-            missing_attrs = [attr for attr in expected_attrs if not hasattr(self.form_widget, attr)]
-            
-            if missing_attrs:
-                self.logger.warning(f"Form widget missing attributes: {missing_attrs}")
-            
-            # Check if form has fields
-            if hasattr(self.form_widget, 'form_fields'):
-                field_count = len(self.form_widget.form_fields)
-                self.logger.info(f"Form created successfully with {field_count} fields")
-                
-                # Log field details for debugging
-                for field_uri, field in self.form_widget.form_fields.items():
-                    self.logger.debug(f"  Field: {field.property_metadata.display_name} (Group: {field.group_name})")
-                
-                self.status_label.setText(f"Specimen form loaded with {field_count} fields")
-            else:
-                self.logger.warning("Form widget has no form_fields attribute")
-                self.status_label.setText("Specimen form loaded (no fields detected)")
+            # build_form validated the form-widget contract
+            # (FORM_WIDGET_CONTRACT), so form_fields is always present.
+            field_count = len(self.form_widget.form_fields)
+            self.logger.info(f"Form created successfully with {field_count} fields")
+
+            # Log field details for debugging
+            for field_uri, field in self.form_widget.form_fields.items():
+                self.logger.debug(f"  Field: {field.property_metadata.display_name} (Group: {field.group_name})")
+
+            self.status_label.setText(f"Specimen form loaded with {field_count} fields")
             
             # Store original empty data
             try:
@@ -1028,7 +1018,7 @@ class SpecimenFormWidget(QWidget):
         Permanent ontology-driven read-only fields (``gui:isReadOnly
         true``) keep their lock regardless of the *read_only* flag.
         """
-        if not self.form_widget or not hasattr(self.form_widget, "form_fields"):
+        if not self.form_widget:
             return
 
         wanted = set(group_names)
@@ -1065,7 +1055,7 @@ class SpecimenFormWidget(QWidget):
         Field-scoped rather than group-scoped: the ``Identification`` group
         holds other fields that stay editable on load.
         """
-        if not self.form_widget or not hasattr(self.form_widget, "form_fields"):
+        if not self.form_widget:
             return
         for field in self.form_widget.form_fields.values():
             uri = getattr(field.property_metadata, "uri", "") or ""
@@ -1075,7 +1065,7 @@ class SpecimenFormWidget(QWidget):
 
     def _set_id_confirmation(self, state: str) -> None:
         """Set the hub-claim badge on the specimen-ID widget (no-op if absent)."""
-        if not self.form_widget or not hasattr(self.form_widget, "form_fields"):
+        if not self.form_widget:
             return
         for field in self.form_widget.form_fields.values():
             uri = getattr(field.property_metadata, "uri", "") or ""
@@ -1211,7 +1201,7 @@ class SpecimenFormWidget(QWidget):
 
     def _set_specimen_id_value(self, full_id: str) -> None:
         """Push a new composed ID into the specimen-ID widget (no-op if absent)."""
-        if not self.form_widget or not hasattr(self.form_widget, "form_fields"):
+        if not self.form_widget:
             return
         for field in self.form_widget.form_fields.values():
             uri = getattr(field.property_metadata, "uri", "") or ""

@@ -13,8 +13,9 @@ Validates that:
 - Module constant ``SHPB_COMPRESSION_URI`` resolves to
   ``dyn:SHPBCompression`` full URI.
 - Class contracts: REQUIRES is the 10-URI documented input
-  contract; PROVIDES is the documented (``isAssessmentOverridden``
-  + ``hasCalibrationCertificate``) pair.
+  contract; PROVIDES is the documented ``isAssessmentOverridden``
+  + ``hasCalibrationCertificate`` + the two export-time recomputes
+  (``hasMeasuredWaveSpeed``, ``hasPulseRiseTime``).
 - Construction: title 'Export Test', subtitle non-empty;
   ``id_form_widget`` and ``_form_builder`` start ``None``.
 - ``_rename_instance_ids``:
@@ -167,6 +168,8 @@ class TestClassContracts:
         assert set(ExportPage.PROVIDES) == {
             "dyn:isAssessmentOverridden",
             "dyn:hasCalibrationCertificate",
+            "dyn:hasMeasuredWaveSpeed",
+            "dyn:hasPulseRiseTime",
         }
 
 

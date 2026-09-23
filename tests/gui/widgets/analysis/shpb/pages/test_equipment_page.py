@@ -12,16 +12,24 @@ built the form.
 
 Validates that:
 - Class contracts: REQUIRES is (``dyn:performedOn`` +
-  ``dyn:hasDataSeries``); PROVIDES is the 13 documented URIs
-  (3 bars + 2 gauges + momentum trap + pulse shaper + striker
-  velocity / launch pressure + 4 pulse characteristics).
+  ``dyn:hasDataSeries``); PROVIDES is the 22 documented URIs, one
+  per field the built form renders (3 identification + 3 bars + 7
+  test conditions + 6 pulse characteristics + 3 high-temperature
+  conditions).  The strain gauges are not among them: the form
+  excludes their group and ``RawDataPage`` provides them.
+- Built-form agreement, read from the real form rather than a
+  hand-kept list: every field in every rendered group is in PROVIDES
+  except ``dyn:performedOn``, the one documented exception (an input
+  shown read-only, so it is in REQUIRES); every PROVIDES entry is a
+  rendered field; the rendered groups are exactly the
+  ``dyn:SHPBCompression`` groups minus ``exclude_groups``.
 - Construction: title 'Configure Equipment', subtitle non-empty;
   ``specimen_loader`` / ``form_widget`` / ``form_builder`` /
   ``dependency_manager`` all start as ``None``.
 - ``_get_form_test_date``:
   - Returns today's date when ``form_widget`` is None (defensive
     default).
-  - Returns today's date when ``form_widget`` lacks ``form_fields``.
+  - Returns today's date when ``build_form`` raised during setup.
   - Returns today's date when ``hasTestDate`` is absent from
     ``form_fields``.
   - Returns the YYYYMMDD-formatted date from a stub QDateEdit
@@ -93,8 +101,16 @@ class TestClassContracts:
         }
 
     def test_provides_count(self):
-        # Documented: 13 outputs.
-        assert len(EquipmentPage.PROVIDES) == 13
+        # Documented: 22 outputs, one per rendered field except
+        # dyn:performedOn (see TestBuiltFormAgreement).
+        assert len(EquipmentPage.PROVIDES) == 22
+
+    def test_provides_has_no_duplicates(self):
+        assert len(set(EquipmentPage.PROVIDES)) == len(EquipmentPage.PROVIDES)
+
+    def test_provides_identification(self):
+        for uri in ("dyn:hasTestID", "dyn:hasTestDate", "dyn:hasTestType"):
+            assert uri in EquipmentPage.PROVIDES
 
     def test_provides_bars(self):
         for uri in (
@@ -104,33 +120,144 @@ class TestClassContracts:
         ):
             assert uri in EquipmentPage.PROVIDES
 
-    def test_provides_gauges(self):
+    def test_gauges_are_provided_by_raw_data_page_not_here(self):
+        """The form excludes StrainGaugeConfiguration; the raw data page
+        sets both gauges from the gauge mapping and declares them."""
+        from dynamat.gui.widgets.analysis.shpb.pages.raw_data_page import (
+            RawDataPage,
+        )
         for uri in (
             "dyn:hasIncidentStrainGauge",
             "dyn:hasTransmissionStrainGauge",
         ):
-            assert uri in EquipmentPage.PROVIDES
+            assert uri not in EquipmentPage.PROVIDES
+            assert uri in RawDataPage.PROVIDES
 
     def test_provides_optional_equipment(self):
-        for uri in ("dyn:hasMomentumTrap", "dyn:hasPulseShaper"):
+        for uri in (
+            "dyn:hasMomentumTrap",
+            "dyn:hasMomentumTrapTailoredDistance",
+            "dyn:hasPulseShaper",
+        ):
             assert uri in EquipmentPage.PROVIDES
 
     def test_provides_test_conditions(self):
         for uri in (
             "dyn:hasStrikerVelocity",
             "dyn:hasStrikerLaunchPressure",
+            "dyn:hasBarrelOffset",
+            "dyn:hasLubrication",
         ):
             assert uri in EquipmentPage.PROVIDES
 
     def test_provides_pulse_characteristics(self):
-        # 4 documented pulse-characteristic outputs.
+        # 6 rendered pulse-characteristic outputs.
         for uri in (
             "dyn:hasPulseDuration",
             "dyn:hasPulseLength",
             "dyn:hasPulseStrainAmplitude",
             "dyn:hasPulseStressAmplitude",
+            "dyn:hasPulseSpeed",
+            "dyn:hasMeasuredWaveSpeed",
         ):
             assert uri in EquipmentPage.PROVIDES
+
+    def test_provides_high_temperature_conditions(self):
+        for uri in (
+            "dyn:hasTestTemperature",
+            "dyn:hasHeatingRate",
+            "dyn:hasTemperatureStabilizationTime",
+        ):
+            assert uri in EquipmentPage.PROVIDES
+
+
+# ============================================================================
+# Built form agrees with the declared contract
+# ============================================================================
+
+# Rendered fields that are deliberately NOT in PROVIDES, with the reason.
+# Anything else rendered but undeclared is a page output the KG bridge
+# cannot see, and fails TestBuiltFormAgreement.
+_RENDERED_NOT_PROVIDED = {
+    # Filled read-only from the specimen page's selection: an input the
+    # page echoes into its form, declared in REQUIRES (and a page may
+    # not both require and provide a slot; see test_pages_contract).
+    "dyn:performedOn",
+}
+
+
+@pytest.fixture
+def built_form(page, monkeypatch):
+    """The page's real ontology form, plus the ``exclude_groups`` it passed.
+
+    Wraps ``CustomizableFormBuilder.build_form`` only to record the
+    keyword the page hands it, so the group test reads the page's own
+    exclusion set instead of restating it.
+    """
+    from dynamat.gui.builders import CustomizableFormBuilder
+
+    calls: list[dict] = []
+    original = CustomizableFormBuilder.build_form
+
+    def _recording(self, *args, **kwargs):
+        calls.append(kwargs)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(CustomizableFormBuilder, "build_form", _recording)
+    page._setup_ui()
+    assert page.form_widget is not None
+    assert len(calls) == 1
+    return SimpleNamespace(
+        form=page.form_widget,
+        exclude_groups=set(calls[0].get("exclude_groups") or ()),
+    )
+
+
+def _rendered(form_widget) -> dict[str, set[str]]:
+    """Map each rendered group to its fields as prefixed ``dyn:`` URIs."""
+    groups: dict[str, set[str]] = {}
+    for uri, field in form_widget.form_fields.items():
+        groups.setdefault(field.group_name, set()).add(
+            "dyn:" + uri.removeprefix(DYN_NS)
+        )
+    return groups
+
+
+class TestBuiltFormAgreement:
+    """PROVIDES matches the fields the built form renders, both ways.
+
+    The page saves the whole form into ``state.equipment_form_data``, so
+    every rendered field is a page output.  Read from the built form, not
+    a hand-kept list: a property added to a rendered group in the
+    ontology fails here until the page declares it, and a declared
+    property that leaves the form fails the converse.
+    """
+
+    def test_every_rendered_field_is_declared(self, built_form):
+        rendered = set().union(*_rendered(built_form.form).values())
+        undeclared = rendered - set(EquipmentPage.PROVIDES)
+        assert undeclared == _RENDERED_NOT_PROVIDED, sorted(undeclared)
+
+    def test_documented_exceptions_are_requires(self):
+        assert _RENDERED_NOT_PROVIDED <= set(EquipmentPage.REQUIRES)
+
+    def test_every_declared_output_is_rendered(self, built_form):
+        rendered = set().union(*_rendered(built_form.form).values())
+        assert set(EquipmentPage.PROVIDES) - rendered == set()
+
+    def test_rendered_groups_are_class_groups_minus_excluded(
+        self, built_form, ontology_manager,
+    ):
+        """Every excluded group exists on the class (no stale names), and
+        the form renders every other group."""
+        metadata = ontology_manager.get_class_metadata_for_form(
+            f"{DYN_NS}SHPBCompression"
+        )
+        class_groups = set(metadata.form_groups)
+        excluded = built_form.exclude_groups
+        assert excluded == {"StrainGaugeConfiguration", "UserSelection"}
+        assert excluded <= class_groups, excluded - class_groups
+        assert set(_rendered(built_form.form)) == class_groups - excluded
 
 
 # ============================================================================
@@ -168,15 +295,32 @@ class TestGetFormTestDate:
     """Defensive default contract: returns today's date when form not built."""
 
     def test_returns_today_when_form_widget_none(self, page):
+        """The fixture page starts unbuilt (``form_widget is None``)."""
         assert page.form_widget is None
         result = page._get_form_test_date()
         # Today in YYYYMMDD.
         assert result == date_cls.today().strftime("%Y%m%d")
 
-    def test_returns_today_when_form_fields_missing(self, page):
-        page.form_widget = SimpleNamespace()  # no form_fields attribute
-        result = page._get_form_test_date()
-        assert result == date_cls.today().strftime("%Y%m%d")
+    def test_returns_today_when_form_build_failed(self, page, monkeypatch):
+        """The one case the guard still covers once a page has set up:
+        ``build_form`` raised, so ``_setup_ui`` left ``form_widget`` at
+        ``None``.
+
+        A built form always carries ``form_fields`` (both builders
+        validate the form-widget contract), so the old "form without
+        ``form_fields``" stub is no longer a reachable state.
+        """
+        from dynamat.gui.builders import CustomizableFormBuilder
+
+        def _raise(*args, **kwargs):
+            raise RuntimeError("synthetic build failure")
+
+        monkeypatch.setattr(CustomizableFormBuilder, "build_form", _raise)
+        page._setup_ui()
+
+        assert page.form_builder is not None  # setup ran past the builder
+        assert page.form_widget is None
+        assert page._get_form_test_date() == date_cls.today().strftime("%Y%m%d")
 
     def test_returns_today_when_date_field_missing(self, page):
         page.form_widget = SimpleNamespace(form_fields={})

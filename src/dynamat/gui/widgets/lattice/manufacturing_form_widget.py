@@ -905,7 +905,7 @@ class _ManufacturingSubForm(QWidget):
         """
         if self.form_widget is None:
             return
-        form_fields = getattr(self.form_widget, "form_fields", None) or {}
+        form_fields = self.form_widget.form_fields
         shape_uri = f"{_DYN_NS}hasModelShape"
         field = form_fields.get(shape_uri)
         if field is None:

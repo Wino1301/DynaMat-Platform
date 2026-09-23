@@ -835,7 +835,10 @@ class DQVSetupPage(BaseWizardPage):
         field the user *cleared* would keep its old value. The split is
         by ownership instead — every property this form renders is
         taken from the form (present or cleared), and only keys it does
-        not render survive from the previous payload.
+        not render survive from the previous payload.  Ownership is the
+        form's ``form_fields``, which every ``build_form`` result
+        carries (the form-widget contract); :meth:`_save_state` calls
+        this only once the form has been built.
 
         Returns
         -------
@@ -846,7 +849,7 @@ class DQVSetupPage(BaseWizardPage):
         form_data = self._calib_config_builder.get_form_data(
             self._calib_config_form,
         )
-        owned = set(getattr(self._calib_config_form, "form_fields", None) or {})
+        owned = set(self._calib_config_form.form_fields)
         preserved = {
             uri: value
             for uri, value in (self.state.calibration_config_form_data or {}).items()

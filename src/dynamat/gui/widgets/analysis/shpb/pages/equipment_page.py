@@ -1,13 +1,18 @@
 """
-Wizard page 3 — configure bars, gauges, DAQ, and pulse shaper.
+Wizard page 3 — configure test identity, bars, and test conditions.
 
 Role
 ----
 Generates a :class:`dyn:SHPBCompression`-targeted form via the
 ontology form builder (:class:`CustomizableFormBuilder`) covering
-every equipment property the analysis pipeline needs: incident /
-transmitted / striker bars, strain gauges, momentum trap, pulse
-shaper, striker velocity / launch pressure. Populates downstream
+the test identification (ID, date, type, specimen) and every
+equipment property the analysis pipeline needs: incident /
+transmitted / striker bars, momentum trap, pulse shaper, striker
+velocity / launch pressure, barrel offset, lubrication, the pulse
+characteristics, and the optional high-temperature test conditions
+(test temperature, heating rate, stabilization time). Strain gauges
+and DAQ configurations are not on this form; the raw data page sets
+them from the gauge mapping. Populates downstream
 fields automatically — bar selections trigger material-property
 follow-links (wave speed, elastic modulus, density), and the
 ``PulseCharacteristics`` calculator predicts pulse duration / length
@@ -22,20 +27,38 @@ widget types from each property's ``rdfs:range``.
 Ontology Terms
 --------------
 - ``dyn:SHPBCompression`` — target class for the form
+- ``dyn:hasTestID`` / ``dyn:hasTestDate`` / ``dyn:hasTestType`` —
+  test identification; the ID is generated here from the specimen
+  (or the next elastic-test sequence) and shown read-only
+- ``dyn:performedOn`` — specimen ref, rendered read-only from the
+  specimen page's selection; an input (``REQUIRES``), not an output
 - ``dyn:hasIncidentBar`` / ``dyn:hasTransmissionBar`` /
   ``dyn:hasStrikerBar`` — primary equipment refs
-- ``dyn:hasIncidentStrainGauge`` / ``dyn:hasTransmissionStrainGauge``
-  — gauge refs
-- ``dyn:hasMomentumTrap`` / ``dyn:hasPulseShaper`` —
-  optional sub-equipment
-- ``dyn:hasStrikerVelocity`` / ``dyn:hasStrikerLaunchPressure`` —
-  measurement properties
+- ``dyn:hasMomentumTrap`` / ``dyn:hasMomentumTrapTailoredDistance`` /
+  ``dyn:hasPulseShaper`` — optional sub-equipment
+- ``dyn:hasStrikerVelocity`` / ``dyn:hasStrikerLaunchPressure`` /
+  ``dyn:hasBarrelOffset`` / ``dyn:hasLubrication`` — test conditions
 - ``dyn:hasPulseDuration`` / ``dyn:hasPulseLength`` /
-  ``dyn:hasPulseStrainAmplitude`` / ``dyn:hasPulseStressAmplitude``
-  — computed by :class:`PulseCharacteristics` from equipment
-- ``gui:hasFormGroup`` — drives form section grouping
-  (Identification / BarConfiguration / StrainGaugeConfiguration /
-  TestConditions)
+  ``dyn:hasPulseStrainAmplitude`` / ``dyn:hasPulseStressAmplitude`` /
+  ``dyn:hasPulseSpeed`` — computed by :class:`PulseCharacteristics`
+  from equipment
+- ``dyn:hasMeasuredWaveSpeed`` — rendered in the PulseCharacteristics
+  group; on an elastic test the export page recomputes it from the
+  raw signals and replaces the form value
+- ``dyn:hasTestTemperature`` / ``dyn:hasHeatingRate`` /
+  ``dyn:hasTemperatureStabilizationTime`` — optional
+  high-temperature test conditions, inherited from
+  ``dyn:MechanicalTest``
+- ``gui:hasFormGroup`` — drives form section grouping. Rendered, in
+  ``gui:hasGroupOrder`` order: Identification / BarConfiguration /
+  TestConditions / PulseCharacteristics / HighTemperatureTesting.
+  Excluded: StrainGaugeConfiguration (``dyn:hasIncidentStrainGauge``
+  / ``dyn:hasTransmissionStrainGauge``, set on the raw data page) and
+  UserSelection (``dyn:hasUser``, injected from the main-window user).
+  The ValidityAssessment group this page used to exclude no longer
+  exists: it was deleted with the binary validity fields on
+  2026-03-03 (``a68c0a6a``), replaced by the DQV Science Trust Card
+  (``dyn:hasScienceTrustCard``) that the results page computes.
 
 Related Modules
 ---------------
@@ -84,25 +107,43 @@ logger = logging.getLogger(__name__)
 
 class EquipmentPage(BaseSHPBPage):
     # KG-bridge slot declarations. Reads the specimen + raw data; writes
-    # every equipment ref plus the auto-computed pulse characteristics.
+    # every field the form renders (saved together into
+    # ``state.equipment_form_data``), grouped below as the form groups
+    # them.  One rendered field is not here: ``dyn:performedOn`` is an
+    # input shown read-only, so it sits in REQUIRES.  The strain gauges
+    # belong to the raw data page, whose group this form excludes.
     REQUIRES: tuple[str, ...] = (
         "dyn:performedOn",
         "dyn:hasDataSeries",
     )
     PROVIDES: tuple[str, ...] = (
+        # Identification
+        "dyn:hasTestID",
+        "dyn:hasTestDate",
+        "dyn:hasTestType",
+        # BarConfiguration
         "dyn:hasIncidentBar",
         "dyn:hasTransmissionBar",
         "dyn:hasStrikerBar",
-        "dyn:hasIncidentStrainGauge",
-        "dyn:hasTransmissionStrainGauge",
+        # TestConditions
         "dyn:hasMomentumTrap",
+        "dyn:hasMomentumTrapTailoredDistance",
         "dyn:hasPulseShaper",
         "dyn:hasStrikerVelocity",
         "dyn:hasStrikerLaunchPressure",
+        "dyn:hasBarrelOffset",
+        "dyn:hasLubrication",
+        # PulseCharacteristics
         "dyn:hasPulseDuration",
         "dyn:hasPulseLength",
         "dyn:hasPulseStrainAmplitude",
         "dyn:hasPulseStressAmplitude",
+        "dyn:hasPulseSpeed",
+        "dyn:hasMeasuredWaveSpeed",
+        # HighTemperatureTesting
+        "dyn:hasTestTemperature",
+        "dyn:hasHeatingRate",
+        "dyn:hasTemperatureStabilizationTime",
     )
 
     """Equipment configuration page for SHPB analysis (ontology-driven).
@@ -141,7 +182,7 @@ class EquipmentPage(BaseSHPBPage):
             self.form_widget = self.form_builder.build_form(
                 "https://dynamat.utep.edu/ontology#SHPBCompression",
                 parent=self,
-                exclude_groups={"StrainGaugeConfiguration", "UserSelection", "ValidityAssessment"},
+                exclude_groups={"StrainGaugeConfiguration", "UserSelection"},
             )
 
             if self.form_widget:
@@ -236,10 +277,12 @@ class EquipmentPage(BaseSHPBPage):
         """Build partial RDF graph scoped to equipment-page fields only.
 
         Only includes properties from the equipment page form groups:
-        Identification, BarConfiguration, and TestConditions.
-        Downstream properties (alignment, equilibrium, detection params,
-        segmentation, data series, strain gauges, pulse characteristics)
-        are excluded so their shapes don't fire here.
+        Identification, BarConfiguration, TestConditions,
+        PulseCharacteristics, and HighTemperatureTesting.
+        Properties set on other pages (alignment, science trust card,
+        detection params, segmentation, data series / analysis files,
+        strain gauges) are excluded so their shapes don't fire here;
+        ``dyn:hasUser`` is injected from the main-window user instead.
 
         Returns:
             RDF graph with SHPBCompression instance, or None on error.
@@ -308,7 +351,7 @@ class EquipmentPage(BaseSHPBPage):
 
     def _populate_from_specimen_selection(self) -> None:
         """Populate identification fields from specimen selection (cross-page data)."""
-        if not self.form_widget or not hasattr(self.form_widget, 'form_fields'):
+        if not self.form_widget:
             return
 
         form_fields = self.form_widget.form_fields
@@ -402,7 +445,7 @@ class EquipmentPage(BaseSHPBPage):
         """
         from datetime import date as date_cls
 
-        if not self.form_widget or not hasattr(self.form_widget, 'form_fields'):
+        if not self.form_widget:
             return date_cls.today().strftime('%Y%m%d')
 
         date_uri = f"{DYN_NS}hasTestDate"
@@ -418,7 +461,7 @@ class EquipmentPage(BaseSHPBPage):
 
     def _connect_date_change_signal(self) -> None:
         """Connect the test date widget's change signal to recompute elastic test ID."""
-        if not self.form_widget or not hasattr(self.form_widget, 'form_fields'):
+        if not self.form_widget:
             return
 
         date_uri = f"{DYN_NS}hasTestDate"
@@ -655,7 +698,7 @@ class EquipmentPage(BaseSHPBPage):
                 f"{DYN_NS}hasPulseStrainAmplitude": chars.get('pulse_strain_amplitude_unc'),
                 f"{DYN_NS}hasPulseStressAmplitude": chars.get('pulse_stress_amplitude_unc'),
             }
-            form_fields = getattr(self.form_widget, 'form_fields', {})
+            form_fields = self.form_widget.form_fields if self.form_widget else {}
             for uri, unc in unc_map.items():
                 qv = form_data.get(uri)
                 if isinstance(qv, dict) and unc is not None and unc > 0:

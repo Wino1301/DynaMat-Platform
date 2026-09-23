@@ -1128,7 +1128,7 @@ class _FEASubForm(QWidget):
         # not the user.  Iterate the same URIs we just wrote; if the
         # form-builder didn't render one (e.g. CylinderRadius on a
         # cubic specimen), the lookup returns None and we skip.
-        form_fields = getattr(self.form_widget, "form_fields", None) or {}
+        form_fields = self.form_widget.form_fields
         for uri in (
             f"{_DYN_NS}hasModelSizeX",
             f"{_DYN_NS}hasModelSizeY",

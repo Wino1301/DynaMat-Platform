@@ -41,6 +41,10 @@ Ontology Terms
   and linked via ``dyn:hasCalibrationCertificate``
 - ``dyn:isAssessmentOverridden`` — flag set when the user forces a
   save through a failing trust card
+- ``dyn:hasMeasuredWaveSpeed`` — recomputed from the raw signals for
+  elastic tests at export time, replacing the equipment-page value
+- ``dyn:hasPulseRiseTime`` — same recompute pattern, from the incident
+  pulse; any prior value is replaced at export time
 
 Related Modules
 ---------------
@@ -130,6 +134,8 @@ class ExportPage(BaseSHPBPage):
     PROVIDES: tuple[str, ...] = (
         "dyn:isAssessmentOverridden",
         "dyn:hasCalibrationCertificate",
+        "dyn:hasMeasuredWaveSpeed",
+        "dyn:hasPulseRiseTime",
     )
 
     """Export page for SHPB analysis.
@@ -315,9 +321,9 @@ class ExportPage(BaseSHPBPage):
         which is dropped whole; the field is also removed from
         ``form_fields`` so ``set_form_data`` never targets it.
         """
-        fields = getattr(self.id_form_widget, "form_fields", None)
-        if not fields:
+        if not self.id_form_widget:
             return
+        fields = self.id_form_widget.form_fields
         for uri in _SUPPRESSED_ID_PROPERTIES:
             field_info = fields.pop(uri, None)
             if field_info is None:
@@ -1357,7 +1363,7 @@ class ExportPage(BaseSHPBPage):
 
     def _make_id_form_readonly(self) -> None:
         """Set all identification form widgets to read-only."""
-        if not self.id_form_widget or not hasattr(self.id_form_widget, 'form_fields'):
+        if not self.id_form_widget:
             return
         for field_info in self.id_form_widget.form_fields.values():
             w = field_info.widget

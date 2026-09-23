@@ -30,6 +30,7 @@ Tests use:
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict
 from unittest.mock import MagicMock
 
@@ -239,7 +240,9 @@ class TestNewSpecimen:
 
     def test_no_modified_calls_form_builder_clear(self, widget, monkeypatch):
         widget.is_modified = False
-        widget.form_widget = object()  # placeholder; not None
+        # A built form with no fields: every build_form result carries
+        # form_fields (the form-widget contract), which the lock helpers read.
+        widget.form_widget = SimpleNamespace(form_fields={})
         widget.form_builder = MagicMock()
         widget.form_builder.get_form_data.return_value = {}
         widget.new_specimen()
@@ -247,7 +250,7 @@ class TestNewSpecimen:
 
     def test_modified_with_yes_proceeds(self, widget, monkeypatch):
         widget.is_modified = True
-        widget.form_widget = object()
+        widget.form_widget = SimpleNamespace(form_fields={})
         widget.form_builder = MagicMock()
         widget.form_builder.get_form_data.return_value = {}
         monkeypatch.setattr(
@@ -259,7 +262,7 @@ class TestNewSpecimen:
 
     def test_modified_with_no_aborts(self, widget, monkeypatch):
         widget.is_modified = True
-        widget.form_widget = object()
+        widget.form_widget = SimpleNamespace(form_fields={})
         widget.form_builder = MagicMock()
         monkeypatch.setattr(
             QMessageBox, "question",
@@ -271,7 +274,7 @@ class TestNewSpecimen:
     def test_resets_state_after_success(self, widget):
         widget.is_modified = True
         widget.current_specimen_uri = _DYN + "OldSpec"
-        widget.form_widget = object()
+        widget.form_widget = SimpleNamespace(form_fields={})
         widget.form_builder = MagicMock()
         widget.form_builder.get_form_data.return_value = {"key": "value"}
         widget.new_specimen()
@@ -440,7 +443,6 @@ class TestReadOnlyLockOnLoad:
 
         ``group_widgets`` is ``{group_name: [(uri, widget, is_read_only), ...]}``.
         """
-        from types import SimpleNamespace
         fields: dict[str, SimpleNamespace] = {}
         for grp, entries in group_widgets.items():
             for uri, w, ro in entries:

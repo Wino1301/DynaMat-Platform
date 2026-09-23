@@ -250,7 +250,7 @@ class IndividualWriter:
             :meth:`rdflib.Literal.toPython`; URI references are returned
             as strings.  ``qudt:QuantityValue`` BNodes are unpacked
             into the ``QuantityValueDict`` shape consumed by
-            :class:`UnitValueWidget` — keys ``value``, ``unit``,
+            :class:`QuantityValueWidget` — keys ``value``, ``unit``,
             ``quantity_kind``, optional ``uncertainty``, ``source``,
             ``activity``, tagged ``'pattern': 'quantity_value'``.
             ``rdf:type`` triples are omitted (the form doesn't edit

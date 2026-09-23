@@ -598,25 +598,27 @@ class TestSaveStatePreservesNonFormPins:
 
         assert fresh_state.calibration_config_form_data == {self.WINDOW: 0.3}
 
-    def test_survives_a_form_without_form_fields(
+    def test_pins_survive_when_the_form_was_never_built(
         self, saving_page, fresh_state,
     ):
-        """A stubbed / half-built form must not break the save.
+        """``build_form`` raised, so ``_calib_config_form`` stayed ``None``.
 
-        With no ownership information the page cannot tell which keys
-        are its own, so the form's extraction simply lands on top —
-        the pre-fix behaviour, and never worse than it.
+        The page cannot read a form it does not have, so the shared
+        payload must come through untouched rather than be replaced.
+        (A built form always carries ``form_fields`` — both builders
+        validate the form-widget contract — so "form without
+        ``form_fields``" is not a reachable case any more.)
         """
-        del saving_page._calib_config_form.form_fields
-        fresh_state.calibration_config_form_data = {self.TSTAR: 0.042}
-        saving_page._calib_config_builder.get_form_data.return_value = {
-            self.WINDOW: 0.1,
+        saving_page._calib_config_form = None
+        fresh_state.calibration_config_form_data = {
+            self.WINDOW: 0.1, self.TSTAR: 0.042,
         }
 
         saving_page._save_state()
 
+        saving_page._calib_config_builder.get_form_data.assert_not_called()
         assert fresh_state.calibration_config_form_data == {
-            self.TSTAR: 0.042, self.WINDOW: 0.1,
+            self.WINDOW: 0.1, self.TSTAR: 0.042,
         }
 
     def test_round_trip_through_the_page_is_idempotent(

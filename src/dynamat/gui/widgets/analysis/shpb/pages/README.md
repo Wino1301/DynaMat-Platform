@@ -31,7 +31,7 @@ Common terms across pages:
 - `BaseSHPBPage` — `BaseWizardPage` extension with `_voltage_ylabel` + `_create_pulse_labels`
 - `SpecimenSelectionPage` — pathway pivot; subclasses `SpecimenSelectionPageBase` from `analysis/shared/pages/` and adds elastic-test injection, "Start Elastic Calibration Test" button, and previous-test loading via TTL
 - `RawDataPage` — CSV load + column mapping
-- `EquipmentPage` — bars / gauges / DAQ / pulse shaper
+- `EquipmentPage` — test identification / bars / test conditions (momentum trap, pulse shaper, striker) / pulse characteristics / high-temperature conditions; strain gauges and DAQ configs come from `RawDataPage`
 - `PulseDetectionPage` — auto-detect incident / transmitted / reflected windows
 - `SegmentationPage` — extract + centre segments
 - `AlignmentPage` — multi-criterion alignment

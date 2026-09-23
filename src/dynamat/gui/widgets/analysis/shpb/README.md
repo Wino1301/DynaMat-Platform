@@ -46,7 +46,7 @@ Page classes (`shpb.pages`):
 - `BaseSHPBPage` — pulse-aware extension of `BaseWizardPage`
 - `SpecimenSelectionPage` — pathway pivot; pick specimen or "no specimen" for elastic
 - `RawDataPage` — load oscilloscope CSV + map columns
-- `EquipmentPage` — bars / gauges / DAQ / pulse shaper config
+- `EquipmentPage` — test identification, bars, test conditions (momentum trap, pulse shaper, striker), pulse characteristics, high-temperature conditions; strain gauges and DAQ configs come from `RawDataPage`
 - `PulseDetectionPage` — auto-detect incident / transmitted / reflected pulse windows
 - `SegmentationPage` — extract and centre segmented pulses
 - `AlignmentPage` — multi-criterion pulse alignment
