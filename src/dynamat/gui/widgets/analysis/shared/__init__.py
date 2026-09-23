@@ -1,14 +1,15 @@
 """
-Shared infrastructure for analysis wizards — state, page base, SHACL input contract.
+Shared infrastructure for analysis wizards — URI-keyed state and the SHACL input contract.
 
 Role
 ----
-Provides the three primitives every analysis wizard composes against:
-:class:`AnalysisStateBase` (dynamic URI-keyed state), :class:`WizardPage`
-(state-aware page base with ``REQUIRES``/``PROVIDES`` slot dependencies),
-and :class:`InputContract` (write-time SHACL gate). Authored in Phase 0
-of the widgets refactor; consumed by SHPB and calibration wizards in
-Phases 5 and 6.
+Provides the two primitives every analysis wizard composes against:
+:class:`AnalysisStateBase` (dynamic URI-keyed state) and
+:class:`InputContract` (write-time SHACL gate). The page side of the slot
+contract (``REQUIRES`` / ``PROVIDES`` / ``can_enter``) lives on
+:class:`dynamat.gui.widgets.base.base_wizard_page.BaseWizardPage`, the
+class every wizard page inherits; it resolves against the state's
+:meth:`AnalysisStateBase.missing`.
 
 Ontology Terms
 --------------
@@ -33,13 +34,11 @@ from .input_contract import (
     ValidationViolation,
 )
 from .pages import SpecimenSelectionPageBase
-from .wizard_page import WizardPage
 
 __all__ = [
     "AnalysisStateBase",
     "QuantityValueDict",
     "SlotValue",
-    "WizardPage",
     "InputContract",
     "ValidationReport",
     "ValidationViolation",

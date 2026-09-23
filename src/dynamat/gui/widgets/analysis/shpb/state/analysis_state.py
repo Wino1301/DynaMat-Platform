@@ -44,7 +44,7 @@ Related Modules
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -58,6 +58,29 @@ from ..constants import DYN_NS
 # and the absence of dyn:performedOn, both expressed at the data
 # level rather than via a separate shape.
 _SHPB_PATHWAY_SHAPE = "dyn:SHPBCompressionShape"
+
+_DYN_PREFIX = "dyn:"
+
+# Slots whose value is a runtime object or a whole per-stage form dict,
+# rather than an entry inside one, so they cannot be found by looking a
+# property IRI up in the form data.  Maps the slot URI to a presence test
+# over the state.  Everything else (bars, gauges, striker velocity, ...)
+# resolves generically through the form dicts in ``SHPBAnalysisState.has``.
+_DERIVED_SLOTS: Dict[str, Callable[["SHPBAnalysisState"], bool]] = {
+    "dyn:performedOn": lambda s: bool(s.specimen_uri),
+    "dyn:hasDataSeries": lambda s: s.has_raw_data(),
+    "dyn:hasSamplingInterval": lambda s: s.sampling_interval is not None,
+    "dyn:hasIncidentDetectionParams": lambda s: bool(s.detection_form_data.get("incident")),
+    "dyn:hasTransmittedDetectionParams": lambda s: bool(s.detection_form_data.get("transmitted")),
+    "dyn:hasReflectedDetectionParams": lambda s: bool(s.detection_form_data.get("reflected")),
+    "dyn:hasSegmentationParams": lambda s: bool(s.segmentation_form_data),
+    "dyn:hasAlignmentParams": lambda s: bool(s.alignment_form_data),
+    "dyn:hasScienceTrustCard": lambda s: bool(s.metrics_form_data),
+}
+
+# Slots the elastic (bar-on-bar) pathway never fills: there is no specimen,
+# so ``dyn:performedOn`` is absent from the data graph by design.
+_ELASTIC_NOT_APPLICABLE: Tuple[str, ...] = ("dyn:performedOn",)
 
 
 @dataclass
@@ -198,6 +221,66 @@ class SHPBAnalysisState(AnalysisStateBase):
         """
         if self.pathway_shape is None:
             self.pathway_shape = _SHPB_PATHWAY_SHAPE
+
+    # ==================== SLOT CONTRACT ====================
+
+    def has(self, prop_uri: str) -> bool:
+        """
+        Test whether a slot is filled, looking through the federated storage.
+
+        See Also
+        --------
+        AnalysisStateBase.has : Base contract (``_slots`` only).
+
+        Notes
+        -----
+        This is what lets a page's ``REQUIRES`` be checked against the data
+        the wizard really holds.  Resolution order: the inherited
+        ``_slots``; then :data:`_DERIVED_SLOTS` for slots held as runtime
+        objects or whole per-stage dicts; then, for any other ``dyn:``
+        property, a non-empty entry under its full IRI in one of the
+        per-stage form dicts.  The last step is generic on purpose: a new
+        equipment property declared in the ontology is checkable without
+        touching this class.
+        """
+        if super().has(prop_uri):
+            return True
+        derived = _DERIVED_SLOTS.get(prop_uri)
+        if derived is not None:
+            return derived(self)
+        if not prop_uri.startswith(_DYN_PREFIX):
+            return False
+        iri = f"{DYN_NS}{prop_uri[len(_DYN_PREFIX):]}"
+        return any(
+            form.get(iri) not in (None, "", [], {})
+            for form in (
+                self.equipment_form_data,
+                self.segmentation_form_data,
+                self.alignment_form_data,
+                self.metrics_form_data,
+                self.export_form_data,
+            )
+            if form
+        )
+
+    def missing(self, required_uris: list[str] | tuple[str, ...]) -> list[str]:
+        """
+        Return the required slots that are unset and apply to this pathway.
+
+        See Also
+        --------
+        AnalysisStateBase.missing : Base contract.
+
+        Notes
+        -----
+        An elastic run has no specimen, so ``dyn:performedOn`` is not
+        reported missing when :attr:`is_elastic` is set; the same absence
+        is what the SHACL pathway shape expects at save time.
+        """
+        absent = super().missing(required_uris)
+        if self.is_elastic:
+            absent = [uri for uri in absent if uri not in _ELASTIC_NOT_APPLICABLE]
+        return absent
 
     # ==================== ACCESSOR HELPERS ====================
 

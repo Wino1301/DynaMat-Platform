@@ -2,7 +2,7 @@
 
 URI-keyed state container shared across analysis wizard pages. Pure
 in-memory dataclass — no SHACL, no ontology, no I/O. Validates the
-slot read/write/clear contract that ``WizardPage.REQUIRES`` /
+slot read/write/clear contract that ``BaseWizardPage.REQUIRES`` /
 ``PROVIDES`` plus :class:`InputContract` consume.
 
 Validates that:

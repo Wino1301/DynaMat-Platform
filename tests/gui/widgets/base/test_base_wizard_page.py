@@ -775,3 +775,57 @@ class TestCreatePlot:
         widget = layout.itemAt(0).widget()
         assert isinstance(widget, QLabel)
         assert widget.text() == "Plot unavailable"
+
+
+# ============================================================================
+# Slot contract — REQUIRES / PROVIDES / can_enter
+# ============================================================================
+
+class _GatedPage(_DummyPage):
+    REQUIRES = ("dyn:performedOn", "dyn:hasIncidentBar")
+    PROVIDES = ("dyn:hasAlignmentParams",)
+
+
+class TestSlotContract:
+    """The contract every wizard page inherits; enforced by the wizard."""
+
+    def test_defaults_declare_nothing(self):
+        assert BaseWizardPage.REQUIRES == ()
+        assert BaseWizardPage.PROVIDES == ()
+        assert BaseWizardPage.declared_slots() == ((), ())
+
+    def test_declared_slots_reads_the_subclass_without_instantiating(self):
+        assert _GatedPage.declared_slots() == (
+            ("dyn:performedOn", "dyn:hasIncidentBar"),
+            ("dyn:hasAlignmentParams",),
+        )
+
+    def test_undeclared_page_is_enterable_and_never_touches_state(self, page):
+        # Calibration / bounds wizards pass states that are not
+        # AnalysisStateBase; a page with no REQUIRES must not call into them.
+        assert page.can_enter(object()) == (True, [])
+
+    def test_missing_slots_block_entry_in_declaration_order(
+        self, qtbot, ontology_manager,
+    ):
+        from dynamat.gui.widgets.analysis.shared import AnalysisStateBase
+        state = AnalysisStateBase()
+        gated = _GatedPage(state=state, ontology_manager=ontology_manager)
+        qtbot.addWidget(gated)
+        assert gated.can_enter(state) == (
+            False, ["dyn:performedOn", "dyn:hasIncidentBar"],
+        )
+        state.set("dyn:hasIncidentBar", "dyn:IncidentBar_X")
+        assert gated.can_enter(state) == (False, ["dyn:performedOn"])
+        state.set("dyn:performedOn", "dyn:DYNML_A356_0001")
+        assert gated.can_enter(state) == (True, [])
+
+    def test_can_enter_probes_the_state_it_is_given(self, qtbot, ontology_manager):
+        from dynamat.gui.widgets.analysis.shared import AnalysisStateBase
+        own, other = AnalysisStateBase(), AnalysisStateBase()
+        other.set("dyn:performedOn", "dyn:S")
+        other.set("dyn:hasIncidentBar", "dyn:B")
+        gated = _GatedPage(state=own, ontology_manager=ontology_manager)
+        qtbot.addWidget(gated)
+        assert gated.can_enter(other) == (True, [])
+        assert gated.can_enter(own)[0] is False

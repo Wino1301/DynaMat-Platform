@@ -380,3 +380,110 @@ class TestResetFromStage:
         assert s.exported_file_path is None
         # Earlier-stage state untouched
         assert s.enriched_results is not None
+
+
+# ============================================================================
+# Slot contract — has / missing resolve through the federated storage
+# ============================================================================
+
+class TestSlotResolution:
+    """``has`` must see the data the wizard really holds, not only ``_slots``.
+
+    This is what makes a page's ``REQUIRES`` enforceable: the SHPB pages
+    write attributes and per-stage form dicts, never ``state.set``.
+    """
+
+    def test_empty_state_has_nothing(self):
+        s = SHPBAnalysisState()
+        for uri in ("dyn:performedOn", "dyn:hasDataSeries", "dyn:hasIncidentBar",
+                    "dyn:hasSegmentationParams", "dyn:hasScienceTrustCard"):
+            assert s.has(uri) is False
+
+    def test_inherited_slots_still_work(self):
+        s = SHPBAnalysisState()
+        s.set("dyn:hasAnything", "x")
+        assert s.has("dyn:hasAnything") is True
+
+    def test_derived_slots_follow_their_runtime_objects(self):
+        s = SHPBAnalysisState()
+        s.specimen_uri = "dyn:DYNML_A356_0001"
+        assert s.has("dyn:performedOn")
+        s.raw_df = pd.DataFrame({"t": [0.0, 1.0]})
+        assert s.has("dyn:hasDataSeries")
+        s.raw_df = pd.DataFrame()
+        assert not s.has("dyn:hasDataSeries")  # an empty frame is no data
+        s.detection_form_data = {"incident": {f"{DYN_NS}hasThreshold": 0.1}}
+        assert s.has("dyn:hasIncidentDetectionParams")
+        assert not s.has("dyn:hasTransmittedDetectionParams")
+        s.segmentation_form_data = {f"{DYN_NS}hasSegmentPoints": 15000}
+        s.alignment_form_data = {f"{DYN_NS}hasShift": 3}
+        s.metrics_form_data = {f"{DYN_NS}hasOverallStatus": "pass"}
+        assert s.has("dyn:hasSegmentationParams")
+        assert s.has("dyn:hasAlignmentParams")
+        assert s.has("dyn:hasScienceTrustCard")
+
+    def test_equipment_properties_resolve_generically_by_iri(self):
+        # No per-property table: any dyn: property present in a form dict
+        # under its full IRI counts, so a new ontology property needs no
+        # change to the state class.
+        s = SHPBAnalysisState()
+        s.equipment_form_data = {
+            f"{DYN_NS}hasIncidentBar": "dyn:IncidentBar_X",
+            f"{DYN_NS}hasSomeFutureProperty": 1.5,
+            f"{DYN_NS}hasMomentumTrap": None,
+            f"{DYN_NS}hasPulseShaper": "",
+        }
+        assert s.has("dyn:hasIncidentBar")
+        assert s.has("dyn:hasSomeFutureProperty")
+        assert not s.has("dyn:hasMomentumTrap")    # present but unset
+        assert not s.has("dyn:hasPulseShaper")     # empty string is unset
+        assert not s.has("dyn:hasTransmissionBar")
+
+    def test_non_dyn_uri_is_not_looked_up_in_form_data(self):
+        s = SHPBAnalysisState()
+        s.equipment_form_data = {f"{DYN_NS}hasIncidentBar": "dyn:B"}
+        assert s.has("qudt:hasIncidentBar") is False
+
+    def test_missing_reports_in_declaration_order(self):
+        s = SHPBAnalysisState()
+        s.equipment_form_data = {f"{DYN_NS}hasIncidentBar": "dyn:B"}
+        assert s.missing(("dyn:performedOn", "dyn:hasIncidentBar", "dyn:hasDataSeries")) == [
+            "dyn:performedOn", "dyn:hasDataSeries",
+        ]
+
+    def test_elastic_pathway_never_reports_performed_on(self):
+        # Bar-on-bar calibration has no specimen; the SHACL pathway shape
+        # expects the same absence at save time.
+        s = SHPBAnalysisState()
+        s.is_elastic = True
+        assert s.missing(("dyn:performedOn", "dyn:hasDataSeries")) == ["dyn:hasDataSeries"]
+        s.is_elastic = False
+        assert "dyn:performedOn" in s.missing(("dyn:performedOn",))
+
+    def test_reset_from_stage_revokes_the_slots_that_stage_provided(self):
+        s = SHPBAnalysisState()
+        s.specimen_uri = "dyn:S"
+        s.equipment_form_data = {f"{DYN_NS}hasIncidentBar": "dyn:B"}
+        s.segmentation_form_data = {f"{DYN_NS}hasSegmentPoints": 1}
+        s.reset_from_stage(6)
+        assert not s.has("dyn:hasSegmentationParams")
+        assert s.has("dyn:hasIncidentBar")
+
+
+class TestDeclaredContractsAreSatisfiable:
+    """Every REQUIRES a page declares is something an earlier page PROVIDES."""
+
+    def test_each_requirement_has_an_earlier_provider(self):
+        from dynamat.gui.widgets.analysis.shpb.pages import (
+            AlignmentPage, EquipmentPage, ExportPage, PulseDetectionPage,
+            RawDataPage, ResultsPage, SegmentationPage, SpecimenSelectionPage,
+        )
+        sequence = [
+            SpecimenSelectionPage, RawDataPage, EquipmentPage, PulseDetectionPage,
+            SegmentationPage, AlignmentPage, ResultsPage, ExportPage,
+        ]
+        provided: set[str] = set()
+        for page in sequence:
+            unmet = [uri for uri in page.REQUIRES if uri not in provided]
+            assert not unmet, f"{page.__name__} requires {unmet}, provided by no earlier page"
+            provided.update(page.PROVIDES)

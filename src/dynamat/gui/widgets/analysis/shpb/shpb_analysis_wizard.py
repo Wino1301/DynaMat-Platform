@@ -4,17 +4,20 @@
 Role
 ----
 Owns one :class:`SHPBAnalysisState` instance and a fixed sequence of
-nine pages; each page reads / writes state and transitions are gated
-by the page's own ``validatePage``. Connects the wizard lifecycle
+nine pages; each page reads / writes state. A forward transition is
+gated twice: by the current page's own ``validatePage``, then by the
+next page's declared ``REQUIRES`` slots (see
+:meth:`SHPBAnalysisWizard.validateCurrentPage`). Connects the wizard lifecycle
 signals (``finished``, ``currentIdChanged``) to file-export emission
 and main-window logging. Both wizard outcomes — export (Accepted) and
 cancel (Rejected) — tear down and rebuild every page with a fresh
 state so the next visit starts blank; the instance is cached by the
 main window and would otherwise resume mid-flight.
 
-Page sequence currently fixed regardless of pathway. Phase 5c adds
-pathway-aware composition (elastic skips reflected-pulse work) via
-:class:`WizardPage.REQUIRES`/``PROVIDES`` slot dependencies.
+The page sequence is fixed regardless of pathway. Pathway differences
+live in the state: an elastic run has no specimen, so
+:meth:`SHPBAnalysisState.missing` does not report ``dyn:performedOn`` for
+it and the same ``REQUIRES`` declarations serve both pathways.
 
 Related Modules
 ---------------
@@ -248,6 +251,50 @@ class SHPBAnalysisWizard(QWizard):
             # resumed mid-flight with every form still filled (same
             # fix as the calibration wizard, 2026-08-03).
             QTimer.singleShot(0, self._restart_for_new_analysis)
+
+    def validateCurrentPage(self) -> bool:
+        """
+        Gate a forward transition on the next page's declared slots.
+
+        Runs the current page's own ``validatePage`` first (the Qt
+        default), which is also where a page commits its form data to the
+        state. Only then is the next page's ``REQUIRES`` tested, so a page
+        is judged against everything the pages before it provided.
+
+        Returns
+        -------
+        bool
+            ``False`` keeps the user on the current page. When the block
+            comes from a missing slot, the current page's status line names
+            the ontology properties that are absent.
+
+        Notes
+        -----
+        A block here means an earlier page advanced without providing what
+        it declares in ``PROVIDES``, or a declaration is wrong. Either is a
+        defect worth surfacing before the export page's SHACL validation
+        reports it with far less context.
+        """
+        if not super().validateCurrentPage():
+            return False
+        next_page = self.page(self.nextId())
+        if next_page is None:  # finishing: nothing left to enter
+            return True
+        can_enter, missing = next_page.can_enter(self.state)
+        if can_enter:
+            return True
+        self.logger.warning(
+            "Blocked entry to %s: missing %s",
+            type(next_page).__name__, ", ".join(missing),
+        )
+        current = self.currentPage()
+        if current is not None:
+            current.set_status(
+                f"Cannot continue: {next_page.title()} needs "
+                f"{', '.join(missing)}, which no earlier step has provided.",
+                is_error=True,
+            )
+        return False
 
     def _on_page_changed(self, page_id: int) -> None:
         """Handle page navigation.

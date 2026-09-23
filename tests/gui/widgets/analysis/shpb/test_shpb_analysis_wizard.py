@@ -73,6 +73,17 @@ class _StubPage(QWizardPage):
         """Hook only the SpecimenSelectionPage stub needs in tests."""
         self.reset_called = True
 
+    # The slot contract the wizard gates on (real pages inherit it from
+    # BaseWizardPage).  Tests set REQUIRES per instance.
+    REQUIRES: tuple = ()
+
+    def can_enter(self, state):
+        missing = state.missing(self.REQUIRES)
+        return not missing, missing
+
+    def set_status(self, message: str, is_error: bool = False) -> None:
+        self.status = (message, is_error)
+
 
 @pytest.fixture
 def patch_pages(monkeypatch):
@@ -467,3 +478,48 @@ class TestMainWindowDelegation:
         qtbot.addWidget(w)
         w.log_message("logged via main", level="warning")
         assert received == [("logged via main", "warning")]
+
+
+# ============================================================================
+# Slot gate — validateCurrentPage enforces the next page's REQUIRES
+# ============================================================================
+
+class TestSlotGate:
+
+    def test_forward_transition_blocked_when_next_page_lacks_a_slot(self, wizard):
+        wizard.restart()
+        wizard.raw_data_page.REQUIRES = ("dyn:performedOn",)
+        assert wizard.validateCurrentPage() is False
+        message, is_error = wizard.specimen_page.status
+        assert is_error is True
+        assert "dyn:performedOn" in message
+
+    def test_forward_transition_allowed_once_the_slot_is_provided(self, wizard):
+        wizard.restart()
+        wizard.raw_data_page.REQUIRES = ("dyn:performedOn",)
+        wizard.state.specimen_uri = "dyn:DYNML_A356_0001"
+        assert wizard.validateCurrentPage() is True
+        assert not hasattr(wizard.specimen_page, "status")
+
+    def test_elastic_run_is_not_blocked_on_performed_on(self, wizard):
+        wizard.restart()
+        wizard.raw_data_page.REQUIRES = ("dyn:performedOn",)
+        wizard.state.is_elastic = True
+        assert wizard.validateCurrentPage() is True
+
+    def test_own_page_validation_runs_first(self, wizard, monkeypatch):
+        # A page that refuses Next must not be second-guessed by the gate,
+        # and the gate must not run against a state the page has not
+        # committed to yet.
+        wizard.restart()
+        wizard.raw_data_page.REQUIRES = ("dyn:performedOn",)
+        monkeypatch.setattr(wizard.specimen_page, "validatePage", lambda: False)
+        assert wizard.validateCurrentPage() is False
+        assert not hasattr(wizard.specimen_page, "status")
+
+    def test_last_page_has_nothing_to_enter(self, wizard):
+        wizard.restart()
+        while wizard.nextId() != -1:
+            wizard.next()
+        assert wizard.currentId() == wizard.PAGE_EXPORT
+        assert wizard.validateCurrentPage() is True

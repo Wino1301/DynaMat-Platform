@@ -1,10 +1,10 @@
 # Analysis Shared
 
-Foundation primitives every analysis wizard composes against — dynamic state, page base with slot dependencies, and a SHACL-driven write-time gate.
+Foundation primitives every analysis wizard composes against — dynamic URI-keyed state and a SHACL-driven write-time gate.
 
 ## Role in the Platform
 
-This package is the substrate for SHPB experimental, SHPB elastic, and strength-model calibration wizards. It encodes the three-tier validation cadence agreed in the widgets refactor plan: pages do widget-level checks, the wizard composer enforces slot dependencies via `WizardPage.REQUIRES`/`PROVIDES`, and `InputContract` runs full SHACL validation at save time. None of these primitives are SHPB-specific; calibration, future plate-impact, and quasi-static tensile pathways all reuse them by composing different page sequences and pointing at different SHACL pathway shapes.
+This package is the substrate for SHPB experimental, SHPB elastic, and strength-model calibration wizards. It encodes the three-tier validation cadence agreed in the widgets refactor plan: pages do widget-level checks, the wizard enforces slot dependencies declared as `BaseWizardPage.REQUIRES`/`PROVIDES` on every forward transition, and `InputContract` runs full SHACL validation at save time. None of these primitives are SHPB-specific; calibration, future plate-impact, and quasi-static tensile pathways all reuse them by composing different page sequences and pointing at different SHACL pathway shapes.
 
 Authored in Phase 0 of the widgets refactor. Phase 5 migrates the SHPB wizard onto these primitives; Phase 6 does the same for `strength_model_calibration/` after its physical relocation.
 
@@ -27,7 +27,6 @@ Patterns:
 
 Classes:
 - `AnalysisStateBase` — URI-keyed dynamic state with `get` / `set` / `has` / `clear` / `missing` / `slot_uris` accessors
-- `WizardPage` — analysis-page base with `REQUIRES` / `PROVIDES` class attributes, optional `state` ctor arg, `can_enter(state) -> (bool, list[str])`
 - `InputContract` — SHACL gate; built via `from_ontology_manager(om)` or directly with an `ontology_graph`; `validate_graph(graph) -> ValidationReport`
 - `ValidationReport` — structured pyshacl outcome with `errors` / `warnings` / `infos` slices
 - `ValidationViolation` — one normalised SHACL result row
@@ -41,9 +40,9 @@ Types:
 ```python
 from dynamat.gui.widgets.analysis.shared import (
     AnalysisStateBase,
-    WizardPage,
     InputContract,
 )
+from dynamat.gui.widgets.base.base_wizard_page import BaseWizardPage
 
 # 1. Build state for an SHPB run
 state = AnalysisStateBase(pathway_shape="dyn:SHPBCompressionShape")
@@ -60,12 +59,12 @@ state.set(
 )
 
 # 2. Define a page that reads dyn:performedOn and provides dyn:hasIncidentBar
-class IncidentBarPage(WizardPage):
+class IncidentBarPage(BaseWizardPage):
     REQUIRES = ("dyn:performedOn",)
     PROVIDES = ("dyn:hasIncidentBar",)
 
-# 3. Composer asks: can the user enter this page yet?
-ok, missing = IncidentBarPage(state=state).can_enter(state)
+# 3. The wizard asks, before every forward transition: can this page be entered?
+ok, missing = IncidentBarPage(state, ontology_manager).can_enter(state)
 # (True, [])
 
 # 4. At save time, validate the assembled graph against the ontology
@@ -82,7 +81,6 @@ if not report.conforms:
 - **Upstream** (what this module imports from):
   - `rdflib` — graph type and SHACL namespace
   - `pyshacl` — actual SHACL engine (lazy-imported inside `validate_graph`)
-  - `PyQt6.QtWidgets.QWizardPage` — page base class
 - **Downstream** (what imports this module, or will once Phases 5–6 land):
   - `dynamat.gui.widgets.analysis.shpb` — SHPB wizard pages (Phase 5)
   - `dynamat.gui.widgets.analysis.strength_model_calibration` — calibration wizard (Phase 6)
@@ -94,6 +92,7 @@ if not report.conforms:
   `QuantityValueDict` for measurements). The Phase 5 state-to-graph
   serialiser dispatches on actual value type to build the right RDF.
   See `SlotValue` for the documented union.
+- **The slot contract is enforced, and lives on `BaseWizardPage`.** `REQUIRES` gates entry: `SHPBAnalysisWizard.validateCurrentPage` runs the current page's `validatePage`, then the next page's `can_enter(state)`, and a missing slot keeps the user on the current page with the absent properties named in its status line. `PROVIDES` is declarative (several provided properties are optional). A state whose data is not in `_slots` overrides `has` / `missing` so the check reads the real data: `SHPBAnalysisState` resolves slots through its per-stage form dicts and exempts `dyn:performedOn` on the elastic pathway. An earlier, separate `WizardPage` class carried this contract but was never inherited by a real page; it was removed.
 - **`REQUIRES` / `PROVIDES` use prefixed URI form** (`"dyn:hasX"`).
   The KG bridge extractor depends on the prefix — bare local names are
   invisible to it. Never use full IRIs in these declarations.

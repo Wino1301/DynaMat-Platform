@@ -13,13 +13,16 @@ context), and Qt dialog conveniences.
 
 Already domain-agnostic: consumed directly by 3 calibration pages
 and by :class:`~dynamat.gui.widgets.analysis.shpb.pages.base_page.BaseSHPBPage`
-which is the SHPB wizard's intermediate base. The Phase 0 plan called
-for splitting this into pure + state-aware halves; inspection
-showed the existing class is already the state-aware piece SHPB and
-calibration need (no separate split is meaningful). The
-:class:`~dynamat.gui.widgets.analysis.shared.WizardPage` foundation
-authored in Phase 0 is the future replacement; pages migrate
-pathway-by-pathway in Phases 5 and 6.
+which is the SHPB wizard's intermediate base.
+
+It also carries the slot-dependency contract: a page declares the
+ontology properties it reads (``REQUIRES``) and writes (``PROVIDES``) as
+prefixed URIs, and :meth:`BaseWizardPage.can_enter` tests the former
+against the wizard state. The wizard enforces it on every forward
+transition (see ``SHPBAnalysisWizard.validateCurrentPage``). The contract
+first lived on a separate ``WizardPage`` class that no real page ever
+inherited; it was folded in here, where all the pages are, and that
+class was removed.
 
 Ontology Terms
 --------------
@@ -34,15 +37,15 @@ Related Modules
   :func:`create_plot_widget`
 - :mod:`dynamat.gui.widgets.validation_results_dialog` — opens at
   validation time when violations or warnings are present
-- :mod:`dynamat.gui.widgets.analysis.shared.wizard_page` — Phase 0
-  successor primitive (REQUIRES/PROVIDES + SHACL gate)
+- :mod:`dynamat.gui.widgets.analysis.shared.analysis_state` — the
+  URI-keyed state whose ``missing`` answers :meth:`BaseWizardPage.can_enter`
 """
 
 import functools
 import inspect
 import logging
 import traceback
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
@@ -240,14 +243,28 @@ class BaseWizardPage(QWizardPage):
         Emitted with success flag after long-running work.
     status_message : pyqtSignal[str]
         Mirrors :meth:`set_status` calls for downstream listeners.
+    REQUIRES : tuple of str
+        Class-level declaration of the slot URIs this page reads, in
+        prefixed form (``"dyn:hasIncidentBar"``). Empty means the page has
+        no preconditions. Enforced by the wizard before the page is
+        entered.
+    PROVIDES : tuple of str
+        Class-level declaration of the slot URIs this page may write.
+        Declarative: it documents the page's ontology footprint and gives
+        the knowledge-graph bridge first-class anchors; it is not
+        enforced, because several provided properties are optional.
 
     See Also
     --------
-    dynamat.gui.widgets.analysis.shared.WizardPage : Phase 0 successor
-        with REQUIRES/PROVIDES slot dependencies.
+    dynamat.gui.widgets.analysis.shared.AnalysisStateBase : State whose
+        ``missing`` resolves ``REQUIRES``.
 
     Notes
     -----
+    Keep ``REQUIRES`` / ``PROVIDES`` as immutable tuples of prefixed URIs,
+    not local names or full IRIs: the bridge extractor relies on the prefix
+    to resolve each entry to its ontology definition.
+
     The ``_state_form_field`` class attribute hooks form data save /
     restore: subclasses set it to the state attribute name where their
     form data lives, e.g. ``_state_form_field = "segmentation_form_data"``.
@@ -256,6 +273,9 @@ class BaseWizardPage(QWizardPage):
     processing_started = pyqtSignal()
     processing_finished = pyqtSignal(bool)
     status_message = pyqtSignal(str)
+
+    REQUIRES: ClassVar[tuple[str, ...]] = ()
+    PROVIDES: ClassVar[tuple[str, ...]] = ()
 
     def __init__(
         self,
@@ -871,6 +891,42 @@ class BaseWizardPage(QWizardPage):
                 pages).
         """
         self.state.page_graphs[page_key] = data_graph
+
+    # ==================== SLOT CONTRACT ====================
+
+    def can_enter(self, state) -> tuple[bool, list[str]]:
+        """
+        Test whether this page's declared preconditions are met.
+
+        Parameters
+        ----------
+        state : AnalysisStateBase
+            State to test against. Passed explicitly, rather than read
+            from ``self.state``, so a caller can probe a hypothetical
+            state without mutating the page.
+
+        Returns
+        -------
+        tuple of (bool, list of str)
+            ``(True, [])`` when every URI in ``REQUIRES`` is filled;
+            otherwise ``(False, missing)`` with the absent URIs in
+            declaration order.
+
+        Notes
+        -----
+        A page that declares nothing is always enterable and never touches
+        ``state``, so wizards whose state is not an
+        :class:`AnalysisStateBase` are unaffected.
+        """
+        if not self.REQUIRES:
+            return True, []
+        missing = state.missing(self.REQUIRES)
+        return not missing, missing
+
+    @classmethod
+    def declared_slots(cls) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Return ``(REQUIRES, PROVIDES)`` without instantiating the page."""
+        return cls.REQUIRES, cls.PROVIDES
 
     # ==================== WIZARD PAGE OVERRIDES ====================
 

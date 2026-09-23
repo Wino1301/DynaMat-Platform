@@ -9,7 +9,7 @@ URI (e.g. ``dyn:hasIncidentBar``) so the same state object serves SHPB
 experimental, SHPB elastic, and strength-model calibration without any
 pathway-specific dataclass schema. The active SHACL pathway shape governs
 which slots are populated; pages declare their slot dependencies via
-``WizardPage.REQUIRES`` / ``PROVIDES``.
+``BaseWizardPage.REQUIRES`` / ``PROVIDES``.
 
 Ontology Terms
 --------------
@@ -21,8 +21,8 @@ Ontology Terms
 
 Related Modules
 ---------------
-- :mod:`dynamat.gui.widgets.analysis.shared.wizard_page` — consumer that
-  reads/writes slots via ``WizardPage.REQUIRES`` / ``PROVIDES``
+- :mod:`dynamat.gui.widgets.base.base_wizard_page` — pages declare
+  ``REQUIRES`` / ``PROVIDES`` there and ``can_enter`` calls :meth:`missing`
 - :mod:`dynamat.gui.widgets.analysis.shared.input_contract` — write-time
   SHACL validator that consumes the state's serialised graph
 """
@@ -113,7 +113,8 @@ class AnalysisStateBase:
 
     See Also
     --------
-    WizardPage : Page base that declares ``REQUIRES`` / ``PROVIDES``
+    dynamat.gui.widgets.base.base_wizard_page.BaseWizardPage : Page base
+        that declares ``REQUIRES`` / ``PROVIDES``
         slot dependencies against this state.
     InputContract : SHACL validator that consumes the serialised state.
 
@@ -221,7 +222,7 @@ class AnalysisStateBase:
         """
         Return the subset of required URIs that are unset.
 
-        Used by :meth:`WizardPage.can_enter` to decide whether a page
+        Used by ``BaseWizardPage.can_enter`` to decide whether a page
         has its prerequisites met.
 
         Parameters

@@ -26,7 +26,7 @@ Patterns:
 ## Public API
 
 Subpackages:
-- `shared` — Phase 0 foundation primitives (`AnalysisStateBase`, `WizardPage`, `InputContract`) plus reusable `pages/`, `components/`, and `gates/`
+- `shared` — Phase 0 foundation primitives (`AnalysisStateBase`, `InputContract`) plus reusable `pages/`, `components/`, and `gates/`
 - `shpb` — SHPB analysis wizard (experimental + elastic test pathways, 9 pages)
 - `strength_model_calibration` — strength-model calibration wizard (3 pages)
 
@@ -45,7 +45,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration import (
 
 # Cross-pathway primitives
 from dynamat.gui.widgets.analysis.shared import (
-    AnalysisStateBase, WizardPage, InputContract,
+    AnalysisStateBase, InputContract,
     SpecimenSelectionPageBase,
 )
 from dynamat.gui.widgets.analysis.shared.components import (
@@ -70,7 +70,7 @@ from dynamat.gui.widgets.analysis.shared.gates import (
 
 ## Notes / Gotchas
 
-- **Three-tier validation cadence.** Pages do widget-level readiness checks; the wizard composer enforces slot dependencies via `WizardPage.REQUIRES`/`PROVIDES`; `InputContract` runs full SHACL validation only at save time. Phase 5e.5 ripped out the per-page SHACL chain that previously lived on `BaseWizardPage`.
+- **Three-tier validation cadence.** Pages do widget-level readiness checks; the wizard enforces the slot dependencies each page declares as `BaseWizardPage.REQUIRES`/`PROVIDES` before every forward transition (`SHPBAnalysisWizard.validateCurrentPage`); `InputContract` runs full SHACL validation only at save time. Phase 5e.5 ripped out the per-page SHACL chain that previously lived on `BaseWizardPage`.
 - **Pathway-agnostic shared/ code.** Anything under `shared/` must remain duck-typed against the state object — never reach into SHPB-specific attributes. Pathway specifics belong in the subclass.
 - **Phase 4.5 `plot_traces` is the canonical plot recipe.** All pages here build `list[TraceSpec]` (or use `multi_signal_specs`) and dispatch via `plot_traces(specs)`; the imperative `clear → add_trace × N → fill_between → enable_grid → enable_legend → refresh` recipe is gone.
 
