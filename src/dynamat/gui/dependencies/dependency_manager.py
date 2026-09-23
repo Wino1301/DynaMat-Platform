@@ -1143,12 +1143,12 @@ class DependencyManager:
             self.logger.debug(f"Flat input {property_uri} not numeric: {raw_value}")
             return None
 
-        # Convert to SI.  When the source widget is a QuantityValueWidget
+        # Convert to SI.  When the source widget is a measurement widget
         # exposing a currently-selected unit, honour that selection — this
         # lets a user enter measurements in their preferred unit (e.g.
         # diameter in ``unit:IN``) without editing the property's
         # ``dyn:hasUnit`` annotation.  Falls back to the property's static
-        # storage unit for non-QV widgets or when the combo has no data.
+        # storage unit for other widgets or when the combo has no data.
         widget_unit = self._extract_widget_unit(property_uri)
         if widget_unit:
             si_value = self.ontology_manager.domain_queries.convert_value_to_si(
@@ -1355,6 +1355,8 @@ class DependencyManager:
             field = self.active_form.form_fields[inp]
             widget = field.widget
 
+            # Point-only: the uncertainty spinbox exists only on the
+            # point value; a bounds corridor input contributes none.
             if isinstance(widget, QuantityValueWidget):
                 unc = widget.uncertainty_spinbox.value()
                 if unc > 0:
@@ -1378,7 +1380,9 @@ class DependencyManager:
     def _set_widget_uncertainty(self, property_uri: str, uncertainty: float) -> None:
         """Set absolute uncertainty on the QV widget bound to *property_uri*.
 
-        No-op when the target is not a :class:`QuantityValueWidget`.
+        No-op when the target is not a :class:`QuantityValueWidget`,
+        including a bounds corridor (point-only; see
+        :func:`widget_values.set_widget_uncertainty`).
         """
         field = self.active_form.form_fields.get(property_uri)
         if field is not None:
@@ -1644,7 +1648,9 @@ class DependencyManager:
         Returns
         -------
         dict[str, Any]
-            Property URI → value (literal, URI, or QV dict).
+            Property URI → value: literal / URI string, QV dict, or
+            bounds dict (see
+            :meth:`OntologyManager.get_individual_property_values`).
         """
         property_uris = [prop_uri for prop_uri, _ in populate_fields]
 
@@ -1658,13 +1664,21 @@ class DependencyManager:
         missing_properties = [uri for uri in property_uris if uri not in property_values]
 
         if missing_properties:
-            # Check if this individual has a hasMaterial property
+            # Check if this individual has a hasMaterial property.  The
+            # query binds its URIs verbatim, so the prefixed form must be
+            # resolved first: an unresolved 'dyn:hasMaterial' matched
+            # nothing and left this whole follow dead.
+            has_material = str(
+                self.ontology_manager.namespace_manager.resolve_prefixed_uri(
+                    'dyn:hasMaterial'
+                )
+            )
             material_uri_result = self.ontology_manager.get_individual_property_values(
                 individual_uri,
-                ['dyn:hasMaterial']
+                [has_material]
             )
 
-            material_uri = material_uri_result.get('dyn:hasMaterial')
+            material_uri = material_uri_result.get(has_material)
             if material_uri:
                 # Query material properties
                 material_properties = self.ontology_manager.get_individual_property_values(
@@ -1675,8 +1689,8 @@ class DependencyManager:
                 property_values.update(material_properties)
 
                 # Also add the material name/URI itself if requested
-                if 'dyn:hasMaterial' in property_uris:
-                    property_values['dyn:hasMaterial'] = material_uri
+                if has_material in property_uris:
+                    property_values[has_material] = material_uri
 
         return property_values
 
@@ -1701,14 +1715,14 @@ class DependencyManager:
             widget_values.set_widget_value(field.widget, value, logger=self.logger)
 
     def _extract_widget_unit(self, property_uri: str) -> str | None:
-        """Return the QV widget's currently-selected unit URI, or ``None``."""
+        """Return the bound measurement widget's selected unit URI, or ``None``."""
         field = self.active_form.form_fields.get(property_uri)
         if field is None:
             return None
         return widget_values.extract_widget_unit(field.widget)
 
     def _set_widget_unit(self, property_uri: str, unit_uri: str) -> None:
-        """Set the unit combo on the QV widget bound to *property_uri*."""
+        """Select *unit_uri* on the measurement widget bound to *property_uri*."""
         field = self.active_form.form_fields.get(property_uri)
         if field is not None:
             widget_values.set_widget_unit(field.widget, unit_uri)

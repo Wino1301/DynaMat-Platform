@@ -18,7 +18,7 @@ Validates that:
   :func:`rdf_core.create_bounds_quantity_value` treats ``unit`` as
   optional, so a dimensionless corridor must omit it.
 - :meth:`setData` round-trips the bounds dict produced by
-  :meth:`IndividualWriter._extract_bounds` (lower / upper / unit).
+  :func:`quantity_helpers.extract_bounds_dict` (lower / upper / unit).
 - The unit combo is hidden and ``unit`` omitted from :meth:`getData`
   when ``available_units`` is empty (a truly dimensionless corridor).
 - :meth:`clear` resets to the default ``0 ≤ 1`` corridor (never an
@@ -119,7 +119,7 @@ class TestGetDataDimensionless:
 # ============================================================================
 
 class TestSetData:
-    """setData consumes the IndividualWriter._extract_bounds dict shape."""
+    """setData consumes the quantity_helpers.extract_bounds_dict dict shape."""
 
     def test_roundtrip_lower_upper_unit(self, qtbot):
         w = _make_widget(qtbot)

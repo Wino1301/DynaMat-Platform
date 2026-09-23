@@ -69,9 +69,9 @@ from PyQt6.QtWidgets import (
     QWizardPage,
 )
 
-from .quantity_value_widget import QuantityValueWidget
+from .measurement_widget import MeasurementWidget
 # ``dependencies.widget_values`` is imported inside ``_lock_one_widget``
-# rather than here: it imports BoundsQuantityValueWidget from this very
+# rather than here: it imports MeasurementWidget from this very
 # package, so a module-level import closes a cycle
 # (dependencies.widget_values -> widgets.base -> base_wizard_page ->
 # dependencies.widget_values).  The eager facade in ``dynamat.gui``
@@ -564,9 +564,10 @@ class BaseWizardPage(QWizardPage):
         generalised to a recursive page-wide walk:
 
         - ``QLineEdit`` / ``QSpinBox`` / ``QDoubleSpinBox`` /
-          ``QTextEdit`` / :class:`QuantityValueWidget` →
-          ``setReadOnly(True)`` (the QV widget already cascades to its
-          spinboxes internally).
+          ``QTextEdit`` / any :class:`MeasurementWidget` (point value,
+          provenanced point value, bounds corridor) →
+          ``setReadOnly(True)`` (a measurement widget cascades to its
+          own child controls).
         - ``QComboBox`` → ``setEditable(False)`` + ``setEnabled(False)``
           so the dropdown can't be opened.
         - ``QCheckBox`` → ``setEnabled(False)``.
@@ -575,11 +576,12 @@ class BaseWizardPage(QWizardPage):
           :meth:`_view_mode_protected_buttons`.  This keeps wizard
           navigation / dialog-open buttons untouched by default.
 
-        :class:`QuantityValueWidget` is checked BEFORE its child
-        spinboxes so the parent setter fires once instead of the
-        children being toggled individually (the parent setter also
-        disables the unit combo, which a spinbox-only walk would
-        miss).
+        A :class:`MeasurementWidget` is locked as one unit and the walk
+        does not descend into it: its ``setReadOnly`` already cascades
+        to its spinboxes and unit combo (and the provenance row on the
+        provenanced point value), and snapshotting those children
+        separately would record post-cascade state and restore them
+        out of step with the wrapper.
 
         Snapshots are taken via ``_view_mode_snapshot`` keyed by
         ``id(widget)`` so :meth:`set_view_mode` can restore the
@@ -591,8 +593,8 @@ class BaseWizardPage(QWizardPage):
             Subtree root.  Recurses into every child via
             ``findChildren(QWidget)``.
         """
-        # Walk the widget subtree manually so we can prune below
-        # :class:`QuantityValueWidget`: its ``setReadOnly`` already
+        # Walk the widget subtree manually so we can prune below any
+        # :class:`MeasurementWidget`: its ``setReadOnly`` already
         # cascades to its child spinboxes + unit combo, and visiting
         # those children separately would snapshot the post-cascade
         # state and break restoration.
@@ -605,9 +607,9 @@ class BaseWizardPage(QWizardPage):
                 continue
             seen.add(wid)
             self._lock_one_widget(widget)
-            if isinstance(widget, QuantityValueWidget):
-                # Don't descend — the QV widget owns its sub-widget
-                # lock-state via ``setReadOnly``.
+            if isinstance(widget, MeasurementWidget):
+                # Don't descend — a measurement widget owns its
+                # sub-widget lock-state via ``setReadOnly``.
                 continue
             for child in widget.children():
                 if isinstance(child, QWidget):
@@ -638,7 +640,7 @@ class BaseWizardPage(QWizardPage):
         if widget.property("viewModeExempt"):
             return
 
-        if isinstance(widget, QuantityValueWidget):
+        if isinstance(widget, MeasurementWidget):
             self._snapshot_read_only(widget)
             widget.setReadOnly(True)
             return

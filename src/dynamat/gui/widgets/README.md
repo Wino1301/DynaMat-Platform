@@ -42,7 +42,7 @@ Wizards:
 - `SHPBAnalysisWizard` — multi-page SHPB experimental + elastic test analysis (lives at `analysis/shpb/`; re-exported here for backward compatibility)
 
 Submodules:
-- `base` — universal widget primitives (entity_selector, property_display, raw_data_loader, base_wizard_page, quantity_value_widget)
+- `base` — universal widget primitives (entity_selector, property_display, raw_data_loader, base_wizard_page, and the measurement-widget family: measurement_widget, quantity_value_widget, provenanced_quantity_value_widget, bounds_quantity_value_widget)
 - `plotting` — backend-agnostic plotting widgets (Matplotlib + Plotly behind `BasePlotWidget`); see `plotting/README.md`
 - `forms` — `SpecimenFormWidget`, `IndividualManagerWidget`
 - `analysis` — analysis-pathway wizards and shared infrastructure: `analysis/shpb/` (SHPB experimental + elastic), `analysis/strength_model_calibration/` (strength-model calibration), `analysis/shared/` (`pages/`, `components/`, `gates/`, plus the Phase 0 state / page base / SHACL contract)

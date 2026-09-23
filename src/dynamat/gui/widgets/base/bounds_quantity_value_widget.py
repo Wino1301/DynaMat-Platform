@@ -12,28 +12,32 @@ point :class:`~dynamat.gui.widgets.base.quantity_value_widget.QuantityValueWidge
 on :class:`dyn:Material` — the discrimination is class-contextual and rides
 on :attr:`PropertyMetadata.is_bounds`, resolved from the shape.
 
-This is a standalone :class:`QWidget`, deliberately **not** a subclass of
-:class:`QuantityValueWidget`: dozens of dispatch sites do
-``isinstance(widget, QuantityValueWidget)`` to treat a widget as a point
-value, and a bounds corridor must not be swept into that path.  The
-dependency / data-handler / reset seams instead get dedicated
-``isinstance(widget, BoundsQuantityValueWidget)`` branches in
-:mod:`dynamat.gui.dependencies.widget_values`.
+The widget is a :class:`~dynamat.gui.widgets.base.measurement_widget.MeasurementWidget`,
+the base it shares with the point value, and deliberately **not** a
+subclass of :class:`QuantityValueWidget`.  Seams that need "any
+measurement widget" (unit read / write, dict data I/O, reset, trigger
+wiring, the view-mode lock) dispatch on ``MeasurementWidget`` and so
+treat the corridor like any other member.  Seams that need a scalar
+value or the uncertainty spinbox keep
+``isinstance(widget, QuantityValueWidget)``; a corridor has neither,
+and those point-only sites are listed in an allow-list in
+``tests/gui/widgets/base/test_measurement_widget.py``.
 
 Ontology Terms
 --------------
 - ``qudt:lowerBound`` / ``qudt:upperBound`` — the corridor this widget
   produces (validated by ``dyn:BoundsQuantityValueShape``)
 - ``qudt:unit`` / ``qudt:hasQuantityKind`` — optional metadata on the
-  bounds BNode (present for the MPa-valued A / B corridors, ``UNITLESS``
-  for the dimensionless n / C / m corridors)
+  bounds BNode (present for the MPa-valued A / B corridors, absent for
+  the dimensionless n / C / m corridors)
 
 Related Modules
 ---------------
 - :func:`dynamat.gui.parsers.rdf_core.create_bounds_quantity_value` —
   consumes :meth:`getData` output to build the BNode
-- :meth:`dynamat.gui.parsers.individual_writer.IndividualWriter._extract_bounds`
-  — inverse: reads the BNode back into :meth:`setData` shape
+- :func:`dynamat.ontology.query.quantity_helpers.extract_bounds_dict` —
+  inverse: reads the BNode back into :meth:`setData` shape, for both the
+  catalog load-existing flow and population rules
 - :meth:`dynamat.gui.core.widget_factory.WidgetFactory._create_quantity_value_widget`
   — instantiates the widget when ``prop.is_bounds`` is set
 """
@@ -41,18 +45,17 @@ Related Modules
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, ClassVar
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
-    QComboBox,
     QDoubleSpinBox,
     QHBoxLayout,
     QLabel,
     QWidget,
 )
 
-from ....ontology.core.namespace_manager import NamespaceManager
+from .measurement_widget import MeasurementWidget
 
 logger = logging.getLogger(__name__)
 
@@ -62,17 +65,20 @@ logger = logging.getLogger(__name__)
 _VALUE_MAX: float = 1e10
 
 
-class BoundsQuantityValueWidget(QWidget):
+class BoundsQuantityValueWidget(MeasurementWidget):
     """
     Lower spinbox + upper spinbox + unit dropdown for a bounds corridor.
 
     Builds a horizontal layout: a lower-bound spinbox, a ``≤`` separator,
     an upper-bound spinbox, and a QUDT unit combo (hidden when the
-    property carries no compatible units).  :meth:`getData` returns the
+    property carries no compatible units).  The unit combo, its
+    population and the unit accessors are the shared machinery of
+    :class:`MeasurementWidget`; this class adds the two bounds.
+    :meth:`getData` returns the
     bounds dict consumed by
     :func:`~dynamat.gui.parsers.rdf_core.create_bounds_quantity_value`;
     :meth:`setData` accepts the dict produced by
-    :meth:`~dynamat.gui.parsers.individual_writer.IndividualWriter._extract_bounds`.
+    :func:`~dynamat.ontology.query.quantity_helpers.extract_bounds_dict`.
 
     Parameters
     ----------
@@ -99,26 +105,32 @@ class BoundsQuantityValueWidget(QWidget):
 
     Attributes
     ----------
+    DATA_PATTERN : str
+        ``"bounds"``; the ``pattern`` tag :meth:`getData` emits.
     lowerBoundChanged : pyqtSignal[float]
         Emitted when the lower-bound spinbox changes.
     upperBoundChanged : pyqtSignal[float]
         Emitted when the upper-bound spinbox changes.
     unitChanged : pyqtSignal[str]
-        Emitted with the unit symbol when the unit combo changes.
+        Inherited from :class:`MeasurementWidget`. Emitted with the
+        unit symbol when the unit combo changes.
     dataChanged : pyqtSignal
-        Emitted on any of the above. Convenience "something changed"
-        trigger for the dependency engine.
+        Inherited from :class:`MeasurementWidget`. Emitted on any of
+        the above; the dependency engine's trigger signal for a
+        corridor.
 
     See Also
     --------
+    dynamat.gui.widgets.base.measurement_widget.MeasurementWidget :
+        Shared surface with the point value.
     dynamat.gui.widgets.base.quantity_value_widget.QuantityValueWidget :
         Point-value sibling for the same properties on non-bounds classes.
     """
 
+    DATA_PATTERN: ClassVar[str] = "bounds"
+
     lowerBoundChanged = pyqtSignal(float)
     upperBoundChanged = pyqtSignal(float)
-    unitChanged = pyqtSignal(str)
-    dataChanged = pyqtSignal()
 
     def __init__(
         self,
@@ -160,13 +172,7 @@ class BoundsQuantityValueWidget(QWidget):
         self.upper_spinbox = self._make_spinbox(default=1.0)
         layout.addWidget(self.upper_spinbox, 1)
 
-        self.unit_combobox = QComboBox()
-        self.unit_combobox.setMinimumWidth(100)
-        self.unit_combobox.setMaximumWidth(120)
-        self.unit_combobox.setStyleSheet(
-            "QComboBox { border: 1px solid gray; padding: 2px; }"
-        )
-        layout.addWidget(self.unit_combobox, 0)
+        layout.addWidget(self._build_unit_combobox(), 0)
 
     @staticmethod
     def _make_spinbox(default: float) -> QDoubleSpinBox:
@@ -180,68 +186,13 @@ class BoundsQuantityValueWidget(QWidget):
         box.setMinimumWidth(90)
         return box
 
-    def _populate_units(self) -> None:
-        """
-        Fill the unit combo from ``available_units``.
-
-        Mirrors :meth:`QuantityValueWidget._populate_units`: selects
-        ``default_unit`` via URI match, ``is_default`` flag, or normalised
-        URI match, falling back to index 0. Hides the combo entirely when
-        the property has no compatible units (truly dimensionless), so a
-        bare corridor renders as just two spinboxes.
-        """
-        self.unit_combobox.clear()
-
-        if not self.available_units:
-            self.unit_combobox.setVisible(False)
-            return
-
-        default_index = -1
-        for i, unit_info in enumerate(self.available_units):
-            try:
-                symbol = unit_info.symbol
-                uri = unit_info.uri
-                self.unit_combobox.addItem(symbol, uri)
-                tooltip = (
-                    getattr(unit_info, "name", None)
-                    or getattr(unit_info, "label", "")
-                )
-                self.unit_combobox.setItemData(i, tooltip, Qt.ItemDataRole.ToolTipRole)
-
-                if self.default_unit and uri == self.default_unit:
-                    default_index = i
-                elif getattr(unit_info, "is_default", False):
-                    default_index = i
-                elif self.default_unit and (
-                    self._normalize_uri(self.default_unit) == self._normalize_uri(uri)
-                ):
-                    default_index = i
-            except Exception as e:  # noqa: BLE001 - mirror QV widget resilience
-                logger.error(f"Error processing unit {i}: {e}", exc_info=True)
-
-        if default_index >= 0:
-            self.unit_combobox.setCurrentIndex(default_index)
-        elif self.unit_combobox.count() > 0:
-            self.unit_combobox.setCurrentIndex(0)
-
-    @staticmethod
-    def _normalize_uri(uri: str) -> str:
-        """Resolve prefixed ``unit:`` / ``qkdv:`` URIs to full IRI form.
-
-        See :meth:`NamespaceManager.normalize_qudt_uri` (the shared,
-        single-sourced expansion) and
-        :meth:`QuantityValueWidget._normalize_uri`.
-        """
-        return NamespaceManager.normalize_qudt_uri(uri)
-
     def _connect_signals(self) -> None:
         """Wire spinbox / combo signals to the public Qt signals."""
         self.lower_spinbox.valueChanged.connect(self.lowerBoundChanged.emit)
         self.lower_spinbox.valueChanged.connect(self.dataChanged.emit)
         self.upper_spinbox.valueChanged.connect(self.upperBoundChanged.emit)
         self.upper_spinbox.valueChanged.connect(self.dataChanged.emit)
-        self.unit_combobox.currentTextChanged.connect(self.unitChanged.emit)
-        self.unit_combobox.currentTextChanged.connect(self.dataChanged.emit)
+        self._connect_unit_signals()
 
     # ------------------------------------------------------------------
     # Value access
@@ -263,28 +214,6 @@ class BoundsQuantityValueWidget(QWidget):
         """Set the upper-bound spinbox value."""
         self.upper_spinbox.setValue(value)
 
-    def getUnit(self) -> str:
-        """Return the currently selected unit URI (combo item data)."""
-        return self.unit_combobox.currentData() or ""
-
-    def getUnitSymbol(self) -> str:
-        """Return the currently selected unit symbol (combo item text)."""
-        return self.unit_combobox.currentText()
-
-    def setUnit(self, unit_uri: str) -> None:
-        """Select the combo entry whose stored URI equals ``unit_uri``."""
-        for i in range(self.unit_combobox.count()):
-            if self.unit_combobox.itemData(i) == unit_uri:
-                self.unit_combobox.setCurrentIndex(i)
-                break
-
-    def setUnitBySymbol(self, unit_symbol: str) -> None:
-        """Select the combo entry whose displayed symbol equals ``unit_symbol``."""
-        for i in range(self.unit_combobox.count()):
-            if self.unit_combobox.itemText(i) == unit_symbol:
-                self.unit_combobox.setCurrentIndex(i)
-                break
-
     def getData(self) -> dict[str, Any]:
         """
         Return the canonical bounds dict.
@@ -293,10 +222,10 @@ class BoundsQuantityValueWidget(QWidget):
         -------
         dict
             Keys: ``lower_bound`` (float), ``upper_bound`` (float),
-            ``pattern`` (always ``"bounds"``), ``quantity_kind`` (URI or
-            None). ``unit`` / ``unit_symbol`` are included only when the
-            property has a unit combo (omitted for truly dimensionless
-            corridors, matching
+            ``pattern`` (:attr:`DATA_PATTERN`, ``"bounds"``),
+            ``quantity_kind`` (URI or None). ``unit`` / ``unit_symbol``
+            are included only when the property has a unit combo
+            (omitted for truly dimensionless corridors, matching
             :func:`rdf_core.create_bounds_quantity_value`'s optional
             unit emit).
         """
@@ -304,7 +233,7 @@ class BoundsQuantityValueWidget(QWidget):
             "lower_bound": self.getLowerBound(),
             "upper_bound": self.getUpperBound(),
             "quantity_kind": self.quantity_kind,
-            "pattern": "bounds",
+            "pattern": self.DATA_PATTERN,
         }
         if self.available_units:
             data["unit"] = self.getUnit()

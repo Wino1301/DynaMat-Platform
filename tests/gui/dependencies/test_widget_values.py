@@ -18,6 +18,16 @@ Validates that:
 - ``set_widget_enabled`` toggles the disabled flag.
 - ``connect_trigger_signal`` wires the right change-signal per widget
   type and returns True on success; False when no signal is known.
+- A ``BoundsQuantityValueWidget`` corridor goes through every helper as
+  a ``MeasurementWidget``: value read / write round-trips the bounds
+  dict, a scalar write is refused with a warning, reset restores the
+  ``0 <= 1`` default, ``extract_widget_unit`` / ``set_widget_unit``
+  honour the corridor's unit (also while read-only), uncertainty is a
+  no-op, and the trigger fires exactly once per lower / upper / unit
+  change.
+- The point-value trigger ignores provenance edits on
+  ``ProvenancedQuantityValueWidget`` (the reason it does not use the
+  family's ``dataChanged``).
 """
 
 import logging
@@ -31,11 +41,13 @@ from PyQt6.QtWidgets import (
 
 from dynamat.gui.dependencies.widget_values import (
     connect_trigger_signal,
+    extract_widget_unit,
     extract_widget_value,
     reset_widget_to_default,
     set_field_visibility,
     set_widget_enabled,
     set_widget_uncertainty,
+    set_widget_unit,
     set_widget_value,
 )
 from dynamat.gui.core.form_field import FormField
@@ -453,3 +465,135 @@ class TestConnectTriggerSignal:
         connect_trigger_signal(w, lambda: calls.append(1))
         w.unitChanged.emit("unit:CentiM")
         assert len(calls) >= 1
+
+
+# ============================================================================
+# Bounds corridor — dispatched as a MeasurementWidget
+# ============================================================================
+
+_MEGA_PA = "http://qudt.org/vocab/unit/MegaPA"
+_PA = "http://qudt.org/vocab/unit/PA"
+
+
+def _corridor(qtbot, *, units=True):
+    from types import SimpleNamespace
+
+    from dynamat.gui.widgets.base.bounds_quantity_value_widget import (
+        BoundsQuantityValueWidget,
+    )
+    available = [
+        SimpleNamespace(symbol="MPa", uri=_MEGA_PA, name="megapascal"),
+        SimpleNamespace(symbol="Pa", uri=_PA, name="pascal"),
+    ] if units else []
+    w = BoundsQuantityValueWidget(
+        default_unit=_MEGA_PA if units else None,
+        available_units=available,
+        property_uri="dyn:hasYieldStrength",
+    )
+    w.setMaximum(1e6)
+    qtbot.addWidget(w)
+    return w
+
+
+class TestBoundsCorridorDispatch:
+
+    @pytest.fixture
+    def logger(self):
+        return logging.getLogger("test_widget_values")
+
+    def test_extract_value_returns_bounds_dict(self, qtbot):
+        w = _corridor(qtbot)
+        w.setLowerBound(100.0)
+        w.setUpperBound(500.0)
+        value = extract_widget_value(w)
+        assert value["pattern"] == "bounds"
+        assert (value["lower_bound"], value["upper_bound"]) == (100.0, 500.0)
+        assert value["unit"] == _MEGA_PA
+
+    def test_set_value_round_trips_bounds_dict(self, qtbot, logger):
+        source = _corridor(qtbot)
+        source.setLowerBound(250.0)
+        source.setUpperBound(900.0)
+        source.setUnit(_PA)
+        target = _corridor(qtbot)
+        set_widget_value(target, extract_widget_value(source), logger=logger)
+        assert target.getData() == source.getData()
+
+    def test_scalar_write_refused_with_warning(self, qtbot, logger, caplog):
+        """A scalar (e.g. a calculation result) has no place in a
+        corridor: the widget is left unchanged and the misrouted rule is
+        logged instead of silently dropped."""
+        w = _corridor(qtbot)
+        before = w.getData()
+        with caplog.at_level(logging.WARNING, logger="test_widget_values"):
+            set_widget_value(w, 3.0, logger=logger)
+        assert w.getData() == before
+        assert "BoundsQuantityValueWidget" in caplog.text
+        assert "'bounds'" in caplog.text
+
+    def test_reset_restores_default_corridor(self, qtbot):
+        w = _corridor(qtbot)
+        w.setLowerBound(10.0)
+        w.setUpperBound(20.0)
+        w.setUnit(_PA)
+        reset_widget_to_default(w)
+        data = w.getData()
+        assert (data["lower_bound"], data["upper_bound"]) == (0.0, 1.0)
+        assert data["unit"] == _MEGA_PA
+
+    def test_extract_unit_honours_corridor_selection(self, qtbot):
+        w = _corridor(qtbot)
+        assert extract_widget_unit(w) == _MEGA_PA
+        w.setUnit(_PA)
+        assert extract_widget_unit(w) == _PA
+
+    def test_extract_unit_none_for_dimensionless_corridor(self, qtbot):
+        """No unit combo -> None, so callers fall back to the static unit."""
+        assert extract_widget_unit(_corridor(qtbot, units=False)) is None
+
+    def test_set_unit_selects_on_corridor(self, qtbot):
+        w = _corridor(qtbot)
+        set_widget_unit(w, _PA)
+        assert w.getUnit() == _PA
+
+    def test_set_unit_works_while_read_only(self, qtbot):
+        w = _corridor(qtbot)
+        w.setReadOnly(True)
+        set_widget_unit(w, _PA)
+        assert w.getUnit() == _PA
+
+    def test_uncertainty_is_a_no_op(self, qtbot):
+        w = _corridor(qtbot)
+        before = w.getData()
+        set_widget_uncertainty(w, 0.5)
+        assert w.getData() == before
+
+    @pytest.mark.parametrize("change", ["lower", "upper", "unit"])
+    def test_trigger_fires_once_per_change(self, qtbot, change):
+        w = _corridor(qtbot)
+        calls = []
+        assert connect_trigger_signal(w, lambda: calls.append(1)) is True
+        {
+            "lower": lambda: w.setLowerBound(0.5),
+            "upper": lambda: w.setUpperBound(7.0),
+            "unit": lambda: w.setUnit(_PA),
+        }[change]()
+        assert calls == [1]
+
+
+class TestPointValueTriggerIgnoresProvenance:
+
+    def test_citation_edit_does_not_fire_trigger(self, qtbot):
+        """``dataChanged`` fires on citation keystrokes, so the point
+        value is wired through its value-bearing signals instead."""
+        from dynamat.gui.widgets.base.provenanced_quantity_value_widget import (
+            ProvenancedQuantityValueWidget,
+        )
+        w = ProvenancedQuantityValueWidget()
+        qtbot.addWidget(w)
+        calls = []
+        connect_trigger_signal(w, lambda: calls.append(1))
+        w.citation_edit.setText("ASM Handbook Vol. 2")
+        assert calls == []
+        w.setValue(3.0)
+        assert calls == [1]

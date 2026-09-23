@@ -17,9 +17,12 @@ Related Modules
 - :mod:`dynamat.gui.dependencies.dependency_manager` — sole runtime
   consumer; calls every helper through thin wrapper methods that
   resolve form-field URIs to widgets first.
+- :mod:`dynamat.gui.widgets.base.measurement_widget` — supplies
+  :class:`MeasurementWidget`, the base shared by the point value and
+  the bounds corridor; the family-wide branches dispatch on it.
 - :mod:`dynamat.gui.widgets.base.quantity_value_widget` — supplies
-  :class:`QuantityValueWidget`, the compound widget recognised
-  alongside the primitive Qt widget types.
+  :class:`QuantityValueWidget`, matched ahead of the family branch
+  wherever the point value needs its scalar or uncertainty handling.
 - :mod:`dynamat.gui.core.form_field` — supplies :class:`FormField`,
   the widget+label pair :func:`set_field_visibility` toggles together.
 
@@ -29,6 +32,17 @@ Notes
   :class:`FormField` (it toggles both the input widget *and* its
   label widget); every other helper takes the widget alone.  This is
   why the function takes ``field`` rather than ``widget``.
+- Measurement widgets are dispatched in two tiers.  A
+  ``QuantityValueWidget`` branch comes first wherever the point value
+  is handled differently (scalar read / write, value-only reset,
+  uncertainty, the value-bearing trigger signals); a
+  ``MeasurementWidget`` branch after it covers every other member of
+  the family, today the bounds corridor, through the shared surface
+  (``getData`` / ``setData`` / ``clear`` / ``getUnit`` / ``setUnit`` /
+  ``dataChanged``).  :func:`extract_widget_unit` and
+  :func:`set_widget_unit` need no point-value branch at all.  The
+  point-only branches are listed in the allow-list in
+  ``tests/gui/widgets/base/test_measurement_widget.py``.
 """
 
 from __future__ import annotations
@@ -48,7 +62,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..widgets.base.bounds_quantity_value_widget import BoundsQuantityValueWidget
+from ..widgets.base.measurement_widget import MeasurementWidget
 from ..widgets.base.quantity_value_widget import QuantityValueWidget
 from ..widgets.base.specimen_id_widget import SpecimenIDWidget
 
@@ -67,8 +81,11 @@ def extract_widget_value(widget: QWidget) -> Any:
     non-empty, otherwise the visible text (so constraints can match
     against placeholders like ``"(Select...)"``).  For
     ``QListWidget`` returns the list of URIs from selected items'
-    ``UserRole`` data, or ``None`` if empty.  Other widget types
-    return their native value.
+    ``UserRole`` data, or ``None`` if empty.  A
+    :class:`QuantityValueWidget` returns its scalar value; any other
+    :class:`MeasurementWidget` (the bounds corridor) returns its whole
+    :meth:`~MeasurementWidget.getData` dict, since it has no single
+    scalar.  Other widget types return their native value.
 
     Parameters
     ----------
@@ -102,10 +119,11 @@ def extract_widget_value(widget: QWidget) -> Any:
         return widget.text()
     if isinstance(widget, (QSpinBox, QDoubleSpinBox)):
         return widget.value()
-    if isinstance(widget, BoundsQuantityValueWidget):
-        return widget.getData()
     if isinstance(widget, QuantityValueWidget):
+        # Point-only: conditions and calculations read the scalar.
         return widget.getValue()
+    if isinstance(widget, MeasurementWidget):
+        return widget.getData()
     if isinstance(widget, SpecimenIDWidget):
         return widget.getData()
     if isinstance(widget, QCheckBox):
@@ -114,33 +132,50 @@ def extract_widget_value(widget: QWidget) -> Any:
 
 
 def extract_widget_unit(widget: QWidget) -> str | None:
-    """Return the currently-selected unit URI for QV widgets.
+    """Return the currently-selected unit URI of a measurement widget.
 
     Used by :class:`DependencyManager` to honour the user's runtime
-    unit choice on a :class:`QuantityValueWidget` (e.g. switching
-    diameter from ``unit:MilliM`` to ``unit:IN``) instead of the
-    property's static ``dyn:hasUnit`` annotation when converting to
-    SI.  Returns ``None`` for any other widget type or when the
-    combo's stored data is empty — callers fall back to the property's
-    static unit in both cases.
+    unit choice on any :class:`MeasurementWidget` (e.g. switching a
+    point diameter from ``unit:MilliM`` to ``unit:IN``, or a corridor
+    from ``unit:MegaPA`` to ``unit:PA``) instead of the property's
+    static ``dyn:hasUnit`` annotation when converting to SI.
+
+    Parameters
+    ----------
+    widget : QWidget
+        Widget to read.
+
+    Returns
+    -------
+    str or None
+        The selected unit URI; ``None`` for a non-measurement widget
+        or when the unit selection is empty (a dimensionless corridor
+        has no unit combo).  Callers fall back to the property's static
+        unit in both cases.
     """
-    if isinstance(widget, QuantityValueWidget):
-        unit = widget.getUnit()
-        return unit or None
+    if isinstance(widget, MeasurementWidget):
+        return widget.getUnit() or None
     return None
 
 
 def set_widget_unit(widget: QWidget, unit_uri: str) -> None:
-    """Set the unit combo on QV widgets; no-op for any other widget type.
+    """Select *unit_uri* on a measurement widget; no-op for other widgets.
 
-    Cascades through :meth:`QuantityValueWidget.setUnit`, which works
-    even when the combo has been disabled by
-    :meth:`QuantityValueWidget.setReadOnly` — programmatic updates
-    from the calculation engine continue to function on
-    ``gui:isReadOnly`` measurement properties (e.g. cross-section
-    auto-derived from diameter).
+    Goes through :meth:`MeasurementWidget.setUnit`, which works even
+    while the unit combo is disabled by
+    :meth:`MeasurementWidget.setReadOnly`, so programmatic updates from
+    the calculation engine still land on ``gui:isReadOnly`` measurement
+    properties (e.g. cross-section auto-derived from diameter).
+
+    Parameters
+    ----------
+    widget : QWidget
+        Target widget; only a :class:`MeasurementWidget` is touched.
+    unit_uri : str
+        Unit URI to select. An unknown URI leaves the selection
+        unchanged.
     """
-    if isinstance(widget, QuantityValueWidget):
+    if isinstance(widget, MeasurementWidget):
         widget.setUnit(unit_uri)
 
 
@@ -154,7 +189,12 @@ def set_widget_value(widget: QWidget, value: Any, *, logger: logging.Logger) -> 
     For combo boxes the lookup tries ``findData`` (URI match) first
     and falls back to ``findText`` for non-URI values.  For
     multi-select list widgets, *value* may be a single URI or a list.
-    Unknown widget types are silently ignored.
+    A :class:`QuantityValueWidget` accepts a QV dict or a bare scalar;
+    any other :class:`MeasurementWidget` (the bounds corridor) accepts
+    only a dict of its :meth:`~MeasurementWidget.getData` shape and
+    logs a warning for anything else, since a scalar has no place in a
+    corridor (e.g. a calculation rule whose target is a bounds
+    property).  Unknown widget types are silently ignored.
 
     Parameters
     ----------
@@ -165,7 +205,9 @@ def set_widget_value(widget: QWidget, value: Any, *, logger: logging.Logger) -> 
         type-specific branch (e.g. ``int(value)`` for ``QSpinBox``).
     logger : logging.Logger
         Logger used to warn when a combo box value cannot be matched
-        by ``findData`` or ``findText``.  Required keyword argument —
+        by ``findData`` or ``findText``, or when a non-dict value is
+        written to a non-point measurement widget.  Required keyword
+        argument —
         callers pass their own logger so failures land in the right
         module's log stream.
     """
@@ -181,15 +223,21 @@ def set_widget_value(widget: QWidget, value: Any, *, logger: logging.Logger) -> 
     if isinstance(widget, QDoubleSpinBox):
         widget.setValue(float(value))
         return
-    if isinstance(widget, BoundsQuantityValueWidget):
-        if isinstance(value, dict):
-            widget.setData(value)
-        return
     if isinstance(widget, QuantityValueWidget):
+        # Point-only: a bare scalar lands on the value spinbox.
         if isinstance(value, dict):
             widget.setData(value)
         else:
             widget.setValue(float(value))
+        return
+    if isinstance(widget, MeasurementWidget):
+        if isinstance(value, dict):
+            widget.setData(value)
+        else:
+            logger.warning(
+                f"{type(widget).__name__} takes a {widget.DATA_PATTERN!r} "
+                f"dict, not {type(value).__name__} {value!r}; left unchanged"
+            )
         return
     if isinstance(widget, SpecimenIDWidget):
         widget.set_specimen_id(str(value))
@@ -254,6 +302,7 @@ def set_widget_uncertainty(widget: QWidget, uncertainty: float) -> None:
         spinbox.
     """
     if isinstance(widget, QuantityValueWidget):
+        # Point-only: the uncertainty spinbox exists only on the point value.
         widget.uncertainty_spinbox.setValue(uncertainty)
 
 
@@ -261,7 +310,10 @@ def reset_widget_to_default(widget: QWidget) -> None:
     """Reset *widget* to a sensible empty/zero state for its type.
 
     Used by population constraints when the trigger selection is
-    cleared.
+    cleared, or when the source has no value for a populated field.
+    A :class:`QuantityValueWidget` has only its value zeroed (unit and
+    uncertainty are kept); any other :class:`MeasurementWidget` is
+    reset through :meth:`MeasurementWidget.clear`.
 
     Parameters
     ----------
@@ -278,10 +330,11 @@ def reset_widget_to_default(widget: QWidget) -> None:
         widget.setValue(0)
     elif isinstance(widget, QDoubleSpinBox):
         widget.setValue(0.0)
-    elif isinstance(widget, BoundsQuantityValueWidget):
-        widget.clear()
     elif isinstance(widget, QuantityValueWidget):
+        # Point-only: zero the value, keep the unit and uncertainty.
         widget.setValue(0.0)
+    elif isinstance(widget, MeasurementWidget):
+        widget.clear()
     elif isinstance(widget, SpecimenIDWidget):
         widget.clear()
     elif isinstance(widget, QCheckBox):
@@ -338,6 +391,12 @@ def connect_trigger_signal(widget: QWidget, callback: Callable[[], None]) -> boo
     instead of stranding the user with a stale unit on the read-only
     output.  Without this the ``_derive_compositional_target_unit``
     path in DependencyManager would only run on value changes.
+    ``dataChanged`` is not used for the point value because
+    :class:`ProvenancedQuantityValueWidget` also emits it on every
+    citation keystroke, which must not re-fire calculations.  Any
+    other :class:`MeasurementWidget` (the bounds corridor) is wired
+    through ``dataChanged``, which for the corridor fires on lower,
+    upper and unit changes.
 
     Parameters
     ----------
@@ -357,14 +416,13 @@ def connect_trigger_signal(widget: QWidget, callback: Callable[[], None]) -> boo
         widget.currentTextChanged.connect(lambda *_: callback())
     elif isinstance(widget, (QDoubleSpinBox, QSpinBox)):
         widget.valueChanged.connect(lambda *_: callback())
-    elif isinstance(widget, BoundsQuantityValueWidget):
-        widget.lowerBoundChanged.connect(lambda *_: callback())
-        widget.upperBoundChanged.connect(lambda *_: callback())
-        widget.unitChanged.connect(lambda *_: callback())
     elif isinstance(widget, QuantityValueWidget):
+        # Point-only: value-bearing signals, excluding provenance edits.
         widget.valueChanged.connect(lambda *_: callback())
         widget.uncertaintyChanged.connect(lambda *_: callback())
         widget.unitChanged.connect(lambda *_: callback())
+    elif isinstance(widget, MeasurementWidget):
+        widget.dataChanged.connect(lambda *_: callback())
     elif isinstance(widget, SpecimenIDWidget):
         widget.sequenceChanged.connect(lambda *_: callback())
     elif isinstance(widget, QLineEdit):

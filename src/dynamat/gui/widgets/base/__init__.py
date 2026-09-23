@@ -5,8 +5,13 @@ Role
 ----
 Houses the platform's reusable widget primitives:
 
+* :class:`MeasurementWidget` — shared base of the measurement
+  widgets below (unit, data I/O, range, read-only surface)
 * :class:`QuantityValueWidget` — value+unit input that produces
-  ``qudt:QuantityValue`` BNodes
+  ``qudt:QuantityValue`` BNodes (and its provenance-row cousin
+  :class:`ProvenancedQuantityValueWidget`)
+* :class:`BoundsQuantityValueWidget` — lower/upper corridor input
+  that produces ``qudt:lowerBound`` / ``qudt:upperBound`` BNodes
 * :class:`EntitySelectorWidget` / :class:`EntitySelectorDialog` —
   searchable picker for ontology individuals (driven by
   ``gui:hasSelectorRole`` annotations)
@@ -38,7 +43,9 @@ Related Modules
 """
 
 from .base_wizard_page import BaseWizardPage
+from .measurement_widget import MeasurementWidget
 from .quantity_value_widget import QuantityValueWidget
+from .bounds_quantity_value_widget import BoundsQuantityValueWidget
 from .provenanced_quantity_value_widget import (
     ProvenancedQuantityValueWidget,
     SOURCE_CATEGORIES,
@@ -58,7 +65,9 @@ from .entity_selector import (
 
 __all__ = [
     "BaseWizardPage",
+    "MeasurementWidget",
     "QuantityValueWidget",
+    "BoundsQuantityValueWidget",
     "ProvenancedQuantityValueWidget",
     "SOURCE_CATEGORIES",
     "PropertyDisplayConfig",

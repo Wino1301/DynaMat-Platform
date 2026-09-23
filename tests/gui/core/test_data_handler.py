@@ -25,6 +25,12 @@ Validates that:
   property-URI -> value dicts, honouring widget visibility unless
   overridden via ``ignore_visibility=True``.
 - ``populate_form_data`` pushes a payload back into a form's widgets.
+- Measurement widgets (point value and bounds corridor) share one
+  probe for extract / dict write / reset: the whole ``getData`` dict
+  comes out (never just the first child spinbox), a dict goes back in,
+  and reset calls ``clear``.  Only the point value accepts a bare
+  scalar.  A real ``dyn:JCParameterBounds`` form round-trips its
+  corridors through ``populate_form_data`` / ``extract_form_data``.
 """
 
 from __future__ import annotations
@@ -553,3 +559,113 @@ class TestPopulateFormData:
         handler.populate_form_data(form, {})
         # Existing value unchanged
         assert form.form_fields["dyn:hasFoo"].widget.text() == "existing"
+
+
+# ============================================================================
+# Measurement widgets — point value and bounds corridor
+# ============================================================================
+
+_MEGA_PA = "http://qudt.org/vocab/unit/MegaPA"
+_PA = "http://qudt.org/vocab/unit/PA"
+
+
+def _measurement(qtbot, kind: str):
+    from types import SimpleNamespace
+
+    from dynamat.gui.widgets.base.bounds_quantity_value_widget import (
+        BoundsQuantityValueWidget,
+    )
+    from dynamat.gui.widgets.base.quantity_value_widget import (
+        QuantityValueWidget,
+    )
+    cls = BoundsQuantityValueWidget if kind == "corridor" else QuantityValueWidget
+    w = cls(
+        default_unit=_MEGA_PA,
+        available_units=[
+            SimpleNamespace(symbol="MPa", uri=_MEGA_PA),
+            SimpleNamespace(symbol="Pa", uri=_PA),
+        ],
+        show_uncertainty=True,
+    )
+    w.setMaximum(1e6)
+    qtbot.addWidget(w)
+    return w
+
+
+def _payload(kind: str) -> dict:
+    if kind == "corridor":
+        return {"lower_bound": 150.0, "upper_bound": 650.0, "unit": _PA}
+    return {"value": 150.0, "unit": _PA, "uncertainty": 2.5}
+
+
+@pytest.mark.parametrize("kind", ["point", "corridor"])
+class TestMeasurementWidgets:
+
+    def test_get_returns_whole_getdata_dict(self, handler, qtbot, kind):
+        w = _measurement(qtbot, kind)
+        w.setData(_payload(kind))
+        assert handler.get_widget_value(w) == w.getData()
+
+    def test_dict_write_round_trips(self, handler, qtbot, kind):
+        source = _measurement(qtbot, kind)
+        source.setData(_payload(kind))
+        target = _measurement(qtbot, kind)
+        assert handler.set_widget_value(target, source.getData()) is True
+        assert target.getData() == source.getData()
+
+    def test_reset_calls_clear(self, handler, qtbot, kind):
+        w = _measurement(qtbot, kind)
+        w.setData(_payload(kind))
+        assert handler.reset_widget_value(w) is True
+        fresh = _measurement(qtbot, kind)
+        fresh.clear()
+        assert w.getData() == fresh.getData()
+
+
+class TestMeasurementScalarWrite:
+
+    def test_point_value_accepts_scalar(self, handler, qtbot):
+        w = _measurement(qtbot, "point")
+        assert handler.set_widget_value(w, 7.5) is True
+        assert w.getValue() == 7.5
+
+    def test_corridor_refuses_scalar(self, handler, qtbot):
+        w = _measurement(qtbot, "corridor")
+        before = w.getData()
+        assert handler.set_widget_value(w, 7.5) is False
+        assert w.getData() == before
+
+
+class TestJCParameterBoundsForm:
+    """Real-ontology probe: the catalog-editor bounds form."""
+
+    def test_corridors_round_trip_through_the_form(
+        self, handler, qtbot, ontology_manager,
+    ):
+        from dynamat.gui.core.form_manager import FormManager
+        from dynamat.gui.widgets.base.bounds_quantity_value_widget import (
+            BoundsQuantityValueWidget,
+        )
+        form = FormManager(ontology_manager).create_form(
+            str(ontology_manager.DYN.JCParameterBounds)
+        )
+        qtbot.addWidget(form)
+        corridors = {
+            uri: field.widget
+            for uri, field in form.form_fields.items()
+            if isinstance(field.widget, BoundsQuantityValueWidget)
+        }
+        assert len(corridors) == 5  # A, B, n, C, m
+
+        payload = {
+            uri: {"lower_bound": 0.25 + i, "upper_bound": 2.0 + i}
+            for i, uri in enumerate(corridors)
+        }
+        handler.populate_form_data(form, payload)
+        extracted = handler.extract_form_data(form, ignore_visibility=True)
+        for uri, expected in payload.items():
+            got = extracted[uri]
+            assert got["pattern"] == "bounds"
+            assert (got["lower_bound"], got["upper_bound"]) == (
+                expected["lower_bound"], expected["upper_bound"],
+            )

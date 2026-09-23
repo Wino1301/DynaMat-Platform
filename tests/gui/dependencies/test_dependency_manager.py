@@ -28,6 +28,19 @@ Validates that:
 - ``reload_constraints`` re-loads + re-wires without raising.
 - ``get_statistics`` returns the five documented top-level sections
   with populated counters.
+- A bounds corridor as a rule target: a population rule fills the
+  corridor (lower / upper / unit) from the shipped ``dyn:MetalJCBounds``
+  card through the real query (``get_individual_property_values`` ->
+  ``extract_bounds_dict`` -> ``set_widget_value`` -> ``setData``), for a
+  dimensioned and a dimensionless corridor, locks it under
+  ``make_read_only`` and resets it to the default corridor when the
+  trigger clears; the unit seams read and write the corridor's unit; a
+  scalar (calculation-shaped) write is refused; uncertainty collection
+  skips it.  The form is a stub (no ontology class pairs a population
+  rule with a bounds property today); the query side is not.
+- ``_query_nested_properties`` reads fields the trigger individual lacks
+  off its ``dyn:hasMaterial`` target (the follow used to bind the
+  prefixed predicate verbatim and match nothing).
 """
 
 from __future__ import annotations
@@ -400,3 +413,222 @@ class TestTriggerFireCounter:
             "(all triggers use compound widgets); signal-wiring smoke "
             "test cannot run against this class — try a different form"
         )
+
+
+# ============================================================================
+# Bounds corridor as a rule target
+# ============================================================================
+
+_DYN = "https://dynamat.utep.edu/ontology#"
+# Real JC bounds paths on the shipped dyn:MetalJCBounds card
+# (class_individuals/jc_calibration_individuals.ttl): A carries
+# unit:MegaPA, n is dimensionless (no qudt:unit on its BNode).
+_BOUNDS_URI = _DYN + "hasJCYieldStrength"
+_UNITLESS_BOUNDS_URI = _DYN + "hasJCHardeningExponent"
+_BOUNDS_CARD = _DYN + "MetalJCBounds"
+_TRIGGER_URI = _DYN + "hasBoundsSource"
+_MEGA_PA = "http://qudt.org/vocab/unit/MegaPA"
+_PA = "http://qudt.org/vocab/unit/PA"
+
+
+class TestBoundsCorridorTarget:
+    """The dependency engine treats a corridor as a measurement widget."""
+
+    @pytest.fixture
+    def corridor(self, qtbot):
+        from types import SimpleNamespace
+
+        from dynamat.gui.widgets.base.bounds_quantity_value_widget import (
+            BoundsQuantityValueWidget,
+        )
+        w = BoundsQuantityValueWidget(
+            default_unit=_MEGA_PA,
+            available_units=[
+                SimpleNamespace(symbol="MPa", uri=_MEGA_PA),
+                SimpleNamespace(symbol="Pa", uri=_PA),
+            ],
+            property_uri=_BOUNDS_URI,
+        )
+        w.setMaximum(1e6)
+        qtbot.addWidget(w)
+        return w
+
+    @pytest.fixture
+    def unitless_corridor(self, qtbot):
+        """Dimensionless corridor: no unit choices, combo hidden."""
+        from dynamat.gui.widgets.base.bounds_quantity_value_widget import (
+            BoundsQuantityValueWidget,
+        )
+        w = BoundsQuantityValueWidget(property_uri=_UNITLESS_BOUNDS_URI)
+        qtbot.addWidget(w)
+        return w
+
+    @pytest.fixture
+    def bound_dm(self, dm, corridor, unitless_corridor):
+        """``dm`` whose active form holds only the two corridors."""
+        from types import SimpleNamespace
+
+        from dynamat.gui.core.form_field import FormField
+        fields = {
+            uri: FormField(
+                widget=widget, property_uri=uri,
+                property_metadata=None, group_name="Bounds",
+            )
+            for uri, widget in (
+                (_BOUNDS_URI, corridor),
+                (_UNITLESS_BOUNDS_URI, unitless_corridor),
+            )
+        }
+        dm.active_form = SimpleNamespace(form_fields=fields)
+        return dm
+
+    @staticmethod
+    def _populate_rule() -> Constraint:
+        return _stub_constraint(
+            triggers=[_TRIGGER_URI],
+            populate_fields=[
+                (_BOUNDS_URI, "Yield strength"),
+                (_UNITLESS_BOUNDS_URI, "Hardening exponent"),
+            ],
+            make_read_only=True,
+        )
+
+    def test_population_rule_fills_corridor_from_real_card(
+        self, bound_dm, corridor, unitless_corridor,
+    ):
+        """Real query path, nothing stubbed below ``_action_populate``.
+
+        Before the query unwrapped bounds BNodes, the MPa corridor raised
+        ``ValueError`` inside the query (aborting the whole population)
+        and the dimensionless one came back as the BNode id string.
+        """
+        corridor.setUnit(_PA)  # the populated unit must replace it
+        bound_dm._action_populate(
+            self._populate_rule(), {_TRIGGER_URI: _BOUNDS_CARD},
+        )
+        assert bound_dm._recent_errors == []
+
+        data = corridor.getData()
+        assert (data["lower_bound"], data["upper_bound"]) == (30.0, 2000.0)
+        assert data["unit"] == _MEGA_PA
+        assert corridor.isEnabled() is False  # make_read_only
+
+        unitless = unitless_corridor.getData()
+        assert (unitless["lower_bound"], unitless["upper_bound"]) == (0.01, 1.0)
+        assert "unit" not in unitless
+        assert unitless_corridor.isEnabled() is False
+
+    def test_cleared_trigger_resets_and_unlocks_corridor(
+        self, bound_dm, corridor,
+    ):
+        corridor.setData({"lower_bound": 5.0, "upper_bound": 9.0, "unit": _PA})
+        corridor.setEnabled(False)
+        bound_dm._action_populate(self._populate_rule(), {_TRIGGER_URI: ""})
+        data = corridor.getData()
+        assert (data["lower_bound"], data["upper_bound"]) == (0.0, 1.0)
+        assert data["unit"] == _MEGA_PA
+        assert corridor.isEnabled() is True
+
+    def test_unit_seams_read_and_write_corridor_unit(self, bound_dm, corridor):
+        assert bound_dm._extract_widget_unit(_BOUNDS_URI) == _MEGA_PA
+        bound_dm._set_widget_unit(_BOUNDS_URI, _PA)
+        assert corridor.getUnit() == _PA
+        assert bound_dm._extract_widget_unit(_BOUNDS_URI) == _PA
+
+    def test_scalar_write_leaves_corridor_unchanged(
+        self, bound_dm, corridor, caplog,
+    ):
+        """A calculation result is a scalar; writing it to a corridor
+        target is a misconfigured rule, logged rather than applied."""
+        before = corridor.getData()
+        with caplog.at_level("WARNING"):
+            bound_dm._set_widget_value(_BOUNDS_URI, 42.0)
+        assert corridor.getData() == before
+        assert "left unchanged" in caplog.text
+
+    def test_uncertainty_collection_skips_corridor(self, bound_dm):
+        assert bound_dm._resolve_input_uncertainties([_BOUNDS_URI]) == {}
+
+
+# ============================================================================
+# _query_nested_properties — dyn:hasMaterial follow
+# ============================================================================
+
+class _FullUriOnlyOM:
+    """Stand-in whose property lookup matches full URIs only.
+
+    Mirrors the real query, which binds its URIs verbatim
+    (``binding_helpers.bind_uri``), so a prefixed ``'dyn:hasMaterial'``
+    matches no triple.  Carries the session namespace manager so the
+    source under test resolves prefixes exactly as in production.
+    """
+
+    def __init__(self, namespace_manager, triples):
+        self.namespace_manager = namespace_manager
+        self._triples = triples
+        self.calls: list[tuple[str, list[str]]] = []
+
+    def get_individual_property_values(self, individual_uri, property_uris):
+        self.calls.append((individual_uri, list(property_uris)))
+        return {
+            p: self._triples[(individual_uri, p)]
+            for p in property_uris
+            if (individual_uri, p) in self._triples
+        }
+
+
+class TestQueryNestedPropertiesMaterialFollow:
+    """Fields the trigger individual lacks are read off its material."""
+
+    _BAR = _DYN + "SomeBar"
+    _MATERIAL = _DYN + "SomeMaterial"
+    _WAVE_SPEED = _DYN + "hasWaveSpeed"
+    _LENGTH = _DYN + "hasOriginalLength"
+
+    @pytest.fixture
+    def fake_om(self, ontology_manager):
+        return _FullUriOnlyOM(ontology_manager.namespace_manager, {
+            (self._BAR, _DYN + "hasMaterial"): self._MATERIAL,
+            (self._BAR, self._LENGTH): {
+                "value": 2438.4, "pattern": "quantity_value",
+            },
+            (self._MATERIAL, self._WAVE_SPEED): {
+                "value": 4953.3, "pattern": "quantity_value",
+            },
+        })
+
+    def test_missing_field_is_read_from_the_linked_material(self, dm, fake_om):
+        """The follow used to query ``'dyn:hasMaterial'`` unresolved and
+        so never reached the material."""
+        dm.ontology_manager = fake_om
+        values = dm._query_nested_properties(
+            self._BAR,
+            [(self._LENGTH, "Length"), (self._WAVE_SPEED, "Wave speed")],
+        )
+        assert values[self._LENGTH]["value"] == 2438.4
+        assert values[self._WAVE_SPEED]["value"] == 4953.3
+        assert (self._BAR, [_DYN + "hasMaterial"]) in fake_om.calls
+
+    def test_no_follow_when_every_field_is_direct(self, dm, fake_om):
+        dm.ontology_manager = fake_om
+        dm._query_nested_properties(self._BAR, [(self._LENGTH, "Length")])
+        assert len(fake_om.calls) == 1
+
+    def test_real_bar_follows_to_material(self, dm, require_user_materials):
+        """Real-data probe: a catalog bar carries no wave speed itself;
+        it comes from its ``dyn:hasMaterial`` target."""
+        from rdflib import URIRef
+
+        graph = dm.ontology_manager.graph
+        wave_speed = URIRef(self._WAVE_SPEED)
+        bars = [
+            s for s in graph.subjects(URIRef(_DYN + "hasMaterial"), None)
+            if "Bar" in str(s) and (s, wave_speed, None) not in graph
+        ]
+        if not bars:
+            pytest.skip("no bar individual with a dyn:hasMaterial link loaded")
+        values = dm._query_nested_properties(
+            str(bars[0]), [(self._WAVE_SPEED, "Wave speed")],
+        )
+        assert values[self._WAVE_SPEED]["pattern"] == "quantity_value"
+        assert values[self._WAVE_SPEED]["value"] > 0

@@ -18,10 +18,12 @@ sites in ``dynamat.gui`` use ``isinstance(widget, QuantityValueWidget)``
 to dispatch extraction, dependency wiring, and read-only cascades; the
 cousin must satisfy those checks.  ``_setup_ui`` is overridden to wrap
 the parent's horizontal row inside a vertical layout that adds the
-provenance row below; every other inherited method (``_populate_units``,
-``_connect_signals``, ``setMinimum`` / ``setMaximum`` / ``setReadOnly``,
-…) continues to work against the inherited spinbox / combo / uncertainty
-attributes.
+provenance row below; every other inherited method (``_connect_signals``,
+``setMinimum`` / ``setMaximum`` / ``setReadOnly``, …, and the unit
+machinery ``_populate_units`` / ``getUnit`` / ``setUnit`` that
+:class:`QuantityValueWidget` itself inherits from
+:class:`MeasurementWidget`) continues to work against the inherited
+spinbox / combo / uncertainty attributes.
 
 Ontology Terms
 --------------
@@ -156,13 +158,7 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
         self.value_spinbox.setMinimumWidth(100)
         value_row.addWidget(self.value_spinbox, 1)
 
-        self.unit_combobox = QComboBox()
-        self.unit_combobox.setMinimumWidth(100)
-        self.unit_combobox.setMaximumWidth(120)
-        self.unit_combobox.setStyleSheet(
-            "QComboBox { border: 1px solid gray; padding: 2px; }"
-        )
-        value_row.addWidget(self.unit_combobox, 0)
+        value_row.addWidget(self._build_unit_combobox(), 0)
 
         self.uncertainty_label = QLabel("±")
         self.uncertainty_label.setToolTip(

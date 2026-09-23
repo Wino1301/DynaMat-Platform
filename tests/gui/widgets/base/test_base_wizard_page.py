@@ -32,6 +32,11 @@ on the tractable surface:
 - ``initializePage`` template-method ordering (clear → restore →
   on_page_ready).
 - Wizard / main-window / current-user getters.
+- View mode over measurement widgets: every ``MeasurementWidget`` (the
+  point value and the bounds corridor) is locked as one unit through
+  its own ``setReadOnly`` (the walk does not descend into its child
+  spinboxes / combo) and restored to its prior state, including a
+  corridor that was already read-only.
 
 Heavy dependencies (``_create_plot``, ``_instance_writer``,
 ``_build_graph_from_form_data``) are tested only at the seam level:
@@ -829,3 +834,83 @@ class TestSlotContract:
         qtbot.addWidget(gated)
         assert gated.can_enter(other) == (True, [])
         assert gated.can_enter(own)[0] is False
+
+
+# ============================================================================
+# View mode over measurement widgets
+# ============================================================================
+
+class TestViewModeMeasurementWidgets:
+    """A measurement widget is locked and restored as one unit."""
+
+    _MEGA_PA = "http://qudt.org/vocab/unit/MegaPA"
+
+    def _units(self):
+        return [
+            SimpleNamespace(symbol="MPa", uri=self._MEGA_PA),
+            SimpleNamespace(symbol="Pa", uri="http://qudt.org/vocab/unit/PA"),
+        ]
+
+    @pytest.fixture
+    def widgets(self, page):
+        from dynamat.gui.widgets.base.bounds_quantity_value_widget import (
+            BoundsQuantityValueWidget,
+        )
+        from dynamat.gui.widgets.base.quantity_value_widget import (
+            QuantityValueWidget,
+        )
+        layout = page.layout() or QVBoxLayout(page)
+        corridor = BoundsQuantityValueWidget(
+            default_unit=self._MEGA_PA, available_units=self._units(),
+        )
+        point = QuantityValueWidget(
+            default_unit=self._MEGA_PA, available_units=self._units(),
+        )
+        layout.addWidget(corridor)
+        layout.addWidget(point)
+        return corridor, point
+
+    @staticmethod
+    def _children(widget):
+        return [widget.unit_combobox] + [
+            getattr(widget, name)
+            for name in ("lower_spinbox", "upper_spinbox", "value_spinbox")
+            if hasattr(widget, name)
+        ]
+
+    def test_corridor_locked_as_a_unit(self, page, widgets):
+        corridor, _ = widgets
+        page.set_view_mode(True)
+        assert corridor.isReadOnly() is True
+        assert corridor.upper_spinbox.isReadOnly() is True
+        assert corridor.unit_combobox.isEnabled() is False
+        assert page._view_mode_snapshot[id(corridor)]["read_only"] is False
+
+    @pytest.mark.parametrize("index", [0, 1], ids=["corridor", "point"])
+    def test_walk_does_not_descend_into_measurement_widget(
+        self, page, widgets, index,
+    ):
+        widget = widgets[index]
+        page.set_view_mode(True)
+        snapped = set(page._view_mode_snapshot)
+        assert id(widget) in snapped
+        assert not snapped & {id(child) for child in self._children(widget)}
+
+    def test_corridor_restored_on_exit(self, page, widgets):
+        corridor, _ = widgets
+        page.set_view_mode(True)
+        page.set_view_mode(False)
+        assert corridor.isReadOnly() is False
+        assert corridor.lower_spinbox.isReadOnly() is False
+        assert corridor.upper_spinbox.isReadOnly() is False
+        assert corridor.unit_combobox.isEnabled() is True
+
+    def test_already_read_only_corridor_stays_locked(self, page, widgets):
+        """A ``gui:isReadOnly`` corridor must not be unlocked by leaving
+        view mode."""
+        corridor, _ = widgets
+        corridor.setReadOnly(True)
+        page.set_view_mode(True)
+        page.set_view_mode(False)
+        assert corridor.isReadOnly() is True
+        assert corridor.unit_combobox.isEnabled() is False

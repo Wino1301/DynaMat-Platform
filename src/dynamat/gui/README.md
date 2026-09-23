@@ -48,6 +48,7 @@ Dependency / calculation engines:
 
 Widgets:
 - `QuantityValueWidget` — value spinbox + QUDT unit dropdown + optional uncertainty; produces a `qudt:QuantityValue` dict on `getData()`
+- Rest of the measurement family (import from `dynamat.gui.widgets.base`): `MeasurementWidget` (shared base; dispatch on it for "any measurement widget"), `ProvenancedQuantityValueWidget` (point value + provenance row, catalog forms), `BoundsQuantityValueWidget` (`qudt:lowerBound` / `qudt:upperBound` corridor, `pattern: "bounds"`)
 - `SpecimenFormWidget` — full-screen specimen editor (toolbar with New / Load / Validate / Save)
 
 Subpackages (each with its own README):

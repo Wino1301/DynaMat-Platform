@@ -15,9 +15,11 @@ behaviours:
 - **Placeholder filtering** — empty strings, ``"(Select...)"``-style
   combo-box defaults, and untouched spinbox minima are dropped so they
   do not become spurious triples.
-- **QuantityValueWidget awareness** — round-trips the full
+- **Measurement-widget awareness** — round-trips the whole
+  :meth:`MeasurementWidget.getData` dict of any measurement widget:
   ``{value, unit, unit_symbol, quantity_kind, pattern, uncertainty}``
-  dict produced by :class:`QuantityValueWidget.getData`, keeping the
+  for a :class:`QuantityValueWidget`, ``{lower_bound, upper_bound,
+  ...}`` for a :class:`BoundsQuantityValueWidget`, keeping the
   measurement pattern intact end-to-end.
 
 Ontology Terms
@@ -33,9 +35,12 @@ Related Modules
 - :mod:`dynamat.gui.parsers.rdf_core` — downstream consumer of the
   extracted payload; its ``add_value_to_graph`` dispatch handles every
   shape this module emits (scalars, lists, QV dicts, bounds dicts).
+- :mod:`dynamat.gui.widgets.base.measurement_widget` — the
+  ``MeasurementWidget`` base whose ``getData`` / ``setData`` /
+  ``clear`` contract is honoured here for every measurement widget.
 - :mod:`dynamat.gui.widgets.base.quantity_value_widget` — the
-  ``QuantityValueWidget`` whose ``getData``/``setData`` contract is
-  honoured here.
+  ``QuantityValueWidget`` whose scalar ``setValue`` is the one
+  point-only path (:meth:`FormDataHandler.set_widget_value`).
 """
 from __future__ import annotations
 
@@ -90,9 +95,9 @@ class FormDataHandler:
     Attributes
     ----------
     value_extractors : dict[type[QWidget], Callable[[QWidget], Any]]
-        Widget class → extractor-function lookup table.  Custom
-        :class:`QuantityValueWidget` is handled outside this table via
-        :meth:`_is_quantity_value_widget` / ``getData``.
+        Widget class → extractor-function lookup table.  Measurement
+        widgets are handled outside this table via
+        :meth:`_is_measurement_widget` / ``getData``.
     value_setters : dict[type[QWidget], Callable[[QWidget, Any], bool]]
         Widget class → setter-function lookup table.  :class:`QLabel`
         is intentionally included so the dependency engine can push
@@ -407,25 +412,24 @@ class FormDataHandler:
         ----------
         widget : QWidget
             Any widget produced by :class:`WidgetFactory`, including
-            custom :class:`QuantityValueWidget` instances and compound
-            widgets (QWidget hosts with a layout of sub-widgets).
+            measurement widgets (:class:`MeasurementWidget`) and
+            compound widgets (QWidget hosts with a layout of
+            sub-widgets).
 
         Returns
         -------
         Any
-            Native Python type for scalar widgets; a structured dict
-            for :class:`QuantityValueWidget`; ``None`` when extraction
-            fails or the widget type is unknown.
+            Native Python type for scalar widgets; the
+            :meth:`MeasurementWidget.getData` dict for a measurement
+            widget; ``None`` when extraction fails or the widget type
+            is unknown.
         """
         try:
-            if self._is_quantity_value_widget(widget):
-                return self._extract_quantity_value_widget_value(widget)
-
-            if self._is_bounds_widget(widget):
-                # Must precede the compound-widget fallback below: a bounds
-                # widget has a layout, so the fallback would recurse into
-                # its first sub-widget (the lower spinbox) and silently
-                # drop the upper bound.
+            if self._is_measurement_widget(widget):
+                # Must precede the compound-widget fallback below: a
+                # measurement widget has a layout, so the fallback would
+                # recurse into its first sub-widget (the value or lower
+                # spinbox) and drop the unit, uncertainty and upper bound.
                 return widget.getData()
 
             if self._is_specimen_id_widget(widget):
@@ -456,7 +460,9 @@ class FormDataHandler:
         value : Any
             Value to apply.  ``None`` short-circuits to a ``False``
             return so clear-form / reset flows need not special-case
-            per-widget semantics.
+            per-widget semantics.  A :class:`QuantityValueWidget`
+            accepts a QV dict or a scalar; any other
+            :class:`MeasurementWidget` accepts only a dict.
 
         Returns
         -------
@@ -470,9 +476,12 @@ class FormDataHandler:
                 return False
 
             if self._is_quantity_value_widget(widget):
+                # Point-only: accepts a bare scalar as well as a QV dict.
                 return self._set_quantity_value_widget_value(widget, value)
 
-            if self._is_bounds_widget(widget):
+            if self._is_measurement_widget(widget):
+                # Any other member (the bounds corridor) takes only a
+                # dict of its getData() shape.
                 if isinstance(value, dict):
                     widget.setData(value)
                     return True
@@ -567,20 +576,6 @@ class FormDataHandler:
     def _extract_checkbox_value(self, widget: QCheckBox) -> bool:
         """Return the checkbox checked state."""
         return widget.isChecked()
-
-    def _extract_quantity_value_widget_value(self, widget: QWidget) -> Dict[str, Any] | None:
-        """
-        Return the full QV dict from a QuantityValueWidget.
-
-        Delegates to ``widget.getData()`` which returns
-        ``{value, unit, unit_symbol, quantity_kind, pattern,
-        uncertainty}``.
-        """
-        try:
-            return widget.getData()
-        except Exception as e:
-            logger.error(f"Error extracting unit value widget: {e}")
-            return None
 
     def _extract_compound_widget_value(self, widget: QWidget) -> Any:
         """Recurse into the first laid-out sub-widget and extract its value."""
@@ -865,7 +860,7 @@ class FormDataHandler:
         ----------
         widget : QWidget
             The widget to reset.  Handles every widget type the factory
-            produces plus the compound :class:`QuantityValueWidget`.
+            produces, including every :class:`MeasurementWidget`.
 
         Returns
         -------
@@ -889,9 +884,10 @@ class FormDataHandler:
         - :class:`QListWidget` — selection cleared.
         - :class:`QCheckBox` — unchecked.
         - :class:`QDateEdit` — today's date.
-        - :class:`QuantityValueWidget` — delegates to its
-          :meth:`QuantityValueWidget.clear` (zeros value + uncertainty,
-          resets unit combo to index 0).
+        - :class:`MeasurementWidget` — delegates to its ``clear``
+          (point value: zeros value + uncertainty, unit combo to index
+          0; bounds corridor: the ``0 <= 1`` default corridor, unit
+          combo to index 0).
 
         Unlike ``set_widget_value(widget, "")``, which silently fails
         for spinboxes / checkboxes / dates, this method restores the
@@ -899,11 +895,7 @@ class FormDataHandler:
         resets leave no stale data behind.
         """
         try:
-            if self._is_quantity_value_widget(widget):
-                widget.clear()
-                return True
-
-            if self._is_bounds_widget(widget):
+            if self._is_measurement_widget(widget):
                 widget.clear()
                 return True
 
@@ -958,6 +950,12 @@ class FormDataHandler:
         """
         Return True when *widget* is a :class:`QuantityValueWidget`.
 
+        Point-only probe: used where the point value is handled
+        differently from the rest of the measurement family (the scalar
+        write in :meth:`set_widget_value`).  Use
+        :meth:`_is_measurement_widget` for anything the whole family
+        shares.
+
         Notes
         -----
         The import is deferred to method-call time to avoid a top-level
@@ -968,21 +966,20 @@ class FormDataHandler:
         from ..widgets.base.quantity_value_widget import QuantityValueWidget
         return isinstance(widget, QuantityValueWidget)
 
-    def _is_bounds_widget(self, widget: QWidget) -> bool:
+    def _is_measurement_widget(self, widget: QWidget) -> bool:
         """
-        Return True when *widget* is a :class:`BoundsQuantityValueWidget`.
+        Return True when *widget* is any :class:`MeasurementWidget`.
 
-        A bounds widget is deliberately not a :class:`QuantityValueWidget`
-        subclass, so it needs its own probe — routed to ``getData`` /
-        ``setData`` / ``clear`` (the lower/upper corridor dict) rather than
-        the single-value QV path or the compound-widget fallback that would
-        read only the lower spinbox.  Deferred import for the same
-        circular-import reason as :meth:`_is_quantity_value_widget`.
+        Covers the point value, the provenanced point value and the
+        bounds corridor.  Routes extraction and reset through the shared
+        ``getData`` / ``clear`` surface, and a dict write through
+        ``setData``, rather than the compound-widget fallback that
+        would read only the first child spinbox.  Deferred import for
+        the same circular-import reason as
+        :meth:`_is_quantity_value_widget`.
         """
-        from ..widgets.base.bounds_quantity_value_widget import (
-            BoundsQuantityValueWidget,
-        )
-        return isinstance(widget, BoundsQuantityValueWidget)
+        from ..widgets.base.measurement_widget import MeasurementWidget
+        return isinstance(widget, MeasurementWidget)
 
     def _is_specimen_id_widget(self, widget: QWidget) -> bool:
         """

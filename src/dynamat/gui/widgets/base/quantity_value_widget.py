@@ -25,35 +25,43 @@ Related Modules
   combo box
 - :mod:`dynamat.gui.core.widget_factory` — instantiates the widget
   per ontology property metadata
+- :mod:`dynamat.gui.widgets.base.measurement_widget` — the
+  :class:`MeasurementWidget` base this widget shares with the bounds
+  corridor
 """
 
-import logging
-from typing import Any
+from __future__ import annotations
 
-from PyQt6.QtCore import Qt, pyqtSignal
+import logging
+from typing import Any, ClassVar
+
+from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
-    QComboBox,
     QDoubleSpinBox,
     QHBoxLayout,
     QLabel,
     QWidget,
 )
 
-from ....ontology.core.namespace_manager import NamespaceManager
+from .measurement_widget import MeasurementWidget
 
 logger = logging.getLogger(__name__)
 
 
-class QuantityValueWidget(QWidget):
+class QuantityValueWidget(MeasurementWidget):
     """
     Numeric value + unit dropdown + optional uncertainty.
 
     Builds a horizontal layout with three controls: a value spinbox,
     a QUDT unit combo, and a hidden-by-default uncertainty spinbox.
-    The unit combo is populated from ``available_units`` (typically
-    QUDT units filtered by ``quantity_kind``); selection defaults to
-    ``default_unit`` when present in the list. :meth:`getData` returns
-    the canonical dict consumed by the RDF writer.
+    The unit combo and its population from ``available_units``
+    (typically QUDT units filtered by ``quantity_kind``, defaulting to
+    ``default_unit``) are the shared machinery of
+    :class:`MeasurementWidget`, as are :meth:`getUnit` /
+    :meth:`getUnitSymbol` / :meth:`setUnit` / :meth:`setUnitBySymbol`;
+    this class adds the scalar value and the uncertainty.
+    :meth:`getData` returns the canonical dict consumed by the RDF
+    writer.
 
     Parameters
     ----------
@@ -62,7 +70,9 @@ class QuantityValueWidget(QWidget):
         the first entry in ``available_units`` when no match is found.
     available_units : list, optional
         Iterable of QUDT unit info objects with ``.symbol``, ``.uri``,
-        and optionally ``.label`` / ``.is_default`` attributes.
+        and optionally ``.label`` / ``.is_default`` attributes. Empty
+        hides the unit combo (see
+        :meth:`MeasurementWidget._populate_units`).
     property_uri : str or None, optional
         Property URI this widget represents in the form. Stored for
         downstream introspection; not used internally.
@@ -77,18 +87,22 @@ class QuantityValueWidget(QWidget):
 
     Attributes
     ----------
+    DATA_PATTERN : str
+        ``"quantity_value"``; the ``pattern`` tag :meth:`getData` emits.
     valueChanged : pyqtSignal[float]
         Emitted when the numeric spinbox value changes.
     unitChanged : pyqtSignal[str]
-        Emitted with the unit symbol when the unit combo changes.
+        Inherited from :class:`MeasurementWidget`. Emitted with the
+        unit symbol when the unit combo changes.
     uncertaintyChanged : pyqtSignal[float]
         Emitted when the uncertainty spinbox value changes.
     dataChanged : pyqtSignal
-        Emitted on any of the three changes above. Convenience for
-        consumers that just need a "something changed" trigger.
+        Inherited from :class:`MeasurementWidget`. Emitted on any of
+        the three changes above.
 
     See Also
     --------
+    MeasurementWidget : Shared surface with the bounds corridor.
     dynamat.gui.parsers.rdf_core.create_quantity_value : Serialises
         :meth:`getData` output to a ``qudt:QuantityValue`` BNode.
 
@@ -103,10 +117,10 @@ class QuantityValueWidget(QWidget):
     'quantity_value'
     """
 
+    DATA_PATTERN: ClassVar[str] = "quantity_value"
+
     valueChanged = pyqtSignal(float)
-    unitChanged = pyqtSignal(str)
     uncertaintyChanged = pyqtSignal(float)
-    dataChanged = pyqtSignal()
 
     def __init__(
         self,
@@ -148,13 +162,7 @@ class QuantityValueWidget(QWidget):
         self.value_spinbox.setMinimumWidth(100)
         layout.addWidget(self.value_spinbox, 1)
 
-        self.unit_combobox = QComboBox()
-        self.unit_combobox.setMinimumWidth(100)
-        self.unit_combobox.setMaximumWidth(120)
-        self.unit_combobox.setStyleSheet(
-            "QComboBox { border: 1px solid gray; padding: 2px; }"
-        )
-        layout.addWidget(self.unit_combobox, 0)
+        layout.addWidget(self._build_unit_combobox(), 0)
 
         self.uncertainty_label = QLabel("±")
         self.uncertainty_label.setToolTip(
@@ -176,87 +184,11 @@ class QuantityValueWidget(QWidget):
         self.uncertainty_label.setVisible(self._show_uncertainty)
         self.uncertainty_spinbox.setVisible(self._show_uncertainty)
 
-    def _populate_units(self) -> None:
-        """
-        Fill the unit combo from ``available_units``.
-
-        Selects ``default_unit`` when found via direct URI match,
-        ``is_default`` flag, or normalised URI match. Falls back to
-        index 0 when no default is identified.
-        """
-        self.unit_combobox.clear()
-
-        if not self.available_units:
-            logger.warning("No available units to populate")
-            self.unit_combobox.addItem("unit", "")
-            return
-
-        logger.debug(f"Populating {len(self.available_units)} units")
-        logger.debug(f"  Default unit URI: {self.default_unit}")
-
-        default_index = -1
-
-        for i, unit_info in enumerate(self.available_units):
-            try:
-                symbol = unit_info.symbol
-                uri = unit_info.uri
-
-                self.unit_combobox.addItem(symbol, uri)
-                tooltip = (
-                    getattr(unit_info, "name", None)
-                    or getattr(unit_info, "label", "")
-                )
-                self.unit_combobox.setItemData(
-                    i, tooltip, Qt.ItemDataRole.ToolTipRole
-                )
-
-                if self.default_unit and uri == self.default_unit:
-                    default_index = i
-                    logger.debug(f" Found default by URI match at index {i}")
-                elif hasattr(unit_info, "is_default") and unit_info.is_default:
-                    default_index = i
-                    logger.debug(f" Found default by is_default flag at index {i}")
-                elif self.default_unit:
-                    default_normalized = self._normalize_uri(self.default_unit)
-                    uri_normalized = self._normalize_uri(uri)
-                    if default_normalized == uri_normalized:
-                        default_index = i
-                        logger.debug(f" Found default by normalized match at index {i}")
-
-            except Exception as e:
-                logger.error(f"Error processing unit {i}: {e}", exc_info=True)
-
-        if default_index >= 0:
-            self.unit_combobox.setCurrentIndex(default_index)
-            logger.debug(
-                f"Set default unit to index {default_index}: "
-                f"{self.unit_combobox.itemText(default_index)}"
-            )
-        elif self.unit_combobox.count() > 0:
-            self.unit_combobox.setCurrentIndex(0)
-            logger.debug(
-                f"No default unit matched, selected first: "
-                f"{self.unit_combobox.itemText(0)}"
-            )
-
-        logger.debug(f"Combobox populated with {self.unit_combobox.count()} items")
-
-    @staticmethod
-    def _normalize_uri(uri: str) -> str:
-        """Resolve prefixed unit/quantity-kind URIs to full IRI form.
-
-        Delegates to :meth:`NamespaceManager.normalize_qudt_uri` — the
-        single-sourced QUDT prefix expansion shared across the OM-free
-        base widgets.
-        """
-        return NamespaceManager.normalize_qudt_uri(uri)
-
     def _connect_signals(self) -> None:
         """Wire spinbox / combo signals to the public Qt signals."""
         self.value_spinbox.valueChanged.connect(self.valueChanged.emit)
         self.value_spinbox.valueChanged.connect(self.dataChanged.emit)
-        self.unit_combobox.currentTextChanged.connect(self.unitChanged.emit)
-        self.unit_combobox.currentTextChanged.connect(self.dataChanged.emit)
+        self._connect_unit_signals()
         self.uncertainty_spinbox.valueChanged.connect(self.uncertaintyChanged.emit)
         self.uncertainty_spinbox.valueChanged.connect(self.dataChanged.emit)
 
@@ -272,28 +204,6 @@ class QuantityValueWidget(QWidget):
         """Set the numeric spinbox value."""
         self.value_spinbox.setValue(value)
 
-    def getUnit(self) -> str:
-        """Return the currently selected unit URI (combo item data)."""
-        return self.unit_combobox.currentData() or ""
-
-    def getUnitSymbol(self) -> str:
-        """Return the currently selected unit symbol (combo item text)."""
-        return self.unit_combobox.currentText()
-
-    def setUnit(self, unit_uri: str) -> None:
-        """Select the combo entry whose stored URI equals ``unit_uri``."""
-        for i in range(self.unit_combobox.count()):
-            if self.unit_combobox.itemData(i) == unit_uri:
-                self.unit_combobox.setCurrentIndex(i)
-                break
-
-    def setUnitBySymbol(self, unit_symbol: str) -> None:
-        """Select the combo entry whose displayed symbol equals ``unit_symbol``."""
-        for i in range(self.unit_combobox.count()):
-            if self.unit_combobox.itemText(i) == unit_symbol:
-                self.unit_combobox.setCurrentIndex(i)
-                break
-
     def getData(self) -> dict[str, Any]:
         """
         Return the canonical ``qudt:QuantityValue`` dict.
@@ -302,8 +212,9 @@ class QuantityValueWidget(QWidget):
         -------
         dict
             Keys: ``value`` (float), ``unit`` (URI), ``unit_symbol`` (str),
-            ``quantity_kind`` (URI or None), ``pattern`` (always
-            ``"quantity_value"``), ``uncertainty`` (float or None — set
+            ``quantity_kind`` (URI or None), ``pattern``
+            (:attr:`DATA_PATTERN`, ``"quantity_value"``),
+            ``uncertainty`` (float or None — set
             only when uncertainty controls are visible AND the value is
             non-zero).
         """
@@ -312,7 +223,7 @@ class QuantityValueWidget(QWidget):
             "unit": self.getUnit(),
             "unit_symbol": self.getUnitSymbol(),
             "quantity_kind": self.quantity_kind,
-            "pattern": "quantity_value",
+            "pattern": self.DATA_PATTERN,
         }
         if self._show_uncertainty:
             unc = self.uncertainty_spinbox.value()

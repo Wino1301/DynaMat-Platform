@@ -22,8 +22,9 @@ Validates that:
   item data; tooltip prefers ``.name`` then ``.label``.
 - Default-unit detection works via direct URI match, ``is_default``
   flag, and normalised URI match; falls back to index 0 otherwise.
-- Empty ``available_units`` adds a placeholder ``"unit"`` entry and
-  logs a warning.
+- Empty ``available_units`` hides an empty unit combo (no placeholder
+  entry; ``getUnit`` / ``getUnitSymbol`` both ``""``) — the shared
+  ``MeasurementWidget._populate_units`` behaviour.
 - :meth:`getValue` / :meth:`setValue` round-trip, same for unit
   selectors (``setUnit``, ``setUnitBySymbol``).
 - :meth:`setUnit` with an unknown URI leaves the selection
@@ -50,7 +51,6 @@ Validates that:
 
 from __future__ import annotations
 
-import logging
 from types import SimpleNamespace
 from typing import Optional
 
@@ -124,8 +124,10 @@ class TestConstruction:
     def test_none_available_units_safe(self, qtbot):
         w = QuantityValueWidget(available_units=None)
         qtbot.addWidget(w)
-        # Placeholder unit added
-        assert w.unit_combobox.count() == 1
+        # No unit choices: the shared MeasurementWidget behaviour hides
+        # an empty combo (no placeholder entry).
+        assert w.unit_combobox.count() == 0
+        assert w.unit_combobox.isHidden() is True
 
 
 # ============================================================================
@@ -215,12 +217,16 @@ class TestPopulateUnits:
         qtbot.addWidget(w)
         assert w.unit_combobox.currentText() == "m"
 
-    def test_empty_units_adds_placeholder(self, qtbot, caplog):
-        with caplog.at_level(logging.WARNING):
-            w = QuantityValueWidget(available_units=[])
+    def test_empty_units_hides_empty_combo(self, qtbot):
+        """Converged with the bounds corridor on the MeasurementWidget
+        base: no visible ``"unit"`` placeholder, whose text used to leak
+        out of ``getUnitSymbol`` as if it were a unit."""
+        w = QuantityValueWidget(available_units=[])
         qtbot.addWidget(w)
-        assert w.unit_combobox.count() == 1
-        assert w.unit_combobox.itemText(0) == "unit"
+        assert w.unit_combobox.count() == 0
+        assert w.unit_combobox.isHidden() is True
+        assert (w.getUnit(), w.getUnitSymbol()) == ("", "")
+        assert w.getData()["unit"] == ""
 
 
 # ============================================================================
