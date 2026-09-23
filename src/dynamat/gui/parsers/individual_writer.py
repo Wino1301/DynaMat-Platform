@@ -45,6 +45,10 @@ Related Modules
   for per-instance specimen / test files.
 - :mod:`dynamat.gui.widgets.forms.individual_manager` — sole GUI
   consumer; owns the class-combo + form flow that feeds this writer.
+- :mod:`dynamat.ontology.query.quantity_helpers` — the shared bounds
+  BNode reader (:func:`extract_bounds_dict`) used by
+  :meth:`IndividualWriter.read_individual_data`; also consumed by
+  :meth:`OntologyManager.get_individual_property_values`.
 
 Notes
 -----
@@ -87,6 +91,7 @@ _DC = Namespace("http://purl.org/dc/terms/")
 
 from . import rdf_core
 from ...ontology import OntologyManager
+from ...ontology.query.quantity_helpers import extract_bounds_dict, is_bounds_bnode
 
 logger = logging.getLogger(__name__)
 
@@ -253,6 +258,11 @@ class IndividualWriter:
             :class:`QuantityValueWidget` — keys ``value``, ``unit``,
             ``quantity_kind``, optional ``uncertainty``, ``source``,
             ``activity``, tagged ``'pattern': 'quantity_value'``.
+            Bounds BNodes (``qudt:lowerBound`` / ``qudt:upperBound``,
+            e.g. a ``dyn:JCParameterBounds`` card) are read by the shared
+            :func:`~dynamat.ontology.query.quantity_helpers.extract_bounds_dict`
+            into the dict :class:`BoundsQuantityValueWidget` consumes,
+            tagged ``'pattern': 'bounds'``.
             ``rdf:type`` triples are omitted (the form doesn't edit
             them).  Repeated predicates (multi-valued object properties
             such as ``dyn:hasManufacturingMethod`` on Specimen, or
@@ -260,8 +270,7 @@ class IndividualWriter:
             arity-1 predicates are unwrapped to scalars to preserve
             the historical shape consumed by form widgets.  The
             writer's :func:`rdf_core.add_value_to_graph` accepts both
-            shapes.  Bounds BNodes and other non-QV blank-node shapes
-            are not yet supported on catalog individuals.
+            shapes.  Other blank-node shapes are skipped.
         """
         individual_ref = rdf_core.resolve_uri(individual_uri, self.ns_manager)
         graph = self.ontology_manager.graph
@@ -277,8 +286,8 @@ class IndividualWriter:
                 raw[pred_str].append(str(obj))
             elif isinstance(obj, BNode) and (obj, RDF.type, _QUDT.QuantityValue) in graph:
                 raw[pred_str].append(self._extract_quantity_value(graph, obj))
-            elif isinstance(obj, BNode) and (obj, _QUDT.lowerBound, None) in graph:
-                raw[pred_str].append(self._extract_bounds(graph, obj))
+            elif is_bounds_bnode(graph, obj):
+                raw[pred_str].append(extract_bounds_dict(graph, obj))
             # Other BNode shapes not yet emitted by catalog writers.
 
         return {
@@ -334,38 +343,6 @@ class IndividualWriter:
                 result['created'] = obj.toPython()
             else:
                 result['created'] = str(obj)
-            break
-        return result
-
-    @staticmethod
-    def _extract_bounds(graph: Graph, bnode: BNode) -> dict[str, Any]:
-        """Return a bounds dict from a ``qudt:lowerBound``/``upperBound`` BNode.
-
-        Inverse of :func:`rdf_core.create_bounds_quantity_value`.  The keys
-        (``lower_bound``, ``upper_bound``, optional ``unit`` /
-        ``quantity_kind``) are exactly what the writer's
-        :func:`rdf_core.add_value_to_graph` ``is_bounds_dict`` branch
-        consumes, so a :class:`dyn:JCParameterBounds` card round-trips
-        load → edit → save without reshaping.  Tagged ``'pattern': 'bounds'``
-        for widget-dispatch parity with the ``'quantity_value'`` pattern.
-        Unit / quantity-kind are absent for dimensionless corridors
-        (``hasHardeningExponent`` and the C / m coefficients).
-        """
-        result: dict[str, Any] = {'pattern': 'bounds'}
-        for obj in graph.objects(bnode, _QUDT.lowerBound):
-            if isinstance(obj, Literal):
-                result['lower_bound'] = float(obj.toPython())
-            break
-        for obj in graph.objects(bnode, _QUDT.upperBound):
-            if isinstance(obj, Literal):
-                result['upper_bound'] = float(obj.toPython())
-            break
-        for obj in graph.objects(bnode, _QUDT.unit):
-            result['unit'] = str(obj)
-            result['reference_unit'] = str(obj)
-            break
-        for obj in graph.objects(bnode, _QUDT.hasQuantityKind):
-            result['quantity_kind'] = str(obj)
             break
         return result
 

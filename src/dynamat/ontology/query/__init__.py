@@ -18,7 +18,8 @@ Submodules
   (bar / specimen / material / gauge property lookups).
 - :mod:`.instance_query_builder` — in-memory index + lazy TTL load.
 - :mod:`.quantity_helpers` — coerce QV dicts / rdflib values / scalars
-  to ``float``.
+  to ``float``; read a ``qudt:lowerBound`` / ``qudt:upperBound`` bounds
+  BNode into its dict.
 - :mod:`.calibration_experiment_loader` — assemble PINN-ready
   datasets from SHPB tests.
 - :mod:`.calibration_browse_queries` — discover past calibration
@@ -60,7 +61,12 @@ from .export_control import (
     specimens_root_for_material,
 )
 from .instance_query_builder import InstanceQueryBuilder
-from .quantity_helpers import extract_numeric_value, extract_uncertainty_value
+from .quantity_helpers import (
+    extract_bounds_dict,
+    extract_numeric_value,
+    extract_uncertainty_value,
+    is_bounds_bnode,
+)
 from .reference_check import (
     Referrer,
     calibrations_using_tests,
@@ -83,6 +89,9 @@ __all__ = [
     # QuantityValue coercion
     "extract_numeric_value",
     "extract_uncertainty_value",
+    # Bounds BNode reader
+    "is_bounds_bnode",
+    "extract_bounds_dict",
     # Calibration datasets
     "CalibrationExperimentLoader",
     "CalibrationDataset",

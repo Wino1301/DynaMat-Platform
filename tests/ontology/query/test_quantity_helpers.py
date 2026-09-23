@@ -13,17 +13,26 @@ Validates that:
   treats the input as a bare scalar, then filters to ``> 0``.
 - Edge cases (``None``, missing keys, non-numeric strings, rdflib URIRef,
   empty dict, empty string) all degrade to ``None`` rather than raising.
+- ``is_bounds_bnode`` accepts only a BNode carrying ``qudt:lowerBound``
+  (not a point ``qudt:QuantityValue`` BNode, URI, literal or id string).
+- ``extract_bounds_dict`` reads a bounds BNode into the ``'bounds'`` dict:
+  unit / reference_unit / quantity_kind present only when the BNode has
+  them (a dimensionless corridor omits ``unit``, matching the writer),
+  the output round-trips through ``create_bounds_quantity_value``, and
+  ``IndividualWriter`` consumes this reader rather than a private copy.
 """
 
 from decimal import Decimal
 
 import pytest
-from rdflib import BNode, Literal, URIRef
-from rdflib.namespace import XSD
+from rdflib import BNode, Graph, Literal, Namespace, URIRef
+from rdflib.namespace import RDF, XSD
 
 from dynamat.ontology.query.quantity_helpers import (
+    extract_bounds_dict,
     extract_numeric_value,
     extract_uncertainty_value,
+    is_bounds_bnode,
 )
 
 
@@ -295,3 +304,92 @@ class TestUncertaintyDelegatesToNumeric:
     ])
     def test_non_numeric_returns_none(self, scalar):
         assert extract_uncertainty_value(scalar) is None
+
+
+# ============================================================================
+# Bounds BNode reader — is_bounds_bnode / extract_bounds_dict
+# ============================================================================
+
+_QUDT = Namespace("http://qudt.org/schema/qudt/")
+_MEGA_PA = URIRef("http://qudt.org/vocab/unit/MegaPA")
+_FORCE_PER_AREA = URIRef("http://qudt.org/vocab/quantitykind/ForcePerArea")
+
+
+def _bounds_graph(*, unit: bool) -> tuple[Graph, BNode]:
+    """One bounds BNode written by the platform writer (the round-trip
+    partner), with or without the optional unit / quantity kind."""
+    from dynamat.gui.parsers.rdf_core import create_bounds_quantity_value
+
+    g = Graph()
+    payload = {"lower_bound": 30.0, "upper_bound": 2000.0}
+    if unit:
+        payload.update(unit=str(_MEGA_PA), quantity_kind=str(_FORCE_PER_AREA))
+    return g, create_bounds_quantity_value(g, payload)
+
+
+def _point_graph() -> tuple[Graph, BNode]:
+    g, b = Graph(), BNode()
+    g.add((b, RDF.type, _QUDT.QuantityValue))
+    g.add((b, _QUDT.numericValue, Literal(6.35, datatype=XSD.double)))
+    g.add((b, _QUDT.unit, _MEGA_PA))
+    return g, b
+
+
+class TestIsBoundsBnode:
+
+    def test_bounds_bnode(self):
+        g, b = _bounds_graph(unit=True)
+        assert is_bounds_bnode(g, b) is True
+
+    def test_point_quantity_value_bnode_is_not_bounds(self):
+        g, b = _point_graph()
+        assert is_bounds_bnode(g, b) is False
+
+    @pytest.mark.parametrize("node", [
+        URIRef("http://example.org/x"), Literal(1.0), "n123", None,
+    ])
+    def test_non_bnodes_are_not_bounds(self, node):
+        g, _ = _bounds_graph(unit=True)
+        assert is_bounds_bnode(g, node) is False
+
+
+class TestExtractBoundsDict:
+
+    def test_dimensioned_corridor(self):
+        g, b = _bounds_graph(unit=True)
+        assert extract_bounds_dict(g, b) == {
+            "pattern": "bounds",
+            "lower_bound": 30.0,
+            "upper_bound": 2000.0,
+            "unit": str(_MEGA_PA),
+            "reference_unit": str(_MEGA_PA),
+            "quantity_kind": str(_FORCE_PER_AREA),
+        }
+
+    def test_dimensionless_corridor_omits_unit(self):
+        """The writer emits no ``qudt:unit`` for a dimensionless corridor;
+        the reader leaves the key absent rather than inventing
+        ``unit:UNITLESS``, so ``setData`` keeps the widget's own unit."""
+        g, b = _bounds_graph(unit=False)
+        assert extract_bounds_dict(g, b) == {
+            "pattern": "bounds", "lower_bound": 30.0, "upper_bound": 2000.0,
+        }
+
+    def test_round_trips_through_the_writer(self):
+        """Reader output is a writer-valid payload: write it back and the
+        new BNode reads identically."""
+        from dynamat.gui.parsers.rdf_core import create_bounds_quantity_value
+
+        g, b = _bounds_graph(unit=True)
+        first = extract_bounds_dict(g, b)
+        g2 = Graph()
+        second = extract_bounds_dict(g2, create_bounds_quantity_value(g2, first))
+        assert second == first
+
+    def test_is_the_individual_writer_reader(self):
+        """Single source: the catalog load-existing flow reads bounds
+        through this function, not a private copy."""
+        from dynamat.gui.parsers import individual_writer
+
+        assert individual_writer.extract_bounds_dict is extract_bounds_dict
+        assert not hasattr(individual_writer.IndividualWriter, "_extract_bounds")

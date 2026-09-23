@@ -25,6 +25,8 @@ Validates that:
   removed, False when absent, and raises ``FileNotFoundError`` when
   the file is missing.
 - Deletions purge nested BNodes alongside the subject triples.
+- ``read_individual_data`` reads a bounds card's corridors into the
+  ``'bounds'`` dict (unit omitted on a dimensionless corridor).
 """
 
 from pathlib import Path
@@ -425,3 +427,23 @@ class TestDeleteIndividual:
             (URIRef(DYN_NS + "User_DROP"), None, None),
         ))
         assert drop_triples == []
+
+
+# ============================================================================
+# read_individual_data — bounds BNodes
+# ============================================================================
+
+class TestReadIndividualDataBounds:
+    """The load-existing flow reads a shipped ``dyn:JCParameterBounds`` card
+    through the shared ``quantity_helpers.extract_bounds_dict`` reader."""
+
+    def test_bounds_card_reads_into_corridor_dicts(self, writer):
+        data = writer.read_individual_data(DYN_NS + "MetalJCBounds")
+        dimensioned = data[DYN_NS + "hasJCYieldStrength"]
+        assert dimensioned["pattern"] == "bounds"
+        assert (dimensioned["lower_bound"], dimensioned["upper_bound"]) == (30.0, 2000.0)
+        assert dimensioned["unit"] == str(UNIT.MegaPA)
+        dimensionless = data[DYN_NS + "hasJCHardeningExponent"]
+        assert dimensionless == {
+            "pattern": "bounds", "lower_bound": 0.01, "upper_bound": 1.0,
+        }

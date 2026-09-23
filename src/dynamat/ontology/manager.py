@@ -24,6 +24,9 @@ Ontology Terms
   / ``qudt:hasQuantityKind`` — extracted by
   :meth:`get_individual_property_values` from ``qudt:QuantityValue``
   blank nodes
+- ``qudt:lowerBound`` / ``qudt:upperBound`` — bounds blank nodes, read
+  by :meth:`get_individual_property_values` through
+  :func:`dynamat.ontology.query.quantity_helpers.extract_bounds_dict`
 
 SPARQL Bindings
 ---------------
@@ -59,10 +62,13 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Sequence
 
+from rdflib import BNode
+
 # Import specialized components
 from .core import NamespaceManager, OntologyLoader
 from .query import DomainQueries, SHPBDomainQueries, SPARQLExecutor
 from .query.binding_helpers import bind_literal, bind_uri, finalize
+from .query.quantity_helpers import extract_bounds_dict
 from .cache import MetadataCache
 from .schema import (
     ClassMetadata,
@@ -430,12 +436,18 @@ class OntologyManager:
     
     def get_individual_property_values(self, individual_uri: str, property_uris: List[str]) -> Dict[str, Any]:
         """
-        Fetch property values for one individual, unwrapping QuantityValue BNodes.
+        Fetch property values for one individual, unwrapping measurement BNodes.
 
         For each requested property runs a SPARQL query that follows
         the object through a possible ``qudt:QuantityValue`` blank node
         and extracts ``qudt:numericValue``, ``qudt:unit``,
-        ``qudt:standardUncertainty``, and ``qudt:hasQuantityKind``.
+        ``qudt:standardUncertainty``, and ``qudt:hasQuantityKind``.  A
+        bounds blank node (``qudt:lowerBound`` / ``qudt:upperBound``,
+        ``dyn:BoundsQuantityValueShape``) is detected in the same query
+        and read by the shared
+        :func:`~dynamat.ontology.query.quantity_helpers.extract_bounds_dict`,
+        so a population rule whose target is a bounds property fills
+        the corridor widget.
 
         Parameters
         ----------
@@ -456,7 +468,14 @@ class OntologyManager:
               keys ``value`` (float), ``unit`` (str), ``pattern``
               (``'quantity_value'``), plus optional ``uncertainty``
               (float) and ``quantity_kind`` (str).
+            - Bounds BNode (single value): the
+              :func:`~dynamat.ontology.query.quantity_helpers.extract_bounds_dict`
+              dict — ``pattern`` (``'bounds'``), ``lower_bound`` /
+              ``upper_bound`` (float), plus ``unit`` /
+              ``reference_unit`` / ``quantity_kind`` only when the BNode
+              carries them (absent on a dimensionless corridor).
             - Multi-valued property: list of strings.
+            - Property with no triple on the individual: key absent.
 
         SPARQL Bindings
         ---------------
@@ -471,16 +490,18 @@ class OntologyManager:
 
         for prop_uri in property_uris:
             # Extract full QuantityValue data (value, unit, uncertainty)
-            # when the property points to a QV BNode, otherwise return
-            # the raw literal/URI as a string.
+            # when the property points to a QV BNode, the bounds dict
+            # when it points to a bounds BNode (?lower binds), otherwise
+            # return the raw literal/URI as a string.
             bindings: dict = {}
             subj_ref = bind_uri(bindings, individual_uri)
             prop_ref = bind_uri(bindings, prop_uri)
             query = f"""
             PREFIX qudt: <http://qudt.org/schema/qudt/>
-            SELECT ?value ?unit ?uncertainty ?quantityKind WHERE {{
+            SELECT ?raw ?value ?unit ?uncertainty ?quantityKind ?lower WHERE {{
                 {subj_ref} {prop_ref} ?raw .
                 OPTIONAL {{ ?raw qudt:numericValue ?qvValue }}
+                OPTIONAL {{ ?raw qudt:lowerBound ?lower }}
                 OPTIONAL {{ ?raw qudt:unit ?unit }}
                 OPTIONAL {{ ?raw qudt:standardUncertainty ?uncertainty }}
                 OPTIONAL {{ ?raw qudt:hasQuantityKind ?quantityKind }}
@@ -495,7 +516,14 @@ class OntologyManager:
                 if len(results) == 1:
                     row = results[0]
                     unit = row.get('unit')
-                    if unit:
+                    if 'lower' in row:
+                        # Bounds BNode.  The executor flattens a BNode to
+                        # its id string, so rebuild the node and read it
+                        # with the shared reader on the queried graph.
+                        property_values[prop_uri] = extract_bounds_dict(
+                            self.sparql_executor.graph, BNode(row['raw']),
+                        )
+                    elif unit:
                         # QuantityValue BNode — return full measurement dict
                         qv_data = {
                             'value': float(str(row['value'])),

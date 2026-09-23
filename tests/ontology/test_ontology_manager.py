@@ -15,6 +15,11 @@ Validates that:
   known core classes (Specimen, Material, MechanicalTest).
 - ``get_statistics`` aggregates loader + executor + schema-builder
   payloads into the documented top-level shape.
+- ``get_individual_property_values`` unwraps each object shape on shipped
+  individuals: a point ``qudt:QuantityValue`` BNode to the
+  ``'quantity_value'`` dict, a ``qudt:lowerBound`` / ``qudt:upperBound``
+  BNode (with or without ``qudt:unit``) to the ``'bounds'`` dict, a
+  literal to a string, and an absent property to an absent key.
 """
 
 import pytest
@@ -445,3 +450,63 @@ class TestPrefetchInstanceIndex:
             tmp_path, SPECIMEN_URI, "*_specimen.ttl",
         )
         assert rescans, "stale entry was not re-scanned on the next read"
+
+
+# ============================================================================
+# get_individual_property_values — object-shape unwrapping
+# ============================================================================
+
+_DYN = "https://dynamat.utep.edu/ontology#"
+_MEGA_PA = "http://qudt.org/vocab/unit/MegaPA"
+
+
+class TestGetIndividualPropertyValues:
+    """Shipped individuals only (no user-data dependency).
+
+    ``dyn:MetalJCBounds`` (jc_calibration_individuals.ttl) carries a
+    dimensioned and a dimensionless corridor; ``dyn:JohnsonCook_Al6061``
+    (simulation_individuals.ttl) carries point QVs.
+    """
+
+    def test_point_quantity_value(self, ontology_manager):
+        prop = _DYN + "hasDensity"
+        value = ontology_manager.get_individual_property_values(
+            _DYN + "JohnsonCook_Al6061", [prop],
+        )[prop]
+        assert value["pattern"] == "quantity_value"
+        assert value["value"] == 2700.0
+        assert value["unit"] == "http://qudt.org/vocab/unit/KiloGM-PER-M3"
+
+    def test_bounds_with_unit(self, ontology_manager):
+        """Used to raise ``ValueError`` (float() of the BNode id)."""
+        prop = _DYN + "hasJCYieldStrength"
+        value = ontology_manager.get_individual_property_values(
+            _DYN + "MetalJCBounds", [prop],
+        )[prop]
+        assert value == {
+            "pattern": "bounds",
+            "lower_bound": 30.0,
+            "upper_bound": 2000.0,
+            "unit": _MEGA_PA,
+            "reference_unit": _MEGA_PA,
+            "quantity_kind": "http://qudt.org/vocab/quantitykind/ForcePerArea",
+        }
+
+    def test_bounds_without_unit(self, ontology_manager):
+        """Used to come back as the BNode id string."""
+        prop = _DYN + "hasJCHardeningExponent"
+        value = ontology_manager.get_individual_property_values(
+            _DYN + "MetalJCBounds", [prop],
+        )[prop]
+        assert value == {
+            "pattern": "bounds", "lower_bound": 0.01, "upper_bound": 1.0,
+        }
+
+    def test_literal_and_absent_property(self, ontology_manager):
+        label = "http://www.w3.org/2000/01/rdf-schema#label"
+        missing = _DYN + "hasWaveSpeed"
+        values = ontology_manager.get_individual_property_values(
+            _DYN + "MetalJCBounds", [label, missing],
+        )
+        assert values[label] == "Metal JC Bounds"
+        assert missing not in values
