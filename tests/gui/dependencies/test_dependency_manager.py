@@ -46,6 +46,16 @@ Validates that:
 - ``_setup_property_display_widgets`` skips ``PropertyDisplayWidget``
   construction entirely when a display constraint's trigger isn't on
   the form, logging the existing warning instead.
+- ``_derive_compositional_target_unit`` is kind-gated: on the real
+  Specimen form, equal input units square (MilliM -> MilliM2, IN -> IN2),
+  mixed units give SI (M2, also end to end through ``_action_calculate``),
+  and a non-power kind pair, a unit-less input widget, nested-only
+  inputs, or a Volume target fall back to the static unit (``None``).
+  An ontology guard pins every shipped Area-target rule to Length-kind
+  flat inputs.  A mixed-unit SI display keeps 6 significant figures
+  via a widened target-widget decimal count (``_decimals_for``), which
+  also restores to the default 6 decimals once a later calculation
+  lands in equal input units.
 """
 
 from __future__ import annotations
@@ -58,6 +68,7 @@ from dynamat.gui.dependencies.constraint_manager import Constraint, TriggerLogic
 from dynamat.gui.dependencies.dependency_manager import (
     DependencyManager,
     _RECENT_ERRORS_WINDOW,
+    _decimals_for,
 )
 
 
@@ -695,3 +706,236 @@ class TestSetupPropertyDisplayWidgets:
             record.levelname == "WARNING" and "not in form fields" in record.getMessage()
             for record in caplog.records
         )
+
+
+# ============================================================================
+# _derive_compositional_target_unit — kind-gated display unit
+# ============================================================================
+
+_UNIT = "http://qudt.org/vocab/unit/"
+_QK = "http://qudt.org/vocab/quantitykind/"
+_WIDTH = _DYN + "hasOriginalWidth"
+_THICKNESS = _DYN + "hasOriginalThickness"
+_DIAMETER = _DYN + "hasOriginalDiameter"
+_LENGTH = _DYN + "hasOriginalLength"
+_CROSS_SECTION = _DYN + "hasOriginalCrossSection"
+# Shipped rules in constraints/gui_specimen_rules.ttl.
+_CIRCULAR_RULE = "https://dynamat.utep.edu/ontology/gui#specimen_c005"
+_RECTANGULAR_RULE = "https://dynamat.utep.edu/ontology/gui#specimen_c009"
+
+
+class TestCompositionalTargetUnit:
+    """A calculated area's display unit follows its length inputs.
+
+    Driven through the real ``dyn:Specimen`` form and the shipped area
+    rules; only the unit selections on the input widgets are set.
+    """
+
+    @pytest.fixture
+    def calc_dm(self, dm, form_widget):
+        dm.active_form = form_widget
+        return dm
+
+    @staticmethod
+    def _rule(dm, uri) -> Constraint:
+        rule = dm.constraint_manager.get_constraint(uri)
+        assert rule is not None and rule.has_calculation_op()
+        return rule
+
+    @staticmethod
+    def _select(dm, units: dict[str, str]) -> None:
+        for prop, unit in units.items():
+            dm._set_widget_unit(prop, _UNIT + unit)
+            assert dm._extract_widget_unit(prop) == _UNIT + unit
+
+    def test_equal_millimetre_inputs_give_square_millimetres(self, calc_dm):
+        self._select(calc_dm, {_WIDTH: "MilliM", _THICKNESS: "MilliM"})
+        rule = self._rule(calc_dm, _RECTANGULAR_RULE)
+        assert calc_dm._derive_compositional_target_unit(rule) == _UNIT + "MilliM2"
+
+    def test_equal_inch_inputs_give_square_inches(self, calc_dm):
+        self._select(calc_dm, {_WIDTH: "IN", _THICKNESS: "IN"})
+        rule = self._rule(calc_dm, _RECTANGULAR_RULE)
+        assert calc_dm._derive_compositional_target_unit(rule) == _UNIT + "IN2"
+
+    def test_mixed_inputs_give_si_area(self, calc_dm):
+        """Width in inches and thickness in millimetres have no single
+        composed unit; the SI result is shown in ``unit:M2``."""
+        self._select(calc_dm, {_WIDTH: "IN", _THICKNESS: "MilliM"})
+        rule = self._rule(calc_dm, _RECTANGULAR_RULE)
+        assert calc_dm._derive_compositional_target_unit(rule) == _UNIT + "M2"
+
+    def _calculate_mixed(self, dm, width_in: float, thickness_mm: float):
+        """Run the shipped rectangular rule on a width in inches and a
+        thickness in millimetres; return the target widget."""
+        self._select(dm, {_WIDTH: "IN", _THICKNESS: "MilliM"})
+        dm._set_widget_value(_WIDTH, width_in)
+        dm._set_widget_value(_THICKNESS, thickness_mm)
+        dm._action_calculate(self._rule(dm, _RECTANGULAR_RULE))
+        return dm.active_form.form_fields[_CROSS_SECTION].widget
+
+    def test_mixed_inputs_move_target_unit_to_si(self, calc_dm):
+        """End to end through ``_action_calculate``: the target combo is
+        moved to M2 and the (unconverted) SI result is written."""
+        target = self._calculate_mixed(calc_dm, 1.0, 25.4)
+        assert calc_dm._extract_widget_unit(_CROSS_SECTION) == _UNIT + "M2"
+        assert calc_dm._extract_widget_value(target) == pytest.approx(6.45e-4, rel=1e-3)
+
+    def test_mixed_inputs_keep_full_precision_in_si(self, calc_dm):
+        """0.25 in x 4 mm = 2.54e-5 m^2, a realistic SHPB cross-section.
+
+        ``_action_calculate`` widens the target widget's decimal count
+        (``_decimals_for``) instead of leaving it at the fixed 6
+        decimals a plain ``QuantityValueWidget`` ships with, so the
+        m^2 display keeps 6 significant figures rather than ~2.
+        """
+        target = self._calculate_mixed(calc_dm, 0.25, 4.0)
+        assert calc_dm._extract_widget_value(target) == pytest.approx(2.54e-5, rel=1e-6)
+
+    def test_target_decimals_restore_after_equal_units(self, calc_dm):
+        """Decimals widen on a mixed-unit result, then restore to the
+        widget's default 6 once a later calculation lands in equal
+        (millimetre) input units."""
+        target = self._calculate_mixed(calc_dm, 0.25, 4.0)
+        assert target.value_spinbox.decimals() > 6
+
+        self._select(calc_dm, {_WIDTH: "MilliM", _THICKNESS: "MilliM"})
+        calc_dm._set_widget_value(_WIDTH, 6.35)
+        calc_dm._set_widget_value(_THICKNESS, 4.0)
+        calc_dm._action_calculate(self._rule(calc_dm, _RECTANGULAR_RULE))
+
+        assert target.value_spinbox.decimals() == 6
+
+    @pytest.mark.parametrize("unit, expected", [
+        ("MilliM", "MilliM2"), ("IN", "IN2"), ("CentiM", "CentiM2"),
+    ])
+    def test_single_input_rule_follows_its_input(
+        self, calc_dm, unit, expected,
+    ):
+        """A one-input rule can never be mixed; it always squares its
+        input's unit."""
+        self._select(calc_dm, {_DIAMETER: unit})
+        rule = self._rule(calc_dm, _CIRCULAR_RULE)
+        assert calc_dm._derive_compositional_target_unit(rule) == _UNIT + expected
+
+    def test_non_power_kind_pair_is_none(self, calc_dm):
+        """Length -> Length is not a registered power composition."""
+        self._select(calc_dm, {_DIAMETER: "IN"})
+        rule = _stub_constraint(
+            calculation_function="square_area",
+            calculation_target=_LENGTH,
+            calculation_inputs=[_DIAMETER],
+        )
+        assert calc_dm._derive_compositional_target_unit(rule) is None
+
+    def test_input_widget_without_unit_is_none(self, calc_dm, qtbot, monkeypatch):
+        """An input whose widget exposes no unit leaves the static
+        ``dyn:hasUnit`` in charge, even if the other input has one."""
+        from PyQt6.QtWidgets import QLineEdit
+
+        from dynamat.gui.core.form_field import FormField
+        plain = QLineEdit()
+        qtbot.addWidget(plain)
+        monkeypatch.setitem(
+            calc_dm.active_form.form_fields, _THICKNESS,
+            FormField(
+                widget=plain, property_uri=_THICKNESS,
+                property_metadata=None, group_name="Geometry",
+            ),
+        )
+        self._select(calc_dm, {_WIDTH: "IN"})
+        rule = self._rule(calc_dm, _RECTANGULAR_RULE)
+        assert calc_dm._derive_compositional_target_unit(rule) is None
+
+    def test_nested_only_inputs_are_none(self, calc_dm):
+        """Nested-tuple inputs carry no widget, so there is no flat
+        input whose unit could be followed."""
+        rule = _stub_constraint(
+            calculation_function="circular_area_from_diameter",
+            calculation_target=_CROSS_SECTION,
+            calculation_inputs=[(_DIAMETER, _DYN + "hasSomething", "diameter")],
+        )
+        assert calc_dm._derive_compositional_target_unit(rule) is None
+
+    def test_volume_is_not_derived(self, calc_dm, monkeypatch):
+        """Length -> Volume is deliberately absent from
+        ``_POWER_COMPOSITIONS``: six QUDT Volume units carry a defaulted
+        multiplier of 1.0 and the first-hit search would pick ``unit:BBL``
+        for metres.  Trigger to enable it: the curated QUDT unit
+        dictionary pass.  No shipped property has Volume kind, so the
+        target's kind is stubbed."""
+        from dynamat.gui.dependencies.dependency_manager import (
+            _POWER_COMPOSITIONS,
+        )
+        volume_target = _DYN + "hasStubVolume"
+        dq = calc_dm.ontology_manager.domain_queries
+        real_lookup = dq.get_property_quantity_kind
+        monkeypatch.setattr(
+            dq, "get_property_quantity_kind",
+            lambda uri: _QK + "Volume" if uri == volume_target else real_lookup(uri),
+        )
+        self._select(calc_dm, {_LENGTH: "M"})
+        rule = _stub_constraint(
+            calculation_function="cube_volume",
+            calculation_target=volume_target,
+            calculation_inputs=[_LENGTH],
+        )
+        assert (_QK + "Length", _QK + "Volume") not in _POWER_COMPOSITIONS
+        assert calc_dm._derive_compositional_target_unit(rule) is None
+
+
+class TestDecimalsFor:
+    """``_decimals_for`` widens a target widget's decimal count only
+    when the widget's default 6 decimals would drop below 6
+    significant figures."""
+
+    @pytest.mark.parametrize("value, expected_decimals", [
+        (2.54e-5, 10),
+        (50.24, 6),
+        (0.0, 6),
+        (1234.5, 6),
+        (1e-12, 15),
+    ])
+    def test_decimals_for(self, value, expected_decimals):
+        assert _decimals_for(value) == expected_decimals
+
+
+class TestShippedPowerCompositionRules:
+    """Ontology guard: every shipped calculation rule whose target is a
+    power-composed kind has only flat inputs of the matching base kind.
+
+    Lives here rather than in ``tests/ontology/schema/`` because that
+    suite never loads the constraint TTL; the guard reads the rules the
+    way ``DependencyManager`` does (``ConstraintManager``) and the kinds
+    through the same ``get_property_quantity_kind`` pass-through, across
+    every class (the Bar cross-section rule included), so the ontology
+    cannot drift into a rule the derivation would misclassify.
+    """
+
+    def test_area_rules_have_only_length_inputs(self, dm):
+        from dynamat.gui.dependencies.dependency_manager import (
+            _POWER_COMPOSITIONS,
+        )
+        cm = dm.constraint_manager
+        dq = dm.ontology_manager.domain_queries
+        base_kind_for = {target: base for (base, target) in _POWER_COMPOSITIONS}
+
+        checked: list[str] = []
+        for class_uri in cm.constraints_by_class:
+            for rule in cm.get_constraints_for_class(class_uri):
+                if not rule.has_calculation_op():
+                    continue
+                target_kind = dq.get_property_quantity_kind(rule.calculation_target)
+                if target_kind not in base_kind_for:
+                    continue
+                flat = [i for i in rule.calculation_inputs or [] if isinstance(i, str)]
+                assert flat, f"{rule.uri}: no flat input to take a unit from"
+                kinds = {uri: dq.get_property_quantity_kind(uri) for uri in flat}
+                assert set(kinds.values()) == {base_kind_for[target_kind]}, (
+                    f"{rule.uri}: inputs {kinds} for a {target_kind} target"
+                )
+                checked.append(rule.uri)
+
+        # Six specimen cross-section rules + the Bar one; a drop to zero
+        # would make this guard vacuous.
+        assert len(checked) >= 7, checked

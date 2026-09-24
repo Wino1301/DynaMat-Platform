@@ -179,6 +179,27 @@ def set_widget_unit(widget: QWidget, unit_uri: str) -> None:
         widget.setUnit(unit_uri)
 
 
+def set_widget_decimals(widget: QWidget, decimals: int) -> None:
+    """Set the displayed decimal places on a measurement widget; no-op otherwise.
+
+    Goes through :meth:`MeasurementWidget.setDecimals`, implemented by
+    every family member (point value and bounds corridor). Lets the
+    calculation engine widen the spinbox precision when a compositional
+    result displays in an SI unit that leaves few significant figures
+    at the widget's default 6 decimals (see
+    ``DependencyManager._decimals_for``).
+
+    Parameters
+    ----------
+    widget : QWidget
+        Target widget; only a :class:`MeasurementWidget` is touched.
+    decimals : int
+        Number of decimal places to display.
+    """
+    if isinstance(widget, MeasurementWidget):
+        widget.setDecimals(decimals)
+
+
 # ============================================================================
 # WRITE
 # ============================================================================

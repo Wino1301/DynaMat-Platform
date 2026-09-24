@@ -31,6 +31,10 @@ Ontology Terms
 - ``dyn:hasUnit`` — read via :meth:`DomainQueries.get_property_unit`
   / :meth:`convert_property_to_si` / :meth:`convert_property_from_si`
   for SI conversion in calculation operations.
+- ``qudt:hasQuantityKind`` — read via
+  :meth:`DomainQueries.get_property_quantity_kind` on a calculation's
+  target and flat inputs to gate compositional display units
+  (:meth:`_derive_compositional_target_unit`).
 - ``qudt:QuantityValue`` — the measurement pattern ``QuantityValueWidget``
   edits; uncertainty propagation reads/writes it.
 - ``gui:targetWidget`` — when present, the population action renders into
@@ -57,6 +61,7 @@ Related Modules
 from __future__ import annotations
 
 import logging
+import math
 from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -83,33 +88,79 @@ logger = logging.getLogger(__name__)
 _RECENT_ERRORS_WINDOW = 10
 
 # ----------------------------------------------------------------------
-# TEMPORARY: compositional-unit derivation for area calculations
+# Compositional display units for calculated results
 # ----------------------------------------------------------------------
-# Calculation outputs are normally written back in the target property's
-# static ``dyn:hasUnit`` (e.g. ``unit:MilliM2`` for cross-section).  When
-# the user enters inputs in a non-default unit — e.g. diameter in
-# ``unit:IN`` — the SI computation is still correct, but the display
-# unit on the (read-only) target widget no longer matches the input
-# family and the value reads as an awkward conversion.
+# A calculation result is normally written back in the target
+# property's static ``dyn:hasUnit`` (e.g. ``unit:MilliM2`` for
+# cross-section).  When the rule is a pure power composition of its
+# inputs' quantity kind, the display unit follows the inputs instead,
+# so a diameter typed in ``unit:IN`` yields a cross-section in
+# ``unit:IN2`` rather than an awkward ``MilliM2`` conversion.
 #
-# For the three area calcs below the display unit is derived at runtime
-# from the first length-kind input's currently-selected unit via QUDT's
-# ``conversion_multiplier`` (length factor squared → matching Area unit).
-# This is purely data-driven: no Length→Area URI table is needed because
-# QUDT already records both factors and quantity-kind memberships.
+# Contract (``DependencyManager._derive_compositional_target_unit``):
+# - Gate is the quantity KIND, not the calculation name: the target
+#   property's ``qudt:hasQuantityKind`` must be the power-composed kind
+#   of the shared kind of every flat input (``_POWER_COMPOSITIONS``).
+#   Nested-tuple inputs carry no widget and are ignored.
+# - All flat inputs in the same unit -> that unit raised to the power
+#   (QUDT ``conversion_multiplier`` lookup, no URI table).
+# - Flat inputs in different units -> the target kind's SI unit
+#   (the engine already computed in SI, so the value is shown as-is).
+#   The target widget's decimal count is widened to follow the result's
+#   magnitude (``_decimals_for``) so an SI display (e.g. square metres
+#   for a specimen-sized cross-section) keeps at least 6 significant
+#   figures instead of the widget's default fixed 6 decimals.
+# - Anything else (kind mismatch, no flat input, an input widget with
+#   no unit, no QUDT match) -> ``None``: the static ``dyn:hasUnit``.
 #
-# Generalisation path (deferred): replace the hardcoded calc-name set
-# with a dimensional-analysis step on each calc's input/output
-# quantity kinds, enabling Mass+Length+Time → Force (kg·m/s² → newton)
-# lookups, etc.  The QUDT helper used here
-# (``QUDTConverter.find_unit_with_multiplier``) is already general
-# enough — only the dispatch site needs replacing.
-_COMPOSITIONAL_AREA_CALCS = frozenset({
-    'circular_area_from_diameter',
-    'square_area',
-    'rectangular_area',
-})
+# Deferred, with triggers:
+# - Volume (Length -> Volume, power 3): add the entry when the curated
+#   QUDT unit dictionary lands.  Today six Volume units carry a
+#   defaulted multiplier of exactly 1.0 (BBL, M3, ...) and the
+#   first-hit multiplier search would pick BBL for metres.
+# - Full dimensional analysis (Mass + Length + Time -> Force, ...):
+#   needed once a rule composes different kinds rather than one kind
+#   raised to a power.  QUDT dimension vectors are not in the cache
+#   today, so that step has no data to run on yet.
+_LENGTH_QUANTITY_KIND_URI = "http://qudt.org/vocab/quantitykind/Length"
 _AREA_QUANTITY_KIND_URI = "http://qudt.org/vocab/quantitykind/Area"
+
+# (input kind, target kind) -> exponent.  Physics fact; Area only until
+# the curated QUDT dictionary pass controls Volume units (see above).
+_POWER_COMPOSITIONS: dict[tuple[str, str], int] = {
+    (_LENGTH_QUANTITY_KIND_URI, _AREA_QUANTITY_KIND_URI): 2,
+}
+
+# Minimum significant figures a calculation-target widget must keep,
+# regardless of which unit the display value lands in (see
+# ``_decimals_for`` / ``_action_calculate``).
+_TARGET_SIGNIFICANT_FIGURES = 6
+# Decimal-count ceiling for the target widget's spinbox; QDoubleSpinBox
+# accepts very large decimal counts, but the display should stay sane.
+_TARGET_MAX_DECIMALS = 15
+
+
+def _decimals_for(value: float) -> int:
+    """Return the spinbox decimal count that keeps *value* to 6 significant figures.
+
+    Parameters
+    ----------
+    value : float
+        Display-unit result about to be written to a target widget.
+
+    Returns
+    -------
+    int
+        The widget's default 6 decimals for zero, non-finite, or any
+        value that already keeps 6 significant figures at 6 decimals;
+        otherwise enough decimals to preserve
+        ``_TARGET_SIGNIFICANT_FIGURES`` significant figures, capped at
+        ``_TARGET_MAX_DECIMALS``.
+    """
+    if value == 0 or not math.isfinite(value):
+        return _TARGET_SIGNIFICANT_FIGURES
+    needed = _TARGET_SIGNIFICANT_FIGURES - 1 - math.floor(math.log10(abs(value)))
+    return min(max(_TARGET_SIGNIFICANT_FIGURES, needed), _TARGET_MAX_DECIMALS)
 
 
 class DependencyManager:
@@ -1000,7 +1051,10 @@ class DependencyManager:
         :class:`QuantityValueWidget` inputs (also in SI), invokes
         :meth:`CalculationEngine.calculate_with_uncertainty`, then
         converts the SI result and uncertainty back to the target
-        property's display unit before writing.
+        property's display unit before writing. The target widget's
+        decimal count is set from the display value's magnitude
+        (:func:`_decimals_for`) so it keeps at least 6 significant
+        figures regardless of unit.
 
         Parameters
         ----------
@@ -1028,12 +1082,13 @@ class DependencyManager:
             )
 
             if result is not None:
-                # Resolve the display unit for the target widget.  For
-                # area calcs whose inputs are length-kind, derive the
-                # unit from the first input widget's runtime selection
-                # (see _COMPOSITIONAL_AREA_CALCS docblock at module top).
-                # Falls back to the target property's static
-                # dyn:hasUnit when derivation isn't applicable.
+                # Resolve the display unit for the target widget.  When
+                # the target kind is a power of the inputs' shared kind
+                # (Length -> Area), the unit follows the input widgets'
+                # runtime selection: equal units -> that unit squared,
+                # mixed units -> SI (see _POWER_COMPOSITIONS docblock at
+                # module top).  Otherwise the target property's static
+                # dyn:hasUnit applies.
                 derived_unit = self._derive_compositional_target_unit(constraint)
                 if derived_unit is not None:
                     display_result = self.ontology_manager.domain_queries.convert_si_to_unit(
@@ -1044,6 +1099,13 @@ class DependencyManager:
                     display_result = self._convert_result_to_target_unit(
                         result, constraint.calculation_target
                     )
+
+                # Widen the target's decimal count to follow the display
+                # value's magnitude (both branches: a later calculation in
+                # e.g. square millimetres restores the default 6 decimals).
+                self._set_widget_decimals(
+                    constraint.calculation_target, _decimals_for(display_result)
+                )
 
                 # Set result in target field
                 self._set_widget_value(constraint.calculation_target, display_result)
@@ -1303,44 +1365,64 @@ class DependencyManager:
         )
 
     def _derive_compositional_target_unit(self, constraint: Constraint) -> str | None:
-        """Derive the display unit for a compositional calculation result.
+        """Derive the display unit for a power-composed calculation result.
 
-        Temporary scope (see ``_COMPOSITIONAL_AREA_CALCS`` at module
-        top): for area calcs whose first flat input is a length-kind
-        property, returns the Area unit whose
-        ``conversion_multiplier`` equals the square of the input
-        widget's currently-selected length unit's multiplier.  Returns
-        ``None`` when the calculation isn't compositional, the input
-        widget exposes no unit, or no QUDT Area unit matches the
-        squared multiplier — caller then falls back to the target
-        property's static ``dyn:hasUnit``.
+        Kind-gated (see ``_POWER_COMPOSITIONS`` at module top): applies
+        only when the target property's ``qudt:hasQuantityKind`` is a
+        registered power of the kind shared by every flat input.
+        Nested-tuple inputs are ignored.
+
+        Parameters
+        ----------
+        constraint : Constraint
+            Calculation constraint; reads ``calculation_target`` and the
+            flat (``str``) entries of ``calculation_inputs``.
+
+        Returns
+        -------
+        str or None
+            When every flat input widget shows the same unit, the QUDT
+            unit whose multiplier is that unit's raised to the power
+            (``unit:IN`` -> ``unit:IN2``).  When they show different
+            units, the target kind's SI unit (``unit:M2``).  ``None``
+            when the rule is not a power composition, there is no flat
+            input, an input widget exposes no unit, or QUDT has no
+            match; the caller then uses the target's static
+            ``dyn:hasUnit``.
         """
-        if constraint.calculation_function not in _COMPOSITIONAL_AREA_CALCS:
-            return None
-
-        # The first flat (str) input of an area calc is always a
-        # length-kind property by construction
-        # (specimen_form constraints c005-c010).
-        first_length_uri = next(
-            (i for i in constraint.calculation_inputs if isinstance(i, str)),
-            None,
-        )
-        if first_length_uri is None:
-            return None
-
-        length_unit_uri = self._extract_widget_unit(first_length_uri)
-        if not length_unit_uri:
+        domain_queries = self.ontology_manager.domain_queries
+        flat_inputs = [i for i in constraint.calculation_inputs or [] if isinstance(i, str)]
+        if not flat_inputs or not constraint.calculation_target:
             return None
 
         try:
-            return self.ontology_manager.domain_queries.find_compositional_unit(
-                length_unit_uri, _AREA_QUANTITY_KIND_URI, power=2
+            target_kind = domain_queries.get_property_quantity_kind(
+                constraint.calculation_target
             )
+            input_kinds = {
+                domain_queries.get_property_quantity_kind(uri) for uri in flat_inputs
+            }
+            if len(input_kinds) != 1:
+                return None
+            power = _POWER_COMPOSITIONS.get((input_kinds.pop(), target_kind))
+            if power is None:
+                return None
+
+            input_units = [self._extract_widget_unit(uri) for uri in flat_inputs]
+            if not all(input_units):
+                return None
+            distinct_units = {NamespaceManager.normalize_qudt_uri(u) for u in input_units}
+            if len(distinct_units) == 1:
+                return domain_queries.find_compositional_unit(
+                    distinct_units.pop(), target_kind, power=power
+                )
+            # Mixed input units have no single composed unit; show SI.
+            return domain_queries.get_si_unit_for_quantity_kind(target_kind)
         except Exception as exc:
             self.logger.debug(
                 f"Compositional unit derivation failed for "
-                f"{constraint.calculation_function} "
-                f"(length_unit={length_unit_uri}): {exc}"
+                f"{constraint.calculation_function} -> "
+                f"{constraint.calculation_target}: {exc}"
             )
             return None
 
@@ -1747,6 +1829,12 @@ class DependencyManager:
         field = self.active_form.form_fields.get(property_uri)
         if field is not None:
             widget_values.set_widget_unit(field.widget, unit_uri)
+
+    def _set_widget_decimals(self, property_uri: str, decimals: int) -> None:
+        """Set the value-spinbox decimal count on the widget bound to *property_uri*."""
+        field = self.active_form.form_fields.get(property_uri)
+        if field is not None:
+            widget_values.set_widget_decimals(field.widget, decimals)
 
     def _set_field_visibility(self, field_uri: str, visible: bool) -> None:
         """Toggle widget + label visibility for *field_uri*.
