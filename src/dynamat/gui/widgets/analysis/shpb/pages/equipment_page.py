@@ -104,6 +104,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Form groups owned by other pages (gauges: raw data page; user: main window).
+_EXCLUDED_FORM_GROUPS: frozenset[str] = frozenset(
+    {"StrainGaugeConfiguration", "UserSelection"}
+)
+
 
 class EquipmentPage(BaseSHPBPage):
     # KG-bridge slot declarations. Reads the specimen + raw data; writes
@@ -182,7 +187,7 @@ class EquipmentPage(BaseSHPBPage):
             self.form_widget = self.form_builder.build_form(
                 "https://dynamat.utep.edu/ontology#SHPBCompression",
                 parent=self,
-                exclude_groups={"StrainGaugeConfiguration", "UserSelection"},
+                exclude_groups=set(_EXCLUDED_FORM_GROUPS),
             )
 
             if self.form_widget:

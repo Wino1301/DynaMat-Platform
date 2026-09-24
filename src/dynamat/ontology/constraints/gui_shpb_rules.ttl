@@ -29,6 +29,10 @@ gui:shpb_c001 a gui:Constraint ;
 # 2.0 Bar Material Property Population
 # Note: Only striker bar shows material properties. Incident and transmission
 # bars are expected to use the same material (enforced by SHACL shapes later).
+# Strain-gauge properties (gauge factor, resistance, calibration values,
+# distance) are owned by the StrainGaugeConfiguration catalog individual and
+# the gauges are selected on the raw-data page, so no population rule
+# targets them here.
 #================================================================
 
 gui:shpb_c002 a gui:Constraint ;
@@ -50,49 +54,7 @@ gui:shpb_c002 a gui:Constraint ;
     gui:priority 10 .
 
 #================================================================
-# 3.0 Strain Gauge Property Population
-#================================================================
-
-gui:shpb_c005 a gui:Constraint ;
-    rdfs:label "Incident SG Properties" ;
-    rdfs:comment "When incident strain gauge is selected, displays gauge properties (gauge factor, resistance, calibration values, distance from specimen) in a read-only PropertyDisplayWidget." ;
-    dc:created "2025-02-03"^^xsd:date ;
-    gui:forClass dyn:SHPBCompression ;
-    gui:triggers dyn:hasIncidentStrainGauge ;
-    gui:triggerLogic gui:ALL ;
-    gui:whenValue gui:anyValue ;
-    gui:populateFields (
-        (dyn:hasGaugeFactor "Gauge Factor")
-        (dyn:hasGaugeResistance "Gauge Resistance")
-        (dyn:hasCalibrationVoltage "Calibration Voltage")
-        (dyn:hasCalibrationResistance "Calibration Resistance")
-        (dyn:hasDistanceFromSpecimen "Distance from Specimen")
-    ) ;
-    gui:makeReadOnly true ;
-    gui:targetWidget "IncidentStrainGaugeProperties" ;
-    gui:priority 10 .
-
-gui:shpb_c006 a gui:Constraint ;
-    rdfs:label "Transmitted SG Properties" ;
-    rdfs:comment "When transmission strain gauge is selected, displays gauge properties (gauge factor, resistance, calibration values, distance from specimen) in a read-only PropertyDisplayWidget." ;
-    dc:created "2025-02-03"^^xsd:date ;
-    gui:forClass dyn:SHPBCompression ;
-    gui:triggers dyn:hasTransmissionStrainGauge ;
-    gui:triggerLogic gui:ALL ;
-    gui:whenValue gui:anyValue ;
-    gui:populateFields (
-        (dyn:hasGaugeFactor "Gauge Factor")
-        (dyn:hasGaugeResistance "Gauge Resistance")
-        (dyn:hasCalibrationVoltage "Calibration Voltage")
-        (dyn:hasCalibrationResistance "Calibration Resistance")
-        (dyn:hasDistanceFromSpecimen "Distance from Specimen")
-    ) ;
-    gui:makeReadOnly true ;
-    gui:targetWidget "TransmissionStrainGaugeProperties" ;
-    gui:priority 10 .
-
-#================================================================
-# 4.0 Pulse Characteristics (Calculated from Equipment)
+# 3.0 Pulse Characteristics (Calculated from Equipment)
 # Six ontology-driven calculation constraints that resolve inputs
 # from nested individual properties (bar → length, bar → material → wave speed)
 # and compute theoretical pulse characteristics.
@@ -174,7 +136,7 @@ gui:shpb_calc_005 a gui:Constraint ;
 
 
 #================================================================
-# 5.0 Export Page – Validity Override Visibility
+# 4.0 Export Page – Validity Override Visibility
 # When the analyst enables the validity override, reveal the
 # manual validity selector and override reason fields.
 # These fields are hidden by default and auto-populated from

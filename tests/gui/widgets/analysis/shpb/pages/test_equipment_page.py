@@ -22,7 +22,13 @@ Validates that:
   except ``dyn:performedOn``, the one documented exception (an input
   shown read-only, so it is in REQUIRES); every PROVIDES entry is a
   rendered field; the rendered groups are exactly the
-  ``dyn:SHPBCompression`` groups minus ``exclude_groups``.
+  ``dyn:SHPBCompression`` groups minus ``exclude_groups``, and
+  ``exclude_groups`` is the module's ``_EXCLUDED_FORM_GROUPS``.
+- Population-rule reachability: every ``gui:Constraint`` for
+  ``dyn:SHPBCompression`` carrying ``gui:populateFields`` or
+  ``gui:targetWidget`` (read via ``ConstraintManager``) is triggered
+  by a property in a rendered group, never an excluded or ungrouped
+  one.
 - Construction: title 'Configure Equipment', subtitle non-empty;
   ``specimen_loader`` / ``form_widget`` / ``form_builder`` /
   ``dependency_manager`` all start as ``None``.
@@ -60,7 +66,9 @@ from types import SimpleNamespace
 import pytest
 
 from dynamat.gui.widgets.analysis.shpb.constants import DYN_NS
+from dynamat.gui.dependencies.constraint_manager import ConstraintManager
 from dynamat.gui.widgets.analysis.shpb.pages.equipment_page import (
+    _EXCLUDED_FORM_GROUPS,
     EquipmentPage,
 )
 
@@ -255,9 +263,49 @@ class TestBuiltFormAgreement:
         )
         class_groups = set(metadata.form_groups)
         excluded = built_form.exclude_groups
+        assert excluded == _EXCLUDED_FORM_GROUPS
         assert excluded == {"StrainGaugeConfiguration", "UserSelection"}
         assert excluded <= class_groups, excluded - class_groups
         assert set(_rendered(built_form.form)) == class_groups - excluded
+
+
+# ============================================================================
+# Population rules trigger on fields this form renders
+# ============================================================================
+
+class TestPopulationRuleTriggersRendered:
+    """Every SHPB population rule is triggered by a field on this form.
+
+    Population rules (``gui:populateFields`` / ``gui:targetWidget``) for
+    ``dyn:SHPBCompression`` are wired by the DependencyManager this page
+    owns, so each trigger property must sit in a form group the page
+    renders.  A trigger in an excluded group (or with no group at all)
+    makes the rule dead: the manager builds its display panel, finds no
+    trigger field, logs a warning and discards it.  That is how
+    ``gui:shpb_c005`` / ``gui:shpb_c006`` (strain-gauge panels) outlived
+    the move of gauge selection to the raw data page.  Rules are read
+    through :class:`ConstraintManager`, so every constraint file that
+    targets the class is covered, not just ``gui_shpb_rules.ttl``.
+    """
+
+    def test_triggers_are_in_rendered_groups(self, ontology_manager):
+        class_uri = f"{DYN_NS}SHPBCompression"
+        metadata = ontology_manager.get_class_metadata_for_form(class_uri)
+        group_of = {prop.uri: prop.form_group for prop in metadata.properties}
+
+        population_rules = [
+            c for c in ConstraintManager().get_constraints_for_class(class_uri)
+            if c.target_widget or c.populate_fields
+        ]
+        assert population_rules, "expected at least the bar-material rule"
+
+        dead = {
+            (c.uri, trigger, group_of.get(trigger))
+            for c in population_rules
+            for trigger in c.triggers
+            if group_of.get(trigger) in _EXCLUDED_FORM_GROUPS | {None}
+        }
+        assert dead == set(), sorted(dead)
 
 
 # ============================================================================

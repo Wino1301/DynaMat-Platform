@@ -173,4 +173,4 @@ gui:targetWidget a owl:DatatypeProperty ;
     rdfs:domain gui:Constraint ;
     rdfs:range xsd:string ;
     rdfs:label "target widget" ;
-    rdfs:comment "Specifies a custom widget type for population display (e.g., 'BarMaterialProperties', 'StrainGaugeProperties')" .
+    rdfs:comment "Specifies a custom widget type for population display (e.g., 'BarMaterialProperties')" .
