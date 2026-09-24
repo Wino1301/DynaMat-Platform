@@ -396,7 +396,10 @@ class DependencyManager:
 
         Constraints with ``gui:targetWidget`` are rendered as read-only
         :class:`PropertyDisplayWidget` instances inserted below the
-        trigger field's :class:`QGroupBox` in the form layout.
+        trigger field's :class:`QGroupBox` in the form layout. The
+        trigger-presence checks run before the config/widget are built,
+        so a constraint whose trigger isn't on the form costs nothing
+        beyond the warning.
 
         Parameters
         ----------
@@ -413,7 +416,7 @@ class DependencyManager:
         self.property_display_widgets.clear()
 
         # Find constraints with targetWidget (these are property display constraints)
-        display_constraints = [c for c in constraints if hasattr(c, 'target_widget') and c.target_widget]
+        display_constraints = [c for c in constraints if c.target_widget]
 
         if not display_constraints:
             return
@@ -423,6 +426,23 @@ class DependencyManager:
         # For each display constraint, create widget and insert into layout
         for constraint in display_constraints:
             try:
+                # Find trigger widget to determine where to insert this display widget.
+                # Checked before any construction below so a constraint whose trigger
+                # isn't on the form costs nothing beyond the warning.
+                if not constraint.triggers:
+                    self.logger.warning(f"Display constraint {constraint.uri} has no triggers")
+                    continue
+
+                trigger_property = constraint.triggers[0]  # Use first trigger
+
+                # Find the trigger widget's parent group widget
+                if trigger_property not in self.active_form.form_fields:
+                    self.logger.warning(f"Trigger property {trigger_property} not in form fields")
+                    continue
+
+                trigger_field = self.active_form.form_fields[trigger_property]
+                trigger_widget = trigger_field.widget
+
                 # Extract title from constraint label or target_widget value
                 title = constraint.label or constraint.target_widget.replace("Properties", " Properties")
 
@@ -445,21 +465,6 @@ class DependencyManager:
                     config=config,
                     ontology_manager=self.ontology_manager
                 )
-
-                # Find trigger widget to determine where to insert this display widget
-                if not constraint.triggers:
-                    self.logger.warning(f"Display constraint {constraint.uri} has no triggers")
-                    continue
-
-                trigger_property = constraint.triggers[0]  # Use first trigger
-
-                # Find the trigger widget's parent group widget
-                if trigger_property not in self.active_form.form_fields:
-                    self.logger.warning(f"Trigger property {trigger_property} not in form fields")
-                    continue
-
-                trigger_field = self.active_form.form_fields[trigger_property]
-                trigger_widget = trigger_field.widget
 
                 # Traverse up to find the group widget (QGroupBox)
                 parent = trigger_widget.parent()

@@ -43,6 +43,9 @@ Validates that:
 - ``_query_nested_properties`` reads fields the trigger individual lacks
   off its ``dyn:hasMaterial`` target (the follow used to bind the
   prefixed predicate verbatim and match nothing).
+- ``_setup_property_display_widgets`` skips ``PropertyDisplayWidget``
+  construction entirely when a display constraint's trigger isn't on
+  the form, logging the existing warning instead.
 """
 
 from __future__ import annotations
@@ -647,3 +650,48 @@ class TestQueryNestedPropertiesMaterialFollow:
         )
         assert values[self._WAVE_SPEED]["pattern"] == "quantity_value"
         assert values[self._WAVE_SPEED]["value"] > 0
+
+
+# ============================================================================
+# _setup_property_display_widgets — trigger guards run before construction
+# ============================================================================
+
+class TestSetupPropertyDisplayWidgets:
+    """Trigger-presence guards are checked before any widget is built."""
+
+    def test_absent_trigger_skips_widget_construction(
+        self, dm, form_widget, monkeypatch, caplog,
+    ):
+        """A display constraint whose first trigger isn't in
+        ``active_form.form_fields`` must never reach
+        ``PropertyDisplayWidget`` construction — the cheap trigger
+        checks run first (see ``_setup_property_display_widgets``
+        docstring)."""
+        import dynamat.gui.widgets.base.property_display as property_display_pkg
+
+        def _must_not_construct(*args, **kwargs):
+            raise AssertionError("must not be constructed")
+
+        # The widget class is imported locally inside the function under
+        # test (`from ..widgets.base.property_display import
+        # PropertyDisplayWidget`), so the name to patch is the attribute
+        # on that package, not a dependency_manager module global.
+        monkeypatch.setattr(
+            property_display_pkg, "PropertyDisplayWidget", _must_not_construct,
+        )
+
+        dm.active_form = form_widget
+        constraint = _stub_constraint(
+            target_widget="TestProperties",
+            triggers=["dyn:somethingAbsent"],
+            populate_fields=[("dyn:someProp", "Some Label")],
+        )
+
+        with caplog.at_level("WARNING"):
+            dm._setup_property_display_widgets([constraint])
+
+        assert dm.property_display_widgets == {}
+        assert any(
+            record.levelname == "WARNING" and "not in form fields" in record.getMessage()
+            for record in caplog.records
+        )
