@@ -36,7 +36,9 @@ Validates that:
   ``make_read_only`` and resets it to the default corridor when the
   trigger clears; the unit seams read and write the corridor's unit; a
   scalar (calculation-shaped) write is refused; uncertainty collection
-  skips it.  The form is a stub (no ontology class pairs a population
+  skips it; a calculation rule naming the corridor as a flat input is
+  refused with a warning (the read-side mirror of the scalar-write
+  refusal).  The form is a stub (no ontology class pairs a population
   rule with a bounds property today); the query side is not.
 - ``_query_nested_properties`` reads fields the trigger individual lacks
   off its ``dyn:hasMaterial`` target (the follow used to bind the
@@ -548,6 +550,19 @@ class TestBoundsCorridorTarget:
 
     def test_uncertainty_collection_skips_corridor(self, bound_dm):
         assert bound_dm._resolve_input_uncertainties([_BOUNDS_URI]) == {}
+
+    def test_flat_input_refuses_corridor(self, bound_dm, corridor, caplog):
+        """A calculation rule naming a corridor property as a flat input
+        cannot resolve to one number; refused with a warning naming the
+        property, the read-side mirror of ``test_scalar_write_leaves_
+        corridor_unchanged`` above."""
+        with caplog.at_level("WARNING"):
+            result = bound_dm._resolve_flat_input(_BOUNDS_URI)
+        assert result is None
+        assert any(
+            record.levelname == "WARNING" and _BOUNDS_URI in record.getMessage()
+            for record in caplog.records
+        )
 
 
 # ============================================================================

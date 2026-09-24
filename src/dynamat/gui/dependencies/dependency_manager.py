@@ -1120,7 +1120,13 @@ class DependencyManager:
         Reads the widget value, looks up the property's
         ``dyn:hasUnit``, and converts to SI.  Returns ``None`` when the
         widget is missing, empty, or non-numeric — the caller treats
-        ``None`` as "skip the calculation".
+        ``None`` as "skip the calculation".  A bounds corridor (a
+        :class:`~dynamat.gui.widgets.base.measurement_widget.MeasurementWidget`
+        whose :meth:`getData` dict has no ``'value'`` key, e.g.
+        ``pattern == "bounds"``) has no single scalar to flatten to, so
+        it logs a warning naming the property and also returns
+        ``None`` — the write-side mirror of this refusal lives in
+        :func:`dynamat.gui.dependencies.widget_values.set_widget_value`.
         """
         if property_uri not in self.active_form.form_fields:
             self.logger.debug(f"Flat input {property_uri} not in form fields")
@@ -1135,6 +1141,16 @@ class DependencyManager:
 
         # Handle QuantityValueWidget dict values
         if isinstance(raw_value, dict):
+            if 'value' not in raw_value:
+                # A bounds corridor's getData() dict has no scalar
+                # 'value' key by design (lower_bound / upper_bound
+                # instead) — it cannot be flattened to one number.
+                self.logger.warning(
+                    f"Flat input {property_uri} is a "
+                    f"{raw_value.get('pattern', 'non-scalar')!r} corridor "
+                    "and cannot be used as a scalar calculation input"
+                )
+                return None
             raw_value = raw_value.get('value', raw_value)
 
         try:
