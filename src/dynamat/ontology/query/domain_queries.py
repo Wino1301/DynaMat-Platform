@@ -418,7 +418,8 @@ class DomainQueries:
             Source unit URI (full or prefixed).  Must be ratio-scale
             (zero offset).
         target_quantity_kind_uri : str
-            Quantity kind URI to search within (e.g. ``qkdv:Area``).
+            Quantity kind URI to search within, full or prefixed
+            (e.g. ``qkdv:Area``).
         power : int, default ``2``
             Exponent applied to ``base_unit.conversion_multiplier``.
             ``2`` is the only exercised value at present (Length →
@@ -439,7 +440,56 @@ class DomainQueries:
             return None
         target_mult = base.conversion_multiplier ** power
         return self._get_unit_resolver().converter.find_unit_with_multiplier(
-            target_quantity_kind_uri, target_mult
+            self.qudt.normalize_unit_uri(target_quantity_kind_uri), target_mult
+        )
+
+    def get_property_quantity_kind(self, property_uri: str) -> str | None:
+        """
+        Read ``qudt:hasQuantityKind`` for *property_uri* from the ontology.
+
+        Kind-level counterpart of :meth:`get_property_unit`; delegates
+        to :meth:`PropertyUnitResolver.get_property_quantity_kind`
+        (memoised per property).  Unlike :meth:`get_property_unit`, a
+        missing annotation is silent: most properties (strings, object
+        links) legitimately carry no quantity kind.
+
+        Parameters
+        ----------
+        property_uri : str
+            Prefixed (``'dyn:hasOriginalCrossSection'``) or full URI.
+
+        Returns
+        -------
+        str or None
+            Full quantity-kind URI (e.g.
+            ``'http://qudt.org/vocab/quantitykind/Area'``), or ``None``
+            when the property has no ``qudt:hasQuantityKind`` triple.
+        """
+        return self._get_unit_resolver().get_property_quantity_kind(property_uri)
+
+    def get_si_unit_for_quantity_kind(self, quantity_kind_uri: str) -> str | None:
+        """
+        Return the SI unit of a quantity kind.
+
+        Delegates to :meth:`QUDTConverter.find_si_unit_for_quantity_kind`
+        (the kind's multiplier-1.0 ratio-scale unit, shortest URI on a
+        tie).  Used where a result's display unit cannot follow the
+        inputs, e.g. an area computed from lengths entered in different
+        units.
+
+        Parameters
+        ----------
+        quantity_kind_uri : str
+            Full or prefixed quantity-kind URI (``'qkdv:Area'``).
+
+        Returns
+        -------
+        str or None
+            Full SI unit URI (``'http://qudt.org/vocab/unit/M2'`` for
+            Area), or ``None`` when QUDT has no candidate for the kind.
+        """
+        return self._get_unit_resolver().converter.find_si_unit_for_quantity_kind(
+            self.qudt.normalize_unit_uri(quantity_kind_uri)
         )
 
     def convert_property_array_to_si(self, array, property_uri: str):

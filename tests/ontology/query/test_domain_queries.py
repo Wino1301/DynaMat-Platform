@@ -10,6 +10,9 @@ Validates that:
 - Unit-conversion façade resolves ``dyn:hasUnit`` per property,
   converts scalars and numpy arrays to/from SI, and emits a one-shot
   warning per property that lacks the annotation.
+- Quantity-kind façade reads ``qudt:hasQuantityKind`` per property,
+  resolves a kind's SI unit, and finds the power-composed unit of a
+  length unit (``MilliM`` -> ``MilliM2``), rejecting offset units.
 - ``get_all_classes``, ``get_all_individuals``, and
   ``get_class_hierarchy`` return the expected base shapes against the
   loaded ontology.
@@ -143,6 +146,90 @@ class TestUnitConversionFacade:
             )
         assert warnings_after_first >= 1
         assert warnings_after_first == warnings_after_second
+
+
+# ============================================================================
+# Quantity-kind façade — compositional display-unit derivation
+# ============================================================================
+
+_QK = "http://qudt.org/vocab/quantitykind/"
+_UNIT = "http://qudt.org/vocab/unit/"
+
+
+class TestQuantityKindFacade:
+    """Kind-level lookups consumed by ``DependencyManager`` to pick a
+    calculated area's display unit from its length inputs."""
+
+    def test_property_quantity_kind_area(self, ontology_manager):
+        qk = ontology_manager.domain_queries.get_property_quantity_kind(
+            "dyn:hasOriginalCrossSection"
+        )
+        assert qk == _QK + "Area"
+
+    def test_property_quantity_kind_length(self, ontology_manager):
+        qk = ontology_manager.domain_queries.get_property_quantity_kind(
+            "dyn:hasOriginalDiameter"
+        )
+        assert qk == _QK + "Length"
+
+    def test_property_quantity_kind_accepts_full_uri(self, ontology_manager):
+        qk = ontology_manager.domain_queries.get_property_quantity_kind(
+            "https://dynamat.utep.edu/ontology#hasOriginalWidth"
+        )
+        assert qk == _QK + "Length"
+
+    def test_property_quantity_kind_unknown_property_is_none(
+        self, ontology_manager,
+    ):
+        assert ontology_manager.domain_queries.get_property_quantity_kind(
+            "dyn:hasNoSuchPropertyAnywhere"
+        ) is None
+
+    def test_si_unit_for_area(self, ontology_manager):
+        assert ontology_manager.domain_queries.get_si_unit_for_quantity_kind(
+            _QK + "Area"
+        ) == _UNIT + "M2"
+
+    def test_si_unit_for_prefixed_kind(self, ontology_manager):
+        assert ontology_manager.domain_queries.get_si_unit_for_quantity_kind(
+            "qkdv:Length"
+        ) == _UNIT + "M"
+
+    def test_si_unit_for_unknown_kind_is_none(self, ontology_manager):
+        assert ontology_manager.domain_queries.get_si_unit_for_quantity_kind(
+            _QK + "NoSuchKind"
+        ) is None
+
+    @pytest.mark.parametrize("base, expected", [
+        ("unit:MilliM", "MilliM2"),
+        ("unit:IN", "IN2"),
+        (_UNIT + "CentiM", "CentiM2"),
+    ])
+    def test_compositional_unit_squares_length(
+        self, ontology_manager, base, expected,
+    ):
+        assert ontology_manager.domain_queries.find_compositional_unit(
+            base, _QK + "Area", power=2,
+        ) == _UNIT + expected
+
+    def test_compositional_unit_accepts_prefixed_kind(self, ontology_manager):
+        """The target kind is normalised like the base unit; a prefixed
+        ``qkdv:Area`` used to miss the full-URI-keyed kind index and
+        return ``None``."""
+        assert ontology_manager.domain_queries.find_compositional_unit(
+            "unit:MilliM", "qkdv:Area", power=2,
+        ) == _UNIT + "MilliM2"
+
+    def test_compositional_unit_rejects_offset_unit(self, ontology_manager):
+        """A non-zero-offset (interval-scale) base unit has no power."""
+        assert ontology_manager.domain_queries.find_compositional_unit(
+            "unit:DEG_C", _QK + "Area", power=2,
+        ) is None
+
+    def test_compositional_unit_unknown_base_is_none(self, ontology_manager):
+        assert ontology_manager.domain_queries.find_compositional_unit(
+            "unit:NoSuchUnit", _QK + "Area", power=2,
+        ) is None
 
 
 # ============================================================================

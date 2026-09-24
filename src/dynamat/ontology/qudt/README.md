@@ -8,7 +8,7 @@ Ontology-driven unit handling for the whole platform.  Sits below every widget, 
 
 1. **Vocabulary** — `QUDTManager` downloads the QUDT 2.1 online unit vocabulary, filters it to the ~30 engineering quantity kinds relevant to materials testing, persists the result as a JSON cache under the per-user cache directory (`Config.QUDT_CACHE_DIR`, resolved via `platformdirs.user_cache_dir`), and exposes two URI-keyed indexes (`units_by_uri`, `units_by_quantity_kind`).  Supplements the online vocabulary with a small manual list for quantity kinds that have no entries in QUDT online (e.g. `qkdv:StrainRate`, `qkdv:VolumeRatio`).
 2. **Conversion** — three progressively higher-level layers on top of the manager:
-   - **Layer 1 `QUDTConverter`** — scalar and numpy-array conversion, SI auto-resolution, ratio-scale conversion-factor helper.
+   - **Layer 1 `QUDTConverter`** — scalar and numpy-array conversion, SI auto-resolution (per unit via `resolve_si_unit_for`, per quantity kind via `find_si_unit_for_quantity_kind`), ratio-scale conversion-factor helper.
    - **Layer 2 `PropertyUnitResolver`** — reads `dyn:hasUnit` / `qudt:hasQuantityKind` from the RDF graph for a property URI and runs Layer-1 conversions against those defaults.  URI resolution goes through `NamespaceManager` for consistency with the rest of the platform.
    - **Layer 3 `QVHelper`** — consumes the `QuantityValueDict` shape emitted by widgets (`QuantityValueWidget.getData()`) and the instance query builder.
 

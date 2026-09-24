@@ -369,7 +369,7 @@ class QUDTConverter:
 
         # Search through the unit's quantity kinds for the SI base unit
         for qk in unit.quantity_kinds:
-            si_uri = self._find_si_unit_for_qk(qk)
+            si_uri = self.find_si_unit_for_quantity_kind(qk)
             if si_uri:
                 self._si_unit_cache[normalized] = si_uri
                 return si_uri
@@ -438,8 +438,27 @@ class QUDTConverter:
                 return u.uri
         return None
 
-    def _find_si_unit_for_qk(self, quantity_kind_uri: str) -> Optional[str]:
-        """Find the SI unit for a quantity kind; shortest-URI heuristic on ties."""
+    def find_si_unit_for_quantity_kind(self, quantity_kind_uri: str) -> str | None:
+        """
+        Find the SI unit of a quantity kind.
+
+        Candidates are the kind's ratio-scale units with
+        ``conversion_multiplier == 1.0``; on a tie the shortest URI
+        wins (e.g. ``unit:M2`` for Area).  Per-unit counterpart:
+        :meth:`resolve_si_unit_for`.
+
+        Parameters
+        ----------
+        quantity_kind_uri : str
+            Full quantity-kind URI (e.g.
+            ``http://qudt.org/vocab/quantitykind/Area``).
+
+        Returns
+        -------
+        str or None
+            Full SI unit URI, or ``None`` when the kind has no
+            registered units or no multiplier-1.0 candidate.
+        """
         units = self._qm.get_units_for_quantity_kind(quantity_kind_uri)
         if not units:
             return None
