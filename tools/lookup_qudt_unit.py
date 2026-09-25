@@ -1,6 +1,7 @@
 """
 DynaMat Platform - QUDT Unit Lookup Tool
-Look up unit information in the QUDT cache and check quantity kind associations.
+Look up unit information in the curated QUDT unit dictionary (plus the lab
+extension, if any) and check quantity kind associations.
 
 This tool helps diagnose unit-related issues by showing:
 - Unit details (symbol, label, conversion factors)
@@ -32,6 +33,9 @@ def normalize_unit_uri(unit_string: str) -> str:
         return unit_string.replace("unit:", "http://qudt.org/vocab/unit/")
     elif unit_string.startswith("qkdv:"):
         return unit_string.replace("qkdv:", "http://qudt.org/vocab/quantitykind/")
+    elif unit_string.startswith("dyn:"):
+        # Project-defined units QUDT lacks (e.g. dyn:MicroSTRAIN).
+        return unit_string.replace("dyn:", "https://dynamat.utep.edu/ontology#", 1)
     else:
         # Assume it's a unit if no prefix
         return f"http://qudt.org/vocab/unit/{unit_string}"
@@ -44,7 +48,7 @@ def lookup_unit(
     json_output: bool = False
 ):
     """
-    Look up a unit in the QUDT cache.
+    Look up a unit in the QUDT unit dictionary.
 
     Args:
         unit_uri: Unit URI to look up (e.g., 'unit:MilliM2')
@@ -94,15 +98,15 @@ def lookup_unit(
             print("=" * 70)
 
             if not unit:
-                print("\n[NOT FOUND] Unit not found in QUDT cache!")
+                print("\n[NOT FOUND] Unit not in the QUDT unit dictionary!")
                 print(f"  Searched for: {unit_uri_full}")
                 print("\nPossible reasons:")
                 print("  - Unit URI is incorrect")
-                print("  - Unit not in QUDT ontology")
-                print("  - Cache needs to be rebuilt")
+                print("  - Unit not curated: add it to src/dynamat/ontology/qudt/qudt_units.ttl")
+                print("    or the lab extension (candidates: tools/check_qudt_dictionary.py --kind)")
                 return
 
-            print(f"\n[FOUND] Unit exists in cache")
+            print(f"\n[FOUND] Unit exists in the dictionary")
             print(f"\nBasic Information:")
             print(f"  URI:    {unit.uri}")
             print(f"  Symbol: {unit.symbol}")
@@ -112,7 +116,7 @@ def lookup_unit(
                 print(f"\nConversion Information:")
                 print(f"  Multiplier: {unit.conversion_multiplier}")
                 print(f"  Offset:     {unit.conversion_offset}")
-                print(f"  Formula:    SI_value = (value * {unit.conversion_multiplier}) + {unit.conversion_offset}")
+                print(f"  Formula:    SI_value = (value + {unit.conversion_offset}) * {unit.conversion_multiplier}")
 
             # Show all quantity kinds from the unit
             print(f"\nQuantity Kind Associations:")

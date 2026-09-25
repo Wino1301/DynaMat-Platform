@@ -61,9 +61,9 @@ For CUDA-enabled PyTorch under venv: `pip install torch --index-url https://down
 
 ### First-run note
 
-The first ontology load downloads the QUDT 2.1 unit vocabulary from `https://qudt.org` (~10 MB) and caches it under the platform-appropriate per-user cache directory (`dynamat --info` prints the path); subsequent loads are instant and offline. `tools/rebuild_qudt_cache.py` refreshes or clears it.
+Units come from a curated QUDT 2.1 unit dictionary shipped with the package (`src/dynamat/ontology/qudt/qudt_units.ttl`), so nothing is downloaded at startup and the units behind every calculation are fixed by the release. A lab can add units in `<data tree>/individuals/qudt_units_extension.ttl` (`dynamat --info` prints the path); see `src/dynamat/ontology/qudt/README.md`.
 
-That download is the only network access a default install makes. Your data is written as plain TTL / CSV files to a per-user folder (`dynamat --show-paths` prints it) and stays there.
+A default install makes no network access. Your data is written as plain TTL / CSV files to a per-user folder (`dynamat --show-paths` prints it) and stays there.
 
 ### Optional: multi-machine data sync
 

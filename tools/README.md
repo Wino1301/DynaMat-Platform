@@ -30,8 +30,8 @@ Read-only checks over ontology or data files. Safe to run against any tree.
 | Script | What it does |
 |---|---|
 | `inspect_instance_index.py` | Points `InstanceQueryBuilder` at a folder of TTL files and prints the resulting index (text or `--json`). Useful when an entity does not appear in a selector. |
-| `lookup_qudt_unit.py` | Looks up a QUDT unit by name, symbol or quantity kind. |
-| `rebuild_qudt_cache.py` | Refreshes or clears the per-user QUDT vocabulary cache. |
+| `lookup_qudt_unit.py` | Looks up a unit in the curated QUDT unit dictionary (plus the lab extension) by name or quantity kind; accepts `unit:`, `qkdv:` and `dyn:` (project-defined unit) prefixes. Offline. |
+| `check_qudt_dictionary.py` | Maintainer check of the curated unit dictionary (`src/dynamat/ontology/qudt/qudt_units.ttl`). Default: downloads QUDT 2.1 and fails on any drift of the QUDT-sourced entries (symbol, label, factor, offset, kind membership), listing the project-defined entries separately (project-defined units such as `dyn:MicroSTRAIN` are only listed, never checked against QUDT). `--kind Length` lists QUDT's candidate units for a kind. `--scan-data` (offline) reports unit references in the source and data trees the dictionary cannot resolve. |
 | `bench_mesh_decimation.py` | Benchmarks the lattice STL decimation modes across a standard structure set. |
 | `visualize_jc_pinn_architecture.py` | Renders a wireframe figure of the PINN architecture with a Johnson-Cook head. |
 
