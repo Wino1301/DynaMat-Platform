@@ -49,8 +49,10 @@ Validates that:
 - ``_derive_compositional_target_unit`` is kind-gated: on the real
   Specimen form, equal input units square (MilliM -> MilliM2, IN -> IN2),
   mixed units give SI (M2, also end to end through ``_action_calculate``),
-  and a non-power kind pair, a unit-less input widget, nested-only
-  inputs, or a Volume target fall back to the static unit (``None``).
+  a stubbed Volume target cubes equal input units (MilliM -> MilliM3,
+  M -> M3) and gives M3 for mixed ones, and a non-power kind pair, a
+  unit-less input widget, or nested-only inputs fall back to the static
+  unit (``None``).
   An ontology guard pins every shipped Area-target rule to Length-kind
   flat inputs.  A mixed-unit SI display keeps 6 significant figures
   via a widened target-widget decimal count (``_decimals_for``), which
@@ -857,16 +859,10 @@ class TestCompositionalTargetUnit:
         )
         assert calc_dm._derive_compositional_target_unit(rule) is None
 
-    def test_volume_is_not_derived(self, calc_dm, monkeypatch):
-        """Length -> Volume is deliberately absent from
-        ``_POWER_COMPOSITIONS``: six QUDT Volume units carry a defaulted
-        multiplier of 1.0 and the first-hit search would pick ``unit:BBL``
-        for metres.  Trigger to enable it: the curated QUDT unit
-        dictionary pass.  No shipped property has Volume kind, so the
-        target's kind is stubbed."""
-        from dynamat.gui.dependencies.dependency_manager import (
-            _POWER_COMPOSITIONS,
-        )
+    @staticmethod
+    def _volume_rule(calc_dm, monkeypatch, inputs: list[str]) -> Constraint:
+        """A cube-volume rule on a stub Volume-kind target (no shipped
+        property has Volume kind, so the target's kind is stubbed)."""
         volume_target = _DYN + "hasStubVolume"
         dq = calc_dm.ontology_manager.domain_queries
         real_lookup = dq.get_property_quantity_kind
@@ -874,14 +870,35 @@ class TestCompositionalTargetUnit:
             dq, "get_property_quantity_kind",
             lambda uri: _QK + "Volume" if uri == volume_target else real_lookup(uri),
         )
-        self._select(calc_dm, {_LENGTH: "M"})
-        rule = _stub_constraint(
+        return _stub_constraint(
             calculation_function="cube_volume",
             calculation_target=volume_target,
-            calculation_inputs=[_LENGTH],
+            calculation_inputs=inputs,
         )
-        assert (_QK + "Length", _QK + "Volume") not in _POWER_COMPOSITIONS
-        assert calc_dm._derive_compositional_target_unit(rule) is None
+
+    def test_volume_inputs_give_cubic_unit(self, calc_dm, monkeypatch):
+        """Length -> Volume (power 3) is a registered composition now that
+        the curated QUDT dictionary controls Volume units: millimetres
+        cube to ``unit:MilliM3`` (the old vocabulary's defaulted 1.0
+        factors would have resolved metres to ``unit:BBL``)."""
+        from dynamat.gui.dependencies.dependency_manager import (
+            _POWER_COMPOSITIONS,
+        )
+        assert _POWER_COMPOSITIONS[(_QK + "Length", _QK + "Volume")] == 3
+
+        rule = self._volume_rule(calc_dm, monkeypatch, [_WIDTH, _THICKNESS])
+        self._select(calc_dm, {_WIDTH: "MilliM", _THICKNESS: "MilliM"})
+        assert calc_dm._derive_compositional_target_unit(rule) == _UNIT + "MilliM3"
+
+        self._select(calc_dm, {_WIDTH: "M", _THICKNESS: "M"})
+        assert calc_dm._derive_compositional_target_unit(rule) == _UNIT + "M3"
+
+    def test_mixed_volume_inputs_give_si_volume(self, calc_dm, monkeypatch):
+        """Inches and millimetres have no single cubed unit; the SI
+        result is shown in ``unit:M3``."""
+        rule = self._volume_rule(calc_dm, monkeypatch, [_WIDTH, _THICKNESS])
+        self._select(calc_dm, {_WIDTH: "IN", _THICKNESS: "MilliM"})
+        assert calc_dm._derive_compositional_target_unit(rule) == _UNIT + "M3"
 
 
 class TestDecimalsFor:

@@ -113,22 +113,25 @@ _RECENT_ERRORS_WINDOW = 10
 # - Anything else (kind mismatch, no flat input, an input widget with
 #   no unit, no QUDT match) -> ``None``: the static ``dyn:hasUnit``.
 #
-# Deferred, with triggers:
-# - Volume (Length -> Volume, power 3): add the entry when the curated
-#   QUDT unit dictionary lands.  Today six Volume units carry a
-#   defaulted multiplier of exactly 1.0 (BBL, M3, ...) and the
-#   first-hit multiplier search would pick BBL for metres.
+# Volume (Length -> Volume, power 3) is safe because the curated QUDT
+# unit dictionary (ontology/qudt/qudt_units.ttl) gives every unit an
+# explicit factor and pins that units of one kind share a factor only
+# in documented alias groups; the old downloaded vocabulary had six
+# Volume units defaulted to 1.0 and resolved metres to BBL.
+#
+# Deferred, with trigger:
 # - Full dimensional analysis (Mass + Length + Time -> Force, ...):
 #   needed once a rule composes different kinds rather than one kind
 #   raised to a power.  QUDT dimension vectors are not in the cache
 #   today, so that step has no data to run on yet.
 _LENGTH_QUANTITY_KIND_URI = "http://qudt.org/vocab/quantitykind/Length"
 _AREA_QUANTITY_KIND_URI = "http://qudt.org/vocab/quantitykind/Area"
+_VOLUME_QUANTITY_KIND_URI = "http://qudt.org/vocab/quantitykind/Volume"
 
-# (input kind, target kind) -> exponent.  Physics fact; Area only until
-# the curated QUDT dictionary pass controls Volume units (see above).
+# (input kind, target kind) -> exponent.  Physics fact.
 _POWER_COMPOSITIONS: dict[tuple[str, str], int] = {
     (_LENGTH_QUANTITY_KIND_URI, _AREA_QUANTITY_KIND_URI): 2,
+    (_LENGTH_QUANTITY_KIND_URI, _VOLUME_QUANTITY_KIND_URI): 3,
 }
 
 # Minimum significant figures a calculation-target widget must keep,
