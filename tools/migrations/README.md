@@ -6,7 +6,7 @@ Historical one-shot scripts. Each one rewrote existing user-data TTL files once,
 
 ## Conventions
 
-- **The write default is not uniform. Check the table before running anything.** Nine scripts are a dry run by default and write only with `--apply`. Four older ones **write by default** and take `--dry-run` to preview instead. Always preview first, and work on a copy or a committed tree.
+- **The write default is not uniform. Check the table before running anything.** Ten scripts are a dry run by default and write only with `--apply`. Four older ones **write by default** and take `--dry-run` to preview instead. Always preview first, and work on a copy or a committed tree.
 - Seven of the `--apply` scripts accept `--backup` (leave a `.bak` beside each rewritten file) and `--dir` (target a tree other than the configured data directory). `migrate_jc_predicates.py` backs up by default and takes `--no-backup`.
 - Each is written to be safe to re-run over already-migrated data, but none has a test that pins that; treat a second run as something to preview too.
 - Run them from the repository root, for example `python tools/migrations/migrate_drop_tukey.py --dir <data tree>`.
@@ -31,6 +31,7 @@ Dates are the last change to the script, which is close to when the migration wa
 | `migrate_drop_tukey.py` | 2026-07-30 | dry run (`--apply` to write) | Stripped the retired Tukey-window vocabulary. The TTL loader still tolerates the old terms and points here. |
 | `backfill_sampling_interval.py` | 2026-08-04 | dry run (`--apply` to write) | Recomputed `dyn:hasSamplingInterval` from each specimen's raw time column. |
 | `backfill_cluster_robust_se.py` | 2026-08-25 | dry run (`--apply` to write) | Recomputed PINN parameter standard errors on the cluster-robust (per-test) basis and recorded `dyn:hasUncertaintySource`. |
+| `migrate_sed_series_unit.py` | 2026-09-25 | dry run (`--apply` to write) | Retagged the strain-energy-density series of SHPB tests from `unit:MegaPA` to `unit:MegaJ-PER-M3` (tag only; values were already MJ/m³). A text edit of one token per series, verified by re-parsing; scans the restricted tree too, takes `--dir`/`--data-dir`, no `--backup`. |
 
 ## Companion audit
 
