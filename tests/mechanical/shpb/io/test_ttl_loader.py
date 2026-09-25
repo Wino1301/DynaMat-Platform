@@ -295,7 +295,7 @@ class TestHelperExtractors:
         out = loader_no_qudt._extract_quantity_value(qv)
         assert out["value"] == pytest.approx(6.34)
         assert out["unit"] == "http://qudt.org/vocab/unit/MilliM"
-        assert out["reference_unit"] == "http://qudt.org/vocab/unit/MilliM"
+        assert "reference_unit" not in out
         assert out["quantity_kind"] == "http://qudt.org/vocab/quantitykind/Length"
         assert out["uncertainty"] == pytest.approx(0.05)
 

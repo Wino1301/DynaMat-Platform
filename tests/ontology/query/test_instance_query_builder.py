@@ -16,7 +16,8 @@ Validates that:
   predicate; returns ``None`` for unknown instances.
 - ``load_full_instance_data`` re-parses the source TTL and exposes
   every property, including ``qudt:QuantityValue`` BNodes as
-  ``QuantityValueDict`` and bounds BNodes as their ``bounds_quantity_value``
+  ``QuantityValueDict`` (single ``unit`` key, no ``reference_unit``
+  duplicate) and bounds BNodes as their ``bounds_quantity_value``
   dict form.
 """
 
@@ -428,6 +429,7 @@ class TestLoadFullInstanceData:
         assert qv["value"] == pytest.approx(6.35)
         assert qv["uncertainty"] == pytest.approx(0.01)
         assert "MilliM" in qv["unit"]
+        assert "reference_unit" not in qv
         assert "Length" in qv["quantity_kind"]
         assert qv["source"] == "Measurement"
 

@@ -16,8 +16,9 @@ Validates that:
 - ``is_bounds_bnode`` accepts only a BNode carrying ``qudt:lowerBound``
   (not a point ``qudt:QuantityValue`` BNode, URI, literal or id string).
 - ``extract_bounds_dict`` reads a bounds BNode into the ``'bounds'`` dict:
-  unit / reference_unit / quantity_kind present only when the BNode has
-  them (a dimensionless corridor omits ``unit``, matching the writer),
+  unit / quantity_kind present only when the BNode has them (a
+  dimensionless corridor omits ``unit``, matching the writer; no
+  duplicate unit key is emitted),
   the output round-trips through ``create_bounds_quantity_value``, and
   ``IndividualWriter`` consumes this reader rather than a private copy.
 """
@@ -357,14 +358,15 @@ class TestExtractBoundsDict:
 
     def test_dimensioned_corridor(self):
         g, b = _bounds_graph(unit=True)
-        assert extract_bounds_dict(g, b) == {
+        result = extract_bounds_dict(g, b)
+        assert result == {
             "pattern": "bounds",
             "lower_bound": 30.0,
             "upper_bound": 2000.0,
             "unit": str(_MEGA_PA),
-            "reference_unit": str(_MEGA_PA),
             "quantity_kind": str(_FORCE_PER_AREA),
         }
+        assert "reference_unit" not in result
 
     def test_dimensionless_corridor_omits_unit(self):
         """The writer emits no ``qudt:unit`` for a dimensionless corridor;

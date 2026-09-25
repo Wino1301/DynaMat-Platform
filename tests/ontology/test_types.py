@@ -54,15 +54,16 @@ class TestQuantityValueDictSchema:
             "uncertainty",
             "source",
             "activity",
-            "reference_unit",
         }
         assert QuantityValueDict.__optional_keys__ == frozenset(expected_optional)
 
     def test_total_key_count(self):
-        # 2 required + 7 optional = 9 documented fields.
+        # 2 required + 6 optional = 8 documented fields.
         all_keys = (QuantityValueDict.__required_keys__
                     | QuantityValueDict.__optional_keys__)
-        assert len(all_keys) == 9
+        assert len(all_keys) == 8
+        # The removed read-side duplicate of ``unit`` must not come back.
+        assert "reference_unit" not in all_keys
 
     def test_minimal_instantiation_returns_plain_dict(self):
         qv = QuantityValueDict(value=1.0, unit="unit:MilliM")
@@ -80,7 +81,6 @@ class TestQuantityValueDictSchema:
             uncertainty=0.01,
             source="Literature",
             activity="dyn:Test_001",
-            reference_unit="unit:MilliM",
         )
         assert qv["value"] == 10.0
         assert qv["uncertainty"] == 0.01

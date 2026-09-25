@@ -233,10 +233,10 @@ def extract_bounds_dict(graph: Graph, bnode: BNode) -> dict[str, Any]:
     dict
         ``pattern`` (``'bounds'``), ``lower_bound`` / ``upper_bound``
         (float, each present when its literal is), and, only when the
-        BNode carries them, ``unit`` (with its duplicate
-        ``reference_unit``) and ``quantity_kind``.  A dimensionless
-        corridor has no ``qudt:unit`` triple (the writer omits it), so
-        the ``unit`` key is absent rather than ``UNITLESS``.
+        BNode carries them, ``unit`` and ``quantity_kind``.  A
+        dimensionless corridor has no ``qudt:unit`` triple (the writer
+        omits it), so the ``unit`` key is absent rather than
+        ``UNITLESS``.
 
     Examples
     --------
@@ -258,7 +258,6 @@ def extract_bounds_dict(graph: Graph, bnode: BNode) -> dict[str, Any]:
         break
     for obj in graph.objects(bnode, _QUDT.unit):
         result['unit'] = str(obj)
-        result['reference_unit'] = str(obj)
         break
     for obj in graph.objects(bnode, _QUDT.hasQuantityKind):
         result['quantity_kind'] = str(obj)

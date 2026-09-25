@@ -313,7 +313,6 @@ class IndividualWriter:
                 break
         for obj in graph.objects(bnode, _QUDT.unit):
             result['unit'] = str(obj)
-            result['reference_unit'] = str(obj)
             break
         for obj in graph.objects(bnode, _QUDT.hasQuantityKind):
             result['quantity_kind'] = str(obj)

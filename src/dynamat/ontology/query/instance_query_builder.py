@@ -891,10 +891,6 @@ class InstanceQueryBuilder:
                 break
         for obj in graph.objects(bnode, QUDT.unit):
             result['unit'] = str(obj)
-            # FIXME: reference_unit duplicates 'unit' today. Investigate
-            # whether any caller actually distinguishes the two and
-            # remove the redundant key in a follow-up.
-            result['reference_unit'] = str(obj)
             break
         for obj in graph.objects(bnode, QUDT.hasQuantityKind):
             result['quantity_kind'] = str(obj)

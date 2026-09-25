@@ -488,7 +488,6 @@ class TestGetIndividualPropertyValues:
             "lower_bound": 30.0,
             "upper_bound": 2000.0,
             "unit": _MEGA_PA,
-            "reference_unit": _MEGA_PA,
             "quantity_kind": "http://qudt.org/vocab/quantitykind/ForcePerArea",
         }
 

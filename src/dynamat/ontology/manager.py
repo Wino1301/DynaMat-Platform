@@ -472,8 +472,7 @@ class OntologyManager:
               :func:`~dynamat.ontology.query.quantity_helpers.extract_bounds_dict`
               dict — ``pattern`` (``'bounds'``), ``lower_bound`` /
               ``upper_bound`` (float), plus ``unit`` /
-              ``reference_unit`` / ``quantity_kind`` only when the BNode
-              carries them (absent on a dimensionless corridor).
+              ``quantity_kind`` only when the BNode carries them (absent on a dimensionless corridor).
             - Multi-valued property: list of strings.
             - Property with no triple on the individual: key absent.
 

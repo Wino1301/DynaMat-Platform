@@ -66,9 +66,9 @@ class QuantityValueDict(TypedDict):
       ``"Literature"`` or ``"Consensus"``.
     - ``activity`` — read-side only; ``prov:wasGeneratedBy`` URI of
       the test that produced this value.
-    - ``reference_unit`` — read-side only; currently a duplicate of
-      ``unit``, kept for backwards compatibility.  Flagged for
-      investigation / removal in a follow-up.
+
+    ``unit`` is the only key carrying ``qudt:unit``; the readers do not
+    emit a second copy of it under another name.
     """
     value: float
     unit: str
@@ -78,7 +78,6 @@ class QuantityValueDict(TypedDict):
     uncertainty: NotRequired[float]
     source: NotRequired[str]
     activity: NotRequired[str]
-    reference_unit: NotRequired[str]
 
 
 class InstanceResult(TypedDict):

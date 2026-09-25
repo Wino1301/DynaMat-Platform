@@ -681,7 +681,6 @@ class TestTTLLoader:
 
         for obj in self._graph.objects(bnode, QUDT.unit):
             result['unit'] = str(obj)
-            result['reference_unit'] = str(obj)
             break
 
         for obj in self._graph.objects(bnode, QUDT.hasQuantityKind):

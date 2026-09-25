@@ -27,6 +27,9 @@ Validates that:
 - Deletions purge nested BNodes alongside the subject triples.
 - ``read_individual_data`` reads a bounds card's corridors into the
   ``'bounds'`` dict (unit omitted on a dimensionless corridor).
+- ``read_individual_data`` reads a point ``qudt:QuantityValue`` BNode
+  into a ``'quantity_value'`` dict with a single ``unit`` key (no
+  ``reference_unit`` duplicate).
 """
 
 from pathlib import Path
@@ -447,3 +450,22 @@ class TestReadIndividualDataBounds:
         assert dimensionless == {
             "pattern": "bounds", "lower_bound": 0.01, "upper_bound": 1.0,
         }
+
+
+# ============================================================================
+# read_individual_data — point QuantityValue BNodes
+# ============================================================================
+
+class TestReadIndividualDataQuantityValue:
+    """A shipped catalog QV BNode reads through ``_extract_quantity_value``."""
+
+    def test_quantity_value_reads_into_measurement_dict(self, writer):
+        data = writer.read_individual_data(DYN_NS + "JohnsonCook_Al6061")
+        density = data[DYN_NS + "hasDensity"]
+        assert density == {
+            "pattern": "quantity_value",
+            "value": 2700.0,
+            "unit": str(UNIT["KiloGM-PER-M3"]),
+            "quantity_kind": str(QKDV.Density),
+        }
+        assert "reference_unit" not in density
