@@ -10,9 +10,9 @@ Validates that:
   every documented attribute.
 - ``ONTOLOGY_DIR`` resolves to the installed-package ontology tree
   (a real directory carrying ``DynaMat_core.ttl``).
-- ``QUDT_CACHE_DIR`` sits under the platformdirs per-user cache directory,
-  never inside the installed package (site-packages may be read-only and
-  is wiped on upgrade).
+- ``QUDT_UNITS_EXTENSION`` (the lab extension of the packaged QUDT unit
+  dictionary) sits in ``USER_INDIVIDUALS_DIR``, so it follows a
+  ``data_dir`` relocation.
 - ``PROJECT_ROOT`` resolves to the repo root (carries ``src/`` +
   ``pyproject.toml``).
 - ``USER_DATA_DIR`` and its four subdirectory paths (specimens,
@@ -89,7 +89,7 @@ class TestClassInstanceParity:
 
     @pytest.mark.parametrize("attr", [
         "APP_NAME", "VERSION", "PROJECT_ROOT", "ONTOLOGY_DIR",
-        "QUDT_CACHE_DIR", "USER_DATA_ROOT", "USER_DATA_DIR",
+        "QUDT_UNITS_EXTENSION", "USER_DATA_ROOT", "USER_DATA_DIR",
         "SPECIMENS_DIR", "ELASTIC_DIR", "USER_INDIVIDUALS_DIR",
         "CALIBRATION_DIR", "MIN_CONSENSUS_TESTS",
         "CONSENSUS_TRIGGER_INTERVAL", "PLOT_BACKEND",
@@ -119,12 +119,13 @@ class TestPathResolution:
         # The core TTL anchors the directory.
         assert (Config.ONTOLOGY_DIR / "core" / "DynaMat_core.ttl").is_file()
 
-    def test_qudt_cache_dir_is_per_user_cache_not_in_package(self):
-        expected = Path(platformdirs.user_cache_dir(
-            appname=Config.APP_NAME, appauthor="", version=Config.VERSION,
-        )) / "qudt"
-        assert Config.QUDT_CACHE_DIR == expected
-        assert Config.ONTOLOGY_DIR not in Config.QUDT_CACHE_DIR.parents
+    def test_qudt_units_extension_lives_in_user_individuals(self):
+        # The lab extension is data, not package: it sits beside the
+        # user-defined individuals and moves with a data_dir override.
+        assert Config.QUDT_UNITS_EXTENSION == (
+            Config.USER_INDIVIDUALS_DIR / "qudt_units_extension.ttl"
+        )
+        assert Config.ONTOLOGY_DIR not in Config.QUDT_UNITS_EXTENSION.parents
 
     def test_user_data_dir_under_root(self):
         # Contract: USER_DATA_DIR is USER_DATA_ROOT/data UNLESS a
@@ -147,7 +148,7 @@ class TestPathResolution:
 
     def test_all_paths_are_path_objects(self):
         for attr in (
-            "PROJECT_ROOT", "ONTOLOGY_DIR", "QUDT_CACHE_DIR",
+            "PROJECT_ROOT", "ONTOLOGY_DIR", "QUDT_UNITS_EXTENSION",
             "USER_DATA_ROOT", "USER_DATA_DIR", "SPECIMENS_DIR",
             "ELASTIC_DIR", "USER_INDIVIDUALS_DIR", "CALIBRATION_DIR",
         ):
@@ -199,7 +200,6 @@ class TestEnsureDirectories:
         # Redirect every target path to tmp_path so the test doesn't
         # mutate the real user-data tree.
         targets = {
-            "QUDT_CACHE_DIR": tmp_path / "qudt_cache",
             "USER_DATA_DIR": tmp_path / "user_data",
             "SPECIMENS_DIR": tmp_path / "user_data" / "specimens",
             "ELASTIC_DIR": tmp_path / "user_data" / "shpb_elastic",
@@ -217,7 +217,6 @@ class TestEnsureDirectories:
 
     def test_idempotent(self, monkeypatch, tmp_path):
         targets = {
-            "QUDT_CACHE_DIR": tmp_path / "qudt_cache",
             "USER_DATA_DIR": tmp_path / "user_data",
             "SPECIMENS_DIR": tmp_path / "user_data" / "specimens",
             "ELASTIC_DIR": tmp_path / "user_data" / "shpb_elastic",
@@ -398,7 +397,7 @@ class TestVerifyRelocatedVolumes:
         import tempfile
         tmp = Path(tempfile.mkdtemp())
         for attr in (
-            "QUDT_CACHE_DIR", "USER_DATA_DIR", "SPECIMENS_DIR", "ELASTIC_DIR",
+            "USER_DATA_DIR", "SPECIMENS_DIR", "ELASTIC_DIR",
             "USER_INDIVIDUALS_DIR", "CALIBRATION_DIR", "LATTICE_DESIGNS_DIR",
             "BATCHES_DIR", "RESTRICTED_SPECIMENS_DIR", "RESTRICTED_INDIVIDUALS_DIR",
             "RESTRICTED_CALIBRATION_DIR", "RESTRICTED_LATTICE_DESIGNS_DIR",
@@ -418,7 +417,7 @@ class TestVerifyRelocatedVolumes:
         import tempfile
         tmp = Path(tempfile.mkdtemp())
         for attr in (
-            "QUDT_CACHE_DIR", "USER_DATA_DIR", "SPECIMENS_DIR", "ELASTIC_DIR",
+            "USER_DATA_DIR", "SPECIMENS_DIR", "ELASTIC_DIR",
             "USER_INDIVIDUALS_DIR", "CALIBRATION_DIR", "LATTICE_DESIGNS_DIR",
             "BATCHES_DIR", "RESTRICTED_SPECIMENS_DIR", "RESTRICTED_INDIVIDUALS_DIR",
             "RESTRICTED_CALIBRATION_DIR", "RESTRICTED_LATTICE_DESIGNS_DIR",

@@ -176,7 +176,7 @@ def _resolve_mpa_to_pa(converter: "QUDTConverter | None" = None) -> float:
 
     if _CACHED_MPA_TO_PA is None:
         # Lazy import to keep the solver torch-free at module level
-        # (QUDTConverter pulls in the QUDT cache, ~700 unit entries).
+        # (QUDTConverter parses the curated QUDT unit dictionary, ~90 units).
         from dynamat.ontology.qudt import QUDTConverter, QUDTManager
         _CACHED_MPA_TO_PA = QUDTConverter(QUDTManager()).get_conversion_factor(
             'unit:MegaPA', 'unit:PA',

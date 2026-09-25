@@ -10,8 +10,8 @@ attributes are read directly — no instantiation needed — and both ``Config``
 and the pre-built ``config`` instance are exported for convenience.
 
 User-data paths resolve through :mod:`platformdirs` so they land in the
-OS-appropriate per-user location, while ontology + cache paths sit inside
-the installed package tree.
+OS-appropriate per-user location, while ontology paths sit inside the
+installed package tree.
 
 Relocation
 ----------
@@ -41,7 +41,7 @@ Related Modules
 ---------------
 - :mod:`dynamat.ontology.core.ontology_loader` — reads ``ONTOLOGY_DIR``
   and ``USER_INDIVIDUALS_DIR``
-- :mod:`dynamat.ontology.qudt.qudt_manager` — reads ``QUDT_CACHE_DIR``
+- :mod:`dynamat.ontology.qudt.qudt_manager` — reads ``QUDT_UNITS_EXTENSION``
 - :mod:`dynamat.ontology.consensus.consensus_runner` — reads
   ``MIN_CONSENSUS_TESTS``, ``ELASTIC_DIR``, ``SPECIMENS_DIR``
 - :mod:`dynamat.gui.core.form_manager` — gated on ``USE_METADATA_CACHE``
@@ -229,10 +229,6 @@ class Config:
         Repository root, three levels up from this file.
     ONTOLOGY_DIR : Path
         Installed-package ontology TTL tree at ``src/dynamat/ontology/``.
-    QUDT_CACHE_DIR : Path
-        On-disk cache for QUDT unit lookups, used by
-        :class:`QUDTManager`. Resolved via :func:`platformdirs.user_cache_dir`
-        so it is writable for an installed wheel and disposable.
     USER_DATA_ROOT, USER_DATA_DIR : Path
         Per-user OS-appropriate data location resolved via
         :mod:`platformdirs`. Contents survive across upgrades.
@@ -244,6 +240,12 @@ class Config:
         Subdirectories under ``USER_DATA_DIR`` holding specimen TTLs,
         elastic-test artefacts, user-defined catalog individuals, and
         promoted strength-model calibration activities.
+    QUDT_UNITS_EXTENSION : Path
+        Optional lab extension of the packaged QUDT unit dictionary,
+        ``USER_INDIVIDUALS_DIR / "qudt_units_extension.ttl"`` (so it
+        follows a ``data_dir`` override).  Read by :class:`QUDTManager`
+        after the packaged ``qudt_units.ttl`` when the file exists;
+        additive only (see :mod:`dynamat.ontology.qudt.qudt_manager`).
     RESTRICTED_DATA_DIR : Path
         Local-only tree for export-controlled material data.  Never
         synced, never a git repository.  Defaults under ``USER_DATA_ROOT``
@@ -291,16 +293,6 @@ class Config:
     # Installed-package ontology
     ONTOLOGY_DIR: Path = Path(__file__).parent / "ontology"
 
-    # QUDT vocabulary cache: per-user OS cache location, never inside the
-    # package. site-packages may be read-only for an installed wheel and
-    # is wiped on upgrade; a cache is disposable, so it belongs in the
-    # user's cache dir rather than next to USER_DATA_ROOT.
-    QUDT_CACHE_DIR: Path = Path(platformdirs.user_cache_dir(
-        appname=APP_NAME,
-        appauthor="",
-        version=VERSION,
-    )) / "qudt"
-
     # Per-user data (platformdirs resolves the OS-appropriate location)
     USER_DATA_ROOT: Path = Path(platformdirs.user_data_dir(
         appname=APP_NAME,
@@ -326,6 +318,8 @@ class Config:
     SPECIMENS_DIR: Path = USER_DATA_DIR / "specimens"
     ELASTIC_DIR: Path = USER_DATA_DIR / "shpb_elastic"
     USER_INDIVIDUALS_DIR: Path = USER_DATA_DIR / "individuals"
+    # Lab additions to the packaged QUDT unit dictionary (optional file).
+    QUDT_UNITS_EXTENSION: Path = USER_INDIVIDUALS_DIR / "qudt_units_extension.ttl"
     CALIBRATION_DIR: Path = USER_DATA_DIR / "calibration"
     LATTICE_DESIGNS_DIR: Path = USER_DATA_DIR / "lattice_designs"
     BATCHES_DIR: Path = USER_DATA_DIR / "batches"
@@ -398,8 +392,8 @@ class Config:
         :mod:`dynamat.__main__` so first-run installations land the user-data
         tree before any writer hits it. ``USER_DATA_ROOT`` itself is created
         by :mod:`platformdirs` at class-import time via the ``ensure_exists``
-        flag, so this only needs to create the QUDT cache, the four
-        ``USER_DATA_DIR`` subdirectories, and the three restricted twins
+        flag, so this only needs to create the four
+        ``USER_DATA_DIR`` subdirectories and the three restricted twins
         under ``RESTRICTED_DATA_DIR``.
 
         Raises
@@ -415,7 +409,6 @@ class Config:
         """
         cls._verify_relocated_volumes()
         cls._check_export_boundary(cls.USER_DATA_DIR, cls.RESTRICTED_DATA_DIR)
-        cls.QUDT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
         cls.USER_DATA_DIR.mkdir(parents=True, exist_ok=True)
         cls.SPECIMENS_DIR.mkdir(parents=True, exist_ok=True)
         cls.ELASTIC_DIR.mkdir(parents=True, exist_ok=True)

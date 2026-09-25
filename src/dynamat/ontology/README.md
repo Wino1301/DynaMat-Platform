@@ -104,7 +104,8 @@ dynamat/ontology/
 ├── cache/                           # URI-keyed in-memory metadata cache
 │   └── metadata_cache.py
 │
-├── qudt/                            # QUDT units + converter
+├── qudt/                            # Curated QUDT unit dictionary + converter
+│   ├── qudt_units.ttl               # The unit set (curated QUDT 2.1 subset)
 │   ├── qudt_manager.py
 │   └── qudt_converter.py
 │
@@ -163,7 +164,7 @@ dynamat/ontology/
          ▼              ▼  ▼  ▼         │                   ▼
 ┌──────────────────┐  ┌────────────────┴──┐       ┌──────────────────┐
 │ NamespaceManager │◄─│   SPARQLExecutor   │◄──────│   QUDTManager    │
-│ (prefix registry)│  │  (prefix-injection)│       │   (units + cache)│
+│ (prefix registry)│  │  (prefix-injection)│       │ (unit dictionary)│
 └──────────────────┘  └─────────┬──────────┘       └──────────────────┘
                                 │                            ▲
                                 ▼                            │
@@ -194,7 +195,7 @@ One short line per sub-package plus a link to its README — that's the source o
 | `query/` | `SPARQLExecutor` + `DomainQueries` + `InstanceQueryBuilder` + `CalibrationExperimentLoader` | [`query/README.md`](query/README.md) |
 | `schema/` | `PropertyMetadata` / `ClassMetadata` / `UnitInfo` dataclasses + `GUISchemaBuilder` producer | [`schema/README.md`](schema/README.md) |
 | `cache/` | URI-keyed in-memory `MetadataCache` | [`cache/README.md`](cache/README.md) |
-| `qudt/` | `QUDTManager` + `QUDTConverter` + `PropertyUnitResolver` + `QVHelper` | [`qudt/README.md`](qudt/README.md) |
+| `qudt/` | Curated unit dictionary (`qudt_units.ttl`, no download) + `QUDTManager` + `QUDTConverter` + `PropertyUnitResolver` + `QVHelper` | [`qudt/README.md`](qudt/README.md) |
 | `consensus/` | Inverse-variance aggregation of measured QV values (`ConsensusRunner`) | [`consensus/README.md`](consensus/README.md) |
 
 ## Quick Start
@@ -336,7 +337,7 @@ Behavior constraints that live outside SHACL — generation templates, dependenc
 The steps:
 
 1. Decide the owning class and open `class_properties/<class>_class.ttl`.
-2. For a measurement property: range `qudt:QuantityValue`, add `qudt:hasQuantityKind` + `dyn:hasUnit`. For a plain scalar: range an XSD type. For an enumeration: range an ontology class with individuals declared in `class_individuals/`.
+2. For a measurement property: range `qudt:QuantityValue`, add `qudt:hasQuantityKind` + `dyn:hasUnit`; the unit must be a dictionary member of that kind (`tests/ontology/qudt/test_qudt_dictionary.py` fails otherwise). For a plain scalar: range an XSD type. For an enumeration: range an ontology class with individuals declared in `class_individuals/`.
 3. Add GUI annotations — at minimum `gui:hasDisplayName`, `gui:hasFormGroup`, `gui:hasDisplayOrder`, `gui:hasGroupOrder`. Optional extras: `gui:isReadOnly`, `gui:hasDefaultValue`, `gui:hasWidgetType`.
 4. Add `rdfs:label` and `rdfs:comment` — both flow into the widget label / help text.
 5. If validation is needed, add an `sh:property` block in the matching `shapes/<class>_shapes.ttl`.
@@ -346,11 +347,10 @@ Non-functional object properties (no `owl:FunctionalProperty`) automatically ren
 
 ## Performance Considerations
 
-Four cache layers.  The first three are invalidated by `manager.reload_ontology()` / `manager.clear_caches()`; the fourth never needs it:
+Three cache layers.  The first two are invalidated by `manager.reload_ontology()` / `manager.clear_caches()`; the third never needs it:
 
 - **Metadata cache** (in-memory) — `ClassMetadata` payloads keyed by class URI (see `cache/README.md`)
 - **Query cache** (in-memory) — SPARQL query *results* keyed by query text + `initNs`; opt-in per call via `use_cache=True`
-- **QUDT cache** (disk, 7-day TTL) — units ontology at `Config.QUDT_CACHE_DIR` (platformdirs per-user cache directory)
 - **Compiled-query cache** (in-memory, always on) — the `prepareQuery` text→algebra translation, keyed on the prefixed query text.  Holds no results and is graph-independent, so it cannot go stale; `clear_caches()` deliberately leaves it intact.  This is the single largest startup win in the layer: compiling a short query costs ~20-50 ms against ~single-digit ms to evaluate it, so building the specimen form went from 124 compiles to 6 (~2.5 s saved).  See `query/README.md` for the thread-safety contract.
 
 Inspect via `manager.get_statistics()` — `execution.cache_operations` carries hit ratios and per-cache sizes.
@@ -379,7 +379,7 @@ Pair it with lazy acquisition at the consumer (see `SpecimenFormWidget.instance_
 |---|---|---|
 | Form missing a field | Property lacks `gui:hasFormGroup` | Add the annotation — properties without `gui:hasFormGroup` are filtered out |
 | Form not updating after TTL edit | Caches hold stale metadata | `manager.reload_ontology()` (or `clear_caches()` if graph unchanged) |
-| QUDT units empty | First run, no internet, or cache expired | Force rebuild via `qudt_manager.rebuild_cache()` or check connectivity |
+| Unit missing from a combo, or "unit not found" on conversion | Unit not in the curated QUDT dictionary | Add it to `qudt/qudt_units.ttl` or the lab extension file; `tools/check_qudt_dictionary.py --kind <Kind>` lists candidates (see `qudt/README.md`) |
 | SHACL validation unexpected | `pyshacl` not installed, or shape misconfigured | `pip install pyshacl`; inspect the shape file in `shapes/` |
 | SPARQL returns nothing | Prefixed URI not recognized | Use full URI, or verify `NamespaceManager` has the prefix registered |
 
@@ -390,7 +390,7 @@ Pair it with lazy acquisition at the consumer (see `SpecimenFormWidget.instance_
   - `pyshacl` (optional) — SHACL validation via `SHACLValidator`
   - `numpy` — array conversion inside `QUDTConverter`
 - **Internal**:
-  - `dynamat.config` — supplies `Config.QUDT_CACHE_DIR`, `Config.USE_SCHEMA_CACHE`, `USER_INDIVIDUALS_DIR`
+  - `dynamat.config` — supplies `Config.QUDT_UNITS_EXTENSION`, `Config.USE_SCHEMA_CACHE`, `USER_INDIVIDUALS_DIR`
 - **Downstream** (imports from this package):
   - `dynamat.gui.parsers` — `InstanceWriter`, `IndividualWriter` (uses `NamespaceManager`, `QUDTManager`)
   - `dynamat.gui.core` — `WidgetFactory`, `FormManager`, `DataHandler`

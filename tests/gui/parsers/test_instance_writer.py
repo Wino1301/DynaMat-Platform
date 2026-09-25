@@ -21,7 +21,9 @@ Validates that:
 - ``update_instance`` replaces existing property values, recursively
   purging nested BNodes (so stale QV BNodes don't survive an update).
 - ``InstanceQueryBuilder`` round-trip: write a specimen with QV +
-  uncertainty -> index -> load -> values match.
+  uncertainty -> index -> load -> values match; a QV in a
+  project-defined unit outside the QUDT namespace (``dyn:MicroSTRAIN``)
+  keeps its unit URI through the same chain.
 """
 
 from pathlib import Path
@@ -417,3 +419,34 @@ class TestRoundTripWithQueryBuilder:
         assert qv["value"] == pytest.approx(6.35)
         assert qv["uncertainty"] == pytest.approx(0.01)
         assert "MilliM" in qv["unit"]
+
+    def test_project_defined_unit_round_trip(self, writer, query_builder, tmp_path):
+        """A QV in a project-defined unit (``dyn:MicroSTRAIN``, minted
+        outside the QUDT namespace because QUDT has no microstrain)
+        serialises as ``qudt:unit dyn:MicroSTRAIN`` and reads back with
+        the same full URI. The predicate carries no ``dyn:hasUnit``, so
+        the writer stores the unit as given instead of normalising it."""
+        specimen_folder = tmp_path / "SPN-RT2"
+        out = specimen_folder / "SPN-RT2.ttl"
+        writer.write_instance(
+            {
+                "dyn:hasSpecimenID": "SPN-RT2",
+                "dyn:hasPeakGaugeStrain": _qv_dict(
+                    1500.0, "dyn:MicroSTRAIN", "qkdv:Strain",
+                ),
+            },
+            "dyn:Specimen", "SPN-RT2", out,
+            skip_validation=True,
+        )
+        g = Graph()
+        g.parse(out, format="turtle")
+        assert list(g.objects(None, QUDT.unit)) == [URIRef(DYN_NS + "MicroSTRAIN")]
+
+        query_builder.scan_and_index(
+            tmp_path, "https://dynamat.utep.edu/ontology#Specimen",
+        )
+        data = query_builder.load_full_instance_data(DYN_NS + "SPN_RT2")
+        qv = data[DYN_NS + "hasPeakGaugeStrain"]
+        assert qv["pattern"] == "quantity_value"
+        assert qv["value"] == pytest.approx(1500.0)
+        assert qv["unit"] == DYN_NS + "MicroSTRAIN"

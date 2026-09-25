@@ -480,7 +480,7 @@ def show_system_info() -> None:
     print(f"PyQt6 version: {QT_VERSION_STR}")
     print(f"Project root: {PROJECT_ROOT}")
     print(f"Ontology directory: {config.ONTOLOGY_DIR}")
-    print(f"QUDT cache directory: {config.QUDT_CACHE_DIR}")
+    print(f"QUDT unit extension: {config.QUDT_UNITS_EXTENSION}")
     print(f"User data directory: {config.USER_DATA_DIR}")
 
     if sys.base_prefix != sys.prefix:

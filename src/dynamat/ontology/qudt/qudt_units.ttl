@@ -1,0 +1,1263 @@
+# SPDX-FileCopyrightText: 2026 University of Texas at El Paso
+# SPDX-License-Identifier: CC-BY-4.0
+#
+# DynaMat curated QUDT unit dictionary
+# ====================================
+#
+# A curated subset of the QUDT 2.1 unit vocabulary (https://qudt.org/2.1/vocab/unit,
+# snapshot 2026-09-24).  This file is the complete set of engineering units the
+# platform's forms, converters and calculations run against: QUDTManager parses
+# it at startup, with no download and no cache.  URIs, symbols, labels and
+# conversion factors are QUDT's own unless the entry says otherwise.  The few
+# units QUDT lacks are project-defined and minted in the project namespace
+# (dyn:MicroSTRAIN, dyn:MegaPA-PER-SEC, dyn:KiloJ-PER-M3), never under
+# http://qudt.org/vocab/unit/.
+#
+# Shape (one qudt:Unit per unit):
+#   dc:source                  provenance (see below)
+#   qudt:hasQuantityKind       one or more qkdv: kinds
+#   qudt:symbol, rdfs:label    display strings (label in English)
+#   qudt:conversionMultiplier  xsd:double factor to the kind's SI unit
+#   qudt:conversionOffset      xsd:double, only on interval scales
+#
+# Provenance: every unit and every quantity kind carries exactly one dc:source.
+#   <https://qudt.org/2.1/vocab/unit> (units) or
+#   <https://qudt.org/2.1/vocab/quantitykind> (kinds): QUDT's own entry, verbatim.
+#   dyn:DynaMatDefined: something about the entry is ours; its rdfs:comment
+#   "Project-defined <unit|factor|kind>: <reason>" says what and why.  A
+#   project-defined unit (not in QUDT at all) is a dyn: URI; a project-defined
+#   factor is a QUDT unit whose factor QUDT omits or we rebase.
+# A kind membership (qudt:hasQuantityKind) that QUDT does not declare is
+# restated, reified, in the last section of this file with dc:source
+# dyn:DynaMatDefined and a "Project-defined membership: <reason>" comment.
+# The complete set of project-defined entries is pinned by
+# test_project_defined_entries_are_enumerated; tools/check_qudt_dictionary.py
+# verifies the QUDT-sourced entries against QUDT online.
+#
+# Invariants (tests/ontology/qudt/test_qudt_dictionary.py):
+#   - every kind has a ratio-scale unit with multiplier 1.0 and offset 0
+#     (its SI unit), and no two ratio-scale units of a kind share a
+#     multiplier except the documented alias groups (UNITLESS / NUM /
+#     FRACTION, K-PER-SEC / DEG_C-PER-SEC, CentiM3 / MilliL)
+#   - symbols are unique within a kind
+#   - every non-SI unit carries a factor other than 1.0
+#   - every dyn:hasUnit in the ontology tree names a unit in this file, and
+#     that unit is a member of the qudt:hasQuantityKind declared beside it
+#   - a project-defined unit is a dyn: URI; every other unit is a QUDT URI
+#
+# Adding a unit: copy an entry below and take the URI, symbol, label and
+# factor from QUDT (`python tools/check_qudt_dictionary.py --kind Length`
+# lists the QUDT candidates of a kind), then run the dictionary tests.
+# Anything not taken from QUDT is project-defined: mark it as described
+# above and add it to the test's allow-list.
+#
+# Lab extension: a lab may add units without editing the package by placing
+# the same shape in <data tree>/individuals/qudt_units_extension.ttl
+# (Config.QUDT_UNITS_EXTENSION).  It is loaded after this file and is additive
+# only: it may add units and add kinds to existing units; a conflicting factor
+# for a unit defined here is ignored with a warning.  Example:
+#
+#   @prefix qudt: <http://qudt.org/schema/qudt/> .
+#   @prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+#   @prefix unit: <http://qudt.org/vocab/unit/> .
+#   @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+#   @prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+#
+#   unit:MilliIN a qudt:Unit ;
+#       qudt:hasQuantityKind qkdv:Length ;
+#       qudt:symbol "mil" ;
+#       rdfs:label "Milli-inch"@en ;
+#       qudt:conversionMultiplier "2.54e-05"^^xsd:double .
+
+@prefix dc: <http://purl.org/dc/terms/> .
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+dyn:DynaMatDefined
+    rdfs:label "DynaMat project-defined"@en ;
+    rdfs:comment "Provenance marker: the entry, or the part its comment names, is defined by the DynaMat project rather than taken from QUDT 2.1."@en .
+
+#################################################################
+#    Quantity kinds
+#################################################################
+
+qkdv:Acceleration a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:Angle a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:Area a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:Density a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:Dimensionless a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:DimensionlessRatio a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:ElectricCurrent a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:Energy a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:EnergyDensity a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:Force a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:ForcePerArea a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:ForcePerAreaTime a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:Frequency a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:Information a qudt:QuantityKind ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined kind: not in QUDT 2.1 (which uses InformationEntropy); declared by the simulation writer's memory record."@en .
+
+qkdv:InverseTemperature a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:Length a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:Mass a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:MeltingPoint a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:ModulusOfElasticity a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:Power a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:Pressure a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:PressurePerTime a qudt:QuantityKind ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined kind: not in QUDT 2.1 (which uses ForcePerAreaTime); declared by dyn:hasLoadingRate."@en .
+
+qkdv:Resistance a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:SoundPowerLevel a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:SpecificEnergy a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:SpecificHeatCapacity a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:Strain a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:StrainRate a qudt:QuantityKind ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined kind: not in QUDT 2.1 (which files reciprocal time under Frequency); declared by the strain-rate properties and series."@en .
+
+qkdv:Stress a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:Temperature a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:TemperaturePerTime a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:ThermalConductivity a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:ThermodynamicTemperature a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:Time a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:Velocity a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:Voltage a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:Volume a qudt:QuantityKind ;
+    dc:source <https://qudt.org/2.1/vocab/quantitykind> .
+
+qkdv:VolumeRatio a qudt:QuantityKind ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined kind: not in QUDT 2.1; declared by volume-fraction properties (formerly covered by SUPPLEMENTAL_UNITS)."@en .
+
+#################################################################
+#    Length
+#################################################################
+
+unit:M a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Length ;
+    qudt:symbol "m" ;
+    rdfs:label "metre"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:CentiM a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Length ;
+    qudt:symbol "cm" ;
+    rdfs:label "Centimetre"@en ;
+    qudt:conversionMultiplier "0.01"^^xsd:double .
+
+unit:MilliM a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Length ;
+    qudt:symbol "mm" ;
+    rdfs:label "Millimetre"@en ;
+    qudt:conversionMultiplier "0.001"^^xsd:double .
+
+unit:MicroM a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Length ;
+    qudt:symbol "μm" ;
+    rdfs:label "Micrometre"@en ;
+    qudt:conversionMultiplier "1e-06"^^xsd:double .
+
+unit:NanoM a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Length ;
+    qudt:symbol "nm" ;
+    rdfs:label "Nanometre"@en ;
+    qudt:conversionMultiplier "1e-09"^^xsd:double .
+
+unit:IN a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Length ;
+    qudt:symbol "in" ;
+    rdfs:label "Inch"@en ;
+    qudt:conversionMultiplier "0.0254"^^xsd:double .
+
+unit:FT a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Length ;
+    qudt:symbol "ft" ;
+    rdfs:label "Foot"@en ;
+    qudt:conversionMultiplier "0.3048"^^xsd:double .
+
+#################################################################
+#    Area
+#################################################################
+
+unit:M2 a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Area ;
+    qudt:symbol "m²" ;
+    rdfs:label "square metre"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:CentiM2 a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Area ;
+    qudt:symbol "cm²" ;
+    rdfs:label "Square Centimetre"@en ;
+    qudt:conversionMultiplier "0.0001"^^xsd:double .
+
+unit:MilliM2 a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Area ;
+    qudt:symbol "mm²" ;
+    rdfs:label "Square Millimetre"@en ;
+    qudt:conversionMultiplier "1e-06"^^xsd:double .
+
+unit:MicroM2 a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Area ;
+    qudt:symbol "μm²" ;
+    rdfs:label "Square Micrometre"@en ;
+    qudt:conversionMultiplier "1e-12"^^xsd:double .
+
+unit:IN2 a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Area ;
+    qudt:symbol "in²" ;
+    rdfs:label "Square Inch"@en ;
+    qudt:conversionMultiplier "0.00064516"^^xsd:double .
+
+unit:FT2 a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Area ;
+    qudt:symbol "ft²" ;
+    rdfs:label "Square Foot"@en ;
+    qudt:conversionMultiplier "0.09290304"^^xsd:double .
+
+#################################################################
+#    Volume
+#################################################################
+# CentiM3 and MilliL share the factor 1e-6 (same quantity, two names);
+# the multiplier search sorts by symbol, so a centimetre cube resolves to CentiM3.
+
+unit:M3 a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Volume ;
+    qudt:symbol "m³" ;
+    rdfs:label "cubic metre"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:CentiM3 a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Volume ;
+    qudt:symbol "cm³" ;
+    rdfs:label "cubic centimetre"@en ;
+    qudt:conversionMultiplier "1e-06"^^xsd:double .
+
+unit:MilliM3 a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Volume ;
+    qudt:symbol "mm³" ;
+    rdfs:label "Cubic Millimetre"@en ;
+    qudt:conversionMultiplier "1e-09"^^xsd:double .
+
+unit:L a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Volume ;
+    qudt:symbol "L" ;
+    rdfs:label "Litre"@en ;
+    qudt:conversionMultiplier "0.001"^^xsd:double .
+
+unit:MilliL a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Volume ;
+    qudt:symbol "mL" ;
+    rdfs:label "Millilitre"@en ;
+    qudt:conversionMultiplier "1e-06"^^xsd:double .
+
+unit:IN3 a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Volume ;
+    qudt:symbol "in³" ;
+    rdfs:label "Cubic Inch"@en ;
+    qudt:conversionMultiplier "1.6387064e-05"^^xsd:double .
+
+#################################################################
+#    Mass
+#################################################################
+
+unit:KiloGM a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Mass ;
+    qudt:symbol "kg" ;
+    rdfs:label "kilogram"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:GM a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Mass ;
+    qudt:symbol "g" ;
+    rdfs:label "Gram"@en ;
+    qudt:conversionMultiplier "0.001"^^xsd:double .
+
+unit:MilliGM a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Mass ;
+    qudt:symbol "mg" ;
+    rdfs:label "Milligram"@en ;
+    qudt:conversionMultiplier "1e-06"^^xsd:double .
+
+unit:LB a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Mass ;
+    qudt:symbol "lbm" ;
+    rdfs:label "Pound Mass"@en ;
+    qudt:conversionMultiplier "0.45359237"^^xsd:double .
+
+#################################################################
+#    Time
+#################################################################
+
+unit:SEC a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Time ;
+    qudt:symbol "s" ;
+    rdfs:label "second"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:MilliSEC a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Time ;
+    qudt:symbol "ms" ;
+    rdfs:label "millisecond"@en ;
+    qudt:conversionMultiplier "0.001"^^xsd:double .
+
+unit:MicroSEC a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Time ;
+    qudt:symbol "µs" ;
+    rdfs:label "microsecond"@en ;
+    qudt:conversionMultiplier "1e-06"^^xsd:double .
+
+unit:NanoSEC a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Time ;
+    qudt:symbol "ns" ;
+    rdfs:label "nanosecond"@en ;
+    qudt:conversionMultiplier "1e-09"^^xsd:double .
+
+unit:MIN a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Time ;
+    qudt:symbol "min" ;
+    rdfs:label "Minute"@en ;
+    qudt:conversionMultiplier "60.0"^^xsd:double .
+
+unit:HR a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Time ;
+    qudt:symbol "h" ;
+    rdfs:label "Hour"@en ;
+    qudt:conversionMultiplier "3600.0"^^xsd:double .
+
+#################################################################
+#    Angle
+#################################################################
+
+unit:RAD a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Angle ;
+    qudt:symbol "rad" ;
+    rdfs:label "radian"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:DEG a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Angle ;
+    qudt:symbol "°" ;
+    rdfs:label "Degree"@en ;
+    qudt:conversionMultiplier "0.0174532925"^^xsd:double .
+
+#################################################################
+#    Velocity
+#################################################################
+
+unit:M-PER-SEC a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Velocity ;
+    qudt:symbol "m/s" ;
+    rdfs:label "metre per second"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:MilliM-PER-SEC a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Velocity ;
+    qudt:symbol "mm/s" ;
+    rdfs:label "Millimetre per Second"@en ;
+    qudt:conversionMultiplier "0.001"^^xsd:double .
+
+unit:FT-PER-SEC a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Velocity ;
+    qudt:symbol "ft/s" ;
+    rdfs:label "Foot per Second"@en ;
+    qudt:conversionMultiplier "0.3048"^^xsd:double .
+
+unit:IN-PER-SEC a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Velocity ;
+    qudt:symbol "in/s" ;
+    rdfs:label "Inch per Second"@en ;
+    qudt:conversionMultiplier "0.0254"^^xsd:double .
+
+#################################################################
+#    Acceleration
+#################################################################
+
+unit:M-PER-SEC2 a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Acceleration ;
+    qudt:symbol "m/s²" ;
+    rdfs:label "Metre per Square Second"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:G a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Acceleration ;
+    qudt:symbol "G" ;
+    rdfs:label "Gravity"@en ;
+    qudt:conversionMultiplier "9.80665"^^xsd:double .
+
+unit:FT-PER-SEC2 a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Acceleration ;
+    qudt:symbol "ft/s²" ;
+    rdfs:label "Foot per Square Second"@en ;
+    qudt:conversionMultiplier "0.3048"^^xsd:double .
+
+#################################################################
+#    Force
+#################################################################
+
+unit:N a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Force ;
+    qudt:symbol "N" ;
+    rdfs:label "newton"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:KiloN a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Force ;
+    qudt:symbol "kN" ;
+    rdfs:label "Kilonewton"@en ;
+    qudt:conversionMultiplier "1000.0"^^xsd:double .
+
+unit:LB_F a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Force ;
+    qudt:symbol "lbf" ;
+    rdfs:label "Pound Force"@en ;
+    qudt:conversionMultiplier "4.448222"^^xsd:double .
+
+#################################################################
+#    ForcePerArea, Pressure, Stress, ModulusOfElasticity
+#################################################################
+# QUDT 2.1 files these units under ForcePerArea / ModulusOfElasticity only;
+# Pressure and Stress membership is ours.  ksi is QUDT's KIP_F-PER-IN2.
+
+# Project-defined membership: Pressure, Stress (see the last section)
+unit:PA a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:ForcePerArea, qkdv:Pressure, qkdv:Stress, qkdv:ModulusOfElasticity ;
+    qudt:symbol "Pa" ;
+    rdfs:label "pascal"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+# Project-defined membership: Pressure, Stress (see the last section)
+unit:MilliPA a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:ForcePerArea, qkdv:Pressure, qkdv:Stress, qkdv:ModulusOfElasticity ;
+    qudt:symbol "mPa" ;
+    rdfs:label "Millipascal"@en ;
+    qudt:conversionMultiplier "0.001"^^xsd:double .
+
+# Project-defined membership: Pressure, Stress (see the last section)
+unit:KiloPA a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:ForcePerArea, qkdv:Pressure, qkdv:Stress, qkdv:ModulusOfElasticity ;
+    qudt:symbol "kPa" ;
+    rdfs:label "Kilopascal"@en ;
+    qudt:conversionMultiplier "1000.0"^^xsd:double .
+
+# Project-defined membership: Pressure, Stress (see the last section)
+unit:MegaPA a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:ForcePerArea, qkdv:Pressure, qkdv:Stress, qkdv:ModulusOfElasticity ;
+    qudt:symbol "MPa" ;
+    rdfs:label "Megapascal"@en ;
+    qudt:conversionMultiplier "1000000.0"^^xsd:double .
+
+# Project-defined membership: Pressure, Stress (see the last section)
+unit:GigaPA a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:ForcePerArea, qkdv:Pressure, qkdv:Stress, qkdv:ModulusOfElasticity ;
+    qudt:symbol "GPa" ;
+    rdfs:label "Gigapascal"@en ;
+    qudt:conversionMultiplier "1000000000.0"^^xsd:double .
+
+# Project-defined membership: Pressure, Stress (see the last section)
+unit:PSI a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:ForcePerArea, qkdv:Pressure, qkdv:Stress, qkdv:ModulusOfElasticity ;
+    qudt:symbol "psi" ;
+    rdfs:label "PSI"@en ;
+    qudt:conversionMultiplier "6894.75789"^^xsd:double .
+
+# Project-defined membership: Pressure, Stress (see the last section)
+unit:KIP_F-PER-IN2 a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:ForcePerArea, qkdv:Pressure, qkdv:Stress, qkdv:ModulusOfElasticity ;
+    qudt:symbol "kip/in²" ;
+    rdfs:label "Kip per Square Inch"@en ;
+    qudt:conversionMultiplier "6894757.89"^^xsd:double .
+
+# Project-defined membership: Pressure, Stress, ModulusOfElasticity (see the last section)
+unit:BAR a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:ForcePerArea, qkdv:Pressure, qkdv:Stress, qkdv:ModulusOfElasticity ;
+    qudt:symbol "bar" ;
+    rdfs:label "Bar"@en ;
+    qudt:conversionMultiplier "100000.0"^^xsd:double .
+
+#################################################################
+#    Dimensionless, DimensionlessRatio, Strain, VolumeRatio
+#################################################################
+# UNITLESS, NUM and FRACTION are aliases of the number one (factor 1.0); they
+# are a permitted multiplier-1.0 tie.  QUDT 2.1 has no Strain or VolumeRatio
+# members; those memberships are ours.  Microstrain is not a QUDT unit at
+# all, so it is minted in the project namespace.
+
+# Project-defined membership: Strain, VolumeRatio (see the last section)
+unit:UNITLESS a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Dimensionless, qkdv:DimensionlessRatio, qkdv:Strain, qkdv:VolumeRatio ;
+    qudt:symbol "一" ;
+    rdfs:label "Unitless"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:NUM a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Dimensionless, qkdv:DimensionlessRatio ;
+    qudt:symbol "#" ;
+    rdfs:label "Number"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:FRACTION a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+    qudt:symbol "÷" ;
+    rdfs:label "Fraction"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+# Project-defined membership: Strain, VolumeRatio (see the last section)
+unit:PERCENT a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:DimensionlessRatio, qkdv:Strain, qkdv:VolumeRatio ;
+    qudt:symbol "%" ;
+    rdfs:label "Percent"@en ;
+    qudt:conversionMultiplier "0.01"^^xsd:double .
+
+# Project-defined unit: not in QUDT 2.1
+dyn:MicroSTRAIN a qudt:Unit ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined unit: not in QUDT 2.1 (which has no strain units); derived in SHPB data reduction (bar and specimen strain reported in microstrain, 1 με = 1e-6)."@en ;
+    qudt:hasQuantityKind qkdv:DimensionlessRatio, qkdv:Strain ;
+    qudt:symbol "με" ;
+    rdfs:label "Microstrain"@en ;
+    qudt:conversionMultiplier "1e-06"^^xsd:double .
+
+#################################################################
+#    StrainRate
+#################################################################
+# QUDT 2.1 files these under Frequency; they are kept out of Frequency here so
+# HZ stays the only multiplier-1.0 Frequency unit.
+
+# Project-defined membership: StrainRate (see the last section)
+unit:PER-SEC a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:StrainRate ;
+    qudt:symbol "/s" ;
+    rdfs:label "Reciprocal Second"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+# Project-defined membership: StrainRate (see the last section)
+unit:PER-MilliSEC a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:StrainRate ;
+    qudt:symbol "/ms" ;
+    rdfs:label "Reciprocal millisecond"@en ;
+    qudt:conversionMultiplier "1000.0"^^xsd:double .
+
+#################################################################
+#    Frequency
+#################################################################
+
+unit:HZ a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Frequency ;
+    qudt:symbol "Hz" ;
+    rdfs:label "hertz"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:KiloHZ a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Frequency ;
+    qudt:symbol "kHz" ;
+    rdfs:label "Kilohertz"@en ;
+    qudt:conversionMultiplier "1000.0"^^xsd:double .
+
+unit:MegaHZ a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Frequency ;
+    qudt:symbol "MHz" ;
+    rdfs:label "Megahertz"@en ;
+    qudt:conversionMultiplier "1000000.0"^^xsd:double .
+
+#################################################################
+#    Energy
+#################################################################
+
+unit:J a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Energy ;
+    qudt:symbol "J" ;
+    rdfs:label "joule"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:KiloJ a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Energy ;
+    qudt:symbol "kJ" ;
+    rdfs:label "Kilojoule"@en ;
+    qudt:conversionMultiplier "1000.0"^^xsd:double .
+
+unit:MilliJ a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Energy ;
+    qudt:symbol "mJ" ;
+    rdfs:label "Millijoule"@en ;
+    qudt:conversionMultiplier "0.001"^^xsd:double .
+
+#################################################################
+#    Power
+#################################################################
+
+unit:W a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Power ;
+    qudt:symbol "W" ;
+    rdfs:label "watt"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:KiloW a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Power ;
+    qudt:symbol "kW" ;
+    rdfs:label "Kilowatt"@en ;
+    qudt:conversionMultiplier "1000.0"^^xsd:double .
+
+unit:MilliW a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Power ;
+    qudt:symbol "mW" ;
+    rdfs:label "MilliW"@en ;
+    qudt:conversionMultiplier "0.001"^^xsd:double .
+
+#################################################################
+#    Temperature, ThermodynamicTemperature, MeltingPoint
+#################################################################
+# Interval scales: SI = (value + conversionOffset) * conversionMultiplier.
+
+unit:K a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Temperature, qkdv:ThermodynamicTemperature, qkdv:MeltingPoint ;
+    qudt:symbol "K" ;
+    rdfs:label "kelvin"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+# Project-defined membership: ThermodynamicTemperature (see the last section)
+unit:DEG_C a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Temperature, qkdv:ThermodynamicTemperature, qkdv:MeltingPoint ;
+    qudt:symbol "°C" ;
+    rdfs:label "degree Celsius"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double ;
+    qudt:conversionOffset "273.15"^^xsd:double .
+
+# Project-defined membership: ThermodynamicTemperature (see the last section)
+unit:DEG_F a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Temperature, qkdv:ThermodynamicTemperature, qkdv:MeltingPoint ;
+    qudt:symbol "°F" ;
+    rdfs:label "Degree Fahrenheit"@en ;
+    qudt:conversionMultiplier "0.5555555555555556"^^xsd:double ;
+    qudt:conversionOffset "459.67"^^xsd:double .
+
+#################################################################
+#    TemperaturePerTime
+#################################################################
+# K-PER-SEC and DEG_C-PER-SEC share the factor 1.0 (a temperature difference
+# has no offset); the permitted tie resolves to K-PER-SEC (shortest URI).
+
+unit:K-PER-SEC a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:TemperaturePerTime ;
+    qudt:symbol "K/s" ;
+    rdfs:label "Kelvin per Second"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:DEG_C-PER-SEC a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:TemperaturePerTime ;
+    qudt:symbol "°C/s" ;
+    rdfs:label "Degree Celsius per Second"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:DEG_C-PER-MIN a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:TemperaturePerTime ;
+    qudt:symbol "°C/min" ;
+    rdfs:label "Degree Celsius per Minute"@en ;
+    qudt:conversionMultiplier "0.016666666666666666"^^xsd:double .
+
+#################################################################
+#    InverseTemperature
+#################################################################
+
+unit:PER-K a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:InverseTemperature ;
+    qudt:symbol "/K" ;
+    rdfs:label "Reciprocal Kelvin"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+#################################################################
+#    Density
+#################################################################
+
+unit:KiloGM-PER-M3 a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Density ;
+    qudt:symbol "kg/m³" ;
+    rdfs:label "kilogram per cubic metre"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:GM-PER-CentiM3 a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Density ;
+    qudt:symbol "g/cm³" ;
+    rdfs:label "Gram per Cubic Centimetre"@en ;
+    qudt:conversionMultiplier "1000.0"^^xsd:double .
+
+#################################################################
+#    ThermalConductivity
+#################################################################
+
+unit:W-PER-M-K a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:ThermalConductivity ;
+    qudt:symbol "W/(m·K)" ;
+    rdfs:label "Watt per Metre Kelvin"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+#################################################################
+#    SpecificHeatCapacity
+#################################################################
+
+unit:J-PER-KiloGM-K a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:SpecificHeatCapacity ;
+    qudt:symbol "J/(kg·K)" ;
+    rdfs:label "Joule per Kilogram Kelvin"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+#################################################################
+#    SpecificEnergy
+#################################################################
+
+unit:J-PER-KiloGM a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:SpecificEnergy ;
+    qudt:symbol "J/kg" ;
+    rdfs:label "Joule per Kilogram"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+#################################################################
+#    EnergyDensity
+#################################################################
+# Kind declared by dyn:StrainEnergyDensity.  Strain energy density is
+# offered in joules per cubic metre only; the pascal family stays with the
+# pressure kinds even though 1 MJ/m³ = 1 MPa numerically.
+
+unit:J-PER-M3 a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:EnergyDensity ;
+    qudt:symbol "J/m³" ;
+    rdfs:label "Joule per Cubic Metre"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+# Project-defined unit: not in QUDT 2.1
+dyn:KiloJ-PER-M3 a qudt:Unit ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined unit: not in QUDT 2.1 (which lists J-PER-M3 and MegaJ-PER-M3 but no kilo step); completes the strain-energy-density dropdown (dyn:StrainEnergyDensity)."@en ;
+    qudt:hasQuantityKind qkdv:EnergyDensity ;
+    qudt:symbol "kJ/m³" ;
+    rdfs:label "Kilojoule per Cubic Metre"@en ;
+    qudt:conversionMultiplier "1000.0"^^xsd:double .
+
+unit:MegaJ-PER-M3 a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:EnergyDensity ;
+    qudt:symbol "MJ/m³" ;
+    rdfs:label "Megajoule per Cubic Metre"@en ;
+    qudt:conversionMultiplier "1000000.0"^^xsd:double .
+
+#################################################################
+#    PressurePerTime
+#################################################################
+# Kind declared by dyn:hasLoadingRate.  QUDT 2.1 files PA-PER-SEC under
+# ForcePerAreaTime, where it would tie with W-PER-M3 at factor 1.0.
+
+# Project-defined membership: PressurePerTime (see the last section)
+unit:PA-PER-SEC a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:PressurePerTime ;
+    qudt:symbol "Pa/s" ;
+    rdfs:label "Pascal per Second"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+# Project-defined unit: not in QUDT 2.1
+dyn:MegaPA-PER-SEC a qudt:Unit ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined unit: not in QUDT 2.1 (which has PA-PER-SEC but no scaled pressure rates); derived in SHPB data reduction (stress rate and loading rate reported in MPa/s)."@en ;
+    qudt:hasQuantityKind qkdv:PressurePerTime ;
+    qudt:symbol "MPa/s" ;
+    rdfs:label "Megapascal per second"@en ;
+    qudt:conversionMultiplier "1000000.0"^^xsd:double .
+
+#################################################################
+#    ForcePerAreaTime
+#################################################################
+# Power density series (W/m3).
+
+unit:W-PER-M3 a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:ForcePerAreaTime ;
+    qudt:symbol "W/m³" ;
+    rdfs:label "Watt per Cubic Metre"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+#################################################################
+#    Voltage
+#################################################################
+
+unit:V a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Voltage ;
+    qudt:symbol "V" ;
+    rdfs:label "volt"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:MilliV a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Voltage ;
+    qudt:symbol "mV" ;
+    rdfs:label "Millivolt"@en ;
+    qudt:conversionMultiplier "0.001"^^xsd:double .
+
+unit:MicroV a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Voltage ;
+    qudt:symbol "µV" ;
+    rdfs:label "Microvolt"@en ;
+    qudt:conversionMultiplier "1e-06"^^xsd:double .
+
+#################################################################
+#    ElectricCurrent
+#################################################################
+
+unit:A a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:ElectricCurrent ;
+    qudt:symbol "A" ;
+    rdfs:label "ampere"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:MilliA a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:ElectricCurrent ;
+    qudt:symbol "mA" ;
+    rdfs:label "MilliAmpere"@en ;
+    qudt:conversionMultiplier "0.001"^^xsd:double .
+
+#################################################################
+#    Resistance
+#################################################################
+
+unit:OHM a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Resistance ;
+    qudt:symbol "Ω" ;
+    rdfs:label "ohm"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+unit:KiloOHM a qudt:Unit ;
+    dc:source <https://qudt.org/2.1/vocab/unit> ;
+    qudt:hasQuantityKind qkdv:Resistance ;
+    qudt:symbol "kΩ" ;
+    rdfs:label "Kiloohm"@en ;
+    qudt:conversionMultiplier "1000.0"^^xsd:double .
+
+#################################################################
+#    Information
+#################################################################
+# Kind declared by the simulation writer (qkdv:Information).  QUDT 2.1 files
+# bytes under InformationEntropy with nat-based factors (1 B = 8 ln 2 = 5.545...);
+# factors here are rebased to the byte (ratios unchanged).
+
+# Project-defined membership: Information (see the last section)
+unit:BYTE a qudt:Unit ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined factor: rebased to the byte (QUDT 2.1 factor 5.545177444479562 is nat-based, 1 B = 8 ln 2) so the kind has a multiplier-1.0 unit; ratios between byte multiples are unchanged."@en ;
+    qudt:hasQuantityKind qkdv:Information ;
+    qudt:symbol "B" ;
+    rdfs:label "Byte"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+# Project-defined membership: Information (see the last section)
+unit:KiloBYTE a qudt:Unit ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined factor: rebased to the byte (QUDT 2.1 factor 5545.177444479563 is nat-based, 1 B = 8 ln 2) so the kind has a multiplier-1.0 unit; ratios between byte multiples are unchanged."@en ;
+    qudt:hasQuantityKind qkdv:Information ;
+    qudt:symbol "kB" ;
+    rdfs:label "Kilo Byte"@en ;
+    qudt:conversionMultiplier "1000.0"^^xsd:double .
+
+# Project-defined membership: Information (see the last section)
+unit:MegaBYTE a qudt:Unit ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined factor: rebased to the byte (QUDT 2.1 factor 5545177.44447956 is nat-based, 1 B = 8 ln 2) so the kind has a multiplier-1.0 unit; ratios between byte multiples are unchanged."@en ;
+    qudt:hasQuantityKind qkdv:Information ;
+    qudt:symbol "MB" ;
+    rdfs:label "Mega byte"@en ;
+    qudt:conversionMultiplier "1000000.0"^^xsd:double .
+
+# Project-defined membership: Information (see the last section)
+unit:GigaBYTE a qudt:Unit ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined factor: rebased to the byte (QUDT 2.1 factor 5545177444.47956 is nat-based, 1 B = 8 ln 2) so the kind has a multiplier-1.0 unit; ratios between byte multiples are unchanged."@en ;
+    qudt:hasQuantityKind qkdv:Information ;
+    qudt:symbol "GB" ;
+    rdfs:label "GigaByte"@en ;
+    qudt:conversionMultiplier "1000000000.0"^^xsd:double .
+
+#################################################################
+#    SoundPowerLevel
+#################################################################
+# No ontology or code declares a kind for the dB SNR metrics; SoundPowerLevel
+# is one of QUDT's four DeciB kinds (a 10 log10 power ratio).
+
+unit:DeciB a qudt:Unit ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined factor: QUDT 2.1 gives the decibel no conversionMultiplier (it is logarithmic, not a scaled unit); 1.0 is supplied as the identity factor of the only unit of its kind."@en ;
+    qudt:hasQuantityKind qkdv:SoundPowerLevel ;
+    qudt:symbol "dB" ;
+    rdfs:label "Decibel"@en ;
+    qudt:conversionMultiplier "1.0"^^xsd:double .
+
+#################################################################
+#    Project-defined quantity-kind memberships
+#################################################################
+# Every qudt:hasQuantityKind triple above that QUDT 2.1 does not declare,
+# reified so it can carry its own provenance.  The unit entries above state
+# the membership itself; these statements only annotate it.
+
+[] a rdf:Statement ;
+    rdf:subject unit:PA ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Pressure ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 files the pascal family under ForcePerArea / ModulusOfElasticity only; the platform's Pressure and Stress kinds (e.g. qkdv:Stress on the JC calibration series) offer the same units."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:PA ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Stress ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 files the pascal family under ForcePerArea / ModulusOfElasticity only; the platform's Pressure and Stress kinds (e.g. qkdv:Stress on the JC calibration series) offer the same units."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:MilliPA ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Pressure ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 files the pascal family under ForcePerArea / ModulusOfElasticity only; the platform's Pressure and Stress kinds (e.g. qkdv:Stress on the JC calibration series) offer the same units."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:MilliPA ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Stress ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 files the pascal family under ForcePerArea / ModulusOfElasticity only; the platform's Pressure and Stress kinds (e.g. qkdv:Stress on the JC calibration series) offer the same units."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:KiloPA ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Pressure ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 files the pascal family under ForcePerArea / ModulusOfElasticity only; the platform's Pressure and Stress kinds (e.g. qkdv:Stress on the JC calibration series) offer the same units."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:KiloPA ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Stress ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 files the pascal family under ForcePerArea / ModulusOfElasticity only; the platform's Pressure and Stress kinds (e.g. qkdv:Stress on the JC calibration series) offer the same units."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:MegaPA ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Pressure ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 files the pascal family under ForcePerArea / ModulusOfElasticity only; the platform's Pressure and Stress kinds (e.g. qkdv:Stress on the JC calibration series) offer the same units."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:MegaPA ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Stress ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 files the pascal family under ForcePerArea / ModulusOfElasticity only; the platform's Pressure and Stress kinds (e.g. qkdv:Stress on the JC calibration series) offer the same units."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:GigaPA ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Pressure ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 files the pascal family under ForcePerArea / ModulusOfElasticity only; the platform's Pressure and Stress kinds (e.g. qkdv:Stress on the JC calibration series) offer the same units."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:GigaPA ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Stress ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 files the pascal family under ForcePerArea / ModulusOfElasticity only; the platform's Pressure and Stress kinds (e.g. qkdv:Stress on the JC calibration series) offer the same units."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:PSI ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Pressure ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 files the pascal family under ForcePerArea / ModulusOfElasticity only; the platform's Pressure and Stress kinds (e.g. qkdv:Stress on the JC calibration series) offer the same units."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:PSI ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Stress ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 files the pascal family under ForcePerArea / ModulusOfElasticity only; the platform's Pressure and Stress kinds (e.g. qkdv:Stress on the JC calibration series) offer the same units."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:KIP_F-PER-IN2 ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Pressure ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 files the pascal family under ForcePerArea / ModulusOfElasticity only; the platform's Pressure and Stress kinds (e.g. qkdv:Stress on the JC calibration series) offer the same units."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:KIP_F-PER-IN2 ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Stress ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 files the pascal family under ForcePerArea / ModulusOfElasticity only; the platform's Pressure and Stress kinds (e.g. qkdv:Stress on the JC calibration series) offer the same units."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:BAR ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Pressure ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 files the pascal family under ForcePerArea / ModulusOfElasticity only; the platform's Pressure and Stress kinds (e.g. qkdv:Stress on the JC calibration series) offer the same units."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:BAR ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Stress ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 files the pascal family under ForcePerArea / ModulusOfElasticity only; the platform's Pressure and Stress kinds (e.g. qkdv:Stress on the JC calibration series) offer the same units."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:BAR ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:ModulusOfElasticity ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 files BAR under ForcePerArea only; kept with the other pressure units so every kind of the ForcePerArea group offers the same eight units."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:UNITLESS ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Strain ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 has no units under qkdv:Strain; strain is dimensionless."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:UNITLESS ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:VolumeRatio ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: qkdv:VolumeRatio is a project kind; volume fractions are dimensionless (formerly SUPPLEMENTAL_UNITS)."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:PERCENT ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Strain ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 has no units under qkdv:Strain; strain is dimensionless."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:PERCENT ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:VolumeRatio ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: qkdv:VolumeRatio is a project kind; volume fractions are dimensionless (formerly SUPPLEMENTAL_UNITS)."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:PER-SEC ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:StrainRate ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: qkdv:StrainRate is a project kind; QUDT 2.1 files reciprocal time under Frequency (formerly SUPPLEMENTAL_UNITS)."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:PER-MilliSEC ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:StrainRate ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: qkdv:StrainRate is a project kind; QUDT 2.1 files reciprocal time under Frequency (formerly SUPPLEMENTAL_UNITS)."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:DEG_C ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:ThermodynamicTemperature ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 files this unit under Temperature and MeltingPoint only; the platform offers the same three temperature units for every temperature kind."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:DEG_F ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:ThermodynamicTemperature ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: QUDT 2.1 files this unit under Temperature and MeltingPoint only; the platform offers the same three temperature units for every temperature kind."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:PA-PER-SEC ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:PressurePerTime ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: qkdv:PressurePerTime is a project kind (dyn:hasLoadingRate); QUDT 2.1 files PA-PER-SEC under ForcePerAreaTime, where it would tie with W-PER-M3 at 1.0."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:BYTE ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Information ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: qkdv:Information is a project kind; QUDT 2.1 files bytes under InformationEntropy."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:KiloBYTE ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Information ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: qkdv:Information is a project kind; QUDT 2.1 files bytes under InformationEntropy."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:MegaBYTE ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Information ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: qkdv:Information is a project kind; QUDT 2.1 files bytes under InformationEntropy."@en .
+
+[] a rdf:Statement ;
+    rdf:subject unit:GigaBYTE ;
+    rdf:predicate qudt:hasQuantityKind ;
+    rdf:object qkdv:Information ;
+    dc:source dyn:DynaMatDefined ;
+    rdfs:comment "Project-defined membership: qkdv:Information is a project kind; QUDT 2.1 files bytes under InformationEntropy."@en .

@@ -108,6 +108,21 @@ class TestQUDTConverterToFromSI:
         result = converter.from_si(1e6, 'unit:MegaPA')
         assert pytest.approx(result, rel=1e-9) == 1.0
 
+    def test_to_si_project_defined_microstrain(self, converter):
+        """dyn:MicroSTRAIN (not a QUDT unit) → SI gives plain strain."""
+        result = converter.convert(1500.0, 'dyn:MicroSTRAIN', 'unit:UNITLESS')
+        assert pytest.approx(result, rel=1e-9) == 1.5e-3
+
+    def test_to_si_project_defined_pressure_rate(self, converter):
+        """dyn:MegaPA-PER-SEC (not a QUDT unit) → Pa/s."""
+        result = converter.to_si(2.0, 'https://dynamat.utep.edu/ontology#MegaPA-PER-SEC')
+        assert pytest.approx(result, rel=1e-9) == 2e6
+
+    def test_from_si_energy_density(self, converter):
+        """SI J/m³ → MJ/m³, the strain-energy-density display unit."""
+        result = converter.from_si(5e6, 'unit:MegaJ-PER-M3')
+        assert pytest.approx(result, rel=1e-9) == 5.0
+
     def test_roundtrip_to_si_from_si(self, converter):
         """to_si then from_si should roundtrip."""
         original = 6.5
@@ -130,6 +145,10 @@ class TestQUDTConverterSIResolution:
     def test_resolve_si_for_millisec(self, converter):
         si = converter.resolve_si_unit_for('unit:MilliSEC')
         assert si == 'http://qudt.org/vocab/unit/SEC'
+
+    def test_resolve_si_for_project_defined_unit(self, converter):
+        si = converter.resolve_si_unit_for('dyn:MegaPA-PER-SEC')
+        assert si == 'http://qudt.org/vocab/unit/PA-PER-SEC'
 
     def test_resolve_si_for_already_si(self, converter):
         """M is already SI — should return itself."""

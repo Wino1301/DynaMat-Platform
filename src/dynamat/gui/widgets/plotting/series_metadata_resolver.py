@@ -205,14 +205,11 @@ class SeriesMetadataResolver:
         if any(pattern in uri_lower for pattern in ['unitless', 'dimensionless', '/num']):
             return True
 
-        # Check symbol for known dimensionless patterns
+        # Check symbol for known dimensionless patterns.  The CJK '一'
+        # (one) is QUDT's UNITLESS symbol; any other non-ASCII symbol
+        # (m², MJ/m³, °C, με) is a real unit and stays on the axis.
         symbol_upper = symbol.upper() if symbol else ''
-        if symbol_upper in ('', '1', 'UNITLESS', '-'):
-            return True
-
-        # Check for non-ASCII symbols that are likely dimensionless placeholders
-        # (e.g., QUDT uses CJK '一' (one) for UNITLESS)
-        if symbol and not symbol.isascii():
+        if symbol_upper in ('', '1', 'UNITLESS', '-', '一'):
             return True
 
         return False

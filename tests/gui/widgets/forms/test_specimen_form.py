@@ -192,7 +192,7 @@ class TestConstruction:
         assert widget.ontology_manager is ontology_manager
 
     def test_qudt_manager_loaded(self, widget):
-        # Lazy load happens in __init__; QUDT cache exists locally
+        # Lazy load happens in __init__
         assert widget.qudt_manager is not None
 
     def test_signals_exposed(self, widget):

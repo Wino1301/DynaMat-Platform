@@ -15,7 +15,8 @@ Validates that:
 - Dict-type predicates discriminate measurement, bounds, quality
   measurement, and quality annotation shapes cleanly.
 - QuantityValue BNode creation normalises to the property's
-  dyn:hasUnit when the ontology graph is supplied; raises on missing
+  dyn:hasUnit when the ontology graph is supplied (also from a
+  project-defined ``dyn:`` unit); raises on missing
   unit; carries uncertainty / source / activity provenance.
 - Bounds QV creation rejects invalid bounds.
 - Quality measurement + certificate BNodes carry every documented
@@ -215,6 +216,22 @@ class TestCreateQuantityValue:
         stored_unit = str(list(g.objects(bnode, QUDT.unit))[0])
         assert pytest.approx(stored_value, rel=1e-6) == 25.4
         assert 'MilliM' in stored_unit
+
+    def test_normalizes_from_project_defined_unit(self, ontology_manager):
+        """A project-defined unit (dyn:MegaPA-PER-SEC, not in QUDT) is
+        normalised to the property's QUDT default like any other unit."""
+        g = Graph()
+        bnode = rdf_core.create_quantity_value(
+            g,
+            {'value': 2.0, 'unit': 'dyn:MegaPA-PER-SEC',
+             'quantity_kind': 'qkdv:PressurePerTime'},
+            property_uri='dyn:hasLoadingRate',
+            ontology_graph=ontology_manager.graph,
+        )
+        stored_value = float(list(g.objects(bnode, QUDT.numericValue))[0])
+        stored_unit = str(list(g.objects(bnode, QUDT.unit))[0])
+        assert pytest.approx(stored_value, rel=1e-9) == 2e6
+        assert stored_unit == str(UNIT["PA-PER-SEC"])
 
     def test_normalization_skipped_when_already_default(self):
         """No conversion when user already selected the default unit."""

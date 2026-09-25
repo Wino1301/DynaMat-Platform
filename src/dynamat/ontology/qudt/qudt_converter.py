@@ -444,7 +444,9 @@ class QUDTConverter:
 
         Candidates are the kind's ratio-scale units with
         ``conversion_multiplier == 1.0``; on a tie the shortest URI
-        wins (e.g. ``unit:M2`` for Area).  Per-unit counterpart:
+        wins.  The curated dictionary allows ties only between aliases
+        that convert identically (e.g. ``unit:NUM`` over ``unit:UNITLESS``
+        for DimensionlessRatio).  Per-unit counterpart:
         :meth:`resolve_si_unit_for`.
 
         Parameters

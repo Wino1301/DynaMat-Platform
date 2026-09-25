@@ -1,64 +1,88 @@
 """
-Load, cache, and query the QUDT units vocabulary.
+Load and query the curated QUDT unit dictionary.
 
 Role
 ----
-Reads the QUDT 2.1 online vocabulary, extracts the units relevant to
-materials testing, and persists the result as a JSON cache under the
-per-user cache directory (``Config.QUDT_CACHE_DIR``) for fast subsequent
-loads.  Owns the two
-URI-keyed indexes (``units_by_uri``, ``units_by_quantity_kind``) that
-every higher-level converter and widget queries.  Supplements the
-online vocabulary with a small manual list (``SUPPLEMENTAL_UNITS``) for
-quantity kinds that have no entries in QUDT online (e.g.
-``qkdv:StrainRate``, ``qkdv:VolumeRatio``).
+Owns the engineering units the platform's forms, converters and
+calculations run against.  The unit set is a project-controlled
+dictionary shipped with the package (``qudt_units.ttl``, a curated
+subset of QUDT 2.1): :meth:`QUDTManager.load` parses it, then overlays
+the optional lab extension file (``Config.QUDT_UNITS_EXTENSION``).
+There is no download, no cache and no freshness check, so the units
+behind a calculation change only when one of those two files is edited.
+
+Builds the two URI-keyed indexes (``units_by_uri``,
+``units_by_quantity_kind``) that every higher-level converter and
+widget queries.  The quantity kinds are whatever the dictionary
+declares.
+
+The lab extension is additive only: it may add units and add quantity
+kinds to packaged units.  A factor that disagrees with a packaged unit
+is ignored with a warning, so a data-tree file can never change the
+factors the packaged calculations rely on.
 
 Ontology Terms
 --------------
-- ``qudt:Unit`` — RDF class filtered during extraction
+- ``qudt:Unit`` — class of every dictionary entry
 - ``qudt:hasQuantityKind`` — links a unit to its quantity kind(s)
 - ``qudt:symbol`` — preferred short-form unit label
-- ``qudt:conversionMultiplier`` — multiplicative factor to the SI base unit
+- ``qudt:conversionMultiplier`` — multiplicative factor to the kind's SI unit
 - ``qudt:conversionOffset`` — additive offset for interval scales (temperature)
-- ``qkdv:`` — quantity-kind prefix listed in :data:`RELEVANT_QUANTITY_KINDS`
-- ``unit:`` — unit prefix; URIs are the canonical cache keys
-- ``rdfs:label`` — English label, preferred when available
+- ``qkdv:`` — quantity-kind prefix (``http://qudt.org/vocab/quantitykind/``)
+- ``unit:`` — unit prefix; URIs are the index keys
+- ``dyn:`` — prefix of the project-defined units QUDT lacks
+  (``dyn:MicroSTRAIN``, ``dyn:MegaPA-PER-SEC``, ``dyn:KiloJ-PER-M3``)
+- ``rdfs:label`` — English label
 
 Related Modules
 ---------------
 - :mod:`dynamat.ontology.qudt.qudt_converter` — primary consumer;
   wraps this manager with scalar, array, property, and QV-dict
   conversion layers.
-- :mod:`dynamat.config` — supplies ``QUDT_CACHE_DIR``.
-- :mod:`dynamat.gui.widgets.base.plotting.series_metadata_resolver`
+- :mod:`dynamat.config` — supplies ``QUDT_UNITS_EXTENSION``.
+- :mod:`dynamat.gui.widgets.plotting.series_metadata_resolver`
   — queries units for plot-axis metadata.
+- ``tools/check_qudt_dictionary.py`` — maintainer check of the
+  dictionary against QUDT online.
 """
 
-import json
-import logging
-import urllib.error
-import urllib.request
-from dataclasses import dataclass
-from datetime import datetime, timedelta
-from pathlib import Path
-from typing import Any, Dict, List, Optional, TypedDict
+from __future__ import annotations
 
-from rdflib import Graph, Namespace, URIRef
-from rdflib.namespace import RDFS
+import logging
+import math
+from dataclasses import dataclass
+from pathlib import Path
+
+from rdflib import Graph, Namespace
 
 from ...config import Config
+from ..core.namespace_manager import DYN_NAMESPACE_URI
 
 logger = logging.getLogger(__name__)
 
+# The packaged dictionary: the single source of truth for unit factors.
+DICTIONARY_PATH = Path(__file__).with_name("qudt_units.ttl")
 
-class CacheInfo(TypedDict):
-    """Diagnostic payload returned by :meth:`QUDTManager.get_cache_info`."""
-    is_loaded: bool
-    cache_exists: bool
-    cache_fresh: bool
-    unit_count: int
-    quantity_kind_count: int
-    cache_file: str
+# Relative tolerance for "same factor" when an extension redefines a
+# packaged unit; the dictionary stores QUDT factors to full precision.
+_FACTOR_REL_TOL = 1e-9
+
+_QUDT = Namespace("http://qudt.org/schema/qudt/")
+
+# Every qudt:Unit with its kinds, symbol, English label and factors.
+_UNITS_QUERY = """
+SELECT ?unit ?symbol ?label ?quantityKind ?conversionMultiplier ?conversionOffset WHERE {
+    ?unit a qudt:Unit .
+    ?unit qudt:hasQuantityKind ?quantityKind .
+    OPTIONAL { ?unit qudt:symbol ?symbol }
+    OPTIONAL {
+        ?unit rdfs:label ?label .
+        FILTER(LANG(?label) = "en" || LANG(?label) = "")
+    }
+    OPTIONAL { ?unit qudt:conversionMultiplier ?conversionMultiplier }
+    OPTIONAL { ?unit qudt:conversionOffset ?conversionOffset }
+}
+"""
 
 
 @dataclass
@@ -69,18 +93,20 @@ class QUDTUnit:
     Attributes
     ----------
     uri : str
-        Full QUDT unit URI (e.g. ``'http://qudt.org/vocab/unit/MilliM'``).
+        Full unit URI (e.g. ``'http://qudt.org/vocab/unit/MilliM'``, or
+        a project-defined ``'https://dynamat.utep.edu/ontology#MicroSTRAIN'``).
     symbol : str
         Short-form symbol (e.g. ``'mm'``), preferred over label for UI.
     label : str
-        Human-readable label (e.g. ``'millimetre'``).
+        Human-readable label (e.g. ``'Millimetre'``).
     quantity_kinds : list of str
         All quantity kind URIs this unit applies to.  A unit can belong
         to multiple quantity kinds (e.g. Pa is both
         ``qkdv:Pressure`` and ``qkdv:Stress``).
     conversion_multiplier : float
-        Multiplier to the SI base unit.  Defaults to ``1.0`` when QUDT
-        omits the value.
+        Multiplier to the kind's SI unit.  The dictionary always states
+        it; ``1.0`` is only the fallback for an extension entry that
+        omits it (logged as a warning).
     conversion_offset : float
         Additive offset for interval scales (e.g. ``273.15`` for
         ``unit:DEG_C`` → ``unit:K``).  Defaults to ``0.0`` (ratio scale).
@@ -88,42 +114,9 @@ class QUDTUnit:
     uri: str
     symbol: str
     label: str
-    quantity_kinds: List[str]  # multiple quantity kinds per unit
+    quantity_kinds: list[str]
     conversion_multiplier: float = 1.0
     conversion_offset: float = 0.0
-
-    def to_dict(self) -> Dict[str, Any]:
-        """Serialise to a JSON-friendly dict for cache persistence."""
-        return {
-            'uri': self.uri,
-            'symbol': self.symbol,
-            'label': self.label,
-            'quantity_kinds': self.quantity_kinds,
-            'conversion_multiplier': self.conversion_multiplier,
-            'conversion_offset': self.conversion_offset
-        }
-
-    @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> 'QUDTUnit':
-        """
-        Deserialise from a cached dict; tolerates the legacy single-``quantity_kind`` shape.
-
-        Parameters
-        ----------
-        data : dict
-            Cache payload produced by :meth:`to_dict`.  If only the
-            legacy ``'quantity_kind'`` (singular) key is present, it is
-            promoted to a one-element ``'quantity_kinds'`` list.
-
-        Returns
-        -------
-        QUDTUnit
-            Reconstructed unit instance.
-        """
-        if 'quantity_kind' in data and 'quantity_kinds' not in data:
-            data = data.copy()
-            data['quantity_kinds'] = [data.pop('quantity_kind')]
-        return cls(**data)
 
     @property
     def quantity_kind(self) -> str:
@@ -133,476 +126,194 @@ class QUDTUnit:
 
 class QUDTManager:
     """
-    QUDT vocabulary loader with a persistent JSON cache.
+    Curated QUDT unit dictionary with URI and quantity-kind indexes.
 
-    Resolves the network/cache/supplemental hierarchy on :meth:`load`:
-    fresh cache → use it; stale or missing → download from
-    ``qudt.org/2.1/vocab/unit``, extract engineering-relevant units,
-    persist; always overlay :data:`SUPPLEMENTAL_UNITS` afterwards.
-    Exposes two indexes for query callers:
-
-    - ``units_by_uri`` — one :class:`QUDTUnit` per unit URI
-    - ``units_by_quantity_kind`` — list of :class:`QUDTUnit` per
-      ``qkdv:`` URI, sorted alphabetically by symbol on query
-
-    Parameters
-    ----------
-    cache_dir : Path, optional
-        Directory for cache files.  Defaults to
-        :data:`Config.QUDT_CACHE_DIR` (the platformdirs per-user cache
-        directory).
+    :meth:`load` parses the packaged dictionary (:data:`DICTIONARY_PATH`)
+    and then the lab extension file (``Config.QUDT_UNITS_EXTENSION``)
+    when it exists.  Every query method loads on first use, so callers
+    need not prime the manager.
 
     Attributes
     ----------
-    cache_dir : Path
-        Resolved cache directory (created if missing).
-    cache_file : Path
-        ``qudt_units_cache.json`` inside ``cache_dir``.
-    metadata_file : Path
-        ``cache_metadata.json`` holding the cache creation timestamp.
-    QUDT, UNIT, QKDV : rdflib.Namespace
-        QUDT-family namespaces used during graph extraction.
     units_by_uri : dict[str, QUDTUnit]
-        Every unit indexed by URI.
+        Every unit indexed by full URI.
     units_by_quantity_kind : dict[str, list[QUDTUnit]]
         Quantity-kind URI → units that satisfy it.
     is_loaded : bool
         ``True`` once :meth:`load` has populated the indexes.
+
+    See Also
+    --------
+    dynamat.ontology.qudt.qudt_converter.QUDTConverter :
+        Conversion layer built on this manager.
     """
 
-    # QUDT online sources
-    QUDT_UNITS_URL = "https://qudt.org/2.1/vocab/unit"
-    QUDT_QUANTITYKINDS_URL = "https://qudt.org/2.1/vocab/quantitykind"
-
-    # Engineering quantity kinds relevant to materials testing.
-    # NOTE: StrainRate and VolumeRatio have no units in the QUDT 2.1 online vocab;
-    # they are covered by SUPPLEMENTAL_UNITS below.  TemperaturePerTime was added
-    # in the QUDT vocab and requires a cache rebuild to pick up its 15 units.
-    RELEVANT_QUANTITY_KINDS = [
-        "Length", "Area", "Volume", "Mass", "Time", "Angle",
-        "Velocity", "Acceleration", "Force", "Pressure", "Stress", "Strain",
-        "StrainRate", "Frequency", "Energy", "Power",
-        "Temperature", "ThermodynamicTemperature", "TemperaturePerTime", "MeltingPoint",
-        "Density", "ModulusOfElasticity", "ThermalConductivity", "SpecificHeatCapacity",
-        "Voltage", "ElectricCurrent", "Resistance",
-        "Dimensionless", "DimensionlessRatio", "VolumeRatio",
-        "ForcePerArea",  # Standard QUDT kind for Stress/Pressure units (Pa, MPa, psi)
-        "EnergyDensity", "SpecificEnergy", "ForcePerAreaTime",  # SHPB derived series (ForcePerAreaTime = W/m³ power density)
-    ]
-
-    # Units for quantity kinds that have no entries in the QUDT 2.1 online vocab.
-    # These are merged into the manager index after every cache load so they are
-    # always available regardless of network state or cache age.
-    #
-    # Confirmed gaps in QUDT 2.1 (verified against qudt.org download 2025-09-30):
-    #   * StrainRate  — no qudt:hasQuantityKind associations exist online
-    #   * VolumeRatio — no qudt:hasQuantityKind associations exist online
-    SUPPLEMENTAL_UNITS = [
-        # -----------------------------------------------------------------------
-        # Strain rate (1/time) — qkdv:StrainRate has no units in QUDT online.
-        # -----------------------------------------------------------------------
-        {
-            "uri": "http://qudt.org/vocab/unit/PER-SEC",
-            "symbol": "s\u207b\u00b9",
-            "label": "per second",
-            "quantity_kinds": ["http://qudt.org/vocab/quantitykind/StrainRate"],
-            "conversion_multiplier": 1.0,
-            "conversion_offset": 0.0,
-        },
-        {
-            "uri": "http://qudt.org/vocab/unit/PER-MilliSEC",
-            "symbol": "ms\u207b\u00b9",
-            "label": "per millisecond",
-            "quantity_kinds": ["http://qudt.org/vocab/quantitykind/StrainRate"],
-            "conversion_multiplier": 1000.0,
-            "conversion_offset": 0.0,
-        },
-        # -----------------------------------------------------------------------
-        # Volume ratio/fraction — qkdv:VolumeRatio has no units in QUDT online.
-        # Volume fractions (0–1) are dimensionless; UNITLESS and PERCENT suffice.
-        # -----------------------------------------------------------------------
-        {
-            "uri": "http://qudt.org/vocab/unit/UNITLESS",
-            "symbol": "1",
-            "label": "unitless",
-            "quantity_kinds": ["http://qudt.org/vocab/quantitykind/VolumeRatio"],
-            "conversion_multiplier": 1.0,
-            "conversion_offset": 0.0,
-        },
-        {
-            "uri": "http://qudt.org/vocab/unit/PERCENT",
-            "symbol": "%",
-            "label": "percent",
-            "quantity_kinds": ["http://qudt.org/vocab/quantitykind/VolumeRatio"],
-            "conversion_multiplier": 0.01,
-            "conversion_offset": 0.0,
-        },
-    ]
-
-    def __init__(self, cache_dir: Optional[Path] = None):
-        if cache_dir is None:
-            cache_dir = Config.QUDT_CACHE_DIR
-
-        self.cache_dir = Path(cache_dir)
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-
-        self.cache_file = self.cache_dir / "qudt_units_cache.json"
-        self.metadata_file = self.cache_dir / "cache_metadata.json"
-
-        # Namespaces
-        self.QUDT = Namespace("http://qudt.org/schema/qudt/")
-        self.UNIT = Namespace("http://qudt.org/vocab/unit/")
-        self.QKDV = Namespace("http://qudt.org/vocab/quantitykind/")
-
-        # Cache data structures
-        self.units_by_uri: Dict[str, QUDTUnit] = {}
-        self.units_by_quantity_kind: Dict[str, List[QUDTUnit]] = {}
-
+    def __init__(self) -> None:
+        self.units_by_uri: dict[str, QUDTUnit] = {}
+        self.units_by_quantity_kind: dict[str, list[QUDTUnit]] = {}
         self.is_loaded = False
 
-        logger.info(f"QUDT Manager initialized with cache directory: {self.cache_dir}")
-
-    def load(self, force_refresh: bool = False) -> bool:
+    def load(self) -> bool:
         """
-        Populate the in-memory indexes from cache, downloading if needed.
+        Populate the indexes from the dictionary and the lab extension.
 
-        Resolution order:
+        Idempotent: a second call on a loaded manager returns at once.
+        The extension path is read from ``Config.QUDT_UNITS_EXTENSION``
+        at call time; a missing extension file is not an error.
 
-        1. Already loaded and not forced → return immediately.
-        2. Fresh cache file on disk → load it.
-        3. Otherwise → download from QUDT online and rebuild the cache.
+        Returns
+        -------
+        bool
+            ``True`` once the indexes are populated.  A missing or
+            malformed packaged dictionary raises instead (it is a
+            packaging fault, not a runtime condition).
+        """
+        if self.is_loaded:
+            return True
 
-        :data:`SUPPLEMENTAL_UNITS` are overlaid on top in every
-        successful path.
+        graph = Graph()
+        graph.parse(DICTIONARY_PATH, format="turtle")
+        for unit in self._extract_units_from_graph(graph, source=DICTIONARY_PATH).values():
+            self._register(unit)
+        logger.info(
+            f"Loaded {len(self.units_by_uri)} units in "
+            f"{len(self.units_by_quantity_kind)} quantity kinds from {DICTIONARY_PATH.name}"
+        )
+
+        extension = Path(Config.QUDT_UNITS_EXTENSION)
+        if extension.is_file():
+            self._merge_extension(extension)
+
+        self.is_loaded = True
+        return True
+
+    def _merge_extension(self, path: Path) -> None:
+        """
+        Overlay the lab extension file additively.
+
+        New units are registered; for a unit already in the dictionary,
+        only new quantity kinds are added.  A conflicting factor or
+        offset is ignored with a warning (the packaged value stays).
+        A file that fails to parse is skipped with a warning.
+        """
+        graph = Graph()
+        try:
+            graph.parse(path, format="turtle")
+        except Exception as exc:
+            logger.warning(f"Ignoring unreadable QUDT unit extension {path}: {exc}")
+            return
+
+        added_units = added_kinds = 0
+        for uri, unit in self._extract_units_from_graph(graph, source=path).items():
+            existing = self.units_by_uri.get(uri)
+            if existing is None:
+                self._register(unit)
+                added_units += 1
+                continue
+
+            if not (
+                math.isclose(unit.conversion_multiplier, existing.conversion_multiplier,
+                             rel_tol=_FACTOR_REL_TOL)
+                and math.isclose(unit.conversion_offset, existing.conversion_offset,
+                                 rel_tol=_FACTOR_REL_TOL, abs_tol=0.0)
+            ):
+                logger.warning(
+                    f"QUDT unit extension {path.name} redefines {uri} "
+                    f"(multiplier {unit.conversion_multiplier}, offset "
+                    f"{unit.conversion_offset}); keeping the packaged "
+                    f"multiplier {existing.conversion_multiplier}, offset "
+                    f"{existing.conversion_offset}"
+                )
+            for qk in unit.quantity_kinds:
+                if qk not in existing.quantity_kinds:
+                    existing.quantity_kinds.append(qk)
+                    self._index(existing, qk)
+                    added_kinds += 1
+
+        logger.info(
+            f"Merged QUDT unit extension {path}: {added_units} new units, "
+            f"{added_kinds} new quantity-kind memberships"
+        )
+
+    def _register(self, unit: QUDTUnit) -> None:
+        """Add *unit* to ``units_by_uri`` and to every one of its kind lists."""
+        self.units_by_uri[unit.uri] = unit
+        for qk in unit.quantity_kinds:
+            self._index(unit, qk)
+
+    def _index(self, unit: QUDTUnit, quantity_kind: str) -> None:
+        """Append *unit* to the list for *quantity_kind*, once."""
+        bucket = self.units_by_quantity_kind.setdefault(quantity_kind, [])
+        if not any(u.uri == unit.uri for u in bucket):
+            bucket.append(unit)
+
+    def _extract_units_from_graph(self, graph: Graph, source: Path) -> dict[str, QUDTUnit]:
+        """
+        Build one :class:`QUDTUnit` per ``qudt:Unit`` in a QUDT-shaped graph.
+
+        Rows are merged per unit URI (one row per kind / label).  The
+        shortest symbol and label win; a missing symbol falls back to
+        the URI's local name.  A unit without ``qudt:conversionMultiplier``
+        gets ``1.0`` and a warning naming *source*.
 
         Parameters
         ----------
-        force_refresh : bool, optional
-            Skip the cache and force a download.  Defaults to ``False``.
+        graph : rdflib.Graph
+            Graph holding ``qudt:Unit`` individuals in the dictionary shape.
+        source : Path
+            File the graph came from; only used in log messages.
 
         Returns
         -------
-        bool
-            ``True`` on a successful load; ``False`` if both the cache
-            and the download failed.
+        dict[str, QUDTUnit]
+            Unit URI → unit, in first-seen order.
         """
-        if self.is_loaded and not force_refresh:
-            logger.debug("QUDT data already loaded")
-            return True
-
-        # Try to load from cache first
-        if not force_refresh and self._load_from_cache():
-            self._add_supplemental_units()
-            self.is_loaded = True
-            return True
-
-        # Try to download and build cache
-        logger.info("QUDT cache not found or expired, building cache...")
-
-        if self._download_and_build_cache():
-            self._add_supplemental_units()
-            self.is_loaded = True
-            return True
-
-        logger.error("Failed to load QUDT data")
-        return False
-
-    def _add_supplemental_units(self) -> None:
-        """
-        Merge :data:`SUPPLEMENTAL_UNITS` into the in-memory indexes.
-
-        Covers quantity kinds with no QUDT online entries (e.g.
-        ``qkdv:StrainRate``, ``qkdv:VolumeRatio``).  Existing cache
-        entries for a given URI are kept unchanged; only the
-        quantity-kind index is extended.
-        """
-        for entry in self.SUPPLEMENTAL_UNITS:
-            uri = entry["uri"]
-
-            if uri in self.units_by_uri:
-                # Unit already loaded from cache — just extend its QK index
-                existing = self.units_by_uri[uri]
-                for qk in entry["quantity_kinds"]:
-                    if qk not in self.units_by_quantity_kind:
-                        self.units_by_quantity_kind[qk] = []
-                    if not any(u.uri == uri for u in self.units_by_quantity_kind[qk]):
-                        self.units_by_quantity_kind[qk].append(existing)
-            else:
-                # Unit not in cache — create a new QUDTUnit and register it
-                unit = QUDTUnit(
-                    uri=uri,
-                    symbol=entry["symbol"],
-                    label=entry["label"],
-                    quantity_kinds=list(entry["quantity_kinds"]),
-                    conversion_multiplier=entry.get("conversion_multiplier", 1.0),
-                    conversion_offset=entry.get("conversion_offset", 0.0),
-                )
-                self.units_by_uri[uri] = unit
-                for qk in unit.quantity_kinds:
-                    if qk not in self.units_by_quantity_kind:
-                        self.units_by_quantity_kind[qk] = []
-                    if not any(u.uri == uri for u in self.units_by_quantity_kind[qk]):
-                        self.units_by_quantity_kind[qk].append(unit)
-
-        logger.debug(
-            f"Supplemental units applied; manager now covers "
-            f"{len(self.units_by_quantity_kind)} quantity kinds"
-        )
-
-    def rebuild_cache(self) -> bool:
-        """
-        Delete the on-disk cache and force a fresh download.
-
-        Useful when the extraction logic changes or when QUDT online
-        publishes new units for an already-covered quantity kind.
-
-        Returns
-        -------
-        bool
-            Forwarded from :meth:`load`.
-        """
-        logger.info("Forcing QUDT cache rebuild...")
-        self.clear_cache()
-        self.is_loaded = False
-        return self.load(force_refresh=True)
-
-    def _load_from_cache(self) -> bool:
-        """Load units from the JSON cache file; return False on stale / missing / error."""
-        if not self.cache_file.exists():
-            logger.debug("Cache file does not exist")
-            return False
-
-        # Check cache freshness
-        if not self._is_cache_fresh():
-            logger.info("Cache is stale, will rebuild")
-            return False
-
-        try:
-            with open(self.cache_file, 'r') as f:
-                cache_data = json.load(f)
-
-            # Reconstruct units from cache
-            for unit_data in cache_data.get('units', []):
-                unit = QUDTUnit.from_dict(unit_data)
-                self.units_by_uri[unit.uri] = unit
-
-                # Index by ALL quantity kinds (dedup to stay consistent with
-                # _add_supplemental_units)
-                for qk in unit.quantity_kinds:
-                    if qk not in self.units_by_quantity_kind:
-                        self.units_by_quantity_kind[qk] = []
-                    if not any(u.uri == unit.uri for u in self.units_by_quantity_kind[qk]):
-                        self.units_by_quantity_kind[qk].append(unit)
-
-            logger.info(f"Loaded {len(self.units_by_uri)} units from cache")
-            return True
-
-        except Exception as e:
-            logger.error(f"Failed to load from cache: {e}")
-            return False
-
-    def _is_cache_fresh(self, max_age_days: int = 7) -> bool:
-        """
-        Return ``True`` if the cache metadata timestamp is within *max_age_days*.
-
-        Pure predicate — does **not** trigger a rebuild; callers (such
-        as :meth:`_load_from_cache`) decide what to do with the answer.
-        """
-        if not self.metadata_file.exists():
-            return False
-
-        try:
-            with open(self.metadata_file, 'r') as f:
-                metadata = json.load(f)
-
-            cache_time = datetime.fromisoformat(metadata['created'])
-            age = datetime.now() - cache_time
-            is_fresh = age < timedelta(days=max_age_days)
-            logger.debug(f"Cache age: {age.days} days, fresh: {is_fresh}")
-            return is_fresh
-
-        except Exception as e:
-            logger.warning(f"Could not check cache freshness: {e}")
-            return False
-
-    def _download_and_build_cache(self) -> bool:
-        """Fetch QUDT units online, extract, and persist to the JSON cache."""
-        logger.info("Downloading QUDT units ontology...")
-
-        graph = Graph()
-        graph.bind("qudt", self.QUDT)
-        graph.bind("unit", self.UNIT)
-        graph.bind("qkdv", self.QKDV)
-
-        # Try to download QUDT units
-        try:
-            # Download with timeout
-            logger.info(f"Fetching from {self.QUDT_UNITS_URL}...")
-            graph.parse(self.QUDT_UNITS_URL, format='turtle')
-            logger.info(f"Successfully downloaded QUDT units ({len(graph)} triples)")
-
-        except (urllib.error.URLError, Exception) as e:
-            logger.error(f"Failed to download QUDT from {self.QUDT_UNITS_URL}: {e}")
-            return False
-
-        # Extract units from graph
-        self._extract_units_from_graph(graph)
-
-        # Save to cache
-        if self._save_to_cache():
-            logger.info("QUDT cache built and saved successfully")
-            return True
-
-        return False
-
-    def _extract_units_from_graph(self, graph: Graph) -> None:
-        """Run the extraction SPARQL, dedupe rows per unit URI, and build :class:`QUDTUnit` objects."""
-        # Build the quantity kind filter
-        qk_filter = ", ".join([f"qkdv:{qk}" for qk in self.RELEVANT_QUANTITY_KINDS])
-
-        # Strategy: Query for all unit-quantityKind pairs for relevant types
-        query = """
-        SELECT ?unit ?symbol ?label ?quantityKind ?conversionMultiplier ?conversionOffset WHERE {
-            ?unit a qudt:Unit .
-            ?unit qudt:hasQuantityKind ?quantityKind .
-
-            # Filter for relevant engineering types
-            FILTER(?quantityKind IN (""" + qk_filter + """))
-
-            # Symbol is highly desirable
-            OPTIONAL { ?unit qudt:symbol ?symbol }
-
-            # English labels only
-            OPTIONAL {
-                ?unit rdfs:label ?label .
-                FILTER(LANG(?label) = "en" || LANG(?label) = "")
-            }
-
-            # Conversion multiplier to SI base unit
-            OPTIONAL { ?unit qudt:conversionMultiplier ?conversionMultiplier }
-
-            # Conversion offset for interval scales (temperature, etc.)
-            OPTIONAL { ?unit qudt:conversionOffset ?conversionOffset }
-        }
-        """
-
-        results = graph.query(query, initNs={"qudt": self.QUDT, "qkdv": self.QKDV})
-
-        # First pass: collect all data per unit URI
-        units_data = {}  # unit_uri -> {symbol, labels, quantity_kinds, conversion_multiplier, conversion_offset}
-
-        for row in results:
-            if not row.unit:
-                continue
-
-            unit_uri = str(row.unit).strip()
-
-            if unit_uri not in units_data:
-                units_data[unit_uri] = {
-                    'symbols': set(),
-                    'labels': set(),
-                    'quantity_kinds': set(),
-                    'conversion_multiplier': None,
-                    'conversion_offset': None
-                }
-
-            # Collect symbol
+        rows: dict[str, dict] = {}
+        for row in graph.query(_UNITS_QUERY, initNs={"qudt": _QUDT}):
+            uri = str(row.unit).strip()
+            data = rows.setdefault(uri, {
+                'symbols': set(), 'labels': set(), 'quantity_kinds': [],
+                'conversion_multiplier': None, 'conversion_offset': None,
+            })
             if row.symbol:
-                units_data[unit_uri]['symbols'].add(str(row.symbol))
-
-            # Collect label
+                data['symbols'].add(str(row.symbol))
             if row.label:
-                units_data[unit_uri]['labels'].add(str(row.label))
-
-            # Collect quantity kind
-            if row.quantityKind:
-                units_data[unit_uri]['quantity_kinds'].add(str(row.quantityKind).strip())
-
-            # Collect conversion factors (prefer non-None values)
+                data['labels'].add(str(row.label))
+            qk = str(row.quantityKind).strip()
+            if qk not in data['quantity_kinds']:
+                data['quantity_kinds'].append(qk)
             if row.conversionMultiplier is not None:
-                units_data[unit_uri]['conversion_multiplier'] = float(row.conversionMultiplier)
-
+                data['conversion_multiplier'] = float(row.conversionMultiplier)
             if row.conversionOffset is not None:
-                units_data[unit_uri]['conversion_offset'] = float(row.conversionOffset)
+                data['conversion_offset'] = float(row.conversionOffset)
 
-        # Second pass: create QUDTUnit objects
-        for unit_uri, data in units_data.items():
-            # Choose best symbol (prefer shortest, most common notation)
-            if data['symbols']:
-                symbol = min(data['symbols'], key=len)
-            else:
-                symbol = self._extract_symbol_from_uri(unit_uri)
-
-            # Choose best label (prefer shortest English one)
-            if data['labels']:
-                label = min(data['labels'], key=len)
-            else:
-                label = symbol
-
-            # Create ONE QUDTUnit per unit with ALL its quantity kinds
-            quantity_kinds_list = list(data['quantity_kinds']) if data['quantity_kinds'] else ['unknown']
-
-            # Create single unit instance with all quantity kinds (default to 1.0/0.0 if missing)
-            unit = QUDTUnit(
-                uri=unit_uri,
+        units: dict[str, QUDTUnit] = {}
+        for uri, data in rows.items():
+            symbol = (min(sorted(data['symbols']), key=len) if data['symbols']
+                      else self._extract_symbol_from_uri(uri))
+            label = min(sorted(data['labels']), key=len) if data['labels'] else symbol
+            multiplier = data['conversion_multiplier']
+            if multiplier is None:
+                logger.warning(
+                    f"{source.name}: {uri} has no qudt:conversionMultiplier; assuming 1.0"
+                )
+                multiplier = 1.0
+            units[uri] = QUDTUnit(
+                uri=uri,
                 symbol=symbol,
                 label=label,
-                quantity_kinds=quantity_kinds_list,
-                conversion_multiplier=data['conversion_multiplier'] if data['conversion_multiplier'] is not None else 1.0,
-                conversion_offset=data['conversion_offset'] if data['conversion_offset'] is not None else 0.0
+                quantity_kinds=sorted(data['quantity_kinds']),
+                conversion_multiplier=multiplier,
+                conversion_offset=data['conversion_offset'] or 0.0,
             )
-
-            # Store by URI (one instance per unit)
-            self.units_by_uri[unit_uri] = unit
-
-            # Index under ALL its quantity kinds
-            for qk in quantity_kinds_list:
-                if qk not in self.units_by_quantity_kind:
-                    self.units_by_quantity_kind[qk] = []
-
-                # Add this unit to the quantity kind index
-                if not any(u.uri == unit_uri for u in self.units_by_quantity_kind[qk]):
-                    self.units_by_quantity_kind[qk].append(unit)
-
-        logger.info(f"Extracted {len(self.units_by_uri)} unique engineering units from graph")
-        logger.info(f"Organized into {len(self.units_by_quantity_kind)} quantity kinds")
+        return units
 
     def _extract_symbol_from_uri(self, uri: str) -> str:
         """Fallback symbol derivation: last URI path segment when ``qudt:symbol`` is missing."""
         parts = uri.replace('#', '/').split('/')
-        symbol = parts[-1] if parts else uri
-        return symbol
+        return parts[-1] if parts else uri
 
-    def _save_to_cache(self) -> bool:
-        """Persist ``units_by_uri`` plus a timestamp to the JSON cache files."""
-        try:
-            # Save units data
-            cache_data = {
-                'units': [unit.to_dict() for unit in self.units_by_uri.values()],
-                'version': '1.0'
-            }
-
-            with open(self.cache_file, 'w') as f:
-                json.dump(cache_data, f, indent=2)
-
-            # Save metadata
-            metadata = {
-                'created': datetime.now().isoformat(),
-                'unit_count': len(self.units_by_uri),
-                'quantity_kind_count': len(self.units_by_quantity_kind)
-            }
-
-            with open(self.metadata_file, 'w') as f:
-                json.dump(metadata, f, indent=2)
-
-            logger.info(f"Saved cache to {self.cache_file}")
-            return True
-
-        except Exception as e:
-            logger.error(f"Failed to save cache: {e}")
-            return False
-
-    def get_units_for_quantity_kind(self, quantity_kind_uri: str) -> List[QUDTUnit]:
+    def get_units_for_quantity_kind(self, quantity_kind_uri: str) -> list[QUDTUnit]:
         """
         Return all units registered for a quantity kind, sorted by symbol.
 
@@ -625,11 +336,9 @@ class QUDTManager:
             self.load()
 
         units = self.units_by_quantity_kind.get(quantity_kind_uri, [])
-
-        # Sort by symbol for better UX
         return sorted(units, key=lambda u: u.symbol.lower())
 
-    def get_unit_by_uri(self, unit_uri: str) -> Optional[QUDTUnit]:
+    def get_unit_by_uri(self, unit_uri: str) -> QUDTUnit | None:
         """
         Return the :class:`QUDTUnit` for *unit_uri*, or ``None`` if unknown.
 
@@ -638,9 +347,7 @@ class QUDTManager:
         if not self.is_loaded:
             self.load()
 
-        # Normalize URI before lookup
-        normalized_uri = self.normalize_unit_uri(unit_uri)
-        return self.units_by_uri.get(normalized_uri)
+        return self.units_by_uri.get(self.normalize_unit_uri(unit_uri))
 
     def convert_value(self, value: float, from_unit_uri: str, to_unit_uri: str) -> float:
         """
@@ -683,15 +390,12 @@ class QUDTManager:
         if not self.is_loaded:
             self.load()
 
-        # Normalize URIs (handle both full URIs and prefixed forms)
         from_unit_uri = self.normalize_unit_uri(from_unit_uri)
         to_unit_uri = self.normalize_unit_uri(to_unit_uri)
 
-        # If same unit, no conversion needed
         if from_unit_uri == to_unit_uri:
             return value
 
-        # Get unit information
         from_unit = self.get_unit_by_uri(from_unit_uri)
         to_unit = self.get_unit_by_uri(to_unit_uri)
 
@@ -700,7 +404,7 @@ class QUDTManager:
         if not to_unit:
             raise ValueError(f"Target unit not found in QUDT: {to_unit_uri}")
 
-        # Check if units are compatible (share at least one quantity kind)
+        # Units should share a quantity kind; the math still runs if not.
         common_qks = set(from_unit.quantity_kinds) & set(to_unit.quantity_kinds)
         if not common_qks:
             logger.warning(
@@ -708,14 +412,7 @@ class QUDTManager:
                 f"{from_unit.quantity_kinds} -> {to_unit.quantity_kinds}"
             )
 
-        # Perform conversion through SI base unit with full QUDT formula
-        # QUDT Formula: SI_value = (value + conversionOffset) * conversionMultiplier
-
-        # Step 1: Convert to SI base unit (handles both ratio and interval scales)
         si_value = (value + from_unit.conversion_offset) * from_unit.conversion_multiplier
-
-        # Step 2: Convert from SI base unit to target unit
-        # target_value = (si_value / to_multiplier) - to_offset
         target_value = (si_value / to_unit.conversion_multiplier) - to_unit.conversion_offset
 
         logger.debug(
@@ -728,10 +425,12 @@ class QUDTManager:
 
     def normalize_unit_uri(self, unit_uri: str) -> str:
         """
-        Expand ``'unit:MilliM'`` / ``'qkdv:Length'`` into their full QUDT URIs.
+        Expand ``'unit:MilliM'`` / ``'qkdv:Length'`` / ``'dyn:MicroSTRAIN'`` into full URIs.
 
-        Full ``http(s)://`` URIs pass through unchanged.  Unknown
-        prefixes also pass through.
+        ``dyn:`` expands to the project namespace, where the dictionary's
+        project-defined units live.  Full ``http(s)://`` URIs pass
+        through unchanged, whatever their namespace.  Unknown prefixes
+        also pass through.
 
         Parameters
         ----------
@@ -748,43 +447,13 @@ class QUDTManager:
 
         unit_uri = str(unit_uri).strip().strip('"\'')
 
-        # Handle namespace prefixes
         if ':' in unit_uri and not unit_uri.startswith('http'):
             prefix, local = unit_uri.split(':', 1)
             if prefix == 'unit':
                 return f'http://qudt.org/vocab/unit/{local}'
             elif prefix == 'qkdv':
                 return f'http://qudt.org/vocab/quantitykind/{local}'
+            elif prefix == 'dyn':
+                return f'{DYN_NAMESPACE_URI}{local}'
 
         return unit_uri
-
-    def clear_cache(self) -> None:
-        """Delete the on-disk cache and metadata files (in-memory indexes untouched)."""
-        try:
-            if self.cache_file.exists():
-                self.cache_file.unlink()
-            if self.metadata_file.exists():
-                self.metadata_file.unlink()
-            logger.info("Cache cleared")
-        except Exception as e:
-            logger.error(f"Failed to clear cache: {e}")
-
-    def get_cache_info(self) -> CacheInfo:
-        """
-        Return a diagnostic snapshot of cache state.
-
-        Returns
-        -------
-        CacheInfo
-            TypedDict with ``is_loaded``, ``cache_exists``,
-            ``cache_fresh``, ``unit_count``, ``quantity_kind_count``,
-            and ``cache_file`` (absolute path).
-        """
-        return {
-            'is_loaded': self.is_loaded,
-            'cache_exists': self.cache_file.exists(),
-            'cache_fresh': self._is_cache_fresh() if self.cache_file.exists() else False,
-            'unit_count': len(self.units_by_uri),
-            'quantity_kind_count': len(self.units_by_quantity_kind),
-            'cache_file': str(self.cache_file)
-        }

@@ -377,7 +377,9 @@ dyn:StrainEnergyDensity rdf:type owl:NamedIndividual, dyn:SeriesType ;
     rdfs:comment "Energy absorbed per unit volume, area under true stress-strain curve (Meyers 1994, Chen & Song 2011)"@en ;
     dyn:hasDefaultColumnName "strain_energy_density" ;
     qudt:hasQuantityKind qkdv:EnergyDensity ;
-    dyn:hasUnit unit:MegaPA ;
+    # MJ/m3, not MPa: numerically identical (1 MJ/m3 = 1 MPa), but MegaPA is
+    # not an EnergyDensity unit, so it gave the unit combo no default.
+    dyn:hasUnit unit:MegaJ-PER-M3 ;
     dyn:hasLegendTemplate "Strain Energy Density ({analysis_method})" ;
     dyn:hasDefaultSeriesClass dyn:ProcessedData ;
     dyn:requiresStrainGauge false .

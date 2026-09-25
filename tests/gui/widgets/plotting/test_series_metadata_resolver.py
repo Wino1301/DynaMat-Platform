@@ -141,9 +141,15 @@ class TestIsDimensionlessUnit:
     def test_known_dimensionless_symbols(self, resolver, symbol):
         assert resolver._is_dimensionless_unit("http://other/Foo", symbol) is True
 
-    def test_non_ascii_symbol_is_dimensionless(self, resolver):
-        # CJK '一' (one) is QUDT's UNITLESS symbol on some entries
+    def test_qudt_unitless_symbol_is_dimensionless(self, resolver):
+        # CJK '一' (one) is QUDT's UNITLESS symbol
         assert resolver._is_dimensionless_unit("http://other/Foo", "一") is True
+
+    @pytest.mark.parametrize("symbol", ["m²", "MJ/m³", "°C", "με"])
+    def test_other_non_ascii_symbols_are_units(self, resolver, symbol):
+        # Only QUDT's CJK one is a placeholder; superscripts, degree signs
+        # and Greek prefixes belong to real units and stay on the axis.
+        assert resolver._is_dimensionless_unit("http://other/Foo", symbol) is False
 
     def test_real_symbol_is_not_dimensionless(self, resolver):
         assert resolver._is_dimensionless_unit("http://qudt.org/vocab/unit/MegaPA", "MPa") is False
@@ -164,6 +170,14 @@ class TestAxisLabels:
 
     def test_time_label_includes_ms(self, resolver):
         assert resolver.get_axis_label("dyn:Time") == "Time (ms)"
+
+    def test_strain_energy_density_label_includes_mj_per_m3(self, resolver):
+        # Default unit is MegaJ-PER-M3 (an EnergyDensity unit); its
+        # non-ASCII symbol must not be mistaken for a unitless placeholder.
+        assert resolver.get_axis_label("dyn:StrainEnergyDensity") == "Strain Energy Density (MJ/m³)"
+
+    def test_project_defined_unit_symbol_resolves(self, resolver):
+        assert resolver.resolve_unit_symbol("dyn:MicroSTRAIN") == "με"
 
     def test_include_unit_false_strips_unit(self, resolver):
         assert resolver.get_axis_label("dyn:Stress", include_unit=False) == "Engineering Stress"

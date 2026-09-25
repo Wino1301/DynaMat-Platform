@@ -175,7 +175,7 @@ class TestConstruction:
             ontology_manager=ontology_manager, qudt_manager=None,
         )
         qtbot.addWidget(w)
-        # Should have loaded a real QUDTManager (qudt_cache is present)
+        # Should have loaded a real QUDTManager
         assert w.qudt_manager is not None
 
     def test_qudt_manager_falls_back_to_none_on_load_failure(

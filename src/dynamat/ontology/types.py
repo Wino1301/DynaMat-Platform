@@ -6,10 +6,8 @@ Role
 Canonical home for payload shapes used by multiple ontology
 sub-packages (and their GUI / mechanical / consensus consumers).  Types
 that are *returned by exactly one method* and not re-used elsewhere
-stay local to their owning module — see the ``CacheInfo`` in
-:mod:`dynamat.ontology.qudt.qudt_manager` and the
-``LoaderStatistics`` tree in
-:mod:`dynamat.ontology.core.ontology_loader`.
+stay local to their owning module — see the ``LoaderStatistics``
+tree in :mod:`dynamat.ontology.core.ontology_loader`.
 
 Ontology Terms
 --------------
