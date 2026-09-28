@@ -16,6 +16,11 @@ Ontology Terms
 - ``qudt:numericValue``, ``qudt:unit``, ``qudt:hasQuantityKind``,
   ``qudt:standardUncertainty`` — predicates on the QV BNode whose
   literal values populate the dict fields.
+- ``qudt:lowerBound``, ``qudt:upperBound`` — corridor BNode predicates
+  behind the ``lower_bound`` / ``upper_bound`` fields.
+- ``dc:source``, ``prov:wasGeneratedBy``, ``dc:bibliographicCitation``,
+  ``dc:contributor``, ``dc:created`` — provenance predicates behind the
+  optional provenance fields.
 - ``rdfs:label``, ``dyn:hasName``, ``dyn:hasMaterialName``,
   ``dyn:hasSpecimenID`` — predicates that back the ``name`` / ``label``
   fields of :class:`InstanceResult`.
@@ -25,16 +30,19 @@ Related Modules
 - :mod:`dynamat.ontology.qudt.qudt_converter` — uses
   :class:`QuantityValueDict` as the input/output shape for
   :class:`QVHelper`.
-- :mod:`dynamat.ontology.query.quantity_helpers` — tolerant extractors
-  that accept :class:`QuantityValueDict` or a bare scalar.
-- :mod:`dynamat.ontology.query.instance_query_builder` —
-  ``_extract_quantity_value`` produces dicts conforming to
-  :class:`QuantityValueDict`.
+- :mod:`dynamat.ontology.query.quantity_helpers` — the single graph
+  reader (:func:`extract_measurement_dict` and its two halves) that
+  produces :class:`QuantityValueDict`, plus tolerant extractors that
+  accept it or a bare scalar.
 - :mod:`dynamat.ontology.query.domain_queries` —
   :meth:`DomainQueries.get_instances_of_class` returns
   ``list[InstanceResult]``.
-- :mod:`dynamat.gui.widgets.base.quantity_value_widget` —
-  ``QuantityValueWidget.getData()`` returns :class:`QuantityValueDict`.
+- :mod:`dynamat.gui.widgets.base.quantity_value_widget`,
+  :mod:`dynamat.gui.widgets.base.bounds_quantity_value_widget` —
+  ``getData()`` returns :class:`QuantityValueDict`.
+- :mod:`dynamat.gui.widgets.analysis.shared` — re-exports
+  :class:`QuantityValueDict` as the measurement member of its
+  ``SlotValue`` union.
 - :mod:`dynamat.gui.core.widget_factory`,
   :mod:`dynamat.gui.dependencies.dependency_manager`,
   :mod:`dynamat.gui.widgets.base.entity_selector` — consume
@@ -42,42 +50,67 @@ Related Modules
   dropdowns and selectors.
 """
 
+# No ``from __future__ import annotations`` here: under postponed
+# evaluation Python 3.11 cannot see ``NotRequired`` inside a TypedDict,
+# so every key would land in ``__required_keys__``.
+
+from datetime import date
 from typing import NotRequired, TypedDict
 
 
 class QuantityValueDict(TypedDict):
     """
-    Widget/query payload shape for a ``qudt:QuantityValue``.
+    Payload shape for a ``qudt:QuantityValue`` point value or a bounds corridor.
 
-    Produced by :meth:`QuantityValueWidget.getData` (write path) and
-    :meth:`InstanceQueryBuilder._extract_quantity_value` (read path).
-    ``value`` and ``unit`` are required; every other key is
-    path-dependent:
+    The one dict shape for a measurement everywhere in the platform: what
+    the measurement widgets' ``getData`` return and ``setData`` accept,
+    what every graph reader returns (they all delegate to
+    :mod:`dynamat.ontology.query.quantity_helpers`), and what
+    :func:`dynamat.gui.parsers.rdf_core.add_value_to_graph` writes back.
+    Analysis-wizard state slots hold the same shape (re-exported from
+    :mod:`dynamat.gui.widgets.analysis.shared`).
 
-    - ``unit_symbol`` — write-side only; the short form picked from the
+    Every key is ``NotRequired`` because which keys are present depends
+    on ``pattern`` and on the triples the BNode carries:
+
+    - ``pattern`` -- ``'quantity_value'`` (point value) or ``'bounds'``
+      (corridor).  Always set by the readers and widgets; a hand-built
+      writer payload may omit it (the writer dispatches on
+      ``lower_bound`` / ``value``, not on the tag).
+    - ``value`` -- point value only; ``qudt:numericValue``.
+    - ``lower_bound`` / ``upper_bound`` -- corridor only;
+      ``qudt:lowerBound`` / ``qudt:upperBound``.
+    - ``unit`` -- ``qudt:unit`` URI.  The only key carrying the unit;
+      no second copy under another name.  Absent on a dimensionless
+      corridor.
+    - ``unit_symbol`` -- write side only; the short form picked from the
       unit dropdown (``"mm"``).
-    - ``quantity_kind`` — either side; ``qkdv:`` URI for dimensional
-      filtering.
-    - ``pattern`` — either side; literal tag (``'quantity_value'`` vs
-      ``'bounds_quantity_value'``) for shape dispatch.
-    - ``uncertainty`` — either side; standard uncertainty, consumed by
-      the consensus aggregator.
-    - ``source`` — read-side only; ``dc:source`` text such as
-      ``"Literature"`` or ``"Consensus"``.
-    - ``activity`` — read-side only; ``prov:wasGeneratedBy`` URI of
-      the test that produced this value.
-
-    ``unit`` is the only key carrying ``qudt:unit``; the readers do not
-    emit a second copy of it under another name.
+    - ``quantity_kind`` -- ``qudt:hasQuantityKind`` URI.
+    - ``uncertainty`` -- point value only; ``qudt:standardUncertainty``,
+      consumed by the consensus aggregator.
+    - ``source`` -- ``dc:source`` text such as ``"Literature"`` or
+      ``"Consensus"``.
+    - ``activity`` -- ``prov:wasGeneratedBy`` URI of the test that
+      produced the value.
+    - ``citation`` / ``contributor`` / ``created`` --
+      ``dc:bibliographicCitation`` / ``dc:contributor`` / ``dc:created``
+      catalog provenance written by ``ProvenancedQuantityValueWidget``.
+      ``created`` is a :class:`datetime.date` when read from an
+      ``xsd:date`` literal, a string otherwise.
     """
-    value: float
-    unit: str
+    pattern: NotRequired[str]
+    value: NotRequired[float]
+    lower_bound: NotRequired[float]
+    upper_bound: NotRequired[float]
+    unit: NotRequired[str]
     unit_symbol: NotRequired[str]
     quantity_kind: NotRequired[str]
-    pattern: NotRequired[str]
     uncertainty: NotRequired[float]
     source: NotRequired[str]
     activity: NotRequired[str]
+    citation: NotRequired[str]
+    contributor: NotRequired[str]
+    created: NotRequired[str | date]
 
 
 class InstanceResult(TypedDict):

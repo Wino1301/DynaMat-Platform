@@ -10,7 +10,7 @@ The query layer sits above `core/` (graph + namespace manager) and `cache/` (met
 2. **Domain queries** (`DomainQueries`) — wraps the executor with material / specimen / test / series-type lookups that callers use as ordinary Python method calls.  Delegates URI resolution to `NamespaceManager` and unit-symbol lookups to `QUDTManager`.  Also hosts a small unit-resolution façade (`get_property_unit`, `get_property_quantity_kind`, `convert_property_to_si`, `convert_property_from_si`, plus the kind-level `get_si_unit_for_quantity_kind` / `find_compositional_unit`) backed by a lazy `PropertyUnitResolver` — single instantiation site shared by every consumer that needs SI conversion against `dyn:hasUnit`.
 3. **SHPB domain queries** (`SHPBDomainQueries`) — specialised batch queries for the SHPB testing setup: bar geometry + material elastic properties (one call), specimen geometry + standard uncertainties, gauge calibration properties, equipment-link resolution from a test instance.  Independent of `DomainQueries`; consumed by `mechanical.shpb.metrics.bridge` and `mechanical.shpb.io.calculator_builder` to drop their previously-duplicated `_lookup_material_properties` / `_lookup_bar_density` blocks.
 4. **Instance indexing** (`InstanceQueryBuilder`) — scans per-specimen TTL folders, builds a lightweight in-memory index graph separate from the main ontology graph, and provides lazy TTL re-parsing via `load_full_instance_data()`.
-5. **Value coercion** (`extract_numeric_value`, `extract_uncertainty_value`) — tolerant adapters for the dual "QV dict vs bare scalar vs rdflib value" shape the read path can produce.  Used by every downstream consumer that might receive either.  The same module holds the one bounds-BNode reader (`is_bounds_bnode`, `extract_bounds_dict`) shared by `OntologyManager.get_individual_property_values` and the GUI's `IndividualWriter.read_individual_data`.
+5. **Measurement reading and value coercion** (`quantity_helpers`) — the single reader for a measurement BNode: `extract_measurement_dict` dispatches a `qudt:lowerBound` corridor to `extract_bounds_dict` and a `qudt:QuantityValue` point value to `extract_quantity_value_dict`, both returning a `QuantityValueDict`.  Every reader in the platform delegates to it (`InstanceQueryBuilder`, `merge_batch_inherited`, `OntologyManager.get_individual_property_values`, the GUI's `IndividualWriter.read_individual_data`, the SHPB `TestTTLLoader`).  Alongside it, `extract_numeric_value` / `extract_uncertainty_value` are tolerant adapters for the dual "QV dict vs bare scalar vs rdflib value" shape the read path can produce.
 6. **Calibration datasets** (`CalibrationExperimentLoader`) — bridges the ontology (specimen catalog + test instances + DQV trust cards + JC bounds) and the PINN trainer by assembling a self-contained `CalibrationDataset` per material.
 
 The forward-looking storage architecture (TTL + SQLite + Parquet/HDF5) is documented in [`hybrid_storage_architecture.md`](hybrid_storage_architecture.md) co-located in this directory.  Phase 2 is realised today via the in-memory rdflib index; SQLite remains a planned migration.
@@ -24,7 +24,8 @@ Classes:
 - `dyn:SpecimenBatchID` — optional batch-level filter
 - `dyn:AnalysisFile` — processed CSV path resolution in the calibration loader
 - `dyn:ScienceTrustCard`, `dyn:JCParameterBounds` — DQV gating + PINN bounds resolution
-- `qudt:QuantityValue` — read via `_extract_quantity_value` into a `QuantityValueDict`
+- `qudt:QuantityValue` — read via `quantity_helpers.extract_quantity_value_dict` into a `QuantityValueDict`
+- `qudt:lowerBound` / `qudt:upperBound` corridor BNode — read via `quantity_helpers.extract_bounds_dict` into the same `QuantityValueDict` shape (`pattern` `'bounds'`)
 
 Properties (selected, full list in each submodule docstring):
 - `dyn:hasMaterial`, `dyn:hasMaterialName`, `dyn:hasSpecimenID`, `dyn:hasShape`, `dyn:hasSpecimenBatchID`, `dyn:hasManufacturedDate`
@@ -59,10 +60,15 @@ Functions:
 - `discover_elastic_tests(elastic_dir)` — standalone filesystem walker for elastic bar-to-bar tests, independent of the ontology graph
 - `extract_numeric_value(value)` — coerce QV dict / rdflib value / scalar to `float`
 - `extract_uncertainty_value(value)` — extract positive standard uncertainty from a QV dict
+- `extract_measurement_dict(graph, node, *, include_provenance=True)` — the dispatcher: corridor dict, point-value dict, or `None` for any other node
+- `is_quantity_value_bnode(graph, node)` — `True` for a BNode typed `qudt:QuantityValue`
+- `extract_quantity_value_dict(graph, node, *, include_provenance=True)` — read a point value into the `'quantity_value'` dict (`value`, `unit`, `quantity_kind`, `uncertainty`, and with provenance `source`, `activity`, `citation`, `contributor`, `created`; each key only when its triple exists)
 - `is_bounds_bnode(graph, node)` — `True` for a BNode carrying `qudt:lowerBound`
 - `extract_bounds_dict(graph, bnode)` — read a `qudt:lowerBound` / `qudt:upperBound` BNode into the `'bounds'` dict (`lower_bound`, `upper_bound`, optional `unit` / `quantity_kind`)
 
-All 14 names are re-exported from `dynamat.ontology.query`.
+Constants: `QUANTITY_VALUE_PATTERN` (`"quantity_value"`) and `BOUNDS_PATTERN` (`"bounds"`), the two `pattern` tags.
+
+All 19 names are re-exported from `dynamat.ontology.query`.
 
 ## Usage
 
@@ -125,6 +131,15 @@ from rdflib import Literal
 extract_numeric_value(Literal("6.35"))                               # 6.35
 extract_numeric_value({"value": 6.35, "unit": "unit:MilliM"})        # 6.35
 
+# Read a measurement BNode (point value or bounds corridor) off any graph
+from rdflib import Graph, URIRef
+from dynamat.ontology.query import extract_measurement_dict
+
+g = Graph().parse("DYNML-A356-0001_specimen.ttl")
+specimen_ref = URIRef("https://dynamat.utep.edu/ontology#DYNML_A356_0001")
+for pred, obj in g.predicate_objects(specimen_ref):
+    measurement = extract_measurement_dict(g, obj)   # None for literals / URIs
+
 # Standalone filesystem walker for elastic tests (no ontology needed)
 from dynamat.config import config
 elastic = discover_elastic_tests(config.ELASTIC_DIR)
@@ -163,8 +178,10 @@ elastic = discover_elastic_tests(config.ELASTIC_DIR)
 - **SPARQL f-string interpolation.** Most queries in this package build SPARQL via f-strings with URIs / literal values interpolated directly.  This is a latent injection vector when callers ever pass untrusted input.  Tracked in `memory/project_sparql_fstring_hardening.md`; the canonical fix is `rdflib.plugins.sparql.prepareQuery(...)` + `initBindings` (already the correct pattern in `SPARQLExecutor.execute_query`).  Deferred from the documentation passes.
 - **DQV gating short-circuits when no criteria are supplied.** `CalibrationExperimentLoader._apply_quality_gate` returns `(True, None, {}, set())` when both criteria dicts are empty — the DQV SPARQL is only fired when the caller actually asks for gating.
 - **`_to_float` was consolidated** into `extract_numeric_value` in `quantity_helpers`; the latter now handles `decimal.Decimal` and rdflib `toPython()` in addition to QV dicts and scalars.  One canonical coercion function platform-wide.
-- **One bounds reader, in the ontology layer.** `extract_bounds_dict` is the inverse of `gui.parsers.rdf_core.create_bounds_quantity_value`; it lives here, not in `gui/parsers`, so `OntologyManager.get_individual_property_values` (population rules filling a `BoundsQuantityValueWidget` corridor) and `IndividualWriter.read_individual_data` share it without the ontology layer importing `dynamat.gui`.  A dimensionless corridor has no `qudt:unit` triple and its dict has no `unit` key (never `unit:UNITLESS`).  `InstanceQueryBuilder._extract_bounds_quantity_value` is still a separate copy tagged `'bounds_quantity_value'`; folding it in changes the index path's pattern tag and is left for the queued pattern-string consolidation.
-- **`QuantityValueDict` canonical home is `dynamat.ontology.types`** (not this package).  The read path in `InstanceQueryBuilder._extract_quantity_value` populates every required + optional key of that TypedDict.
+- **One measurement reader, in the ontology layer.** `extract_quantity_value_dict` / `extract_bounds_dict` are the inverses of `gui.parsers.rdf_core.create_quantity_value` / `create_bounds_quantity_value`; they live here, not in `gui/parsers`, so the ontology-side readers and the GUI / SHPB readers share them without the ontology layer importing `dynamat.gui`.  A dimensionless corridor has no `qudt:unit` triple and its dict has no `unit` key (never `unit:UNITLESS`).  Point values are detected by `rdf:type qudt:QuantityValue`, corridors by `qudt:lowerBound`; the dispatcher tests the corridor first.
+- **First-object semantics.** `qudt:numericValue` takes the first *literal* object; every other predicate takes the first object only, so a non-literal first `qudt:standardUncertainty` leaves `uncertainty` absent rather than falling through to a later literal.  The writer emits one object per predicate; the rule only matters for hand-edited TTL.
+- **`include_provenance=False`** is for readers that copy a value into another subject's form: `OntologyManager.get_individual_property_values` (population rules) passes it so a catalog individual's `dc:source` / citation does not ride along into the specimen form.
+- **`QuantityValueDict` canonical home is `dynamat.ontology.types`** (not this package).  One TypedDict covers the point value and the corridor, so every key is `NotRequired`; `pattern` says which keys to expect.
 - **Unit-resolution façade emits a one-shot `logger.warning` per missing `dyn:hasUnit` annotation.**  SHACL does not enforce that annotation today (see `qudt_shapes.ttl` — only the `qudt:QuantityValue` BNode shape is enforced), so missing-unit cases must surface explicitly without spamming logs.  The warning is gated by `_warned_missing_units: set[str]`; the value is still passed through unchanged so callers do not crash mid-calculation.  Every in-tree consumer (`gui/dependencies/dependency_manager`, `mechanical/shpb/metrics/bridge`, `gui/widgets/shpb/pages/equipment_page`, `gui/widgets/shpb/pages/results_page`) now goes through this façade — escalating to a hard raise on missing-unit is a single-method change once any annotation gaps are closed.
 - **Direct unit conversions (no property lookup) keep using `QUDTConverter` directly.**  When the call site already knows the unit (e.g. `unit:MicroSEC` for sample-time arrays), going through the façade adds no value — instantiate a `QUDTConverter` against `ontology_manager.qudt_manager` and call `to_si`/`array_to_si` with the unit URI.
 

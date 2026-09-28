@@ -8,13 +8,15 @@ field schema (``__required_keys__`` / ``__optional_keys__``), the
 
 Validates that:
 - ``__all__`` exposes exactly the two documented public types.
-- ``QuantityValueDict`` requires the documented two keys (``value``,
-  ``unit``) and lists every documented optional key.
+- ``QuantityValueDict`` has no required key (one shape for a point
+  value and a bounds corridor, so presence depends on ``pattern``) and
+  lists every documented key, including the corridor and catalog
+  provenance keys the shared reader emits.
 - ``InstanceResult`` requires every documented attribute
   (``uri``, ``name``, ``label``) — there are no optionals on this dict.
 - TypedDict instantiation at runtime returns a plain ``dict``.
-- Constructing with only the required keys is valid; constructing
-  with the full optional set is also valid.
+- Constructing a minimal point value or corridor is valid;
+  constructing with the full point-value key set is also valid.
 """
 
 from __future__ import annotations
@@ -42,34 +44,76 @@ class TestPublicSurface:
 
 class TestQuantityValueDictSchema:
 
-    def test_required_keys(self):
-        # value + unit are the only required keys per the docstring.
-        assert QuantityValueDict.__required_keys__ == frozenset({"value", "unit"})
+    def test_no_required_keys(self):
+        # One shape for a point value and a corridor: which keys are
+        # present depends on ``pattern``, so none is required.
+        assert QuantityValueDict.__required_keys__ == frozenset()
 
     def test_optional_keys_match_documented(self):
         expected_optional = {
+            "pattern",
+            "value",
+            "lower_bound",
+            "upper_bound",
+            "unit",
             "unit_symbol",
             "quantity_kind",
-            "pattern",
             "uncertainty",
             "source",
             "activity",
+            "citation",
+            "contributor",
+            "created",
         }
         assert QuantityValueDict.__optional_keys__ == frozenset(expected_optional)
 
     def test_total_key_count(self):
-        # 2 required + 6 optional = 8 documented fields.
         all_keys = (QuantityValueDict.__required_keys__
                     | QuantityValueDict.__optional_keys__)
-        assert len(all_keys) == 8
+        assert len(all_keys) == 13
         # The removed read-side duplicate of ``unit`` must not come back.
         assert "reference_unit" not in all_keys
+
+    def test_every_reader_key_is_declared(self):
+        """Every key the shared graph reader can emit is a declared field,
+        so the TypedDict is the complete contract for reader output."""
+        from rdflib import BNode, Graph, Literal, Namespace, URIRef
+        from rdflib.namespace import RDF, XSD
+
+        from dynamat.ontology.query.quantity_helpers import (
+            extract_bounds_dict,
+            extract_quantity_value_dict,
+        )
+
+        qudt = Namespace("http://qudt.org/schema/qudt/")
+        dc = Namespace("http://purl.org/dc/terms/")
+        prov = Namespace("http://www.w3.org/ns/prov#")
+        g, qv, corridor = Graph(), BNode(), BNode()
+        g.add((qv, RDF.type, qudt.QuantityValue))
+        g.add((qv, qudt.numericValue, Literal(1.0)))
+        g.add((qv, qudt.unit, URIRef("http://qudt.org/vocab/unit/M")))
+        g.add((qv, qudt.hasQuantityKind, URIRef("http://qudt.org/vocab/quantitykind/Length")))
+        g.add((qv, qudt.standardUncertainty, Literal(0.1)))
+        g.add((qv, dc.source, Literal("Literature")))
+        g.add((qv, prov.wasGeneratedBy, URIRef("https://example.org/Test_1")))
+        g.add((qv, dc.bibliographicCitation, Literal("Doe 2020")))
+        g.add((qv, dc.contributor, Literal("ecazares")))
+        g.add((qv, dc.created, Literal("2026-09-25", datatype=XSD.date)))
+        g.add((corridor, qudt.lowerBound, Literal(0.0)))
+        g.add((corridor, qudt.upperBound, Literal(1.0)))
+        emitted = (set(extract_quantity_value_dict(g, qv))
+                   | set(extract_bounds_dict(g, corridor)))
+        assert emitted <= QuantityValueDict.__optional_keys__
 
     def test_minimal_instantiation_returns_plain_dict(self):
         qv = QuantityValueDict(value=1.0, unit="unit:MilliM")
         # TypedDict at runtime is a plain dict.
         assert isinstance(qv, dict)
         assert qv == {"value": 1.0, "unit": "unit:MilliM"}
+
+    def test_minimal_corridor_instantiation(self):
+        qv = QuantityValueDict(pattern="bounds", lower_bound=0.0, upper_bound=1.0)
+        assert qv == {"pattern": "bounds", "lower_bound": 0.0, "upper_bound": 1.0}
 
     def test_full_instantiation_round_trips(self):
         qv = QuantityValueDict(

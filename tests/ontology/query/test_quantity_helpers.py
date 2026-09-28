@@ -1,10 +1,11 @@
 """Unit tests for dynamat.ontology.query.quantity_helpers.
 
-Two pure adapters that funnel every "value source" in the platform —
-``QuantityValue`` dicts, rdflib literals, ``Decimal``, numeric strings,
-bare scalars — into a single coerced ``float`` (or ``None``). Tests
-exercise every input shape and the strictly-positive filter on the
-uncertainty side.
+Two jobs.  The single graph reader for measurement BNodes (point
+``qudt:QuantityValue`` and ``qudt:lowerBound`` corridor), which every
+reader in the platform delegates to; and two pure adapters that funnel
+every "value source" (``QuantityValue`` dicts, rdflib literals,
+``Decimal``, numeric strings, bare scalars) into a single coerced
+``float`` (or ``None``).
 
 Validates that:
 - ``extract_numeric_value`` returns the embedded float for every
@@ -19,9 +20,21 @@ Validates that:
   unit / quantity_kind present only when the BNode has them (a
   dimensionless corridor omits ``unit``, matching the writer; no
   duplicate unit key is emitted),
-  the output round-trips through ``create_bounds_quantity_value``, and
-  ``IndividualWriter`` consumes this reader rather than a private copy.
+  and the output round-trips through ``create_bounds_quantity_value``.
+- ``is_quantity_value_bnode`` detects a point value by ``rdf:type``, not
+  by a ``qudt:unit`` triple.
+- ``extract_quantity_value_dict`` reads a point value with and without
+  uncertainty and provenance; ``include_provenance=False`` drops exactly
+  the five provenance keys; the output round-trips through
+  ``create_quantity_value``.
+- First-object semantics: a non-literal first ``qudt:standardUncertainty``
+  leaves ``uncertainty`` absent (it does not fall through to a later
+  literal), while ``qudt:numericValue`` skips a non-literal object.
+- ``extract_measurement_dict`` dispatches bounds first, then point
+  value, and returns ``None`` for anything else.
 """
+
+from __future__ import annotations
 
 from decimal import Decimal
 
@@ -30,10 +43,15 @@ from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
 from dynamat.ontology.query.quantity_helpers import (
+    BOUNDS_PATTERN,
+    QUANTITY_VALUE_PATTERN,
     extract_bounds_dict,
+    extract_measurement_dict,
     extract_numeric_value,
+    extract_quantity_value_dict,
     extract_uncertainty_value,
     is_bounds_bnode,
+    is_quantity_value_bnode,
 )
 
 
@@ -388,10 +406,181 @@ class TestExtractBoundsDict:
         second = extract_bounds_dict(g2, create_bounds_quantity_value(g2, first))
         assert second == first
 
-    def test_is_the_individual_writer_reader(self):
-        """Single source: the catalog load-existing flow reads bounds
-        through this function, not a private copy."""
-        from dynamat.gui.parsers import individual_writer
 
-        assert individual_writer.extract_bounds_dict is extract_bounds_dict
-        assert not hasattr(individual_writer.IndividualWriter, "_extract_bounds")
+# ============================================================================
+# Point-value reader — is_quantity_value_bnode / extract_quantity_value_dict
+# ============================================================================
+
+_PROV = Namespace("http://www.w3.org/ns/prov#")
+_DC = Namespace("http://purl.org/dc/terms/")
+_MILLI_M = URIRef("http://qudt.org/vocab/unit/MilliM")
+_LENGTH = URIRef("http://qudt.org/vocab/quantitykind/Length")
+_ACTIVITY = URIRef("https://dynamat.utep.edu/ontology#TEST_001")
+_CONTRIBUTOR = URIRef("https://dynamat.utep.edu/ontology#User_ecazares")
+_PROVENANCE_KEYS = {"source", "activity", "citation", "contributor", "created"}
+
+
+def _qv_graph(*, uncertainty: bool = True, provenance: bool = False) -> tuple[Graph, BNode]:
+    """One point-value BNode written by the platform writer, optionally
+    carrying uncertainty and the five provenance triples."""
+    from dynamat.gui.parsers.rdf_core import create_quantity_value
+
+    g = Graph()
+    payload = {"value": 6.35, "unit": str(_MILLI_M), "quantity_kind": str(_LENGTH)}
+    if uncertainty:
+        payload["uncertainty"] = 0.01
+    b = create_quantity_value(g, payload)
+    if provenance:
+        g.add((b, _DC.source, Literal("Literature")))
+        g.add((b, _PROV.wasGeneratedBy, _ACTIVITY))
+        g.add((b, _DC.bibliographicCitation, Literal("Doe et al. 2020")))
+        g.add((b, _DC.contributor, _CONTRIBUTOR))
+        g.add((b, _DC.created, Literal("2026-09-25", datatype=XSD.date)))
+    return g, b
+
+
+def _objects_non_literal_first(predicate):
+    """A ``Graph.objects`` replacement that yields non-literal objects of
+    *predicate* before literal ones, so an order-dependent rule can be
+    pinned (a graph promises no iteration order)."""
+    original = Graph.objects
+
+    def ordered(self, subject=None, pred=None, unique=False):
+        objs = list(original(self, subject, pred, unique))
+        if pred == predicate:
+            objs.sort(key=lambda o: isinstance(o, Literal))
+        return iter(objs)
+
+    return ordered
+
+
+class TestIsQuantityValueBnode:
+
+    def test_typed_point_value(self):
+        g, b = _qv_graph()
+        assert is_quantity_value_bnode(g, b) is True
+
+    def test_corridor_is_not_a_point_value(self):
+        g, b = _bounds_graph(unit=True)
+        assert is_quantity_value_bnode(g, b) is False
+
+    def test_untyped_bnode_with_unit_is_not_claimed(self):
+        """Detection is by rdf:type, not by a qudt:unit triple."""
+        g, b = Graph(), BNode()
+        g.add((b, _QUDT.numericValue, Literal(1.0)))
+        g.add((b, _QUDT.unit, _MILLI_M))
+        assert is_quantity_value_bnode(g, b) is False
+
+    @pytest.mark.parametrize("node", [URIRef("http://example.org/x"), Literal(1.0), None])
+    def test_non_bnodes(self, node):
+        g, _ = _qv_graph()
+        assert is_quantity_value_bnode(g, node) is False
+
+
+class TestExtractQuantityValueDict:
+
+    def test_point_value_with_uncertainty(self):
+        g, b = _qv_graph()
+        assert extract_quantity_value_dict(g, b) == {
+            "pattern": QUANTITY_VALUE_PATTERN,
+            "value": 6.35,
+            "unit": str(_MILLI_M),
+            "quantity_kind": str(_LENGTH),
+            "uncertainty": 0.01,
+        }
+
+    def test_point_value_without_uncertainty(self):
+        g, b = _qv_graph(uncertainty=False)
+        result = extract_quantity_value_dict(g, b)
+        assert "uncertainty" not in result
+        assert result["value"] == 6.35
+
+    def test_provenance_present(self):
+        from datetime import date
+
+        g, b = _qv_graph(provenance=True)
+        result = extract_quantity_value_dict(g, b)
+        assert result["source"] == "Literature"
+        assert result["activity"] == str(_ACTIVITY)
+        assert result["citation"] == "Doe et al. 2020"
+        assert result["contributor"] == str(_CONTRIBUTOR)
+        assert result["created"] == date(2026, 9, 25)
+
+    def test_provenance_absent_leaves_keys_out(self):
+        g, b = _qv_graph()
+        assert not (_PROVENANCE_KEYS & set(extract_quantity_value_dict(g, b)))
+
+    def test_include_provenance_false_drops_exactly_the_provenance_keys(self):
+        g, b = _qv_graph(provenance=True)
+        full = extract_quantity_value_dict(g, b)
+        bare = extract_quantity_value_dict(g, b, include_provenance=False)
+        assert set(full) - set(bare) == _PROVENANCE_KEYS
+        assert bare == {k: v for k, v in full.items() if k not in _PROVENANCE_KEYS}
+
+    def test_non_literal_uncertainty_leaves_key_absent(self):
+        g, b = Graph(), BNode()
+        g.add((b, RDF.type, _QUDT.QuantityValue))
+        g.add((b, _QUDT.numericValue, Literal(6.35)))
+        g.add((b, _QUDT.standardUncertainty, URIRef("http://example.org/x")))
+        assert "uncertainty" not in extract_quantity_value_dict(g, b)
+
+    def test_non_literal_first_uncertainty_does_not_fall_through(self, monkeypatch):
+        """First object wins: the reader stops at a non-literal first
+        qudt:standardUncertainty and never reaches the literal behind it
+        (the retired SHPB loader copy skipped ahead to the literal)."""
+        g, b = Graph(), BNode()
+        g.add((b, RDF.type, _QUDT.QuantityValue))
+        g.add((b, _QUDT.numericValue, Literal(6.35)))
+        g.add((b, _QUDT.standardUncertainty, URIRef("http://example.org/x")))
+        g.add((b, _QUDT.standardUncertainty, Literal(0.01)))
+        monkeypatch.setattr(
+            Graph, "objects", _objects_non_literal_first(_QUDT.standardUncertainty),
+        )
+        assert "uncertainty" not in extract_quantity_value_dict(g, b)
+
+    def test_non_literal_first_numeric_value_is_skipped(self, monkeypatch):
+        """qudt:numericValue is the one predicate that takes the first
+        *literal* object."""
+        g, b = Graph(), BNode()
+        g.add((b, RDF.type, _QUDT.QuantityValue))
+        g.add((b, _QUDT.numericValue, URIRef("http://example.org/x")))
+        g.add((b, _QUDT.numericValue, Literal(6.35)))
+        monkeypatch.setattr(
+            Graph, "objects", _objects_non_literal_first(_QUDT.numericValue),
+        )
+        assert extract_quantity_value_dict(g, b)["value"] == 6.35
+
+    def test_round_trips_through_the_writer(self):
+        from dynamat.gui.parsers.rdf_core import create_quantity_value
+
+        g, b = _qv_graph(provenance=True)
+        first = extract_quantity_value_dict(g, b)
+        g2 = Graph()
+        second = extract_quantity_value_dict(g2, create_quantity_value(g2, first))
+        assert second == first
+
+
+class TestExtractMeasurementDict:
+
+    def test_dispatches_corridor(self):
+        g, b = _bounds_graph(unit=True)
+        result = extract_measurement_dict(g, b)
+        assert result == extract_bounds_dict(g, b)
+        assert result["pattern"] == BOUNDS_PATTERN
+
+    def test_dispatches_point_value(self):
+        g, b = _qv_graph(provenance=True)
+        assert extract_measurement_dict(g, b) == extract_quantity_value_dict(g, b)
+
+    def test_forwards_include_provenance(self):
+        g, b = _qv_graph(provenance=True)
+        assert extract_measurement_dict(g, b, include_provenance=False) == (
+            extract_quantity_value_dict(g, b, include_provenance=False)
+        )
+
+    @pytest.mark.parametrize("node", [
+        URIRef("http://example.org/x"), Literal(1.0), BNode(), None,
+    ], ids=["uri", "literal", "untyped-bnode", "none"])  # BNode ids are random; xdist needs stable ids
+    def test_other_nodes_return_none(self, node):
+        g, _ = _qv_graph()
+        assert extract_measurement_dict(g, node) is None

@@ -17,9 +17,10 @@ Submodules
 - :mod:`.shpb_domain_queries` — SHPB-specialised batch queries
   (bar / specimen / material / gauge property lookups).
 - :mod:`.instance_query_builder` — in-memory index + lazy TTL load.
-- :mod:`.quantity_helpers` — coerce QV dicts / rdflib values / scalars
-  to ``float``; read a ``qudt:lowerBound`` / ``qudt:upperBound`` bounds
-  BNode into its dict.
+- :mod:`.quantity_helpers` — the single measurement-BNode reader (point
+  ``qudt:QuantityValue`` or ``qudt:lowerBound`` / ``qudt:upperBound``
+  corridor into a ``QuantityValueDict``); coerce QV dicts / rdflib values
+  / scalars to ``float``.
 - :mod:`.calibration_experiment_loader` — assemble PINN-ready
   datasets from SHPB tests.
 - :mod:`.calibration_browse_queries` — discover past calibration
@@ -33,6 +34,8 @@ Submodules
   delete flows (calibration ``prov:used`` tests, ensemble
   ``prov:hadMember`` seed cards).
 """
+
+from __future__ import annotations
 
 from .batch_inheritance import (
     BATCH_OWNED_PREDICATE_LOCALS,
@@ -62,10 +65,15 @@ from .export_control import (
 )
 from .instance_query_builder import InstanceQueryBuilder
 from .quantity_helpers import (
+    BOUNDS_PATTERN,
+    QUANTITY_VALUE_PATTERN,
     extract_bounds_dict,
+    extract_measurement_dict,
     extract_numeric_value,
+    extract_quantity_value_dict,
     extract_uncertainty_value,
     is_bounds_bnode,
+    is_quantity_value_bnode,
 )
 from .reference_check import (
     Referrer,
@@ -89,9 +97,14 @@ __all__ = [
     # QuantityValue coercion
     "extract_numeric_value",
     "extract_uncertainty_value",
-    # Bounds BNode reader
+    # Measurement BNode reader (point value + bounds corridor)
+    "extract_measurement_dict",
+    "is_quantity_value_bnode",
+    "extract_quantity_value_dict",
     "is_bounds_bnode",
     "extract_bounds_dict",
+    "QUANTITY_VALUE_PATTERN",
+    "BOUNDS_PATTERN",
     # Calibration datasets
     "CalibrationExperimentLoader",
     "CalibrationDataset",

@@ -1,70 +1,101 @@
 """
-Tolerant extractors for ``qudt:QuantityValue`` dicts and scalars, plus the bounds reader.
+Graph readers for ``qudt:QuantityValue`` / bounds BNodes, plus tolerant scalar extractors.
 
 Role
 ----
-General-purpose adapters that take whatever the ontology read path
-returned — a ``QuantityValue`` dict, a bare float, a string from an
-:class:`rdflib.Literal.toPython()` call, or ``None`` — and return a
-plain float (or ``None``) without the caller having to branch on type.
-Consumers include SHPB signal-processing helpers that accept values
-from both the instance query builder and user-side scalars.
+Two jobs, both in the ontology layer so no reader has to import
+``dynamat.gui``:
 
-Also holds the single graph reader for a bounds BNode
-(:func:`extract_bounds_dict`), the inverse of
-:func:`dynamat.gui.parsers.rdf_core.create_bounds_quantity_value`.  It
-lives in the ontology layer so that both
-:meth:`dynamat.ontology.manager.OntologyManager.get_individual_property_values`
-(population rules) and the GUI-side
-:meth:`dynamat.gui.parsers.individual_writer.IndividualWriter.read_individual_data`
-(catalog load-existing) consume it; the ontology layer must not import
-``dynamat.gui``.
+1. **The single BNode reader.**  :func:`extract_quantity_value_dict`
+   reads a point ``qudt:QuantityValue`` BNode, :func:`extract_bounds_dict`
+   reads a ``qudt:lowerBound`` / ``qudt:upperBound`` corridor, and
+   :func:`extract_measurement_dict` dispatches between them.  Every
+   reader in the platform delegates here:
+   :class:`~dynamat.ontology.query.instance_query_builder.InstanceQueryBuilder`
+   (specimen index + full load),
+   :meth:`~dynamat.ontology.manager.OntologyManager.get_individual_property_values`
+   (population rules),
+   :func:`~dynamat.ontology.query.batch_inheritance.merge_batch_inherited`,
+   :meth:`~dynamat.gui.parsers.individual_writer.IndividualWriter.read_individual_data`
+   (catalog load-existing) and
+   :class:`~dynamat.mechanical.shpb.io.ttl_loader.TestTTLLoader`
+   (SHPB re-analysis).  The readers are the inverse of
+   :func:`dynamat.gui.parsers.rdf_core.create_quantity_value` /
+   :func:`~dynamat.gui.parsers.rdf_core.create_bounds_quantity_value`.
+2. **Tolerant scalar extractors.**  :func:`extract_numeric_value` and
+   :func:`extract_uncertainty_value` take whatever a read path returned
+   (a measurement dict, a bare float, a numeric string, an rdflib
+   literal, ``None``) and return a plain float or ``None``.
 
 Ontology Terms
 --------------
-- ``qudt:QuantityValue`` — dict shape whose ``value`` and ``uncertainty``
-  keys these functions read.  The source of truth for the shape lives
-  in :class:`dynamat.ontology.types.QuantityValueDict`.
-- ``qudt:standardUncertainty`` — the dict key ``uncertainty`` stores
-  the payload of this predicate.
+- ``qudt:QuantityValue`` — point-value BNode read by
+  :func:`extract_quantity_value_dict`; its dict shape is
+  :class:`dynamat.ontology.types.QuantityValueDict`.
+- ``qudt:numericValue``, ``qudt:unit``, ``qudt:hasQuantityKind``,
+  ``qudt:standardUncertainty`` — point-value payload predicates.
 - ``qudt:lowerBound`` / ``qudt:upperBound`` — corridor BNode read by
   :func:`extract_bounds_dict` (validated by
-  ``dyn:BoundsQuantityValueShape``)
-- ``qudt:unit`` / ``qudt:hasQuantityKind`` — optional metadata on the
-  bounds BNode
+  ``dyn:BoundsQuantityValueShape``).
+- ``dc:source``, ``prov:wasGeneratedBy``, ``dc:bibliographicCitation``,
+  ``dc:contributor``, ``dc:created`` — optional provenance on a point
+  value (``dc:`` is DCMI Terms, ``http://purl.org/dc/terms/``).
 
 Related Modules
 ---------------
 - :mod:`dynamat.ontology.types` — canonical home of
-  :class:`QuantityValueDict`.
-- :mod:`dynamat.ontology.query.instance_query_builder` — produces the
-  ``QuantityValue`` dicts consumed here.
+  :class:`QuantityValueDict`, the one shape every reader returns.
+- :mod:`dynamat.ontology.query.instance_query_builder`,
+  :mod:`dynamat.ontology.query.batch_inheritance`,
+  :mod:`dynamat.ontology.manager`,
+  :mod:`dynamat.gui.parsers.individual_writer`,
+  :mod:`dynamat.mechanical.shpb.io.ttl_loader` — the readers that
+  delegate here.
+- :mod:`dynamat.gui.parsers.rdf_core` — writes the BNodes these
+  functions read back.
 - :mod:`dynamat.mechanical.shpb.io.rdf_helpers` — legacy SHPB-side
   wrapper; callers there delegate to :func:`extract_numeric_value`.
-- :mod:`dynamat.gui.parsers.rdf_core` — writes the bounds BNode that
-  :func:`extract_bounds_dict` reads back.
 
 Notes
 -----
-- :class:`~dynamat.ontology.query.instance_query_builder.InstanceQueryBuilder`
-  still carries its own bounds reader (``_extract_bounds_quantity_value``)
-  tagged ``'bounds_quantity_value'`` rather than ``'bounds'``.  Folding
-  it onto :func:`extract_bounds_dict` changes the index path's pattern
-  tag, so it is left for the queued pattern-string consolidation (see
-  ``src/dynamat/gui/widgets/base/README.md``).
+- **First-object semantics.**  ``qudt:numericValue`` takes the first
+  *literal* object (a non-literal object is skipped).  Every other
+  predicate takes the first object only: a non-literal first
+  ``qudt:standardUncertainty`` (or ``dc:bibliographicCitation``) leaves
+  the key absent rather than falling through to a later literal.  The
+  writer emits at most one object per predicate, so the rule only
+  matters for hand-edited TTL.
+- The ``pattern`` tags live here (:data:`QUANTITY_VALUE_PATTERN`,
+  :data:`BOUNDS_PATTERN`).  The GUI widgets still spell them as
+  literals on their ``DATA_PATTERN`` class attributes; see the parking
+  lot in ``src/dynamat/gui/widgets/base/README.md``.
 """
 
+from __future__ import annotations
+
 from decimal import Decimal
-from typing import Any, Optional
+from typing import Any
 
 from rdflib import BNode, Graph, Literal, Namespace
+from rdflib.namespace import RDF
 
-# Fixed QUDT namespace for BNode decoding; independent of NamespaceManager
-# for the same reason as instance_query_builder (usable on any graph).
+from ..types import QuantityValueDict
+
+# Fixed namespaces for BNode decoding; independent of NamespaceManager so
+# the readers work on any graph (an index graph, a parsed single file).
+# _DC is DCMI Terms, matching the platform's ``dc`` prefix -- NOT rdflib's
+# ``DC`` import, which resolves to the legacy DC Elements 1.1 namespace.
 _QUDT = Namespace("http://qudt.org/schema/qudt/")
+_PROV = Namespace("http://www.w3.org/ns/prov#")
+_DC = Namespace("http://purl.org/dc/terms/")
+
+# ``pattern`` tag on a point-value dict (``qudt:QuantityValue`` BNode).
+QUANTITY_VALUE_PATTERN = "quantity_value"
+# ``pattern`` tag on a corridor dict (``qudt:lowerBound`` BNode).
+BOUNDS_PATTERN = "bounds"
 
 
-def extract_numeric_value(value: Any) -> Optional[float]:
+def extract_numeric_value(value: Any) -> float | None:
     """
     Coerce a ``QuantityValue`` dict, rdflib value, or scalar to ``float`` (or ``None``).
 
@@ -134,7 +165,7 @@ def extract_numeric_value(value: Any) -> Optional[float]:
     return None
 
 
-def extract_uncertainty_value(value: Any) -> Optional[float]:
+def extract_uncertainty_value(value: Any) -> float | None:
     """
     Return the positive standard uncertainty value.
 
@@ -190,6 +221,33 @@ def extract_uncertainty_value(value: Any) -> Optional[float]:
     return f
 
 
+
+# ============================================================================
+# BNode readers
+# ============================================================================
+
+def is_quantity_value_bnode(graph: Graph, node: Any) -> bool:
+    """
+    Return ``True`` when *node* is a blank node typed ``qudt:QuantityValue``.
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Graph holding *node*'s triples.
+    node : Any
+        Candidate object of a property triple.
+
+    Returns
+    -------
+    bool
+        ``True`` only for a :class:`rdflib.BNode` carrying
+        ``rdf:type qudt:QuantityValue``.  Detection is by type, not by
+        the presence of ``qudt:unit``: the writer types every point
+        value, and an untyped BNode is not claimed by this reader.
+    """
+    return isinstance(node, BNode) and (node, RDF.type, _QUDT.QuantityValue) in graph
+
+
 def is_bounds_bnode(graph: Graph, node: Any) -> bool:
     """
     Return ``True`` when *node* is a blank node carrying ``qudt:lowerBound``.
@@ -205,20 +263,116 @@ def is_bounds_bnode(graph: Graph, node: Any) -> bool:
     -------
     bool
         ``True`` only for a :class:`rdflib.BNode` with at least one
-        ``qudt:lowerBound`` triple — the discriminator that separates a
+        ``qudt:lowerBound`` triple, the discriminator that separates a
         bounds corridor from a point ``qudt:QuantityValue`` BNode.
     """
     return isinstance(node, BNode) and (node, _QUDT.lowerBound, None) in graph
 
 
-def extract_bounds_dict(graph: Graph, bnode: BNode) -> dict[str, Any]:
+def _first(graph: Graph, node: BNode, predicate: Any) -> Any:
+    """Return the first object of ``(node, predicate, ?)``, or ``None``."""
+    return next(graph.objects(node, predicate), None)
+
+
+def extract_quantity_value_dict(
+    graph: Graph,
+    node: BNode,
+    *,
+    include_provenance: bool = True,
+) -> QuantityValueDict:
+    """
+    Read a point ``qudt:QuantityValue`` BNode into a :class:`QuantityValueDict`.
+
+    Inverse of :func:`dynamat.gui.parsers.rdf_core.create_quantity_value`.
+    The keys are what :func:`rdf_core.add_value_to_graph` and
+    :meth:`QuantityValueWidget.setData` consume, so a value read here
+    round-trips load, edit, save without reshaping.
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Graph holding the BNode's triples.
+    node : rdflib.BNode
+        The point-value blank node (see :func:`is_quantity_value_bnode`).
+        The type is not re-checked; callers dispatch first, or use
+        :func:`extract_measurement_dict`.
+    include_provenance : bool, optional
+        Read the five provenance predicates (``dc:source``,
+        ``prov:wasGeneratedBy``, ``dc:bibliographicCitation``,
+        ``dc:contributor``, ``dc:created``).  Defaults to ``True``.
+        :meth:`OntologyManager.get_individual_property_values` passes
+        ``False``: a population rule copies the value into another
+        subject's form, and the source individual's provenance does not
+        describe that copy.
+
+    Returns
+    -------
+    QuantityValueDict
+        ``pattern`` (:data:`QUANTITY_VALUE_PATTERN`) always; ``value``
+        (float), ``unit``, ``quantity_kind``, ``uncertainty`` (float),
+        ``source``, ``activity``, ``citation``, ``contributor`` and
+        ``created`` each only when the BNode carries the triple.
+        ``unit`` is the ``qudt:unit`` object as stored (a full URI), not
+        normalised.  ``created`` is the literal's Python value (a
+        :class:`datetime.date` for ``xsd:date``), or the string form of
+        a non-literal object.  See the module Notes for which object
+        wins when a predicate has several.
+
+    Examples
+    --------
+    >>> from rdflib import BNode, Graph, Literal
+    >>> g, b = Graph(), BNode()
+    >>> _ = g.add((b, RDF.type, _QUDT.QuantityValue))
+    >>> _ = g.add((b, _QUDT.numericValue, Literal(6.35)))
+    >>> _ = g.add((b, _QUDT.standardUncertainty, Literal(0.01)))
+    >>> extract_quantity_value_dict(g, b)
+    {'pattern': 'quantity_value', 'value': 6.35, 'uncertainty': 0.01}
+    """
+    result: QuantityValueDict = {'pattern': QUANTITY_VALUE_PATTERN}
+    for obj in graph.objects(node, _QUDT.numericValue):
+        if isinstance(obj, Literal):
+            result['value'] = float(obj.toPython())
+            break
+    unit = _first(graph, node, _QUDT.unit)
+    if unit is not None:
+        result['unit'] = str(unit)
+    quantity_kind = _first(graph, node, _QUDT.hasQuantityKind)
+    if quantity_kind is not None:
+        result['quantity_kind'] = str(quantity_kind)
+    uncertainty = _first(graph, node, _QUDT.standardUncertainty)
+    if isinstance(uncertainty, Literal):
+        result['uncertainty'] = float(uncertainty.toPython())
+    if not include_provenance:
+        return result
+
+    source = _first(graph, node, _DC.source)
+    if source is not None:
+        result['source'] = str(source)
+    activity = _first(graph, node, _PROV.wasGeneratedBy)
+    if activity is not None:
+        result['activity'] = str(activity)
+    citation = _first(graph, node, _DC.bibliographicCitation)
+    if isinstance(citation, Literal):
+        result['citation'] = str(citation)
+    contributor = _first(graph, node, _DC.contributor)
+    if contributor is not None:
+        result['contributor'] = str(contributor)
+    created = _first(graph, node, _DC.created)
+    if created is not None:
+        result['created'] = (
+            created.toPython() if isinstance(created, Literal) else str(created)
+        )
+    return result
+
+
+def extract_bounds_dict(graph: Graph, bnode: BNode) -> QuantityValueDict:
     """
     Read a ``qudt:lowerBound`` / ``qudt:upperBound`` BNode into a bounds dict.
 
     Inverse of :func:`dynamat.gui.parsers.rdf_core.create_bounds_quantity_value`.
     The keys are exactly what that writer's ``is_bounds_dict`` branch and
     :meth:`BoundsQuantityValueWidget.setData` consume, so a
-    ``dyn:JCParameterBounds`` card round-trips load → edit → save and a
+    ``dyn:JCParameterBounds`` card round-trips load, edit, save and a
     population rule fills a corridor without reshaping.
 
     Parameters
@@ -230,13 +384,13 @@ def extract_bounds_dict(graph: Graph, bnode: BNode) -> dict[str, Any]:
 
     Returns
     -------
-    dict
-        ``pattern`` (``'bounds'``), ``lower_bound`` / ``upper_bound``
-        (float, each present when its literal is), and, only when the
-        BNode carries them, ``unit`` and ``quantity_kind``.  A
-        dimensionless corridor has no ``qudt:unit`` triple (the writer
-        omits it), so the ``unit`` key is absent rather than
-        ``UNITLESS``.
+    QuantityValueDict
+        ``pattern`` (:data:`BOUNDS_PATTERN`), ``lower_bound`` /
+        ``upper_bound`` (float, each present when its first object is a
+        literal), and, only when the BNode carries them, ``unit`` and
+        ``quantity_kind``.  A dimensionless corridor has no ``qudt:unit``
+        triple (the writer omits it), so the ``unit`` key is absent
+        rather than ``UNITLESS``.
 
     Examples
     --------
@@ -247,19 +401,58 @@ def extract_bounds_dict(graph: Graph, bnode: BNode) -> dict[str, Any]:
     >>> extract_bounds_dict(g, b)
     {'pattern': 'bounds', 'lower_bound': 0.01, 'upper_bound': 1.0}
     """
-    result: dict[str, Any] = {'pattern': 'bounds'}
-    for obj in graph.objects(bnode, _QUDT.lowerBound):
-        if isinstance(obj, Literal):
-            result['lower_bound'] = float(obj.toPython())
-        break
-    for obj in graph.objects(bnode, _QUDT.upperBound):
-        if isinstance(obj, Literal):
-            result['upper_bound'] = float(obj.toPython())
-        break
-    for obj in graph.objects(bnode, _QUDT.unit):
-        result['unit'] = str(obj)
-        break
-    for obj in graph.objects(bnode, _QUDT.hasQuantityKind):
-        result['quantity_kind'] = str(obj)
-        break
+    result: QuantityValueDict = {'pattern': BOUNDS_PATTERN}
+    lower = _first(graph, bnode, _QUDT.lowerBound)
+    if isinstance(lower, Literal):
+        result['lower_bound'] = float(lower.toPython())
+    upper = _first(graph, bnode, _QUDT.upperBound)
+    if isinstance(upper, Literal):
+        result['upper_bound'] = float(upper.toPython())
+    unit = _first(graph, bnode, _QUDT.unit)
+    if unit is not None:
+        result['unit'] = str(unit)
+    quantity_kind = _first(graph, bnode, _QUDT.hasQuantityKind)
+    if quantity_kind is not None:
+        result['quantity_kind'] = str(quantity_kind)
     return result
+
+
+def extract_measurement_dict(
+    graph: Graph,
+    node: Any,
+    *,
+    include_provenance: bool = True,
+) -> QuantityValueDict | None:
+    """
+    Read *node* as a bounds corridor or a point value, whichever it is.
+
+    The one dispatcher callers use so the bounds / point check is not
+    repeated at every call site.  The bounds test runs first: a corridor
+    BNode is identified by ``qudt:lowerBound``, a point value by
+    ``rdf:type qudt:QuantityValue``, and the writer never puts both on
+    one node.
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Graph holding *node*'s triples.
+    node : Any
+        Object of a property triple (any rdflib term).
+    include_provenance : bool, optional
+        Forwarded to :func:`extract_quantity_value_dict`; ignored for a
+        corridor, which carries no provenance.
+
+    Returns
+    -------
+    QuantityValueDict or None
+        The :func:`extract_bounds_dict` or
+        :func:`extract_quantity_value_dict` result, or ``None`` when
+        *node* is neither (a literal, a URI, another BNode shape).
+    """
+    if is_bounds_bnode(graph, node):
+        return extract_bounds_dict(graph, node)
+    if is_quantity_value_bnode(graph, node):
+        return extract_quantity_value_dict(
+            graph, node, include_provenance=include_provenance,
+        )
+    return None

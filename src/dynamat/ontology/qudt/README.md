@@ -51,7 +51,7 @@ Classes:
 - `QVHelper` — Layer-3 `QuantityValueDict` conversion
 
 TypedDicts (payload shapes):
-- `QuantityValueDict` — widget / query payload shape; `value` + `unit` required, rest `NotRequired`.  Canonical home: `dynamat.ontology.types`; re-exported here for convenience.
+- `QuantityValueDict` — widget / query payload shape (point value or bounds corridor); every key `NotRequired`, `pattern` says which to expect.  Canonical home: `dynamat.ontology.types`; re-exported here for convenience.
 
 All six are re-exported from `dynamat.ontology.qudt`.  `qudt_manager.DICTIONARY_PATH` is the path of the packaged `qudt_units.ttl` (used by the dictionary tests and the maintainer tool).
 
@@ -127,7 +127,7 @@ A lab that should not edit the package adds the same shape to `<data tree>/indiv
 - **`qudt_units.ttl` is not part of the ontology graph.**  `OntologyLoader` loads only `core/`, `class_properties/`, `shapes/` and `class_individuals/`; the dictionary is read by `QUDTManager` alone.
 - **Supplemental / custom quantity kinds** that lack a multiplier-1.0 candidate fall back to "convert to itself" — `QUDTConverter.resolve_si_unit_for` logs a warning and returns the input unit.  The dictionary invariants make this unreachable for packaged kinds; an extension kind can still hit it.
 - **`PropertyUnitResolver` constructs a local `NamespaceManager` when one is not injected**, so all 7 existing callers keep working unchanged.  Inject your own when you already have one to avoid duplicate prefix-registration work.
-- **`QVHelper` only requires `value` and `unit` keys** on the dict; extra keys (`unit_symbol`, `quantity_kind`, `pattern`, `uncertainty`) are ignored.  `QuantityValueDict` marks them all `NotRequired`.
+- **`QVHelper` only requires `value` and `unit` keys** on the dict; extra keys (`unit_symbol`, `quantity_kind`, `pattern`, `uncertainty`, provenance) are ignored.  `QuantityValueDict` marks every key `NotRequired` because the same type also describes a bounds corridor (no `value`), so `QVHelper`'s two-key requirement is a runtime contract, not a typed one.
 - **Units indexed under multiple quantity kinds.** Pa is under `qkdv:ForcePerArea`, `qkdv:Pressure`, `qkdv:Stress` and `qkdv:ModulusOfElasticity`, so it appears in all four lists.  Dedup is enforced during index build.
 
 ## See Also
