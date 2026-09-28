@@ -104,34 +104,31 @@ class InstanceWriter:
 ### 2.3 Function docstring
 
 ```python
-def extract_numeric_value(value: float | dict | None) -> float | None:
+def extract_numeric_value(value: Any) -> float | None:
     """
-    Normalize a measurement value to a plain float.
+    Coerce a ``QuantityValue`` dict, rdflib value, or scalar to ``float`` (or ``None``).
 
-    Handles the two shapes a measurement can arrive in: a bare float (legacy
-    flat TTL) or a dict from a ``qudt:QuantityValue`` BNode. Returns ``None``
-    for missing values so callers can branch on existence.
+    Handles every shape the ontology read path can produce: a
+    :class:`QuantityValueDict` with a ``'value'`` key (what every graph
+    reader returns for a ``qudt:QuantityValue`` BNode), an rdflib value
+    exposing ``toPython()``, a bare number, or a numeric string.  Returns
+    ``None`` for anything else so callers can branch on existence.
 
     Parameters
     ----------
-    value : float or dict or None
-        A numeric literal, a QV-shaped dict with key ``numericValue``, or None.
+    value : Any
+        QV dict, rdflib value, scalar, numeric string, or ``None``.
 
     Returns
     -------
     float or None
-        The numeric value if present, otherwise None.
-
-    Raises
-    ------
-    TypeError
-        If ``value`` is a dict without a ``numericValue`` key.
+        Extracted float, or ``None`` when the input is not numeric.
 
     Examples
     --------
     >>> extract_numeric_value(10.5)
     10.5
-    >>> extract_numeric_value({"numericValue": 6.5, "unit": "unit:MilliM"})
+    >>> extract_numeric_value({"value": 6.5, "unit": "unit:MilliM", "pattern": "quantity_value"})
     6.5
     >>> extract_numeric_value(None) is None
     True

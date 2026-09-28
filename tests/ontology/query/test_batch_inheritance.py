@@ -26,7 +26,6 @@ import pytest
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
-from dynamat.ontology.core.namespace_manager import NamespaceManager
 from dynamat.ontology.query.batch_inheritance import (
     BATCH_OWNED_PREDICATE_LOCALS,
     BATCH_OWNED_PREDICATE_URIS,
@@ -56,11 +55,6 @@ def specimen_rules_graph() -> Graph:
     )
     g.parse(rules_path, format="turtle")
     return g
-
-
-@pytest.fixture
-def ns_manager() -> NamespaceManager:
-    return NamespaceManager()
 
 
 @pytest.fixture
@@ -227,50 +221,50 @@ class TestStripBatchOwnedForExport:
 class TestMergeBatchInherited:
     """Fill missing keys from the linked batch's triples."""
 
-    def test_fills_missing_keys(self, batch_graph, ns_manager):
+    def test_fills_missing_keys(self, batch_graph):
         data = {
             f"{DYN}hasSpecimenBatchID": str(DYN.BATCH_FIXTURE),
             f"{DYN}hasOriginalLength": 10.0,
         }
-        result = merge_batch_inherited(data, batch_graph, ns_manager)
+        result = merge_batch_inherited(data, batch_graph)
         assert result[f"{DYN}hasManufacturingMethod"] == str(DYN.Casting)
         assert result[f"{DYN}hasManufacturedDate"]  # date literal coerced
         # Pre-existing specimen-only key survives.
         assert result[f"{DYN}hasOriginalLength"] == 10.0
 
-    def test_material_not_inherited(self, batch_graph, ns_manager):
+    def test_material_not_inherited(self, batch_graph):
         # Regression: hasMaterial is NOT in BATCH_OWNED_PREDICATE_LOCALS
         # so the merge must leave it alone -- material lives on the
         # specimen instance, never inherited from the batch at read
         # time even if the batch happens to have it set.
         data = {f"{DYN}hasSpecimenBatchID": str(DYN.BATCH_FIXTURE)}
-        result = merge_batch_inherited(data, batch_graph, ns_manager)
+        result = merge_batch_inherited(data, batch_graph)
         assert f"{DYN}hasMaterial" not in result
 
-    def test_direct_values_win(self, batch_graph, ns_manager):
+    def test_direct_values_win(self, batch_graph):
         # Specimen carries its own hasManufacturingMethod -- merge must
         # not overwrite it with the batch value.
         data = {
             f"{DYN}hasSpecimenBatchID": str(DYN.BATCH_FIXTURE),
             f"{DYN}hasManufacturingMethod": str(DYN.Machining),  # NOT batch's Casting
         }
-        result = merge_batch_inherited(data, batch_graph, ns_manager)
+        result = merge_batch_inherited(data, batch_graph)
         assert result[f"{DYN}hasManufacturingMethod"] == str(DYN.Machining)
 
-    def test_unwraps_quantity_value_bnode(self, batch_graph, ns_manager):
+    def test_unwraps_quantity_value_bnode(self, batch_graph):
         data = {f"{DYN}hasSpecimenBatchID": str(DYN.BATCH_FIXTURE)}
-        result = merge_batch_inherited(data, batch_graph, ns_manager)
+        result = merge_batch_inherited(data, batch_graph)
         layer = result[f"{DYN}hasLayerThickness"]
         assert isinstance(layer, dict)
         assert layer.get("pattern") == "quantity_value"
         assert layer["value"] == pytest.approx(50.0)
 
-    def test_noop_when_no_batch_link(self, batch_graph, ns_manager):
+    def test_noop_when_no_batch_link(self, batch_graph):
         data = {f"{DYN}hasOriginalLength": 10.0}
-        result = merge_batch_inherited(data, batch_graph, ns_manager)
+        result = merge_batch_inherited(data, batch_graph)
         assert result == {f"{DYN}hasOriginalLength": 10.0}
 
-    def test_noop_when_batch_not_in_graph(self, ns_manager):
+    def test_noop_when_batch_not_in_graph(self):
         # Empty graph -- batch URI is referenced but has no triples,
         # so the merge must not raise.
         empty_graph = Graph()
@@ -278,15 +272,15 @@ class TestMergeBatchInherited:
             f"{DYN}hasSpecimenBatchID": str(DYN.BATCH_MISSING),
             f"{DYN}hasOriginalLength": 10.0,
         }
-        result = merge_batch_inherited(data, empty_graph, ns_manager)
+        result = merge_batch_inherited(data, empty_graph)
         assert result == {
             f"{DYN}hasSpecimenBatchID": str(DYN.BATCH_MISSING),
             f"{DYN}hasOriginalLength": 10.0,
         }
 
-    def test_mutates_in_place_and_returns_same_dict(self, batch_graph, ns_manager):
+    def test_mutates_in_place_and_returns_same_dict(self, batch_graph):
         data = {f"{DYN}hasSpecimenBatchID": str(DYN.BATCH_FIXTURE)}
-        result = merge_batch_inherited(data, batch_graph, ns_manager)
+        result = merge_batch_inherited(data, batch_graph)
         assert result is data
 
 

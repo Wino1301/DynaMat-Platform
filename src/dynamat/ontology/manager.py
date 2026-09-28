@@ -81,7 +81,6 @@ from .schema import (
 )
 from .qudt import QUDTManager
 
-from ..config import config
 
 if TYPE_CHECKING:
     from .query.instance_query_builder import InstanceQueryBuilder

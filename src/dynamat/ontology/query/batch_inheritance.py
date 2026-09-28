@@ -69,7 +69,6 @@ from typing import Any
 from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import RDF
 
-from ..core.namespace_manager import NamespaceManager
 from .quantity_helpers import extract_measurement_dict
 
 _DYN_NS = "https://dynamat.utep.edu/ontology#"
@@ -140,11 +139,7 @@ def strip_batch_owned_for_export(form_data: dict[str, Any]) -> dict[str, Any]:
     return form_data
 
 
-def merge_batch_inherited(
-    data: dict[str, Any],
-    graph: Graph,
-    ns_manager: NamespaceManager,
-) -> dict[str, Any]:
+def merge_batch_inherited(data: dict[str, Any], graph: Graph) -> dict[str, Any]:
     """Fill batch-owned keys from the linked batch when missing on *data*.
 
     Walks ``graph`` for the batch URI's triples and copies any of the
@@ -165,10 +160,9 @@ def merge_batch_inherited(
         Graph that holds the batch's triples.  Pass the
         ``OntologyManager`` global graph, not a per-file parse --
         batches live in ``user_data/individuals/`` and the merge needs
-        the cross-file view.
-    ns_manager : NamespaceManager
-        Used to resolve QuantityValue BNodes when the batch carries
-        them.
+        the cross-file view.  A measurement BNode on the batch is read
+        by :func:`~dynamat.ontology.query.quantity_helpers.extract_measurement_dict`,
+        which needs nothing beyond the graph.
 
     Returns
     -------

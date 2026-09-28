@@ -819,11 +819,7 @@ class InstanceQueryBuilder:
             if self.ontology_manager is not None:
                 from .batch_inheritance import merge_batch_inherited
 
-                merge_batch_inherited(
-                    data,
-                    self.ontology_manager.graph,
-                    self.ontology_manager.namespace_manager,
-                )
+                merge_batch_inherited(data, self.ontology_manager.graph)
 
             self.logger.info(f"Loaded {len(data)} properties for {instance_uri}")
             return data
