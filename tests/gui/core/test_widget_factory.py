@@ -22,7 +22,9 @@ Validates that:
   one ``WidgetBuildRecord`` per property with requested vs created
   type, requested_by_type / created_by_type counts, mismatch detection
   (error label, degraded unit_value, unknown widget type), instance-
-  query outcome, reset between builds, and ``record_build`` joining.
+  query outcome (``success`` / ``empty`` / ``failed``, with the query
+  stubbed so the outcome does not depend on the user-data catalog),
+  reset between builds, and ``record_build`` joining.
   The report's own behaviour (landed check, summary formats, logging)
   is tested in isolation in ``test_widget_ledger.py``.
 - ``get_statistics`` returns the four documented top-level sections,
@@ -92,6 +94,23 @@ def _unit_info(symbol: str = "mm", uri: str = "unit:MilliM") -> UnitInfo:
 # documented contract); the schema layer always supplies range_class
 # in that form, so population tests use it too.
 _MATERIAL_CLASS = "https://dynamat.utep.edu/ontology#Material"
+_DYN = "https://dynamat.utep.edu/ontology#"
+
+# Two InstanceResult rows standing in for catalog materials.  The real
+# ``dyn:Material`` individuals are user-data (gitignored, absent on CI),
+# so object-combo population tests stub the query instead of reading them.
+_STUB_MATERIALS = [
+    {"uri": f"{_DYN}Al6061_T6", "name": "Al6061-T6", "label": ""},
+    {"uri": f"{_DYN}SS316", "name": "SS316", "label": ""},
+]
+
+
+def _stub_instances(factory, monkeypatch, rows):
+    """Make the factory's instance query return *rows* for any range class."""
+    monkeypatch.setattr(
+        factory.ontology_manager.domain_queries, "get_instances_of_class",
+        lambda *args, **kwargs: list(rows),
+    )
 
 # ============================================================================
 # Pure-logic: resolve_widget_type priority chain
@@ -482,13 +501,34 @@ class TestBuildLedger:
         assert (record.requested_type, record.created_type) == ("no_such_widget", "line_edit")
         assert "no creator" in record.message
 
-    def test_object_combo_records_population_success(self, factory, parent):
+    def test_object_combo_records_population_success(self, factory, parent, monkeypatch):
+        """A non-empty instance query is recorded as ``success``.
+
+        The query is stubbed: the ledger classifies whatever the domain
+        query returns, and the catalog materials that would make a real
+        ``dyn:Material`` query non-empty live in the gitignored user-data
+        tree, absent on CI.
+        """
+        _stub_instances(factory, monkeypatch, _STUB_MATERIALS)
         prop = _make_property(name="hasMaterial", data_type="object", range_class=_MATERIAL_CLASS)
         factory.create_widgets_for_properties([prop], parent=parent)
         [record] = factory.last_build.records
         assert record.created_type == "object_combo"
         assert record.population == "success"
         assert factory.last_build.population_counts == {"success": 1, "empty": 0, "failed": 0}
+        assert factory.last_build.has_problems is False
+
+    def test_object_combo_records_empty_population(self, factory, parent, monkeypatch):
+        """An empty instance query is ``empty``: a combo with no choices,
+        not a failure.  The widget is still the requested combo."""
+        _stub_instances(factory, monkeypatch, [])
+        prop = _make_property(name="hasMaterial", data_type="object", range_class=_MATERIAL_CLASS)
+        factory.create_widgets_for_properties([prop], parent=parent)
+        [record] = factory.last_build.records
+        assert record.created_type == "object_combo"
+        assert record.population == "empty"
+        assert factory.last_build.population_counts == {"success": 0, "empty": 1, "failed": 0}
+        assert factory.last_build.mismatches == []
 
     def test_failed_instance_query_is_a_problem(self, factory, parent, monkeypatch):
         def _raise(*args, **kwargs):
@@ -607,8 +647,9 @@ class TestGetStatistics:
         assert stats["errors"]["total_errors"] == 1
         assert stats["errors"]["recent_errors"] == [("flag", "boom")]
 
-    def test_statistics_are_json_serialisable(self, factory, parent):
+    def test_statistics_are_json_serialisable(self, factory, parent, monkeypatch):
         import json
+        _stub_instances(factory, monkeypatch, _STUB_MATERIALS)
         factory.create_widgets_for_properties(
             [_make_property(name="m", data_type="object", range_class=_MATERIAL_CLASS)],
             parent=parent,
