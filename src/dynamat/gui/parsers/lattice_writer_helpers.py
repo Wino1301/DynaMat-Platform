@@ -33,6 +33,8 @@ Related Modules
 ---------------
 - :mod:`dynamat.gui.parsers.rdf_core` — value dispatcher these helpers
   feed
+- :mod:`dynamat.ontology.query.quantity_helpers` — owns the
+  ``"quantity_value"`` tag :func:`qv` stamps on its payloads
 - :mod:`dynamat.lattice_generation.config` — source configs
 - :mod:`dynamat.lattice_generation.monolithic.config` — monolithic
   configs
@@ -48,6 +50,8 @@ from typing import Any
 
 from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import RDF
+
+from ...ontology.query.quantity_helpers import QUANTITY_VALUE_PATTERN
 
 if TYPE_CHECKING:
     from dynamat.lattice_generation.config.lattice import LatticeConfig
@@ -366,6 +370,14 @@ def qv(value: float, unit: str, quantity_kind: str | None = None) -> dict[str, A
     """
     Build a :class:`QuantityValueDict` payload for ``add_value_to_graph``.
 
+    The dict is tagged with the shared
+    :data:`~dynamat.ontology.query.quantity_helpers.QUANTITY_VALUE_PATTERN`
+    (``"quantity_value"``), the same object
+    :class:`~dynamat.gui.widgets.base.quantity_value_widget.QuantityValueWidget`
+    emits and every graph reader keys on, so a config-built payload and
+    a form-built one are indistinguishable to
+    :func:`rdf_core.create_quantity_value`.
+
     Parameters
     ----------
     value : float
@@ -382,7 +394,7 @@ def qv(value: float, unit: str, quantity_kind: str | None = None) -> dict[str, A
     dict
         QV payload consumable by :func:`rdf_core.add_value_to_graph`.
     """
-    payload: dict[str, Any] = {"value": float(value), "unit": unit, "pattern": "quantity_value"}
+    payload: dict[str, Any] = {"value": float(value), "unit": unit, "pattern": QUANTITY_VALUE_PATTERN}
     if quantity_kind is not None:
         payload["quantity_kind"] = quantity_kind
     return payload

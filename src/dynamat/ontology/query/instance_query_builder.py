@@ -21,16 +21,13 @@ Ontology Terms
 - ``dyn:hasFilePath``, ``dyn:hasLastIndexed`` — custom index-only
   predicates stamped on every indexed instance (defined on the
   ``dyn:`` namespace attached to the index graph).
-- ``qudt:QuantityValue`` — BNode pattern decoded by
-  :meth:`_extract_quantity_value` into a :class:`QuantityValueDict`.
-- ``qudt:numericValue``, ``qudt:unit``, ``qudt:hasQuantityKind``,
-  ``qudt:standardUncertainty`` — QV payload predicates.
-- ``qudt:lowerBound``, ``qudt:upperBound`` — bounds BNode predicates
-  (pattern ``'bounds_quantity_value'``).
-- ``dc:source`` — Dublin Core provenance text (``"Literature"`` /
-  ``"Consensus"``).
-- ``prov:wasGeneratedBy`` — PROV-O traceability link from a measured
-  value to the test activity that produced it.
+- ``qudt:QuantityValue`` — point-value BNode, and ``qudt:lowerBound`` /
+  ``qudt:upperBound`` — corridor BNode; both decoded into a
+  :class:`QuantityValueDict` (``pattern`` ``'quantity_value'`` /
+  ``'bounds'``) by the shared
+  :func:`~dynamat.ontology.query.quantity_helpers.extract_measurement_dict`,
+  which also reads the ``dc:source`` / ``prov:wasGeneratedBy`` /
+  catalog provenance on a point value.
 
 SPARQL Bindings
 ---------------
@@ -52,7 +49,10 @@ literals as non-equal under SPARQL term equality).
 Related Modules
 ---------------
 - :mod:`dynamat.ontology.types` — defines :class:`QuantityValueDict`,
-  the shape produced by :meth:`_extract_quantity_value`.
+  the shape of every decoded measurement BNode.
+- :mod:`dynamat.ontology.query.quantity_helpers` — the shared
+  measurement-BNode reader this module delegates to, and the
+  ``pattern`` tags the index formatter dispatches on.
 - :mod:`dynamat.ontology.core` — supplies
   :class:`NamespaceManager` when an ontology manager is injected.
 - :mod:`dynamat.ontology.query.binding_helpers` — clause + binding
@@ -60,30 +60,26 @@ Related Modules
 - :mod:`dynamat.ontology.manager` — primary owner of this builder.
 """
 
+from __future__ import annotations
+
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, TYPE_CHECKING
+from typing import Any, TYPE_CHECKING
 
-from rdflib import BNode, Graph, Literal, Namespace, RDF, URIRef
+from rdflib import Graph, Literal, Namespace, RDF, URIRef
 from rdflib.namespace import XSD
 from rdflib.plugins.sparql import prepareQuery
 
 from .binding_helpers import bind_literal, bind_uri, finalize
+from .quantity_helpers import (
+    BOUNDS_PATTERN,
+    QUANTITY_VALUE_PATTERN,
+    extract_measurement_dict,
+)
 
 if TYPE_CHECKING:
     from ..manager import OntologyManager
-
-# Fixed external namespaces used only for blank-node decoding.
-# These are independent of NamespaceManager because the index graph
-# can be built without a fully-initialised OntologyManager.
-# DC here is DCMI Terms (http://purl.org/dc/terms/), matching the
-# platform's `dc` prefix binding and the @prefix dc: line at the top of
-# every catalog TTL.  Previously bound to DC Elements 1.1, which silently
-# dropped dc:source triples on every read.
-QUDT = Namespace("http://qudt.org/schema/qudt/")
-PROV = Namespace("http://www.w3.org/ns/prov#")
-DC = Namespace("http://purl.org/dc/terms/")
 
 logger = logging.getLogger(__name__)
 
@@ -139,7 +135,7 @@ class InstanceQueryBuilder:
     ... )
     """
 
-    def __init__(self, ontology_manager: Optional["OntologyManager"] = None):
+    def __init__(self, ontology_manager: OntologyManager | None = None):
         self.logger = logging.getLogger(__name__)
         self.ontology_manager = ontology_manager
 
@@ -166,7 +162,7 @@ class InstanceQueryBuilder:
         self.LAST_INDEXED = self.DYN.hasLastIndexed
 
         # Index metadata
-        self.indexed_classes: Dict[str, Dict[str, Any]] = {}
+        self.indexed_classes: dict[str, dict[str, Any]] = {}
 
         self.logger.info("InstanceQueryBuilder initialized")
 
@@ -265,7 +261,7 @@ class InstanceQueryBuilder:
             self.logger.error(f"Failed to scan and index {entity_dir}: {e}")
             return 0
 
-    def _extract_index_metadata(self, ttl_file: Path, class_uri: URIRef) -> Optional[Dict[str, Any]]:
+    def _extract_index_metadata(self, ttl_file: Path, class_uri: URIRef) -> dict[str, Any] | None:
         """Parse *ttl_file* and return a flat metadata dict, or ``None`` on invalid file."""
         try:
             # Load TTL file
@@ -283,7 +279,7 @@ class InstanceQueryBuilder:
                 return None
 
             # Extract common display properties
-            metadata: Dict[str, Any] = {
+            metadata: dict[str, Any] = {
                 'uri': instance_uri,
                 'type': class_uri,
             }
@@ -297,10 +293,8 @@ class InstanceQueryBuilder:
                     metadata[pred_str] = obj.toPython()
                 elif isinstance(obj, URIRef):
                     metadata[pred_str] = str(obj)
-                elif isinstance(obj, BNode) and (obj, RDF.type, QUDT.QuantityValue) in graph:
-                    metadata[pred_str] = self._extract_quantity_value(graph, obj)
-                elif isinstance(obj, BNode) and self._is_bounds_bnode(graph, obj):
-                    metadata[pred_str] = self._extract_bounds_quantity_value(graph, obj)
+                elif (measurement := extract_measurement_dict(graph, obj)) is not None:
+                    metadata[pred_str] = measurement
 
             return metadata
 
@@ -308,7 +302,7 @@ class InstanceQueryBuilder:
             self.logger.error(f"Failed to extract metadata from {ttl_file}: {e}")
             return None
 
-    def _add_to_index(self, metadata: Dict[str, Any], ttl_file: Path, class_uri: URIRef) -> None:
+    def _add_to_index(self, metadata: dict[str, Any], ttl_file: Path, class_uri: URIRef) -> None:
         """Project *metadata* onto the index graph with file-path + timestamp stamps."""
         instance_uri = metadata['uri']
 
@@ -371,13 +365,12 @@ class InstanceQueryBuilder:
             except Exception as e:
                 self.logger.debug(f"Could not add property {prop_uri}: {e}")
 
-    def _format_quantity_value_dict(self, value: Dict[str, Any]) -> Optional[str]:
+    def _format_quantity_value_dict(self, value: dict[str, Any]) -> str | None:
         """
         Format a QuantityValue / bounds dict for index-cell display.
 
         ``quantity_value`` pattern → ``"<numeric> <unit-symbol>"``;
-        ``bounds_quantity_value`` pattern → ``"[<lower>, <upper>]
-        <unit-symbol>"``.  Unit symbol comes from the injected
+        ``bounds`` pattern → ``"[<lower>, <upper>] <unit-symbol>"``.  Unit symbol comes from the injected
         :class:`QUDTManager` when available, falling back to the unit
         URI's local name.  Returns ``None`` for dicts the formatter
         does not understand — the caller skips the triple, leaving the
@@ -393,7 +386,7 @@ class InstanceQueryBuilder:
                 return f"{x:g}"
             return str(x)
 
-        if pattern == 'quantity_value':
+        if pattern == QUANTITY_VALUE_PATTERN:
             numeric = value.get('value')
             if numeric is None:
                 return None
@@ -403,7 +396,7 @@ class InstanceQueryBuilder:
                 else _render_number(numeric)
             )
 
-        if pattern == 'bounds_quantity_value':
+        if pattern == BOUNDS_PATTERN:
             lower = value.get('lower_bound')
             upper = value.get('upper_bound')
             if lower is None and upper is None:
@@ -453,8 +446,8 @@ class InstanceQueryBuilder:
     def find_all_instances(
         self,
         class_uri: str,
-        display_properties: Optional[List[str]] = None,
-    ) -> List[Dict[str, Any]]:
+        display_properties: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
         """
         Return every indexed instance of *class_uri*.
 
@@ -552,7 +545,7 @@ class InstanceQueryBuilder:
                 return instances
             else:
                 # Group by instance URI
-                instances_dict: Dict[str, Dict[str, Any]] = {}
+                instances_dict: dict[str, dict[str, Any]] = {}
                 for row in results:
                     uri = str(row.instance)
 
@@ -574,7 +567,7 @@ class InstanceQueryBuilder:
             self.logger.error(f"Failed to find instances of {class_uri}: {e}")
             return []
 
-    def filter_instances(self, class_uri: str, filters: Dict[str, Any]) -> List[Dict[str, Any]]:
+    def filter_instances(self, class_uri: str, filters: dict[str, Any]) -> list[dict[str, Any]]:
         """
         Return instances of *class_uri* whose property values match *filters*.
 
@@ -676,7 +669,7 @@ class InstanceQueryBuilder:
             )
 
             # Group by instance
-            instances_dict: Dict[str, Dict[str, Any]] = {}
+            instances_dict: dict[str, dict[str, Any]] = {}
             for row in results:
                 uri = str(row.instance)
 
@@ -702,7 +695,7 @@ class InstanceQueryBuilder:
     # LAZY LOADING METHODS
     # ============================================================================
 
-    def get_instance_file_path(self, instance_uri: str) -> Optional[Path]:
+    def get_instance_file_path(self, instance_uri: str) -> Path | None:
         """
         Return the ``dyn:hasFilePath`` for *instance_uri*, or ``None``.
 
@@ -748,15 +741,17 @@ class InstanceQueryBuilder:
             self.logger.error(f"Failed to get file path for {instance_uri}: {e}")
             return None
 
-    def load_full_instance_data(self, instance_uri: str) -> Dict[str, Any]:
+    def load_full_instance_data(self, instance_uri: str) -> dict[str, Any]:
         """
         Re-parse the source TTL file and return every property for *instance_uri*.
 
         The index stores only a projection; this call walks the full
         graph and returns each property in the format expected by form
         widgets — literals as Python values, URIs as strings,
-        ``qudt:QuantityValue`` BNodes as :class:`QuantityValueDict`,
-        bounds BNodes as their ``'bounds_quantity_value'`` dict form.
+        ``qudt:QuantityValue`` and bounds BNodes as
+        :class:`QuantityValueDict` (``pattern`` ``'quantity_value'`` /
+        ``'bounds'``, read by
+        :func:`~dynamat.ontology.query.quantity_helpers.extract_measurement_dict`).
 
         Repeated predicates (multi-valued object properties such as
         ``dyn:hasManufacturingMethod`` or ``dyn:hasSHPBCompressionTest``
@@ -796,7 +791,7 @@ class InstanceQueryBuilder:
             # into lists so multi-valued links survive.  Single-value
             # predicates are unwrapped to scalars below.
             instance_ref = URIRef(instance_uri)
-            raw: Dict[str, List[Any]] = defaultdict(list)
+            raw: dict[str, list[Any]] = defaultdict(list)
 
             for pred, obj in graph.predicate_objects(instance_ref):
                 pred_str = str(pred)
@@ -805,12 +800,10 @@ class InstanceQueryBuilder:
                     raw[pred_str].append(obj.toPython())
                 elif isinstance(obj, URIRef):
                     raw[pred_str].append(str(obj))
-                elif isinstance(obj, BNode) and (obj, RDF.type, QUDT.QuantityValue) in graph:
-                    raw[pred_str].append(self._extract_quantity_value(graph, obj))
-                elif isinstance(obj, BNode) and self._is_bounds_bnode(graph, obj):
-                    raw[pred_str].append(self._extract_bounds_quantity_value(graph, obj))
+                elif (measurement := extract_measurement_dict(graph, obj)) is not None:
+                    raw[pred_str].append(measurement)
 
-            data: Dict[str, Any] = {
+            data: dict[str, Any] = {
                 pred: values[0] if len(values) == 1 else values
                 for pred, values in raw.items()
             }
@@ -838,90 +831,3 @@ class InstanceQueryBuilder:
         except Exception as e:
             self.logger.error(f"Failed to load full instance data: {e}")
             return {}
-
-    @staticmethod
-    def _is_bounds_bnode(graph: Graph, bnode: BNode) -> bool:
-        """Return ``True`` if *bnode* has a ``qudt:lowerBound`` triple."""
-        return any(graph.objects(bnode, QUDT.lowerBound))
-
-    @staticmethod
-    def _extract_bounds_quantity_value(graph: Graph, bnode: BNode) -> Dict[str, Any]:
-        """
-        Return a bounds dict from a bounds BNode.
-
-        Reads ``qudt:lowerBound``, ``qudt:upperBound``, and optional
-        ``qudt:unit`` / ``qudt:hasQuantityKind``.  Tagged with
-        ``'pattern': 'bounds_quantity_value'``.
-        """
-        result: Dict[str, Any] = {'pattern': 'bounds_quantity_value'}
-        for obj in graph.objects(bnode, QUDT.lowerBound):
-            if isinstance(obj, Literal):
-                result['lower_bound'] = float(obj.toPython())
-            break
-        for obj in graph.objects(bnode, QUDT.upperBound):
-            if isinstance(obj, Literal):
-                result['upper_bound'] = float(obj.toPython())
-            break
-        for obj in graph.objects(bnode, QUDT.unit):
-            result['unit'] = str(obj)
-            break
-        for obj in graph.objects(bnode, QUDT.hasQuantityKind):
-            result['quantity_kind'] = str(obj)
-            break
-        return result
-
-    @staticmethod
-    def _extract_quantity_value(graph: Graph, bnode: BNode) -> Dict[str, Any]:
-        """
-        Return a :class:`QuantityValueDict` from a ``qudt:QuantityValue`` BNode.
-
-        Reads ``qudt:numericValue``, ``qudt:unit``,
-        ``qudt:hasQuantityKind``, ``qudt:standardUncertainty``,
-        ``dc:source``, ``prov:wasGeneratedBy``, and the catalog-class
-        provenance fields ``dc:bibliographicCitation`` /
-        ``dc:contributor`` / ``dc:created`` written by the
-        ProvenancedQuantityValueWidget on Material / StrainGauge /
-        future PhaseDescriptor entries.  Tagged with
-        ``'pattern': 'quantity_value'``.
-        """
-        result: Dict[str, Any] = {'pattern': 'quantity_value'}
-        for obj in graph.objects(bnode, QUDT.numericValue):
-            if isinstance(obj, Literal):
-                result['value'] = float(obj.toPython())
-                break
-        for obj in graph.objects(bnode, QUDT.unit):
-            result['unit'] = str(obj)
-            break
-        for obj in graph.objects(bnode, QUDT.hasQuantityKind):
-            result['quantity_kind'] = str(obj)
-            break
-        # Optional: standard uncertainty
-        for obj in graph.objects(bnode, QUDT.standardUncertainty):
-            if isinstance(obj, Literal):
-                result['uncertainty'] = float(obj.toPython())
-            break
-        # Optional: Dublin Core source (provenance text)
-        for obj in graph.objects(bnode, DC.source):
-            result['source'] = str(obj)
-            break
-        # Optional: PROV-O activity link
-        for obj in graph.objects(bnode, PROV.wasGeneratedBy):
-            result['activity'] = str(obj)
-            break
-        # Optional: catalog-class provenance — citation, contributor,
-        # created.  Absent triples leave the corresponding keys out of
-        # the dict.
-        for obj in graph.objects(bnode, DC.bibliographicCitation):
-            if isinstance(obj, Literal):
-                result['citation'] = str(obj)
-            break
-        for obj in graph.objects(bnode, DC.contributor):
-            result['contributor'] = str(obj)
-            break
-        for obj in graph.objects(bnode, DC.created):
-            if isinstance(obj, Literal):
-                result['created'] = obj.toPython()
-            else:
-                result['created'] = str(obj)
-            break
-        return result

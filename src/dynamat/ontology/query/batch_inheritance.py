@@ -57,6 +57,8 @@ Related Modules
   back in at read time
 - :mod:`dynamat.mechanical.shpb.io.specimen_loader` -- same merge for the
   notebook / test consumer surface
+- :mod:`dynamat.ontology.query.quantity_helpers` -- the shared
+  measurement-BNode reader the merge decodes batch values with
 """
 
 from __future__ import annotations
@@ -64,10 +66,11 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
-from rdflib import Graph, URIRef
+from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import RDF
 
 from ..core.namespace_manager import NamespaceManager
+from .quantity_helpers import extract_measurement_dict
 
 _DYN_NS = "https://dynamat.utep.edu/ontology#"
 
@@ -177,10 +180,6 @@ def merge_batch_inherited(
     if not batch_uri:
         return data
 
-    # Late import to avoid a circular dependency: instance_query_builder
-    # imports from this module via the package __init__ at startup.
-    from .instance_query_builder import InstanceQueryBuilder
-
     batch_ref = URIRef(str(batch_uri))
     if (batch_ref, RDF.type, None) not in graph:
         return data
@@ -193,19 +192,12 @@ def merge_batch_inherited(
         if pred_str in data:
             continue
 
-        from rdflib import BNode, Literal
-        from rdflib.namespace import Namespace
-
-        QUDT = Namespace("http://qudt.org/schema/qudt/")
-
         if isinstance(obj, Literal):
             inherited[pred_str].append(obj.toPython())
         elif isinstance(obj, URIRef):
             inherited[pred_str].append(str(obj))
-        elif isinstance(obj, BNode) and (obj, RDF.type, QUDT.QuantityValue) in graph:
-            inherited[pred_str].append(
-                InstanceQueryBuilder._extract_quantity_value(graph, obj)
-            )
+        elif (measurement := extract_measurement_dict(graph, obj)) is not None:
+            inherited[pred_str].append(measurement)
 
     for pred_str, values in inherited.items():
         data[pred_str] = values[0] if len(values) == 1 else values

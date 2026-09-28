@@ -643,7 +643,7 @@ The original document was written while the core ontology vocabulary was still s
 ### QuantityValue BNodes for Measurements
 Every measurement is now a `qudt:QuantityValue` blank node carrying `qudt:numericValue`, `qudt:unit`, `qudt:hasQuantityKind`, and (optionally) `qudt:standardUncertainty`.  This shape is the ontology-level source of truth for numeric data that lives in TTL rather than a columnar file.  When designing the SQLite index schema, the index flattens these BNodes to scalar columns after QUDT SI conversion — see the `original_length_mm` column in the schema above.
 - Python type: `dynamat.ontology.types.QuantityValueDict`
-- Read path: `InstanceQueryBuilder._extract_quantity_value`
+- Read path: `dynamat.ontology.query.quantity_helpers.extract_measurement_dict` (every reader, `InstanceQueryBuilder` included, delegates to it)
 - Write path: `dynamat.gui.parsers.rdf_core.create_quantity_value`
 
 ### DQV Quality Gating (ScienceTrustCard)
@@ -656,7 +656,7 @@ QuantityValue BNodes on catalog individuals (materials, pulse shapers) carry `dc
 - Implication for the SQLite index: a future catalog-values table would need a `source` column; the read path must not drop the Literature BNode when consensus is published.
 
 ### PROV-O Traceability (wasGeneratedBy)
-Individual measured values point back to the test activity that produced them via `prov:wasGeneratedBy`.  The reader (`InstanceQueryBuilder._extract_quantity_value`) captures this as the `activity` key on the returned dict.
+Individual measured values point back to the test activity that produced them via `prov:wasGeneratedBy`.  The shared reader (`quantity_helpers.extract_quantity_value_dict`) captures this as the `activity` key on the returned dict.
 
 ### Current Cross-References
 | Concern | Module | Doc |

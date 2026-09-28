@@ -291,9 +291,9 @@ def _form_data_from_graph(graph: Graph, subject: URIRef) -> dict:
     Iterates every ``(predicate, object)`` for the subject; collects
     multi-valued predicates into lists (matches the writer's
     documented list-input shape); decodes QuantityValue and bounds
-    BNodes via the InstanceQueryBuilder's own static helpers so the
-    QV pattern dict shape is identical to what the writer round-
-    trips.
+    BNodes via the shared ``quantity_helpers.extract_measurement_dict``
+    (the reader behind ``InstanceQueryBuilder``) so the dict shape is
+    identical to what the writer round-trips.
 
     Excludes ``rdf:type`` — the writer re-injects it from ``class_uri``
     in ``create_single_instance``; passing it in via form_data would
@@ -305,10 +305,11 @@ def _form_data_from_graph(graph: Graph, subject: URIRef) -> dict:
     module docstring's "Documented finding").
     """
     from collections import defaultdict
-    from rdflib import BNode, Literal
+    from rdflib import Literal
     from rdflib.namespace import RDF as RDF_NS
 
-    QUDT_QV = URIRef("http://qudt.org/schema/qudt/QuantityValue")
+    from dynamat.ontology.query.quantity_helpers import extract_measurement_dict
+
     raw: dict[str, list] = defaultdict(list)
     for pred, obj in graph.predicate_objects(subject):
         if pred == RDF_NS.type:
@@ -318,10 +319,8 @@ def _form_data_from_graph(graph: Graph, subject: URIRef) -> dict:
             raw[pred_str].append(obj.toPython())
         elif isinstance(obj, URIRef):
             raw[pred_str].append(str(obj))
-        elif isinstance(obj, BNode) and (obj, RDF_NS.type, QUDT_QV) in graph:
-            raw[pred_str].append(_extract_qv(graph, obj))
-        elif isinstance(obj, BNode) and _is_bounds_bnode(graph, obj):
-            raw[pred_str].append(_extract_bounds(graph, obj))
+        elif (measurement := extract_measurement_dict(graph, obj)) is not None:
+            raw[pred_str].append(measurement)
 
     # Collapse single-value lists back to scalars (writer accepts
     # both shapes; scalar is the more common form in the source).
@@ -329,67 +328,6 @@ def _form_data_from_graph(graph: Graph, subject: URIRef) -> dict:
         k: v[0] if len(v) == 1 else v
         for k, v in raw.items()
     }
-
-
-def _extract_qv(graph: Graph, bnode) -> dict:
-    """QuantityValue BNode → :class:`QuantityValueDict`.
-
-    Matches the format InstanceQueryBuilder._extract_quantity_value
-    produces, so the writer's QV dispatch round-trips identically.
-    """
-    from rdflib import Literal, URIRef as _URIRef
-    QUDT = "http://qudt.org/schema/qudt/"
-    NUM = URIRef(QUDT + "numericValue")
-    UNIT = URIRef(QUDT + "unit")
-    QK = URIRef(QUDT + "hasQuantityKind")
-    UNC = URIRef(QUDT + "standardUncertainty")
-
-    result: dict = {"pattern": "quantity_value"}
-    for obj in graph.objects(bnode, NUM):
-        if isinstance(obj, Literal):
-            result["value"] = float(obj.toPython())
-        break
-    for obj in graph.objects(bnode, UNIT):
-        result["unit"] = str(obj)
-        break
-    for obj in graph.objects(bnode, QK):
-        result["quantity_kind"] = str(obj)
-        break
-    for obj in graph.objects(bnode, UNC):
-        if isinstance(obj, Literal):
-            result["uncertainty"] = float(obj.toPython())
-        break
-    return result
-
-
-def _is_bounds_bnode(graph: Graph, bnode) -> bool:
-    QUDT_LB = URIRef("http://qudt.org/schema/qudt/lowerBound")
-    return any(graph.objects(bnode, QUDT_LB))
-
-
-def _extract_bounds(graph: Graph, bnode) -> dict:
-    from rdflib import Literal
-    QUDT = "http://qudt.org/schema/qudt/"
-    LB = URIRef(QUDT + "lowerBound")
-    UB = URIRef(QUDT + "upperBound")
-    UNIT = URIRef(QUDT + "unit")
-    QK = URIRef(QUDT + "hasQuantityKind")
-    result: dict = {"pattern": "bounds_quantity_value"}
-    for obj in graph.objects(bnode, LB):
-        if isinstance(obj, Literal):
-            result["lower_bound"] = float(obj.toPython())
-        break
-    for obj in graph.objects(bnode, UB):
-        if isinstance(obj, Literal):
-            result["upper_bound"] = float(obj.toPython())
-        break
-    for obj in graph.objects(bnode, UNIT):
-        result["unit"] = str(obj)
-        break
-    for obj in graph.objects(bnode, QK):
-        result["quantity_kind"] = str(obj)
-        break
-    return result
 
 
 def _subject_subgraph(graph: Graph, subject: URIRef) -> Graph:

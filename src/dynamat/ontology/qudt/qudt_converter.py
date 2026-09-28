@@ -21,7 +21,8 @@ Layers
   runs Layer 1 conversions against those defaults.
 - **Layer 3 — :class:`QVHelper`**: consumes the ``QuantityValue`` dict
   format emitted by widgets (``QuantityValueWidget.getData()``) and by
-  ``InstanceQueryBuilder._extract_quantity_value()``.
+  the shared graph reader
+  (:func:`dynamat.ontology.query.quantity_helpers.extract_quantity_value_dict`).
 
 Typical flow (widget → calculator):
 ``widget.getData()`` → :meth:`QVHelper.qv_to_si` → calculator(SI inputs)
@@ -51,10 +52,9 @@ Related Modules
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional, Union
 
 import numpy as np
-from rdflib import Graph, URIRef
+from rdflib import Graph
 
 from ..core import NamespaceManager
 from ..types import QuantityValueDict
@@ -119,7 +119,7 @@ class QUDTConverter:
         if not self._qm.is_loaded:
             self._qm.load()
         # Cache: unit URI → resolved SI unit URI
-        self._si_unit_cache: Dict[str, str] = {}
+        self._si_unit_cache: dict[str, str] = {}
 
     # ---- Scalar conversion ------------------------------------------------
 
@@ -391,7 +391,7 @@ class QUDTConverter:
         multiplier: float,
         *,
         rel_tol: float = 1e-9,
-    ) -> Optional[str]:
+    ) -> str | None:
         """
         Find a ratio-scale unit in *quantity_kind_uri* whose
         ``conversion_multiplier`` matches *multiplier* within *rel_tol*.
@@ -552,7 +552,7 @@ class PropertyUnitResolver:
         self,
         ontology_graph: Graph,
         converter: QUDTConverter,
-        namespace_manager: Optional[NamespaceManager] = None,
+        namespace_manager: NamespaceManager | None = None,
     ):
         self._graph = ontology_graph
         self._converter = converter
@@ -561,16 +561,16 @@ class PropertyUnitResolver:
         self._has_unit_ref = self._ns.resolve_prefixed_uri("dyn:hasUnit")
         self._has_qk_ref = self._ns.resolve_prefixed_uri("qudt:hasQuantityKind")
         # Cache: property URI → unit URI
-        self._unit_cache: Dict[str, Optional[str]] = {}
+        self._unit_cache: dict[str, str | None] = {}
         # Cache: property URI → quantity kind URI
-        self._qk_cache: Dict[str, Optional[str]] = {}
+        self._qk_cache: dict[str, str | None] = {}
 
     @property
     def converter(self) -> QUDTConverter:
         """Underlying :class:`QUDTConverter` (read-only access for callers needing direct conversion)."""
         return self._converter
 
-    def get_property_unit(self, property_uri: str) -> Optional[str]:
+    def get_property_unit(self, property_uri: str) -> str | None:
         """
         Read ``dyn:hasUnit`` from the ontology for a property.
 
@@ -601,7 +601,7 @@ class PropertyUnitResolver:
             self._unit_cache[normalized] = None
             return None
 
-    def get_property_quantity_kind(self, property_uri: str) -> Optional[str]:
+    def get_property_quantity_kind(self, property_uri: str) -> str | None:
         """
         Read ``qudt:hasQuantityKind`` from the ontology for a property.
 
@@ -751,8 +751,8 @@ class QVHelper:
 
     - :meth:`QuantityValueWidget.getData` —
       ``{'value', 'unit', 'unit_symbol', 'quantity_kind', 'pattern'}``
-    - :meth:`InstanceQueryBuilder._extract_quantity_value` —
-      ``{'value', 'unit', 'pattern', ...}``
+    - :func:`~dynamat.ontology.query.quantity_helpers.extract_quantity_value_dict`
+      (every graph reader) — ``{'value', 'unit', 'pattern', ...}``
 
     Only the ``value`` and ``unit`` keys are required; extra keys are
     ignored.

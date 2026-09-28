@@ -115,6 +115,7 @@ catalog.write_individual(
 - **Blank-field policy diverges between the two writers**: `IndividualWriter` silently skips blank form fields (`None` / `""`) on both write and update — catalog rows are hand-curated and partially-filled forms are the norm.  `InstanceWriter` forwards every field to `rdf_core.add_value_to_graph` and lets it decide; callers that want a property cleared must pass an explicit empty value.
 - **`delete_individual` has a two-mode contract**: `FileNotFoundError` when the target TTL file is missing vs. `False` return when the file exists but contains no triples subject-anchored on *individual_uri*.  Callers relying on exceptions to signal "nothing to delete" will miss the second case.
 - **Private-attribute contract**: `InstanceWriter.ns_manager` / `.ontology` and `IndividualWriter.ns_manager` / `.ontology_manager` are public shortcuts — external callers (the six SHPB pages and `base_wizard_page`) forward them to `rdf_core.X(..., writer.ns_manager)` directly when composing multi-instance graphs incrementally.
+- **One reader for what these writers emit**: `IndividualWriter.read_individual_data` keeps no private BNode reader; it calls `dynamat.ontology.query.quantity_helpers.extract_measurement_dict`, the inverse of `rdf_core.create_quantity_value` / `create_bounds_quantity_value`.  A catalog value therefore loads into the same dict (tags `'quantity_value'` / `'bounds'`, provenance keys included) as a specimen value loaded through `InstanceQueryBuilder`.
 - **QuantityValue measurement pattern**: consumers should pass `{'pattern': 'quantity_value', 'value': ..., 'unit': ..., 'quantity_kind': ...}` dicts rather than raw floats for any property annotated with `rdfs:range qudt:QuantityValue`.  The converter normalises the value to the property's `dyn:hasUnit` before writing.  See `improvements/hybrid_storage_architecture.md` for the design rationale.
 
 ## See Also
@@ -123,5 +124,5 @@ catalog.write_individual(
 - `src/dynamat/gui/parsers/instance_writer.py` — class docstring explains the SHACL save-gate sequencing.
 - `src/dynamat/gui/parsers/individual_writer.py` — class docstring explains the append-mode invariant and the three public methods.
 - `src/dynamat/gui/core/README.md` — sibling package providing `SHACLValidator` and the form-side widget stack.
-- `src/dynamat/ontology/query/instance_query_builder.py` — reader counterpart; produces the same `QuantityValueDict` shape these writers consume.
+- `src/dynamat/ontology/query/quantity_helpers.py` — reader counterpart: `extract_measurement_dict` reads back the point-value and corridor BNodes these writers emit, in the `QuantityValueDict` shape they consume.  `IndividualWriter.read_individual_data`, `InstanceQueryBuilder` and the SHPB `TestTTLLoader` all delegate to it.
 - `docs/DOCUMENTATION_STANDARDS.md` — NumPy-style docstring + README conventions applied here.

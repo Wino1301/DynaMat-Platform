@@ -50,6 +50,8 @@ Related Modules
 ---------------
 - :mod:`dynamat.gui.parsers.model_writer` — the ModelGen bundle peer
 - :mod:`dynamat.gui.parsers.rdf_core` — shared RDF plumbing
+- :mod:`dynamat.ontology.query.quantity_helpers` — owns the
+  ``"quantity_value"`` tag :func:`_qv` stamps on measurement payloads
 - :mod:`dynamat.mechanical.shpb.sim.resolver` — supplies the input URIs
 
 Ontology Terms
@@ -85,6 +87,7 @@ from typing import TYPE_CHECKING, Any
 from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import RDF
 
+from ...ontology.query.quantity_helpers import QUANTITY_VALUE_PATTERN
 from . import rdf_core
 
 if TYPE_CHECKING:
@@ -349,10 +352,18 @@ class SimRunWriteResult:
 
 
 def _qv(value: float, unit: str, quantity_kind: str) -> dict[str, Any]:
-    """Build a QuantityValue payload for :func:`rdf_core.add_value_to_graph`."""
+    """
+    Build a QuantityValue payload for :func:`rdf_core.add_value_to_graph`.
+
+    Tagged with the shared
+    :data:`~dynamat.ontology.query.quantity_helpers.QUANTITY_VALUE_PATTERN`
+    (``"quantity_value"``) so the solver-settings measurements serialise
+    through the same :func:`rdf_core.create_quantity_value` branch as a
+    form-entered value and read back through the same graph reader.
+    """
     return {
         "value": float(value), "unit": unit, "quantity_kind": quantity_kind,
-        "pattern": "quantity_value",
+        "pattern": QUANTITY_VALUE_PATTERN,
     }
 
 

@@ -28,9 +28,11 @@ Validates that:
 - The retired Tukey vocabulary does not resurface: no Tukey key
   reaches ``equipment_form_data`` and the state carries no
   ``tukey_form_data`` / ``tapered_pulses`` attribute.
-- Helper extractors (``_is_quantity_value``,
-  ``_extract_quantity_value``, ``_is_quality_measurement``)
-  classify BNodes by their rdf:type triples.
+- ``qudt:QuantityValue`` BNodes are read by the shared
+  ``quantity_helpers.extract_quantity_value_dict`` (no private copy on
+  the loader), so the dict carries ``'pattern': 'quantity_value'`` like
+  every other reader's; ``_is_quality_measurement`` classifies DQV
+  BNodes by their rdf:type triple.
 - ``_python_value`` converts each documented RDF term shape:
   Literal → Python scalar, QuantityValue BNode → measurement dict,
   URIRef → string.
@@ -273,31 +275,34 @@ def synthetic_graph():
 
 class TestHelperExtractors:
 
-    def test_is_quantity_value_true(self, loader_no_qudt, synthetic_graph):
+    def test_quantity_value_read_by_the_shared_reader(self):
+        """Single source: the loader keeps no private QV reader."""
+        from dynamat.mechanical.shpb.io import ttl_loader
+        from dynamat.ontology.query import quantity_helpers
+
+        assert ttl_loader.extract_quantity_value_dict is (
+            quantity_helpers.extract_quantity_value_dict
+        )
+        assert not hasattr(ttl_loader.TestTTLLoader, "_extract_quantity_value")
+        assert not hasattr(ttl_loader.TestTTLLoader, "_is_quantity_value")
+
+    def test_quantity_value_full(self, loader_no_qudt, synthetic_graph):
         g, qv, _ = synthetic_graph
         loader_no_qudt._graph = g
-        assert loader_no_qudt._is_quantity_value(qv) is True
-
-    def test_is_quantity_value_false_for_uriref(self, loader_no_qudt, synthetic_graph):
-        g, _, _ = synthetic_graph
-        loader_no_qudt._graph = g
-        assert loader_no_qudt._is_quantity_value(URIRef("http://x/y")) is False
-
-    def test_is_quantity_value_false_for_unrelated_bnode(self, loader_no_qudt, synthetic_graph):
-        g, _, _ = synthetic_graph
-        loader_no_qudt._graph = g
-        # A BNode that has no rdf:type qudt:QuantityValue triple
-        assert loader_no_qudt._is_quantity_value(BNode()) is False
-
-    def test_extract_quantity_value_full(self, loader_no_qudt, synthetic_graph):
-        g, qv, _ = synthetic_graph
-        loader_no_qudt._graph = g
-        out = loader_no_qudt._extract_quantity_value(qv)
+        out = loader_no_qudt._python_value(qv)
+        assert out["pattern"] == "quantity_value"
         assert out["value"] == pytest.approx(6.34)
         assert out["unit"] == "http://qudt.org/vocab/unit/MilliM"
         assert "reference_unit" not in out
         assert out["quantity_kind"] == "http://qudt.org/vocab/quantitykind/Length"
         assert out["uncertainty"] == pytest.approx(0.05)
+
+    def test_unrelated_bnode_is_not_a_measurement(self, loader_no_qudt, synthetic_graph):
+        g, _, _ = synthetic_graph
+        loader_no_qudt._graph = g
+        # A BNode with no rdf:type qudt:QuantityValue falls through to str().
+        node = BNode()
+        assert loader_no_qudt._python_value(node) == str(node)
 
     def test_is_quality_measurement_true(self, loader_no_qudt, synthetic_graph):
         g, _, dqv = synthetic_graph

@@ -66,6 +66,10 @@ from dynamat.gui.widgets.base.provenanced_quantity_value_widget import (
     ProvenancedQuantityValueWidget,
 )
 from dynamat.gui.widgets.base.quantity_value_widget import QuantityValueWidget
+from dynamat.ontology.query.quantity_helpers import (
+    BOUNDS_PATTERN,
+    QUANTITY_VALUE_PATTERN,
+)
 
 _MEGA_PA = "http://qudt.org/vocab/unit/MegaPA"
 _PA = "http://qudt.org/vocab/unit/PA"
@@ -196,6 +200,20 @@ class TestDataPattern:
 
     def test_base_pattern_empty(self):
         assert MeasurementWidget.DATA_PATTERN == ""
+
+    @pytest.mark.parametrize("cls, constant", [
+        (QuantityValueWidget, QUANTITY_VALUE_PATTERN),
+        (ProvenancedQuantityValueWidget, QUANTITY_VALUE_PATTERN),
+        (BoundsQuantityValueWidget, BOUNDS_PATTERN),
+    ], ids=lambda v: getattr(v, "__name__", v))
+    def test_pattern_is_the_shared_constant(self, cls, constant):
+        """The widget tag is the reader's constant, not a parallel literal.
+
+        Writers (``rdf_core``, ``lattice_writer_helpers``,
+        ``simulation_writer``) and readers (``quantity_helpers``) key on
+        the same object, so the wire spelling lives in one place.
+        """
+        assert cls.DATA_PATTERN is constant
 
     @pytest.mark.parametrize("cls, expected", [
         (QuantityValueWidget, "quantity_value"),

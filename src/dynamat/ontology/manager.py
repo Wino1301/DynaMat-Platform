@@ -20,25 +20,24 @@ Ontology Terms
   users in the Individual Manager
 - ``rdf:type`` / ``rdfs:label`` — used to discover classes and their
   human-readable names
-- ``qudt:numericValue`` / ``qudt:unit`` / ``qudt:standardUncertainty``
-  / ``qudt:hasQuantityKind`` — extracted by
-  :meth:`get_individual_property_values` from ``qudt:QuantityValue``
-  blank nodes
-- ``qudt:lowerBound`` / ``qudt:upperBound`` — bounds blank nodes, read
-  by :meth:`get_individual_property_values` through
-  :func:`dynamat.ontology.query.quantity_helpers.extract_bounds_dict`
+- ``qudt:QuantityValue`` (``qudt:numericValue`` / ``qudt:unit`` /
+  ``qudt:standardUncertainty`` / ``qudt:hasQuantityKind``) and
+  ``qudt:lowerBound`` / ``qudt:upperBound`` — point-value and bounds
+  blank nodes, read by :meth:`get_individual_property_values` through
+  :func:`dynamat.ontology.query.quantity_helpers.extract_measurement_dict`
 
 SPARQL Bindings
 ---------------
-The two SPARQL-string-building methods on :class:`OntologyManager`
-(:meth:`get_classes_with_individuals`,
-:meth:`get_individual_property_values`) route caller-supplied URIs
-through :mod:`dynamat.ontology.query.binding_helpers` and hand the
+The one SPARQL-string-building method on :class:`OntologyManager`
+(:meth:`get_classes_with_individuals`) routes caller-supplied values
+through :mod:`dynamat.ontology.query.binding_helpers` and hands the
 resulting dict to :meth:`SPARQLExecutor.execute_query` as the
 ``bindings`` keyword (which forwards to
 :func:`rdflib.plugins.sparql.prepareQuery` ``initBindings``).
-Per-method ``SPARQL Bindings`` sections enumerate the structural
-interpolations vs the value bindings.  Hardening rationale and the
+Its ``SPARQL Bindings`` section enumerates the structural
+interpolations vs the value bindings.
+:meth:`get_individual_property_values` walks the graph directly and
+builds no query.  Hardening rationale and the
 docstring schema live in
 ``memory/project_sparql_fstring_hardening.md``.
 
@@ -49,7 +48,9 @@ Related Modules
 - :mod:`dynamat.ontology.query` — :class:`SPARQLExecutor` and
   :class:`DomainQueries`
 - :mod:`dynamat.ontology.query.binding_helpers` — clause + binding
-  builders consumed by the two SPARQL-building methods
+  builders consumed by the SPARQL-building method
+- :mod:`dynamat.ontology.query.quantity_helpers` — the shared
+  measurement-BNode reader behind :meth:`get_individual_property_values`
 - :mod:`dynamat.ontology.cache` — :class:`MetadataCache`
 - :mod:`dynamat.ontology.schema` — :class:`GUISchemaBuilder` and the
   :class:`ClassMetadata` payload
@@ -57,18 +58,20 @@ Related Modules
 - :mod:`dynamat.config` — default paths and runtime configuration
 """
 
+from __future__ import annotations
+
 import logging
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Sequence
+from typing import TYPE_CHECKING, Any, Sequence
 
-from rdflib import BNode
+from rdflib import Graph, Literal, URIRef
 
 # Import specialized components
 from .core import NamespaceManager, OntologyLoader
 from .query import DomainQueries, SHPBDomainQueries, SPARQLExecutor
-from .query.binding_helpers import bind_literal, bind_uri, finalize
-from .query.quantity_helpers import extract_bounds_dict
+from .query.binding_helpers import bind_literal, finalize
+from .query.quantity_helpers import extract_measurement_dict, is_quantity_value_bnode
 from .cache import MetadataCache
 from .schema import (
     ClassMetadata,
@@ -80,7 +83,41 @@ from .qudt import QUDTManager
 
 from ..config import config
 
+if TYPE_CHECKING:
+    from .query.instance_query_builder import InstanceQueryBuilder
+
 logger = logging.getLogger(__name__)
+
+
+def _scalar_string(graph: Graph, obj: Any) -> str:
+    """
+    Render one property object as the string a population rule consumes.
+
+    A literal renders through its Python value (``"2700.0"``, not the
+    lexical ``"2700.00"``), a point-value BNode through its numeric
+    value, anything else through ``str``.  Matches what the retired
+    SPARQL path produced for scalars and list members.
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Graph holding *obj*'s triples.
+    obj : Any
+        Object of a property triple.
+
+    Returns
+    -------
+    str
+        The display string.
+    """
+    if is_quantity_value_bnode(graph, obj):
+        for value in graph.objects(obj, URIRef("http://qudt.org/schema/qudt/numericValue")):
+            if isinstance(value, Literal):
+                obj = value
+                break
+    if isinstance(obj, Literal):
+        return str(obj.toPython())
+    return str(obj)
 
 
 class OntologyManager:
@@ -247,7 +284,7 @@ class OntologyManager:
         """
         return self.gui_schema_builder.get_class_metadata_for_form(class_uri)
 
-    def get_selector_roles(self, class_uri: str) -> Dict[str, List[SelectorRoleEntry]]:
+    def get_selector_roles(self, class_uri: str) -> dict[str, list[SelectorRoleEntry]]:
         """
         Query ``gui:hasSelectorRole`` annotations for entity selector widgets.
 
@@ -267,7 +304,7 @@ class OntologyManager:
         """
         return self.gui_schema_builder.get_selector_roles(class_uri)
 
-    def get_display_properties(self, class_uri: str) -> List[DisplayPropertyEntry]:
+    def get_display_properties(self, class_uri: str) -> list[DisplayPropertyEntry]:
         """
         Query properties carrying ``gui:hasDisplayName`` for read-only display panels.
 
@@ -286,7 +323,7 @@ class OntologyManager:
         """
         return self.gui_schema_builder.get_display_properties(class_uri)
 
-    def get_all_individuals(self, class_uri: str | None = None, include_subclasses: bool = True) -> List[str]:
+    def get_all_individuals(self, class_uri: str | None = None, include_subclasses: bool = True) -> list[str]:
         """
         Return URIs of individuals of a class — legacy-compatibility shim.
 
@@ -315,7 +352,7 @@ class OntologyManager:
         else:
             return self.domain_queries.get_all_individuals()
 
-    def get_classes_with_individuals(self) -> List[Dict[str, str]]:
+    def get_classes_with_individuals(self) -> list[dict[str, str]]:
         """
         List classes with ``owl:NamedIndividual`` instances and ``gui:allowsUserCreation``.
 
@@ -430,24 +467,25 @@ class OntologyManager:
     # QUERY METHODS - Consolidated common operations
     # ============================================================================
     
-    def get_all_classes(self) -> List[str]:
+    def get_all_classes(self) -> list[str]:
         """Get all classes defined in the ontology."""
         return self.domain_queries.get_all_classes()
     
-    def get_individual_property_values(self, individual_uri: str, property_uris: List[str]) -> Dict[str, Any]:
+    def get_individual_property_values(
+        self, individual_uri: str, property_uris: list[str],
+    ) -> dict[str, Any]:
         """
         Fetch property values for one individual, unwrapping measurement BNodes.
 
-        For each requested property runs a SPARQL query that follows
-        the object through a possible ``qudt:QuantityValue`` blank node
-        and extracts ``qudt:numericValue``, ``qudt:unit``,
-        ``qudt:standardUncertainty``, and ``qudt:hasQuantityKind``.  A
-        bounds blank node (``qudt:lowerBound`` / ``qudt:upperBound``,
-        ``dyn:BoundsQuantityValueShape``) is detected in the same query
-        and read by the shared
-        :func:`~dynamat.ontology.query.quantity_helpers.extract_bounds_dict`,
-        so a population rule whose target is a bounds property fills
-        the corridor widget.
+        Walks the ontology graph for each requested property.  A
+        measurement object (a ``qudt:QuantityValue`` point value or a
+        ``qudt:lowerBound`` / ``qudt:upperBound`` corridor,
+        ``dyn:BoundsQuantityValueShape``) is read by the shared
+        :func:`~dynamat.ontology.query.quantity_helpers.extract_measurement_dict`,
+        the same reader behind :class:`InstanceQueryBuilder` and the
+        catalog editor, so a population rule fills a point-value or
+        corridor widget with the shape it would get from any other load
+        path.
 
         Parameters
         ----------
@@ -463,87 +501,54 @@ class OntologyManager:
             bound object:
 
             - Scalar literal or object URI (single value): returned as
-              a plain string.
-            - ``qudt:QuantityValue`` BNode (single value): dict with
-              keys ``value`` (float), ``unit`` (str), ``pattern``
-              (``'quantity_value'``), plus optional ``uncertainty``
-              (float) and ``quantity_kind`` (str).
+              a plain string (a literal via its Python value, so
+              ``"2700.0"`` for an ``xsd:double``).
+            - ``qudt:QuantityValue`` BNode (single value): the
+              :class:`~dynamat.ontology.types.QuantityValueDict` with
+              ``pattern`` ``'quantity_value'``, ``value`` (float),
+              ``unit``, plus ``uncertainty`` / ``quantity_kind`` when
+              the BNode carries them.  Read with
+              ``include_provenance=False``: the rule copies the value
+              into another subject's form, and the individual's
+              ``dc:source`` / citation do not describe that copy.
             - Bounds BNode (single value): the
               :func:`~dynamat.ontology.query.quantity_helpers.extract_bounds_dict`
               dict — ``pattern`` (``'bounds'``), ``lower_bound`` /
               ``upper_bound`` (float), plus ``unit`` /
-              ``quantity_kind`` only when the BNode carries them (absent on a dimensionless corridor).
-            - Multi-valued property: list of strings.
+              ``quantity_kind`` only when the BNode carries them
+              (absent on a dimensionless corridor).
+            - Multi-valued property: list of strings (a point-value
+              BNode contributes its numeric value).
             - Property with no triple on the individual: key absent.
 
-        SPARQL Bindings
-        ---------------
-        Value bindings (via ``initBindings``, re-minted per property
-        iteration since each query is independent):
-
-        - ``individual_uri`` → ``URIRef`` in subject position.
-        - ``prop_uri`` → ``URIRef`` in predicate position.
+        Notes
+        -----
+        This used to be one SPARQL query per property that recognised a
+        point value by a bound ``qudt:unit`` row.  The graph walk
+        recognises it by ``rdf:type qudt:QuantityValue`` instead (every
+        writer types it), so a typed point value without a unit now
+        comes back as a dict rather than its bare number.
         """
-        # Build SPARQL query to get all requested properties
-        property_values = {}
+        graph = self.graph
+        subject = URIRef(str(individual_uri))
+        property_values: dict[str, Any] = {}
 
         for prop_uri in property_uris:
-            # Extract full QuantityValue data (value, unit, uncertainty)
-            # when the property points to a QV BNode, the bounds dict
-            # when it points to a bounds BNode (?lower binds), otherwise
-            # return the raw literal/URI as a string.
-            bindings: dict = {}
-            subj_ref = bind_uri(bindings, individual_uri)
-            prop_ref = bind_uri(bindings, prop_uri)
-            query = f"""
-            PREFIX qudt: <http://qudt.org/schema/qudt/>
-            SELECT ?raw ?value ?unit ?uncertainty ?quantityKind ?lower WHERE {{
-                {subj_ref} {prop_ref} ?raw .
-                OPTIONAL {{ ?raw qudt:numericValue ?qvValue }}
-                OPTIONAL {{ ?raw qudt:lowerBound ?lower }}
-                OPTIONAL {{ ?raw qudt:unit ?unit }}
-                OPTIONAL {{ ?raw qudt:standardUncertainty ?uncertainty }}
-                OPTIONAL {{ ?raw qudt:hasQuantityKind ?quantityKind }}
-                BIND(COALESCE(?qvValue, ?raw) AS ?value)
-            }}
-            """
-
-            results = self.sparql_executor.execute_query(query, bindings=finalize(bindings))
-
-            if results:
-                # Check if property has multiple values
-                if len(results) == 1:
-                    row = results[0]
-                    unit = row.get('unit')
-                    if 'lower' in row:
-                        # Bounds BNode.  The executor flattens a BNode to
-                        # its id string, so rebuild the node and read it
-                        # with the shared reader on the queried graph.
-                        property_values[prop_uri] = extract_bounds_dict(
-                            self.sparql_executor.graph, BNode(row['raw']),
-                        )
-                    elif unit:
-                        # QuantityValue BNode — return full measurement dict
-                        qv_data = {
-                            'value': float(str(row['value'])),
-                            'unit': str(unit),
-                            'pattern': 'quantity_value',
-                        }
-                        uncertainty = row.get('uncertainty')
-                        if uncertainty is not None:
-                            qv_data['uncertainty'] = float(str(uncertainty))
-                        quantity_kind = row.get('quantityKind')
-                        if quantity_kind:
-                            qv_data['quantity_kind'] = str(quantity_kind)
-                        property_values[prop_uri] = qv_data
-                    else:
-                        # Simple literal or URI — return as string
-                        property_values[prop_uri] = str(row['value'])
-                else:
-                    # Multiple values - return as list
-                    values = [str(result['value']) for result in results]
-                    property_values[prop_uri] = values
-                    logger.debug(f"Property {prop_uri} has {len(values)} values: {values}")
+            objects = list(graph.objects(subject, URIRef(str(prop_uri))))
+            if not objects:
+                continue
+            if len(objects) == 1:
+                measurement = extract_measurement_dict(
+                    graph, objects[0], include_provenance=False,
+                )
+                property_values[prop_uri] = (
+                    measurement if measurement is not None
+                    else _scalar_string(graph, objects[0])
+                )
+            else:
+                values = [_scalar_string(graph, obj) for obj in objects]
+                property_values[prop_uri] = values
+                logger.debug(f"Property {prop_uri} has {len(values)} values: {values}")
 
         return property_values
 
@@ -750,7 +755,7 @@ class OntologyManager:
 
     def _build_instance_index(
         self,
-        directories: "List[Path]",
+        directories: list[Path],
         key: tuple,
         class_uri: str,
         file_pattern: str,
@@ -872,7 +877,7 @@ class OntologyManager:
         return True
 
 
-    def get_statistics(self) -> Dict[str, Any]:
+    def get_statistics(self) -> dict[str, Any]:
         """
         Produce the unified statistics payload for testing and diagnostics.
 

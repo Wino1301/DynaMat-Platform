@@ -124,7 +124,11 @@ class MeasurementWidget(QWidget):
     DATA_PATTERN : str
         Class-level tag written as ``"pattern"`` in :meth:`getData`
         output and read by the RDF writer to pick the BNode shape:
-        ``"quantity_value"`` or ``"bounds"``.  Empty on the base.
+        ``"quantity_value"`` or ``"bounds"``.  Empty on the base;
+        each member binds one of the two constants
+        :mod:`dynamat.ontology.query.quantity_helpers` owns
+        (``QUANTITY_VALUE_PATTERN`` / ``BOUNDS_PATTERN``), the same
+        objects every graph reader keys on, so the tag is spelled once.
     unitChanged : pyqtSignal[str]
         Emitted with the unit symbol when the unit selection changes.
     dataChanged : pyqtSignal

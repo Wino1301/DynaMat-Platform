@@ -32,6 +32,8 @@ Validates that:
   ``reference_unit`` duplicate).
 """
 
+from __future__ import annotations
+
 from pathlib import Path
 
 import pytest
@@ -457,7 +459,8 @@ class TestReadIndividualDataBounds:
 # ============================================================================
 
 class TestReadIndividualDataQuantityValue:
-    """A shipped catalog QV BNode reads through ``_extract_quantity_value``."""
+    """A shipped catalog QV BNode reads through the shared
+    ``quantity_helpers.extract_measurement_dict`` reader."""
 
     def test_quantity_value_reads_into_measurement_dict(self, writer):
         data = writer.read_individual_data(DYN_NS + "JohnsonCook_Al6061")
@@ -469,3 +472,16 @@ class TestReadIndividualDataQuantityValue:
             "quantity_kind": str(QKDV.Density),
         }
         assert "reference_unit" not in density
+
+    def test_reads_through_the_shared_reader(self):
+        """Single source: the catalog load-existing flow reads both BNode
+        shapes through the ontology-layer reader, not a private copy
+        (moved here from test_quantity_helpers)."""
+        from dynamat.gui.parsers import individual_writer
+        from dynamat.ontology.query import quantity_helpers
+
+        assert individual_writer.extract_measurement_dict is (
+            quantity_helpers.extract_measurement_dict
+        )
+        assert not hasattr(individual_writer.IndividualWriter, "_extract_quantity_value")
+        assert not hasattr(individual_writer.IndividualWriter, "_extract_bounds")

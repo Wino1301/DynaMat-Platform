@@ -17,8 +17,11 @@ Validates that:
 - ``load_full_instance_data`` re-parses the source TTL and exposes
   every property, including ``qudt:QuantityValue`` BNodes as
   ``QuantityValueDict`` (single ``unit`` key, no ``reference_unit``
-  duplicate) and bounds BNodes as their ``bounds_quantity_value``
-  dict form.
+  duplicate) and bounds BNodes as their ``'bounds'`` dict form (the
+  shared ``quantity_helpers`` tag; the index path's old
+  ``'bounds_quantity_value'`` tag is retired).
+- The builder keeps no private BNode reader: both BNode shapes go
+  through ``quantity_helpers.extract_measurement_dict``.
 """
 
 from __future__ import annotations
@@ -444,7 +447,7 @@ class TestLoadFullInstanceData:
         assert range_uri in data
         bounds = data[range_uri]
         assert isinstance(bounds, dict)
-        assert bounds["pattern"] == "bounds_quantity_value"
+        assert bounds["pattern"] == "bounds"
         assert bounds["lower_bound"] == pytest.approx(1.0)
         assert bounds["upper_bound"] == pytest.approx(5.0)
         assert "KiloGM" in bounds["unit"]
@@ -568,7 +571,7 @@ class TestQuantityValueIndexFormat:
 
     def test_bounds_dict_renders_as_range(self, query_builder):
         out = query_builder._format_quantity_value_dict({
-            "pattern": "bounds_quantity_value",
+            "pattern": "bounds",
             "lower_bound": 1.0,
             "upper_bound": 5.0,
             "unit": "http://qudt.org/vocab/unit/MilliM",
@@ -577,6 +580,14 @@ class TestQuantityValueIndexFormat:
         assert "1" in out and "5" in out
         assert "[" in out and "]" in out
 
+    def test_retired_bounds_tag_is_not_recognised(self, query_builder):
+        """The index path no longer emits 'bounds_quantity_value'."""
+        assert query_builder._format_quantity_value_dict({
+            "pattern": "bounds_quantity_value",
+            "lower_bound": 1.0,
+            "upper_bound": 5.0,
+        }) is None
+
     def test_unknown_pattern_returns_none(self, query_builder):
         # The caller drops the triple when None comes back — keeps
         # the index clean of garbage rather than indexing unrecognised
@@ -584,4 +595,24 @@ class TestQuantityValueIndexFormat:
         assert query_builder._format_quantity_value_dict({
             "pattern": "something_else", "value": 1.0,
         }) is None
+
+
+# ============================================================================
+# Single source: no private BNode reader
+# ============================================================================
+
+class TestSharedMeasurementReader:
+
+    def test_builder_keeps_no_private_reader(self):
+        from dynamat.ontology.query import instance_query_builder, quantity_helpers
+
+        assert instance_query_builder.extract_measurement_dict is (
+            quantity_helpers.extract_measurement_dict
+        )
+        for name in (
+            "_extract_quantity_value",
+            "_extract_bounds_quantity_value",
+            "_is_bounds_bnode",
+        ):
+            assert not hasattr(InstanceQueryBuilder, name), name
 

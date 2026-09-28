@@ -5,6 +5,8 @@ Layer 2 — PropertyUnitResolver: ontology-driven property unit lookup
 Layer 3 — QVHelper: QuantityValue dict helpers
 """
 
+from __future__ import annotations
+
 import pytest
 import numpy as np
 from dynamat.ontology.qudt import (
@@ -317,7 +319,7 @@ class TestQVHelper:
         assert pytest.approx(result, rel=1e-9) == 0.0065
 
     def test_qv_to_si_query_builder_format(self, qv_helper):
-        """Test with InstanceQueryBuilder._extract_quantity_value() format."""
+        """Test with the shared graph reader's format (quantity_helpers.extract_quantity_value_dict)."""
         data = {
             'value': 200.0,
             'unit': 'http://qudt.org/vocab/unit/MegaPA',

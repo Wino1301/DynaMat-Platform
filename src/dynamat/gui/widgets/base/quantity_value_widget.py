@@ -28,6 +28,11 @@ Related Modules
 - :mod:`dynamat.gui.widgets.base.measurement_widget` — the
   :class:`MeasurementWidget` base this widget shares with the bounds
   corridor
+- :mod:`dynamat.ontology.query.quantity_helpers` — owns the
+  ``"quantity_value"`` tag (:data:`~dynamat.ontology.query.quantity_helpers.QUANTITY_VALUE_PATTERN`)
+  this widget binds as :attr:`DATA_PATTERN`, and the reader
+  (:func:`~dynamat.ontology.query.quantity_helpers.extract_quantity_value_dict`)
+  that turns the BNode back into the :meth:`setData` shape
 """
 
 from __future__ import annotations
@@ -43,6 +48,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ....ontology.query.quantity_helpers import QUANTITY_VALUE_PATTERN
 from .measurement_widget import MeasurementWidget
 
 logger = logging.getLogger(__name__)
@@ -88,7 +94,9 @@ class QuantityValueWidget(MeasurementWidget):
     Attributes
     ----------
     DATA_PATTERN : str
-        ``"quantity_value"``; the ``pattern`` tag :meth:`getData` emits.
+        ``"quantity_value"`` (the shared
+        :data:`~dynamat.ontology.query.quantity_helpers.QUANTITY_VALUE_PATTERN`);
+        the ``pattern`` tag :meth:`getData` emits.
     valueChanged : pyqtSignal[float]
         Emitted when the numeric spinbox value changes.
     unitChanged : pyqtSignal[str]
@@ -117,7 +125,7 @@ class QuantityValueWidget(MeasurementWidget):
     'quantity_value'
     """
 
-    DATA_PATTERN: ClassVar[str] = "quantity_value"
+    DATA_PATTERN: ClassVar[str] = QUANTITY_VALUE_PATTERN
 
     valueChanged = pyqtSignal(float)
     uncertaintyChanged = pyqtSignal(float)
@@ -213,7 +221,9 @@ class QuantityValueWidget(MeasurementWidget):
         dict
             Keys: ``value`` (float), ``unit`` (URI), ``unit_symbol`` (str),
             ``quantity_kind`` (URI or None), ``pattern``
-            (:attr:`DATA_PATTERN`, ``"quantity_value"``),
+            (:attr:`DATA_PATTERN`, the shared
+            :data:`~dynamat.ontology.query.quantity_helpers.QUANTITY_VALUE_PATTERN`
+            ``"quantity_value"``),
             ``uncertainty`` (float or None — set
             only when uncertainty controls are visible AND the value is
             non-zero).

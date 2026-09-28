@@ -37,7 +37,10 @@ Related Modules
   consumes :meth:`getData` output to build the BNode
 - :func:`dynamat.ontology.query.quantity_helpers.extract_bounds_dict` —
   inverse: reads the BNode back into :meth:`setData` shape, for both the
-  catalog load-existing flow and population rules
+  catalog load-existing flow and population rules; the same module owns
+  the ``"bounds"`` tag
+  (:data:`~dynamat.ontology.query.quantity_helpers.BOUNDS_PATTERN`) this
+  widget binds as :attr:`DATA_PATTERN`
 - :meth:`dynamat.gui.core.widget_factory.WidgetFactory._create_quantity_value_widget`
   — instantiates the widget when ``prop.is_bounds`` is set
 """
@@ -55,6 +58,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ....ontology.query.quantity_helpers import BOUNDS_PATTERN
 from .measurement_widget import MeasurementWidget
 
 logger = logging.getLogger(__name__)
@@ -106,7 +110,9 @@ class BoundsQuantityValueWidget(MeasurementWidget):
     Attributes
     ----------
     DATA_PATTERN : str
-        ``"bounds"``; the ``pattern`` tag :meth:`getData` emits.
+        ``"bounds"`` (the shared
+        :data:`~dynamat.ontology.query.quantity_helpers.BOUNDS_PATTERN`);
+        the ``pattern`` tag :meth:`getData` emits.
     lowerBoundChanged : pyqtSignal[float]
         Emitted when the lower-bound spinbox changes.
     upperBoundChanged : pyqtSignal[float]
@@ -127,7 +133,7 @@ class BoundsQuantityValueWidget(MeasurementWidget):
         Point-value sibling for the same properties on non-bounds classes.
     """
 
-    DATA_PATTERN: ClassVar[str] = "bounds"
+    DATA_PATTERN: ClassVar[str] = BOUNDS_PATTERN
 
     lowerBoundChanged = pyqtSignal(float)
     upperBoundChanged = pyqtSignal(float)
@@ -222,7 +228,9 @@ class BoundsQuantityValueWidget(MeasurementWidget):
         -------
         dict
             Keys: ``lower_bound`` (float), ``upper_bound`` (float),
-            ``pattern`` (:attr:`DATA_PATTERN`, ``"bounds"``),
+            ``pattern`` (:attr:`DATA_PATTERN`, the shared
+            :data:`~dynamat.ontology.query.quantity_helpers.BOUNDS_PATTERN`
+            ``"bounds"``),
             ``quantity_kind`` (URI or None). ``unit`` / ``unit_symbol``
             are included only when the property has a unit combo
             (omitted for truly dimensionless corridors, matching

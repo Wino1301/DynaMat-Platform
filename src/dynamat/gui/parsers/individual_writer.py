@@ -34,7 +34,8 @@ Ontology Terms
   the writer is class-agnostic and resolves the URI from *class_uri*.
 - ``qudt:QuantityValue`` — emitted for every measurement property via
   :func:`~dynamat.gui.parsers.rdf_core.add_value_to_graph` when form
-  data contains a measurement dict.
+  data contains a measurement dict, and read back (with the
+  ``qudt:lowerBound`` corridor) by the shared ontology-layer reader.
 
 Related Modules
 ---------------
@@ -45,9 +46,10 @@ Related Modules
   for per-instance specimen / test files.
 - :mod:`dynamat.gui.widgets.forms.individual_manager` — sole GUI
   consumer; owns the class-combo + form flow that feeds this writer.
-- :mod:`dynamat.ontology.query.quantity_helpers` — the shared bounds
-  BNode reader (:func:`extract_bounds_dict`) used by
-  :meth:`IndividualWriter.read_individual_data`; also consumed by
+- :mod:`dynamat.ontology.query.quantity_helpers` — the shared
+  measurement-BNode reader (:func:`extract_measurement_dict`) used by
+  :meth:`IndividualWriter.read_individual_data`; the same reader backs
+  :class:`InstanceQueryBuilder` and
   :meth:`OntologyManager.get_individual_property_values`.
 
 Notes
@@ -77,21 +79,9 @@ from typing import Any, Iterable
 from rdflib import Graph, BNode, Literal, URIRef
 from rdflib.namespace import RDF, OWL
 
-from rdflib.namespace import Namespace
-
-# QUDT + PROV + DC Terms namespaces — bound here for the QV BNode reader.
-# Local binding avoids importing from rdflib.namespace where these aren't
-# pre-defined.  ``_DC`` is DCMI Terms (``http://purl.org/dc/terms/``),
-# matching the platform's `dc` prefix binding and the @prefix dc: line at
-# the top of every catalog TTL — NOT rdflib's `DC` import which resolves
-# to the legacy DC Elements 1.1 namespace.
-_QUDT = Namespace("http://qudt.org/schema/qudt/")
-_PROV = Namespace("http://www.w3.org/ns/prov#")
-_DC = Namespace("http://purl.org/dc/terms/")
-
 from . import rdf_core
 from ...ontology import OntologyManager
-from ...ontology.query.quantity_helpers import extract_bounds_dict, is_bounds_bnode
+from ...ontology.query.quantity_helpers import extract_measurement_dict
 
 logger = logging.getLogger(__name__)
 
@@ -253,16 +243,17 @@ class IndividualWriter:
         dict
             Property URI → Python value.  Literals are converted via
             :meth:`rdflib.Literal.toPython`; URI references are returned
-            as strings.  ``qudt:QuantityValue`` BNodes are unpacked
-            into the ``QuantityValueDict`` shape consumed by
-            :class:`QuantityValueWidget` — keys ``value``, ``unit``,
-            ``quantity_kind``, optional ``uncertainty``, ``source``,
-            ``activity``, tagged ``'pattern': 'quantity_value'``.
-            Bounds BNodes (``qudt:lowerBound`` / ``qudt:upperBound``,
-            e.g. a ``dyn:JCParameterBounds`` card) are read by the shared
-            :func:`~dynamat.ontology.query.quantity_helpers.extract_bounds_dict`
-            into the dict :class:`BoundsQuantityValueWidget` consumes,
-            tagged ``'pattern': 'bounds'``.
+            as strings.  Measurement BNodes are read by the shared
+            :func:`~dynamat.ontology.query.quantity_helpers.extract_measurement_dict`
+            into a :class:`~dynamat.ontology.types.QuantityValueDict`:
+            a ``qudt:QuantityValue`` point value (``'pattern':
+            'quantity_value'``, with any provenance the BNode carries)
+            for :class:`QuantityValueWidget`, a bounds corridor
+            (``qudt:lowerBound`` / ``qudt:upperBound``, e.g. a
+            ``dyn:JCParameterBounds`` card; ``'pattern': 'bounds'``) for
+            :class:`BoundsQuantityValueWidget`.  This is the same reader
+            behind :class:`InstanceQueryBuilder`, so a value loads into
+            the same shape through either path.
             ``rdf:type`` triples are omitted (the form doesn't edit
             them).  Repeated predicates (multi-valued object properties
             such as ``dyn:hasManufacturingMethod`` on Specimen, or
@@ -284,66 +275,14 @@ class IndividualWriter:
                 raw[pred_str].append(obj.toPython())
             elif isinstance(obj, URIRef):
                 raw[pred_str].append(str(obj))
-            elif isinstance(obj, BNode) and (obj, RDF.type, _QUDT.QuantityValue) in graph:
-                raw[pred_str].append(self._extract_quantity_value(graph, obj))
-            elif is_bounds_bnode(graph, obj):
-                raw[pred_str].append(extract_bounds_dict(graph, obj))
+            elif (measurement := extract_measurement_dict(graph, obj)) is not None:
+                raw[pred_str].append(measurement)
             # Other BNode shapes not yet emitted by catalog writers.
 
         return {
             pred: values[0] if len(values) == 1 else values
             for pred, values in raw.items()
         }
-
-    @staticmethod
-    def _extract_quantity_value(graph: Graph, bnode: BNode) -> dict[str, Any]:
-        """Return a ``QuantityValueDict`` from a ``qudt:QuantityValue`` BNode.
-
-        Mirrors :meth:`InstanceQueryBuilder._extract_quantity_value` so the
-        widget consumes the same dict shape regardless of whether the
-        individual was loaded through the specimen index or the catalog
-        editor's direct-graph reader.  Reads ``qudt:numericValue``,
-        ``qudt:unit``, ``qudt:hasQuantityKind``, ``qudt:standardUncertainty``,
-        ``dc:source``, and ``prov:wasGeneratedBy``.
-        """
-        result: dict[str, Any] = {'pattern': 'quantity_value'}
-        for obj in graph.objects(bnode, _QUDT.numericValue):
-            if isinstance(obj, Literal):
-                result['value'] = float(obj.toPython())
-                break
-        for obj in graph.objects(bnode, _QUDT.unit):
-            result['unit'] = str(obj)
-            break
-        for obj in graph.objects(bnode, _QUDT.hasQuantityKind):
-            result['quantity_kind'] = str(obj)
-            break
-        for obj in graph.objects(bnode, _QUDT.standardUncertainty):
-            if isinstance(obj, Literal):
-                result['uncertainty'] = float(obj.toPython())
-            break
-        for obj in graph.objects(bnode, _DC.source):
-            result['source'] = str(obj)
-            break
-        for obj in graph.objects(bnode, _PROV.wasGeneratedBy):
-            result['activity'] = str(obj)
-            break
-        # Catalog-class provenance fields (Material, StrainGauge, future
-        # PhaseDescriptor).  Absent triples leave the corresponding keys
-        # out of the dict — symmetric with the writer's optional emit.
-        for obj in graph.objects(bnode, _DC.bibliographicCitation):
-            if isinstance(obj, Literal):
-                result['citation'] = str(obj)
-            break
-        for obj in graph.objects(bnode, _DC.contributor):
-            result['contributor'] = str(obj)
-            break
-        for obj in graph.objects(bnode, _DC.created):
-            if isinstance(obj, Literal):
-                result['created'] = obj.toPython()
-            else:
-                result['created'] = str(obj)
-            break
-        return result
 
     # ── Workflow methods ──────────────────────────────────────
 

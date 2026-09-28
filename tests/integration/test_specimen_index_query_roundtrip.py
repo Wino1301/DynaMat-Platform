@@ -31,7 +31,8 @@ Validates that:
 - The indexer + queries + lazy-loader chain produces a result for the
   golden specimen that matches what's in the TTL byte-for-byte (for
   scalar values) and structurally (for QuantityValue BNodes).
-- The QV decoder ``InstanceQueryBuilder._extract_quantity_value`` round-
+- The QV decoder (``quantity_helpers.extract_measurement_dict``, behind
+  ``InstanceQueryBuilder``) round-
   trips both ``numericValue`` and ``unit`` triples without dropping or
   mistyping the payload.
 

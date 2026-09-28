@@ -45,6 +45,9 @@ Related Modules
   existing specimen / elastic test
 - :mod:`dynamat.mechanical.shpb.reprocess` — the uncertainty reprocessor;
   reads ``processed/`` rather than re-deriving it from ``raw/``
+- :mod:`dynamat.ontology.query.quantity_helpers` — the shared
+  ``qudt:QuantityValue`` BNode reader behind every measurement dict this
+  loader returns (same shape as ``InstanceQueryBuilder``)
 """
 from __future__ import annotations
 
@@ -55,6 +58,11 @@ from typing import TYPE_CHECKING, Any, Protocol
 import pandas as pd
 from rdflib import Graph, Namespace, Literal, URIRef, BNode
 from rdflib.namespace import RDF
+
+from dynamat.ontology.query.quantity_helpers import (
+    extract_quantity_value_dict,
+    is_quantity_value_bnode,
+)
 
 if TYPE_CHECKING:
     from dynamat.ontology.qudt import QUDTManager
@@ -586,8 +594,8 @@ class TestTTLLoader:
         literals (assumed to already be in ms for backward compatibility).
         """
         for obj in self._graph.objects(signal_uri, DYN.hasSamplingInterval):
-            if self._is_quantity_value(obj):
-                qv = self._extract_quantity_value(obj)
+            if is_quantity_value_bnode(self._graph, obj):
+                qv = extract_quantity_value_dict(self._graph, obj)
                 value = qv.get('value')
                 unit = qv.get('unit')
                 if value is None or not unit:
@@ -634,9 +642,8 @@ class TestTTLLoader:
         for obj in self._graph.objects(subject, predicate):
             if isinstance(obj, Literal):
                 return obj.toPython()
-            if self._is_quantity_value(obj):
-                qv = self._extract_quantity_value(obj)
-                return qv.get('value')
+            if is_quantity_value_bnode(self._graph, obj):
+                return extract_quantity_value_dict(self._graph, obj).get('value')
         return None
 
     def _get_object(self, subject: URIRef, predicate: URIRef) -> URIRef | None:
@@ -649,50 +656,22 @@ class TestTTLLoader:
         """Convert an RDF term to a Python value.
 
         Handles QuantityValue and DQV BNodes by returning appropriate dicts.
+        A ``qudt:QuantityValue`` BNode is read by the shared
+        :func:`~dynamat.ontology.query.quantity_helpers.extract_quantity_value_dict`
+        into a :class:`~dynamat.ontology.types.QuantityValueDict`
+        (``'pattern': 'quantity_value'``, plus any provenance the BNode
+        carries), so a re-export through ``add_value_to_graph`` writes
+        back what was read.
         """
         if isinstance(obj, Literal):
             return obj.toPython()
-        if self._is_quantity_value(obj):
-            return self._extract_quantity_value(obj)
+        if is_quantity_value_bnode(self._graph, obj):
+            return extract_quantity_value_dict(self._graph, obj)
         if self._is_quality_measurement(obj):
             return self._extract_quality_measurement(obj)
         if self._is_quality_annotation(obj):
             return self._extract_quality_annotation(obj)
         return str(obj)
-
-    def _is_quantity_value(self, node) -> bool:
-        """Check if an RDF node is a qudt:QuantityValue blank node."""
-        if not isinstance(node, BNode):
-            return False
-        return (node, RDF.type, QUDT.QuantityValue) in self._graph
-
-    def _extract_quantity_value(self, bnode: BNode) -> dict[str, Any]:
-        """Extract measurement dict from a QuantityValue BNode.
-
-        Returns dict compatible with QuantityValueWidget.getData() format:
-        {'value': float, 'unit': str, 'quantity_kind': str}
-        """
-        result = {}
-
-        for obj in self._graph.objects(bnode, QUDT.numericValue):
-            if isinstance(obj, Literal):
-                result['value'] = float(obj.toPython())
-                break
-
-        for obj in self._graph.objects(bnode, QUDT.unit):
-            result['unit'] = str(obj)
-            break
-
-        for obj in self._graph.objects(bnode, QUDT.hasQuantityKind):
-            result['quantity_kind'] = str(obj)
-            break
-
-        for obj in self._graph.objects(bnode, QUDT.standardUncertainty):
-            if isinstance(obj, Literal):
-                result['uncertainty'] = float(obj.toPython())
-                break
-
-        return result
 
     # -- DQV BNode helpers -------------------------------------------------
 
