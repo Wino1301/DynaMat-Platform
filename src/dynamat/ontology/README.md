@@ -82,7 +82,7 @@ Diagnostic TypedDicts (`SelectorRoleEntry`, `DisplayPropertyEntry`, `SchemaBuild
 dynamat/ontology/
 ├── __init__.py                      # Public API re-exports
 ├── manager.py                       # OntologyManager (orchestrator, package root)
-├── types.py                         # Cross-module TypedDicts (QuantityValueDict, InstanceResult)
+├── types.py                         # Cross-module TypedDicts (QuantityValueDict: the one measurement shape; InstanceResult)
 │
 ├── core/                            # TTL loader + namespace registry
 │   ├── ontology_loader.py
@@ -94,7 +94,7 @@ dynamat/ontology/
 │   ├── sparql_executor.py
 │   ├── domain_queries.py
 │   ├── instance_query_builder.py
-│   ├── quantity_helpers.py
+│   ├── quantity_helpers.py          # The single measurement-BNode reader + scalar coercion
 │   └── calibration_experiment_loader.py
 │
 ├── schema/                          # GUI form-metadata extraction

@@ -46,10 +46,14 @@ Related Modules
   measured QV values (accessed via
   ``from dynamat.ontology.consensus import ConsensusRunner``)
 - :mod:`dynamat.ontology.types` — canonical cross-cutting TypedDicts
-  (``QuantityValueDict``, ``InstanceResult``)
+  (``QuantityValueDict``, the one measurement dict shape platform-wide,
+  re-exported by :mod:`dynamat.gui.widgets.analysis.shared`;
+  ``InstanceResult``)
 - :mod:`dynamat.ontology.validation` — SHACL validation classes
   re-exported here
 """
+
+from __future__ import annotations
 
 # Main manager class
 from .manager import OntologyManager

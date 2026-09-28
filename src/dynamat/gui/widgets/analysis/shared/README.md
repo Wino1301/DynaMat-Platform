@@ -33,7 +33,7 @@ Classes:
 
 Types:
 - `SlotValue` — typed alias documenting the union of value shapes a slot can hold (URI string, primitive, `QuantityValueDict`, list, `None`)
-- `QuantityValueDict` — `TypedDict` for ``qudt:QuantityValue``-shaped dicts produced by `QuantityValueWidget`
+- `QuantityValueDict` — re-export of `dynamat.ontology.types.QuantityValueDict`, the one measurement dict shape (point value or bounds corridor) that the measurement widgets' `getData()` produce and every graph reader returns
 
 ## Usage
 
@@ -50,11 +50,12 @@ state.set("dyn:performedOn", "dyn:DYNML_A356_0001")
 state.set("dyn:hasIncidentBar", "dyn:IncidentBar_SC350_8ft_0375in")
 state.set(
     "dyn:hasOriginalLength",
-    {  # QuantityValueDict from QuantityValueWidget
-        "numericValue": 6.34,
-        "unit": "unit:MilliM",
-        "quantityKind": "qkdv:Length",
-        "standardUncertainty": 0.01,
+    {  # QuantityValueDict, as QuantityValueWidget.getData() returns it
+        "pattern": "quantity_value",
+        "value": 6.34,
+        "unit": "http://qudt.org/vocab/unit/MilliM",
+        "quantity_kind": "http://qudt.org/vocab/quantitykind/Length",
+        "uncertainty": 0.01,
     },
 )
 
@@ -87,6 +88,7 @@ if not report.conforms:
 
 ## Notes / Gotchas
 
+- **One `QuantityValueDict`.** This package used to declare its own `QuantityValueDict` with camelCase keys (`numericValue`, `quantityKind`, `standardUncertainty`) and prefixed-URI units.  No widget, reader or persistence path ever produced that shape (the state is not serialised to JSON; the widgets return snake_case keys with full unit URIs), so it was replaced on 2026-09-25 by a re-export of `dynamat.ontology.types.QuantityValueDict`.  Import either path; they are the same object.
 - **Slot values are plain Python objects, not RDFLib `URIRef` / `Literal`.**
   Pages write what their widget produces (URI strings, primitives,
   `QuantityValueDict` for measurements). The Phase 5 state-to-graph

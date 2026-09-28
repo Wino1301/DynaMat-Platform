@@ -21,7 +21,12 @@ Related Modules
 ---------------
 - :mod:`dynamat.ontology.manager` — supplies the loaded ontology graph
 - :mod:`dynamat.ontology.shapes` — SHACL shapes (TTL)
+- :mod:`dynamat.ontology.types` — defines :class:`QuantityValueDict`;
+  re-exported here unchanged so wizard code can import it beside
+  :data:`SlotValue`
 """
+
+from __future__ import annotations
 
 from .analysis_state import (
     AnalysisStateBase,

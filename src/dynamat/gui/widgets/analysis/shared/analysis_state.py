@@ -16,8 +16,10 @@ Ontology Terms
 - ``dyn:performedOn`` — typical slot URI for the specimen reference
 - ``dyn:hasIncidentBar`` — typical slot URI for the incident bar individual
 - ``dyn:hasTestType`` — slot URI distinguishing SHPB experimental vs elastic
-- ``qudt:QuantityValue`` — measurement values stored in slots are dicts
-  conforming to this BNode shape (see :mod:`dynamat.gui.parsers.rdf_core`)
+- ``qudt:QuantityValue`` — measurement values stored in slots are
+  :class:`~dynamat.ontology.types.QuantityValueDict` dicts, the shape the
+  measurement widgets' ``getData`` return and
+  :mod:`dynamat.gui.parsers.rdf_core` writes
 
 Related Modules
 ---------------
@@ -25,48 +27,17 @@ Related Modules
   ``REQUIRES`` / ``PROVIDES`` there and ``can_enter`` calls :meth:`missing`
 - :mod:`dynamat.gui.widgets.analysis.shared.input_contract` — write-time
   SHACL validator that consumes the state's serialised graph
+- :mod:`dynamat.ontology.types` — the one :class:`QuantityValueDict`
+  definition; imported here for :data:`SlotValue` and re-exported by the
+  package
 """
 
 from __future__ import annotations
 
-import sys
 from dataclasses import dataclass, field
-from typing import Any, Iterator, TypedDict
+from typing import Any, Iterator, TypeAlias
 
-if sys.version_info >= (3, 11):
-    from typing import NotRequired, TypeAlias
-else:  # pragma: no cover - runtime is 3.11+, kept for static checkers
-    from typing_extensions import NotRequired, TypeAlias
-
-
-class QuantityValueDict(TypedDict):
-    """
-    Dict shape for a ``qudt:QuantityValue`` measurement value.
-
-    Mirrors the QV BNode contract validated by ``dyn:QuantityValueShape``:
-    a numeric value, a unit URI in prefixed form, a quantity-kind URI in
-    prefixed form, and an optional standard uncertainty. Produced by
-    :class:`QuantityValueWidget`; consumed by the state-to-graph
-    serializer (Phase 5) which lifts this into a blank node via
-    ``rdf_core.create_quantity_value``.
-
-    Keys
-    ----
-    numericValue : float
-        The measurement value.
-    unit : str
-        Prefixed unit URI (``"unit:MilliM"``, ``"unit:MicroSEC"``, …).
-    quantityKind : str
-        Prefixed quantity-kind URI (``"qkdv:Length"``, ``"qkdv:Time"``, …).
-    standardUncertainty : float, optional
-        ``qudt:standardUncertainty`` value when known.
-    """
-
-    numericValue: float
-    unit: str
-    quantityKind: str
-    standardUncertainty: NotRequired[float]
-
+from .....ontology.types import QuantityValueDict
 
 # Discriminating union of every shape a slot value can take. Documented
 # rather than enforced — the serializer dispatches on actual type at
@@ -106,8 +77,8 @@ class AnalysisStateBase:
         wrote it (see :data:`SlotValue` for the full union):
         URI strings (entity selectors, dropdowns), primitives
         (``str``, ``int``, ``float``, ``bool`` from numeric / boolean /
-        text widgets), :class:`QuantityValueDict` from
-        :class:`QuantityValueWidget`, or ``None`` for explicit unset.
+        text widgets), :class:`~dynamat.ontology.types.QuantityValueDict`
+        from a measurement widget, or ``None`` for explicit unset.
         The Phase 5 state-to-graph serializer dispatches on actual
         value type to build the right RDF representation.
 

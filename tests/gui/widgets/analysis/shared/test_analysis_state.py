@@ -28,7 +28,11 @@ Validates that:
 - ``__contains__`` delegates to ``has`` — including the ``None``
   semantics (``uri in state`` is ``False`` when the slot value is
   ``None``).
+- ``QuantityValueDict`` exported here (module and package) is the
+  ontology-layer definition, not a parallel declaration.
 """
+
+from __future__ import annotations
 
 import pytest
 
@@ -94,9 +98,10 @@ class TestGetSet:
 
     def test_set_stores_quantity_value_dict(self):
         qv: QuantityValueDict = {
-            "numericValue": 10.0,
-            "unit": "unit:MilliM",
-            "quantityKind": "qkdv:Length",
+            "pattern": "quantity_value",
+            "value": 10.0,
+            "unit": "http://qudt.org/vocab/unit/MilliM",
+            "quantity_kind": "http://qudt.org/vocab/quantitykind/Length",
         }
         state = AnalysisStateBase()
         state.set("dyn:hasOriginalLength", qv)
@@ -292,3 +297,18 @@ class TestIterationAndContains:
         state = AnalysisStateBase()
         state.set("dyn:a", None)
         assert "dyn:a" not in state
+
+
+# ============================================================================
+# QuantityValueDict — one definition
+# ============================================================================
+
+class TestQuantityValueDictIsTheOntologyType:
+
+    def test_module_and_package_export_the_ontology_type(self):
+        from dynamat.gui.widgets.analysis import shared
+        from dynamat.ontology.types import QuantityValueDict as canonical
+
+        assert QuantityValueDict is canonical
+        assert shared.QuantityValueDict is canonical
+
