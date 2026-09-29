@@ -1,7 +1,8 @@
 """Tests for ``dynamat.__main__`` CLI entry point.
 
 ``__main__`` owns argument parsing and the non-GUI side commands
-(``--validate``, ``--info``, ``--nogui``) for the ``python -m dynamat``
+(``--check-ontology``, ``--validate``, ``--info``, ``--nogui``) for the
+``python -m dynamat``
 / ``dynamat`` console script.  The GUI bootstrap lives in
 :mod:`dynamat.gui.app`; this module's tests focus on the
 non-GUI dispatch + the logging-rotation helper.
@@ -15,15 +16,24 @@ Validates that:
   / PIL).
 - ``setup_logging`` survives a rotation failure (best-effort —
   never blocks startup on a logging housekeeping error).
-- ``validate_ontology`` returns True on a successful full-ontology
+- ``check_ontology`` returns True on a successful full-ontology
   load (uses the session ontology to avoid re-instantiating).
-- ``validate_ontology`` returns False when the ontology import path
+- ``check_ontology`` returns False when the ontology import path
   itself raises (covered by patching the constructor).
 - ``show_system_info`` writes the documented header + Python +
   platform + PyQt6 version + project-root lines to stdout.
 - ``main(["--info"])`` returns 0 without launching the GUI.
-- ``main(["--validate"])`` returns 0 on validate success / 1 on
-  failure.
+- ``main(["--check-ontology"])`` returns 0 on success / 1 on failure.
+- ``main(["--validate", ...])`` runs the SHACL shapes over the given
+  tree: an empty folder exits 0 with the "No TTL files found" line; a
+  typed ``dyn:BoundsQuantityValue`` corridor missing ``qudt:upperBound``
+  under a ``dyn:JCParameterBounds`` individual exits 1 with the
+  violation under that file; an unparseable file exits 1 as a parse
+  error; a ``dyn:forMaterial`` reference to a material typed in another
+  file raises no ``sh:class`` violation (and does when that file is not
+  scanned); a missing path exits 1. With no paths it scans the existing
+  default roots, and exits 0 with a nothing-found line when neither
+  exists (the CI case).
 - ``main(["--nogui"])`` returns 0 with the documented CLI banner.
 - ``main()`` catches KeyboardInterrupt and returns 0.
 - ``main()`` catches generic exceptions, logs them, and returns 1.
@@ -55,7 +65,8 @@ from dynamat.__main__ import (
     show_data_paths,
     show_system_info,
     sync_off_notice,
-    validate_ontology,
+    check_ontology,
+    default_validation_roots,
 )
 from dynamat.config import Config
 
@@ -256,16 +267,16 @@ class TestPidIsLiveWindows:
 
 
 # ============================================================================
-# validate_ontology
+# check_ontology
 # ============================================================================
 
-class TestValidateOntology:
+class TestCheckOntology:
 
     def test_returns_true_on_success(self, capsys):
         # Uses real ontology (loaded via OntologyManager()) — small
         # cost but the only way to exercise the success branch
         # without faking out the entire manager.
-        result = validate_ontology()
+        result = check_ontology()
         assert result is True
         captured = capsys.readouterr()
         assert "Ontology loaded successfully" in captured.out
@@ -277,7 +288,7 @@ class TestValidateOntology:
         def _raise(*args, **kwargs):
             raise RuntimeError("synthetic load failure")
         monkeypatch.setattr(cli_mod, "OntologyManager", _raise)
-        result = validate_ontology()
+        result = check_ontology()
         assert result is False
         captured = capsys.readouterr()
         assert "[FAIL]" in captured.out
@@ -317,14 +328,15 @@ class TestMainDispatch:
         # show_system_info's header should land in stdout.
         assert "System Information" in capsys.readouterr().out
 
-    def test_validate_flag_returns_zero_on_success(
+    def test_check_ontology_flag_returns_zero_on_success(
         self, capsys, isolated_log_dir, monkeypatch,
     ):
-        monkeypatch.setattr(sys, "argv", ["dynamat", "--validate"])
+        monkeypatch.setattr(sys, "argv", ["dynamat", "--check-ontology"])
         result = main()
         assert result == 0
+        assert "Ontology check passed" in capsys.readouterr().out
 
-    def test_validate_flag_returns_one_on_failure(
+    def test_check_ontology_flag_returns_one_on_failure(
         self, capsys, isolated_log_dir, monkeypatch,
     ):
         # Patch the OntologyManager on the module to force the failure
@@ -332,7 +344,7 @@ class TestMainDispatch:
         def _raise(*args, **kwargs):
             raise RuntimeError("synthetic")
         monkeypatch.setattr(cli_mod, "OntologyManager", _raise)
-        monkeypatch.setattr(sys, "argv", ["dynamat", "--validate"])
+        monkeypatch.setattr(sys, "argv", ["dynamat", "--check-ontology"])
         result = main()
         assert result == 1
 
@@ -373,6 +385,139 @@ class TestMainDispatch:
         out = capsys.readouterr().out
         assert "Error" in out
         assert "synthetic" in out
+
+
+# ============================================================================
+# --validate (SHACL over the data tree)
+# ============================================================================
+
+_TTL_PREFIXES = """@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+"""
+
+
+def _corridor(lower: float, upper: float | None = None) -> str:
+    """A typed dyn:BoundsQuantityValue corridor, optionally without an upper bound."""
+    body = f'[ a dyn:BoundsQuantityValue ; qudt:lowerBound "{lower}"^^xsd:double'
+    if upper is not None:
+        body += f' ; qudt:upperBound "{upper}"^^xsd:double'
+    return body + " ]"
+
+
+class TestValidateDispatch:
+    """``--validate`` against the real shapes, on throwaway trees.
+
+    ``OntologyManager`` is patched to the session fixture (a fresh load
+    per test is slow) and ``Config.ensure_directories`` to a no-op, so
+    no test touches the developer's data tree.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _isolate(self, monkeypatch, ontology_manager, isolated_log_dir):
+        monkeypatch.setattr(cli_mod, "OntologyManager", lambda: ontology_manager)
+        monkeypatch.setattr(Config, "ensure_directories", staticmethod(lambda: None))
+
+    def _run(self, monkeypatch, *args: str) -> int:
+        monkeypatch.setattr(sys, "argv", ["dynamat", "--validate", *args])
+        return main()
+
+    def test_empty_folder_exits_zero(self, tmp_path, monkeypatch, capsys):
+        assert self._run(monkeypatch, str(tmp_path)) == 0
+        out = capsys.readouterr().out
+        assert "No TTL files found under:" in out
+        assert "Nothing to validate." in out
+
+    def test_corridor_missing_upper_bound_fails_and_is_attributed(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        bounds = tmp_path / "individuals" / "bounds.ttl"
+        bounds.parent.mkdir()
+        bounds.write_text(
+            _TTL_PREFIXES
+            + "dyn:TestBounds_H6 a dyn:JCParameterBounds ;\n"
+            + "    dyn:hasMaterialClass dyn:Metal ;\n"
+            + f"    dyn:hasJCYieldStrength {_corridor(100.0)} ;\n"
+            + f"    dyn:hasHardeningConstant {_corridor(1.0, 2.0)} ;\n"
+            + f"    dyn:hasJCHardeningExponent {_corridor(0.1, 0.9)} ;\n"
+            + f"    dyn:hasStrainRateCoefficient {_corridor(0.001, 0.1)} ;\n"
+            + f"    dyn:hasThermalSofteningCoefficient {_corridor(0.5, 1.5)} .\n",
+            encoding="utf-8",
+        )
+
+        assert self._run(monkeypatch, str(tmp_path)) == 1
+        out = capsys.readouterr().out
+        section = out.split(str(Path("individuals") / "bounds.ttl"), 1)[1]
+        assert "Bounds node must have exactly one qudt:upperBound" in section
+        assert "[] under dyn:hasJCYieldStrength of dyn:TestBounds_H6" in section
+        assert out.rstrip().endswith("Result: FAIL")
+
+    def test_unparseable_file_fails(self, tmp_path, monkeypatch, capsys):
+        (tmp_path / "broken.ttl").write_text("dyn:x a {", encoding="utf-8")
+
+        assert self._run(monkeypatch, str(tmp_path)) == 1
+        out = capsys.readouterr().out
+        assert "broken.ttl" in out
+        assert "[Parse error]" in out
+        assert "Parse errors:           1" in out
+
+    def test_cross_file_sh_class_reference_resolves(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        card = tmp_path / "calibration" / "MatX" / "RUN_001" / "card.ttl"
+        card.parent.mkdir(parents=True)
+        card.write_text(
+            _TTL_PREFIXES
+            + "dyn:TestCard_H6 a dyn:JCParameterCard ;\n"
+            + "    dyn:forMaterial dyn:TestMaterial_H6 .\n",
+            encoding="utf-8",
+        )
+        material = tmp_path / "individuals" / "materials.ttl"
+        material.parent.mkdir()
+        material.write_text(
+            _TTL_PREFIXES
+            + "dyn:TestMaterial_H6 a dyn:AluminiumAlloy ;\n"
+            + '    dyn:hasMaterialName "Test alloy"^^xsd:string .\n',
+            encoding="utf-8",
+        )
+        class_message = "Value does not have class dyn:Material"
+
+        # The card is incomplete (other required properties fail), but
+        # dyn:forMaterial resolves: the material is typed in another
+        # file, as a subclass of dyn:Material.
+        self._run(monkeypatch, str(tmp_path))
+        assert class_message not in capsys.readouterr().out
+
+        # Control: scanning the card alone leaves the reference unresolved.
+        self._run(monkeypatch, str(card))
+        assert class_message in capsys.readouterr().out
+
+    def test_missing_path_fails(self, tmp_path, monkeypatch, capsys):
+        assert self._run(monkeypatch, str(tmp_path / "absent")) == 1
+        assert "No such file or folder" in capsys.readouterr().out
+
+    def test_no_paths_scans_existing_default_roots(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        data = tmp_path / "data"
+        data.mkdir()
+        monkeypatch.setattr(Config, "USER_DATA_DIR", data)
+        monkeypatch.setattr(Config, "RESTRICTED_DATA_DIR", tmp_path / "absent")
+
+        assert default_validation_roots() == [data]
+        assert self._run(monkeypatch) == 0
+        out = capsys.readouterr().out
+        assert str(data) in out
+        assert "No TTL files found under:" in out
+
+    def test_no_paths_and_no_tree_on_disk_exits_zero(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        monkeypatch.setattr(Config, "USER_DATA_DIR", tmp_path / "no-data")
+        monkeypatch.setattr(Config, "RESTRICTED_DATA_DIR", tmp_path / "no-restricted")
+
+        assert self._run(monkeypatch) == 0
+        assert "Nothing to validate." in capsys.readouterr().out
 
 
 # ============================================================================

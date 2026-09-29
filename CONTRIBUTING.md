@@ -19,10 +19,12 @@ cd DynaMat-Platform
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install torch --index-url https://download.pytorch.org/whl/cpu   # CPU build; skip if you want CUDA
 pip install -e ".[test]"
-dynamat --validate
+dynamat --check-ontology
 ```
 
-`dynamat --validate` loads the ontology and confirms the `dyn:Specimen` form resolves. The first ontology load downloads the QUDT unit vocabulary once and caches it per user.
+`dynamat --check-ontology` loads the ontology and confirms the `dyn:Specimen` form resolves. QUDT units come from the packaged dictionary, so no download is needed.
+
+`dynamat --validate [PATH ...]` runs the SHACL shapes over the data tree (default: the configured data tree plus the restricted tree when present) or over the given folders / `.ttl` files, prints the results per file, and exits 1 on any `sh:Violation` or unparseable file. Run it after a migration or a hand edit of stored TTL.
 
 Optional extras: `parquet` (pyarrow twins of processed CSVs) and `sim` (LS-DYNA deck assembly and post-processing; workstation only).
 

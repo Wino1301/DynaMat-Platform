@@ -115,7 +115,7 @@ jobs:
         cache: 'pip'
 
     - name: Install system dependencies
-      # `dynamat --validate` imports the GUI entry point, so PyQt6 must load.
+      # The `dynamat` CLI imports the GUI entry point, so PyQt6 must load.
       run: |
         sudo apt-get update
         sudo apt-get install -y \
@@ -175,4 +175,6 @@ jobs:
       run: |
         venv/bin/python -c "import dynamat, sys; print(dynamat.__file__); sys.exit('site-packages' not in dynamat.__file__)"
         venv/bin/dynamat --info
+        venv/bin/dynamat --check-ontology
+        # The runner has no data tree: the SHACL pass must find nothing and exit 0.
         venv/bin/dynamat --validate

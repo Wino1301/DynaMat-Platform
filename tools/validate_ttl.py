@@ -6,6 +6,11 @@ This tool validates RDF/Turtle files against SHACL (Shapes Constraint Language)
 validation shapes, providing detailed feedback on violations, warnings, and
 informational issues.
 
+Each file is validated on its own (``SHACLValidator``), so a reference into
+another file reads as a false ``sh:class`` violation; ``dynamat --validate
+[PATH ...]`` is the tree-wide, cross-file-aware pass
+(``dynamat.ontology.tree_validation``).
+
 Usage:
     python tools/validate_ttl.py specimen.ttl --class dyn:Specimen
     python tools/validate_ttl.py test.ttl --shape shapes/specimen_shapes.ttl

@@ -3,25 +3,42 @@ Command-line entry point for the DynaMat Platform desktop application.
 
 Role
 ----
-Wires up logging, ensures the user-data tree exists, and dispatches to one
-of three commands: launch the PyQt6 GUI, validate the ontology, or print
-system diagnostics. The actual GUI bootstrap lives in
-:func:`dynamat.gui.app.main`; this module owns argument parsing and the
-non-GUI side commands.
+Wires up logging, ensures the user-data tree exists, and dispatches to the
+PyQt6 GUI or to one of the non-GUI side commands: headless reprocess /
+regenerate, system diagnostics (``--info``), an ontology load check
+(``--check-ontology``), a SHACL pass over the data tree (``--validate``),
+and the machine-local path / solver / sync settings. The actual GUI
+bootstrap lives in :func:`dynamat.gui.app.main`; this module owns argument
+parsing and the non-GUI side commands.
+
+``--validate [PATH ...]`` runs the ontology's SHACL shapes over the data
+tree (default roots: ``Config.USER_DATA_DIR``, plus
+``Config.RESTRICTED_DATA_DIR`` when it exists) or over the given files and
+folders, prints the per-file report, and exits 1 on any ``sh:Violation``
+or unparseable file; the engine is
+:func:`dynamat.ontology.tree_validation.validate_data_tree`.
+``--check-ontology`` only confirms the ontology loads and the
+``dyn:Specimen`` form resolves; it checks no record.
 
 Invoked via ``python -m dynamat`` or the installed ``dynamat`` console
 script.
 
 Ontology Terms
 --------------
-- ``dyn:Specimen`` — exercised by ``--validate`` to confirm the ontology
-  loaded with a non-empty form-property catalogue
+- ``dyn:Specimen`` — exercised by ``--check-ontology`` to confirm the
+  ontology loaded with a non-empty form-property catalogue
+- ``sh:Violation`` — the severity that makes ``--validate`` exit 1
+  (``sh:Warning`` / ``sh:Info`` results are printed but do not fail)
 
 Related Modules
 ---------------
 - :mod:`dynamat.gui.app` — owns :class:`DynaMatApp` and the GUI ``main()``
-- :mod:`dynamat.ontology.manager` — loaded for ``--validate``
-- :mod:`dynamat.config` — paths and ``ensure_directories``
+- :mod:`dynamat.ontology.manager` — loaded for ``--check-ontology`` and
+  ``--validate``
+- :mod:`dynamat.ontology.tree_validation` — ``--validate`` engine and
+  report formatting
+- :mod:`dynamat.config` — paths (the ``--validate`` default roots) and
+  ``ensure_directories``
 """
 from __future__ import annotations
 
@@ -63,6 +80,10 @@ ParserElement.enable_packrat(None, force=True)
 from dynamat.config import Config, config  # noqa: E402
 from dynamat.gui.app import main as gui_main  # noqa: E402
 from dynamat.ontology import OntologyManager  # noqa: E402
+from dynamat.ontology.tree_validation import (  # noqa: E402
+    format_report,
+    validate_data_tree,
+)
 
 PROJECT_ROOT: Path = Path(__file__).parent.parent.parent
 
@@ -259,21 +280,22 @@ def setup_logging(debug: bool = False) -> None:
     logging.getLogger('PIL').setLevel(logging.WARNING)
 
 
-def validate_ontology() -> bool:
+def check_ontology() -> bool:
     """
     Load the ontology and confirm the ``dyn:Specimen`` form catalogue resolves.
 
-    Used by the ``--validate`` CLI flag for a fast sanity check during
+    Used by the ``--check-ontology`` CLI flag for a fast sanity check during
     install / upgrade. Loads the full ontology graph, fetches form metadata
     for ``dyn:Specimen``, and lists the form groups. Prints status to stdout
-    in CLI-tool style (this is a user-facing command).
+    in CLI-tool style (this is a user-facing command). No record is checked
+    against any shape; ``--validate`` does that (:func:`run_validate`).
 
     Returns
     -------
     bool
         True on successful load + lookup, False on any exception.
     """
-    print("Validating DynaMat ontology...")
+    print("Checking DynaMat ontology...")
     try:
         manager = OntologyManager()
         print(f"Ontology loaded successfully with {len(manager.graph)} triples")
@@ -285,12 +307,80 @@ def validate_ontology() -> bool:
         form_groups = class_metadata.get_ordered_groups()
         print(f"[OK] Form groups found: {', '.join(form_groups)}")
 
-        print("\nOntology validation passed!")
+        print("\nOntology check passed!")
         return True
 
     except Exception as e:
-        print(f"[FAIL] Ontology validation failed: {e}")
+        print(f"[FAIL] Ontology check failed: {e}")
         return False
+
+
+def default_validation_roots() -> list[Path]:
+    """
+    The data trees ``--validate`` scans when given no paths.
+
+    ``Config.USER_DATA_DIR``, plus ``Config.RESTRICTED_DATA_DIR`` when it
+    exists; a root missing on disk is skipped (a fresh install or a CI
+    runner may have no tree at all).
+
+    Returns
+    -------
+    list of pathlib.Path
+        Existing roots, syncable tree first.
+    """
+    return [
+        root for root in (Config.USER_DATA_DIR, Config.RESTRICTED_DATA_DIR)
+        if root.exists()
+    ]
+
+
+def run_validate(paths: list[str]) -> int:
+    """
+    Run the SHACL shapes over the data tree and print the per-file report.
+
+    Used by ``--validate [PATH ...]``. With no paths, scans
+    :func:`default_validation_roots`; otherwise each path may be a folder
+    (searched recursively for ``*.ttl``) or a single TTL file. CLI-tool
+    style (stdout); the engine and the report text live in
+    :mod:`dynamat.ontology.tree_validation`.
+
+    Parameters
+    ----------
+    paths : list of str
+        Files / folders from the command line; empty for the default roots.
+
+    Returns
+    -------
+    int
+        0 when no ``sh:Violation`` and no unparseable file (warnings and
+        infos are printed but do not fail), also when nothing was found;
+        1 otherwise, or when a given path does not exist.
+    """
+    if paths:
+        roots = [Path(p) for p in paths]
+        missing = [root for root in roots if not root.exists()]
+        if missing:
+            for root in missing:
+                print(f"[FAIL] No such file or folder: {root}")
+            return 1
+    else:
+        roots = default_validation_roots()
+
+    print("Validating the data tree against the SHACL shapes...")
+    if not roots:
+        print(
+            "No TTL files found: no data tree on disk at "
+            f"{Config.USER_DATA_DIR}. Nothing to validate."
+        )
+        return 0
+    for root in roots:
+        print(f"  {root}")
+    print()
+
+    manager = OntologyManager()
+    report = validate_data_tree(roots, manager)
+    print(format_report(report))
+    return 0 if report.conforms else 1
 
 
 def show_data_paths() -> None:
@@ -641,13 +731,18 @@ def _run_regenerate(
 
 def main() -> int:
     """
-    Parse argv, set up logging, and dispatch to GUI / validate / info.
+    Parse argv, set up logging, and dispatch to the GUI or a side command.
+
+    Path / solver / sync settings commands run first (before
+    ``ensure_directories``); then ``--reprocess``, ``--regenerate``,
+    ``--info``, ``--check-ontology`` and ``--validate``, first match wins;
+    otherwise the GUI (or the ``--nogui`` banner).
 
     Returns
     -------
     int
-        Process exit code. 0 on success, 1 on validation failure or
-        unhandled exception.
+        Process exit code. 0 on success, 1 on a failed check, a
+        ``--validate`` violation, or an unhandled exception.
     """
     parser = argparse.ArgumentParser(
         prog="dynamat",
@@ -657,13 +752,25 @@ def main() -> int:
 Examples:
     dynamat                  # Launch GUI application
     dynamat --debug          # Launch with debug logging
-    dynamat --validate       # Validate ontology only
+    dynamat --check-ontology # Confirm the ontology loads, then exit
+    dynamat --validate       # SHACL-check the whole data tree (exit 1 on violation)
+    dynamat --validate path/to/specimens/DYNML-SS316-0040 run.ttl
     dynamat --info           # Show system information
     dynamat --set-lsdyna-exe "C:/Program Files/ANSYS Inc/v241/ansys/bin/winx64/lsdyna_dp.exe"
         """,
     )
     parser.add_argument('--debug', action='store_true', help='Enable debug logging')
-    parser.add_argument('--validate', action='store_true', help='Validate ontology and exit')
+    parser.add_argument(
+        '--check-ontology', action='store_true',
+        help='Load the ontology and confirm the dyn:Specimen form resolves, then exit',
+    )
+    parser.add_argument(
+        '--validate', nargs='*', metavar='PATH',
+        help=(
+            'Run the SHACL shapes over the data tree (or the given '
+            'files/folders) and report violations per file'
+        ),
+    )
     parser.add_argument('--info', action='store_true', help='Show system information and exit')
     parser.add_argument('--nogui', action='store_true', help='Run without GUI (command-line mode)')
     parser.add_argument(
@@ -851,8 +958,11 @@ Examples:
             show_system_info()
             return 0
 
-        if args.validate:
-            return 0 if validate_ontology() else 1
+        if args.check_ontology:
+            return 0 if check_ontology() else 1
+
+        if args.validate is not None:
+            return run_validate(args.validate)
 
         if not args.nogui:
             try:

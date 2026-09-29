@@ -72,9 +72,9 @@ A lab that shares one data tree across workstations can keep it in a git reposit
 ### Verify
 
 ```bash
-dynamat --info        # Python / PyQt / paths
-dynamat --validate    # confirm the ontology loads + dyn:Specimen form resolves
-dynamat               # launch the GUI
+dynamat --info            # Python / PyQt / paths
+dynamat --check-ontology  # confirm the ontology loads + dyn:Specimen form resolves
+dynamat                   # launch the GUI
 ```
 
 ## Quick Start
@@ -89,9 +89,11 @@ python -m dynamat
 CLI side commands:
 
 ```bash
-dynamat --validate   # confirm the ontology loads + dyn:Specimen form resolves
-dynamat --info       # python / platform / Qt / path diagnostics
-dynamat --debug      # GUI with DEBUG-level logging
+dynamat --check-ontology      # confirm the ontology loads + dyn:Specimen form resolves
+dynamat --validate            # run the SHACL shapes over the whole data tree; exit 1 on a violation
+dynamat --validate PATH ...   # ... or over the given folders / .ttl files
+dynamat --info                # python / platform / Qt / path diagnostics
+dynamat --debug               # GUI with DEBUG-level logging
 ```
 
 Programmatic ontology access:

@@ -40,7 +40,7 @@ and invoked as `python -m dynamat`):
 CLI (`python -m dynamat`):
 - launch the GUI (default), `--nogui`, `--debug`
 - `--set-sync on|off|default` (persist the hub-sync opt-in), `--sync` / `--no-sync` (one session)
-- `--validate` (ontology SHACL check), `--info` (system diagnostics)
+- `--check-ontology` (the ontology loads and the `dyn:Specimen` form resolves; no record is checked), `--validate [PATH ...]` (the SHACL shapes over the data tree or the given files / folders, results per file, exit 1 on a violation; see `dynamat.ontology.tree_validation`), `--info` (system diagnostics)
 - `--show-paths`, `--set-data-dir`, `--set-restricted-dir` (data-tree relocation)
 - `--set-lsdyna-exe`, `--set-sim-ncpu`, `--set-sim-memory` (solver settings)
 - `--reprocess` (headless SHPB reprocessor — pending enabler)
@@ -58,7 +58,8 @@ exe = Config.lsdyna_exe()                          # None until --set-lsdyna-exe
 ```bash
 python -m dynamat --show-paths                     # print resolved data/ontology paths
 python -m dynamat --set-data-dir "E:\dynamat-data" # relocate the data tree
-python -m dynamat --validate                       # SHACL-validate the ontology
+python -m dynamat --check-ontology                 # confirm the ontology loads
+python -m dynamat --validate                       # SHACL-validate the whole data tree
 ```
 
 ## Dependencies
