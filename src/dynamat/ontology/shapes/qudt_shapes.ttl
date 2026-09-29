@@ -95,17 +95,29 @@ dyn:QuantityValueShape a sh:NodeShape ;
 # DynaMat Platform - Bounds QuantityValue SHACL Shape
 # =============================================================================
 #
-# Validates bounds blank nodes used for JC parameter bounds (e.g., A ∈ [50, 800] MPa).
-# These are bare BNodes (NO rdf:type qudt:QuantityValue) carrying qudt:lowerBound
-# and qudt:upperBound. Targeted via sh:targetSubjectsOf so they never conflict
-# with the existing QuantityValueShape (which targets qudt:QuantityValue class).
+# Validates bounds (corridor) blank nodes: calibration parameter bounds
+# (e.g., A in [50, 800] MPa), applicability conditions and derivation ranges.
+# The nodes are typed dyn:BoundsQuantityValue (DynaMat_core.ttl) and carry
+# qudt:lowerBound and qudt:upperBound.  dyn:BoundsQuantityValue is a sibling of
+# qudt:QuantityValue, not a subclass, so the point-value QuantityValueShape
+# (sh:targetClass qudt:QuantityValue, exactly one qudt:numericValue) never
+# fires on a corridor.
 #
-# Platform extension note: qudt:lowerBound and qudt:upperBound have a formal QUDT
-# domain of QuantityKindDimensionVector, not QuantityValue. We reuse these
-# predicates on bare BNodes as a pragmatic extension for parameter bounds.
+# Two targets:
+#   - sh:targetClass dyn:BoundsQuantityValue  -- every node the writers emit;
+#   - sh:targetSubjectsOf qudt:lowerBound     -- untyped legacy corridors
+#     written before the class existed (archived data trees, external files)
+#     stay validated.  No sh:class constraint is added for the same reason.
+#
+# Platform extension note: QUDT 3.5.2 declares qudt:lowerBound and
+# qudt:upperBound as owl:AnnotationProperty in its datatype schema
+# (http://qudt.org/3.5.2/schema/datatype), not as data properties of
+# QuantityValue.  dyn:BoundsQuantityValue is the platform's own class that
+# anchors their reuse on a measured interval.
 # =============================================================================
 
 dyn:BoundsQuantityValueShape a sh:NodeShape ;
+    sh:targetClass dyn:BoundsQuantityValue ;
     sh:targetSubjectsOf qudt:lowerBound ;
     rdfs:comment "Validates bounds blank nodes with qudt:lowerBound and qudt:upperBound" ;
 

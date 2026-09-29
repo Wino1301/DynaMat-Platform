@@ -25,6 +25,7 @@ Properties:
 
 Patterns:
 - ``qudt:QuantityValue`` — canonical measurement BNode shape (see [`schema/README.md`](schema/README.md))
+- ``dyn:BoundsQuantityValue`` — lower/upper corridor BNode (``qudt:lowerBound`` / ``qudt:upperBound``) for parameter bounds, applicability conditions and derivation ranges; declared in ``core/DynaMat_core.ttl`` as a sibling of ``qudt:QuantityValue``, not a subclass
 - ``dqv:QualityMeasurement`` — DQV trust cards on test / specimen / parameter cards
 - ``prov:wasGeneratedBy`` / ``prov:wasDerivedFrom`` — provenance chain for consensus-aggregated values
 
@@ -344,6 +345,8 @@ The steps:
 6. Reload: `OntologyManager().reload_ontology()` picks up changes without restarting the app.
 
 Non-functional object properties (no `owl:FunctionalProperty`) automatically render as multi-select widgets.
+
+A corridor-valued property (a lower/upper interval) ranges over `dyn:BoundsQuantityValue`.  A parameter property shared between a point-valued card and a corridor-valued bounds individual (the JC / ZA parameters, domain `owl:unionOf ( dyn:JCParameterCard dyn:JCParameterBounds )` and the ZA equivalent) ranges over the union `[ owl:unionOf ( qudt:QuantityValue dyn:BoundsQuantityValue ) ]`.  `dyn:BoundsQuantityValue` is deliberately not a subclass of `qudt:QuantityValue`: `dyn:QuantityValueShape` targets that class and requires one `qudt:numericValue`, and the input contract's manual subclass closure would sweep every corridor into it.  The form still picks the corridor widget from the class's SHACL shape (`sh:node dyn:BoundsQuantityValueShape`), not from the range; `tests/gui/core/test_bounds_form_widgets.py` guards that.
 
 ## Performance Considerations
 

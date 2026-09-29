@@ -90,12 +90,14 @@ dyn:usedZABounds rdf:type owl:ObjectProperty ;
 #
 # No independent material-property meaning (dislocation-kinetics fit
 # constants), so these are model-private predicates with no shared parent.
-# Domain spans the card (fitted value) and the bounds (corridor).
+# Domain spans the card (fitted value) and the bounds (corridor); the
+# range is the matching union ( qudt:QuantityValue dyn:BoundsQuantityValue ).
 
 dyn:hasZA_C2 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:ZAParameterCard dyn:ZAParameterBounds ) ] ;
-    rdfs:range qudt:QuantityValue ;
+    rdfs:range [ rdf:type owl:Class ;
+                 owl:unionOf ( qudt:QuantityValue dyn:BoundsQuantityValue ) ] ;
     qudt:hasQuantityKind qkdv:ForcePerArea ;
     dyn:hasUnit "unit:MegaPA" ;
     rdfs:label "ZA C2"@en ;
@@ -109,7 +111,8 @@ dyn:hasZA_C2 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
 dyn:hasZA_C3 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:ZAParameterCard dyn:ZAParameterBounds ) ] ;
-    rdfs:range qudt:QuantityValue ;
+    rdfs:range [ rdf:type owl:Class ;
+                 owl:unionOf ( qudt:QuantityValue dyn:BoundsQuantityValue ) ] ;
     qudt:hasQuantityKind qkdv:InverseTemperature ;
     dyn:hasUnit "unit:PER-K" ;
     rdfs:label "ZA C3"@en ;
@@ -123,7 +126,8 @@ dyn:hasZA_C3 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
 dyn:hasZA_C4 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:ZAParameterCard dyn:ZAParameterBounds ) ] ;
-    rdfs:range qudt:QuantityValue ;
+    rdfs:range [ rdf:type owl:Class ;
+                 owl:unionOf ( qudt:QuantityValue dyn:BoundsQuantityValue ) ] ;
     qudt:hasQuantityKind qkdv:InverseTemperature ;
     dyn:hasUnit "unit:PER-K" ;
     rdfs:label "ZA C4"@en ;
@@ -137,7 +141,8 @@ dyn:hasZA_C4 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
 dyn:hasZA_C5 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:ZAParameterCard dyn:ZAParameterBounds ) ] ;
-    rdfs:range qudt:QuantityValue ;
+    rdfs:range [ rdf:type owl:Class ;
+                 owl:unionOf ( qudt:QuantityValue dyn:BoundsQuantityValue ) ] ;
     qudt:hasQuantityKind qkdv:ForcePerArea ;
     dyn:hasUnit "unit:MegaPA" ;
     rdfs:label "ZA C5"@en ;
@@ -151,7 +156,8 @@ dyn:hasZA_C5 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
 dyn:hasZA_C6 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:ZAParameterCard dyn:ZAParameterBounds ) ] ;
-    rdfs:range qudt:QuantityValue ;
+    rdfs:range [ rdf:type owl:Class ;
+                 owl:unionOf ( qudt:QuantityValue dyn:BoundsQuantityValue ) ] ;
     qudt:hasQuantityKind qkdv:ForcePerArea ;
     dyn:hasUnit "unit:MegaPA" ;
     rdfs:label "ZA C6"@en ;

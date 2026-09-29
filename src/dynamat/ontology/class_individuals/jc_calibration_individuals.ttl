@@ -352,11 +352,12 @@ dyn:TotalLoss rdf:type owl:NamedIndividual, dyn:SeriesType ;
     dyn:requiresStrainGauge false .
 
 #################################################################
-#    JCParameterBounds Instances (3) — Bounds QV Pattern
+#    JCParameterBounds Instances — Bounds QV Pattern
 #################################################################
 #
-# These use bare BNodes with qudt:lowerBound/qudt:upperBound
-# (NOT qudt:numericValue). Validated by BoundsQuantityValueShape.
+# Each corridor is a dyn:BoundsQuantityValue BNode carrying
+# qudt:lowerBound/qudt:upperBound (NOT qudt:numericValue, NOT typed
+# qudt:QuantityValue). Validated by BoundsQuantityValueShape.
 # Level 1 (material class) provides wide fallback ranges.
 # Level 2 (target material) provides tighter literature-based ranges.
 # All instances carry hasMaterialClass per JCParameterBoundsShape.
@@ -371,26 +372,31 @@ dyn:MetalJCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
     rdfs:comment "Level 1 fallback bounds for all metals. Wide ranges suitable for initial optimization."@en ;
     dyn:hasMaterialClass dyn:Metal ;
     dyn:hasJCYieldStrength [
+        a dyn:BoundsQuantityValue ;
         qudt:lowerBound "30.0"^^xsd:double ;
         qudt:upperBound "2000.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea
     ] ;
     dyn:hasHardeningConstant [
+        a dyn:BoundsQuantityValue ;
         qudt:lowerBound "50.0"^^xsd:double ;
         qudt:upperBound "3000.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea
     ] ;
     dyn:hasJCHardeningExponent [
+        a dyn:BoundsQuantityValue ;
         qudt:lowerBound "0.01"^^xsd:double ;
         qudt:upperBound "1.0"^^xsd:double
     ] ;
     dyn:hasStrainRateCoefficient [
+        a dyn:BoundsQuantityValue ;
         qudt:lowerBound "0.001"^^xsd:double ;
         qudt:upperBound "0.15"^^xsd:double
     ] ;
     dyn:hasThermalSofteningCoefficient [
+        a dyn:BoundsQuantityValue ;
         qudt:lowerBound "0.3"^^xsd:double ;
         qudt:upperBound "2.5"^^xsd:double
     ] .

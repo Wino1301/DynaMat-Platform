@@ -71,6 +71,12 @@ qudt:QuantityValue rdf:type owl:Class ;
     rdfs:label "Quantity Value"@en .
 
 
+###  https://dynamat.utep.edu/ontology#BoundsQuantityValue
+dyn:BoundsQuantityValue rdf:type owl:Class ;
+    rdfs:label "Bounds Quantity Value"@en ;
+    rdfs:comment "A closed interval (corridor) of a quantity: a blank node carrying qudt:lowerBound and qudt:upperBound (xsd:double), with an optional qudt:unit and qudt:hasQuantityKind. Used for calibration parameter bounds (dyn:JCParameterBounds / dyn:ZAParameterBounds), applicability conditions and derivation ranges. Design decision: a SIBLING of qudt:QuantityValue, not a subclass. dyn:QuantityValueShape targets the class qudt:QuantityValue and requires exactly one qudt:numericValue; a subclass would be swept into that target by the input contract's manual subclass closure and every corridor would fail validation. Corridors are validated by dyn:BoundsQuantityValueShape instead. Platform extension: QUDT 3.5.2 declares qudt:lowerBound and qudt:upperBound as owl:AnnotationProperty in its datatype schema, not as data properties of QuantityValue; this class is the platform's own anchor for reusing them on a measured interval."@en .
+
+
 ###  https://dynamat.utep.edu/ontology#hasUser
 dyn:hasUser rdf:type owl:ObjectProperty ;
             rdfs:subPropertyOf prov:wasAssociatedWith ;

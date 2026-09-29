@@ -40,36 +40,42 @@ dyn:FCCMetalZABounds rdf:type owl:NamedIndividual, dyn:ZAParameterBounds ;
         qudt:numericValue "1.0"^^xsd:double ;
         qudt:unit unit:PER-SEC ] ;
     dyn:hasZAYieldStrength [
+        a dyn:BoundsQuantityValue ;
         qudt:lowerBound "1.0"^^xsd:double ;
         qudt:upperBound "1500.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea
     ] ;
     dyn:hasZA_C2 [
+        a dyn:BoundsQuantityValue ;
         qudt:lowerBound "1.0"^^xsd:double ;
         qudt:upperBound "6000.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea
     ] ;
     dyn:hasZA_C3 [
+        a dyn:BoundsQuantityValue ;
         qudt:lowerBound "0.0001"^^xsd:double ;
         qudt:upperBound "0.02"^^xsd:double ;
         qudt:unit unit:PER-K ;
         qudt:hasQuantityKind qkdv:InverseTemperature
     ] ;
     dyn:hasZA_C4 [
+        a dyn:BoundsQuantityValue ;
         qudt:lowerBound "0.00001"^^xsd:double ;
         qudt:upperBound "0.005"^^xsd:double ;
         qudt:unit unit:PER-K ;
         qudt:hasQuantityKind qkdv:InverseTemperature
     ] ;
     dyn:hasZA_C5 [
+        a dyn:BoundsQuantityValue ;
         qudt:lowerBound "1.0"^^xsd:double ;
         qudt:upperBound "1500.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea
     ] ;
     dyn:hasZAHardeningExponent [
+        a dyn:BoundsQuantityValue ;
         qudt:lowerBound "0.05"^^xsd:double ;
         qudt:upperBound "1.5"^^xsd:double
     ] .

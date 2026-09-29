@@ -18,7 +18,10 @@
 #
 # All measurement properties use qudt:QuantityValue range to produce
 # self-describing blank nodes with numeric value, unit, quantity kind,
-# and optional uncertainty/provenance.
+# and optional uncertainty/provenance.  The JC / ZA parameter properties
+# shared with a parameter-bounds individual range over the union
+# ( qudt:QuantityValue dyn:BoundsQuantityValue ): a point value on a
+# parameter card, a lower/upper corridor on a bounds individual.
 # =============================================================================
 
 #################################################################
@@ -86,7 +89,8 @@ dyn:hasJCYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:subPropertyOf dyn:hasYieldStrength ;
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:JCParameterCard dyn:JCParameterBounds ) ] ;
-    rdfs:range qudt:QuantityValue ;
+    rdfs:range [ rdf:type owl:Class ;
+                 owl:unionOf ( qudt:QuantityValue dyn:BoundsQuantityValue ) ] ;
     qudt:hasQuantityKind qkdv:ForcePerArea ;
     rdfs:label "Yield Strength (JC A)"@en ;
     gui:hasDisplayName "Yield Strength (JC: A)" ;
@@ -101,7 +105,8 @@ dyn:hasZAYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:subPropertyOf dyn:hasYieldStrength ;
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:ZAParameterCard dyn:ZAParameterBounds ) ] ;
-    rdfs:range qudt:QuantityValue ;
+    rdfs:range [ rdf:type owl:Class ;
+                 owl:unionOf ( qudt:QuantityValue dyn:BoundsQuantityValue ) ] ;
     qudt:hasQuantityKind qkdv:ForcePerArea ;
     rdfs:label "Yield Strength (ZA C1)"@en ;
     gui:hasDisplayName "Athermal Stress (ZA: C1)" ;
@@ -115,7 +120,8 @@ dyn:hasZAYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
 dyn:hasHardeningConstant rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:Material dyn:JCParameterCard dyn:JCParameterBounds ) ] ;
-    rdfs:range qudt:QuantityValue ;
+    rdfs:range [ rdf:type owl:Class ;
+                 owl:unionOf ( qudt:QuantityValue dyn:BoundsQuantityValue ) ] ;
     qudt:hasQuantityKind qkdv:ForcePerArea ;
     rdfs:label "Hardening Constant"@en ;
     gui:hasDisplayName "Hardening Constant (JC: B)" ;
@@ -144,7 +150,8 @@ dyn:hasJCHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:subPropertyOf dyn:hasHardeningExponent ;
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:JCParameterCard dyn:JCParameterBounds ) ] ;
-    rdfs:range qudt:QuantityValue ;
+    rdfs:range [ rdf:type owl:Class ;
+                 owl:unionOf ( qudt:QuantityValue dyn:BoundsQuantityValue ) ] ;
     qudt:hasQuantityKind qkdv:DimensionlessRatio ;
     dyn:hasUnit "unit:UNITLESS" ;
     rdfs:label "Hardening Exponent (JC n)"@en ;
@@ -159,7 +166,8 @@ dyn:hasZAHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:subPropertyOf dyn:hasHardeningExponent ;
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:ZAParameterCard dyn:ZAParameterBounds ) ] ;
-    rdfs:range qudt:QuantityValue ;
+    rdfs:range [ rdf:type owl:Class ;
+                 owl:unionOf ( qudt:QuantityValue dyn:BoundsQuantityValue ) ] ;
     qudt:hasQuantityKind qkdv:DimensionlessRatio ;
     dyn:hasUnit "unit:UNITLESS" ;
     rdfs:label "Hardening Exponent (ZA n/m)"@en ;
@@ -173,7 +181,8 @@ dyn:hasZAHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
 dyn:hasStrainRateCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:Material dyn:JCParameterCard dyn:JCParameterBounds ) ] ;
-    rdfs:range qudt:QuantityValue ;
+    rdfs:range [ rdf:type owl:Class ;
+                 owl:unionOf ( qudt:QuantityValue dyn:BoundsQuantityValue ) ] ;
     qudt:hasQuantityKind qkdv:DimensionlessRatio ;
     dyn:hasUnit "unit:UNITLESS" ;
     rdfs:label "Strain Rate Coefficient"@en ;
@@ -187,7 +196,8 @@ dyn:hasStrainRateCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty
 dyn:hasThermalSofteningCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:Material dyn:JCParameterCard dyn:JCParameterBounds ) ] ;
-    rdfs:range qudt:QuantityValue ;
+    rdfs:range [ rdf:type owl:Class ;
+                 owl:unionOf ( qudt:QuantityValue dyn:BoundsQuantityValue ) ] ;
     qudt:hasQuantityKind qkdv:DimensionlessRatio ;
     dyn:hasUnit "unit:UNITLESS" ;
     rdfs:label "Thermal Softening Coefficient"@en ;

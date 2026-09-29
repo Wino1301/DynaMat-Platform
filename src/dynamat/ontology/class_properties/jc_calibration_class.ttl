@@ -203,9 +203,9 @@ dyn:hasIdentifiabilityFlag rdf:type owl:DatatypeProperty ;
 
 dyn:hasApplicabilityCondition rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:JCParameterCard ;
-    rdfs:range qudt:QuantityValue ;
+    rdfs:range dyn:BoundsQuantityValue ;
     rdfs:label "Applicability Condition"@en ;
-    rdfs:comment "Applicability range for these parameters (e.g., strain rate or temperature bounds). Uses bounds QuantityValue pattern with qudt:lowerBound/qudt:upperBound."@en .
+    rdfs:comment "Applicability range for these parameters (e.g., strain rate or temperature bounds). A dyn:BoundsQuantityValue corridor carrying qudt:lowerBound/qudt:upperBound."@en .
 
 dyn:supersedes rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:JCParameterCard ;
@@ -499,21 +499,21 @@ dyn:isDeprecated rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
 # extends past what the corridor was authored for.  The concrete
 # failure this guards: a C corridor authored over a 965-4743 /s lever
 # admits rate factors that go non-physical when quasi-static data
-# stretches the lever 10x (C_max ~ 1/|ln(edot_min/edot_ref)|).  BNode
-# range with qudt:lowerBound / qudt:upperBound, matching the corridor
-# properties' own shape.
+# stretches the lever 10x (C_max ~ 1/|ln(edot_min/edot_ref)|).  Range
+# dyn:BoundsQuantityValue (a qudt:lowerBound / qudt:upperBound blank
+# node), matching the corridor properties' own shape.
 
 dyn:hasDerivationStrainRange rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds ) ] ;
-    rdfs:range qudt:QuantityValue ;
+    rdfs:range dyn:BoundsQuantityValue ;
     rdfs:label "Derivation Strain Range"@en ;
     rdfs:comment "In-window true-strain envelope (qudt:lowerBound / qudt:upperBound, dimensionless) of the dataset this card was derived from."@en .
 
 dyn:hasDerivationStrainRateRange rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds ) ] ;
-    rdfs:range qudt:QuantityValue ;
+    rdfs:range dyn:BoundsQuantityValue ;
     qudt:hasQuantityKind qkdv:StrainRate ;
     dyn:hasUnit "unit:PER-SEC" ;
     rdfs:label "Derivation Strain-Rate Range"@en ;
@@ -522,7 +522,7 @@ dyn:hasDerivationStrainRateRange rdf:type owl:ObjectProperty, owl:FunctionalProp
 dyn:hasDerivationTstarRange rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds ) ] ;
-    rdfs:range qudt:QuantityValue ;
+    rdfs:range dyn:BoundsQuantityValue ;
     rdfs:label "Derivation T* Range"@en ;
     rdfs:comment "In-window homologous-temperature envelope (qudt:lowerBound / qudt:upperBound, dimensionless) of the dataset this card was derived from.  On an adiabatic room-temperature campaign the upper bound is the self-heating reach (~0.08 on SS316) — the span over which the thermal parameter (m / C3) is actually conditioned."@en .
 
