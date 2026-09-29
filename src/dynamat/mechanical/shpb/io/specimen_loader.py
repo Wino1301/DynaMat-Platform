@@ -45,8 +45,13 @@ Ontology Terms
   ``dyn:hasAppVersion`` — provenance metadata buckets
 - ``qudt:numericValue`` / ``qudt:standardUncertainty`` /
   ``qudt:unit`` / ``qudt:hasQuantityKind`` — QuantityValue BNode
-  contents unwrapped by :meth:`get_individual_property` and
-  :meth:`get_property_uncertainty`
+  contents: flattened by the ``COALESCE`` in
+  :meth:`get_specimen_data`'s main ``SELECT`` for values on the
+  specimen, read by the shared reader for values inherited from the
+  batch, and unwrapped inside :class:`SHPBDomainQueries` for the
+  equipment-property delegators
+- ``qudt:lowerBound`` — marks a bounds corridor; one on a batch is
+  skipped by the batch merge (no scalar to inherit)
 
 Related Modules
 ---------------
@@ -60,6 +65,13 @@ Related Modules
   (bar / specimen lookups during metrics evaluation)
 - :mod:`dynamat.ontology.query.binding_helpers` — clause + binding
   builders consumed by every SPARQL-building method
+- :mod:`dynamat.ontology.query.quantity_helpers` — the shared
+  measurement-BNode reader; the batch merge decodes blank nodes on the
+  batch through it and reduces the result to a scalar
+- :mod:`dynamat.ontology.query.batch_inheritance` — owns
+  ``BATCH_OWNED_PREDICATE_LOCALS`` and the other merge-on-read
+  implementation, :func:`merge_batch_inherited`, which keeps measurement
+  dicts where this loader keeps scalars
 
 SPARQL Bindings
 ---------------
@@ -77,16 +89,27 @@ position, plain alloy names bind as plain ``Literal`` in
 ``dyn:hasMaterial/dyn:hasMaterialName`` object position.
 """
 
+from __future__ import annotations
+
 import logging
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from rdflib import Literal, URIRef
+from rdflib.namespace import RDF
+
+from dynamat.ontology.query.batch_inheritance import BATCH_OWNED_PREDICATE_LOCALS
 from dynamat.ontology.query.binding_helpers import (
     bind_uri,
     filter_literal_path_str,
     filter_uri,
     finalize,
+)
+from dynamat.ontology.query.quantity_helpers import (
+    BOUNDS_PATTERN,
+    extract_measurement_dict,
+    extract_numeric_value,
 )
 
 logger = logging.getLogger(__name__)
@@ -331,13 +354,16 @@ class SpecimenLoader:
         attaches ``materialName`` / ``materialCode`` /
         ``alloyDesignation`` to the ``material`` bucket.
 
-        When the specimen carries ``dyn:hasSpecimenBatchID``, the nine
+        When the specimen carries ``dyn:hasSpecimenBatchID``, the eight
         batch-owned predicates (see
         :data:`dynamat.ontology.query.batch_inheritance.BATCH_OWNED_PREDICATE_LOCALS`)
         are filled from the linked batch for any key not already
-        present on the specimen.  Direct-on-specimen values win, so
-        pre-strip specimens that still carry the duplicated triples
-        keep their direct values.
+        present on the specimen (see
+        :meth:`_merge_batch_owned_into_buckets`).  Direct-on-specimen
+        values win, so pre-strip specimens that still carry the
+        duplicated triples keep their direct values.
+        ``dyn:hasMaterial`` is not batch-owned: the material bucket only
+        ever holds the specimen's own triple.
 
         Parameters
         ----------
@@ -461,8 +487,9 @@ class SpecimenLoader:
         # Batch-owned predicates -- when the specimen links a
         # SpecimenBatchID, fall through to the batch for any batch-owned
         # predicate not present directly on the specimen.  Direct values
-        # win (back-compat for pre-strip specimens).  Material lookups
-        # below see batch-inherited hasMaterial transparently.
+        # win (back-compat for pre-strip specimens).  hasMaterial is not
+        # batch-owned, so the material lookup below reads the specimen's
+        # own triple.
         self._merge_batch_owned_into_buckets(specimen_data, manufacturing_props)
 
         # If material URI is available, get material details
@@ -497,12 +524,31 @@ class SpecimenLoader:
         """Fill batch-owned predicates from the linked SpecimenBatchID.
 
         Reads ``properties.hasSpecimenBatchID`` from *specimen_data* and,
-        when present, queries the batch URI for the nine batch-owned
-        predicates declared in
-        :data:`dynamat.ontology.query.batch_inheritance.BATCH_OWNED_PREDICATE_LOCALS`.
-        Each missing predicate is routed into ``material`` (for
-        ``hasMaterial``) or ``manufacturing`` (for the rest).  Direct
-        values on the specimen win -- this only fills gaps.
+        when present, copies each of the batch's
+        :data:`~dynamat.ontology.query.batch_inheritance.BATCH_OWNED_PREDICATE_LOCALS`
+        triples into the ``manufacturing`` bucket (``properties`` for a
+        batch-owned local name *manufacturing_props* does not list).
+        Direct values on the specimen win -- this only fills gaps
+        (``setdefault``).  ``dyn:hasMaterial`` is not batch-owned, so a
+        material triple on the batch is never merged.
+
+        Each object is decoded the way the main ``SELECT`` decodes a
+        direct value, so an inherited value has the same shape:
+
+        - literal: ``toPython()``, then ``Decimal`` and ``int`` (not
+          ``bool``) coerced to ``float``; strings and dates pass through.
+        - URI: its string form.
+        - blank node: read by the shared reader,
+          :func:`~dynamat.ontology.query.quantity_helpers.extract_measurement_dict`
+          (``include_provenance=False``), then reduced to its value by
+          :func:`~dynamat.ontology.query.quantity_helpers.extract_numeric_value`.
+          The bucket stays scalar because the main ``SELECT`` flattens a
+          direct ``qudt:QuantityValue`` with ``COALESCE``; keeping the
+          dict here would give one key two shapes depending on where
+          the value lives.  A bounds corridor (no scalar to inherit), a
+          point value without ``qudt:numericValue`` and a blank node of
+          neither shape (including an untyped one) are skipped with a
+          debug log.
 
         No-op when no batch is linked or when the batch URI is not in
         the manager's graph.
@@ -516,19 +562,17 @@ class SpecimenLoader:
             The manufacturing-bucket local names -- passed through
             rather than re-defined so the bucket policy lives in one
             place (the caller).
-        """
-        from dynamat.ontology.query.batch_inheritance import (
-            BATCH_OWNED_PREDICATE_LOCALS,
-        )
 
+        See Also
+        --------
+        dynamat.ontology.query.batch_inheritance.merge_batch_inherited :
+            The other merge-on-read over the same predicate set; it
+            fills a full-URI-keyed payload and keeps measurement dicts.
+        """
         batch_uri = specimen_data.get('properties', {}).get('hasSpecimenBatchID')
         if not batch_uri:
             return
 
-        from rdflib import BNode, Literal, URIRef
-        from rdflib.namespace import RDF, Namespace
-
-        QUDT = Namespace("http://qudt.org/schema/qudt/")
         graph = self.ontology_manager.graph
         batch_ref = URIRef(str(batch_uri))
         if (batch_ref, RDF.type, None) not in graph:
@@ -539,26 +583,33 @@ class SpecimenLoader:
             if prop_local not in BATCH_OWNED_PREDICATE_LOCALS:
                 continue
 
-            # Resolve QuantityValue BNodes to their numeric value so the
-            # specimen-side bucket stays scalar-shaped, matching the
-            # COALESCE behaviour of the main SELECT above.
-            if isinstance(obj, BNode):
-                qv = next(graph.objects(obj, QUDT.numericValue), None)
-                if qv is None:
-                    continue
-                value = float(qv.toPython()) if isinstance(qv, Literal) else qv
-            elif isinstance(obj, Literal):
+            if isinstance(obj, Literal):
                 value = obj.toPython()
                 if isinstance(value, Decimal):
                     value = float(value)
                 elif isinstance(value, int) and not isinstance(value, bool):
                     value = float(value)
-            else:
+            elif isinstance(obj, URIRef):
                 value = str(obj)
+            else:
+                measurement = extract_measurement_dict(
+                    graph, obj, include_provenance=False,
+                )
+                if measurement is None or measurement['pattern'] == BOUNDS_PATTERN:
+                    logger.debug(
+                        f"Batch {batch_uri}: {prop_local} is not a point "
+                        f"QuantityValue; not inherited"
+                    )
+                    continue
+                value = extract_numeric_value(measurement)
+                if value is None:
+                    logger.debug(
+                        f"Batch {batch_uri}: {prop_local} QuantityValue has "
+                        f"no numeric value; not inherited"
+                    )
+                    continue
 
-            if prop_local == 'hasMaterial':
-                specimen_data['material'].setdefault(prop_local, str(value))
-            elif prop_local in manufacturing_props:
+            if prop_local in manufacturing_props:
                 specimen_data['manufacturing'].setdefault(prop_local, value)
             else:
                 specimen_data['properties'].setdefault(prop_local, value)

@@ -143,7 +143,7 @@ def merge_batch_inherited(data: dict[str, Any], graph: Graph) -> dict[str, Any]:
     """Fill batch-owned keys from the linked batch when missing on *data*.
 
     Walks ``graph`` for the batch URI's triples and copies any of the
-    nine batch-owned predicates into *data* whose key is not already
+    eight batch-owned predicates into *data* whose key is not already
     present.  Direct-on-specimen values always win (back-compat for
     pre-strip specimens that still carry the duplicated triples).
 

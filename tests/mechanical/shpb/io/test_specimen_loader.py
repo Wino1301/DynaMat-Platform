@@ -14,6 +14,12 @@ golden ``DYNML-SS316-0040`` specimen:
   dimensions, manufacturing, metadata, properties) plus ``uri`` /
   ``id``, with QV BNode values unwrapped via SPARQL ``COALESCE`` and
   Decimal/int coerced to float.
+- :meth:`_merge_batch_owned_into_buckets` fills the buckets from the
+  linked ``dyn:SpecimenBatchID``: literals keep the main ``SELECT``'s
+  decoding, a ``qudt:QuantityValue`` BNode is read through the shared
+  ``quantity_helpers`` reader and reduced to a float, a corridor or
+  untyped BNode is skipped, ``dyn:hasMaterial`` on the batch is not
+  inherited, direct specimen values win.
 - The three generic-individual-property delegators
   (:meth:`get_individual_property`,
   :meth:`get_individual_property_with_metadata`,
@@ -32,13 +38,20 @@ Validates that:
 - Delegators preserve return values from shpb_queries.
 """
 
+from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 import shutil
 
 import pytest
-from rdflib import Graph
+from rdflib import BNode, Graph, Literal, Namespace
+from rdflib.namespace import RDF, XSD
 
 from dynamat.mechanical.shpb.io.specimen_loader import SpecimenLoader
+
+DYN = Namespace("https://dynamat.utep.edu/ontology#")
+QUDT = Namespace("http://qudt.org/schema/qudt/")
+UNIT = Namespace("http://qudt.org/vocab/unit/")
 
 
 # ============================================================================
@@ -381,3 +394,233 @@ class TestDelegators:
         )
         assert fresh_loader.get_property_uncertainty("dyn:X", "dyn:Y") is None
         assert fresh_loader.get_multiple_properties("dyn:X", ["a"]) == {}
+
+
+# ============================================================================
+# Batch merge-on-read (_merge_batch_owned_into_buckets)
+# ============================================================================
+
+# The manufacturing bucket as get_specimen_data declares it.
+_MANUFACTURING_PROPS = [
+    'hasManufacturingMethod', 'hasManufacturedDate',
+    'hasBuildOrientation', 'hasLayerThickness',
+    'hasMachiningTolerance', 'hasMoltenMetalTemperature',
+    'hasMoldTemperature', 'hasCastCoolingDuration',
+]
+
+
+def _empty_buckets(batch_uri=None):
+    """The get_specimen_data payload shape, optionally batch-linked."""
+    data = {
+        'uri': str(DYN.SPEC_MERGE), 'id': None, 'material': {},
+        'dimensions': {}, 'manufacturing': {}, 'metadata': {},
+        'properties': {},
+    }
+    if batch_uri is not None:
+        # The main SELECT stores the link as the toPython() of a URIRef.
+        data['properties']['hasSpecimenBatchID'] = batch_uri
+    return data
+
+
+class TestMergeBatchOwnedIntoBuckets:
+    """Batch merge reads BNodes through the shared reader, keeps scalars.
+
+    Drives the private merge directly against a private graph (a stub
+    manager exposing only ``graph`` / ``namespace_manager``) so the
+    session graph is not mutated.  One end-to-end test goes through
+    :meth:`get_specimen_data` to pin the QV path on the public surface.
+    """
+
+    @pytest.fixture
+    def batch_graph(self):
+        g = Graph()
+        batch = DYN.BATCH_MERGE
+        g.add((batch, RDF.type, DYN.SpecimenBatchID))
+
+        # Typed point QuantityValue -> float.
+        qv = BNode()
+        g.add((batch, DYN.hasMoldTemperature, qv))
+        g.add((qv, RDF.type, QUDT.QuantityValue))
+        g.add((qv, QUDT.numericValue, Literal("200.5", datatype=XSD.double)))
+        g.add((qv, QUDT.unit, UNIT.DEG_C))
+        g.add((qv, QUDT.standardUncertainty, Literal(0.5)))
+        # Plain xsd:double -> float.
+        g.add((batch, DYN.hasLayerThickness,
+               Literal("0.03", datatype=XSD.double)))
+        # xsd:integer -> float.
+        g.add((batch, DYN.hasCastCoolingDuration,
+               Literal("45", datatype=XSD.integer)))
+        # String literal -> unchanged (a numeric-looking one must not
+        # become a float).
+        g.add((batch, DYN.hasBuildOrientation, Literal("45")))
+        # xsd:date -> datetime.date unchanged.
+        g.add((batch, DYN.hasManufacturedDate,
+               Literal("2026-01-15", datatype=XSD.date)))
+        # URI -> str.
+        g.add((batch, DYN.hasManufacturingMethod, DYN.Casting))
+        # Corridor on the batch -> skipped.
+        corridor = BNode()
+        g.add((batch, DYN.hasMachiningTolerance, corridor))
+        g.add((corridor, QUDT.lowerBound, Literal(0.01)))
+        g.add((corridor, QUDT.upperBound, Literal(0.05)))
+        g.add((corridor, QUDT.unit, UNIT.MilliM))
+        # Direct value on the specimen wins over this one.
+        g.add((batch, DYN.hasMoltenMetalTemperature,
+               Literal("700.0", datatype=XSD.double)))
+        # Not batch-owned -> ignored (hasMaterial lives on the specimen).
+        g.add((batch, DYN.hasMaterial, DYN.Al6061))
+        g.add((batch, DYN.hasBatchNotes, Literal("ignored")))
+        return g
+
+    @pytest.fixture
+    def make_loader(self, ontology_manager):
+        def _make(graph):
+            stub = SimpleNamespace(
+                graph=graph,
+                sparql_executor=None,
+                namespace_manager=ontology_manager.namespace_manager,
+            )
+            return SpecimenLoader(stub)
+        return _make
+
+    @pytest.fixture
+    def merged(self, batch_graph, make_loader):
+        data = _empty_buckets(str(DYN.BATCH_MERGE))
+        data['manufacturing']['hasMoltenMetalTemperature'] = 650.0
+        make_loader(batch_graph)._merge_batch_owned_into_buckets(
+            data, _MANUFACTURING_PROPS,
+        )
+        return data
+
+    def test_quantity_value_bnode_becomes_float(self, merged):
+        value = merged['manufacturing']['hasMoldTemperature']
+        assert type(value) is float
+        assert value == pytest.approx(200.5)
+
+    def test_double_literal_becomes_float(self, merged):
+        value = merged['manufacturing']['hasLayerThickness']
+        assert type(value) is float
+        assert value == pytest.approx(0.03)
+
+    def test_integer_literal_becomes_float_not_bool(self, merged):
+        value = merged['manufacturing']['hasCastCoolingDuration']
+        assert type(value) is float
+        assert value == 45.0
+
+    def test_string_literal_unchanged(self, merged):
+        assert merged['manufacturing']['hasBuildOrientation'] == "45"
+
+    def test_date_literal_unchanged(self, merged):
+        assert merged['manufacturing']['hasManufacturedDate'] == date(2026, 1, 15)
+
+    def test_uri_object_becomes_string(self, merged):
+        assert merged['manufacturing']['hasManufacturingMethod'] == str(DYN.Casting)
+
+    def test_corridor_bnode_skipped(self, merged):
+        assert 'hasMachiningTolerance' not in merged['manufacturing']
+        assert 'hasMachiningTolerance' not in merged['properties']
+
+    def test_direct_specimen_value_wins(self, merged):
+        assert merged['manufacturing']['hasMoltenMetalTemperature'] == 650.0
+
+    def test_batch_material_not_inherited(self, merged):
+        # hasMaterial is populated from the batch by the form (c002)
+        # but stored on the specimen; it is not batch-owned.
+        assert merged['material'] == {}
+
+    def test_non_batch_owned_predicate_ignored(self, merged):
+        assert 'hasBatchNotes' not in merged['properties']
+        assert 'hasBatchNotes' not in merged['manufacturing']
+
+    def test_other_buckets_untouched(self, merged):
+        assert merged['dimensions'] == {}
+        assert merged['metadata'] == {}
+        assert merged['properties'] == {
+            'hasSpecimenBatchID': str(DYN.BATCH_MERGE),
+        }
+
+    def test_batch_owned_local_outside_manufacturing_goes_to_properties(
+        self, batch_graph, make_loader,
+    ):
+        data = _empty_buckets(str(DYN.BATCH_MERGE))
+        props = [p for p in _MANUFACTURING_PROPS if p != 'hasLayerThickness']
+        make_loader(batch_graph)._merge_batch_owned_into_buckets(data, props)
+        assert 'hasLayerThickness' not in data['manufacturing']
+        assert data['properties']['hasLayerThickness'] == pytest.approx(0.03)
+
+    def test_no_batch_link_is_noop(self, batch_graph, make_loader):
+        data = _empty_buckets()
+        make_loader(batch_graph)._merge_batch_owned_into_buckets(
+            data, _MANUFACTURING_PROPS,
+        )
+        assert data == _empty_buckets()
+
+    def test_batch_not_in_graph_is_noop(self, batch_graph, make_loader):
+        data = _empty_buckets(str(DYN.NO_SUCH_BATCH))
+        make_loader(batch_graph)._merge_batch_owned_into_buckets(
+            data, _MANUFACTURING_PROPS,
+        )
+        assert data == _empty_buckets(str(DYN.NO_SUCH_BATCH))
+
+    def test_untyped_bnode_skipped(self, make_loader):
+        # The shared reader claims a point value by rdf:type, not by
+        # the presence of qudt:numericValue (the writer types every
+        # point value).  The pre-convergence private read took any
+        # BNode's numericValue; an untyped node is now skipped.
+        g = Graph()
+        batch = DYN.BATCH_UNTYPED
+        g.add((batch, RDF.type, DYN.SpecimenBatchID))
+        node = BNode()
+        g.add((batch, DYN.hasMoldTemperature, node))
+        g.add((node, QUDT.numericValue, Literal(200.0)))
+        data = _empty_buckets(str(batch))
+        make_loader(g)._merge_batch_owned_into_buckets(
+            data, _MANUFACTURING_PROPS,
+        )
+        assert 'hasMoldTemperature' not in data['manufacturing']
+
+    def test_quantity_value_without_numeric_value_skipped(self, make_loader):
+        g = Graph()
+        batch = DYN.BATCH_VALUELESS
+        g.add((batch, RDF.type, DYN.SpecimenBatchID))
+        qv = BNode()
+        g.add((batch, DYN.hasMoldTemperature, qv))
+        g.add((qv, RDF.type, QUDT.QuantityValue))
+        g.add((qv, QUDT.unit, UNIT.DEG_C))
+        data = _empty_buckets(str(batch))
+        make_loader(g)._merge_batch_owned_into_buckets(
+            data, _MANUFACTURING_PROPS,
+        )
+        assert 'hasMoldTemperature' not in data['manufacturing']
+
+    def test_get_specimen_data_inherits_quantity_value_as_float(
+        self, ontology_manager,
+    ):
+        # Public path: the main SELECT stores the batch link, the merge
+        # reads the QV BNode on the batch through the shared reader.
+        graph = ontology_manager.graph
+        specimen = DYN.SPECIMEN_QVMERGE
+        batch = DYN.BATCH_QVMERGE
+        qv = BNode()
+        try:
+            graph.add((specimen, RDF.type, DYN.Specimen))
+            graph.add((specimen, DYN.hasSpecimenID,
+                       Literal("DYNML-QVMERGE-0001")))
+            graph.add((specimen, DYN.hasSpecimenBatchID, batch))
+            graph.add((batch, RDF.type, DYN.SpecimenBatchID))
+            graph.add((batch, DYN.hasMoldTemperature, qv))
+            graph.add((qv, RDF.type, QUDT.QuantityValue))
+            graph.add((qv, QUDT.numericValue,
+                       Literal("210.0", datatype=XSD.double)))
+            graph.add((qv, QUDT.unit, UNIT.DEG_C))
+
+            data = SpecimenLoader(ontology_manager).get_specimen_data(
+                str(specimen)
+            )
+            value = data['manufacturing']['hasMoldTemperature']
+            assert type(value) is float
+            assert value == pytest.approx(210.0)
+        finally:
+            graph.remove((specimen, None, None))
+            graph.remove((batch, None, None))
+            graph.remove((qv, None, None))
