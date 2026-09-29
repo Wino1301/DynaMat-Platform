@@ -14,9 +14,11 @@ one short public path::
 Also surfaces the three factory helpers used by legacy callers:
 :func:`create_validator`, :func:`create_query_builder`,
 :func:`create_instance_query_builder`. SHACL validation classes are
-re-exported from :mod:`dynamat.ontology.validation` (the single
-source of truth), so consumers can import everything they need for
-form-building, querying, and validation from this one package.
+re-exported from :mod:`dynamat.ontology.validation` (single-graph
+:class:`SHACLValidator`) and :mod:`dynamat.ontology.input_contract`
+(cross-file :class:`InputContract`), so consumers can import
+everything they need for form-building, querying, and validation from
+this one package.
 
 Ontology Terms
 --------------
@@ -51,6 +53,13 @@ Related Modules
   ``InstanceResult``)
 - :mod:`dynamat.ontology.validation` — SHACL validation classes
   re-exported here
+- :mod:`dynamat.ontology.input_contract` — cross-file SHACL engine
+  (:class:`InputContract`, merge-and-scope over many files) re-exported
+  here; consumed by the analysis wizards' save gates and by
+  :mod:`dynamat.ontology.tree_validation`
+- :mod:`dynamat.ontology.tree_validation` — data-tree SHACL pass behind
+  ``dynamat --validate`` (accessed via
+  ``from dynamat.ontology.tree_validation import validate_data_tree``)
 """
 
 from __future__ import annotations
@@ -72,6 +81,15 @@ from .cache import MetadataCache
 # SHACL validation lives here, in the layer that owns the shapes.
 from .validation import (
     SHACLValidator, ValidationResult, ValidationIssue, ValidationSeverity
+)
+# Cross-file SHACL engine (merge-and-scope); the wizards' save gates and
+# the data-tree validator both run through it.
+from .input_contract import (
+    InputContract,
+    ValidationReport,
+    ValidationViolation,
+    augment_with_external_types,
+    get_cached_contract,
 )
 
 # Factory functions for refactored components
@@ -121,6 +139,11 @@ __all__ = [
     'ValidationResult',
     'ValidationIssue',
     'ValidationSeverity',
+    'InputContract',
+    'ValidationReport',
+    'ValidationViolation',
+    'augment_with_external_types',
+    'get_cached_contract',
     'InstanceQueryBuilder',
 
     # Factory functions

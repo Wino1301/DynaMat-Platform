@@ -24,7 +24,7 @@ Related Modules
 - :mod:`dynamat.gui.widgets.analysis.shpb.state.analysis_state` —
   shared state class
 - :mod:`dynamat.gui.widgets.analysis.shpb.pages` — page classes
-- :mod:`dynamat.gui.widgets.analysis.shared.input_contract` — Phase
+- :mod:`dynamat.ontology.input_contract` — Phase
   0 SHACL gate that the export page will consume in Phase 5f
 """
 

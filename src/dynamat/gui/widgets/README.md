@@ -81,7 +81,7 @@ their `main_window` reference rather than wiring to a chrome-level signal.
 
 - **Both wizards now live under `analysis/`.** `SHPBAnalysisWizard` is re-exported from the package root for backward compatibility (Phase 5a relocation). The strength-model calibration wizard moved to `analysis/strength_model_calibration/` in Phase 6 and is imported via its full path; new code should follow suit.
 - **`AssessmentGateWidget` and `MetricGateWidget` now live under `analysis/shared/gates/`** (Phase 5h). The package root re-exports both for backward-compatible imports; new code should import from `dynamat.gui.widgets.analysis.shared.gates`.
-- **`ValidationResultsDialog` is the legacy save-gate**. The wizard pipeline uses `analysis.shared.input_contract.InputContract` instead, which produces a structurally-equivalent `ValidationReport`. Both will coexist until every form-based code path migrates to the wizard model.
+- **`ValidationResultsDialog` is the legacy save-gate**. The wizard pipeline uses `dynamat.ontology.input_contract.InputContract` (re-exported by `analysis.shared`) instead, which produces a structurally-equivalent `ValidationReport`. Both will coexist until every form-based code path migrates to the wizard model.
 - **All ontology lookups go through `OntologyManager`** — never construct an `rdflib.Graph` directly inside a widget. The QUDT cache, namespace map, and shape graph are all owned by the manager.
 
 ## See Also

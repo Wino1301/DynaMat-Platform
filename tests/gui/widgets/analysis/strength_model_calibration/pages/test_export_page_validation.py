@@ -42,7 +42,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.pages.export_page i
     _augment_with_cross_refs,
     _build_type_index,
 )
-from dynamat.gui.widgets.analysis.shared.input_contract import (
+from dynamat.ontology.input_contract import (
     InputContract,
     _CONTRACT_CACHE,
     get_cached_contract,

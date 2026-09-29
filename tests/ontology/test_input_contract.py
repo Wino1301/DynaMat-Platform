@@ -1,4 +1,4 @@
-"""Unit tests for dynamat.gui.widgets.analysis.shared.input_contract.
+"""Unit tests for dynamat.ontology.input_contract.
 
 The SHACL-driven write-time validation gate is exercised against
 **minimal synthetic graphs** rather than the full production ontology —
@@ -37,7 +37,7 @@ import pytest
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, RDFS, XSD
 
-from dynamat.gui.widgets.analysis.shared.input_contract import (
+from dynamat.ontology.input_contract import (
     InputContract,
     ValidationReport,
     ValidationViolation,

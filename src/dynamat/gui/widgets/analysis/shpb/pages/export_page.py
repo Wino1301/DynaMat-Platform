@@ -57,7 +57,7 @@ Related Modules
   helpers
 - :mod:`dynamat.ontology.consensus.consensus_runner` — refreshes
   the material's consensus parameter card after a successful save
-- :mod:`dynamat.gui.widgets.analysis.shared.input_contract` — Phase
+- :mod:`dynamat.ontology.input_contract` — Phase
   5f write-time SHACL gate (not yet wired)
 """
 
@@ -90,7 +90,7 @@ from ...shared.components import (
     load_stage_names,
     render_trust_card,
 )
-from ...shared.input_contract import InputContract, augment_with_external_types
+from dynamat.ontology.input_contract import InputContract, augment_with_external_types
 from ..constants import DYN_NS
 
 logger = logging.getLogger(__name__)

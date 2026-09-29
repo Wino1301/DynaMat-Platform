@@ -26,7 +26,7 @@ Patterns:
 ## Public API
 
 Subpackages:
-- `shared` — Phase 0 foundation primitives (`AnalysisStateBase`, `InputContract`) plus reusable `pages/`, `components/`, and `gates/`
+- `shared` — Phase 0 foundation primitives (`AnalysisStateBase`; `InputContract`, re-exported from `dynamat.ontology.input_contract`) plus reusable `pages/`, `components/`, and `gates/`
 - `shpb` — SHPB analysis wizard (experimental + elastic test pathways, 9 pages)
 - `strength_model_calibration` — strength-model calibration wizard (3 pages)
 

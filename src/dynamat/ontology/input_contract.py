@@ -1,18 +1,34 @@
-"""SHACL-driven write-time validation gate for analysis wizards.
+"""Cross-file SHACL validation engine: merge-and-scope over a data graph.
 
 Role
 ----
-Wraps ``pyshacl.validate`` behind a small façade so wizards have a
-single integration point for the write-time contract check. Takes one
-graph — the loaded ontology, which already contains every shape, every
-class definition, and every catalog individual — and validates a test
-data graph against it. The structured :class:`ValidationReport` maps
-SHACL ``sh:severity`` levels onto wizard UX behaviour: violations block
-save, warnings prompt, infos pass through silently.
+The ontology layer's cross-file SHACL engine. Wraps ``pyshacl.validate``
+behind a small façade that validates a data graph assembled from many
+files (or one in-memory export) against the loaded ontology's shapes,
+with three choices that make the result both correct and fast:
 
-This is the third tier of the three-tier validation cadence (after
-widget-level checks and slot-dependency checks); see
-``project_widgets_refactor_plan.md`` for the full design.
+- **Selective subclass closure** instead of pyshacl's RDFS inference,
+  so ``sh:class`` sees subclass instances without ``rdfs:domain``
+  inference falsely multi-typing them (``inference='none'``).
+- **Scoping to the data** (``scope_to_data`` / ``scope_subjects``), so
+  pre-existing catalog issues never surface as the caller's violations.
+- **Type-only augmentation** (:func:`augment_with_external_types`), so
+  ``sh:class`` on a reference to a catalog individual resolves without
+  merging the whole ontology into the validation target.
+
+The structured :class:`ValidationReport` maps SHACL ``sh:severity``
+levels onto caller behaviour: violations block, warnings prompt, infos
+pass through silently.
+
+Two consumers: the analysis wizards' write-time save gate (the third
+tier of the three-tier validation cadence, after widget-level checks
+and slot-dependency checks; see ``project_widgets_refactor_plan.md``),
+and the ``dynamat --validate`` data-tree pass in
+:mod:`dynamat.ontology.tree_validation`. The module imports only
+rdflib (pyshacl lazily), so it carries no Qt dependency; it moved here
+from ``dynamat.gui.widgets.analysis.shared`` so the ontology layer can
+use it without importing the GUI, and that package still re-exports
+the public names for wizard code.
 
 Ontology Terms
 --------------
@@ -25,8 +41,15 @@ Ontology Terms
 Related Modules
 ---------------
 - :mod:`dynamat.ontology.manager` — supplies the loaded ontology graph
-- :mod:`dynamat.gui.widgets.analysis.shared.analysis_state` — state
-  whose serialised graph is fed into the gate
+  (shapes, class definitions, catalog individuals)
+- :mod:`dynamat.ontology.tree_validation` — data-tree consumer behind
+  ``dynamat --validate``
+- :mod:`dynamat.ontology.validation` — :class:`SHACLValidator`, the
+  single-graph validator (``inference='rdfs'``, no cross-file
+  resolution); callers needing cross-file resolution use this module
+- :mod:`dynamat.gui.widgets.analysis.shared` — re-exports the public
+  names for the wizards; its ``analysis_state`` supplies the
+  serialised graph the save gate validates
 
 Public API
 ----------
@@ -204,7 +227,11 @@ def augment_with_external_types(
 
 class InputContract:
     """
-    Façade over ``pyshacl.validate`` for analysis-wizard write-time gating.
+    Façade over ``pyshacl.validate`` for cross-file SHACL validation.
+
+    Used by the analysis wizards' write-time save gate and by the
+    ``dynamat --validate`` data-tree pass
+    (:func:`dynamat.ontology.tree_validation.validate_data_tree`).
 
     Holds a single ``ontology_graph`` — typically
     :attr:`OntologyManager.graph`, which already contains every shape
@@ -228,7 +255,10 @@ class InputContract:
 
     See Also
     --------
-    AnalysisStateBase : Source of the data graph passed to the gate.
+    dynamat.gui.widgets.analysis.shared.AnalysisStateBase : Source of
+        the data graph passed to the wizard save gate.
+    dynamat.ontology.tree_validation.validate_data_tree : Data-tree
+        consumer.
     ValidationReport : Structured return type of :meth:`validate_graph`.
 
     Examples

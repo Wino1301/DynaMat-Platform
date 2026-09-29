@@ -10,7 +10,7 @@ The legacy save-gate dialog used by the form-based writers in
 and exposes a "Save Anyway" button only when no violations are present.
 
 The newer wizard pipeline routes through
-:class:`dynamat.gui.widgets.analysis.shared.input_contract.InputContract`
+:class:`dynamat.ontology.input_contract.InputContract`
 and its structured :class:`ValidationReport` instead; this dialog
 remains in service for the form-based code paths that have not yet
 migrated to the wizard model.
@@ -24,7 +24,7 @@ Related Modules
 ---------------
 - :mod:`dynamat.gui.core` — supplies :class:`ValidationResult`,
   :class:`ValidationIssue`, :class:`ValidationSeverity`
-- :mod:`dynamat.gui.widgets.analysis.shared.input_contract` — wizard-
+- :mod:`dynamat.ontology.input_contract` — wizard-
   era replacement that produces the structurally-equivalent
   :class:`ValidationReport`
 

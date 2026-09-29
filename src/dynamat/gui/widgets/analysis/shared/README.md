@@ -31,6 +31,12 @@ Classes:
 - `ValidationReport` — structured pyshacl outcome with `errors` / `warnings` / `infos` slices
 - `ValidationViolation` — one normalised SHACL result row
 
+Functions:
+- `get_cached_contract(om)` — session-cached `InputContract` per ontology reload
+- `augment_with_external_types(data_graph, ontology_graph)` — type-only stubs for catalog URIs a data graph references
+
+The five validation names above are **re-exports**: their home is `dynamat.ontology.input_contract`, the ontology layer's cross-file SHACL engine (it moved there so the `dynamat --validate` data-tree pass could use it without importing the GUI). Import from either path; they are the same objects.
+
 Types:
 - `SlotValue` — typed alias documenting the union of value shapes a slot can hold (URI string, primitive, `QuantityValueDict`, list, `None`)
 - `QuantityValueDict` — re-export of `dynamat.ontology.types.QuantityValueDict`, the one measurement dict shape (point value or bounds corridor) that the measurement widgets' `getData()` produce and every graph reader returns
@@ -80,8 +86,8 @@ if not report.conforms:
 ## Dependencies
 
 - **Upstream** (what this module imports from):
-  - `rdflib` — graph type and SHACL namespace
-  - `pyshacl` — actual SHACL engine (lazy-imported inside `validate_graph`)
+  - `dynamat.ontology.input_contract` — `InputContract` and its report types (re-exported)
+  - `dynamat.ontology.types` — `QuantityValueDict` (re-exported)
 - **Downstream** (what imports this module, or will once Phases 5–6 land):
   - `dynamat.gui.widgets.analysis.shpb` — SHPB wizard pages (Phase 5)
   - `dynamat.gui.widgets.analysis.strength_model_calibration` — calibration wizard (Phase 6)
@@ -98,6 +104,7 @@ if not report.conforms:
 - **`REQUIRES` / `PROVIDES` use prefixed URI form** (`"dyn:hasX"`).
   The KG bridge extractor depends on the prefix — bare local names are
   invisible to it. Never use full IRIs in these declarations.
+- **`InputContract` lives in the ontology layer.** Its notes (one graph not two, thin façade, why `ont_graph` is not passed to pyshacl) are in `src/dynamat/ontology/README.md` and the module docstring; the two points below are the wizard-side view.
 - **`InputContract` takes one graph, not two.** At write time the
   consumer always has an `OntologyManager`; its `.graph` already
   contains shapes + class definitions + class individuals. Pyshacl

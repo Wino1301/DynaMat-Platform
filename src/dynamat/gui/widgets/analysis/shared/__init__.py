@@ -24,6 +24,13 @@ Related Modules
 - :mod:`dynamat.ontology.types` — defines :class:`QuantityValueDict`;
   re-exported here unchanged so wizard code can import it beside
   :data:`SlotValue`
+- :mod:`dynamat.ontology.input_contract` — home of
+  :class:`InputContract`, :class:`ValidationReport`,
+  :class:`ValidationViolation`, :func:`get_cached_contract` and
+  :func:`augment_with_external_types`; re-exported here unchanged so
+  wizard code keeps importing them from this package (the module moved
+  to the ontology layer so the ``dynamat --validate`` data-tree pass can
+  use it without importing the GUI)
 """
 
 from __future__ import annotations
@@ -33,10 +40,12 @@ from .analysis_state import (
     QuantityValueDict,
     SlotValue,
 )
-from .input_contract import (
+from dynamat.ontology.input_contract import (
     InputContract,
     ValidationReport,
     ValidationViolation,
+    augment_with_external_types,
+    get_cached_contract,
 )
 from .pages import SpecimenSelectionPageBase
 
@@ -47,5 +56,7 @@ __all__ = [
     "InputContract",
     "ValidationReport",
     "ValidationViolation",
+    "augment_with_external_types",
+    "get_cached_contract",
     "SpecimenSelectionPageBase",
 ]

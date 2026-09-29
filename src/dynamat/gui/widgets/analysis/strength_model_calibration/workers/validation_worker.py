@@ -30,7 +30,7 @@ path.  It emits one of three signals:
 Ontology Terms
 --------------
 None directly — SHACL shapes are loaded via
-:mod:`dynamat.gui.widgets.analysis.shared.input_contract`.
+:mod:`dynamat.ontology.input_contract`.
 
 Related Modules
 ---------------

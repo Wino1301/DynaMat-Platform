@@ -340,8 +340,9 @@ class SHACLValidator:
         the UI alongside violations.
 
         Cross-file ``sh:class`` resolution is **not** handled here —
-        callers needing it (calibration export, SHPB analysis export)
-        use :class:`dynamat.gui.widgets.analysis.shared.input_contract.InputContract`
+        callers needing it (calibration export, SHPB analysis export,
+        the ``dynamat --validate`` data-tree pass) use
+        :class:`dynamat.ontology.input_contract.InputContract`
         instead, which performs the merge-and-scope dance with
         ``inference='none'`` + manual subclass closure (the
         ``'rdfs'`` inference here would explode on a graph that

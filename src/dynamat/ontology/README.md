@@ -56,11 +56,18 @@ from dynamat.ontology import (
     QuantityValueDict,
     InstanceResult,
 
-    # SHACL validation (re-exported from ontology.validation)
+    # SHACL validation, single graph (re-exported from ontology.validation)
     SHACLValidator,
     ValidationResult,
     ValidationIssue,
     ValidationSeverity,
+
+    # SHACL validation, cross-file (re-exported from ontology.input_contract)
+    InputContract,
+    ValidationReport,
+    ValidationViolation,
+    get_cached_contract,
+    augment_with_external_types,
 
     # Factory helpers (legacy entry points)
     create_validator,
@@ -73,6 +80,8 @@ from dynamat.ontology import (
 
 `ConsensusRunner` lives at `dynamat.ontology.consensus`.
 
+`validate_data_tree`, `format_report`, `TreeValidationReport`, `FileValidationResult` and `GroupSummary` live at `dynamat.ontology.tree_validation` (the engine behind `dynamat --validate`).
+
 Diagnostic TypedDicts (`SelectorRoleEntry`, `DisplayPropertyEntry`, `SchemaBuilderStatistics`, `SchemaBuilderSummary`, `LoaderStatistics`, `CacheStats`) stay at their defining sub-package.
 
 ## Architecture
@@ -84,6 +93,9 @@ dynamat/ontology/
 ├── __init__.py                      # Public API re-exports
 ├── manager.py                       # OntologyManager (orchestrator, package root)
 ├── types.py                         # Cross-module TypedDicts (QuantityValueDict: the one measurement shape; InstanceResult)
+├── validation.py                    # SHACLValidator (single graph, inference='rdfs')
+├── input_contract.py                # InputContract (cross-file merge-and-scope SHACL engine)
+├── tree_validation.py               # validate_data_tree (behind `dynamat --validate`)
 │
 ├── core/                            # TTL loader + namespace registry
 │   ├── ontology_loader.py
@@ -183,6 +195,10 @@ External consumers of the ontology layer:
 
 Side-loaded utilities:
 - SHACLValidator — defined in dynamat.ontology.validation, re-exported here
+- InputContract — defined in dynamat.ontology.input_contract, re-exported here
+  (and by dynamat.gui.widgets.analysis.shared for the wizards)
+- validate_data_tree — dynamat.ontology.tree_validation, runs InputContract
+  over the data tree for `dynamat --validate`
 - ConsensusRunner — ontology/consensus, aggregates measured QV values
 ```
 
@@ -314,7 +330,7 @@ When the user selects this batch in the form, all bound fields auto-populate and
 
 ### SHACL Shapes (`shapes/*.ttl`)
 
-Validation rules, one file per major class. Run through `SHACLValidator` at save time:
+Validation rules, one file per major class. They run in three places: `SHACLValidator` at a form save, `InputContract` at a wizard export, and `dynamat --validate` over the whole data tree (see *Two SHACL engines* below):
 
 ```turtle
 dyn:SpecimenShape a sh:NodeShape ;
@@ -328,6 +344,14 @@ dyn:SpecimenShape a sh:NodeShape ;
         sh:pattern "^DYNML-[A-Z0-9]+-[0-9]+$" ;
     ] .
 ```
+
+### Two SHACL engines
+
+- **`SHACLValidator`** (`validation.py`) validates one graph with pyshacl's `inference='rdfs'` and no cross-file resolution. Right for one self-contained record; on a record that points into another file it reports false `sh:class` violations (a calibration card's `prov:wasGeneratedBy` activity lives in a sibling file, its `dyn:forMaterial` in the material catalog).
+- **`InputContract`** (`input_contract.py`) is the cross-file engine. It takes one graph, the loaded ontology (shapes + classes + catalog individuals), and validates a caller's data graph against it with a selective `rdfs:subClassOf` closure and `inference='none'` (full RDFS would also fire `rdfs:domain` and falsely multi-type instances whose properties declare several domains). `scope_to_data` keeps only violations whose focus node the caller wrote. `augment_with_external_types` adds `rdf:type` stubs for referenced catalog URIs so `sh:class` resolves without merging the ontology into the data (merging turns every catalog individual into a focus node: minutes instead of seconds). It deliberately does not pass pyshacl's `ont_graph` on top of a merged graph: pyshacl 0.30 then mis-validates `sh:node` on blank nodes. Consumers: the wizards' export gates, and `tree_validation.validate_data_tree`.
+- **`validate_data_tree`** (`tree_validation.py`) parses every `*.ttl` under the given roots, groups the files into record chunks (one specimen folder with its tests and simulation runs, one material's calibration runs, one batch; a flat folder such as `individuals/` is one chunk), and runs `InputContract` once per chunk. References into other chunks resolve through `rdf:type` stubs from the ontology graph plus a tree-wide type index, so `sh:class` holds across files. Chunking rather than one merged graph matters for whole-graph SPARQL constraints: `dyn:EquipmentSamplingIntervalConstraint` compares every data series on the same equipment, and over the merged tree it flags series of different tests (452 false violations on the 2026-09-29 tree). Each result is attributed to the file(s) that hold its focus node (a blank-node focus, e.g. a `qudt:QuantityValue` or a `dyn:BoundsQuantityValue` corridor, maps to the file it was parsed from); identical results are kept once. A file that fails to parse is a file-level failure. During the pass rdflib's SPARQL parse is memoised (pyshacl re-sends the same query text per focus node; parsing was ~80 % of a 5-minute run; 95 s for 854 files with the cache). `dynamat --validate [PATH ...]` prints the report (per file, identical messages collapsed; then totals by top-level folder and by specimen material code) and exits 1 on any `sh:Violation` or unparseable file. Scanning a single file resolves only what the ontology and that file hold: validate the record folder to resolve its siblings.
+
+Converging `SHACLValidator` onto `InputContract` is open work; until then, code that validates records referencing other files uses `InputContract`.
 
 ### GUI Constraints (`constraints/*.ttl`)
 
@@ -390,10 +414,10 @@ Pair it with lazy acquisition at the consumer (see `SpecimenFormWidget.instance_
 
 - **Upstream** (third-party):
   - `rdflib` — graph, SPARQL, TTL parsing
-  - `pyshacl` (optional) — SHACL validation via `SHACLValidator`
+  - `pyshacl` (optional) — SHACL validation via `SHACLValidator` / `InputContract` (lazy import)
   - `numpy` — array conversion inside `QUDTConverter`
 - **Internal**:
-  - `dynamat.config` — supplies `Config.QUDT_UNITS_EXTENSION`, `Config.USE_SCHEMA_CACHE`, `USER_INDIVIDUALS_DIR`
+  - `dynamat.config` — supplies `Config.QUDT_UNITS_EXTENSION`, `Config.USE_SCHEMA_CACHE`, `USER_INDIVIDUALS_DIR` (the CLI resolves the default `--validate` roots; `tree_validation` reads only the record-collection folder names, e.g. `SPECIMENS_DIR.name`)
 - **Downstream** (imports from this package):
   - `dynamat.gui.parsers` — `InstanceWriter`, `IndividualWriter` (uses `NamespaceManager`, `QUDTManager`)
   - `dynamat.gui.core` — `WidgetFactory`, `FormManager`, `DataHandler`
@@ -401,6 +425,8 @@ Pair it with lazy acquisition at the consumer (see `SpecimenFormWidget.instance_
   - `dynamat.gui.widgets` — across the widget tree
   - `dynamat.mechanical.shpb` — SHPB core + I/O + metrics
   - `dynamat.models.calibration.pinn` — calibration pipeline (via `CalibrationExperimentLoader`)
+  - `dynamat.gui.widgets.analysis` — wizard export gates (`InputContract`, re-exported by `analysis.shared`)
+  - `dynamat.__main__` — `--check-ontology` (loads the manager) and `--validate` (`validate_data_tree`)
 
 ## See Also
 

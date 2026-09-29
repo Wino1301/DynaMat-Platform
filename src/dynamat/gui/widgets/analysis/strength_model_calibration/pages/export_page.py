@@ -111,7 +111,7 @@ Related Modules
 - :mod:`..state.calibration_writer` —
   :func:`export_calibration_session` does the TTL + JSON write and
   copies the trainer tree.
-- :mod:`...shared.input_contract` — :class:`InputContract` runs
+- :mod:`dynamat.ontology.input_contract` — :class:`InputContract` runs
   ``pyshacl`` on each per-file augmented graph.
 - :mod:`..pages.forward_predictions_page` — Page 10 caches
   predictions on ``state.forward_predictions`` for the MAT_224
@@ -164,7 +164,7 @@ from rdflib import Graph
 
 from ....base.base_wizard_page import BaseWizardPage
 from .....sync_ui import push_saved_paths, start_background_sync
-from ...shared.input_contract import InputContract, get_cached_contract
+from dynamat.ontology.input_contract import InputContract, get_cached_contract
 from ......models.calibration.io.run_names import (
     parse_run_name, renumbered_run_name,
 )

@@ -42,7 +42,7 @@ shape selection is :class:`InputContract`'s.
 
 Related Modules
 ---------------
-- :mod:`dynamat.gui.widgets.analysis.shared.input_contract` —
+- :mod:`dynamat.ontology.input_contract` —
   :func:`get_cached_contract` / :func:`augment_with_external_types` /
   :meth:`InputContract.validate_graph`.
 - :mod:`..workers.validation_worker` — the Export page's background
@@ -172,7 +172,7 @@ def validate_export_tree(
         logged and yields all-conforming results — the long-standing
         do-not-block-on-a-validator-bug behaviour.
     """
-    from dynamat.gui.widgets.analysis.shared.input_contract import (
+    from dynamat.ontology.input_contract import (
         augment_with_external_types,
         get_cached_contract,
     )

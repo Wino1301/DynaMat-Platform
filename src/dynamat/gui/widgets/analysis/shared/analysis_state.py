@@ -25,7 +25,7 @@ Related Modules
 ---------------
 - :mod:`dynamat.gui.widgets.base.base_wizard_page` — pages declare
   ``REQUIRES`` / ``PROVIDES`` there and ``can_enter`` calls :meth:`missing`
-- :mod:`dynamat.gui.widgets.analysis.shared.input_contract` — write-time
+- :mod:`dynamat.ontology.input_contract` — write-time
   SHACL validator that consumes the state's serialised graph
 - :mod:`dynamat.ontology.types` — the one :class:`QuantityValueDict`
   definition; imported here for :data:`SlotValue` and re-exported by the
