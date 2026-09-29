@@ -108,6 +108,7 @@ dynamat/ontology/
 │   ├── domain_queries.py
 │   ├── instance_query_builder.py
 │   ├── quantity_helpers.py          # The single measurement-BNode reader + scalar coercion
+│   ├── reference_index.py           # mtime-refreshed reverse-reference index (delete guards)
 │   └── calibration_experiment_loader.py
 │
 ├── schema/                          # GUI form-metadata extraction
@@ -393,6 +394,8 @@ Downstream GUI components (`FormManager` form and metadata caches, and any futur
 - a prefetch failure is logged and swallowed — the first reader rebuilds synchronously.
 
 Pair it with lazy acquisition at the consumer (see `SpecimenFormWidget.instance_query_builder`): prefetching still helps if the consumer grabs the index in its constructor, but only by the overlap window, whereas deferring the read to the point of *use* takes the scan off the startup path entirely.
+
+**Reverse-reference index.**  `get_reference_index(roots)` returns one shared `ReferenceIndex` per resolved root set: who points at a URI via `prov:used`, `prov:hadMember` or `dyn:usedDesign`.  Unlike the instance indices it does not follow `disk_reload_count` — headless calibration producers and a data-repo sync pull write TTLs without bumping it — but re-stats its roots on every lookup and re-parses only files whose mtime or size changed.  The first lookup parses the tree; an unchanged tree then costs a stat pass.  It survives `reload_ontology()` (records hold full URIs, not graph state).  See `query/README.md`.
 
 **Best practices:**
 1. Construct `OntologyManager` once per process; reuse.

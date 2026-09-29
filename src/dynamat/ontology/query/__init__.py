@@ -30,9 +30,13 @@ Submodules
   for strip-on-export and merge-on-read.
 - :mod:`.export_control` — ``dyn:isExportControlled`` flag lookup and
   restricted-root path routing for export-controlled materials.
+- :mod:`.reference_index` — reverse-reference index over TTL trees
+  (``prov:used`` / ``prov:hadMember`` / ``dyn:usedDesign``), refreshed
+  by file mtime on every lookup; one shared instance per root set via
+  ``OntologyManager.get_reference_index``.
 - :mod:`.reference_check` — block-on-referrer integrity checks for
   delete flows (calibration ``prov:used`` tests, ensemble
-  ``prov:hadMember`` seed cards).
+  ``prov:hadMember`` seed cards, model ``dyn:usedDesign`` designs).
 """
 
 from __future__ import annotations
@@ -82,6 +86,7 @@ from .reference_check import (
     ensembles_referencing_any,
     models_using_design,
 )
+from .reference_index import ReferenceIndex
 from .shpb_domain_queries import SHPBDomainQueries
 from .sparql_executor import SPARQLExecutor
 
@@ -129,6 +134,7 @@ __all__ = [
     "controlled_material_uris",
     "controlled_material_codes",
     # Delete-flow referential integrity
+    "ReferenceIndex",
     "Referrer",
     "calibrations_using_tests",
     "ensembles_referencing",

@@ -84,6 +84,7 @@ from .qudt import QUDTManager
 
 if TYPE_CHECKING:
     from .query.instance_query_builder import InstanceQueryBuilder
+    from .query.reference_index import ReferenceIndex
 
 logger = logging.getLogger(__name__)
 
@@ -159,6 +160,12 @@ class OntologyManager:
         — see :class:`SHPBDomainQueries` for scope.
     gui_schema_builder : GUISchemaBuilder
         Builds :class:`ClassMetadata` payloads for form construction.
+    disk_reload_count : int
+        Counter bumped by GUI writers after producing a user-data TTL;
+        :meth:`get_instance_index` re-scans a builder whose snapshot
+        lags it.  Not bumped by headless producers or sync pulls, so the
+        reverse-reference indices (:meth:`get_reference_index`) do not
+        rely on it.
     reload_count : int
         Monotonically increasing sentinel bumped by every call to
         :meth:`reload_ontology`.  Downstream components that hold their
@@ -212,6 +219,15 @@ class OntologyManager:
         # caller that arrives mid-scan blocks and then receives a
         # *complete* index rather than a partial one.
         self._instance_prefetch: dict[tuple[str, str, str, bool], threading.Event] = {}
+
+        # Shared :class:`ReferenceIndex` registry keyed by the resolved
+        # root tuple.  Unlike the instance indices these refresh
+        # themselves by file mtime on every lookup, so they carry no
+        # ``disk_reload_count`` snapshot and survive
+        # :meth:`reload_ontology`.  The lock guards the dict only; each
+        # index serialises its own refresh.
+        self._reference_indices: dict[tuple[str, ...], ReferenceIndex] = {}
+        self._reference_lock = threading.Lock()
 
         # Initialize components that don't need the loaded graph yet
         self.loader = OntologyLoader(self.ontology_dir)
@@ -874,6 +890,55 @@ class OntologyManager:
         ).start()
         logger.debug(f"Started background index prefetch for {class_uri}")
         return True
+
+    # ============================================================================
+    # DISK-BACKED REVERSE-REFERENCE INDICES
+    # ============================================================================
+
+    def get_reference_index(self, roots: "Sequence[Path]") -> "ReferenceIndex":
+        """
+        Return the shared :class:`ReferenceIndex` watching *roots*.
+
+        Registry-style accessor mirroring :meth:`get_instance_index`: the
+        cache key is the tuple of resolved root paths, so every caller
+        that asks about the same roots shares one index and the TTL tree
+        under them is parsed once per session, then only where files
+        changed.
+
+        Parameters
+        ----------
+        roots : sequence of pathlib.Path
+            Directories the index watches recursively, in order.  Missing
+            roots are tolerated.
+
+        Returns
+        -------
+        ReferenceIndex
+            Shared index for the root set, indexing the default
+            predicates (``prov:used``, ``prov:hadMember``,
+            ``dyn:usedDesign``).
+
+        Notes
+        -----
+        Construction is cheap and does not touch the disk; the first
+        :meth:`ReferenceIndex.referrers` call pays the full parse.  The
+        index refreshes itself by ``(st_mtime_ns, st_size)`` on every
+        lookup instead of trusting :attr:`disk_reload_count`, because
+        the headless calibration producers and a data-repo sync pull
+        write TTL files without bumping it.  For the same reason it is
+        not dropped by :meth:`reload_ontology`: its records hold full
+        URIs and never touch the ontology graph or namespace registry.
+        """
+        from .query.reference_index import ReferenceIndex
+
+        paths = [Path(r) for r in roots]
+        key = tuple(str(p.resolve()) for p in paths)
+        with self._reference_lock:
+            index = self._reference_indices.get(key)
+            if index is None:
+                index = ReferenceIndex(paths)
+                self._reference_indices[key] = index
+        return index
 
 
     def get_statistics(self) -> dict[str, Any]:
