@@ -32,6 +32,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
     run_renumber as RR,
 )
 from dynamat.ontology.core.namespace_manager import NamespaceManager
+from dynamat.ontology.query import ReferenceIndex
 
 DYN = "https://dynamat.utep.edu/ontology#"
 PROV = "http://www.w3.org/ns/prov#"
@@ -74,8 +75,17 @@ def om():
     decide which of the two membership questions a hit answers, and a
     mock returns one shared sentinel for every call — every hit would
     look like both.
+
+    ``get_reference_index`` hands the ``prov:hadMember`` guard a real
+    :class:`ReferenceIndex` over the roots it asks for.  A fresh index
+    per call (rather than the manager's shared registry) keeps each
+    lookup independent of the last; the index re-stats the tree on every
+    lookup anyway, so sharing would change cost, not answers.
     """
-    return SimpleNamespace(namespace_manager=NamespaceManager())
+    return SimpleNamespace(
+        namespace_manager=NamespaceManager(),
+        get_reference_index=lambda roots: ReferenceIndex(roots),
+    )
 
 
 @pytest.fixture
@@ -83,7 +93,7 @@ def tree(tmp_path, monkeypatch):
     """A calibration root with one material, wired as the only data root.
 
     Returns the ``single_seed/`` directory.  Both modules that read the
-    roots — this one and the reference scanner it calls — are pointed at
+    roots — this one and the reference guard it calls — are pointed at
     the tmp tree, as is ``safe_delete_path``'s guard, so the real delete
     runs instead of a stub.
     """

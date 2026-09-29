@@ -3,15 +3,24 @@ Referential-integrity checks for delete flows — who still points at a URI.
 
 Role
 ----
-Read-only scanner that finds the artefacts which would be left with a
+Read-only guards that find the artefacts which would be left with a
 dangling reference if a given entity were deleted.  The GUI delete
 surfaces call these helpers to implement the platform's *block + name
-the referrer* policy: a test that a calibration trained on, or a
-single-seed run that an ensemble aggregates, cannot be deleted until its
-dependent is removed first.  The scan walks TTL files directly (both the
-syncable and the restricted calibration roots) rather than the in-memory
-graph, because a freshly written run may not be reloaded yet and because
-the check must see exactly what is on disk.
+the referrer* policy: a test that a calibration trained on, a
+single-seed run that an ensemble aggregates, or a design a model was
+built from cannot be deleted until its dependent is removed first.
+
+The guards read the TTL files on disk (both the syncable and the
+restricted roots), not the in-memory ontology graph, through the shared
+:class:`~dynamat.ontology.query.reference_index.ReferenceIndex` that
+:meth:`OntologyManager.get_reference_index` keeps per root set.  Every
+lookup re-stats the roots and re-parses only files whose
+``(st_mtime_ns, st_size)`` changed, so the answer always reflects disk:
+a run written headlessly (PINN ensemble runner, classical-fit writer),
+a sync pull from the Gitea hub, and a file deleted a moment ago are all
+seen on the next call without any writer signalling the manager.  The
+first lookup per root set parses the tree once; later lookups on an
+unchanged tree cost a stat pass.
 
 Ontology Terms
 --------------
@@ -28,6 +37,9 @@ Ontology Terms
 
 Related Modules
 ---------------
+- :mod:`dynamat.ontology.query.reference_index` — the mtime-refreshed
+  reverse-reference index these guards look up; defines
+  :class:`Referrer` (re-exported here).
 - :mod:`dynamat.gui.parsers.rdf_core` — supplies ``safe_delete_path`` /
   ``remove_triple``, the deletion primitives these checks gate.
 - :mod:`dynamat.gui.widgets.forms.specimen_form` — blocks a specimen
@@ -37,92 +49,35 @@ Related Modules
 - :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.pages.calibration_launcher_page`
   — blocks a single-seed run delete referenced by an ensemble, one run
   or a whole multi-row selection at a time.
+- :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.state.run_renumber`
+  — refuses to overwrite a run slot an ensemble still lists.
+- :mod:`dynamat.gui.widgets.lattice.design_form_widget` — blocks a
+  design delete while a model still lists it via ``dyn:usedDesign``.
 """
 from __future__ import annotations
 
-import logging
 from collections.abc import Iterable
-from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING
 
-from rdflib import Graph, URIRef
-
 from dynamat.config import config
+
+from .reference_index import (
+    DYN_USED_DESIGN,
+    PROV_HAD_MEMBER,
+    PROV_USED,
+    Referrer,
+)
 
 if TYPE_CHECKING:
     from dynamat.ontology.manager import OntologyManager
 
-logger = logging.getLogger(__name__)
-
-PROV = "http://www.w3.org/ns/prov#"
-DYN = "https://dynamat.utep.edu/ontology#"
-_PROV_USED = URIRef(f"{PROV}used")
-_PROV_HAD_MEMBER = URIRef(f"{PROV}hadMember")
-_DYN_USED_DESIGN = URIRef(f"{DYN}usedDesign")
-
-
-@dataclass(frozen=True)
-class Referrer:
-    """One artefact that references a to-be-deleted URI.
-
-    Attributes
-    ----------
-    referrer_uri : str
-        Subject that holds the dangling-if-deleted link (e.g. the
-        calibration activity or the ensemble parameter card).
-    file : pathlib.Path
-        TTL file the reference was found in — surfaced to the user so
-        they know which run to remove first.
-    predicate : str
-        The linking predicate (``prov:used`` / ``prov:hadMember``).
-    target_uri : str
-        The referenced URI that blocks the delete.
-    """
-
-    referrer_uri: str
-    file: Path
-    predicate: str
-    target_uri: str
-
-
-def _ttls_under(roots) -> list[Path]:
-    """Every ``*.ttl`` under each existing root in *roots* (recursive)."""
-    ttls: list[Path] = []
-    for root in roots:
-        if Path(root).exists():
-            ttls.extend(Path(root).rglob("*.ttl"))
-    return ttls
-
-
-def _scan(
-    ttls: list[Path],
-    predicate: URIRef,
-    targets: set[URIRef],
-    predicate_label: str,
-) -> list[Referrer]:
-    """Find every ``?s <predicate> ?o`` triple in *ttls* with ``?o`` in *targets*."""
-    if not targets:
-        return []
-    found: list[Referrer] = []
-    for ttl in ttls:
-        try:
-            g = Graph()
-            g.parse(ttl, format="turtle")
-        except Exception as e:
-            logger.warning(f"reference_check: could not parse {ttl}: {e}")
-            continue
-        for subject, obj in g.subject_objects(predicate):
-            if obj in targets:
-                found.append(
-                    Referrer(
-                        referrer_uri=str(subject),
-                        file=ttl,
-                        predicate=predicate_label,
-                        target_uri=str(obj),
-                    )
-                )
-    return found
+__all__ = [
+    "Referrer",
+    "calibrations_using_tests",
+    "ensembles_referencing",
+    "ensembles_referencing_any",
+    "models_using_design",
+]
 
 
 def calibrations_using_tests(
@@ -134,7 +89,8 @@ def calibrations_using_tests(
     Parameters
     ----------
     ontology_manager : OntologyManager
-        Active manager; supplies namespace resolution.
+        Active manager; supplies namespace resolution and the shared
+        reference index (:meth:`OntologyManager.get_reference_index`).
     test_uris : set of str
         Prefixed or full SHPB-test URIs about to be deleted.
 
@@ -146,9 +102,9 @@ def calibrations_using_tests(
     """
     ns = ontology_manager.namespace_manager
     targets = {ns.resolve_prefixed_uri(u) for u in test_uris if u}
-    return _scan(
-        _ttls_under(config.calibration_roots()), _PROV_USED, targets, "prov:used",
-    )
+    return ontology_manager.get_reference_index(
+        config.calibration_roots()
+    ).referrers(PROV_USED, targets)
 
 
 def ensembles_referencing(
@@ -160,7 +116,8 @@ def ensembles_referencing(
     Parameters
     ----------
     ontology_manager : OntologyManager
-        Active manager; supplies namespace resolution.
+        Active manager; supplies namespace resolution and the shared
+        reference index (:meth:`OntologyManager.get_reference_index`).
     card_uri : str
         Prefixed or full single-seed ``dyn:JCParameterCard`` URI about to
         be deleted.
@@ -173,7 +130,7 @@ def ensembles_referencing(
 
     See Also
     --------
-    ensembles_referencing_any : Same check over a set of cards in one scan.
+    ensembles_referencing_any : Same check over a set of cards in one lookup.
     """
     if not card_uri:
         return []
@@ -187,17 +144,19 @@ def ensembles_referencing_any(
     Return every ensemble card listing *any* of *card_uris* via ``prov:hadMember``.
 
     Batched counterpart to :func:`ensembles_referencing`, for the
-    multi-run delete on the calibration Model Browser.  The scan cost is
-    dominated by parsing every calibration TTL on disk, so checking a
-    selection one run at a time would re-parse the whole tree once per
-    run; this walks it once for the entire selection.  ``target_uri`` on
-    each returned :class:`Referrer` says which card that referrer holds,
-    so the caller can still attribute a blocker to a specific run.
+    multi-run delete on the calibration Model Browser and the renumber
+    pre-flight.  Each lookup pays one stat pass over the calibration
+    roots (see :class:`~dynamat.ontology.query.reference_index.ReferenceIndex`),
+    so a selection is checked in one call rather than one per run.
+    ``target_uri`` on each returned :class:`Referrer` says which card
+    that referrer holds, so the caller can still attribute a blocker to
+    a specific run.
 
     Parameters
     ----------
     ontology_manager : OntologyManager
-        Active manager; supplies namespace resolution.
+        Active manager; supplies namespace resolution and the shared
+        reference index (:meth:`OntologyManager.get_reference_index`).
     card_uris : Iterable of str
         Prefixed or full single-seed parameter-card URIs about to be
         deleted.  Empty strings are skipped.
@@ -210,10 +169,9 @@ def ensembles_referencing_any(
     """
     ns = ontology_manager.namespace_manager
     targets = {ns.resolve_prefixed_uri(u) for u in card_uris if u}
-    return _scan(
-        _ttls_under(config.calibration_roots()), _PROV_HAD_MEMBER, targets,
-        "prov:hadMember",
-    )
+    return ontology_manager.get_reference_index(
+        config.calibration_roots()
+    ).referrers(PROV_HAD_MEMBER, targets)
 
 
 def models_using_design(
@@ -222,16 +180,19 @@ def models_using_design(
     """
     Return every model instance that lists *design_uri* via ``dyn:usedDesign``.
 
-    Scans both manufacturing-batch roots and both specimen roots — a
-    design is consumed by manufacturing model bundles under
+    Looks across both manufacturing-batch roots and both specimen roots
+    — a design is consumed by manufacturing model bundles under
     ``batches/`` and by specimen FEA models under ``specimens/`` — so a
     design delete is blocked until every model built from it is removed
-    first.
+    first.  The specimen roots hold the large SHPB test TTLs, so the
+    first lookup of a session is the expensive one; later lookups
+    re-parse only changed files.
 
     Parameters
     ----------
     ontology_manager : OntologyManager
-        Active manager; supplies namespace resolution.
+        Active manager; supplies namespace resolution and the shared
+        reference index (:meth:`OntologyManager.get_reference_index`).
     design_uri : str
         Prefixed or full ``dyn:LatticeDesign`` / ``dyn:MonolithicDesign``
         URI about to be deleted.
@@ -247,4 +208,6 @@ def models_using_design(
     ns = ontology_manager.namespace_manager
     target = {ns.resolve_prefixed_uri(design_uri)}
     roots = (*config.batches_roots(), *config.specimen_roots())
-    return _scan(_ttls_under(roots), _DYN_USED_DESIGN, target, "dyn:usedDesign")
+    return ontology_manager.get_reference_index(roots).referrers(
+        DYN_USED_DESIGN, target,
+    )

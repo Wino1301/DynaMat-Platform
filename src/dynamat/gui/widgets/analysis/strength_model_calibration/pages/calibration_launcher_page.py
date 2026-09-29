@@ -955,7 +955,7 @@ class CalibrationLauncherPage(BaseWizardPage):
         "select everything, delete" could never succeed on a material
         that has ever been merged.
 
-        One batched scan covers the whole selection; see
+        One batched lookup covers the whole selection; see
         :func:`...ontology.query.ensembles_referencing_any`.
 
         Parameters

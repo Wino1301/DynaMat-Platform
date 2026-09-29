@@ -47,7 +47,7 @@ question:
   :func:`~dynamat.ontology.query.ensembles_referencing_any`); replacing
   it is strictly worse than deleting it, so it is blocked too.
 
-Both are answered in one scan, over both card URIs at once.
+Both are answered in one lookup, over both card URIs at once.
 
 Ontology Terms
 --------------
@@ -265,7 +265,8 @@ def check_renumberable(
     sequence : int
         Target 3-digit sequence, 1-999.
     ontology_manager : OntologyManager
-        Supplies namespace resolution for the ``prov:hadMember`` scan.
+        Supplies namespace resolution and the shared reference index
+        for the ``prov:hadMember`` lookup.
 
     Returns
     -------
@@ -326,7 +327,7 @@ def check_renumberable(
     verdict.new_name = new_name
     verdict.new_dir = new_dir
 
-    # One scan answers both membership questions — the run being moved
+    # One lookup answers both membership questions — the run being moved
     # (retargeted) and the run being replaced (refused).
     moved_card = card_local_name(old_name)
     occupant = new_dir if _is_occupied(new_dir) else None
@@ -447,9 +448,9 @@ def renumber_run(
         Forwarded to the pre-flight.
     verdict : RenumberVerdict or None, default None
         A pre-flight the caller already ran and presented.  Supplying it
-        avoids a second ``prov:hadMember`` scan of the whole calibration
-        tree; it is trusted, so pass only a verdict computed for this
-        same run and sequence.
+        avoids a second ``prov:hadMember`` lookup (a stat pass over the
+        calibration roots); it is trusted, so pass only a verdict
+        computed for this same run and sequence.
 
     Returns
     -------
