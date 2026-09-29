@@ -1,7 +1,7 @@
 """Unit tests for dynamat.ontology.query.quantity_helpers.
 
 Two jobs.  The single graph reader for measurement BNodes (point
-``qudt:QuantityValue`` and ``qudt:lowerBound`` corridor), which every
+``qudt:QuantityValue`` and ``dyn:BoundsQuantityValue`` corridor), which every
 reader in the platform delegates to; and two pure adapters that funnel
 every "value source" (``QuantityValue`` dicts, rdflib literals,
 ``Decimal``, numeric strings, bare scalars) into a single coerced
@@ -14,8 +14,14 @@ Validates that:
   treats the input as a bare scalar, then filters to ``> 0``.
 - Edge cases (``None``, missing keys, non-numeric strings, rdflib URIRef,
   empty dict, empty string) all degrade to ``None`` rather than raising.
-- ``is_bounds_bnode`` accepts only a BNode carrying ``qudt:lowerBound``
-  (not a point ``qudt:QuantityValue`` BNode, URI, literal or id string).
+- ``is_bounds_bnode`` is type-first: a BNode typed
+  ``dyn:BoundsQuantityValue`` is a corridor (even without
+  ``qudt:lowerBound``); an untyped BNode with ``qudt:lowerBound`` is a
+  corridor through the legacy fallback, which logs at DEBUG; a BNode
+  typed ``qudt:QuantityValue`` is never a corridor (even with
+  ``qudt:lowerBound``); URIs, literals and id strings are not corridors.
+- The platform writer types every corridor ``dyn:BoundsQuantityValue``
+  and never ``qudt:QuantityValue``.
 - ``extract_bounds_dict`` reads a bounds BNode into the ``'bounds'`` dict:
   unit / quantity_kind present only when the BNode has them (a
   dimensionless corridor omits ``unit``, matching the writer; no
@@ -31,7 +37,8 @@ Validates that:
   leaves ``uncertainty`` absent (it does not fall through to a later
   literal), while ``qudt:numericValue`` skips a non-literal object.
 - ``extract_measurement_dict`` dispatches bounds first, then point
-  value, and returns ``None`` for anything else.
+  value, and returns ``None`` for anything else; an untyped legacy
+  corridor reads identically to a typed one.
 """
 
 from __future__ import annotations
@@ -330,6 +337,7 @@ class TestUncertaintyDelegatesToNumeric:
 # ============================================================================
 
 _QUDT = Namespace("http://qudt.org/schema/qudt/")
+_DYN = Namespace("https://dynamat.utep.edu/ontology#")
 _MEGA_PA = URIRef("http://qudt.org/vocab/unit/MegaPA")
 _FORCE_PER_AREA = URIRef("http://qudt.org/vocab/quantitykind/ForcePerArea")
 
@@ -346,6 +354,18 @@ def _bounds_graph(*, unit: bool) -> tuple[Graph, BNode]:
     return g, create_bounds_quantity_value(g, payload)
 
 
+def _untyped_bounds_graph() -> tuple[Graph, BNode]:
+    """One legacy corridor: ``qudt:lowerBound`` / ``qudt:upperBound``
+    with no ``rdf:type``, as written before ``dyn:BoundsQuantityValue``
+    existed."""
+    g, b = Graph(), BNode()
+    g.add((b, _QUDT.lowerBound, Literal(30.0, datatype=XSD.double)))
+    g.add((b, _QUDT.upperBound, Literal(2000.0, datatype=XSD.double)))
+    g.add((b, _QUDT.unit, _MEGA_PA))
+    g.add((b, _QUDT.hasQuantityKind, _FORCE_PER_AREA))
+    return g, b
+
+
 def _point_graph() -> tuple[Graph, BNode]:
     g, b = Graph(), BNode()
     g.add((b, RDF.type, _QUDT.QuantityValue))
@@ -360,8 +380,53 @@ class TestIsBoundsBnode:
         g, b = _bounds_graph(unit=True)
         assert is_bounds_bnode(g, b) is True
 
+    def test_writer_types_the_corridor(self):
+        g, b = _bounds_graph(unit=True)
+        assert set(g.objects(b, RDF.type)) == {_DYN.BoundsQuantityValue}
+
+    def test_untyped_legacy_corridor_via_fallback(self, caplog):
+        g, b = _untyped_bounds_graph()
+        with caplog.at_level(
+            "DEBUG", logger="dynamat.ontology.query.quantity_helpers",
+        ):
+            assert is_bounds_bnode(g, b) is True
+        assert "untyped legacy corridor" in caplog.text
+
+    def test_typed_corridor_does_not_log_fallback(self, caplog):
+        g, b = _bounds_graph(unit=True)
+        with caplog.at_level(
+            "DEBUG", logger="dynamat.ontology.query.quantity_helpers",
+        ):
+            assert is_bounds_bnode(g, b) is True
+        assert "untyped legacy corridor" not in caplog.text
+
+    def test_typed_node_without_lower_bound_is_a_corridor(self):
+        """The type decides, so a malformed corridor still dispatches as
+        one; the missing bound is left absent, as for any missing
+        literal."""
+        g, b = Graph(), BNode()
+        g.add((b, RDF.type, _DYN.BoundsQuantityValue))
+        g.add((b, _QUDT.upperBound, Literal(1.0, datatype=XSD.double)))
+        assert is_bounds_bnode(g, b) is True
+        assert extract_measurement_dict(g, b) == {
+            "pattern": BOUNDS_PATTERN, "upper_bound": 1.0,
+        }
+
     def test_point_quantity_value_bnode_is_not_bounds(self):
         g, b = _point_graph()
+        assert is_bounds_bnode(g, b) is False
+
+    def test_quantity_value_typed_node_is_never_a_corridor(self):
+        """A ``qudt:QuantityValue`` node with a stray ``qudt:lowerBound``
+        is a point value: the legacy fallback covers untyped nodes only."""
+        g, b = _point_graph()
+        g.add((b, _QUDT.lowerBound, Literal(1.0, datatype=XSD.double)))
+        assert is_bounds_bnode(g, b) is False
+        assert extract_measurement_dict(g, b)["pattern"] == QUANTITY_VALUE_PATTERN
+
+    def test_untyped_bnode_without_lower_bound_is_not_bounds(self):
+        g, b = Graph(), BNode()
+        g.add((b, _QUDT.upperBound, Literal(1.0, datatype=XSD.double)))
         assert is_bounds_bnode(g, b) is False
 
     @pytest.mark.parametrize("node", [
@@ -567,6 +632,13 @@ class TestExtractMeasurementDict:
         result = extract_measurement_dict(g, b)
         assert result == extract_bounds_dict(g, b)
         assert result["pattern"] == BOUNDS_PATTERN
+
+    def test_untyped_legacy_corridor_reads_like_a_typed_one(self):
+        g_typed, b_typed = _bounds_graph(unit=True)
+        g_legacy, b_legacy = _untyped_bounds_graph()
+        assert extract_measurement_dict(g_legacy, b_legacy) == (
+            extract_measurement_dict(g_typed, b_typed)
+        )
 
     def test_dispatches_point_value(self):
         g, b = _qv_graph(provenance=True)

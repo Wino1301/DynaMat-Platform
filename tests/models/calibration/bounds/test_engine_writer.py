@@ -16,6 +16,8 @@ Validates that:
   physical floor, honours carry-over, and refuses a zero-sigma
   parameter without one;
 - the cluster bootstrap needs >= 3 tests and zeroes fixed params;
+- every corridor on the card (5 parameters + 3 derivation spans) is a
+  ``dyn:BoundsQuantityValue`` BNode, never ``qudt:QuantityValue``;
 - slot allocation counts per family and never reuses an occupied slot;
 - the writer rejects partial and inverted corridors before touching disk;
 - ``mark_superseded`` flips a folder card out of active selection.
@@ -232,6 +234,23 @@ class TestRoundTrip:
         assert record["corridors"]["C"] == [0.04, 0.08]
         assert record["sigma_bootstrap"]["A"] == 17.0
         assert record["window_settings"]["stress_drop_fraction"] == 0.99
+
+    def test_corridors_are_typed(self, tmp_path):
+        from rdflib import Graph, Namespace
+        from rdflib.namespace import RDF
+
+        qudt = Namespace("http://qudt.org/schema/qudt/")
+        folder = self._write(tmp_path)
+        g = Graph()
+        g.parse(folder / "SS316_JCBounds_001_bounds_card.ttl", format="turtle")
+        corridors = set(g.subjects(qudt.lowerBound, None))
+        assert len(corridors) == len(self.CORRIDORS) + 3
+        assert corridors == set(
+            g.subjects(RDF.type, Namespace(DYN).BoundsQuantityValue)
+        )
+        assert not any(
+            (node, RDF.type, qudt.QuantityValue) in g for node in corridors
+        )
 
     def test_none_valued_axes_are_omitted_not_fatal(self, tmp_path):
         # The GUI export page assembles derivation_ranges with a key per

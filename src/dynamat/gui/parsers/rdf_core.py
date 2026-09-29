@@ -16,6 +16,9 @@ Ontology Terms
 --------------
 - ``qudt:QuantityValue`` — blank-node pattern for every measurement;
   built by :func:`create_quantity_value`.
+- ``dyn:BoundsQuantityValue`` — class of the lower/upper corridor
+  blank node (a sibling of ``qudt:QuantityValue``, not a subclass);
+  built by :func:`create_bounds_quantity_value`.
 - ``qudt:numericValue``, ``qudt:unit``, ``qudt:hasQuantityKind``,
   ``qudt:standardUncertainty``, ``qudt:lowerBound``, ``qudt:upperBound``
   — predicates on the QV / Bounds BNodes.
@@ -580,7 +583,12 @@ def create_bounds_quantity_value(
     ns_manager: NamespaceManager | None = None,
 ) -> BNode:
     """
-    Create a bounds BNode with ``qudt:lowerBound`` / ``qudt:upperBound``.
+    Create a ``dyn:BoundsQuantityValue`` BNode with ``qudt:lowerBound`` / ``qudt:upperBound``.
+
+    The node is typed ``dyn:BoundsQuantityValue`` and never
+    ``qudt:QuantityValue``: the corridor has no ``qudt:numericValue``,
+    so the point-value ``dyn:QuantityValueShape`` must not target it.
+    ``dyn:BoundsQuantityValueShape`` validates it instead.
 
     Parameters
     ----------
@@ -623,8 +631,10 @@ def create_bounds_quantity_value(
             property_uri, ontology_graph, ns_manager)
 
     qudt = _ns('qudt', ns_manager)
+    dyn = _ns('dyn', ns_manager)
 
     bnode = BNode()
+    graph.add((bnode, RDF.type, dyn.BoundsQuantityValue))
     graph.add((bnode, qudt.lowerBound, Literal(lower, datatype=XSD.double)))
     graph.add((bnode, qudt.upperBound, Literal(upper, datatype=XSD.double)))
 

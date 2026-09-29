@@ -28,6 +28,9 @@ canonical platform helper used by every other RDF-emitting module
 provides the JC-parameter-specific (property → unit, quantity-kind)
 mapping and lets :mod:`rdf_core` handle every other concern
 (numericValue + unit + standardUncertainty triples, NaN filtering).
+The applicability corridors go through the sibling helper
+:func:`dynamat.gui.parsers.rdf_core.create_bounds_quantity_value`
+the same way, so this module emits no measurement triple itself.
 
 Ontology Terms
 --------------
@@ -66,8 +69,12 @@ Writes:
 - ``prov:startedAtTime`` / ``prov:endedAtTime`` / ``prov:used`` /
   ``prov:generated`` / ``prov:wasGeneratedBy``.
 - ``qudt:QuantityValue`` / ``qudt:numericValue`` / ``qudt:unit``
-  / ``qudt:hasQuantityKind`` / ``qudt:standardUncertainty`` /
-  ``qudt:lowerBound`` / ``qudt:upperBound`` (via :mod:`rdf_core`).
+  / ``qudt:hasQuantityKind`` / ``qudt:standardUncertainty`` (point
+  values, via :mod:`rdf_core`).
+- ``dyn:BoundsQuantityValue`` / ``qudt:lowerBound`` /
+  ``qudt:upperBound`` — the applicability-condition corridor BNode
+  (:meth:`CalibrationTTLWriter._write_applicability_condition`, via
+  :mod:`rdf_core`).
 - ``dqv:hasQualityMeasurement`` / ``dqv:isMeasurementOf`` /
   ``dqv:value``.
 - ``gui:hasVisualizationType``.
@@ -75,7 +82,8 @@ Writes:
 Related Modules
 ---------------
 - :mod:`dynamat.gui.parsers.rdf_core` —
-  :func:`create_quantity_value` for QV BNode creation.
+  :func:`create_quantity_value` for point-value BNodes and
+  :func:`create_bounds_quantity_value` for the applicability corridors.
 - :mod:`dynamat.ontology.core.namespace_manager` — namespace
   resolution + ``setup_graph_namespaces`` for prefix binding.
 - :mod:`dynamat.models.calibration.io.ensemble_writer` — sister writer
@@ -121,7 +129,10 @@ from typing import TYPE_CHECKING, Any
 from rdflib import OWL, RDF, RDFS, XSD, BNode, Graph, Literal, URIRef
 from rdflib.plugins.sparql import prepareQuery
 
-from dynamat.gui.parsers.rdf_core import create_quantity_value
+from dynamat.gui.parsers.rdf_core import (
+    create_bounds_quantity_value,
+    create_quantity_value,
+)
 from dynamat.models.constitutive import JOHNSON_COOK, ConstitutiveModel
 from dynamat.ontology.query.binding_helpers import bind_literal, bind_uri, finalize
 
@@ -971,39 +982,53 @@ class CalibrationTTLWriter:
         card_uri: URIRef,
         cond: dict[str, str | float],
     ) -> None:
-        """Write a single applicability-bounds BNode (lower/upper, no point value).
+        """Write one applicability corridor through the shared corridor writer.
 
-        Bounds nodes are deliberately **untyped** — they do NOT
-        carry ``rdf:type qudt:QuantityValue``.  The platform's
-        ``qudt_shapes.ttl`` documents this convention explicitly
-        (lines 70-72): bare BNodes with ``qudt:lowerBound`` /
-        ``qudt:upperBound`` are targeted by the separate
-        ``BoundsQuantityValueShape`` via ``sh:targetSubjectsOf``,
-        so they never conflict with ``QuantityValueShape`` (which
-        targets the class and requires a single ``qudt:numericValue``).
-        Adding the ``rdf:type`` here triggers the wrong shape and
-        produces "QuantityValue must have exactly one
-        qudt:numericValue" violations.
+        Maps the calibration payload's ``lower`` / ``upper`` keys onto
+        the ``lower_bound`` / ``upper_bound`` contract of
+        :func:`dynamat.gui.parsers.rdf_core.create_bounds_quantity_value`
+        (the same writer the bounds widget and the bounds-derivation
+        card use) and links the returned BNode to *card_uri* with
+        ``dyn:hasApplicabilityCondition``.  The node is typed
+        ``dyn:BoundsQuantityValue``, the property's range, and never
+        ``qudt:QuantityValue``.
 
-        Does NOT route through :func:`rdf_core.create_quantity_value`
-        (which expects a single point value).
+        Parameters
+        ----------
+        graph : rdflib.Graph
+            Graph receiving the triples.
+        card_uri : rdflib.URIRef
+            Parameter card the condition is attached to.
+        cond : dict
+            ``'lower'`` and ``'upper'`` (required, ``lower < upper``);
+            optional ``'quantity_kind'`` and ``'unit'`` as prefixed
+            URIs.  Every producer (``_build_applicability`` in the fit
+            writer, the PINN runner and the wizard's calibration writer)
+            supplies all four.
+
+        Raises
+        ------
+        KeyError
+            If ``'lower'`` or ``'upper'`` is missing.
+        ValueError
+            If ``lower >= upper`` (raised by the shared writer);
+            ``dyn:BoundsQuantityValueShape`` would reject the corridor
+            on export anyway, so the write fails first.
         """
-        DYN, QUDT = self._ns.DYN, self._ns.QUDT
-        bnode = BNode()
-        graph.add((card_uri, DYN.hasApplicabilityCondition, bnode))
-        # No rdf:type — see docstring.  BoundsQuantityValueShape
-        # picks this up via sh:targetSubjectsOf qudt:lowerBound.
+        value_dict: dict[str, Any] = {
+            "lower_bound": cond["lower"],
+            "upper_bound": cond["upper"],
+        }
         if "quantity_kind" in cond:
-            graph.add((bnode, QUDT.hasQuantityKind,
-                       self._uri(cond["quantity_kind"])))
-        if "lower" in cond:
-            graph.add((bnode, QUDT.lowerBound,
-                       Literal(float(cond["lower"]), datatype=XSD.double)))
-        if "upper" in cond:
-            graph.add((bnode, QUDT.upperBound,
-                       Literal(float(cond["upper"]), datatype=XSD.double)))
+            value_dict["quantity_kind"] = cond["quantity_kind"]
         if "unit" in cond:
-            graph.add((bnode, QUDT.unit, self._uri(cond["unit"])))
+            value_dict["unit"] = cond["unit"]
+        bnode = create_bounds_quantity_value(
+            graph, value_dict,
+            property_uri=str(self._ns.DYN.hasApplicabilityCondition),
+            ns_manager=self._ns,
+        )
+        graph.add((card_uri, self._ns.DYN.hasApplicabilityCondition, bnode))
 
     def _write_dqv_measurement(
         self,

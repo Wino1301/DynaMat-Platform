@@ -99,6 +99,8 @@ class TestQuantityValueDictSchema:
         g.add((qv, dc.bibliographicCitation, Literal("Doe 2020")))
         g.add((qv, dc.contributor, Literal("ecazares")))
         g.add((qv, dc.created, Literal("2026-09-25", datatype=XSD.date)))
+        g.add((corridor, RDF.type,
+               URIRef("https://dynamat.utep.edu/ontology#BoundsQuantityValue")))
         g.add((corridor, qudt.lowerBound, Literal(0.0)))
         g.add((corridor, qudt.upperBound, Literal(1.0)))
         emitted = (set(extract_quantity_value_dict(g, qv))

@@ -17,7 +17,7 @@ Validates that:
   payloads into the documented top-level shape.
 - ``get_individual_property_values`` unwraps each object shape on shipped
   individuals: a point ``qudt:QuantityValue`` BNode to the
-  ``'quantity_value'`` dict, a ``qudt:lowerBound`` / ``qudt:upperBound``
+  ``'quantity_value'`` dict, a ``dyn:BoundsQuantityValue`` corridor
   BNode (with or without ``qudt:unit``) to the ``'bounds'`` dict, a
   literal to a string, and an absent property to an absent key.
 """

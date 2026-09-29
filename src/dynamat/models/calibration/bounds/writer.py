@@ -7,8 +7,8 @@ Serialises one bounds derivation into its folder under
 
 - ``<Card>_bounds_card.ttl`` — the versioned card individual.  Its shape
   is pinned by ``tests/ontology/query/test_bounds_card_index.py`` (the
-  discovery contract): corridors as ``qudt:lowerBound``/``upperBound``
-  BNodes per ``model.bounds_props``, point-QuantityValue reference rate,
+  discovery contract): corridors as ``dyn:BoundsQuantityValue``
+  BNodes (``qudt:lowerBound``/``upperBound``) per ``model.bounds_props``, point-QuantityValue reference rate,
   informational ``dyn:hasSurfaceTstarRef``, the three derivation-span
   BNodes, ``dyn:hasCorridorProvenanceFlag`` markers, and
   ``prov:wasGeneratedBy`` → the activity.
@@ -30,8 +30,10 @@ Ontology Terms
 --------------
 - ``dyn:BoundsDerivationActivity`` — the activity written per derivation
 - ``dyn:UnboundedFit`` — the method individual recorded on that activity
-- ``qudt:lowerBound`` / ``qudt:upperBound`` — the corridor BNodes emitted
-  per entry in ``model.bounds_props``
+- ``dyn:BoundsQuantityValue`` / ``qudt:lowerBound`` / ``qudt:upperBound``
+  — the corridor BNodes emitted per entry in ``model.bounds_props`` and
+  for the three derivation spans (``dyn:hasDerivationStrainRange`` /
+  ``dyn:hasDerivationStrainRateRange`` / ``dyn:hasDerivationTstarRange``)
 - ``dyn:hasProposalSigmaMultiplier`` — the ``k`` in ``center +/- k*sigma``
 - ``dyn:hasSurfaceTstarRef`` — informational reference ``T*`` on the card
 - ``dyn:hasCorridorProvenanceFlag`` — per-corridor provenance markers
@@ -132,7 +134,9 @@ def allocate_bounds_slot(
 
 
 def _corridor_bnode(g: Graph, lo: float, hi: float) -> BNode:
+    """Add a ``dyn:BoundsQuantityValue`` BNode carrying ``[lo, hi]`` to *g* and return it."""
     node = BNode()
+    g.add((node, RDF.type, DYN.BoundsQuantityValue))
     g.add((node, QUDT.lowerBound, Literal(float(lo), datatype=XSD.double)))
     g.add((node, QUDT.upperBound, Literal(float(hi), datatype=XSD.double)))
     return node

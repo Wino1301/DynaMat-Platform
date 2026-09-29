@@ -48,11 +48,11 @@ _PREFIXES = """\
 """
 
 _JC_CORRIDORS = """\
-    dyn:hasJCYieldStrength [ qudt:lowerBound 4.5e+02 ; qudt:upperBound 8e+02 ] ;
-    dyn:hasHardeningConstant [ qudt:lowerBound 8e+02 ; qudt:upperBound 2.2e+03 ] ;
-    dyn:hasJCHardeningExponent [ qudt:lowerBound 2.5e-01 ; qudt:upperBound 1e+00 ] ;
-    dyn:hasStrainRateCoefficient [ qudt:lowerBound 0e+00 ; qudt:upperBound 1.2e-01 ] ;
-    dyn:hasThermalSofteningCoefficient [ qudt:lowerBound 9e-01 ; qudt:upperBound 1.2e+00 ] ;
+    dyn:hasJCYieldStrength [ a dyn:BoundsQuantityValue ; qudt:lowerBound 4.5e+02 ; qudt:upperBound 8e+02 ] ;
+    dyn:hasHardeningConstant [ a dyn:BoundsQuantityValue ; qudt:lowerBound 8e+02 ; qudt:upperBound 2.2e+03 ] ;
+    dyn:hasJCHardeningExponent [ a dyn:BoundsQuantityValue ; qudt:lowerBound 2.5e-01 ; qudt:upperBound 1e+00 ] ;
+    dyn:hasStrainRateCoefficient [ a dyn:BoundsQuantityValue ; qudt:lowerBound 0e+00 ; qudt:upperBound 1.2e-01 ] ;
+    dyn:hasThermalSofteningCoefficient [ a dyn:BoundsQuantityValue ; qudt:lowerBound 9e-01 ; qudt:upperBound 1.2e+00 ] ;
 """
 
 
@@ -79,7 +79,8 @@ dyn:{local_name} a owl:NamedIndividual, dyn:JCParameterBounds ;
 {corridors}{extra}{body}    dyn:hasReferenceStrainRate [ a qudt:QuantityValue ;
             qudt:numericValue 2e+03 ] ;
     dyn:hasSurfaceTstarRef 8e-02 ;
-    dyn:hasDerivationStrainRateRange [ qudt:lowerBound 9.647e+02 ;
+    dyn:hasDerivationStrainRateRange [ a dyn:BoundsQuantityValue ;
+            qudt:lowerBound 9.647e+02 ;
             qudt:upperBound 4.7435e+03 ] ;
     dyn:hasCorridorProvenanceFlag "m=carried_over" ;
     prov:wasGeneratedBy dyn:{folder}_Derivation ;
@@ -236,7 +237,7 @@ class TestLoaderResolution:
         # A card missing a corridor must NOT half-bound the optimisation.
         from dynamat.models.constitutive import get_model
         partial = _JC_CORRIDORS.replace(
-            "    dyn:hasThermalSofteningCoefficient [ qudt:lowerBound "
+            "    dyn:hasThermalSofteningCoefficient [ a dyn:BoundsQuantityValue ; qudt:lowerBound "
             "9e-01 ; qudt:upperBound 1.2e+00 ] ;\n", "")
         _write_card(tree / "SS316" / "bounds",
                     "JCBOUNDS_SS316_001", "SS316_JCBounds_001",

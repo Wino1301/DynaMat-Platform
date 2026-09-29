@@ -8,7 +8,8 @@ Two jobs, both in the ontology layer so no reader has to import
 
 1. **The single BNode reader.**  :func:`extract_quantity_value_dict`
    reads a point ``qudt:QuantityValue`` BNode, :func:`extract_bounds_dict`
-   reads a ``qudt:lowerBound`` / ``qudt:upperBound`` corridor, and
+   reads a ``dyn:BoundsQuantityValue`` corridor (``qudt:lowerBound`` /
+   ``qudt:upperBound``), and
    :func:`extract_measurement_dict` dispatches between them.  Every
    reader in the platform delegates here:
    :class:`~dynamat.ontology.query.instance_query_builder.InstanceQueryBuilder`
@@ -34,9 +35,13 @@ Ontology Terms
   :class:`dynamat.ontology.types.QuantityValueDict`.
 - ``qudt:numericValue``, ``qudt:unit``, ``qudt:hasQuantityKind``,
   ``qudt:standardUncertainty`` — point-value payload predicates.
-- ``qudt:lowerBound`` / ``qudt:upperBound`` — corridor BNode read by
+- ``dyn:BoundsQuantityValue`` — class of the corridor BNode, the
+  primary discriminator in :func:`is_bounds_bnode` (a sibling of
+  ``qudt:QuantityValue``, not a subclass).
+- ``qudt:lowerBound`` / ``qudt:upperBound`` — corridor payload read by
   :func:`extract_bounds_dict` (validated by
-  ``dyn:BoundsQuantityValueShape``).
+  ``dyn:BoundsQuantityValueShape``); ``qudt:lowerBound`` alone
+  identifies an untyped legacy corridor.
 - ``dc:source``, ``prov:wasGeneratedBy``, ``dc:bibliographicCitation``,
   ``dc:contributor``, ``dc:created`` — optional provenance on a point
   value (``dc:`` is DCMI Terms, ``http://purl.org/dc/terms/``).
@@ -65,6 +70,12 @@ Notes
   the key absent rather than falling through to a later literal.  The
   writer emits at most one object per predicate, so the rule only
   matters for hand-edited TTL.
+- **Corridor detection is type-first.**  :func:`is_bounds_bnode`
+  accepts a node typed ``dyn:BoundsQuantityValue``; an untyped node
+  with ``qudt:lowerBound`` (written before the class existed, e.g. an
+  archived data tree or an external file) is still accepted through a
+  fallback that logs it at DEBUG.  A node typed ``qudt:QuantityValue``
+  is never a corridor.
 - The ``pattern`` tags live here (:data:`QUANTITY_VALUE_PATTERN`,
   :data:`BOUNDS_PATTERN`).  The GUI widgets still spell them as
   literals on their ``DATA_PATTERN`` class attributes; see the parking
@@ -73,6 +84,7 @@ Notes
 
 from __future__ import annotations
 
+import logging
 from decimal import Decimal
 from typing import Any
 
@@ -81,6 +93,8 @@ from rdflib.namespace import RDF
 
 from ..types import QuantityValueDict
 
+logger = logging.getLogger(__name__)
+
 # Fixed namespaces for BNode decoding; independent of NamespaceManager so
 # the readers work on any graph (an index graph, a parsed single file).
 # _DC is DCMI Terms, matching the platform's ``dc`` prefix -- NOT rdflib's
@@ -88,10 +102,11 @@ from ..types import QuantityValueDict
 _QUDT = Namespace("http://qudt.org/schema/qudt/")
 _PROV = Namespace("http://www.w3.org/ns/prov#")
 _DC = Namespace("http://purl.org/dc/terms/")
+_DYN = Namespace("https://dynamat.utep.edu/ontology#")
 
 # ``pattern`` tag on a point-value dict (``qudt:QuantityValue`` BNode).
 QUANTITY_VALUE_PATTERN = "quantity_value"
-# ``pattern`` tag on a corridor dict (``qudt:lowerBound`` BNode).
+# ``pattern`` tag on a corridor dict (``dyn:BoundsQuantityValue`` BNode).
 BOUNDS_PATTERN = "bounds"
 
 
@@ -250,7 +265,13 @@ def is_quantity_value_bnode(graph: Graph, node: Any) -> bool:
 
 def is_bounds_bnode(graph: Graph, node: Any) -> bool:
     """
-    Return ``True`` when *node* is a blank node carrying ``qudt:lowerBound``.
+    Return ``True`` when *node* is a bounds-corridor blank node.
+
+    Type-first: a :class:`rdflib.BNode` typed ``dyn:BoundsQuantityValue``
+    is a corridor whatever else it carries.  Otherwise an untyped legacy
+    corridor -- a BNode with ``qudt:lowerBound`` and no
+    ``rdf:type qudt:QuantityValue`` -- is accepted through a fallback
+    and logged at DEBUG.
 
     Parameters
     ----------
@@ -262,11 +283,34 @@ def is_bounds_bnode(graph: Graph, node: Any) -> bool:
     Returns
     -------
     bool
-        ``True`` only for a :class:`rdflib.BNode` with at least one
-        ``qudt:lowerBound`` triple, the discriminator that separates a
-        bounds corridor from a point ``qudt:QuantityValue`` BNode.
+        ``True`` for a BNode typed ``dyn:BoundsQuantityValue``, or for
+        an untyped BNode with at least one ``qudt:lowerBound`` triple.
+        ``False`` for a non-BNode and for a BNode typed
+        ``qudt:QuantityValue`` (a point value is never a corridor).
+
+    Notes
+    -----
+    The fallback keeps corridors written before
+    ``dyn:BoundsQuantityValue`` existed readable (archived data trees,
+    external files), mirroring the ``sh:targetSubjectsOf
+    qudt:lowerBound`` target ``dyn:BoundsQuantityValueShape`` keeps for
+    the same reason.  Stored data was retyped by
+    ``tools/migrations/migrate_type_bounds_nodes.py`` (2026-09-29); a
+    debug log on this branch means a file that migration did not see.
     """
-    return isinstance(node, BNode) and (node, _QUDT.lowerBound, None) in graph
+    if not isinstance(node, BNode):
+        return False
+    if (node, RDF.type, _DYN.BoundsQuantityValue) in graph:
+        return True
+    if (node, RDF.type, _QUDT.QuantityValue) in graph:
+        return False
+    if (node, _QUDT.lowerBound, None) in graph:
+        logger.debug(
+            "Reading %s as an untyped legacy corridor "
+            "(qudt:lowerBound, no rdf:type dyn:BoundsQuantityValue)", node,
+        )
+        return True
+    return False
 
 
 def _first(graph: Graph, node: BNode, predicate: Any) -> Any:
@@ -367,7 +411,7 @@ def extract_quantity_value_dict(
 
 def extract_bounds_dict(graph: Graph, bnode: BNode) -> QuantityValueDict:
     """
-    Read a ``qudt:lowerBound`` / ``qudt:upperBound`` BNode into a bounds dict.
+    Read a ``dyn:BoundsQuantityValue`` corridor BNode into a bounds dict.
 
     Inverse of :func:`dynamat.gui.parsers.rdf_core.create_bounds_quantity_value`.
     The keys are exactly what that writer's ``is_bounds_dict`` branch and
@@ -380,7 +424,9 @@ def extract_bounds_dict(graph: Graph, bnode: BNode) -> QuantityValueDict:
     graph : rdflib.Graph
         Graph holding the BNode's triples.
     bnode : rdflib.BNode
-        The bounds blank node (see :func:`is_bounds_bnode`).
+        The bounds blank node (see :func:`is_bounds_bnode`).  The type
+        is not re-checked, so an untyped legacy corridor reads the same
+        as a typed one.
 
     Returns
     -------
@@ -395,7 +441,9 @@ def extract_bounds_dict(graph: Graph, bnode: BNode) -> QuantityValueDict:
     Examples
     --------
     >>> from rdflib import BNode, Graph, Literal
+    >>> from rdflib.namespace import RDF
     >>> g, b = Graph(), BNode()
+    >>> _ = g.add((b, RDF.type, _DYN.BoundsQuantityValue))
     >>> _ = g.add((b, _QUDT.lowerBound, Literal(0.01)))
     >>> _ = g.add((b, _QUDT.upperBound, Literal(1.0)))
     >>> extract_bounds_dict(g, b)
@@ -428,9 +476,10 @@ def extract_measurement_dict(
 
     The one dispatcher callers use so the bounds / point check is not
     repeated at every call site.  The bounds test runs first: a corridor
-    BNode is identified by ``qudt:lowerBound``, a point value by
-    ``rdf:type qudt:QuantityValue``, and the writer never puts both on
-    one node.
+    BNode is identified by ``rdf:type dyn:BoundsQuantityValue`` (or, for
+    an untyped legacy node, by ``qudt:lowerBound``), a point value by
+    ``rdf:type qudt:QuantityValue``, and the writers never put both
+    types on one node.
 
     Parameters
     ----------

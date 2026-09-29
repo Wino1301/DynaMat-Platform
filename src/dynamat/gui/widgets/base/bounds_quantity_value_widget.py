@@ -1,5 +1,5 @@
 """
-Compound widget for entering ``qudt:lowerBound`` / ``qudt:upperBound`` corridors.
+Compound widget for entering ``dyn:BoundsQuantityValue`` corridors.
 
 Role
 ----
@@ -25,8 +25,10 @@ and those point-only sites are listed in an allow-list in
 
 Ontology Terms
 --------------
-- ``qudt:lowerBound`` / ``qudt:upperBound`` — the corridor this widget
-  produces (validated by ``dyn:BoundsQuantityValueShape``)
+- ``dyn:BoundsQuantityValue`` — the class of the corridor BNode this
+  widget produces (``rdf_core.create_bounds_quantity_value`` adds the
+  type; validated by ``dyn:BoundsQuantityValueShape``)
+- ``qudt:lowerBound`` / ``qudt:upperBound`` — the corridor endpoints
 - ``qudt:unit`` / ``qudt:hasQuantityKind`` — optional metadata on the
   bounds BNode (present for the MPa-valued A / B corridors, absent for
   the dimensionless n / C / m corridors)

@@ -26,7 +26,8 @@ Classes:
 Properties:
 - `dyn:hasUnit` — property annotation consumed by `rdf_core` to normalise user-entered measurements to the canonical storage unit.
 - `qudt:hasQuantityKind` — property annotation looked up to stamp the quantity kind on each measurement BNode.
-- `qudt:numericValue`, `qudt:unit`, `qudt:standardUncertainty`, `qudt:lowerBound`, `qudt:upperBound` — predicates on `qudt:QuantityValue` / Bounds BNodes.
+- `dyn:BoundsQuantityValue` — class of the corridor BNode `rdf_core.create_bounds_quantity_value` emits (a sibling of `qudt:QuantityValue`, not a subclass).
+- `qudt:numericValue`, `qudt:unit`, `qudt:standardUncertainty`, `qudt:lowerBound`, `qudt:upperBound` — predicates on `qudt:QuantityValue` / `dyn:BoundsQuantityValue` BNodes.
 - `dqv:isMeasurementOf`, `dqv:value`, `dqv:computedOn` — predicates on `dqv:QualityMeasurement` BNodes.
 - `oa:hasTarget`, `oa:hasBody`, `oa:motivatedBy` — predicates on `dqv:QualityCertificate` (DQV annotation) BNodes.
 - `dce:source`, `prov:wasGeneratedBy` — optional provenance on QV BNodes.
@@ -116,6 +117,7 @@ catalog.write_individual(
 - **`delete_individual` has a two-mode contract**: `FileNotFoundError` when the target TTL file is missing vs. `False` return when the file exists but contains no triples subject-anchored on *individual_uri*.  Callers relying on exceptions to signal "nothing to delete" will miss the second case.
 - **Private-attribute contract**: `InstanceWriter.ns_manager` / `.ontology` and `IndividualWriter.ns_manager` / `.ontology_manager` are public shortcuts — external callers (the six SHPB pages and `base_wizard_page`) forward them to `rdf_core.X(..., writer.ns_manager)` directly when composing multi-instance graphs incrementally.
 - **One reader for what these writers emit**: `IndividualWriter.read_individual_data` keeps no private BNode reader; it calls `dynamat.ontology.query.quantity_helpers.extract_measurement_dict`, the inverse of `rdf_core.create_quantity_value` / `create_bounds_quantity_value`.  A catalog value therefore loads into the same dict (tags `'quantity_value'` / `'bounds'`, provenance keys included) as a specimen value loaded through `InstanceQueryBuilder`.
+- **Corridors are typed `dyn:BoundsQuantityValue`, never `qudt:QuantityValue`**: `create_bounds_quantity_value` adds `rdf:type dyn:BoundsQuantityValue` to every lower/upper BNode.  The class is a sibling of `qudt:QuantityValue`, so `dyn:QuantityValueShape` (exactly one `qudt:numericValue`) never fires on a corridor; `dyn:BoundsQuantityValueShape` validates it.  Pinned by `tests/gui/parsers/test_rdf_core.py::TestCreateBoundsQuantityValue` and the SHACL cases in `tests/ontology/test_validation.py::TestBoundsCorridorValidation`.
 - **QuantityValue measurement pattern**: consumers should pass `{'pattern': 'quantity_value', 'value': ..., 'unit': ..., 'quantity_kind': ...}` dicts rather than raw floats for any property annotated with `rdfs:range qudt:QuantityValue`.  The converter normalises the value to the property's `dyn:hasUnit` before writing.  See `improvements/hybrid_storage_architecture.md` for the design rationale.
 
 ## See Also

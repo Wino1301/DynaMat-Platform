@@ -18,7 +18,8 @@ Validates that:
   dyn:hasUnit when the ontology graph is supplied (also from a
   project-defined ``dyn:`` unit); raises on missing
   unit; carries uncertainty / source / activity provenance.
-- Bounds QV creation rejects invalid bounds.
+- Bounds QV creation types the node ``dyn:BoundsQuantityValue`` (never
+  ``qudt:QuantityValue``) and rejects invalid bounds.
 - Quality measurement + certificate BNodes carry every documented
   predicate.
 - BNode tree removal handles flat / nested / absent / sibling cases.
@@ -259,6 +260,12 @@ class TestCreateBoundsQuantityValue:
             g, {'lower_bound': 1.0, 'upper_bound': 5.0, 'unit': 'unit:MegaPA'})
         assert (bnode, QUDT.lowerBound, Literal(1.0, datatype=XSD.double)) in g
         assert (bnode, QUDT.upperBound, Literal(5.0, datatype=XSD.double)) in g
+
+    def test_typed_bounds_quantity_value_not_point_value(self):
+        g = Graph()
+        bnode = rdf_core.create_bounds_quantity_value(
+            g, {'lower_bound': 1.0, 'upper_bound': 5.0})
+        assert set(g.objects(bnode, RDF.type)) == {DYN.BoundsQuantityValue}
 
     def test_invalid_bounds_raises(self):
         g = Graph()

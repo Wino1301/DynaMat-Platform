@@ -11,7 +11,8 @@ Houses the platform's reusable widget primitives:
   ``qudt:QuantityValue`` BNodes (and its provenance-row cousin
   :class:`ProvenancedQuantityValueWidget`)
 * :class:`BoundsQuantityValueWidget` — lower/upper corridor input
-  that produces ``qudt:lowerBound`` / ``qudt:upperBound`` BNodes
+  that produces ``dyn:BoundsQuantityValue`` BNodes
+  (``qudt:lowerBound`` / ``qudt:upperBound``)
 * :class:`EntitySelectorWidget` / :class:`EntitySelectorDialog` —
   searchable picker for ontology individuals (driven by
   ``gui:hasSelectorRole`` annotations)

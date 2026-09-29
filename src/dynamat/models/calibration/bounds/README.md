@@ -16,7 +16,8 @@ Classes:
 - `dyn:UnboundedFit` — the method individual stamped on that activity
 
 Properties:
-- `qudt:lowerBound` / `qudt:upperBound` — corridor endpoints, one BNode per `model.bounds_props` entry
+- `dyn:BoundsQuantityValue` — class of every corridor BNode on the card (one per `model.bounds_props` entry, plus the three derivation spans)
+- `qudt:lowerBound` / `qudt:upperBound` — corridor endpoints on those BNodes
 - `dyn:hasProposalSigmaMultiplier` — the `k` in `center ± k·sigma`
 - `dyn:hasSurfaceTstarRef` — informational reference `T*` on the card
 - `dyn:hasCorridorProvenanceFlag` — marks corridors carried over from another card
@@ -84,6 +85,7 @@ folder = write_bounds_derivation(
 - **Slots are never reused.** `allocate_bounds_slot` takes `max(NNN) + 1`, matching the run-finalize allocator — an occupied slot stays occupied even if its folder is later removed.
 - **`write_bounds_derivation` fails loudly on a partial or inverted corridor set.** A card missing a parameter, or with `lower > upper`, would be rejected by the discovery layer's consumers anyway; failing at write time keeps the folder tree free of dead cards.
 - **Predecessor chaining is half the caller's job.** Passing `predecessor_uri` records the link on the *new* card; amending the *old* one is separate — `mark_superseded` for a folder card, manual for a legacy graph card in `user_data/individuals/`.
+- **Every corridor is typed `dyn:BoundsQuantityValue`** (`_corridor_bnode`), parameter corridors and derivation spans alike; the reference strain rate is the one point value (`qudt:QuantityValue`).  Pinned by `TestRoundTrip::test_corridors_are_typed` in `tests/models/calibration/bounds/test_engine_writer.py`.
 - The card TTL shape is pinned by `tests/ontology/query/test_bounds_card_index.py` — that test is the discovery contract, so changing the emitted shape means changing it there first.
 
 ## See Also

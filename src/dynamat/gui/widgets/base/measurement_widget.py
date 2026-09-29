@@ -27,8 +27,9 @@ Ontology Terms
 --------------
 - ``qudt:QuantityValue`` — point-value BNode shape (``DATA_PATTERN``
   ``"quantity_value"``)
-- ``qudt:lowerBound`` / ``qudt:upperBound`` — corridor BNode shape
-  (``DATA_PATTERN`` ``"bounds"``)
+- ``dyn:BoundsQuantityValue`` — corridor BNode shape carrying
+  ``qudt:lowerBound`` / ``qudt:upperBound`` (``DATA_PATTERN``
+  ``"bounds"``)
 - ``qudt:unit`` / ``qudt:hasQuantityKind`` — carried by both shapes;
   the unit is the combo this base owns
 

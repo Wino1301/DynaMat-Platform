@@ -91,7 +91,8 @@ def write_specimen_with_qv(folder: Path, specimen_id: str) -> Path:
 
 
 def write_specimen_with_bounds(folder: Path, specimen_id: str) -> Path:
-    """Write a specimen with a bounds BNode (qudt:lowerBound / upperBound)."""
+    """Write a specimen with a ``dyn:BoundsQuantityValue`` corridor BNode
+    (qudt:lowerBound / upperBound), as the writers emit it."""
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{specimen_id}_specimen.ttl"
     ttl = dedent(f"""\
@@ -104,6 +105,7 @@ def write_specimen_with_bounds(folder: Path, specimen_id: str) -> Path:
         dyn:{specimen_id} rdf:type dyn:Specimen ;
             dyn:hasSpecimenID "{specimen_id}" ;
             dyn:hasMassRange [
+                a dyn:BoundsQuantityValue ;
                 qudt:lowerBound "1.0"^^xsd:double ;
                 qudt:upperBound "5.0"^^xsd:double ;
                 qudt:unit unit:KiloGM

@@ -11,9 +11,12 @@ helper — no torch.  Tests cover:
 - ``_uri`` resolver: prefixed URIs / full URIs / bare names.
 - ``_jc_param_qv`` QV BNode builder including NaN-uncertainty filter.
 - ``_write_calibration_config`` measurement + assessment criteria.
-- ``_write_applicability_condition`` — bounds BNode is **untyped**
-  per the documented qudt_shapes convention (SHACL targets it via
-  ``sh:targetSubjectsOf qudt:lowerBound`` instead of class).
+- ``_write_applicability_condition`` — routes through
+  ``rdf_core.create_bounds_quantity_value``: the bounds BNode is typed
+  ``dyn:BoundsQuantityValue`` (the property's range, targeted by
+  ``dyn:BoundsQuantityValueShape``) and never ``qudt:QuantityValue``
+  (whose shape would demand a ``qudt:numericValue``); both endpoints
+  are required and an inverted corridor raises.
 - ``_write_dqv_measurement`` DQV BNode shape.
 - ``_write_analysis_files``: extension → format / vis_type tables,
   caller overrides, and the unknown-extension fallback.
@@ -384,10 +387,10 @@ class TestWriteCalibrationConfig:
 
 class TestWriteApplicabilityCondition:
 
-    def test_bnode_is_untyped(self, writer):
-        # Documented: bounds BNodes do NOT carry rdf:type qudt:QuantityValue.
-        # SHACL targets them via sh:targetSubjectsOf qudt:lowerBound.
-        # Adding rdf:type triggers the wrong shape and produces a
+    def test_bnode_is_typed_bounds_quantity_value(self, writer):
+        # The corridor carries rdf:type dyn:BoundsQuantityValue (a sibling
+        # of qudt:QuantityValue) and NOT qudt:QuantityValue: that type
+        # would trigger dyn:QuantityValueShape and produce a
         # "QuantityValue must have exactly one qudt:numericValue" violation.
         g = Graph()
         writer._ns.setup_graph_namespaces(g)
@@ -403,9 +406,9 @@ class TestWriteApplicabilityCondition:
 
         bnodes = list(g.objects(card, DYN.hasApplicabilityCondition))
         assert len(bnodes) == 1
-        # Specifically NO rdf:type triple on the bounds bnode.
-        types = list(g.objects(bnodes[0], RDF.type))
-        assert types == []
+        types = set(g.objects(bnodes[0], RDF.type))
+        assert types == {DYN.BoundsQuantityValue}
+        assert writer._ns.QUDT.QuantityValue not in types
 
     def test_bounds_triples_emitted(self, writer):
         g = Graph()
@@ -421,6 +424,41 @@ class TestWriteApplicabilityCondition:
         upper = list(g.objects(bnode, QUDT.upperBound))[0]
         assert float(lower) == 0.0
         assert float(upper) == pytest.approx(0.5, rel=1e-9)
+
+    def test_unit_and_quantity_kind_resolved(self, writer):
+        """Prefixed unit / kind strings land as URIs via the shared writer."""
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        QUDT = writer._ns.QUDT
+        card = DYN["TestCard"]
+        cond = {
+            "quantity_kind": "qkdv:DimensionlessRatio",
+            "lower": 0.0,
+            "upper": 0.5,
+            "unit": "unit:UNITLESS",
+        }
+        writer._write_applicability_condition(g, card, cond)
+        bnode = list(g.objects(card, DYN.hasApplicabilityCondition))[0]
+        assert g.value(bnode, QUDT.unit) == writer._ns.resolve_prefixed_uri("unit:UNITLESS")
+        assert g.value(bnode, QUDT.hasQuantityKind) == writer._ns.resolve_prefixed_uri("qkdv:DimensionlessRatio")
+
+    def test_inverted_corridor_raises(self, writer):
+        """The shared writer's ``lower < upper`` guard applies here too."""
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        card = writer._ns.DYN["TestCard"]
+        with pytest.raises(ValueError):
+            writer._write_applicability_condition(g, card, {"lower": 0.5, "upper": 0.5})
+        assert len(g) == 0
+
+    def test_missing_endpoint_raises(self, writer):
+        """A one-sided condition is a caller bug: the shape requires both."""
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        card = writer._ns.DYN["TestCard"]
+        with pytest.raises(KeyError):
+            writer._write_applicability_condition(g, card, {"lower": 0.0})
 
 
 # ============================================================================

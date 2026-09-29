@@ -16,8 +16,9 @@ Ontology Terms
 - ``qudt:numericValue``, ``qudt:unit``, ``qudt:hasQuantityKind``,
   ``qudt:standardUncertainty`` — predicates on the QV BNode whose
   literal values populate the dict fields.
-- ``qudt:lowerBound``, ``qudt:upperBound`` — corridor BNode predicates
-  behind the ``lower_bound`` / ``upper_bound`` fields.
+- ``dyn:BoundsQuantityValue`` — class of the corridor BNode;
+  ``qudt:lowerBound``, ``qudt:upperBound`` — its predicates behind the
+  ``lower_bound`` / ``upper_bound`` fields.
 - ``dc:source``, ``prov:wasGeneratedBy``, ``dc:bibliographicCitation``,
   ``dc:contributor``, ``dc:created`` — provenance predicates behind the
   optional provenance fields.

@@ -21,8 +21,9 @@ Ontology Terms
 - ``dyn:hasFilePath``, ``dyn:hasLastIndexed`` — custom index-only
   predicates stamped on every indexed instance (defined on the
   ``dyn:`` namespace attached to the index graph).
-- ``qudt:QuantityValue`` — point-value BNode, and ``qudt:lowerBound`` /
-  ``qudt:upperBound`` — corridor BNode; both decoded into a
+- ``qudt:QuantityValue`` — point-value BNode, and
+  ``dyn:BoundsQuantityValue`` (``qudt:lowerBound`` /
+  ``qudt:upperBound``) — corridor BNode; both decoded into a
   :class:`QuantityValueDict` (``pattern`` ``'quantity_value'`` /
   ``'bounds'``) by the shared
   :func:`~dynamat.ontology.query.quantity_helpers.extract_measurement_dict`,

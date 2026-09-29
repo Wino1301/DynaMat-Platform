@@ -19,10 +19,17 @@ Validates that:
   surfaces the expected SpecimenID-required message.
 - Default-factory lists on ``ValidationResult`` are per-instance (no
   shared-mutable-default trap).
+- A ``dyn:BoundsQuantityValue`` corridor written by
+  ``rdf_core.create_bounds_quantity_value`` conforms, and the point-value
+  ``dyn:QuantityValueShape`` never fires on it; ``dyn:BoundsQuantityValueShape``
+  reaches a typed corridor through ``sh:targetClass`` (a typed node with
+  no ``qudt:lowerBound`` is caught) and an untyped legacy corridor
+  through ``sh:targetSubjectsOf qudt:lowerBound`` (an inverted legacy
+  corridor is caught).
 """
 
 import pytest
-from rdflib import Graph, URIRef, Literal, RDF, RDFS, XSD
+from rdflib import BNode, Graph, URIRef, Literal, RDF, RDFS, XSD
 
 from dynamat.ontology import (
     SHACLValidator,
@@ -362,3 +369,62 @@ class TestValidateInvalidSpecimen:
         g.add((s, RDF.type, dyn.Specimen))
         result = validator.validate(g)
         assert result.has_blocking_issues() is True
+
+
+# ============================================================================
+# SHACLValidator.validate — bounds corridors (dyn:BoundsQuantityValue)
+# ============================================================================
+
+_QUDT_NS = "http://qudt.org/schema/qudt/"
+_POINT_SHAPE_MESSAGE = "numericValue"
+
+
+class TestBoundsCorridorValidation:
+    """``dyn:BoundsQuantityValueShape`` validates typed and legacy corridors,
+    and the point-value shape stays off them."""
+
+    @staticmethod
+    def _messages(result) -> list[str]:
+        return [issue.message for issue in result.violations]
+
+    def test_writer_corridor_conforms(self, ontology_manager):
+        from dynamat.gui.parsers.rdf_core import create_bounds_quantity_value
+
+        g = Graph()
+        create_bounds_quantity_value(g, {
+            "lower_bound": 30.0, "upper_bound": 2000.0,
+            "unit": "http://qudt.org/vocab/unit/MegaPA",
+            "quantity_kind": "http://qudt.org/vocab/quantitykind/ForcePerArea",
+        })
+        result = create_validator(ontology_manager).validate(g)
+        assert result.conforms is True, self._messages(result)
+        assert not any(
+            _POINT_SHAPE_MESSAGE in m for m in self._messages(result)
+        )
+
+    def test_typed_corridor_without_lower_bound_is_caught(self, ontology_manager):
+        """Only sh:targetClass reaches this node: it has no
+        qudt:lowerBound, so sh:targetSubjectsOf alone would miss it."""
+        dyn = ontology_manager.DYN
+        g, b = Graph(), BNode()
+        g.add((b, RDF.type, dyn.BoundsQuantityValue))
+        g.add((b, URIRef(_QUDT_NS + "upperBound"),
+               Literal(1.0, datatype=XSD.double)))
+        result = create_validator(ontology_manager).validate(g)
+        assert result.conforms is False
+        assert any("lowerBound" in m for m in self._messages(result))
+        assert not any(
+            _POINT_SHAPE_MESSAGE in m for m in self._messages(result)
+        )
+
+    def test_untyped_legacy_corridor_still_validated(self, ontology_manager):
+        """sh:targetSubjectsOf qudt:lowerBound keeps legacy nodes in scope:
+        an inverted untyped corridor fails the lower < upper rule."""
+        g, b = Graph(), BNode()
+        g.add((b, URIRef(_QUDT_NS + "lowerBound"),
+               Literal(5.0, datatype=XSD.double)))
+        g.add((b, URIRef(_QUDT_NS + "upperBound"),
+               Literal(1.0, datatype=XSD.double)))
+        result = create_validator(ontology_manager).validate(g)
+        assert result.conforms is False
+        assert any("strictly less" in m for m in self._messages(result))

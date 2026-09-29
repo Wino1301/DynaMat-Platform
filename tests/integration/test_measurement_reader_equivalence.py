@@ -1,7 +1,8 @@
 """Cross-reader equivalence for measurement BNodes.
 
 Every reader that turns a ``qudt:QuantityValue`` point value or a
-``qudt:lowerBound`` / ``qudt:upperBound`` corridor into a
+``dyn:BoundsQuantityValue`` (``qudt:lowerBound`` / ``qudt:upperBound``)
+corridor into a
 ``QuantityValueDict`` delegates to
 :mod:`dynamat.ontology.query.quantity_helpers`.  Before the 2026-09-25
 convergence pass the loop existed in five copies plus a SPARQL variant,
@@ -15,10 +16,15 @@ Validates that:
   ``IndividualWriter.read_individual_data`` (B),
   ``TestTTLLoader._python_value`` (C) and the shared
   ``extract_measurement_dict`` return equal dicts for a point value with
-  uncertainty and full provenance, and for a dimensioned corridor.
+  uncertainty and full provenance; A, B and the shared reader also agree
+  on a dimensioned corridor typed ``dyn:BoundsQuantityValue`` (what the
+  writers emit).  C has no corridor branch (SHPB TTLs carry no bounds).
+- An untyped legacy corridor (``qudt:lowerBound`` and no ``rdf:type``,
+  written before the class existed) reads through A, B, F and the
+  shared reader to the same dict as the typed one.
 - ``OntologyManager.get_individual_property_values`` (F) returns the
   shared reader's ``include_provenance=False`` dict for the point value
-  and the same corridor dict.
+  and the same corridor dicts.
 """
 
 from __future__ import annotations
@@ -41,6 +47,7 @@ SPECIMEN_CLASS = DYN + "Specimen"
 SUBJECT = DYN + "SPN_EQ"
 POINT = DYN + "hasOriginalLength"
 CORRIDOR = DYN + "hasMassRange"
+LEGACY_CORRIDOR = DYN + "hasLegacyMassRange"
 
 _FIXTURE = dedent("""\
     @prefix dyn: <https://dynamat.utep.edu/ontology#> .
@@ -65,6 +72,13 @@ _FIXTURE = dedent("""\
             dc:created "2026-09-25"^^xsd:date
         ] ;
         dyn:hasMassRange [
+            a dyn:BoundsQuantityValue ;
+            qudt:lowerBound "1.0"^^xsd:double ;
+            qudt:upperBound "5.0"^^xsd:double ;
+            qudt:unit unit:KiloGM ;
+            qudt:hasQuantityKind quantitykind:Mass
+        ] ;
+        dyn:hasLegacyMassRange [
             qudt:lowerBound "1.0"^^xsd:double ;
             qudt:upperBound "5.0"^^xsd:double ;
             qudt:unit unit:KiloGM ;
@@ -124,6 +138,9 @@ class TestSharedReaderBaseline:
     def test_corridor(self, graph):
         assert _shared(graph, CORRIDOR) == _EXPECTED_CORRIDOR
 
+    def test_untyped_legacy_corridor(self, graph):
+        assert _shared(graph, LEGACY_CORRIDOR) == _EXPECTED_CORRIDOR
+
 
 class TestReadersAgree:
 
@@ -133,22 +150,30 @@ class TestReadersAgree:
         data = builder.load_full_instance_data(SUBJECT)
         assert data[POINT] == _shared(graph, POINT)
         assert data[CORRIDOR] == _shared(graph, CORRIDOR)
+        assert data[LEGACY_CORRIDOR] == _shared(graph, CORRIDOR)
 
     def test_individual_writer(self, graph):
         writer = IndividualWriter(SimpleNamespace(graph=graph, namespace_manager=None))
         data = writer.read_individual_data(SUBJECT)
         assert data[POINT] == _shared(graph, POINT)
         assert data[CORRIDOR] == _shared(graph, CORRIDOR)
+        assert data[LEGACY_CORRIDOR] == _shared(graph, CORRIDOR)
 
     def test_shpb_ttl_loader(self, graph):
+        # Point values only: TestTTLLoader._python_value has no corridor
+        # branch (SHPB test TTLs carry no bounds), so C is not compared
+        # on the corridor fixtures.
         loader = TestTTLLoader(qudt_manager=None)
         loader._graph = graph
         assert loader._python_value(_object(graph, POINT)) == _shared(graph, POINT)
 
     def test_ontology_manager_population_path(self, graph):
         stub = SimpleNamespace(graph=graph)
-        values = OntologyManager.get_individual_property_values(stub, SUBJECT, [POINT, CORRIDOR])
+        values = OntologyManager.get_individual_property_values(
+            stub, SUBJECT, [POINT, CORRIDOR, LEGACY_CORRIDOR],
+        )
         point = values[POINT]
         assert point == _shared(graph, POINT, include_provenance=False)
         assert not (_PROVENANCE_KEYS & set(point))
         assert values[CORRIDOR] == _shared(graph, CORRIDOR)
+        assert values[LEGACY_CORRIDOR] == _shared(graph, CORRIDOR)

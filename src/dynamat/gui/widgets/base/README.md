@@ -4,7 +4,7 @@ Universal widget primitives every form, wizard, and dialog composes against.
 
 ## Role in the Platform
 
-Houses the platform's reusable widget building blocks: the measurement-widget family (a point input that produces `qudt:QuantityValue` BNodes and a corridor input that produces `qudt:lowerBound` / `qudt:upperBound` BNodes, sharing the `MeasurementWidget` base), ontology-driven entity selectors and property displays, raw-data import with column-to-series mapping, and a domain-agnostic wizard-page base used by both the SHPB and strength-model calibration wizards. Every primitive here is presentational only — ontology I/O is delegated to `OntologyManager`, RDF serialisation to `gui/parsers/`. The plotting primitives live in the sibling `plotting/` subpackage and are documented separately (Phase 3 of the widgets refactor).
+Houses the platform's reusable widget building blocks: the measurement-widget family (a point input that produces `qudt:QuantityValue` BNodes and a corridor input that produces `dyn:BoundsQuantityValue` (`qudt:lowerBound` / `qudt:upperBound`) BNodes, sharing the `MeasurementWidget` base), ontology-driven entity selectors and property displays, raw-data import with column-to-series mapping, and a domain-agnostic wizard-page base used by both the SHPB and strength-model calibration wizards. Every primitive here is presentational only — ontology I/O is delegated to `OntologyManager`, RDF serialisation to `gui/parsers/`. The plotting primitives live in the sibling `plotting/` subpackage and are documented separately (Phase 3 of the widgets refactor).
 
 This README covers Phase 2 of the widgets refactor — everything in `base/` *except* `plotting/`.
 
@@ -18,7 +18,7 @@ Classes:
 
 Properties:
 - `qudt:numericValue` / `qudt:unit` / `qudt:hasQuantityKind` / `qudt:standardUncertainty` — the QV BNode shape `QuantityValueWidget` builds
-- `qudt:lowerBound` / `qudt:upperBound` — the corridor BNode shape `BoundsQuantityValueWidget` builds
+- `dyn:BoundsQuantityValue` (`qudt:lowerBound` / `qudt:upperBound`) — the corridor BNode shape `BoundsQuantityValueWidget` builds (typed by `rdf_core.create_bounds_quantity_value`)
 - `dc:source` / `dc:bibliographicCitation` / `dc:contributor` / `dc:created` — the provenance row of `ProvenancedQuantityValueWidget`
 - `gui:hasSelectorRole` — drives the column / filter / detail split in `EntitySelectorWidget`
 - `gui:hasDisplayName` / `gui:hasDisplayOrder` — drives label / row order in `PropertyDisplayWidget` and `RawDataLoaderWidget` separator combo
@@ -88,7 +88,7 @@ data = length_input.getData()
 # {"value": 6.34, "unit": "unit:MilliM", "quantity_kind": "qkdv:Length",
 #  "pattern": "quantity_value", "uncertainty": 0.01}
 
-# 1b. Corridor input — produces a qudt:lowerBound / qudt:upperBound BNode.
+# 1b. Corridor input — produces a dyn:BoundsQuantityValue (lowerBound / upperBound) BNode.
 #     Same constructor signature, so the widget factory builds either.
 corridor = BoundsQuantityValueWidget(quantity_kind="qkdv:ForcePerArea")
 corridor.setData({"lower_bound": 100.0, "upper_bound": 500.0})
