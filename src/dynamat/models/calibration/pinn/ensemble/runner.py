@@ -694,6 +694,17 @@ class EnsembleRunner:
         trained.  Receives ``(seed_index, n_seeds, csv_path)`` where
         ``csv_path`` is the about-to-be-created
         ``logs/epoch_metrics.csv`` for that seed's live CSV-watch.
+    created_by : str
+        ``dyn:User`` URI written as ``dyn:hasCreatedBy`` on every
+        activity and card and as each activity's ``dyn:hasUser``.
+        Required despite the ``None`` default (kept for keyword
+        compatibility): an empty value raises ``ValueError`` at
+        construction.
+
+    Raises
+    ------
+    ValueError
+        If ``created_by`` is empty.
     """
 
     def __init__(
@@ -711,6 +722,17 @@ class EnsembleRunner:
         created_by: str | None = None,
         run_name: str | None = None,
     ) -> None:
+        # Required, and checked before anything else (the output folder
+        # is created below) so a run fails before any training or
+        # aggregation rather than at the first TTL write (review
+        # finding H8).
+        if not created_by:
+            raise ValueError(
+                "EnsembleRunner requires created_by: every calibration "
+                "activity and card it writes records the dyn:User who "
+                "created it (dyn:hasCreatedBy, and dyn:hasUser on the "
+                "activity). Pass that user's URI."
+            )
         self.dataset = dataset
         self.config = config
         self.output_dir = Path(output_dir)
@@ -752,11 +774,10 @@ class EnsembleRunner:
         self.parent_card_uri = parent_card_uri
         self.parent_activity_uri = parent_activity_uri
 
-        # User URI for canonical ``dyn:hasCreatedBy`` /
-        # ``dyn:hasModifiedBy`` metadata stamps on the ensemble
-        # activity + card TTLs.  Mirrors the specimen form's
-        # provenance pattern; ``None`` skips the stamps entirely
-        # (same tolerance as the single-seed writer).
+        # User URI for the ``dyn:hasCreatedBy`` / ``dyn:hasModifiedBy``
+        # stamps on every activity + card TTL the runner writes, and the
+        # activities' operator (``dyn:hasUser``); checked at the top of
+        # __init__.
         self.created_by = created_by
 
         # Material name for IDs
@@ -1420,16 +1441,15 @@ class EnsembleRunner:
         payload: dict[str, Any],
         timestamp: str,
     ) -> None:
-        """Stamp ``dyn:Entity`` metadata on an ensemble writer payload.
+        """Stamp the provenance fields on an ensemble writer payload.
 
         Mirrors ``calibration_writer._attach_entity_metadata`` (the
         single-seed path's equivalent) so the same five fields land
         on both run types.  ``timestamp`` is reused as both
         ``created_date`` and ``modified_date`` since a fresh ensemble
-        run has identical create / modify moments.
+        run has identical create / modify moments.  ``created_by`` is
+        guaranteed non-empty by :meth:`__init__`.
         """
-        if not self.created_by:
-            return
         from dynamat.config import Config
         payload["created_by"] = self.created_by
         payload["created_date"] = timestamp

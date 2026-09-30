@@ -129,8 +129,10 @@ def export_campaign_member(
         never the live wizard state.
     ontology_manager : OntologyManager
         Namespace resolution for the writers + the SHACL contract.
-    created_by : str or None
-        Current user URI for the provenance stamps.
+    created_by : str
+        Current user URI for the provenance stamps and the activity's
+        ``dyn:hasUser``.  Required: the writer raises ``ValueError``
+        without it.
     discard_failing_gate : bool, default False
         When true, refuse a member whose assessment recorded
         ``surface_gate_passed == 0.0`` (``dyn:hasDiscardFailingMembers``).

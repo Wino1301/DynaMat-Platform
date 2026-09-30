@@ -160,6 +160,12 @@ class TestConstruction:
         assert w._schema_cache == {}
 
 
+# Every calibration activity and card names its creator; the writer
+# raises without one (review finding H8). ``dyn:User_Test`` is a
+# placeholder URI: these tests read the TTL back, they do not validate it.
+_CREATOR = "dyn:User_Test"
+
+
 @pytest.fixture
 def writer(ontology_manager):
     return CalibrationTTLWriter(ontology_manager)
@@ -728,7 +734,7 @@ class TestWriteParameterCard:
 
     def test_returns_same_path(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "card_id": "TestCard_A356_seed42",
             "material_uri": "dyn:A356",
             "seed": 42,
@@ -739,7 +745,7 @@ class TestWriteParameterCard:
 
     def test_card_is_typed(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {"card_id": "TestCard_1", "material_uri": "dyn:A356"}
+        data = {"created_by": _CREATOR, "card_id": "TestCard_1", "material_uri": "dyn:A356"}
         writer.write_parameter_card(data, out)
 
         g = Graph()
@@ -751,7 +757,7 @@ class TestWriteParameterCard:
 
     def test_jc_params_emit_as_qv_bnodes(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "card_id": "TestCard_2",
             "material_uri": "dyn:A356",
             "jc_params": {"A": 250.0, "B": 100.0, "n": 0.3, "C": 0.014, "m": 1.0},
@@ -771,7 +777,7 @@ class TestWriteParameterCard:
 
     def test_is_active_defaults_to_true(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {"card_id": "TestCard_3", "material_uri": "dyn:A356"}
+        data = {"created_by": _CREATOR, "card_id": "TestCard_3", "material_uri": "dyn:A356"}
         writer.write_parameter_card(data, out)
 
         g = Graph()
@@ -783,7 +789,7 @@ class TestWriteParameterCard:
 
     def test_identifiability_flag_emitted_when_supplied(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "card_id": "TestCard_4",
             "material_uri": "dyn:A356",
             "identifiability_flag_m": "High",
@@ -800,7 +806,7 @@ class TestWriteParameterCard:
     def test_per_param_identifiability_flag_on_qv(self, writer, tmp_path):
         # Each fitted parameter's QV BNode carries dyn:hasIdentifiabilityFlag.
         out = tmp_path / "card.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "card_id": "TestCard_ident",
             "material_uri": "dyn:A356",
             "jc_params": {"A": 350.0, "C": 0.02},
@@ -825,7 +831,7 @@ class TestWriteParameterCard:
         # The card names the profile whose thresholds produced its
         # surface-gate verdict (dyn:usedSurfaceProfile).
         out = tmp_path / "card.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "card_id": "TestCard_profile",
             "material_uri": "dyn:SS316",
             "surface_profile_uri": "dyn:ZASurfaceProfile_2026_08_14",
@@ -846,9 +852,9 @@ class TestWriteParameterCard:
         # stay silent.
         DYN = writer._ns.DYN
         for suffix, data in (
-            ("missing", {"card_id": "TestCard_noprof1",
+            ("missing", {"created_by": _CREATOR, "card_id": "TestCard_noprof1",
                          "material_uri": "dyn:SS316"}),
-            ("empty", {"card_id": "TestCard_noprof2",
+            ("empty", {"created_by": _CREATOR, "card_id": "TestCard_noprof2",
                        "material_uri": "dyn:SS316",
                        "surface_profile_uri": ""}),
         ):
@@ -868,7 +874,7 @@ class TestWriteZAParameterCard:
         from dynamat.models.constitutive import get_model
 
         out = tmp_path / "za_card.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "card_id": "TestZACard_1",
             "material_uri": "dyn:SS316",
             "model": get_model("zerilli_armstrong_fcc"),
@@ -894,7 +900,7 @@ class TestWriteZAParameterCard:
 
     def test_mat224_tables_emit_typed_link(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "card_id": "TestCard_M",
             "material_uri": "dyn:A356",
             "mat224_tables": [
@@ -936,7 +942,7 @@ class TestWriteZAParameterCard:
 
     def test_mat224_tables_empty_emits_no_triples(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "card_id": "TestCard_NoMat",
             "material_uri": "dyn:A356",
             "mat224_tables": [],
@@ -953,7 +959,7 @@ class TestWriteZAParameterCard:
     def test_mat224_tables_default_to_empty_when_omitted(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
         # No "mat224_tables" key at all — writer must default to empty.
-        data = {"card_id": "TestCard_Default", "material_uri": "dyn:A356"}
+        data = {"created_by": _CREATOR, "card_id": "TestCard_Default", "material_uri": "dyn:A356"}
         writer.write_parameter_card(data, out)
 
         g = Graph()
@@ -970,7 +976,7 @@ class TestWriteParameterCardReferenceStrainRate:
 
     def test_edot_ref_emits_qv_bnode(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "card_id": "TestCard_EdotRef",
             "material_uri": "dyn:SS316",
             "jc_params": {"A": 622.0, "B": 1457.0, "n": 0.82, "C": 0.062, "m": 1.0},
@@ -995,7 +1001,7 @@ class TestWriteParameterCardReferenceStrainRate:
     def test_absent_edot_ref_emits_nothing(self, writer, tmp_path):
         # Legacy payloads without the key stay valid — no triple.
         out = tmp_path / "card.ttl"
-        data = {"card_id": "TestCard_NoEdotRef", "material_uri": "dyn:A356"}
+        data = {"created_by": _CREATOR, "card_id": "TestCard_NoEdotRef", "material_uri": "dyn:A356"}
         writer.write_parameter_card(data, out)
 
         g = Graph()
@@ -1010,7 +1016,7 @@ class TestWriteParameterCardParentLink:
 
     def test_parent_card_uri_emits_was_derived_from(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "card_id": "TestCard_Fork",
             "material_uri": "dyn:A356",
             "parent_card_uri": "dyn:TestCard_Parent",
@@ -1027,7 +1033,7 @@ class TestWriteParameterCardParentLink:
 
     def test_no_parent_card_uri_no_was_derived_from(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {"card_id": "TestCard_Fresh", "material_uri": "dyn:A356"}
+        data = {"created_by": _CREATOR, "card_id": "TestCard_Fresh", "material_uri": "dyn:A356"}
         writer.write_parameter_card(data, out)
         g = Graph()
         g.parse(str(out), format="turtle")
@@ -1044,7 +1050,7 @@ class TestWriteActivity:
 
     def test_returns_same_path(self, writer, tmp_path):
         out = tmp_path / "activity.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "activity_id": "TestActivity_1",
             "method": "PINN",
             "seed": 42,
@@ -1056,7 +1062,7 @@ class TestWriteActivity:
 
     def test_activity_is_typed(self, writer, tmp_path):
         out = tmp_path / "activity.ttl"
-        data = {"activity_id": "TestActivity_2", "method": "PINN"}
+        data = {"created_by": _CREATOR, "activity_id": "TestActivity_2", "method": "PINN"}
         writer.write_activity(data, out)
 
         g = Graph()
@@ -1069,7 +1075,7 @@ class TestWriteActivity:
         # Documented: dyn:hasMethod takes a CalibrationMethod individual URI
         # (sh:class constraint), not a string literal.
         out = tmp_path / "activity.ttl"
-        data = {"activity_id": "TestActivity_3", "method": "PINN"}
+        data = {"created_by": _CREATOR, "activity_id": "TestActivity_3", "method": "PINN"}
         writer.write_activity(data, out)
 
         g = Graph()
@@ -1090,7 +1096,7 @@ class TestWriteActivity:
         (the trainer reads it back from there).
         """
         out = tmp_path / "activity.ttl"
-        data = {"activity_id": "TestActivity_4", "method": "PINN", "seed": 17}
+        data = {"created_by": _CREATOR, "activity_id": "TestActivity_4", "method": "PINN", "seed": 17}
         writer.write_activity(data, out)
 
         g = Graph()
@@ -1101,7 +1107,7 @@ class TestWriteActivity:
 
     def test_test_uris_emit_as_prov_used(self, writer, tmp_path):
         out = tmp_path / "activity.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "activity_id": "TestActivity_5",
             "method": "PINN",
             "test_uris": ["dyn:Test_001", "dyn:Test_002"],
@@ -1120,7 +1126,7 @@ class TestWriteActivity:
         # SHACL requires prov:startedAtTime; the writer auto-supplies
         # datetime.now().isoformat() when the caller omits it.
         out = tmp_path / "activity.ttl"
-        data = {"activity_id": "TestActivity_6", "method": "PINN"}
+        data = {"created_by": _CREATOR, "activity_id": "TestActivity_6", "method": "PINN"}
         writer.write_activity(data, out)
 
         g = Graph()
@@ -1133,7 +1139,7 @@ class TestWriteActivity:
 
     def test_end_time_emitted_when_supplied(self, writer, tmp_path):
         out = tmp_path / "activity.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "activity_id": "TestActivity_7",
             "method": "PINN",
             "timestamp": "2026-05-19T00:00:00",
@@ -1152,7 +1158,7 @@ class TestWriteActivity:
 
     def test_bounds_link_emitted_when_supplied(self, writer, tmp_path):
         out = tmp_path / "activity.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "activity_id": "TestActivity_8",
             "method": "PINN",
             "bounds_uri": "dyn:Bounds_A356_L2",
@@ -1174,7 +1180,7 @@ class TestWriteActivityModelDriven:
         from dynamat.models.constitutive import get_model
 
         out = tmp_path / "activity.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "activity_id": "ZAActivity_1",
             "method": "PINN",
             "model": get_model("zerilli_armstrong_fcc"),
@@ -1196,7 +1202,7 @@ class TestWriteActivityModelDriven:
     def test_default_model_is_johnson_cook(self, writer, tmp_path):
         # No model key → JC activity class + usedJCBounds (back-compat).
         out = tmp_path / "activity.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "activity_id": "JCActivity_default",
             "method": "PINN",
             "bounds_uri": "dyn:MetalJCBounds",
@@ -1215,7 +1221,7 @@ class TestWriteActivityParentLink:
 
     def test_parent_activity_uri_emits_was_informed_by(self, writer, tmp_path):
         out = tmp_path / "activity.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "activity_id": "TestActivity_Continue",
             "method": "PINN",
             "parent_activity_uri": "dyn:TestActivity_Parent",
@@ -1232,7 +1238,7 @@ class TestWriteActivityParentLink:
 
     def test_no_parent_activity_uri_no_was_informed_by(self, writer, tmp_path):
         out = tmp_path / "activity.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "activity_id": "TestActivity_Fresh",
             "method": "PINN",
         }
@@ -1290,3 +1296,62 @@ class TestMetricsIntervalSerialization:
         bnode = next(g.objects(activity, DYN.hasHyperparameterConfig))
         vals = list(g.objects(bnode, DYN.hasMetricsInterval))
         assert len(vals) == 1 and int(vals[0]) == 20
+
+
+# ============================================================================
+# Provenance stamps + operator (review finding H8)
+# ============================================================================
+
+class TestEntityMetadata:
+    """Every calibration record names its creator; activities name the operator.
+
+    ``dyn:ProvenanceStampRequiredShape`` requires creator, date and version on
+    the card and the activity; ``dyn:ActivityShape`` requires
+    ``dyn:hasUser`` on the activity. The writer refuses a payload with
+    no ``created_by`` instead of producing a record that fails them.
+    """
+
+    def test_activity_without_creator_raises(self, writer, tmp_path):
+        out = tmp_path / "activity.ttl"
+        with pytest.raises(ValueError, match="created_by"):
+            writer.write_activity({"activity_id": "NoUser_Act", "method": "PINN"}, out)
+        assert not out.exists()
+
+    def test_card_without_creator_raises(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        with pytest.raises(ValueError, match="created_by"):
+            writer.write_parameter_card(
+                {"card_id": "NoUser_Card", "material_uri": "dyn:A356"}, out,
+            )
+        assert not out.exists()
+
+    def test_activity_carries_operator_and_stamps(self, writer, tmp_path):
+        from dynamat.config import Config
+
+        out = tmp_path / "activity.ttl"
+        writer.write_activity({
+            "created_by": _CREATOR, "activity_id": "Stamp_Act",
+            "method": "PINN", "timestamp": "2026-09-30T09:00:00",
+        }, out)
+        g = Graph().parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        act, user = DYN["Stamp_Act"], DYN["User_Test"]
+        assert list(g.objects(act, DYN.hasUser)) == [user]
+        assert list(g.objects(act, DYN.hasCreatedBy)) == [user]
+        # created_date defaults to the activity timestamp, version to Config.
+        assert str(g.value(act, DYN.hasCreatedDate)) == "2026-09-30T09:00:00"
+        assert str(g.value(act, DYN.hasAppVersion)) == Config.VERSION
+        assert list(g.triples((None, DYN.hasOperator, None))) == []
+
+    def test_card_carries_stamps_but_no_operator(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        writer.write_parameter_card({
+            "created_by": _CREATOR, "card_id": "Stamp_Card",
+            "material_uri": "dyn:A356",
+        }, out)
+        g = Graph().parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        card = DYN["Stamp_Card"]
+        for pred in (DYN.hasCreatedBy, DYN.hasCreatedDate, DYN.hasAppVersion):
+            assert len(list(g.objects(card, pred))) == 1, pred
+        assert list(g.objects(card, DYN.hasUser)) == []

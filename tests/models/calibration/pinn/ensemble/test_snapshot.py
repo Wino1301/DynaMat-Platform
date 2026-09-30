@@ -533,3 +533,57 @@ class TestSetSeedExportSnapshot:
         )
         assert [str(o) for _s, _p, o in only_before] == ["best_clean"]
         assert [str(o) for _s, _p, o in only_after] == ["final"]
+
+
+class TestReadCreationStamps:
+    """``rewrite_seed_cards`` keeps a card's creation stamps (review finding H8).
+
+    The retrofit rewrites each seed card from scratch; before H8 it
+    wrote no stamps at all, erasing the card's creation provenance.
+    Now it reads them back with ``_read_creation_stamps`` and records
+    the retrofit user as modifier.
+    """
+
+    def test_reads_creator_and_date_in_prefixed_form(self, tmp_path):
+        from dynamat.models.calibration.pinn.ensemble.snapshot import (
+            _read_creation_stamps,
+        )
+
+        path = tmp_path / "parameter_card.ttl"
+        path.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n"
+            "dyn:X_CalibCard a dyn:JCParameterCard ;\n"
+            "    dyn:hasCreatedBy dyn:User_Test ;\n"
+            '    dyn:hasCreatedDate "2026-08-01T10:00:00"^^xsd:dateTime .\n',
+            encoding="utf-8",
+        )
+        assert _read_creation_stamps(path) == {
+            "created_by": "dyn:User_Test",
+            "created_date": "2026-08-01T10:00:00",
+        }
+
+    def test_unstamped_or_unreadable_card_yields_empty(self, tmp_path):
+        from dynamat.models.calibration.pinn.ensemble.snapshot import (
+            _read_creation_stamps,
+        )
+
+        bare = tmp_path / "bare.ttl"
+        bare.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "dyn:X_CalibCard a dyn:JCParameterCard .\n",
+            encoding="utf-8",
+        )
+        assert _read_creation_stamps(bare) == {}
+        assert _read_creation_stamps(tmp_path / "missing.ttl") == {}
+
+
+class TestEnsembleRunnerRequiresCreator:
+
+    def test_missing_creator_raises_before_creating_output(self, tmp_path):
+        from dynamat.models.calibration.pinn.ensemble.runner import EnsembleRunner
+
+        out = tmp_path / "ens"
+        with pytest.raises(ValueError, match="created_by"):
+            EnsembleRunner(dataset=None, config=None, output_dir=out)
+        assert not out.exists()

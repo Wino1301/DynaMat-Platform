@@ -717,6 +717,16 @@ class CalibrationLauncherPage(BaseWizardPage):
             if wizard is not None and hasattr(wizard, "get_current_user")
             else None
         )
+        # The merged ensemble's activity and card record their creator
+        # (the writers require one; review finding H8).
+        if not created_by:
+            self.show_warning(
+                "No User Selected",
+                "Select a user in the action panel before building an "
+                "ensemble - the ensemble activity and card record the "
+                "user who created them.",
+            )
+            return
 
         from PyQt6.QtWidgets import QApplication
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)

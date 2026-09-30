@@ -41,7 +41,10 @@ Both TTL writers **require** an `OntologyManager` at construction (Decision 8 of
 - `dyn:BoundsQuantityValue` — the `dyn:hasApplicabilityCondition` corridor BNode (`qudt:lowerBound` / `qudt:upperBound`); a sibling of `qudt:QuantityValue`, not a subclass.
 
 **Properties** (per-seed activity):
-- `dyn:hasMethod`, `dyn:hasSeed`, `dyn:usedJCBounds`, `dyn:hasCalibrationConfig`, `dyn:hasHyperparameterConfig`, `dyn:hasMeasurementCriterion`, `dyn:hasAssessmentCriterion`, `dyn:hasMetric`, `dyn:hasOperator`, `dyn:hasThreshold`, `dyn:hasAnnotation`, `dyn:hasRequired`, `dyn:hasMinStressThreshold`, `dyn:hasMinStrainThreshold`, `dyn:hasStressDropFraction`, `dyn:hasSpecimenBatchFilter`.
+- `dyn:hasMethod`, `dyn:hasSeed`, `dyn:usedJCBounds`, `dyn:hasCalibrationConfig`, `dyn:hasHyperparameterConfig`, `dyn:hasMeasurementCriterion`, `dyn:hasAssessmentCriterion`, `dyn:hasMetric`, `dyn:hasOperator` (the criterion node's comparison-operator string), `dyn:hasThreshold`, `dyn:hasAnnotation`, `dyn:hasRequired`, `dyn:hasMinStressThreshold`, `dyn:hasMinStrainThreshold`, `dyn:hasStressDropFraction`, `dyn:hasSpecimenBatchFilter`.
+
+**Properties** (activity and card, every writer entry-point):
+- `dyn:hasCreatedBy`, `dyn:hasCreatedDate`, `dyn:hasAppVersion`, `dyn:hasModifiedBy`, `dyn:hasModifiedDate` on both, and `dyn:hasUser` (the operator, set to the creator) on the activity.  `created_by` is required in every payload: `_write_entity_metadata` raises `ValueError` without it (review finding H8); `created_date` defaults to `timestamp` or the write moment, `app_version` to `Config.VERSION`.
 
 **Properties** (parameter card):
 - `dyn:forMaterial`, `dyn:isActive`, `dyn:hasIdentifiabilityFlag_M`, `dyn:hasApplicabilityCondition`, `dyn:hasJCYieldStrength`, `dyn:hasHardeningConstant`, `dyn:hasJCHardeningExponent`, `dyn:hasStrainRateCoefficient`, `dyn:hasThermalSofteningCoefficient` (A/n are gray-zone JC subproperties of the shared material parents).
@@ -109,6 +112,7 @@ writer.write_activity({
          "label": "Per-epoch CSV", "path": "logs/epoch_metrics.csv"},
     ],
     "timestamp": "2026-05-11T10:00:00",
+    "created_by": "dyn:User_ErwinCazares",   # required
 }, Path("runs/A356_seed42/calibration_activity.ttl"))
 
 writer.write_parameter_card({
@@ -122,6 +126,7 @@ writer.write_parameter_card({
     "applicability": [...],
     "dqv_metrics": [...],
     "identifiability_flag_m": "identified",
+    "created_by": "dyn:User_ErwinCazares",   # required
 }, Path("runs/A356_seed42/parameter_card.ttl"))
 
 # Ensemble pair (subclass — same constructor, two extra methods)

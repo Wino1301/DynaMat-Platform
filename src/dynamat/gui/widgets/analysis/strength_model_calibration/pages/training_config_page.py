@@ -416,14 +416,12 @@ class TrainingConfigPage(BaseWizardPage):
             self.show_warning("No Data", "Go back and load experiment data first.")
             return
 
-        # Surface the "no user selected" case loudly — the writer
-        # helper silently skips all 5 ``dyn:Entity`` metadata stamps
-        # (hasCreatedBy / hasCreatedDate / hasModifiedBy /
-        # hasModifiedDate / hasAppVersion) when no current user
-        # resolves.  Previously a user would only discover the missing
-        # provenance after inspecting the post-export TTLs; let them
-        # cancel and pick a user instead.  Decline = proceed without
-        # stamps (matches the specimen form's tolerance).
+        # Block when no user is selected: every calibration activity and
+        # card records its creator (dyn:hasCreatedBy) and every activity
+        # its operator (dyn:hasUser); the writers require one (review
+        # finding H8).  A campaign auto-exports each member, and a
+        # single run needs the user again at export, so asking here
+        # saves a wasted run.
         wizard = self.wizard()
         current_user = (
             wizard.get_current_user()
@@ -431,21 +429,13 @@ class TrainingConfigPage(BaseWizardPage):
             else None
         )
         if not current_user:
-            if not self.confirm_action(
+            self.show_warning(
                 "No User Selected",
-                "No user is selected in the action panel — the "
-                "training TTLs will be written without "
-                "dyn:hasCreatedBy / hasModifiedBy / hasAppVersion "
-                "provenance stamps.\n\n"
-                "Cancel to pick a user first, or proceed without "
-                "stamps.",
-            ):
-                return
-            logger.warning(
-                "Training started without a selected user — "
-                "dyn:Entity provenance stamps will be omitted from "
-                "every emitted TTL.",
+                "Select a user in the action panel before training - "
+                "every calibration activity and card records the user "
+                "who created it.",
             )
+            return
 
         # Clear previous results
         self.state.reset_from_training()

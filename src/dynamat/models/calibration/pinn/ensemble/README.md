@@ -121,6 +121,7 @@ ens_cfg = EnsembleConfig(
 runner = EnsembleRunner(
     dataset, ens_cfg, output_dir=Path("runs/A356_ensemble"),
     ontology_manager=om, device="cpu",
+    created_by="dyn:User_ErwinCazares",  # required
 )
 result = runner.run()
 print(f"Consensus: {result.consensus_params}")
@@ -169,6 +170,7 @@ GUI integration uses `stop_event` + `on_seed_start`; see `gui.widgets.analysis.s
 
 - **Shared aggregation primitive.**  `aggregate_params(per_seed) -> (median, iqr, median_seed_index)` in `_aggregation.py` is the single audit point for median / IQR / median-seed math.  Consumed by both `EnsembleRunner._aggregate` (consensus parameter card) and `EnsemblePredictor._extract_jc_params` (consensus predictions).  The median-seed selection minimises an IQR-weighted L1 distance from the per-param median, so different parameter scales (A in MPa, n dimensionless, C ~ 0.01) contribute commensurably.
 - **Card uncertainty = across-seed IQR; `consensus_se` is diagnostics-only.**  Since 2026-08-05 the ensemble card's `qudt:standardUncertainty` carries the per-parameter IQR (also on `dyn:hasEnsembleIQR`), because the SS316 campaign measured the median seed's Hessian SE understating the seed-to-seed spread by 50-100× (C: SE ±2.3e-4 vs range 0.018–0.049).  `EnsembleResult.consensus_se` still holds the median seed's SE for `training_card.json` / notebook diagnostics — do not quote it as the ensemble's uncertainty.
+- **`created_by` is required.**  Every activity and card the runner writes records its creator (`dyn:hasCreatedBy`) and every activity its operator (`dyn:hasUser`, review finding H8); `EnsembleRunner(..., created_by=None)` raises `ValueError` at construction, before any training.  `rewrite_seed_cards(..., modified_by=user)` keeps each seed card's creation stamps and records the retrofit user as modifier.
 - **`OntologyManager` is required at runtime for TTL writing.**  `EnsembleRunner(..., ontology_manager=None)` constructs OK but every TTL-writing path inside `_run_single_seed` will raise `ValueError` when `CalibrationTTLWriter(self.om)` validates its `ontology_manager` arg.  Fail-soft pattern in `_run_sequential` catches and rolls into `failed_seeds`; the runner then raises `RuntimeError` from `run()` when fewer than 3 seeds succeeded.
 - **`sigmoid_corridor` threaded through to per-seed Hessian.**  The trainer's `cfg.sigmoid_corridor` is passed into `HessianUncertainty.compute(..., sigmoid_corridor=cfg.sigmoid_corridor)` so the `prior_dominated` identifiability flag agrees with the convergence-healthy check.  (Item 5 of the C2 audit.)
 - **`elastic_modulus` threaded through to per-seed surfaces.**  `SurfaceGenerator(..., elastic_modulus=getattr(dataset, "elastic_modulus", None))` ensures per-seed σ surfaces are capped consistently with the per-seed model assessor.  Without this, ensemble surface CSVs would be uncapped while single-seed GUI runs were capped.  (Item 4 of the C2 audit.)

@@ -22,7 +22,8 @@ Validates:
   populated, and ``dyn:appliesToPhase`` emitted only when supplied.
 - Provenance stamps (``dyn:hasCreatedBy`` / ``hasCreatedDate`` /
   ``hasAppVersion``) appear on the Activity when the operator URI
-  is set; ``dyn:hasOperator`` mirrors ``dyn:hasCreatedBy``.
+  is set, and on the Model too (both are stamp-scope records, H8);
+  the operator is ``dyn:hasUser`` and mirrors ``dyn:hasCreatedBy``.
 """
 
 from __future__ import annotations
@@ -193,6 +194,42 @@ class TestBundleShape:
         model = URIRef(f"{DYN}BATCH_X_Model_001")
         activity = URIRef(f"{DYN}BATCH_X_ModelGen_001")
         assert (model, URIRef(f"{PROV}wasGeneratedBy"), activity) in g
+
+    def test_model_carries_the_activity_stamps(
+        self, ontology_manager, staged_files, activity_extra,
+    ):
+        """The Model node is stamped like its Activity (review finding H8).
+
+        A stored ``dyn:MonolithicManufacturingInstance`` had no stamps:
+        the writer stamped only the Activity. The Model is a
+        ``dyn:Entity``, so ``dyn:ProvenanceStampRequiredShape`` requires them.
+        """
+        activity_dir, files = staged_files
+        g = _build(
+            dict(
+                instance_class_uri="dyn:MonolithicManufacturingInstance",
+                instance_form_data={"dyn:usedDesign": "dyn:GyrTest_001"},
+                activity_local="BATCH_X_ModelGen_001",
+                model_local="BATCH_X_Model_001",
+                activity_folder=activity_dir,
+                files=files,
+                design_uri="dyn:GyrTest_001",
+                batch_uri=None,
+                activity_form_data_extra=activity_extra,
+            ),
+            ontology_manager,
+        )
+        model = URIRef(f"{DYN}BATCH_X_Model_001")
+        activity = URIRef(f"{DYN}BATCH_X_ModelGen_001")
+        for local in ("hasCreatedBy", "hasCreatedDate", "hasAppVersion"):
+            pred = URIRef(f"{DYN}{local}")
+            assert list(g.objects(model, pred)) == list(g.objects(activity, pred)) != []
+        # The operator stays on the Activity only.
+        assert list(g.objects(activity, URIRef(f"{DYN}hasUser"))) == [
+            URIRef(f"{DYN}User_TestUser")
+        ]
+        assert list(g.objects(model, URIRef(f"{DYN}hasUser"))) == []
+        assert list(g.triples((None, URIRef(f"{DYN}hasOperator"), None))) == []
 
     def test_files_attached_via_has_analysis_file(
         self, ontology_manager, staged_files, activity_extra,
@@ -590,7 +627,9 @@ class TestActivityExtraStamps:
             max_workers=4,
             app_version="0.1.0-test",
         )
-        assert extra["dyn:hasOperator"] == "dyn:User_X"
+        # The operator is dyn:hasUser (H8); dyn:hasOperator is never written.
+        assert extra["dyn:hasUser"] == "dyn:User_X"
+        assert "dyn:hasOperator" not in extra
         # hasCreatedBy mirrors operator — single-shot run = activity author.
         assert extra["dyn:hasCreatedBy"] == "dyn:User_X"
         assert extra["dyn:hasAppVersion"] == "0.1.0-test"
@@ -607,7 +646,10 @@ class TestActivityExtraStamps:
             max_workers=1,
             app_version="0.1.0-test",
         )
-        # No operator → no hasOperator / hasCreatedBy stamps.
+        # No operator → no hasUser / hasCreatedBy stamps (the save gate
+        # then rejects the bundle; only previews and skip_validation
+        # callers pass None).
+        assert "dyn:hasUser" not in extra
         assert "dyn:hasOperator" not in extra
         assert "dyn:hasCreatedBy" not in extra
         # AppVersion + CreatedDate still recorded — they're machine
@@ -661,7 +703,25 @@ class TestActivityExtraEditMode:
         assert extra["dyn:hasModifiedBy"] == "dyn:User_Editor"
         assert extra["dyn:hasModifiedDate"] == self._END.isoformat()
         # Operator still mirrors the active user.
-        assert extra["dyn:hasOperator"] == "dyn:User_Editor"
+        assert extra["dyn:hasUser"] == "dyn:User_Editor"
+
+    def test_legacy_bundle_without_creation_stamps_is_credited(self):
+        """An edit of a bundle that never carried creation stamps fills them.
+
+        ``dyn:ProvenanceStampRequiredShape`` requires creator, date and version
+        (H8); a pre-H8 bundle offers nothing to preserve, so the save
+        credits the editing user and this save's time and version.
+        """
+        extra = _activity_extra(
+            start_time=self._START, end_time=self._END,
+            operator_uri="dyn:User_Editor",
+            max_workers=1,
+            modified_by="dyn:User_Editor",
+            preserved_created={"dyn:hasAppVersion": "0.0.9"},
+        )
+        assert extra["dyn:hasCreatedBy"] == "dyn:User_Editor"
+        assert extra["dyn:hasCreatedDate"] == self._END.isoformat()
+        assert extra["dyn:hasAppVersion"] == "0.0.9"
 
     def test_modified_at_overrides_default(self):
         mod_at = datetime(2026, 6, 12, 13, 0, 0, tzinfo=timezone.utc)

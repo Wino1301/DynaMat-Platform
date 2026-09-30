@@ -312,13 +312,33 @@ class TestMergeIntoEnsemble:
     exists, but it is a question, never a default.
     """
 
-    def _page_with_selection(self, qtbot, state, stub_om, summaries):
+    def _page_with_selection(self, qtbot, state, stub_om, summaries, user="dyn:User_Test"):
         p = CalibrationLauncherPage(state, stub_om)
         qtbot.addWidget(p)
         p._setup_ui()
         p._browse_panel.selected_summaries = lambda: list(summaries)
+        # The merge needs a selected user (the ensemble records its
+        # creator; review finding H8), read from the wizard.
+        p.wizard = lambda: SimpleNamespace(get_current_user=lambda: user)
         p._update_action_buttons()
         return p
+
+    def test_no_user_blocks_the_merge_with_a_message(
+        self, qtbot, state, stub_om, monkeypatch,
+    ):
+        p = self._page_with_selection(qtbot, state, stub_om, self._runs(3), user=None)
+        monkeypatch.setattr(
+            EM, "check_mergeable", lambda *a, **kw: EM.MergeVerdict(ok=True),
+        )
+        calls: list = []
+        monkeypatch.setattr(
+            EM, "merge_runs_into_ensemble", lambda *a, **kw: calls.append(kw),
+        )
+        warnings: list = []
+        monkeypatch.setattr(p, "show_warning", lambda *a, **kw: warnings.append(a))
+        p._on_merge_clicked()
+        assert calls == []
+        assert warnings and warnings[0][0] == "No User Selected"
 
     @staticmethod
     def _runs(n=3, **over):

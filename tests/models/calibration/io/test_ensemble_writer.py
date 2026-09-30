@@ -65,6 +65,12 @@ class TestInheritance:
             EnsembleTTLWriter(None)
 
 
+# Every calibration activity and card names its creator; the writer
+# raises without one (review finding H8). ``dyn:User_Test`` is a
+# placeholder URI: these tests read the TTL back, they do not validate it.
+_CREATOR = "dyn:User_Test"
+
+
 @pytest.fixture
 def writer(ontology_manager):
     return EnsembleTTLWriter(ontology_manager)
@@ -78,7 +84,7 @@ class TestWriteEnsembleActivity:
 
     def test_returns_same_path(self, writer, tmp_path):
         out = tmp_path / "ensemble_activity.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "activity_id": "EnsembleAct_1",
             "ensemble_size": 5,
             "timestamp": "2026-05-19T00:00:00",
@@ -89,7 +95,7 @@ class TestWriteEnsembleActivity:
 
     def test_activity_is_typed(self, writer, tmp_path):
         out = tmp_path / "act.ttl"
-        data = {"activity_id": "EnsembleAct_2", "ensemble_size": 5}
+        data = {"created_by": _CREATOR, "activity_id": "EnsembleAct_2", "ensemble_size": 5}
         writer.write_ensemble_activity(data, out)
 
         g = Graph()
@@ -101,7 +107,7 @@ class TestWriteEnsembleActivity:
 
     def test_ensemble_size_emitted(self, writer, tmp_path):
         out = tmp_path / "act.ttl"
-        data = {"activity_id": "EnsembleAct_3", "ensemble_size": 7}
+        data = {"created_by": _CREATOR, "activity_id": "EnsembleAct_3", "ensemble_size": 7}
         writer.write_ensemble_activity(data, out)
 
         g = Graph()
@@ -112,7 +118,7 @@ class TestWriteEnsembleActivity:
 
     def test_was_informed_by_per_seed_activity(self, writer, tmp_path):
         out = tmp_path / "act.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "activity_id": "EnsembleAct_4",
             "ensemble_size": 3,
             "seed_activity_uris": [
@@ -132,7 +138,7 @@ class TestWriteEnsembleActivity:
 
     def test_generated_card_link_emitted(self, writer, tmp_path):
         out = tmp_path / "act.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "activity_id": "EnsembleAct_5",
             "ensemble_size": 3,
             "card_uri": "dyn:EnsembleCard_A356",
@@ -148,7 +154,7 @@ class TestWriteEnsembleActivity:
 
     def test_test_uris_emit_as_prov_used(self, writer, tmp_path):
         out = tmp_path / "act.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "activity_id": "EnsembleAct_6",
             "ensemble_size": 3,
             "test_uris": ["dyn:T1", "dyn:T2"],
@@ -165,7 +171,7 @@ class TestWriteEnsembleActivity:
     def test_start_time_required_auto_populated(self, writer, tmp_path):
         # SHACL requires prov:startedAtTime; auto-supplied when absent.
         out = tmp_path / "act.ttl"
-        data = {"activity_id": "EnsembleAct_7", "ensemble_size": 3}
+        data = {"created_by": _CREATOR, "activity_id": "EnsembleAct_7", "ensemble_size": 3}
         writer.write_ensemble_activity(data, out)
 
         g = Graph()
@@ -177,7 +183,7 @@ class TestWriteEnsembleActivity:
 
     def test_end_time_emitted_when_supplied(self, writer, tmp_path):
         out = tmp_path / "act.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "activity_id": "EnsembleAct_8",
             "ensemble_size": 3,
             "timestamp": "2026-05-19T00:00:00",
@@ -195,7 +201,7 @@ class TestWriteEnsembleActivity:
     def test_calibration_config_emitted_when_supplied(self, writer, tmp_path):
         # Documented: parent helper reused for calibration config block.
         out = tmp_path / "act.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "activity_id": "EnsembleAct_9",
             "ensemble_size": 3,
             "config": {
@@ -223,7 +229,7 @@ class TestWriteEnsembleParameterCard:
 
     def test_returns_same_path(self, writer, tmp_path):
         out = tmp_path / "ensemble_card.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "card_id": "EnsembleCard_1",
             "ensemble_size": 3,
             "material_uri": "dyn:A356",
@@ -234,7 +240,7 @@ class TestWriteEnsembleParameterCard:
 
     def test_card_is_typed(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {"card_id": "EnsembleCard_2", "ensemble_size": 3, "material_uri": "dyn:A356"}
+        data = {"created_by": _CREATOR, "card_id": "EnsembleCard_2", "ensemble_size": 3, "material_uri": "dyn:A356"}
         writer.write_ensemble_parameter_card(data, out)
 
         g = Graph()
@@ -246,7 +252,7 @@ class TestWriteEnsembleParameterCard:
 
     def test_for_material_link_emitted(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {"card_id": "EnsembleCard_3", "ensemble_size": 3, "material_uri": "dyn:A356"}
+        data = {"created_by": _CREATOR, "card_id": "EnsembleCard_3", "ensemble_size": 3, "material_uri": "dyn:A356"}
         writer.write_ensemble_parameter_card(data, out)
 
         g = Graph()
@@ -257,7 +263,7 @@ class TestWriteEnsembleParameterCard:
 
     def test_is_active_defaults_to_true(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {"card_id": "EnsembleCard_4", "ensemble_size": 3, "material_uri": "dyn:A356"}
+        data = {"created_by": _CREATOR, "card_id": "EnsembleCard_4", "ensemble_size": 3, "material_uri": "dyn:A356"}
         writer.write_ensemble_parameter_card(data, out)
 
         g = Graph()
@@ -268,7 +274,7 @@ class TestWriteEnsembleParameterCard:
 
     def test_prov_had_member_per_seed_card(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "card_id": "EnsembleCard_5",
             "ensemble_size": 2,
             "material_uri": "dyn:A356",
@@ -287,7 +293,7 @@ class TestWriteEnsembleParameterCard:
         # Documented: each JC parameter QV BNode carries
         # dyn:hasEnsembleIQR in addition to qudt:standardUncertainty.
         out = tmp_path / "card.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "card_id": "EnsembleCard_6",
             "ensemble_size": 3,
             "material_uri": "dyn:A356",
@@ -316,7 +322,7 @@ class TestWriteEnsembleParameterCard:
         # NaN IQR would serialise as the literal "NaN"; the writer
         # mirrors the parent's NaN-uncertainty filter to drop it.
         out = tmp_path / "card.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "card_id": "EnsembleCard_7",
             "ensemble_size": 3,
             "material_uri": "dyn:A356",
@@ -336,7 +342,7 @@ class TestWriteEnsembleParameterCard:
     def test_missing_iqr_for_param_omits_triple(self, writer, tmp_path):
         # If ensemble_iqr dict lacks a key, no hasEnsembleIQR triple.
         out = tmp_path / "card.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "card_id": "EnsembleCard_8",
             "ensemble_size": 3,
             "material_uri": "dyn:A356",
@@ -357,7 +363,7 @@ class TestWriteEnsembleParameterCard:
         # 3 ensemble DQV metrics: ParamSpread, SurfaceUncertainty,
         # AdequacyConcordance.
         out = tmp_path / "card.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "card_id": "EnsembleCard_9",
             "ensemble_size": 3,
             "material_uri": "dyn:A356",
@@ -379,7 +385,7 @@ class TestWriteEnsembleParameterCard:
 
     def test_identifiability_flag_emitted_when_supplied(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "card_id": "EnsembleCard_10",
             "ensemble_size": 3,
             "material_uri": "dyn:A356",
@@ -396,7 +402,7 @@ class TestWriteEnsembleParameterCard:
 
     def test_was_generated_by_activity_link(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "card_id": "EnsembleCard_11",
             "ensemble_size": 3,
             "material_uri": "dyn:A356",
@@ -420,7 +426,7 @@ class TestEnsembleModelDriven:
         from dynamat.models.constitutive import get_model
 
         out = tmp_path / "act.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "activity_id": "ZAEnsembleAct_1",
             "ensemble_size": 5,
             "model": get_model("zerilli_armstrong_fcc"),
@@ -438,7 +444,7 @@ class TestEnsembleModelDriven:
         from dynamat.models.constitutive import get_model
 
         out = tmp_path / "card.ttl"
-        data = {
+        data = {"created_by": _CREATOR,
             "card_id": "ZAEnsembleCard_1",
             "ensemble_size": 3,
             "material_uri": "dyn:A356",
@@ -455,7 +461,7 @@ class TestEnsembleModelDriven:
 
     def test_default_model_is_johnson_cook(self, writer, tmp_path):
         out = tmp_path / "act.ttl"
-        data = {"activity_id": "JCEnsembleAct_default", "ensemble_size": 4}
+        data = {"created_by": _CREATOR, "activity_id": "JCEnsembleAct_default", "ensemble_size": 4}
         writer.write_ensemble_activity(data, out)
 
         g = Graph()
@@ -483,7 +489,7 @@ class TestEnsembleUncertaintySource:
 
     def test_source_is_stamped(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {"card_id": "EnsCard_Src", "ensemble_size": 3,
+        data = {"created_by": _CREATOR, "card_id": "EnsCard_Src", "ensemble_size": 3,
                 "material_uri": "dyn:A356"}
         writer.write_ensemble_parameter_card(data, out)
 
@@ -496,7 +502,7 @@ class TestEnsembleUncertaintySource:
     def test_caller_cannot_override_the_writer_policy(self, writer, tmp_path):
         """The policy belongs to the writer, not to the payload."""
         out = tmp_path / "card.ttl"
-        data = {"card_id": "EnsCard_Override", "ensemble_size": 3,
+        data = {"created_by": _CREATOR, "card_id": "EnsCard_Override", "ensemble_size": 3,
                 "material_uri": "dyn:A356",
                 "uncertainty_source": "cluster_robust"}
         writer.write_ensemble_parameter_card(data, out)
@@ -506,3 +512,38 @@ class TestEnsembleUncertaintySource:
         DYN = writer._ns.DYN
         source = list(g.objects(DYN["EnsCard_Override"], DYN.hasUncertaintySource))
         assert [str(v) for v in source] == ["ensemble_iqr"]
+
+
+class TestEnsembleOperator:
+    """The ensemble activity names its operator; the card does not (H8)."""
+
+    def test_activity_has_user_equal_to_creator(self, writer, tmp_path):
+        out = tmp_path / "ens_act.ttl"
+        writer.write_ensemble_activity(
+            {"created_by": _CREATOR, "activity_id": "EnsOp_Act", "ensemble_size": 3},
+            out,
+        )
+        g = Graph().parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        act = DYN["EnsOp_Act"]
+        assert list(g.objects(act, DYN.hasUser)) == [DYN["User_Test"]]
+        assert list(g.objects(act, DYN.hasCreatedBy)) == [DYN["User_Test"]]
+
+    def test_card_has_no_user(self, writer, tmp_path):
+        out = tmp_path / "ens_card.ttl"
+        writer.write_ensemble_parameter_card(
+            {"created_by": _CREATOR, "card_id": "EnsOp_Card", "ensemble_size": 3,
+             "material_uri": "dyn:A356"},
+            out,
+        )
+        g = Graph().parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        assert list(g.objects(DYN["EnsOp_Card"], DYN.hasUser)) == []
+        assert len(list(g.objects(DYN["EnsOp_Card"], DYN.hasCreatedBy))) == 1
+
+    def test_activity_without_creator_raises(self, writer, tmp_path):
+        with pytest.raises(ValueError, match="created_by"):
+            writer.write_ensemble_activity(
+                {"activity_id": "EnsOp_NoUser", "ensemble_size": 3},
+                tmp_path / "x.ttl",
+            )

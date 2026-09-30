@@ -39,7 +39,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from rdflib import RDF, Graph
+from rdflib import RDF, Graph, URIRef
 
 from dynamat.models.calibration.fit.io.writer import (
     _build_analysis_files,
@@ -142,18 +142,50 @@ def _make_diagnostics_result():
     )
 
 
+# The fit's activity and card name their creator; write_outputs raises
+# without one (review finding H8). A placeholder URI: these tests read
+# the output back, they do not validate it.
+_CREATOR = "dyn:User_Test"
+
+
 # ============================================================================
 # write_outputs — top-level contract
 # ============================================================================
 
 class TestWriteOutputsTopLevel:
 
+    def test_missing_creator_raises_before_writing(self, tmp_path, ontology_manager):
+        target = tmp_path / "calib_out"
+        with pytest.raises(ValueError, match="created_by"):
+            write_outputs(
+                _make_fit_result(), _make_uncertainty_result(),
+                _make_diagnostics_result(), _make_dataset(),
+                output_dir=target, ontology_manager=ontology_manager,
+            )
+        assert not target.exists()
+
+    def test_activity_and_card_carry_creator_and_operator(self, tmp_path, ontology_manager):
+        result = write_outputs(
+            _make_fit_result(), _make_uncertainty_result(),
+            _make_diagnostics_result(), _make_dataset(),
+            output_dir=tmp_path, ontology_manager=ontology_manager, created_by=_CREATOR,
+        )
+        dyn = "https://dynamat.utep.edu/ontology#"
+        user = URIRef(dyn + "User_Test")
+        act_g = Graph().parse(str(result["activity_ttl"]), format="turtle")
+        card_g = Graph().parse(str(result["parameter_card_ttl"]), format="turtle")
+        assert (None, URIRef(dyn + "hasUser"), user) in act_g
+        assert (None, URIRef(dyn + "hasCreatedBy"), user) in act_g
+        assert (None, URIRef(dyn + "hasCreatedBy"), user) in card_g
+        assert (None, URIRef(dyn + "hasAppVersion"), None) in card_g
+        assert (None, URIRef(dyn + "hasUser"), None) not in card_g
+
     def test_returns_three_documented_keys(self, tmp_path, ontology_manager):
         result = write_outputs(
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(),
             output_dir=tmp_path / "calib_out",
-            ontology_manager=ontology_manager,
+            ontology_manager=ontology_manager, created_by=_CREATOR,
         )
         assert set(result.keys()) == {
             "activity_ttl", "parameter_card_ttl", "training_card_json",
@@ -164,7 +196,7 @@ class TestWriteOutputsTopLevel:
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(),
             output_dir=tmp_path / "calib_out",
-            ontology_manager=ontology_manager,
+            ontology_manager=ontology_manager, created_by=_CREATOR,
         )
         for path in result.values():
             assert path.exists()
@@ -176,7 +208,7 @@ class TestWriteOutputsTopLevel:
         write_outputs(
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(),
-            output_dir=target, ontology_manager=ontology_manager,
+            output_dir=target, ontology_manager=ontology_manager, created_by=_CREATOR,
         )
         assert target.is_dir()
 
@@ -185,7 +217,7 @@ class TestWriteOutputsTopLevel:
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(),
             output_dir=tmp_path / "calib_out",
-            ontology_manager=ontology_manager,
+            ontology_manager=ontology_manager, created_by=_CREATOR,
         )
         for path in result.values():
             assert isinstance(path, Path)
@@ -201,7 +233,7 @@ class TestActivityTtlContents:
         result = write_outputs(
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(),
-            output_dir=tmp_path, ontology_manager=ontology_manager,
+            output_dir=tmp_path, ontology_manager=ontology_manager, created_by=_CREATOR,
         )
         g = Graph()
         g.parse(str(result["activity_ttl"]), format="turtle")
@@ -214,7 +246,7 @@ class TestActivityTtlContents:
         result = write_outputs(
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(),
-            output_dir=tmp_path, ontology_manager=ontology_manager,
+            output_dir=tmp_path, ontology_manager=ontology_manager, created_by=_CREATOR,
         )
         g = Graph()
         g.parse(str(result["activity_ttl"]), format="turtle")
@@ -235,7 +267,7 @@ class TestParameterCardTtlContents:
         result = write_outputs(
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(),
-            output_dir=tmp_path, ontology_manager=ontology_manager,
+            output_dir=tmp_path, ontology_manager=ontology_manager, created_by=_CREATOR,
         )
         g = Graph()
         g.parse(str(result["parameter_card_ttl"]), format="turtle")
@@ -247,7 +279,7 @@ class TestParameterCardTtlContents:
         result = write_outputs(
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(),
-            output_dir=tmp_path, ontology_manager=ontology_manager,
+            output_dir=tmp_path, ontology_manager=ontology_manager, created_by=_CREATOR,
         )
         g = Graph()
         g.parse(str(result["parameter_card_ttl"]), format="turtle")
@@ -261,7 +293,7 @@ class TestParameterCardTtlContents:
         result = write_outputs(
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(),
-            output_dir=tmp_path, ontology_manager=ontology_manager,
+            output_dir=tmp_path, ontology_manager=ontology_manager, created_by=_CREATOR,
         )
         g = Graph()
         g.parse(str(result["parameter_card_ttl"]), format="turtle")
@@ -274,7 +306,7 @@ class TestParameterCardTtlContents:
         result = write_outputs(
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(),
-            output_dir=tmp_path, ontology_manager=ontology_manager,
+            output_dir=tmp_path, ontology_manager=ontology_manager, created_by=_CREATOR,
         )
         g = Graph()
         g.parse(str(result["parameter_card_ttl"]), format="turtle")
@@ -296,7 +328,7 @@ class TestTrainingCardJsonContents:
         result = write_outputs(
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(),
-            output_dir=tmp_path, ontology_manager=ontology_manager,
+            output_dir=tmp_path, ontology_manager=ontology_manager, created_by=_CREATOR,
         )
         loaded = json.loads(result["training_card_json"].read_text())
         for key in (
@@ -316,7 +348,7 @@ class TestTrainingCardJsonContents:
         result = write_outputs(
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(),
-            output_dir=tmp_path, ontology_manager=ontology_manager,
+            output_dir=tmp_path, ontology_manager=ontology_manager, created_by=_CREATOR,
         )
         loaded = json.loads(result["training_card_json"].read_text())
         assert loaded["n_points"] == 60
@@ -326,7 +358,7 @@ class TestTrainingCardJsonContents:
         result = write_outputs(
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(),
-            output_dir=tmp_path, ontology_manager=ontology_manager,
+            output_dir=tmp_path, ontology_manager=ontology_manager, created_by=_CREATOR,
         )
         loaded = json.loads(result["training_card_json"].read_text())
         assert loaded["method"] == "SimplifiedFit"
@@ -335,7 +367,7 @@ class TestTrainingCardJsonContents:
         result = write_outputs(
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(),
-            output_dir=tmp_path, ontology_manager=ontology_manager,
+            output_dir=tmp_path, ontology_manager=ontology_manager, created_by=_CREATOR,
         )
         loaded = json.loads(result["training_card_json"].read_text())
         opt = loaded["optimizer"]
@@ -347,7 +379,7 @@ class TestTrainingCardJsonContents:
         result = write_outputs(
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(),
-            output_dir=tmp_path, ontology_manager=ontology_manager,
+            output_dir=tmp_path, ontology_manager=ontology_manager, created_by=_CREATOR,
         )
         loaded = json.loads(result["training_card_json"].read_text())
         assert set(loaded["bounds"].keys()) == {"A", "B", "n", "C", "m"}
@@ -356,7 +388,7 @@ class TestTrainingCardJsonContents:
         result = write_outputs(
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(n_tests=3),
-            output_dir=tmp_path, ontology_manager=ontology_manager,
+            output_dir=tmp_path, ontology_manager=ontology_manager, created_by=_CREATOR,
         )
         loaded = json.loads(result["training_card_json"].read_text())
         assert len(loaded["tests"]) == 3
@@ -379,7 +411,7 @@ class TestTrainingCardJsonContents:
         result = write_outputs(
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(n_tests=3),
-            output_dir=tmp_path, ontology_manager=ontology_manager,
+            output_dir=tmp_path, ontology_manager=ontology_manager, created_by=_CREATOR,
         )
         loaded = json.loads(result["training_card_json"].read_text())
         rates = [t["strain_rate_mean"] for t in loaded["tests"]]
@@ -392,7 +424,7 @@ class TestTrainingCardJsonContents:
         result = write_outputs(
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(),
-            output_dir=tmp_path, ontology_manager=ontology_manager,
+            output_dir=tmp_path, ontology_manager=ontology_manager, created_by=_CREATOR,
         )
         loaded = json.loads(result["training_card_json"].read_text())
         assert loaded["edot_ref"] == pytest.approx(1.0)
@@ -407,7 +439,7 @@ class TestTrainingCardJsonContents:
         result = write_outputs(
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), ds,
-            output_dir=tmp_path, ontology_manager=ontology_manager,
+            output_dir=tmp_path, ontology_manager=ontology_manager, created_by=_CREATOR,
         )
         loaded = json.loads(result["training_card_json"].read_text())
         assert loaded["edot_ref"] == pytest.approx(2000.0)
@@ -435,7 +467,7 @@ class TestFitConfigDispatch:
         result = write_outputs(
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(),
-            output_dir=tmp_path, ontology_manager=ontology_manager,
+            output_dir=tmp_path, ontology_manager=ontology_manager, created_by=_CREATOR,
             fit_config=None,
         )
         g = Graph()
@@ -452,7 +484,7 @@ class TestFitConfigDispatch:
         result = write_outputs(
             _make_fit_result(), _make_uncertainty_result(),
             _make_diagnostics_result(), _make_dataset(),
-            output_dir=tmp_path, ontology_manager=ontology_manager,
+            output_dir=tmp_path, ontology_manager=ontology_manager, created_by=_CREATOR,
             fit_config=JCFitConfig(),
         )
         g = Graph()

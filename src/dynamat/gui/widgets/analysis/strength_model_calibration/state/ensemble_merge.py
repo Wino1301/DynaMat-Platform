@@ -408,9 +408,11 @@ def merge_runs_into_ensemble(
         the dataset reload needs it.
     allow_mismatch : bool, default False
         Forwarded to :func:`check_mergeable`.
-    created_by : str or None
+    created_by : str
         User URI stamped as ``dyn:hasCreatedBy`` on the ensemble
-        artefacts.
+        artefacts and as the ensemble activity's ``dyn:hasUser``.
+        Required despite the ``None`` default: :class:`EnsembleRunner`
+        raises ``ValueError`` without it.
     destination : pathlib.Path or None
         Explicit output folder. When ``None`` the next free
         ``ensemble/`` slot for the material is allocated.

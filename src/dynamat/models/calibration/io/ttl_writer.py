@@ -78,6 +78,11 @@ Writes:
 - ``dqv:hasQualityMeasurement`` / ``dqv:isMeasurementOf`` /
   ``dqv:value``.
 - ``gui:hasVisualizationType``.
+- ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` / ``dyn:hasAppVersion``
+  / ``dyn:hasModifiedBy`` / ``dyn:hasModifiedDate`` on the activity and
+  the card, and ``dyn:hasUser`` (the operator) on the activity
+  (:meth:`CalibrationTTLWriter._write_entity_metadata`). The creator is
+  required: a payload without ``created_by`` raises ``ValueError``.
 
 Related Modules
 ---------------
@@ -402,8 +407,8 @@ class CalibrationTTLWriter:
         # Analysis files (shared helper — same shape for ensemble path)
         self._write_analysis_files(g, activity_uri, data.get("analysis_files", []))
 
-        # Canonical metadata stamps (shared with ensemble writer).
-        self._write_entity_metadata(g, activity_uri, data)
+        # Canonical metadata stamps + operator (shared with ensemble writer).
+        self._write_entity_metadata(g, activity_uri, data, is_activity=True)
 
         g.serialize(destination=str(path), format="turtle")
         logger.info("Wrote calibration activity TTL: %s", path)
@@ -1093,57 +1098,89 @@ class CalibrationTTLWriter:
         graph: Graph,
         subject_uri: URIRef,
         data: dict[str, Any],
+        *,
+        is_activity: bool = False,
     ) -> None:
-        """Emit canonical ``dyn:Entity`` metadata stamps on ``subject_uri``.
+        """Emit the provenance stamps (and, on an activity, the operator).
 
-        Mirrors the specimen-form pattern: every entity written by the
-        platform carries ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate``
-        / ``dyn:hasModifiedBy`` / ``dyn:hasModifiedDate`` /
-        ``dyn:hasAppVersion`` so FAIR provenance survives across
-        sessions.  Shared by every calibration writer entry-point
-        (activity + parameter card, single-seed + ensemble) so the
-        same five triples land regardless of which class produced
-        the file.
+        Mirrors the specimen-form pattern: every calibration record the
+        platform writes carries ``dyn:hasCreatedBy`` /
+        ``dyn:hasCreatedDate`` / ``dyn:hasAppVersion`` (required by
+        ``dyn:ProvenanceStampRequiredShape``) plus ``dyn:hasModifiedBy`` /
+        ``dyn:hasModifiedDate``, and every calibration activity names
+        its operator with ``dyn:hasUser`` (required by
+        ``dyn:ActivityShape``), set to the creator. Shared by every
+        calibration writer entry-point (activity + parameter card,
+        single-seed + ensemble) so the same triples land regardless of
+        which class produced the file.
 
-        Each field is opt-in on the data dict:
+        Parameters
+        ----------
+        graph : rdflib.Graph
+            Graph being built for the file.
+        subject_uri : rdflib.URIRef
+            The activity or card node.
+        data : dict[str, Any]
+            Writer payload. Keys read:
 
-        - ``created_by`` (str URI) — user URI for ``hasCreatedBy``.
-        - ``created_date`` (str ISO-8601) — ``hasCreatedDate``.
-        - ``modified_by`` (str URI) — ``hasModifiedBy``.  Defaults
-          to ``created_by`` when missing (new run = creator is
-          also the modifier).
-        - ``modified_date`` (str ISO-8601) — ``hasModifiedDate``.
-          Defaults to ``created_date``.
-        - ``app_version`` (str) — ``hasAppVersion``.
+            - ``created_by`` (str URI) — required; ``hasCreatedBy`` and,
+              on an activity, ``hasUser``.
+            - ``created_date`` (str ISO-8601) — ``hasCreatedDate``;
+              defaults to ``timestamp``, else the write moment.
+            - ``modified_by`` (str URI) — ``hasModifiedBy``; defaults
+              to ``created_by`` (new run = creator is also the
+              modifier).
+            - ``modified_date`` (str ISO-8601) — ``hasModifiedDate``;
+              defaults to the created date.
+            - ``app_version`` (str) — ``hasAppVersion``; defaults to
+              :data:`dynamat.config.Config.VERSION`.
+        is_activity : bool, optional
+            ``True`` for an activity node, which also gets
+            ``dyn:hasUser``. Default ``False`` (card).
 
-        Absent fields are silently skipped — the writer is tolerant
-        of partial metadata so ad-hoc / test callers don't have to
-        supply every stamp.
+        Raises
+        ------
+        ValueError
+            If ``data`` has no ``created_by``: a calibration record
+            without a creator would fail the platform shapes, so the
+            writer refuses to produce one (ruled 2026-09-30, review
+            finding H8).
         """
+        from dynamat.config import Config
+
         DYN = self._ns.DYN
 
         created_by = data.get("created_by")
-        if created_by:
-            graph.add((subject_uri, DYN.hasCreatedBy, self._uri(created_by)))
+        if not created_by:
+            raise ValueError(
+                f"Cannot write calibration record {subject_uri}: the payload "
+                "has no 'created_by'. Every calibration activity and card "
+                "records the dyn:User who created it (dyn:hasCreatedBy, and "
+                "dyn:hasUser on the activity); pass that user's URI."
+            )
+        creator = self._uri(created_by)
+        graph.add((subject_uri, DYN.hasCreatedBy, creator))
+        if is_activity:
+            graph.add((subject_uri, DYN.hasUser, creator))
 
-        created_date = data.get("created_date")
-        if created_date:
-            graph.add((subject_uri, DYN.hasCreatedDate,
-                       Literal(created_date, datatype=XSD.dateTime)))
+        created_date = (
+            data.get("created_date")
+            or data.get("timestamp")
+            or datetime.now().isoformat()
+        )
+        graph.add((subject_uri, DYN.hasCreatedDate,
+                   Literal(created_date, datatype=XSD.dateTime)))
 
         modified_by = data.get("modified_by") or created_by
-        if modified_by:
-            graph.add((subject_uri, DYN.hasModifiedBy, self._uri(modified_by)))
+        graph.add((subject_uri, DYN.hasModifiedBy, self._uri(modified_by)))
 
         modified_date = data.get("modified_date") or created_date
-        if modified_date:
-            graph.add((subject_uri, DYN.hasModifiedDate,
-                       Literal(modified_date, datatype=XSD.dateTime)))
+        graph.add((subject_uri, DYN.hasModifiedDate,
+                   Literal(modified_date, datatype=XSD.dateTime)))
 
-        app_version = data.get("app_version")
-        if app_version:
-            graph.add((subject_uri, DYN.hasAppVersion,
-                       Literal(app_version, datatype=XSD.string)))
+        app_version = data.get("app_version") or Config.VERSION
+        graph.add((subject_uri, DYN.hasAppVersion,
+                   Literal(app_version, datatype=XSD.string)))
 
     def _write_analysis_files(
         self,

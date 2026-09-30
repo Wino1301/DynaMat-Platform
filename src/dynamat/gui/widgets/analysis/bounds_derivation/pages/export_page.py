@@ -254,6 +254,17 @@ class BoundsExportPage(BaseWizardPage):
                 "Run the fit and author the corridors before exporting.",
             )
             return
+        # The writer requires a creator (the card and the activity record
+        # who derived them); say so here instead of surfacing its error.
+        current_user = self.get_current_user()
+        if not current_user:
+            self.show_warning(
+                "No User Selected",
+                "Select a user from the action panel before exporting - "
+                "the bounds card and its derivation activity record the "
+                "user who created them.",
+            )
+            return
 
         from dynamat.models.calibration.bounds.writer import (
             mark_superseded, write_bounds_derivation,
@@ -292,7 +303,7 @@ class BoundsExportPage(BaseWizardPage):
             derivation_ranges=derivation_ranges,
             window_settings=window_settings,
             test_manifest=ds.manifest_records() if ds is not None else None,
-            created_by_uri=self.get_current_user(),
+            created_by_uri=current_user,
             predecessor_uri=s.predecessor_uri,
         )
         s.written_folder = folder

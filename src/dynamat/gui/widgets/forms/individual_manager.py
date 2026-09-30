@@ -815,6 +815,11 @@ class IndividualManagerWidget(QWidget):
                 key = f"{DYN}{prop_local}"
                 if key in existing and existing[key]:
                     data[key] = existing[key]
+            # An individual authored before the stamps were required may
+            # have none to preserve; dyn:ProvenanceStampRequiredShape requires
+            # them, so credit this edit as its creation.
+            data.setdefault(f"{DYN}hasCreatedBy", current_user)
+            data.setdefault(f"{DYN}hasCreatedDate", now_iso)
 
             data[f"{DYN}hasModifiedBy"] = current_user
             data[f"{DYN}hasModifiedDate"] = now_iso

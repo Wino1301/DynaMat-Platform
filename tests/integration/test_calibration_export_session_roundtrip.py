@@ -161,8 +161,11 @@ def staged(ontology_manager, state, destination) -> Path:
     downstream tests assert on the staged files cached at
     ``state.output_dir``.
     """
+    # The export records its creator (review finding H8); the writer
+    # raises without one.
     return prepare_calibration_artefacts(
         state, ontology_manager, destination=destination,
+        created_by="dyn:User_Test",
     )
 
 

@@ -50,7 +50,7 @@ Lazy (scipy required, imported on first attribute access):
 | `DiagnosticsResult` | dataclass | Per-test + aggregate fit quality + DQV metric list |
 | `assess_fit(params, dataset)` | function | Pure-compute fit-quality assessment |
 | `write_assessment_csvs(result, params, dataset, output_dir)` | function | Emit per-test + summary + per-test residual CSVs |
-| `write_outputs(fit_result, uncertainty_result, diagnostics_result, dataset, output_dir, ontology_manager, config=None, fit_config=None)` | function | Write activity TTL + parameter-card TTL + training-card JSON.  Pass `fit_config` to emit the `dyn:SimplifiedFitHyperparameterConfig` BNode. |
+| `write_outputs(fit_result, uncertainty_result, diagnostics_result, dataset, output_dir, ontology_manager, config=None, fit_config=None, *, created_by)` | function | Write activity TTL + parameter-card TTL + training-card JSON.  Pass `fit_config` to emit the `dyn:SimplifiedFitHyperparameterConfig` BNode.  `created_by` (the `dyn:User` URI) is required. |
 
 ## Usage
 
@@ -87,7 +87,8 @@ write_assessment_csvs(diag, fit_result.params, dataset, output_dir=Path("./outpu
 paths = write_outputs(fit_result, unc, diag, dataset,
                      output_dir="./output",
                      ontology_manager=om,
-                     fit_config=fit_config)
+                     fit_config=fit_config,
+                     created_by="dyn:User_ErwinCazares")
 ```
 
 ## Dependencies

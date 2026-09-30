@@ -25,7 +25,7 @@ None directly added at the writer-driver level — every URI emission goes throu
 
 | Symbol | Kind | Purpose |
 |---|---|---|
-| `write_outputs(fit_result, uncertainty_result, diagnostics_result, dataset, output_dir, ontology_manager, config=None, fit_config=None)` | function | Write activity TTL + parameter-card TTL + training-card JSON.  When `fit_config` is provided, the activity TTL also emits a `dyn:SimplifiedFitHyperparameterConfig` BNode. |
+| `write_outputs(fit_result, uncertainty_result, diagnostics_result, dataset, output_dir, ontology_manager, config=None, fit_config=None, *, created_by)` | function | Write activity TTL + parameter-card TTL + training-card JSON.  When `fit_config` is provided, the activity TTL also emits a `dyn:SimplifiedFitHyperparameterConfig` BNode.  `created_by` (the `dyn:User` URI) is required: it becomes `dyn:hasCreatedBy` on both records and the activity's `dyn:hasUser`; `ValueError` without it. |
 
 ## Usage
 
@@ -41,6 +41,7 @@ paths = write_outputs(
     dataset=dataset,
     output_dir="./output/A356_simplified",
     ontology_manager=om,
+    created_by="dyn:User_ErwinCazares",
     config={
         "stress_drop_fraction": 0.80,
         "min_stress_threshold": 10.0,

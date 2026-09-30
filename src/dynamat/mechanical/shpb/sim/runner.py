@@ -635,6 +635,14 @@ def postprocess_run(
 # Orchestration
 # ----------------------------------------------------------------------
 
+# Raised when a run would be written without an operator (review finding
+# H8): the SimRun activity must name its dyn:hasUser / dyn:hasCreatedBy.
+_MISSING_OPERATOR_MESSAGE = (
+    "operator_uri is required: a SimRun activity records the user who ran "
+    "it as dyn:hasUser and dyn:hasCreatedBy. Pass that user's dyn:User URI."
+)
+
+
 def run_specimen_simulation(
     om: "OntologyManager",
     specimen_id: str,
@@ -669,14 +677,27 @@ def run_specimen_simulation(
     solve : bool, optional
         Run LS-DYNA + post-process (default True). False assembles + writes
         a Planned bundle only.
-    operator_uri, app_version : str, optional
-        Provenance stamps for the bundle.
+    operator_uri : str
+        ``dyn:User`` URI of the person running the simulation; written
+        as the activity's operator (``dyn:hasUser``) and creator
+        (``dyn:hasCreatedBy``). Required for any run that is not
+        skipped: a missing one raises before the deck is assembled, so
+        a long solve is never wasted on a bundle the save gate would
+        reject.
+    app_version : str, optional
+        ``dyn:hasAppVersion`` stamp; defaults to
+        :data:`dynamat.config.Config.VERSION`.
     skip_validation : bool, optional
         Skip the bundle's SHACL validation.
 
     Returns
     -------
     SimRunOutcome
+
+    Raises
+    ------
+    ValueError
+        If ``operator_uri`` is empty and the specimen is sim-ready.
     """
     from dynamat.config import config
     from .deck_config import SimDeckConfig
@@ -691,6 +712,10 @@ def run_specimen_simulation(
             specimen_id=specimen_id, status="Skipped", resolved=resolved,
             message="; ".join(resolved.issues), warnings=list(resolved.warnings),
         )
+    if not operator_uri:
+        raise ValueError(_MISSING_OPERATOR_MESSAGE)
+    if app_version is None:
+        app_version = config.VERSION
 
     ncpu = config.sim_ncpu()
     memory_gb = config.sim_memory_gb()
@@ -845,12 +870,21 @@ def run_batch(
     mesh_bundles : list of pathlib.Path, optional
         Selected batch-variant bundle directories (from the runner panel).
         ``None`` runs one auto-resolved mesh per specimen.
+    operator_uri : str
+        Required; see :func:`run_specimen_simulation`.
 
     Returns
     -------
     list[SimRunOutcome]
         One outcome per (specimen, mesh) run, in plan order.
+
+    Raises
+    ------
+    ValueError
+        If ``operator_uri`` is empty (checked once, before any run).
     """
+    if not operator_uri:
+        raise ValueError(_MISSING_OPERATOR_MESSAGE)
     plan = _build_run_plan(om, specimen_ids, mesh_bundles)
     outcomes: list[SimRunOutcome] = []
     total = len(plan)

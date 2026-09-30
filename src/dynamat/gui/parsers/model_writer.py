@@ -33,9 +33,10 @@ Ontology Terms
   predicates (``prov:used`` → design, ``prov:wasInformedBy`` →
   optional batch, ``prov:generated`` → Model,
   ``prov:startedAtTime`` / ``endedAtTime``,
-  ``dyn:hasGenerationDuration``, ``dyn:hasOperator``, and the
-  ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` /
-  ``dyn:hasAppVersion`` provenance stamps).
+  ``dyn:hasGenerationDuration``, ``dyn:hasUser`` (the operator), and
+  the ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` /
+  ``dyn:hasAppVersion`` provenance stamps, which the Model node
+  carries too).
 - :class:`dyn:ModelGenArtifact` (subClassOf :class:`dyn:AnalysisFile`)
   — one node per emitted file; carries ``dyn:hasFilePath`` (relative
   to the activity folder for portability), ``dyn:hasFileFormat``,
@@ -290,6 +291,13 @@ def _emit_mesh_descriptor(
         )
 
 
+# Provenance stamps copied from the Activity onto the Model node.
+_MODEL_PROVENANCE_KEYS = (
+    "dyn:hasCreatedBy", "dyn:hasCreatedDate", "dyn:hasAppVersion",
+    "dyn:hasModifiedBy", "dyn:hasModifiedDate",
+)
+
+
 def _build_model_bundle_graph(
     *,
     ontology_manager,
@@ -314,12 +322,15 @@ def _build_model_bundle_graph(
     - ``Activity`` (``dyn:ModelGenerationActivity``) — carries
       ``prov:used`` (design), optional ``prov:wasInformedBy`` (batch),
       ``prov:generated`` (the Model), ``dyn:hasAnalysisFile`` (multi
-      → one per emitted file), timestamps, operator, and the
-      ``dyn:hasCreatedBy`` / ``Date`` / ``AppVersion`` provenance
-      stamps from ``activity_form_data_extra``.
+      → one per emitted file), timestamps, operator (``dyn:hasUser``),
+      and the ``dyn:hasCreatedBy`` / ``Date`` / ``AppVersion``
+      provenance stamps from ``activity_form_data_extra``.
     - ``Model`` (``dyn:LatticeManufacturingInstance`` / etc.) —
-      carries the design / geometry / output-format triples, plus
-      a ``prov:wasGeneratedBy`` back-link to the Activity.
+      carries the design / geometry / output-format triples, a
+      ``prov:wasGeneratedBy`` back-link to the Activity, and the same
+      creation (and, on an edit, modification) stamps as the Activity
+      unless ``instance_form_data`` supplies its own. The Model is a
+      ``dyn:Entity``, so ``dyn:ProvenanceStampRequiredShape`` requires them.
     - One ``dyn:ModelGenArtifact`` (subClassOf ``dyn:AnalysisFile``)
       per emitted file — ``dyn:hasFilePath`` (POSIX-style, relative
       to *activity_folder*), ``dyn:hasFileFormat``, ``dyn:hasFileName``,
@@ -427,6 +438,15 @@ def _build_model_bundle_graph(
             graph, model_ref, prop, value,
             ontology_manager.graph, ns_manager,
         )
+    # The Model shares the run's provenance: same creator, date and app
+    # version (plus modification stamps on an edit) as the Activity.
+    for prop in _MODEL_PROVENANCE_KEYS:
+        value = activity_form_data_extra.get(prop)
+        if value is not None and prop not in instance_form_data:
+            rdf_core.add_value_to_graph(
+                graph, model_ref, prop, value,
+                ontology_manager.graph, ns_manager,
+            )
 
     # ── Per-file ModelGenArtifact nodes ──────────────────────
     activity_folder = Path(activity_folder)
@@ -766,10 +786,12 @@ def _activity_extra(
     Parameters
     ----------
     operator_uri
-        User URI; also stamped as ``dyn:hasCreatedBy`` on a fresh save
-        when supplied. GUI callers block save before reaching the
-        writer when no user is selected; tests may pass ``None`` to
-        skip the stamp.
+        User URI, written as ``dyn:hasUser`` (the operator) and, on a
+        fresh save, as ``dyn:hasCreatedBy``. GUI callers block save
+        before reaching the writer when no user is selected. ``None``
+        omits both, and the save gate then rejects the bundle
+        (``dyn:ActivityShape`` / ``dyn:ProvenanceStampRequiredShape``); only
+        preview graphs and ``skip_validation`` tests pass ``None``.
     app_version
         Defaults to :data:`dynamat.config.config.VERSION` when
         ``None``; provide explicitly only to override (tests, replay).
@@ -787,7 +809,8 @@ def _activity_extra(
         Original ``{dyn:hasCreatedBy, dyn:hasCreatedDate,
         dyn:hasAppVersion}`` read from the existing bundle. Re-emitted
         verbatim on edit so the creation provenance survives the
-        overwrite.
+        overwrite; a key the old bundle lacks is filled from this save
+        (``operator_uri`` / ``end_time`` / the current version).
     """
     from datetime import datetime as _dt
     from ...config import config as _config
@@ -800,7 +823,7 @@ def _activity_extra(
         "dyn:hasMaxWorkers": int(max_workers),
     }
     if operator_uri is not None:
-        extra["dyn:hasOperator"] = operator_uri
+        extra["dyn:hasUser"] = operator_uri
 
     is_edit = modified_by is not None
     if is_edit and preserved_created:
@@ -808,6 +831,13 @@ def _activity_extra(
         for key in ("dyn:hasCreatedBy", "dyn:hasCreatedDate", "dyn:hasAppVersion"):
             if preserved_created.get(key) is not None:
                 extra[key] = preserved_created[key]
+        # A bundle written before the stamps were required may lack
+        # creator / date; dyn:ProvenanceStampRequiredShape requires them, so
+        # credit this save (the version falls through to the edit
+        # branch's refresh below).
+        if operator_uri is not None:
+            extra.setdefault("dyn:hasCreatedBy", operator_uri)
+        extra.setdefault("dyn:hasCreatedDate", end_time.isoformat())
     else:
         # Fresh save — mint creation provenance.
         if operator_uri is not None:

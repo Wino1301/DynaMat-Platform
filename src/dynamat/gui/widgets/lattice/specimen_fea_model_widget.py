@@ -1049,7 +1049,7 @@ class _FEASubForm(QWidget):
             f"{_DYN_NS}hasAppVersion",
             f"{_DYN_NS}hasModifiedBy",
             f"{_DYN_NS}hasModifiedDate",
-            f"{_DYN_NS}hasOperator",
+            f"{_DYN_NS}hasUser",
             "http://www.w3.org/ns/prov#wasGeneratedBy",
             "http://www.w3.org/1999/02/22-rdf-syntax-ns#type",
             "uri",
@@ -1254,7 +1254,7 @@ class _FEASubForm(QWidget):
 
         # Block save when no user is selected — mirrors the Batch
         # Manufacturing tab and specimen_form.  The activity provenance
-        # stamps (dyn:hasOperator / hasCreatedBy / hasCreatedDate /
+        # stamps (dyn:hasUser / hasCreatedBy / hasCreatedDate /
         # hasAppVersion) need an authoring user.  Capture it at save time
         # (the user may have been picked after Run fired) and refresh the
         # staged GenerationResult that the finalize call reads from.

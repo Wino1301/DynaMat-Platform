@@ -216,6 +216,7 @@ class TestRoundTrip:
                 {"test_uri": "http://x/T1", "included": False,
                  "exclusion_reason": "excluded by user"},
             ],
+            created_by_uri=f"{DYN}User_Test",
         )
         kwargs.update(overrides)
         return write_bounds_derivation(
@@ -329,6 +330,28 @@ class TestRoundTrip:
             [tmp_path], "SS316", SS316, "johnson_cook")
         assert active.card_uri == f"{DYN}SS316_JCBounds_002"
 
+    def test_missing_creator_rejected_before_disk(self, tmp_path):
+        # The card and the activity record who derived them (H8).
+        with pytest.raises(ValueError, match="created_by_uri"):
+            self._write(tmp_path, created_by_uri=None)
+        assert not (tmp_path / "SS316").exists()
+
+    def test_card_and_activity_carry_stamps_and_operator(self, tmp_path):
+        from rdflib import Graph, URIRef
+
+        folder = self._write(tmp_path)
+        user = URIRef(f"{DYN}User_Test")
+        card_g = Graph().parse(folder / "SS316_JCBounds_001_bounds_card.ttl")
+        act_g = Graph().parse(folder / "JCBOUNDS_SS316_001_derivation_activity.ttl")
+        card = URIRef(f"{DYN}SS316_JCBounds_001")
+        act = URIRef(f"{DYN}JCBOUNDS_SS316_001_Derivation")
+        for g, node in ((card_g, card), (act_g, act)):
+            assert list(g.objects(node, URIRef(f"{DYN}hasCreatedBy"))) == [user]
+            assert len(list(g.objects(node, URIRef(f"{DYN}hasCreatedDate")))) == 1
+            assert len(list(g.objects(node, URIRef(f"{DYN}hasAppVersion")))) == 1
+        assert list(act_g.objects(act, URIRef(f"{DYN}hasUser"))) == [user]
+        assert list(card_g.objects(card, URIRef(f"{DYN}hasUser"))) == []
+
     def test_partial_corridors_rejected_before_disk(self, tmp_path):
         partial = {k: v for k, v in self.CORRIDORS.items() if k != "m"}
         result = UnboundedFitResult(params=dict(TRUE), sigma={},
@@ -336,7 +359,7 @@ class TestRoundTrip:
         with pytest.raises(ValueError, match="missing parameter 'm'"):
             write_bounds_derivation(
                 tmp_path, "SS316", SS316, get_model("johnson_cook"),
-                result, partial)
+                result, partial, created_by_uri=f"{DYN}User_Test")
         assert not (tmp_path / "SS316").exists()
 
     def test_inverted_corridor_rejected(self, tmp_path):
@@ -346,4 +369,4 @@ class TestRoundTrip:
         with pytest.raises(ValueError, match="inverted"):
             write_bounds_derivation(
                 tmp_path, "SS316", SS316, get_model("johnson_cook"),
-                result, bad)
+                result, bad, created_by_uri=f"{DYN}User_Test")

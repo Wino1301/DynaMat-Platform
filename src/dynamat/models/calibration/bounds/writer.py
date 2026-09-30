@@ -10,13 +10,13 @@ Serialises one bounds derivation into its folder under
   discovery contract): corridors as ``dyn:BoundsQuantityValue``
   BNodes (``qudt:lowerBound``/``upperBound``) per ``model.bounds_props``, point-QuantityValue reference rate,
   informational ``dyn:hasSurfaceTstarRef``, the three derivation-span
-  BNodes, ``dyn:hasCorridorProvenanceFlag`` markers, and
-  ``prov:wasGeneratedBy`` → the activity.
+  BNodes, ``dyn:hasCorridorProvenanceFlag`` markers,
+  ``prov:wasGeneratedBy`` → the activity, and the creation stamps.
 - ``<Folder>_derivation_activity.ttl`` — the
   :class:`dyn:BoundsDerivationActivity`: method ``dyn:UnboundedFit``,
   window settings on a ``dyn:CalibrationConfig`` BNode,
-  ``dyn:hasProposalSigmaMultiplier``, creator/date, ``prov:used`` per
-  included test.
+  ``dyn:hasProposalSigmaMultiplier``, the operator (``dyn:hasUser``),
+  the creation stamps, ``prov:used`` per included test.
 - ``<Folder>_derivation_card.json`` — the numeric record: fitted
   theta +/- sigma (Jacobian AND bootstrap), rms, replicate settings,
   full test manifest, proposed vs authored corridors.
@@ -41,6 +41,11 @@ Ontology Terms
   :func:`mark_superseded`
 - ``prov:wasGeneratedBy`` / ``prov:used`` — card → activity, activity →
   each included test
+- ``dyn:hasUser`` — the operator, on the activity (required by
+  ``dyn:ActivityShape``)
+- ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` / ``dyn:hasAppVersion`` —
+  on the card and the activity (required by ``dyn:ProvenanceStampRequiredShape``;
+  the creator is a required argument)
 
 Related Modules
 ---------------
@@ -65,6 +70,7 @@ from typing import TYPE_CHECKING, Mapping, Optional
 
 from rdflib import OWL, RDF, XSD, BNode, Graph, Literal, Namespace, URIRef
 
+from dynamat.config import Config
 from dynamat.models.constitutive import ConstitutiveModel
 
 if TYPE_CHECKING:
@@ -211,8 +217,11 @@ def write_bounds_derivation(
     test_manifest : list or None, optional
         Manifest rows from ``CalibrationDataset.manifest_records``; each
         becomes a ``prov:used`` link.
-    created_by_uri : str or None, optional
-        Operator URI recorded as the activity's creator.
+    created_by_uri : str
+        ``dyn:User`` URI of the person deriving the bounds. Required
+        despite the ``None`` default (kept for keyword compatibility):
+        written as the activity's operator (``dyn:hasUser``) and as the
+        creator (``dyn:hasCreatedBy``) of the activity and the card.
     predecessor_uri : str or None, optional
         Prior card this one supersedes. Amending the *old* card is the
         caller's responsibility — see :func:`mark_superseded`.
@@ -225,13 +234,22 @@ def write_bounds_derivation(
     Raises
     ------
     ValueError
-        If ``corridors`` does not cover every ``model.param_names``
-        entry, or an edge pair is inverted — a partial or inverted card
-        would be rejected by the discovery layer's consumers anyway;
-        failing at write time keeps the folder tree free of dead cards.
+        If ``created_by_uri`` is empty (every derivation records who ran
+        it; ruled 2026-09-30, review finding H8), or ``corridors`` does
+        not cover every ``model.param_names`` entry, or an edge pair is
+        inverted — a partial or inverted card would be rejected by the
+        discovery layer's consumers anyway; failing at write time keeps
+        the folder tree free of dead cards.
     FileExistsError
         If the allocated folder already exists (concurrent writers).
     """
+    if not created_by_uri:
+        raise ValueError(
+            "write_bounds_derivation requires created_by_uri: the "
+            "derivation activity and its bounds card record the dyn:User "
+            "who created them (dyn:hasUser, dyn:hasCreatedBy). Pass that "
+            "user's URI."
+        )
     for name in model.param_names:
         if name not in corridors:
             raise ValueError(f"corridors missing parameter {name!r}")
@@ -252,6 +270,9 @@ def write_bounds_derivation(
     card_uri = DYN[card_local]
     activity_uri = DYN[f"{folder_name}_Derivation"]
     now = datetime.now()
+    creator = URIRef(created_by_uri)
+    created = Literal(now.isoformat(), datatype=XSD.dateTime)
+    app_version = Literal(Config.VERSION, datatype=XSD.string)
 
     # ── Card TTL ────────────────────────────────────────────────────
     g = Graph()
@@ -285,6 +306,9 @@ def write_bounds_derivation(
         g.add((card_uri, DYN.hasCorridorProvenanceFlag,
                Literal(f"{name}=carried_over")))
     g.add((card_uri, PROV.wasGeneratedBy, activity_uri))
+    g.add((card_uri, DYN.hasCreatedBy, creator))
+    g.add((card_uri, DYN.hasCreatedDate, created))
+    g.add((card_uri, DYN.hasAppVersion, app_version))
     card_path = folder / f"{card_local}_bounds_card.ttl"
     g.serialize(destination=str(card_path), format="turtle")
 
@@ -300,10 +324,10 @@ def write_bounds_derivation(
     a.add((activity_uri, PROV.generated, card_uri))
     if predecessor_uri:
         a.add((activity_uri, PROV.wasInformedBy, URIRef(predecessor_uri)))
-    if created_by_uri:
-        a.add((activity_uri, DYN.hasCreatedBy, URIRef(created_by_uri)))
-    a.add((activity_uri, DYN.hasCreatedDate,
-           Literal(now.isoformat(), datatype=XSD.dateTime)))
+    a.add((activity_uri, DYN.hasUser, creator))
+    a.add((activity_uri, DYN.hasCreatedBy, creator))
+    a.add((activity_uri, DYN.hasCreatedDate, created))
+    a.add((activity_uri, DYN.hasAppVersion, app_version))
     if window_settings:
         cfg = BNode()
         a.add((cfg, RDF.type, DYN.CalibrationConfig))

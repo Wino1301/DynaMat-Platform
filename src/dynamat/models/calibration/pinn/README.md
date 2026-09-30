@@ -128,6 +128,7 @@ ens_cfg = EnsembleConfig(
 runner = EnsembleRunner(
     dataset, ens_cfg, output_dir=Path("runs/A356_ensemble"),
     ontology_manager=om, device="cpu",
+    created_by="dyn:User_ErwinCazares",  # required
 )
 ensemble_result = runner.run()
 print(f"Consensus: {ensemble_result.consensus_params}")

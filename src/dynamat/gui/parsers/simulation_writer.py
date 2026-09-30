@@ -61,8 +61,10 @@ Ontology Terms
 - ``dyn:hasSimulation`` — specimen → activity back-link.
 - ``dyn:hasSoftwareModel`` / ``dyn:hasMaterialModel`` /
   ``dyn:hasSimulationStatus`` / ``dyn:hasProcessorCount`` /
-  ``dyn:hasMemoryAllocation`` / ``dyn:hasSimRunDuration`` /
-  ``dyn:hasOperator`` — activity settings + status.
+  ``dyn:hasMemoryAllocation`` / ``dyn:hasSimRunDuration`` —
+  activity settings + status.
+- ``dyn:hasUser`` — the operator (required on every activity by
+  ``dyn:ActivityShape``).
 - ``prov:used`` / ``prov:generated`` / ``prov:wasInformedBy`` /
   ``prov:wasGeneratedBy`` / ``prov:startedAtTime`` / ``prov:endedAtTime``.
 - ``dyn:hasAnalysisFile`` / ``dyn:hasFilePath`` / ``dyn:hasFileFormat`` /
@@ -310,10 +312,16 @@ class SimRunRecord:
     started_at, ended_at : str or None
         ISO-8601 timestamps (``prov:startedAtTime`` / ``endedAtTime``).
     operator_uri : str or None
-        ``dyn:hasOperator``.
+        The operator, written as ``dyn:hasUser``.
     created_by_uri, created_date, app_version : str or None
         Provenance stamps (``dyn:hasCreatedBy`` / ``hasCreatedDate`` /
-        ``hasAppVersion``).
+        ``hasAppVersion``). The save gate requires the operator and all
+        three stamps (``dyn:ActivityShape`` /
+        ``dyn:ProvenanceStampRequiredShape``); a ``None`` here is only valid
+        with ``skip_validation``. The runner
+        (:func:`~dynamat.mechanical.shpb.sim.runner.run_specimen_simulation`)
+        fills them from its required ``operator_uri`` and
+        ``Config.VERSION``.
     artifacts : list of SimArtifact
         Emitted files. Activity-attached artifacts must include at least
         the deck (SHACL ``hasAnalysisFile`` minCount 1).
@@ -452,7 +460,7 @@ def build_sim_run_graph(
         add(activity_ref, "dyn:hasSimRunDuration",
             _qv(record.run_duration_s, "unit:SEC", "qkdv:Time"))
     if record.operator_uri:
-        add(activity_ref, "dyn:hasOperator", record.operator_uri)
+        add(activity_ref, "dyn:hasUser", record.operator_uri)
     if record.started_at:
         add(activity_ref, "prov:startedAtTime", record.started_at)
     if record.ended_at:

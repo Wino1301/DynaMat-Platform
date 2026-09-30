@@ -45,6 +45,9 @@ provides:
 - :class:`qkdv:DimensionlessRatio` / :class:`qkdv:StrainRate` /
   :class:`unit:UNITLESS` / :class:`unit:PER-SEC` — quantity-kind +
   unit URIs (prefixed forms) attached to applicability conditions.
+- ``created_by`` in both payloads, which the shared writer emits as
+  ``dyn:hasCreatedBy`` (activity + card) and ``dyn:hasUser`` (activity)
+  alongside the date / version stamps.
 
 Related Modules
 ---------------
@@ -93,6 +96,8 @@ def write_outputs(
     config: dict[str, Any] | None = None,
     fit_config: "JCFitConfig | None" = None,
     ensemble_result: Any = None,
+    *,
+    created_by: str | None = None,
 ) -> dict[str, Path]:
     """Write activity TTL, parameter-card TTL, and training-card JSON.
 
@@ -142,16 +147,32 @@ def write_outputs(
         ``dyn:hasUncertaintySource`` naming the estimator, and the JSON
         gains an ``ensemble`` block holding the member distribution.
         ``None`` (default) is a plain single fit.
+    created_by : str
+        ``dyn:User`` URI of the person running the fit, stamped as
+        ``dyn:hasCreatedBy`` on the activity and card and as the
+        activity's ``dyn:hasUser``.  Required despite the ``None``
+        default (keyword-only, kept last for call compatibility).
 
     Returns
     -------
     dict[str, pathlib.Path]
         Keys ``activity_ttl`` / ``parameter_card_ttl`` /
         ``training_card_json`` mapping to the on-disk paths.
+
+    Raises
+    ------
+    ValueError
+        If ``created_by`` is empty (checked before anything is written).
     """
     from dynamat.models.calibration.io.ttl_writer import CalibrationTTLWriter
     from dynamat.models.calibration.io.json_writer import TrainingCardWriter
 
+    if not created_by:
+        raise ValueError(
+            "write_outputs requires created_by: the fit's activity and "
+            "card record the dyn:User who created them (dyn:hasCreatedBy, "
+            "and dyn:hasUser on the activity). Pass that user's URI."
+        )
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().isoformat()
@@ -181,6 +202,7 @@ def write_outputs(
     if fit_config is not None:
         activity_data["training_config"] = fit_config
 
+    activity_data["created_by"] = created_by
     ttl_writer = CalibrationTTLWriter(ontology_manager)
     activity_path = output_dir / "calibration_activity.ttl"
     ttl_writer.write_activity(activity_data, activity_path)
@@ -223,6 +245,8 @@ def write_outputs(
         # passed it, so this closes a writer-parity gap.
         "identifiability_flags": uncertainty_result.identifiability_flags,
         "identifiability_flag_m": uncertainty_result.identifiability_flag_m,
+        "created_by": created_by,
+        "created_date": timestamp,
     }
 
     card_path = output_dir / "parameter_card.ttl"

@@ -644,6 +644,18 @@ class FEABatchRunnerWidget(QWidget):
                 operator_uri = self.main_window.get_current_user()
             except Exception:
                 operator_uri = None
+        # Block before any solve when no user is selected: every SimRun
+        # activity records its operator (dyn:hasUser) and creator, and
+        # run_batch refuses to start without one. Mirrors the lattice
+        # tabs' "No User Selected" guard.
+        if not operator_uri:
+            QMessageBox.warning(
+                self, "No User Selected",
+                "Select a user from the action panel before running - "
+                "each simulation run records the user who ran it for "
+                "provenance.",
+            )
+            return
 
         verb = "Solving" if solve else "Assembling decks for"
         self._log.clear()
@@ -656,7 +668,7 @@ class FEABatchRunnerWidget(QWidget):
 
         self._worker = SimRunWorker(
             self.ontology_manager, ids, solve=solve, mesh_bundles=mesh_bundles,
-            operator_uri=operator_uri, app_version=getattr(Config, "APP_VERSION", None),
+            operator_uri=operator_uri, app_version=Config.VERSION,
         )
         self._worker.progress.connect(self._on_progress)
         self._worker.finished_ok.connect(self._on_finished)

@@ -88,6 +88,9 @@ def _record(folder: Path, *, status="Completed", with_result=True) -> W.SimRunRe
         status=status,
         ncpu=24, memory_gb=80.0, run_duration_s=412.5,
         started_at="2026-06-15T10:00:00", ended_at="2026-06-15T10:06:52",
+        # The operator is required on every activity (dyn:ActivityShape,
+        # review finding H8); the runner passes the same user as creator.
+        operator_uri="dyn:User_ErwinCazares",
         created_by_uri="dyn:User_ErwinCazares",
         created_date="2026-06-15T10:06:52", app_version="0.1.0",
         artifacts=artifacts,
@@ -140,6 +143,32 @@ class TestBuildSimRunGraph:
         assert list(g.subjects(RDF.type, DYN.SHPBSimulationResult)) == []
         assert list(g.objects(None, PROV.generated)) == []
 
+    def test_operator_written_as_has_user(self, ontology_manager, tmp_path):
+        # dyn:hasUser is the one operator predicate (H8); dyn:hasOperator
+        # is reserved for the criterion-node comparison string.
+        rec = _record(tmp_path / "f")
+        g = W.build_sim_run_graph(
+            ontology_manager, rec,
+            activity_local="DYNML-A356-0001_SimRun_001",
+            result_local="DYNML-A356-0001_SimResult_001",
+            activity_folder=tmp_path / "f",
+        )
+        act = next(g.subjects(RDF.type, DYN.SHPBSimulationActivity))
+        assert list(g.objects(act, DYN.hasUser)) == [DYN.User_ErwinCazares]
+        assert list(g.triples((None, DYN.hasOperator, None))) == []
+
+    def test_all_three_stamps_on_activity(self, ontology_manager, tmp_path):
+        rec = _record(tmp_path / "f")
+        g = W.build_sim_run_graph(
+            ontology_manager, rec,
+            activity_local="DYNML-A356-0001_SimRun_001",
+            result_local="DYNML-A356-0001_SimResult_001",
+            activity_folder=tmp_path / "f",
+        )
+        act = next(g.subjects(RDF.type, DYN.SHPBSimulationActivity))
+        for pred in (DYN.hasCreatedBy, DYN.hasCreatedDate, DYN.hasAppVersion):
+            assert len(list(g.objects(act, pred))) == 1, pred
+
     def test_no_specimen_link_in_bundle(self, ontology_manager, tmp_path):
         # The specimen → activity back-link now lives on the specimen TTL
         # (appended by write_sim_run_bundle via link_specimen_simulation),
@@ -154,6 +183,7 @@ class TestBuildSimRunGraph:
         assert list(g.triples((None, DYN.hasSimulation, None))) == []
 
 
+@pytest.mark.usefixtures("catalog_test_users")  # hasCreatedBy -> dyn:User (H8)
 class TestWriteSimRunBundle:
 
     def test_completed_run_validates_and_writes(
@@ -209,6 +239,7 @@ def _write_specimen_ttl(root: Path, specimen_id: str = "DYNML-A356-0001") -> Pat
     return ttl
 
 
+@pytest.mark.usefixtures("catalog_test_users")  # hasCreatedBy -> dyn:User (H8)
 class TestSpecimenLink:
     """The dyn:hasSimulation link lives on the specimen TTL (round-trip)."""
 

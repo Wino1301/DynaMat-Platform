@@ -264,6 +264,71 @@ class TestRunSpecimenSimulationSkip:
         assert "folder not found" in out.message
 
 
+class TestRunOperatorAndVersion:
+    """A run records its operator and app version (review finding H8).
+
+    Every stored SimRun activity lacked dyn:hasAppVersion because the
+    batch runner widget passed ``Config.APP_VERSION`` (no such
+    attribute, so ``None``); the runner now defaults to
+    ``Config.VERSION``. The operator (dyn:hasUser + dyn:hasCreatedBy)
+    is required and checked before the deck is assembled.
+    """
+
+    @staticmethod
+    def _ready(monkeypatch, tmp_path):
+        from types import SimpleNamespace
+
+        resolved = SimpleNamespace(
+            is_ready=True, issues=[], warnings=[],
+            specimen_dir=tmp_path / "DYNML-X-0001",
+            specimen_uri="dyn:DYNML_X_0001",
+            mesh_model_uri="dyn:DYNML_X_0001_Model_001",
+            jc_card_uri=None, source_test_uri=None,
+        )
+        resolved.specimen_dir.mkdir()
+        monkeypatch.setattr(
+            R, "resolve_specimen_sim_inputs", lambda *a, **k: resolved,
+        )
+        return resolved
+
+    def test_missing_operator_raises_before_the_deck(self, monkeypatch, tmp_path, ontology_manager):
+        self._ready(monkeypatch, tmp_path)
+        calls = []
+        monkeypatch.setattr(R, "prepare_deck", lambda *a, **k: calls.append(a))
+        with pytest.raises(ValueError, match="operator_uri"):
+            R.run_specimen_simulation(ontology_manager, "DYNML-X-0001", solve=False)
+        assert calls == []
+
+    def test_run_batch_requires_operator_up_front(self, ontology_manager):
+        with pytest.raises(ValueError, match="operator_uri"):
+            R.run_batch(ontology_manager, ["DYNML-X-0001"])
+
+    def test_app_version_defaults_to_config_version(self, monkeypatch, tmp_path, ontology_manager):
+        from dynamat.config import Config
+        from dynamat.gui.parsers import simulation_writer as W
+
+        self._ready(monkeypatch, tmp_path)
+        deck = tmp_path / "deck.k"
+        deck.write_text("*KEYWORD\n*END\n", encoding="utf-8")
+        monkeypatch.setattr(R, "prepare_deck", lambda *a, **k: (None, deck))
+        captured = {}
+
+        def _fake_write(om, record, **kwargs):
+            captured["record"] = record
+            from types import SimpleNamespace
+            return SimpleNamespace(ttl_path=None)
+
+        monkeypatch.setattr(W, "write_sim_run_bundle", _fake_write)
+        R.run_specimen_simulation(
+            ontology_manager, "DYNML-X-0001", solve=False,
+            operator_uri="dyn:User_Test",
+        )
+        rec = captured["record"]
+        assert rec.app_version == Config.VERSION
+        assert rec.operator_uri == "dyn:User_Test"
+        assert rec.created_by_uri == "dyn:User_Test"
+
+
 class TestBuildRunPlan:
     """The (specimen, mesh) expansion behind run_batch."""
 

@@ -503,6 +503,13 @@ def prepare_calibration_artefacts(
         re-scan and a moment of race-window risk if two callers
         export concurrently.  The wizard's Export page always passes
         the destination explicitly.
+    is_active : bool, default False
+        Written as the card's ``dyn:isActive``.
+    created_by : str
+        ``dyn:User`` URI of the exporting user: ``dyn:hasCreatedBy`` on
+        the activity and card, ``dyn:hasUser`` on the activity.
+        Required despite the ``None`` default (kept for keyword
+        compatibility).
     ensemble_bundle : EnsembleSnapshotBundle or None, default None
         Result of an Export-page snapshot rebuild over an ensemble.
         When given, every ensemble artefact — the per-seed cards, the
@@ -520,8 +527,9 @@ def prepare_calibration_artefacts(
     Raises
     ------
     ValueError
-        If the state lacks a training result or its ``output_dir`` is
-        missing / unreadable.
+        If the state lacks a training result, its ``output_dir`` is
+        missing / unreadable, or ``created_by`` is empty (checked in
+        that order, before anything is written).
     """
     if not state.has_training_result():
         raise ValueError("No training result to export; run training first.")
@@ -532,6 +540,11 @@ def prepare_calibration_artefacts(
         raise ValueError(
             f"Training output directory {src_dir} no longer exists "
             "(tempdir cleaned up?); re-run training to recreate artefacts."
+        )
+    if not created_by:
+        raise ValueError(
+            "No user selected: the calibration activity and card record "
+            "the user who created them. Select a user in the action panel."
         )
 
     if destination is None:
@@ -614,9 +627,12 @@ def rewrite_ensemble_artefacts(
     run_name : str
         Destination folder basename.  Drives both the emitted
         filenames and the ``<run_name>_Calib*`` URIs already on disk.
-    created_by : str or None, default None
-        User URI for the ``dyn:Entity`` provenance stamps; ``None``
-        skips them, matching the single-seed tolerance.
+    created_by : str
+        User URI for the provenance stamps and the activities'
+        ``dyn:hasUser``; stamped as ``dyn:hasModifiedBy`` on the
+        rewritten seed cards, whose creation stamps are kept.  Required
+        despite the ``None`` default: :class:`EnsembleRunner` raises
+        ``ValueError`` without it.
 
     Notes
     -----
@@ -691,6 +707,7 @@ def rewrite_ensemble_artefacts(
         runner._build_applicability(),
         _seed_dqv_metrics,
         model=state.model,
+        modified_by=created_by,
     )
 
     # 2-4. Ensemble cards + summary CSVs, through the runner's own
@@ -1156,22 +1173,31 @@ def _attach_entity_metadata(
     created_by: str | None,
     timestamp: str | None = None,
 ) -> None:
-    """Inject ``dyn:Entity`` metadata into a writer payload.
+    """Inject the provenance stamps into a writer payload.
 
-    Same five fields the specimen form stamps (commit precedent in
-    ``specimen_form.py`` line ~647): created/modified user, ISO 8601
-    timestamps, and the platform version.  ``timestamp`` defaults to
-    ``datetime.now()`` so card payloads (which don't carry a separate
-    ``prov:startedAtTime``) get the write moment; activity payloads
-    pass their existing ``prov:startedAtTime`` so the same value is
-    shared by ``hasCreatedDate`` and the PROV-O timestamp.
+    Same five fields the specimen form stamps: created/modified user,
+    ISO 8601 timestamps, and the platform version.  ``timestamp``
+    defaults to ``datetime.now()`` so card payloads (which don't carry
+    a separate ``prov:startedAtTime``) get the write moment; activity
+    payloads pass their existing ``prov:startedAtTime`` so the same
+    value is shared by ``hasCreatedDate`` and the PROV-O timestamp.
+    :class:`~dynamat.models.calibration.io.ttl_writer.CalibrationTTLWriter`
+    also writes ``created_by`` as the activity's ``dyn:hasUser``.
+
+    Raises
+    ------
+    ValueError
+        If ``created_by`` is empty: every calibration record names its
+        creator (review finding H8). The wizard pages check for a
+        selected user before a write can reach here.
     """
     from dynamat.config import Config
 
     if not created_by:
-        # No user selected — skip stamps rather than emit half a record.
-        # Specimen form behaves the same way (logger.warning + skip).
-        return
+        raise ValueError(
+            "Cannot stamp the calibration payload: no created_by user. "
+            "Select a user in the action panel before training or exporting."
+        )
     ts = timestamp or datetime.now().isoformat()
     payload["created_by"] = created_by
     payload["created_date"] = ts

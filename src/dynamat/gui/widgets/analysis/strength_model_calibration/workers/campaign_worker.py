@@ -234,8 +234,11 @@ class CampaignWorker(QThread):
         clones).
     ontology_manager : OntologyManager
         Writers + SHACL contract for the unattended exports.
-    created_by : str or None
-        Current user URI for provenance stamps on every member.
+    created_by : str
+        Current user URI for provenance stamps (and each member
+        activity's ``dyn:hasUser``) on every member.  Required: the
+        member export raises ``ValueError`` without it, and the
+        training page blocks a start with no user selected.
     sync_manager : SyncManager or None
         Hub sync for publishing each member as it lands.  ``None``
         (sync off / unwired) keeps the pre-sync behaviour: members stay

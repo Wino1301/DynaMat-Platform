@@ -77,6 +77,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -616,6 +617,38 @@ def set_seed_export_snapshot(ttl_path: Path, stage: str) -> bool:
     return True
 
 
+def _read_creation_stamps(ttl_path: Path) -> dict[str, str]:
+    """Read the creation stamps of the card in ``ttl_path``.
+
+    Returns ``{"created_by": ..., "created_date": ...}`` holding only
+    the stamps found on the subject carrying ``dyn:hasCreatedBy`` (the
+    card: nothing else in a card file is stamped).  A file without a
+    creator, or an unreadable one, yields ``{}``.  ``created_by`` comes
+    back in ``dyn:`` prefixed form when it is a platform URI.
+    """
+    from rdflib import Graph, URIRef
+
+    dyn = "https://dynamat.utep.edu/ontology#"
+    g = Graph()
+    try:
+        g.parse(str(ttl_path), format="turtle")
+    except Exception:
+        logger.debug("Could not read creation stamps from %s", ttl_path, exc_info=True)
+        return {}
+    subject = next(g.subjects(URIRef(dyn + "hasCreatedBy"), None), None)
+    if subject is None:
+        return {}
+    out: dict[str, str] = {}
+    creator = g.value(subject, URIRef(dyn + "hasCreatedBy"))
+    if creator is not None:
+        text = str(creator)
+        out["created_by"] = "dyn:" + text[len(dyn):] if text.startswith(dyn) else text
+    created = g.value(subject, URIRef(dyn + "hasCreatedDate"))
+    if created is not None:
+        out["created_date"] = str(created)
+    return out
+
+
 def rewrite_seed_cards(
     bundle: EnsembleSnapshotBundle,
     seed_meta: list[dict[str, Any]],
@@ -624,6 +657,8 @@ def rewrite_seed_cards(
     applicability: list[dict[str, Any]],
     dqv_metrics_fn: Any,
     model: "ConstitutiveModel | None" = None,
+    *,
+    modified_by: str | None = None,
 ) -> list[Path]:
     """Rewrite each seed's cards — and the stage tag naming them — in place.
 
@@ -667,6 +702,13 @@ def rewrite_seed_cards(
     model : ConstitutiveModel or None, default None
         Resolved model driving the card's RDF class and per-parameter
         predicates.  Falls back to ``dataset.model``.
+    modified_by : str or None, optional
+        ``dyn:User`` URI of the user running the retrofit, stamped as
+        ``dyn:hasModifiedBy``.  Each card keeps the creation stamps it
+        carries on disk (:func:`_read_creation_stamps`); a card with no
+        creator on disk is credited to ``modified_by``.  With neither,
+        the writer refuses the card (it requires a creator), which the
+        per-seed best-effort handling logs and skips.
 
     Returns
     -------
@@ -710,7 +752,14 @@ def rewrite_seed_cards(
         card_path = resolve_run_file(snapshot.seed_dir, "parameter_card.ttl")
         if card_path is not None:
             try:
+                stamps = _read_creation_stamps(card_path)
                 ttl_writer.write_parameter_card({
+                    # Rewriting in place is a modification: keep the
+                    # card's creation stamps, record who retrofitted it.
+                    "created_by": stamps.get("created_by") or modified_by,
+                    "created_date": stamps.get("created_date"),
+                    "modified_by": modified_by,
+                    "modified_date": datetime.now().isoformat(),
                     "card_id": meta["card_id"],
                     "material_uri": dataset.material_uri,
                     "activity_uri": f"dyn:{meta['activity_id']}",

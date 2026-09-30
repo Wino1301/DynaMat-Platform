@@ -71,6 +71,12 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
 )
 
 
+# Calibration payload builders require a creator (review finding H8):
+# ``_attach_entity_metadata`` raises without one. A placeholder URI;
+# these tests inspect the payload, they do not validate it.
+_CREATOR = "dyn:User_Test"
+
+
 # ============================================================================
 # _material_slug
 # ============================================================================
@@ -594,6 +600,7 @@ class TestWriteSingleSeedJsonName:
         )
         cw._write_single_seed_artefacts(
             state, ontology_manager=None, run_name="JCPINN_SS316_060",
+            created_by=_CREATOR,
         )
         assert written["json_path"].name == "JCPINN_SS316_060_training_card.json"
         assert written["jc_params"]["C"] == 0.0355
@@ -721,6 +728,7 @@ class TestBuildActivityData:
 
     def test_returns_dict_with_documented_keys(self, tmp_path):
         data = cw._build_activity_data(
+            created_by=_CREATOR,
             state=self._state(),
             activity_id="Act_X",
             card_id="Card_X",
@@ -737,6 +745,7 @@ class TestBuildActivityData:
 
     def test_empty_test_uris_skipped(self, tmp_path):
         data = cw._build_activity_data(
+            created_by=_CREATOR,
             state=self._state(),
             activity_id="A", card_id="C",
             method_label="PINN", timestamp="ts", output_dir=tmp_path,
@@ -745,6 +754,7 @@ class TestBuildActivityData:
 
     def test_bounds_uri_extracted(self, tmp_path):
         data = cw._build_activity_data(
+            created_by=_CREATOR,
             state=self._state(),
             activity_id="A", card_id="C",
             method_label="PINN", timestamp="ts", output_dir=tmp_path,
@@ -757,6 +767,7 @@ class TestBuildActivityData:
             method_uri=METHOD_PINN,
         )
         data = cw._build_activity_data(
+            created_by=_CREATOR,
             state=s,
             activity_id="A", card_id="C",
             method_label="PINN", timestamp="ts", output_dir=tmp_path,
@@ -832,6 +843,7 @@ class TestBuildCardData:
             assessment={"summary": {"RMSE_median": 12.5}},
         )
         data = cw._build_card_data(
+            created_by=_CREATOR,
             state=s, activity_id="Act_X", card_id="Card_X", is_active=True,
         )
         assert data["card_id"] == "Card_X"
@@ -849,6 +861,7 @@ class TestBuildCardData:
             training_result=SimpleNamespace(jc_params={"A": 350.0}),
         )
         data = cw._build_card_data(
+            created_by=_CREATOR,
             state=s, activity_id="Act_X", card_id="Card_X",
         )
         # New default — user must opt in via the Export-page
@@ -864,6 +877,7 @@ class TestBuildCardData:
             assessment={"summary": {"RMSE_median": 12.5}},
         )
         data = cw._build_card_data(
+            created_by=_CREATOR,
             state=s, activity_id="A", card_id="C",
         )
         assert len(data["dqv_metrics"]) == 1
@@ -877,7 +891,7 @@ class TestBuildCardData:
             training_result=SimpleNamespace(jc_params={"A": 350.0}),
             dataset=SimpleNamespace(edot_ref=2000.0),
         )
-        data = cw._build_card_data(state=s, activity_id="A", card_id="C")
+        data = cw._build_card_data(created_by=_CREATOR, state=s, activity_id="A", card_id="C")
         assert data["edot_ref"] == 2000.0
 
     def test_edot_ref_defaults_to_one_without_dataset(self):
@@ -885,7 +899,7 @@ class TestBuildCardData:
             method_uri=METHOD_PINN,
             training_result=SimpleNamespace(jc_params={"A": 350.0}),
         )
-        data = cw._build_card_data(state=s, activity_id="A", card_id="C")
+        data = cw._build_card_data(created_by=_CREATOR, state=s, activity_id="A", card_id="C")
         assert data["edot_ref"] == 1.0
 
     def test_surface_profile_uri_derived_from_the_stamped_strings(self):
@@ -900,7 +914,7 @@ class TestBuildCardData:
                 "surface_profile_version": "2026-08-14",
             }},
         )
-        data = cw._build_card_data(state=s, activity_id="A", card_id="C")
+        data = cw._build_card_data(created_by=_CREATOR, state=s, activity_id="A", card_id="C")
         assert data["surface_profile_uri"] == "dyn:ZASurfaceProfile_2026_08_14"
 
     def test_surface_profile_uri_empty_without_stamps(self):
@@ -911,7 +925,7 @@ class TestBuildCardData:
             training_result=SimpleNamespace(jc_params={"A": 350.0}),
             assessment={"summary": {"RMSE_median": 12.5}},
         )
-        data = cw._build_card_data(state=s, activity_id="A", card_id="C")
+        data = cw._build_card_data(created_by=_CREATOR, state=s, activity_id="A", card_id="C")
         assert data["surface_profile_uri"] == ""
 
 
@@ -980,7 +994,7 @@ class TestBuildMat224Tables:
             training_result=SimpleNamespace(jc_params={"A": 350.0}),
             forward_predictions={1000: "p1"},
         )
-        data = cw._build_card_data(state=s, activity_id="Act", card_id="Card")
+        data = cw._build_card_data(created_by=_CREATOR, state=s, activity_id="Act", card_id="Card")
         assert "mat224_tables" in data
         assert len(data["mat224_tables"]) == 2
 
@@ -990,7 +1004,7 @@ class TestBuildMat224Tables:
             method_uri=METHOD_PINN,
             training_result=SimpleNamespace(jc_params={"A": 350.0}),
         )
-        data = cw._build_card_data(state=s, activity_id="Act", card_id="Card")
+        data = cw._build_card_data(created_by=_CREATOR, state=s, activity_id="Act", card_id="Card")
         assert data["mat224_tables"] == []
 
 
@@ -1783,7 +1797,7 @@ class TestUncertaintySource:
                 "uncertainty_basis": "cluster_robust",
             },
         )
-        data = cw._build_card_data(state=state, activity_id="A", card_id="C")
+        data = cw._build_card_data(created_by=_CREATOR, state=state, activity_id="A", card_id="C")
         assert data["uncertainty_source"] == "cluster_robust"
 
 

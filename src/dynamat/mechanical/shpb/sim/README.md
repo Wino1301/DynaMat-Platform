@@ -67,8 +67,8 @@ Resolution:
 - `list_specimen_mesh_candidates(om, specimen_id) -> list[MeshCandidate]` — a specimen's run candidates (batch first, then overrides)
 
 Orchestration (solve + post-process are gated, workstation-only):
-- `run_specimen_simulation(om, specimen_id, *, solve=True, ...) -> SimRunOutcome` — resolve → assemble → (solve) → post-process → write one run
-- `run_batch(om, specimen_ids, *, mesh_bundles=None, ...) -> list[SimRunOutcome]` — run over the (specimen, mesh) run plan
+- `run_specimen_simulation(om, specimen_id, *, solve=True, operator_uri, ...) -> SimRunOutcome` — resolve → assemble → (solve) → post-process → write one run; `operator_uri` (the `dyn:User` running it, written as `dyn:hasUser` + `dyn:hasCreatedBy`) is required and checked before the deck is assembled, `app_version` defaults to `Config.VERSION`
+- `run_batch(om, specimen_ids, *, mesh_bundles=None, operator_uri, ...) -> list[SimRunOutcome]` — run over the (specimen, mesh) run plan; raises `ValueError` up front without `operator_uri`
 - `specimen_geometry(specimen_dir) -> tuple[float | None, float | None]` — read `(height_mm, cross_section_mm2)` from a specimen TTL
 - `strip_materials_from_kfile(text) -> str` — drop every `*MAT` block from a k-file
 - `write_material_free_mesh(src_kfile, dst_kfile) -> Path` — write a `*MAT`-stripped mesh copy
@@ -84,11 +84,14 @@ if not resolved.is_ready:
     print("Blocked:", resolved.issues)        # e.g. mesh lacks *SET_SEGMENT
 else:
     # Off-workstation: assemble the deck + write a Planned bundle (no solve).
-    outcome = run_specimen_simulation(om, "DYNML-A356-0001", solve=False)
+    outcome = run_specimen_simulation(
+        om, "DYNML-A356-0001", solve=False,
+        operator_uri="https://dynamat.utep.edu/ontology#User_ErwinCazares",
+    )
     print(outcome.status, outcome.deck_path)   # -> "Planned" <run_dir>/..._Sim_001.k
 
 # On a workstation with LS-DYNA configured (config.lsdyna_exe()):
-#   outcome = run_specimen_simulation(om, "DYNML-A356-0001")  # solves + writes a SimRun bundle
+#   outcome = run_specimen_simulation(om, "DYNML-A356-0001", operator_uri=user)  # solves + writes a SimRun bundle
 ```
 
 ## Dependencies
