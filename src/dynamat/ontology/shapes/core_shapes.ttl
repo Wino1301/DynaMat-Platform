@@ -110,10 +110,12 @@ dyn:EntityShape a sh:NodeShape ;
 #       their provenance comes from the stamped record in the same file;
 #     - every blank node: nested under a stamped record in the same file.
 #   The target matches rdf:type directly, which reaches descendants
-#   because every engine materialises ancestor types first:
-#   InputContract adds the transitive rdfs:subClassOf closure as rdf:type
-#   triples, and SHACLValidator runs pyshacl with inference='rdfs'. A
-#   property-path walk (rdf:type/rdfs:subClassOf*) was measured at ~35 s
+#   because every gate materialises ancestor types first: InputContract
+#   adds the transitive rdfs:subClassOf closure as rdf:type triples.
+#   SHACLValidator does not (inference='rdfs' over the data graph alone
+#   sees no subClassOf links), so it reaches only records typed with a
+#   listed class directly; no gate or tool uses it. A property-path
+#   walk (rdf:type/rdfs:subClassOf*) was measured at ~35 s
 #   over the 854-file tree (one target query per validation chunk) and
 #   bought nothing on those engines. A caller that validates without a
 #   type closure reaches only records typed with a listed class directly.

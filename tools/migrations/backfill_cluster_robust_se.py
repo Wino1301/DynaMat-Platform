@@ -454,7 +454,7 @@ def main() -> int:
             "\nThese cards now quote a 50-80x wider bar than any figure or "
             "table generated before this pass.  Re-render anything that "
             "plots a parameter error bar, and validate with:\n"
-            "  python tools/validate_ttl.py <run folder>"
+            "  dynamat --validate <run folder>"
         )
     return 0
 

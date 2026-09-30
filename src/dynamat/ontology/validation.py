@@ -45,10 +45,11 @@ Related Modules
   uses; :meth:`ValidationReport.to_validation_result` converts its
   report into this module's :class:`ValidationResult`.
 - :mod:`dynamat.gui.parsers.rdf_core` — ``validate_graph`` (the GUI
-  form save gate) returns a :class:`ValidationResult` built that way;
-  it no longer calls :class:`SHACLValidator`.
-- ``tools/validate_ttl.py`` and :func:`dynamat.ontology.create_validator`
-  — the remaining :class:`SHACLValidator` callers.
+  form save gate, also behind ``tools/validate_ttl.py``) returns a
+  :class:`ValidationResult` built that way; it no longer calls
+  :class:`SHACLValidator`.
+- :func:`dynamat.ontology.create_validator` — the remaining
+  :class:`SHACLValidator` caller outside the tests.
 - :mod:`dynamat.gui.widgets.validation_results_dialog` — renders
   :class:`ValidationResult` to the user.
 

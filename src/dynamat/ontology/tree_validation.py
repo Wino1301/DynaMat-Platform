@@ -28,10 +28,10 @@ The pass is cross-file aware, which a per-file run is not:
    individuals) and in a tree-wide ``rdf:type`` index (records in other
    chunks). A calibration card's ``prov:wasGeneratedBy`` activity in a
    sibling file, or its ``dyn:forMaterial`` material in the lab
-   catalog, therefore resolves instead of raising the false
-   ``sh:class`` violation that
-   :class:`~dynamat.ontology.validation.SHACLValidator` (and
-   ``tools/validate_ttl.py``) report on a single file.
+   catalog, therefore resolves. ``tools/validate_ttl.py`` (the GUI
+   save gate on one file) resolves the catalog material but not the
+   sibling-file activity, and reports that one as a false ``sh:class``
+   violation.
 
 Why chunks rather than one merged graph: some shapes carry SPARQL
 constraints that compare a node against every other node in the graph.

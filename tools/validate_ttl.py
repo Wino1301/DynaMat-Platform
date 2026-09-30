@@ -1,32 +1,48 @@
 """
 DynaMat Platform - TTL Validation Tool
-Validate TTL files against SHACL shapes for data quality assurance.
+Validate one TTL file against the platform's SHACL shapes.
 
-This tool validates RDF/Turtle files against SHACL (Shapes Constraint Language)
-validation shapes, providing detailed feedback on violations, warnings, and
-informational issues.
+This tool validates an RDF/Turtle file against SHACL (Shapes Constraint
+Language) validation shapes, providing detailed feedback on violations,
+warnings, and informational issues.
 
-Each file is validated on its own (``SHACLValidator``), so a reference into
-another file reads as a false ``sh:class`` violation; ``dynamat --validate
-[PATH ...]`` is the tree-wide, cross-file-aware pass
-(``dynamat.ontology.tree_validation``).
+The engine is the GUI form save gate,
+``dynamat.gui.parsers.rdf_core.validate_graph``, so a file passes here
+exactly when the same graph would pass a save: ``InputContract`` over the
+shapes in the loaded ontology graph, with ``rdf:type`` stubs for every
+referenced URI the ontology manager knows (the packaged
+``class_individuals/`` plus the data tree's ``individuals/``, e.g. a
+material, a bar, a ``dyn:User``), the ``rdfs:subClassOf`` closure of every
+typed node (so shapes on ancestor classes such as
+``dyn:ProvenanceStampRequiredShape`` on ``dyn:Entity`` reach every
+record), ``inference='none'``, the ontology not merged in, and results
+scoped to the file's own subjects.
+
+It stays a single-file check. A reference to a record in *another* data
+file (a test's specimen, a calibration card's generating activity in a
+sibling file, a data series' analysis file stored elsewhere) has no type
+here and still reads as a false ``sh:class`` violation; ``dynamat
+--validate [PATH ...]`` is the tree-wide, cross-file-aware pass
+(``dynamat.ontology.tree_validation``), which resolves those through a
+tree-wide ``rdf:type`` index.
 
 Usage:
     python tools/validate_ttl.py specimen.ttl --class dyn:Specimen
     python tools/validate_ttl.py test.ttl --shape shapes/specimen_shapes.ttl
     python tools/validate_ttl.py specimen.ttl --class dyn:Specimen --verbose
+
+``--class`` and ``--shape`` are reported in the header only; validation
+always runs every shape the ontology loads.
 """
+
+from __future__ import annotations
 
 import sys
 import argparse
 import json
 from pathlib import Path
-from typing import Optional
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-
-# Import dynamat modules directly now that it's an installable package
-from dynamat.ontology import SHACLValidator, ValidationResult, ValidationSeverity
+from dynamat.gui.parsers.rdf_core import validate_graph
 from dynamat.ontology import OntologyManager
 from rdflib import Graph
 
@@ -76,23 +92,41 @@ def print_info(label: str, value):
 
 def validate_ttl_file(
     ttl_file: Path,
-    class_uri: Optional[str] = None,
-    shape_file: Optional[Path] = None,
+    class_uri: str | None = None,
+    shape_file: Path | None = None,
     verbose: bool = False,
     json_output: bool = False
 ) -> bool:
     """
-    Validate a TTL file against SHACL shapes.
+    Validate one TTL file through the GUI form save gate and print a report.
 
-    Args:
-        ttl_file: Path to TTL file to validate
-        class_uri: Optional class URI to validate against (e.g., 'dyn:Specimen')
-        shape_file: Optional path to specific SHACL shape file
-        verbose: Show detailed validation results
-        json_output: Output as JSON
+    Parameters
+    ----------
+    ttl_file : pathlib.Path
+        TTL file to validate.
+    class_uri : str, optional
+        Class named in the report header (e.g. ``'dyn:Specimen'``).
+        Informational only: it does not narrow the shapes that run.
+    shape_file : pathlib.Path, optional
+        Shape file named in the report header; must exist.
+        Informational only: every shape the ontology loads runs.
+    verbose : bool, optional
+        Also print each issue's source shape (and a traceback on error).
+    json_output : bool, optional
+        Print one JSON document instead of the human-readable report.
 
-    Returns:
-        True if validation passed (conforms)
+    Returns
+    -------
+    bool
+        ``True`` when no ``sh:Violation`` is reported for the file's own
+        subjects; warnings and infos never fail it.
+
+    Notes
+    -----
+    Runs :func:`dynamat.gui.parsers.rdf_core.validate_graph` on the
+    parsed file (see the module docstring for what it resolves and what
+    it cannot). A reference to a record stored in another data file is
+    not resolved; use ``dynamat --validate`` for that.
     """
     if not ttl_file.exists():
         if json_output:
@@ -111,9 +145,9 @@ def validate_ttl_file(
             print_info("File", str(ttl_file))
             print_info("Triples loaded", len(data_graph))
 
-        # Initialize validator
+        # The ontology graph supplies the shapes, the class hierarchy and
+        # the catalog individuals referenced URIs are typed from.
         om = OntologyManager()
-        validator = SHACLValidator(om)
 
         # Determine validation scope
         if class_uri and not json_output:
@@ -132,14 +166,14 @@ def validate_ttl_file(
                 print_info("Shape file", str(shape_file))
         else:
             if not json_output:
-                shapes_dir = PROJECT_ROOT / "src" / "dynamat" / "ontology" / "shapes"
+                shapes_dir = Path(om.ontology_dir) / "shapes"
                 print_info("Using shapes from", str(shapes_dir))
 
         # Perform validation
         if not json_output:
             print("\nPerforming SHACL validation...")
 
-        validation_result = validator.validate(data_graph)
+        validation_result = validate_graph(data_graph, om)
 
         # Output results
         if json_output:
@@ -284,10 +318,10 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Validate a specimen file against its class shapes
+  # Validate a specimen file (--class only labels the report)
   python tools/validate_ttl.py specimens/DYNML-AL6061-001/specimen.ttl --class dyn:Specimen
 
-  # Validate against a specific shape file
+  # Name a shape file in the report (informational; every loaded shape runs)
   python tools/validate_ttl.py test.ttl --shape dynamat/ontology/shapes/specimen_shapes.ttl
 
   # Validate with detailed output showing constraint sources
@@ -298,6 +332,9 @@ Examples:
 
   # Validate without specifying class (uses all loaded shapes)
   python tools/validate_ttl.py data.ttl
+
+  # References into other data files resolve only in the tree pass
+  dynamat --validate specimens/DYNML-AL6061-001/
 
 Severity Levels:
   VIOLATION - Critical errors that block save (e.g., invalid format, required fields)
@@ -316,10 +353,12 @@ Exit Codes:
 
     # Optional arguments
     parser.add_argument('--class', '-c', dest='class_uri',
-                       help='Class URI to validate against (e.g., dyn:Specimen, dyn:MechanicalTest)')
+                       help='Class URI named in the report header (e.g., dyn:Specimen); '
+                            'informational, every loaded shape runs')
 
     parser.add_argument('--shape', '-s', dest='shape_file', type=Path,
-                       help='Path to specific SHACL shape file to use for validation')
+                       help='SHACL shape file named in the report header (must exist); '
+                            'informational, every loaded shape runs')
 
     parser.add_argument('--verbose', '-v', action='store_true',
                        help='Show detailed validation results including constraint sources')
