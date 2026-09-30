@@ -82,9 +82,15 @@ class TestConstruction:
         w = InstanceWriter(ontology_manager)
         assert w.ns_manager is ontology_manager.namespace_manager
 
-    def test_attaches_validator(self, ontology_manager):
+    def test_builds_no_validator(self, ontology_manager):
+        """Construction builds no SHACL validator (review finding H8).
+
+        Saves go through ``rdf_core.validate_graph`` (the cached
+        ``InputContract``); the former ``validator`` attribute reparsed
+        every shapes file per writer and was never used to save.
+        """
         w = InstanceWriter(ontology_manager)
-        assert w.validator is not None
+        assert not hasattr(w, "validator")
 
 
 # ============================================================================

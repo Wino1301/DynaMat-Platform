@@ -88,6 +88,12 @@ SPECIMEN_CLASS = "https://dynamat.utep.edu/ontology#Specimen"
 SS316_0040_URI = "https://dynamat.utep.edu/ontology#DYNML_SS316_0040"
 DYN_NS = "https://dynamat.utep.edu/ontology#"
 
+# The golden specimen carries ``dyn:hasCreatedBy``; ``dyn:EntityShape`` requires
+# its object to be a ``dyn:User``, and the save gate reaches every
+# ``dyn:Entity`` descendant (H8).  ``catalog_test_users`` (tests/conftest.py)
+# supplies the operator as a catalog user, as the data tree does in production.
+pytestmark = pytest.mark.usefixtures("catalog_test_users")
+
 
 # ============================================================================
 # Fixtures

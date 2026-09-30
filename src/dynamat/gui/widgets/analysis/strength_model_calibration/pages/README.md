@@ -41,7 +41,7 @@ Pages 1 and 3 are the ontology-heavy ones; Pages 4 – 12 are display-only or wr
   - `dyn:PINN` / `dyn:SimplifiedFit` method individuals — method combo data.
   - `dyn:ActivationFunction` / `dyn:OutputActivation` / `dyn:Optimizer` — enumerated choice classes whose individuals back the activation / output-activation / JC-optimizer dropdowns on the PINN form. Each individual carries `dyn:hasTorchName` so the form returns a URI and `_build_pinn_training_config` translates it to the trainer's string identifier.
 - **Pages 4 – 11** — none directly; all inputs come from in-memory state or assessor / surface-generator CSVs.
-- **Page 12 (Export)** — none referenced in the page code itself; SHACL validation runs against the canonical platform shapes graph loaded via `SHACLValidator`, and every triple flows through `CalibrationTTLWriter` invoked by `export_calibration_session`.
+- **Page 12 (Export)** — none referenced in the page code itself; SHACL validation runs through `InputContract` (`state._export_validation.validate_export_tree`: the written TTLs are merged, validated in one pass against the platform shapes and each issue attributed to the file owning its focus node), and every triple flows through `CalibrationTTLWriter` invoked by `export_calibration_session`.
 
 ## Public API
 
@@ -99,7 +99,7 @@ self.setPage(PAGE_DQV_SETUP, self.dqv_page)
 - `gui.builders.customizable_form_builder.CustomizableFormBuilder` — auto-builds CalibrationConfig + PINN/SimplifiedFit hyperparameter forms.
 - `state.calibration_state.CalibrationState` — passed to every page constructor.
 - `state.calibration_writer.export_calibration_session` — called by Page 12 Export on user click (Save button was removed from Page 4 in `fbf01d5` and re-homed here in `f0b5a07`).
-- `core.SHACLValidator` / `core.ValidationSeverity` — Page 12 only; loads the platform shapes graph and tags issues by severity.
+- `state._export_validation.validate_export_tree` — Page 12 only; returns a per-file `ValidationResult` (built with `ValidationReport.to_validation_result`) for the SHACL table and the violations dialog.
 - `rdflib.Graph` — Page 12 only; re-parses each written TTL file for SHACL validation.
 - `workers.data_loader_worker.DataLoaderWorker` — Page 2 only.
 - `workers.training_worker.TrainingWorker` — Page 3 only.

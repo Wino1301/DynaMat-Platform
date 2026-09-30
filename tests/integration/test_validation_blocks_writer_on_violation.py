@@ -77,6 +77,8 @@ import pytest
 
 from dynamat.gui.parsers.instance_writer import InstanceWriter
 
+pytestmark = pytest.mark.usefixtures("catalog_test_users")
+
 
 SPECIMEN_CLASS = "https://dynamat.utep.edu/ontology#Specimen"
 DYN_NS = "https://dynamat.utep.edu/ontology#"
@@ -90,11 +92,13 @@ DYN_NS = "https://dynamat.utep.edu/ontology#"
 #     ``dyn:hasShape``, distinct from ``dyn:hasSpecimenShape``)
 #   - hasMaterial ("Material is required" rule)
 #   - hasSpecimenRole ("Specimen role is required" rule)
-#   - hasCreatedBy + hasCreatedDate + hasAppVersion (CreationMetadataRequired
-#     SPARQL is a 3-way UNION — all three predicates needed)
-# Catalog individuals referenced here exist in the platform's
-# class_individuals/ tree so the SHACL ``sh:class`` constraints
-# resolve cleanly.
+#   - hasCreatedBy + hasCreatedDate + hasAppVersion (dyn:ProvenanceStampRequiredShape
+#     in core_shapes.ttl — one sh:minCount property shape per stamp)
+# Catalog individuals referenced here must be typed in the ontology
+# graph so the SHACL ``sh:class`` constraints resolve cleanly.
+# ``dyn:User_ErwinCazares`` lives in the data tree's user individuals,
+# not in ``class_individuals/``, so the module requests
+# ``catalog_test_users`` (tests/conftest.py) to supply it on CI.
 VALID_BASELINE_FORM = {
     f"{DYN_NS}hasSpecimenID": "DYNML-VALIDINTEG-0001",
     f"{DYN_NS}hasSpecimenShape": f"{DYN_NS}Cylindrical",

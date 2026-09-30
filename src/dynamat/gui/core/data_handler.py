@@ -301,8 +301,8 @@ class FormDataHandler:
         This is a *required-fields tripwire only* — despite the name,
         it does not implement any constraint logic beyond emptiness
         checks.  All real validation (types, ranges, patterns, cross-
-        field rules, cardinality) is performed by
-        :class:`dynamat.ontology.validation.SHACLValidator` against
+        field rules, cardinality) is performed by the SHACL save gate,
+        :func:`dynamat.gui.parsers.rdf_core.validate_graph`, against
         the serialised RDF graph, which is the single source of truth
         for validation rules.  Do not extend this method with per-
         property constraints — add the SHACL shape instead.

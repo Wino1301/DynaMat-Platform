@@ -4,7 +4,7 @@ rdf_core is the shared RDF plumbing every writer (instance, individual,
 geometry, model) routes through: URI resolution, scalar -> RDF
 coercion, QuantityValue BNode construction, quality-measurement /
 quality-certificate BNodes, BNode tree removal, validation-graph
-assembly, and SHACL validation invocation.
+assembly, and the SHACL save gate.
 
 Validates that:
 - URI resolution handles every documented input shape (full http,
@@ -24,7 +24,11 @@ Validates that:
   predicate.
 - BNode tree removal handles flat / nested / absent / sibling cases.
 - save_graph round-trips with typed-decimal serialisation.
-- validate_graph honours the skip flag and returns a stub.
+- validate_graph honours the skip flag and returns a stub; scopes its
+  report to caller-owned URIs / BNodes (catalog stubs never reported);
+  lets a shape on an ancestor class reach a class two or more levels
+  down (H8); reuses the cached InputContract; keeps the pyshacl-missing
+  and validator-crash fallbacks.
 - add_value_to_graph dispatches per value type (scalar / list /
   measurement dict / bounds dict / None / empty).
 """
@@ -409,29 +413,6 @@ class TestSaveGraph:
         assert str(g2.value(subj, RDFS.comment)) == comment
 
 
-# ── build_validation_graph ────────────────────────────────────
-
-class TestBuildValidationGraph:
-    def test_without_ontology(self):
-        g = Graph()
-        result = rdf_core.build_validation_graph(g, None)
-        assert result is g
-
-    def test_injects_types(self):
-        ont = Graph()
-        mat_uri = URIRef(DYN["Al6061"])
-        ont.add((mat_uri, RDF.type, URIRef(DYN["Material"])))
-
-        data = Graph()
-        subj = URIRef(DYN["Specimen_001"])
-        data.add((subj, URIRef(DYN["hasMaterial"]), mat_uri))
-
-        result = rdf_core.build_validation_graph(data, ont)
-        assert (mat_uri, RDF.type, URIRef(DYN["Material"])) in result
-        # Original not modified
-        assert (mat_uri, RDF.type, URIRef(DYN["Material"])) not in data
-
-
 # ── create_instance_uri ───────────────────────────────────────
 
 class TestCreateInstanceUri:
@@ -774,118 +755,165 @@ class TestValidateGraph:
         assert hasattr(result, "conforms")
 
 
-# ── _scope_result_to_subjects (catalog-side filtering) ────────
+# ── validate_graph: scope + engine contract (InputContract path) ──
 
-class TestScopeResultToSubjects:
-    """Pin the behaviour added 2026-05-28 to fix the
-    composite-specimen save bug: editing an existing specimen that
-    references SHPB tests / catalog materials produced 64 violations
-    because ``build_validation_graph`` inlined every referenced URI's
-    triples and SHACL walked them all as focus nodes.  Scoping drops
-    violations whose focus node is not a subject the caller owns."""
+class TestValidateGraphScope:
+    """Pin which focus nodes the save gate reports.
 
-    def _make_issue(self, focus_node, severity_kind="violation"):
-        from dynamat.ontology import ValidationIssue, ValidationSeverity
-        sev = {
-            "violation": ValidationSeverity.VIOLATION,
-            "warning": ValidationSeverity.WARNING,
-            "info": ValidationSeverity.INFO,
-        }[severity_kind]
-        return ValidationIssue(severity=sev, message="m", focus_node=focus_node)
+    The gate validates through ``InputContract`` with type-only stubs for
+    referenced catalog URIs and scopes the report to the subjects the
+    caller wrote (URIs and BNodes).  These tests replace the unit tests
+    of the former ``_scope_result_to_subjects`` post-filter (removed with
+    the H8 convergence): the same contract, pinned end to end through the
+    real ontology instead of on a hand-built result.
 
-    def _make_result(self, violations=(), warnings=(), infos=()):
-        from dynamat.ontology import ValidationResult
-        return ValidationResult(
-            conforms=not violations,
-            violations=list(violations),
-            warnings=list(warnings),
-            infos=list(infos),
-            raw_report="",
-        )
+    The former helper also let issues with no focus node through.  SHACL
+    requires ``sh:focusNode`` on every validation result, so that branch
+    had no reachable input and has no successor test.
+    """
 
-    def test_keeps_in_scope_uri(self):
-        owned = "https://dynamat.utep.edu/ontology#DYNML_X_0001"
-        result = self._make_result(
-            violations=[self._make_issue(owned)]
-        )
-        scoped = rdf_core._scope_result_to_subjects(result, {owned})
-        assert len(scoped.violations) == 1
-        assert scoped.conforms is False
-
-    def test_drops_out_of_scope_uri(self):
-        """Catalog individual violation (referenced but not owned)
-        must be dropped and the result flipped to conforming."""
-        owned = "https://dynamat.utep.edu/ontology#DYNML_X_0001"
-        catalog = "https://dynamat.utep.edu/ontology#TestRef_SHPB_01"
-        result = self._make_result(
-            violations=[self._make_issue(catalog)]
-        )
-        scoped = rdf_core._scope_result_to_subjects(result, {owned})
-        assert scoped.violations == []
-        assert scoped.conforms is True
-
-    def test_keeps_none_focus_node(self):
-        """Shape-level issues (no focus node) survive scoping."""
-        result = self._make_result(
-            violations=[self._make_issue(None)]
-        )
-        scoped = rdf_core._scope_result_to_subjects(result, set())
-        assert len(scoped.violations) == 1
-
-    def test_keeps_owned_bnode_focus_node(self):
-        """A BNode the caller owns (its own QuantityValue / DQV / bounds
-        payload — a subject of the data graph) survives scoping."""
-        owned_bnode = "Nf3a8a8b9c0d14e22"
-        result = self._make_result(
-            violations=[self._make_issue(owned_bnode)]
-        )
-        scoped = rdf_core._scope_result_to_subjects(result, {owned_bnode})
-        assert len(scoped.violations) == 1
-
-    def test_drops_inlined_foreign_bnode_focus_node(self):
-        """Regression: a referenced individual's child QuantityValue BNode,
-        inlined empty by ``build_validation_graph`` (one level, no BNode
-        recursion), is NOT a data-graph subject and must be dropped.
-
-        This is the SimRun-bundle save bug: ``prov:used`` pulls the source
-        SHPB test into the validation graph, its measurement QV BNodes land
-        childless, and ``QuantityValueShape`` flags them for missing
-        numericValue / unit / hasQuantityKind.  Before the fix these BNode
-        focus nodes were waved through unconditionally and blocked the save.
-        """
-        foreign_bnode = "Nf3a8a8b9c0d14e22"
-        result = self._make_result(
-            violations=[self._make_issue(foreign_bnode)]
-        )
-        scoped = rdf_core._scope_result_to_subjects(result, set())
-        assert scoped.violations == []
-        assert scoped.conforms is True
-
-    def test_mixed_buckets_filtered_independently(self):
-        owned = "https://dynamat.utep.edu/ontology#DYNML_X_0001"
-        catalog = "https://dynamat.utep.edu/ontology#TestRef_SHPB_01"
-        result = self._make_result(
-            violations=[
-                self._make_issue(owned),
-                self._make_issue(catalog),
-            ],
-            warnings=[self._make_issue(catalog, "warning")],
-            infos=[self._make_issue(owned, "info")],
-        )
-        scoped = rdf_core._scope_result_to_subjects(result, {owned})
-        assert len(scoped.violations) == 1
-        assert scoped.violations[0].focus_node == owned
-        assert scoped.warnings == []
-        assert len(scoped.infos) == 1
-
-    def test_conforms_recomputed_after_filter(self):
-        """When the only violation was on a catalog individual, the
-        scoped result must report conforms=True even though the input
-        had conforms=False."""
-        catalog = "https://dynamat.utep.edu/ontology#TestRef_SHPB_01"
-        result = self._make_result(
-            violations=[self._make_issue(catalog)]
-        )
+    def test_owned_uri_violation_reported(self, ontology_manager):
+        g = Graph()
+        x = URIRef(DYN["Probe_OwnedUri"])
+        g.add((x, RDF.type, URIRef(DYN["Specimen"])))
+        result = rdf_core.validate_graph(g, ontology_manager)
         assert result.conforms is False
-        scoped = rdf_core._scope_result_to_subjects(result, set())
+        assert any(i.focus_node == str(x) for i in result.violations)
+
+    def test_referenced_catalog_individual_out_of_scope(self, ontology_manager):
+        """A catalog individual the record points at is typed by a stub
+        (no properties), so its own shape fails on it; that issue belongs
+        to the catalog, not this save, and must not be reported.  The
+        ``scope_to_data=False`` arm proves the filter is what removes it."""
+        g = Graph()
+        x = URIRef(DYN["Probe_CatalogRef"])
+        catalog = URIRef(DYN["Elastic_SS316L"])  # shipped dyn:MaterialModel
+        assert (catalog, RDF.type, None) in ontology_manager.graph
+        g.add((x, RDF.type, URIRef(DYN["Laboratory"])))
+        g.add((x, RDFS.seeAlso, catalog))
+
+        scoped = rdf_core.validate_graph(g, ontology_manager)
+        unscoped = rdf_core.validate_graph(g, ontology_manager, scope_to_data=False)
+
+        assert all(i.focus_node != str(catalog) for i in scoped.get_all_issues())
         assert scoped.conforms is True
+        assert any(i.focus_node == str(catalog) for i in unscoped.violations)
+
+    def test_owned_bnode_violation_reported(self, ontology_manager):
+        """The record's own QuantityValue BNode is a data-graph subject, so
+        its violations survive scoping (pyshacl keeps BNode identifiers)."""
+        g = Graph()
+        x = URIRef(DYN["Probe_OwnedBNode"])
+        qv = BNode()
+        g.add((x, RDF.type, URIRef(DYN["Specimen"])))
+        g.add((x, URIRef(DYN["hasOriginalLength"]), qv))
+        g.add((qv, RDF.type, QUDT["QuantityValue"]))
+        result = rdf_core.validate_graph(g, ontology_manager)
+        on_qv = [i for i in result.violations if i.focus_node == str(qv)]
+        assert any(i.result_path == str(QUDT["numericValue"]) for i in on_qv)
+
+    def test_does_not_mutate_data_graph(self, ontology_manager):
+        g = Graph()
+        g.add((URIRef(DYN["Probe_Mut"]), RDFS.seeAlso, URIRef(DYN["Elastic_SS316L"])))
+        before = set(g)
+        rdf_core.validate_graph(g, ontology_manager)
+        assert set(g) == before
+
+
+class TestValidateGraphAncestorReach:
+    """H8: a shape targeting an ancestor class reaches every descendant.
+
+    ``dyn:EntityShape`` (``sh:targetClass dyn:Entity``) caps
+    ``dyn:hasCreatedBy`` at one value and requires it to be a
+    ``dyn:User``.  The old gate inlined ``rdfs:subClassOf`` one hop only,
+    so neither constraint fired for ``dyn:Specimen`` (depth 2) or
+    ``dyn:SHPBCompression`` (depth 4) while ``InputContract`` (the export
+    gates, ``dynamat --validate``) caught both.
+    """
+
+    @staticmethod
+    def _depth_to_entity(graph, cls):
+        """Shortest ``rdfs:subClassOf`` hop count from *cls* to dyn:Entity."""
+        entity = URIRef(DYN["Entity"])
+        frontier, seen, depth = {cls}, {cls}, 0
+        while frontier:
+            if entity in frontier:
+                return depth
+            nxt = set()
+            for c in frontier:
+                nxt |= {p for p in graph.objects(c, RDFS.subClassOf)
+                        if isinstance(p, URIRef) and p not in seen}
+            seen |= nxt
+            frontier, depth = nxt, depth + 1
+        return None
+
+    @pytest.mark.parametrize("local", ["Specimen", "SHPBCompression"])
+    def test_entity_shape_reaches_deep_descendant(self, ontology_manager, local):
+        cls = URIRef(DYN[local])
+        # Guard the premise: the class sits two or more levels below dyn:Entity.
+        assert self._depth_to_entity(ontology_manager.graph, cls) >= 2
+
+        g = Graph()
+        x = URIRef(DYN[f"Probe_Reach_{local}"])
+        g.add((x, RDF.type, cls))
+        g.add((x, URIRef(DYN["hasCreatedBy"]), URIRef(DYN["User_ProbeOne"])))
+        g.add((x, URIRef(DYN["hasCreatedBy"]), URIRef(DYN["User_ProbeTwo"])))
+
+        result = rdf_core.validate_graph(g, ontology_manager)
+
+        created_by = str(DYN["hasCreatedBy"])
+        on_path = [i for i in result.violations
+                   if i.focus_node == str(x) and i.result_path == created_by]
+        # maxCount 1 fires once per focus node ...
+        assert any("More than 1 values" in i.message for i in on_path)
+        # ... and sh:class dyn:User once per untyped creator, value carried.
+        wrong_class = [i for i in on_path if "dyn:User" in i.message]
+        assert {i.value for i in wrong_class} == {
+            str(DYN["User_ProbeOne"]), str(DYN["User_ProbeTwo"]),
+        }
+        assert result.conforms is False
+
+
+class TestValidateGraphEngine:
+    """Engine plumbing: contract reuse and the two preserved fallbacks."""
+
+    def test_contract_built_once_per_manager(self, ontology_manager, monkeypatch):
+        """The gate reuses the cached contract; it does not build one per save."""
+        from dynamat.ontology import input_contract
+
+        rdf_core.validate_graph(Graph(), ontology_manager)  # prime the cache
+
+        def _no_rebuild(*_a, **_k):
+            raise AssertionError("InputContract rebuilt for a save")
+
+        monkeypatch.setattr(
+            input_contract.InputContract, "from_ontology_manager",
+            classmethod(_no_rebuild),
+        )
+        result = rdf_core.validate_graph(Graph(), ontology_manager)
+        assert result.conforms is True
+
+    def test_validator_crash_blocks_with_system_error(
+        self, ontology_manager, monkeypatch,
+    ):
+        from dynamat.ontology import input_contract
+
+        def _boom(self, *_a, **_k):
+            raise RuntimeError("pyshacl exploded")
+
+        monkeypatch.setattr(input_contract.InputContract, "validate_graph", _boom)
+        result = rdf_core.validate_graph(Graph(), ontology_manager)
+        assert result.conforms is False
+        assert len(result.violations) == 1
+        assert "Validation system error" in result.violations[0].message
+        assert "pyshacl exploded" in result.violations[0].message
+
+    def test_missing_pyshacl_returns_conforming_stub(
+        self, ontology_manager, monkeypatch,
+    ):
+        from dynamat.ontology import validation
+
+        monkeypatch.setattr(validation, "PYSHACL_AVAILABLE", False)
+        result = rdf_core.validate_graph(Graph(), ontology_manager)
+        assert result.conforms is True
+        assert "pyshacl not installed" in result.raw_report

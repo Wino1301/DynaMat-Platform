@@ -38,6 +38,7 @@ import pytest
 from rdflib import Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF
 
+from dynamat.ontology.input_contract import ValidationReport
 from dynamat.gui.widgets.analysis.strength_model_calibration.workers.validation_worker import (
     ValidationWorker,
 )
@@ -134,9 +135,9 @@ class TestRunHappyPath:
         # Patch get_cached_contract to return a stub that always conforms.
         from dynamat.ontology import ValidationResult
 
-        stub_report = SimpleNamespace(
-            conforms=True, errors=[], warnings=[], infos=[],
-        )
+        # A real (empty) report: the per-file attribution converts it
+        # with ValidationReport.to_validation_result().
+        stub_report = ValidationReport(conforms=True, violations=[])
 
         with patch(
             "dynamat.ontology.input_contract.get_cached_contract"
@@ -189,9 +190,9 @@ class TestRunHappyPath:
                 encoding="utf-8",
             )
 
-        stub_report = SimpleNamespace(
-            conforms=True, errors=[], warnings=[], infos=[],
-        )
+        # A real (empty) report: the per-file attribution converts it
+        # with ValidationReport.to_validation_result().
+        stub_report = ValidationReport(conforms=True, violations=[])
 
         received_progress: list[tuple[int, int]] = []
 
@@ -236,9 +237,9 @@ class TestRunHappyPath:
             encoding="utf-8",
         )
 
-        stub_report = SimpleNamespace(
-            conforms=True, errors=[], warnings=[], infos=[],
-        )
+        # A real (empty) report: the per-file attribution converts it
+        # with ValidationReport.to_validation_result().
+        stub_report = ValidationReport(conforms=True, violations=[])
         # Catalog graph types the referenced individual so the
         # augmentation has a stub to inject.
         catalog = Graph()

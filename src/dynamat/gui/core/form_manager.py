@@ -428,8 +428,8 @@ class FormManager:
         Notes
         -----
         This is *only* a required-fields tripwire — full constraint
-        validation lives in
-        :class:`dynamat.ontology.validation.SHACLValidator`.  See
+        validation is the SHACL save gate,
+        :func:`dynamat.gui.parsers.rdf_core.validate_graph`.  See
         :meth:`FormDataHandler.validate_form_data` for the scope
         contract.
         """

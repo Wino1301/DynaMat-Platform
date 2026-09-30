@@ -11,8 +11,10 @@ the form stack that needs to reach the widget, the ontology metadata,
 the group, or the sibling label from a single payload:
 :class:`FormDataHandler` for extract / populate / reset,
 :class:`DependencyManager` for inter-field reactivity and visibility,
-:class:`SHACLValidator` for error highlighting, and
-:mod:`dynamat.gui.parsers.instance_writer` for the save path.
+the SHACL results (via
+:func:`dynamat.gui.parsers.rdf_core.validate_graph`) for error
+highlighting, and :mod:`dynamat.gui.parsers.instance_writer` for the
+save path.
 
 Ontology Terms
 --------------

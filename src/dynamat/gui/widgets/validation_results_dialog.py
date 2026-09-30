@@ -3,17 +3,16 @@ Modal dialog presenting SHACL validation results to the user at save time.
 
 Role
 ----
-The legacy save-gate dialog used by the form-based writers in
-:mod:`dynamat.gui.parsers.instance_writer`. Renders a structured
+The save-gate results dialog. Renders a structured
 :class:`ValidationResult` with one section per ``sh:severity`` level
 (``sh:Violation`` blocks save, ``sh:Warning`` warns, ``sh:Info`` informs)
 and exposes a "Save Anyway" button only when no violations are present.
 
-The newer wizard pipeline routes through
-:class:`dynamat.ontology.input_contract.InputContract`
-and its structured :class:`ValidationReport` instead; this dialog
-remains in service for the form-based code paths that have not yet
-migrated to the wizard model.
+Every gate runs :class:`dynamat.ontology.input_contract.InputContract`:
+the form writers through :func:`dynamat.gui.parsers.rdf_core.validate_graph`,
+which already returns a :class:`ValidationResult`, and the wizard
+export pages directly, which convert its :class:`ValidationReport`
+(:meth:`ValidationReport.to_validation_result`).
 
 Ontology Terms
 --------------
@@ -22,11 +21,11 @@ Ontology Terms
 
 Related Modules
 ---------------
-- :mod:`dynamat.gui.core` — supplies :class:`ValidationResult`,
+- :mod:`dynamat.ontology.validation` — supplies :class:`ValidationResult`,
   :class:`ValidationIssue`, :class:`ValidationSeverity`
-- :mod:`dynamat.ontology.input_contract` — wizard-
-  era replacement that produces the structurally-equivalent
-  :class:`ValidationReport`
+- :mod:`dynamat.ontology.input_contract` — the SHACL engine behind
+  every gate; its :class:`ValidationReport` converts to
+  :class:`ValidationResult`
 
 Notes
 -----
@@ -95,9 +94,8 @@ class ValidationResultsDialog(QDialog):
 
     See Also
     --------
-    dynamat.gui.widgets.analysis.shared.InputContract :
-        Wizard-era SHACL gate producing a structurally-equivalent
-        :class:`ValidationReport`.
+    dynamat.ontology.input_contract.InputContract :
+        The SHACL engine behind every save gate.
     """
 
     def __init__(

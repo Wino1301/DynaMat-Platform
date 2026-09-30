@@ -176,11 +176,7 @@ def validate_export_tree(
         augment_with_external_types,
         get_cached_contract,
     )
-    from dynamat.ontology import (
-        ValidationIssue,
-        ValidationResult,
-        ValidationSeverity,
-    )
+    from dynamat.ontology import ValidationResult
 
     t_parse = time.perf_counter()
     per_file_subjects: dict[Path, set[URIRef]] = {}
@@ -265,33 +261,18 @@ def validate_export_tree(
                 return p
         return None
 
-    def _as_issue(v, severity):
-        return ValidationIssue(
-            severity=severity,
-            message=v.message,
-            focus_node=v.focus_node or None,
-            result_path=v.path,
-            source_shape=v.source_shape,
-        )
-
-    for v in report.errors:
-        owner = attribute(v.focus_node)
-        if owner is None:
-            continue
-        results[owner].violations.append(
-            _as_issue(v, ValidationSeverity.VIOLATION),
-        )
-        results[owner].conforms = False
-    for v in report.warnings:
-        owner = attribute(v.focus_node)
-        if owner is None:
-            continue
-        results[owner].warnings.append(_as_issue(v, ValidationSeverity.WARNING))
-    for v in report.infos:
-        owner = attribute(v.focus_node)
-        if owner is None:
-            continue
-        results[owner].infos.append(_as_issue(v, ValidationSeverity.INFO))
+    # One conversion (ValidationReport.to_validation_result, which keeps
+    # focus node, path, value and source shape), then each issue goes to
+    # the file that owns its focus node.
+    converted = report.to_validation_result()
+    for bucket in ("violations", "warnings", "infos"):
+        for issue in getattr(converted, bucket):
+            owner = attribute(issue.focus_node or "")
+            if owner is None:
+                continue
+            getattr(results[owner], bucket).append(issue)
+            if bucket == "violations":
+                results[owner].conforms = False
 
     if on_progress is not None:
         on_progress(len(file_order), len(file_order))

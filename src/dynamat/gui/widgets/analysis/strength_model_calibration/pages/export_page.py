@@ -102,9 +102,11 @@ Ontology Terms
 No URIs added by this page UI code.  Every triple flows through
 :func:`dynamat.models.calibration.io.ttl_writer.CalibrationTTLWriter`
 called from :func:`export_calibration_session`.  SHACL validation
-loads the platform-wide shapes graph via :class:`SHACLValidator` and
-runs ``pyshacl.validate`` against each freshly-written ``*.ttl``
-file in the destination directory.
+runs through :class:`~dynamat.ontology.input_contract.InputContract`
+(:func:`..state._export_validation.validate_export_tree`): every
+freshly-written ``*.ttl`` in the destination is merged, validated in
+one pass against the platform shapes, and each issue is attributed to
+the file that owns its focus node.
 
 Related Modules
 ---------------
@@ -240,8 +242,9 @@ class ExportPage(BaseWizardPage):
     ontology_manager, qudt_manager, parent
         Plumbing forwarded to :class:`BaseWizardPage`.  The ontology
         manager is required by :func:`export_calibration_session`
-        for namespace resolution and by :class:`SHACLValidator` for
-        shapes-graph loading.
+        for namespace resolution and by the cached
+        :class:`~dynamat.ontology.input_contract.InputContract` for
+        SHACL validation.
 
     Attributes
     ----------
@@ -2182,12 +2185,10 @@ class ExportPage(BaseWizardPage):
         # 1) Write TTL/JSON into the temp area beside the trainer
         # artefacts.  Nothing leaves temp yet.
         # Current user URI is stamped onto the activity + card as
-        # ``dyn:hasCreatedBy`` / ``dyn:hasModifiedBy`` (same provenance
-        # the specimen form lays down on every save).  Warn loudly if
-        # missing — the writer silently skips the stamps, so the user
-        # would only notice the gap after inspecting the post-export
-        # TTL.  Decline = proceed without stamps; same tolerance as
-        # specimen_form's "No user selected" path.
+        # ``dyn:hasCreatedBy`` / ``dyn:hasModifiedBy`` / ``dyn:hasUser``
+        # (same provenance the specimen form lays down on every save).
+        # The writer requires a creator (review finding H8), so block
+        # here with a message instead of letting it raise.
         wizard = self.wizard()
         current_user = (
             wizard.get_current_user()
@@ -2195,21 +2196,14 @@ class ExportPage(BaseWizardPage):
             else None
         )
         if not current_user:
-            if not self.confirm_action(
+            self.show_warning(
                 "No User Selected",
-                "No user is selected in the action panel — the "
-                "exported TTLs will be written without "
-                "dyn:hasCreatedBy / hasModifiedBy / hasAppVersion "
-                "provenance stamps.\n\n"
-                "Cancel to pick a user first, or proceed without "
-                "stamps.",
-            ):
-                self._export_btn.setEnabled(True)
-                return
-            logger.warning(
-                "Export started without a selected user — "
-                "dyn:Entity provenance stamps will be omitted.",
+                "Select a user in the action panel before exporting - "
+                "every calibration activity and card records the user "
+                "who created it.",
             )
+            self._export_btn.setEnabled(True)
+            return
 
         # 0b) Wizard-state pre-flight — no staged files needed, so it
         # runs before anything is written.  Page 10 pins
@@ -2974,37 +2968,6 @@ class ExportPage(BaseWizardPage):
         dynamat.gui.widgets.analysis.strength_model_calibration.state._export_validation.validate_export_tree
         """
         return validate_export_tree(destination, self.ontology_manager)
-
-    @staticmethod
-    def _report_to_validation_result(report: Any) -> Any:
-        """Adapt an :class:`InputContract.ValidationReport` for the dialog.
-
-        Mirrors :meth:`dynamat.gui.widgets.analysis.shpb.pages.export_page.ExportPage._report_to_validation_result`
-        — the wizard-era :class:`ValidationReport` carries every
-        severity in one list, the legacy :class:`ValidationResult`
-        (which the dialog speaks) wants them pre-split by severity.
-        """
-        from dynamat.ontology import ValidationIssue, ValidationResult
-        from dynamat.ontology import ValidationSeverity
-
-        def _as_issue(v, severity):
-            return ValidationIssue(
-                severity=severity,
-                message=v.message,
-                focus_node=v.focus_node or None,
-                result_path=v.path,
-                source_shape=v.source_shape,
-            )
-
-        return ValidationResult(
-            conforms=report.conforms,
-            violations=[_as_issue(v, ValidationSeverity.VIOLATION)
-                        for v in report.errors],
-            warnings=[_as_issue(v, ValidationSeverity.WARNING)
-                      for v in report.warnings],
-            infos=[_as_issue(v, ValidationSeverity.INFO)
-                   for v in report.infos],
-        )
 
     def _render_validation(self, results: dict[Path, Any]) -> None:
         """Populate the SHACL table + status line from per-file results.

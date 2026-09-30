@@ -38,7 +38,10 @@ Related Modules
 ---------------
 - :mod:`dynamat.gui.parsers.instance_writer` — consumes
   :func:`add_value_to_graph`, :func:`save_graph`,
-  :func:`build_validation_graph`, and all BNode builders.
+  :func:`validate_graph`, and all BNode builders.
+- :mod:`dynamat.ontology.input_contract` — the SHACL engine behind
+  :func:`validate_graph` (:func:`get_cached_contract`,
+  :func:`augment_with_external_types`).
 - :mod:`dynamat.gui.parsers.individual_writer` — same consumers plus
   :func:`remove_bnode_tree` for append-mode edits.
 - :mod:`dynamat.ontology.core.namespace_manager` — supplies the
@@ -1080,61 +1083,6 @@ def save_graph(graph: Graph, output_path: Path) -> None:
 
 # ──────────────────── Validation Support ──────────────────────
 
-def build_validation_graph(
-    data_graph: Graph, ontology_graph: Graph | None = None,
-) -> Graph:
-    """
-    Copy *data_graph* and inline every triple about each referenced URI.
-
-    SHACL validation needs the target shapes to know both the type and
-    the property triples of every individual referenced in *data_graph*.
-    This helper copies the data graph and, for every ``URIRef`` appearing
-    as an object, adds every triple the ontology declares with that URI
-    as its subject (``rdf:type`` + every property the catalog stamped
-    on the individual).  The input *data_graph* is **not** mutated.
-
-    The full-property inlining (added 2026-05-22) is what makes a
-    ``sh:targetClass`` shape pass on referenced catalog individuals.
-    Previously this function only injected ``rdf:type``, which was
-    enough to satisfy ``sh:class`` checks but not enough for
-    ``sh:targetClass`` traversal — pyshacl saw the typed node, applied
-    the shape's ``sh:minCount`` constraints, and reported false
-    positives because the catalog properties were absent from the
-    validation graph (e.g., ``PhaseDescriptionShape`` complaining that
-    a referenced ``PhaseDescription_*`` individual had no
-    ``hasPhase1Material`` triple).
-
-    Parameters
-    ----------
-    data_graph : rdflib.Graph
-        Graph containing the instance triples to validate.
-    ontology_graph : rdflib.Graph, optional
-        Ontology graph to pull triples from.  When ``None`` the original
-        *data_graph* is returned unchanged.
-
-    Returns
-    -------
-    rdflib.Graph
-        A fresh graph containing the union of *data_graph* and every
-        triple about each referenced URI.
-    """
-    if ontology_graph is None:
-        return data_graph
-
-    val_graph = Graph()
-    for triple in data_graph:
-        val_graph.add(triple)
-
-    seen_subjects: set = set()
-    for _s, _p, o in data_graph:
-        if isinstance(o, URIRef) and o not in seen_subjects:
-            seen_subjects.add(o)
-            for triple in ontology_graph.triples((o, None, None)):
-                val_graph.add(triple)
-
-    return val_graph
-
-
 def validate_graph(
     data_graph: Graph,
     ontology_manager,
@@ -1143,137 +1091,134 @@ def validate_graph(
     scope_to_data: bool = True,
 ):
     """
-    Run SHACL validation against *data_graph* using the platform shapes.
+    Run the platform SHACL shapes over *data_graph*: the GUI form save gate.
 
-    Shared validation helper used by :class:`InstanceWriter` and by the
-    lattice-generation writers (:class:`GeometryDesignWriter`,
-    :class:`ManufacturingModelWriter`, :class:`FEAModelWriter`) so a
-    single code path enforces the platform's SHACL constraints at
-    write time.
+    Shared validation helper behind every ``gui/parsers`` writer
+    (:class:`InstanceWriter`, :class:`IndividualWriter`,
+    :class:`GeometryDesignWriter`, the model-bundle and SimRun
+    writers), so one code path enforces the platform's SHACL
+    constraints at write time.
 
-    The data graph is augmented via :func:`build_validation_graph`
-    before validation so :class:`sh:NodeShape` `sh:class` constraints
-    against object URIs resolve correctly.
+    The engine is :class:`~dynamat.ontology.input_contract.InputContract`,
+    the same one the SHPB and calibration export gates and
+    ``dynamat --validate`` use, on its pre-augmented fast path:
+
+    1. :func:`~dynamat.ontology.input_contract.augment_with_external_types`
+       adds ``rdf:type`` stubs for every catalog URI *data_graph*
+       references, so ``sh:class`` on a reference resolves.
+    2. :meth:`InputContract.validate_graph` with ``merge_ontology=False``
+       adds the transitive ``rdfs:subClassOf`` closure of every typed
+       node and runs pyshacl with ``inference='none'``. A shape whose
+       ``sh:targetClass`` is an ancestor any number of levels up (e.g.
+       ``dyn:EntityShape`` on ``dyn:Entity``) therefore reaches every
+       descendant record, and ``rdfs:domain`` never multi-types a node.
+    3. The report is converted with
+       :meth:`ValidationReport.to_validation_result`, so callers keep
+       receiving a severity-bucketed :class:`ValidationResult`.
+
+    The contract comes from
+    :func:`~dynamat.ontology.input_contract.get_cached_contract`: one per
+    ontology manager and reload, not one per save.
 
     Parameters
     ----------
     data_graph : rdflib.Graph
-        Graph containing the instance triples to validate.
+        Graph containing the instance triples to validate. Not
+        mutated.
     ontology_manager : OntologyManager
-        Loaded ontology; supplies the SHACL shapes graph and the
-        type-injection source graph.
+        Loaded ontology; its ``graph`` is both the shapes graph and the
+        source of catalog type stubs and the subclass hierarchy.
     skip_validation : bool, optional
         When ``True``, returns a conforming stub result without
         invoking pyshacl. Default ``False``.
     scope_to_data : bool, optional
-        When ``True`` (default), drop violations whose focus node is
-        not a subject of the original *data_graph*.  The augmentation
-        in :func:`build_validation_graph` inlines every referenced
-        catalog individual so ``sh:targetClass`` traversal resolves;
-        pyshacl then walks those individuals as focus nodes and
-        reports their pre-existing data-quality issues, which the
-        current save does not own and cannot fix.  Scoping mirrors
-        the SHPB / calibration export pattern (commit ``ac25b7f``).
-        Set to ``False`` for audit-style flows that intentionally
-        want every reported issue.
+        When ``True`` (default), keep only issues whose focus node (URI
+        or BNode) is a subject of *data_graph* as passed in, before the
+        type stubs are added. Catalog individuals the record references
+        never become in-scope, so their pre-existing data-quality
+        issues, which this save does not own and cannot fix, are not
+        reported. Set ``False`` for audit-style flows that want every
+        issue pyshacl reports, including those on the type stubs
+        themselves (which carry no properties and so trip ``sh:minCount``).
 
     Returns
     -------
     ValidationResult
-        Outcome with severity-bucketed violations.
+        Outcome with severity-bucketed ``violations`` / ``warnings`` /
+        ``infos``. ``conforms`` is ``False`` only when an in-scope
+        ``sh:Violation`` remains; warnings and infos never block.
 
     Notes
     -----
-    Imports :class:`SHACLValidator` lazily to avoid a hard import
-    cycle on ``gui.core`` (which itself depends on
-    :mod:`gui.parsers.rdf_core` for several helpers).
+    Two ``SHACLValidator`` behaviours are preserved: without
+    ``pyshacl`` installed the gate returns a conforming stub with an
+    explanatory ``raw_report`` (installs without the dependency do not
+    block saving), and an exception inside the SHACL pass becomes a
+    single blocking "Validation system error" violation.
+
+    The ontology validation modules are imported inside the function,
+    as the former ``SHACLValidator`` import was; the module-level
+    project imports stay limited to :mod:`dynamat.ontology.types`.
+    Tests that patch the engine therefore patch
+    :mod:`dynamat.ontology.input_contract` /
+    :mod:`dynamat.ontology.validation`, not this module.
     """
-    from ...ontology.validation import SHACLValidator, ValidationResult  # lazy: cycle break
+    from ...ontology.input_contract import (  # function-local, see Notes
+        augment_with_external_types,
+        get_cached_contract,
+    )
+    from ...ontology.validation import (  # function-local, see Notes
+        PYSHACL_AVAILABLE,
+        ValidationIssue,
+        ValidationResult,
+        ValidationSeverity,
+    )
 
     if skip_validation:
         logger.debug("SHACL validation skipped")
         return ValidationResult(conforms=True, raw_report="Validation skipped")
 
-    # Capture original data-graph subjects BEFORE augmentation so the
-    # post-validation scope filter can drop violations on inlined
-    # catalog individuals.  BNode subjects (QuantityValue blank nodes,
-    # etc.) are included so intra-instance shape violations survive.
-    scope_subjects: set[str] | None = None
-    if scope_to_data:
-        scope_subjects = {str(s) for s in data_graph.subjects()}
+    if not PYSHACL_AVAILABLE:
+        logger.error("pyshacl not available - skipping validation")
+        return ValidationResult(
+            conforms=True,
+            raw_report="SHACL validation skipped - pyshacl not installed",
+        )
 
-    validation_graph = build_validation_graph(data_graph, ontology_manager.graph)
+    contract = get_cached_contract(ontology_manager)
+    # Scope to the subjects the caller wrote, captured BEFORE the type
+    # stubs are added so referenced catalog URIs stay out of scope.
+    # BNode subjects (QuantityValue / DQV / bounds payloads) are
+    # included so intra-record violations survive.
+    scope_subjects = {str(s) for s in data_graph.subjects()}
+    augmented = augment_with_external_types(data_graph, contract.ontology_graph)
 
-    validator = SHACLValidator(ontology_manager)
     logger.info("Running SHACL validation on instance graph...")
-    result = validator.validate(validation_graph)
+    try:
+        report = contract.validate_graph(
+            augmented,
+            merge_ontology=False,
+            scope_to_data=scope_to_data,
+            scope_subjects=scope_subjects,
+        )
+    except Exception as exc:
+        logger.error("SHACL validation failed: %s", exc, exc_info=True)
+        return ValidationResult(
+            conforms=False,
+            violations=[ValidationIssue(
+                severity=ValidationSeverity.VIOLATION,
+                message=f"Validation system error: {exc}",
+            )],
+            raw_report=str(exc),
+        )
 
-    if scope_subjects is not None:
-        result = _scope_result_to_subjects(result, scope_subjects)
-
+    result = report.to_validation_result()
     if result.conforms:
         logger.info("SHACL validation passed")
     else:
         logger.warning("SHACL validation found issues: %s", result.get_summary())
 
     return result
-
-
-def _scope_result_to_subjects(result, scope_subjects: set[str]):
-    """Drop issues whose focus node is not a subject the caller owns.
-
-    A focus node — URI **or** BNode — is kept only when it appears in
-    *scope_subjects* (i.e., it was a subject of the original
-    pre-augmentation data graph).  Shape-level issues
-    (``focus_node is None``) pass unconditionally.
-
-    BNodes are scoped, not waved through: :func:`build_validation_graph`
-    inlines a referenced individual's *direct* triples one level deep
-    without recursing into its BNode objects, so a referenced
-    individual's child ``qudt:QuantityValue`` / bounds BNodes land in the
-    validation graph as empty, childless nodes and trip
-    ``QuantityValueShape``'s ``sh:minCount`` constraints.  Those inlined
-    BNodes are not subjects of the data graph, so the membership test
-    drops them; the writer's own intra-instance BNodes (its
-    QuantityValue / DQV / bounds payloads) *are* data-graph subjects (and
-    pyshacl preserves their identifiers), so real violations on them
-    survive.
-    """
-    from ...ontology.validation import ValidationResult  # lazy: cycle break
-
-    def keep(issue) -> bool:
-        fn = issue.focus_node
-        if fn is None:
-            return True
-        return fn in scope_subjects
-
-    scoped_violations = [i for i in result.violations if keep(i)]
-    scoped_warnings = [i for i in result.warnings if keep(i)]
-    scoped_infos = [i for i in result.infos if keep(i)]
-
-    dropped = (
-        (len(result.violations) - len(scoped_violations))
-        + (len(result.warnings) - len(scoped_warnings))
-        + (len(result.infos) - len(scoped_infos))
-    )
-    if dropped:
-        logger.info(
-            "Scoped validation report: dropped %d issue(s) on referenced "
-            "catalog individuals; %d violation(s) / %d warning(s) / %d info "
-            "remain on caller-owned subjects.",
-            dropped,
-            len(scoped_violations),
-            len(scoped_warnings),
-            len(scoped_infos),
-        )
-
-    return ValidationResult(
-        conforms=len(scoped_violations) == 0,
-        violations=scoped_violations,
-        warnings=scoped_warnings,
-        infos=scoped_infos,
-        raw_report=result.raw_report,
-    )
 
 
 # ──────────────────── Unified Value Dispatch ──────────────────

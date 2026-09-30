@@ -33,11 +33,9 @@ Validates that:
   - **BNode subjects are preserved as BNodes** (the documented
     qudt:QuantityValue blank-node invariant — converting them
     to URIRefs would disconnect QV BNodes from their sub-triples).
-- ``_report_to_validation_result``:
-  - Returns a ``ValidationResult`` adapter with the documented
-    structure (conforms / violations / warnings / infos).
-  - Errors map to VIOLATION-severity ``ValidationIssue`` entries.
-  - Warnings + infos map to their corresponding severities.
+- Report conversion: the page has no private copy; it calls
+  ``ValidationReport.to_validation_result()`` (pinned in
+  ``tests/ontology/test_input_contract.py``).
 - ``_link_test_to_specimen`` early returns:
   - No-op when ``state.specimen_id`` is None.
   - No-op (with warning log) when the specimen TTL file is
@@ -80,6 +78,7 @@ from dynamat.gui.widgets.analysis.shpb.pages.export_page import (
     SHPB_COMPRESSION_URI,
     _SUPPRESSED_ID_PROPERTIES,
     ExportPage,
+    _validation_scope,
 )
 
 
@@ -376,85 +375,46 @@ class TestRenameInstanceIds:
 
 
 # ============================================================================
-# _report_to_validation_result (static)
+# Report conversion (single source of truth)
 # ============================================================================
 
-class TestReportToValidationResult:
+class TestReportConversion:
 
-    def _make_violation(self, message, path=None, focus_node=None,
-                        source_shape=None):
-        return SimpleNamespace(
-            message=message,
-            path=path,
-            focus_node=focus_node,
-            source_shape=source_shape,
-        )
+    def test_page_has_no_private_conversion(self):
+        """The dialog result comes from ``ValidationReport.to_validation_result``.
 
-    def test_returns_validation_result_with_conforms_flag(self):
-        report = SimpleNamespace(
-            conforms=True, errors=[], warnings=[], infos=[],
-        )
-        result = ExportPage._report_to_validation_result(report)
-        assert result.conforms is True
+        The page used to carry its own ``_report_to_validation_result``
+        copy, which dropped the offending ``value``; it was converged
+        onto the report method (review finding H8 follow-up).
+        """
+        assert not hasattr(ExportPage, "_report_to_validation_result")
 
-    def test_errors_map_to_violation_severity(self):
-        from dynamat.ontology import ValidationSeverity
 
-        report = SimpleNamespace(
-            conforms=False,
-            errors=[
-                self._make_violation("err1", path="dyn:hasX"),
-                self._make_violation("err2"),
-            ],
-            warnings=[],
-            infos=[],
-        )
-        result = ExportPage._report_to_validation_result(report)
-        assert len(result.violations) == 2
-        for v in result.violations:
-            assert v.severity == ValidationSeverity.VIOLATION
-        assert result.violations[0].message == "err1"
+class TestValidationScope:
+    """Bare ``rdf:type`` hints stay out of the SHACL scope (review finding H8).
 
-    def test_warnings_map_to_warning_severity(self):
-        from dynamat.ontology import ValidationSeverity
+    The export types each certificate gauge ``dyn:StrainGauge`` so
+    ``sh:class`` resolves; the gauge is a catalog record, and in scope
+    it would trip the creation-stamp rule and block every export.
+    """
 
-        report = SimpleNamespace(
-            conforms=True,
-            errors=[],
-            warnings=[self._make_violation("warn1")],
-            infos=[],
-        )
-        result = ExportPage._report_to_validation_result(report)
-        assert len(result.warnings) == 1
-        assert result.warnings[0].severity == ValidationSeverity.WARNING
+    def test_type_hint_subjects_are_out_of_scope(self):
+        from rdflib import BNode, Graph, Literal, URIRef
 
-    def test_infos_map_to_info_severity(self):
-        from dynamat.ontology import ValidationSeverity
+        dyn = DYN_NS
+        g = Graph()
+        test = URIRef(dyn + "T_0001")
+        gauge = URIRef(dyn + "StrainGauge_SG1")
+        qv = BNode()
+        g.add((test, RDF.type, URIRef(dyn + "SHPBCompression")))
+        g.add((test, URIRef(dyn + "hasStrikerVelocity"), qv))
+        g.add((qv, URIRef("http://qudt.org/schema/qudt/numericValue"), Literal(10.0)))
+        g.add((gauge, RDF.type, URIRef(dyn + "StrainGauge")))  # type hint only
 
-        report = SimpleNamespace(
-            conforms=True,
-            errors=[],
-            warnings=[],
-            infos=[self._make_violation("info1")],
-        )
-        result = ExportPage._report_to_validation_result(report)
-        assert len(result.infos) == 1
-        assert result.infos[0].severity == ValidationSeverity.INFO
-
-    def test_focus_node_propagated(self):
-        report = SimpleNamespace(
-            conforms=False,
-            errors=[self._make_violation(
-                "err", focus_node="dyn:X", path="dyn:hasY",
-                source_shape="dyn:XShape",
-            )],
-            warnings=[], infos=[],
-        )
-        result = ExportPage._report_to_validation_result(report)
-        v = result.violations[0]
-        assert v.focus_node == "dyn:X"
-        assert v.result_path == "dyn:hasY"
-        assert v.source_shape == "dyn:XShape"
+        scope = _validation_scope(g)
+        assert str(test) in scope
+        assert str(qv) in scope
+        assert str(gauge) not in scope
 
 
 # ============================================================================

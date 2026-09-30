@@ -7,8 +7,9 @@ Top-of-flow for every form the platform renders.  Reads a class URI,
 resolves it to :class:`ClassMetadata` via the ontology schema layer,
 builds widgets with :class:`WidgetFactory`, lays them out via the
 sibling :mod:`dynamat.gui.builders` package, handles value I/O through
-:class:`FormDataHandler`, and runs SHACL validation with
-:class:`SHACLValidator` on save.  This package holds the four
+:class:`FormDataHandler`, and on save hands the serialised RDF to the
+SHACL save gate, :func:`dynamat.gui.parsers.rdf_core.validate_graph`
+(``InputContract`` engine).  This package holds the four
 components that are concerned only with the form itself — the sibling
 ``gui.builders`` owns layout composition, ``gui.dependencies`` owns
 inter-field reactivity, and ``gui.widgets`` owns the custom widgets.
@@ -18,8 +19,8 @@ Ontology Terms
 None referenced by URI.  Consumes :class:`ClassMetadata` /
 :class:`PropertyMetadata` from :mod:`dynamat.ontology.schema`; the
 ontology vocabulary lives one layer up.  SHACL validation works
-against the per-shape TTL files under ``dynamat/ontology/shapes/``
-loaded by :class:`SHACLValidator`.
+against the per-shape TTL files under ``dynamat/ontology/shapes/``,
+loaded into :attr:`OntologyManager.graph`.
 
 Related Modules
 ---------------
@@ -42,8 +43,8 @@ Related Modules
   :func:`validate_form_contract` check both ``build_form`` facades in
   :mod:`dynamat.gui.builders` run on every widget they return.
 - :mod:`dynamat.gui.parsers.instance_writer` — downstream consumer;
-  uses :class:`SHACLValidator` to validate serialised RDF before
-  save.
+  validates serialised RDF through
+  :func:`dynamat.gui.parsers.rdf_core.validate_graph` before save.
 
 Architecture
 ------------
@@ -59,9 +60,9 @@ Architecture
                                               │
                       ┌───────────────────────┼────────────────────────┐
                       ▼                       ▼                        ▼
-              FormDataHandler         FormManager caches         SHACLValidator
-              (extract / populate      (metadata only,           (SHACL shapes,
-              / reset values)          reload_count driven)       severity split)
+              FormDataHandler         FormManager caches     rdf_core.validate_graph
+              (extract / populate      (metadata only,         (SHACL save gate,
+              / reset values)          reload_count driven)     severity split)
 
 Public API
 ----------

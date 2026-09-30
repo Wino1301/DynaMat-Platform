@@ -115,6 +115,33 @@ _SPLITTER_SIZES = [620, 480]
 _MIN_CONTENT_HEIGHT = 690
 
 
+def _validation_scope(graph: Graph) -> set[str]:
+    """Subjects of *graph* the export owns: those with any non-``rdf:type`` triple.
+
+    A subject whose only predicate is ``rdf:type`` is a type hint the
+    export adds for ``sh:class`` (the gauges on a calibration
+    certificate, ``dyn:Metric_TC``) and strips before writing. It is not
+    a record this export creates, so it stays out of the SHACL scope:
+    in scope, a catalog ``dyn:StrainGauge`` would trip
+    ``dyn:ProvenanceStampRequiredShape``'s creation-stamp rule (review finding
+    H8).
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        The merged, renamed export graph.
+
+    Returns
+    -------
+    set of str
+        ``str`` of each owned subject (URIs and blank nodes).
+    """
+    return {
+        str(s) for s in set(graph.subjects())
+        if set(graph.predicates(s)) - {RDF.type}
+    }
+
+
 class ExportPage(BaseSHPBPage):
     # KG-bridge slot declarations. Reads everything from prior pages —
     # listed below as the contract the page assembles into the final TTL.
@@ -1006,8 +1033,9 @@ class ExportPage(BaseSHPBPage):
             # snapshots get_current_user() at validatePage time,
             # which silently goes stale if the user selects the
             # operator after passing through the equipment page —
-            # SHACL then fires the "operator must be assigned"
-            # violation even though a user is selected at Finish.
+            # SHACL then fires the "Operator is missing"
+            # (dyn:ActivityShape) violation even though a user is
+            # selected at Finish.
             # Stamping at export time guarantees the action panel's
             # CURRENT user lands on the test.
             current_user = self.get_current_user()
@@ -1029,8 +1057,9 @@ class ExportPage(BaseSHPBPage):
             else:
                 self.logger.warning(
                     "No user selected in the action panel — "
-                    "dyn:hasUser will be empty and SHACL will block "
-                    "the save (MechanicalTestShape sh:minCount 1)."
+                    "dyn:hasUser and dyn:hasCreatedBy will be empty and "
+                    "SHACL will block the save (dyn:ActivityShape, "
+                    "dyn:ProvenanceStampRequiredShape)."
                 )
 
             final.add((
@@ -1067,6 +1096,17 @@ class ExportPage(BaseSHPBPage):
                     )
                     if current_user:
                         final.add((test_node, DYN.hasCreatedBy, URIRef(current_user)))
+                    final.add((
+                        test_node, DYN.hasCreatedDate,
+                        Literal(now_iso, datatype=XSD.dateTime),
+                    ))
+
+                # A test written before the stamps were required may
+                # carry no creation stamps to preserve; credit the
+                # current user and this export, as a new test would be.
+                if current_user and (test_node, DYN.hasCreatedBy, None) not in final:
+                    final.add((test_node, DYN.hasCreatedBy, URIRef(current_user)))
+                if (test_node, DYN.hasCreatedDate, None) not in final:
                     final.add((
                         test_node, DYN.hasCreatedDate,
                         Literal(now_iso, datatype=XSD.dateTime),
@@ -1129,11 +1169,10 @@ class ExportPage(BaseSHPBPage):
             # validation target stays small.  Mirrors the calibration
             # export page's per-file augmentation path.
             #
-            # Note: rdf:type triples for ontology-defined individuals
-            # are added by InstanceWriter for sh:class validation;
-            # stripped after validation.
+            # Scope: the subjects this export owns; the bare rdf:type
+            # hints added above for sh:class stay out (_validation_scope).
             contract = InputContract.from_ontology_manager(self.ontology_manager)
-            original_subjects = {str(s) for s in final.subjects()}
+            original_subjects = _validation_scope(final)
             augmented = augment_with_external_types(
                 final, self.ontology_manager.graph,
             )
@@ -1146,7 +1185,7 @@ class ExportPage(BaseSHPBPage):
             if not report.conforms:
                 from dynamat.gui.widgets.validation_results_dialog import ValidationResultsDialog
                 dialog = ValidationResultsDialog(
-                    self._report_to_validation_result(report), parent=self
+                    report.to_validation_result(), parent=self
                 )
                 dialog.exec()
                 return False
@@ -1224,7 +1263,7 @@ class ExportPage(BaseSHPBPage):
                     ValidationResultsDialog,
                 )
                 dialog = ValidationResultsDialog(
-                    self._report_to_validation_result(report), parent=self,
+                    report.to_validation_result(), parent=self,
                 )
                 dialog.exec()
                 self.show_warning(
@@ -1303,38 +1342,6 @@ class ExportPage(BaseSHPBPage):
             shutil.move(str(src), str(dst))
         # Tree is now empty — drop the .staging directory itself.
         shutil.rmtree(staging_dir, ignore_errors=True)
-
-    @staticmethod
-    def _report_to_validation_result(report):
-        """Adapt an :class:`InputContract.ValidationReport` for the dialog.
-
-        The legacy :class:`ValidationResultsDialog` consumes the
-        ``gui.core`` :class:`ValidationResult`/`ValidationIssue` shape
-        whose ``violations`` list means "blocking violations only"; the
-        wizard-era :class:`ValidationReport` carries every severity in
-        its ``violations`` list and slices via ``errors`` / ``warnings``
-        / ``infos``. Build a structurally-equivalent legacy result so
-        the dialog renders the report correctly until it migrates to
-        the wizard-era shape directly.
-        """
-        from dynamat.ontology import ValidationIssue, ValidationResult
-        from dynamat.ontology import ValidationSeverity
-
-        def _as_issue(v, severity):
-            return ValidationIssue(
-                severity=severity,
-                message=v.message,
-                focus_node=v.focus_node or None,
-                result_path=v.path,
-                source_shape=v.source_shape,
-            )
-
-        return ValidationResult(
-            conforms=report.conforms,
-            violations=[_as_issue(v, ValidationSeverity.VIOLATION) for v in report.errors],
-            warnings=[_as_issue(v, ValidationSeverity.WARNING) for v in report.warnings],
-            infos=[_as_issue(v, ValidationSeverity.INFO) for v in report.infos],
-        )
 
     def _link_test_to_specimen(self, specimen_dir: Path, test_id_clean: str) -> None:
         """Link test to specimen by updating specimen TTL."""

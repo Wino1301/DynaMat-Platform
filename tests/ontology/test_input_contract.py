@@ -29,8 +29,14 @@ Validates that:
 - ``_add_subclass_closure`` adds ``rdf:type`` for every ancestor in
   the ``rdfs:subClassOf`` chain.
 - ``_extract_violations`` parses each ``sh:ValidationResult`` into
-  the normalised ``ValidationViolation`` shape; missing severity
-  defaults to ``"Violation"``.
+  the normalised ``ValidationViolation`` shape, ``sh:value`` included;
+  missing severity defaults to ``"Violation"``.
+- ``ValidationReport.to_validation_result`` re-buckets by severity into
+  the ``ValidationResult`` shape the GUI save gate returns, carrying
+  focus node, path, value and source shape across.
+- ``get_cached_contract`` reuses one contract per manager and reload,
+  and rebuilds when a cached contract's graph is not the manager's
+  current graph (an id reused after garbage collection).
 """
 
 import pytest
@@ -41,6 +47,7 @@ from dynamat.ontology.input_contract import (
     InputContract,
     ValidationReport,
     ValidationViolation,
+    get_cached_contract,
 )
 
 
@@ -139,6 +146,12 @@ class TestValidationViolation:
         )
         assert v.source_shape is None
 
+    def test_value_defaults_to_none(self):
+        v = ValidationViolation(
+            severity="Violation", focus_node="x", path="p", message="m",
+        )
+        assert v.value is None
+
     def test_is_frozen(self):
         v = ValidationViolation(
             severity="Violation", focus_node="x", path=None, message="m",
@@ -187,6 +200,57 @@ class TestValidationReport:
         assert bool(ValidationReport(conforms=False)) is False
 
 
+class TestToValidationResult:
+    """``ValidationReport`` -> ``ValidationResult`` (the GUI save-gate shape)."""
+
+    def test_rebuckets_by_severity_and_carries_fields(self):
+        from dynamat.ontology import ValidationResult, ValidationSeverity
+
+        err = ValidationViolation(
+            "Violation", "http://example.org/a", "http://example.org/p", "bad",
+            source_shape="http://example.org/S", value="42",
+        )
+        warn = ValidationViolation("Warning", "http://example.org/b", None, "hmm")
+        info = ValidationViolation("Info", "http://example.org/c", None, "fyi")
+        report = ValidationReport(
+            conforms=False, violations=[warn, err, info], raw_text="raw",
+        )
+
+        result = report.to_validation_result()
+
+        assert isinstance(result, ValidationResult)
+        assert result.conforms is False
+        assert result.raw_report == "raw"
+        assert [i.focus_node for i in result.violations] == ["http://example.org/a"]
+        assert [i.focus_node for i in result.warnings] == ["http://example.org/b"]
+        assert [i.focus_node for i in result.infos] == ["http://example.org/c"]
+        issue = result.violations[0]
+        assert issue.severity is ValidationSeverity.VIOLATION
+        assert issue.result_path == "http://example.org/p"
+        assert issue.message == "bad"
+        assert issue.value == "42"
+        assert issue.source_shape == "http://example.org/S"
+        assert result.warnings[0].severity is ValidationSeverity.WARNING
+        assert result.infos[0].severity is ValidationSeverity.INFO
+
+    def test_empty_focus_node_maps_to_none(self):
+        report = ValidationReport(
+            conforms=False,
+            violations=[ValidationViolation("Violation", "", None, "m")],
+        )
+        assert report.to_validation_result().violations[0].focus_node is None
+
+    def test_warnings_only_report_stays_conforming(self):
+        report = ValidationReport(
+            conforms=True,
+            violations=[ValidationViolation("Warning", "http://example.org/b", None, "m")],
+        )
+        result = report.to_validation_result()
+        assert result.conforms is True
+        assert result.has_blocking_issues() is False
+        assert len(result.warnings) == 1
+
+
 # ============================================================================
 # InputContract — construction
 # ============================================================================
@@ -201,6 +265,36 @@ class TestInputContractConstruction:
     def test_from_ontology_manager_adopts_graph(self, ontology_manager):
         contract = InputContract.from_ontology_manager(ontology_manager)
         assert contract.ontology_graph is ontology_manager.graph
+
+
+class TestGetCachedContract:
+    """One contract per (manager, reload); stale graphs are never served."""
+
+    class _FakeManager:
+        def __init__(self, graph):
+            self.graph = graph
+            self.reload_count = 0
+
+    def test_reuses_contract_for_same_manager(self, shape_graph):
+        om = self._FakeManager(shape_graph)
+        assert get_cached_contract(om) is get_cached_contract(om)
+
+    def test_rebuilds_when_reload_count_changes(self, shape_graph):
+        om = self._FakeManager(shape_graph)
+        first = get_cached_contract(om)
+        om.reload_count += 1
+        assert get_cached_contract(om) is not first
+
+    def test_rebuilds_when_graph_identity_changes(self, shape_graph):
+        """Stand-in for a new manager reusing a collected manager's id at
+        the same reload_count: the cache must not serve a contract over a
+        graph the manager no longer holds."""
+        om = self._FakeManager(shape_graph)
+        first = get_cached_contract(om)
+        om.graph = Graph()
+        second = get_cached_contract(om)
+        assert second is not first
+        assert second.ontology_graph is om.graph
 
 
 # ============================================================================
@@ -381,6 +475,29 @@ class TestExtractViolations:
         assert v.path == str(EX.hasName)
         assert v.message == "missing name"
         assert v.source_shape == str(EX.WidgetShape)
+
+    def test_parses_value(self):
+        results = self._build_result(
+            severity=SH.Violation,
+            focus=EX.widget1,
+            path=EX.hasOwner,
+            message=Literal("wrong class"),
+            source=None,
+        )
+        result = next(results.subjects(SH.resultSeverity, None))
+        results.add((result, SH.value, EX.someone))
+        violations = InputContract._extract_violations(results)
+        assert violations[0].value == str(EX.someone)
+
+    def test_value_defaults_to_none_when_absent(self):
+        results = self._build_result(
+            severity=SH.Violation,
+            focus=EX.widget1,
+            path=EX.hasName,
+            message=Literal("missing name"),
+            source=None,
+        )
+        assert InputContract._extract_violations(results)[0].value is None
 
     def test_path_defaults_to_none_when_absent(self):
         results = self._build_result(

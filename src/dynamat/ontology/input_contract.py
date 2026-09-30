@@ -20,11 +20,16 @@ The structured :class:`ValidationReport` maps SHACL ``sh:severity``
 levels onto caller behaviour: violations block, warnings prompt, infos
 pass through silently.
 
-Two consumers: the analysis wizards' write-time save gate (the third
-tier of the three-tier validation cadence, after widget-level checks
-and slot-dependency checks; see ``project_widgets_refactor_plan.md``),
-and the ``dynamat --validate`` data-tree pass in
-:mod:`dynamat.ontology.tree_validation`. The module imports only
+Three consumers, all on the pre-augmented fast path
+(:func:`augment_with_external_types` + ``merge_ontology=False``): the
+GUI form save gate (:func:`dynamat.gui.parsers.rdf_core.validate_graph`,
+behind every ``gui/parsers`` writer), the analysis wizards' write-time
+export gates (the third tier of the three-tier validation cadence,
+after widget-level checks and slot-dependency checks), and the
+``dynamat --validate`` data-tree pass in
+:mod:`dynamat.ontology.tree_validation`. Because they share one engine,
+a shape targeting an ancestor class (e.g. ``dyn:EntityShape`` on
+``dyn:Entity``) reaches every descendant at every gate. The module imports only
 rdflib (pyshacl lazily), so it carries no Qt dependency; it moved here
 from ``dynamat.gui.widgets.analysis.shared`` so the ontology layer can
 use it without importing the GUI, and that package still re-exports
@@ -44,9 +49,13 @@ Related Modules
   (shapes, class definitions, catalog individuals)
 - :mod:`dynamat.ontology.tree_validation` — data-tree consumer behind
   ``dynamat --validate``
-- :mod:`dynamat.ontology.validation` — :class:`SHACLValidator`, the
-  single-graph validator (``inference='rdfs'``, no cross-file
-  resolution); callers needing cross-file resolution use this module
+- :mod:`dynamat.ontology.validation` — :class:`ValidationResult`, the
+  severity-bucketed shape :meth:`ValidationReport.to_validation_result`
+  converts to, and :class:`SHACLValidator`, the older single-graph
+  validator (``inference='rdfs'``, one-hop subclass visibility) that
+  no save gate uses any more
+- :mod:`dynamat.gui.parsers.rdf_core` — ``validate_graph``, the GUI
+  form save gate, routes through :func:`get_cached_contract`
 - :mod:`dynamat.gui.widgets.analysis.shared` — re-exports the public
   names for the wizards; its ``analysis_state`` supplies the
   serialised graph the save gate validates
@@ -70,6 +79,7 @@ from rdflib.namespace import RDF, RDFS, Namespace
 
 if TYPE_CHECKING:
     from dynamat.ontology.manager import OntologyManager
+    from dynamat.ontology.validation import ValidationResult
 
 SH = Namespace("http://www.w3.org/ns/shacl#")
 
@@ -102,6 +112,12 @@ class ValidationViolation:
         URI of the ``sh:NodeShape`` that produced the violation, when
         available. Useful for linking back to the shape definition in
         diagnostics.
+    value : str or None
+        The offending value (``sh:value``) as a string, when pyshacl
+        reports one. Carried through to
+        :attr:`ValidationIssue.value` by
+        :meth:`ValidationReport.to_validation_result` so the results
+        dialog can show ``(value: ...)``.
     """
 
     severity: str
@@ -109,6 +125,7 @@ class ValidationViolation:
     path: str | None
     message: str
     source_shape: str | None = None
+    value: str | None = None
 
 
 @dataclass
@@ -157,6 +174,55 @@ class ValidationReport:
     def __bool__(self) -> bool:
         """``True`` iff the report conforms; sugar for ``if report:``."""
         return self.conforms
+
+    def to_validation_result(self) -> "ValidationResult":
+        """
+        Convert to the severity-bucketed :class:`ValidationResult` shape.
+
+        The GUI form save gate (:func:`dynamat.gui.parsers.rdf_core.validate_graph`)
+        and :class:`~dynamat.gui.widgets.validation_results_dialog.ValidationResultsDialog`
+        consume :class:`~dynamat.ontology.validation.ValidationResult`,
+        whose ``violations`` list holds blocking issues only and whose
+        warnings / infos live in their own lists. This report keeps
+        every severity in one flat list, so the conversion re-buckets
+        by severity and carries focus node, path, value and source
+        shape across unchanged.
+
+        Returns
+        -------
+        ValidationResult
+            ``conforms`` copied from this report; ``raw_report`` set to
+            :attr:`raw_text`. An empty ``focus_node`` string maps to
+            ``None``.
+
+        Notes
+        -----
+        Imports :mod:`dynamat.ontology.validation` lazily: that module
+        imports ``pyshacl`` at load time, which this module avoids.
+        """
+        from dynamat.ontology.validation import (  # lazy: pyshacl import cost
+            ValidationIssue,
+            ValidationResult,
+            ValidationSeverity,
+        )
+
+        def _as_issue(v: ValidationViolation, severity: ValidationSeverity) -> ValidationIssue:
+            return ValidationIssue(
+                severity=severity,
+                message=v.message,
+                focus_node=v.focus_node or None,
+                result_path=v.path,
+                value=v.value,
+                source_shape=v.source_shape,
+            )
+
+        return ValidationResult(
+            conforms=self.conforms,
+            violations=[_as_issue(v, ValidationSeverity.VIOLATION) for v in self.errors],
+            warnings=[_as_issue(v, ValidationSeverity.WARNING) for v in self.warnings],
+            infos=[_as_issue(v, ValidationSeverity.INFO) for v in self.infos],
+            raw_report=self.raw_text,
+        )
 
 
 # ----------------------------------------------------------------------
@@ -229,8 +295,10 @@ class InputContract:
     """
     Façade over ``pyshacl.validate`` for cross-file SHACL validation.
 
-    Used by the analysis wizards' write-time save gate and by the
-    ``dynamat --validate`` data-tree pass
+    Used by the GUI form save gate
+    (:func:`dynamat.gui.parsers.rdf_core.validate_graph`), the analysis
+    wizards' write-time export gates, and the ``dynamat --validate``
+    data-tree pass
     (:func:`dynamat.ontology.tree_validation.validate_data_tree`).
 
     Holds a single ``ontology_graph`` — typically
@@ -354,6 +422,19 @@ class InputContract:
             Set ``False`` to surface every violation pyshacl reports,
             including those against catalog individuals — useful for
             ontology auditing, not for wizard save gates.
+        merge_ontology : bool, optional
+            When ``True`` (default), merge the whole ontology graph into
+            the working copy before validating. Pass ``False`` when the
+            caller has pre-augmented ``data_graph`` with
+            :func:`augment_with_external_types`: only the data graph (plus
+            its subclass closure) is validated, which is the fast path
+            every production caller uses.
+        scope_subjects : set of str, optional
+            Focus nodes (``str`` of URI or BNode) the report is scoped
+            to when ``scope_to_data`` is ``True``. Defaults to the
+            subjects of ``data_graph``; pre-augmented callers pass the
+            subjects of the graph *before* augmentation so the injected
+            type stubs do not bring catalog URIs into scope.
 
         Returns
         -------
@@ -540,6 +621,7 @@ class InputContract:
             path = next(results_graph.objects(result, SH.resultPath), None)
             message = next(results_graph.objects(result, SH.resultMessage), None)
             source = next(results_graph.objects(result, SH.sourceShape), None)
+            value = next(results_graph.objects(result, SH.value), None)
 
             violations.append(
                 ValidationViolation(
@@ -548,6 +630,7 @@ class InputContract:
                     path=str(path) if path is not None else None,
                     message=str(message) if message is not None else "",
                     source_shape=str(source) if source is not None else None,
+                    value=str(value) if value is not None else None,
                 )
             )
         return violations
@@ -592,8 +675,21 @@ def get_cached_contract(
     InputContract
         A contract backed by ``ontology_manager.graph``, possibly from
         cache.
+
+    Notes
+    -----
+    A cache hit is also checked for graph identity
+    (``contract.ontology_graph is ontology_manager.graph``). The key is
+    ``id(ontology_manager)`` and the contract holds only the graph, so
+    once a manager is garbage-collected a new manager can reuse its id
+    at the same ``reload_count``; without the check it would be served
+    a contract over the dead manager's graph. Test sessions that build
+    several managers hit this; a single long-lived manager never does.
     """
     key = (id(ontology_manager), ontology_manager.reload_count)
+    cached = _CONTRACT_CACHE.get(key)
+    if cached is not None and cached.ontology_graph is not ontology_manager.graph:
+        del _CONTRACT_CACHE[key]
     if key not in _CONTRACT_CACHE:
         # Evict any stale entries for this manager identity before inserting.
         stale = [k for k in _CONTRACT_CACHE if k[0] == id(ontology_manager)]

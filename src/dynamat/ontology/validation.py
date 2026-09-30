@@ -3,8 +3,14 @@ SHACL validation of RDF instance data.
 
 Role
 ----
-Final validation stage for specimen and test TTL files before they are
-written to ``user_data/``.  Loads every SHACL shape graph from
+Home of :class:`ValidationResult` / :class:`ValidationIssue` /
+:class:`ValidationSeverity`, the severity-bucketed result shape the GUI
+form save gate returns and the results dialog renders, and of
+:class:`SHACLValidator`, a single-graph validator no save gate uses any
+more (the GUI form gate moved to
+:class:`~dynamat.ontology.input_contract.InputContract` with the H8
+change; the old gate's one-hop class inlining missed shapes on ancestor
+classes).  :class:`SHACLValidator` loads every SHACL shape graph from
 ``ontology/shapes/`` on construction, then runs ``pyshacl`` against a
 caller-supplied data graph and returns a
 :class:`ValidationResult` whose issues are pre-sorted into
@@ -35,10 +41,14 @@ Related Modules
 - :mod:`dynamat.ontology.core.NamespaceManager` — used to extract
   display-friendly local names from result URIs.  The only project
   dependency, and the reason this module sits beside it.
-- :mod:`dynamat.gui.parsers.instance_writer` — sole runtime caller;
-  invokes :meth:`SHACLValidator.validate` after building the data graph.
-- :mod:`dynamat.gui.parsers.rdf_core` — ``validate_graph`` wraps
-  :class:`SHACLValidator` for callers that already hold a graph.
+- :mod:`dynamat.ontology.input_contract` — the engine every save gate
+  uses; :meth:`ValidationReport.to_validation_result` converts its
+  report into this module's :class:`ValidationResult`.
+- :mod:`dynamat.gui.parsers.rdf_core` — ``validate_graph`` (the GUI
+  form save gate) returns a :class:`ValidationResult` built that way;
+  it no longer calls :class:`SHACLValidator`.
+- ``tools/validate_ttl.py`` and :func:`dynamat.ontology.create_validator`
+  — the remaining :class:`SHACLValidator` callers.
 - :mod:`dynamat.gui.widgets.validation_results_dialog` — renders
   :class:`ValidationResult` to the user.
 
@@ -339,9 +349,12 @@ class SHACLValidator:
         ``allow_warnings`` enabled so warnings and infos bubble up to
         the UI alongside violations.
 
-        Cross-file ``sh:class`` resolution is **not** handled here —
-        callers needing it (calibration export, SHPB analysis export,
-        the ``dynamat --validate`` data-tree pass) use
+        Cross-file ``sh:class`` resolution is **not** handled here, and
+        RDFS inference sees only the ``rdfs:subClassOf`` triples present
+        in *data_graph*, so a shape targeting an ancestor class misses
+        instances whose class chain is not in the graph.  The save
+        gates (GUI form save, calibration export, SHPB analysis
+        export) and the ``dynamat --validate`` data-tree pass use
         :class:`dynamat.ontology.input_contract.InputContract`
         instead, which performs the merge-and-scope dance with
         ``inference='none'`` + manual subclass closure (the

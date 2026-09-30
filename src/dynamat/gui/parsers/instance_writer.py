@@ -7,7 +7,7 @@ Thin workflow orchestrator for writing specimens, SHPB tests, analysis
 overlays, and science-trust cards to the user-data TTL store.  Every
 concrete RDF operation — namespace binding, URI resolution, scalar
 coercion, ``qudt:QuantityValue`` BNode construction, typed-decimal
-serialisation, validation-graph assembly — is delegated to
+serialisation, the SHACL save gate — is delegated to
 :mod:`dynamat.gui.parsers.rdf_core`.  This module contributes three
 pieces of workflow on top of that plumbing: batched instance creation,
 SHACL validation gating, and blocking-violation-aware save.
@@ -28,8 +28,10 @@ Related Modules
   primitive.
 - :mod:`dynamat.gui.parsers.individual_writer` — append-mode sibling
   for reusable catalog :class:`owl:NamedIndividual` entries.
-- :mod:`dynamat.ontology.validation` — runs a lighter widget-level
-  pass before the workflow hits SHACL.
+- :mod:`dynamat.ontology.input_contract` — the SHACL engine behind
+  :func:`rdf_core.validate_graph`, which gates every save.
+- :mod:`dynamat.ontology.validation` — supplies
+  :class:`ValidationResult` (the gate's return type).
 - :mod:`dynamat.ontology.query.instance_query_builder` — reader
   counterpart; round-tripping is covered by
   ``tests/ontology/test_instance_writer_qv.py``.
@@ -56,7 +58,7 @@ from rdflib import BNode, Graph, URIRef
 from rdflib.namespace import RDF
 
 from . import rdf_core
-from ...ontology.validation import SHACLValidator, ValidationResult
+from ...ontology.validation import ValidationResult
 
 logger = logging.getLogger(__name__)
 
@@ -67,8 +69,8 @@ class InstanceWriter:
 
     Orchestrates three phases for every save: (1) build an in-memory
     :class:`rdflib.Graph` from form data through
-    :func:`rdf_core.add_value_to_graph`; (2) run SHACL validation via
-    the supplied :class:`OntologyManager`'s shapes; (3) serialise with
+    :func:`rdf_core.add_value_to_graph`; (2) run the SHACL save gate,
+    :func:`rdf_core.validate_graph`; (3) serialise with
     :func:`rdf_core.save_graph` only when there are no blocking
     violations.  For multi-page wizards the caller may compose the
     graph incrementally by calling :meth:`create_single_instance`
@@ -91,8 +93,6 @@ class InstanceWriter:
     ns_manager : NamespaceManager
         Shortcut to ``ontology_manager.namespace_manager``.  Exposed so
         external callers can forward it to :mod:`rdf_core` helpers.
-    validator : SHACLValidator
-        Validator wired to the ontology's SHACL shapes.
 
     See Also
     --------
@@ -106,7 +106,6 @@ class InstanceWriter:
     def __init__(self, ontology_manager):
         self.ontology = ontology_manager
         self.ns_manager = ontology_manager.namespace_manager
-        self.validator = SHACLValidator(ontology_manager)
         logger.info("InstanceWriter initialized")
 
     # ── Validation ────────────────────────────────────────────
@@ -118,9 +117,9 @@ class InstanceWriter:
     ) -> ValidationResult:
         """Run SHACL validation against *graph*; return the result.
 
-        Thin wrapper around :func:`rdf_core.validate_graph` that keeps
-        the writer's own ``self.validator`` for ad-hoc validate-only
-        flows (notebooks, the validation-results dialog).
+        Thin wrapper around :func:`rdf_core.validate_graph`, the shared
+        save gate (``InputContract`` engine, scoped to the subjects of
+        *graph*).
         """
         return rdf_core.validate_graph(
             graph, self.ontology, skip_validation=skip_validation,

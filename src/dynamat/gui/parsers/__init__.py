@@ -10,7 +10,8 @@ individuals (materials, equipment, users) under
 The two writer classes are thin workflow orchestrators; all RDF
 plumbing — URI resolution, scalar → RDF coercion,
 ``qudt:QuantityValue`` BNode construction, typed-decimal serialisation,
-SHACL validation-graph assembly — is delegated to :mod:`rdf_core`.
+the SHACL save gate (:func:`rdf_core.validate_graph`) — is delegated to
+:mod:`rdf_core`.
 
 Ontology Terms
 --------------
@@ -19,7 +20,7 @@ Ontology Terms
 - ``qudt:QuantityValue`` — measurement pattern emitted for every
   numeric property through :func:`rdf_core.create_quantity_value`.
 - ``sh:Violation``, ``sh:Warning``, ``sh:Info`` — SHACL severities
-  surfaced by the :class:`InstanceWriter` save gate.
+  surfaced by the writers' shared save gate.
 - No specific ``dyn:`` class URIs are hard-coded; both writers are
   class-agnostic and resolve the target class from caller arguments.
 
@@ -27,8 +28,9 @@ Related Modules
 ---------------
 - :mod:`dynamat.ontology.manager.OntologyManager` — upstream; supplies
   the ontology graph, namespace registry, and SHACL shapes.
-- :mod:`dynamat.ontology.validation.SHACLValidator` — used by
-  :class:`InstanceWriter` to gate saves on blocking violations.
+- :mod:`dynamat.ontology.input_contract` — the SHACL engine behind
+  :func:`rdf_core.validate_graph`, the save gate every writer calls
+  before writing; blocking violations abort the save.
 - :mod:`dynamat.ontology.query.instance_query_builder` — reader
   counterpart; round-tripping is covered by
   ``tests/ontology/test_instance_writer_qv.py``.
@@ -75,14 +77,16 @@ import importlib
 from typing import Any
 
 #: Re-exported symbol -> the submodule that defines it.  Materialised
-#: lazily (:pep:`562`) because the writers reach into
-#: :mod:`dynamat.gui.core` for :class:`SHACLValidator`, which pulls
-#: ``widget_factory`` and therefore PyQt6.  ``rdf_core`` itself is
-#: pure rdflib, and headless consumers
+#: lazily (:pep:`562`) because the writer stack is heavy: importing the
+#: five writers loads ~330 more modules than ``rdf_core`` alone,
+#: including the :mod:`dynamat.lattice_generation` pipeline the model
+#: writers use (measured 2026-09-30; no PyQt6 since SHACL validation
+#: moved out of :mod:`dynamat.gui.core`).  Headless consumers
 #: (:mod:`dynamat.models.calibration.io.ttl_writer`,
 #: :mod:`dynamat.mechanical.shpb.io.results_graph_builder`,
-#: :mod:`dynamat.ontology.query.reference_check`) import only that —
-#: an eager facade here made them pay for the whole writer stack.
+#: :mod:`dynamat.ontology.query.reference_check`) import only
+#: ``rdf_core`` — an eager facade here made them pay for the whole
+#: writer stack.
 _SYMBOL_MODULES = {
     "InstanceWriter": ".instance_writer",
     "IndividualWriter": ".individual_writer",

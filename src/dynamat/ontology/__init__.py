@@ -55,8 +55,9 @@ Related Modules
   re-exported here
 - :mod:`dynamat.ontology.input_contract` — cross-file SHACL engine
   (:class:`InputContract`, merge-and-scope over many files) re-exported
-  here; consumed by the analysis wizards' save gates and by
-  :mod:`dynamat.ontology.tree_validation`
+  here; consumed by every save gate (the GUI form gate
+  ``gui.parsers.rdf_core.validate_graph`` and the analysis wizards'
+  export gates) and by :mod:`dynamat.ontology.tree_validation`
 - :mod:`dynamat.ontology.tree_validation` — data-tree SHACL pass behind
   ``dynamat --validate`` (accessed via
   ``from dynamat.ontology.tree_validation import validate_data_tree``)

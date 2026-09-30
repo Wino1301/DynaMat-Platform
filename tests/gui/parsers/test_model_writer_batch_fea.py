@@ -48,6 +48,12 @@ from dynamat.lattice_generation.monolithic import (
 
 DYN = "https://dynamat.utep.edu/ontology#"
 
+# Records written here carry ``dyn:hasCreatedBy``; ``dyn:EntityShape`` requires
+# its object to be a ``dyn:User``, and the save gate reaches every
+# ``dyn:Entity`` descendant (H8).  ``catalog_test_users`` (tests/conftest.py)
+# supplies the operator as a catalog user, as the data tree does in production.
+pytestmark = pytest.mark.usefixtures("catalog_test_users")
+
 _START = datetime(2026, 6, 12, 12, 0, 0, tzinfo=timezone.utc)
 _END = datetime(2026, 6, 12, 12, 0, 3, tzinfo=timezone.utc)
 

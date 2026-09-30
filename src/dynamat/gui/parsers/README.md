@@ -35,7 +35,7 @@ Properties:
 Patterns:
 - `qudt:QuantityValue` — measurement BNode emitted by `rdf_core.create_quantity_value` whenever form data contains a `{'pattern': 'quantity_value', ...}` dict.
 - `dqv:QualityMeasurement` + `dqv:QualityCertificate` — DQV pair built by `rdf_core.create_quality_measurement` and `rdf_core.create_quality_certificate` for science-trust cards.
-- `sh:Violation`, `sh:Warning`, `sh:Info` — SHACL severities split by `InstanceWriter`'s save gate; only `sh:Violation` blocks the save.
+- `sh:Violation`, `sh:Warning`, `sh:Info` — SHACL severities split by the writers' shared save gate (`rdf_core.validate_graph`); only `sh:Violation` blocks the save.
 
 ## Public API
 
@@ -48,7 +48,7 @@ Classes:
 - `GenerationResult` — dataclass returned by the staged-run methods carrying everything `_finalize` needs to promote a temp-folder run into a saved bundle.
 
 Modules:
-- `rdf_core` — re-exported as a module; consumers call `rdf_core.resolve_uri(...)`, `rdf_core.add_value_to_graph(...)`, `rdf_core.create_quantity_value(...)`, `rdf_core.remove_bnode_tree(...)`, `rdf_core.save_graph(...)`, `rdf_core.build_validation_graph(...)`, `rdf_core.setup_namespaces(...)`, `rdf_core.create_instance_uri(...)`, etc.  See the module docstring for the full helper inventory.
+- `rdf_core` — re-exported as a module; consumers call `rdf_core.resolve_uri(...)`, `rdf_core.add_value_to_graph(...)`, `rdf_core.create_quantity_value(...)`, `rdf_core.remove_bnode_tree(...)`, `rdf_core.save_graph(...)`, `rdf_core.validate_graph(...)`, `rdf_core.setup_namespaces(...)`, `rdf_core.create_instance_uri(...)`, etc.  See the module docstring for the full helper inventory.
 - `lattice_writer_helpers` — shared plumbing for the three lattice writers: enum-URI lookups (`code_name_to_uri` / `uri_to_code_name` over `dyn:hasCodeName`), `next_model_number` slot discovery, `activity_local_name` / `model_local_name` / `activity_ttl_filename` / `activity_folder_name` URI + filename minters, design ttl loaders (`scan_design_files`, `load_lattice_design_fields`, `load_monolithic_design_material`), the `ModelGenFile` dataclass + `build_model_gen_files` builder, and `get_phase_uris_for_design` for the per-phase `dyn:appliesToPhase` triples on STL / OBJ files.
 
 ## Usage
@@ -100,7 +100,8 @@ catalog.write_individual(
 
 - **Upstream** (what this module imports from):
   - `dynamat.ontology.manager.OntologyManager` — supplies the ontology graph, `NamespaceManager`, and SHACL shapes consumed on every call.
-  - `dynamat.ontology.validation.SHACLValidator` / `ValidationResult` — used by `InstanceWriter._validate_instance_graph` to gate saves.
+  - `dynamat.ontology.input_contract` (`get_cached_contract`, `augment_with_external_types`) — the SHACL engine behind `rdf_core.validate_graph`, the save gate every writer calls.
+  - `dynamat.ontology.validation.ValidationResult` — the gate's severity-bucketed return type.  No writer holds a `SHACLValidator` (the `InstanceWriter.validator` attribute, which reparsed every shapes file per writer and was never used to save, was removed 2026-09-30).
   - `dynamat.ontology.qudt.qudt_converter` — backs the cached unit-normalisation singleton inside `rdf_core.create_quantity_value`.
   - `dynamat.ontology.types.QuantityValueDict` — input shape accepted by `rdf_core.create_quantity_value`.
 - **Downstream** (what imports this module):
@@ -112,6 +113,7 @@ catalog.write_individual(
 ## Notes / Gotchas
 
 - **Overwrite vs. append**: `InstanceWriter` rewrites its target file every save; `IndividualWriter` merges into the existing graph and raises `ValueError` if the target URI already appears as an `owl:NamedIndividual` in the file.  Route edits through `update_individual`.
+- **One SHACL save gate, the same engine as the export gates**: `InstanceWriter`, `IndividualWriter`, `GeometryDesignWriter`, the model-bundle writers and the SimRun writer all call `rdf_core.validate_graph`, which runs `InputContract` (the engine of the SHPB / calibration export gates and `dynamat --validate`) on its fast path: `augment_with_external_types` adds `rdf:type` stubs for referenced catalog URIs, `validate_graph(merge_ontology=False, scope_subjects=...)` adds the transitive `rdfs:subClassOf` closure and runs pyshacl with `inference='none'`, and the report is scoped to the subjects the caller wrote (URIs and BNodes) and converted to a `ValidationResult` so warnings and infos still reach the dialog.  A shape on an ancestor class reaches every descendant: `dyn:ProvenanceStampShape` / `dyn:ProvenanceStampRequiredShape` (exactly one `dyn:hasCreatedBy` / `dyn:hasCreatedDate` / `dyn:hasAppVersion`, the creator a `dyn:User`) fire on a `dyn:Specimen` (depth 2) or `dyn:SHPBCompression` (depth 4) record, and `dyn:ActivityShape` (at least one `dyn:hasUser`) on every activity.  Before 2026-09-30 (review finding H8) the gate used `SHACLValidator` over a `build_validation_graph` helper (now deleted), whose one-hop inlining missed those shapes and flagged catalog `dyn:measuredBy` gauges as not `dyn:MeasurementEquipment`.  The contract comes from `get_cached_contract`, so a save does not rebuild it.  Tests that save a record with a creator request the `catalog_test_users` fixture (`tests/conftest.py`): no `dyn:User` ships in `class_individuals/`, so on CI the creator would fail `sh:class dyn:User`.
 - **Typed-decimal serialisation**: every write path routes through `rdf_core.save_graph`, which post-processes bare decimal / scientific-notation literals into `"X"^^xsd:double` form.  Using `Graph.serialize(..., format='turtle')` directly emits bare decimals that downstream SHACL shapes treat as `xsd:decimal` — the data-correctness fix landed in commit `529cd42`.
 - **Blank-field policy diverges between the two writers**: `IndividualWriter` silently skips blank form fields (`None` / `""`) on both write and update — catalog rows are hand-curated and partially-filled forms are the norm.  `InstanceWriter` forwards every field to `rdf_core.add_value_to_graph` and lets it decide; callers that want a property cleared must pass an explicit empty value.
 - **`delete_individual` has a two-mode contract**: `FileNotFoundError` when the target TTL file is missing vs. `False` return when the file exists but contains no triples subject-anchored on *individual_uri*.  Callers relying on exceptions to signal "nothing to delete" will miss the second case.
@@ -125,6 +127,7 @@ catalog.write_individual(
 - `src/dynamat/gui/parsers/rdf_core.py` — module docstring lists every helper and their ontology terms.
 - `src/dynamat/gui/parsers/instance_writer.py` — class docstring explains the SHACL save-gate sequencing.
 - `src/dynamat/gui/parsers/individual_writer.py` — class docstring explains the append-mode invariant and the three public methods.
-- `src/dynamat/gui/core/README.md` — sibling package providing `SHACLValidator` and the form-side widget stack.
+- `src/dynamat/gui/core/README.md` — sibling package providing the form-side widget stack.
+- `src/dynamat/ontology/README.md` — *Two SHACL engines*: `InputContract` (every save gate) vs `SHACLValidator`.
 - `src/dynamat/ontology/query/quantity_helpers.py` — reader counterpart: `extract_measurement_dict` reads back the point-value and corridor BNodes these writers emit, in the `QuantityValueDict` shape they consume.  `IndividualWriter.read_individual_data`, `InstanceQueryBuilder` and the SHPB `TestTTLLoader` all delegate to it.
 - `docs/DOCUMENTATION_STANDARDS.md` — NumPy-style docstring + README conventions applied here.

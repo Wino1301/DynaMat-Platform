@@ -252,6 +252,46 @@ def require_user_materials(ontology_manager):
     return materials
 
 
+# Operators the test tree stamps as ``dyn:hasCreatedBy`` on written
+# records: ``User_ErwinCazares`` (golden SS316-0040 fixtures, writer
+# tests) and ``User_Test`` (lattice / batch-FEA staging).
+_TEST_OPERATOR_LOCAL_NAMES = ("User_ErwinCazares", "User_Test")
+
+
+@pytest.fixture
+def catalog_test_users(ontology_manager):
+    """Type the test operators as ``dyn:User`` in the session ontology graph.
+
+    ``dyn:EntityShape`` constrains ``dyn:hasCreatedBy`` with
+    ``sh:class dyn:User``, and the GUI save gate reaches every
+    ``dyn:Entity`` descendant (review finding H8). In production the
+    operator is a ``dyn:User`` individual from the data tree's
+    ``individuals/user_individuals.ttl``; no ``dyn:User`` ships in
+    ``class_individuals/``, so on CI (no data tree) a record created by
+    ``dyn:User_ErwinCazares`` fails that constraint. Tests that save such a
+    record request this fixture, which adds ``(user, rdf:type, dyn:User)``
+    for each name in ``_TEST_OPERATOR_LOCAL_NAMES`` that is not already
+    typed, and removes exactly the triples it added on teardown, so a
+    workstation's real user individuals are left alone.
+
+    The save gate reads type stubs from ``ontology_manager.graph`` on
+    every call, so the added triples take effect without a reload.
+    """
+    from rdflib import RDF, URIRef
+
+    dyn = "https://dynamat.utep.edu/ontology#"
+    graph = ontology_manager.graph
+    added = []
+    for local in _TEST_OPERATOR_LOCAL_NAMES:
+        triple = (URIRef(dyn + local), RDF.type, URIRef(dyn + "User"))
+        if triple not in graph:
+            graph.add(triple)
+            added.append(triple)
+    yield
+    for triple in added:
+        graph.remove(triple)
+
+
 @pytest.fixture(scope="session")
 def fixtures_dir() -> Path:
     """Root of the frozen fixture tree (`tests/fixtures/`)."""
