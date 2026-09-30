@@ -289,6 +289,49 @@ class TestBadPattern:
 
 
 # ============================================================================
+# Step 3b: no user selected — the provenance stamp rule (H8)
+# ============================================================================
+
+class TestNoUserSelected:
+    """A specimen saved with no user is still rejected (review finding H8).
+
+    The specimen form writes ``dyn:hasCreatedBy`` only when a user is
+    selected and relies on the save gate to refuse the record
+    otherwise. Until 2026-09-30 a specimen-only SPARQL check
+    (``dyn:CreationMetadataRequired``) did that; it was folded into the
+    record-wide ``dyn:ProvenanceStampRequiredShape``, and this pins that the
+    gate still blocks and still tells the user to select one.
+    """
+
+    @pytest.fixture
+    def no_user_form(self) -> dict:
+        return {
+            k: v for k, v in VALID_BASELINE_FORM.items()
+            if k != f"{DYN_NS}hasCreatedBy"
+        }
+
+    def test_save_blocked_with_select_user_message(
+        self, writer, tmp_path, no_user_form,
+    ):
+        output_path = tmp_path / "no_user.ttl"
+        saved_path, validation = writer.write_instance(
+            form_data=no_user_form,
+            class_uri=SPECIMEN_CLASS,
+            instance_id="DYNML_NOUSER_0001",
+            output_path=output_path,
+        )
+        assert saved_path is None
+        assert not output_path.exists()
+        creator = [
+            v for v in validation.violations
+            if str(v.result_path or "").endswith("hasCreatedBy")
+        ]
+        assert len(creator) == 1, [v.message for v in validation.violations]
+        assert creator[0].message.startswith("Created By is missing")
+        assert "Select a user" in creator[0].message
+
+
+# ============================================================================
 # Step 4: multi-violation accumulation
 # ============================================================================
 

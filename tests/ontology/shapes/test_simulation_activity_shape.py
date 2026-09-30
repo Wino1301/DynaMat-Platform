@@ -15,6 +15,11 @@ class, deprecated 2026-06-12 and removed from ``DynaMat_core.ttl``
 - ``dyn:SHPBSimulationArtifact`` inherits ``dyn:AnalysisFileShape``
   (``dyn:hasFilePath`` + ``dyn:hasFileFormat`` required).
 
+The operator (``dyn:hasUser``) and the creation stamps are required by
+``dyn:ActivityShape`` / ``dyn:ProvenanceStampRequiredShape`` in
+``core_shapes.ttl``, which this module's shapes graph does not load;
+``tests/ontology/shapes/test_provenance_stamp_shape.py`` covers them.
+
 Tests run ``pyshacl`` against a minimal in-memory data graph; the shapes
 graph unions the new shapes with the class hierarchy
 (``simulation_activity_class.ttl`` for the SHPBSimulation* subClassOf
@@ -126,7 +131,7 @@ class TestSHPBSimulationActivityShape:
         g.add((s, DYN.hasMaterialModel, DYN.JohnsonCook_SS316L))
         g.add((s, DYN.hasProcessorCount, Literal(24, datatype=XSD.integer)))
         g.add((s, DYN.hasSimulationStatus, Literal("Completed")))
-        g.add((s, DYN.hasOperator, DYN.User_Test))
+        g.add((s, DYN.hasUser, DYN.User_Test))
         g.add((s, PROV.startedAtTime, Literal("2026-06-12T12:00:00+00:00", datatype=XSD.dateTime)))
         assert _validate(g, shapes_graph) is True
 

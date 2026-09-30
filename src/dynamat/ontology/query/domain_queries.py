@@ -28,7 +28,8 @@ Properties:
   ``dyn:hasAlloyDesignation``
 - ``dyn:hasSpecimenID``, ``dyn:hasShape``, ``dyn:hasSpecimenBatchID``,
   ``dyn:hasManufacturedDate``
-- ``dyn:hasSpecimen``, ``dyn:hasDate``, ``dyn:hasOperator``
+- ``dyn:performedOn``, ``dyn:hasUser`` (the test operator, read by
+  :meth:`DomainQueries.find_tests`)
 - ``dyn:hasTestType``, ``dyn:hasTestID``, ``dyn:hasTestDate``,
   ``dyn:hasIncidentBar``, ``dyn:hasTransmissionBar``
 - ``dyn:hasDefaultColumnName``, ``dyn:hasLegendTemplate``,

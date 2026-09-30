@@ -717,19 +717,10 @@ dyn:BoundsDerivationActivityShape a sh:NodeShape ;
         sh:name "Proposal Sigma Multiplier" ;
     ] ;
 
-    sh:property [
-        sh:path dyn:hasCreatedBy ;
-        sh:nodeKind sh:IRI ;
-        sh:maxCount 1 ;
-        sh:name "Created By" ;
-    ] ;
-
-    sh:property [
-        sh:path dyn:hasCreatedDate ;
-        sh:datatype xsd:dateTime ;
-        sh:maxCount 1 ;
-        sh:name "Created Date" ;
-    ] .
+    # Creation stamps: dyn:ProvenanceStampShape (core_shapes.ttl) targets
+    # this class explicitly. Operator: dyn:ActivityShape (core_shapes.ttl)
+    # does too, since the class sits outside the dyn:Activity tree.
+    .
 
 
 #################################################################

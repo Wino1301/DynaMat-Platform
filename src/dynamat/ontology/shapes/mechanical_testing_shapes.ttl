@@ -65,13 +65,9 @@ dyn:MechanicalTestShape a sh:NodeShape ;
         sh:severity sh:Violation ;
     ] ;
 
-    sh:property [
-        sh:path dyn:hasUser ;
-        sh:class dyn:User ;
-        sh:minCount 1 ;
-        sh:message "At least one operator must be assigned to the test" ;
-        sh:severity sh:Violation ;
-    ] ;
+    # Operator (dyn:hasUser, minCount 1, sh:class dyn:User) is required on
+    # every activity by dyn:ActivityShape (core_shapes.ttl); a test is a
+    # dyn:Activity, so the rule is not repeated here.
 
     # =========================================================================
     # CARDINALITY CONSTRAINTS (Single-value properties)

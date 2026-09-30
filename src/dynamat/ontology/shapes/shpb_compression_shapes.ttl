@@ -34,7 +34,8 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     rdfs:comment "Validation rules for SHPB compression test instances" ;
 
     # NOTE: hasTestID / performedOn / hasTestDate / hasUser are NOT
-    # re-declared here. MechanicalTestShape already enforces them, and
+    # re-declared here. MechanicalTestShape already enforces the first
+    # three and ActivityShape (core_shapes.ttl) the operator, and
     # InputContract.validate_graph performs subclass-closure inference
     # before SHACL runs — so any dyn:SHPBCompression instance is also
     # typed as dyn:MechanicalTest at validation time and inherits the

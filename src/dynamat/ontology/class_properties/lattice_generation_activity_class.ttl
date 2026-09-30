@@ -24,8 +24,9 @@
 #                                       Manufacturing/FEA Instance)
 #     dyn:hasAnalysisFile → ModelGenArtifact (multi-valued, one per output file)
 #     prov:startedAtTime / prov:endedAtTime, dyn:hasGenerationDuration,
-#     dyn:hasMaxWorkers, dyn:hasOperator, plus the standard
-#     dyn:hasCreatedBy / dyn:hasCreatedDate / dyn:hasAppVersion stamps.
+#     dyn:hasMaxWorkers, dyn:hasUser (the operator, required on every
+#     activity), plus the standard dyn:hasCreatedBy / dyn:hasCreatedDate /
+#     dyn:hasAppVersion stamps.
 #
 #   ModelGenArtifact (subClassOf dyn:AnalysisFile)
 #     Per-file output node — one per emitted .npz / .stl / .obj / .k file.
@@ -50,7 +51,7 @@
 dyn:ModelGenerationActivity rdf:type owl:Class ;
     rdfs:subClassOf dyn:Activity ;
     rdfs:label "Model Generation Activity"@en ;
-    rdfs:comment "One execution of the lattice_generation Python pipeline (lattice or monolithic, manufacturing or FEA) producing a SpecimenModel instance plus on-disk artifact files. prov:used the GeometryDesign, prov:generated the SpecimenModel, prov:wasInformedBy the SpecimenBatchID (manufacturing only), dyn:hasAnalysisFile attaches each emitted ModelGenArtifact (npz / stl / obj / k file). Wall-clock duration, operator, and runtime knobs (max workers) recorded inline. Inherits the Identification (dyn:performedOn) and UserSelection (dyn:hasUser) form groups from dyn:Activity, but the writer records the operator as dyn:hasOperator plus dyn:hasCreatedBy and the run is not performed on a specimen, so any form built for this class must leave both groups out (exclude_groups={'Identification', 'UserSelection'}). No page builds such a form as of 2026-09-23."@en .
+    rdfs:comment "One execution of the lattice_generation Python pipeline (lattice or monolithic, manufacturing or FEA) producing a SpecimenModel instance plus on-disk artifact files. prov:used the GeometryDesign, prov:generated the SpecimenModel, prov:wasInformedBy the SpecimenBatchID (manufacturing only), dyn:hasAnalysisFile attaches each emitted ModelGenArtifact (npz / stl / obj / k file). Wall-clock duration, operator, and runtime knobs (max workers) recorded inline. Inherits the Identification (dyn:performedOn) and UserSelection (dyn:hasUser) form groups from dyn:Activity. The writer records the operator as dyn:hasUser (and the same user as dyn:hasCreatedBy), so UserSelection applies; the run is not performed on a specimen, so any form built for this class must leave Identification out (exclude_groups={'Identification'}). No page builds such a form as of 2026-09-30."@en .
 
 dyn:ModelGenArtifact rdf:type owl:Class ;
     rdfs:subClassOf dyn:AnalysisFile ;

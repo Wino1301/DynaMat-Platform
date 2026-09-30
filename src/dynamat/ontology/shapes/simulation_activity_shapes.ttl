@@ -23,7 +23,7 @@
 
 dyn:SHPBSimulationActivityShape a sh:NodeShape ;
     sh:targetClass dyn:SHPBSimulationActivity ;
-    rdfs:comment "Validates an SHPB simulation activity: at least one prov:used input (mesh / material card / test), at most one generated result + informing batch, at least one emitted artifact, and well-typed solver-settings + status + provenance stamps." ;
+    rdfs:comment "Validates an SHPB simulation activity: at least one prov:used input (mesh / material card / test), at most one generated result + informing batch, at least one emitted artifact, and well-typed solver settings + status. The operator (dyn:hasUser) and the creation stamps are required by dyn:ActivityShape and dyn:ProvenanceStampShape (core_shapes.ttl)." ;
 
     sh:property [
         sh:path prov:used ;
@@ -91,12 +91,8 @@ dyn:SHPBSimulationActivityShape a sh:NodeShape ;
         sh:in ( "Planned" "Running" "Completed" "Failed" "Cancelled" ) ;
         sh:name "Status" ;
     ] ;
-    sh:property [
-        sh:path dyn:hasOperator ;
-        sh:nodeKind sh:IRI ;
-        sh:maxCount 1 ;
-        sh:name "Operator" ;
-    ] ;
+    # Operator: dyn:hasUser, required on every activity by dyn:ActivityShape
+    # (core_shapes.ttl). Creation stamps: dyn:ProvenanceStampShape.
     sh:property [
         sh:path prov:startedAtTime ;
         sh:datatype xsd:dateTime ;

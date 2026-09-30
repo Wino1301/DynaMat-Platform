@@ -65,6 +65,73 @@ dyn:EntityShape a sh:NodeShape ;
         sh:maxCount 1 ;
         sh:name "Name" ;
         sh:description "Primary name or identifier for the entity" ;
+    ] .
+    # The creation stamps (dyn:hasCreatedBy / hasCreatedDate /
+    # hasAppVersion) are constrained by dyn:ProvenanceStampShape below,
+    # which reaches every dyn:Entity plus the calibration records outside
+    # the dyn:Entity tree.
+
+#################################################################
+#    Provenance Stamp Shape (creation stamps on every saved record)
+#################################################################
+
+# Every record the platform saves names who created it, when, and with
+# which DynaMat version (review finding H8, 2026-09-30). One shape holds
+# the rule for every record family; before H8 only dyn:Specimen required
+# the stamps (a private SPARQL check in specimen_shapes.ttl) and every
+# other shape only capped them at one value.
+#
+# Targets: dyn:Entity (every descendant, through the input contract's
+# transitive rdf:type closure) plus the calibration records declared with
+# no dyn: superclass, which a dyn:Entity target never reaches:
+# dyn:JCParameterCard, dyn:ZAParameterCard (and so their ensemble
+# subclasses), the bounds cards dyn:JCParameterBounds /
+# dyn:ZAParameterBounds (owner ruling 2026-09-30) and
+# dyn:BoundsDerivationActivity. dyn:GaugeCalibrationCertificate,
+# dyn:AnalysisFile and the artifact classes are deliberately out of
+# scope.
+#
+# Two shapes, split for cost (measured 2026-09-30: per-node SPARQL
+# constraints re-parsed their query for every focus node, ~0.07 s each,
+# and every DataSeries node paid that just to be exempted; an SHPB test
+# save went from 1.7 s to 19 s):
+#
+# - dyn:ProvenanceStampShape caps each stamp at one value on every
+#   target, exempt or not (plain core SHACL on class targets).
+# - dyn:ProvenanceStampRequiredShape requires each stamp. Its target is a
+#   single SPARQL query, run once per validation, that selects the
+#   in-scope IRI records minus the exempt ones; the three sh:minCount 1
+#   property shapes then run as core SHACL and each carries its own
+#   message, so the save dialog names the missing stamp and its path.
+#   Exempt:
+#     - dyn:User and dyn:Laboratory: they must exist before anyone can be
+#       credited with creating anything;
+#     - dyn:DataSeries (and subclasses) and dyn:SHPBSimulationResult:
+#       their provenance comes from the stamped record in the same file;
+#     - every blank node: nested under a stamped record in the same file.
+#   The target matches rdf:type directly, which reaches descendants
+#   because every engine materialises ancestor types first:
+#   InputContract adds the transitive rdfs:subClassOf closure as rdf:type
+#   triples, and SHACLValidator runs pyshacl with inference='rdfs'. A
+#   property-path walk (rdf:type/rdfs:subClassOf*) was measured at ~35 s
+#   over the 854-file tree (one target query per validation chunk) and
+#   bought nothing on those engines. A caller that validates without a
+#   type closure reaches only records typed with a listed class directly.
+#   Keep the class lists in step with the caps shape's targets.
+dyn:ProvenanceStampShape a sh:NodeShape ;
+    sh:targetClass dyn:Entity ,
+        dyn:JCParameterCard ,
+        dyn:ZAParameterCard ,
+        dyn:JCParameterBounds ,
+        dyn:ZAParameterBounds ,
+        dyn:BoundsDerivationActivity ;
+    rdfs:comment "Caps each creation stamp (dyn:hasCreatedBy, dyn:hasCreatedDate, dyn:hasAppVersion) at one well-typed value on every stamp-scope record, exempt ones included. Presence is dyn:ProvenanceStampRequiredShape." ;
+    sh:property [
+        sh:path dyn:hasCreatedBy ;
+        sh:class dyn:User ;
+        sh:maxCount 1 ;
+        sh:name "Created By" ;
+        sh:description "User who created this record" ;
     ] ;
     sh:property [
         sh:path dyn:hasCreatedDate ;
@@ -74,14 +141,67 @@ dyn:EntityShape a sh:NodeShape ;
         ) ;
         sh:maxCount 1 ;
         sh:name "Created Date" ;
-        sh:description "Date or dateTime when this entity was created. Specimens use xsd:date (day-level), AnalysisFile and other timestamped resources use xsd:dateTime (millisecond precision)." ;
+        sh:description "Date or dateTime when this record was created. Specimens use xsd:date (day-level); activities, cards and other timestamped records use xsd:dateTime." ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasAppVersion ;
+        sh:datatype xsd:string ;
+        sh:maxCount 1 ;
+        sh:name "App Version" ;
+        sh:description "DynaMat version that wrote this record" ;
+    ] .
+
+dyn:ProvenanceStampRequiredShape a sh:NodeShape ;
+    rdfs:comment "Requires the three creation stamps on every stamp-scope IRI record except dyn:User, dyn:Laboratory, dyn:DataSeries (and subclasses) and dyn:SHPBSimulationResult; blank nodes are never targeted." ;
+    sh:target [
+        a sh:SPARQLTarget ;
+        sh:prefixes dyn:ProvenanceStampPrefixes ;
+        sh:select """
+            SELECT DISTINCT ?this WHERE {
+                VALUES ?scope { dyn:Entity dyn:JCParameterCard dyn:ZAParameterCard
+                                dyn:JCParameterBounds dyn:ZAParameterBounds
+                                dyn:BoundsDerivationActivity }
+                ?this rdf:type ?scope .
+                FILTER isIRI(?this)
+                FILTER NOT EXISTS { ?this rdf:type dyn:User }
+                FILTER NOT EXISTS { ?this rdf:type dyn:Laboratory }
+                FILTER NOT EXISTS { ?this rdf:type dyn:DataSeries }
+                FILTER NOT EXISTS { ?this rdf:type dyn:SHPBSimulationResult }
+            }
+        """ ;
     ] ;
     sh:property [
         sh:path dyn:hasCreatedBy ;
-        sh:class dyn:User ;
-        sh:maxCount 1 ;
+        sh:minCount 1 ;
         sh:name "Created By" ;
-        sh:description "User who created this entity" ;
+        sh:message "Created By is missing: every saved record must name the user who created it. Select a user in the action panel, then save again." ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasCreatedDate ;
+        sh:minCount 1 ;
+        sh:name "Created Date" ;
+        sh:message "Created Date is missing: every saved record must carry the date it was created. The writer stamps it; report this as a bug if it appears on a form save." ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasAppVersion ;
+        sh:minCount 1 ;
+        sh:name "App Version" ;
+        sh:message "App Version is missing: every saved record must carry the DynaMat version that wrote it. The writer stamps it; report this as a bug if it appears on a form save." ;
+    ] .
+
+# Prefix declarations for the target query above.
+dyn:ProvenanceStampPrefixes
+    sh:declare [
+        sh:prefix "dyn" ;
+        sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
+    ] ;
+    sh:declare [
+        sh:prefix "rdf" ;
+        sh:namespace "http://www.w3.org/1999/02/22-rdf-syntax-ns#"^^xsd:anyURI ;
+    ] ;
+    sh:declare [
+        sh:prefix "rdfs" ;
+        sh:namespace "http://www.w3.org/2000/01/rdf-schema#"^^xsd:anyURI ;
     ] .
 
 #################################################################
@@ -133,8 +253,21 @@ dyn:InformationObjectShape a sh:NodeShape ;
 #    Activity Shape
 #################################################################
 
+# Every activity names its operator with dyn:hasUser (subproperty of
+# prov:wasAssociatedWith; several users allowed). This is the one
+# operator predicate and the one place the requirement lives (H8,
+# 2026-09-30): tests, calibration runs, model generation and SHPB
+# simulation inherit it. dyn:BoundsDerivationActivity is declared with no
+# dyn: superclass, so it is targeted explicitly.
 dyn:ActivityShape a sh:NodeShape ;
-    sh:targetClass dyn:Activity ;
+    sh:targetClass dyn:Activity ,
+        dyn:BoundsDerivationActivity ;
+    sh:property [
+        sh:path dyn:hasUser ;
+        sh:minCount 1 ;
+        sh:name "User" ;
+        sh:message "Operator is missing: every activity must name at least one user who performed it (dyn:hasUser). Select a user in the action panel, then save again." ;
+    ] ;
     sh:property [
         sh:path dyn:hasUser ;
         sh:class dyn:User ;

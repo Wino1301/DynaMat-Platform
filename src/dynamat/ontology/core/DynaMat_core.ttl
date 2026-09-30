@@ -82,7 +82,7 @@ dyn:hasUser rdf:type owl:ObjectProperty ;
             rdfs:subPropertyOf prov:wasAssociatedWith ;
             rdfs:domain dyn:Activity ;
             rdfs:range dyn:User ;
-            rdfs:comment "Person who performed the activity (multiple users allowed). Specialises the W3C PROV-O activity-agent relation prov:wasAssociatedWith: every dyn:hasUser assertion entails the standard prov:wasAssociatedWith, so PROV-aware tools read the provenance without DynaMat-specific knowledge while the GUI keeps using the annotated dyn: term."@en ;
+            rdfs:comment "Person who performed the activity (multiple users allowed); the platform's one operator predicate, required on every activity by dyn:ActivityShape. Specialises the W3C PROV-O activity-agent relation prov:wasAssociatedWith: every dyn:hasUser assertion entails the standard prov:wasAssociatedWith, so PROV-aware tools read the provenance without DynaMat-specific knowledge while the GUI keeps using the annotated dyn: term."@en ;
             rdfs:label "User"@en ;
             gui:hasDisplayName "User" ;
             gui:hasFormGroup "UserSelection" ;
@@ -111,7 +111,7 @@ dyn:hasModifiedBy rdf:type owl:ObjectProperty ,
 
 ###  https://dynamat.utep.edu/ontology#hasOperator
 dyn:hasOperator rdf:type rdf:Property ;
-                rdfs:comment "Shared predicate with two runtime value shapes. (1) On activity records (ModelGenerationActivity, SHPBSimulationActivity): the dyn:User individual who ran the activity — IRI-valued, enforced by sh:nodeKind sh:IRI in the activity shapes; part of the provenance-stamp family alongside dyn:hasCreatedBy / dyn:hasModifiedBy. (2) On anonymous measurement-criterion nodes under dyn:hasMeasurementCriterion (jc_calibration_class.ttl): the comparison-operator string ('<', '<=', '>', '>=') applied between the metric value and dyn:hasThreshold. Declared as plain rdf:Property because the value space is mixed (the platform is SHACL/SPARQL-driven, not OWL-reasoned). Splitting usage (2) onto its own predicate (e.g. dyn:hasComparisonOperator) is a candidate rename pending a data-migration verdict."@en ;
+                rdfs:comment "Comparison-operator string ('<', '<=', '>', '>=') of an anonymous measurement-criterion node under dyn:hasMeasurementCriterion (jc_calibration_class.ttl), applied between the metric value and dyn:hasThreshold. Not an operator person: the user who performed an activity is dyn:hasUser (ruled 2026-09-30, review finding H8; stored activity records were migrated from dyn:hasOperator to dyn:hasUser)."@en ;
                 rdfs:label "Operator"@en .
 
 

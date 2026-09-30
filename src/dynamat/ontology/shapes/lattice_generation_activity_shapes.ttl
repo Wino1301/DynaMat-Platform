@@ -66,12 +66,8 @@ dyn:ModelGenerationActivityShape a sh:NodeShape ;
         sh:maxCount 1 ;
         sh:minInclusive 1 ;
     ] ;
-    sh:property [
-        sh:path dyn:hasOperator ;
-        sh:nodeKind sh:IRI ;
-        sh:maxCount 1 ;
-        sh:name "Operator" ;
-    ] ;
+    # Operator: dyn:hasUser, required on every activity by dyn:ActivityShape
+    # (core_shapes.ttl). Creation stamps: dyn:ProvenanceStampShape.
     sh:property [
         sh:path prov:startedAtTime ;
         sh:datatype xsd:dateTime ;
