@@ -349,8 +349,8 @@ class OntologyManager:
         Parameters
         ----------
         class_uri : str or None, optional
-            Target class URI; ``None`` returns all individuals in the
-            graph.
+            Target class URI, full or prefixed (``"dyn:Material"``);
+            ``None`` returns all individuals in the graph.
         include_subclasses : bool, optional
             Whether to include individuals of ``rdfs:subClassOf``
             descendants (default ``True``). Ignored when ``class_uri``

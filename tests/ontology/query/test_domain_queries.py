@@ -303,6 +303,37 @@ class TestGetInstancesOfClass:
         # With subclasses ≥ without subclasses (Material has subclasses w/ instances)
         assert len(with_sub) >= len(without_sub)
 
+    def test_prefixed_class_uri_matches_full(
+        self, ontology_manager, require_user_materials,
+    ):
+        """Prefixed and bare spellings resolve to the full class URI.
+
+        Before the fix the prefixed string was bound as the opaque IRI
+        ``<dyn:Material>`` and silently returned ``[]``.  All three
+        spellings must share one cache entry keyed on the full URI.
+        """
+        dq = ontology_manager.domain_queries
+        dq.clear_caches()
+        full_uri = str(ontology_manager.DYN.Material)
+
+        full = dq.get_instances_of_class(full_uri)
+        prefixed = dq.get_instances_of_class("dyn:Material")
+        bare = dq.get_instances_of_class("Material")
+
+        assert len(full) > 0
+        assert prefixed == full
+        assert bare == full
+        assert list(dq._instances_cache) == [(full_uri, True)]
+
+    def test_manager_get_all_individuals_accepts_prefixed(
+        self, ontology_manager, require_user_materials,
+    ):
+        """The documented ``get_all_individuals("dyn:Material")`` example works."""
+        prefixed = ontology_manager.get_all_individuals("dyn:Material")
+        full = ontology_manager.get_all_individuals(str(ontology_manager.DYN.Material))
+        assert len(prefixed) > 0
+        assert prefixed == full
+
     def test_unknown_class_returns_empty(self, ontology_manager):
         instances = ontology_manager.domain_queries.get_instances_of_class(
             "https://dynamat.utep.edu/ontology#NoSuchClass"

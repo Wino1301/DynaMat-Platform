@@ -643,7 +643,10 @@ class DomainQueries:
         Parameters
         ----------
         class_uri : str
-            Full class URI.
+            Class URI: full (``"https://...#Material"``), prefixed
+            (``"dyn:Material"``), or a bare local name (``"Material"``,
+            defaults to ``dyn:``).  Resolved through
+            :meth:`NamespaceManager.resolve_prefixed_uri`.
         include_subclasses : bool, optional
             When ``True`` (default), include instances of all subclasses.
 
@@ -661,25 +664,29 @@ class DomainQueries:
           branch of the ``include_subclasses`` switch.
 
         Value bindings (via ``initBindings``):
-        - ``class_uri`` → ``URIRef`` in the ``rdfs:subClassOf*`` / ``rdf:type``
-          object position.
+        - ``class_uri`` → resolved ``URIRef`` in the ``rdfs:subClassOf*`` /
+          ``rdf:type`` object position.  An unresolved prefixed string
+          would bind as an opaque IRI that matches nothing, so the
+          resolution happens before binding.
 
         Caching
         -------
-        Results are memoised per ``(class_uri, include_subclasses)``
-        pair in ``self._instances_cache``.  The cache is invalidated by
+        Results are memoised per ``(resolved class URI, include_subclasses)``
+        pair in ``self._instances_cache``, so the prefixed and full
+        spellings of one class share an entry.  The cache is invalidated by
         :meth:`clear_caches` (manual) and replaced wholesale on
         :meth:`OntologyManager.reload_ontology` (the manager rebuilds
         this object).  Empty results from SPARQL errors are *not*
         cached so the next call gets another chance to succeed.
         """
-        cache_key = (class_uri, include_subclasses)
+        resolved_class_uri = str(self.ns.resolve_prefixed_uri(class_uri))
+        cache_key = (resolved_class_uri, include_subclasses)
         cached = self._instances_cache.get(cache_key)
         if cached is not None:
             return cached
 
         bindings: dict = {}
-        class_ref = bind_uri(bindings, class_uri)
+        class_ref = bind_uri(bindings, resolved_class_uri)
         if include_subclasses:
             query = f"""
             SELECT DISTINCT ?individual ?label ?name WHERE {{
