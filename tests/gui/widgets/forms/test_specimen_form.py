@@ -18,7 +18,8 @@
 
 - ``save_specimen`` provenance stamps with the writer stubbed: a new
   form overwriting an existing ID gets fresh creation stamps, an edit
-  of a loaded specimen keeps the stored ones.
+  of a loaded specimen keeps the stored ones, and a save with no
+  active user is refused before the writer runs.
 
 The real ``save_specimen`` / ``add_fea_model`` write path
 (InstanceWriter + SHACL + file IO) is deferred to a future
@@ -682,3 +683,32 @@ class TestSaveSpecimenStamps:
 
         assert written["dyn:hasCreatedBy"] == _NEW_USER
         assert "dyn:hasModifiedBy" not in written
+
+
+class TestSaveSpecimenRequiresUser:
+    """No active user -> warn and stop before anything is written.
+
+    The save used to go ahead with every stamp skipped, so the record
+    reached the writer without ``dyn:hasCreatedDate`` /
+    ``dyn:hasAppVersion`` and SHACL reported them as a writer bug.
+    """
+
+    @pytest.mark.parametrize("main_window", [
+        SimpleNamespace(get_current_user=lambda: None),
+        None,
+    ], ids=["no-user-selected", "no-main-window"])
+    def test_save_blocked_without_user(self, save_harness, monkeypatch, main_window):
+        widget, out, written = save_harness
+        widget.main_window = main_window
+        warnings: list[str] = []
+        monkeypatch.setattr(
+            QMessageBox, "warning",
+            lambda parent, title, *a, **kw: warnings.append(title),
+        )
+
+        widget.save_specimen()
+
+        assert warnings == ["No Active User"]
+        assert written == {}
+        assert not out.parent.exists()
+        assert widget.current_specimen_uri is None

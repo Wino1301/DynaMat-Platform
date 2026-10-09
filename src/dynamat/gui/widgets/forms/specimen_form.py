@@ -779,6 +779,8 @@ class SpecimenFormWidget(QWidget):
         confirms.  An edit of a loaded specimen keeps the stored creation
         stamps and adds ``dyn:hasModifiedBy`` / ``dyn:hasModifiedDate``;
         if the stored TTL is absent or unreadable it is stamped as new.
+        With no active user (``main_window.get_current_user()`` empty) the
+        save is refused with a warning before anything is written.
         """
         try:
             # First validate form structure
@@ -806,6 +808,27 @@ class SpecimenFormWidget(QWidget):
                 return
 
             self.logger.info(f"Extracted specimen ID: {specimen_id}")
+
+            # Provenance needs an authoring user: every specimen carries
+            # dyn:hasCreatedBy (or hasModifiedBy) and the SHACL stamp
+            # shapes require them.  Block before anything is written, as
+            # IndividualManagerWidget does, instead of saving a record
+            # the save gate then rejects for missing stamps.
+            current_user = None
+            if self.main_window and hasattr(self.main_window, 'get_current_user'):
+                current_user = self.main_window.get_current_user()
+            if not current_user:
+                QMessageBox.warning(
+                    self, "No Active User",
+                    "Please select an active user before saving.\n\n"
+                    "Every specimen records who created it "
+                    "(dyn:hasCreatedBy) and who last modified it "
+                    "(dyn:hasModifiedBy).  The active user is set from the "
+                    "action panel in the main window."
+                )
+                self.status_label.setText("Active user required")
+                self.logger.warning(f"Save blocked for {specimen_id}: no active user selected")
+                return
 
             # Capture new-vs-edit before the write sets current_specimen_uri —
             # drives both the overwrite guard and the hub ID claim below.
@@ -848,11 +871,6 @@ class SpecimenFormWidget(QWidget):
             from datetime import datetime
             from rdflib import Graph, Namespace, RDF
 
-            # Get current user from main window
-            current_user = None
-            if self.main_window and hasattr(self.main_window, 'get_current_user'):
-                current_user = self.main_window.get_current_user()
-
             # New-vs-edit comes from the form mode, not from the file: a
             # NEW form saved over an existing ID (overwrite confirmed
             # above) is a fresh record and must not inherit the replaced
@@ -861,50 +879,47 @@ class SpecimenFormWidget(QWidget):
             is_new_record = was_new or not output_path.exists()
 
             # Add metadata fields
-            if current_user:
-                if is_new_record:
-                    # New file: add creation metadata
+            if is_new_record:
+                # New file: add creation metadata
+                data['dyn:hasCreatedBy'] = current_user
+                data['dyn:hasCreatedDate'] = datetime.now().isoformat()
+                data['dyn:hasAppVersion'] = config.VERSION
+                self.logger.info(f"Added creation metadata for new specimen (user: {current_user})")
+            else:
+                # Editing existing file: preserve creation metadata, add modification metadata
+                try:
+                    # Load existing TTL file to extract creation metadata
+                    existing_graph = Graph()
+                    existing_graph.parse(output_path, format='turtle')
+                    DYN = Namespace("https://dynamat.utep.edu/ontology#")
+
+                    # Find the specimen instance (there should be only one)
+                    specimen_uri = None
+                    for s in existing_graph.subjects(RDF.type, DYN.Specimen):
+                        specimen_uri = s
+                        break
+
+                    if specimen_uri:
+                        # Extract existing creation metadata
+                        for prop in [DYN.hasCreatedBy, DYN.hasCreatedDate, DYN.hasAppVersion]:
+                            for _, _, value in existing_graph.triples((specimen_uri, prop, None)):
+                                prop_name = str(prop).replace("https://dynamat.utep.edu/ontology#", "dyn:")
+                                data[prop_name] = str(value)
+                                self.logger.debug(f"Preserved creation metadata: {prop_name} = {value}")
+
+                    # Add modification metadata
+                    data['dyn:hasModifiedBy'] = current_user
+                    data['dyn:hasModifiedDate'] = datetime.now().isoformat()
+                    data['dyn:hasAppVersion'] = config.VERSION
+                    self.logger.info(f"Preserved creation metadata and added modification metadata (user: {current_user})")
+
+                except Exception as e:
+                    self.logger.warning(f"Could not load existing metadata from {output_path}: {e}")
+                    # Fallback: treat as new file if we can't read existing metadata
                     data['dyn:hasCreatedBy'] = current_user
                     data['dyn:hasCreatedDate'] = datetime.now().isoformat()
                     data['dyn:hasAppVersion'] = config.VERSION
-                    self.logger.info(f"Added creation metadata for new specimen (user: {current_user})")
-                else:
-                    # Editing existing file: preserve creation metadata, add modification metadata
-                    try:
-                        # Load existing TTL file to extract creation metadata
-                        existing_graph = Graph()
-                        existing_graph.parse(output_path, format='turtle')
-                        DYN = Namespace("https://dynamat.utep.edu/ontology#")
-
-                        # Find the specimen instance (there should be only one)
-                        specimen_uri = None
-                        for s in existing_graph.subjects(RDF.type, DYN.Specimen):
-                            specimen_uri = s
-                            break
-
-                        if specimen_uri:
-                            # Extract existing creation metadata
-                            for prop in [DYN.hasCreatedBy, DYN.hasCreatedDate, DYN.hasAppVersion]:
-                                for _, _, value in existing_graph.triples((specimen_uri, prop, None)):
-                                    prop_name = str(prop).replace("https://dynamat.utep.edu/ontology#", "dyn:")
-                                    data[prop_name] = str(value)
-                                    self.logger.debug(f"Preserved creation metadata: {prop_name} = {value}")
-
-                        # Add modification metadata
-                        data['dyn:hasModifiedBy'] = current_user
-                        data['dyn:hasModifiedDate'] = datetime.now().isoformat()
-                        data['dyn:hasAppVersion'] = config.VERSION
-                        self.logger.info(f"Preserved creation metadata and added modification metadata (user: {current_user})")
-
-                    except Exception as e:
-                        self.logger.warning(f"Could not load existing metadata from {output_path}: {e}")
-                        # Fallback: treat as new file if we can't read existing metadata
-                        data['dyn:hasCreatedBy'] = current_user
-                        data['dyn:hasCreatedDate'] = datetime.now().isoformat()
-                        data['dyn:hasAppVersion'] = config.VERSION
-                        self.logger.info(f"Fallback: Added creation metadata (could not read existing file)")
-            else:
-                self.logger.warning("No user selected - metadata tracking will be incomplete")
+                    self.logger.info(f"Fallback: Added creation metadata (could not read existing file)")
 
             # Drop batch-owned predicates so the specimen TTL does not
             # duplicate values that live on the linked SpecimenBatchID.
