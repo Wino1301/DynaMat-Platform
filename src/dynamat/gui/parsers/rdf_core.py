@@ -220,6 +220,11 @@ def resolve_uri(uri_string: str, ns_manager: NamespaceManager | None = None) -> 
     return URIRef(_FALLBACK_NS['dyn'][uri_string])
 
 
+def _unit_key(unit: str, ns_manager: NamespaceManager | None) -> str:
+    """Full-URI form of a unit (``'unit:MilliM'`` and its IRI compare equal)."""
+    return str(resolve_uri(str(unit), ns_manager))
+
+
 def create_instance_uri(
     instance_id: str, ns_manager: NamespaceManager | None = None,
 ) -> URIRef:
@@ -433,9 +438,15 @@ def create_quantity_value(
 
     When *property_uri* and *ontology_graph* are both supplied, the
     numeric value and uncertainty are **normalised** to the property's
-    ``dyn:hasUnit`` annotation before writing.  This guarantees that
-    every QV stored for a given property uses the same canonical unit
-    regardless of the user's dropdown selection.
+    ``dyn:hasUnit`` annotation before writing.  ``dyn:hasUnit`` is the
+    property's canonical storage unit: every QV stored for it uses that
+    unit regardless of the unit the form displayed (display units are
+    presentation only), and the save gate's generated unit shapes
+    (:mod:`dynamat.ontology.generated_shapes`) reject any other.  A
+    value that cannot be converted is refused, never written in its
+    display unit.  The uncertainty is rescaled by the conversion's
+    scale only (an interval-scale offset such as ``DEG_C`` to ``K``
+    does not apply to a difference).
 
     Parameters
     ----------
@@ -463,7 +474,9 @@ def create_quantity_value(
     ------
     ValueError
         If ``'unit'`` is missing — a QV without a unit is not a
-        conforming ``qudt:QuantityValue``.
+        conforming ``qudt:QuantityValue`` — or if the value cannot be
+        converted from its unit to the property's ``dyn:hasUnit``
+        (unknown unit, different quantity kind).
     TypeError
         If ``'value'`` cannot be coerced to ``float``.
     """
@@ -483,38 +496,46 @@ def create_quantity_value(
             "cannot write a conforming qudt:QuantityValue blank node"
         )
 
-    # Normalise to the property's default unit (dyn:hasUnit) when possible.
+    # Normalise to the property's storage unit (dyn:hasUnit).  The
+    # annotation is the canonical storage unit, so a value that cannot be
+    # converted to it is refused rather than written in its display unit
+    # (the save gate's generated unit shapes would reject it anyway).
     if property_uri and ontology_graph is not None:
         default_unit = get_default_unit_for_property(
             property_uri, ontology_graph, ns_manager)
-        if default_unit and default_unit != stored_unit:
+        if default_unit and _unit_key(default_unit, ns_manager) != _unit_key(
+                stored_unit, ns_manager):
+            converter = _get_qv_converter()
             try:
-                converter = _get_qv_converter()
+                # QUDT will multiply across kinds (with a warning); a mass
+                # must never be stored as a length, so the SI bases must agree.
+                if (converter.resolve_si_unit_for(stored_unit)
+                        != converter.resolve_si_unit_for(default_unit)):
+                    raise ValueError("the units measure different quantity kinds")
                 numeric_value = converter.convert(
                     numeric_value, stored_unit, default_unit)
                 uncertainty = value_dict.get('uncertainty')
                 if uncertainty is not None and float(uncertainty) > 0:
-                    # Uncertainty scales by the same ratio for ratio-scale units.
-                    try:
-                        factor = converter.get_conversion_factor(
-                            stored_unit, default_unit)
-                        value_dict = dict(value_dict)  # don't mutate caller's dict
-                        value_dict['uncertainty'] = float(uncertainty) * abs(factor)
-                    except ValueError:
-                        logger.debug(
-                            f"Uncertainty not rescaled for {property_uri}: "
-                            f"{stored_unit} → {default_unit} is interval-scale"
-                        )
-                stored_unit = default_unit
-                logger.debug(
-                    f"Normalised QV for {property_uri}: "
-                    f"{value_dict['value']} {value_dict.get('unit')} "
-                    f"→ {numeric_value} {default_unit}"
-                )
+                    # An uncertainty is a difference, so only the scale of
+                    # the conversion applies (an interval-scale offset such
+                    # as DEG_C -> K cancels out).
+                    scale = (converter.convert(1.0, stored_unit, default_unit)
+                             - converter.convert(0.0, stored_unit, default_unit))
+                    value_dict = dict(value_dict)  # don't mutate caller's dict
+                    value_dict['uncertainty'] = float(uncertainty) * abs(scale)
             except Exception as exc:
-                logger.debug(
-                    f"QV normalisation skipped for {property_uri}: {exc}"
-                )
+                raise ValueError(
+                    f"Cannot store {property_uri} in its storage unit "
+                    f"{default_unit} (dyn:hasUnit): converting "
+                    f"{value_dict['value']} {stored_unit} failed: {exc}"
+                ) from exc
+            logger.debug(
+                f"Normalised QV for {property_uri}: "
+                f"{value_dict['value']} {value_dict.get('unit')} "
+                f"→ {numeric_value} {default_unit}"
+            )
+        if default_unit:
+            stored_unit = default_unit
 
     qudt = _ns('qudt', ns_manager)
     # DCMI Terms (http://purl.org/dc/terms/) — the platform's `dc` binding
@@ -1112,7 +1133,13 @@ def validate_graph(
        ``sh:targetClass`` is an ancestor any number of levels up (e.g.
        ``dyn:EntityShape`` on ``dyn:Entity``) therefore reaches every
        descendant record, and ``rdfs:domain`` never multi-types a node.
-    3. The report is converted with
+    3. The same pass runs the gate's generated checks: the storage-unit
+       shapes built from ``dyn:hasUnit`` / ``qudt:hasQuantityKind``
+       (:mod:`dynamat.ontology.generated_shapes`) and the ``gui:`` form
+       rules over the record (:mod:`dynamat.ontology.rule_conformance`).
+       A record a form wrote conforms to its own rules; one written any
+       other way is held to what the form would have written.
+    4. The report is converted with
        :meth:`ValidationReport.to_validation_result`, so callers keep
        receiving a severity-bucketed :class:`ValidationResult`.
 

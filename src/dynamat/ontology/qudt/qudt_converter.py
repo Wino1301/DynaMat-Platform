@@ -30,7 +30,8 @@ Typical flow (widget → calculator):
 
 Ontology Terms
 --------------
-- ``dyn:hasUnit`` — read on property definitions to get the GUI default unit
+- ``dyn:hasUnit`` — read on property definitions to get the canonical
+  storage unit (what stored values use; display units are presentation only)
 - ``qudt:hasQuantityKind`` — read on property definitions to get the quantity kind
 - ``unit:`` — unit URIs passed through all conversion calls (e.g. ``unit:MilliM``, ``unit:M-PER-SEC``)
 - ``qkdv:`` — quantity-kind URIs used to locate the SI base unit

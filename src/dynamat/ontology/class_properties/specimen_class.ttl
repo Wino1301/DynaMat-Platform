@@ -18,7 +18,8 @@
 #
 # Measurement properties use qudt:QuantityValue range to produce
 # self-describing blank nodes with numeric value, unit, and quantity kind.
-# dyn:hasUnit on each property provides the GUI default unit for combo boxes.
+# dyn:hasUnit on each property is its canonical storage unit (every stored
+# value uses it; the form's display unit is presentation only).
 # =============================================================================
 
 #################################################################

@@ -33,7 +33,7 @@ Properties (GUI annotations — `gui:`):
 Properties (DynaMat — `dyn:`):
 - `dyn:isRequired` — field required at save time
 - `dyn:hasMinValue` / `dyn:hasMaxValue` — numeric bounds
-- `dyn:hasUnit` — default unit URI surfaced on the combo box
+- `dyn:hasUnit` — canonical storage unit; the unit combo opens on it (other compatible units are display-only)
 - `dyn:hasWidgetType` — explicit widget override (bypasses type-based inference)
 
 Properties (QUDT):

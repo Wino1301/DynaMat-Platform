@@ -254,6 +254,46 @@ class TestCreateQuantityValue:
         stored_value = float(list(g.objects(bnode, QUDT.numericValue))[0])
         assert stored_value == 1.0  # no conversion without ontology graph
 
+    def test_unconvertible_unit_is_refused(self, ontology_manager):
+        """dyn:hasUnit is the storage unit: a value that cannot be converted
+        to it is refused, never written in its display unit."""
+        g = Graph()
+        with pytest.raises(ValueError, match="storage unit"):
+            rdf_core.create_quantity_value(
+                g,
+                {'value': 1.0, 'unit': 'unit:KiloGM', 'quantity_kind': 'qkdv:Mass'},
+                property_uri='dyn:hasOriginalLength',
+                ontology_graph=ontology_manager.graph,
+            )
+        assert len(g) == 0
+
+    def test_prefixed_storage_unit_needs_no_conversion(self, ontology_manager):
+        """'unit:MilliM' and its full IRI are the same unit."""
+        g = Graph()
+        bnode = rdf_core.create_quantity_value(
+            g,
+            {'value': 6.35, 'unit': str(UNIT['MilliM']), 'uncertainty': 0.01},
+            property_uri='dyn:hasOriginalLength',
+            ontology_graph=ontology_manager.graph,
+        )
+        assert float(g.value(bnode, QUDT.numericValue)) == 6.35
+        assert float(g.value(bnode, QUDT.standardUncertainty)) == 0.01
+        assert g.value(bnode, QUDT.unit) == URIRef(UNIT['MilliM'])
+
+    def test_interval_scale_uncertainty_scales_without_offset(self, ontology_manager):
+        """212 +/- 9 degF stored as 100 +/- 5 degC: the offset never touches
+        an uncertainty (it used to be left at 9, in the wrong unit)."""
+        g = Graph()
+        bnode = rdf_core.create_quantity_value(
+            g,
+            {'value': 212.0, 'unit': 'unit:DEG_F', 'uncertainty': 9.0},
+            property_uri='dyn:hasHeatTreatmentTemperature',
+            ontology_graph=ontology_manager.graph,
+        )
+        assert float(g.value(bnode, QUDT.numericValue)) == pytest.approx(100.0)
+        assert float(g.value(bnode, QUDT.standardUncertainty)) == pytest.approx(5.0)
+        assert g.value(bnode, QUDT.unit) == URIRef(UNIT['DEG_C'])
+
 
 # ── create_bounds_quantity_value ──────────────────────────────
 

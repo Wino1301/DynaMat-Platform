@@ -30,7 +30,7 @@ Properties:
 - `qudt:numericValue`, `qudt:unit` — payload keys on QuantityValue BNodes
 - `rdfs:label` — English label
 - `dc:source`, `rdfs:comment` — provenance of dictionary entries (see Notes)
-- `dyn:hasUnit` — read on property definitions for the GUI default unit
+- `dyn:hasUnit` — read on property definitions: the property's canonical storage unit (display units are presentation only)
 
 Individuals:
 - `dyn:DynaMatDefined` — provenance marker for project-defined dictionary entries

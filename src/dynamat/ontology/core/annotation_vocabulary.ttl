@@ -129,7 +129,7 @@ gui:requiresProvenance rdf:type owl:AnnotationProperty ;
 
 ###  https://dynamat.utep.edu/ontology#hasUnit
 dyn:hasUnit rdf:type owl:AnnotationProperty ;
-            rdfs:comment "QUDT unit identifier for measurement properties (e.g., 'unit:MilliM', 'unit:MegaPA'). Used by GUI to display appropriate units."@en ;
+            rdfs:comment "Canonical storage unit of a measurement property, as a QUDT unit identifier (e.g., 'unit:MilliM', 'unit:MegaPA'). Every qudt:QuantityValue stored on the property uses this unit (and the property's qudt:hasQuantityKind); a form may display any compatible unit, which is presentation only, and the writer converts on save. The save gate enforces it with SHACL shapes generated from this annotation (dynamat.ontology.generated_shapes). The form's unit selector opens on it."@en ;
             rdfs:label "Unit"@en ;
             rdfs:range xsd:string .
 
