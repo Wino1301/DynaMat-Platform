@@ -8,6 +8,8 @@ Owns the runtime constraint pipeline that turns ontology-declared form behaviour
 
 `OntologyFormBuilder` instantiates a `DependencyManager` after each form build and hands it the form's widget tree plus the active class URI.  The manager loads every `gui:Constraint` declared for that class, wires Qt change-signals on trigger widgets, and dispatches matched operations to the calculation / generation engines.  Errors do not crash the form — they surface through three channels documented below.
 
+`RuleEvaluator` runs the same rules over one stored record's values instead of widgets, without Qt, and reports the outcome the rules produce.  The ontology layer's save gate (`InputContract`, through `dynamat.ontology.rule_conformance`) compares every saved, exported or `dynamat --validate`d record against it, so the form and the gate enforce one set of rules.
+
 ## Ontology Terms Used
 
 Classes:
@@ -28,7 +30,7 @@ Properties:
 - `gui:priority` — execution order (descending)
 - `dyn:hasMaterial`, `dyn:hasMaterialCode` — used by `GenerationEngine` for specimen-ID assembly
 - `dyn:hasUnit` — read indirectly via `DomainQueries.convert_property_to_si` for SI conversion in calculations
-- `qudt:standardUncertainty` — read from `QuantityValueWidget` inputs and forwarded to uncertainty propagators
+- `qudt:standardUncertainty` — read from `QuantityValueWidget` inputs (form) or from a record's flat and nested measurement inputs (`RuleEvaluator`) and forwarded to uncertainty propagators
 
 Patterns / sentinels:
 - `gui:anyValue` — `whenValue` sentinel matching any non-empty trigger value
@@ -42,10 +44,12 @@ Classes:
 - `ConstraintManager` — TTL loader + parser; produces `Constraint` dataclasses
 - `Constraint` — dataclass holding every operation (visibility / calculation / generation / population / filtering) declared on a single rule
 - `TriggerLogic` — Enum (`ANY` / `ALL` / `XOR`) for multi-trigger gates
-- `CalculationEngine` — registry of named calc functions (8 today: 3 area + 5 pulse) plus the parallel uncertainty-propagation registry
-- `GenerationEngine` — template renderer with the public `generate_with_material_code(template, material_uri)` orchestration method for specimen-ID flows
+- `CalculationEngine` — registry of named calc functions (10 today: 3 area + 5 pulse + 2 k-file mesh estimates) plus the parallel uncertainty-propagation registry (every calc except the two exact mesh counts)
+- `GenerationEngine` — template renderer with the public `generate_with_material_code(template, material_uri)` orchestration method for specimen-ID flows, and its checking counterpart `template_pattern(template, material_uri)`
+- `RuleEvaluator` — Qt-free executor of the rules over one record's values (`evaluate(class_uri, values) -> RuleOutcome`); behind the save gate's rule-conformance check
+- `RuleOutcome` — what `RuleEvaluator.evaluate` returns: final visibility, derived values with propagated uncertainty (storage unit), read-only populated values, ID patterns, active filters
 
-All six are re-exported from `dynamat.gui.dependencies`.
+All eight are re-exported from `dynamat.gui.dependencies`, lazily (PEP 562): only `DependencyManager` imports PyQt6, so the other seven and their modules import without Qt.
 
 ## Usage
 
@@ -80,6 +84,7 @@ print(f"recent errors: {stats['errors']['recent_errors']}")
   - `dynamat.gui.core.form_field` — `FormField` (visible to `widget_values.set_field_visibility` via `TYPE_CHECKING`)
   - `rdflib` — `Graph`, `URIRef`, `Literal`, `Namespace`, `Collection` for TTL parsing and the class-membership ASK query
 - **Downstream** (what imports this module):
+  - `dynamat.ontology.rule_conformance` / `dynamat.ontology.input_contract` — the save gate imports `RuleEvaluator` and `condition_evaluator` (the one ontology -> GUI edge; Qt-free through the lazy facade)
   - `dynamat.gui` — top-level `__init__` re-exports `DependencyManager` and `CalculationEngine`
   - `dynamat.gui.builders.ontology_form_builder` — constructs a `DependencyManager` per form during `build_form`
   - `dynamat.gui.widgets.shpb.pages.equipment_page` — constructs `DependencyManager` directly for the SHPB equipment form
@@ -106,6 +111,10 @@ print(f"recent errors: {stats['errors']['recent_errors']}")
 - **`_query_nested_properties` follows `dyn:hasMaterial` with the resolved predicate URI.**  The query binds URIs verbatim, and the follow used to pass `'dyn:hasMaterial'` unresolved, so it matched nothing and material-side fields (e.g. `dyn:hasWaveSpeed` for a bar) were never read.  No shipped rule depended on it (the one bar rule, `gui:shpb_c002`, renders through a `PropertyDisplayWidget` that re-reads the individual itself); pinned by `TestQueryNestedPropertiesMaterialFollow`.
 - **`gui:makeReadOnly true` locks ALL populate-target fields, not just the ones the source had values for.**  See the **Populate-then-Strip pattern** section below for the full contract.
 - **Statistics structure follows `tools/STATISTICS_SPEC.md`** with `configuration` / `execution` / `health` / `errors` / `components` top-level keys.  The health key for active constraint↔trigger edges is `trigger_bindings` (was `connected_signals` through commit `6fac179` — renamed because the count is bindings, not Qt signals).
+- **The package facade is lazy; the engines are Qt-free.**  `__init__` resolves its re-exports through a PEP 562 `__getattr__`, so `import dynamat.gui.dependencies.constraint_manager` (or `condition_evaluator`, `calculation_engine`, `generation_engine`, `rule_evaluator`) no longer drags in `dependency_manager` and PyQt6.  The save gate relies on it; `tests/gui/dependencies/test_rule_evaluator.py` and `tests/ontology/test_rule_conformance.py` import and validate with `sys.modules['PyQt6'] = None` in a subprocess.  The engines stay here rather than in the ontology layer: moving them churns every import site, and the ontology -> GUI edge is one lazy import (see `dynamat.ontology.rule_conformance` Notes).
+- **`RuleEvaluator` replays the initial full pass over a stored record.**  Rules of the class chain in descending priority; visibility / calculation / generation / filter on a met condition, the inverse on a failed single-direction (or filter) rule, population always (re-running the rules of every field it fills); last writer wins; only fields on the class's form take part.  A stored value reads as the widget would show it (`as_widget_value`: a measurement's number, `0.0` when unset; the `"(Select...)"` placeholder; a multi-select's URI list; a checkbox bool).  Results are in the target's `dyn:hasUnit` storage unit, so the display-unit helpers (`_derive_compositional_target_unit`, `_decimals_for`) are not needed at the gate.  Deliberate differences, documented in the module: an empty population trigger leaves the record alone (the form's reset is a transition); a nested input converts from its own `qudt:unit`; nested inputs' uncertainties propagate; a dangling individual reference populates nothing and makes a calculation through it unverifiable; a placeholder material sets no ID expectation.
+- **Convergence items: `DependencyManager` should delegate to `RuleEvaluator`** so the two executors share one implementation (the scenario baseline in `tests/gui/dependencies/scenarios/` is the parity net): `_collect_class_chain` + the chain/priority collection in `setup_dependencies` (`class_chain`, `constraints_for_class`), `_should_apply_inverse` (`should_apply_inverse`), `_resolve_calculation_inputs` / `_resolve_flat_input` / `_resolve_nested_input` / `_resolve_input_uncertainties` (`resolve_flat_input`, `resolve_nested_input`; this one also forwards nested-input uncertainties, which the form drops today and the SHPB equipment page re-injects), `_query_nested_properties` (`query_nested_properties`), the material lookup in `_action_generate`, and the widget factory's Qt-bound `resolve_widget_type` (`widget_kind`).
+- **Uncertainty propagation is complete for every registered formula.**  The five pulse propagators delegate to `PulseCharacteristics` (one formula source with the values and with the SHPB equipment page), folding in striker length, bar wave speed, bar density and striker velocity uncertainties wherever each arrives; an input with none contributes nothing.  Before 2026-10-09 only the strain / stress amplitudes had a propagator and it took the velocity alone, so a record's stored pulse uncertainties (written by the equipment page) could not be reproduced from the rule.  The live form still passes flat inputs only, so its widget shows the velocity-only part until the equipment page injects the rest.
 
 ## Populate-then-Strip pattern
 

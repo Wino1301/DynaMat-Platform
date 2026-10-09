@@ -1,0 +1,1178 @@
+"""
+Execute the ``gui:`` form rules over one stored record, without Qt.
+
+Role
+----
+The record-level twin of :class:`DependencyManager`.  Where the
+dependency manager runs the ``gui:Constraint`` rules against live
+widgets, :class:`RuleEvaluator` runs the same rules against one
+record's values (a property-URI dict read from RDF) and reports the
+outcome the rules produce: each governed field's final visibility, each
+derived value with its propagated uncertainty (in the target's
+``dyn:hasUnit`` storage unit), each value a read-only population copies
+from a selected individual, the pattern a generated ID must match, and
+the classes a filtered dropdown admits.  The save gate
+(:class:`dynamat.ontology.input_contract.InputContract`, through
+:mod:`dynamat.ontology.rule_conformance`) compares a record against
+that outcome, so a record written by any writer is held to what the
+form would have produced.
+
+There is no second copy of the rule semantics here.  Rules are parsed
+by :class:`ConstraintManager`, conditions decided by
+:func:`condition_evaluator.evaluate_condition`, formulas and their
+uncertainty run by :meth:`CalculationEngine.calculate_with_uncertainty`,
+units converted by the ontology manager's QUDT façade
+(``ontology_manager.domain_queries``) and ID templates rendered by
+:meth:`GenerationEngine.template_pattern`.  What this module adds is
+the orchestration :class:`DependencyManager` does against widgets:
+which rules apply to a class, the order they run in, how a stored
+value reads as a widget value, and how calculation inputs resolve.
+
+The module imports no Qt (the package facade is lazy), which is what
+lets the ontology layer's save gate use it.
+
+Ontology Terms
+--------------
+- ``gui:Constraint`` / ``gui:forClass`` / ``gui:priority`` — the rules,
+  collected along the record class's ``rdfs:subClassOf`` chain and run
+  in descending priority.
+- ``gui:showFields`` / ``gui:hideFields`` — visibility ops; a rule
+  managing one direction is inverted when its condition fails.
+- ``gui:calculationFunction`` / ``gui:calculationInputs`` /
+  ``gui:calculationTarget`` — derived values; nested inputs follow
+  object links through individuals (``dyn:hasIncidentBar`` ->
+  ``dyn:hasMaterial`` -> ``dyn:hasWaveSpeed``).
+- ``gui:populateFields`` / ``gui:makeReadOnly`` / ``gui:targetWidget``
+  — values copied from a selected individual (following
+  ``dyn:hasMaterial`` for fields the individual lacks).
+- ``gui:generationTemplate`` / ``gui:generationTarget`` — the
+  ``dyn:hasSpecimenID`` pattern, with ``dyn:hasMaterialCode``.
+- ``gui:applyToFields`` / ``gui:excludeClass`` / ``gui:filterByClass``
+  — dropdown filters.
+- ``dyn:hasUnit`` — the canonical storage unit a derived value is
+  expressed in.
+- ``qudt:QuantityValue`` / ``qudt:standardUncertainty`` — measurement
+  values and the uncertainty propagated from them.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.dependencies.dependency_manager` — the Qt executor
+  of the same rules; its helpers listed under Notes should delegate
+  here so the two executors share one implementation.
+- :mod:`dynamat.ontology.rule_conformance` — turns a
+  :class:`RuleOutcome` into save-gate violations.
+- :mod:`dynamat.gui.dependencies.constraint_manager`,
+  :mod:`~dynamat.gui.dependencies.condition_evaluator`,
+  :mod:`~dynamat.gui.dependencies.calculation_engine`,
+  :mod:`~dynamat.gui.dependencies.generation_engine` — the engines.
+- :mod:`dynamat.ontology.query.quantity_helpers` — the measurement
+  BNode reader behind :func:`record_values`.
+
+Notes
+-----
+**The pass.**  :meth:`RuleEvaluator.evaluate` replays
+``DependencyManager``'s initial full pass over the record's values:
+every rule of the class chain, in descending ``gui:priority``; a rule
+whose condition holds applies visibility, calculation, generation and
+filter ops in that order; a rule that fails applies its inverse when
+it manages one visibility direction (or filters); population runs
+whatever the condition, and re-runs the rules triggered by every field
+it fills.  The last rule to touch a field wins.  Only fields on the
+class's form (``get_class_metadata_for_form``) take part, as only they
+have widgets.
+
+**Reading a stored value as a widget value.**  A condition sees what
+the widget would show: a measurement its number (``0.0`` when unset,
+the spinbox default, which ``gui:anyValue`` matches), a single-valued
+object field its URI (the ``"(Select...)"`` placeholder when unset), a
+multi-valued one the list of URIs (``None`` when empty), a checkbox a
+bool (``False`` when unset).  :func:`widget_kind` mirrors the widget
+factory's ``resolve_widget_type`` to decide which.
+
+**Deliberate differences from the live form** (each documented where
+it lives):
+
+- A population rule whose trigger is empty leaves the record's values
+  alone.  On the form it resets the populated fields, but that is a
+  transition (clearing what a previous selection filled); in a settled
+  record those fields hold what the user typed.
+- A nested input's value is converted to SI with its own
+  ``qudt:unit``; the form uses the final property's ``dyn:hasUnit``.
+  They agree whenever the individual stores its canonical unit, which
+  the unit shapes now enforce at every save.
+- Nested inputs' ``qudt:standardUncertainty`` is propagated; the form
+  propagates flat (widget) inputs' only and the SHPB equipment page
+  injects the full propagation afterwards.
+- An individual the ontology graph does not type (a dangling
+  reference) populates nothing, and a calculation through it is
+  ``"unverifiable"``: the form only ever offers known individuals, and
+  ``sh:class`` already reports the reference.
+- A generation whose material input is empty or a placeholder sets no
+  expectation (the form would render the placeholder text into the ID).
+
+**Convergence items** (helpers ``DependencyManager`` holds privately
+today and should delegate here): ``_collect_class_chain`` and the
+chain-and-priority constraint collection in ``setup_dependencies``
+(:meth:`RuleEvaluator.class_chain`, :meth:`constraints_for_class`);
+``_should_apply_inverse`` (:func:`should_apply_inverse`);
+``_resolve_calculation_inputs`` / ``_resolve_flat_input`` /
+``_resolve_nested_input`` / ``_resolve_input_uncertainties``
+(:meth:`resolve_flat_input`, :meth:`resolve_nested_input`);
+``_convert_to_si`` / ``_convert_result_to_target_unit``
+(:meth:`storage_unit` plus the ``domain_queries`` façade);
+``_query_nested_properties`` (:meth:`query_nested_properties`); the
+material lookup in ``_action_generate``
+(:meth:`GenerationEngine.template_pattern`); and the widget factory's
+``resolve_widget_type`` (:func:`widget_kind`).  The display-side
+helpers (``_derive_compositional_target_unit``, ``_decimals_for``)
+stay in the form: the gate compares in the canonical storage unit,
+so a display unit only matters through the rounding it leaves behind
+(see :mod:`dynamat.ontology.rule_conformance`).
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections import defaultdict
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Literal
+
+from rdflib import BNode, Graph, URIRef
+from rdflib import Literal as RDFLiteral
+from rdflib.namespace import RDF, RDFS
+
+from dynamat.ontology import NamespaceManager
+from dynamat.ontology.query.quantity_helpers import (
+    BOUNDS_PATTERN,
+    QUANTITY_VALUE_PATTERN,
+    extract_measurement_dict,
+)
+
+from ._kwarg_helpers import _extract_kwarg
+from .calculation_engine import CalculationEngine
+from .condition_evaluator import evaluate_condition
+from .constraint_manager import Constraint, ConstraintManager
+from .generation_engine import GenerationEngine
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from dynamat.ontology.manager import OntologyManager
+    from dynamat.ontology.schema.metadata import PropertyMetadata
+
+logger = logging.getLogger(__name__)
+
+_DYN_NS = "https://dynamat.utep.edu/ontology#"
+_HAS_MATERIAL = _DYN_NS + "hasMaterial"
+_HAS_UNIT = URIRef(_DYN_NS + "hasUnit")
+
+# Text of the empty entry the widget factory puts on an optional object combo.
+_COMBO_PLACEHOLDER = "(Select...)"
+
+# Value a measurement spinbox shows before anything is entered.
+_EMPTY_MEASUREMENT = 0.0
+
+# Bound on population -> re-trigger -> population chains.  The form has
+# no bound; real chains are one level (batch -> material).
+_MAX_RETRIGGER_DEPTH = 8
+
+#: Outcome of one calculation rule (see :class:`CalculationOutcome`).
+CalculationStatus = Literal["computed", "inputs_missing", "failed", "unverifiable"]
+
+#: Widget families :func:`widget_kind` distinguishes.
+WidgetKind = Literal[
+    "measurement", "object_combo", "object_multi", "combo", "checkbox",
+    "date", "spinbox", "double_spinbox", "text", "none",
+]
+
+
+# ============================================================================
+# Outcome types
+# ============================================================================
+
+@dataclass(frozen=True)
+class CalculationOutcome:
+    """
+    What one calculation rule expects of its target.
+
+    Parameters
+    ----------
+    constraint : Constraint
+        The rule (``gui:calculationFunction`` set).
+    status : {"computed", "inputs_missing", "failed", "unverifiable"}
+        ``"computed"`` — every input resolved and the formula ran;
+        ``"inputs_missing"`` — an input is absent, zero, or unreachable,
+        so the form clears the target; ``"failed"`` — the formula
+        rejected its inputs (e.g. a negative diameter), so the form
+        leaves the target alone and nothing is expected;
+        ``"unverifiable"`` — a nested input starts at an individual the
+        ontology graph does not know (a dangling reference, which
+        ``sh:class`` reports), so nothing is expected either.
+    value : float or None
+        Expected value in :attr:`unit` (``None`` unless computed).
+    uncertainty : float
+        Expected absolute standard uncertainty in :attr:`unit`; ``0.0``
+        when no input carries one.
+    unit : str or None
+        Full URI of the target's ``dyn:hasUnit``; ``None`` for a target
+        without one (a plain count), whose value is SI as computed.
+    missing_inputs : tuple of str
+        Inputs that did not resolve (form-field URI of a nested input).
+    """
+
+    constraint: Constraint
+    status: CalculationStatus
+    value: float | None = None
+    uncertainty: float = 0.0
+    unit: str | None = None
+    missing_inputs: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class PopulationOutcome:
+    """
+    A value a population rule copies onto a field.
+
+    Parameters
+    ----------
+    constraint : Constraint
+        The rule (``gui:populateFields`` set).
+    source : str
+        URI of the selected individual the value comes from.
+    expected : Any
+        The individual's value as
+        :meth:`OntologyManager.get_individual_property_values` returns
+        it (URI or literal string, measurement dict, or list); ``None``
+        when the individual has none, in which case the form empties
+        the field.
+    read_only : bool
+        ``gui:makeReadOnly``: the user cannot change the copied value.
+    """
+
+    constraint: Constraint
+    source: str
+    expected: Any
+    read_only: bool
+
+
+@dataclass(frozen=True)
+class GenerationOutcome:
+    """
+    The pattern a generated value must match.
+
+    Parameters
+    ----------
+    constraint : Constraint
+        The rule (``gui:generationTemplate`` set).
+    material : str or None
+        Material URI the template was rendered for.
+    pattern : re.Pattern or None
+        :meth:`GenerationEngine.template_pattern`; ``None`` when the
+        template could not be rendered (nothing to check).
+    """
+
+    constraint: Constraint
+    material: str | None
+    pattern: re.Pattern[str] | None
+
+
+@dataclass
+class RuleOutcome:
+    """
+    The state the rules leave a record's form in.
+
+    Attributes
+    ----------
+    class_uri : str
+        Full URI of the class the record was evaluated as.
+    constraints : list of Constraint
+        Rules that applied (class chain, descending priority).
+    visibility : dict of str to bool
+        Final visibility of every form field a visibility op touched;
+        a field absent from the dict was never touched and is visible.
+    visibility_source : dict of str to tuple of (Constraint, bool)
+        The rule that last set each entry of :attr:`visibility`, and
+        whether it did so through its inverse (condition not met).
+    calculations : dict of str to CalculationOutcome
+        Per calculation target, the last rule whose condition held.
+    populations : dict of str to PopulationOutcome
+        Per populated field, the last population that wrote it.
+    generations : dict of str to GenerationOutcome
+        Per generation target, the last rule whose condition held.
+    filters : dict of str to Constraint
+        Filter rules whose condition held at the end of the pass, by
+        rule URI.
+    form_values : dict of str to Any
+        The record's values after population and calculation, as the
+        form would hold them.
+    errors : list of tuple of (str, str)
+        ``(rule URI, message)`` for rules that could not be evaluated
+        (``gui:triggers`` / ``gui:whenValue`` count mismatch); the form
+        logs and skips the same rules.
+    """
+
+    class_uri: str
+    constraints: list[Constraint] = field(default_factory=list)
+    visibility: dict[str, bool] = field(default_factory=dict)
+    visibility_source: dict[str, tuple[Constraint, bool]] = field(default_factory=dict)
+    calculations: dict[str, CalculationOutcome] = field(default_factory=dict)
+    populations: dict[str, PopulationOutcome] = field(default_factory=dict)
+    generations: dict[str, GenerationOutcome] = field(default_factory=dict)
+    filters: dict[str, Constraint] = field(default_factory=dict)
+    form_values: dict[str, Any] = field(default_factory=dict)
+    errors: list[tuple[str, str]] = field(default_factory=list)
+
+    def is_hidden(self, field_uri: str) -> bool:
+        """``True`` when the rules leave *field_uri* hidden."""
+        return self.visibility.get(field_uri, True) is False
+
+
+# ============================================================================
+# Pure helpers
+# ============================================================================
+
+def record_values(graph: Graph, subject: URIRef | BNode) -> dict[str, Any]:
+    """
+    Read one record's property values the way the form loads them.
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Graph holding the record (and its measurement blank nodes).
+    subject : rdflib.URIRef or rdflib.BNode
+        The record node.
+
+    Returns
+    -------
+    dict of str to Any
+        Full property URI to value; ``rdf:type`` is skipped.  An object
+        URI reads as its string, a literal as its Python value (unknown
+        datatypes as their lexical form), a ``qudt:QuantityValue`` or
+        bounds blank node as its
+        :func:`~dynamat.ontology.query.quantity_helpers.extract_measurement_dict`
+        dict.  A property with several values maps to a list.  Other
+        blank nodes (nested structured records) are skipped: no rule
+        reads them.
+    """
+    collected: dict[str, list[Any]] = defaultdict(list)
+    for predicate, obj in graph.predicate_objects(subject):
+        if predicate == RDF.type:
+            continue
+        if isinstance(obj, URIRef):
+            value: Any = str(obj)
+        elif isinstance(obj, RDFLiteral):
+            python = obj.toPython()
+            value = str(obj) if isinstance(python, RDFLiteral) else python
+        else:
+            value = extract_measurement_dict(graph, obj)
+            if value is None:
+                continue
+        collected[str(predicate)].append(value)
+    return {k: v[0] if len(v) == 1 else v for k, v in collected.items()}
+
+
+def widget_kind(meta: PropertyMetadata | None) -> WidgetKind:
+    """
+    Name the widget family the form builds for a property.
+
+    Qt-free mirror of
+    :func:`dynamat.gui.core.widget_factory.resolve_widget_type` (which
+    sits in a module that imports PyQt6), collapsed to the families
+    whose read-back differs.
+
+    Parameters
+    ----------
+    meta : PropertyMetadata or None
+        The property's form metadata; ``None`` when unknown.
+
+    Returns
+    -------
+    str
+        One of :data:`WidgetKind`.
+    """
+    if meta is None:
+        return "none"
+    if meta.is_read_only and meta.data_type == "string":
+        return "none"                    # a QLabel; never read back
+    if meta.compatible_units:
+        return "measurement"
+    if meta.data_type == "object":
+        if meta.range_class:
+            return "object_combo" if meta.is_functional else "object_multi"
+        return "combo"
+    suggested = meta.suggested_widget_type
+    if suggested in ("combo", "checkbox", "date", "spinbox", "double_spinbox"):
+        return suggested
+    if suggested in ("line_edit", "specimen_id"):
+        return "text"
+    return "none"                        # text_area / label: no read-back branch
+
+
+def empty_widget_value(meta: PropertyMetadata | None) -> Any:
+    """
+    Value a widget reads back when its field has nothing stored.
+
+    Parameters
+    ----------
+    meta : PropertyMetadata or None
+        The property's form metadata.
+
+    Returns
+    -------
+    Any
+        ``0.0`` for a measurement, the ``"(Select...)"`` placeholder for
+        a single-valued object combo, the first enumeration value for a
+        literal combo, ``False`` (or the declared default) for a
+        checkbox, ``0`` / ``0.0`` (or the default) for a spinbox, ``""``
+        for a text field, ``None`` otherwise (empty multi-select, date,
+        unknown).
+    """
+    kind = widget_kind(meta)
+    default = meta.default_value if meta is not None else None
+    if kind == "measurement":
+        return None if meta.is_bounds else _EMPTY_MEASUREMENT
+    if kind == "object_combo":
+        return _COMBO_PLACEHOLDER
+    if kind == "combo":
+        return meta.valid_values[0] if meta.valid_values else ""
+    if kind == "checkbox":
+        return bool(default) if default is not None else False
+    if kind == "spinbox":
+        return int(default) if default is not None else 0
+    if kind == "double_spinbox":
+        return float(default) if default is not None else 0.0
+    if kind == "text":
+        return ""
+    return None
+
+
+def as_widget_value(value: Any, meta: PropertyMetadata | None) -> Any:
+    """
+    Read a stored value as the widget bound to its field would return it.
+
+    Parameters
+    ----------
+    value : Any
+        A :func:`record_values` value, or ``None`` when absent.
+    meta : PropertyMetadata or None
+        The property's form metadata.
+
+    Returns
+    -------
+    Any
+        What ``widget_values.extract_widget_value`` would return; see
+        the module Notes.
+    """
+    if value is None:
+        return empty_widget_value(meta)
+    kind = widget_kind(meta)
+    if isinstance(value, dict):
+        if kind == "measurement" and value.get("pattern") != BOUNDS_PATTERN:
+            return value.get("value", _EMPTY_MEASUREMENT)
+        return value
+    if kind == "object_multi":
+        items = value if isinstance(value, list) else [value]
+        return [str(v) for v in items] or None
+    if isinstance(value, list):
+        # A functional field holding several values: a combo shows one.
+        value = value[0] if value else None
+        if value is None:
+            return empty_widget_value(meta)
+    if kind == "checkbox":
+        return bool(value)
+    if kind in ("date", "none"):
+        return None
+    return value
+
+
+def should_apply_inverse(constraint: Constraint) -> bool:
+    """
+    Whether a rule's inverse fires when its condition fails.
+
+    Mirror of ``DependencyManager._should_apply_inverse``: filters
+    always invert (the dropdown is restored), and a visibility rule
+    inverts only when it manages exactly one direction (show XOR hide);
+    a rule naming both directions is complete on its own.
+
+    Parameters
+    ----------
+    constraint : Constraint
+        The rule.
+
+    Returns
+    -------
+    bool
+        ``True`` when the inverse applies.
+    """
+    if constraint.has_filter_op():
+        return True
+    if not constraint.has_visibility_ops():
+        return False
+    return bool(constraint.show_fields) != bool(constraint.hide_fields)
+
+
+# ============================================================================
+# Evaluator
+# ============================================================================
+
+@dataclass
+class _PassState:
+    """Mutable state of one :meth:`RuleEvaluator.evaluate` pass."""
+
+    outcome: RuleOutcome
+    fields: dict[str, PropertyMetadata]
+    values: dict[str, Any]
+    by_trigger: dict[str, list[Constraint]]
+
+    def on_form(self, field_uri: str) -> bool:
+        return field_uri in self.fields
+
+    def widget_value(self, field_uri: str) -> Any:
+        return as_widget_value(self.values.get(field_uri), self.fields.get(field_uri))
+
+
+class RuleEvaluator:
+    """
+    Run the ``gui:`` form rules over one record's values, without Qt.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Loaded ontology: the class hierarchy, form metadata, catalog
+        individuals (bars, materials, batches) and the QUDT unit façade
+        (``domain_queries``).
+    constraint_dir : pathlib.Path or None, optional
+        Directory of ``gui_*_rules.ttl`` files; ``None`` reads the
+        shipped rules (``Config.ONTOLOGY_DIR / "constraints"``).
+    constraint_manager : ConstraintManager or None, optional
+        An already-loaded manager to share; overrides *constraint_dir*.
+
+    Attributes
+    ----------
+    ontology_manager : OntologyManager
+        The injected manager.
+    calculation_engine : CalculationEngine
+        Formula and uncertainty registry.
+
+    See Also
+    --------
+    DependencyManager : Executes the same rules against live widgets.
+    dynamat.ontology.rule_conformance.check_rule_conformance : Compares
+        a stored record with :meth:`evaluate`'s outcome.
+
+    Notes
+    -----
+    Construction is cheap: the rule files are parsed, and form
+    metadata read, on first use, so a save gate can hold an evaluator
+    it may never call.  Per-class results (class chain, rules, form
+    fields) are cached for the evaluator's lifetime; build a new one
+    after an ontology reload.
+
+    Examples
+    --------
+    >>> evaluator = RuleEvaluator(ontology_manager)  # doctest: +SKIP
+    >>> outcome = evaluator.evaluate("dyn:Specimen", {  # doctest: +SKIP
+    ...     DYN + "hasShape": DYN + "CylindricalShape",
+    ...     DYN + "hasOriginalDiameter": {"value": 6.35, "unit": "unit:MilliM"},
+    ... })
+    >>> outcome.calculations[DYN + "hasOriginalCrossSection"].value  # doctest: +SKIP
+    31.669217...
+    """
+
+    def __init__(
+        self,
+        ontology_manager: OntologyManager,
+        *,
+        constraint_dir: Path | None = None,
+        constraint_manager: ConstraintManager | None = None,
+    ) -> None:
+        self.ontology_manager = ontology_manager
+        self.calculation_engine = CalculationEngine()
+        self._constraint_dir = constraint_dir
+        self._constraint_manager = constraint_manager
+        self._generation_engine: GenerationEngine | None = None
+        self._chain_cache: dict[str, list[str]] = {}
+        self._rule_cache: dict[str, list[Constraint]] = {}
+        self._field_cache: dict[str, dict[str, PropertyMetadata]] = {}
+        self._unit_cache: dict[str, str | None] = {}
+
+    # ------------------------------------------------------------------
+    # Lazy engines
+    # ------------------------------------------------------------------
+
+    @property
+    def constraint_manager(self) -> ConstraintManager:
+        """The rule registry, loaded on first access."""
+        if self._constraint_manager is None:
+            self._constraint_manager = ConstraintManager(self._constraint_dir)
+        return self._constraint_manager
+
+    @property
+    def generation_engine(self) -> GenerationEngine:
+        """The ID-template engine, built on first access."""
+        if self._generation_engine is None:
+            self._generation_engine = GenerationEngine(self.ontology_manager)
+        return self._generation_engine
+
+    # ------------------------------------------------------------------
+    # Class-level lookups
+    # ------------------------------------------------------------------
+
+    def class_chain(self, class_uri: str) -> list[str]:
+        """
+        Return *class_uri* followed by every named ``rdfs:subClassOf`` ancestor.
+
+        Mirror of ``DependencyManager._collect_class_chain``: a rule on
+        an abstract parent (``dyn:SpecimenModel``) reaches a form for a
+        subclass (``dyn:LatticeManufacturingInstance``).
+
+        Parameters
+        ----------
+        class_uri : str
+            Full class URI.
+
+        Returns
+        -------
+        list of str
+            The class first, then ancestors breadth-unordered; blank-node
+            superclasses (OWL restrictions) are skipped.
+        """
+        cached = self._chain_cache.get(class_uri)
+        if cached is not None:
+            return cached
+        graph = self.ontology_manager.graph
+        chain = [class_uri]
+        visited = {class_uri}
+        queue = [URIRef(class_uri)]
+        while queue:
+            current = queue.pop()
+            for parent in graph.objects(current, RDFS.subClassOf):
+                if isinstance(parent, URIRef) and str(parent) not in visited:
+                    visited.add(str(parent))
+                    chain.append(str(parent))
+                    queue.append(parent)
+        self._chain_cache[class_uri] = chain
+        return chain
+
+    def constraints_for_class(self, class_uri: str) -> list[Constraint]:
+        """
+        Return the rules that apply to a form for *class_uri*.
+
+        Collects the rules of every class in :meth:`class_chain`,
+        removes duplicates by URI, and sorts by descending
+        ``gui:priority`` (stable), as
+        ``DependencyManager.setup_dependencies`` does.
+
+        Parameters
+        ----------
+        class_uri : str
+            Full or prefixed class URI.
+
+        Returns
+        -------
+        list of Constraint
+            Possibly empty.
+        """
+        class_uri = self._full_uri(class_uri)
+        cached = self._rule_cache.get(class_uri)
+        if cached is not None:
+            return cached
+        seen: set[str] = set()
+        rules: list[Constraint] = []
+        for cls in self.class_chain(class_uri):
+            for rule in self.constraint_manager.get_constraints_for_class(cls):
+                if rule.uri not in seen:
+                    seen.add(rule.uri)
+                    rules.append(rule)
+        rules.sort(key=lambda c: c.priority, reverse=True)
+        self._rule_cache[class_uri] = rules
+        return rules
+
+    def governed_classes(self, type_uris: list[str]) -> list[str]:
+        """
+        Pick the classes a record with these ``rdf:type`` values is evaluated as.
+
+        Parameters
+        ----------
+        type_uris : list of str
+            The record's explicit types.
+
+        Returns
+        -------
+        list of str
+            Each type that has rules (through its chain), minus any
+            type that is an ancestor of another such type: the most
+            specific form wins, as it carries every ancestor's rules.
+        """
+        candidates = [t for t in dict.fromkeys(type_uris) if self.constraints_for_class(t)]
+        return [
+            t for t in candidates
+            if not any(t != u and t in self.class_chain(u) for u in candidates)
+        ]
+
+    def form_fields(self, class_uri: str) -> dict[str, PropertyMetadata]:
+        """
+        Return the fields the form for *class_uri* shows, by property URI.
+
+        Parameters
+        ----------
+        class_uri : str
+            Full class URI.
+
+        Returns
+        -------
+        dict of str to PropertyMetadata
+            From :meth:`OntologyManager.get_class_metadata_for_form`;
+            properties without a ``gui:hasFormGroup`` have no widget and
+            so never take part in a rule.
+        """
+        cached = self._field_cache.get(class_uri)
+        if cached is None:
+            metadata = self.ontology_manager.get_class_metadata_for_form(class_uri)
+            cached = {prop.uri: prop for prop in metadata.properties}
+            self._field_cache[class_uri] = cached
+        return cached
+
+    def display_units(self, class_uri: str, property_uri: str) -> list[str]:
+        """
+        Return the units the form's measurement widget offers for a field.
+
+        Parameters
+        ----------
+        class_uri : str
+            Full class URI of the form.
+        property_uri : str
+            Full property URI of the field.
+
+        Returns
+        -------
+        list of str
+            Full unit URIs of the field's ``compatible_units`` (QUDT
+            units of its quantity kind); empty for a field that is not
+            a measurement or not on the form.
+        """
+        meta = self.form_fields(class_uri).get(property_uri)
+        if meta is None or not meta.compatible_units:
+            return []
+        return [self._full_uri(unit.uri) for unit in meta.compatible_units]
+
+    def storage_unit(self, property_uri: str) -> str | None:
+        """
+        Return the full URI of a property's ``dyn:hasUnit`` storage unit.
+
+        Parameters
+        ----------
+        property_uri : str
+            Full property URI.
+
+        Returns
+        -------
+        str or None
+            ``None`` when the property declares no unit (a count or a
+            non-measurement).
+        """
+        if property_uri not in self._unit_cache:
+            annotation = self.ontology_manager.graph.value(URIRef(property_uri), _HAS_UNIT)
+            self._unit_cache[property_uri] = (
+                self._full_uri(str(annotation)) if annotation is not None else None
+            )
+        return self._unit_cache[property_uri]
+
+    # ------------------------------------------------------------------
+    # The pass
+    # ------------------------------------------------------------------
+
+    def evaluate(self, class_uri: str, values: dict[str, Any]) -> RuleOutcome:
+        """
+        Run the rules for *class_uri* over one record's values.
+
+        Parameters
+        ----------
+        class_uri : str
+            Full or prefixed class URI the record is evaluated as.
+        values : dict of str to Any
+            Full property URI to stored value (:func:`record_values`
+            shape).  Not mutated.
+
+        Returns
+        -------
+        RuleOutcome
+            The state the rules leave the record's form in.
+
+        Raises
+        ------
+        SyntaxError, TypeError
+            A programming error in class-membership matching (see
+            :func:`condition_evaluator.is_instance_of_class`).
+        """
+        class_uri = self._full_uri(class_uri)
+        rules = self.constraints_for_class(class_uri)
+        outcome = RuleOutcome(class_uri=class_uri, constraints=rules)
+        by_trigger: dict[str, list[Constraint]] = defaultdict(list)
+        for rule in rules:
+            for trigger in rule.triggers:
+                by_trigger[trigger].append(rule)
+        state = _PassState(
+            outcome=outcome,
+            fields=self.form_fields(class_uri) if rules else {},
+            values=dict(values),
+            by_trigger=by_trigger,
+        )
+        for rule in rules:
+            self._evaluate_rule(rule, state, depth=0)
+        outcome.form_values = state.values
+        return outcome
+
+    def _evaluate_rule(self, rule: Constraint, state: _PassState, depth: int) -> None:
+        """Evaluate one rule and apply its ops (``DependencyManager._evaluate_constraint``)."""
+        trigger_values = {
+            t: state.widget_value(t) for t in rule.triggers if state.on_form(t)
+        }
+        try:
+            met = evaluate_condition(
+                trigger_values, rule.when_values, rule.trigger_logic,
+                self.ontology_manager.graph,
+            )
+        except ValueError as exc:
+            # Mismatched triggers / whenValue counts: a TTL authoring
+            # error the form also logs and skips per rule.
+            logger.warning("Rule %s not evaluated: %s", rule.uri, exc)
+            state.outcome.errors.append((rule.uri, str(exc)))
+            return
+
+        if rule.has_population_op():
+            self._populate(rule, trigger_values, state, depth)
+
+        outcome = state.outcome
+        if met:
+            if rule.has_visibility_ops():
+                self._set_visibility(rule.show_fields, True, rule, state, inverted=False)
+                self._set_visibility(rule.hide_fields, False, rule, state, inverted=False)
+            if rule.has_calculation_op():
+                outcome.calculations[rule.calculation_target] = self._calculate(rule, state)
+            if rule.has_generation_op():
+                outcome.generations[rule.generation_target] = self._generation(
+                    rule, trigger_values,
+                )
+            if rule.has_filter_op():
+                outcome.filters[rule.uri] = rule
+        elif should_apply_inverse(rule):
+            if rule.has_visibility_ops():
+                self._set_visibility(rule.show_fields, False, rule, state, inverted=True)
+                self._set_visibility(rule.hide_fields, True, rule, state, inverted=True)
+            if rule.has_filter_op():
+                outcome.filters.pop(rule.uri, None)
+
+    def _on_trigger_changed(self, trigger: str, state: _PassState, depth: int) -> None:
+        """Re-run every rule *trigger* feeds (``DependencyManager._on_trigger_changed``)."""
+        if depth > _MAX_RETRIGGER_DEPTH:
+            logger.warning("Population re-trigger chain deeper than %d at %s; stopped",
+                           _MAX_RETRIGGER_DEPTH, trigger)
+            return
+        for rule in sorted(state.by_trigger.get(trigger, []),
+                           key=lambda c: c.priority, reverse=True):
+            self._evaluate_rule(rule, state, depth)
+
+    @staticmethod
+    def _set_visibility(
+        field_uris: list[str] | None, visible: bool, rule: Constraint, state: _PassState,
+        *, inverted: bool,
+    ) -> None:
+        """Record a show / hide on the fields that are on the form."""
+        for field_uri in field_uris or ():
+            if state.on_form(field_uri):
+                state.outcome.visibility[field_uri] = visible
+                state.outcome.visibility_source[field_uri] = (rule, inverted)
+
+    # ------------------------------------------------------------------
+    # Population
+    # ------------------------------------------------------------------
+
+    def _populate(
+        self, rule: Constraint, trigger_values: dict[str, Any], state: _PassState, depth: int,
+    ) -> None:
+        """Copy the selected individual's values onto the populated fields.
+
+        ``DependencyManager._action_populate`` for a settled record: an
+        empty trigger is a no-op (see module Notes) and a
+        ``gui:targetWidget`` rule only fills a display panel, never a
+        form field.
+        """
+        if not rule.populate_fields or not rule.triggers:
+            return
+        selected = trigger_values.get(rule.triggers[0])
+        if (not selected or isinstance(selected, list)
+                or str(selected).startswith("(") or rule.target_widget is not None):
+            return
+        source = str(selected)
+        if not self.is_known_individual(source):
+            # The form only offers individuals it knows; a dangling
+            # reference is sh:class's finding, and copies nothing here.
+            return
+        properties = [prop for prop, _ in rule.populate_fields]
+        source_values = self.query_nested_properties(source, properties)
+        retrigger: list[str] = []
+        for prop in properties:
+            if not state.on_form(prop):
+                continue
+            value = source_values.get(prop)
+            state.outcome.populations[prop] = PopulationOutcome(
+                constraint=rule, source=source,
+                expected=value if value else None, read_only=rule.make_read_only,
+            )
+            if value:
+                state.values[prop] = value
+                if prop in state.by_trigger:
+                    retrigger.append(prop)
+            else:
+                state.values.pop(prop, None)     # the form resets the widget
+        for prop in retrigger:
+            self._on_trigger_changed(prop, state, depth + 1)
+
+    def is_known_individual(self, uri: str) -> bool:
+        """``True`` when the ontology graph types *uri* (the form could offer it)."""
+        return (URIRef(uri), RDF.type, None) in self.ontology_manager.graph
+
+    def query_nested_properties(self, individual_uri: str, property_uris: list[str]) -> dict[str, Any]:
+        """
+        Read properties off an individual, then off its material for the rest.
+
+        Mirror of ``DependencyManager._query_nested_properties``.
+
+        Parameters
+        ----------
+        individual_uri : str
+            Full URI of the selected individual.
+        property_uris : list of str
+            Full property URIs wanted.
+
+        Returns
+        -------
+        dict of str to Any
+            :meth:`OntologyManager.get_individual_property_values`
+            shape; a property neither the individual nor its
+            ``dyn:hasMaterial`` carries is absent.
+        """
+        om = self.ontology_manager
+        values = om.get_individual_property_values(individual_uri, property_uris)
+        missing = [p for p in property_uris if p not in values]
+        if missing:
+            material = om.get_individual_property_values(
+                individual_uri, [_HAS_MATERIAL],
+            ).get(_HAS_MATERIAL)
+            if isinstance(material, str) and material:
+                values.update(om.get_individual_property_values(material, missing))
+                if _HAS_MATERIAL in property_uris:
+                    values[_HAS_MATERIAL] = material
+        return values
+
+    # ------------------------------------------------------------------
+    # Calculation
+    # ------------------------------------------------------------------
+
+    def _calculate(self, rule: Constraint, state: _PassState) -> CalculationOutcome:
+        """Resolve inputs, run the formula, express the result in storage units."""
+        resolved: dict[str, float] = {}
+        uncertainties: dict[str, float] = {}
+        missing: list[str] = []
+        for entry in rule.calculation_inputs or []:
+            if isinstance(entry, tuple):
+                selected = state.widget_value(entry[0]) if state.on_form(entry[0]) else None
+                if (isinstance(selected, str) and NamespaceManager.looks_like_uri(selected)
+                        and not self.is_known_individual(selected)):
+                    # A dangling reference (sh:class reports it): what the
+                    # form would derive through it is unknowable.
+                    return CalculationOutcome(rule, "unverifiable",
+                                              unit=self.storage_unit(rule.calculation_target))
+                result = self.resolve_nested_input(entry, selected)
+                label = entry[0]
+            else:
+                result = (self.resolve_flat_input(entry, state.values.get(entry),
+                                                  state.fields.get(entry))
+                          if state.on_form(entry) else None)
+                label = entry
+            if result is None:
+                missing.append(label)
+                continue
+            name, si_value, si_uncertainty = result
+            resolved[name] = si_value
+            if si_uncertainty > 0:
+                uncertainties[name] = si_uncertainty
+
+        target = rule.calculation_target
+        unit = self.storage_unit(target)
+        if missing:
+            state.values.pop(target, None)       # the form clears the target
+            return CalculationOutcome(rule, "inputs_missing", unit=unit,
+                                      missing_inputs=tuple(missing))
+
+        si_result, si_uncertainty = self.calculation_engine.calculate_with_uncertainty(
+            rule.calculation_function, resolved, uncertainties,
+        )
+        if si_result is None:
+            return CalculationOutcome(rule, "failed", unit=unit)
+        value = self._from_si(si_result, unit)
+        uncertainty = self._from_si(si_uncertainty, unit) if si_uncertainty else 0.0
+        state.values[target] = (
+            {"pattern": QUANTITY_VALUE_PATTERN, "value": value, "unit": unit,
+             "uncertainty": uncertainty}
+            if unit is not None else value
+        )
+        return CalculationOutcome(rule, "computed", value=value,
+                                  uncertainty=uncertainty, unit=unit)
+
+    def resolve_flat_input(
+        self, property_uri: str, stored: Any, meta: PropertyMetadata | None,
+    ) -> tuple[str, float, float] | None:
+        """
+        Resolve a flat calculation input to ``(param, SI value, SI uncertainty)``.
+
+        Mirror of ``DependencyManager._resolve_flat_input`` plus
+        ``_resolve_input_uncertainties``: an empty, zero or non-numeric
+        value and a bounds corridor do not resolve; the value converts
+        to SI from its own ``qudt:unit`` (the unit the widget shows),
+        else from the property's ``dyn:hasUnit``.
+
+        Parameters
+        ----------
+        property_uri : str
+            Full property URI (the param name is its local name).
+        stored : Any
+            The record's value (:func:`record_values` shape) or ``None``.
+        meta : PropertyMetadata or None
+            The field's form metadata.
+
+        Returns
+        -------
+        tuple of (str, float, float) or None
+            ``None`` when the input does not resolve.  The uncertainty
+            is ``0.0`` when the value carries none.
+        """
+        raw = as_widget_value(stored, meta)
+        if raw is None or raw == "" or raw == 0:
+            return None
+        if isinstance(raw, dict):
+            if "value" not in raw:
+                return None                     # a bounds corridor has no scalar
+            raw = raw["value"]
+        try:
+            number = float(raw)
+        except (TypeError, ValueError):
+            return None
+        unit = stored.get("unit") if isinstance(stored, dict) else None
+        uncertainty = stored.get("uncertainty") if isinstance(stored, dict) else None
+        return (
+            NamespaceManager.extract_local_name(property_uri),
+            self._to_si(number, unit, property_uri),
+            self._to_si(float(uncertainty), unit, property_uri)
+            if uncertainty and uncertainty > 0 else 0.0,
+        )
+
+    def resolve_nested_input(
+        self, path: tuple[str, ...], selected: Any,
+    ) -> tuple[str, float, float] | None:
+        """
+        Resolve a nested calculation input by following object links.
+
+        Mirror of ``DependencyManager._resolve_nested_input``; see the
+        module Notes for the unit and uncertainty differences.
+
+        Parameters
+        ----------
+        path : tuple of str
+            ``(form_field, *link_properties, param_name)`` as parsed by
+            :class:`ConstraintManager`, e.g. ``(dyn:hasIncidentBar,
+            dyn:hasMaterial, dyn:hasWaveSpeed, "bar_wave_speed")``.
+        selected : Any
+            Widget value of the form field: the selected individual's
+            URI (or a placeholder / ``None`` when nothing is selected).
+
+        Returns
+        -------
+        tuple of (str, float, float) or None
+            ``(param_name, SI value, SI uncertainty)``; ``None`` when
+            nothing is selected or a link along the path is missing.
+        """
+        if len(path) < 3 or not selected or isinstance(selected, (list, dict)):
+            return None
+        links, param = list(path[1:-1]), path[-1]
+        current = str(selected).strip()
+        if not current:
+            return None
+        om = self.ontology_manager
+        for i, prop in enumerate(links):
+            value = om.get_individual_property_values(current, [prop]).get(prop)
+            if value is None:
+                return None
+            if i < len(links) - 1:
+                if not isinstance(value, str):
+                    return None
+                current = value
+                continue
+            unit = uncertainty = None
+            if isinstance(value, dict):
+                if "value" not in value:
+                    return None
+                unit, uncertainty = value.get("unit"), value.get("uncertainty")
+                value = value["value"]
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                return None
+            return (
+                param,
+                self._to_si(number, unit, prop),
+                self._to_si(float(uncertainty), unit, prop)
+                if uncertainty and uncertainty > 0 else 0.0,
+            )
+        return None
+
+    def _to_si(self, value: float, unit: str | None, property_uri: str) -> float:
+        """Convert from *unit*, else from the property's storage unit."""
+        dq = self.ontology_manager.domain_queries
+        if unit:
+            return dq.convert_value_to_si(value, unit)
+        return dq.convert_property_to_si(value, property_uri)
+
+    def _from_si(self, si_value: float, unit: str | None) -> float:
+        """Convert an SI value to *unit*; a unit-less target keeps SI."""
+        if unit is None:
+            return si_value
+        return self.ontology_manager.domain_queries.convert_si_to_unit(si_value, unit)
+
+    # ------------------------------------------------------------------
+    # Generation
+    # ------------------------------------------------------------------
+
+    def _generation(self, rule: Constraint, trigger_values: dict[str, Any]) -> GenerationOutcome:
+        """Resolve the template pattern (``DependencyManager._action_generate``)."""
+        inputs = {
+            prop: trigger_values[prop]
+            for prop in rule.generation_inputs or []
+            if prop in trigger_values
+        }
+        material = _extract_kwarg(inputs, "Material")
+        # A placeholder names no material: the form's own lookup would fall
+        # back to the placeholder text, which no ID is meant to hold.
+        material_uri = (
+            str(material) if material and not str(material).startswith("(") else None
+        )
+        return GenerationOutcome(
+            constraint=rule,
+            material=material_uri,
+            pattern=self.generation_engine.template_pattern(
+                rule.generation_template, material_uri,
+            ),
+        )
+
+    # ------------------------------------------------------------------
+    # URI helpers
+    # ------------------------------------------------------------------
+
+    def _full_uri(self, uri: str) -> str:
+        """Expand a prefixed URI (``dyn:``, ``unit:``, ``qkdv:``, ...) to full form."""
+        uri = NamespaceManager.normalize_qudt_uri(uri)
+        if NamespaceManager.looks_like_uri(uri) and "://" in uri:
+            return uri
+        return str(self.ontology_manager.namespace_manager.resolve_prefixed_uri(uri))
