@@ -37,6 +37,16 @@ Validates that:
 - ``get_cached_contract`` reuses one contract per manager and reload,
   and rebuilds when a cached contract's graph is not the manager's
   current graph (an id reused after garbage collection).
+- ``from_ontology_manager`` builds a rule-aware contract (a
+  ``RuleEvaluator`` over the manager); direct construction has none and
+  runs no form rules.
+- The shapes graph pyshacl runs is the ontology graph plus the shapes
+  generated from its ``dyn:hasUnit`` annotations, built once, cached,
+  and never written back to the ontology graph; a graph with nothing to
+  generate is used as is.
+- A form-rule violation lands in the same report (blocking, with the
+  rule as source shape, listed in ``raw_text``) and honours
+  ``scope_subjects``.
 """
 
 import pytest
@@ -261,10 +271,18 @@ class TestInputContractConstruction:
     def test_constructor_stores_graph(self, shape_graph):
         contract = InputContract(ontology_graph=shape_graph)
         assert contract.ontology_graph is shape_graph
+        assert contract.rule_evaluator is None
 
     def test_from_ontology_manager_adopts_graph(self, ontology_manager):
         contract = InputContract.from_ontology_manager(ontology_manager)
         assert contract.ontology_graph is ontology_manager.graph
+
+    def test_from_ontology_manager_is_rule_aware(self, ontology_manager):
+        from dynamat.gui.dependencies.rule_evaluator import RuleEvaluator
+
+        contract = InputContract.from_ontology_manager(ontology_manager)
+        assert isinstance(contract.rule_evaluator, RuleEvaluator)
+        assert contract.rule_evaluator.ontology_manager is ontology_manager
 
 
 class TestGetCachedContract:
@@ -536,3 +554,66 @@ class TestExtractViolations:
         violations = InputContract._extract_violations(g)
         assert len(violations) == 3
         assert {v.severity for v in violations} == {"Violation", "Warning", "Info"}
+
+
+# ============================================================================
+# Generated shapes + form-rule conformance at the gate
+# ============================================================================
+
+DYN = Namespace("https://dynamat.utep.edu/ontology#")
+QUDT_NS = Namespace("http://qudt.org/schema/qudt/")
+
+
+def _cylinder_with_width(subject: URIRef) -> Graph:
+    """A cylinder specimen carrying a width gui:specimen_c005 hides."""
+    g = Graph()
+    g.add((subject, RDF.type, DYN.Specimen))
+    g.add((subject, DYN.hasShape, DYN.CylindricalShape))
+    node = BNode()
+    g.add((subject, DYN.hasOriginalWidth, node))
+    g.add((node, RDF.type, QUDT_NS.QuantityValue))
+    g.add((node, QUDT_NS.numericValue, Literal(3.0, datatype=XSD.double)))
+    return g
+
+
+class TestShapesGraph:
+    """The shapes pyshacl runs: ontology shapes + generated unit shapes."""
+
+    def test_graph_without_unit_annotations_is_used_as_is(self, shape_graph):
+        contract = InputContract(shape_graph)
+        assert contract._get_shapes_graph() is shape_graph
+
+    def test_generated_shapes_are_added_without_touching_the_ontology(self, ontology_manager):
+        contract = InputContract.from_ontology_manager(ontology_manager)
+        before = len(ontology_manager.graph)
+        shapes = contract._get_shapes_graph()
+        assert shapes is not ontology_manager.graph
+        assert len(shapes) > before
+        assert len(ontology_manager.graph) == before
+        assert contract._get_shapes_graph() is shapes        # cached
+
+
+class TestRuleConformanceAtTheGate:
+    """Rule results join the SHACL report; scope applies to them too."""
+
+    def test_rule_violation_blocks_and_is_reported(self, ontology_manager):
+        contract = InputContract.from_ontology_manager(ontology_manager)
+        report = contract.validate_graph(_cylinder_with_width(DYN.IC_S1), merge_ontology=False)
+        rule_errors = [v for v in report.errors
+                       if v.source_shape == "https://dynamat.utep.edu/ontology/gui#specimen_c005"]
+        assert [v.path for v in rule_errors] == [str(DYN.hasOriginalWidth)]
+        assert report.conforms is False
+        assert "Form-rule conformance" in report.raw_text
+
+    def test_rule_check_honours_scope_subjects(self, ontology_manager):
+        contract = InputContract.from_ontology_manager(ontology_manager)
+        report = contract.validate_graph(
+            _cylinder_with_width(DYN.IC_S2), merge_ontology=False, scope_subjects=set(),
+        )
+        assert report.violations == []
+
+    def test_contract_without_evaluator_runs_no_rules(self, ontology_manager):
+        contract = InputContract(ontology_manager.graph)
+        report = contract.validate_graph(_cylinder_with_width(DYN.IC_S3), merge_ontology=False)
+        assert not any((v.source_shape or "").startswith(
+            "https://dynamat.utep.edu/ontology/gui#") for v in report.violations)

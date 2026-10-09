@@ -16,6 +16,19 @@ with three choices that make the result both correct and fast:
   ``sh:class`` on a reference to a catalog individual resolves without
   merging the whole ontology into the validation target.
 
+Two generated checks run in the same pass, so every gate enforces them:
+
+- **Storage units.**  pyshacl's shapes graph is the ontology plus one
+  shape per measurement property, generated from its ``dyn:hasUnit``
+  (the canonical storage unit) and ``qudt:hasQuantityKind``
+  (:mod:`dynamat.ontology.generated_shapes`).
+- **Form rules.**  A contract built with :meth:`from_ontology_manager`
+  carries a Qt-free
+  :class:`~dynamat.gui.dependencies.rule_evaluator.RuleEvaluator` and,
+  after pyshacl, compares every in-scope record with what the ``gui:``
+  rules produce (:mod:`dynamat.ontology.rule_conformance`); differences
+  join the report as violations whose source shape is the rule.
+
 The structured :class:`ValidationReport` maps SHACL ``sh:severity``
 levels onto caller behaviour: violations block, warnings prompt, infos
 pass through silently.
@@ -42,9 +55,17 @@ Ontology Terms
   business rule fired by the gate for non-elastic SHPB tests
 - ``sh:Violation``, ``sh:Warning``, ``sh:Info`` — severity terms that
   drive :class:`ValidationReport` slicing
+- ``dyn:hasUnit`` / ``qudt:hasQuantityKind`` — the T-Box annotations the
+  generated storage-unit shapes come from
+- ``gui:Constraint`` — the form rules the rule-conformance check runs
 
 Related Modules
 ---------------
+- :mod:`dynamat.ontology.generated_shapes` — storage-unit shapes merged
+  into the shapes graph
+- :mod:`dynamat.ontology.rule_conformance` — the form-rule check, run
+  when a :class:`RuleEvaluator` is attached (imported lazily: it reaches
+  into ``dynamat.gui.dependencies``, Qt-free)
 - :mod:`dynamat.ontology.manager` — supplies the loaded ontology graph
   (shapes, class definitions, catalog individuals)
 - :mod:`dynamat.ontology.tree_validation` — data-tree consumer behind
@@ -78,10 +99,20 @@ from rdflib import Graph, URIRef
 from rdflib.namespace import RDF, RDFS, Namespace
 
 if TYPE_CHECKING:
+    from dynamat.gui.dependencies.rule_evaluator import RuleEvaluator
     from dynamat.ontology.manager import OntologyManager
     from dynamat.ontology.validation import ValidationResult
 
 SH = Namespace("http://www.w3.org/ns/shacl#")
+
+
+def _format_rule_text(violations: list["ValidationViolation"]) -> str:
+    """Plain-text block appended to the pyshacl report for rule results."""
+    lines = ["", f"Form-rule conformance: {len(violations)} violation(s)"]
+    for v in violations:
+        path = f" ({v.path})" if v.path else ""
+        lines.append(f"  {v.focus_node}{path}: {v.message}")
+    return "\n".join(lines) + "\n"
 
 
 # ----------------------------------------------------------------------
@@ -142,12 +173,15 @@ class ValidationReport:
     Attributes
     ----------
     conforms : bool
-        Overall pass/fail verdict from pyshacl.
+        Overall pass/fail verdict over the in-scope results (SHACL and
+        form rules).
     violations : list of ValidationViolation
-        All raised results, regardless of severity, in the order
-        pyshacl reported them.
+        All raised results, regardless of severity: pyshacl's in the
+        order it reported them, then the form-rule check's.
     raw_text : str
-        The pyshacl human-readable report text. Useful for logs and
+        The pyshacl human-readable report text, followed by a
+        "Form-rule conformance" block when that check found anything.
+        Useful for logs and
         for the validation results dialog when the structured form is
         insufficient.
     """
@@ -307,7 +341,9 @@ class InputContract:
     individual. The same graph plays both the SHACL role (pyshacl
     filters by ``sh:NodeShape``) and the type-resolution role (so
     ``sh:class`` constraints find catalog individuals like
-    ``dyn:Metric_TC`` typed as ``dqv:Metric``).
+    ``dyn:Metric_TC`` typed as ``dqv:Metric``).  pyshacl runs those
+    shapes plus the storage-unit shapes generated from the graph's
+    ``dyn:hasUnit`` / ``qudt:hasQuantityKind`` annotations.
 
     Parameters
     ----------
@@ -315,11 +351,17 @@ class InputContract:
         Graph containing shapes plus class-individual definitions.
         Pass :attr:`OntologyManager.graph` in production; tests can
         build a Graph directly from selected TTL files.
+    rule_evaluator : RuleEvaluator or None, optional
+        Executor of the ``gui:`` form rules; when set, every validation
+        also runs the rule-conformance check.  :meth:`from_ontology_manager`
+        supplies one; a contract built on a bare graph runs SHACL only.
 
     Attributes
     ----------
     ontology_graph : rdflib.Graph
         The ontology graph passed at construction.
+    rule_evaluator : RuleEvaluator or None
+        The form-rule executor, or ``None``.
 
     See Also
     --------
@@ -339,25 +381,35 @@ class InputContract:
     ...         print(err.message)  # doctest: +SKIP
     """
 
-    def __init__(self, ontology_graph: Graph) -> None:
+    def __init__(
+        self,
+        ontology_graph: Graph,
+        rule_evaluator: "RuleEvaluator | None" = None,
+    ) -> None:
         self.ontology_graph = ontology_graph
+        self.rule_evaluator = rule_evaluator
         # ``parents_of`` is the immediate-subclass map derived from the
         # ontology graph's ``rdfs:subClassOf`` triples — invariant
         # across validate_graph calls.  Built lazily on first
         # invocation so test fixtures that build minimal ontology
         # graphs don't pay for it at construction.
         self._parents_of: dict[URIRef, set[URIRef]] | None = None
+        # Ontology shapes plus the shapes generated from its storage-unit
+        # annotations (generated_shapes); built lazily, invariant per graph.
+        self._shapes_graph: Graph | None = None
 
     @classmethod
     def from_ontology_manager(
         cls, ontology_manager: "OntologyManager"
     ) -> "InputContract":
         """
-        Build a contract from a loaded :class:`OntologyManager`.
+        Build a rule-aware contract from a loaded :class:`OntologyManager`.
 
-        Convenience wrapper around the constructor; in production this
-        is the only call site needed because every wizard already holds
-        an :class:`OntologyManager` reference.
+        The production constructor: every gate holds an
+        :class:`OntologyManager`, and only a contract built here carries
+        the :class:`~dynamat.gui.dependencies.rule_evaluator.RuleEvaluator`
+        that enforces the ``gui:`` form rules (it needs the manager's
+        form metadata, catalog individuals and unit façade).
 
         Parameters
         ----------
@@ -368,9 +420,25 @@ class InputContract:
         -------
         InputContract
             Contract using the manager's graph for SHACL + type
-            resolution.
+            resolution, and the manager for the rule check.
+
+        Notes
+        -----
+        The evaluator is imported here, not at module level: it lives
+        in ``dynamat.gui.dependencies`` (Qt-free; see
+        :mod:`dynamat.ontology.rule_conformance` for the layering) and
+        loading it at import time would close a cycle through
+        :mod:`dynamat.ontology`'s ``__init__``.  Construction is cheap;
+        the rules are parsed on the first validation.
         """
-        return cls(ontology_graph=ontology_manager.graph)
+        from dynamat.gui.dependencies.rule_evaluator import (  # lazy: see Notes
+            RuleEvaluator,
+        )
+
+        return cls(
+            ontology_graph=ontology_manager.graph,
+            rule_evaluator=RuleEvaluator(ontology_manager),
+        )
 
     def validate_graph(
         self,
@@ -439,7 +507,11 @@ class InputContract:
         Returns
         -------
         ValidationReport
-            Structured report with severity-sliced accessors.
+            Structured report with severity-sliced accessors.  With a
+            :attr:`rule_evaluator`, the form-rule results for the same
+            scope (every subject of *data_graph* when ``scope_to_data``
+            is ``False``) follow the SHACL results and count toward
+            ``conforms``.
 
         Notes
         -----
@@ -481,7 +553,7 @@ class InputContract:
 
         _, results_graph, results_text = validate(
             effective_data,
-            shacl_graph=self.ontology_graph,
+            shacl_graph=self._get_shapes_graph(),
             ont_graph=None,
             inference="none",
             abort_on_first=False,
@@ -503,6 +575,22 @@ class InputContract:
                 v for v in violations if v.focus_node in scope_subjects
             ]
 
+        if self.rule_evaluator is not None:
+            from dynamat.ontology.rule_conformance import (  # lazy: GUI-package engines
+                check_rule_conformance,
+            )
+
+            rule_subjects = (
+                scope_subjects if scope_to_data
+                else {str(s) for s in data_graph.subjects()}
+            )
+            rule_violations = check_rule_conformance(
+                data_graph, self.rule_evaluator, rule_subjects,
+            )
+            violations.extend(rule_violations)
+            if rule_violations:
+                results_text = (results_text or "") + _format_rule_text(rule_violations)
+
         # Recompute conforms against the (possibly scoped) violation set,
         # honouring allow_warnings so warnings don't block when allowed.
         blocking = [
@@ -516,6 +604,39 @@ class InputContract:
             violations=violations,
             raw_text=results_text or "",
         )
+
+    def _get_shapes_graph(self) -> Graph:
+        """Lazy-build (and cache) the shapes graph pyshacl runs.
+
+        The ontology graph plus
+        :func:`~dynamat.ontology.generated_shapes.build_unit_conformance_shapes`
+        over it: one shape per measurement property, holding a stored
+        ``qudt:QuantityValue`` to the property's ``dyn:hasUnit`` and
+        ``qudt:hasQuantityKind``.  A graph with no such annotations (a
+        test fixture) is used as is, uncopied.  The copy is built once
+        per contract (about 0.15 s for the shipped ontology) and never
+        written back to the ontology graph, where form code reads
+        shapes.
+        """
+        if self._shapes_graph is None:
+            from dynamat.ontology.generated_shapes import (  # lazy: only when validating
+                build_unit_conformance_shapes,
+            )
+
+            generated = build_unit_conformance_shapes(self.ontology_graph)
+            if len(generated) == 0:
+                self._shapes_graph = self.ontology_graph
+            else:
+                # pyshacl renders sh:class / sh:in values in its messages
+                # through the shapes graph's prefixes ("dyn:User"), so the
+                # copy carries the ontology's bindings, not rdflib's defaults.
+                combined = Graph(bind_namespaces="none")
+                for prefix, namespace in self.ontology_graph.namespaces():
+                    combined.bind(prefix, namespace, override=True, replace=True)
+                combined += self.ontology_graph
+                combined += generated
+                self._shapes_graph = combined
+        return self._shapes_graph
 
     def _get_parents_of(self) -> dict[URIRef, set[URIRef]]:
         """Lazy-build (and cache) the ontology's ``rdfs:subClassOf`` parent map.

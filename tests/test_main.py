@@ -33,7 +33,9 @@ Validates that:
   file raises no ``sh:class`` violation (and does when that file is not
   scanned); a missing path exits 1. With no paths it scans the existing
   default roots, and exits 0 with a nothing-found line when neither
-  exists (the CI case).
+  exists (the CI case).  The save gate's generated checks run too: a
+  width on a cylinder (``gui:specimen_c005``) and a mass stored off its
+  ``dyn:hasUnit`` each exit 1, reported under their file.
 - ``main(["--nogui"])`` returns 0 with the documented CLI banner.
 - ``main()`` catches KeyboardInterrupt and returns 0.
 - ``main()`` catches generic exceptions, logs them, and returns 1.
@@ -491,6 +493,54 @@ class TestValidateDispatch:
         # Control: scanning the card alone leaves the reference unresolved.
         self._run(monkeypatch, str(card))
         assert class_message in capsys.readouterr().out
+
+    def test_form_rule_finding_fails_and_is_attributed(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        """The gate's rule check runs in --validate: a width on a cylinder
+        (hidden by gui:specimen_c005) is reported against its file."""
+        specimen = tmp_path / "specimens" / "DYNML-X-0001" / "DYNML-X-0001_specimen.ttl"
+        specimen.parent.mkdir(parents=True)
+        specimen.write_text(
+            _TTL_PREFIXES
+            + "@prefix unit: <http://qudt.org/vocab/unit/> .\n"
+            + "@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .\n"
+            + "dyn:Rule_Probe a dyn:Specimen ;\n"
+            + "    dyn:hasShape dyn:CylindricalShape ;\n"
+            + "    dyn:hasOriginalWidth [ a qudt:QuantityValue ;\n"
+            + '        qudt:numericValue "3.0"^^xsd:double ; qudt:unit unit:MilliM ;\n'
+            + "        qudt:hasQuantityKind qkdv:Length ] .\n",
+            encoding="utf-8",
+        )
+
+        assert self._run(monkeypatch, str(tmp_path)) == 1
+        out = capsys.readouterr().out
+        section = out.split("DYNML-X-0001_specimen.ttl", 1)[1]
+        assert "dyn:hasOriginalWidth is stored, but the form hides it" in section
+        assert "gui:specimen_c005" in section
+
+    def test_quantity_value_off_its_storage_unit_fails(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        """The generated unit shapes run in --validate (dyn:hasUnit is the
+        canonical storage unit)."""
+        specimen = tmp_path / "specimens" / "DYNML-X-0002" / "DYNML-X-0002_specimen.ttl"
+        specimen.parent.mkdir(parents=True)
+        specimen.write_text(
+            _TTL_PREFIXES
+            + "@prefix unit: <http://qudt.org/vocab/unit/> .\n"
+            + "@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .\n"
+            + "dyn:Unit_Probe a dyn:Specimen ;\n"
+            + "    dyn:hasOriginalMass [ a qudt:QuantityValue ;\n"
+            + '        qudt:numericValue "0.01"^^xsd:double ; qudt:unit unit:KiloGM ;\n'
+            + "        qudt:hasQuantityKind qkdv:Mass ] .\n",
+            encoding="utf-8",
+        )
+
+        assert self._run(monkeypatch, str(tmp_path)) == 1
+        out = capsys.readouterr().out
+        assert ("A qudt:QuantityValue on dyn:hasOriginalMass must be stored in its "
+                "storage unit unit:GM") in out
 
     def test_missing_path_fails(self, tmp_path, monkeypatch, capsys):
         assert self._run(monkeypatch, str(tmp_path / "absent")) == 1

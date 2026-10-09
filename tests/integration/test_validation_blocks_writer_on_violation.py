@@ -99,8 +99,12 @@ DYN_NS = "https://dynamat.utep.edu/ontology#"
 # ``dyn:User_ErwinCazares`` lives in the data tree's user individuals,
 # not in ``class_individuals/``, so the module requests
 # ``catalog_test_users`` (tests/conftest.py) to supply it on CI.
+# The ID carries the material's code: since 2026-10-09 the save gate
+# also runs the gui: form rules, and gui:specimen_c001 generates
+# DYNML-{materialCode}-{sequence} from dyn:hasMaterial (a form could
+# never save "DYNML-VALIDINTEG-0001" for dyn:SS316).
 VALID_BASELINE_FORM = {
-    f"{DYN_NS}hasSpecimenID": "DYNML-VALIDINTEG-0001",
+    f"{DYN_NS}hasSpecimenID": "DYNML-SS316-9001",
     f"{DYN_NS}hasSpecimenShape": f"{DYN_NS}Cylindrical",
     f"{DYN_NS}hasShape": f"{DYN_NS}Cylindrical",
     f"{DYN_NS}hasMaterial": f"{DYN_NS}SS316",

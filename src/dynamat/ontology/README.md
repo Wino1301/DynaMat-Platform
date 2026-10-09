@@ -95,6 +95,8 @@ dynamat/ontology/
 ├── types.py                         # Cross-module TypedDicts (QuantityValueDict: the one measurement shape; InstanceResult)
 ├── validation.py                    # SHACLValidator (single graph, inference='rdfs')
 ├── input_contract.py                # InputContract (cross-file merge-and-scope SHACL engine)
+├── rule_conformance.py              # Save-gate check: stored records vs the gui: form rules
+├── generated_shapes.py              # Storage-unit shapes generated from dyn:hasUnit / qudt:hasQuantityKind
 ├── tree_validation.py               # validate_data_tree (behind `dynamat --validate`)
 │
 ├── core/                            # TTL loader + namespace registry
@@ -197,7 +199,10 @@ External consumers of the ontology layer:
 Side-loaded utilities:
 - SHACLValidator — defined in dynamat.ontology.validation, re-exported here
 - InputContract — defined in dynamat.ontology.input_contract, re-exported here
-  (and by dynamat.gui.widgets.analysis.shared for the wizards)
+  (and by dynamat.gui.widgets.analysis.shared for the wizards); built with
+  from_ontology_manager it also runs the gui: form rules
+  (dynamat.ontology.rule_conformance) and the generated storage-unit
+  shapes (dynamat.ontology.generated_shapes)
 - validate_data_tree — dynamat.ontology.tree_validation, runs InputContract
   over the data tree for `dynamat --validate`
 - ConsensusRunner — ontology/consensus, aggregates measured QV values
@@ -286,7 +291,7 @@ dyn:hasOriginalLength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Specimen ;
     rdfs:range  qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Length ;
-    dyn:hasUnit "unit:MilliM" ;
+    dyn:hasUnit "unit:MilliM" ;            # canonical storage unit; display units are presentation only
 
     gui:hasDisplayName "Original Length" ;
     gui:hasFormGroup   "GeometryDimensions" ;
@@ -355,24 +360,31 @@ dyn:SpecimenShape a sh:NodeShape ;
 
 The writers that produce these records require a creator and raise `ValueError` without one (`CalibrationTTLWriter`, `EnsembleRunner`, `write_bounds_derivation`, `fit.io.writer.write_outputs`, `run_specimen_simulation`); the GUI pages block with a "No User Selected" message first.
 
+**Generated checks at the gate (2026-10-09).** Two more checks run inside `InputContract`, both generated from the ontology rather than written beside it, so the GUI and the gate agree on any ontology change:
+
+- *Form rules.* `rule_conformance.check_rule_conformance` runs the `gui:` rules (`constraints/gui_*_rules.ttl`) over every in-scope record whose class has rules, through the Qt-free `gui.dependencies.RuleEvaluator`, the same engines the form runs (`ConstraintManager`, `condition_evaluator`, `CalculationEngine` with uncertainty propagation, the QUDT façade, `GenerationEngine`). Each difference is a `Violation` whose source shape is the rule's URI: a field the rules hide is stored; a derived value or its `qudt:standardUncertainty` differs from the formula over the stored inputs, is missing although its inputs are stored, or is stored although an input is missing; a `gui:makeReadOnly` populated field differs from the selected individual; a generated ID does not match its template for the material; a value is one a filtered dropdown excludes. Tolerance: relative `1e-5`, absolute `1e-6` in the storage unit, plus the 6-decimal rounding of the form's uncertainty spinbox in any unit the widget offers (the module docstring has the derivation). A new or changed rule is enforced with no code change.
+- *Storage units.* `dyn:hasUnit` is a measurement property's canonical **storage unit**, and `qudt:hasQuantityKind` its kind: every `qudt:QuantityValue` stored on the property uses both, whatever unit the form displayed (display units are presentation only). `generated_shapes.build_unit_conformance_shapes` writes one SHACL node shape per annotated property (`sh:targetObjectsOf` the property, namespace `https://dynamat.utep.edu/ontology/generated#`); `InputContract` merges them into its shapes graph once per contract and never into the ontology graph. `gui.parsers.rdf_core.create_quantity_value` normalises to the storage unit on write and refuses a value it cannot convert.
+
+The hand-written field-applicability shapes these checks supersede were removed from `specimen_shapes.ttl` (heat treatment, surface finish, AM, casting, machining, build angle, and the forbidden-dimension branches of the cylindrical / cubic / dogbone shapes), so a finding is reported once. Shapes enforcing what no `gui:` rule declares stay: required dimensions, post-test dimension warnings, the composite phase recommendation, and `dyn:BatchInheritanceConstraint` (the batch-owned strip is policy in `query/batch_inheritance.py`, not a rule).
+
 ### Two SHACL engines
 
 - **`SHACLValidator`** (`validation.py`) validates one graph with pyshacl's `inference='rdfs'` and no cross-file resolution. No save gate uses it any more, nor does `tools/validate_ttl.py` (which runs the GUI save gate on one file); its remaining caller is the `create_validator` factory, used only by `tests/ontology/test_validation.py` and `test_validation_shpb.py`. On a record that points into another file it reports false `sh:class` violations (a calibration card's `prov:wasGeneratedBy` activity lives in a sibling file, its `dyn:forMaterial` in the material catalog), and its RDFS inference sees only the subclass links present in the graph it is given.
-- **`InputContract`** (`input_contract.py`) is the cross-file engine. It takes one graph, the loaded ontology (shapes + classes + catalog individuals), and validates a caller's data graph against it with a selective `rdfs:subClassOf` closure and `inference='none'` (full RDFS would also fire `rdfs:domain` and falsely multi-type instances whose properties declare several domains). `scope_to_data` keeps only violations whose focus node the caller wrote. `augment_with_external_types` adds `rdf:type` stubs for referenced catalog URIs so `sh:class` resolves without merging the ontology into the data (merging turns every catalog individual into a focus node: minutes instead of seconds). It deliberately does not pass pyshacl's `ont_graph` on top of a merged graph: pyshacl 0.30 then mis-validates `sh:node` on blank nodes. Consumers, all on the pre-augmented fast path (`augment_with_external_types` + `merge_ontology=False` + `scope_subjects`): the GUI form save gate `gui.parsers.rdf_core.validate_graph` (behind every `gui/parsers` writer; it takes its contract from `get_cached_contract`, one per ontology manager and reload, and converts the report with `ValidationReport.to_validation_result()` so the writers and the results dialog keep their severity-bucketed `ValidationResult`; `tools/validate_ttl.py` runs the same function on one file), the wizards' export gates, and `tree_validation.validate_data_tree`.
+- **`InputContract`** (`input_contract.py`) is the cross-file engine. It takes one graph, the loaded ontology (shapes + classes + catalog individuals), and validates a caller's data graph against it with a selective `rdfs:subClassOf` closure and `inference='none'` (full RDFS would also fire `rdfs:domain` and falsely multi-type instances whose properties declare several domains). `scope_to_data` keeps only violations whose focus node the caller wrote. `augment_with_external_types` adds `rdf:type` stubs for referenced catalog URIs so `sh:class` resolves without merging the ontology into the data (merging turns every catalog individual into a focus node: minutes instead of seconds). pyshacl runs the ontology's shapes plus the generated storage-unit shapes; a contract built with `from_ontology_manager` then runs the form-rule check over the same scope and adds its results to the same report. It deliberately does not pass pyshacl's `ont_graph` on top of a merged graph: pyshacl 0.30 then mis-validates `sh:node` on blank nodes. Consumers, all on the pre-augmented fast path (`augment_with_external_types` + `merge_ontology=False` + `scope_subjects`): the GUI form save gate `gui.parsers.rdf_core.validate_graph` (behind every `gui/parsers` writer; it takes its contract from `get_cached_contract`, one per ontology manager and reload, and converts the report with `ValidationReport.to_validation_result()` so the writers and the results dialog keep their severity-bucketed `ValidationResult`; `tools/validate_ttl.py` runs the same function on one file), the wizards' export gates, and `tree_validation.validate_data_tree`.
 - **`validate_data_tree`** (`tree_validation.py`) parses every `*.ttl` under the given roots, groups the files into record chunks (one specimen folder with its tests and simulation runs, one material's calibration runs, one batch; a flat folder such as `individuals/` is one chunk), and runs `InputContract` once per chunk. References into other chunks resolve through `rdf:type` stubs from the ontology graph plus a tree-wide type index, so `sh:class` holds across files. Chunking rather than one merged graph matters for whole-graph SPARQL constraints: `dyn:EquipmentSamplingIntervalConstraint` compares every data series on the same equipment, and over the merged tree it flags series of different tests (452 false violations on the 2026-09-29 tree). Each result is attributed to the file(s) that hold its focus node (a blank-node focus, e.g. a `qudt:QuantityValue` or a `dyn:BoundsQuantityValue` corridor, maps to the file it was parsed from); identical results are kept once. A file that fails to parse is a file-level failure. During the pass rdflib's SPARQL parse is memoised (pyshacl re-sends the same query text per focus node; parsing was ~80 % of a 5-minute run; 95 s for 854 files with the cache). `dynamat --validate [PATH ...]` prints the report (per file, identical messages collapsed; then totals by top-level folder and by specimen material code) and exits 1 on any `sh:Violation` or unparseable file. Scanning a single file resolves only what the ontology and that file hold: validate the record folder to resolve its siblings.
 
 The GUI form save gate moved from `SHACLValidator` onto `InputContract` in the H8 change (2026-09-30). Before it, the gate inlined ontology triples one hop from the record's object URIs, so `dyn:Specimen rdfs:subClassOf dyn:PhysicalObject` was visible but the next link to `dyn:Entity` was not, and `dyn:EntityShape` never fired on a specimen or an SHPB test. The same gap produced false `sh:class dyn:MeasurementEquipment` violations on SHPB data series whose `dyn:measuredBy` is a catalog `dyn:StrainGauge`: the gauge's `rdf:type dyn:StrainGauge` was inlined, but `dyn:StrainGauge` appears only in that inlined triple, not in the record, so its own `rdfs:subClassOf dyn:MeasurementEquipment` link never was. New code validates through `InputContract`, not `SHACLValidator`.
 
 ### GUI Constraints (`constraints/*.ttl`)
 
-Behavior constraints that live outside SHACL — generation templates, dependency rules, read-only triggers. Consumed by `dynamat.gui.dependencies.ConstraintManager`.
+Behavior constraints that live outside SHACL — generation templates, dependency rules, read-only triggers. Parsed by `dynamat.gui.dependencies.ConstraintManager`; executed against live widgets by `DependencyManager` and against stored records, at every save gate, by `RuleEvaluator` (see *Generated checks at the gate* above).
 
 ## Adding New Properties
 
 The steps:
 
 1. Decide the owning class and open `class_properties/<class>_class.ttl`.
-2. For a measurement property: range `qudt:QuantityValue`, add `qudt:hasQuantityKind` + `dyn:hasUnit`; the unit must be a dictionary member of that kind (`tests/ontology/qudt/test_qudt_dictionary.py` fails otherwise). For a plain scalar: range an XSD type. For an enumeration: range an ontology class with individuals declared in `class_individuals/`.
+2. For a measurement property: range `qudt:QuantityValue`, add `qudt:hasQuantityKind` + `dyn:hasUnit` (the canonical storage unit every stored value uses; the gate generates its unit shape from these two); the unit must be a dictionary member of that kind (`tests/ontology/qudt/test_qudt_dictionary.py` fails otherwise). For a plain scalar: range an XSD type. For an enumeration: range an ontology class with individuals declared in `class_individuals/`.
 3. Add GUI annotations — at minimum `gui:hasDisplayName`, `gui:hasFormGroup`, `gui:hasDisplayOrder`, `gui:hasGroupOrder`. Optional extras: `gui:isReadOnly`, `gui:hasDefaultValue`, `gui:hasWidgetType`.
 4. Add `rdfs:label` and `rdfs:comment` — both flow into the widget label / help text.
 5. If validation is needed, add an `sh:property` block in the matching `shapes/<class>_shapes.ttl`.
@@ -430,6 +442,7 @@ Pair it with lazy acquisition at the consumer (see `SpecimenFormWidget.instance_
   - `numpy` — array conversion inside `QUDTConverter`
 - **Internal**:
   - `dynamat.config` — supplies `Config.QUDT_UNITS_EXTENSION`, `Config.USE_SCHEMA_CACHE`, `USER_INDIVIDUALS_DIR` (the CLI resolves the default `--validate` roots; `tree_validation` reads only the record-collection folder names, e.g. `SPECIMENS_DIR.name`)
+  - `dynamat.gui.dependencies` — the one ontology -> GUI edge: `rule_conformance` imports the Qt-free `RuleEvaluator` and `condition_evaluator`, and `InputContract.from_ontology_manager` builds the evaluator (lazy import). The package facade is lazy, so no PyQt6 loads; the engines stay in `gui/dependencies` rather than moving here (see `rule_conformance`'s Notes)
 - **Downstream** (imports from this package):
   - `dynamat.gui.parsers` — `InstanceWriter`, `IndividualWriter` (uses `NamespaceManager`, `QUDTManager`)
   - `dynamat.gui.core` — `WidgetFactory`, `FormManager`, `DataHandler`
