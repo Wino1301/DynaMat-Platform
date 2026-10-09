@@ -16,9 +16,13 @@
 - Layout helpers (``_clear_content_layout``,
   ``_show_error_form``).
 
-The heavier ``save_specimen`` / ``add_fea_model`` orchestration
-(InstanceWriter + SHACL + provenance stamping + file IO) is deferred
-to a future integration pass.
+- ``save_specimen`` provenance stamps with the writer stubbed: a new
+  form overwriting an existing ID gets fresh creation stamps, an edit
+  of a loaded specimen keeps the stored ones.
+
+The real ``save_specimen`` / ``add_fea_model`` write path
+(InstanceWriter + SHACL + file IO) is deferred to a future
+integration pass.
 
 Tests use:
 - A ``_NoFormPage`` subclass that overrides ``_create_specimen_form``
@@ -582,3 +586,99 @@ class TestResolveContestedId:
         )
         assert widget.current_specimen_uri == _DYN + "DYNML_ZZUNIQUE_0002"
         assert reclaims == [("DYNML-ZZUNIQUE-0002", new_folder)]
+
+
+# ============================================================================
+# save_specimen — provenance stamps
+# ============================================================================
+
+_SAVE_ID = "DYNML-ZZUNIQUE-0001"
+_OLD_USER = _DYN + "User_Old"
+_NEW_USER = _DYN + "User_New"
+_STORED_TTL = f"""\
+@prefix dyn: <{_DYN}> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+dyn:DYNML_ZZUNIQUE_0001 a dyn:Specimen ;
+    dyn:hasSpecimenID "{_SAVE_ID}" ;
+    dyn:hasCreatedBy dyn:User_Old ;
+    dyn:hasCreatedDate "2020-01-01T00:00:00"^^xsd:dateTime ;
+    dyn:hasAppVersion "0.0.1" .
+"""
+
+
+@pytest.fixture
+def save_harness(widget, monkeypatch, tmp_path):
+    """``widget`` wired so ``save_specimen`` runs end to end with no I/O
+    beyond *tmp_path*: form validation and data are stubbed, the output
+    path is a tmp file, the writer records the form data it receives,
+    and the hub claim / push are no-ops.  Returns ``(widget, output_path,
+    written)``; the active user is ``_NEW_USER``."""
+    from dynamat.gui.widgets.forms import specimen_form as mod
+
+    out = tmp_path / "bundle" / f"{_SAVE_ID}_specimen.ttl"
+    written: Dict[str, Any] = {}
+
+    def _write(form_data, class_uri, instance_id, output_path):
+        written.update(form_data)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        return output_path, SimpleNamespace(has_any_issues=lambda: False)
+
+    widget.main_window = SimpleNamespace(get_current_user=lambda: _NEW_USER)
+    monkeypatch.setattr(widget.form_builder, "validate_form", lambda form: [])
+    monkeypatch.setattr(
+        widget.form_builder, "get_form_data",
+        lambda form: {"dyn:hasSpecimenID": _SAVE_ID},
+    )
+    monkeypatch.setattr(widget, "_compute_specimen_output_path", lambda data: out)
+    monkeypatch.setattr(widget.instance_writer, "write_instance", _write)
+    monkeypatch.setattr(widget, "_attempt_id_claim", lambda *a: None)
+    monkeypatch.setattr(mod, "push_saved_paths", lambda *a, **kw: None)
+    # Confirm the overwrite prompt (the shared fixture answers None).
+    monkeypatch.setattr(
+        QMessageBox, "warning",
+        lambda *a, **kw: QMessageBox.StandardButton.Yes,
+    )
+    return widget, out, written
+
+
+class TestSaveSpecimenStamps:
+    """New-vs-edit for the stamps follows the form mode, not the file."""
+
+    def test_new_form_overwriting_existing_id_gets_fresh_stamps(self, save_harness):
+        """A new form saved over an existing ID (overwrite confirmed) is a
+        fresh record.  It used to take the edit branch because the file
+        existed, copying the replaced record's creator and date and
+        adding modification stamps."""
+        widget, out, written = save_harness
+        out.parent.mkdir(parents=True)
+        out.write_text(_STORED_TTL, encoding="utf-8")
+        assert widget.current_specimen_uri is None
+
+        widget.save_specimen()
+
+        assert written["dyn:hasCreatedBy"] == _NEW_USER
+        assert not str(written["dyn:hasCreatedDate"]).startswith("2020")
+        assert "dyn:hasModifiedBy" not in written
+        assert "dyn:hasModifiedDate" not in written
+
+    def test_edit_of_loaded_specimen_keeps_creation_stamps(self, save_harness):
+        widget, out, written = save_harness
+        out.parent.mkdir(parents=True)
+        out.write_text(_STORED_TTL, encoding="utf-8")
+        widget.current_specimen_uri = _DYN + "DYNML_ZZUNIQUE_0001"
+
+        widget.save_specimen()
+
+        assert written["dyn:hasCreatedBy"] == _OLD_USER
+        assert str(written["dyn:hasCreatedDate"]).startswith("2020-01-01")
+        assert written["dyn:hasModifiedBy"] == _NEW_USER
+        assert "dyn:hasModifiedDate" in written
+
+    def test_new_form_without_existing_file_gets_creation_stamps(self, save_harness):
+        widget, out, written = save_harness
+
+        widget.save_specimen()
+
+        assert written["dyn:hasCreatedBy"] == _NEW_USER
+        assert "dyn:hasModifiedBy" not in written

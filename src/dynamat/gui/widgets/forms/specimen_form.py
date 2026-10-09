@@ -769,7 +769,17 @@ class SpecimenFormWidget(QWidget):
             QMessageBox.critical(self, "Error", f"Failed to validate form: {str(e)}")
     
     def save_specimen(self):
-        """Save current specimen data to TTL file with unit conversion and SHACL validation"""
+        """
+        Save the form to the specimen TTL with unit conversion and SHACL validation.
+
+        Provenance stamps follow the form mode, not the file on disk.  A
+        new form (``current_specimen_uri is None``) gets fresh
+        ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` / ``dyn:hasAppVersion``,
+        including when it overwrites an existing ID after the user
+        confirms.  An edit of a loaded specimen keeps the stored creation
+        stamps and adds ``dyn:hasModifiedBy`` / ``dyn:hasModifiedDate``;
+        if the stored TTL is absent or unreadable it is stamped as new.
+        """
         try:
             # First validate form structure
             errors = self.form_builder.validate_form(self.form_widget)
@@ -843,12 +853,16 @@ class SpecimenFormWidget(QWidget):
             if self.main_window and hasattr(self.main_window, 'get_current_user'):
                 current_user = self.main_window.get_current_user()
 
-            # Detect if this is a new file or editing existing
-            is_new_file = not output_path.exists()
+            # New-vs-edit comes from the form mode, not from the file: a
+            # NEW form saved over an existing ID (overwrite confirmed
+            # above) is a fresh record and must not inherit the replaced
+            # record's creation stamps.  An edit whose file is absent
+            # (the loaded record's ID was changed) is stamped as new too.
+            is_new_record = was_new or not output_path.exists()
 
             # Add metadata fields
             if current_user:
-                if is_new_file:
+                if is_new_record:
                     # New file: add creation metadata
                     data['dyn:hasCreatedBy'] = current_user
                     data['dyn:hasCreatedDate'] = datetime.now().isoformat()
