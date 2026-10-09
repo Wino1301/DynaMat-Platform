@@ -16,7 +16,9 @@
 #
 # SHPB-specific validation shapes split from mechanical_testing_shapes.ttl.
 # Covers:
-# 1. SHPBCompression (equipment, test conditions, processing links)
+# 1. SHPBCompression (equipment, test conditions, processing links, and the
+#    computed-value stamp on the seven wizard-computed pulse values via
+#    dyn:ComputedQuantityValueShape in qudt_shapes.ttl)
 # 2. PulseDetectionParams (detection configuration per pulse)
 # 3. AlignmentParams (alignment configuration and results)
 # 4. ScienceTrustCard link (contextual validity — shapes in dqv_shapes.ttl)
@@ -173,6 +175,34 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasPulseSpeed ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
     sh:property [ sh:path dyn:hasPulseRiseTime ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
     sh:property [ sh:path dyn:hasMeasuredWaveSpeed ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
+
+    # Computed-value provenance (review finding H9, 2026-10-09). The wizard
+    # computes all seven pulse values (equipment page: duration, length,
+    # speed, strain and stress amplitude; export page: rise time and
+    # measured wave speed) and stamps each QV with dc:source "Computed"
+    # and prov:wasGeneratedBy the test. dyn:ComputedQuantityValueShape
+    # (qudt_shapes.ttl) requires both, and applies only to a value that is
+    # present: a test without dyn:hasPulseSpeed is not touched. These are
+    # separate property shapes, not a second sh:node on the shapes above,
+    # because sh:message and sh:severity cover every constraint of their
+    # property shape: a missing stamp on the four Warning shapes would
+    # otherwise report as a Warning under the "should be calculated" text.
+    # The node shape's per-predicate messages arrive as sh:detail results
+    # on the QV node.
+    sh:property [ sh:path dyn:hasPulseDuration ; sh:node dyn:ComputedQuantityValueShape ;
+        sh:message "Pulse duration is not stamped as computed: it must carry dc:source \"Computed\" and prov:wasGeneratedBy the test. Re-export the test." ] ;
+    sh:property [ sh:path dyn:hasPulseLength ; sh:node dyn:ComputedQuantityValueShape ;
+        sh:message "Pulse length is not stamped as computed: it must carry dc:source \"Computed\" and prov:wasGeneratedBy the test. Re-export the test." ] ;
+    sh:property [ sh:path dyn:hasPulseSpeed ; sh:node dyn:ComputedQuantityValueShape ;
+        sh:message "Pulse speed is not stamped as computed: it must carry dc:source \"Computed\" and prov:wasGeneratedBy the test. Re-export the test." ] ;
+    sh:property [ sh:path dyn:hasPulseStrainAmplitude ; sh:node dyn:ComputedQuantityValueShape ;
+        sh:message "Pulse strain amplitude is not stamped as computed: it must carry dc:source \"Computed\" and prov:wasGeneratedBy the test. Re-export the test." ] ;
+    sh:property [ sh:path dyn:hasPulseStressAmplitude ; sh:node dyn:ComputedQuantityValueShape ;
+        sh:message "Pulse stress amplitude is not stamped as computed: it must carry dc:source \"Computed\" and prov:wasGeneratedBy the test. Re-export the test." ] ;
+    sh:property [ sh:path dyn:hasPulseRiseTime ; sh:node dyn:ComputedQuantityValueShape ;
+        sh:message "Pulse rise time is not stamped as computed: it must carry dc:source \"Computed\" and prov:wasGeneratedBy the test. Re-export the test." ] ;
+    sh:property [ sh:path dyn:hasMeasuredWaveSpeed ; sh:node dyn:ComputedQuantityValueShape ;
+        sh:message "Measured wave speed is not stamped as computed: it must carry dc:source \"Computed\" and prov:wasGeneratedBy the test. Re-export the test." ] ;
     sh:property [ sh:path dyn:hasPulsePoints ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
 
     # Processing parameters (sub-instance links)

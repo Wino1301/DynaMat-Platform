@@ -70,8 +70,9 @@ Validates that:
     "Computed"`` + ``prov:wasGeneratedBy`` the test, and still replaces
     a prior value.
   - The save gate (``rdf_core.validate_graph``) reports nothing on the
-    stamped nodes or the two predicates, while flagging an empty QV
-    control on the same graph.
+    stamped nodes, while flagging an empty QV control on the same graph,
+    including its two missing stamp predicates
+    (``dyn:ComputedQuantityValueShape``).
 """
 
 from __future__ import annotations
@@ -842,10 +843,14 @@ class TestComputedProvenance:
         assert len(speeds) == 1 and speeds[0] != stale
 
     def test_stamped_qv_passes_save_gate(self, page, fresh_state, monkeypatch, ontology_manager):
-        """No shape constrains dc:source / prov:wasGeneratedBy on a QV node.
+        """The stamped QVs satisfy dyn:ComputedQuantityValueShape.
 
-        The test node itself is incomplete and fails its own shapes; the
-        assertion is on the stamped blank nodes and the two predicates.
+        The SHPB shape requires the stamp on every present pulse value
+        (``tests/ontology/shapes/test_computed_quantity_value_shape.py``),
+        so the unstamped control QV is the only node reported on
+        dc:source / prov:wasGeneratedBy. The test node itself is
+        incomplete and fails its own shapes; the assertion is on the
+        stamped blank nodes and the two predicates.
         """
         from dynamat.gui.parsers import rdf_core
 
@@ -869,7 +874,8 @@ class TestComputedProvenance:
         issues = result.get_all_issues()
         assert any(i.focus_node == str(control) for i in result.violations)
         assert not [i for i in issues if i.focus_node in {str(n) for n in stamped}]
-        assert not [
-            i for i in issues
-            if i.result_path in {str(_DCT.source), str(_PROV.wasGeneratedBy)}
-        ]
+        stamp_paths = {str(_DCT.source), str(_PROV.wasGeneratedBy)}
+        assert {
+            (i.focus_node, i.result_path) for i in issues
+            if i.result_path in stamp_paths
+        } == {(str(control), path) for path in stamp_paths}
