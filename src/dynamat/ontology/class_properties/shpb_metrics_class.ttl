@@ -32,7 +32,7 @@
 dyn:ScienceTrustCard rdf:type owl:Class ;
     rdfs:subClassOf dqv:QualityMeasurementDataset ;
     rdfs:label "Science Trust Card"@en ;
-    rdfs:comment "DQV-compliant quality assessment containing all 29 contextual validity metrics and fitness-for-purpose annotations for an SHPB test. Extends the W3C DQV QualityMeasurementDataset with SHPB-specific metadata. Replaces the binary Valid/Questionable/Invalid system with per-regime fitness annotations (e.g., ValidForPlasticFlow, HighConfidenceForJC)."@en .
+    rdfs:comment "DQV-compliant quality assessment containing the contextual validity metrics (the dqv:Metric individuals declared in class_individuals/metrics_individuals.ttl, which states the counts) and fitness-for-purpose annotations for an SHPB test. Extends the W3C DQV QualityMeasurementDataset with SHPB-specific metadata. Replaces the binary Valid/Questionable/Invalid system with per-regime fitness annotations (e.g., ValidForPlasticFlow, HighConfidenceForJC)."@en .
 
 
 # Forward declarations for DQV/OA standard classes used

@@ -1,6 +1,6 @@
 # `metrics/` — SHPB Contextual-Validity Metrics
 
-Pure-Python computation layer that scores an SHPB test against ~30 named contextual-validity metrics, organised across 9 stages, and emits the form-data dict consumed by `InstanceWriter` for DQV trust-card serialisation.
+Pure-Python computation layer that scores an SHPB test against the 41 `dqv:Metric` individuals declared in `ontology/class_individuals/metrics_individuals.ttl` (`evaluate_all` emits 40, `evaluate_elastic` 11), organised across 9 stages (0-7 score, 8 annotates), and emits the form-data dict consumed by `InstanceWriter` for DQV trust-card serialisation.
 
 ## Role in the Platform
 
@@ -27,8 +27,8 @@ Each measurement BNode carries `dyn:Metric_<name>`, `qudt:numericValue`, optiona
 
 ```python
 from dynamat.mechanical.shpb.metrics import (
-    evaluate_all,           # full 8-stage pipeline (specimen tests)
-    evaluate_elastic,       # reduced 4-stage (bar-to-bar elastic)
+    evaluate_all,           # full pipeline, Stages 0-8 (specimen tests)
+    evaluate_elastic,       # reduced pipeline (bar-to-bar elastic)
     MetricsResult,          # per-test aggregate
     MetricValue,            # per-metric record
     ScienceWindow,          # 15-85% pulse-duration slicer

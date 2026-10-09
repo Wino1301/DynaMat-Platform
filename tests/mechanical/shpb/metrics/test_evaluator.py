@@ -23,7 +23,11 @@ Validates that:
 - evaluate_elastic critical failure path skips Stages 1 and 6.
 """
 
+from pathlib import Path
+
 import numpy as np
+
+import dynamat.ontology
 import pytest
 
 from dynamat.mechanical.shpb.metrics.evaluator import (
@@ -301,3 +305,54 @@ class TestEvaluateElastic:
         result = evaluate_elastic(**_elastic_inputs())
         assert isinstance(result.fitness_annotations, list)
         assert isinstance(result.diagnostic_annotations, list)
+
+
+# ---------------------------------------------------------------------------
+# Metric / stage counts — the numbers stated once in
+# ontology/class_individuals/metrics_individuals.ttl and quoted by the
+# READMEs, module docstrings and the results page (review finding H11)
+# ---------------------------------------------------------------------------
+
+_INDIVIDUALS_TTL = (
+    Path(dynamat.ontology.__file__).parent
+    / "class_individuals" / "metrics_individuals.ttl"
+)
+
+
+def _declared_metric_names() -> set[str]:
+    from rdflib import Graph, Namespace, RDF
+    dqv = Namespace("http://www.w3.org/ns/dqv#")
+    # data= rather than a path string: rdflib reads "D:\..." as a URL scheme.
+    g = Graph().parse(data=_INDIVIDUALS_TTL.read_text(encoding="utf-8"), format="turtle")
+    return {str(m).rsplit("#Metric_", 1)[1] for m in g.subjects(RDF.type, dqv.Metric)}
+
+
+class TestMetricCounts:
+    """Pin the counts the individuals-file header states.
+
+    41 ``dqv:Metric`` individuals; ``evaluate_all`` emits every one but
+    ``TC`` (40), ``evaluate_elastic`` emits 11 (``TC`` plus 10 shared);
+    Stages 0-7 score, Stage 8 annotates, so the full pipeline's
+    highest-stage counter is 8.
+    """
+
+    def test_41_metric_individuals(self):
+        assert len(_declared_metric_names()) == 41
+
+    def test_evaluate_all_emits_every_individual_but_tc(self):
+        result = evaluate_all(**_make_full_inputs(final_dims=True))
+        assert set(result.metrics) == _declared_metric_names() - {"TC"}
+        assert len(result.metrics) == 40
+        assert result.evaluation_stages_completed == 8
+
+    def test_evaluate_elastic_emits_eleven(self):
+        result = evaluate_elastic(**_elastic_inputs())
+        emitted = set(result.metrics)
+        assert len(emitted) == 11
+        assert "TC" in emitted
+        assert emitted <= _declared_metric_names()
+
+    def test_no_metric_key_without_an_individual(self):
+        full = evaluate_all(**_make_full_inputs(final_dims=True))
+        elastic = evaluate_elastic(**_elastic_inputs())
+        assert set(full.metrics) | set(elastic.metrics) == _declared_metric_names()

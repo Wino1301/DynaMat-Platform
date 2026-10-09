@@ -95,7 +95,9 @@ class ResultsPage(BaseSHPBPage):
 
     Features:
     - Calculate 1-wave and 3-wave stress-strain curves
-    - Evaluate the contextual-validity metrics across 8 stages
+    - Evaluate the contextual-validity metrics (41 dqv:Metric individuals
+      scored in Stages 0-7, annotated in Stage 8; counts in
+      ontology/class_individuals/metrics_individuals.ttl)
     - Display Science Trust Card with fitness/diagnostic annotations
     - Visualize stress-strain plots
     """
@@ -547,7 +549,8 @@ class ResultsPage(BaseSHPBPage):
                     f"Elastic metrics: {len(metrics_result.metrics)} evaluated"
                 )
             else:
-                # Standard test: full 29 metrics across 8 stages
+                # Standard test: evaluate_all emits 40 of the 41 metric
+                # individuals (all but TC) across Stages 0-7
                 self.set_status("Evaluating contextual validity metrics...")
 
                 from dynamat.mechanical.shpb.metrics import evaluate_all

@@ -136,9 +136,10 @@ class ScienceWindow:
 class MetricsResult:
     """Complete contextual-validity evaluation for one SHPB test.
 
-    Returned by both :func:`~evaluator.evaluate_all` (full 8-stage
-    pipeline) and :func:`~evaluator.evaluate_elastic` (reduced 4-stage
-    pipeline for elastic bar-to-bar tests).  The bridge layer converts
+    Returned by both :func:`~evaluator.evaluate_all` (full pipeline,
+    Stages 0-8) and :func:`~evaluator.evaluate_elastic` (reduced
+    pipeline for elastic bar-to-bar tests: Stages 0, 1, 2 and 6 in part,
+    then 8).  The bridge layer converts
     this into DQV form-data for serialisation under the trust-card
     individual.
 

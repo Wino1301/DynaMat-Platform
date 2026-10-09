@@ -4,8 +4,10 @@ Role
 ----
 Implements the multi-stage trust-card scoring pipeline that consumes
 SI-valued calculator output + setup metadata and produces a
-:class:`MetricsResult` carrying ~30 named metrics + fitness /
-diagnostic annotations.  No RDF, no Qt — the package is fed by
+:class:`MetricsResult` carrying the named metrics (40 of the 41
+``dqv:Metric`` individuals on a specimen test, 11 on an elastic test;
+counts in ``ontology/class_individuals/metrics_individuals.ttl``) +
+fitness / diagnostic annotations.  No RDF, no Qt — the package is fed by
 :mod:`metrics.bridge` (which adapts ``SHPBAnalysisState`` to the
 evaluator's kwargs shape) and consumed by the same module's
 ``metrics_result_to_form_data`` for DQV serialisation downstream.

@@ -1430,7 +1430,7 @@ class ExportPage(BaseSHPBPage):
                 "Override Fitness Assessment",
                 "Are you sure you want to manually override the fitness assessment?\n\n"
                 "The assessment is based on the contextual-validity metrics\n"
-                "evaluated across 8 stages, listed per stage in the Science\n"
+                "evaluated in Stages 0-7, listed per stage in the Science\n"
                 "Trust Card. Only override if you have expert knowledge that\n"
                 "the auto-assessment is incorrect.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,

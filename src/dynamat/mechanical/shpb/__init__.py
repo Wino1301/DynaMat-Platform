@@ -13,9 +13,11 @@ divide responsibility along the I/O ↔ analysis ↔ assessment seams:
   with SI conversion, ``dyn:DataSeries`` graph writing, raw-signal
   CSV validation).
 - :mod:`dynamat.mechanical.shpb.metrics` — multi-stage DQV trust-card
-  scoring built on ``core`` calculator output (~30 named metrics
-  across eight stages: signal quality → preconditions → equilibrium
-  → science window → conservation → sanity → posttest → annotations).
+  scoring built on ``core`` calculator output (41 ``dqv:Metric``
+  individuals across nine stages: critical pre-check → signal quality
+  → preconditions → equilibrium → science window → conservation →
+  sanity → posttest → annotations; counts in
+  ``ontology/class_individuals/metrics_individuals.ttl``).
 
 The package is dual-mode: notebooks consume ``core`` directly with
 plain numpy inputs (no ontology required), and the SHPB wizard pages

@@ -15,9 +15,16 @@
 # W3C DQV-compliant metric definitions, quality dimensions, and
 # fitness/diagnostic annotation body individuals.
 #
-# Counts:
+# Counts (the single statement; code and docs that quote a metric or
+# stage count carry these numbers):
 #   - 9  dqv:Dimension individuals (quality categories)
-#   - 41 dqv:Metric individuals (37 logical metrics + sub-components)
+#   - 41 dqv:Metric individuals. evaluate_all emits 40 (every one but
+#        Metric_TC); evaluate_elastic emits 11 (Metric_TC plus 10 shared).
+#        Channel / component variants (FSR_inc/ref/trs, BQI_offset/drift,
+#        RPFI_noise/trend, DSI/DSI_trs, VCI/VCI_vel, WHR_CCC/WHR_SNR) are
+#        separate individuals and count separately.
+#   - 9  pipeline stages, 0-8: Stages 0-7 score metrics, Stage 8 emits
+#        the annotations below and no metric.
 #   - 11 Fitness annotation individuals (positive labels)
 #   - 20 Diagnostic annotation individuals (flags/warnings)
 # =============================================================================

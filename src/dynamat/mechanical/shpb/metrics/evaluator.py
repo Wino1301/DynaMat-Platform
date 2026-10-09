@@ -33,9 +33,12 @@ Related Modules
 
 Public API
 ----------
-- :func:`evaluate_all` — full 8-stage pipeline (specimen tests).
-- :func:`evaluate_elastic` — reduced 4-stage pipeline (elastic
-  bar-to-bar tests).
+- :func:`evaluate_all` — full pipeline, Stages 0-8 (specimen tests);
+  emits 40 of the 41 ``dqv:Metric`` individuals (all but ``TC``).
+- :func:`evaluate_elastic` — reduced pipeline (elastic bar-to-bar
+  tests): Stages 0, 1, 2 (partial), 6 (partial), 8; emits 11 metrics.
+  Counts are stated once, in
+  ``ontology/class_individuals/metrics_individuals.ttl``.
 
 Notes
 -----
@@ -162,7 +165,7 @@ def evaluate_all(
     striker_velocity: float | None = None,
     striker_velocity_unc: float | None = None,
 ) -> MetricsResult:
-    """Evaluate the full 8-stage SHPB contextual-validity pipeline.
+    """Evaluate the full SHPB contextual-validity pipeline, Stages 0-8.
 
     Stages run in order with early-skip behaviour on Stage 0 critical
     failure: when SCD > 0 (any clipped channel) or PSC < 1.0 (pulse
@@ -236,7 +239,8 @@ def evaluate_all(
     Returns
     -------
     MetricsResult
-        Aggregate covering ~30 named metrics + fitness / diagnostic
+        Aggregate covering 40 named metrics (every individual but
+        ``TC``) + fitness / diagnostic
         annotations + the science-window descriptor (when no critical
         failure) + the highest-stage-attempted counter.
     """
