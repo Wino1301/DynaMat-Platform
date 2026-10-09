@@ -18,6 +18,11 @@ Validates that:
 - ``value_matches`` handles list values (any-item match), the
   ``gui:anyValue`` sentinel, the ``gui:noValue`` sentinel, and empty
   values (return False unless sentinel matches).
+- A boolean trigger (checkbox) is a definite value: ``False`` matches
+  ``gui:whenValue ("false")`` and ``True`` matches ``"true"``, while
+  ``None`` / ``""`` / numeric zero stay unset and the sentinels keep
+  their meaning (``False`` is neither ``gui:anyValue`` nor
+  ``gui:noValue``; a 0.0 measurement scalar is not ``gui:anyValue``).
 - ``evaluate_condition`` selects the right pattern based on counts:
   1 trigger + N values (ANY default), N triggers + 1 value (ALL),
   equal counts (parallel ALL), mismatched counts (ValueError).
@@ -240,6 +245,51 @@ class TestValueMatchesSentinels:
         (local-name normalisation)."""
         full_anyvalue = "https://dynamat.utep.edu/ontology/gui#anyValue"
         assert value_matches("foo", full_anyvalue) is True
+
+
+class TestBooleanTriggerValues:
+    """A checkbox reports ``True`` / ``False``; both are real values.
+
+    ``False`` used to be dropped as falsy before any comparison, so a
+    rule with ``gui:whenValue ("false")`` (``gui:calibration_c002``)
+    could never fire on its own merit.
+    """
+
+    def test_false_matches_false_literal(self):
+        assert value_matches_single(False, "false") is True
+        assert value_matches(False, "false") is True
+
+    def test_true_matches_true_literal(self):
+        assert value_matches(True, "true") is True
+
+    def test_booleans_do_not_cross_match(self):
+        assert value_matches(False, "true") is False
+        assert value_matches(True, "false") is False
+
+    def test_string_false_matches_false_literal(self):
+        assert value_matches("false", "false") is True
+        assert value_matches("False", "false") is True
+
+    def test_numeric_zero_stays_unset(self):
+        """Only ``bool`` is exempt from the falsy guard; a 0 / 0.0
+        measurement scalar still compares as no value."""
+        assert value_matches(0, "0") is False
+        assert value_matches(0.0, "0.0") is False
+        assert value_matches(0.0, "false") is False
+
+    def test_false_is_neither_anyvalue_nor_novalue(self):
+        """Sentinel semantics are unchanged by the boolean exemption."""
+        assert evaluate_condition({"p": False}, ["gui:anyValue"], None) is False
+        assert value_matches(False, "gui:noValue") is False
+
+    def test_zero_scalar_is_not_anyvalue(self):
+        assert evaluate_condition({"p": 0.0}, ["gui:anyValue"], None) is False
+
+    def test_condition_fires_on_unchecked_box(self):
+        """The shape of ``gui:calibration_c002``: one trigger, ALL, "false"."""
+        trigger = {"dyn:hasEnsembleEnabled": False}
+        assert evaluate_condition(trigger, ["false"], TriggerLogic.ALL) is True
+        assert evaluate_condition(trigger, ["true"], TriggerLogic.ALL) is False
 
 
 class TestValueMatchesList:

@@ -40,6 +40,11 @@ Validates that:
   refused with a warning (the read-side mirror of the scalar-write
   refusal).  The form is a stub (no ontology class pairs a population
   rule with a bounds property today); the query side is not.
+- The shipped calibration campaign rules (``gui:calibration_c001`` /
+  ``c002``) on a real ``dyn:PINNHyperparameterConfig`` form: the
+  checkbox toggles the campaign fields, and the "false" rule hides them
+  on its own (a boolean ``False`` used to be dropped as falsy, so the
+  rule only ever "worked" through ``c001``'s inverse).
 - ``_query_nested_properties`` reads fields the trigger individual lacks
   off its ``dyn:hasMaterial`` target (the follow used to bind the
   prefixed predicate verbatim and match nothing).
@@ -584,6 +589,57 @@ class TestBoundsCorridorTarget:
 # ============================================================================
 # _query_nested_properties — dyn:hasMaterial follow
 # ============================================================================
+
+_CALIB_CONFIG = _DYN + "PINNHyperparameterConfig"
+_ENSEMBLE_ENABLED = _DYN + "hasEnsembleEnabled"
+_CAMPAIGN_FIELDS = (_DYN + "hasEnsembleMemberCount", _DYN + "hasDiscardFailingMembers")
+_FALSE_RULE = "https://dynamat.utep.edu/ontology/gui#calibration_c002"
+
+
+class TestCalibrationCampaignToggle:
+    """``gui:whenValue ("false")`` fires on an unchecked box."""
+
+    @pytest.fixture
+    def calib(self, dm, ontology_manager, qtbot):
+        from dynamat.gui.core.form_manager import FormManager
+        form = FormManager(ontology_manager).create_form(_CALIB_CONFIG)
+        qtbot.addWidget(form)
+        dm.setup_dependencies(form, _CALIB_CONFIG)
+        return dm, form
+
+    @staticmethod
+    def _hidden(form) -> list[bool]:
+        return [form.form_fields[uri].widget.isHidden() for uri in _CAMPAIGN_FIELDS]
+
+    def test_toggle_shows_then_hides_campaign_fields(self, calib):
+        dm, form = calib
+        box = form.form_fields[_ENSEMBLE_ENABLED].widget
+        assert self._hidden(form) == [True, True]
+        box.setChecked(True)
+        assert self._hidden(form) == [False, False]
+        box.setChecked(False)
+        assert self._hidden(form) == [True, True]
+
+    def test_false_rule_hides_on_its_own(self, calib):
+        """Evaluated alone, ``c002`` hides the fields.  Before the fix its
+        condition never held, so on its own it ran the inverse (show) and
+        the fields stayed visible."""
+        dm, form = calib
+        box = form.form_fields[_ENSEMBLE_ENABLED].widget
+        box.setChecked(True)
+        assert self._hidden(form) == [False, False]
+
+        box.blockSignals(True)
+        box.setChecked(False)
+        box.blockSignals(False)
+        (rule,) = [
+            c for c in dm.constraints_by_trigger[_ENSEMBLE_ENABLED]
+            if c.uri == _FALSE_RULE
+        ]
+        dm._evaluate_constraint(rule)
+
+        assert self._hidden(form) == [True, True]
+
 
 class _FullUriOnlyOM:
     """Stand-in whose property lookup matches full URIs only.

@@ -201,6 +201,18 @@ def _looks_like_placeholder(value: Any) -> bool:
     return stripped.startswith("(") and stripped.endswith(")")
 
 
+def _is_unset(value: Any) -> bool:
+    """Return True when *value* carries nothing to compare.
+
+    ``None``, ``""``, ``[]`` and numeric zero are unset, as they always
+    were.  A boolean is never unset: a checkbox at ``False`` is a
+    definite state, and ``gui:whenValue ("false")`` has to be able to
+    match it (it never could while ``False`` was dropped as falsy, so a
+    "false" rule only ever worked through another rule's inverse).
+    """
+    return not value and not isinstance(value, bool)
+
+
 def value_matches_single(
     value: Any,
     expected_str: str,
@@ -211,7 +223,9 @@ def value_matches_single(
     Strategies tried in order: exact string match, local-name
     equality (URIs only), case-insensitive string match, then
     class-membership check (only when both look like URIs and
-    *ontology_graph* is provided).
+    *ontology_graph* is provided).  An unset *value* (``None``, ``""``,
+    numeric zero) never matches; a boolean compares as its string, so
+    ``True`` / ``False`` match ``"true"`` / ``"false"`` case-insensitively.
 
     A single debug log per call records the outcome — either the
     successful strategy or "no match" — instead of one log per
@@ -232,7 +246,7 @@ def value_matches_single(
     bool
         ``True`` when any strategy matches, ``False`` otherwise.
     """
-    if not value:
+    if _is_unset(value):
         return False
     value_str = str(value).strip()
 
@@ -286,6 +300,8 @@ def value_matches(
     - ``gui:noValue`` — matches when value is ``None`` / empty / ``[]``.
 
     All other comparisons delegate to :func:`value_matches_single`.
+    There an unset value (``None``, ``""``, numeric zero) never matches
+    and a boolean (checkbox) compares as ``"true"`` / ``"false"``.
 
     Parameters
     ----------
@@ -349,7 +365,7 @@ def value_matches(
                 return True
         return False
 
-    if not value or not expected:
+    if _is_unset(value) or not expected:
         return False
 
     return value_matches_single(value, expected_str, ontology_graph)
