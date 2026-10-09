@@ -1167,7 +1167,7 @@ class SpecimenFormWidget(QWidget):
             self.status_label.setText("Saved locally with a contested ID")
             return
 
-        from ...sync.reconcile import rename_specimen, rewrite_referrers
+        from ....sync.reconcile import rename_specimen, rewrite_referrers
         from ...parsers import rdf_core
         try:
             new_folder = rename_specimen(folder, contested_id, free_id)

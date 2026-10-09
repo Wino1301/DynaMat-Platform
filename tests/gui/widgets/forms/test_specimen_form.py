@@ -11,6 +11,8 @@
 - Accessor exception-swallow behaviour (``get_form_data``,
   ``is_form_modified``, ``get_form_complexity_analysis``,
   ``get_statistics``).
+- Contested-ID renumber (``_resolve_contested_id``) with the reconcile
+  functions stubbed.
 - Layout helpers (``_clear_content_layout``,
   ``_show_error_form``).
 
@@ -530,3 +532,53 @@ class TestNextFreeSpecimenId:
         for n in (1, 2, 7):
             (sdir / f"DYNML-ZZUNIQUE-{n:04d}").mkdir()
         assert widget._next_free_specimen_id("ZZUNIQUE") == "DYNML-ZZUNIQUE-0008"
+
+
+class TestResolveContestedId:
+    """`_resolve_contested_id` renumbers through :mod:`dynamat.sync.reconcile`.
+
+    The reconcile functions are imported inside the method, so they are
+    patched on the module the import reads (``dynamat.sync.reconcile``).
+    The real ``rewrite_referrers`` would walk the configured calibration
+    and batch roots, which may be the live data tree, so both are stubbed.
+    """
+
+    def test_accepted_renumber_reaches_reconcile_and_reclaims(
+        self, widget, monkeypatch, tmp_path,
+    ):
+        import dynamat.sync.reconcile as reconcile
+
+        old_folder = tmp_path / "specimens" / "DYNML-ZZUNIQUE-0001"
+        new_folder = tmp_path / "specimens" / "DYNML-ZZUNIQUE-0002"
+        calls: dict[str, Any] = {}
+
+        def _rename(folder, old_id, new_id):
+            calls["rename"] = (folder, old_id, new_id)
+            return new_folder
+
+        def _rewrite(old_id, new_id, roots, *, skip_dir=None):
+            calls["rewrite"] = (old_id, new_id, skip_dir)
+            return []
+
+        monkeypatch.setattr(reconcile, "rename_specimen", _rename)
+        monkeypatch.setattr(reconcile, "rewrite_referrers", _rewrite)
+        monkeypatch.setattr(
+            widget, "_next_free_specimen_id", lambda code: "DYNML-ZZUNIQUE-0002",
+        )
+        reclaims: list[tuple[str, Path]] = []
+        monkeypatch.setattr(
+            widget, "_attempt_id_claim",
+            lambda sid, folder: reclaims.append((sid, folder)),
+        )
+        widget._pending_claim = ("DYNML-ZZUNIQUE-0001", old_folder)
+
+        widget._resolve_contested_id()
+
+        assert calls["rename"] == (
+            old_folder, "DYNML-ZZUNIQUE-0001", "DYNML-ZZUNIQUE-0002",
+        )
+        assert calls["rewrite"] == (
+            "DYNML-ZZUNIQUE-0001", "DYNML-ZZUNIQUE-0002", new_folder,
+        )
+        assert widget.current_specimen_uri == _DYN + "DYNML_ZZUNIQUE_0002"
+        assert reclaims == [("DYNML-ZZUNIQUE-0002", new_folder)]
