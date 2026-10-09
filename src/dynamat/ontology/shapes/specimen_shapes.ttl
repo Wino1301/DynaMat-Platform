@@ -162,30 +162,6 @@ dyn:UniqueSpecimenIDConstraint a sh:NodeShape ;
     ] .
 
 # -----------------------------------------------------------------------------
-# Build Angle Constraint (only for custom orientation)
-# -----------------------------------------------------------------------------
-dyn:BuildAngleConstraint a sh:NodeShape ;
-    sh:targetClass dyn:Specimen ;
-    sh:severity sh:Violation ;
-    sh:sparql [
-        a sh:SPARQLConstraint ;
-        sh:message "Build angle should only be specified when build orientation is 'Custom' - for standard orientations, use predefined values" ;
-        sh:prefixes [
-            sh:declare [
-                sh:prefix "dyn" ;
-                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
-            ]
-        ] ;
-        sh:select """
-            # Query description: Build angle should only be present when build orientation is CustomAngle
-            SELECT ?this WHERE {
-                ?this dyn:hasBuildAngle ?angle .
-                FILTER NOT EXISTS { ?this dyn:hasBuildOrientation dyn:CustomAngle }
-            }
-        """ ;
-    ] .
-
-# -----------------------------------------------------------------------------
 # Shape Requirement for Test/Calibration Specimens
 # -----------------------------------------------------------------------------
 dyn:TestSpecimenShapeRequirement a sh:NodeShape ;
@@ -221,7 +197,7 @@ dyn:CylindricalSpecimenConstraint a sh:NodeShape ;
     sh:severity sh:Violation ;
     sh:sparql [
         a sh:SPARQLConstraint ;
-        sh:message "Cylindrical specimens require diameter and height. Width, length, thickness, and gauge length should not be specified." ;
+        sh:message "Cylindrical specimens require diameter and height." ;
         sh:prefixes [
             sh:declare [
                 sh:prefix "dyn" ;
@@ -229,23 +205,16 @@ dyn:CylindricalSpecimenConstraint a sh:NodeShape ;
             ]
         ] ;
         sh:select """
-            # Query description: Cylindrical specimens must have diameter and height, and must not have width, length, thickness, or gauge length
+            # Query description: Cylindrical specimens must have diameter and height.
+            # Dimensions a cylinder must NOT carry are the form rule
+            # gui:specimen_c005's (enforced at the gate by the generated
+            # rule-conformance check), not this shape's.
             SELECT ?this WHERE {
                 ?this dyn:hasShape dyn:CylindricalShape .
                 {
-                    # Missing required dimensions
                     FILTER NOT EXISTS { ?this dyn:hasOriginalDiameter ?diameter }
                 } UNION {
                     FILTER NOT EXISTS { ?this dyn:hasOriginalHeight ?height }
-                } UNION {
-                    # Has forbidden dimensions
-                    ?this dyn:hasOriginalWidth ?width .
-                } UNION {
-                    ?this dyn:hasOriginalLength ?length .
-                } UNION {
-                    ?this dyn:hasOriginalThickness ?thickness .
-                } UNION {
-                    ?this dyn:hasOriginalGaugeLength ?gaugeLength .
                 }
             }
         """ ;
@@ -259,7 +228,7 @@ dyn:CubicSpecimenConstraint a sh:NodeShape ;
     sh:severity sh:Violation ;
     sh:sparql [
         a sh:SPARQLConstraint ;
-        sh:message "Cubic specimens require length (cube side). Diameter, width, height, thickness, and gauge length should not be specified." ;
+        sh:message "Cubic specimens require length (cube side)." ;
         sh:prefixes [
             sh:declare [
                 sh:prefix "dyn" ;
@@ -267,24 +236,12 @@ dyn:CubicSpecimenConstraint a sh:NodeShape ;
             ]
         ] ;
         sh:select """
-            # Query description: Cubic specimens must have length (cube side), and must not have diameter, width, height, thickness, or gauge length
+            # Query description: Cubic specimens must have length (cube side).
+            # Forbidden dimensions are gui:specimen_c007's (generated
+            # rule-conformance check at the gate).
             SELECT ?this WHERE {
                 ?this dyn:hasShape dyn:CubicShape .
-                {
-                    # Missing required dimension
-                    FILTER NOT EXISTS { ?this dyn:hasOriginalLength ?length }
-                } UNION {
-                    # Has forbidden dimensions
-                    ?this dyn:hasOriginalDiameter ?diameter .
-                } UNION {
-                    ?this dyn:hasOriginalWidth ?width .
-                } UNION {
-                    ?this dyn:hasOriginalHeight ?height .
-                } UNION {
-                    ?this dyn:hasOriginalThickness ?thickness .
-                } UNION {
-                    ?this dyn:hasOriginalGaugeLength ?gaugeLength .
-                }
+                FILTER NOT EXISTS { ?this dyn:hasOriginalLength ?length }
             }
         """ ;
     ] .
@@ -297,7 +254,7 @@ dyn:DogboneSpecimenConstraint a sh:NodeShape ;
     sh:severity sh:Violation ;
     sh:sparql [
         a sh:SPARQLConstraint ;
-        sh:message "Dogbone specimens require length, gauge length, width, and thickness. Diameter and height should not be specified." ;
+        sh:message "Dogbone specimens require length, gauge length, width, and thickness." ;
         sh:prefixes [
             sh:declare [
                 sh:prefix "dyn" ;
@@ -305,11 +262,12 @@ dyn:DogboneSpecimenConstraint a sh:NodeShape ;
             ]
         ] ;
         sh:select """
-            # Query description: Dogbone specimens must have length, gauge length, width, and thickness; diameter and height should not be specified
+            # Query description: Dogbone specimens must have length, gauge length, width, and thickness.
+            # Forbidden dimensions are gui:specimen_c009's (generated
+            # rule-conformance check at the gate).
             SELECT ?this WHERE {
                 ?this dyn:hasShape dyn:DogboneShape .
                 {
-                    # Missing required dimensions
                     FILTER NOT EXISTS { ?this dyn:hasOriginalLength ?length }
                 } UNION {
                     FILTER NOT EXISTS { ?this dyn:hasOriginalGaugeLength ?gaugeLength }
@@ -317,176 +275,25 @@ dyn:DogboneSpecimenConstraint a sh:NodeShape ;
                     FILTER NOT EXISTS { ?this dyn:hasOriginalWidth ?width }
                 } UNION {
                     FILTER NOT EXISTS { ?this dyn:hasOriginalThickness ?thickness }
-                } UNION {
-                    # Has forbidden dimensions
-                    ?this dyn:hasOriginalDiameter ?diameter .
-                } UNION {
-                    ?this dyn:hasOriginalHeight ?height .
                 }
             }
         """ ;
     ] .
 
 # -----------------------------------------------------------------------------
-# Heat Treatment Parameters Constraint
+# Field applicability is generated from the form rules (2026-10-09)
 # -----------------------------------------------------------------------------
-dyn:HeatTreatmentParametersConstraint a sh:NodeShape ;
-    sh:targetClass dyn:Specimen ;
-    sh:severity sh:Warning ;
-    sh:sparql [
-        a sh:SPARQLConstraint ;
-        sh:message "Heat treatment parameters should only be specified when a heat treatment type is selected" ;
-        sh:prefixes [
-            sh:declare [
-                sh:prefix "dyn" ;
-                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
-            ]
-        ] ;
-        sh:select """
-            # Query description: Heat treatment parameters should only exist when hasHeatTreatment is specified
-            SELECT ?this WHERE {
-                FILTER NOT EXISTS { ?this dyn:hasHeatTreatment ?treatment }
-                {
-                    ?this dyn:hasHeatTreatmentTemperature ?temp .
-                } UNION {
-                    ?this dyn:hasHeatTreatmentDuration ?duration .
-                } UNION {
-                    ?this dyn:hasCoolingTime ?coolTime .
-                } UNION {
-                    ?this dyn:hasCoolingRate ?coolRate .
-                }
-            }
-        """ ;
-    ] .
-
-# -----------------------------------------------------------------------------
-# Surface Finish Parameters Constraint
-# -----------------------------------------------------------------------------
-dyn:SurfaceFinishParametersConstraint a sh:NodeShape ;
-    sh:targetClass dyn:Specimen ;
-    sh:severity sh:Warning ;
-    sh:sparql [
-        a sh:SPARQLConstraint ;
-        sh:message "Surface finish parameters should only be specified when a surface finish type is selected" ;
-        sh:prefixes [
-            sh:declare [
-                sh:prefix "dyn" ;
-                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
-            ]
-        ] ;
-        sh:select """
-            # Query description: Surface finish parameters should only exist when hasSurfaceFinish is specified
-            SELECT ?this WHERE {
-                FILTER NOT EXISTS { ?this dyn:hasSurfaceFinish ?finish }
-                {
-                    ?this dyn:hasFinalGritSize ?grit .
-                } UNION {
-                    ?this dyn:hasPolishingCompound ?compound .
-                } UNION {
-                    ?this dyn:hasSurfaceRoughness ?roughness .
-                }
-            }
-        """ ;
-    ] .
-
-# -----------------------------------------------------------------------------
-# Additive Manufacturing Parameters Constraint
-# -----------------------------------------------------------------------------
-dyn:AMParametersConstraint a sh:NodeShape ;
-    sh:targetClass dyn:Specimen ;
-    sh:severity sh:Warning ;
-    sh:sparql [
-        a sh:SPARQLConstraint ;
-        sh:message "Additive manufacturing parameters should only be specified when Additive Manufacturing is selected" ;
-        sh:prefixes [
-            sh:declare [
-                sh:prefix "dyn" ;
-                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
-            ]
-        ] ;
-        sh:select """
-            # Query description: AM parameters should only exist when manufacturing method is 3DPrinting
-            # Only warn if at least one manufacturing method is selected (not an empty form)
-            SELECT ?this WHERE {
-                # Has at least one manufacturing method selected
-                ?this dyn:hasManufacturingMethod ?anyMethod .
-                # Does NOT have 3DPrinting method
-                FILTER NOT EXISTS { ?this dyn:hasManufacturingMethod dyn:3DPrinting }
-                # But HAS AM parameters
-                {
-                    ?this dyn:hasBuildOrientation ?orientation .
-                } UNION {
-                    ?this dyn:hasBuildAngle ?angle .
-                } UNION {
-                    ?this dyn:hasLayerThickness ?layerThickness .
-                }
-            }
-        """ ;
-    ] .
-
-# -----------------------------------------------------------------------------
-# Casting Parameters Constraint
-# -----------------------------------------------------------------------------
-dyn:CastingParametersConstraint a sh:NodeShape ;
-    sh:targetClass dyn:Specimen ;
-    sh:severity sh:Warning ;
-    sh:sparql [
-        a sh:SPARQLConstraint ;
-        sh:message "Casting parameters should only be specified when Casting is selected as manufacturing method" ;
-        sh:prefixes [
-            sh:declare [
-                sh:prefix "dyn" ;
-                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
-            ]
-        ] ;
-        sh:select """
-            # Query description: Casting parameters should only exist when manufacturing method is Casting
-            # Only warn if at least one manufacturing method is selected (not an empty form)
-            SELECT ?this WHERE {
-                # Has at least one manufacturing method selected
-                ?this dyn:hasManufacturingMethod ?anyMethod .
-                # Does NOT have Casting method
-                FILTER NOT EXISTS { ?this dyn:hasManufacturingMethod dyn:Casting }
-                # But HAS casting parameters
-                {
-                    ?this dyn:hasMoltenMetalTemperature ?metalTemp .
-                } UNION {
-                    ?this dyn:hasMoldTemperature ?moldTemp .
-                } UNION {
-                    ?this dyn:hasCastCoolingDuration ?coolDuration .
-                }
-            }
-        """ ;
-    ] .
-
-# -----------------------------------------------------------------------------
-# Machining Parameters Constraint
-# -----------------------------------------------------------------------------
-dyn:MachiningParametersConstraint a sh:NodeShape ;
-    sh:targetClass dyn:Specimen ;
-    sh:severity sh:Warning ;
-    sh:sparql [
-        a sh:SPARQLConstraint ;
-        sh:message "Machining tolerance should only be specified when Machining is selected as manufacturing method" ;
-        sh:prefixes [
-            sh:declare [
-                sh:prefix "dyn" ;
-                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
-            ]
-        ] ;
-        sh:select """
-            # Query description: Machining tolerance should only exist when manufacturing method is Machining
-            # Only warn if at least one manufacturing method is selected (not an empty form)
-            SELECT ?this WHERE {
-                # Has at least one manufacturing method selected
-                ?this dyn:hasManufacturingMethod ?anyMethod .
-                # Has machining tolerance
-                ?this dyn:hasMachiningTolerance ?tolerance .
-                # Does NOT have Machining method
-                FILTER NOT EXISTS { ?this dyn:hasManufacturingMethod dyn:Machining }
-            }
-        """ ;
-    ] .
+# Which fields a specimen may carry for its shape, heat treatment, surface
+# finish, manufacturing method and build orientation is declared once, by
+# the gui: rules in ontology/constraints/gui_specimen_rules.ttl
+# (gui:specimen_c005-c019).  The save gate enforces those rules directly
+# (dynamat.ontology.rule_conformance via InputContract), so the hand-written
+# copies that used to live here were retired: HeatTreatmentParameters-,
+# SurfaceFinishParameters-, AMParameters-, CastingParameters-,
+# MachiningParameters- and BuildAngleConstraint, and the forbidden-dimension
+# branches of the three dimensional-consistency shapes above.  What no
+# gui: rule declares stays here: required dimensions, post-test dimension
+# warnings, the composite phase recommendation and batch inheritance.
 
 # -----------------------------------------------------------------------------
 # Composite Materials Recommendation
