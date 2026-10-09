@@ -14,11 +14,14 @@ Validates that:
 - ``calculate_with_uncertainty`` propagates absolute uncertainty per
   the registered formula and returns ``(result, None)`` for
   un-registered functions.
-- The five propagators (circular_area, rectangular_area, square_area,
-  pulse_strain_amplitude, pulse_stress_amplitude) implement standard
-  error propagation correctly.
+- The area propagators (circular_area, rectangular_area, square_area)
+  implement standard error propagation correctly.
+- All five pulse formulas propagate every input that carries an
+  uncertainty (striker length, bar wave speed and density, striker
+  velocity) through ``PulseCharacteristics``, and give None when no
+  input the formula uses carries one.
 - Uncertainty propagation returns None when no propagator is registered
-  for the function (e.g. pulse_duration).
+  for the function (the k-file mesh-count estimates).
 - ``get_available_calculations`` returns the registered function names.
 """
 
@@ -224,7 +227,7 @@ class TestCalculateWithUncertainty:
         assert abs_unc == pytest.approx(25.0 * 2.0 * (0.01 / 5.0))
 
     def test_pulse_strain_amplitude_propagation(self, engine):
-        """δR/R = δV/V (only V contributes uncertainty)."""
+        """δR/R = δV/V when only V carries an uncertainty (the live form's case)."""
         result, abs_unc = engine.calculate_with_uncertainty(
             "pulse_strain_amplitude",
             {"hasWaveSpeed": 4953.0, "hasStrikerVelocity": 15.0},
@@ -248,14 +251,18 @@ class TestCalculateWithUncertainty:
         assert abs_unc == pytest.approx(expected_unc)
 
     def test_no_propagator_returns_result_and_none_unc(self, engine):
-        """pulse_duration has no registered uncertainty propagator —
-        returns the value and None for uncertainty."""
+        """The k-file element-count estimate is an exact count with no
+        registered propagator — returns the value and None for uncertainty.
+
+        (Until 2026-10-09 this case used ``pulse_duration``; every pulse
+        formula now has a propagator, see :class:`TestPulseUncertainty`.)"""
         result, abs_unc = engine.calculate_with_uncertainty(
-            "pulse_duration",
-            {"hasStrikerLength": 0.5, "hasWaveSpeed": 4953.0},
-            {"hasStrikerLength": 0.001},
+            "estimate_kfile_element_count",
+            {"hasModelSizeX": 0.01, "hasModelSizeY": 0.01, "hasModelSizeZ": 0.01,
+             "hasVoxelSize": 0.001},
+            {"hasModelSizeX": 0.0001},
         )
-        assert result is not None
+        assert result == 1000.0
         assert abs_unc is None
 
     def test_empty_uncertainties_returns_value_and_none(self, engine):
@@ -286,6 +293,71 @@ class TestCalculateWithUncertainty:
             {"hasDiameter": 0.01},
         )
         assert result is None
+        assert abs_unc is None
+
+
+class TestPulseUncertainty:
+    """Every pulse formula propagates every input's uncertainty.
+
+    The five pulse propagators delegate to ``PulseCharacteristics`` with
+    the striker length, bar wave speed and density uncertainties a rule's
+    nested inputs carry (``RuleEvaluator`` forwards them) as well as the
+    striker velocity's.  These are the values the SHPB equipment page
+    stores, so the save gate's rule check accepts its records.  Inputs
+    use the param names the rules declare (``striker_length``,
+    ``bar_wave_speed``, ``bar_density``) and the flat
+    ``hasStrikerVelocity``.
+    """
+
+    _VALUES = {"striker_length": 0.4572, "bar_wave_speed": 4953.321,
+               "bar_density": 8100.0, "hasStrikerVelocity": 25.22}
+    _UNC = {"striker_length": 0.0005, "bar_wave_speed": 49.53321,
+            "bar_density": 81.0, "hasStrikerVelocity": 0.01}
+
+    def _rel(self, *keys):
+        return math.sqrt(sum((self._UNC[k] / self._VALUES[k]) ** 2 for k in keys))
+
+    def test_duration_combines_length_and_wave_speed(self, engine):
+        result, abs_unc = engine.calculate_with_uncertainty(
+            "pulse_duration", self._VALUES, self._UNC,
+        )
+        assert result == pytest.approx(2 * 0.4572 / 4953.321)
+        assert abs_unc == pytest.approx(
+            result * self._rel("striker_length", "bar_wave_speed"))
+
+    def test_length_takes_striker_length_only(self, engine):
+        result, abs_unc = engine.calculate_with_uncertainty(
+            "pulse_length", self._VALUES, self._UNC,
+        )
+        assert result == pytest.approx(0.9144)
+        assert abs_unc == pytest.approx(0.001)
+
+    def test_speed_is_the_wave_speed_uncertainty(self, engine):
+        _, abs_unc = engine.calculate_with_uncertainty(
+            "pulse_speed", self._VALUES, self._UNC,
+        )
+        assert abs_unc == pytest.approx(49.53321)
+
+    def test_strain_amplitude_adds_wave_speed(self, engine):
+        result, abs_unc = engine.calculate_with_uncertainty(
+            "pulse_strain_amplitude", self._VALUES, self._UNC,
+        )
+        assert abs_unc == pytest.approx(
+            result * self._rel("hasStrikerVelocity", "bar_wave_speed"))
+
+    def test_stress_amplitude_adds_wave_speed_and_density(self, engine):
+        result, abs_unc = engine.calculate_with_uncertainty(
+            "pulse_stress_amplitude", self._VALUES, self._UNC,
+        )
+        assert abs_unc == pytest.approx(
+            result * self._rel("hasStrikerVelocity", "bar_wave_speed", "bar_density"))
+
+    def test_unused_input_uncertainty_gives_none(self, engine):
+        """Only V carries one, and pulse_duration does not use V."""
+        result, abs_unc = engine.calculate_with_uncertainty(
+            "pulse_duration", self._VALUES, {"hasStrikerVelocity": 0.01},
+        )
+        assert result is not None
         assert abs_unc is None
 
 

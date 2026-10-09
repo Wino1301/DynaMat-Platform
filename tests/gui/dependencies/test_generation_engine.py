@@ -18,6 +18,9 @@ Validates that:
   ontology and renders the template successfully for known materials.
 - The orchestrator only injects a {sequence} value when the template
   references it (no spurious sequence consumption).
+- ``template_pattern`` compiles a regex that accepts exactly what the
+  orchestrator renders for a material, with the sequence left open
+  (four or more digits), and gives None when nothing can be rendered.
 """
 
 from datetime import datetime
@@ -153,3 +156,44 @@ class TestGenerateWithMaterialCode:
         # No 4-digit suffix
         last = result.rsplit("-", 1)[-1]
         assert not (last.isdigit() and len(last) == 4)
+
+
+# ============================================================================
+# template_pattern — the checking counterpart (save-gate rule check)
+# ============================================================================
+
+class TestTemplatePattern:
+    """``template_pattern`` matches what ``generate_with_material_code`` renders.
+
+    Uses bare codes, which resolve through the local-name fallback, so the
+    tests need no catalog material.
+    """
+
+    def test_matches_any_zero_padded_sequence(self, engine):
+        pattern = engine.template_pattern("DYNML-{materialCode}-{sequence}", "A356X")
+        assert pattern.fullmatch("DYNML-A356X-0001")
+        assert pattern.fullmatch("DYNML-A356X-12345")   # past 9999 the pad widens
+
+    def test_rejects_other_material_and_short_sequence(self, engine):
+        pattern = engine.template_pattern("DYNML-{materialCode}-{sequence}", "A356X")
+        assert not pattern.fullmatch("DYNML-SS316-0001")
+        assert not pattern.fullmatch("DYNML-A356X-001")
+        assert not pattern.fullmatch("DYNML-A356X-0001-extra")
+
+    def test_literal_regex_characters_are_escaped(self, engine):
+        pattern = engine.template_pattern("ID.{materialCode}+{sequence}", "C1")
+        assert pattern.fullmatch("ID.C1+0007")
+        assert not pattern.fullmatch("IDxC1+0007")
+
+    def test_agrees_with_generate_with_material_code(self, engine, ontology_manager):
+        """The pattern accepts the value the form generates for the same material."""
+        material = str(ontology_manager.DYN.Al6061_T6)
+        generated = engine.generate_with_material_code(
+            "DYNML-{materialCode}-{sequence}", material,
+        )
+        pattern = engine.template_pattern("DYNML-{materialCode}-{sequence}", material)
+        assert generated is not None and pattern.fullmatch(generated)
+
+    def test_none_material_or_unknown_placeholder_gives_none(self, engine):
+        assert engine.template_pattern("DYNML-{materialCode}", None) is None
+        assert engine.template_pattern("X-{materialCode}-{batch}", "C1") is None

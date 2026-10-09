@@ -27,12 +27,18 @@ Ontology Terms
   caller; this engine never sees the URI).
 - ``qudt:standardUncertainty`` — read by
   :class:`DependencyManager` from
-  :class:`QuantityValueWidget` inputs and forwarded to
-  :meth:`calculate_with_uncertainty`.
+  :class:`QuantityValueWidget` inputs, and by :class:`RuleEvaluator`
+  from a stored record's flat and nested measurement inputs, and
+  forwarded to :meth:`calculate_with_uncertainty`.
 
 Related Modules
 ---------------
-- :mod:`dynamat.gui.dependencies.dependency_manager` — sole consumer.
+- :mod:`dynamat.gui.dependencies.dependency_manager` — live-form
+  consumer.
+- :mod:`dynamat.gui.dependencies.rule_evaluator` — record-level
+  consumer behind the save gate's rule-conformance check; it compares
+  a stored derived value and its ``qudt:standardUncertainty`` against
+  :meth:`calculate_with_uncertainty`.
 - :mod:`dynamat.gui.dependencies.constraint_manager` — parses
   ``gui:calculationFunction`` / ``gui:calculationInputs`` /
   ``gui:calculationTarget`` from TTL.
@@ -60,6 +66,15 @@ Notes
   ``_recent_errors`` buffer.  Calc methods themselves still ``raise
   ValueError`` on missing or non-positive inputs so failures surface
   with context.
+- **Uncertainty propagation is first-order and complete.**  Every
+  registered propagator folds in the uncertainty of every input the
+  formula uses that carries one; an input without one contributes
+  zero.  The five pulse propagators delegate to
+  :class:`PulseCharacteristics` (one formula source for values and
+  uncertainties, shared with the SHPB equipment page).  Whether an
+  input *arrives* with its uncertainty is the caller's business:
+  :class:`RuleEvaluator` forwards flat and nested inputs' uncertainties,
+  :class:`DependencyManager` forwards flat (widget) inputs only.
 """
 
 from __future__ import annotations
@@ -99,7 +114,11 @@ class CalculationEngine:
         Subset of ``calculation_functions`` that have a registered
         uncertainty propagator.  Functions absent from this dict
         return ``(result, None)`` from
-        :meth:`calculate_with_uncertainty`.
+        :meth:`calculate_with_uncertainty` (today only the two k-file
+        mesh-count estimates, which are exact counts).
+    _pulse_attributes : dict[str, str]
+        Pulse function name → :class:`PulseCharacteristicsResult`
+        attribute; routes the shared :meth:`_unc_pulse` propagator.
     """
 
     def __init__(self):
@@ -127,13 +146,26 @@ class CalculationEngine:
             'estimate_kfile_node_count': self._calc_estimate_kfile_node_count,
         }
 
-        # Uncertainty propagation rules (function_name -> propagation method)
+        # Uncertainty propagation rules (function_name -> propagation method).
+        # The five pulse formulas share one propagator that delegates to
+        # PulseCharacteristics, the same formula source as their values.
         self._uncertainty_propagation = {
             'circular_area_from_diameter': self._unc_circular_area,
             'rectangular_area': self._unc_rectangular_area,
             'square_area': self._unc_square_area,
-            'pulse_strain_amplitude': self._unc_pulse_from_velocity,
-            'pulse_stress_amplitude': self._unc_pulse_from_velocity,
+            'pulse_duration': self._unc_pulse,
+            'pulse_length': self._unc_pulse,
+            'pulse_speed': self._unc_pulse,
+            'pulse_strain_amplitude': self._unc_pulse,
+            'pulse_stress_amplitude': self._unc_pulse,
+        }
+        # Pulse function -> the PulseCharacteristicsResult attribute it reads.
+        self._pulse_attributes = {
+            'pulse_duration': 'pulse_duration',
+            'pulse_length': 'pulse_length',
+            'pulse_speed': 'pulse_speed',
+            'pulse_strain_amplitude': 'pulse_strain_amplitude',
+            'pulse_stress_amplitude': 'pulse_stress_amplitude',
         }
 
     def calculate(self, function_name: str, **kwargs) -> float | None:
@@ -201,7 +233,8 @@ class CalculationEngine:
         -------
         tuple[float or None, float or None]
             ``(result, absolute_uncertainty)`` — uncertainty is
-            ``None`` when no input uncertainties were supplied or when
+            ``None`` when no input uncertainties were supplied, when
+            none of the supplied ones feeds the formula, or when
             *function_name* has no registered propagator.
         """
         result = self.calculate(function_name, **input_values)
@@ -216,7 +249,13 @@ class CalculationEngine:
             return result, None
 
         try:
-            abs_unc = prop_fn(result, input_values, input_uncertainties)
+            if function_name in self._pulse_attributes:
+                abs_unc = prop_fn(
+                    self._pulse_attributes[function_name],
+                    input_values, input_uncertainties,
+                )
+            else:
+                abs_unc = prop_fn(result, input_values, input_uncertainties)
             return result, abs_unc
         except Exception as e:
             self.logger.warning(f"Uncertainty propagation failed for {function_name}: {e}")
@@ -265,21 +304,62 @@ class CalculationEngine:
             return abs(result) * 2.0 * (s_unc / abs(s))
         return None
 
-    def _unc_pulse_from_velocity(self, result: float, values: dict[str, float],
-                                 uncertainties: dict[str, float]) -> float | None:
-        """Pulse strain/stress amplitude: ``result ∝ V`` ⇒ ``δR/R = δV/V``.
+    def _unc_pulse(self, attribute: str, values: dict[str, float],
+                   uncertainties: dict[str, float]) -> float | None:
+        """Propagate every pulse input's uncertainty through PulseCharacteristics.
 
-        Both ``pulse_strain_amplitude`` (V/2C) and
-        ``pulse_stress_amplitude`` (ρCV/2) are linearly proportional
-        to striker velocity V.  The other terms (wave speed C, density
-        ρ) come from equipment individuals with no widget-level
-        uncertainty, so only V contributes.
+        All five pulse formulas (``T = 2L/C``, ``λ = 2L``, ``C``,
+        ``ε = V/2C``, ``σ = ρCV/2``) take their uncertainty from
+        :meth:`PulseCharacteristics.calculate`, the formula source
+        their values already come from: first-order, uncorrelated,
+        relative uncertainties summed in quadrature.  Each input that
+        carries an uncertainty contributes: the striker length and the
+        bar wave speed and density reach a rule as nested inputs (read
+        off the bar and material individuals), the striker velocity as
+        a flat one.  An input with no uncertainty contributes nothing
+        (absent counts as zero), and an input the formula does not use
+        never reaches it.
+
+        Parameters
+        ----------
+        attribute : str
+            :class:`PulseCharacteristicsResult` attribute the rule
+            computes (``'pulse_duration'``, ...); its ``_unc`` twin is
+            returned.
+        values : dict[str, float]
+            The rule's SI input values (kwarg-pattern matched, see the
+            module Notes).
+        uncertainties : dict[str, float]
+            SI absolute uncertainties keyed like *values*.
+
+        Returns
+        -------
+        float or None
+            Absolute SI uncertainty of the result, or ``None`` when no
+            input the formula uses carries one.
         """
-        v = _extract_kwarg(values, 'StrikerVelocity', 'Velocity')
-        v_unc = _extract_kwarg(uncertainties, 'StrikerVelocity', 'Velocity')
-        if v and v_unc and v_unc > 0:
-            return abs(result) * (v_unc / abs(v))
-        return None
+        def _unc(*patterns: str) -> float:
+            u = _extract_kwarg(uncertainties, *patterns)
+            return float(u) if u and u > 0 else 0.0
+
+        striker_length = _extract_kwarg(values, 'StrikerLength')
+        bar_wave_speed = _extract_kwarg(values, 'WaveSpeed')
+        bar_density = _extract_kwarg(values, 'Density')
+        striker_velocity = _extract_kwarg(values, 'StrikerVelocity', 'Velocity')
+        result = PulseCharacteristics(
+            striker_length=striker_length if striker_length is not None else _PULSE_DUMMY,
+            bar_wave_speed=bar_wave_speed if bar_wave_speed is not None else _PULSE_DUMMY,
+            bar_density=bar_density if bar_density is not None else _PULSE_DUMMY,
+            striker_length_unc=_unc('StrikerLength'),
+            bar_wave_speed_unc=_unc('WaveSpeed'),
+            bar_density_unc=_unc('Density'),
+        ).calculate(
+            striker_velocity=striker_velocity if striker_velocity is not None else _PULSE_DUMMY,
+            sampling_interval=_PULSE_DUMMY,
+            striker_velocity_unc=_unc('StrikerVelocity', 'Velocity'),
+        )
+        abs_unc = getattr(result, f"{attribute}_unc")
+        return abs_unc if abs_unc else None
 
     # ============================================================================
     # AREA CALCULATIONS

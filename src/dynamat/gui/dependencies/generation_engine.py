@@ -25,9 +25,12 @@ Ontology Terms
 
 Related Modules
 ---------------
-- :mod:`dynamat.gui.dependencies.dependency_manager` — sole consumer.
-  Calls :meth:`generate_with_material_code` for specimen-ID
-  templates and :meth:`generate` for plain templates.
+- :mod:`dynamat.gui.dependencies.dependency_manager` — live-form
+  consumer.  Calls :meth:`generate_with_material_code` for
+  specimen-ID templates and :meth:`generate` for plain templates.
+- :mod:`dynamat.gui.dependencies.rule_evaluator` — save-gate
+  consumer.  Calls :meth:`template_pattern` to check a stored ID
+  against the template it was rendered from.
 - :mod:`dynamat.config` — supplies ``config.specimen_roots()`` for
   filesystem-driven sequence numbering.
 - :mod:`dynamat.ontology.core` — :class:`NamespaceManager` for
@@ -45,7 +48,9 @@ Notes
   :meth:`_process_inputs` for type-specific transforms.  They map
   directly to the placeholders used in constraint TTL templates
   (``{materialCode}``, ``{sequence}``, ``{date}``); changing them
-  here requires matching changes to the rules TTL.
+  here requires matching changes to the rules TTL.  ``_SEQUENCE_PATTERN``
+  is the regex twin of ``_SEQUENCE_FORMAT`` used by
+  :meth:`template_pattern`; the two change together.
 - **URI detection delegates to NamespaceManager.**  Material-code
   extraction works uniformly on full URIs, prefixed short forms, and
   pre-extracted bare codes — :class:`NamespaceManager.extract_local_name`
@@ -79,6 +84,14 @@ _DATE_KEY = "date"
 # Format strings for type-specific transforms.
 _SEQUENCE_FORMAT = "{:04d}"
 _DATE_FORMAT = "%Y%m%d"
+
+# Regex matching every _SEQUENCE_FORMAT rendering (zero-padded to four
+# digits, wider once the sequence passes 9999).  Change both together.
+_SEQUENCE_PATTERN = r"\d{4,}"
+
+# Stand-in rendered in place of {sequence} by template_pattern; split
+# on afterwards, so it never reaches the regex.
+_SEQUENCE_SENTINEL = "\x00"
 
 
 class GenerationEngine:
@@ -207,6 +220,56 @@ class GenerationEngine:
             )
 
         return self.generate(template, template_inputs)
+
+    def template_pattern(
+        self, template: str, material_uri: str | None,
+    ) -> re.Pattern[str] | None:
+        """
+        Compile a regex matching every value the template renders for a material.
+
+        The checking counterpart of :meth:`generate_with_material_code`:
+        the material code is resolved and the template rendered by the
+        same code path, with the ``{sequence}`` slot left open (any
+        :data:`_SEQUENCE_FORMAT` rendering, i.e. ``\\d{4,}``), since the
+        sequence depends on which folders existed at save time.  The
+        save gate (:class:`RuleEvaluator`) uses it to check a stored ID
+        without re-deriving the template rules.
+
+        Parameters
+        ----------
+        template : str
+            Template string, e.g. ``"DYNML-{materialCode}-{sequence}"``.
+        material_uri : str or None
+            Material URI, prefixed short form, or bare code.
+
+        Returns
+        -------
+        re.Pattern or None
+            Pattern for :meth:`re.Pattern.fullmatch`, or ``None`` when
+            *material_uri* is ``None``, the code cannot be resolved, or
+            the template has a placeholder this engine cannot fill.
+
+        Examples
+        --------
+        >>> pattern = engine.template_pattern(
+        ...     "DYNML-{materialCode}-{sequence}",
+        ...     "https://dynamat.utep.edu/ontology#A356",
+        ... )
+        >>> bool(pattern.fullmatch("DYNML-A356-0012"))
+        True
+        """
+        if material_uri is None:
+            return None
+        # generate() resolves the material code itself (_process_inputs).
+        inputs: dict[str, Any] = {_MATERIAL_KEY: material_uri}
+        if "{" + _SEQUENCE_KEY + "}" in template:
+            inputs[_SEQUENCE_KEY] = _SEQUENCE_SENTINEL   # a str passes through verbatim
+        rendered = self.generate(template, inputs)
+        if rendered is None:
+            return None
+        return re.compile(
+            _SEQUENCE_PATTERN.join(re.escape(part) for part in rendered.split(_SEQUENCE_SENTINEL))
+        )
 
     # ============================================================================
     # INPUT PROCESSING
