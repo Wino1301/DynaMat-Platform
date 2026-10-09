@@ -274,7 +274,9 @@ class DependencyManager:
 
         While loading mode is active, generation constraints are
         suppressed so loaded values (e.g. specimen ID) are preserved.
-        Visibility, calculation, and population operations still run.
+        Visibility, calculation, and population operations still run,
+        except that a calculation whose inputs are not all loaded yet
+        leaves its (loaded) target alone instead of clearing it.
 
         Parameters
         ----------
@@ -1068,6 +1070,13 @@ class DependencyManager:
         (:func:`widget_values.set_widget_source`); the widget drops the
         mark again if the user edits the value by hand.
 
+        When an input does not resolve (missing, zero or empty; see
+        :meth:`_resolve_calculation_inputs`) the target is cleared
+        (:meth:`_clear_calculation_target`) instead of keeping the
+        previous, now stale, result.  In loading mode the target is left
+        alone: the inputs of a record being loaded may arrive after it,
+        and each input's own load re-runs the rule.
+
         Parameters
         ----------
         constraint : Constraint
@@ -1079,9 +1088,21 @@ class DependencyManager:
             input_values = self._resolve_calculation_inputs(constraint.calculation_inputs)
 
             if input_values is None:
+                # A derived value is a function of its inputs: with one
+                # missing, zero or empty, the previous result is stale.
+                # While a record loads, an input may simply not have
+                # arrived yet, so the loaded target is left alone (the
+                # input's own load re-runs this rule).
+                if self._loading_mode:
+                    self.logger.debug(
+                        f"Skipping calculation {constraint.calculation_function}: "
+                        f"inputs unresolved while loading, target kept"
+                    )
+                    return
+                self._clear_calculation_target(constraint.calculation_target)
                 self.logger.debug(
-                    f"Skipping calculation {constraint.calculation_function}: "
-                    f"could not resolve all inputs"
+                    f"Cleared {constraint.calculation_target}: "
+                    f"{constraint.calculation_function} inputs unresolved"
                 )
                 return
 
@@ -1173,7 +1194,8 @@ class DependencyManager:
         -------
         dict[str, float] or None
             Param name → SI value, or ``None`` if any input cannot be
-            resolved (calculation is then skipped upstream).
+            resolved (upstream the calculation is skipped and its target
+            cleared, except in loading mode).
         """
         resolved = {}
 
@@ -1201,8 +1223,9 @@ class DependencyManager:
 
         Reads the widget value, looks up the property's
         ``dyn:hasUnit``, and converts to SI.  Returns ``None`` when the
-        widget is missing, empty, or non-numeric — the caller treats
-        ``None`` as "skip the calculation".  A bounds corridor (a
+        widget is missing, empty, zero, or non-numeric — the caller
+        treats ``None`` as "skip the calculation and clear its target".
+        A bounds corridor (a
         :class:`~dynamat.gui.widgets.base.measurement_widget.MeasurementWidget`
         whose :meth:`getData` dict has no ``'value'`` key, e.g.
         ``pattern == "bounds"``) has no single scalar to flatten to, so
@@ -1515,6 +1538,19 @@ class DependencyManager:
         field = self.active_form.form_fields.get(property_uri)
         if field is not None:
             widget_values.set_widget_source(field.widget, source)
+
+    def _clear_calculation_target(self, property_uri: str) -> None:
+        """Empty a calculation target whose inputs no longer resolve.
+
+        The value goes back to the widget default
+        (:func:`widget_values.reset_widget_to_default`: 0.0 at the
+        spinbox minimum, which ``FormDataHandler`` treats as unfilled, so
+        nothing is saved), the propagated uncertainty to 0 and the
+        ``"Computed"`` source mark is dropped.  The unit is kept.
+        """
+        self._reset_widget_to_default(property_uri)
+        self._set_widget_uncertainty(property_uri, 0.0)
+        self._set_widget_source(property_uri, None)
 
     def _action_generate(self, constraint: Constraint, trigger_values: dict[str, Any]) -> None:
         """Render the constraint's generation template into its target widget.

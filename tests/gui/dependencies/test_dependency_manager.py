@@ -87,6 +87,13 @@ Validates that:
   ``InstanceQueryBuilder`` and ``IndividualWriter.read_individual_data``)
   restores the mark through ``setData`` on a fresh form and re-saves it
   unchanged.
+- A calculated field clears when an input does (real, signal-wired
+  Specimen form): setting the diameter to 0 empties
+  ``dyn:hasOriginalCrossSection`` (value 0, uncertainty 0, no
+  ``"Computed"`` mark) and drops it from ``extract_form_data``;
+  retyping the diameter recomputes.  In loading mode a complete record
+  ends on its stored values whether the target loads before or after
+  its inputs, and a stored target whose input is absent survives.
 """
 
 from __future__ import annotations
@@ -1275,3 +1282,125 @@ class TestBarCrossSectionMarksComputed:
         fresh_widget.setData(extract_measurement_dict(g, cs_node))
         assert fresh_widget.getData()["source"] == "Computed"
         assert fresh_widget.source_combo.isEnabled() is False
+
+
+# ============================================================================
+# A calculated field clears when an input does
+# ============================================================================
+
+_SHAPE = _DYN + "hasShape"
+_CYLINDRICAL = _DYN + "CylindricalShape"
+
+
+def _wired_specimen_form(ontology_manager, qtbot):
+    """A real Specimen form with a DependencyManager wired to its signals."""
+    from dynamat.gui.core.form_manager import FormManager
+
+    form = FormManager(ontology_manager).create_form(SPECIMEN_URI)
+    qtbot.addWidget(form)
+    manager = DependencyManager(ontology_manager)
+    manager.setup_dependencies(form, SPECIMEN_URI)
+    return manager, form
+
+
+def _type_cylinder(form, diameter_mm: float, diameter_unc: float = 0.0) -> None:
+    """Pick the cylindrical shape and type a diameter, as a user would."""
+    combo = form.form_fields[_SHAPE].widget
+    index = combo.findData(_CYLINDRICAL)
+    assert index >= 0
+    combo.setCurrentIndex(index)
+    diameter = form.form_fields[_DIAMETER].widget
+    diameter.setUnit(_UNIT + "MilliM")
+    diameter.uncertainty_spinbox.setValue(diameter_unc)
+    diameter.setValue(diameter_mm)
+
+
+def _extract(form) -> dict:
+    from dynamat.gui.core.data_handler import FormDataHandler
+
+    return FormDataHandler().extract_form_data(form, ignore_visibility=True)
+
+
+class TestCalculatedTargetClearsWithItsInputs:
+    """``_action_calculate`` empties the target when an input goes missing.
+
+    A derived value is a function of its inputs.  The calculation used to
+    skip and leave the previous result: clearing the diameter kept the
+    old cross-section on screen and in the saved form data.  Loading a
+    record must still end on the stored values, whatever order the
+    fields arrive in.
+    """
+
+    def test_clearing_diameter_clears_cross_section(self, ontology_manager, qtbot):
+        _, form = _wired_specimen_form(ontology_manager, qtbot)
+        _type_cylinder(form, 12.7, diameter_unc=0.05)
+        target = form.form_fields[_CROSS_SECTION].widget
+        assert target.getValue() == pytest.approx(126.677, rel=1e-4)
+        assert target.uncertainty_spinbox.value() > 0.0
+        assert _CROSS_SECTION in _extract(form)
+
+        form.form_fields[_DIAMETER].widget.setValue(0.0)
+
+        assert target.getValue() == 0.0
+        assert target.uncertainty_spinbox.value() == 0.0
+        assert "source" not in target.getData()
+        # The cleared target is unfilled, not a 0.0 measurement.
+        assert _CROSS_SECTION not in _extract(form)
+
+    def test_retyping_the_input_recomputes(self, ontology_manager, qtbot):
+        _, form = _wired_specimen_form(ontology_manager, qtbot)
+        _type_cylinder(form, 12.7)
+        diameter = form.form_fields[_DIAMETER].widget
+        diameter.setValue(0.0)
+
+        diameter.setValue(10.0)
+
+        target = form.form_fields[_CROSS_SECTION].widget
+        assert target.getValue() == pytest.approx(78.5398, rel=1e-4)
+        assert target.getData()["source"] == "Computed"
+
+    @pytest.mark.parametrize("target_first", [True, False], ids=["target-first", "target-last"])
+    def test_loading_a_complete_record_ends_on_the_stored_values(
+        self, ontology_manager, qtbot, target_first,
+    ):
+        from dynamat.gui.core.data_handler import FormDataHandler
+
+        _, source_form = _wired_specimen_form(ontology_manager, qtbot)
+        _type_cylinder(source_form, 12.7, diameter_unc=0.05)
+        stored = _extract(source_form)
+        keys = [_SHAPE, _DIAMETER, _CROSS_SECTION]
+        if target_first:
+            keys = [_CROSS_SECTION, _SHAPE, _DIAMETER]
+        record = {k: stored[k] for k in keys}
+
+        manager, form = _wired_specimen_form(ontology_manager, qtbot)
+        manager.set_loading_mode(True)
+        try:
+            FormDataHandler().populate_form_data(form, record)
+        finally:
+            manager.set_loading_mode(False)
+
+        loaded = _extract(form)
+        assert loaded[_CROSS_SECTION] == stored[_CROSS_SECTION]
+        assert loaded[_DIAMETER] == stored[_DIAMETER]
+
+    def test_loading_keeps_a_stored_target_whose_input_is_absent(
+        self, ontology_manager, qtbot,
+    ):
+        """The shape loads after the target and fires the rule with no
+        diameter; in loading mode the stored cross-section survives."""
+        from dynamat.gui.core.data_handler import FormDataHandler
+
+        _, source_form = _wired_specimen_form(ontology_manager, qtbot)
+        _type_cylinder(source_form, 12.7)
+        stored = _extract(source_form)
+        record = {k: stored[k] for k in (_CROSS_SECTION, _SHAPE)}
+
+        manager, form = _wired_specimen_form(ontology_manager, qtbot)
+        manager.set_loading_mode(True)
+        try:
+            FormDataHandler().populate_form_data(form, record)
+        finally:
+            manager.set_loading_mode(False)
+
+        assert _extract(form)[_CROSS_SECTION] == stored[_CROSS_SECTION]
