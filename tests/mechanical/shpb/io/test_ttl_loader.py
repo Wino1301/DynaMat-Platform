@@ -23,6 +23,8 @@ Validates that:
 - ``state.sampling_interval`` is normalised to microseconds via
   the QUDT converter.
 - ``state._loaded_from_previous`` flips to ``True`` on success.
+- ``state.loaded_test_ttl`` records the loaded file on success and
+  stays ``None`` on failure (the export page's edit-vs-new signal).
 - ``state.equipment_form_data`` excludes sub-instance link
   predicates (``dyn:hasPulseDetectionParams`` etc.).
 - The retired Tukey vocabulary does not resurface: no Tukey key
@@ -415,6 +417,7 @@ class _HeadlessState:
     export_form_data: Optional[dict] = None
     test_id: Optional[str] = None
     _loaded_from_previous: bool = False
+    loaded_test_ttl: Optional[Path] = None
 
 
 class TestLayerDecoupling:
@@ -558,3 +561,27 @@ class TestDetectionParamsClassification:
         ) == "CompressivePolarity"
         assert loader_no_qudt._local_name("compressive") == "compressive"
         assert loader_no_qudt._local_name(None) == ""
+
+
+class TestLoadedTestTtl:
+    """``loaded_test_ttl`` names the file a successful load read.
+
+    ``_loaded_from_previous`` cannot tell a load apart (the specimen page
+    also sets it for "Start New Analysis"), so the export page decides
+    edit vs new from this path.
+    """
+
+    def test_records_loaded_path(self, loader, ss316_0040_test_ttl):
+        state = SHPBAnalysisState()
+        assert loader.load(ss316_0040_test_ttl, state) is True
+        assert state.loaded_test_ttl == ss316_0040_test_ttl
+
+    def test_records_loaded_path_on_headless_state(self, loader, ss316_0040_test_ttl):
+        state = _HeadlessState()
+        assert loader.load(ss316_0040_test_ttl, state) is True
+        assert state.loaded_test_ttl == ss316_0040_test_ttl
+
+    def test_failed_load_records_nothing(self, loader, tmp_path):
+        state = SHPBAnalysisState()
+        assert loader.load(tmp_path / "missing.ttl", state) is False
+        assert state.loaded_test_ttl is None

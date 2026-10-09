@@ -838,6 +838,17 @@ class ExportPage(BaseSHPBPage):
         valid after the staged tree is grafted onto ``save_dir``,
         without needing a second TTL rewrite pass.
 
+        With no active user (``get_current_user()`` empty) the export
+        is refused with a "No Active User" warning before anything is
+        written.  The test is stamped ``dyn:hasUser`` and, when new,
+        ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate``.  It is an edit,
+        keeping the stored creation stamps and adding
+        ``dyn:hasModifiedBy`` / ``dyn:hasModifiedDate``, only when it was
+        loaded through "Load Previous Test" (``state.loaded_test_ttl``)
+        and is written back to that file; a fresh analysis that
+        overwrites an existing test file gets fresh creation stamps, and
+        an unreadable stored TTL falls back to them too.
+
         Deferred (calibration parity, follow-up session):
             - Explicit "Export" button replacing the Finish-triggered
               path so the page can stay open after validation and host
@@ -861,6 +872,26 @@ class ExportPage(BaseSHPBPage):
             test_id = self.state.test_id
             if not test_id:
                 raise ValueError("No test ID available")
+
+            # Provenance needs an operator: the test carries dyn:hasUser
+            # and dyn:hasCreatedBy (or hasModifiedBy), which the SHACL
+            # stamp shapes require.  Refuse before anything is written
+            # (an elastic save_dir is created just below), as
+            # SpecimenFormWidget.save_specimen and
+            # IndividualManagerWidget.save_individual do, instead of
+            # letting the gate reject a record with missing stamps.
+            current_user = self.get_current_user()
+            if not current_user:
+                self.show_warning(
+                    "No Active User",
+                    "Please select an active user before exporting.\n\n"
+                    "Every test records its operator (dyn:hasUser) and who "
+                    "created it (dyn:hasCreatedBy) or last modified it "
+                    "(dyn:hasModifiedBy).  The active user is set from the "
+                    "action panel in the main window.",
+                )
+                self.set_status("Export blocked: active user required", is_error=True)
+                return False
 
             ns = writer.ns_manager
             # Merge all page graphs
@@ -1080,10 +1111,23 @@ class ExportPage(BaseSHPBPage):
             # (dyn:ActivityShape) violation even though a user is
             # selected at Finish.
             # Stamping at export time guarantees the action panel's
-            # CURRENT user lands on the test.
-            current_user = self.get_current_user()
+            # CURRENT user (read, and required, at the top) lands on
+            # the test.
             target_ttl = save_dir / f"{test_id_clean}.ttl"
-            is_new_test = not target_ttl.exists()
+            # New-vs-edit comes from the wizard mode, not from the
+            # file: only a test loaded through "Load Previous Test"
+            # (TestTTLLoader records state.loaded_test_ttl) and written
+            # back to that same file is an edit.  "Start New Analysis"
+            # on a specimen that already has a test reuses its test ID,
+            # so the file exists, but the record is new and must not
+            # inherit the replaced test's creation stamps.
+            loaded_ttl = self.state.loaded_test_ttl
+            is_new_test = not (
+                loaded_ttl is not None
+                and Path(loaded_ttl).exists()
+                and target_ttl.exists()
+                and os.path.samefile(loaded_ttl, target_ttl)
+            )
             now_iso = datetime.now().isoformat()
 
             # Drop any stale provenance triples coming from page
@@ -1095,15 +1139,7 @@ class ExportPage(BaseSHPBPage):
             ):
                 final.remove((test_node, _prop, None))
 
-            if current_user:
-                final.add((test_node, DYN.hasUser, URIRef(current_user)))
-            else:
-                self.logger.warning(
-                    "No user selected in the action panel — "
-                    "dyn:hasUser and dyn:hasCreatedBy will be empty and "
-                    "SHACL will block the save (dyn:ActivityShape, "
-                    "dyn:ProvenanceStampRequiredShape)."
-                )
+            final.add((test_node, DYN.hasUser, URIRef(current_user)))
 
             final.add((
                 test_node, DYN.hasAppVersion,
@@ -1111,8 +1147,7 @@ class ExportPage(BaseSHPBPage):
             ))
 
             if is_new_test:
-                if current_user:
-                    final.add((test_node, DYN.hasCreatedBy, URIRef(current_user)))
+                final.add((test_node, DYN.hasCreatedBy, URIRef(current_user)))
                 final.add((
                     test_node, DYN.hasCreatedDate,
                     Literal(now_iso, datatype=XSD.dateTime),
@@ -1137,8 +1172,7 @@ class ExportPage(BaseSHPBPage):
                         f"{target_ttl}: {exc}.  Falling back to fresh "
                         f"creation stamps."
                     )
-                    if current_user:
-                        final.add((test_node, DYN.hasCreatedBy, URIRef(current_user)))
+                    final.add((test_node, DYN.hasCreatedBy, URIRef(current_user)))
                     final.add((
                         test_node, DYN.hasCreatedDate,
                         Literal(now_iso, datatype=XSD.dateTime),
@@ -1147,7 +1181,7 @@ class ExportPage(BaseSHPBPage):
                 # A test written before the stamps were required may
                 # carry no creation stamps to preserve; credit the
                 # current user and this export, as a new test would be.
-                if current_user and (test_node, DYN.hasCreatedBy, None) not in final:
+                if (test_node, DYN.hasCreatedBy, None) not in final:
                     final.add((test_node, DYN.hasCreatedBy, URIRef(current_user)))
                 if (test_node, DYN.hasCreatedDate, None) not in final:
                     final.add((
@@ -1155,8 +1189,7 @@ class ExportPage(BaseSHPBPage):
                         Literal(now_iso, datatype=XSD.dateTime),
                     ))
 
-                if current_user:
-                    final.add((test_node, DYN.hasModifiedBy, URIRef(current_user)))
+                final.add((test_node, DYN.hasModifiedBy, URIRef(current_user)))
                 final.add((
                     test_node, DYN.hasModifiedDate,
                     Literal(now_iso, datatype=XSD.dateTime),

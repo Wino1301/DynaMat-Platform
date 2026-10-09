@@ -34,7 +34,7 @@ Bound by the consumer modules:
 | `SpecimenLoader` | Specimen TTL ingestion; filtered specimen discovery (`find_specimens`); flat-bucket specimen reads (`get_specimen_data`); generic equipment-individual property reads (delegating to `SHPBDomainQueries`). |
 | `build_calculator(*, equipment, specimen_data, aligned_pulses, time_vector, ontology_manager, is_elastic, time_unit='unit:MilliSEC')` | Build a configured `StressStrainCalculator` from wizard state with SI conversion of every numeric input. Returns the calculator, the SI-converted pulses + time, and the `QUDTConverter` for the outbound roundtrip. |
 | `build_series_graph(*, results, test_id, is_elastic, gauge_mapping, raw_series_uris, instance_writer)` | Emit the windowed + processed `dyn:DataSeries` graph with provenance + uncertainty triples. |
-| `TestTTLLoader` | Parse an exported `dyn:SHPBCompression` TTL back into per-stage `*_form_data` dicts. The single TTL→params parser for SHPB. |
+| `TestTTLLoader` | Parse an exported `dyn:SHPBCompression` TTL back into per-stage `*_form_data` dicts. The single TTL→params parser for SHPB. On success also sets `_loaded_from_previous` and `loaded_test_ttl` (the file read). |
 | `SHPBStateLike` | Structural `Protocol` naming the attribute surface `TestTTLLoader` writes to — lets this Qt-free layer populate the wizard state without importing `gui`. |
 | `resolve_equipment(*, equipment_form_data, gauge_mapping, specimen_loader, dyn_ns=DYN_NS)` | Resolve bar / gauge / material properties into the `equipment_properties` mapping. Returns `None` (never partial) when a required bar is unreferenced. |
 

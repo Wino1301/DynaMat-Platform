@@ -73,6 +73,16 @@ Validates that:
     stamped nodes, while flagging an empty QV control on the same graph,
     including its two missing stamp predicates
     (``dyn:ComputedQuantityValueShape``).
+- ``_export_test`` provenance, run end to end into ``tmp_path`` with the
+  SHACL contract, the measured-pulse recompute and the dialogs stubbed:
+  - No active user: refused with a "No Active User" warning before
+    anything is written (specimen and elastic paths).
+  - New vs edit follows ``state.loaded_test_ttl``: a fresh analysis over
+    an existing test file gets fresh creation stamps and no modification
+    stamps; a loaded test keeps its stored ``dyn:hasCreatedBy`` /
+    ``dyn:hasCreatedDate`` and gains ``dyn:hasModifiedBy`` /
+    ``dyn:hasModifiedDate``; an unreadable stored TTL falls back to
+    creation stamps.
 """
 
 from __future__ import annotations
@@ -879,3 +889,181 @@ class TestComputedProvenance:
             (i.focus_node, i.result_path) for i in issues
             if i.result_path in stamp_paths
         } == {(str(control), path) for path in stamp_paths}
+
+
+# ============================================================================
+# _export_test provenance: active user + new-vs-edit stamps
+# ============================================================================
+
+_SPECIMEN_ID = "DYNML-TST-0001"
+_TEST_ID = "DYNML_TST_0001_SHPBTest"
+_ACTIVE_USER = f"{DYN_NS}User_Active"
+_OLD_USER = f"{DYN_NS}User_Old"
+_OLD_DATE = "2020-01-02T03:04:05"
+
+
+@pytest.fixture
+def export_harness(page, fresh_state, monkeypatch, tmp_path):
+    """``_export_test`` end to end into ``tmp_path``.
+
+    Real merge, CSV staging, provenance stamping, TTL write and promote;
+    stubbed: the SHACL contract (conforms), the measured-pulse recompute
+    (needs real signals), dialogs and the hub push.  The specimen folder
+    and the elastic root both point into ``tmp_path``, so nothing is
+    written outside it.
+
+    Returns ``(page, specimen_dir, dialogs)``; *dialogs* collects the
+    titles passed to ``show_warning`` and ``show_error`` (both stubbed,
+    so a failing export never blocks on a modal box).
+    """
+    import pandas as pd
+    from PyQt6.QtWidgets import QMessageBox
+
+    from dynamat.gui.widgets.analysis.shpb.pages import export_page as export_mod
+
+    specimen_dir = tmp_path / _SPECIMEN_ID
+    specimen_dir.mkdir()
+    monkeypatch.setattr(export_mod.config, "resolve_specimen_dir", lambda _sid: specimen_dir)
+    monkeypatch.setattr(export_mod.config, "ELASTIC_DIR", tmp_path / "elastic")
+
+    fresh_state.specimen_id = _SPECIMEN_ID
+    fresh_state.test_id = _TEST_ID
+    fresh_state.loaded_test_ttl = None
+    fresh_state.raw_df = pd.DataFrame({
+        "time": [float(i) for i in range(12)],
+        "incident": [0.0] * 12,
+        "transmitted": [0.0] * 12,
+    })
+
+    report = SimpleNamespace(conforms=True, warnings=[], infos=[])
+    contract = SimpleNamespace(validate_graph=lambda graph, **_kw: report)
+    monkeypatch.setattr(
+        export_mod, "InputContract",
+        SimpleNamespace(from_ontology_manager=lambda _om: contract),
+    )
+    monkeypatch.setattr(export_mod, "augment_with_external_types", lambda g, _og: g)
+    monkeypatch.setattr(export_mod, "push_saved_paths", lambda *a, **kw: None)
+    monkeypatch.setattr(page, "_add_measured_pulse_properties", lambda *a, **kw: None)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **kw: None)
+    monkeypatch.setattr(page, "get_current_user", lambda: _ACTIVE_USER)
+    dialogs: list[str] = []
+    monkeypatch.setattr(page, "show_warning", lambda title, _msg: dialogs.append(title))
+    monkeypatch.setattr(
+        page, "show_error", lambda title, _msg, details=None: dialogs.append(title),
+    )
+    return page, specimen_dir, dialogs
+
+
+def _write_stored_test(specimen_dir: Path) -> Path:
+    """An existing test TTL created by another user in 2020."""
+    test_node = URIRef(f"{DYN_NS}{_TEST_ID}")
+    g = Graph()
+    g.add((test_node, RDF.type, URIRef(SHPB_COMPRESSION_URI)))
+    g.add((test_node, URIRef(f"{DYN_NS}hasCreatedBy"), URIRef(_OLD_USER)))
+    g.add((test_node, URIRef(f"{DYN_NS}hasCreatedDate"),
+           Literal(_OLD_DATE, datatype=XSD.dateTime)))
+    path = specimen_dir / f"{_TEST_ID}.ttl"
+    g.serialize(destination=str(path), format="turtle")
+    return path
+
+
+def _written_stamps(specimen_dir: Path) -> dict[str, set[str]]:
+    """Provenance objects on the exported test node, by local name."""
+    g = Graph()
+    g.parse(str(specimen_dir / f"{_TEST_ID}.ttl"), format="turtle")
+    test_node = URIRef(f"{DYN_NS}{_TEST_ID}")
+    return {
+        name: {str(o) for o in g.objects(test_node, URIRef(f"{DYN_NS}{name}"))}
+        for name in ("hasUser", "hasCreatedBy", "hasCreatedDate",
+                     "hasModifiedBy", "hasModifiedDate")
+    }
+
+
+class TestExportRequiresUser:
+    """No active user -> warn and stop before anything is written.
+
+    The export used to stamp ``dyn:hasUser`` / ``dyn:hasCreatedBy`` only
+    with a user, still write the date and version, and leave the SHACL
+    gate to block the record with stamp violations that read as a writer
+    bug.  Same rule as ``SpecimenFormWidget.save_specimen``.
+    """
+
+    @pytest.mark.parametrize("is_elastic", [False, True], ids=["specimen", "elastic"])
+    def test_export_refused_without_user(
+        self, export_harness, fresh_state, monkeypatch, tmp_path, is_elastic,
+    ):
+        page, specimen_dir, dialogs = export_harness
+        fresh_state.is_elastic = is_elastic
+        monkeypatch.setattr(page, "get_current_user", lambda: None)
+
+        assert page._export_test() is False
+
+        assert dialogs == ["No Active User"]
+        assert list(specimen_dir.iterdir()) == []
+        # The elastic save_dir is created first thing; it must not be.
+        assert not (tmp_path / "elastic").exists()
+
+
+class TestExportStampsFollowWizardMode:
+    """New vs edit comes from "Load Previous Test", not from the file.
+
+    The page used ``is_new_test = not target_ttl.exists()``.  "Start New
+    Analysis" on a specimen that already has a test reuses the test ID,
+    so the file exists and the fresh test copied the replaced record's
+    creation stamps and gained modification stamps.
+    """
+
+    def test_fresh_analysis_over_existing_file_gets_creation_stamps(
+        self, export_harness,
+    ):
+        page, specimen_dir, _ = export_harness
+        _write_stored_test(specimen_dir)
+
+        assert page._export_test() is True
+
+        stamps = _written_stamps(specimen_dir)
+        assert stamps["hasUser"] == {_ACTIVE_USER}
+        assert stamps["hasCreatedBy"] == {_ACTIVE_USER}
+        assert len(stamps["hasCreatedDate"]) == 1
+        assert _OLD_DATE not in stamps["hasCreatedDate"]
+        assert stamps["hasModifiedBy"] == set()
+        assert stamps["hasModifiedDate"] == set()
+
+    def test_loaded_test_keeps_stored_creation_stamps(
+        self, export_harness, fresh_state,
+    ):
+        page, specimen_dir, _ = export_harness
+        fresh_state.loaded_test_ttl = _write_stored_test(specimen_dir)
+
+        assert page._export_test() is True
+
+        stamps = _written_stamps(specimen_dir)
+        assert stamps["hasUser"] == {_ACTIVE_USER}
+        assert stamps["hasCreatedBy"] == {_OLD_USER}
+        assert stamps["hasCreatedDate"] == {_OLD_DATE}
+        assert stamps["hasModifiedBy"] == {_ACTIVE_USER}
+        assert len(stamps["hasModifiedDate"]) == 1
+
+    def test_loaded_test_with_unreadable_ttl_falls_back_to_creation_stamps(
+        self, export_harness, fresh_state,
+    ):
+        page, specimen_dir, _ = export_harness
+        stored = specimen_dir / f"{_TEST_ID}.ttl"
+        stored.write_text("this is not turtle @@@", encoding="utf-8")
+        fresh_state.loaded_test_ttl = stored
+
+        assert page._export_test() is True
+
+        stamps = _written_stamps(specimen_dir)
+        assert stamps["hasCreatedBy"] == {_ACTIVE_USER}
+        assert len(stamps["hasCreatedDate"]) == 1
+        assert stamps["hasModifiedBy"] == {_ACTIVE_USER}
+
+    def test_new_test_with_no_file_gets_creation_stamps(self, export_harness):
+        page, specimen_dir, _ = export_harness
+
+        assert page._export_test() is True
+
+        stamps = _written_stamps(specimen_dir)
+        assert stamps["hasCreatedBy"] == {_ACTIVE_USER}
+        assert stamps["hasModifiedBy"] == set()

@@ -202,6 +202,12 @@ class SHPBAnalysisState(AnalysisStateBase):
 
     # ==================== LOAD STATE ====================
     _loaded_from_previous: bool = False
+    # The test TTL "Load Previous Test" read (set by TestTTLLoader on
+    # success).  _loaded_from_previous cannot tell a load apart: the
+    # specimen page also sets it for "Start New Analysis" and for a new
+    # elastic test, to skip the prompt.  The export page writes an edit
+    # (stored creation stamps kept) only back onto this file.
+    loaded_test_ttl: Optional[Path] = None
 
     # ==================== EXPORT ====================
     test_id: Optional[str] = None
@@ -464,5 +470,6 @@ class SHPBAnalysisState(AnalysisStateBase):
 
         if stage <= 12:
             self.test_id = None
+            self.loaded_test_ttl = None
             self.export_form_data = None
             self.exported_file_path = None

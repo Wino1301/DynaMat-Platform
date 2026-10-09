@@ -38,6 +38,9 @@ Validates that:
   and leaves earlier-stage fields untouched. Stage 1 wipes
   ``page_graphs`` too; stage 9 wipes both display and SI result
   caches.
+- ``loaded_test_ttl`` (the export page's edit-vs-new signal) is
+  cleared with ``test_id``, so "Start New Analysis"
+  (``reset_from_stage(2)``) drops a previously loaded test.
 """
 
 from __future__ import annotations
@@ -487,3 +490,16 @@ class TestDeclaredContractsAreSatisfiable:
             unmet = [uri for uri in page.REQUIRES if uri not in provided]
             assert not unmet, f"{page.__name__} requires {unmet}, provided by no earlier page"
             provided.update(page.PROVIDES)
+
+
+class TestLoadedTestTtlReset:
+    """A reset that drops ``test_id`` also drops the loaded-test path."""
+
+    def test_defaults_to_none(self):
+        assert SHPBAnalysisState().loaded_test_ttl is None
+
+    @pytest.mark.parametrize("stage", [1, 2, 12])
+    def test_reset_clears_loaded_test_ttl(self, stage):
+        s = SHPBAnalysisState(loaded_test_ttl=Path("/tmp/x.ttl"), test_id="X")
+        s.reset_from_stage(stage)
+        assert s.loaded_test_ttl is None

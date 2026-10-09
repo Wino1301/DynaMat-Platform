@@ -170,6 +170,7 @@ class RegenState:
     export_form_data: dict[str, Any] | None = None
     test_id: str | None = None
     _loaded_from_previous: bool = False
+    loaded_test_ttl: Path | None = None
 
     # -- filled by the regeneration stages -------------------------------
     raw_dt_ms: float | None = None

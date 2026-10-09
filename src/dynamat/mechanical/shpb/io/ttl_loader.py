@@ -8,7 +8,9 @@ Parses a previously-exported SHPB test TTL (one written by
 the wizard pages expect, so the user can re-open and re-run an
 analysis with the same parameters. Sets ``state._loaded_from_previous``
 so each page's ``_restore_*`` hook knows to use the loaded values
-rather than re-discovering them.
+rather than re-discovering them, and ``state.loaded_test_ttl`` to the
+file it read, so the export page can tell an edit of this test from a
+fresh analysis written over it.
 
 **This is the single TTL→params parser for SHPB.**  It lives here, in the
 Qt-free ``mechanical`` layer, rather than under ``gui/`` so that the wizard's
@@ -150,6 +152,7 @@ class SHPBStateLike(Protocol):
     # -- identity + load flag -------------------------------------------
     test_id: str | None
     _loaded_from_previous: bool
+    loaded_test_ttl: Path | None
 
 
 class TestTTLLoader:
@@ -212,7 +215,9 @@ class TestTTLLoader:
         Locates the ``dyn:SHPBCompression`` subject, then runs each per-stage
         extractor in wizard order.  On success sets ``state._loaded_from_previous``
         so each page's ``_restore_*`` hook prefers the loaded values over
-        re-discovering them.  Parse and extraction failures are logged and
+        re-discovering them, and ``state.loaded_test_ttl`` to *ttl_path*
+        (the export page stamps an edit only onto the file it loaded).
+        Parse and extraction failures are logged and
         collapsed into a ``False`` return rather than propagating, so a
         malformed TTL cannot abort the wizard.
 
@@ -251,6 +256,7 @@ class TestTTLLoader:
             self._load_export_form_data(state)
 
             state._loaded_from_previous = True
+            state.loaded_test_ttl = ttl_path
             logger.info(f"Loaded previous test from {ttl_path}")
             return True
 
