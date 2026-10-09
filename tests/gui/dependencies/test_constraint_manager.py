@@ -21,6 +21,10 @@ Validates that:
 - ``reload`` clears caches and re-parses without raising.
 - ``get_statistics`` returns the four-section TypedDict shape with
   populated operation counts and priority/trigger distributions.
+- Every shipped calculation rule triggers on each form field its
+  ``gui:calculationInputs`` read (a nested path's first element), so a
+  changed input re-runs the calculation; the SHPB pulse rules trigger
+  on the striker and incident bars they read through.
 """
 
 from __future__ import annotations
@@ -290,3 +294,58 @@ class TestGetStatistics:
         assert "single_trigger" in tc
         assert "multi_trigger" in tc
         assert "average_triggers_per_constraint" in tc
+
+
+# ============================================================================
+# Shipped calculation rules: inputs are triggers
+# ============================================================================
+
+_DYN = "https://dynamat.utep.edu/ontology#"
+_GUI = "https://dynamat.utep.edu/ontology/gui#"
+
+
+def _input_fields(constraint: Constraint) -> set[str]:
+    """Form fields a calculation reads: flat inputs and nested-path heads."""
+    return {
+        inp[0] if isinstance(inp, tuple) else inp
+        for inp in constraint.calculation_inputs or []
+    }
+
+
+class TestCalculationInputsAreTriggers:
+    """A calculation re-runs only when one of its triggers changes.
+
+    An input field that is not a trigger leaves the result stale when it
+    changes.  The SHPB pulse rules triggered on ``dyn:hasStrikerVelocity``
+    alone, so picking another striker or incident bar after the velocity
+    was entered kept the old pulse length, duration, speed and
+    amplitudes.
+    """
+
+    def test_every_calculation_input_field_is_a_trigger(self, manager):
+        calc_rules = [
+            c for c in manager.constraints_by_uri.values() if c.has_calculation_op()
+        ]
+        assert calc_rules
+        missing = {
+            c.uri: sorted(_input_fields(c) - set(c.triggers))
+            for c in calc_rules
+            if _input_fields(c) - set(c.triggers)
+        }
+        assert missing == {}
+
+    @pytest.mark.parametrize("rule, bars", [
+        ("shpb_calc_001", {"hasStrikerBar", "hasIncidentBar"}),
+        ("shpb_calc_002", {"hasStrikerBar"}),
+        ("shpb_calc_003", {"hasIncidentBar"}),
+        ("shpb_calc_004", {"hasIncidentBar"}),
+        ("shpb_calc_005", {"hasIncidentBar"}),
+    ])
+    def test_shpb_pulse_rules_trigger_on_their_bars(self, manager, rule, bars):
+        c = manager.get_constraint(_GUI + rule)
+        assert c is not None
+        assert {_DYN + b for b in bars} <= set(c.triggers)
+        assert _DYN + "hasStrikerVelocity" in c.triggers
+        # ANY + gui:anyValue: one filled trigger is enough to fire; the
+        # calculation itself skips while an input is unresolved.
+        assert c.trigger_logic is TriggerLogic.ANY

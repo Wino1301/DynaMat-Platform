@@ -45,6 +45,10 @@ Validates that:
   checkbox toggles the campaign fields, and the "false" rule hides them
   on its own (a boolean ``False`` used to be dropped as falsy, so the
   rule only ever "worked" through ``c001``'s inverse).
+- The SHPB pulse calculations re-run when a bar changes on a real
+  ``dyn:SHPBCompression`` form: picking the incident bar after the
+  velocity fills the pulse speed, and swapping the striker bar updates
+  the pulse length and duration (they triggered on the velocity alone).
 - ``_query_nested_properties`` reads fields the trigger individual lacks
   off its ``dyn:hasMaterial`` target (the follow used to bind the
   prefixed predicate verbatim and match nothing).
@@ -639,6 +643,65 @@ class TestCalibrationCampaignToggle:
         dm._evaluate_constraint(rule)
 
         assert self._hidden(form) == [True, True]
+
+
+_SHPB = _DYN + "SHPBCompression"
+_STRIKER_12IN = _DYN + "StrikerBar_SC350_12in_0375in"
+_STRIKER_18IN = _DYN + "StrikerBar_SC350_18in_0375in"
+_INCIDENT_8FT = _DYN + "IncidentBar_SC350_8ft_0375in"
+
+
+class TestShpbPulseRecalculatesOnBarChange:
+    """Pulse characteristics follow the bars, not only the velocity.
+
+    Uses the shipped SC350 bar individuals: 12 in and 18 in strikers and
+    one 8 ft incident bar.
+    """
+
+    @pytest.fixture
+    def shpb(self, dm, ontology_manager, qtbot):
+        from dynamat.gui.core.form_manager import FormManager
+        form = FormManager(ontology_manager).create_form(_SHPB)
+        qtbot.addWidget(form)
+        dm.setup_dependencies(form, _SHPB)
+        return form
+
+    @staticmethod
+    def _pick(form, prop: str, individual_uri: str) -> None:
+        combo = form.form_fields[_DYN + prop].widget
+        index = combo.findData(individual_uri)
+        assert index >= 0, individual_uri
+        combo.setCurrentIndex(index)
+
+    @staticmethod
+    def _value(form, prop: str) -> float:
+        return form.form_fields[_DYN + prop].widget.getData()["value"]
+
+    def test_incident_bar_after_velocity_fills_pulse_speed(self, shpb):
+        shpb.form_fields[_DYN + "hasStrikerVelocity"].widget.setValue(10.0)
+        self._pick(shpb, "hasStrikerBar", _STRIKER_12IN)
+        assert self._value(shpb, "hasPulseSpeed") == 0.0
+
+        self._pick(shpb, "hasIncidentBar", _INCIDENT_8FT)
+
+        assert self._value(shpb, "hasPulseSpeed") > 0.0
+        assert self._value(shpb, "hasPulseStrainAmplitude") > 0.0
+
+    def test_striker_swap_updates_length_and_duration(self, shpb):
+        shpb.form_fields[_DYN + "hasStrikerVelocity"].widget.setValue(10.0)
+        self._pick(shpb, "hasIncidentBar", _INCIDENT_8FT)
+        self._pick(shpb, "hasStrikerBar", _STRIKER_12IN)
+        length_12 = self._value(shpb, "hasPulseLength")
+        duration_12 = self._value(shpb, "hasPulseDuration")
+        assert length_12 > 0.0
+
+        self._pick(shpb, "hasStrikerBar", _STRIKER_18IN)
+
+        # Pulse length is 2L: 18 in over 12 in.
+        assert self._value(shpb, "hasPulseLength") == pytest.approx(1.5 * length_12)
+        assert self._value(shpb, "hasPulseDuration") == pytest.approx(
+            1.5 * duration_12, rel=1e-3,
+        )
 
 
 class _FullUriOnlyOM:

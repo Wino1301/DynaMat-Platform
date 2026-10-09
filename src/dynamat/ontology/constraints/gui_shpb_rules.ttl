@@ -55,9 +55,15 @@ gui:shpb_c002 a gui:Constraint ;
 
 #================================================================
 # 3.0 Pulse Characteristics (Calculated from Equipment)
-# Six ontology-driven calculation constraints that resolve inputs
+# Five ontology-driven calculation constraints that resolve inputs
 # from nested individual properties (bar → length, bar → material → wave speed)
 # and compute theoretical pulse characteristics.
+# Each rule triggers on every form field its gui:calculationInputs read
+# (the first element of a nested path is the bar field), plus
+# dyn:hasStrikerVelocity, so changing a bar after the velocity was
+# entered recomputes instead of leaving the value stale.  ANY +
+# gui:anyValue fires as soon as one trigger has a value; a rule whose
+# inputs are not all resolvable yet skips the calculation.
 #================================================================
 
 gui:shpb_calc_001 a gui:Constraint ;
@@ -65,7 +71,8 @@ gui:shpb_calc_001 a gui:Constraint ;
     rdfs:comment "Compute pulse duration T = 2L/C from striker length and bar wave speed." ;
     dc:created "2025-02-12"^^xsd:date ;
     gui:forClass dyn:SHPBCompression ;
-    gui:triggers dyn:hasStrikerVelocity ;
+    gui:triggers (dyn:hasStrikerVelocity dyn:hasStrikerBar dyn:hasIncidentBar) ;
+    gui:triggerLogic gui:ANY ;
     gui:whenValue gui:anyValue ;
     gui:calculationFunction "pulse_duration" ;
     gui:calculationTarget dyn:hasPulseDuration ;
@@ -80,7 +87,8 @@ gui:shpb_calc_002 a gui:Constraint ;
     rdfs:comment "Compute pulse spatial length = 2L from striker length." ;
     dc:created "2025-02-12"^^xsd:date ;
     gui:forClass dyn:SHPBCompression ;
-    gui:triggers dyn:hasStrikerVelocity ;
+    gui:triggers (dyn:hasStrikerVelocity dyn:hasStrikerBar) ;
+    gui:triggerLogic gui:ANY ;
     gui:whenValue gui:anyValue ;
     gui:calculationFunction "pulse_length" ;
     gui:calculationTarget dyn:hasPulseLength ;
@@ -94,7 +102,8 @@ gui:shpb_calc_003 a gui:Constraint ;
     rdfs:comment "Pulse speed equals bar wave speed C." ;
     dc:created "2025-02-12"^^xsd:date ;
     gui:forClass dyn:SHPBCompression ;
-    gui:triggers dyn:hasStrikerVelocity ;
+    gui:triggers (dyn:hasStrikerVelocity dyn:hasIncidentBar) ;
+    gui:triggerLogic gui:ANY ;
     gui:whenValue gui:anyValue ;
     gui:calculationFunction "pulse_speed" ;
     gui:calculationTarget dyn:hasPulseSpeed ;
@@ -108,7 +117,8 @@ gui:shpb_calc_004 a gui:Constraint ;
     rdfs:comment "Compute strain amplitude = V / (2C) from striker velocity and bar wave speed." ;
     dc:created "2025-02-12"^^xsd:date ;
     gui:forClass dyn:SHPBCompression ;
-    gui:triggers dyn:hasStrikerVelocity ;
+    gui:triggers (dyn:hasStrikerVelocity dyn:hasIncidentBar) ;
+    gui:triggerLogic gui:ANY ;
     gui:whenValue gui:anyValue ;
     gui:calculationFunction "pulse_strain_amplitude" ;
     gui:calculationTarget dyn:hasPulseStrainAmplitude ;
@@ -123,7 +133,8 @@ gui:shpb_calc_005 a gui:Constraint ;
     rdfs:comment "Compute stress amplitude = rho*C*V/2 from striker velocity, bar wave speed and density." ;
     dc:created "2025-02-12"^^xsd:date ;
     gui:forClass dyn:SHPBCompression ;
-    gui:triggers dyn:hasStrikerVelocity ;
+    gui:triggers (dyn:hasStrikerVelocity dyn:hasIncidentBar) ;
+    gui:triggerLogic gui:ANY ;
     gui:whenValue gui:anyValue ;
     gui:calculationFunction "pulse_stress_amplitude" ;
     gui:calculationTarget dyn:hasPulseStressAmplitude ;
