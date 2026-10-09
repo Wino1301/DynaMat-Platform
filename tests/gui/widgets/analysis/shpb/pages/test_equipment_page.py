@@ -56,6 +56,17 @@ Validates that:
     is None.
   - Returns False when ``equipment_form_data`` is None / empty.
   - Returns False when any required bar URI is missing.
+- Computed-pulse provenance (finding H9), on the real ontology manager
+  with an unbuilt form (``form_widget`` None):
+  - ``_store_pulse_characteristics`` stamps each of the 5 pulse QV
+    dicts with ``source == "Computed"`` and ``activity`` =
+    ``dyn:_val_equipment``, both with and without input uncertainties
+    (the uncertainty > 0 gate must not gate the stamp), and still
+    writes ``uncertainty`` only when one was computed.
+  - ``_build_page_graph`` turns the stamps into ``dc:source
+    "Computed"^^xsd:string`` + ``prov:wasGeneratedBy dyn:_val_equipment``
+    on each of the 5 pulse blank nodes.  The rename to the test URI is
+    pinned in ``test_export_page.py``.
 """
 
 from __future__ import annotations
@@ -64,10 +75,14 @@ from datetime import date as date_cls
 from types import SimpleNamespace
 
 import pytest
+from rdflib import Literal, Namespace, URIRef
+from rdflib.namespace import XSD
 
-from dynamat.gui.widgets.analysis.shpb.constants import DYN_NS
+from dynamat.gui.parsers import rdf_core
+from dynamat.gui.widgets.analysis.shpb.constants import COMPUTED_SOURCE, DYN_NS
 from dynamat.gui.dependencies.constraint_manager import ConstraintManager
 from dynamat.gui.widgets.analysis.shpb.pages.equipment_page import (
+    _EQUIPMENT_INSTANCE_ID,
     _EXCLUDED_FORM_GROUPS,
     EquipmentPage,
 )
@@ -525,3 +540,125 @@ class TestExtractEquipmentPropertiesEarlyReturns:
             # hasStrikerBar missing
         }
         assert page._extract_equipment_properties() is False
+
+
+# ============================================================================
+# Computed pulse values carry dc:source + prov:wasGeneratedBy (finding H9)
+# ============================================================================
+
+_PULSE_PROPS = (
+    "hasPulseDuration",
+    "hasPulseLength",
+    "hasPulseSpeed",
+    "hasPulseStrainAmplitude",
+    "hasPulseStressAmplitude",
+)
+_DCT = Namespace("http://purl.org/dc/terms/")
+_PROV = Namespace("http://www.w3.org/ns/prov#")
+_PLACEHOLDER = f"{DYN_NS}_val_equipment"
+
+
+def _qv(value: float, prop: str, ontology_manager) -> dict:
+    """A pulse QV dict as the form hands it over: value + the property's unit."""
+    unit = rdf_core.get_default_unit_for_property(
+        f"{DYN_NS}{prop}", ontology_manager.graph,
+    )
+    return {"value": value, "unit": unit, "pattern": "quantity_value",
+            "uncertainty": None}
+
+
+@pytest.fixture
+def pulse_page(page, fresh_state, ontology_manager):
+    """EquipmentPage with the inputs ``_store_pulse_characteristics`` reads.
+
+    Display units follow each property's ``dyn:hasUnit`` (mm, m/s,
+    g/cm^3); the form is never built, so ``form_widget`` stays None and
+    only the state dicts are touched.
+    """
+    fresh_state.sampling_interval = 0.1  # us
+    fresh_state.equipment_properties = {
+        "striker_bar": {"length": 304.8},
+        "incident_bar": {"wave_speed": 4953.3, "density": 7.85},
+    }
+    fresh_state.equipment_form_data = {
+        f"{DYN_NS}hasStrikerVelocity": _qv(15.0, "hasStrikerVelocity", ontology_manager),
+        **{f"{DYN_NS}{p}": _qv(1.0, p, ontology_manager) for p in _PULSE_PROPS},
+    }
+    return page
+
+
+class TestComputedPulseProvenance:
+
+    def test_placeholder_constant_is_the_renamed_instance(self):
+        # The export page's rename map keys on dyn:_val_equipment.
+        assert _EQUIPMENT_INSTANCE_ID == "_val_equipment"
+
+    def test_stamped_without_uncertainty(self, pulse_page, fresh_state):
+        """No input uncertainty -> no computed uncertainty, stamp regardless."""
+        pulse_page._store_pulse_characteristics()
+        assert fresh_state.pulse_characteristics is not None  # computation ran
+        for prop in _PULSE_PROPS:
+            qv = fresh_state.equipment_form_data[f"{DYN_NS}{prop}"]
+            assert qv["source"] == COMPUTED_SOURCE == "Computed", prop
+            assert qv["activity"] == _PLACEHOLDER, prop
+            assert qv["uncertainty"] is None, prop
+
+    def test_stamped_with_uncertainty(self, pulse_page, fresh_state):
+        fresh_state.equipment_properties["striker_bar"]["length_unc"] = 0.1
+        fresh_state.equipment_properties["incident_bar"]["wave_speed_unc"] = 10.0
+        pulse_page._store_pulse_characteristics()
+        for prop in _PULSE_PROPS:
+            qv = fresh_state.equipment_form_data[f"{DYN_NS}{prop}"]
+            assert qv["source"] == COMPUTED_SOURCE, prop
+            assert qv["activity"] == _PLACEHOLDER, prop
+            assert qv["uncertainty"] > 0, prop
+
+    def test_input_fields_are_not_stamped(self, pulse_page, fresh_state):
+        """Only the five computed outputs are stamped; the typed striker
+        velocity is operator input."""
+        pulse_page._store_pulse_characteristics()
+        velocity = fresh_state.equipment_form_data[f"{DYN_NS}hasStrikerVelocity"]
+        assert "source" not in velocity
+        assert "activity" not in velocity
+
+    def test_stamped_even_when_uncertainty_inputs_missing(self, pulse_page, fresh_state):
+        """The form rules computed the values before this runs, so the
+        stamp does not depend on the uncertainty computation: with no
+        sampling interval the computation returns early, the QVs are
+        still stamped and no uncertainty is written."""
+        fresh_state.sampling_interval = None
+        pulse_page._store_pulse_characteristics()
+        assert fresh_state.pulse_characteristics is None
+        for prop in _PULSE_PROPS:
+            qv = fresh_state.equipment_form_data[f"{DYN_NS}{prop}"]
+            assert qv["source"] == COMPUTED_SOURCE, prop
+            assert qv["activity"] == _PLACEHOLDER, prop
+            assert qv["uncertainty"] is None, prop
+
+    def test_only_present_pulse_dicts_are_stamped(self, pulse_page, fresh_state):
+        """A pulse property absent from the form dict is not invented."""
+        del fresh_state.equipment_form_data[f"{DYN_NS}hasPulseSpeed"]
+        pulse_page._store_pulse_characteristics()
+        assert f"{DYN_NS}hasPulseSpeed" not in fresh_state.equipment_form_data
+        qv = fresh_state.equipment_form_data[f"{DYN_NS}hasPulseDuration"]
+        assert qv["source"] == COMPUTED_SOURCE
+
+    def test_page_graph_carries_stamps(self, pulse_page, fresh_state):
+        pulse_page._store_pulse_characteristics()
+        graph = pulse_page._build_page_graph()
+        assert graph is not None
+
+        subject = URIRef(_PLACEHOLDER)
+        for prop in _PULSE_PROPS:
+            nodes = list(graph.objects(subject, URIRef(f"{DYN_NS}{prop}")))
+            assert len(nodes) == 1, prop
+            qv = nodes[0]
+            assert list(graph.objects(qv, _PROV.wasGeneratedBy)) == [subject], prop
+            assert list(graph.objects(qv, _DCT.source)) == [
+                Literal("Computed", datatype=XSD.string)
+            ], prop
+
+        # The typed input carries neither predicate.
+        velocity = next(graph.objects(subject, URIRef(f"{DYN_NS}hasStrikerVelocity")))
+        assert (velocity, _PROV.wasGeneratedBy, None) not in graph
+        assert (velocity, _DCT.source, None) not in graph

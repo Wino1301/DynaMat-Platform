@@ -45,6 +45,11 @@ Ontology Terms
   elastic tests at export time, replacing the equipment-page value
 - ``dyn:hasPulseRiseTime`` — same recompute pattern, from the incident
   pulse; any prior value is replaced at export time
+- ``dc:source`` / ``prov:wasGeneratedBy`` — stamped on both recomputed
+  QuantityValue nodes: ``"Computed"`` and the test URI.  The five
+  equipment-page pulse values arrive stamped with
+  ``dyn:_val_equipment``, which :meth:`ExportPage._rename_instance_ids`
+  rewrites to the test URI along with the subject
 
 Related Modules
 ---------------
@@ -90,8 +95,9 @@ from ...shared.components import (
     load_stage_names,
     render_trust_card,
 )
+from dynamat.ontology.core.namespace_manager import NamespaceManager
 from dynamat.ontology.input_contract import InputContract, augment_with_external_types
-from ..constants import DYN_NS
+from ..constants import COMPUTED_SOURCE, DYN_NS
 
 logger = logging.getLogger(__name__)
 SHPB_COMPRESSION_URI = f"{DYN_NS}SHPBCompression"
@@ -673,6 +679,145 @@ class ExportPage(BaseSHPBPage):
             self.logger.warning(f"TTL preview render failed: {e}", exc_info=True)
             self._ttl_preview.setPlainText(f"# TTL preview failed: {e}")
 
+    # ── Measured pulse properties ─────────────────────────────────────────────
+
+    def _add_measured_pulse_properties(
+        self, final: Graph, test_node: URIRef, ns: NamespaceManager,
+    ) -> None:
+        """Recompute the two raw-signal pulse properties and attach them to the test.
+
+        ``dyn:hasPulseRiseTime`` (every test, from the DSI metric's
+        ``rise_time_s`` context) and ``dyn:hasMeasuredWaveSpeed`` (elastic
+        tests only, from the raw incident / transmitted signals) replace
+        any value already on *test_node*.  Both QuantityValue nodes carry
+        ``dc:source`` :data:`COMPUTED_SOURCE` and ``prov:wasGeneratedBy``
+        *test_node*: the operator never types them.
+
+        Parameters
+        ----------
+        final : rdflib.Graph
+            The merged, renamed export graph; modified in place.
+        test_node : rdflib.URIRef
+            Production URI of the test (already renamed from
+            ``dyn:_val_equipment``).
+        ns : NamespaceManager
+            Namespace registry for QV unit / kind resolution.
+
+        Notes
+        -----
+        A wave-speed failure is logged at WARNING and skipped, so a
+        missing gauge distance or raw signal never blocks the export.
+        """
+        DYN = Namespace(DYN_NS)
+        activity = str(test_node)
+
+        # Rise time — incident pulse, 10%-85% (from DSI metric context)
+        if self.state.has_metrics():
+            dsi_metric = self.state.get_metric('DSI')
+            if dsi_metric and not dsi_metric.skipped and dsi_metric.context:
+                rise_time_s = dsi_metric.context.get('rise_time_s')
+                if rise_time_s is not None and rise_time_s > 0:
+                    rise_time_us = rise_time_s * 1e6  # s -> us
+                    # Uncertainty: sampling interval as time resolution
+                    dt_s = (self.state.sampling_interval or 0) * 1e-6  # us -> s
+                    rise_unc_us = dt_s * 1e6 if dt_s > 0 else 0.0
+
+                    qv_dict = {
+                        'value': rise_time_us,
+                        'unit': 'unit:MicroSEC',
+                        'quantity_kind': 'qkdv:Time',
+                        'source': COMPUTED_SOURCE,
+                        'activity': activity,
+                    }
+                    if rise_unc_us > 0:
+                        qv_dict['uncertainty'] = rise_unc_us
+
+                    rt_bnode = rdf_core.create_quantity_value(
+                        final, qv_dict,
+                        property_uri=f"{DYN_NS}hasPulseRiseTime",
+                        ontology_graph=self.ontology_manager.graph,
+                        ns_manager=ns,
+                    )
+                    # Drop any prior hasPulseRiseTime triple before
+                    # re-asserting; export-time computation is the
+                    # authoritative source for this measured property.
+                    final.remove((test_node, DYN.hasPulseRiseTime, None))
+                    final.add((test_node, DYN.hasPulseRiseTime, rt_bnode))
+
+                    self.logger.info(
+                        f"Added hasPulseRiseTime: {rise_time_us:.2f} "
+                        f"+/- {rise_unc_us:.2f} us"
+                    )
+
+        # Measured wave speed — elastic tests only (raw signal timing)
+        if self.state.is_elastic:
+            try:
+                from dynamat.mechanical.shpb.core.pulse_characteristics import (
+                    calculate_measured_wave_speed,
+                )
+
+                inc_props = (self.state.equipment_properties or {}).get(
+                    'incident_gauge', {})
+                trs_props = (self.state.equipment_properties or {}).get(
+                    'transmission_gauge', {})
+
+                d_inc_mm = inc_props.get('distance_from_specimen')
+                d_trs_mm = trs_props.get('distance_from_specimen')
+                raw_inc = self.state.get_raw_signal('incident')
+                raw_trs = self.state.get_raw_signal('transmitted')
+                dt_us = self.state.sampling_interval  # microseconds
+
+                if (d_inc_mm and d_trs_mm and raw_inc is not None
+                        and raw_trs is not None and dt_us):
+                    import numpy as np
+                    # Build time array in seconds from raw signal length
+                    dt_s = dt_us * 1e-6
+                    n_pts = len(raw_inc)
+                    time_s = np.arange(n_pts) * dt_s
+
+                    # Gauge distance uncertainties (mm -> m)
+                    inc_uncs = inc_props.get('uncertainties', {})
+                    trs_uncs = trs_props.get('uncertainties', {})
+                    d_inc_unc_m = inc_uncs.get('distance_unc', 0.5e-3)
+                    d_trs_unc_m = trs_uncs.get('distance_unc', 0.5e-3)
+
+                    c, c_unc = calculate_measured_wave_speed(
+                        raw_incident=raw_inc,
+                        raw_transmitted=raw_trs,
+                        time=time_s,
+                        d_incident=d_inc_mm * 1e-3,       # mm -> m
+                        d_transmitted=d_trs_mm * 1e-3,     # mm -> m
+                        sampling_interval=dt_s,
+                        d_incident_unc=d_inc_unc_m,
+                        d_transmitted_unc=d_trs_unc_m,
+                    )
+
+                    ws_bnode = rdf_core.create_quantity_value(
+                        final,
+                        {
+                            'value': c,
+                            'unit': 'unit:M-PER-SEC',
+                            'quantity_kind': 'qkdv:Velocity',
+                            'uncertainty': c_unc,
+                            'source': COMPUTED_SOURCE,
+                            'activity': activity,
+                        },
+                        property_uri=f"{DYN_NS}hasMeasuredWaveSpeed",
+                        ontology_graph=self.ontology_manager.graph,
+                        ns_manager=ns,
+                    )
+                    # Same defense as hasPulseRiseTime — strip prior
+                    # values so the freshly-computed wave speed wins.
+                    final.remove((test_node, DYN.hasMeasuredWaveSpeed, None))
+                    final.add((test_node, DYN.hasMeasuredWaveSpeed, ws_bnode))
+
+                    self.logger.info(
+                        f"Added hasMeasuredWaveSpeed: {c:.1f} "
+                        f"+/- {c_unc:.1f} m/s"
+                    )
+            except Exception as e:
+                self.logger.warning(f"Wave speed measurement skipped: {e}")
+
     # ── Export ────────────────────────────────────────────────────────────────
 
     def _export_test(self) -> bool:
@@ -875,109 +1020,7 @@ class ExportPage(BaseSHPBPage):
 
             # ── Measured pulse properties (all tests) ────────────────────────
             test_node = DYN[test_id_clean]
-
-            # Rise time — incident pulse, 10%-85% (from DSI metric context)
-            if self.state.has_metrics():
-                dsi_metric = self.state.get_metric('DSI')
-                if dsi_metric and not dsi_metric.skipped and dsi_metric.context:
-                    rise_time_s = dsi_metric.context.get('rise_time_s')
-                    if rise_time_s is not None and rise_time_s > 0:
-                        rise_time_us = rise_time_s * 1e6  # s -> us
-                        # Uncertainty: sampling interval as time resolution
-                        dt_s = (self.state.sampling_interval or 0) * 1e-6  # us -> s
-                        rise_unc_us = dt_s * 1e6 if dt_s > 0 else 0.0
-
-                        qv_dict = {
-                            'value': rise_time_us,
-                            'unit': 'unit:MicroSEC',
-                            'quantity_kind': 'qkdv:Time',
-                        }
-                        if rise_unc_us > 0:
-                            qv_dict['uncertainty'] = rise_unc_us
-
-                        rt_bnode = rdf_core.create_quantity_value(
-                            final, qv_dict,
-                            property_uri=f"{DYN_NS}hasPulseRiseTime",
-                            ontology_graph=self.ontology_manager.graph,
-                            ns_manager=ns,
-                        )
-                        # Drop any prior hasPulseRiseTime triple before
-                        # re-asserting; export-time computation is the
-                        # authoritative source for this measured property.
-                        final.remove((test_node, DYN.hasPulseRiseTime, None))
-                        final.add((test_node, DYN.hasPulseRiseTime, rt_bnode))
-
-                        self.logger.info(
-                            f"Added hasPulseRiseTime: {rise_time_us:.2f} "
-                            f"+/- {rise_unc_us:.2f} us"
-                        )
-
-            # Measured wave speed — elastic tests only (raw signal timing)
-            if self.state.is_elastic:
-                try:
-                    from dynamat.mechanical.shpb.core.pulse_characteristics import (
-                        calculate_measured_wave_speed,
-                    )
-
-                    inc_props = (self.state.equipment_properties or {}).get(
-                        'incident_gauge', {})
-                    trs_props = (self.state.equipment_properties or {}).get(
-                        'transmission_gauge', {})
-
-                    d_inc_mm = inc_props.get('distance_from_specimen')
-                    d_trs_mm = trs_props.get('distance_from_specimen')
-                    raw_inc = self.state.get_raw_signal('incident')
-                    raw_trs = self.state.get_raw_signal('transmitted')
-                    dt_us = self.state.sampling_interval  # microseconds
-
-                    if (d_inc_mm and d_trs_mm and raw_inc is not None
-                            and raw_trs is not None and dt_us):
-                        import numpy as np
-                        # Build time array in seconds from raw signal length
-                        dt_s = dt_us * 1e-6
-                        n_pts = len(raw_inc)
-                        time_s = np.arange(n_pts) * dt_s
-
-                        # Gauge distance uncertainties (mm -> m)
-                        inc_uncs = inc_props.get('uncertainties', {})
-                        trs_uncs = trs_props.get('uncertainties', {})
-                        d_inc_unc_m = inc_uncs.get('distance_unc', 0.5e-3)
-                        d_trs_unc_m = trs_uncs.get('distance_unc', 0.5e-3)
-
-                        c, c_unc = calculate_measured_wave_speed(
-                            raw_incident=raw_inc,
-                            raw_transmitted=raw_trs,
-                            time=time_s,
-                            d_incident=d_inc_mm * 1e-3,       # mm -> m
-                            d_transmitted=d_trs_mm * 1e-3,     # mm -> m
-                            sampling_interval=dt_s,
-                            d_incident_unc=d_inc_unc_m,
-                            d_transmitted_unc=d_trs_unc_m,
-                        )
-
-                        ws_bnode = rdf_core.create_quantity_value(
-                            final,
-                            {
-                                'value': c,
-                                'unit': 'unit:M-PER-SEC',
-                                'quantity_kind': 'qkdv:Velocity',
-                                'uncertainty': c_unc,
-                            },
-                            property_uri=f"{DYN_NS}hasMeasuredWaveSpeed",
-                            ontology_graph=self.ontology_manager.graph,
-                            ns_manager=ns,
-                        )
-                        # Same defense as hasPulseRiseTime — strip prior
-                        # values so the freshly-computed wave speed wins.
-                        final.remove((test_node, DYN.hasMeasuredWaveSpeed, None))
-                        final.add((test_node, DYN.hasMeasuredWaveSpeed, ws_bnode))
-
-                        self.logger.info(
-                            f"Added hasMeasuredWaveSpeed: {c:.1f} "
-                            f"+/- {c_unc:.1f} m/s"
-                        )
-                except Exception as e:
-                    self.logger.warning(f"Wave speed measurement skipped: {e}")
+            self._add_measured_pulse_properties(final, test_node, ns)
 
             # ── Gauge Calibration Certificate (elastic tests only) ─────────
             if self.state.is_elastic and self.state.has_metrics():

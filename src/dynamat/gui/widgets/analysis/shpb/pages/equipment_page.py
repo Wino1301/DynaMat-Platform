@@ -42,6 +42,9 @@ Ontology Terms
   ``dyn:hasPulseStrainAmplitude`` / ``dyn:hasPulseStressAmplitude`` /
   ``dyn:hasPulseSpeed`` — computed by :class:`PulseCharacteristics`
   from equipment
+- ``dc:source`` / ``prov:wasGeneratedBy`` — stamped on each of those
+  five pulse QuantityValue nodes: ``"Computed"`` and the test
+  (``dyn:_val_equipment`` here, renamed to the test URI at export)
 - ``dyn:hasMeasuredWaveSpeed`` — rendered in the PulseCharacteristics
   group; on an elastic test the export page recomputes it from the
   raw signals and replaces the form value
@@ -90,7 +93,7 @@ from ......mechanical.shpb.io.specimen_loader import SpecimenLoader
 from ......mechanical.shpb.io.equipment_resolver import resolve_equipment
 from ......config import config
 from .....builders.customizable_form_builder import CustomizableFormBuilder
-from ..constants import DYN_NS
+from ..constants import COMPUTED_SOURCE, DYN_NS
 
 if TYPE_CHECKING:
     # Type-only: importing ``dependencies`` at module scope closes a cycle.
@@ -107,6 +110,20 @@ logger = logging.getLogger(__name__)
 # Form groups owned by other pages (gauges: raw data page; user: main window).
 _EXCLUDED_FORM_GROUPS: frozenset[str] = frozenset(
     {"StrainGaugeConfiguration", "UserSelection"}
+)
+
+# Placeholder instance ID of the page graph; the export page renames it
+# to the test URI (subject and object position alike).
+_EQUIPMENT_INSTANCE_ID = "_val_equipment"
+
+# Pulse characteristics the form rules compute from the striker velocity;
+# stamped dc:source "Computed" + prov:wasGeneratedBy the test on save.
+_COMPUTED_PULSE_PROPERTIES: tuple[str, ...] = (
+    "hasPulseDuration",
+    "hasPulseLength",
+    "hasPulseSpeed",
+    "hasPulseStrainAmplitude",
+    "hasPulseStressAmplitude",
 )
 
 
@@ -321,7 +338,7 @@ class EquipmentPage(BaseSHPBPage):
             current_user = self.get_current_user()
             if current_user:
                 instance_uri = rdf_core.create_instance_uri(
-                    "_val_equipment", self._instance_writer.ns_manager,
+                    _EQUIPMENT_INSTANCE_ID, self._instance_writer.ns_manager,
                 )
                 extra_triples.append(
                     (instance_uri, DYN.hasUser, URIRef(current_user))
@@ -330,7 +347,7 @@ class EquipmentPage(BaseSHPBPage):
             return self._build_graph_from_form_data(
                 self.state.equipment_form_data,
                 f"{DYN_NS}SHPBCompression",
-                "_val_equipment",
+                _EQUIPMENT_INSTANCE_ID,
                 exclude_properties=exclude,
                 extra_triples=extra_triples,
                 skip_range_types={"performedOn", "hasUser"},
@@ -587,12 +604,21 @@ class EquipmentPage(BaseSHPBPage):
 
         The detection page reads state.pulse_characteristics to auto-fill
         hasPulsePoints in its PulseDetectionParams forms.
+
+        Each of the 5 pulse QV dicts in ``state.equipment_form_data`` is
+        first stamped by :meth:`_stamp_computed_pulse_values`; the stamp
+        does not depend on the uncertainty computation below succeeding,
+        because the form rules have already computed the values by the
+        time this runs.
         """
         equipment = self.state.equipment_properties
         form_data = self.state.equipment_form_data
         sampling_interval = self.state.sampling_interval
 
-        if not equipment or not form_data:
+        if not form_data:
+            return
+        self._stamp_computed_pulse_values(form_data)
+        if not equipment:
             return
 
         striker = equipment.get('striker_bar', {})
@@ -722,4 +748,29 @@ class EquipmentPage(BaseSHPBPage):
 
         except Exception as e:
             self.logger.error(f"Failed to compute pulse characteristics: {e}")
+
+    def _stamp_computed_pulse_values(self, form_data: dict) -> None:
+        """Stamp the 5 pulse QV dicts as computed by this test.
+
+        The form rules (``gui_shpb_rules.ttl``) fill the five pulse
+        characteristics from the striker velocity; the operator never
+        types them.  Each QV dict present in *form_data* gets
+        ``source = COMPUTED_SOURCE`` and ``activity`` = the page's
+        ``dyn:_val_equipment`` placeholder, which the export page's
+        ``_rename_instance_ids`` rewrites to the test URI, so the written
+        blank nodes carry ``dc:source`` + ``prov:wasGeneratedBy``.
+
+        Parameters
+        ----------
+        form_data : dict
+            ``state.equipment_form_data``; mutated in place.
+        """
+        pulse_activity = str(rdf_core.create_instance_uri(
+            _EQUIPMENT_INSTANCE_ID, self._instance_writer.ns_manager,
+        ))
+        for local_name in _COMPUTED_PULSE_PROPERTIES:
+            qv = form_data.get(f"{DYN_NS}{local_name}")
+            if isinstance(qv, dict):
+                qv['source'] = COMPUTED_SOURCE
+                qv['activity'] = pulse_activity
 

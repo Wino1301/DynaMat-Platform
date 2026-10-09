@@ -60,6 +60,18 @@ Validates that:
   render failures surfacing as ``# TTL preview failed`` text.
 - ``_collect_export_form_data`` reads the live widgets and strips the
   override reason.
+- Computed-pulse provenance (finding H9):
+  - ``_rename_instance_ids`` rewrites an equipment-page QV's
+    ``prov:wasGeneratedBy dyn:_val_equipment`` to the test URI and
+    keeps its ``dc:source "Computed"`` (graph layer: the QV is built
+    from the page's dict shape via ``rdf_core.add_value_to_graph``).
+  - ``_add_measured_pulse_properties`` writes ``dyn:hasPulseRiseTime``
+    and ``dyn:hasMeasuredWaveSpeed`` blank nodes carrying ``dc:source
+    "Computed"`` + ``prov:wasGeneratedBy`` the test, and still replaces
+    a prior value.
+  - The save gate (``rdf_core.validate_graph``) reports nothing on the
+    stamped nodes or the two predicates, while flagging an empty QV
+    control on the same graph.
 """
 
 from __future__ import annotations
@@ -71,9 +83,9 @@ from typing import Any
 import pytest
 from PyQt6.QtWidgets import QGroupBox, QLabel
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
-from rdflib.namespace import RDF
+from rdflib.namespace import RDF, XSD
 
-from dynamat.gui.widgets.analysis.shpb.constants import DYN_NS
+from dynamat.gui.widgets.analysis.shpb.constants import COMPUTED_SOURCE, DYN_NS
 from dynamat.gui.widgets.analysis.shpb.pages.export_page import (
     SHPB_COMPRESSION_URI,
     _SUPPRESSED_ID_PROPERTIES,
@@ -723,3 +735,141 @@ class TestCollectExportFormData:
         data = built_page._collect_export_form_data()
         assert data[f"{DYN_NS}isAssessmentOverridden"] is True
         assert data[f"{DYN_NS}hasOverrideReason"] == "expert override"
+
+
+# ============================================================================
+# Computed pulse values carry dc:source + prov:wasGeneratedBy (finding H9)
+# ============================================================================
+
+_DCT = Namespace("http://purl.org/dc/terms/")
+_PROV = Namespace("http://www.w3.org/ns/prov#")
+_COMPUTED = Literal("Computed", datatype=XSD.string)
+
+
+class TestComputedProvenance:
+    """The seven wizard-computed pulse QVs reach the TTL stamped.
+
+    Five arrive from the equipment page stamped with its
+    ``dyn:_val_equipment`` placeholder (the page-level stamp is pinned in
+    ``test_equipment_page.py``); here, at the graph layer, a QV built from
+    the same dict shape through ``rdf_core.add_value_to_graph`` is run
+    through ``_rename_instance_ids``.  The other two are recomputed at
+    export by ``_add_measured_pulse_properties``.
+    """
+
+    def _equipment_graph(self, page) -> tuple[Graph, BNode]:
+        from dynamat.gui.parsers import rdf_core
+        from dynamat.gui.widgets.analysis.shpb.pages.equipment_page import (
+            _EQUIPMENT_INSTANCE_ID,
+        )
+
+        ns = page._instance_writer.ns_manager
+        placeholder = rdf_core.create_instance_uri(_EQUIPMENT_INSTANCE_ID, ns)
+        g = Graph()
+        g.add((placeholder, RDF.type, URIRef(SHPB_COMPRESSION_URI)))
+        rdf_core.add_value_to_graph(
+            g, placeholder, f"{DYN_NS}hasPulseDuration",
+            {"value": 0.123, "unit": "unit:MilliSEC",
+             "source": COMPUTED_SOURCE, "activity": str(placeholder)},
+            page.ontology_manager.graph, ns,
+        )
+        return g, next(g.objects(placeholder, URIRef(f"{DYN_NS}hasPulseDuration")))
+
+    def test_rename_maps_equipment_activity_to_test_uri(self, page):
+        g, qv = self._equipment_graph(page)
+        assert list(g.objects(qv, _PROV.wasGeneratedBy)) == [
+            URIRef(f"{DYN_NS}_val_equipment")
+        ]
+
+        out = page._rename_instance_ids(g, "DYNML-A356-0001")
+
+        test_uri = URIRef(f"{DYN_NS}DYNML_A356_0001")
+        assert list(out.objects(qv, _PROV.wasGeneratedBy)) == [test_uri]
+        assert list(out.objects(qv, _DCT.source)) == [_COMPUTED]
+        assert (test_uri, URIRef(f"{DYN_NS}hasPulseDuration"), qv) in out
+        assert URIRef(f"{DYN_NS}_val_equipment") not in set(out.all_nodes())
+
+    def _measured_state(self, fresh_state, monkeypatch):
+        import numpy as np
+        import dynamat.mechanical.shpb.core.pulse_characteristics as pc
+
+        fresh_state.is_elastic = True
+        fresh_state.sampling_interval = 0.1  # us
+        fresh_state.has_metrics = lambda: True
+        fresh_state.get_metric = lambda name: SimpleNamespace(
+            skipped=False, context={"rise_time_s": 12.5e-6},
+        )
+        fresh_state.equipment_properties = {
+            "incident_gauge": {"distance_from_specimen": 900.0},
+            "transmission_gauge": {"distance_from_specimen": 900.0},
+        }
+        fresh_state.get_raw_signal = lambda key: np.zeros(64)
+        monkeypatch.setattr(
+            pc, "calculate_measured_wave_speed",
+            lambda **_kw: (4950.0, 12.0),
+        )
+
+    def test_measured_properties_stamped(self, page, fresh_state, monkeypatch):
+        self._measured_state(fresh_state, monkeypatch)
+        test_node = URIRef(f"{DYN_NS}T_0001")
+        final = Graph()
+
+        page._add_measured_pulse_properties(
+            final, test_node, page._instance_writer.ns_manager,
+        )
+
+        for local in ("hasPulseRiseTime", "hasMeasuredWaveSpeed"):
+            nodes = list(final.objects(test_node, URIRef(f"{DYN_NS}{local}")))
+            assert len(nodes) == 1, local
+            qv = nodes[0]
+            assert list(final.objects(qv, _PROV.wasGeneratedBy)) == [test_node], local
+            assert list(final.objects(qv, _DCT.source)) == [_COMPUTED], local
+
+    def test_measured_properties_replace_prior_value(
+        self, page, fresh_state, monkeypatch,
+    ):
+        """The recompute still replaces a value carried in from the pages."""
+        self._measured_state(fresh_state, monkeypatch)
+        test_node = URIRef(f"{DYN_NS}T_0001")
+        final = Graph()
+        stale = BNode()
+        final.add((test_node, URIRef(f"{DYN_NS}hasMeasuredWaveSpeed"), stale))
+
+        page._add_measured_pulse_properties(
+            final, test_node, page._instance_writer.ns_manager,
+        )
+        speeds = list(final.objects(test_node, URIRef(f"{DYN_NS}hasMeasuredWaveSpeed")))
+        assert len(speeds) == 1 and speeds[0] != stale
+
+    def test_stamped_qv_passes_save_gate(self, page, fresh_state, monkeypatch, ontology_manager):
+        """No shape constrains dc:source / prov:wasGeneratedBy on a QV node.
+
+        The test node itself is incomplete and fails its own shapes; the
+        assertion is on the stamped blank nodes and the two predicates.
+        """
+        from dynamat.gui.parsers import rdf_core
+
+        self._measured_state(fresh_state, monkeypatch)
+        g, pulse_qv = self._equipment_graph(page)
+        final = page._rename_instance_ids(g, "T0001")
+        test_node = URIRef(f"{DYN_NS}T0001")
+        page._add_measured_pulse_properties(
+            final, test_node, page._instance_writer.ns_manager,
+        )
+        stamped = set(final.subjects(_DCT.source, _COMPUTED))
+        assert pulse_qv in stamped and len(stamped) == 3
+        # Control: an empty QV on the same test, so the assertion below
+        # cannot pass because the gate never reached the blank nodes.
+        control = BNode()
+        final.add((control, RDF.type, URIRef("http://qudt.org/schema/qudt/QuantityValue")))
+        final.add((test_node, URIRef(f"{DYN_NS}hasPulseLength"), control))
+
+        result = rdf_core.validate_graph(final, ontology_manager)
+
+        issues = result.get_all_issues()
+        assert any(i.focus_node == str(control) for i in result.violations)
+        assert not [i for i in issues if i.focus_node in {str(n) for n in stamped}]
+        assert not [
+            i for i in issues
+            if i.result_path in {str(_DCT.source), str(_PROV.wasGeneratedBy)}
+        ]

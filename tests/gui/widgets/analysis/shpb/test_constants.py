@@ -1,15 +1,27 @@
 """Tests for dynamat.gui.widgets.analysis.shpb.constants.
 
-Single-constant module documenting the ontology namespace string
-consumed by SHPB wizard pages.
+Constants shared by the SHPB wizard pages: the ontology namespace
+string and the ``dc:source`` text for wizard-computed values.
 
 Validates that:
 - ``DYN_NS`` is the documented platform ontology namespace string.
+- ``COMPUTED_SOURCE`` is ``"Computed"`` and is not one of the
+  user-selectable ``SOURCE_CATEGORIES`` of the provenanced QV widget.
 """
 
 from __future__ import annotations
 
-from dynamat.gui.widgets.analysis.shpb.constants import DYN_NS
+from dynamat.gui.widgets.analysis.shpb.constants import COMPUTED_SOURCE, DYN_NS
+
+
+class TestComputedSource:
+
+    def test_value(self):
+        assert COMPUTED_SOURCE == "Computed"
+
+    def test_not_a_user_choice(self):
+        from dynamat.gui.widgets.base import SOURCE_CATEGORIES
+        assert COMPUTED_SOURCE not in SOURCE_CATEGORIES
 
 
 class TestDynNs:

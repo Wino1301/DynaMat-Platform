@@ -89,8 +89,9 @@ class QuantityValueDict(TypedDict):
     - ``quantity_kind`` -- ``qudt:hasQuantityKind`` URI.
     - ``uncertainty`` -- point value only; ``qudt:standardUncertainty``,
       consumed by the consensus aggregator.
-    - ``source`` -- ``dc:source`` text such as ``"Literature"`` or
-      ``"Consensus"``.
+    - ``source`` -- ``dc:source`` text such as ``"Literature"``,
+      ``"Consensus"`` or ``"Computed"`` (a value the SHPB wizard
+      computes, never typed).
     - ``activity`` -- ``prov:wasGeneratedBy`` URI of the test that
       produced the value.
     - ``citation`` / ``contributor`` / ``created`` --
