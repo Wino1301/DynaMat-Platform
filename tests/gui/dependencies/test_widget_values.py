@@ -12,6 +12,9 @@ Validates that:
   single value and list inputs.
 - ``set_widget_uncertainty`` only touches QuantityValueWidget; no-op
   on every other type.
+- ``set_widget_source`` sets and clears a QuantityValueWidget's
+  ``dc:source`` slot (seen in ``getData``) and is a no-op on a
+  primitive and on the bounds corridor.
 - ``reset_widget_to_default`` returns each supported widget to its
   empty/zero state.
 - ``set_field_visibility`` toggles widget + label together.
@@ -46,6 +49,7 @@ from dynamat.gui.dependencies.widget_values import (
     reset_widget_to_default,
     set_field_visibility,
     set_widget_enabled,
+    set_widget_source,
     set_widget_uncertainty,
     set_widget_unit,
     set_widget_value,
@@ -265,6 +269,37 @@ class TestSetWidgetUncertainty:
         set_widget_uncertainty(w, 0.01)
         # Widget unchanged
         assert w.text() == ""
+
+
+# ============================================================================
+# set_widget_source
+# ============================================================================
+
+class TestSetWidgetSource:
+
+    def test_sets_and_clears_point_value_source(self, qtbot):
+        from dynamat.gui.widgets.base.quantity_value_widget import (
+            QuantityValueWidget,
+        )
+        w = QuantityValueWidget()
+        qtbot.addWidget(w)
+        set_widget_source(w, "Computed")
+        assert w.getData()["source"] == "Computed"
+        set_widget_source(w, None)
+        assert "source" not in w.getData()
+
+    def test_no_op_on_primitive(self, qtbot):
+        w = QDoubleSpinBox()
+        qtbot.addWidget(w)
+        set_widget_source(w, "Computed")  # must not raise
+        assert w.value() == 0.0
+
+    def test_no_op_on_corridor(self, qtbot):
+        w = _corridor(qtbot)
+        before = w.getData()
+        set_widget_source(w, "Computed")
+        assert w.getData() == before
+        assert "source" not in w.getData()
 
 
 # ============================================================================

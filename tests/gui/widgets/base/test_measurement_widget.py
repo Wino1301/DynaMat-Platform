@@ -401,6 +401,9 @@ _POINT_ONLY_SITES: dict[tuple[str, str], str] = {
         "accepts a bare scalar; the family branch takes only a dict",
     ("dependencies/widget_values.py", "set_widget_uncertainty"):
         "writes the uncertainty spinbox",
+    ("dependencies/widget_values.py", "set_widget_source"):
+        "marks a calculation target Computed; a scalar result only lands "
+        "on a point value",
     ("dependencies/widget_values.py", "reset_widget_to_default"):
         "zeroes the value only; the family branch calls clear()",
     ("dependencies/widget_values.py", "connect_trigger_signal"):

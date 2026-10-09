@@ -47,6 +47,14 @@ Validates that:
 - Public signals (``valueChanged``, ``unitChanged``,
   ``uncertaintyChanged``, ``dataChanged``) fire from the sub-widget
   emit chain.
+- Provenance-source slot (finding H9): ``getData`` carries ``source``
+  only after ``setSource``; ``setData`` restores a dict's ``source``,
+  clears a ``"Computed"`` source when the dict has none and keeps any
+  other source; a user edit of the value spinbox (Up-arrow key event)
+  clears ``"Computed"`` but not another source; programmatic writes
+  (``setValue``, ``setData``, ``setDecimals`` rounding, ``setRange``
+  clamping) keep it; ``clear`` drops it; ``dataChanged`` fires once per
+  real slot change.
 """
 
 from __future__ import annotations
@@ -55,8 +63,10 @@ from types import SimpleNamespace
 from typing import Optional
 
 import pytest
+from PyQt6.QtCore import Qt
 
 from dynamat.gui.widgets.base.quantity_value_widget import QuantityValueWidget
+from dynamat.ontology.types import COMPUTED_SOURCE
 
 
 # ============================================================================
@@ -536,3 +546,100 @@ class TestSignals:
         with qtbot.waitSignal(w.uncertaintyChanged, timeout=1000) as blocker:
             w.uncertainty_spinbox.setValue(0.05)
         assert blocker.args[0] == pytest.approx(0.05)
+
+
+# ============================================================================
+# Provenance-source slot (finding H9)
+# ============================================================================
+
+class TestSourceSlot:
+
+    @pytest.fixture
+    def w(self, qtbot):
+        w = QuantityValueWidget(
+            default_unit="http://qudt.org/vocab/unit/MilliM",
+            available_units=_length_units(),
+        )
+        qtbot.addWidget(w)
+        w.setValue(12.5)
+        return w
+
+    def test_no_source_by_default(self, w):
+        assert w.source() is None
+        assert "source" not in w.getData()
+
+    def test_get_data_emits_source_after_set_source(self, w):
+        w.setSource(COMPUTED_SOURCE)
+        assert w.source() == "Computed"
+        assert w.getData()["source"] == "Computed"
+
+    def test_set_source_empty_clears(self, w):
+        w.setSource(COMPUTED_SOURCE)
+        w.setSource("")
+        assert w.source() is None
+        assert "source" not in w.getData()
+
+    def test_set_data_restores_source(self, qtbot, w):
+        """A reloaded QV dict (quantity_helpers shape) keeps its source."""
+        w.setData({"value": 3.0, "unit": "http://qudt.org/vocab/unit/MilliM",
+                   "source": COMPUTED_SOURCE})
+        assert w.getData()["source"] == COMPUTED_SOURCE
+
+        fresh = QuantityValueWidget(available_units=_length_units())
+        qtbot.addWidget(fresh)
+        fresh.setData(w.getData())
+        assert fresh.getData()["source"] == COMPUTED_SOURCE
+
+    def test_set_data_without_source_clears_computed(self, w):
+        w.setSource(COMPUTED_SOURCE)
+        w.setData({"value": 3.0, "unit": "http://qudt.org/vocab/unit/MilliM"})
+        assert w.source() is None
+
+    def test_set_data_without_source_keeps_other_source(self, w):
+        w.setSource("Literature")
+        w.setData({"value": 3.0, "unit": "http://qudt.org/vocab/unit/MilliM"})
+        assert w.source() == "Literature"
+
+    def test_user_edit_clears_computed(self, qtbot, w):
+        w.setSource(COMPUTED_SOURCE)
+        qtbot.keyClick(w.value_spinbox, Qt.Key.Key_Up)
+        assert w.getValue() == pytest.approx(12.6)  # the key did edit
+        assert w.source() is None
+        assert "source" not in w.getData()
+
+    def test_user_edit_keeps_other_source(self, qtbot, w):
+        w.setSource("Literature")
+        qtbot.keyClick(w.value_spinbox, Qt.Key.Key_Up)
+        assert w.source() == "Literature"
+
+    def test_programmatic_set_value_keeps_computed(self, w):
+        w.setSource(COMPUTED_SOURCE)
+        w.setValue(99.0)
+        assert w.source() == COMPUTED_SOURCE
+
+    def test_programmatic_set_data_with_source_keeps_computed(self, w):
+        w.setData({"value": 7.0, "source": COMPUTED_SOURCE})
+        assert w.source() == COMPUTED_SOURCE
+
+    def test_rounding_and_clamping_keep_computed(self, w):
+        """setDecimals rounds and setRange clamps the value, which emits
+        valueChanged; neither is a user edit."""
+        w.setValue(12.123456)
+        w.setSource(COMPUTED_SOURCE)
+        w.setDecimals(1)
+        assert w.getValue() == pytest.approx(12.1)
+        w.setRange(0.0, 5.0)
+        assert w.getValue() == pytest.approx(5.0)
+        assert w.source() == COMPUTED_SOURCE
+
+    def test_clear_drops_source(self, w):
+        w.setSource(COMPUTED_SOURCE)
+        w.clear()
+        assert w.source() is None
+
+    def test_data_changed_fires_on_slot_change_only(self, qtbot, w):
+        fired: list[int] = []
+        w.dataChanged.connect(lambda: fired.append(1))
+        w.setSource(COMPUTED_SOURCE)
+        w.setSource(COMPUTED_SOURCE)  # unchanged: no second emit
+        assert len(fired) == 1

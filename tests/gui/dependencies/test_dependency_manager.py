@@ -67,6 +67,26 @@ Validates that:
   via a widened target-widget decimal count (``_decimals_for``), which
   also restores to the default 6 decimals once a later calculation
   lands in equal input units.
+- A calculation target reads ``dc:source "Computed"`` (finding H9),
+  through the shipped rules.  On the real Specimen form (plain
+  ``QuantityValueWidget`` targets): ``dyn:hasOriginalCrossSection``
+  (``specimen_c005``) and ``dyn:hasFinalCrossSection`` (``specimen_c006``)
+  carry it in ``getData``, a calculation skipped for a missing input
+  marks nothing, and the typed input is never marked.  On a real
+  ``dyn:IncidentBar`` form built with ``provenance_enabled=True`` (as
+  the IndividualManager builds it), ``bar_c001`` fills the provenanced,
+  ``gui:isReadOnly`` cross-section: the combo shows "Computed" and is
+  disabled, the value spinbox stays read-only.  End to end, both write
+  paths put ``dc:source "Computed"^^xsd:string`` on the cross-section
+  blank node and nothing (no ``dc:source``, no
+  ``prov:wasGeneratedBy``) on the typed diameter: the Specimen form dict
+  (``FormDataHandler.extract_form_data``) through
+  ``InstanceWriter.create_single_instance``, and the Bar form dict
+  through ``IndividualWriter.build_individual_graph``.  The node read
+  back with ``extract_measurement_dict`` (the reader behind
+  ``InstanceQueryBuilder`` and ``IndividualWriter.read_individual_data``)
+  restores the mark through ``setData`` on a fresh form and re-saves it
+  unchanged.
 """
 
 from __future__ import annotations
@@ -1075,3 +1095,183 @@ class TestShippedPowerCompositionRules:
         # Six specimen cross-section rules + the Bar one; a drop to zero
         # would make this guard vacuous.
         assert len(checked) >= 7, checked
+
+
+# ============================================================================
+# Calculation targets carry dc:source "Computed" (finding H9)
+# ============================================================================
+
+_FINAL_DIAMETER = _DYN + "hasFinalDiameter"
+_FINAL_CROSS_SECTION = _DYN + "hasFinalCrossSection"
+_FINAL_CIRCULAR_RULE = "https://dynamat.utep.edu/ontology/gui#specimen_c006"
+_BAR_RULE = "https://dynamat.utep.edu/ontology/gui#bar_c001"
+_INCIDENT_BAR = _DYN + "IncidentBar"
+_DCT_SOURCE = "http://purl.org/dc/terms/source"
+_PROV_GENERATED_BY = "http://www.w3.org/ns/prov#wasGeneratedBy"
+
+
+def _calculate(dm, rule_uri, input_uri, value):
+    """Type *value* mm into *input_uri* and run the shipped *rule_uri*."""
+    dm._set_widget_unit(input_uri, _UNIT + "MilliM")
+    dm._set_widget_value(input_uri, value)
+    dm._action_calculate(dm.constraint_manager.get_constraint(rule_uri))
+
+
+def _only_node(graph, subject, prop):
+    from rdflib import URIRef
+
+    (bnode,) = graph.objects(subject, URIRef(prop))
+    return bnode
+
+
+def _provenance(graph, node) -> tuple[set, set]:
+    from rdflib import URIRef
+
+    return (
+        set(graph.objects(node, URIRef(_DCT_SOURCE))),
+        set(graph.objects(node, URIRef(_PROV_GENERATED_BY))),
+    )
+
+
+def _computed_literal():
+    from rdflib import Literal
+    from rdflib.namespace import XSD
+
+    return Literal("Computed", datatype=XSD.string)
+
+
+class TestCalculationMarksComputed:
+    """Specimen form: plain point-value targets."""
+
+    @pytest.fixture
+    def calc_dm(self, dm, form_widget):
+        dm.active_form = form_widget
+        return dm
+
+    @staticmethod
+    def _widget(dm, uri):
+        return dm.active_form.form_fields[uri].widget
+
+    @pytest.mark.parametrize("rule, input_uri, target_uri", [
+        (_CIRCULAR_RULE, _DIAMETER, _CROSS_SECTION),
+        (_FINAL_CIRCULAR_RULE, _FINAL_DIAMETER, _FINAL_CROSS_SECTION),
+    ])
+    def test_target_reads_computed(self, calc_dm, rule, input_uri, target_uri):
+        from dynamat.ontology.types import COMPUTED_SOURCE
+
+        _calculate(calc_dm, rule, input_uri, 12.7)
+        target = self._widget(calc_dm, target_uri)
+        assert target.getValue() == pytest.approx(126.677, rel=1e-4)
+        assert target.getData()["source"] == COMPUTED_SOURCE
+
+    def test_inputs_are_not_marked(self, calc_dm):
+        _calculate(calc_dm, _CIRCULAR_RULE, _DIAMETER, 12.7)
+        assert "source" not in self._widget(calc_dm, _DIAMETER).getData()
+
+    def test_skipped_calculation_marks_nothing(self, calc_dm):
+        """No diameter: the inputs do not resolve and the target is untouched."""
+        calc_dm._action_calculate(
+            calc_dm.constraint_manager.get_constraint(_FINAL_CIRCULAR_RULE)
+        )
+        assert "source" not in self._widget(calc_dm, _FINAL_CROSS_SECTION).getData()
+
+    def test_instance_writer_round_trip(self, calc_dm, ontology_manager, qtbot):
+        from rdflib import Graph
+
+        from dynamat.gui.core.data_handler import FormDataHandler
+        from dynamat.gui.core.form_manager import FormManager
+        from dynamat.gui.parsers.instance_writer import InstanceWriter
+        from dynamat.ontology.query.quantity_helpers import extract_measurement_dict
+
+        _calculate(calc_dm, _CIRCULAR_RULE, _DIAMETER, 12.7)
+        form_data = FormDataHandler().extract_form_data(
+            calc_dm.active_form, ignore_visibility=True,
+        )
+        data = {k: form_data[k] for k in (_DIAMETER, _CROSS_SECTION)}
+
+        writer = InstanceWriter(ontology_manager)
+        g = Graph()
+        subject = writer.create_single_instance(g, data, SPECIMEN_URI, "H9_TEST")
+        cs_node = _only_node(g, subject, _CROSS_SECTION)
+        assert _provenance(g, cs_node) == ({_computed_literal()}, set())
+        assert _provenance(g, _only_node(g, subject, _DIAMETER)) == (set(), set())
+
+        # Load -> widget restore -> re-save on a fresh form.
+        loaded = extract_measurement_dict(g, cs_node)
+        assert loaded["source"] == "Computed"
+        fresh = FormManager(ontology_manager).create_form(SPECIMEN_URI)
+        qtbot.addWidget(fresh)
+        fresh_widget = fresh.form_fields[_CROSS_SECTION].widget
+        fresh_widget.setData(loaded)
+        g2 = Graph()
+        subject = writer.create_single_instance(
+            g2, {_CROSS_SECTION: fresh_widget.getData()}, SPECIMEN_URI, "H9_TEST",
+        )
+        cs_node = _only_node(g2, subject, _CROSS_SECTION)
+        assert _provenance(g2, cs_node) == ({_computed_literal()}, set())
+
+
+class TestBarCrossSectionMarksComputed:
+    """Bar form as the IndividualManager builds it: provenanced target."""
+
+    @pytest.fixture
+    def bar_form(self, ontology_manager, qtbot):
+        from dynamat.gui.core.form_manager import FormManager
+
+        form = FormManager(ontology_manager, provenance_enabled=True).create_form(
+            _INCIDENT_BAR
+        )
+        qtbot.addWidget(form)
+        return form
+
+    @pytest.fixture
+    def bar_dm(self, dm, bar_form):
+        dm.active_form = bar_form
+        return dm
+
+    def test_provenanced_target_reads_computed_and_stays_read_only(self, bar_dm):
+        from dynamat.gui.widgets.base.provenanced_quantity_value_widget import (
+            ProvenancedQuantityValueWidget,
+        )
+
+        _calculate(bar_dm, _BAR_RULE, _DIAMETER, 19.05)
+        target = bar_dm.active_form.form_fields[_CROSS_SECTION].widget
+        assert isinstance(target, ProvenancedQuantityValueWidget)
+        assert target.getData()["source"] == "Computed"
+        assert target.source_combo.currentText() == "Computed"
+        assert target.source_combo.isEnabled() is False
+        # gui:isReadOnly survives the combo change the mark makes.
+        assert target.value_spinbox.isReadOnly() is True
+
+    def test_individual_writer_round_trip(
+        self, bar_dm, ontology_manager, qtbot,
+    ):
+        from dynamat.gui.core.data_handler import FormDataHandler
+        from dynamat.gui.core.form_manager import FormManager
+        from dynamat.gui.parsers.individual_writer import IndividualWriter
+        from dynamat.ontology.query.quantity_helpers import extract_measurement_dict
+        from rdflib import URIRef
+
+        _calculate(bar_dm, _BAR_RULE, _DIAMETER, 19.05)
+        form_data = FormDataHandler().extract_form_data(
+            bar_dm.active_form, ignore_visibility=True,
+        )
+        data = {k: form_data[k] for k in (_DIAMETER, _CROSS_SECTION)}
+
+        writer = IndividualWriter(ontology_manager)
+        individual = _DYN + "IncidentBar_H9_TEST"
+        g = writer.build_individual_graph(_INCIDENT_BAR, individual, data)
+        subject = URIRef(individual)
+        cs_node = _only_node(g, subject, _CROSS_SECTION)
+        assert _provenance(g, cs_node) == ({_computed_literal()}, set())
+        assert _provenance(g, _only_node(g, subject, _DIAMETER)) == (set(), set())
+
+        # Load into a fresh catalog form: still Computed, still locked.
+        fresh = FormManager(ontology_manager, provenance_enabled=True).create_form(
+            _INCIDENT_BAR
+        )
+        qtbot.addWidget(fresh)
+        fresh_widget = fresh.form_fields[_CROSS_SECTION].widget
+        fresh_widget.setData(extract_measurement_dict(g, cs_node))
+        assert fresh_widget.getData()["source"] == "Computed"
+        assert fresh_widget.source_combo.isEnabled() is False

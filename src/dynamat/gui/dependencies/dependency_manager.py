@@ -37,6 +37,11 @@ Ontology Terms
   (:meth:`_derive_compositional_target_unit`).
 - ``qudt:QuantityValue`` — the measurement pattern ``QuantityValueWidget``
   edits; uncertainty propagation reads/writes it.
+- ``dc:source`` — a calculation target is marked ``"Computed"``
+  (:data:`~dynamat.ontology.types.COMPUTED_SOURCE`), so the saved
+  QuantityValue node records that code produced it.  No
+  ``prov:wasGeneratedBy``: a form record is not an activity and no
+  activity node exists at save time.
 - ``gui:targetWidget`` — when present, the population action renders into
   a :class:`PropertyDisplayWidget` instead of regular form fields.
 
@@ -71,6 +76,7 @@ from rdflib import URIRef
 from rdflib.namespace import RDFS
 
 from ...ontology import NamespaceManager, OntologyManager
+from ...ontology.types import COMPUTED_SOURCE
 from . import condition_evaluator, widget_values
 from ._kwarg_helpers import _extract_kwarg
 from .calculation_engine import CalculationEngine
@@ -1057,7 +1063,10 @@ class DependencyManager:
         property's display unit before writing. The target widget's
         decimal count is set from the display value's magnitude
         (:func:`_decimals_for`) so it keeps at least 6 significant
-        figures regardless of unit.
+        figures regardless of unit.  A point-value target is then
+        marked ``dc:source "Computed"``
+        (:func:`widget_values.set_widget_source`); the widget drops the
+        mark again if the user edits the value by hand.
 
         Parameters
         ----------
@@ -1129,6 +1138,9 @@ class DependencyManager:
                 else:
                     # Clear uncertainty when inputs have none
                     self._set_widget_uncertainty(constraint.calculation_target, 0.0)
+
+                # The engine, not the user, produced this value.
+                self._set_widget_source(constraint.calculation_target, COMPUTED_SOURCE)
 
                 self.logger.info(
                     f"Calculation result: {constraint.calculation_function} = {result} (SI) "
@@ -1493,6 +1505,16 @@ class DependencyManager:
         field = self.active_form.form_fields.get(property_uri)
         if field is not None:
             widget_values.set_widget_uncertainty(field.widget, uncertainty)
+
+    def _set_widget_source(self, property_uri: str, source: str | None) -> None:
+        """Set the ``dc:source`` slot on the QV widget bound to *property_uri*.
+
+        No-op when the target is not a :class:`QuantityValueWidget`
+        (point-only; see :func:`widget_values.set_widget_source`).
+        """
+        field = self.active_form.form_fields.get(property_uri)
+        if field is not None:
+            widget_values.set_widget_source(field.widget, source)
 
     def _action_generate(self, constraint: Constraint, trigger_values: dict[str, Any]) -> None:
         """Render the constraint's generation template into its target widget.

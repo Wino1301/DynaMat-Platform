@@ -58,6 +58,13 @@ Related Modules
 from datetime import date
 from typing import NotRequired, TypedDict
 
+# dc:source text for a QuantityValue that code computed rather than a
+# person typed (SHPB pulse characteristics, calculation-engine targets).
+# Sits beside the stored vocabulary "Literature" / "User" / "Experimental"
+# (ProvenancedQuantityValueWidget.SOURCE_CATEGORIES) and "Consensus"
+# (ontology.consensus); never a user choice, so not in that widget's list.
+COMPUTED_SOURCE = "Computed"
+
 
 class QuantityValueDict(TypedDict):
     """
@@ -147,4 +154,4 @@ class InstanceResult(TypedDict):
     label: str
 
 
-__all__ = ["QuantityValueDict", "InstanceResult"]
+__all__ = ["COMPUTED_SOURCE", "QuantityValueDict", "InstanceResult"]

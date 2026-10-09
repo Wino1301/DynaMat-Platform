@@ -16,6 +16,10 @@ Ontology Terms
 - ``qudt:QuantityValue`` — BNode shape this widget produces
 - ``qudt:numericValue`` / ``qudt:unit`` / ``qudt:hasQuantityKind`` /
   ``qudt:standardUncertainty`` — properties on the QV BNode
+- ``dc:source`` — the provenance-source slot (:meth:`source` /
+  :meth:`setSource`); ``"Computed"``
+  (:data:`~dynamat.ontology.types.COMPUTED_SOURCE`) when the
+  calculation engine filled the value
 
 Related Modules
 ---------------
@@ -33,11 +37,32 @@ Related Modules
   this widget binds as :attr:`DATA_PATTERN`, and the reader
   (:func:`~dynamat.ontology.query.quantity_helpers.extract_quantity_value_dict`)
   that turns the BNode back into the :meth:`setData` shape
+- :mod:`dynamat.gui.dependencies.dependency_manager` — marks a
+  calculation target ``"Computed"`` through
+  :func:`~dynamat.gui.dependencies.widget_values.set_widget_source`
+
+Notes
+-----
+- **Provenance source.** :meth:`getData` emits ``source`` when the slot
+  is set, so ``rdf_core.create_quantity_value`` writes ``dc:source`` on
+  the BNode; :meth:`setData` restores it from a loaded dict, so a
+  stored ``"Computed"`` round-trips load, save.  A ``"Computed"``
+  source is cleared when the user edits the value spinbox by hand (a
+  hand-overridden value is no longer computed) and when :meth:`setData`
+  writes a dict without ``source`` (a value nobody stamped as computed).
+  Programmatic writes (:meth:`setValue`, :meth:`setData`, :meth:`clear`,
+  and the range / decimals setters, which can clamp or round the value)
+  run under a guard so they never count as a user edit.  The slot does
+  not carry ``prov:wasGeneratedBy``: a form value has no activity node
+  at save time, so pages that know their activity stamp it on the dict
+  (the SHPB equipment and raw-data pages).
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, ClassVar
 
 from PyQt6.QtCore import pyqtSignal
@@ -49,6 +74,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ....ontology.query.quantity_helpers import QUANTITY_VALUE_PATTERN
+from ....ontology.types import COMPUTED_SOURCE
 from .measurement_widget import MeasurementWidget
 
 logger = logging.getLogger(__name__)
@@ -67,7 +93,8 @@ class QuantityValueWidget(MeasurementWidget):
     :meth:`getUnitSymbol` / :meth:`setUnit` / :meth:`setUnitBySymbol`;
     this class adds the scalar value and the uncertainty.
     :meth:`getData` returns the canonical dict consumed by the RDF
-    writer.
+    writer, including the ``dc:source`` slot (:meth:`source` /
+    :meth:`setSource`) when set.
 
     Parameters
     ----------
@@ -146,6 +173,10 @@ class QuantityValueWidget(MeasurementWidget):
         self.property_uri = property_uri
         self.quantity_kind = quantity_kind
         self._show_uncertainty = show_uncertainty
+        # dc:source reported by getData (None: nothing to report).
+        self._source: str | None = None
+        # >0 while code (not the user) writes the value spinbox.
+        self._programmatic_depth = 0
 
         self._setup_ui()
         self._populate_units()
@@ -194,11 +225,55 @@ class QuantityValueWidget(MeasurementWidget):
 
     def _connect_signals(self) -> None:
         """Wire spinbox / combo signals to the public Qt signals."""
+        # First, so listeners of valueChanged / dataChanged already see
+        # the cleared source after a hand edit.
+        self.value_spinbox.valueChanged.connect(self._on_value_spinbox_changed)
         self.value_spinbox.valueChanged.connect(self.valueChanged.emit)
         self.value_spinbox.valueChanged.connect(self.dataChanged.emit)
         self._connect_unit_signals()
         self.uncertainty_spinbox.valueChanged.connect(self.uncertaintyChanged.emit)
         self.uncertainty_spinbox.valueChanged.connect(self.dataChanged.emit)
+
+    @contextmanager
+    def _programmatic_write(self) -> Iterator[None]:
+        """Mark value-spinbox writes in the block as code, not the user."""
+        self._programmatic_depth += 1
+        try:
+            yield
+        finally:
+            self._programmatic_depth -= 1
+
+    def _on_value_spinbox_changed(self, _value: float) -> None:
+        """Clear a ``"Computed"`` source when the user edits the value."""
+        if self._programmatic_depth == 0 and self.source() == COMPUTED_SOURCE:
+            self.setSource(None)
+
+    # ------------------------------------------------------------------
+    # Provenance source
+    # ------------------------------------------------------------------
+
+    def source(self) -> str | None:
+        """Return the ``dc:source`` text :meth:`getData` reports, or None."""
+        return self._source
+
+    def setSource(self, source: str | None) -> None:
+        """
+        Set the ``dc:source`` text :meth:`getData` reports.
+
+        Parameters
+        ----------
+        source : str or None
+            ``"Computed"``
+            (:data:`~dynamat.ontology.types.COMPUTED_SOURCE`) when the
+            calculation engine filled the value; any stored source text
+            on a load; ``None`` or ``""`` clears the slot.  Emits
+            ``dataChanged`` when the slot changes.
+        """
+        source = source or None
+        if source == self._source:
+            return
+        self._source = source
+        self.dataChanged.emit()
 
     # ------------------------------------------------------------------
     # Value access
@@ -209,8 +284,9 @@ class QuantityValueWidget(MeasurementWidget):
         return self.value_spinbox.value()
 
     def setValue(self, value: float) -> None:
-        """Set the numeric spinbox value."""
-        self.value_spinbox.setValue(value)
+        """Set the numeric spinbox value (a programmatic write, not a user edit)."""
+        with self._programmatic_write():
+            self.value_spinbox.setValue(value)
 
     def getData(self) -> dict[str, Any]:
         """
@@ -226,7 +302,8 @@ class QuantityValueWidget(MeasurementWidget):
             ``"quantity_value"``),
             ``uncertainty`` (float or None — set
             only when uncertainty controls are visible AND the value is
-            non-zero).
+            non-zero), and ``source`` (str) only when :meth:`source` is
+            set.
         """
         data: dict[str, Any] = {
             "value": self.getValue(),
@@ -240,6 +317,9 @@ class QuantityValueWidget(MeasurementWidget):
             data["uncertainty"] = unc if unc > 0 else None
         else:
             data["uncertainty"] = None
+        source = self.source()
+        if source:
+            data["source"] = source
         return data
 
     def setData(self, data: dict[str, Any]) -> None:
@@ -251,43 +331,61 @@ class QuantityValueWidget(MeasurementWidget):
         data : dict
             Must contain ``value`` and one of ``unit`` / ``unit_symbol``.
             ``uncertainty`` is applied only when present and non-None.
+            A non-empty ``source`` goes to :meth:`setSource`; without
+            one, a ``"Computed"`` source is cleared (the value written
+            is not the engine's) and any other source is kept.
         """
-        if "value" in data:
-            self.setValue(data["value"])
-        if "unit" in data:
-            self.setUnit(data["unit"])
-        elif "unit_symbol" in data:
-            self.setUnitBySymbol(data["unit_symbol"])
-        if "uncertainty" in data and data["uncertainty"] is not None:
-            self.uncertainty_spinbox.setValue(float(data["uncertainty"]))
+        with self._programmatic_write():
+            if "value" in data:
+                self.setValue(data["value"])
+            if "unit" in data:
+                self.setUnit(data["unit"])
+            elif "unit_symbol" in data:
+                self.setUnitBySymbol(data["unit_symbol"])
+            if "uncertainty" in data and data["uncertainty"] is not None:
+                self.uncertainty_spinbox.setValue(float(data["uncertainty"]))
+        source = data.get("source")
+        if source:
+            self.setSource(str(source))
+        elif self.source() == COMPUTED_SOURCE:
+            self.setSource(None)
 
     def clear(self) -> None:
-        """Reset both spinboxes to 0 and select the first unit."""
-        self.value_spinbox.setValue(0.0)
+        """Reset both spinboxes to 0, select the first unit, clear the source."""
+        with self._programmatic_write():
+            self.value_spinbox.setValue(0.0)
         self.uncertainty_spinbox.setValue(0.0)
         if self.unit_combobox.count() > 0:
             self.unit_combobox.setCurrentIndex(0)
+        self.setSource(None)
 
     # ------------------------------------------------------------------
     # Range / read-only / visibility
     # ------------------------------------------------------------------
 
+    # The range / decimals setters may clamp or round the value; that is
+    # a programmatic write, so it never clears a Computed source.
+
     def setMinimum(self, minimum: float) -> None:
         """Set the value spinbox minimum."""
-        self.value_spinbox.setMinimum(minimum)
+        with self._programmatic_write():
+            self.value_spinbox.setMinimum(minimum)
 
     def setMaximum(self, maximum: float) -> None:
         """Set the value spinbox maximum."""
-        self.value_spinbox.setMaximum(maximum)
+        with self._programmatic_write():
+            self.value_spinbox.setMaximum(maximum)
 
     def setRange(self, minimum: float, maximum: float) -> None:
         """Set both ends of the value spinbox range."""
-        self.value_spinbox.setMinimum(minimum)
-        self.value_spinbox.setMaximum(maximum)
+        with self._programmatic_write():
+            self.value_spinbox.setMinimum(minimum)
+            self.value_spinbox.setMaximum(maximum)
 
     def setDecimals(self, decimals: int) -> None:
         """Set the number of decimal places shown in the value spinbox."""
-        self.value_spinbox.setDecimals(decimals)
+        with self._programmatic_write():
+            self.value_spinbox.setDecimals(decimals)
 
     def setSingleStep(self, step: float) -> None:
         """Set the value spinbox step size."""

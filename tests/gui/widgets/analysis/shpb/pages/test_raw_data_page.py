@@ -46,6 +46,11 @@ Validates that:
   - Builds ``state.raw_file_metadata`` with the documented
     file-shape keys (hasFilePath, hasFileFormat, hasFileSize,
     hasDataPointCount, hasColumnCount).
+- Computed sampling interval provenance (finding H9): every
+  ``dyn:hasSamplingInterval`` blank node in ``_build_page_graph`` carries
+  ``dc:source "Computed"^^xsd:string`` and ``prov:wasGeneratedBy
+  dyn:_val_equipment`` (the placeholder the export page renames to the
+  test URI; that rename is pinned in ``test_export_page.py``).
 """
 
 from __future__ import annotations
@@ -56,8 +61,10 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
+from rdflib import BNode, Literal, Namespace, URIRef
+from rdflib.namespace import XSD
 
-from dynamat.gui.widgets.analysis.shpb.constants import DYN_NS
+from dynamat.gui.widgets.analysis.shpb.constants import COMPUTED_SOURCE, DYN_NS
 from dynamat.gui.widgets.analysis.shpb.pages.raw_data_page import (
     _SHPB_CLASS_URI,
     RawDataPage,
@@ -389,3 +396,51 @@ class TestOnDataLoaded:
         # lands on state (page's copy), not the loader's original.
         assert captured[0][0] is fresh_state.raw_df
         assert captured[0][0] is not payload["dataframe"]
+
+
+# ============================================================================
+# Computed sampling interval carries dc:source + prov:wasGeneratedBy (H9)
+# ============================================================================
+
+_DCT = Namespace("http://purl.org/dc/terms/")
+_PROV = Namespace("http://www.w3.org/ns/prov#")
+
+
+class TestSamplingIntervalProvenance:
+
+    @pytest.fixture
+    def loaded_page(self, page, fresh_state):
+        """Page state as ``_on_data_loaded`` leaves it, minus the CSV."""
+        fresh_state.raw_df = pd.DataFrame({
+            "t": [0.0, 0.001, 0.002],
+            "inc": [0.0, 0.1, 0.2],
+            "tra": [0.0, 0.05, 0.1],
+        })
+        fresh_state.column_mapping = {
+            "time": "t", "incident": "inc", "transmitted": "tra",
+        }
+        fresh_state.sampling_interval = 1.0  # us
+        fresh_state.total_samples = 3
+        return page
+
+    def test_every_sampling_interval_node_is_stamped(self, loaded_page):
+        g = loaded_page._build_page_graph()
+        assert g is not None
+        nodes = list(g.objects(None, URIRef(f"{DYN_NS}hasSamplingInterval")))
+        # One per mapped column (time, incident, transmitted).
+        assert len(nodes) == 3
+        placeholder = URIRef(f"{DYN_NS}_val_equipment")
+        for node in nodes:
+            assert isinstance(node, BNode)
+            assert set(g.objects(node, _DCT.source)) == {
+                Literal(COMPUTED_SOURCE, datatype=XSD.string)
+            }
+            assert set(g.objects(node, _PROV.wasGeneratedBy)) == {placeholder}
+
+    def test_no_interval_writes_no_node(self, loaded_page, fresh_state):
+        """Without a measured interval nothing is stamped (or invented)."""
+        fresh_state.sampling_interval = None
+        g = loaded_page._build_page_graph()
+        assert g is not None
+        assert list(g.objects(None, URIRef(f"{DYN_NS}hasSamplingInterval"))) == []
+        assert list(g.subject_objects(_PROV.wasGeneratedBy)) == []

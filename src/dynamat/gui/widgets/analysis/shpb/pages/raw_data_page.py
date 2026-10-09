@@ -20,7 +20,9 @@ Ontology Terms
 - ``dyn:hasRawSeries`` / ``dyn:hasDefaultColumnName`` — drive the
   required-series list and auto-mapping
 - ``dyn:hasSamplingInterval`` — derived from the time column +
-  selected unit
+  selected unit; each RawSignal's QuantityValue node carries
+  ``dc:source "Computed"`` and ``prov:wasGeneratedBy`` the test
+  (``dyn:_val_equipment`` here, renamed to the test URI at export)
 - ``dyn:DAQChannelConfig`` / ``dyn:hasADCFullScale`` /
   ``dyn:hasADCBits`` / ``dyn:hasTriggerThreshold`` — DAQ config
   per channel
@@ -57,7 +59,7 @@ from .....parsers import rdf_core
 from ....base.raw_data_loader import RawDataLoaderConfig, RawDataLoaderWidget
 from ....base.property_display import PropertyDisplayWidget, PropertyDisplayConfig
 from ....base.quantity_value_widget import QuantityValueWidget
-from ..constants import DYN_NS
+from ..constants import COMPUTED_SOURCE, DYN_NS
 
 logger = logging.getLogger(__name__)
 
@@ -446,7 +448,9 @@ class RawDataPage(BaseSHPBPage):
         Creates:
         - An AnalysisFile node with file metadata (via InstanceWriter)
         - A RawSignal + DataSeries node per mapped column with
-          hasSamplingInterval and measuredBy
+          hasSamplingInterval and measuredBy; the sampling-interval QV
+          is stamped ``dc:source "Computed"`` and
+          ``prov:wasGeneratedBy dyn:_val_equipment`` (finding H9)
         - SeriesType individual type declarations
         - Strain gauge links on the equipment node
 
@@ -485,6 +489,11 @@ class RawDataPage(BaseSHPBPage):
 
             # Sampling interval (μs) already stored on state
             sampling_interval_us = self.state.sampling_interval
+
+            # The test's placeholder node, shared with the equipment page;
+            # ExportPage._rename_instance_ids rewrites it to the test URI
+            # in subject and object position alike.
+            equipment_node = DYN["_val_equipment"]
 
             # Gauge URI mapping
             inc_gauge = self.state.gauge_mapping.get("incident")
@@ -526,10 +535,14 @@ class RawDataPage(BaseSHPBPage):
                     series_form_data[f"{DYN_NS}hasDataPointCount"] = self.state.total_samples
 
                 if sampling_interval_us is not None and sampling_interval_us > 0:
+                    # Measured from the time column, never typed: stamped
+                    # dc:source "Computed" + prov:wasGeneratedBy the test.
                     series_form_data[f"{DYN_NS}hasSamplingInterval"] = {
                         'value': float(sampling_interval_us),
                         'unit': 'http://qudt.org/vocab/unit/MicroSEC',
                         'quantity_kind': 'http://qudt.org/vocab/quantitykind/Time',
+                        'source': COMPUTED_SOURCE,
+                        'activity': str(equipment_node),
                     }
                 else:
                     self.logger.warning(
@@ -565,7 +578,6 @@ class RawDataPage(BaseSHPBPage):
 
             # Strain gauge → SHPBCompression link triples
             # Same subject URI as equipment page, without rdf:type
-            equipment_node = DYN["_val_equipment"]
             if inc_gauge:
                 gauge_ref = URIRef(inc_gauge)
                 g.add((equipment_node, DYN.hasIncidentStrainGauge, gauge_ref))

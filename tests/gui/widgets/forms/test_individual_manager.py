@@ -17,6 +17,9 @@ exercise:
   Pass A + data-shape Pass B) and
   :meth:`_collect_missing_source_fields` post-strip validator —
   added 2026-05-23 to fix a save-blocked-on-untouched-row regression.
+  An engine-filled cousin (``setSource("Computed")``, e.g. the Bar's
+  read-only ``dyn:hasOriginalCrossSection``) survives the strip and is
+  not flagged, read through its own ``getData`` (finding H9).
 - URI Strategy 2C (PhaseDescription): composes
   ``dyn:PhaseDescription_{P1code}_{p1%}_{P2code}_{p2%}`` from the
   two phase materials' ``hasMaterialCode`` + volume fractions.
@@ -1267,3 +1270,39 @@ class TestCollectMissingSourceFields:
         }
         missing = widget._collect_missing_source_fields(data)
         assert missing == ["hasWaveSpeed"]
+
+
+class TestComputedSourcePassesGate:
+    """An engine-filled cousin carries source "Computed" (finding H9).
+
+    The data dict is read through the cousin's own ``getData`` so the
+    test covers the widget -> gate path the save runs.
+    """
+
+    def test_computed_cousin_kept_and_not_flagged(self, qtbot, widget):
+        from dynamat.ontology.types import COMPUTED_SOURCE
+
+        uri = _DYN + "hasOriginalCrossSection"
+        cousin = _make_cousin(qtbot, uri)
+        cousin.setReadOnly(True)  # gui:isReadOnly true, as on the Bar form
+        cousin.setValue(126.68)
+        cousin.setSource(COMPUTED_SOURCE)
+        _make_form_container(qtbot, widget, [cousin])
+
+        data = widget._strip_empty_provenanced_qvs({uri: cousin.getData()})
+        assert data[uri]["source"] == COMPUTED_SOURCE
+        assert widget._collect_missing_source_fields(data) == []
+
+    def test_same_cousin_without_engine_fill_is_flagged(self, qtbot, widget):
+        """Control: the read-only cousin cannot get a source by hand, so
+        without the engine's mark the gate blocks the save."""
+        uri = _DYN + "hasOriginalCrossSection"
+        cousin = _make_cousin(qtbot, uri)
+        cousin.setReadOnly(True)
+        cousin.setValue(126.68)
+        _make_form_container(qtbot, widget, [cousin])
+
+        data = widget._strip_empty_provenanced_qvs({uri: cousin.getData()})
+        assert widget._collect_missing_source_fields(data) == [
+            "hasOriginalCrossSection"
+        ]

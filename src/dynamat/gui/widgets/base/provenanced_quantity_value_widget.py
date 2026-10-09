@@ -32,14 +32,26 @@ Ontology Terms
   values produced by :class:`~dynamat.ontology.consensus.ConsensusRunner`
   and is not offered in the dropdown; existing Consensus-sourced data
   loaded via :meth:`setData` is preserved as a transient combo item
-  and locks the widget read-only.  Required field for the form-level
-  validator in :class:`IndividualManagerWidget`.
+  and locks the widget read-only.  "Computed"
+  (:data:`~dynamat.ontology.types.COMPUTED_SOURCE`) is set by the
+  calculation engine, never picked: see the Computed paragraph below.
+  Required field for the form-level validator in
+  :class:`IndividualManagerWidget`, which accepts any non-empty source,
+  "Computed" included.
 - ``dc:bibliographicCitation`` — free-text citation (handbook, spec
   sheet, paper).  Optional.
 - ``dc:contributor`` — URI of the ``dyn:User`` who entered the value.
   Stamped automatically at save time from
   :meth:`main_window.get_current_user`; not editable in the widget.
 - ``dc:created`` — ``xsd:date`` stamped at save time.  Not editable.
+
+Computed values lock the source: when the calculation engine fills the
+value (:meth:`setSource` with "Computed", through
+:func:`~dynamat.gui.dependencies.widget_values.set_widget_source`), the
+combo shows a transient "Computed" item and is disabled.  A hand edit
+of the value spinbox (or :meth:`setSource` with anything else) removes
+the item and re-enables the combo, so the user must then pick a real
+category.  "Computed" is never a pickable entry.
 
 Consensus values are locked: when the source combo reads "Consensus",
 every control on the widget (value, unit, uncertainty, source, citation)
@@ -76,6 +88,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ....ontology.types import COMPUTED_SOURCE
 from .quantity_value_widget import QuantityValueWidget
 
 logger = logging.getLogger(__name__)
@@ -222,6 +235,11 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
         # (active-user stamp) and by setData (load-existing flow).
         self._contributor_uri: str | None = None
         self._created: date | str | None = None
+        # The widget's own read-only mode (setReadOnly) and whether the
+        # Consensus lock is applied; releasing the lock restores the
+        # former, so a source change never unlocks a read-only field.
+        self._read_only = False
+        self._consensus_locked = False
 
     # ------------------------------------------------------------------
     # Signal wiring — extends parent
@@ -247,12 +265,20 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
         Consensus values are aggregates owned by ConsensusRunner; the
         only legitimate way to change them is to edit the underlying
         tests and re-run the consensus pipeline.  When *locked* is
-        False (any non-Consensus source), every control is re-enabled.
+        False (any non-Consensus source), the controls return to the
+        widget's own read-only mode (:meth:`setReadOnly`).  Only a
+        change of lock state touches the controls: a source change on a
+        ``gui:isReadOnly`` field (the calculation engine's "Computed"
+        mark, a load) used to re-enable its value spinbox.
         """
-        self.value_spinbox.setReadOnly(locked)
-        self.unit_combobox.setEnabled(not locked)
-        self.uncertainty_spinbox.setReadOnly(locked)
-        self.citation_edit.setReadOnly(locked)
+        if locked == self._consensus_locked:
+            return
+        self._consensus_locked = locked
+        readonly = locked or self._read_only
+        self.value_spinbox.setReadOnly(readonly)
+        self.unit_combobox.setEnabled(not readonly)
+        self.uncertainty_spinbox.setReadOnly(readonly)
+        self.citation_edit.setReadOnly(readonly)
         # Source combo itself stays editable so the user can flip out
         # of Consensus only via the deliberate "Override consensus" path
         # if one ever lands.  For now the user can simply re-select
@@ -261,6 +287,52 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
     # ------------------------------------------------------------------
     # Provenance accessors
     # ------------------------------------------------------------------
+
+    def source(self) -> str | None:
+        """Return the source combo's category, or None when blank.
+
+        See Also
+        --------
+        QuantityValueWidget.source : Base slot; here the combo is the slot.
+        """
+        return self.source_combo.currentData() or None
+
+    def setSource(self, source: str | None) -> None:
+        """Drive the source combo; "Computed" shows as a locked, transient item.
+
+        "Computed" adds a transient combo item, selects it and disables
+        the combo; any other value removes that item and re-enables the
+        combo (unless the widget is read-only or disabled).  A source not
+        in the combo (e.g. "Consensus") is added as a transient item, as
+        :meth:`setData` always did.  ``None`` / ``""`` selects the blank
+        entry.
+
+        See Also
+        --------
+        QuantityValueWidget.setSource : Base slot.
+        """
+        source = source or None
+        computed_idx = self.source_combo.findData(COMPUTED_SOURCE)
+        if source == COMPUTED_SOURCE:
+            if computed_idx < 0:
+                self.source_combo.addItem(COMPUTED_SOURCE, COMPUTED_SOURCE)
+                computed_idx = self.source_combo.count() - 1
+            self.source_combo.setCurrentIndex(computed_idx)
+            self.source_combo.setEnabled(False)
+            return
+        if source is None:
+            self.source_combo.setCurrentIndex(0)  # blank
+        else:
+            idx = self.source_combo.findData(source)
+            if idx < 0:
+                # Unknown source category — keep it visible rather than
+                # silently dropping it.  Add as a transient combo item.
+                self.source_combo.addItem(str(source), str(source))
+                idx = self.source_combo.count() - 1
+            self.source_combo.setCurrentIndex(idx)
+        if computed_idx >= 0:
+            self.source_combo.removeItem(computed_idx)
+        self.source_combo.setEnabled(self.isEnabled() and not self._read_only)
 
     def setContributor(self, contributor_uri: str | None) -> None:
         """Stamp the contributor URI and refresh the label.
@@ -284,17 +356,14 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
     def getData(self) -> dict[str, Any]:
         """Return the canonical QV dict plus the provenance fields.
 
-        Extends :meth:`QuantityValueWidget.getData` with ``source``,
-        ``citation``, ``contributor``, and ``created`` keys.  Empty
-        fields are omitted so the writer's optional-emit guards keep
-        the output triples sparse — no fabricated ``dc:source`` BNode
-        triples on partially-filled forms.
+        Extends :meth:`QuantityValueWidget.getData` with ``citation``,
+        ``contributor``, and ``created`` keys; ``source`` comes from the
+        base through :meth:`source` (the combo).  Empty fields are
+        omitted so the writer's optional-emit guards keep the output
+        triples sparse — no fabricated ``dc:source`` BNode triples on
+        partially-filled forms.
         """
         data = super().getData()
-
-        source = self.source_combo.currentData() or ""
-        if source:
-            data["source"] = source
 
         citation = self.citation_edit.text().strip()
         if citation:
@@ -312,22 +381,14 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
         """Restore QV fields + provenance fields from a dict.
 
         Extends :meth:`QuantityValueWidget.setData` to also drive the
-        source combo / citation / contributor label / created stamp
-        when those keys appear in *data*.  Absent keys leave the
-        corresponding control in its current state (post-clear, that
-        means empty / default).
+        citation / contributor label / created stamp when those keys
+        appear in *data*; the base drives the source combo through
+        :meth:`setSource`.  Absent keys leave the corresponding control
+        in its current state (post-clear, that means empty / default),
+        except that a "Computed" source is cleared by a dict without
+        ``source``.
         """
         super().setData(data)
-
-        source = data.get("source", "")
-        if source:
-            idx = self.source_combo.findData(source)
-            if idx < 0:
-                # Unknown source category — keep it visible rather than
-                # silently dropping it.  Add as a transient combo item.
-                self.source_combo.addItem(str(source), str(source))
-                idx = self.source_combo.count() - 1
-            self.source_combo.setCurrentIndex(idx)
 
         citation = data.get("citation", "")
         if citation:
@@ -382,13 +443,24 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
     # ------------------------------------------------------------------
 
     def setReadOnly(self, readonly: bool) -> None:
-        """Cascade read-only mode to the provenance controls too."""
+        """Cascade read-only mode to the provenance controls too.
+
+        The source combo stays disabled while it reads "Computed".
+        """
+        self._read_only = readonly
         super().setReadOnly(readonly)
-        self.source_combo.setEnabled(not readonly)
+        self.source_combo.setEnabled(
+            not readonly and self.source() != COMPUTED_SOURCE
+        )
         self.citation_edit.setReadOnly(readonly)
 
     def setEnabled(self, enabled: bool) -> None:
-        """Enable / disable every sub-widget including provenance row."""
+        """Enable / disable every sub-widget including provenance row.
+
+        The source combo stays disabled while it reads "Computed".
+        """
         super().setEnabled(enabled)
-        self.source_combo.setEnabled(enabled)
+        self.source_combo.setEnabled(
+            enabled and self.source() != COMPUTED_SOURCE
+        )
         self.citation_edit.setEnabled(enabled)

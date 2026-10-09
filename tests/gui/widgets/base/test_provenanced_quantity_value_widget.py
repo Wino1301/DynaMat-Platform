@@ -25,6 +25,19 @@ Validates that:
   even though the category is no longer user-selectable.
 - Selecting "Consensus" disables every editable control (value, unit,
   uncertainty, citation) via :meth:`_apply_consensus_lock`.
+- Engine-filled values (finding H9): ``setSource("Computed")`` shows a
+  transient "Computed" combo item, disables the combo and makes
+  ``getData`` carry ``source == "Computed"`` (also through ``setData``
+  of a stored dict); "Computed" is never a pickable combo entry
+  otherwise; a hand edit of the value removes the item, re-enables the
+  combo and leaves the source blank; a programmatic recompute keeps it;
+  ``setReadOnly(False)`` / ``setEnabled(True)`` do not unlock a
+  Computed combo, and leaving Computed on a read-only widget keeps the
+  combo disabled; ``setSource`` with a user category still selects it
+  and ``clear`` drops Computed.
+- A source change never unlocks a read-only widget: the Computed mark
+  (or a loaded source) on a ``gui:isReadOnly`` field used to run the
+  Consensus-lock release, which made its value spinbox editable.
 """
 
 from __future__ import annotations
@@ -32,7 +45,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from PyQt6.QtCore import Qt
 
+from dynamat.ontology.types import COMPUTED_SOURCE
 from dynamat.gui.widgets.base.provenanced_quantity_value_widget import (
     SOURCE_CATEGORIES,
     ProvenancedQuantityValueWidget,
@@ -234,3 +249,123 @@ class TestConsensusRoundTrip:
         assert w.uncertainty_spinbox.isReadOnly() is False
         assert w.unit_combobox.isEnabled() is True
         assert w.citation_edit.isReadOnly() is False
+
+
+# ============================================================================
+# Engine-filled values read "Computed" (finding H9)
+# ============================================================================
+
+def _combo_data(w) -> list:
+    return [w.source_combo.itemData(i) for i in range(w.source_combo.count())]
+
+
+class TestComputedSource:
+
+    @pytest.fixture
+    def computed(self, qtbot):
+        """A widget as the calculation engine leaves it."""
+        w = _make_widget(qtbot)
+        w.setValue(31.67)
+        w.setSource(COMPUTED_SOURCE)
+        return w
+
+    def test_computed_not_in_categories(self):
+        assert COMPUTED_SOURCE not in SOURCE_CATEGORIES
+
+    def test_fresh_combo_offers_no_computed(self, qtbot):
+        w = _make_widget(qtbot)
+        assert COMPUTED_SOURCE not in _combo_data(w)
+
+    def test_engine_fill_shows_computed_locked(self, computed):
+        assert computed.source_combo.currentData() == COMPUTED_SOURCE
+        assert computed.source_combo.currentText() == "Computed"
+        assert computed.source_combo.isEnabled() is False
+        assert computed.source() == COMPUTED_SOURCE
+        assert computed.getData()["source"] == COMPUTED_SOURCE
+        assert computed.is_empty() is False
+
+    def test_set_source_twice_adds_one_item(self, computed):
+        computed.setSource(COMPUTED_SOURCE)
+        assert _combo_data(computed).count(COMPUTED_SOURCE) == 1
+
+    def test_user_edit_unlocks_and_blanks(self, qtbot, computed):
+        qtbot.keyClick(computed.value_spinbox, Qt.Key.Key_Up)
+        assert computed.source() is None
+        assert computed.source_combo.currentIndex() == 0
+        assert computed.source_combo.isEnabled() is True
+        assert COMPUTED_SOURCE not in _combo_data(computed)  # not pickable
+        assert "source" not in computed.getData()
+
+    def test_programmatic_recompute_keeps_computed(self, computed):
+        computed.setValue(40.0)
+        assert computed.source() == COMPUTED_SOURCE
+        assert computed.source_combo.isEnabled() is False
+
+    def test_read_only_and_enable_toggles_keep_lock(self, computed):
+        computed.setReadOnly(True)
+        computed.setReadOnly(False)
+        assert computed.source_combo.isEnabled() is False
+        computed.setEnabled(False)
+        computed.setEnabled(True)
+        assert computed.source_combo.isEnabled() is False
+
+    def test_leaving_computed_on_read_only_widget_stays_disabled(self, computed):
+        """gui:isReadOnly cross-sections: clearing Computed must not
+        unlock a combo the read-only cascade disabled."""
+        computed.setReadOnly(True)
+        computed.setSource(None)
+        assert computed.source_combo.isEnabled() is False
+        assert COMPUTED_SOURCE not in _combo_data(computed)
+
+    def test_engine_fill_keeps_read_only_value_locked(self, qtbot):
+        """The Bar / Specimen cross-section is gui:isReadOnly; marking it
+        Computed (a combo change) must not release the read-only cascade."""
+        w = _make_widget(qtbot)
+        w.setReadOnly(True)
+        w.setValue(126.68)
+        w.setSource(COMPUTED_SOURCE)
+        assert w.value_spinbox.isReadOnly() is True
+        assert w.uncertainty_spinbox.isReadOnly() is True
+        assert w.unit_combobox.isEnabled() is False
+        assert w.citation_edit.isReadOnly() is True
+        w.setData({"value": 1.0, "source": "Literature"})
+        assert w.value_spinbox.isReadOnly() is True
+
+    def test_consensus_release_restores_read_only(self, qtbot):
+        w = _make_widget(qtbot)
+        w.setReadOnly(True)
+        w.setData({"value": 1.0, "source": "Consensus"})
+        w.setSource("Literature")
+        assert w.value_spinbox.isReadOnly() is True
+
+    def test_set_source_user_category_replaces_computed(self, computed):
+        computed.setSource("Literature")
+        assert computed.source() == "Literature"
+        assert computed.source_combo.isEnabled() is True
+        assert COMPUTED_SOURCE not in _combo_data(computed)
+
+    def test_set_data_restores_computed_lock(self, qtbot):
+        """A reloaded Bar / Specimen cross-section stays Computed."""
+        w = _make_widget(qtbot)
+        w.setData({"value": 31.67, "unit": "http://qudt.org/vocab/unit/MilliM",
+                   "source": COMPUTED_SOURCE})
+        assert w.getData()["source"] == COMPUTED_SOURCE
+        assert w.source_combo.isEnabled() is False
+
+    def test_set_data_without_source_clears_computed(self, computed):
+        computed.setData({"value": 3.0})
+        assert computed.source() is None
+        assert COMPUTED_SOURCE not in _combo_data(computed)
+
+    def test_set_data_user_source_unchanged(self, qtbot):
+        """The pre-existing load path for a user category still works."""
+        w = _make_widget(qtbot)
+        w.setData({"value": 2.7, "source": "Literature"})
+        assert w.source_combo.currentData() == "Literature"
+        assert w.source_combo.isEnabled() is True
+
+    def test_clear_drops_computed(self, computed):
+        computed.clear()
+        assert computed.source() is None
+        assert computed.source_combo.currentIndex() == 0
+        assert COMPUTED_SOURCE not in _combo_data(computed)

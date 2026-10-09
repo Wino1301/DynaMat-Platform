@@ -43,6 +43,9 @@ Notes
   :func:`set_widget_unit` need no point-value branch at all.  The
   point-only branches are listed in the allow-list in
   ``tests/gui/widgets/base/test_measurement_widget.py``.
+- :func:`set_widget_source` is point-only too: the calculation action
+  marks its target ``"Computed"`` (``dc:source``) through it, and a
+  scalar result only ever lands on a point value or a primitive.
 """
 
 from __future__ import annotations
@@ -325,6 +328,26 @@ def set_widget_uncertainty(widget: QWidget, uncertainty: float) -> None:
     if isinstance(widget, QuantityValueWidget):
         # Point-only: the uncertainty spinbox exists only on the point value.
         widget.uncertainty_spinbox.setValue(uncertainty)
+
+
+def set_widget_source(widget: QWidget, source: str | None) -> None:
+    """Set the ``dc:source`` slot of a :class:`QuantityValueWidget`.
+
+    No-op for any other widget type: a calculation result is a scalar,
+    so its target is a point value or a primitive spinbox, and a
+    primitive literal has no QuantityValue node to carry ``dc:source``.
+
+    Parameters
+    ----------
+    widget : QWidget
+        Target widget; only :class:`QuantityValueWidget` is touched.
+    source : str or None
+        Source text (``"Computed"`` from the calculation action), or
+        ``None`` to clear.
+    """
+    if isinstance(widget, QuantityValueWidget):
+        # Point-only: the source slot lives on the point value.
+        widget.setSource(source)
 
 
 def reset_widget_to_default(widget: QWidget) -> None:
