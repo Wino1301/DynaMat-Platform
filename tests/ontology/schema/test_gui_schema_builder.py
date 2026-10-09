@@ -551,8 +551,10 @@ class TestResolvedGroupOrderTies:
 
     @pytest.mark.parametrize("class_name, before, after", [
         # Pulse characteristics are read-only values computed from the
-        # TestConditions striker velocity (gui_shpb_rules.ttl shpb_calc_00x);
-        # the equipment page provides them right after it.  The shared
+        # TestConditions striker velocity and the BarConfiguration striker
+        # and incident bars (gui_shpb_rules.ttl shpb_calc_00x, re-run when
+        # any of the three changes); the equipment page provides them
+        # right after TestConditions.  The shared
         # HighTemperatureTesting group moved to 7, still last on every
         # other MechanicalTest class.
         ("SHPBCompression", "TestConditions", "PulseCharacteristics"),

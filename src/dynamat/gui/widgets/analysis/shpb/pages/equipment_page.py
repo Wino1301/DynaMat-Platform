@@ -116,7 +116,8 @@ _EXCLUDED_FORM_GROUPS: frozenset[str] = frozenset(
 # to the test URI (subject and object position alike).
 _EQUIPMENT_INSTANCE_ID = "_val_equipment"
 
-# Pulse characteristics the form rules compute from the striker velocity;
+# Pulse characteristics the form rules compute from the striker velocity
+# and the striker / incident bars (re-run when any of them changes);
 # stamped dc:source "Computed" + prov:wasGeneratedBy the test on save.
 _COMPUTED_PULSE_PROPERTIES: tuple[str, ...] = (
     "hasPulseDuration",
@@ -304,7 +305,12 @@ class EquipmentPage(BaseSHPBPage):
         Properties set on other pages (alignment, science trust card,
         detection params, segmentation, data series / analysis files,
         strain gauges) are excluded so their shapes don't fire here;
-        ``dyn:hasUser`` is injected from the main-window user instead.
+        ``dyn:hasUser`` is injected from the main-window user instead,
+        when one is selected.  This page writes no file: the graph is
+        its contribution to the export merge (and the TTL preview), and
+        ``ExportPage._export_test`` refuses to export without a user,
+        drops this ``dyn:hasUser`` and stamps the user selected at
+        export time, so a missing user here needs no second refusal.
 
         Returns:
             RDF graph with SHPBCompression instance, or None on error.
@@ -333,7 +339,9 @@ class EquipmentPage(BaseSHPBPage):
                 "hasUser",
             }
 
-            # Build extra triples: inject user from main window context
+            # Build extra triples: inject user from main window context.
+            # Conditional on purpose: the export gates on the user and
+            # re-stamps dyn:hasUser itself (see the docstring).
             extra_triples = []
             current_user = self.get_current_user()
             if current_user:
@@ -752,9 +760,12 @@ class EquipmentPage(BaseSHPBPage):
     def _stamp_computed_pulse_values(self, form_data: dict) -> None:
         """Stamp the 5 pulse QV dicts as computed by this test.
 
-        The form rules (``gui_shpb_rules.ttl``) fill the five pulse
-        characteristics from the striker velocity; the operator never
-        types them.  Each QV dict present in *form_data* gets
+        The form rules (``gui_shpb_rules.ttl``, ``gui:shpb_calc_001``-
+        ``005``) fill the five pulse characteristics from the striker
+        velocity, the striker bar's length and the incident bar's wave
+        speed and density, and re-run when ``dyn:hasStrikerVelocity``,
+        ``dyn:hasStrikerBar`` or ``dyn:hasIncidentBar`` changes; the
+        operator never types them.  Each QV dict present in *form_data* gets
         ``source = COMPUTED_SOURCE`` and ``activity`` = the page's
         ``dyn:_val_equipment`` placeholder, which the export page's
         ``_rename_instance_ids`` rewrites to the test URI, so the written
