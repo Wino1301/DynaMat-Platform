@@ -104,6 +104,9 @@ Validates that:
   form) makes a stored area end equal to the recomputed one in either
   key order and clears one whose input is absent; the SHPB pulse rules
   do not fire on a fresh form's placeholders.
+- E1 (2026-10-12): clearing the material clears the generated specimen
+  ID; a locked ID (as the specimen form locks a loaded one) is neither
+  cleared nor regenerated; a load keeps a stored ID with no material.
 """
 
 from __future__ import annotations
@@ -1596,3 +1599,78 @@ class TestPlaceholderIsNotAValue:
             assert not manager._evaluate_condition(
                 manager._get_trigger_values(rule), rule.when_values, rule.trigger_logic,
             ), rule.uri
+
+
+# ============================================================================
+# E1 (2026-10-12): a generated ID follows its input
+# ============================================================================
+
+_MATERIAL = _DYN + "hasMaterial"
+_SPECIMEN_ID = _DYN + "hasSpecimenID"
+
+
+class TestGeneratedIdFollowsItsInput:
+    """A generated value is tied to its inputs, as a calculated one is.
+
+    Clearing the material clears the ID generated from it; a loaded
+    record's stored ID is never cleared or regenerated while it loads;
+    a locked ID (the specimen form locks a loaded or saved specimen's)
+    is neither cleared nor regenerated.
+    """
+
+    @staticmethod
+    def _pick_material(form) -> str:
+        """Select the first catalog material that renders an ID; return its URI."""
+        combo = form.form_fields[_MATERIAL].widget
+        ids = form.form_fields[_SPECIMEN_ID].widget
+        for index in range(combo.count()):
+            if not combo.itemData(index):
+                continue
+            combo.setCurrentIndex(index)
+            if ids.getData():
+                return combo.itemData(index)
+        pytest.skip("no catalog material with a material code")
+
+    @staticmethod
+    def _clear_material(form) -> None:
+        combo = form.form_fields[_MATERIAL].widget
+        combo.setCurrentIndex(combo.findData(""))
+
+    def test_clearing_the_material_clears_the_id(
+        self, ontology_manager, qtbot, require_user_materials,
+    ):
+        _, form = _wired_specimen_form(ontology_manager, qtbot)
+        self._pick_material(form)
+        assert form.form_fields[_SPECIMEN_ID].widget.getData()
+
+        self._clear_material(form)
+
+        assert form.form_fields[_SPECIMEN_ID].widget.getData() == ""
+
+    def test_locked_id_is_neither_cleared_nor_regenerated(
+        self, ontology_manager, qtbot, require_user_materials,
+    ):
+        _, form = _wired_specimen_form(ontology_manager, qtbot)
+        self._pick_material(form)
+        ids = form.form_fields[_SPECIMEN_ID].widget
+        ids.set_specimen_id("DYNML-LOCKED-0042")
+        ids.setReadOnly(True)                      # what SpecimenFormWidget does on load
+
+        self._clear_material(form)
+        assert ids.getData() == "DYNML-LOCKED-0042"
+        combo = form.form_fields[_MATERIAL].widget
+        combo.setCurrentIndex(next(i for i in range(combo.count()) if combo.itemData(i)))
+        assert ids.getData() == "DYNML-LOCKED-0042"
+
+    def test_load_keeps_a_stored_id_without_material(self, ontology_manager, qtbot):
+        """The load's full pass finds no applicable generation rule but
+        keeps the loaded ID (loading-mode exemption)."""
+        from dynamat.gui.builders.ontology_form_builder import OntologyFormBuilder
+
+        builder = OntologyFormBuilder(ontology_manager)
+        form = builder.build_form(SPECIMEN_URI)
+        qtbot.addWidget(form)
+
+        builder.set_form_data(form, {_SPECIMEN_ID: "DYNML-KEEP-0007"})
+
+        assert form.form_fields[_SPECIMEN_ID].widget.getData() == "DYNML-KEEP-0007"

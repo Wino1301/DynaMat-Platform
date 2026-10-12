@@ -85,6 +85,10 @@ Rule semantics decided 2026-10-09, identical in :class:`RuleEvaluator`:
   re-runs the rules the field triggers.  The widget keeps its value.
 - **The placeholder** ``"(Select...)"`` is not a value
   (:func:`condition_evaluator.is_placeholder`).
+- **Generated fields** follow their inputs too
+  (:meth:`_settle_generations`): cleared on a user change when no
+  generation rule applies, never while a record loads and never on a
+  locked (read-only) ID.
 """
 
 from __future__ import annotations
@@ -110,6 +114,7 @@ from .generation_engine import GenerationEngine
 from .rule_evaluator import (
     MAX_RETRIGGER_DEPTH,
     calculation_rules_by_target,
+    generation_rules_by_target,
     rule_trigger_values,
 )
 
@@ -282,6 +287,8 @@ class DependencyManager:
         # Rule-pass bookkeeping (see _settle_calculations).
         self._calc_rules_by_target: dict[str, list[Constraint]] = {}
         self._touched_calc_targets: set[str] = set()
+        self._gen_rules_by_target: dict[str, list[Constraint]] = {}
+        self._touched_gen_targets: set[str] = set()
         self._evaluation_depth = 0       # nesting of rule evaluation (signals re-enter)
         self._visibility_cascade_depth = 0
         self._in_full_pass = False
@@ -407,6 +414,8 @@ class DependencyManager:
             self._active_constraints = constraints
             self._calc_rules_by_target = calculation_rules_by_target(constraints)
             self._touched_calc_targets.clear()
+            self._gen_rules_by_target = generation_rules_by_target(constraints)
+            self._touched_gen_targets.clear()
             self.logger.info(
                 f"Setting up {len(constraints)} constraints for "
                 f"{self.active_class_uri} (chain: {len(class_chain)} classes)"
@@ -728,6 +737,7 @@ class DependencyManager:
             # settles the calculated fields its rules touched.
             if self._evaluation_depth == 0 and not self._in_full_pass:
                 self._settle_calculations()
+                self._settle_generations()
 
         except Exception as e:
             self.logger.error(f"Error handling trigger change: {e}", exc_info=True)
@@ -793,6 +803,7 @@ class DependencyManager:
                 self._evaluation_depth -= 1
                 self._in_full_pass = was_full_pass
             self._settle_calculations(all_targets=True)
+            self._settle_generations(all_targets=True)
 
         except Exception as e:
             self.logger.error(f"Error evaluating all constraints: {e}", exc_info=True)
@@ -824,6 +835,8 @@ class DependencyManager:
             trigger_values = self._get_trigger_values(constraint)
             if constraint.has_calculation_op():
                 self._touched_calc_targets.add(constraint.calculation_target)
+            if constraint.has_generation_op():
+                self._touched_gen_targets.add(constraint.generation_target)
 
             # Determine what operations this constraint has
             ops = []
@@ -1224,6 +1237,55 @@ class DependencyManager:
             return
         self._action_calculate(winner[0], winner[1])
         self._operation_execution_counts['calculation'] += 1
+
+    def _settle_generations(self, *, all_targets: bool = False) -> None:
+        """
+        Clear a generated field whose generation rule no longer applies.
+
+        A generated value follows its inputs, as a calculated one does
+        (decided 2026-10-09): once a change is done, a generation target
+        whose rules' conditions all fail (the material is back to the
+        placeholder, e.g. after the batch that populated it is cleared)
+        is cleared.  A rule whose condition holds already rendered, or
+        cleared, the target inline (:meth:`_action_generate`).
+
+        Never in loading mode, the full pass included: a loaded record's
+        stored ID is kept even when its material is absent.  Never on a
+        locked target (:meth:`_is_field_locked`): the specimen form locks
+        the ID of a loaded or saved specimen, which is immutable.
+
+        Parameters
+        ----------
+        all_targets : bool, optional
+            ``True`` after a full pass (every generated field of the
+            form); ``False`` after one change (the targets of the rules
+            it evaluated).
+        """
+        targets = (list(self._gen_rules_by_target) if all_targets
+                   else [t for t in self._gen_rules_by_target if t in self._touched_gen_targets])
+        self._touched_gen_targets.clear()
+        if self._loading_mode or self.active_form is None:
+            return
+        for target in targets:
+            if target not in self.active_form.form_fields or self._is_field_locked(target):
+                continue
+            applies = False
+            for rule in self._gen_rules_by_target[target]:
+                try:
+                    if self._evaluate_condition(
+                        self._get_trigger_values(rule), rule.when_values, rule.trigger_logic,
+                    ):
+                        applies = True
+                except ValueError:
+                    continue    # count mismatch: logged when the pass evaluated the rule
+            if not applies:
+                self._reset_widget_to_default(target)
+                self.logger.debug(f"Cleared {target}: no generation rule applies")
+
+    def _is_field_locked(self, field_uri: str) -> bool:
+        """Return whether the widget bound to *field_uri* is read-only (locked)."""
+        field = self.active_form.form_fields.get(field_uri) if self.active_form else None
+        return field is not None and widget_values.is_widget_read_only(field.widget)
 
     def _action_calculate(
         self, constraint: Constraint, input_values: dict[str, float] | None = None,
@@ -1748,12 +1810,16 @@ class DependencyManager:
         """Render the constraint's generation template into its target widget.
 
         Suppressed when :attr:`_loading_mode` is active so loaded
-        values survive form rehydration.  Delegates the
-        material-code → sequence → render flow to
-        :meth:`GenerationEngine.generate_with_material_code`; the
+        values survive form rehydration, and when the target is locked
+        (the specimen form locks a loaded or saved specimen's ID, which
+        is immutable).  Delegates the material-code → sequence → render
+        flow to :meth:`GenerationEngine.generate_with_material_code`; the
         material URI is pulled from *trigger_values* via
         :func:`_extract_kwarg`, matching any key whose name contains
-        ``Material``.
+        ``Material``.  When no value can be rendered (no material, a
+        placeholder, a material without a code) the target is cleared:
+        a generated value follows its inputs (see
+        :meth:`_settle_generations`).
         """
         try:
             # Skip generation during loading mode to preserve loaded values
@@ -1770,18 +1836,30 @@ class DependencyManager:
                     inputs[input_prop] = trigger_values[input_prop]
                     self.logger.debug(f"Generation input: {input_prop} = {trigger_values[input_prop]}")
 
+            if self._is_field_locked(constraint.generation_target):
+                self.logger.debug(
+                    f"Skipping generation for {constraint.generation_target} (locked)"
+                )
+                return
+
             # Find the material URI in the inputs dict (any key whose name contains 'Material').
             material_uri = _extract_kwarg(inputs, 'Material')
+            if material_uri is not None and condition_evaluator.is_placeholder(material_uri):
+                material_uri = None
 
-            result = self.generation_engine.generate_with_material_code(
-                constraint.generation_template, material_uri,
+            result = (
+                self.generation_engine.generate_with_material_code(
+                    constraint.generation_template, material_uri,
+                )
+                if material_uri else None
             )
 
             if result is None:
                 self.logger.warning(
                     f"Generation produced no value for {constraint.generation_target} "
-                    f"(material_uri={material_uri!r})"
+                    f"(material_uri={material_uri!r}); cleared"
                 )
+                self._reset_widget_to_default(constraint.generation_target)
                 return
 
             # Set result in target field

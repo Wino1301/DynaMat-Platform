@@ -20,6 +20,8 @@ Validates that:
 - A specimen ID with another material's code, a structure the composite
   filter excludes, and a read-only batch field that differs from the
   batch are violations.
+- A stored specimen ID with no material is kept (E1 loading-mode
+  exemption), not reported.
 - A derived value no rule applies to (a bar area without a diameter,
   ``gui:bar_c001``) is a violation; a machined specimen storing a
   Custom orientation and a build angle has both reported hidden (the
@@ -246,6 +248,14 @@ class TestDecisions20261009:
         assert [(r.path, r.source_shape) for r in results] == [
             (str(DYN.hasOriginalCrossSection), str(GUI.bar_c001))]
         assert "no rule computes" in results[0].message
+
+    def test_stored_id_without_material_is_kept(self, evaluator):
+        """E1: the form clears a generated ID on a user change but keeps a
+        loaded record's ID, so a stored ID no rule generates is no finding."""
+        g, s = _specimen(skip=("diameter", "area"))
+        g.remove((s, DYN.hasMaterial, None))
+        g.remove((s, DYN.hasShape, None))
+        assert _check(evaluator, g) == []
 
     def test_hidden_trigger_does_not_reveal_its_dependants(self, evaluator):
         """D3: a machined specimen storing a Custom orientation and a build

@@ -182,3 +182,11 @@ class SpecimenIDWidget(QWidget):
             QAbstractSpinBox.ButtonSymbols.NoButtons if read_only
             else QAbstractSpinBox.ButtonSymbols.UpDownArrows
         )
+
+    def isReadOnly(self) -> bool:
+        """Return whether the sequence is locked (:meth:`setReadOnly`).
+
+        The dependency manager reads it so a generation rule neither
+        regenerates nor clears the ID of a loaded or saved specimen.
+        """
+        return self.sequence_spinbox.isReadOnly()

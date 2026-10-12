@@ -43,6 +43,9 @@ Validates that:
   own field.
 - The placeholder is not a value (D8): a fresh SHPB record fires no
   pulse rule, a fresh Specimen record generates nothing.
+- Generated fields are settled (E1): ``"generated"`` with a pattern for
+  a material, ``"inputs_missing"`` when the rule names no material,
+  ``"not_applicable"`` when no generation rule applies.
 - A filter that removes the selected value drops it and re-runs that
   field's rules.
 - Importing the evaluator does not load PyQt6.
@@ -539,7 +542,28 @@ class TestPlaceholders:
         assert statuses == {"not_applicable"}
 
     def test_fresh_specimen_generates_nothing(self, evaluator):
-        assert evaluator.evaluate(SPECIMEN, {}).generations == {}
+        """D8 + E1: the placeholder does not fire gui:specimen_c001, so the
+        ID's generation is settled as not applicable (no pattern)."""
+        gen = evaluator.evaluate(SPECIMEN, {}).generations[str(DYN.hasSpecimenID)]
+        assert gen.status == "not_applicable"
+        assert gen.pattern is None and gen.constraint.uri == str(GUI.specimen_c001)
+
+
+class TestGenerationSettlement:
+    """E1: a generated value follows its inputs; the evaluator reports how."""
+
+    def test_material_renders_a_pattern(self, evaluator):
+        gen = evaluator.evaluate(SPECIMEN, _cylinder()).generations[str(DYN.hasSpecimenID)]
+        assert gen.status == "generated" and gen.pattern is not None
+
+    def test_unresolved_material_is_inputs_missing(self, evaluator):
+        """A rule that applies but names no material renders nothing (the
+        engine falls back to a material's local name, so only an absent or
+        placeholder material gets here)."""
+        rules = {r.uri: r for r in evaluator.constraints_for_class(SPECIMEN)}
+        gen = evaluator._generation(rules[str(GUI.specimen_c001)],
+                                    {str(DYN.hasMaterial): "(Select...)"})
+        assert gen.status == "inputs_missing" and gen.pattern is None
 
 
 class TestFilterDropsSelection:

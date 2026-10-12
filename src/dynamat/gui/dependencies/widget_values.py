@@ -431,6 +431,31 @@ def set_field_visibility(field: "FormField", visible: bool) -> None:
         field.label_widget.setVisible(visible)
 
 
+def is_widget_read_only(widget: QWidget) -> bool:
+    """Return whether *widget* is locked against edits.
+
+    ``True`` for a disabled widget, or one whose ``isReadOnly()`` says
+    so (a :class:`SpecimenIDWidget` the specimen form locked on a loaded
+    or saved specimen, a read-only line edit or spin box).  The
+    dependency manager does not generate into, or clear, a locked
+    generation target.
+
+    Parameters
+    ----------
+    widget : QWidget
+        Widget to inspect.
+
+    Returns
+    -------
+    bool
+        ``True`` when the user (and so the rules) must not change it.
+    """
+    if not widget.isEnabled():
+        return True
+    is_read_only = getattr(widget, "isReadOnly", None)
+    return bool(is_read_only()) if callable(is_read_only) else False
+
+
 def set_widget_enabled(widget: QWidget, enabled: bool) -> None:
     """Enable or disable *widget*.
 

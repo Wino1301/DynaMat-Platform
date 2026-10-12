@@ -146,8 +146,9 @@ stay in the form: the gate compares in the canonical storage unit,
 so a display unit only matters through the rounding it leaves behind
 (see :mod:`dynamat.ontology.rule_conformance`).  Already shared
 (2026-10-09): :func:`rule_trigger_values` (the trigger read with
-hidden-field masking), :func:`calculation_rules_by_target` (what the
-calculation settlement walks) and :data:`MAX_RETRIGGER_DEPTH`.
+hidden-field masking), :func:`calculation_rules_by_target` /
+:func:`generation_rules_by_target` (what the calculation and generation
+settlements walk) and :data:`MAX_RETRIGGER_DEPTH`.
 """
 
 from __future__ import annotations
@@ -210,6 +211,9 @@ MAX_RETRIGGER_DEPTH = 8
 CalculationStatus = Literal[
     "computed", "inputs_missing", "failed", "unverifiable", "not_applicable",
 ]
+
+#: Outcome of a generation target (see :class:`GenerationOutcome`).
+GenerationStatus = Literal["generated", "inputs_missing", "not_applicable"]
 
 #: Widget families :func:`widget_kind` distinguishes.
 WidgetKind = Literal[
@@ -304,11 +308,21 @@ class GenerationOutcome:
     pattern : re.Pattern or None
         :meth:`GenerationEngine.template_pattern`; ``None`` when the
         template could not be rendered (nothing to check).
+    status : {"generated", "inputs_missing", "not_applicable"}
+        ``"generated"`` — a rule's condition holds and its material
+        renders (:attr:`pattern` set); ``"inputs_missing"`` — a rule's
+        condition holds but no material code resolves; ``"not_applicable"``
+        — no generation rule for the target applies (the constraint is
+        then the last rule that generates it).  On the form the last two
+        clear a generated value when a user change leads there, but a
+        loaded record keeps its stored ID, so neither sets an
+        expectation for a stored record.
     """
 
     constraint: Constraint
     material: str | None
     pattern: re.Pattern[str] | None
+    status: GenerationStatus = "generated"
 
 
 @dataclass
@@ -336,7 +350,9 @@ class RuleOutcome:
     populations : dict of str to PopulationOutcome
         Per populated field, the last population that wrote it.
     generations : dict of str to GenerationOutcome
-        Per generation target, the last rule whose condition held.
+        Per generation target on the form, what the settlement after the
+        pass left in it: the last rule whose condition held, or a
+        ``"not_applicable"`` outcome.
     filters : dict of str to Constraint
         Filter rules whose condition held at the end of the pass, by
         rule URI.
@@ -573,6 +589,30 @@ def calculation_rules_by_target(rules: list[Constraint]) -> dict[str, list[Const
     for rule in rules:
         if rule.has_calculation_op() and rule.calculation_target:
             by_target.setdefault(rule.calculation_target, []).append(rule)
+    return by_target
+
+
+def generation_rules_by_target(rules: list[Constraint]) -> dict[str, list[Constraint]]:
+    """
+    Group the generation rules of a form by the field they generate.
+
+    The generation twin of :func:`calculation_rules_by_target`, walked
+    by both executors' generation settlement.
+
+    Parameters
+    ----------
+    rules : list of Constraint
+        The form's rules in pass order (descending ``gui:priority``).
+
+    Returns
+    -------
+    dict of str to list of Constraint
+        Target URI to the rules generating it, in pass order.
+    """
+    by_target: dict[str, list[Constraint]] = {}
+    for rule in rules:
+        if rule.has_generation_op() and rule.generation_target:
+            by_target.setdefault(rule.generation_target, []).append(rule)
     return by_target
 
 
@@ -932,6 +972,13 @@ class RuleEvaluator:
         the target is cleared (inputs missing, or no rule applicable).
         So a rule whose inputs are missing never clears a value another
         rule for the same target derived.
+
+        Generated fields are settled the same way
+        (``DependencyManager._settle_generations``): the last generation
+        rule whose condition holds gives the outcome; with none it is
+        ``"not_applicable"``.  The form clears a generated value only on a
+        user change (never while a record loads, never on a locked ID),
+        so for a stored record only a ``"generated"`` outcome is checked.
         """
         class_uri = self._full_uri(class_uri)
         rules = self.constraints_for_class(class_uri)
@@ -949,6 +996,7 @@ class RuleEvaluator:
         for rule in rules:
             self._evaluate_rule(rule, state, depth=0)
         self._settle_calculations(state)
+        self._settle_generations(state)
         outcome.form_values = state.values
         return outcome
 
@@ -979,11 +1027,7 @@ class RuleEvaluator:
             if rule.has_visibility_ops():
                 self._set_visibility(rule.show_fields, True, rule, state, depth, inverted=False)
                 self._set_visibility(rule.hide_fields, False, rule, state, depth, inverted=False)
-            # A calculation is settled after the pass (_settle_calculations).
-            if rule.has_generation_op():
-                outcome.generations[rule.generation_target] = self._generation(
-                    rule, trigger_values,
-                )
+            # Calculations and generations are settled after the pass.
             if rule.has_filter_op():
                 outcome.filters[rule.uri] = rule
                 self._drop_filtered_selections(rule, state, depth)
@@ -1176,6 +1220,23 @@ class RuleEvaluator:
                 )
             state.outcome.calculations[target] = winner
 
+    def _settle_generations(self, state: _PassState) -> None:
+        """Settle every generated field after the pass (see :meth:`evaluate` Notes)."""
+        for target, rules in generation_rules_by_target(state.outcome.constraints).items():
+            if not state.on_form(target):
+                continue
+            winner: GenerationOutcome | None = None
+            for rule in rules:
+                trigger_values = state.trigger_values(rule)
+                try:
+                    if self._condition(rule, trigger_values):
+                        winner = self._generation(rule, trigger_values)
+                except ValueError:
+                    continue                     # recorded in outcome.errors by the pass
+            state.outcome.generations[target] = winner or GenerationOutcome(
+                constraint=rules[-1], material=None, pattern=None, status="not_applicable",
+            )
+
     def _calculate(self, rule: Constraint, state: _PassState) -> CalculationOutcome:
         """Resolve inputs, run the formula, express the result in storage units.
 
@@ -1362,12 +1423,12 @@ class RuleEvaluator:
         # A placeholder names no material: the form's own lookup would fall
         # back to the placeholder text, which no ID is meant to hold.
         material_uri = str(material) if material and not is_placeholder(material) else None
+        pattern = self.generation_engine.template_pattern(rule.generation_template, material_uri)
         return GenerationOutcome(
             constraint=rule,
             material=material_uri,
-            pattern=self.generation_engine.template_pattern(
-                rule.generation_template, material_uri,
-            ),
+            pattern=pattern,
+            status="generated" if pattern is not None else "inputs_missing",
         )
 
     # ------------------------------------------------------------------

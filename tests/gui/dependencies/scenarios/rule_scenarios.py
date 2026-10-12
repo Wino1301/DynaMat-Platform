@@ -697,18 +697,24 @@ _SPECIMEN: list[Scenario] = [
                 "dyn:hasBuildOrientation": None,
                 "dyn:hasLayerThickness": 0.0,
                 "dyn:hasManufacturedDate": TODAY,
-                "dyn:hasSpecimenID": _NEXT_SCNC_ID,
+                "dyn:hasSpecimenID": _NO_ID,
             },
             "options": {"dyn:hasStructure": _ALL_STRUCTURES},
         },
         "note": (
             "Clearing resets + unlocks the targets; the date goes back to its construction "
-            "default (D4, reset_widget_to_default has a QDateEdit branch). "
-            "FINDING (open, for discussion): the ID generated from the batch's material "
-            "stays. D8 stops c001 generating from the placeholder, and no decision ties a "
-            "generated value to its inputs the way D1 ties a calculated one, so clearing "
-            "the material neither regenerates nor clears the ID."
+            "default (D4, reset_widget_to_default has a QDateEdit branch). E1 (2026-10-12): "
+            "a generated value follows its inputs, so the ID generated from the batch's "
+            "material is cleared with it (c001 no longer applies to the placeholder)."
         ),
+    },
+    {
+        "id": "specimen_material_cleared_clears_id",
+        "form": "dyn:Specimen",
+        "covers": ["gui:specimen_c001"],
+        "actions": [set_("dyn:hasMaterial", "dyn:ScnAlloy"), clear("dyn:hasMaterial")],
+        "expected": {"values": {"dyn:hasSpecimenID": _NO_ID, "dyn:hasMaterial": None}},
+        "note": "E1: clearing the material clears the ID generated from it.",
     },
     {
         "id": "specimen_batch_then_geometry",
@@ -875,6 +881,31 @@ _SPECIMEN: list[Scenario] = [
         ],
         "expected": {"values": {"dyn:hasSpecimenID": _NEXT_SCNC_ID}},
         "note": "After the load, a user material change overwrites the loaded ID.",
+    },
+    {
+        "id": "specimen_load_id_without_material_keeps_it",
+        "form": "dyn:Specimen",
+        "covers": ["gui:specimen_c001"],
+        "actions": [load({"dyn:hasSpecimenID": "DYNML-SCNA-0042"})],
+        "expected": {"values": {"dyn:hasSpecimenID": "DYNML-SCNA-0042", "dyn:hasMaterial": None}},
+        "note": (
+            "E1 loading-mode exemption: the load's full pass finds c001 not applicable "
+            "(no material) but never clears or regenerates a loaded record's stored ID."
+        ),
+    },
+    {
+        "id": "specimen_load_then_material_cleared_clears_id",
+        "form": "dyn:Specimen",
+        "covers": ["gui:specimen_c001"],
+        "actions": [
+            load({"dyn:hasSpecimenID": "DYNML-SCNA-0042", "dyn:hasMaterial": "dyn:ScnAlloy"}),
+            clear("dyn:hasMaterial"),
+        ],
+        "expected": {"values": {"dyn:hasSpecimenID": _NO_ID}},
+        "note": (
+            "E1: after the load, a user clearing the material clears the ID on an unlocked "
+            "form (the specimen form locks a loaded ID; DependencyManager tests pin that)."
+        ),
     },
     {
         "id": "specimen_load_stored_area_after_inputs",

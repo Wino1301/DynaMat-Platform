@@ -40,12 +40,13 @@ What the driver adds on top of the evaluator, and why:
   form's reset does.  A ``set`` on a field the rules hid or a
   population locked raises ``AssertionError``, as in the Qt driver.
 - **Generation timing.**  The evaluator reports the pattern a generated
-  ID must match, not a value.  The form generates when a generation
-  rule's trigger changes through a user action (directly or through a
-  population cascade) and the rule's condition holds, never while a
-  record loads.  The driver does the same with the evaluator's own
-  :class:`GenerationEngine` and keeps the result in the record, where
-  the form keeps it in the widget.
+  ID must match, not a value, and the generation status.  The form
+  acts when a generation rule's trigger changes through a user action
+  (directly or through a population cascade), never while a record
+  loads: it renders the ID when the status is ``"generated"`` and clears
+  it otherwise (a generated value follows its inputs).  The driver does
+  the same with the evaluator's own :class:`GenerationEngine` and keeps
+  the result in the record, where the form keeps it in the widget.
 - **Display units.**  The evaluator works in storage units; the form
   displays a power-composed result in the inputs' unit (``unit:IN2``) or
   SI, and its uncertainty spinbox keeps
@@ -227,7 +228,7 @@ class HeadlessRuleDriver:
     def _generate(
         self, cls: str, record: dict[str, Any], before: RuleOutcome, after: RuleOutcome,
     ) -> None:
-        """Render the IDs whose generation trigger the action changed (see Notes)."""
+        """Render or clear the IDs whose generation trigger the action changed (see Notes)."""
         fields = self.evaluator.form_fields(cls)
         for target, generation in after.generations.items():
             rule = generation.constraint
@@ -236,12 +237,17 @@ class HeadlessRuleDriver:
                 != as_widget_value(after.form_values.get(t), fields.get(t))
                 for t in rule.triggers
             )
-            if changed and generation.material:
+            if not changed:
+                continue
+            value = None
+            if generation.status == "generated":
                 value = self.evaluator.generation_engine.generate_with_material_code(
                     rule.generation_template, generation.material,
                 )
-                if value is not None:
-                    record[target] = value
+            if value is None:
+                record.pop(target, None)
+            else:
+                record[target] = value
 
     # ------------------------------------------------------------------
     # Observation

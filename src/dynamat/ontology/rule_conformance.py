@@ -28,7 +28,9 @@ code change.  Five kinds of finding, each naming the rule as its
 - **population** — a ``gui:makeReadOnly`` field copied from a selected
   individual holds a different value (or one the individual lacks);
 - **generation** — a generated ID does not match its template for the
-  record's material;
+  record's material (only a ``"generated"`` outcome is checked: the
+  form keeps a loaded record's stored ID even when its material is
+  absent, so a stored ID with no applicable rule is not a finding);
 - **filter** — a value is one the filtered dropdown does not offer.
 
 Ontology Terms
@@ -423,7 +425,8 @@ class _Checker:
     def _generations(self) -> None:
         for target, gen in self.outcome.generations.items():
             stored = self.values.get(target)
-            if gen.pattern is None or stored is None or self.outcome.is_hidden(target):
+            if (gen.status != "generated" or gen.pattern is None or stored is None
+                    or self.outcome.is_hidden(target)):
                 continue
             if not gen.pattern.fullmatch(str(stored)):
                 self._add(
