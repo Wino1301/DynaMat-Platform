@@ -26,6 +26,10 @@ Validates that:
 - ``evaluate_condition`` selects the right pattern based on counts:
   1 trigger + N values (ANY default), N triggers + 1 value (ALL),
   equal counts (parallel ALL), mismatched counts (ValueError).
+- The ``gui:anyValue`` shortcut never fires on the ``"(Select...)"``
+  placeholder (``is_placeholder``, the one placeholder predicate) and
+  keeps treating 0.0 / ``False`` as unset; a literal
+  ``gui:whenValue "(Select...)"`` still matches the placeholder.
 """
 
 import pytest
@@ -35,7 +39,9 @@ from rdflib.namespace import RDF, RDFS
 from dynamat.gui.dependencies.condition_evaluator import (
     _apply_logic_gate,
     evaluate_condition,
+    has_any_value,
     is_instance_of_class,
+    is_placeholder,
     value_matches,
     value_matches_single,
 )
@@ -398,3 +404,46 @@ class TestEvaluateConditionAnyValueShortCircuit:
             {"dyn:hasA": "", "dyn:hasB": ""},
             ["gui:anyValue"], None,
         ) is False
+
+    def test_anyvalue_placeholder_is_not_a_value(self):
+        """D8: an unselected combo reads its placeholder text, which must
+        not fire a gui:anyValue rule (a fresh Specimen form generated
+        'DYNML-(Select...)-0001'; the SHPB pulse rules fired on it)."""
+        assert evaluate_condition(
+            {"dyn:hasMaterial": "(Select...)"}, ["gui:anyValue"], None,
+        ) is False
+        assert evaluate_condition(
+            {"dyn:hasStrikerVelocity": 0.0, "dyn:hasStrikerBar": "(Select...)",
+             "dyn:hasIncidentBar": "(Select...)"},
+            ["gui:anyValue"], TriggerLogic.ANY,
+        ) is False
+
+    def test_anyvalue_shortcut_keeps_zero_and_false_unset(self):
+        """Decision 0: the shortcut's 0.0 / False handling is unchanged."""
+        assert evaluate_condition({"dyn:hasA": 0.0}, ["gui:anyValue"], None) is False
+        assert evaluate_condition({"dyn:hasA": False}, ["gui:anyValue"], None) is False
+        assert evaluate_condition({"dyn:hasA": 19.05}, ["gui:anyValue"], None) is True
+
+class TestPlaceholderPredicate:
+    """``is_placeholder`` is the one placeholder test of the rule layer."""
+
+    @pytest.mark.parametrize("value", ["(Select...)", " (none) ", "(no value)"])
+    def test_parenthesised_text_is_a_placeholder(self, value):
+        assert is_placeholder(value)
+
+    @pytest.mark.parametrize("value", [None, "", "Select...", 0.0, ["(Select...)"],
+                                       "https://dynamat.utep.edu/ontology#X"])
+    def test_anything_else_is_not(self, value):
+        assert not is_placeholder(value)
+
+    def test_has_any_value(self):
+        assert not has_any_value("(Select...)")
+        assert not has_any_value(0.0) and not has_any_value(False) and not has_any_value([])
+        assert has_any_value(["dyn:X"]) and has_any_value("dyn:X") and has_any_value(1)
+
+    def test_literal_placeholder_when_value_still_matches(self):
+        """gui:specimen_c011 hides every dimension on whenValue "(Select...)"."""
+        assert evaluate_condition({"dyn:hasShape": "(Select...)"}, ["(Select...)"], None)
+        assert value_matches("(Select...)", "gui:noValue")
+        assert not value_matches("(Select...)", "gui:anyValue")
+

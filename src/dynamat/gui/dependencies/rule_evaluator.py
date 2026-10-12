@@ -81,6 +81,11 @@ it fills.  The last rule to touch a field wins.  Only fields on the
 class's form (``get_class_metadata_for_form``) take part, as only they
 have widgets.
 
+**Placeholders.**  ``"(Select...)"`` is never a value
+(:func:`condition_evaluator.is_placeholder`): it does not fire
+``gui:anyValue``, select a population source, start a nested input or
+name a generation's material.
+
 **Reading a stored value as a widget value.**  A condition sees what
 the widget would show: a measurement its number (``0.0`` when unset,
 the spinbox default, which ``gui:anyValue`` matches), a single-valued
@@ -108,7 +113,8 @@ it lives):
   ``"unverifiable"``: the form only ever offers known individuals, and
   ``sh:class`` already reports the reference.
 - A generation whose material input is empty or a placeholder sets no
-  expectation (the form would render the placeholder text into the ID).
+  expectation (the form no longer fires ``gui:anyValue`` on a
+  placeholder, so it generates nothing either).
 
 **Convergence items** (helpers ``DependencyManager`` holds privately
 today and should delegate here): ``_collect_class_chain`` and the
@@ -151,7 +157,7 @@ from dynamat.ontology.query.quantity_helpers import (
 
 from ._kwarg_helpers import _extract_kwarg
 from .calculation_engine import CalculationEngine
-from .condition_evaluator import evaluate_condition
+from .condition_evaluator import evaluate_condition, is_placeholder
 from .constraint_manager import Constraint, ConstraintManager
 from .generation_engine import GenerationEngine
 
@@ -903,7 +909,7 @@ class RuleEvaluator:
             return
         selected = trigger_values.get(rule.triggers[0])
         if (not selected or isinstance(selected, list)
-                or str(selected).startswith("(") or rule.target_widget is not None):
+                or is_placeholder(selected) or rule.target_widget is not None):
             return
         source = str(selected)
         if not self.is_known_individual(source):
@@ -1094,7 +1100,8 @@ class RuleEvaluator:
             ``(param_name, SI value, SI uncertainty)``; ``None`` when
             nothing is selected or a link along the path is missing.
         """
-        if len(path) < 3 or not selected or isinstance(selected, (list, dict)):
+        if (len(path) < 3 or not selected or isinstance(selected, (list, dict))
+                or is_placeholder(selected)):
             return None
         links, param = list(path[1:-1]), path[-1]
         current = str(selected).strip()
@@ -1155,9 +1162,7 @@ class RuleEvaluator:
         material = _extract_kwarg(inputs, "Material")
         # A placeholder names no material: the form's own lookup would fall
         # back to the placeholder text, which no ID is meant to hold.
-        material_uri = (
-            str(material) if material and not str(material).startswith("(") else None
-        )
+        material_uri = str(material) if material and not is_placeholder(material) else None
         return GenerationOutcome(
             constraint=rule,
             material=material_uri,

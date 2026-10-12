@@ -21,17 +21,20 @@ Ontology Terms
 - ``gui:whenValue`` — expected value list compared against current
   trigger widget values.
 - ``gui:anyValue`` — special sentinel matching any non-empty trigger
-  value.
+  value (never the ``"(Select...)"`` placeholder).
 - ``gui:noValue`` — special sentinel matching empty / cleared trigger
-  values.
+  values, the placeholder included.
 - ``rdf:type``, ``rdfs:subClassOf`` — walked by
   :func:`is_instance_of_class` for class-membership comparisons.
 
 Related Modules
 ---------------
-- :mod:`dynamat.gui.dependencies.dependency_manager` — sole runtime
-  consumer; threads its loaded ontology graph into
+- :mod:`dynamat.gui.dependencies.dependency_manager` — the Qt
+  executor; threads its loaded ontology graph into
   :func:`evaluate_condition`.
+- :mod:`dynamat.gui.dependencies.rule_evaluator` — the Qt-free
+  executor behind the save gate; the same functions, so both paths
+  decide every condition and placeholder identically.
 - :mod:`dynamat.gui.dependencies.constraint_manager` — supplies the
   :class:`TriggerLogic` enum.
 - :mod:`dynamat.ontology.core` — :class:`NamespaceManager` for
@@ -55,6 +58,11 @@ match the original behaviour of
 
 All four route through the shared :func:`_apply_logic_gate` helper,
 replacing four copy-pasted gate dispatches in the original.
+
+The combo placeholder never counts as a value (:func:`is_placeholder`,
+the single placeholder predicate of the rule layer).  A literal
+``gui:whenValue "(Select...)"`` still matches the placeholder text,
+because explicit values go through :func:`value_matches_single`.
 """
 
 from __future__ import annotations
@@ -179,26 +187,68 @@ def is_instance_of_class(graph: Graph, instance_uri: str, class_uri: str) -> boo
         return False
 
 
-def _looks_like_placeholder(value: Any) -> bool:
-    """Heuristic — return True for typical combo placeholder text.
+def is_placeholder(value: Any) -> bool:
+    """Return ``True`` for combo placeholder text such as ``"(Select...)"``.
+
+    The one placeholder predicate of the rule layer: both rule
+    executors (:class:`DependencyManager` on widgets,
+    :class:`RuleEvaluator` on stored records) and the condition
+    matchers here use it, so "nothing selected" means the same thing on
+    both paths.
 
     The widget extractor returns the visible text of a ``QComboBox``
     when ``currentData()`` is empty so explicit-literal constraints
-    can match against placeholders like ``"(Select...)"``. The
-    ``gui:noValue`` / ``gui:anyValue`` sentinels need to treat that
-    same placeholder as "nothing selected" — otherwise an initial
-    no-selection state never satisfies ``gui:noValue`` and visibility
-    rules that hide fields on default state silently never fire.
+    (``gui:whenValue "(Select...)"``, ``gui:specimen_c011``) can match
+    against it.  Everything else treats that same text as "nothing
+    selected": the ``gui:noValue`` / ``gui:anyValue`` sentinels, a
+    population trigger, a nested calculation input and a generation
+    input.
 
     Treats any string starting with ``(`` and ending with ``)`` as a
     placeholder (covers ``"(Select...)"``, ``"(none)"``, ``"(no value)"``,
     etc.) — that's the platform's convention for combo placeholder
     text, with no real value ever wrapped in parens.
+
+    Parameters
+    ----------
+    value : Any
+        A widget value (or a stored value read as one).
+
+    Returns
+    -------
+    bool
+        ``True`` only for a parenthesised string.
     """
     if not isinstance(value, str):
         return False
     stripped = value.strip()
     return stripped.startswith("(") and stripped.endswith(")")
+
+
+def has_any_value(value: Any) -> bool:
+    """Return whether *value* fires the ``gui:anyValue`` short-circuit.
+
+    The test :func:`evaluate_condition` applies when a rule's first
+    ``gui:whenValue`` is ``gui:anyValue``: a falsy value (``None``,
+    ``""``, ``[]``, numeric zero, ``False``) and a combo placeholder
+    are not values; anything else is.  The 0.0 / ``False`` handling is
+    the shortcut's long-standing truthiness and differs on purpose from
+    :func:`value_matches`, where ``0.0`` does match ``gui:anyValue``
+    (decided 2026-10-09: the condition semantics stay as they are; only
+    the placeholder changed, so a fresh form no longer fires
+    ``gui:anyValue`` rules on ``"(Select...)"``).
+
+    Parameters
+    ----------
+    value : Any
+        A trigger value.
+
+    Returns
+    -------
+    bool
+        ``True`` when the value counts as filled.
+    """
+    return bool(value) and bool(str(value).strip()) and not is_placeholder(value)
 
 
 def _is_unset(value: Any) -> bool:
@@ -332,7 +382,7 @@ def value_matches(
             has_value = (
                 value is not None
                 and str(value).strip() != ""
-                and not _looks_like_placeholder(value)
+                and not is_placeholder(value)
             )
         logger.debug(f"    Match (anyValue): value={'present' if has_value else 'absent'}")
         return has_value
@@ -351,7 +401,7 @@ def value_matches(
             is_empty = (
                 value is None
                 or str(value).strip() == ""
-                or _looks_like_placeholder(value)
+                or is_placeholder(value)
             )
         logger.debug(f"    Match (noValue): value={'absent' if is_empty else 'present'}")
         return is_empty
@@ -414,12 +464,13 @@ def evaluate_condition(
     if not trigger_values:
         return False
 
-    # gui:anyValue special case — fires when any trigger has a non-empty value.
+    # gui:anyValue special case — fires when any trigger has a value
+    # (has_any_value: falsy values and the combo placeholder do not count).
     # Local-name comparison so both `gui:anyValue` and the full URI match.
     if when_values:
         first_local = NamespaceManager.extract_local_name(str(when_values[0]))
         if first_local == "anyValue":
-            return any(v and str(v).strip() for v in trigger_values.values())
+            return any(has_any_value(v) for v in trigger_values.values())
 
     num_triggers = len(trigger_values)
     num_when_values = len(when_values)

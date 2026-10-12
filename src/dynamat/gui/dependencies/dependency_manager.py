@@ -1300,6 +1300,7 @@ class DependencyManager:
         ``("dyn:hasStrikerBar", "dyn:hasLength", "striker_length")``
         reads the selected striker-bar individual, queries its
         ``dyn:hasLength``, and returns ``("striker_length", si_value)``.
+        Returns ``None`` when nothing is selected (the placeholder).
         """
         if len(path_tuple) < 3:
             self.logger.warning(f"Nested input too short: {path_tuple}")
@@ -1317,7 +1318,8 @@ class DependencyManager:
         field = self.active_form.form_fields[form_field_uri]
         individual_uri = self._extract_widget_value(field.widget)
 
-        if not individual_uri or not str(individual_uri).strip():
+        if (not individual_uri or not str(individual_uri).strip()
+                or condition_evaluator.is_placeholder(individual_uri)):
             self.logger.debug(f"No individual selected for {form_field_uri}")
             return None
 
@@ -1700,9 +1702,8 @@ class DependencyManager:
 
             # Check if no valid individual selected (None, empty, or placeholder text)
             is_placeholder = (
-                not selected_individual_uri or
-                selected_individual_uri == "" or
-                str(selected_individual_uri).startswith("(")
+                not selected_individual_uri
+                or condition_evaluator.is_placeholder(selected_individual_uri)
             )
 
             # Check if this is a PropertyDisplayWidget constraint
