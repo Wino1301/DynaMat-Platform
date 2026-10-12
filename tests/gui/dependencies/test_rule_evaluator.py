@@ -32,6 +32,19 @@ Validates that:
   filter rule is active only while its condition holds.
 - A ``gui:triggers`` / ``gui:whenValue`` count mismatch is recorded as an
   evaluation error, not raised.
+- Calculated targets are settled after the pass (D1, 2026-10-09): of
+  two applicable rules deriving one target, the one whose inputs
+  resolve wins in either pass order; no applicable rule
+  (``"not_applicable"``) or a hidden target clears it; a hidden input
+  does not resolve; no shipped calculation target feeds another rule.
+- A hidden trigger reads as unset (D3): a machined specimen's hidden
+  Custom orientation no longer shows Build Angle, a hidden population
+  trigger copies nothing, a self-triggered show rule still sees its
+  own field.
+- The placeholder is not a value (D8): a fresh SHPB record fires no
+  pulse rule, a fresh Specimen record generates nothing.
+- A filter that removes the selected value drops it and re-runs that
+  field's rules.
 - Importing the evaluator does not load PyQt6.
 """
 
@@ -52,6 +65,7 @@ from dynamat.gui.dependencies.constraint_manager import ConstraintManager
 from dynamat.gui.dependencies.rule_evaluator import (
     RuleEvaluator,
     as_widget_value,
+    calculation_rules_by_target,
     empty_widget_value,
     record_values,
     should_apply_inverse,
@@ -403,3 +417,139 @@ def test_evaluator_imports_without_pyqt6():
                             text=True, timeout=120)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip().endswith("ok")
+
+
+# ============================================================================
+# 2026-10-09 decisions: settlement, hidden fields, placeholders, filters
+# ============================================================================
+
+def _test_rule_evaluator(overlay_manager, rules_dir):
+    return RuleEvaluator(overlay_manager, constraint_manager=ConstraintManager(rules_dir))
+
+
+class TestCalculationSettlement:
+    """D1: a calculated target is tied to its inputs, settled after the pass."""
+
+    def test_shared_target_is_never_cleared_by_the_rule_missing_inputs(
+        self, overlay_manager, shared_target_rules_dir,
+    ):
+        """Both rules apply; only the round rule's input is set.  Whichever
+        runs last, the area is the round rule's (the old inline calculation
+        let a later rule with a missing input clear it)."""
+        evaluator = _test_rule_evaluator(overlay_manager, shared_target_rules_dir)
+        outcome = evaluator.evaluate(SPECIMEN, {
+            str(DYN.hasSurfaceFinish): str(DYN.PolishedFinish),
+            str(DYN.hasFinalDiameter): _qv(10.0, "MilliM"),
+        })
+        calc = outcome.calculations[str(DYN.hasFinalCrossSection)]
+        assert calc.status == "computed"
+        assert calc.constraint.uri == str(GUI.test_round_area)
+        assert calc.value == pytest.approx(math.pi * 25.0, rel=1e-9)
+        assert outcome.form_values[str(DYN.hasFinalCrossSection)]["value"] == calc.value
+
+    def test_hidden_input_does_not_resolve(self, overlay_manager, shared_target_rules_dir):
+        """D3: a field the rules hid is ignored while hidden, as an input too."""
+        evaluator = _test_rule_evaluator(overlay_manager, shared_target_rules_dir)
+        outcome = evaluator.evaluate(SPECIMEN, {
+            str(DYN.hasSurfaceFinish): str(DYN.LappedFinish),
+            str(DYN.hasFinalDiameter): _qv(10.0, "MilliM"),
+        })
+        assert outcome.is_hidden(str(DYN.hasFinalDiameter))
+        calc = outcome.calculations[str(DYN.hasFinalCrossSection)]
+        assert calc.status == "inputs_missing"
+        assert calc.missing_inputs == (str(DYN.hasFinalDiameter),)
+
+    def test_no_applicable_rule_clears_the_target(self, evaluator):
+        """Finding 2: gui:bar_c001's gui:anyValue shortcut does not fire on an
+        empty diameter, and the stored area is still expected cleared."""
+        outcome = evaluator.evaluate(str(DYN.IncidentBar), {
+            str(DYN.hasOriginalCrossSection): _qv(285.0, "MilliM2"),
+        })
+        calc = outcome.calculations[str(DYN.hasOriginalCrossSection)]
+        assert calc.status == "not_applicable"
+        assert calc.constraint.uri == str(GUI.bar_c001)
+        assert str(DYN.hasOriginalCrossSection) not in outcome.form_values
+
+    def test_hidden_target_is_cleared(self, evaluator):
+        """Finding 3: no shape hides the area (gui:specimen_c011); it is cleared."""
+        outcome = evaluator.evaluate(SPECIMEN, {
+            str(DYN.hasOriginalDiameter): _qv(10.0, "MilliM"),
+            str(DYN.hasOriginalCrossSection): _qv(78.54, "MilliM2"),
+        })
+        assert outcome.is_hidden(str(DYN.hasOriginalCrossSection))
+        assert str(DYN.hasOriginalCrossSection) not in outcome.calculations
+        assert str(DYN.hasOriginalCrossSection) not in outcome.form_values
+
+    def test_rules_by_target_keep_pass_order(self, evaluator):
+        by_target = calculation_rules_by_target(evaluator.constraints_for_class(SPECIMEN))
+        area = [r.uri.rsplit("#", 1)[1] for r in by_target[str(DYN.hasOriginalCrossSection)]]
+        assert area == ["specimen_c009", "specimen_c007", "specimen_c005"]
+
+    def test_no_shipped_calculation_target_feeds_another_rule(self):
+        """Latent case pinned: settlement runs once, after the pass.  A
+        derived value that triggered or fed another rule would need the
+        settlement to cascade (the form would re-enter through the target
+        widget's signal).  Trigger to revisit: this test failing."""
+        rules = list(ConstraintManager().constraints_by_uri.values())
+        targets = {r.calculation_target for r in rules if r.calculation_target}
+        fed = set()
+        for r in rules:
+            fed.update(r.triggers or [])
+            for entry in r.calculation_inputs or []:
+                fed.add(entry[0] if isinstance(entry, tuple) else entry)
+        assert not targets & fed, sorted(targets & fed)
+
+
+class TestHiddenTriggers:
+    """D3: a hidden field's value does not drive other rules."""
+
+    def test_hidden_orientation_hides_the_build_angle(self, evaluator):
+        """Finding 6: a machined specimen keeping a Custom orientation."""
+        outcome = evaluator.evaluate(SPECIMEN, _cylinder(**{
+            DYN.hasManufacturingMethod: str(DYN.Machining),
+            DYN.hasBuildOrientation: str(DYN.CustomOrientation),
+        }))
+        assert outcome.is_hidden(str(DYN.hasBuildOrientation))
+        assert outcome.is_hidden(str(DYN.hasBuildAngle))
+        rule, inverted = outcome.visibility_source[str(DYN.hasBuildAngle)]
+        assert rule.uri == str(GUI.specimen_c014) and inverted is True
+
+    def test_hidden_population_trigger_copies_nothing(self, evaluator):
+        """A non-composite hides the phase description; its population is idle."""
+        outcome = evaluator.evaluate(SPECIMEN, _cylinder(**{
+            DYN.hasPhaseDescription: str(DYN.RET_Material),
+        }))
+        assert outcome.is_hidden(str(DYN.hasPhaseDescription))
+        assert str(DYN.hasPhase1Material) not in outcome.populations
+
+    def test_self_triggered_show_rule_still_sees_its_field(self, evaluator):
+        """gui:specimen_batch_c001 reveals a stored dyn:hasModel."""
+        outcome = evaluator.evaluate(str(DYN.SpecimenBatchID), {
+            str(DYN.hasModel): str(DYN.RET_Material),
+        })
+        assert outcome.visibility[str(DYN.hasModel)] is True
+
+
+class TestPlaceholders:
+    """D8: the placeholder is not a value."""
+
+    def test_fresh_shpb_record_fires_no_pulse_rule(self, evaluator):
+        outcome = evaluator.evaluate(str(DYN.SHPBCompression), {})
+        statuses = {c.status for t, c in outcome.calculations.items() if "Pulse" in t}
+        assert statuses == {"not_applicable"}
+
+    def test_fresh_specimen_generates_nothing(self, evaluator):
+        assert evaluator.evaluate(SPECIMEN, {}).generations == {}
+
+
+class TestFilterDropsSelection:
+
+    def test_composite_drops_a_monolithic_structure_and_its_topology(self, evaluator):
+        """gui:specimen_c021 removes Monolithic for a composite; the form's
+        combo falls to the placeholder, which re-runs gui:specimen_c022."""
+        outcome = evaluator.evaluate(SPECIMEN, _cylinder(**{
+            DYN.hasMaterial: str(DYN.RET_Composite),
+            DYN.hasStructure: str(DYN.MonolithicMaterial),
+        }))
+        assert str(DYN.hasStructure) not in outcome.form_values
+        assert outcome.is_hidden(str(DYN.hasLatticeType))

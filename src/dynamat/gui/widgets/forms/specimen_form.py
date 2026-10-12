@@ -1253,15 +1253,12 @@ class SpecimenFormWidget(QWidget):
 
             # Load the data with loading mode (automatically enabled in set_form_data)
             # Loading mode suppresses generation constraints to preserve loaded values
-            # Other constraints (visibility, calculation, population) run normally
+            # Other constraints (visibility, calculation, population) run normally,
+            # and set_form_data ends with one full rule pass in priority order
+            # (still in loading mode), so the result does not depend on key order.
             success = self.form_builder.set_form_data(self.form_widget, data)
 
             self.logger.info(f"form_builder.set_form_data returned: {success}")
-
-            # Note: We don't call _evaluate_all_constraints() here because:
-            # - Constraints already evaluated during loading (as each field was set)
-            # - Calling it again would regenerate the specimen ID (loading mode is now off)
-            # - Visibility constraints already ran during loading to show/hide appropriate fields
 
             if success:
                 # Lock TestHistory / GeometryModels — those records are

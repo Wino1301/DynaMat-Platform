@@ -22,8 +22,9 @@ code change.  Five kinds of finding, each naming the rule as its
   never saves a hidden field);
 - **calculation** — a derived value, or its
   ``qudt:standardUncertainty``, differs from the formula applied to the
-  record's stored inputs; or is present although an input is missing
-  (the form clears it); or is missing although every input is present;
+  record's stored inputs; or is present although an input is missing or
+  no rule deriving it applies (the form clears it); or is missing
+  although every input is present;
 - **population** — a ``gui:makeReadOnly`` field copied from a selected
   individual holds a different value (or one the individual lacks);
 - **generation** — a generated ID does not match its template for the
@@ -277,6 +278,16 @@ class _Checker:
                         f"{_short(target)} is stored, but {rule.calculation_function} "
                         f"has no value for {missing}; the form clears a derived value "
                         f"whose inputs are missing",
+                        stored,
+                    )
+                continue
+            if calc.status == "not_applicable":
+                if stored is not None:
+                    self._add(
+                        rule, target,
+                        f"{_short(target)} is stored, but the condition of no rule "
+                        f"deriving it holds for this record; the form clears a derived "
+                        f"value no rule computes",
                         stored,
                     )
                 continue

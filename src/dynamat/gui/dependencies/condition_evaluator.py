@@ -24,6 +24,8 @@ Ontology Terms
   value (never the ``"(Select...)"`` placeholder).
 - ``gui:noValue`` — special sentinel matching empty / cleared trigger
   values, the placeholder included.
+- ``gui:showFields`` / ``gui:hideFields`` — a rule's own visibility
+  targets, exempt from :func:`masked_trigger_values`.
 - ``rdf:type``, ``rdfs:subClassOf`` — walked by
   :func:`is_instance_of_class` for class-membership comparisons.
 
@@ -34,7 +36,7 @@ Related Modules
   :func:`evaluate_condition`.
 - :mod:`dynamat.gui.dependencies.rule_evaluator` — the Qt-free
   executor behind the save gate; the same functions, so both paths
-  decide every condition and placeholder identically.
+  decide every condition, placeholder and hidden trigger identically.
 - :mod:`dynamat.gui.dependencies.constraint_manager` — supplies the
   :class:`TriggerLogic` enum.
 - :mod:`dynamat.ontology.core` — :class:`NamespaceManager` for
@@ -59,8 +61,10 @@ match the original behaviour of
 All four route through the shared :func:`_apply_logic_gate` helper,
 replacing four copy-pasted gate dispatches in the original.
 
-The combo placeholder never counts as a value (:func:`is_placeholder`,
-the single placeholder predicate of the rule layer).  A literal
+Two inputs never count as values: the combo placeholder
+(:func:`is_placeholder`, the single placeholder predicate of the rule
+layer) and a trigger the rules hid (:func:`masked_trigger_values` turns
+it into ``None`` before any condition sees it).  A literal
 ``gui:whenValue "(Select...)"`` still matches the placeholder text,
 because explicit values go through :func:`value_matches_single`.
 """
@@ -68,6 +72,7 @@ because explicit values go through :func:`value_matches_single`.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable, Collection
 from typing import Any
 
 from rdflib import Graph, URIRef
@@ -249,6 +254,44 @@ def has_any_value(value: Any) -> bool:
         ``True`` when the value counts as filled.
     """
     return bool(value) and bool(str(value).strip()) and not is_placeholder(value)
+
+
+def masked_trigger_values(
+    trigger_values: dict[str, Any],
+    is_hidden: Callable[[str], bool],
+    own_fields: Collection[str] = (),
+) -> dict[str, Any]:
+    """Replace the value of every hidden trigger with ``None`` (unset).
+
+    A field the rules hid is ignored while hidden: its widget keeps
+    what the user typed (so it reappears if the field is shown again),
+    but its value must not drive other rules.  Both executors pass
+    their trigger values through here before evaluating a condition, a
+    population, a generation or a calculation.
+
+    A rule's own visibility targets are exempt (*own_fields*): a
+    self-triggered show rule (``gui:specimen_batch_c001`` shows
+    ``dyn:hasModel`` when it holds a value) must still see the value of
+    the field it governs, or a hidden field could never be revealed.
+
+    Parameters
+    ----------
+    trigger_values : dict of str to Any
+        Trigger property URI to its current value.
+    is_hidden : callable
+        ``is_hidden(property_uri)`` -> whether the rules hid that field.
+    own_fields : collection of str, optional
+        The rule's ``gui:showFields`` and ``gui:hideFields``.
+
+    Returns
+    -------
+    dict of str to Any
+        A new dict; hidden triggers map to ``None``.
+    """
+    return {
+        uri: None if uri not in own_fields and is_hidden(uri) else value
+        for uri, value in trigger_values.items()
+    }
 
 
 def _is_unset(value: Any) -> bool:

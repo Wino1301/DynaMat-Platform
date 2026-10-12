@@ -57,10 +57,34 @@ Related Modules
   :mod:`dynamat.gui.dependencies.generation_engine` — operation
   executors invoked from :meth:`_action_calculate` /
   :meth:`_action_generate`.
+- :mod:`dynamat.gui.dependencies.rule_evaluator` — the Qt-free twin
+  behind the save gate; shares the trigger read
+  (``rule_trigger_values``), the calculation grouping
+  (``calculation_rules_by_target``) and the cascade bound
+  (``MAX_RETRIGGER_DEPTH``), and must reach the same outcome (the
+  scenario baseline in ``tests/gui/dependencies/scenarios`` runs every
+  scenario on both).
 - :mod:`dynamat.ontology.query.domain_queries` — backs the unit-
   resolution façade (``ontology_manager.domain_queries.*``) used by
   :meth:`_convert_to_si` and :meth:`_convert_result_to_target_unit`
   for unit-aware calculation I/O.
+
+Notes
+-----
+Rule semantics decided 2026-10-09, identical in :class:`RuleEvaluator`:
+
+- **Order.**  Rules run in descending ``gui:priority`` (the initial pass,
+  :meth:`run_full_pass` after a load, and each trigger change); a
+  record's key order never decides an outcome.
+- **Calculated fields** are settled once the outermost change is done
+  (:meth:`_settle_calculations`): the last applicable rule whose inputs
+  resolve writes the target, otherwise it is cleared; a hidden target
+  is cleared and recomputed when shown again.
+- **Hidden fields** do not drive other rules: a hidden trigger reads as
+  unset, a hidden input does not resolve, and a visibility change
+  re-runs the rules the field triggers.  The widget keeps its value.
+- **The placeholder** ``"(Select...)"`` is not a value
+  (:func:`condition_evaluator.is_placeholder`).
 """
 
 from __future__ import annotations
@@ -77,11 +101,17 @@ from rdflib.namespace import RDFS
 
 from ...ontology import NamespaceManager, OntologyManager
 from ...ontology.types import COMPUTED_SOURCE
+from ..core.data_handler import is_rule_hidden
 from . import condition_evaluator, widget_values
 from ._kwarg_helpers import _extract_kwarg
 from .calculation_engine import CalculationEngine
 from .constraint_manager import Constraint, ConstraintManager, TriggerLogic
 from .generation_engine import GenerationEngine
+from .rule_evaluator import (
+    MAX_RETRIGGER_DEPTH,
+    calculation_rules_by_target,
+    rule_trigger_values,
+)
 
 if TYPE_CHECKING:
     from ..widgets.base.property_display import PropertyDisplayWidget
@@ -249,6 +279,14 @@ class DependencyManager:
         # Loading mode flag - when True, generation constraints are suppressed
         self._loading_mode = False
 
+        # Rule-pass bookkeeping (see _settle_calculations).
+        self._calc_rules_by_target: dict[str, list[Constraint]] = {}
+        self._touched_calc_targets: set[str] = set()
+        self._evaluation_depth = 0       # nesting of rule evaluation (signals re-enter)
+        self._visibility_cascade_depth = 0
+        self._in_full_pass = False
+        self._settling = False
+
         self.logger.info(
             f"DependencyManager initialized: "
             f"{len(self.calculation_engine.get_available_calculations())} calculations available"
@@ -274,9 +312,10 @@ class DependencyManager:
 
         While loading mode is active, generation constraints are
         suppressed so loaded values (e.g. specimen ID) are preserved.
-        Visibility, calculation, and population operations still run,
-        except that a calculation whose inputs are not all loaded yet
-        leaves its (loaded) target alone instead of clearing it.
+        Visibility and population operations still run; calculated
+        fields are not settled while values arrive (an input may load
+        after its target) but by the full pass the load ends with
+        (:meth:`run_full_pass`, which settles them in loading mode too).
 
         Parameters
         ----------
@@ -366,6 +405,8 @@ class DependencyManager:
             # the ConstraintManager — that exact-URI lookup would skip
             # every ancestor-class constraint we just walked.
             self._active_constraints = constraints
+            self._calc_rules_by_target = calculation_rules_by_target(constraints)
+            self._touched_calc_targets.clear()
             self.logger.info(
                 f"Setting up {len(constraints)} constraints for "
                 f"{self.active_class_uri} (chain: {len(class_chain)} classes)"
@@ -678,29 +719,59 @@ class DependencyManager:
             else:
                 self.logger.debug(f"Trigger changed: {trigger_property}")
 
-            # Get all constraints for this trigger
-            constraints = self.constraints_by_trigger.get(trigger_property, [])
-            self.logger.debug(f"Found {len(constraints)} constraints for this trigger")
-
-            # Sort by priority (higher values run first, lower values run last and can override)
-            constraints = sorted(constraints, key=lambda c: c.priority, reverse=True)
-
-            # Evaluate each constraint
-            for constraint in constraints:
-                self._evaluate_constraint(constraint)
+            self._evaluation_depth += 1
+            try:
+                self._run_rules_for(trigger_property)
+            finally:
+                self._evaluation_depth -= 1
+            # The outermost change (a user edit, or one programmatic set)
+            # settles the calculated fields its rules touched.
+            if self._evaluation_depth == 0 and not self._in_full_pass:
+                self._settle_calculations()
 
         except Exception as e:
             self.logger.error(f"Error handling trigger change: {e}", exc_info=True)
             self._record_error(trigger_property, str(e))
 
+    def _run_rules_for(self, trigger_property: str) -> None:
+        """Evaluate every rule *trigger_property* feeds, in descending priority."""
+        constraints = self.constraints_by_trigger.get(trigger_property, [])
+        self.logger.debug(f"Found {len(constraints)} constraints for this trigger")
+        # Higher priorities run first; lower ones run last and can override.
+        for constraint in sorted(constraints, key=lambda c: c.priority, reverse=True):
+            self._evaluate_constraint(constraint)
+
+    def run_full_pass(self) -> None:
+        """
+        Re-run every rule of the active form once, in priority order.
+
+        The deterministic settle :meth:`OntologyFormBuilder.set_form_data`
+        runs after loading a record (still in loading mode, so a loaded
+        generated ID is kept): the form then ends in the state the rules
+        give the loaded values, whatever order the record's keys arrived
+        in.  A stored calculated value ends equal to the recomputed one
+        (or cleared when its inputs are missing), and a read-only
+        populated field ends on its source's value (a batch's material
+        wins over a different stored material, by rule order).  It is the
+        pass the form runs when it is built, and the pass
+        :class:`RuleEvaluator` replays for the save gate.  No-op before
+        :meth:`setup_dependencies`.
+        """
+        if self.active_form is None:
+            return
+        self._evaluate_all_constraints()
+
     def _evaluate_all_constraints(self) -> None:
-        """Evaluate every constraint once to settle initial form state.
+        """Evaluate every constraint once, then settle every calculated field.
 
         Uses the cached ``_active_constraints`` list populated by
         :meth:`setup_dependencies` — that list already walks the
         ``rdfs:subClassOf`` chain so ancestor-class constraints are
         included. Re-querying the ConstraintManager here would skip
-        them (exact-URI lookup).
+        them (exact-URI lookup).  While the pass runs, a population
+        whose trigger is empty leaves its fields alone (a full pass is
+        not a user clearing the trigger), as :class:`RuleEvaluator`
+        does for a stored record.
         """
         try:
             all_constraints = getattr(self, "_active_constraints", None)
@@ -712,11 +783,19 @@ class DependencyManager:
                     self.active_class_uri
                 )
 
-            for constraint in all_constraints:
-                self._evaluate_constraint(constraint)
+            was_full_pass = self._in_full_pass
+            self._in_full_pass = True
+            self._evaluation_depth += 1
+            try:
+                for constraint in all_constraints:
+                    self._evaluate_constraint(constraint)
+            finally:
+                self._evaluation_depth -= 1
+                self._in_full_pass = was_full_pass
+            self._settle_calculations(all_targets=True)
 
         except Exception as e:
-            self.logger.error(f"Error evaluating all constraints: {e}")
+            self.logger.error(f"Error evaluating all constraints: {e}", exc_info=True)
 
     def _evaluate_constraint(self, constraint: Constraint) -> None:
         """
@@ -726,7 +805,11 @@ class DependencyManager:
         also clears populated fields).  Other operations run only when
         the trigger condition is met; visibility constraints that
         manage one direction only also receive the inverse on
-        condition-not-met.
+        condition-not-met.  A calculation is not run here: the rule's
+        target is marked for :meth:`_settle_calculations`, which runs
+        once the outermost change is done, whatever the condition.
+        Trigger values come from :meth:`_get_trigger_values`, so a
+        trigger the rules hid reads as unset.
 
         Parameters
         ----------
@@ -737,8 +820,10 @@ class DependencyManager:
             # Track constraint evaluation
             self._constraint_evaluation_counts[constraint.uri] += 1
 
-            # Get trigger values
-            trigger_values = self._get_trigger_values(constraint.triggers)
+            # Get trigger values (hidden triggers unset)
+            trigger_values = self._get_trigger_values(constraint)
+            if constraint.has_calculation_op():
+                self._touched_calc_targets.add(constraint.calculation_target)
 
             # Determine what operations this constraint has
             ops = []
@@ -794,32 +879,46 @@ class DependencyManager:
             self.logger.error(f"Error evaluating constraint {constraint.uri}: {e}", exc_info=True)
             self._record_error(constraint.uri, str(e))
 
-    def _get_trigger_values(self, trigger_properties: list[str]) -> dict[str, Any]:
+    def _get_trigger_values(self, constraint: Constraint) -> dict[str, Any]:
         """
-        Snapshot current widget values for *trigger_properties*.
+        Snapshot the current widget values of *constraint*'s triggers.
 
-        Properties not present in the active form are silently dropped
-        (a constraint may declare triggers that no longer have widgets
-        after a form refactor).
+        Delegates to :func:`rule_evaluator.rule_trigger_values`, the
+        read the headless evaluator uses too.  Triggers not present in
+        the active form are silently dropped (a constraint may declare
+        triggers that no longer have widgets after a form refactor).  A
+        trigger whose widget the rules hid reads as ``None`` (unset),
+        unless *constraint* governs that field's own visibility: a
+        hidden field keeps its value but does not drive other rules.
 
         Parameters
         ----------
-        trigger_properties : list of str
-            Property URIs whose current values are needed.
+        constraint : Constraint
+            The rule whose ``gui:triggers`` are read.
 
         Returns
         -------
         dict[str, Any]
-            Property URI → current widget value.
+            Property URI → current widget value (``None`` when hidden).
         """
-        values = {}
+        fields = self.active_form.form_fields
+        return rule_trigger_values(
+            constraint,
+            read=lambda uri: self._extract_widget_value(fields[uri].widget),
+            on_form=lambda uri: uri in fields,
+            is_hidden=self._is_field_hidden,
+        )
 
-        for prop_uri in trigger_properties:
-            if prop_uri in self.active_form.form_fields:
-                field = self.active_form.form_fields[prop_uri]
-                values[prop_uri] = self._extract_widget_value(field.widget)
+    def _is_field_hidden(self, field_uri: str) -> bool:
+        """Return whether the rules hid *field_uri*'s widget.
 
-        return values
+        The widget's explicit hidden state
+        (:func:`~dynamat.gui.core.data_handler.is_rule_hidden`), not
+        ``not isVisible()``: a form not yet shown reports every widget
+        invisible.  The rules are the only code that hides a form field.
+        """
+        field = self.active_form.form_fields.get(field_uri) if self.active_form else None
+        return field is not None and is_rule_hidden(field.widget)
 
     def _evaluate_condition(self, trigger_values: dict[str, Any],
                             when_values: list[str],
@@ -849,10 +948,10 @@ class DependencyManager:
         """
         Dispatch every operation declared on a matched constraint.
 
-        Operations run in this order: visibility, calculation,
-        generation, population, filtering.  Each non-trivial dispatch
-        increments the matching counter in
-        :attr:`_operation_execution_counts`.
+        Operations run in this order: visibility, generation,
+        population, filtering.  Each non-trivial dispatch increments
+        the matching counter in :attr:`_operation_execution_counts`.
+        The calculation is settled later (:meth:`_settle_calculations`).
 
         Parameters
         ----------
@@ -883,11 +982,9 @@ class DependencyManager:
             operations_performed.append("visibility")
             self._operation_execution_counts['visibility'] += 1
 
-        # 2. Calculation operation
-        if constraint.has_calculation_op():
-            self._action_calculate(constraint)
-            operations_performed.append("calculation")
-            self._operation_execution_counts['calculation'] += 1
+        # 2. Calculation: settled once the outermost change is done
+        # (_settle_calculations), so rules sharing a target cannot clear
+        # each other's result mid-pass.
 
         # 3. Generation operation
         if constraint.has_generation_op():
@@ -1053,7 +1150,84 @@ class DependencyManager:
             self._set_field_visibility(field_uri, False)
         self.logger.debug(f"Hiding {len(field_uris)} fields")
 
-    def _action_calculate(self, constraint: Constraint) -> None:
+    def _settle_calculations(self, *, all_targets: bool = False) -> None:
+        """
+        Settle calculated fields once a change (or a full pass) is done.
+
+        A calculated field is tied to its inputs.  Per target, in rule
+        order: a target the rules hid is cleared (and recomputed when it
+        is shown again, since showing it marks it); otherwise the last
+        rule (descending ``gui:priority``) whose condition holds and
+        whose inputs all resolve writes it (:meth:`_action_calculate`);
+        with no such rule the target is cleared
+        (:meth:`_clear_calculation_target`).  A rule whose inputs are
+        missing therefore never clears a value another rule for the same
+        target wrote (``gui:specimen_c005`` / ``c007`` / ``c009`` share
+        ``dyn:hasOriginalCrossSection``), and a rule whose condition
+        short-circuits on an empty trigger (``gui:bar_c001`` with the
+        diameter cleared) still leaves its target cleared.  The same
+        settlement :class:`RuleEvaluator` applies to a stored record.
+
+        Parameters
+        ----------
+        all_targets : bool, optional
+            ``True`` after a full pass: settle every calculated field
+            of the form, in loading mode too.  ``False`` (after one
+            change): settle the targets of the rules that change
+            evaluated, or whose visibility it changed; skipped in
+            loading mode, where the load's final full pass settles them.
+        """
+        if self._settling or self.active_form is None:
+            return
+        if self._loading_mode and not all_targets:
+            return
+        if all_targets:
+            targets = list(self._calc_rules_by_target)
+        else:
+            targets = [t for t in self._calc_rules_by_target if t in self._touched_calc_targets]
+        self._touched_calc_targets.clear()
+        self._settling = True
+        try:
+            for target in targets:
+                try:
+                    self._settle_target(target)
+                except Exception as e:
+                    self.logger.error(f"Settling {target} failed: {e}", exc_info=True)
+                    self._record_error(target, str(e))
+        finally:
+            self._settling = False
+
+    def _settle_target(self, target: str) -> None:
+        """Write or clear one calculated field (see :meth:`_settle_calculations`)."""
+        field = self.active_form.form_fields.get(target)
+        if field is None:
+            return
+        if is_rule_hidden(field.widget):
+            self._clear_calculation_target(target)
+            return
+        winner: tuple[Constraint, dict[str, float]] | None = None
+        for rule in self._calc_rules_by_target.get(target, []):
+            try:
+                met = self._evaluate_condition(
+                    self._get_trigger_values(rule), rule.when_values, rule.trigger_logic,
+                )
+            except ValueError:
+                continue    # count mismatch: logged when the pass evaluated the rule
+            if not met:
+                continue
+            inputs = self._resolve_calculation_inputs(rule.calculation_inputs)
+            if inputs is not None:
+                winner = (rule, inputs)
+        if winner is None:
+            self._clear_calculation_target(target)
+            self.logger.debug(f"Cleared {target}: no applicable rule with resolved inputs")
+            return
+        self._action_calculate(winner[0], winner[1])
+        self._operation_execution_counts['calculation'] += 1
+
+    def _action_calculate(
+        self, constraint: Constraint, input_values: dict[str, float] | None = None,
+    ) -> None:
         """
         Run a calculation, propagate uncertainty, write to target widget.
 
@@ -1070,22 +1244,28 @@ class DependencyManager:
         (:func:`widget_values.set_widget_source`); the widget drops the
         mark again if the user edits the value by hand.
 
-        When an input does not resolve (missing, zero or empty; see
-        :meth:`_resolve_calculation_inputs`) the target is cleared
+        When an input does not resolve (missing, zero, empty or hidden;
+        see :meth:`_resolve_calculation_inputs`) the target is cleared
         (:meth:`_clear_calculation_target`) instead of keeping the
         previous, now stale, result.  In loading mode the target is left
         alone: the inputs of a record being loaded may arrive after it,
-        and each input's own load re-runs the rule.
+        and the load's final full pass settles it.
+
+        The rule pass reaches this through :meth:`_settle_calculations`,
+        which passes the inputs it already resolved for the winning rule.
 
         Parameters
         ----------
         constraint : Constraint
             Constraint with ``calculation_function``,
             ``calculation_inputs``, and ``calculation_target`` set.
+        input_values : dict of str to float or None, optional
+            Inputs already resolved to SI; ``None`` resolves them here.
         """
         try:
             # Resolve all inputs (flat and nested) into SI values
-            input_values = self._resolve_calculation_inputs(constraint.calculation_inputs)
+            if input_values is None:
+                input_values = self._resolve_calculation_inputs(constraint.calculation_inputs)
 
             if input_values is None:
                 # A derived value is a function of its inputs: with one
@@ -1232,9 +1412,14 @@ class DependencyManager:
         it logs a warning naming the property and also returns
         ``None`` — the write-side mirror of this refusal lives in
         :func:`dynamat.gui.dependencies.widget_values.set_widget_value`.
+        A field the rules hid does not resolve either: its value is
+        ignored while hidden.
         """
         if property_uri not in self.active_form.form_fields:
             self.logger.debug(f"Flat input {property_uri} not in form fields")
+            return None
+        if self._is_field_hidden(property_uri):
+            self.logger.debug(f"Flat input {property_uri} is hidden")
             return None
 
         field = self.active_form.form_fields[property_uri]
@@ -1300,7 +1485,8 @@ class DependencyManager:
         ``("dyn:hasStrikerBar", "dyn:hasLength", "striker_length")``
         reads the selected striker-bar individual, queries its
         ``dyn:hasLength``, and returns ``("striker_length", si_value)``.
-        Returns ``None`` when nothing is selected (the placeholder).
+        Returns ``None`` when nothing is selected (the placeholder) or
+        the form field is hidden.
         """
         if len(path_tuple) < 3:
             self.logger.warning(f"Nested input too short: {path_tuple}")
@@ -1313,6 +1499,10 @@ class DependencyManager:
         # Get the selected individual URI from the form field
         if form_field_uri not in self.active_form.form_fields:
             self.logger.debug(f"Nested input form field {form_field_uri} not found")
+            return None
+
+        if self._is_field_hidden(form_field_uri):
+            self.logger.debug(f"Nested input form field {form_field_uri} is hidden")
             return None
 
         field = self.active_form.form_fields[form_field_uri]
@@ -1675,8 +1865,13 @@ class DependencyManager:
         (following ``dyn:hasMaterial`` via :meth:`_query_nested_properties`
         when needed) and writes the values into either regular form
         fields or a :class:`PropertyDisplayWidget`.  When the trigger is
-        cleared, populated fields are reset to their defaults and
-        re-enabled (any prior ``make_read_only`` is lifted).
+        cleared (empty, the placeholder, or hidden by another rule),
+        populated fields are reset to their defaults and re-enabled (any
+        prior ``make_read_only`` is lifted).  During a full pass
+        (:meth:`run_full_pass`, the initial pass) an empty trigger
+        leaves the fields alone instead: a pass over loaded values is
+        not a user clearing the trigger, and the fields may hold what
+        the user entered.
 
         Parameters
         ----------
@@ -1712,6 +1907,9 @@ class DependencyManager:
             if is_placeholder:
                 self.logger.debug("No individual selected for population")
 
+                if self._in_full_pass:
+                    # A full pass replays settled values; nothing was cleared.
+                    return
                 if is_display_widget:
                     # Clear PropertyDisplayWidget
                     display_widget = self.property_display_widgets.get(constraint.uri)
@@ -1904,12 +2102,44 @@ class DependencyManager:
         Also runs the group-visibility sync so a ``QGroupBox`` whose
         only field is hidden by a constraint does not leave an empty
         titled container on the form.  See :meth:`_sync_group_visibility`.
+
+        When the field's hidden state actually changes, the change
+        cascades: a hidden trigger reads as unset
+        (:meth:`_get_trigger_values`), so every rule the field triggers
+        re-runs (bounded by ``MAX_RETRIGGER_DEPTH`` nested cascades),
+        and a calculated field is marked for
+        :meth:`_settle_calculations` (cleared while hidden, recomputed
+        when shown).  A machined specimen's hidden build orientation
+        therefore no longer keeps Build Angle shown.
         """
         field = self.active_form.form_fields.get(field_uri)
         if field is None:
             return
+        was_hidden = is_rule_hidden(field.widget)
         widget_values.set_field_visibility(field, visible)
         self._sync_group_visibility(field.group_name)
+        if is_rule_hidden(field.widget) == was_hidden:
+            return
+        if field_uri in self._calc_rules_by_target:
+            self._touched_calc_targets.add(field_uri)
+        if field_uri in self.constraints_by_trigger:
+            self._cascade_visibility_change(field_uri)
+
+    def _cascade_visibility_change(self, trigger_property: str) -> None:
+        """Re-run the rules of a trigger whose visibility just changed."""
+        if self._visibility_cascade_depth >= MAX_RETRIGGER_DEPTH:
+            self.logger.warning(
+                f"Visibility cascade deeper than {MAX_RETRIGGER_DEPTH} at "
+                f"{trigger_property}; stopped"
+            )
+            return
+        self._visibility_cascade_depth += 1
+        self._evaluation_depth += 1
+        try:
+            self._run_rules_for(trigger_property)
+        finally:
+            self._evaluation_depth -= 1
+            self._visibility_cascade_depth -= 1
 
     def _sync_group_visibility(self, group_name: str) -> None:
         """Hide the ``QGroupBox`` when every field in *group_name* is hidden.

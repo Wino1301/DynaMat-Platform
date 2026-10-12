@@ -430,6 +430,17 @@ class OntologyFormBuilder:
         values loaded from persisted data. Loading mode is restored in
         the ``finally`` block even if the underlying call raises.
 
+        Once the values are in, and still in loading mode, the
+        dependency manager runs one full rule pass
+        (:meth:`DependencyManager.run_full_pass`): every rule in
+        descending ``gui:priority``, then every calculated field
+        settled.  The loaded form therefore does not depend on the
+        order of *data*'s keys: a stored calculated value ends equal to
+        the value recomputed from the loaded inputs (or cleared when an
+        input is missing), and a read-only populated field ends on its
+        source's value.  The pass only runs when *form_widget* is the
+        form the dependency manager is wired to.
+
         Parameters
         ----------
         form_widget : QWidget
@@ -447,6 +458,9 @@ class OntologyFormBuilder:
         self.set_loading_mode(True)
         try:
             result = self.form_manager.set_form_data(form_widget, data)
+            dm = self.dependency_manager
+            if dm is not None and dm.active_form is form_widget:
+                dm.run_full_pass()
             return result
         finally:
             self.set_loading_mode(False)

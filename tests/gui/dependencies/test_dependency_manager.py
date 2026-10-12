@@ -91,9 +91,19 @@ Validates that:
   Specimen form): setting the diameter to 0 empties
   ``dyn:hasOriginalCrossSection`` (value 0, uncertainty 0, no
   ``"Computed"`` mark) and drops it from ``extract_form_data``;
-  retyping the diameter recomputes.  In loading mode a complete record
-  ends on its stored values whether the target loads before or after
-  its inputs, and a stored target whose input is absent survives.
+  retyping the diameter recomputes.  In loading mode nothing settles
+  while values arrive (a complete record ends on its stored values
+  whether the target loads before or after its inputs, and a stored
+  target whose input is absent survives until the final pass).
+- 2026-10-09 decisions: calculated fields settle after the change (a
+  rule missing its input never clears a shared target another rule
+  derived, in either pass order; a hidden input clears the target;
+  ``gui:bar_c001``'s area clears with its diameter although the rule's
+  ``gui:anyValue`` shortcut does not fire); ``run_full_pass`` (what
+  ``OntologyFormBuilder.set_form_data`` ends with, only on the wired
+  form) makes a stored area end equal to the recomputed one in either
+  key order and clears one whose input is absent; the SHPB pulse rules
+  do not fire on a fresh form's placeholders.
 """
 
 from __future__ import annotations
@@ -1322,13 +1332,14 @@ def _extract(form) -> dict:
 
 
 class TestCalculatedTargetClearsWithItsInputs:
-    """``_action_calculate`` empties the target when an input goes missing.
+    """A calculated target empties when an input goes missing.
 
     A derived value is a function of its inputs.  The calculation used to
     skip and leave the previous result: clearing the diameter kept the
-    old cross-section on screen and in the saved form data.  Loading a
-    record must still end on the stored values, whatever order the
-    fields arrive in.
+    old cross-section on screen and in the saved form data.  While a
+    record loads (loading mode, values arriving in key order) nothing is
+    settled, so the raw load ends on the stored values; the full pass
+    ``set_form_data`` ends with then settles them (``TestFullPassAfterLoad``).
     """
 
     def test_clearing_diameter_clears_cross_section(self, ontology_manager, qtbot):
@@ -1388,7 +1399,8 @@ class TestCalculatedTargetClearsWithItsInputs:
         self, ontology_manager, qtbot,
     ):
         """The shape loads after the target and fires the rule with no
-        diameter; in loading mode the stored cross-section survives."""
+        diameter; in loading mode the stored cross-section survives (until
+        the final pass: ``test_loading_defers_the_settlement_to_the_full_pass``)."""
         from dynamat.gui.core.data_handler import FormDataHandler
 
         _, source_form = _wired_specimen_form(ontology_manager, qtbot)
@@ -1404,3 +1416,183 @@ class TestCalculatedTargetClearsWithItsInputs:
             manager.set_loading_mode(False)
 
         assert _extract(form)[_CROSS_SECTION] == stored[_CROSS_SECTION]
+
+
+# ============================================================================
+# 2026-10-09 decisions: calculations settle after the change (D1),
+# hidden fields (D3), placeholder (D8)
+# ============================================================================
+
+_SURFACE_FINISH = _DYN + "hasSurfaceFinish"
+_POLISHED = _DYN + "PolishedFinish"
+_LAPPED = _DYN + "LappedFinish"
+
+
+def _synthetic_specimen_form(ontology_manager, qtbot, rules_dir):
+    """A real Specimen form wired to the synthetic rules in *rules_dir*."""
+    from dynamat.gui.core.form_manager import FormManager
+
+    form = FormManager(ontology_manager).create_form(SPECIMEN_URI)
+    qtbot.addWidget(form)
+    manager = DependencyManager(ontology_manager, rules_dir)
+    manager.setup_dependencies(form, SPECIMEN_URI)
+    return manager, form
+
+
+def _pick(form, field_uri, value_uri):
+    combo = form.form_fields[field_uri].widget
+    index = combo.findData(value_uri)
+    assert index >= 0, value_uri
+    combo.setCurrentIndex(index)
+
+
+class TestCalculationSettlement:
+    """D1: a calculated field is settled once a change is done.
+
+    Per target, the last applicable rule whose inputs resolve writes it;
+    with none it is cleared.  ``shared_target_rules_dir`` (conftest)
+    runs the two rules deriving ``dyn:hasFinalCrossSection`` in both
+    pass orders.
+    """
+
+    def test_rule_missing_inputs_never_clears_a_shared_target(
+        self, ontology_manager, qtbot, shared_target_rules_dir,
+    ):
+        """The diameter is typed first, so picking Polished runs both rules
+        in one change; the inline calculation used to let whichever ran
+        last win, i.e. the side rule clear the round area (round-first)."""
+        manager, form = _synthetic_specimen_form(
+            ontology_manager, qtbot, shared_target_rules_dir,
+        )
+        diameter = form.form_fields[_FINAL_DIAMETER].widget
+        diameter.setUnit(_UNIT + "MilliM")
+        diameter.setValue(10.0)
+        _pick(form, _SURFACE_FINISH, _POLISHED)
+
+        target = form.form_fields[_FINAL_CROSS_SECTION].widget
+        assert target.getValue() == pytest.approx(78.5398, rel=1e-4)
+        assert target.getData()["source"] == "Computed"
+        assert manager._recent_errors == []
+
+    def test_hidden_input_clears_the_target(
+        self, ontology_manager, qtbot, shared_target_rules_dir,
+    ):
+        """D3: the Lapped finish hides the diameter its own area rule reads."""
+        _, form = _synthetic_specimen_form(ontology_manager, qtbot, shared_target_rules_dir)
+        _pick(form, _SURFACE_FINISH, _POLISHED)
+        form.form_fields[_FINAL_DIAMETER].widget.setValue(10.0)
+        target = form.form_fields[_FINAL_CROSS_SECTION].widget
+        assert target.getValue() > 0.0
+
+        _pick(form, _SURFACE_FINISH, _LAPPED)
+
+        assert form.form_fields[_FINAL_DIAMETER].widget.isHidden()
+        assert form.form_fields[_FINAL_DIAMETER].widget.getValue() == 10.0  # kept
+        assert target.getValue() == 0.0
+        assert "source" not in target.getData()
+
+    def test_bar_area_clears_when_the_shortcut_rule_stops_applying(
+        self, ontology_manager, qtbot,
+    ):
+        """Finding 2: gui:bar_c001 does not fire on a 0.0 diameter (its
+        gui:anyValue shortcut), yet its target is cleared."""
+        from dynamat.gui.core.form_manager import FormManager
+
+        form = FormManager(ontology_manager).create_form(_INCIDENT_BAR)
+        qtbot.addWidget(form)
+        DependencyManager(ontology_manager).setup_dependencies(form, _INCIDENT_BAR)
+        diameter = form.form_fields[_DIAMETER].widget
+        diameter.setValue(19.05)
+        target = form.form_fields[_CROSS_SECTION].widget
+        assert target.getValue() == pytest.approx(285.023, rel=1e-4)
+
+        diameter.setValue(0.0)
+
+        assert target.getValue() == 0.0
+        assert "source" not in target.getData()
+
+    def test_loading_defers_the_settlement_to_the_full_pass(self, ontology_manager, qtbot):
+        """Mid-load nothing settles; run_full_pass (what set_form_data ends
+        with) clears a stored area whose input is absent."""
+        from dynamat.gui.core.data_handler import FormDataHandler
+
+        _, source_form = _wired_specimen_form(ontology_manager, qtbot)
+        _type_cylinder(source_form, 12.7)
+        stored = _extract(source_form)
+        record = {k: stored[k] for k in (_CROSS_SECTION, _SHAPE)}
+
+        manager, form = _wired_specimen_form(ontology_manager, qtbot)
+        manager.set_loading_mode(True)
+        try:
+            FormDataHandler().populate_form_data(form, record)
+            assert _extract(form)[_CROSS_SECTION] == stored[_CROSS_SECTION]
+            manager.run_full_pass()
+        finally:
+            manager.set_loading_mode(False)
+
+        assert _CROSS_SECTION not in _extract(form)
+
+
+class TestFullPassAfterLoad:
+    """D2: OntologyFormBuilder.set_form_data ends with one full pass."""
+
+    @pytest.mark.parametrize("target_first", [True, False], ids=["target-first", "target-last"])
+    def test_stored_area_ends_equal_to_the_recomputed_one(
+        self, ontology_manager, qtbot, target_first,
+    ):
+        from dynamat.gui.builders.ontology_form_builder import OntologyFormBuilder
+
+        builder = OntologyFormBuilder(ontology_manager)
+        form = builder.build_form(SPECIMEN_URI)
+        qtbot.addWidget(form)
+        stale = {"value": 77.0, "unit": _UNIT + "MilliM2", "pattern": "quantity_value"}
+        record = {
+            _SHAPE: _CYLINDRICAL,
+            _DIAMETER: {"value": 10.0, "unit": _UNIT + "MilliM", "pattern": "quantity_value"},
+        }
+        record = ({_CROSS_SECTION: stale, **record} if target_first
+                  else {**record, _CROSS_SECTION: stale})
+
+        builder.set_form_data(form, record)
+
+        data = form.form_fields[_CROSS_SECTION].widget.getData()
+        assert data["value"] == pytest.approx(78.5398, rel=1e-4)
+        assert data["source"] == "Computed"
+
+    def test_pass_only_runs_on_the_wired_form(self, ontology_manager, qtbot, monkeypatch):
+        """A builder that built several forms is wired to the last one;
+        loading an older form must not run the pass on the wired one."""
+        from dynamat.gui.builders.ontology_form_builder import OntologyFormBuilder
+
+        builder = OntologyFormBuilder(ontology_manager)
+        older = builder.build_form(SPECIMEN_URI)
+        newer = builder.build_form(SPECIMEN_URI)
+        qtbot.addWidget(older)
+        qtbot.addWidget(newer)
+        calls = []
+        monkeypatch.setattr(builder.dependency_manager, "run_full_pass",
+                            lambda: calls.append(True))
+
+        builder.set_form_data(older, {_SHAPE: _CYLINDRICAL})
+        assert calls == []
+        builder.set_form_data(newer, {_SHAPE: _CYLINDRICAL})
+        assert calls == [True]
+
+
+class TestPlaceholderIsNotAValue:
+    """D8 on the GUI path (shared condition_evaluator)."""
+
+    def test_fresh_shpb_form_fires_no_pulse_rule(self, ontology_manager, qtbot):
+        from dynamat.gui.core.form_manager import FormManager
+
+        shpb = _DYN + "SHPBCompression"
+        form = FormManager(ontology_manager).create_form(shpb)
+        qtbot.addWidget(form)
+        manager = DependencyManager(ontology_manager)
+        manager.setup_dependencies(form, shpb)
+        pulse_rules = [c for c in manager._active_constraints if c.has_calculation_op()]
+        assert pulse_rules
+        for rule in pulse_rules:
+            assert not manager._evaluate_condition(
+                manager._get_trigger_values(rule), rule.when_values, rule.trigger_logic,
+            ), rule.uri

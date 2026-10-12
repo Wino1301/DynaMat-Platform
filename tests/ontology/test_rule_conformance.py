@@ -20,6 +20,10 @@ Validates that:
 - A specimen ID with another material's code, a structure the composite
   filter excludes, and a read-only batch field that differs from the
   batch are violations.
+- A derived value no rule applies to (a bar area without a diameter,
+  ``gui:bar_c001``) is a violation; a machined specimen storing a
+  Custom orientation and a build angle has both reported hidden (the
+  hidden orientation does not drive ``gui:specimen_c014``).
 - A ``gui:`` calculation rule added in a temporary rules directory is
   enforced with no code change (the check is generated from the rules).
 - The frozen SS316-0040 fixture records (and, when the user data tree is
@@ -226,6 +230,35 @@ class TestOtherRuleKinds:
     def test_subjects_out_of_scope_are_not_checked(self, evaluator):
         g, _ = _specimen(area=1.0)
         assert check_rule_conformance(g, evaluator, set()) == []
+
+
+class TestDecisions20261009:
+    """The gate holds records to the 2026-10-09 rule decisions (D1, D3)."""
+
+    def test_derived_value_no_rule_applies_to(self, evaluator):
+        """D1: a bar storing an area without a diameter.  gui:bar_c001's
+        gui:anyValue shortcut does not fire, yet the form clears the area."""
+        g = Graph()
+        s = DYN.RCT_BAR
+        g.add((s, RDF.type, DYN.IncidentBar))
+        _add_qv(g, s, DYN.hasOriginalCrossSection, 285.0, UNIT.MilliM2, QKDV.Area)
+        results = _check(evaluator, g)
+        assert [(r.path, r.source_shape) for r in results] == [
+            (str(DYN.hasOriginalCrossSection), str(GUI.bar_c001))]
+        assert "no rule computes" in results[0].message
+
+    def test_hidden_trigger_does_not_reveal_its_dependants(self, evaluator):
+        """D3: a machined specimen storing a Custom orientation and a build
+        angle: both are hidden, so both are visibility findings."""
+        g, s = _specimen()
+        g.add((s, DYN.hasManufacturingMethod, DYN.Machining))
+        g.add((s, DYN.hasBuildOrientation, DYN.CustomOrientation))
+        g.add((s, DYN.hasBuildAngle, Literal(30.0, datatype=XSD.double)))
+        results = _check(evaluator, g)
+        assert {(r.path, r.source_shape) for r in results} == {
+            (str(DYN.hasBuildOrientation), str(GUI.specimen_c013)),
+            (str(DYN.hasBuildAngle), str(GUI.specimen_c014)),
+        }
 
 
 # ============================================================================

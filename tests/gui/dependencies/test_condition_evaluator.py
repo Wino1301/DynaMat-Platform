@@ -30,6 +30,8 @@ Validates that:
   placeholder (``is_placeholder``, the one placeholder predicate) and
   keeps treating 0.0 / ``False`` as unset; a literal
   ``gui:whenValue "(Select...)"`` still matches the placeholder.
+- ``masked_trigger_values`` unsets a hidden trigger, except for the
+  rule governing that field's own visibility.
 """
 
 import pytest
@@ -42,6 +44,7 @@ from dynamat.gui.dependencies.condition_evaluator import (
     has_any_value,
     is_instance_of_class,
     is_placeholder,
+    masked_trigger_values,
     value_matches,
     value_matches_single,
 )
@@ -424,6 +427,10 @@ class TestEvaluateConditionAnyValueShortCircuit:
         assert evaluate_condition({"dyn:hasA": False}, ["gui:anyValue"], None) is False
         assert evaluate_condition({"dyn:hasA": 19.05}, ["gui:anyValue"], None) is True
 
+    def test_masked_hidden_trigger_does_not_fire(self):
+        assert evaluate_condition({"dyn:hasA": None}, ["gui:anyValue"], None) is False
+
+
 class TestPlaceholderPredicate:
     """``is_placeholder`` is the one placeholder test of the rule layer."""
 
@@ -447,3 +454,22 @@ class TestPlaceholderPredicate:
         assert value_matches("(Select...)", "gui:noValue")
         assert not value_matches("(Select...)", "gui:anyValue")
 
+
+class TestMaskedTriggerValues:
+    """A trigger the rules hid reads as unset, except to its own visibility rule."""
+
+    def test_hidden_trigger_becomes_none(self):
+        values = {"dyn:hasBuildOrientation": "dyn:CustomOrientation", "dyn:hasShape": "dyn:X"}
+        masked = masked_trigger_values(
+            values, is_hidden=lambda uri: uri == "dyn:hasBuildOrientation",
+        )
+        assert masked == {"dyn:hasBuildOrientation": None, "dyn:hasShape": "dyn:X"}
+        assert values["dyn:hasBuildOrientation"] == "dyn:CustomOrientation"  # not mutated
+
+    def test_rule_own_field_is_exempt(self):
+        """gui:specimen_batch_c001 shows dyn:hasModel when it holds a value."""
+        masked = masked_trigger_values(
+            {"dyn:hasModel": ["dyn:M"]}, is_hidden=lambda uri: True,
+            own_fields={"dyn:hasModel"},
+        )
+        assert masked == {"dyn:hasModel": ["dyn:M"]}

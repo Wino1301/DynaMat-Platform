@@ -41,7 +41,8 @@ Ontology Terms
 - ``gui:calculationFunction`` / ``gui:calculationInputs`` /
   ``gui:calculationTarget`` — derived values; nested inputs follow
   object links through individuals (``dyn:hasIncidentBar`` ->
-  ``dyn:hasMaterial`` -> ``dyn:hasWaveSpeed``).
+  ``dyn:hasMaterial`` -> ``dyn:hasWaveSpeed``).  Several rules may
+  share a target (``gui:specimen_c005`` / ``c007`` / ``c009``).
 - ``gui:populateFields`` / ``gui:makeReadOnly`` / ``gui:targetWidget``
   — values copied from a selected individual (following
   ``dyn:hasMaterial`` for fields the individual lacks).
@@ -71,15 +72,24 @@ Related Modules
 Notes
 -----
 **The pass.**  :meth:`RuleEvaluator.evaluate` replays
-``DependencyManager``'s initial full pass over the record's values:
-every rule of the class chain, in descending ``gui:priority``; a rule
-whose condition holds applies visibility, calculation, generation and
-filter ops in that order; a rule that fails applies its inverse when
-it manages one visibility direction (or filters); population runs
-whatever the condition, and re-runs the rules triggered by every field
-it fills.  The last rule to touch a field wins.  Only fields on the
-class's form (``get_class_metadata_for_form``) take part, as only they
-have widgets.
+``DependencyManager``'s full pass (the one it runs when a form is built
+and again after a record loads) over the record's values: every rule of
+the class chain, in descending ``gui:priority``; a rule whose condition
+holds applies visibility, generation and filter ops in that order; a
+rule that fails applies its inverse when it manages one visibility
+direction (or filters); population runs whatever the condition, and
+re-runs the rules triggered by every field it fills.  A field whose
+visibility changes re-runs the rules it triggers, and a filter that
+drops a selected value re-runs that field's rules.  The last rule to
+touch a field wins.  Calculated fields are settled after the pass (see
+:meth:`RuleEvaluator.evaluate`).  Only fields on the class's form
+(``get_class_metadata_for_form``) take part, as only they have widgets.
+
+**Hidden fields.**  A field the rules hid is ignored while hidden: as a
+trigger it reads as unset (``None``), except to the rule governing its
+own visibility (:func:`rule_trigger_values`); as a calculation input it
+does not resolve; as a calculated target it is cleared.  The record
+must not contain it (the gate's visibility finding).
 
 **Placeholders.**  ``"(Select...)"`` is never a value
 (:func:`condition_evaluator.is_placeholder`): it does not fire
@@ -98,9 +108,10 @@ factory's ``resolve_widget_type`` to decide which.
 it lives):
 
 - A population rule whose trigger is empty leaves the record's values
-  alone.  On the form it resets the populated fields, but that is a
-  transition (clearing what a previous selection filled); in a settled
-  record those fields hold what the user typed.
+  alone.  On the form a user clearing the trigger resets the populated
+  fields, but that is a transition (clearing what a previous selection
+  filled); in a settled record those fields hold what the user typed.
+  The form's own full passes skip that reset too.
 - A nested input's value is converted to SI with its own
   ``qudt:unit``; the form uses the final property's ``dyn:hasUnit``.
   They agree whenever the individual stores its canonical unit, which
@@ -133,7 +144,10 @@ material lookup in ``_action_generate``
 helpers (``_derive_compositional_target_unit``, ``_decimals_for``)
 stay in the form: the gate compares in the canonical storage unit,
 so a display unit only matters through the rounding it leaves behind
-(see :mod:`dynamat.ontology.rule_conformance`).
+(see :mod:`dynamat.ontology.rule_conformance`).  Already shared
+(2026-10-09): :func:`rule_trigger_values` (the trigger read with
+hidden-field masking), :func:`calculation_rules_by_target` (what the
+calculation settlement walks) and :data:`MAX_RETRIGGER_DEPTH`.
 """
 
 from __future__ import annotations
@@ -141,6 +155,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -157,7 +172,12 @@ from dynamat.ontology.query.quantity_helpers import (
 
 from ._kwarg_helpers import _extract_kwarg
 from .calculation_engine import CalculationEngine
-from .condition_evaluator import evaluate_condition, is_placeholder
+from .condition_evaluator import (
+    evaluate_condition,
+    is_instance_of_class,
+    is_placeholder,
+    masked_trigger_values,
+)
 from .constraint_manager import Constraint, ConstraintManager
 from .generation_engine import GenerationEngine
 
@@ -179,12 +199,17 @@ _COMBO_PLACEHOLDER = "(Select...)"
 # Value a measurement spinbox shows before anything is entered.
 _EMPTY_MEASUREMENT = 0.0
 
-# Bound on population -> re-trigger -> population chains.  The form has
-# no bound; real chains are one level (batch -> material).
-_MAX_RETRIGGER_DEPTH = 8
+#: Bound on re-trigger cascades (a population filling a trigger, a
+#: visibility change on a trigger, a filter dropping a selection).  Real
+#: chains are one or two levels (batch -> material -> composite phases);
+#: the bound only stops a cyclic rule set.  ``DependencyManager`` bounds
+#: its visibility cascades with the same value.
+MAX_RETRIGGER_DEPTH = 8
 
 #: Outcome of one calculation rule (see :class:`CalculationOutcome`).
-CalculationStatus = Literal["computed", "inputs_missing", "failed", "unverifiable"]
+CalculationStatus = Literal[
+    "computed", "inputs_missing", "failed", "unverifiable", "not_applicable",
+]
 
 #: Widget families :func:`widget_kind` distinguishes.
 WidgetKind = Literal[
@@ -206,15 +231,18 @@ class CalculationOutcome:
     ----------
     constraint : Constraint
         The rule (``gui:calculationFunction`` set).
-    status : {"computed", "inputs_missing", "failed", "unverifiable"}
+    status : {"computed", "inputs_missing", "failed", "unverifiable", "not_applicable"}
         ``"computed"`` — every input resolved and the formula ran;
-        ``"inputs_missing"`` — an input is absent, zero, or unreachable,
-        so the form clears the target; ``"failed"`` — the formula
-        rejected its inputs (e.g. a negative diameter), so the form
-        leaves the target alone and nothing is expected;
+        ``"inputs_missing"`` — an input is absent, zero, hidden or
+        unreachable, so the form clears the target; ``"failed"`` — the
+        formula rejected its inputs (e.g. a negative diameter), so the
+        form leaves the target alone and nothing is expected;
         ``"unverifiable"`` — a nested input starts at an individual the
         ontology graph does not know (a dangling reference, which
-        ``sh:class`` reports), so nothing is expected either.
+        ``sh:class`` reports), so nothing is expected either;
+        ``"not_applicable"`` — no rule deriving the target has a
+        condition that holds, so the form clears the target (the
+        constraint is then the last rule that derives it).
     value : float or None
         Expected value in :attr:`unit` (``None`` unless computed).
     uncertainty : float
@@ -301,7 +329,10 @@ class RuleOutcome:
         The rule that last set each entry of :attr:`visibility`, and
         whether it did so through its inverse (condition not met).
     calculations : dict of str to CalculationOutcome
-        Per calculation target, the last rule whose condition held.
+        Per visible calculation target on the form, what the
+        settlement after the pass left in it (see
+        :meth:`RuleEvaluator.evaluate`); a hidden target has no entry
+        (it is cleared, and its presence is a visibility finding).
     populations : dict of str to PopulationOutcome
         Per populated field, the last population that wrote it.
     generations : dict of str to GenerationOutcome
@@ -518,6 +549,69 @@ def should_apply_inverse(constraint: Constraint) -> bool:
     return bool(constraint.show_fields) != bool(constraint.hide_fields)
 
 
+def calculation_rules_by_target(rules: list[Constraint]) -> dict[str, list[Constraint]]:
+    """
+    Group the calculation rules of a form by the field they derive.
+
+    Both executors settle a calculated field from this grouping (see
+    :meth:`RuleEvaluator.evaluate` Notes): several rules may derive one
+    field (``gui:specimen_c005`` / ``c007`` / ``c009`` all write
+    ``dyn:hasOriginalCrossSection``, one per shape).
+
+    Parameters
+    ----------
+    rules : list of Constraint
+        The form's rules in pass order (descending ``gui:priority``).
+
+    Returns
+    -------
+    dict of str to list of Constraint
+        Target URI to the rules deriving it, in pass order; targets in
+        order of first appearance.
+    """
+    by_target: dict[str, list[Constraint]] = {}
+    for rule in rules:
+        if rule.has_calculation_op() and rule.calculation_target:
+            by_target.setdefault(rule.calculation_target, []).append(rule)
+    return by_target
+
+
+def rule_trigger_values(
+    rule: Constraint,
+    read: Callable[[str], Any],
+    on_form: Callable[[str], bool],
+    is_hidden: Callable[[str], bool],
+) -> dict[str, Any]:
+    """
+    Read a rule's trigger values, with the triggers the rules hid unset.
+
+    The one trigger read both executors use: every trigger on the form
+    is read, then :func:`condition_evaluator.masked_trigger_values`
+    turns a hidden one into ``None`` unless the rule governs that
+    field's own visibility.
+
+    Parameters
+    ----------
+    rule : Constraint
+        The rule whose ``gui:triggers`` are read.
+    read : callable
+        ``read(property_uri)`` -> the field's widget value.
+    on_form : callable
+        ``on_form(property_uri)`` -> whether the form has the field.
+    is_hidden : callable
+        ``is_hidden(property_uri)`` -> whether the rules hid the field.
+
+    Returns
+    -------
+    dict of str to Any
+        Trigger URI to value, in ``gui:triggers`` order; triggers not
+        on the form are left out.
+    """
+    raw = {t: read(t) for t in rule.triggers if on_form(t)}
+    own = set(rule.show_fields or ()) | set(rule.hide_fields or ())
+    return masked_trigger_values(raw, is_hidden, own)
+
+
 # ============================================================================
 # Evaluator
 # ============================================================================
@@ -534,8 +628,16 @@ class _PassState:
     def on_form(self, field_uri: str) -> bool:
         return field_uri in self.fields
 
+    def is_hidden(self, field_uri: str) -> bool:
+        """Whether the rules have hidden *field_uri* so far in this pass."""
+        return self.outcome.is_hidden(field_uri)
+
     def widget_value(self, field_uri: str) -> Any:
         return as_widget_value(self.values.get(field_uri), self.fields.get(field_uri))
+
+    def trigger_values(self, rule: Constraint) -> dict[str, Any]:
+        """*rule*'s trigger values, hidden triggers unset (:func:`rule_trigger_values`)."""
+        return rule_trigger_values(rule, self.widget_value, self.on_form, self.is_hidden)
 
 
 class RuleEvaluator:
@@ -811,6 +913,25 @@ class RuleEvaluator:
         SyntaxError, TypeError
             A programming error in class-membership matching (see
             :func:`condition_evaluator.is_instance_of_class`).
+
+        Notes
+        -----
+        The order is the form's: every rule in descending
+        ``gui:priority`` (then the order the rules files declare them),
+        with the cascades the form runs inline — a population re-runs
+        the rules of each field it fills, a filter that drops a selected
+        value re-runs that field's rules, and a field whose visibility
+        changes re-runs the rules it triggers (a hidden trigger reads as
+        unset).  The record's key order never matters.
+
+        Calculated fields are settled once the pass is done, as
+        ``DependencyManager._settle_calculations`` does after every
+        user change and after a record loads.  Per target: a hidden
+        target is cleared; otherwise the last rule (in pass order) whose
+        condition holds and whose inputs resolve writes it; with none,
+        the target is cleared (inputs missing, or no rule applicable).
+        So a rule whose inputs are missing never clears a value another
+        rule for the same target derived.
         """
         class_uri = self._full_uri(class_uri)
         rules = self.constraints_for_class(class_uri)
@@ -827,19 +948,22 @@ class RuleEvaluator:
         )
         for rule in rules:
             self._evaluate_rule(rule, state, depth=0)
+        self._settle_calculations(state)
         outcome.form_values = state.values
         return outcome
 
+    def _condition(self, rule: Constraint, trigger_values: dict[str, Any]) -> bool:
+        """Decide a rule's condition; raises ``ValueError`` on a count mismatch."""
+        return evaluate_condition(
+            trigger_values, rule.when_values, rule.trigger_logic,
+            self.ontology_manager.graph,
+        )
+
     def _evaluate_rule(self, rule: Constraint, state: _PassState, depth: int) -> None:
         """Evaluate one rule and apply its ops (``DependencyManager._evaluate_constraint``)."""
-        trigger_values = {
-            t: state.widget_value(t) for t in rule.triggers if state.on_form(t)
-        }
+        trigger_values = state.trigger_values(rule)
         try:
-            met = evaluate_condition(
-                trigger_values, rule.when_values, rule.trigger_logic,
-                self.ontology_manager.graph,
-            )
+            met = self._condition(rule, trigger_values)
         except ValueError as exc:
             # Mismatched triggers / whenValue counts: a TTL authoring
             # error the form also logs and skips per rule.
@@ -853,43 +977,77 @@ class RuleEvaluator:
         outcome = state.outcome
         if met:
             if rule.has_visibility_ops():
-                self._set_visibility(rule.show_fields, True, rule, state, inverted=False)
-                self._set_visibility(rule.hide_fields, False, rule, state, inverted=False)
-            if rule.has_calculation_op():
-                outcome.calculations[rule.calculation_target] = self._calculate(rule, state)
+                self._set_visibility(rule.show_fields, True, rule, state, depth, inverted=False)
+                self._set_visibility(rule.hide_fields, False, rule, state, depth, inverted=False)
+            # A calculation is settled after the pass (_settle_calculations).
             if rule.has_generation_op():
                 outcome.generations[rule.generation_target] = self._generation(
                     rule, trigger_values,
                 )
             if rule.has_filter_op():
                 outcome.filters[rule.uri] = rule
+                self._drop_filtered_selections(rule, state, depth)
         elif should_apply_inverse(rule):
             if rule.has_visibility_ops():
-                self._set_visibility(rule.show_fields, False, rule, state, inverted=True)
-                self._set_visibility(rule.hide_fields, True, rule, state, inverted=True)
+                self._set_visibility(rule.show_fields, False, rule, state, depth, inverted=True)
+                self._set_visibility(rule.hide_fields, True, rule, state, depth, inverted=True)
             if rule.has_filter_op():
                 outcome.filters.pop(rule.uri, None)
 
     def _on_trigger_changed(self, trigger: str, state: _PassState, depth: int) -> None:
         """Re-run every rule *trigger* feeds (``DependencyManager._on_trigger_changed``)."""
-        if depth > _MAX_RETRIGGER_DEPTH:
-            logger.warning("Population re-trigger chain deeper than %d at %s; stopped",
-                           _MAX_RETRIGGER_DEPTH, trigger)
+        if depth > MAX_RETRIGGER_DEPTH:
+            logger.warning("Re-trigger chain deeper than %d at %s; stopped",
+                           MAX_RETRIGGER_DEPTH, trigger)
             return
         for rule in sorted(state.by_trigger.get(trigger, []),
                            key=lambda c: c.priority, reverse=True):
             self._evaluate_rule(rule, state, depth)
 
-    @staticmethod
     def _set_visibility(
-        field_uris: list[str] | None, visible: bool, rule: Constraint, state: _PassState,
-        *, inverted: bool,
+        self, field_uris: list[str] | None, visible: bool, rule: Constraint,
+        state: _PassState, depth: int, *, inverted: bool,
     ) -> None:
-        """Record a show / hide on the fields that are on the form."""
+        """Record a show / hide on the on-form fields; cascade through changed triggers.
+
+        ``DependencyManager._set_field_visibility``: a field whose
+        visibility changes re-runs the rules it triggers, since a
+        hidden trigger reads as unset.
+        """
         for field_uri in field_uris or ():
-            if state.on_form(field_uri):
-                state.outcome.visibility[field_uri] = visible
-                state.outcome.visibility_source[field_uri] = (rule, inverted)
+            if not state.on_form(field_uri):
+                continue
+            was_visible = state.outcome.visibility.get(field_uri, True)
+            state.outcome.visibility[field_uri] = visible
+            state.outcome.visibility_source[field_uri] = (rule, inverted)
+            if was_visible != visible and field_uri in state.by_trigger:
+                self._on_trigger_changed(field_uri, state, depth + 1)
+
+    def _drop_filtered_selections(self, rule: Constraint, state: _PassState, depth: int) -> None:
+        """Empty a filtered dropdown whose selection the filter removes.
+
+        ``DependencyManager._repopulate_combo_with_filter``: the combo is
+        rebuilt from the filtered list and a selection no longer in it
+        falls back to the placeholder, which re-runs that field's rules
+        (``gui:specimen_c021`` drops a Monolithic structure for a
+        composite, and ``gui:specimen_c022`` then hides the topology).
+        """
+        graph = self.ontology_manager.graph
+        for field_uri in rule.apply_to_fields or ():
+            if widget_kind(state.fields.get(field_uri)) != "object_combo":
+                continue
+            selected = state.widget_value(field_uri)
+            if not isinstance(selected, str) or is_placeholder(selected):
+                continue
+            excluded = any(is_instance_of_class(graph, selected, c)
+                           for c in rule.exclude_classes or ())
+            included = not rule.filter_by_classes or any(
+                is_instance_of_class(graph, selected, c) for c in rule.filter_by_classes
+            )
+            if excluded or not included:
+                state.values.pop(field_uri, None)
+                if field_uri in state.by_trigger:
+                    self._on_trigger_changed(field_uri, state, depth + 1)
 
     # ------------------------------------------------------------------
     # Population
@@ -901,9 +1059,10 @@ class RuleEvaluator:
         """Copy the selected individual's values onto the populated fields.
 
         ``DependencyManager._action_populate`` for a settled record: an
-        empty trigger is a no-op (see module Notes) and a
-        ``gui:targetWidget`` rule only fills a display panel, never a
-        form field.
+        empty, placeholder or hidden trigger is a no-op (see module
+        Notes) and a ``gui:targetWidget`` rule only fills a display
+        panel, never a form field.  A populated field that is itself a
+        trigger re-runs its rules, whether it was filled or emptied.
         """
         if not rule.populate_fields or not rule.triggers:
             return
@@ -931,8 +1090,8 @@ class RuleEvaluator:
                 state.values[prop] = value
                 if prop in state.by_trigger:
                     retrigger.append(prop)
-            else:
-                state.values.pop(prop, None)     # the form resets the widget
+            elif state.values.pop(prop, None) is not None and prop in state.by_trigger:
+                retrigger.append(prop)           # the form resets the widget
         for prop in retrigger:
             self._on_trigger_changed(prop, state, depth + 1)
 
@@ -977,14 +1136,60 @@ class RuleEvaluator:
     # Calculation
     # ------------------------------------------------------------------
 
+    def _settle_calculations(self, state: _PassState) -> None:
+        """Settle every calculated field after the pass (see :meth:`evaluate` Notes).
+
+        Mirror of ``DependencyManager._settle_calculations``.  Writes the
+        winning rule's value into the form values, or removes the
+        target, and records the outcome the gate compares against.
+        """
+        for target, rules in calculation_rules_by_target(state.outcome.constraints).items():
+            if not state.on_form(target):
+                continue
+            if state.is_hidden(target):
+                state.values.pop(target, None)   # a hidden derived value is cleared
+                continue
+            winner: CalculationOutcome | None = None
+            missing: CalculationOutcome | None = None
+            for rule in rules:
+                try:
+                    if not self._condition(rule, state.trigger_values(rule)):
+                        continue
+                except ValueError:
+                    continue                     # recorded in outcome.errors by the pass
+                calc = self._calculate(rule, state)
+                if calc.status == "inputs_missing":
+                    missing = calc
+                else:
+                    winner = calc
+            if winner is None:
+                state.values.pop(target, None)
+                state.outcome.calculations[target] = missing or CalculationOutcome(
+                    rules[-1], "not_applicable", unit=self.storage_unit(target),
+                )
+                continue
+            if winner.status == "computed":
+                state.values[target] = (
+                    {"pattern": QUANTITY_VALUE_PATTERN, "value": winner.value,
+                     "unit": winner.unit, "uncertainty": winner.uncertainty}
+                    if winner.unit is not None else winner.value
+                )
+            state.outcome.calculations[target] = winner
+
     def _calculate(self, rule: Constraint, state: _PassState) -> CalculationOutcome:
-        """Resolve inputs, run the formula, express the result in storage units."""
+        """Resolve inputs, run the formula, express the result in storage units.
+
+        Reads the pass state without changing it.  A hidden input field
+        does not resolve: a field the rules hid is ignored while hidden.
+        """
         resolved: dict[str, float] = {}
         uncertainties: dict[str, float] = {}
         missing: list[str] = []
         for entry in rule.calculation_inputs or []:
             if isinstance(entry, tuple):
-                selected = state.widget_value(entry[0]) if state.on_form(entry[0]) else None
+                selected = (state.widget_value(entry[0])
+                            if state.on_form(entry[0]) and not state.is_hidden(entry[0])
+                            else None)
                 if (isinstance(selected, str) and NamespaceManager.looks_like_uri(selected)
                         and not self.is_known_individual(selected)):
                     # A dangling reference (sh:class reports it): what the
@@ -996,7 +1201,7 @@ class RuleEvaluator:
             else:
                 result = (self.resolve_flat_input(entry, state.values.get(entry),
                                                   state.fields.get(entry))
-                          if state.on_form(entry) else None)
+                          if state.on_form(entry) and not state.is_hidden(entry) else None)
                 label = entry
             if result is None:
                 missing.append(label)
@@ -1009,7 +1214,6 @@ class RuleEvaluator:
         target = rule.calculation_target
         unit = self.storage_unit(target)
         if missing:
-            state.values.pop(target, None)       # the form clears the target
             return CalculationOutcome(rule, "inputs_missing", unit=unit,
                                       missing_inputs=tuple(missing))
 
@@ -1020,11 +1224,6 @@ class RuleEvaluator:
             return CalculationOutcome(rule, "failed", unit=unit)
         value = self._from_si(si_result, unit)
         uncertainty = self._from_si(si_uncertainty, unit) if si_uncertainty else 0.0
-        state.values[target] = (
-            {"pattern": QUANTITY_VALUE_PATTERN, "value": value, "unit": unit,
-             "uncertainty": uncertainty}
-            if unit is not None else value
-        )
         return CalculationOutcome(rule, "computed", value=value,
                                   uncertainty=uncertainty, unit=unit)
 
