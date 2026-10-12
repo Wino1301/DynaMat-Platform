@@ -8,9 +8,11 @@ Defines the data shapes shared by every form-rule driver: the user
 pins, the :class:`Outcome` a driver reports after the form settles, and
 the :class:`RuleDriver` protocol (``apply(form_class, actions) ->
 Outcome``).  The Qt driver (``rule_scenario_qt_driver.py``) implements
-the protocol today against the real ``OntologyFormBuilder`` +
-``DependencyManager``; the planned Qt-free headless evaluator implements
-the same protocol and must reproduce every pinned outcome.
+the protocol against the real ``OntologyFormBuilder`` +
+``DependencyManager``; the headless driver
+(``rule_scenario_headless_driver.py``) implements it against the
+Qt-free ``RuleEvaluator`` behind the save gate, and must reproduce every
+pinned outcome.
 
 Nothing here imports Qt, so a headless driver can depend on this module
 alone.
@@ -30,8 +32,8 @@ Related Modules
 ---------------
 - :mod:`dynamat.gui.dependencies.constraint_manager` -- produces the
   ``Constraint`` objects :func:`governed_fields` walks.
-- ``rule_scenario_qt_driver`` -- the Qt implementation of
-  :class:`RuleDriver`.
+- ``rule_scenario_qt_driver`` / ``rule_scenario_headless_driver`` --
+  the two implementations of :class:`RuleDriver`.
 - ``rule_scenarios`` -- the scenario data checked against this contract.
 
 Notes
@@ -65,7 +67,16 @@ disabled field is an error -- a user cannot edit it), lets every cascade
 settle, and returns an :class:`Outcome` covering every field governed
 by the class's rules (:func:`governed_fields`).  ``load`` replays the
 persisted-record path (``OntologyFormBuilder.set_form_data``, loading
-mode on, generation suppressed).
+mode on, generation suppressed, one full rule pass at the end).
+
+A driver may declare, as attributes, what it does not model:
+``unsupported`` (expected keys it cannot produce, left out of the
+comparison), ``skips`` (scenario id -> reason, skipped on that driver
+only) and ``express(quantity, unit)`` (when present, a quantity
+expectation is compared against the reported quantity as the form would
+display it in the expectation's unit: converted, uncertainty rounded as
+the widget rounds it).  The Qt driver declares none,
+so every expectation is checked in full against the form.
 
 Adding a scenario for a new rule: append a dict to ``SCENARIOS`` in
 ``rule_scenarios.py`` whose ``covers`` lists the new rule URI, with one
@@ -79,6 +90,7 @@ from __future__ import annotations
 
 import math
 from datetime import date
+from collections.abc import Callable
 from typing import Any, Literal, NotRequired, Protocol, TypedDict
 
 # Prefixes a scenario may use; everything else is taken verbatim.
@@ -96,6 +108,9 @@ _ABS_TOL = 1e-9
 # Expected-value sentinel for a date widget left on its construction
 # default (today), e.g. a population target the populate path cannot set.
 TODAY = "<today>"
+
+#: ``express(quantity, unit)`` -> the quantity as the form displays it in *unit*.
+Express = Callable[[dict[str, Any], "str | None"], dict[str, Any]]
 
 
 # ============================================================================
@@ -167,7 +182,11 @@ class Outcome(TypedDict):
 
 
 class RuleDriver(Protocol):
-    """Anything that can replay scenario actions against a form class."""
+    """Anything that can replay scenario actions against a form class.
+
+    Optional attributes (see the module Notes): ``unsupported``,
+    ``skips``, ``express``.
+    """
 
     name: str
 
@@ -257,7 +276,9 @@ def _numbers_match(expected: float, actual: Any) -> bool:
     return math.isclose(float(expected), float(actual), rel_tol=_REL_TOL, abs_tol=_ABS_TOL)
 
 
-def value_matches(expected: Any, actual: Any) -> bool:
+def value_matches(
+    expected: Any, actual: Any, express: Express | None = None,
+) -> bool:
     """Return whether an outcome value satisfies a scenario expectation.
 
     Parameters
@@ -267,6 +288,10 @@ def value_matches(expected: Any, actual: Any) -> bool:
         of (prefixed) strings, or a partial quantity dict.
     actual : Any
         Normalised outcome value.
+    express : callable or None, optional
+        ``express(quantity, unit)``; when given, a reported quantity is
+        first re-expressed in the expectation's ``unit`` (``None``: its
+        own) the way the form would display it.
 
     Returns
     -------
@@ -288,6 +313,8 @@ def value_matches(expected: Any, actual: Any) -> bool:
     if isinstance(expected, dict):
         if not isinstance(actual, dict):
             return False
+        if express is not None:
+            actual = express(actual, expand(expected.get("unit")))
         for key, want in expected.items():
             got = actual.get(key)
             if isinstance(want, (int, float)) and not isinstance(want, bool):
@@ -301,7 +328,10 @@ def value_matches(expected: Any, actual: Any) -> bool:
     return expand(expected) == actual
 
 
-def mismatches(expected: Expected, outcome: Outcome) -> list[str]:
+def mismatches(
+    expected: Expected, outcome: Outcome,
+    express: Express | None = None,
+) -> list[str]:
     """List every way *outcome* departs from *expected* (empty = pass).
 
     Parameters
@@ -310,6 +340,8 @@ def mismatches(expected: Expected, outcome: Outcome) -> list[str]:
         Partial expectation from a scenario.
     outcome : Outcome
         Settled state reported by a driver.
+    express : callable or None, optional
+        Display re-expression of quantities (see :func:`value_matches`).
 
     Returns
     -------
@@ -333,7 +365,7 @@ def mismatches(expected: Expected, outcome: Outcome) -> list[str]:
                 problems.append(f"{field}: expected {key}, is {where}")
     for field, want in expected.get("values", {}).items():
         got = outcome["values"].get(expand(field), "<not reported>")
-        if not value_matches(want, got):
+        if not value_matches(want, got, express):
             problems.append(f"{field}: expected value {want!r}, got {got!r}")
     for field in expected.get("read_only", []):
         if expand(field) not in outcome["disabled"]:

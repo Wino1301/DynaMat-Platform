@@ -11,9 +11,9 @@ engine's specimen-root scan ever reads the real user data tree.  The
 tree holds only the synthetic catalog and seeded specimen folders from
 ``rule_scenarios``.
 
-The :func:`driver` fixture is the plug-in point for the Qt / headless
-parity check: it is parametrised over :data:`DRIVERS`, so every scenario
-runs once per registered driver.
+The :func:`driver` fixture is the Qt / headless parity check: it is
+parametrised over :data:`DRIVERS` (``qt`` and ``headless``), so every
+scenario runs once per registered driver with the same expectation.
 
 Ontology Terms
 --------------
@@ -23,21 +23,20 @@ Ontology Terms
 
 Related Modules
 ---------------
-- ``rule_scenario_qt_driver`` -- the only registered driver today.
+- ``rule_scenario_qt_driver`` -- the Qt driver (real form +
+  ``DependencyManager``).
+- ``rule_scenario_headless_driver`` -- the headless driver
+  (``RuleEvaluator``, the save gate's executor).
 - ``rule_scenarios`` -- synthetic catalog TTL, seeded folders, scenarios.
 - :mod:`dynamat.config` -- the roots patched here (precedent:
   ``routed_roots`` in ``tests/integration/test_export_control_boundary.py``).
 
 Notes
 -----
-Plugging in the headless evaluator: implement
-``rule_scenario_spec.RuleDriver`` in ``rule_scenario_headless_driver.py``
-and add one entry to :data:`DRIVERS`::
-
-    "headless": lambda om, qtbot: HeadlessRuleDriver(om),
-
-Every scenario, reordering and load-path check then runs against both
-drivers with identical expectations.
+Adding a driver: implement ``rule_scenario_spec.RuleDriver`` and add
+one entry to :data:`DRIVERS`.  Every scenario, reordering and load-path
+check then runs against it with identical expectations, minus what the
+driver declares it does not model (``unsupported`` / ``skips``).
 
 The helper modules are imported by bare name, so this directory is put
 on ``sys.path`` (the suite runs ``--import-mode=importlib``, which adds
@@ -134,15 +133,21 @@ def scenario_ontology_manager(scenario_data_tree: Path) -> Any:
 
 
 # Driver registry: name -> factory(ontology_manager, qtbot) -> RuleDriver.
-# The headless evaluator registers here (see the module Notes).
 def _qt_driver(ontology_manager: Any, qtbot: Any) -> Any:
     from rule_scenario_qt_driver import QtRuleDriver
 
     return QtRuleDriver(ontology_manager, qtbot.addWidget)
 
 
+def _headless_driver(ontology_manager: Any, qtbot: Any) -> Any:
+    from rule_scenario_headless_driver import HeadlessRuleDriver
+
+    return HeadlessRuleDriver(ontology_manager)
+
+
 DRIVERS: dict[str, Callable[[Any, Any], Any]] = {
     "qt": _qt_driver,
+    "headless": _headless_driver,
 }
 
 

@@ -1,17 +1,18 @@
 """
 Integration test: form_rule_scenarios (Qt / headless parity baseline).
 
-Pins the CURRENT outcome of every shipped ``gui:Constraint`` form rule
-by replaying user actions on real forms and checking the settled state.
-The same scenarios will run against the Qt-free rule evaluator through
-the ``driver`` fixture (see ``conftest.py``), so any divergence between
-the two paths fails here.
+Pins the outcome of every shipped ``gui:Constraint`` form rule by
+replaying user actions on real forms and checking the settled state.
+The same scenarios run against the Qt-free rule evaluator (the save
+gate's executor) through the ``driver`` fixture (see ``conftest.py``),
+so any divergence between the two paths fails here.
 
 Workflow steps (per scenario, per driver):
   1. Build the scenario's form class through ``OntologyFormBuilder`` (its
-     ``DependencyManager`` loads ``ontology/constraints/gui_*_rules.ttl``).
+     ``DependencyManager`` loads ``ontology/constraints/gui_*_rules.ttl``),
+     or, headless, start an empty record for ``RuleEvaluator``.
   2. Replay the user actions (set / clear / load) in order; cascades run
-     through Qt signal re-entry.
+     through Qt signal re-entry (headless: one evaluator pass per action).
   3. Read back visibility, values (unit, uncertainty, source), read-only
      state, dropdown options and property-display text for every
      rule-governed field.
@@ -21,8 +22,9 @@ Workflow steps (per scenario, per driver):
 
 Ontology Terms
 --------------
-- ``gui:Constraint`` -- all 57 shipped rules; the coverage guard
-  enumerates them from a real ``ConstraintManager``.
+- ``gui:Constraint`` -- every shipped rule (57 since 2026-10-09:
+  ``gui:specimen_batch_c004`` removed, ``gui:design_c006`` added); the
+  coverage guard enumerates them from a real ``ConstraintManager``.
 - ``gui:showFields`` / ``gui:hideFields`` / ``gui:calculationTarget`` /
   ``gui:generationTarget`` / ``gui:populateFields`` /
   ``gui:applyToFields`` / ``gui:targetWidget`` -- the operations pinned.
@@ -34,8 +36,10 @@ Related Modules
   :mod:`dynamat.gui.dependencies.condition_evaluator`,
   :mod:`dynamat.gui.dependencies.calculation_engine`,
   :mod:`dynamat.gui.dependencies.generation_engine` -- the Qt path.
+- :mod:`dynamat.gui.dependencies.rule_evaluator` -- the headless path.
 - ``rule_scenarios`` / ``rule_scenario_spec`` / ``rule_scenario_qt_driver``
-  -- data, contract and driver (this directory).
+  / ``rule_scenario_headless_driver`` -- data, contract and drivers (this
+  directory).
 
 Fixtures used:
   - ``driver`` (scenarios conftest) -- one fresh driver per test per registered driver.
@@ -69,10 +73,19 @@ def _params(scenarios: list[Scenario]) -> list[Any]:
     return params
 
 
-def _check(scenario: Scenario, outcome: Outcome) -> None:
+def _skip_if_unmodelled(driver: Any, scenario: Scenario) -> None:
+    reason = getattr(driver, "skips", {}).get(scenario["id"])
+    if reason:
+        pytest.skip(f"{driver.name}: {reason}")
+
+
+def _check(scenario: Scenario, outcome: Outcome, driver: Any) -> None:
+    """Compare what *driver* models of the expectation (see rule_scenario_spec Notes)."""
     assert outcome["errors"] == [], f"rule evaluation errors: {outcome['errors']}"
-    problems = mismatches(scenario["expected"], outcome)
-    assert not problems, f"{scenario['id']}:\n  " + "\n  ".join(problems)
+    unsupported = getattr(driver, "unsupported", frozenset())
+    expected = {k: v for k, v in scenario["expected"].items() if k not in unsupported}
+    problems = mismatches(expected, outcome, getattr(driver, "express", None))
+    assert not problems, f"{scenario['id']} [{driver.name}]:\n  " + "\n  ".join(problems)
 
 
 # ============================================================================
@@ -82,7 +95,8 @@ def _check(scenario: Scenario, outcome: Outcome) -> None:
 @pytest.mark.parametrize("scenario", _params(SCENARIOS))
 def test_scenario(driver: Any, scenario: Scenario) -> None:
     """The settled form state after the scenario's actions is the pinned one."""
-    _check(scenario, driver.apply(scenario["form"], scenario["actions"]))
+    _skip_if_unmodelled(driver, scenario)
+    _check(scenario, driver.apply(scenario["form"], scenario["actions"]), driver)
 
 
 _REORDERED = [
@@ -98,9 +112,10 @@ def test_reordered_actions_reach_the_same_outcome(
 ) -> None:
     """An equivalent action order yields the identical outcome, not just a passing one."""
     assert sorted(order) == list(range(len(scenario["actions"]))), "not a permutation"
+    _skip_if_unmodelled(driver, scenario)
     canonical = driver.apply(scenario["form"], scenario["actions"])
     reordered = driver.apply(scenario["form"], [scenario["actions"][i] for i in order])
-    _check(scenario, reordered)
+    _check(scenario, reordered, driver)
     for key in canonical:
         assert reordered[key] == canonical[key], f"{key} differs between orders"
 

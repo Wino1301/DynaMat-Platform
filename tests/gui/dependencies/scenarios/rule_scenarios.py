@@ -3,14 +3,15 @@ Pinned outcomes of the shipped ``gui:Constraint`` form rules, as data.
 
 Role
 ----
-The parity baseline between the Qt form path and the planned Qt-free
-rule evaluator.  Each :class:`~rule_scenario_spec.Scenario` names a form
-class, replays user actions, and pins the settled outcome (visibility,
-calculated values with unit and uncertainty, populated values and
-read-only state, generated IDs, filtered dropdown options).  The
-outcomes are the CURRENT behaviour of the tree, including behaviour that
-looks wrong; those scenarios carry a ``note`` starting ``FINDING`` and
-are reported, not fixed here.
+The parity baseline between the Qt form path and the Qt-free rule
+evaluator behind the save gate.  Each
+:class:`~rule_scenario_spec.Scenario` names a form class, replays user
+actions, and pins the settled outcome (visibility, calculated values
+with unit and uncertainty, populated values and read-only state,
+generated IDs, filtered dropdown options).  The outcomes are the
+behaviour the user decided on 2026-10-09 (notes cite the decision,
+``D1`` .. ``D8``); a scenario whose outcome is pinned but still open for
+discussion carries a ``note`` with ``FINDING``.
 
 Also holds the synthetic catalog the scenarios run against
 (:data:`SYNTHETIC_INDIVIDUALS_TTL`, loaded as the isolated data tree's
@@ -21,14 +22,14 @@ generated sequence numbers deterministic
 Ontology Terms
 --------------
 - ``gui:specimen_c001`` .. ``gui:specimen_c022`` -- ``dyn:Specimen``.
-- ``gui:design_c001`` .. ``gui:design_c005`` -- ``dyn:LatticeDesign``.
+- ``gui:design_c001`` .. ``gui:design_c006`` -- ``dyn:LatticeDesign``.
 - ``gui:instance_c001`` .. ``gui:instance_c015`` -- ``dyn:SpecimenModel``
   and its subclasses ``dyn:LatticeManufacturingInstance`` /
   ``dyn:ModelInstance``.
 - ``gui:shpb_c001``, ``gui:shpb_c002``, ``gui:shpb_calc_001`` ..
   ``gui:shpb_calc_005``, ``gui:export_c001`` -- ``dyn:SHPBCompression``.
-- ``gui:specimen_batch_c001`` .. ``gui:specimen_batch_c006`` --
-  ``dyn:SpecimenBatchID``.
+- ``gui:specimen_batch_c001`` .. ``gui:specimen_batch_c006`` (no
+  ``c004``, removed 2026-10-09) -- ``dyn:SpecimenBatchID``.
 - ``gui:calibration_c001`` / ``gui:calibration_c002`` --
   ``dyn:PINNHyperparameterConfig``.
 - ``gui:bar_c001`` -- ``dyn:Bar``.
@@ -192,7 +193,8 @@ _BATCH_TARGETS = [
 ]
 _ALL_STRUCTURES = [None, "dyn:LatticeStructure", "dyn:MonolithicMaterial"]
 _COMPOSITE_STRUCTURES = [None, "dyn:LatticeStructure"]
-_PLACEHOLDER_ID = "DYNML-(Select...)-0001"
+# A specimen-ID widget nothing was generated into.
+_NO_ID = ""
 _NEXT_SCNA_ID = "DYNML-SCNA-0013"
 _NEXT_SCNC_ID = "DYNML-SCNC-0001"
 
@@ -220,15 +222,15 @@ _SPECIMEN: list[Scenario] = [
         "actions": [],
         "expected": {
             "visible_only": [],
-            "values": {"dyn:hasSpecimenID": _PLACEHOLDER_ID, "dyn:hasMaterial": None},
+            "values": {"dyn:hasSpecimenID": _NO_ID, "dyn:hasMaterial": None},
             "options": {"dyn:hasStructure": _ALL_STRUCTURES},
             "editable": _BATCH_TARGETS,
         },
         "note": (
-            "FINDING: the initial pass generates an ID from the placeholder text. "
-            "evaluate_condition's gui:anyValue shortcut tests plain truthiness, so the "
-            "unselected material combo's '(Select...)' counts as a value and "
-            "generate_with_material_code falls back to its local name."
+            "D8 (2026-10-09): the placeholder is not a value, so the gui:anyValue "
+            "shortcut does not fire c001 on the unselected material and no "
+            "'DYNML-(Select...)-0001' ID is generated. c011's literal "
+            "gui:whenValue \"(Select...)\" still matches and hides every dimension."
         ),
     },
     {
@@ -353,9 +355,34 @@ _SPECIMEN: list[Scenario] = [
             "values": {"dyn:hasOriginalCrossSection": _EMPTY_AREA},
         },
         "note": (
-            "Pins the stale-calculation clearing change (target cleared when an input is "
-            "missing; value, uncertainty and Computed mark dropped, unit kept). The c005 "
-            "condition still holds at diameter 0.0 because value_matches counts 0.0 as gui:anyValue."
+            "D1: the target is tied to its inputs; a 0.0 diameter is not filled, so the "
+            "area is cleared (value, uncertainty and Computed mark dropped, unit kept). The "
+            "c005 condition still holds at 0.0 (value_matches counts 0.0 as gui:anyValue); "
+            "its inputs do not resolve."
+        ),
+    },
+    {
+        "id": "specimen_shape_cleared_then_cylinder_recomputes",
+        "form": "dyn:Specimen",
+        "covers": ["gui:specimen_c005", "gui:specimen_c011"],
+        "actions": [
+            set_("dyn:hasShape", "dyn:CylindricalShape"),
+            set_("dyn:hasOriginalDiameter", 10.0),
+            clear("dyn:hasShape"),
+            set_("dyn:hasShape", "dyn:CylindricalShape"),
+        ],
+        "expected": {
+            "visible_only": _CYLINDER_VISIBLE,
+            "values": {
+                "dyn:hasOriginalDiameter": 10.0,
+                "dyn:hasOriginalCrossSection": {
+                    "value": 78.539816, "unit": "unit:MilliM2", "source": "Computed",
+                },
+            },
+        },
+        "note": (
+            "D1/D3: the area was cleared while hidden (no shape); showing it again with "
+            "its input filled recomputes it. The diameter kept its typed value while hidden."
         ),
     },
     {
@@ -464,17 +491,11 @@ _SPECIMEN: list[Scenario] = [
         ],
         "expected": {
             "visible_only": [],
-            "values": {
-                "dyn:hasOriginalCrossSection": {
-                    "value": 78.539816, "unit": "unit:MilliM2", "source": "Computed",
-                },
-            },
+            "values": {"dyn:hasOriginalCrossSection": _EMPTY_AREA},
         },
         "note": (
-            "FINDING: c011 hides every dimension, but c005 (complete show+hide, no "
-            "inverse) never re-runs its calculation, so the hidden cross-section keeps "
-            "the stale 78.54 mm^2 marked Computed. The clear-on-missing-input change "
-            "does not reach it."
+            "D3 (finding 3 resolved): c011 hides every dimension, and a hidden calculated "
+            "target is cleared, so no stale 78.54 mm^2 marked Computed is left behind."
         ),
     },
     {
@@ -524,7 +545,7 @@ _SPECIMEN: list[Scenario] = [
         "expected": {"visible_only": ["dyn:hasManufacturedDate"] + _AM_FIELDS},
     },
     {
-        "id": "specimen_build_angle_outlives_am",
+        "id": "specimen_hidden_orientation_hides_build_angle",
         "form": "dyn:Specimen",
         "covers": ["gui:specimen_c013", "gui:specimen_c014", "gui:specimen_c015"],
         "actions": [
@@ -533,15 +554,32 @@ _SPECIMEN: list[Scenario] = [
             set_("dyn:hasManufacturingMethod", ["dyn:Machining"]),
         ],
         "expected": {
-            "visible_only": [
-                "dyn:hasManufacturedDate", "dyn:hasMachiningTolerance", "dyn:hasBuildAngle",
-            ],
+            "visible_only": ["dyn:hasManufacturedDate", "dyn:hasMachiningTolerance"],
             "values": {"dyn:hasBuildOrientation": "dyn:CustomOrientation"},
         },
         "note": (
-            "FINDING: c013's inverse hides Build Orientation but leaves its value "
-            "(Custom), and c014 only re-runs on that field, so Build Angle stays visible "
-            "for a machined specimen. Visibility does not cascade through a hidden trigger."
+            "D3 (finding 6 resolved): c013's inverse hides Build Orientation; a hidden "
+            "trigger reads as unset, and its visibility change re-runs c014, which hides "
+            "Build Angle. The orientation widget keeps its Custom value while hidden."
+        ),
+    },
+    {
+        "id": "specimen_orientation_reappears_with_its_value",
+        "form": "dyn:Specimen",
+        "covers": ["gui:specimen_c013", "gui:specimen_c014"],
+        "actions": [
+            set_("dyn:hasManufacturingMethod", ["dyn:3DPrinting"]),
+            set_("dyn:hasBuildOrientation", "dyn:CustomOrientation"),
+            set_("dyn:hasManufacturingMethod", ["dyn:Machining"]),
+            set_("dyn:hasManufacturingMethod", ["dyn:3DPrinting"]),
+        ],
+        "expected": {
+            "visible_only": ["dyn:hasManufacturedDate", "dyn:hasBuildAngle"] + _AM_FIELDS,
+            "values": {"dyn:hasBuildOrientation": "dyn:CustomOrientation"},
+        },
+        "note": (
+            "D3: a user-typed value is kept in its hidden widget and drives the rules "
+            "again once the field is shown (Build Angle reappears for the kept Custom)."
         ),
     },
     {
@@ -630,7 +668,7 @@ _SPECIMEN: list[Scenario] = [
                 "dyn:hasBuildOrientation": "dyn:CustomOrientation",
                 "dyn:hasLayerThickness": {"value": 30.0, "unit": "unit:MicroM"},
                 "dyn:hasMachiningTolerance": 0.0,
-                "dyn:hasManufacturedDate": TODAY,
+                "dyn:hasManufacturedDate": "2026-01-15",
                 "dyn:hasSpecimenID": _NEXT_SCNC_ID,
             },
             "options": {"dyn:hasStructure": _COMPOSITE_STRUCTURES},
@@ -638,9 +676,8 @@ _SPECIMEN: list[Scenario] = [
         "note": (
             "Cascade batch -> material -> specimen ID (+ composite visibility + structure "
             "filter), batch -> methods -> AM visibility, batch -> orientation -> build angle. "
-            "FINDING: the batch's dyn:hasManufacturedDate (2026-01-15) is not populated: "
-            "widget_values.set_widget_value has no QDateEdit branch, so the locked date "
-            "field keeps its construction default (today)."
+            "D4 (finding 4 resolved): the batch's dyn:hasManufacturedDate is populated "
+            "(widget_values.set_widget_value has a QDateEdit branch)."
         ),
     },
     {
@@ -659,11 +696,19 @@ _SPECIMEN: list[Scenario] = [
                 "dyn:hasManufacturingMethod": [],
                 "dyn:hasBuildOrientation": None,
                 "dyn:hasLayerThickness": 0.0,
-                "dyn:hasSpecimenID": _PLACEHOLDER_ID,
+                "dyn:hasManufacturedDate": TODAY,
+                "dyn:hasSpecimenID": _NEXT_SCNC_ID,
             },
             "options": {"dyn:hasStructure": _ALL_STRUCTURES},
         },
-        "note": "Clearing resets + unlocks the targets; the material reset regenerates the placeholder ID.",
+        "note": (
+            "Clearing resets + unlocks the targets; the date goes back to its construction "
+            "default (D4, reset_widget_to_default has a QDateEdit branch). "
+            "FINDING (open, for discussion): the ID generated from the batch's material "
+            "stays. D8 stops c001 generating from the placeholder, and no decision ties a "
+            "generated value to its inputs the way D1 ties a calculated one, so clearing "
+            "the material neither regenerates nor clears the ID."
+        ),
     },
     {
         "id": "specimen_batch_then_geometry",
@@ -728,7 +773,7 @@ _SPECIMEN: list[Scenario] = [
         },
     },
     {
-        "id": "specimen_phases_outlive_composite",
+        "id": "specimen_hidden_phase_description_releases_phases",
         "form": "dyn:Specimen",
         "covers": ["gui:specimen_c003", "gui:specimen_c004"],
         "actions": [
@@ -738,17 +783,42 @@ _SPECIMEN: list[Scenario] = [
         ],
         "expected": {
             "visible_only": [],
+            "editable": _PHASE_TARGETS,
+            "values": {
+                "dyn:hasPhaseDescription": "dyn:ScnPhases",
+                "dyn:hasPhase1Material": None,
+                "dyn:hasPhase2Material": None,
+                "dyn:hasPhase1VolumeFraction": 0.0,
+                "dyn:hasPhase2VolumeFraction": 0.0,
+            },
+        },
+        "note": (
+            "D3 (finding 6 resolved): a non-composite hides the phase fields (c004 "
+            "inverse). The hidden phase description reads as unset, so c003 releases its "
+            "targets (reset, unlocked) as if it were cleared; the description itself keeps "
+            "its selection in the hidden widget."
+        ),
+    },
+    {
+        "id": "specimen_composite_again_repopulates_phases",
+        "form": "dyn:Specimen",
+        "covers": ["gui:specimen_c003", "gui:specimen_c004"],
+        "actions": [
+            set_("dyn:hasMaterial", "dyn:ScnComposite"),
+            set_("dyn:hasPhaseDescription", "dyn:ScnPhases"),
+            set_("dyn:hasMaterial", "dyn:ScnAlloy"),
+            set_("dyn:hasMaterial", "dyn:ScnComposite"),
+        ],
+        "expected": {
+            "visible_only": _PHASE_FIELDS,
             "read_only": _PHASE_TARGETS,
             "values": {
                 "dyn:hasPhaseDescription": "dyn:ScnPhases",
                 "dyn:hasPhase1Material": "dyn:ScnAlloy",
-                "dyn:hasPhase1VolumeFraction": 0.7,
+                "dyn:hasPhase2VolumeFraction": 0.3,
             },
         },
-        "note": (
-            "FINDING: switching to a non-composite hides the phase fields (c004 inverse) "
-            "but keeps the phase description selected and its targets populated and locked."
-        ),
+        "note": "D3: shown again, the kept description drives c003 and repopulates the phases.",
     },
     {
         "id": "specimen_material_shape_method_any_order",
@@ -817,10 +887,16 @@ _SPECIMEN: list[Scenario] = [
         })],
         "expected": {
             "values": {
-                "dyn:hasOriginalCrossSection": {"value": 77.0, "unit": "unit:MilliM2", "source": None},
+                "dyn:hasOriginalCrossSection": {
+                    "value": 78.539816, "unit": "unit:MilliM2", "source": "Computed",
+                },
             },
         },
-        "note": "Stored target listed after its inputs survives the load (see the 'before' twin).",
+        "note": (
+            "D2 (finding 8 resolved): the load ends with one full pass in priority order, "
+            "so a stored calculated value ends equal to the recomputed one whatever the key "
+            "order (see the 'before' twin)."
+        ),
     },
     {
         "id": "specimen_load_stored_area_before_inputs",
@@ -838,14 +914,10 @@ _SPECIMEN: list[Scenario] = [
                 },
             },
         },
-        "note": (
-            "FINDING (order-dependent): the same record loaded with the stored area BEFORE "
-            "its inputs is overwritten by the recalculation. populate_form_data walks the "
-            "dict in insertion order, so a loaded calculated value depends on key order."
-        ),
+        "note": "D2: twin of specimen_load_stored_area_after_inputs; key order does not matter.",
     },
     {
-        "id": "specimen_load_unresolved_inputs_keep_target",
+        "id": "specimen_load_unresolved_inputs_clear_target",
         "form": "dyn:Specimen",
         "covers": ["gui:specimen_c007"],
         "actions": [load({
@@ -854,9 +926,13 @@ _SPECIMEN: list[Scenario] = [
         })],
         "expected": {
             "visible_only": _CUBE_VISIBLE,
-            "values": {"dyn:hasOriginalCrossSection": {"value": 77.0, "unit": "unit:MilliM2"}},
+            "values": {"dyn:hasOriginalCrossSection": _EMPTY_AREA},
         },
-        "note": "Loading mode exempts a target from the clear-on-missing-input change.",
+        "note": (
+            "D1/D2: a cube with no side length has no applicable rule whose inputs resolve, "
+            "so the load's final pass clears the stored area (the save gate rejects such a "
+            "record). Loading mode only defers the clear until every value is in."
+        ),
     },
     {
         "id": "specimen_load_batch",
@@ -894,9 +970,10 @@ _SPECIMEN: list[Scenario] = [
             "read_only": ["dyn:hasMaterial"],
         },
         "note": (
-            "FINDING (order-dependent): a record whose stored material differs from its "
-            "batch's shows the batch material when the batch key comes last, and the stored "
-            "material when it comes first (twin scenario below)."
+            "D2/D6 (finding 8 resolved): a record whose stored material differs from its "
+            "batch's shows the batch material whatever the key order (twin below): the "
+            "final pass runs c002's population, so the conflict resolves by rule priority. "
+            "The loaded ID is kept (generation stays suppressed during the pass)."
         ),
     },
     {
@@ -909,10 +986,53 @@ _SPECIMEN: list[Scenario] = [
             "dyn:hasMaterial": "dyn:ScnAlloy",
         })],
         "expected": {
-            "values": {"dyn:hasSpecimenID": "DYNML-SCNA-0042", "dyn:hasMaterial": "dyn:ScnAlloy"},
+            "values": {"dyn:hasSpecimenID": "DYNML-SCNA-0042", "dyn:hasMaterial": "dyn:ScnComposite"},
             "read_only": ["dyn:hasMaterial"],
         },
-        "note": "FINDING (order-dependent): twin of specimen_load_material_then_batch.",
+        "note": "D2/D6: twin of specimen_load_material_then_batch; same outcome.",
+    },
+    {
+        "id": "specimen_load_without_batch_keeps_typed_fields",
+        "form": "dyn:Specimen",
+        "covers": ["gui:specimen_c002", "gui:specimen_c012", "gui:specimen_c015"],
+        "actions": [load({
+            "dyn:hasMaterial": "dyn:ScnAlloy",
+            "dyn:hasManufacturingMethod": ["dyn:Machining"],
+            "dyn:hasMachiningTolerance": {"value": 0.05, "unit": "unit:MilliM", "pattern": "quantity_value"},
+        })],
+        "expected": {
+            "visible_only": ["dyn:hasManufacturedDate", "dyn:hasMachiningTolerance"],
+            "editable": _BATCH_TARGETS,
+            "values": {
+                "dyn:hasMaterial": "dyn:ScnAlloy",
+                "dyn:hasManufacturingMethod": ["dyn:Machining"],
+                "dyn:hasMachiningTolerance": 0.05,
+            },
+        },
+        "note": (
+            "D2: the load's final full pass runs c002 with no batch selected; a full pass "
+            "is not a user clearing the trigger, so the population leaves the typed fields "
+            "alone (as the evaluator always has) instead of resetting them."
+        ),
+    },
+    {
+        "id": "specimen_load_hidden_build_angle_follows_methods",
+        "form": "dyn:Specimen",
+        "covers": ["gui:specimen_c013", "gui:specimen_c014", "gui:specimen_c015"],
+        "actions": [load({
+            "dyn:hasBuildOrientation": "dyn:CustomOrientation",
+            "dyn:hasManufacturingMethod": ["dyn:Machining"],
+        })],
+        "expected": {
+            "visible_only": ["dyn:hasManufacturedDate", "dyn:hasMachiningTolerance"],
+            "values": {"dyn:hasBuildOrientation": "dyn:CustomOrientation"},
+        },
+        "note": (
+            "D2/D3: a record holding an orientation its methods hide loads with Build "
+            "Angle hidden too. The orientation loads first and c014 shows Build Angle; the "
+            "machining method then hides the orientation, which now reads as unset, and "
+            "that visibility change re-runs c014 (before 2026-10-09 the angle stayed shown)."
+        ),
     },
 ]
 
@@ -927,12 +1047,16 @@ _DESIGN: list[Scenario] = [
     {
         "id": "design_fresh_form",
         "form": "dyn:LatticeDesign",
-        "covers": ["gui:design_c001", "gui:design_c002", "gui:design_c003", "gui:design_c004"],
+        "covers": [
+            "gui:design_c001", "gui:design_c002", "gui:design_c003", "gui:design_c004",
+            "gui:design_c006",
+        ],
         "actions": [],
         "expected": {"visible_only": _TPMS + _STRUT, "hidden": ["dyn:hasMonoclinicAngle"]},
         "note": (
-            "No topology: c001/c002 are complete (show+hide) so neither inverts and both "
-            "families stay visible. c004's inverse shows beta, then c003's (lower priority) hides it."
+            "No topology: c006 (gui:noValue) shows both families and hides beta; c001/c002 "
+            "are complete (show+hide) so neither inverts. c004's inverse shows beta, then "
+            "c003's (lower priority) hides it."
         ),
     },
     {
@@ -976,18 +1100,32 @@ _DESIGN: list[Scenario] = [
     {
         "id": "design_topology_cleared",
         "form": "dyn:LatticeDesign",
-        "covers": ["gui:design_c001", "gui:design_c002", "gui:design_c003", "gui:design_c004"],
+        "covers": [
+            "gui:design_c001", "gui:design_c002", "gui:design_c003", "gui:design_c004",
+            "gui:design_c006",
+        ],
         "actions": [
             set_("dyn:hasLatticeType", "dyn:GyroidLattice"),
             set_("dyn:hasLatticeType", "dyn:MonoclinicCLattice"),
             clear("dyn:hasLatticeType"),
         ],
-        "expected": {"visible_only": _STRUT},
+        "expected": {"visible_only": _TPMS + _STRUT, "hidden": ["dyn:hasMonoclinicAngle"]},
         "note": (
-            "FINDING (history-dependent): clearing the topology keeps the last family's "
-            "fields (strut only), while a fresh form with the same empty topology shows "
-            "both families. No gui:noValue rule exists for the design form."
+            "D7 (finding 9 resolved): gui:design_c006 (gui:noValue) restores the fresh-form "
+            "state, both families shown and beta hidden, whatever topology came before."
         ),
+    },
+    {
+        "id": "design_topology_picked_after_clear",
+        "form": "dyn:LatticeDesign",
+        "covers": ["gui:design_c006", "gui:design_c002", "gui:design_c003"],
+        "actions": [
+            set_("dyn:hasLatticeType", "dyn:GyroidLattice"),
+            clear("dyn:hasLatticeType"),
+            set_("dyn:hasLatticeType", "dyn:MonoclinicPLattice"),
+        ],
+        "expected": {"visible_only": _STRUT + ["dyn:hasMonoclinicAngle"]},
+        "note": "c006 is complete (show+hide), so it applies no inverse once a topology is picked.",
     },
     {
         "id": "design_phase_description",
@@ -1211,15 +1349,29 @@ _MODEL: list[Scenario] = _shape_scenarios() + [
         ],
         "expected": {
             "visible_only": _KNOBS,
+            "values": {"dyn:hasEstimatedElementCount": 0, "dyn:hasEstimatedNodeCount": 0},
+        },
+        "note": (
+            "D3 (finding 3 resolved): deselecting K-file hides the estimates, and a hidden "
+            "calculated target is cleared instead of keeping stale values."
+        ),
+    },
+    {
+        "id": "specimenmodel_kfile_again_recomputes",
+        "form": "dyn:SpecimenModel",
+        "covers": ["gui:instance_c013", "gui:instance_c014", "gui:instance_c015"],
+        "actions": [set_("dyn:hasOutputFormat", ["dyn:KFileFormat"])] + _SIZES + [
+            set_("dyn:hasOutputFormat", ["dyn:STLFormat"]),
+            set_("dyn:hasOutputFormat", ["dyn:KFileFormat"]),
+        ],
+        "expected": {
+            "visible_only": _ESTIMATES,
             "values": {
                 "dyn:hasEstimatedElementCount": 16000,
                 "dyn:hasEstimatedNodeCount": 18081,
             },
         },
-        "note": (
-            "FINDING: deselecting K-file hides the estimates but keeps their stale values "
-            "(a calculation has no inverse; only its condition gates it)."
-        ),
+        "note": "D1/D3: shown again with every input filled, the estimates are recomputed.",
     },
     {
         "id": "specimenmodel_kfile_then_cleared_formats",
@@ -1419,28 +1571,27 @@ _BATCH: list[Scenario] = [
             "gui:specimen_batch_c005", "gui:specimen_batch_c006",
         ],
         "actions": [],
-        "expected": {"visible_only": [], "absent": ["dyn:hasBuildAngle"]},
+        "expected": {"visible_only": []},
     },
     {
         "id": "batch_am",
         "form": "dyn:SpecimenBatchID",
-        "covers": ["gui:specimen_batch_c003", "gui:specimen_batch_c004"],
+        "covers": ["gui:specimen_batch_c003"],
         "actions": [set_("dyn:hasManufacturingMethod", ["dyn:3DPrinting"])],
         "expected": {"visible_only": _AM_FIELDS},
     },
     {
-        "id": "batch_custom_orientation_has_no_target",
+        "id": "batch_custom_orientation",
         "form": "dyn:SpecimenBatchID",
-        "covers": ["gui:specimen_batch_c004"],
+        "covers": ["gui:specimen_batch_c003"],
         "actions": [
             set_("dyn:hasManufacturingMethod", ["dyn:3DPrinting"]),
             set_("dyn:hasBuildOrientation", "dyn:CustomOrientation"),
         ],
-        "expected": {"visible_only": _AM_FIELDS, "absent": ["dyn:hasBuildAngle"]},
+        "expected": {"visible_only": _AM_FIELDS},
         "note": (
-            "FINDING: the rule's trigger is reachable but its only target, "
-            "dyn:hasBuildAngle, is not on the SpecimenBatchID form (its rdfs:domain is "
-            "dyn:Specimen only), so the rule is a no-op."
+            "D5 (finding 7 resolved): gui:specimen_batch_c004 is removed; its only target, "
+            "dyn:hasBuildAngle (rdfs:domain dyn:Specimen only), is not on this form."
         ),
     },
     {
@@ -1546,24 +1697,23 @@ _BAR: list[Scenario] = [
         },
     },
     {
-        "id": "bar_diameter_cleared_keeps_area",
+        "id": "bar_diameter_cleared_clears_area",
         "form": "dyn:Bar",
         "covers": ["gui:bar_c001"],
         "actions": [set_("dyn:hasOriginalDiameter", 19.05), clear("dyn:hasOriginalDiameter")],
-        "expected": {
-            "values": {
-                "dyn:hasOriginalCrossSection": {
-                    "value": 285.022957, "unit": "unit:MilliM2", "source": "Computed",
-                },
-            },
-        },
+        "expected": {"values": {"dyn:hasOriginalCrossSection": _EMPTY_AREA}},
         "note": (
-            "FINDING: the clear-on-missing-input change does not reach this rule. Its "
-            "whenValue starts with gui:anyValue, which takes evaluate_condition's "
-            "truthiness shortcut: 0.0 is falsy, the condition fails, and the calculation "
-            "(and its clear) never runs, so the stale area stays marked Computed. The "
-            "Specimen rules reach value_matches instead, where 0.0 counts as a value."
+            "D1 (finding 2 resolved): the rule's gui:anyValue shortcut still treats 0.0 "
+            "as no value (condition semantics unchanged), so the rule does not apply; a "
+            "calculated target with no applicable rule whose inputs resolve is cleared."
         ),
+    },
+    {
+        "id": "bar_fresh_form",
+        "form": "dyn:Bar",
+        "covers": ["gui:bar_c001"],
+        "actions": [],
+        "expected": {"values": {"dyn:hasOriginalCrossSection": _EMPTY_AREA}},
     },
 ]
 
