@@ -15,8 +15,10 @@ Validates that:
 - ``set_widget_source`` sets and clears a QuantityValueWidget's
   ``dc:source`` slot (seen in ``getData``) and is a no-op on a
   primitive and on the bounds corridor.
-- ``reset_widget_to_default`` returns each supported widget to its
-  empty/zero state.
+- ``set_widget_value`` writes a date (ISO string, ``date`` or
+  ``datetime``) into a ``QDateEdit``; ``reset_widget_to_default``
+  returns each supported widget to its empty/zero state (a date to
+  today, its construction default).
 - ``set_field_visibility`` toggles widget + label together.
 - ``set_widget_enabled`` toggles the disabled flag.
 - ``connect_trigger_signal`` wires the right change-signal per widget
@@ -34,6 +36,7 @@ Validates that:
 """
 
 import logging
+from datetime import date, datetime
 
 import pytest
 from PyQt6.QtCore import Qt
@@ -360,6 +363,46 @@ class TestResetWidgetToDefault:
         qtbot.addWidget(w)
         # Must not raise
         reset_widget_to_default(w)
+
+    def test_qdateedit_back_to_today(self, qtbot):
+        """D4: clearing a batch must not leave its date on the specimen form."""
+        from PyQt6.QtCore import QDate
+        from PyQt6.QtWidgets import QDateEdit
+
+        w = QDateEdit()
+        w.setDate(QDate(2026, 1, 15))
+        qtbot.addWidget(w)
+        reset_widget_to_default(w)
+        assert w.date() == QDate.currentDate()
+
+
+class TestSetDateValue:
+    """D4: a populated date (a batch's ``dyn:hasManufacturedDate``) lands."""
+
+    @pytest.mark.parametrize("value", [
+        "2026-01-15", "2026-01-15T00:00:00",
+        date(2026, 1, 15), datetime(2026, 1, 15, 8, 30),
+    ])
+    def test_iso_string_and_date_objects(self, qtbot, value):
+        from PyQt6.QtCore import QDate
+        from PyQt6.QtWidgets import QDateEdit
+
+        w = QDateEdit()
+        qtbot.addWidget(w)
+        set_widget_value(w, value, logger=logging.getLogger("t"))
+        assert w.date() == QDate(2026, 1, 15)
+
+    def test_not_a_date_is_left_unchanged_with_a_warning(self, qtbot, caplog):
+        from PyQt6.QtCore import QDate
+        from PyQt6.QtWidgets import QDateEdit
+
+        w = QDateEdit()
+        w.setDate(QDate(2020, 2, 2))
+        qtbot.addWidget(w)
+        with caplog.at_level("WARNING"):
+            set_widget_value(w, "yesterday", logger=logging.getLogger("t"))
+        assert w.date() == QDate(2020, 2, 2)
+        assert "Not a date" in caplog.text
 
 
 # ============================================================================

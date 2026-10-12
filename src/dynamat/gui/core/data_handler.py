@@ -14,6 +14,8 @@ behaviours:
   sees what the user actually filled in.  A field a form rule hid
   (:func:`is_rule_hidden`) stays out even of an ``ignore_visibility``
   read of a form not on screen, and is not a required field either.
+- **One date coercion** — :func:`coerce_qdate`, shared with the
+  dependency layer's populated-date write.
 - **Placeholder filtering** — empty strings, ``"(Select...)"``-style
   combo-box defaults, and untouched spinbox minima are dropped so they
   do not become spurious triples.
@@ -111,6 +113,41 @@ def is_rule_hidden(widget: QWidget) -> bool:
     return widget.isHidden() and widget.testAttribute(
         Qt.WidgetAttribute.WA_WState_ExplicitShowHide
     )
+
+
+def coerce_qdate(value: Any) -> QDate | None:
+    """
+    Read a date value in any shape the platform passes around as a ``QDate``.
+
+    The one date coercion of the form layer: :class:`FormDataHandler`
+    loads records through it and
+    :func:`dynamat.gui.dependencies.widget_values.set_widget_value`
+    writes populated dates (a batch's ``dyn:hasManufacturedDate``)
+    through it.
+
+    Parameters
+    ----------
+    value : Any
+        A :class:`QDate`, ``datetime.datetime``, ``datetime.date``, or
+        an ISO ``"yyyy-MM-dd"`` (or ISO date-time) string.
+
+    Returns
+    -------
+    QDate or None
+        A valid date, or ``None`` for anything that is not one.
+    """
+    qdate: QDate | None = None
+    if isinstance(value, QDate):
+        qdate = value
+    elif isinstance(value, datetime):
+        qdate = QDate(value.year, value.month, value.day)
+    elif isinstance(value, date):
+        qdate = QDate(value.year, value.month, value.day)
+    elif isinstance(value, str):
+        qdate = QDate.fromString(value.strip(), "yyyy-MM-dd")
+        if not qdate.isValid():
+            qdate = QDate.fromString(value.strip(), Qt.DateFormat.ISODate)
+    return qdate if qdate is not None and qdate.isValid() else None
 
 
 class FormDataHandler:
@@ -811,7 +848,7 @@ class FormDataHandler:
 
     def _set_date_edit_value(self, widget: QDateEdit, value: Any) -> bool:
         """Apply *value* to *widget* — accepts ISO string, ``datetime.date``,
-        ``datetime.datetime``, or :class:`QDate`.
+        ``datetime.datetime``, or :class:`QDate` (see :func:`coerce_qdate`).
 
         ``mechanical.shpb.io.ttl_loader._python_value`` returns ``datetime.date`` /
         ``datetime`` objects (from ``Literal.toPython()`` on xsd:date /
@@ -821,24 +858,11 @@ class FormDataHandler:
         baseline. Multi-shape support keeps the loader-extract roundtrip
         symmetric across persistence boundaries.
         """
-        try:
-            qdate: QDate | None = None
-            if isinstance(value, QDate):
-                qdate = value
-            elif isinstance(value, datetime):
-                qdate = QDate(value.year, value.month, value.day)
-            elif isinstance(value, date):
-                qdate = QDate(value.year, value.month, value.day)
-            elif isinstance(value, str):
-                qdate = QDate.fromString(value, "yyyy-MM-dd")
-                if not qdate.isValid():
-                    qdate = QDate.fromString(value, Qt.DateFormat.ISODate)
-            if qdate is not None and qdate.isValid():
-                widget.setDate(qdate)
-                return True
+        qdate = coerce_qdate(value)
+        if qdate is None:
             return False
-        except Exception:
-            return False
+        widget.setDate(qdate)
+        return True
 
     def _set_checkbox_value(self, widget: QCheckBox, value: Any) -> bool:
         """Coerce *value* (bool, str like 'true'/'1'/'yes'/'on', or numeric) to checked state."""

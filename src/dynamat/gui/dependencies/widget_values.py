@@ -25,6 +25,9 @@ Related Modules
   wherever the point value needs its scalar or uncertainty handling.
 - :mod:`dynamat.gui.core.form_field` — supplies :class:`FormField`,
   the widget+label pair :func:`set_field_visibility` toggles together.
+- :mod:`dynamat.gui.core.data_handler` — supplies ``coerce_qdate`` (the
+  ``QDateEdit`` write) and ``is_rule_hidden``, the test for the state
+  :func:`set_field_visibility` leaves a hidden field in.
 
 Notes
 -----
@@ -46,6 +49,10 @@ Notes
 - :func:`set_widget_source` is point-only too: the calculation action
   marks its target ``"Computed"`` (``dc:source``) through it, and a
   scalar result only ever lands on a point value or a primitive.
+- A field :func:`set_field_visibility` hides is "rule-hidden"
+  (``is_rule_hidden``: the widget's explicit hidden state).  No other
+  form code hides a field widget, which is what lets the rules and the
+  form-data handler treat that state as "a rule hid this field".
 """
 
 from __future__ import annotations
@@ -53,10 +60,11 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Callable
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QDate, Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDateEdit,
     QDoubleSpinBox,
     QLabel,
     QLineEdit,
@@ -65,6 +73,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..core.data_handler import coerce_qdate
 from ..widgets.base.measurement_widget import MeasurementWidget
 from ..widgets.base.quantity_value_widget import QuantityValueWidget
 from ..widgets.base.specimen_id_widget import SpecimenIDWidget
@@ -218,7 +227,12 @@ def set_widget_value(widget: QWidget, value: Any, *, logger: logging.Logger) -> 
     only a dict of its :meth:`~MeasurementWidget.getData` shape and
     logs a warning for anything else, since a scalar has no place in a
     corridor (e.g. a calculation rule whose target is a bounds
-    property).  Unknown widget types are silently ignored.
+    property).  A ``QDateEdit`` takes any shape
+    :func:`~dynamat.gui.core.data_handler.coerce_qdate` reads (an ISO
+    string from an individual, a ``datetime.date`` from a loaded
+    record) and logs a warning for anything else, so a batch's
+    ``dyn:hasManufacturedDate`` lands on the specimen form.  Unknown
+    widget types are silently ignored.
 
     Parameters
     ----------
@@ -268,6 +282,13 @@ def set_widget_value(widget: QWidget, value: Any, *, logger: logging.Logger) -> 
         return
     if isinstance(widget, QCheckBox):
         widget.setChecked(bool(value))
+        return
+    if isinstance(widget, QDateEdit):
+        qdate = coerce_qdate(value)
+        if qdate is None:
+            logger.warning(f"Not a date for {type(widget).__name__}: {value!r}; left unchanged")
+        else:
+            widget.setDate(qdate)
         return
     if isinstance(widget, QComboBox):
         value_str = str(value)
@@ -357,7 +378,10 @@ def reset_widget_to_default(widget: QWidget) -> None:
     cleared, or when the source has no value for a populated field.
     A :class:`QuantityValueWidget` has only its value zeroed (unit and
     uncertainty are kept); any other :class:`MeasurementWidget` is
-    reset through :meth:`MeasurementWidget.clear`.
+    reset through :meth:`MeasurementWidget.clear`.  A ``QDateEdit``
+    goes back to today, its construction default (as
+    :meth:`FormDataHandler.reset_widget_value` does), so clearing a
+    batch does not leave the batch's date behind.
 
     Parameters
     ----------
@@ -383,6 +407,8 @@ def reset_widget_to_default(widget: QWidget) -> None:
         widget.clear()
     elif isinstance(widget, QCheckBox):
         widget.setChecked(False)
+    elif isinstance(widget, QDateEdit):
+        widget.setDate(QDate.currentDate())
 
 
 # ============================================================================
