@@ -56,25 +56,41 @@ Notes
 -----
 **Tolerance.**  A stored number has been rounded twice on its way to
 disk: the form's spinbox rounds to its decimal count (6 by default,
-widened by ``DependencyManager._decimals_for`` so a derived value keeps
-at least 6 significant figures), and rdflib serialises an
-``xsd:double`` to 7 significant figures (``%.6e``).  A value computed
-from the stored inputs therefore differs from the stored one by up to
-half a unit in the 6th significant figure (relative ``5e-6``) or half a
-unit in the 6th decimal (absolute ``5e-7`` in the storage unit), plus
-the inputs' own 7-figure rounding carried through the formula.
-:data:`_REL_TOL` and :data:`_ABS_TOL` are twice those bounds and are
-combined as in :func:`math.isclose` (the larger wins).  Uncertainties
-use the same pair (an absent ``qudt:standardUncertainty`` counts as
-``0``), plus one allowance: the form's uncertainty spinbox keeps
-:data:`_UNCERTAINTY_DECIMALS` decimals *in the unit it displays the
-result in* and, unlike the value spinbox, is not widened, so a
-cross-section derived from a diameter typed in inches is stored as its
+widened by :func:`~dynamat.ontology.core.precision.decimals_for` so a
+derived value keeps at least 6 significant figures), and rdflib
+serialises an ``xsd:double`` to 7 significant figures (``%.6e``).  A
+value computed from the stored inputs therefore differs from the stored
+one by up to half a unit in the 6th significant figure (relative
+``5e-6``) or half a unit in the 6th decimal (absolute ``5e-7`` in the
+storage unit), plus the inputs' own 7-figure rounding carried through
+the formula.  :data:`_REL_TOL` and :data:`_ABS_TOL` are twice those
+bounds and are combined as in :func:`math.isclose` (the larger wins).
+
+**Uncertainty precision** (decided 2026-10-12).  An uncertainty is
+meaningful to 6 significant figures, on screen and on disk: the form's
+uncertainty spinbox holds 6 significant figures at any magnitude and
+:func:`dynamat.gui.parsers.rdf_core.create_quantity_value` stores
+``qudt:standardUncertainty`` rounded to 6 significant figures after
+normalising to ``dyn:hasUnit``.  A stored uncertainty matches when it
+equals the propagated one rounded the same way
+(:func:`~dynamat.ontology.core.precision.round_significant`), within the
+same tolerance pair; an absent one counts as ``0``.
+
+**Legacy display-unit allowance.**  Before that rule the form's
+uncertainty spinbox kept :data:`_LEGACY_UNCERTAINTY_DECIMALS` decimals
+*in the unit it displayed the result in* and was not widened, so a
+cross-section derived from a diameter typed in inches was stored as its
 ``unit:IN2`` uncertainty rounded to 6 decimals (``0.000196 in2`` =
-``0.1264514 mm2`` for a propagated ``0.1261702 mm2``).  A non-zero
-stored uncertainty therefore also matches when it equals the
-propagated one rounded that way in one of the units the target's
-widget offers; a zero one never does (see :meth:`_Checker._shown_as`).
+``0.1264514 mm2`` for a propagated ``0.1261702 mm2``).  Records written
+that way still pass: a non-zero stored uncertainty also matches when it
+equals the propagated one rounded that way in one of the units the
+target's widget offers; a zero one never does (see
+:meth:`_Checker._legacy_display_rounding`).  Measured on the 2026-10-12
+data tree, 18 stored uncertainties (14 ``gui:specimen_c005``, 4
+``gui:specimen_c006``) pass only through this branch and would fail the
+6-significant-figure rule, so it is kept for legacy data; new writes
+never need it.  Trigger to retire it: those 18 records re-saved (or
+migrated), after which disabling the branch changes no count.
 
 Measured on the 2026-10-09 data tree (944 files, 1189 stored derived
 values): among values that match, the largest difference is 3.2e-4 in
@@ -82,8 +98,8 @@ absolute terms (on a value in the hundreds, i.e. relative < 1e-6) and
 2.3e-4 relative (``0.002546`` stored for ``0.0025458``, the absolute
 bound at work); among directly matching uncertainties, at most 5.0e-7
 absolute, the 6th-decimal rounding.  18 non-zero uncertainties pass
-only through the display-unit allowance (all specimen cross-sections
-from inch-typed diameters).  Everything else that differs differs by
+only through the legacy display-unit allowance (all specimen
+cross-sections from inch-typed diameters).  Everything else that differs differs by
 far more than rounding and is reported.
 
 **Layering.**  This module (ontology layer) imports
@@ -119,6 +135,7 @@ from dynamat.gui.dependencies.rule_evaluator import (
     record_values,
 )
 from dynamat.ontology.core.namespace_manager import NamespaceManager
+from dynamat.ontology.core.precision import round_significant
 from dynamat.ontology.input_contract import ValidationViolation
 
 if TYPE_CHECKING:
@@ -134,9 +151,10 @@ _REL_TOL = 1e-5
 # 6th decimal the form's spinboxes round to (see module Notes).
 _ABS_TOL = 1e-6
 
-# Decimal places of QuantityValueWidget's uncertainty spinbox, which,
-# unlike the value spinbox, is not widened for small magnitudes.
-_UNCERTAINTY_DECIMALS = 6
+# Decimal places the form's uncertainty spinbox kept, in its display
+# unit, before uncertainties kept 6 significant figures (2026-10-12);
+# only the legacy allowance uses it (see module Notes).
+_LEGACY_UNCERTAINTY_DECIMALS = 6
 
 _VIOLATION = "Violation"
 
@@ -324,28 +342,33 @@ class _Checker:
                 f"{_quantity(calc.value, calc.unit)}",
                 stored,
             )
-        if not (_close(uncertainty, calc.uncertainty)
-                or self._shown_as(uncertainty, calc, target)):
+        if not (_close(uncertainty, round_significant(calc.uncertainty))
+                or self._legacy_display_rounding(uncertainty, calc, target)):
             self._add(
                 rule, target,
                 f"Standard uncertainty of {_short(target)} = "
                 f"{_quantity(uncertainty, calc.unit)} does not match the uncertainty "
                 f"propagated from the stored inputs = "
-                f"{_quantity(calc.uncertainty, calc.unit)} (an absent uncertainty counts as 0)",
+                f"{_quantity(calc.uncertainty, calc.unit)} to 6 significant figures "
+                f"(an absent uncertainty counts as 0)",
                 stored,
             )
 
-    def _shown_as(self, stored: float, calc: CalculationOutcome, target: str) -> bool:
-        """Whether *stored* is the propagated uncertainty as the form's spinbox showed it.
+    def _legacy_display_rounding(
+        self, stored: float, calc: CalculationOutcome, target: str,
+    ) -> bool:
+        """Whether *stored* is the propagated uncertainty as the old spinbox rounded it.
 
-        The form writes a derived uncertainty through a spinbox fixed at
-        :data:`_UNCERTAINTY_DECIMALS` decimals in the unit it displays the
-        result in, which for a power-composed result follows the inputs
-        (a diameter typed in ``unit:IN`` shows its cross-section in
-        ``unit:IN2``) and is not recorded.  So a non-zero stored
-        uncertainty also matches when it equals the propagated one
-        rounded to those decimals in one of the units the target's
-        widget offers.  A zero (absent) one never matches this way.
+        Legacy branch (see module Notes): until 2026-10-12 the form wrote
+        a derived uncertainty through a spinbox fixed at
+        :data:`_LEGACY_UNCERTAINTY_DECIMALS` decimals in the unit it
+        displayed the result in, which for a power-composed result
+        followed the inputs (a diameter typed in ``unit:IN`` showed its
+        cross-section in ``unit:IN2``) and was not recorded.  So a
+        non-zero stored uncertainty also matches when it equals the
+        propagated one rounded to those decimals in one of the units the
+        target's widget offers.  A zero (absent) one never matches this
+        way.  Kept so the 18 legacy records written that way still pass.
         """
         if stored == 0 or calc.unit is None:
             return False
@@ -353,7 +376,7 @@ class _Checker:
             scale = self._scale(calc.unit, unit)
             if scale is None or scale == 0:
                 continue
-            shown = round(calc.uncertainty * scale, _UNCERTAINTY_DECIMALS)
+            shown = round(calc.uncertainty * scale, _LEGACY_UNCERTAINTY_DECIMALS)
             if shown != 0 and _close(stored, shown / scale):
                 return True
         return False

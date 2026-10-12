@@ -141,7 +141,7 @@ chain-and-priority constraint collection in ``setup_dependencies``
 material lookup in ``_action_generate``
 (:meth:`GenerationEngine.template_pattern`); and the widget factory's
 ``resolve_widget_type`` (:func:`widget_kind`).  The display-side
-helpers (``_derive_compositional_target_unit``, ``_decimals_for``)
+helpers (``_derive_compositional_target_unit``, ``precision.decimals_for``)
 stay in the form: the gate compares in the canonical storage unit,
 so a display unit only matters through the rounding it leaves behind
 (see :mod:`dynamat.ontology.rule_conformance`).  Already shared

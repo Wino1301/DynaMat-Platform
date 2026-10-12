@@ -17,11 +17,14 @@ Validates that:
 - QuantityValue BNode creation normalises to the property's
   dyn:hasUnit when the ontology graph is supplied (also from a
   project-defined ``dyn:`` unit); raises on missing
-  unit; carries uncertainty / source / activity provenance.
+  unit; carries uncertainty / source / activity provenance.  The
+  uncertainty is stored to 6 significant figures (also a tiny one, and
+  after the storage-unit rescale); the value is not rounded.
 - Bounds QV creation types the node ``dyn:BoundsQuantityValue`` (never
   ``qudt:QuantityValue``) and rejects invalid bounds.
 - Quality measurement + certificate BNodes carry every documented
-  predicate.
+  predicate; a measurement's uncertainty is stored to 6 significant
+  figures.
 - BNode tree removal handles flat / nested / absent / sibling cases.
 - save_graph round-trips with typed-decimal serialisation.
 - validate_graph honours the skip flag and returns a stub; scopes its
@@ -293,6 +296,35 @@ class TestCreateQuantityValue:
         assert float(g.value(bnode, QUDT.numericValue)) == pytest.approx(100.0)
         assert float(g.value(bnode, QUDT.standardUncertainty)) == pytest.approx(5.0)
         assert g.value(bnode, QUDT.unit) == URIRef(UNIT['DEG_C'])
+
+
+    def test_uncertainty_stored_to_six_significant_figures(self):
+        """E2 (2026-10-12): an uncertainty is meaningful to 6 significant
+        figures; the value itself is not rounded."""
+        g = Graph()
+        bnode = rdf_core.create_quantity_value(
+            g, {'value': 10.123456789, 'unit': 'unit:MilliM', 'uncertainty': 0.0123456789})
+        assert float(g.value(bnode, QUDT.standardUncertainty)) == 0.0123457
+        assert float(g.value(bnode, QUDT.numericValue)) == 10.123456789
+
+    def test_tiny_uncertainty_keeps_six_figures(self):
+        g = Graph()
+        bnode = rdf_core.create_quantity_value(
+            g, {'value': 1.016e-5, 'unit': 'unit:M2', 'uncertainty': 7.184200342e-8})
+        assert float(g.value(bnode, QUDT.standardUncertainty)) == 7.1842e-8
+
+    def test_uncertainty_rounded_after_the_storage_unit_rescale(self, ontology_manager):
+        """1 in +/- 0.0012345678 in is stored in mm: rescale first (to
+        0.0313580...), then round, not the other way round."""
+        g = Graph()
+        bnode = rdf_core.create_quantity_value(
+            g,
+            {'value': 1.0, 'unit': 'unit:IN', 'uncertainty': 0.0012345678},
+            property_uri='dyn:hasOriginalLength',
+            ontology_graph=ontology_manager.graph,
+        )
+        assert float(g.value(bnode, QUDT.standardUncertainty)) == 0.0313580
+        assert float(g.value(bnode, QUDT.numericValue)) == pytest.approx(25.4, rel=1e-12)
 
 
 # ── create_bounds_quantity_value ──────────────────────────────
@@ -707,6 +739,13 @@ class TestCreateQualityMeasurement:
         unc = next(graph.objects(bnode, QUDT.standardUncertainty))
         assert float(unc) == pytest.approx(0.01)
         assert unc.datatype == XSD.double
+
+    def test_uncertainty_stored_to_six_significant_figures(self):
+        graph = Graph()
+        bnode = rdf_core.create_quality_measurement(
+            graph, {"metric": "dyn:Metric_X", "value": 1.0, "uncertainty": 0.123456789},
+        )
+        assert float(next(graph.objects(bnode, QUDT.standardUncertainty))) == 0.123457
 
     def test_with_window_string(self):
         graph = Graph()

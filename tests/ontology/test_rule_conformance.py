@@ -12,9 +12,10 @@ Validates that:
   derives them) passes; a wrong cross-section, a wrong or missing
   uncertainty, a missing derived value, and a derived value whose input
   is missing each give one violation whose ``source_shape`` is the rule.
-- An uncertainty rounded to 6 decimals in a unit the widget offers
-  (``unit:IN2``, from a diameter typed in inches) passes; the same
-  rounding in no offered unit does not.
+- An uncertainty stored to 6 significant figures passes (E2); the legacy
+  allowance still passes one rounded to 6 decimals in a unit the widget
+  offers (``unit:IN2``, from a diameter typed in inches); 0.3 % off in
+  no offered unit does not.
 - A width stored on a cylinder (hidden by ``gui:specimen_c005``) is a
   visibility violation; a hidden field that is absent is not.
 - A specimen ID with another material's code, a structure the composite
@@ -49,6 +50,7 @@ from rdflib.namespace import RDF, XSD
 from dynamat.config import Config
 from dynamat.gui.dependencies.constraint_manager import ConstraintManager
 from dynamat.gui.dependencies.rule_evaluator import RuleEvaluator
+from dynamat.ontology.core.precision import round_significant
 from dynamat.ontology.manager import OntologyManager
 from dynamat.ontology.rule_conformance import check_rule_conformance
 
@@ -168,9 +170,17 @@ class TestCalculation:
         g, _ = _specimen(area_unc=None)
         assert ["Standard uncertainty" in r.message for r in _check(evaluator, g)] == [True]
 
-    def test_uncertainty_rounded_in_an_offered_display_unit_passes(self, evaluator):
-        """A diameter typed in inches shows the area (and its uncertainty,
-        6-decimal spinbox) in unit:IN2; the stored mm2 value is that rounding."""
+    def test_uncertainty_to_six_significant_figures_passes(self, evaluator):
+        """E2 (2026-10-12): the writer stores an uncertainty rounded to 6
+        significant figures, and that is what the gate expects."""
+        g, _ = _specimen(area_unc=round_significant(_AREA_UNC))
+        assert _check(evaluator, g) == []
+
+    def test_legacy_display_unit_rounding_still_passes(self, evaluator):
+        """Legacy branch: before 2026-10-12 a diameter typed in inches showed
+        the area's uncertainty in unit:IN2 on a 6-decimal spinbox; the stored
+        mm2 value is that rounding, far coarser than 6 significant figures.
+        18 records on the data tree need this branch."""
         in2 = 645.16
         shown = round(_AREA_UNC / in2, 6) * in2
         assert not math.isclose(shown, _AREA_UNC, rel_tol=1e-5)     # really rounded

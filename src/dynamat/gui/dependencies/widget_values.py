@@ -199,7 +199,7 @@ def set_widget_decimals(widget: QWidget, decimals: int) -> None:
     calculation engine widen the spinbox precision when a compositional
     result displays in an SI unit that leaves few significant figures
     at the widget's default 6 decimals (see
-    ``DependencyManager._decimals_for``).
+    :func:`dynamat.ontology.core.precision.decimals_for`).
 
     Parameters
     ----------

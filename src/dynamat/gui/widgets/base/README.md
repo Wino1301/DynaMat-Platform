@@ -42,6 +42,9 @@ Measurement widgets (one family):
 | `ProvenancedQuantityValueWidget` | `provenanced_quantity_value_widget.py` | `"quantity_value"` | Point value + provenance row (`dc:source`, citation, contributor); catalog forms only |
 | `BoundsQuantityValueWidget` | `bounds_quantity_value_widget.py` | `"bounds"` | Corridor: lower + upper spinboxes + unit dropdown; not a `QuantityValueWidget` |
 
+Measurement helpers:
+- `UncertaintySpinBox` (`uncertainty_spinbox.py`) — the uncertainty field of both point-value widgets: holds every value (set by a calculation, loaded, or typed) rounded to 6 significant figures and shows the decimals that needs (`dynamat.ontology.core.precision`, the rule the calculated value fields follow; decided 2026-10-12).  A fixed 6-decimal spinbox rounded a `7.18e-8 m2` uncertainty to zero.
+
 Universal primitives:
 - `BaseWizardPage` — domain-agnostic wizard-page base with state access, plot factory, form save/restore, RDF graph construction, cumulative SHACL validation, and dialog conveniences
 - `DYN_NS` — the platform's `dyn:` namespace as a string constant (re-exported from `base_wizard_page`)

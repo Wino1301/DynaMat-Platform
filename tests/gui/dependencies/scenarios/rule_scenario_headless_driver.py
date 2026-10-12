@@ -49,12 +49,11 @@ What the driver adds on top of the evaluator, and why:
   the result in the record, where the form keeps it in the widget.
 - **Display units.**  The evaluator works in storage units; the form
   displays a power-composed result in the inputs' unit (``unit:IN2``) or
-  SI, and its uncertainty spinbox keeps
-  :data:`UNCERTAINTY_DECIMALS` decimals in that unit (a zero is no
-  uncertainty).  :meth:`express` re-expresses a reported quantity that
-  way before a quantity expectation is compared, the same allowance the
-  save gate makes (``rule_conformance._shown_as``); value and
-  uncertainty are still compared.
+  SI, and its uncertainty spinbox holds 6 significant figures in that
+  unit (:func:`~dynamat.ontology.core.precision.round_significant`; a
+  zero is no uncertainty).  :meth:`express` re-expresses a reported
+  quantity that way before a quantity expectation is compared; value
+  and uncertainty are still compared.
 - **Not modelled** (:data:`UNSUPPORTED_KEYS`): the read-only
   property-display panel (``gui:targetWidget``), a widget with no record
   counterpart.  :data:`SKIPS` (whole scenarios skipped on this driver)
@@ -73,6 +72,7 @@ from dynamat.gui.dependencies.rule_evaluator import (
     as_widget_value,
     widget_kind,
 )
+from dynamat.ontology.core.precision import round_significant
 from dynamat.ontology.query.quantity_helpers import QUANTITY_VALUE_PATTERN
 
 from rule_scenario_spec import Action, Outcome, expand, governed_fields
@@ -86,9 +86,6 @@ UNSUPPORTED_KEYS: frozenset[str] = frozenset({
 
 #: Scenario id -> reason the headless driver skips it (none today).
 SKIPS: dict[str, str] = {}
-
-#: Decimals of the form's uncertainty spinbox (QuantityValueWidget).
-UNCERTAINTY_DECIMALS = 6
 
 
 class HeadlessRuleDriver:
@@ -165,8 +162,8 @@ class HeadlessRuleDriver:
         -------
         dict
             A new dict: value and uncertainty converted, the uncertainty
-            rounded to :data:`UNCERTAINTY_DECIMALS` decimals and ``None``
-            when that leaves zero.
+            rounded to 6 significant figures (as the form's spinbox
+            holds it) and ``None`` when zero.
         """
         have = quantity.get("unit")
         unit = unit or have
@@ -177,7 +174,7 @@ class HeadlessRuleDriver:
         if isinstance(uncertainty, (int, float)):
             if have and unit != have:
                 uncertainty *= self._convert(1.0, have, unit) - self._convert(0.0, have, unit)
-            uncertainty = round(uncertainty, UNCERTAINTY_DECIMALS)
+            uncertainty = round_significant(uncertainty)
             shown["uncertainty"] = uncertainty or None
         return shown
 

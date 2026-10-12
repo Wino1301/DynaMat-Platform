@@ -94,7 +94,6 @@ Rule semantics decided 2026-10-09, identical in :class:`RuleEvaluator`:
 from __future__ import annotations
 
 import logging
-import math
 from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -104,6 +103,7 @@ from rdflib import URIRef
 from rdflib.namespace import RDFS
 
 from ...ontology import NamespaceManager, OntologyManager
+from ...ontology.core.precision import decimals_for
 from ...ontology.types import COMPUTED_SOURCE
 from ..core.data_handler import is_rule_hidden
 from . import condition_evaluator, widget_values
@@ -148,9 +148,11 @@ _RECENT_ERRORS_WINDOW = 10
 # - Flat inputs in different units -> the target kind's SI unit
 #   (the engine already computed in SI, so the value is shown as-is).
 #   The target widget's decimal count is widened to follow the result's
-#   magnitude (``_decimals_for``) so an SI display (e.g. square metres
-#   for a specimen-sized cross-section) keeps at least 6 significant
-#   figures instead of the widget's default fixed 6 decimals.
+#   magnitude (``ontology.core.precision.decimals_for``) so an SI
+#   display (e.g. square metres for a specimen-sized cross-section)
+#   keeps at least 6 significant figures instead of the widget's
+#   default fixed 6 decimals.  The uncertainty spinbox follows the same
+#   rule on its own (``widgets.base.uncertainty_spinbox``).
 # - Anything else (kind mismatch, no flat input, an input widget with
 #   no unit, no QUDT match) -> ``None``: the static ``dyn:hasUnit``.
 #
@@ -174,38 +176,6 @@ _POWER_COMPOSITIONS: dict[tuple[str, str], int] = {
     (_LENGTH_QUANTITY_KIND_URI, _AREA_QUANTITY_KIND_URI): 2,
     (_LENGTH_QUANTITY_KIND_URI, _VOLUME_QUANTITY_KIND_URI): 3,
 }
-
-# Minimum significant figures a calculation-target widget must keep,
-# regardless of which unit the display value lands in (see
-# ``_decimals_for`` / ``_action_calculate``).
-_TARGET_SIGNIFICANT_FIGURES = 6
-# Decimal-count ceiling for the target widget's spinbox; QDoubleSpinBox
-# accepts very large decimal counts, but the display should stay sane.
-_TARGET_MAX_DECIMALS = 15
-
-
-def _decimals_for(value: float) -> int:
-    """Return the spinbox decimal count that keeps *value* to 6 significant figures.
-
-    Parameters
-    ----------
-    value : float
-        Display-unit result about to be written to a target widget.
-
-    Returns
-    -------
-    int
-        The widget's default 6 decimals for zero, non-finite, or any
-        value that already keeps 6 significant figures at 6 decimals;
-        otherwise enough decimals to preserve
-        ``_TARGET_SIGNIFICANT_FIGURES`` significant figures, capped at
-        ``_TARGET_MAX_DECIMALS``.
-    """
-    if value == 0 or not math.isfinite(value):
-        return _TARGET_SIGNIFICANT_FIGURES
-    needed = _TARGET_SIGNIFICANT_FIGURES - 1 - math.floor(math.log10(abs(value)))
-    return min(max(_TARGET_SIGNIFICANT_FIGURES, needed), _TARGET_MAX_DECIMALS)
-
 
 class DependencyManager:
     """
@@ -1300,7 +1270,7 @@ class DependencyManager:
         converts the SI result and uncertainty back to the target
         property's display unit before writing. The target widget's
         decimal count is set from the display value's magnitude
-        (:func:`_decimals_for`) so it keeps at least 6 significant
+        (:func:`~dynamat.ontology.core.precision.decimals_for`) so it keeps at least 6 significant
         figures regardless of unit.  A point-value target is then
         marked ``dc:source "Computed"``
         (:func:`widget_values.set_widget_source`); the widget drops the
@@ -1379,7 +1349,7 @@ class DependencyManager:
                 # value's magnitude (both branches: a later calculation in
                 # e.g. square millimetres restores the default 6 decimals).
                 self._set_widget_decimals(
-                    constraint.calculation_target, _decimals_for(display_result)
+                    constraint.calculation_target, decimals_for(display_result)
                 )
 
                 # Set result in target field

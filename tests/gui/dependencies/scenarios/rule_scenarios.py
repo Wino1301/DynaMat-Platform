@@ -449,7 +449,7 @@ _SPECIMEN: list[Scenario] = [
         "note": "Mixed input units (in x mm) give the SI area unit (unit:M2).",
     },
     {
-        "id": "specimen_dogbone_si_uncertainty_rounds_away",
+        "id": "specimen_dogbone_si_uncertainty_keeps_six_figures",
         "form": "dyn:Specimen",
         "covers": ["gui:specimen_c010"],
         "actions": [
@@ -458,13 +458,12 @@ _SPECIMEN: list[Scenario] = [
             set_("dyn:hasFinalThickness", {"value": 2.0, "uncertainty": 0.01}),
         ],
         "expected": {
-            "values": {"dyn:hasFinalCrossSection": _area(1.016e-5, "unit:M2", None)},
+            "values": {"dyn:hasFinalCrossSection": _area(1.016e-5, "unit:M2", 7.18420e-8)},
         },
         "note": (
-            "FINDING: mixed input units move the result to unit:M2, and _action_calculate "
-            "widens the VALUE spinbox's decimals for it but not the uncertainty spinbox's "
-            "(6 decimals), so the propagated ~7.2e-8 m^2 uncertainty rounds to 0 and is "
-            "dropped. Same-unit results keep it (specimen_cylinder)."
+            "E2 (2026-10-12): mixed input units move the result to unit:M2; the "
+            "uncertainty spinbox now keeps 6 significant figures at any magnitude, so the "
+            "propagated 7.18420e-8 m^2 (sqrt(2) x 0.0508 mm^2) is kept instead of rounding to 0."
         ),
     },
     {
@@ -1724,8 +1723,12 @@ _BAR: list[Scenario] = [
         "covers": ["gui:bar_c001"],
         "actions": [set_("dyn:hasOriginalDiameter", {"value": 0.75, "unit": "unit:IN", "uncertainty": 0.001})],
         "expected": {
-            "values": {"dyn:hasOriginalCrossSection": _area(0.441786, "unit:IN2", 0.001178)},
+            "values": {"dyn:hasOriginalCrossSection": _area(0.441786, "unit:IN2", 0.00117810)},
         },
+        "note": (
+            "u(A) = pi (d/2) u(d) = 0.00117810 in^2, kept to 6 significant figures (E2); "
+            "the old 6-decimal uncertainty spinbox showed 0.001178."
+        ),
     },
     {
         "id": "bar_diameter_cleared_clears_area",

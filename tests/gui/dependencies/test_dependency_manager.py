@@ -119,8 +119,8 @@ from dynamat.gui.dependencies.constraint_manager import Constraint, TriggerLogic
 from dynamat.gui.dependencies.dependency_manager import (
     DependencyManager,
     _RECENT_ERRORS_WINDOW,
-    _decimals_for,
 )
+from dynamat.ontology.core.precision import decimals_for as _decimals_for
 
 
 # Full URI form. setup_dependencies also accepts the prefixed shorthand

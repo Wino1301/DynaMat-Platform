@@ -6,7 +6,9 @@ Role
 The platform's canonical input for any measurement that needs to be
 serialised as a ``qudt:QuantityValue`` blank node. Combines a numeric
 spinbox, a unit dropdown populated from QUDT, and an optional
-uncertainty spinbox (``qudt:standardUncertainty``). Produced by the
+uncertainty spinbox (``qudt:standardUncertainty``; an
+:class:`~dynamat.gui.widgets.base.uncertainty_spinbox.UncertaintySpinBox`
+that keeps 6 significant figures at any magnitude). Produced by the
 form builder for every property whose range is ``qudt:QuantityValue``;
 read by :func:`~dynamat.gui.parsers.rdf_core.create_quantity_value`
 when serialising form data to RDF.
@@ -76,6 +78,7 @@ from PyQt6.QtWidgets import (
 from ....ontology.query.quantity_helpers import QUANTITY_VALUE_PATTERN
 from ....ontology.types import COMPUTED_SOURCE
 from .measurement_widget import MeasurementWidget
+from .uncertainty_spinbox import UncertaintySpinBox
 
 logger = logging.getLogger(__name__)
 
@@ -209,10 +212,10 @@ class QuantityValueWidget(MeasurementWidget):
         )
         layout.addWidget(self.uncertainty_label, 0)
 
-        self.uncertainty_spinbox = QDoubleSpinBox()
+        # Holds and shows 6 significant figures at any magnitude.
+        self.uncertainty_spinbox = UncertaintySpinBox()
         self.uncertainty_spinbox.setMinimum(0.0)
         self.uncertainty_spinbox.setMaximum(1e10)
-        self.uncertainty_spinbox.setDecimals(6)
         self.uncertainty_spinbox.setSingleStep(0.01)
         self.uncertainty_spinbox.setValue(0.0)
         self.uncertainty_spinbox.setSpecialValueText("")  # blank when 0

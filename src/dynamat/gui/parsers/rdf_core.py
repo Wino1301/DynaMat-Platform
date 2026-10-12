@@ -83,6 +83,7 @@ from typing import TYPE_CHECKING, Any
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import OWL, RDF, RDFS, XSD
 
+from ...ontology.core.precision import round_significant
 from ...ontology.types import QuantityValueDict
 
 if TYPE_CHECKING:
@@ -446,7 +447,12 @@ def create_quantity_value(
     value that cannot be converted is refused, never written in its
     display unit.  The uncertainty is rescaled by the conversion's
     scale only (an interval-scale offset such as ``DEG_C`` to ``K``
-    does not apply to a difference).
+    does not apply to a difference), then stored rounded to 6
+    significant figures
+    (:func:`~dynamat.ontology.core.precision.round_significant`, the
+    platform's one precision rule, decided 2026-10-12), so every writer
+    (form, CLI, analysis wizards) stores the same uncertainty.  The
+    numeric value itself is not rounded.
 
     Parameters
     ----------
@@ -559,8 +565,9 @@ def create_quantity_value(
 
     uncertainty = value_dict.get('uncertainty')
     if uncertainty is not None:
+        # Rounded after the storage-unit rescale above (precision rule).
         graph.add((bnode, qudt.standardUncertainty,
-                   Literal(float(uncertainty), datatype=XSD.double)))
+                   Literal(round_significant(float(uncertainty)), datatype=XSD.double)))
 
     source = value_dict.get('source')
     if source:
@@ -685,8 +692,9 @@ def create_quality_measurement(
         Graph to add the BNode triples to.
     value_dict : dict
         Must contain ``'metric'`` (URI) and ``'value'`` (numeric); may
-        contain ``'computed_on'``, ``'unit'``, ``'uncertainty'``,
-        ``'window'``.
+        contain ``'computed_on'``, ``'unit'``, ``'uncertainty'``
+        (stored rounded to 6 significant figures, as in
+        :func:`create_quantity_value`), ``'window'``.
     ns_manager : NamespaceManager, optional
         Namespace registry.
 
@@ -716,7 +724,8 @@ def create_quality_measurement(
                    resolve_uri(value_dict['unit'], ns_manager)))
     if value_dict.get('uncertainty') is not None:
         graph.add((bnode, qudt.standardUncertainty,
-                   Literal(float(value_dict['uncertainty']), datatype=XSD.double)))
+                   Literal(round_significant(float(value_dict['uncertainty'])),
+                           datatype=XSD.double)))
     if value_dict.get('window'):
         graph.add((bnode, dyn.windowSpec,
                    Literal(value_dict['window'], datatype=XSD.string)))

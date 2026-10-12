@@ -90,6 +90,7 @@ from PyQt6.QtWidgets import (
 
 from ....ontology.types import COMPUTED_SOURCE
 from .quantity_value_widget import QuantityValueWidget
+from .uncertainty_spinbox import UncertaintySpinBox
 
 logger = logging.getLogger(__name__)
 
@@ -179,10 +180,10 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
         )
         value_row.addWidget(self.uncertainty_label, 0)
 
-        self.uncertainty_spinbox = QDoubleSpinBox()
+        # Holds and shows 6 significant figures at any magnitude.
+        self.uncertainty_spinbox = UncertaintySpinBox()
         self.uncertainty_spinbox.setMinimum(0.0)
         self.uncertainty_spinbox.setMaximum(1e10)
-        self.uncertainty_spinbox.setDecimals(6)
         self.uncertainty_spinbox.setSingleStep(0.01)
         self.uncertainty_spinbox.setValue(0.0)
         self.uncertainty_spinbox.setSpecialValueText("")

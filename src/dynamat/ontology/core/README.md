@@ -50,7 +50,13 @@ TypedDicts (returned by `OntologyLoader.get_statistics()`):
 
 - `LoaderStatistics` — parent payload with `configuration` / `execution` / `health` / `performance` sub-sections
 
-All three are re-exported from `dynamat.ontology.core`.  Sub-section TypedDicts (`LoaderConfiguration`, `LoaderExecution`, `LoaderHealth`, `LoaderPerformance`, `LoadedFileEntry`, `FailedFileEntry`) are available via the `ontology_loader` submodule when callers need them for type annotations.
+Precision (`precision` submodule, not re-exported; Qt-free):
+
+- `SIGNIFICANT_FIGURES` (6), `MAX_DECIMALS` (15) — the platform's one precision rule (decided 2026-10-12): a measured or derived number and its `qudt:standardUncertainty` are meaningful to 6 significant figures, on screen and on disk
+- `decimals_for(value, significant=6, max_decimals=15) -> int` — spinbox decimal count that shows a value to 6 significant figures (calculation targets in `DependencyManager`, `UncertaintySpinBox`)
+- `round_significant(value, significant=6) -> float` — the rounding `rdf_core` applies to a stored uncertainty and the save gate compares with
+
+The three classes above are re-exported from `dynamat.ontology.core`.  Sub-section TypedDicts (`LoaderConfiguration`, `LoaderExecution`, `LoaderHealth`, `LoaderPerformance`, `LoadedFileEntry`, `FailedFileEntry`) are available via the `ontology_loader` submodule when callers need them for type annotations.
 
 ## Usage
 
