@@ -405,9 +405,9 @@ class OntologyFormBuilder:
         form_widget : QWidget
             A form widget previously returned by :meth:`build_form`.
         ignore_visibility : bool, default False
-            When ``True``, extract values from all fields regardless of
-            widget visibility — used when reading forms that contain
-            inactive ``QTabWidget`` tabs.
+            When ``True``, extract values from fields that are not on
+            screen (inactive ``QTabWidget`` tabs, a wizard page not
+            shown yet); a field a form rule hid is still left out.
 
         Returns
         -------

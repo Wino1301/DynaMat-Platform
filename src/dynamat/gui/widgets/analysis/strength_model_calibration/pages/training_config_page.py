@@ -341,7 +341,10 @@ class TrainingConfigPage(BaseWizardPage):
         called from paths that can run while the page is not yet visible —
         ``_on_method_changed`` fires from ``initializePage`` whenever the
         restored method differs from the combo's current index.  A
-        visibility-filtered read there returns ``{}``.
+        visibility-filtered read there returns ``{}``.  A field a form
+        rule hid (the campaign size / discard flag in single-seed mode,
+        ``gui:calibration_c002``) is still left out, so the saved run
+        never carries a field the form hides (see :meth:`_read_form`).
 
         An empty read never replaces a non-empty state for the same reason:
         losing a Fork's restored hyperparameters to a spurious save is far
@@ -374,12 +377,15 @@ class TrainingConfigPage(BaseWizardPage):
 
     @staticmethod
     def _read_form(builder, form) -> dict:
-        """Read every field, shown or not.
+        """Read every field the rules did not hide, on screen or not.
 
         ``ignore_visibility`` is a keyword-only argument added to
-        :meth:`FormManager.get_form_data` for exactly this case; the
-        ``TypeError`` fallback keeps the page working against a builder that
-        predates it.
+        :meth:`FormManager.get_form_data` for exactly this case; it reads
+        a form that is not on screen yet but still drops a field a
+        ``gui:`` rule hid (:func:`dynamat.gui.core.data_handler.is_rule_hidden`),
+        since the save gate rejects a record holding one.  The
+        ``TypeError`` fallback keeps the page working against a builder
+        that predates the keyword.
         """
         try:
             return builder.get_form_data(form, ignore_visibility=True) or {}

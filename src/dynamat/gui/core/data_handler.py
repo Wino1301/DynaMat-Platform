@@ -11,7 +11,9 @@ behaviours:
 
 - **Visibility-filtered extraction** — hidden fields (e.g. dependency-
   gated) are excluded from the payload by default so the writer only
-  sees what the user actually filled in.
+  sees what the user actually filled in.  A field a form rule hid
+  (:func:`is_rule_hidden`) stays out even of an ``ignore_visibility``
+  read of a form not on screen, and is not a required field either.
 - **Placeholder filtering** — empty strings, ``"(Select...)"``-style
   combo-box defaults, and untouched spinbox minima are dropped so they
   do not become spurious triples.
@@ -80,6 +82,35 @@ _TEXT_PLACEHOLDERS: tuple[str, ...] = (
 # QLabel-specific placeholders emitted by the dependency / calculation
 # engine when a derived value has not been computed yet.
 _LABEL_PLACEHOLDERS: tuple[str, ...] = ("(auto-generated)", "-")
+
+
+def is_rule_hidden(widget: QWidget) -> bool:
+    """
+    Return whether *widget* was explicitly hidden (by a form rule).
+
+    The explicit hidden state, not on-screen visibility: ``isHidden()``
+    together with Qt's ``WA_WState_ExplicitShowHide`` flag, i.e. some
+    code called ``hide()`` / ``setVisible(False)`` on this widget
+    itself.  :class:`DependencyManager` is the only form code that does
+    that to a field widget, so this is "a rule hid the field".  Not
+    ``isVisible()``, which is ``False`` for every widget of a form that
+    is not on screen yet (an inactive tab, a wizard page not shown); and
+    not bare ``isHidden()``, which is also ``True`` for a parentless
+    widget that was simply never shown.
+
+    Parameters
+    ----------
+    widget : QWidget
+        A form field's input widget.
+
+    Returns
+    -------
+    bool
+        ``True`` when the widget was explicitly hidden.
+    """
+    return widget.isHidden() and widget.testAttribute(
+        Qt.WidgetAttribute.WA_WState_ExplicitShowHide
+    )
 
 
 class FormDataHandler:
@@ -173,10 +204,13 @@ class FormDataHandler:
             ``form_fields`` contract attribute
             (``dict[str, FormField]``).
         ignore_visibility : bool, optional
-            When True, include values from every field regardless of
-            widget visibility.  Use for forms that live on an inactive
-            :class:`QTabWidget` tab, where Qt reports the hosted
-            widgets as hidden even though the user filled them in.
+            When True, include values from fields that are not on
+            screen: forms on an inactive :class:`QTabWidget` tab or a
+            wizard page not shown yet, where Qt reports every hosted
+            widget as not visible even though the user filled them in.
+            A field the form rules hid (its widget explicitly hidden,
+            :func:`is_rule_hidden`) is still left out: a hidden field is
+            never saved.
 
         Returns
         -------
@@ -192,7 +226,10 @@ class FormDataHandler:
         The visibility check walks the full parent chain — a widget is
         only emitted when it *and* every ancestor is visible.  This
         matches what the dependency manager shows to the user, so
-        hidden fields never sneak into the saved TTL.
+        hidden fields never sneak into the saved TTL.  With
+        *ignore_visibility* only the widget's own explicit hidden state
+        counts (the state :class:`DependencyManager` sets; no other
+        form code hides a field widget).
         """
         data: Dict[str, Any] = {}
 
@@ -201,7 +238,11 @@ class FormDataHandler:
                 try:
                     widget = form_field.widget
 
-                    if not ignore_visibility and not self._is_widget_visible(widget):
+                    if ignore_visibility:
+                        if is_rule_hidden(widget):
+                            logger.debug(f"Skipping {property_uri}: hidden by a form rule")
+                            continue
+                    elif not self._is_widget_visible(widget):
                         logger.debug(f"Skipping {property_uri}: widget not visible")
                         continue
 
@@ -292,9 +333,10 @@ class FormDataHandler:
         -------
         dict[str, list[str]]
             Property-URI → list of error messages.  Empty when every
-            required field has a value.  A sentinel ``"form"`` key is
-            used when the check itself fails, including when
-            *form_widget* is not a form widget (no ``form_fields``).
+            required, non-hidden field has a value.  A sentinel
+            ``"form"`` key is used when the check itself fails,
+            including when *form_widget* is not a form widget (no
+            ``form_fields``).
 
         Notes
         -----
@@ -306,6 +348,11 @@ class FormDataHandler:
         the serialised RDF graph, which is the single source of truth
         for validation rules.  Do not extend this method with per-
         property constraints — add the SHACL shape instead.
+
+        A field the form rules hid (:func:`is_rule_hidden`) is skipped:
+        it is never saved, so it cannot be required.  That is the
+        widget's own explicit state, so a form that is not on screen
+        yet is still checked.
         """
         errors: Dict[str, List[str]] = {}
 
@@ -314,7 +361,7 @@ class FormDataHandler:
                 field_errors: List[str] = []
 
                 try:
-                    if form_field.required:
+                    if form_field.required and not is_rule_hidden(form_field.widget):
                         value = self.get_widget_value(form_field.widget)
                         if value is None or value == "":
                             field_errors.append("This field is required")

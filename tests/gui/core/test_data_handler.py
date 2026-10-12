@@ -499,27 +499,82 @@ class TestExtractFormData:
         qtbot.addWidget(form)
         assert handler.extract_form_data(form) == {}
 
-    def test_ignore_visibility_includes_hidden_widgets(self, handler, qtbot):
-        """When a field is hidden by the dependency manager, the default
-        extract drops it. ignore_visibility=True forces inclusion."""
-        form = QWidget()
+    def test_ignore_visibility_reads_off_screen_fields_but_not_rule_hidden_ones(
+        self, handler, qtbot,
+    ):
+        """ignore_visibility reads a form that is not on screen (a wizard
+        page not shown yet: no widget isVisible()), but a field the
+        dependency manager hid (explicit hide) is still dropped.  The
+        calibration page relies on both: it reads before the page is
+        shown, and the gate rejects a record holding a rule-hidden field."""
+        form = QWidget()          # never shown: nothing in it isVisible()
         qtbot.addWidget(form)
         form.form_fields = {}
-        hidden_widget = QLineEdit("hidden value")
-        hidden_widget.setParent(form)
-        hidden_widget.hide()
-        form.form_fields["dyn:hasHidden"] = FormField(
-            widget=hidden_widget,
-            property_uri="dyn:hasHidden",
-            property_metadata=_make_property_metadata(name="hasHidden"),
-            group_name="G",
-        )
-        # Default: hidden widget skipped
-        default = handler.extract_form_data(form, ignore_visibility=False)
-        assert "dyn:hasHidden" not in default
-        # ignore_visibility=True: hidden widget included
-        ignore = handler.extract_form_data(form, ignore_visibility=True)
-        assert ignore["dyn:hasHidden"] == "hidden value"
+        for name, text in (("hasShown", "on form"), ("hasHidden", "hidden value")):
+            widget = QLineEdit(text)
+            widget.setParent(form)
+            form.form_fields[f"dyn:{name}"] = FormField(
+                widget=widget,
+                property_uri=f"dyn:{name}",
+                property_metadata=_make_property_metadata(name=name),
+                group_name="G",
+            )
+        form.form_fields["dyn:hasHidden"].widget.hide()      # what a rule does
+
+        # Default: nothing is on screen, so nothing is read.
+        assert handler.extract_form_data(form, ignore_visibility=False) == {}
+        # ignore_visibility=True: the off-screen field is read, the hidden one is not.
+        assert handler.extract_form_data(form, ignore_visibility=True) == {
+            "dyn:hasShown": "on form",
+        }
+
+    def test_is_rule_hidden_is_the_explicit_hidden_state(self, qtbot):
+        from dynamat.gui.core.data_handler import is_rule_hidden
+
+        parent = QWidget()
+        qtbot.addWidget(parent)
+        child = QLineEdit(parent)
+        loose = QLineEdit()        # parentless, never shown: isHidden() is True
+        qtbot.addWidget(loose)
+        assert not is_rule_hidden(child)
+        assert loose.isHidden() and not is_rule_hidden(loose)
+        child.setVisible(False)
+        assert is_rule_hidden(child)
+        child.setVisible(True)
+        assert not is_rule_hidden(child)
+
+
+# ============================================================================
+# validate_form_data (required-fields tripwire)
+# ============================================================================
+
+class TestValidateFormData:
+
+    def _form(self, qtbot):
+        form = _make_form_widget(qtbot, {
+            "dyn:hasShown": QLineEdit(""),
+            "dyn:hasHidden": QLineEdit(""),
+        })
+        for field in form.form_fields.values():
+            field.required = True
+        return form
+
+    def test_empty_required_field_is_flagged(self, handler, qtbot):
+        errors = handler.validate_form_data(self._form(qtbot))
+        assert set(errors) == {"dyn:hasShown", "dyn:hasHidden"}
+
+    def test_field_a_rule_hid_is_not_required(self, handler, qtbot):
+        """A rule-hidden field is never saved, so it cannot be required
+        (it used to block the save of a form the user could not fix)."""
+        form = self._form(qtbot)
+        form.form_fields["dyn:hasHidden"].widget.setVisible(False)
+        assert set(handler.validate_form_data(form)) == {"dyn:hasShown"}
+
+    def test_form_not_on_screen_is_still_checked(self, handler, qtbot):
+        """Only the explicit (rule) hide counts, not on-screen visibility."""
+        form = self._form(qtbot)
+        form.hide()
+        assert set(handler.validate_form_data(form)) == {"dyn:hasShown", "dyn:hasHidden"}
 
 
 # ============================================================================

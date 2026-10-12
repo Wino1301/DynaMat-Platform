@@ -368,10 +368,11 @@ class FormManager:
         form_widget : QWidget
             Form produced by :meth:`create_form`.
         ignore_visibility : bool, optional
-            When True, include values from every field regardless of
-            widget visibility — needed for forms on inactive
-            :class:`QTabWidget` tabs where Qt reports hosted widgets
-            as hidden.
+            When True, include values from fields that are not on
+            screen — needed for forms on inactive :class:`QTabWidget`
+            tabs or wizard pages not shown yet, where Qt reports hosted
+            widgets as not visible.  A field a form rule hid is still
+            left out (see :meth:`FormDataHandler.extract_form_data`).
 
         Returns
         -------

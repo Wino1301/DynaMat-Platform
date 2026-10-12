@@ -1317,6 +1317,47 @@ class TestSaveActiveFormDoesNotWipeRestoredState:
         assert fresh_state.pinn_form_data == {"x": 1}
 
 
+class TestReadFormDropsRuleHiddenFields:
+    """Regression: a single-seed run saved the hidden campaign fields.
+
+    ``_read_form`` reads with ``ignore_visibility=True`` because the page
+    may not be on screen yet.  That used to include every field,
+    including the campaign size / discard flag ``gui:calibration_c002``
+    hides in single-seed mode, so the export carried fields the form
+    hides and the save gate rejected the run (the
+    ``gui:calibration_c001`` findings on the data tree).  The read now
+    drops a field a rule hid while still reading an off-screen form.
+    """
+
+    _SIZE = f"{DYN_NS}hasEnsembleMemberCount"
+    _DISCARD = f"{DYN_NS}hasDiscardFailingMembers"
+    _ENABLED = f"{DYN_NS}hasEnsembleEnabled"
+    _SEED = f"{DYN_NS}hasRootSeed"
+
+    @pytest.fixture
+    def pinn_form(self, qtbot, ontology_manager):
+        from dynamat.gui.builders.ontology_form_builder import OntologyFormBuilder
+
+        builder = OntologyFormBuilder(ontology_manager)
+        form = builder.build_form(f"{DYN_NS}PINNHyperparameterConfig")
+        qtbot.addWidget(form)                 # built, never shown
+        builder.set_form_data(form, {self._SIZE: 7, self._SEED: 11})
+        return builder, form
+
+    def test_single_seed_read_leaves_out_the_hidden_campaign_fields(self, pinn_form):
+        builder, form = pinn_form
+        assert not form.form_fields[self._SEED].widget.isVisible()   # off screen
+        data = TrainingConfigPage._read_form(builder, form)
+        assert data[self._SEED] == 11
+        assert self._SIZE not in data and self._DISCARD not in data
+
+    def test_campaign_read_keeps_them(self, pinn_form):
+        builder, form = pinn_form
+        form.form_fields[self._ENABLED].widget.setChecked(True)
+        data = TrainingConfigPage._read_form(builder, form)
+        assert data[self._SIZE] == 7
+
+
 # ============================================================================
 # A method switch saves the form it LEAVES, not the one it arrives at
 # ============================================================================
