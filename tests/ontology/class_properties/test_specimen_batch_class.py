@@ -118,11 +118,14 @@ class TestBatchQVProvenanceAnnotations:
 # ============================================================================
 
 class TestBatchFormVisibilityRules:
-    """The constraint file ships 6 rules scoped to SpecimenBatchID.
+    """The constraint file ships 5 rules scoped to SpecimenBatchID.
 
     Two deferred-field hide rules (self-triggered: hasModel,
-    hasObservedPorosity) plus four method-↔-parameter visibility
-    rules mirroring specimen c013/c014/c015/c016.
+    hasObservedPorosity) plus three method-↔-parameter visibility
+    rules mirroring specimen c013/c015/c016.  The c014 mirror
+    (``gui:specimen_batch_c004``, build angle) was removed 2026-10-09:
+    ``dyn:hasBuildAngle`` has domain ``dyn:Specimen`` only, so the batch
+    form never carries its target.
     """
 
     @pytest.fixture(scope="class")
@@ -130,9 +133,24 @@ class TestBatchFormVisibilityRules:
         from dynamat.gui.dependencies.constraint_manager import ConstraintManager
         return ConstraintManager()
 
-    def test_six_batch_constraints_loaded(self, constraint_manager):
+    def test_five_batch_constraints_loaded(self, constraint_manager):
         cs = constraint_manager.get_constraints_for_class(str(DYN.SpecimenBatchID))
-        assert len(cs) == 6
+        assert len(cs) == 5
+
+    def test_no_batch_rule_targets_a_field_off_the_batch_form(
+        self, constraint_manager, ontology_manager,
+    ):
+        """Every show / hide target of a batch rule is on the batch form."""
+        form = {
+            p.uri for p in ontology_manager.get_class_metadata_for_form(
+                str(DYN.SpecimenBatchID)).properties
+        }
+        cs = constraint_manager.get_constraints_for_class(str(DYN.SpecimenBatchID))
+        off_form = sorted(
+            f"{c.uri}: {f}" for c in cs
+            for f in (c.show_fields or []) + (c.hide_fields or []) if f not in form
+        )
+        assert not off_form, off_form
 
     @pytest.mark.parametrize("constraint_name,expected_trigger,expected_show", [
         ("specimen_batch_c001", "hasModel",
@@ -141,8 +159,6 @@ class TestBatchFormVisibilityRules:
          {"hasObservedPorosity"}),
         ("specimen_batch_c003", "hasManufacturingMethod",
          {"hasBuildOrientation", "hasLayerThickness"}),
-        ("specimen_batch_c004", "hasBuildOrientation",
-         {"hasBuildAngle"}),
         ("specimen_batch_c005", "hasManufacturingMethod",
          {"hasMachiningTolerance"}),
         ("specimen_batch_c006", "hasManufacturingMethod",

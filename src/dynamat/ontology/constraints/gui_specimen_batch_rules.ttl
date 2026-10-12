@@ -70,19 +70,14 @@ gui:specimen_batch_c003 a gui:Constraint ;
     gui:priority 102 .
 
 #================================================================
-# 3. Build-angle visibility for custom orientations (mirrors c014)
+# 3. Build-angle visibility — none on batch forms
+# gui:specimen_batch_c004 (mirror of gui:specimen_c014) was removed
+# 2026-10-09: its only target, dyn:hasBuildAngle, has rdfs:domain
+# dyn:Specimen, so the SpecimenBatchID form never carries the field and
+# the rule could never act.  A batch's custom orientation reaches the
+# angle through the specimen form (gui:specimen_c002 populates the
+# orientation, gui:specimen_c014 then shows Build Angle there).
 #================================================================
-
-gui:specimen_batch_c004 a gui:Constraint ;
-    rdfs:label "Show build angle field for custom orientations on batches" ;
-    rdfs:comment "Mirrors gui:specimen_c014 — displays the build-angle field only when the user picks dyn:CustomOrientation for the build-orientation field.  Standard orientations (DiagonalOrientation45 etc.) bake the angle into the individual; only the custom path needs a separate numeric." ;
-    dc:created "2026-05-23"^^xsd:date ;
-    gui:forClass dyn:SpecimenBatchID ;
-    gui:triggers dyn:hasBuildOrientation ;
-    gui:triggerLogic gui:ALL ;
-    gui:whenValue dyn:CustomOrientation ;
-    gui:showFields (dyn:hasBuildAngle) ;
-    gui:priority 103 .
 
 #================================================================
 # 4. Machining tolerance visibility (mirrors c015)

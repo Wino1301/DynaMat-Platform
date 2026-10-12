@@ -89,6 +89,25 @@ gui:design_c004 a gui:Constraint ;
     gui:priority 4 .
 
 #================================================================
+# 2.1 LatticeDesign — No topology selected (fresh-form state)
+#================================================================
+
+gui:design_c006 a gui:Constraint ;
+    rdfs:label "No topology: show both families, hide beta angle" ;
+    rdfs:comment "When the topology selector is empty (gui:noValue, which the (Select...) placeholder matches), show the TPMS iso-offset AND the strut parameters and hide the monoclinic beta angle: the state a fresh LatticeDesign form opens in, where gui:design_c001 / gui:design_c002 match nothing and, being complete (show + hide), apply no inverse. Without this rule, clearing the topology kept the last family's fields (Monoclinic C then cleared left only the strut parameters), so the form depended on its history. Showing both families rather than clearing their values matches the fresh form and the existing rules: none of the topology rules clears a value, only visibility, and a value typed into a family the user returns to is kept. Complete (show + hide) so it never applies an inverse when a topology is picked; gui:design_c003 / gui:design_c004 settle the beta angle the same way after it." ;
+    dc:created "2026-10-09"^^xsd:date ;
+    gui:forClass dyn:LatticeDesign ;
+    gui:triggers dyn:hasLatticeType ;
+    gui:triggerLogic gui:ALL ;
+    gui:whenValue gui:noValue ;
+    gui:showFields (dyn:hasTPMSIsoOffset
+                    dyn:hasStrutThicknessFraction
+                    dyn:hasNodeRadiusFraction
+                    dyn:hasStrutRasterizer) ;
+    gui:hideFields (dyn:hasMonoclinicAngle) ;
+    gui:priority 6 .
+
+#================================================================
 # 2.5 LatticeDesign — Populate phase fields from PhaseDescription
 #================================================================
 
