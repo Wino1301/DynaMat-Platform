@@ -20,6 +20,12 @@ or unparseable file; the engine is
 ``--check-ontology`` only confirms the ontology loads and the
 ``dyn:Specimen`` form resolves; it checks no record.
 
+``dynamat specimen create|update --from FILE --user URI [--apply]
+[--renumber]`` and ``dynamat specimen export ID`` enter specimens from a
+CSV or JSON file under the specimen form's rules, without the GUI (dry
+run by default); :func:`main` hands every argument after ``specimen`` to
+:func:`dynamat.services.cli.main`.
+
 Invoked via ``python -m dynamat`` or the installed ``dynamat`` console
 script.
 
@@ -39,6 +45,7 @@ Related Modules
   report formatting
 - :mod:`dynamat.config` — paths (the ``--validate`` default roots) and
   ``ensure_directories``
+- :mod:`dynamat.services.cli` — the ``dynamat specimen`` command
 """
 from __future__ import annotations
 
@@ -733,8 +740,11 @@ def main() -> int:
     """
     Parse argv, set up logging, and dispatch to the GUI or a side command.
 
-    Path / solver / sync settings commands run first (before
-    ``ensure_directories``); then ``--reprocess``, ``--regenerate``,
+    ``dynamat specimen ...`` is dispatched to
+    :func:`dynamat.services.cli.main` before anything else (its own
+    parser, logging and exit code).  Path / solver / sync settings
+    commands run first (before ``ensure_directories``); then
+    ``--reprocess``, ``--regenerate``,
     ``--info``, ``--check-ontology`` and ``--validate``, first match wins;
     otherwise the GUI (or the ``--nogui`` banner).
 
@@ -756,6 +766,9 @@ Examples:
     dynamat --validate       # SHACL-check the whole data tree (exit 1 on violation)
     dynamat --validate path/to/specimens/DYNML-SS316-0040 run.ttl
     dynamat --info           # Show system information
+    dynamat specimen create --from specimens.csv --user dyn:User_X           # dry run
+    dynamat specimen create --from specimens.csv --user dyn:User_X --apply   # write
+    dynamat specimen --help  # create / update / export specimens headlessly
     dynamat --set-lsdyna-exe "C:/Program Files/ANSYS Inc/v241/ansys/bin/winx64/lsdyna_dp.exe"
         """,
     )
@@ -901,6 +914,11 @@ Examples:
              'comparison could not run at all — needed when that reference '
              'predates a deliberate analysis change.',
     )
+
+    if sys.argv[1:2] == ["specimen"]:
+        from dynamat.services.cli import main as specimen_main
+
+        return specimen_main(sys.argv[2:])
 
     args = parser.parse_args()
 

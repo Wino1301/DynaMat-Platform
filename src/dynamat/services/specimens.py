@@ -396,9 +396,13 @@ def specimen_values(
     -------
     dict of str to Any
         ``dyn:`` CURIE -> JSON-ready value for every specimen-form field
-        the record stores: an individual as a ``dyn:`` CURIE, a
-        measurement as ``{"value", "unit", "uncertainty"}``, a list for a
-        multi-valued field.  :func:`save_specimen` accepts it as is.
+        the record stores, except the ones the rules derive (calculated
+        fields, read-only fields copied from a batch or a phase
+        description): an edit of an input then re-derives them instead
+        of contradicting a stale copy.  An individual is a ``dyn:``
+        CURIE, a measurement ``{"value", "unit", "uncertainty"}``, a
+        multi-valued field a list.  :func:`save_specimen` accepts it as
+        is; the ID is kept, so it names the record to update.
 
     Raises
     ------
@@ -414,12 +418,22 @@ def specimen_values(
     node = _specimen_node(graph, specimen_id, om)
     if node is None:
         raise FileNotFoundError(f"{ttl} holds no dyn:Specimen")
-    fields = _evaluator(om).form_fields(SPECIMEN_CLASS)
+    evaluator = _evaluator(om)
+    fields = evaluator.form_fields(SPECIMEN_CLASS)
     stored = record_values(graph, node)
+    derived = _derived_fields(evaluator.evaluate(SPECIMEN_CLASS, stored))
     return {
         _curie(prop): _json_value(value)
-        for prop, value in stored.items() if prop in fields
+        for prop, value in stored.items() if prop in fields and prop not in derived
     }
+
+
+def _derived_fields(outcome: RuleOutcome) -> set[str]:
+    """Fields the rules compute, or copy read-only, for this record (left out of an export)."""
+    derived = {target for target, calc in outcome.calculations.items()
+               if calc.status != "not_applicable"}
+    derived |= {prop for prop, pop in outcome.populations.items() if pop.read_only}
+    return derived
 
 
 # ============================================================================

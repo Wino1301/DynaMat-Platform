@@ -281,7 +281,8 @@ class TestUpdate:
         specimen_id, ttl, _, _ = stored_specimen
         exported = specimen_values(specimen_id, ontology_manager=om)
         assert exported["dyn:hasShape"] == "dyn:CylindricalShape"
-        assert exported["dyn:hasOriginalCrossSection"]["unit"] == "unit:MilliM2"
+        assert exported["dyn:hasOriginalDiameter"]["unit"] == "unit:MilliM"
+        assert "dyn:hasOriginalCrossSection" not in exported      # derived, re-derived on update
         assert "dyn:hasCreatedBy" not in exported
         result = save_specimen(exported, USER, mode="update", ontology_manager=om)
         assert result.ok, (result.errors, result.gate_violations)

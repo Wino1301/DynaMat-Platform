@@ -18,6 +18,8 @@ Related Modules
 ---------------
 - :mod:`dynamat.services.specimens` -- :func:`save_specimen`,
   :func:`specimen_values`, :class:`SaveResult`
+- :mod:`dynamat.services.cli` -- the ``dynamat specimen create | update
+  | export`` command (dry run by default, ``--apply`` to write)
 """
 
 from __future__ import annotations
