@@ -8,12 +8,17 @@ Validates that:
 - A material wave speed carries the budget of its origin: 1 % for a
   literature value, or the GUM propagation of the record's own E and
   density budgets when the value was derived as sqrt(E/rho)
+- Every measured property of every catalog material carries a plausible
+  uncertainty, and a coverage guard fails when the catalog gains a
+  material these lists do not name
+
+A material a lab's catalog does not hold is skipped, not failed.
 """
 
 import math
 
 import pytest
-from rdflib import Namespace
+from rdflib import Namespace, URIRef
 
 from dynamat.ontology.qudt.qudt_converter import QUDTConverter
 
@@ -30,6 +35,20 @@ DYN = Namespace("https://dynamat.utep.edu/ontology#")
 # ============================================================================
 # Helpers
 # ============================================================================
+
+def _require_material(graph, mat_uri):
+    """Skip the calling test when the catalog does not hold ``mat_uri``."""
+    if (mat_uri, None, None) not in graph:
+        pytest.skip(f"{str(mat_uri).split('#')[1]} is not in this catalog")
+
+
+def _qv_properties(graph, subject):
+    """Return ``{property: qv_node}`` for every QuantityValue on ``subject``."""
+    return {
+        p: o for p, o in graph.predicate_objects(subject)
+        if graph.value(o, QUDT.numericValue) is not None
+    }
+
 
 def _get_qv_uncertainty(graph, subject_uri, property_uri):
     """Extract qudt:standardUncertainty from a QV BNode."""
@@ -88,6 +107,7 @@ class TestMaterialUncertainties:
                              ids=[f"{str(m).split('#')[1]}_{str(p).split('#')[1]}"
                                   for m, p, _ in _MATERIAL_BUDGET])
     def test_material_uncertainty_budget(self, ontology_manager, mat_uri, prop_uri, expected_pct):
+        _require_material(ontology_manager.graph, mat_uri)
         val, unc = _get_qv_uncertainty(ontology_manager.graph, str(mat_uri), str(prop_uri))
         assert val is not None, f"Missing numeric value for {prop_uri}"
         assert unc is not None, f"Missing standardUncertainty for {prop_uri}"
@@ -119,6 +139,8 @@ _WAVE_SPEED_MATERIALS = [
     DYN.SS316,
     DYN.C350_Maraging,
     DYN.CU101,
+    DYN.Al2024_T4,
+    DYN.ST4140,
 ]
 
 # Relative budget (%) of a literature wave speed (2026-03-25 schedule).
@@ -154,6 +176,7 @@ class TestWaveSpeedUncertainty:
                              ids=[str(m).split('#')[1] for m in _WAVE_SPEED_MATERIALS])
     def test_wave_speed_budget(self, ontology_manager, mat_uri):
         graph = ontology_manager.graph
+        _require_material(graph, mat_uri)
         c, u_c, c_unit = _get_qv(graph, mat_uri, DYN.hasWaveSpeed)
         e, u_e, e_unit = _get_qv(graph, mat_uri, DYN.hasElasticModulus)
         rho, u_rho, rho_unit = _get_qv(graph, mat_uri, DYN.hasDensity)
@@ -177,6 +200,106 @@ class TestWaveSpeedUncertainty:
             f"{origin} wave speed: expected {expected_pct:.2f}% rel unc, "
             f"got {actual_pct:.2f}%"
         )
+
+
+# ============================================================================
+# Every catalog material: plausible uncertainty on every measured property
+# ============================================================================
+
+# Every catalog material these tests know.  The flat 2026-03-25 schedule
+# above covers only the first six; the later entries carry per-source
+# budgets, so for them this checks presence and plausibility only.
+# SS316_A356 is a composite with no measured properties of its own.
+_CATALOG_MATERIALS = [
+    DYN.Al6061_T6,
+    DYN.Al7075_T6,
+    DYN.A356,
+    DYN.SS316,
+    DYN.C350_Maraging,
+    DYN.CU101,
+    DYN.Al2024_T4,
+    DYN.ST1018,
+    DYN.ST4140,
+]
+
+# Smallest plausible relative uncertainty (%).  The tightest real entries
+# are densities at ~0.13 %; an uncertainty entered in a unit 1000x larger
+# than the value's (e.g. GPa against an MPa value) lands near 0.001 %.
+_MIN_REL_UNC_PCT = 0.05
+
+# Known catalog entries to revise (data repo, not platform code), keyed by
+# (material, property).  The test ignores these but fails once one of
+# them is corrected, so the entry must then be removed from this table.
+_KNOWN_CATALOG_ISSUES: dict = {
+    # Empty since 2026-10-13: ST1018's elastic-modulus uncertainty was
+    # stored in GPa against an MPa value (0.0012 %; corrected to 2413.165
+    # MPa), and the assumed Taylor-Quinney 0.9 on Al7075-T6, Al2024-T4,
+    # ST1018 and ST4140 had no uncertainty (now 0.1/sqrt(3) = 0.057735, a
+    # rectangular 0.8-1.0 band, the GUM type-B treatment the strain-gauge
+    # factors above use).
+}
+
+
+def _uncertainty_problem(graph, node):
+    """Return why a QV node's uncertainty is implausible, or ``None``."""
+    val = float(graph.value(node, QUDT.numericValue))
+    unc = graph.value(node, QUDT.standardUncertainty)
+    if unc is None:
+        return "no standardUncertainty"
+    if not float(unc) > 0:
+        return f"uncertainty {float(unc)} is not positive"
+    rel_pct = float(unc) / abs(val) * 100 if val else math.inf
+    if rel_pct < _MIN_REL_UNC_PCT:
+        return (f"{rel_pct:.4f}% rel unc is below the {_MIN_REL_UNC_PCT}% "
+                f"plausibility floor (unit slip?)")
+    return None
+
+
+class TestCatalogMaterialUncertainties:
+    """Every measured property of a catalog material carries a plausible uncertainty."""
+
+    @pytest.mark.parametrize("mat_uri", _CATALOG_MATERIALS,
+                             ids=[str(m).split("#")[1] for m in _CATALOG_MATERIALS])
+    def test_every_property_has_plausible_uncertainty(self, ontology_manager, mat_uri):
+        graph = ontology_manager.graph
+        _require_material(graph, mat_uri)
+        qvs = _qv_properties(graph, mat_uri)
+        assert qvs, "material carries no measured properties"
+        problems, fixed = [], []
+        for prop, node in sorted(qvs.items()):
+            name = str(prop).split("#")[-1]
+            problem = _uncertainty_problem(graph, node)
+            known = (mat_uri, prop) in _KNOWN_CATALOG_ISSUES
+            if problem and not known:
+                problems.append(f"{name}: {problem}")
+            elif known and not problem:
+                fixed.append(name)
+        assert not problems, "; ".join(problems)
+        assert not fixed, f"corrected, remove from _KNOWN_CATALOG_ISSUES: {fixed}"
+
+
+class TestCatalogCoverage:
+    """Fail when the catalog holds a material the lists above do not name."""
+
+    def test_every_measured_material_is_listed(self, ontology_manager):
+        graph = ontology_manager.graph
+        catalog = {
+            URIRef(m["material"])
+            for m in ontology_manager.domain_queries.get_available_materials()
+        }
+        measured = {m for m in catalog if _qv_properties(graph, m)}
+        missing = sorted(str(m).split("#")[1] for m in measured - set(_CATALOG_MATERIALS))
+        assert not missing, f"add to _CATALOG_MATERIALS: {missing}"
+
+    def test_every_wave_speed_is_listed(self, ontology_manager):
+        graph = ontology_manager.graph
+        with_c = {
+            URIRef(m["material"])
+            for m in ontology_manager.domain_queries.get_available_materials()
+            if graph.value(URIRef(m["material"]), DYN.hasWaveSpeed) is not None
+        }
+        missing = sorted(str(m).split("#")[1] for m in with_c - set(_WAVE_SPEED_MATERIALS))
+        assert not missing, f"add to _WAVE_SPEED_MATERIALS: {missing}"
 
 
 # ============================================================================
