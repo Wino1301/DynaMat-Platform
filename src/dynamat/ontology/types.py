@@ -9,6 +9,13 @@ that are *returned by exactly one method* and not re-used elsewhere
 stay local to their owning module — see the ``LoaderStatistics``
 tree in :mod:`dynamat.ontology.core.ontology_loader`.
 
+Also the home of ``COMPUTED_SOURCE``, the ``dc:source`` text of a
+QuantityValue that code computed rather than a person typed, shared by
+the calculation engine, the measurement widgets, the SHPB wizard
+(re-exported by :mod:`dynamat.gui.widgets.analysis.shpb.constants`) and
+the H9 provenance backfill.  Public surface (``__all__``):
+``COMPUTED_SOURCE``, :class:`QuantityValueDict`, :class:`InstanceResult`.
+
 Ontology Terms
 --------------
 - ``qudt:QuantityValue`` — :class:`QuantityValueDict` is the Python

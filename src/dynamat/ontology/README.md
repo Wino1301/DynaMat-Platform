@@ -92,7 +92,7 @@ Diagnostic TypedDicts (`SelectorRoleEntry`, `DisplayPropertyEntry`, `SchemaBuild
 dynamat/ontology/
 ├── __init__.py                      # Public API re-exports
 ├── manager.py                       # OntologyManager (orchestrator, package root)
-├── types.py                         # Cross-module TypedDicts (QuantityValueDict: the one measurement shape; InstanceResult)
+├── types.py                         # Cross-module TypedDicts (QuantityValueDict: the one measurement shape; InstanceResult) + COMPUTED_SOURCE ("Computed", the dc:source of an engine-filled value)
 ├── validation.py                    # SHACLValidator (single graph, inference='rdfs')
 ├── input_contract.py                # InputContract (cross-file merge-and-scope SHACL engine)
 ├── rule_conformance.py              # Save-gate check: stored records vs the gui: form rules

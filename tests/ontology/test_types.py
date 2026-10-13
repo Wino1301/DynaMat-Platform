@@ -1,13 +1,19 @@
 """Tests for dynamat.ontology.types.
 
-Cross-module TypedDicts (``QuantityValueDict``, ``InstanceResult``).
+Cross-module TypedDicts (``QuantityValueDict``, ``InstanceResult``)
+and the shared ``COMPUTED_SOURCE`` ``dc:source`` constant.
 ``TypedDict`` is a type-checker construct — at runtime it's
 effectively a plain ``dict`` factory.  Tests pin the documented
 field schema (``__required_keys__`` / ``__optional_keys__``), the
 ``__all__`` surface, and instantiation semantics.
 
 Validates that:
-- ``__all__`` exposes exactly the two documented public types.
+- ``__all__`` exposes exactly the documented public surface: the two
+  TypedDicts plus ``COMPUTED_SOURCE``, the ``dc:source`` text of an
+  engine-filled value.  Commit cffb0d50 moved the constant here so the
+  calculation engine, the widgets and the H9 migration tool share one
+  definition (the SHPB constants module re-exports it), and
+  ``COMPUTED_SOURCE`` is ``"Computed"``.
 - ``QuantityValueDict`` has no required key (one shape for a point
   value and a bounds corridor, so presence depends on ``pattern``) and
   lists every documented key, including the corridor and catalog
@@ -31,8 +37,15 @@ from dynamat.ontology.types import InstanceResult, QuantityValueDict
 
 class TestPublicSurface:
 
-    def test_all_exposes_two_types(self):
-        assert set(types_mod.__all__) == {"QuantityValueDict", "InstanceResult"}
+    def test_all_exposes_documented_surface(self):
+        assert set(types_mod.__all__) == {
+            "COMPUTED_SOURCE", "QuantityValueDict", "InstanceResult",
+        }
+
+    def test_computed_source_value(self):
+        # The stored dc:source text; the H9 backfill wrote this literal
+        # into the data tree, so the string itself is a contract.
+        assert types_mod.COMPUTED_SOURCE == "Computed"
 
     def test_all_has_no_duplicates(self):
         assert len(types_mod.__all__) == len(set(types_mod.__all__))
