@@ -14,7 +14,7 @@ Split Hopkinson Pressure Bar analysis — pulse detection, stress-strain computa
 
 The package is **dual-mode**: notebooks consume `core` directly with plain numpy inputs (no ontology required), and the SHPB wizard drives the full `io → core → metrics` round-trip via the ontology-backed assembly helpers.
 
-Top-level modules beside the subpackages: `regenerate.py` (rebuild `processed/` from `raw/` + the stored parameters), `reprocess.py` (rewrite per-series uncertainties), and `checks.py`, the **acceptance checks** that replace the operator's visual checks (2026-10-13):
+Top-level modules beside the subpackages: `pipeline.py` (the Qt-free analysis state, `AnalysisState`, and the stages `detect_windows` / `segment_pulses` / `apply_stored_shifts` / `search_shifts` / `calculate` / `evaluate_metrics`, reading the parameters from the form-data dicts as the wizard stores them), `regenerate.py` (rebuild `processed/` from `raw/` + the stored parameters on the pipeline; re-detected windows are checked against the stored indices, the stored ones used), `reprocess.py` (rewrite per-series uncertainties), and `checks.py`, the **acceptance checks** that replace the operator's visual checks (2026-10-13):
 
 | # | Check | Pass when |
 |---|---|---|

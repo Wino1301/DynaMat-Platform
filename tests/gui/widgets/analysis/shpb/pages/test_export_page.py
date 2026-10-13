@@ -1,13 +1,13 @@
 """Tests for dynamat.gui.widgets.analysis.shpb.pages.export_page.
 
-``ExportPage`` is the final (and largest, 1114 L) SHPB wizard page:
-merges every accumulated ``state.page_graphs`` contribution into one
-final graph, renames validation-time instance IDs to production IDs,
-runs SHACL validation, and writes TTL + CSV + parquet artefacts.
-
-The full ``_export_test`` pipeline (filesystem writes, parquet
-encoding, SHACL run, consensus refresh) is the heaviest method in
-the SHPB wizard.  This file covers the pure-logic islands.
+``ExportPage`` is the final SHPB wizard page.  The export itself is the
+Qt-free ``dynamat.mechanical.shpb.io.record_writer.write_test_bundle``
+(merge, rename, staging, stamps, gate, promote, specimen link,
+consensus), whose own tests live in
+``tests/mechanical/shpb/io/test_record_writer.py`` (the rename map, the
+validation scope, the specimen link, the measured pulse properties,
+moved there from this file on 2026-10-13).  This file covers what the
+page keeps: the user refusal, new vs edit, the preview, the dialogs.
 
 Validates that:
 - Module constant ``SHPB_COMPRESSION_URI`` resolves to
@@ -18,28 +18,11 @@ Validates that:
   (``hasMeasuredWaveSpeed``, ``hasPulseRiseTime``).
 - Construction: title 'Export Test', subtitle non-empty;
   ``id_form_widget`` and ``_form_builder`` start ``None``.
-- ``_rename_instance_ids``:
-  - test_id with dashes is cleaned to underscores (the
-    documented .replace('-', '_') step).
-  - Every documented ``_val_*`` URI in the replacements map is
-    renamed.
-  - Detection-instance URIs: 3 pulse types for normal tests, 2
-    for elastic.
-  - ``raw_series_uris`` stored URIs are renamed to
-    ``{test_id}_{key}``.
-  - ``windowed_series_uris`` + ``processed_series_uris`` are
-    renamed.
-  - ``processed_file_uri`` is renamed.
-  - **BNode subjects are preserved as BNodes** (the documented
-    qudt:QuantityValue blank-node invariant — converting them
-    to URIRefs would disconnect QV BNodes from their sub-triples).
 - Report conversion: the page has no private copy; it calls
   ``ValidationReport.to_validation_result()`` (pinned in
   ``tests/ontology/test_input_contract.py``).
-- ``_link_test_to_specimen`` early returns:
-  - No-op when ``state.specimen_id`` is None.
-  - No-op (with warning log) when the specimen TTL file is
-    missing.
+- The export lives in the writer: the page keeps no private rename,
+  scope, link or measured-property code.
 - ``validatePage`` assembly path (with ``_export_test`` stubbed):
   - Stores override flag + reason in ``state.export_form_data``.
   - Records page graph with ``page_key='export'`` when builder
@@ -60,21 +43,9 @@ Validates that:
   render failures surfacing as ``# TTL preview failed`` text.
 - ``_collect_export_form_data`` reads the live widgets and strips the
   override reason.
-- Computed-pulse provenance (finding H9):
-  - ``_rename_instance_ids`` rewrites an equipment-page QV's
-    ``prov:wasGeneratedBy dyn:_val_equipment`` to the test URI and
-    keeps its ``dc:source "Computed"`` (graph layer: the QV is built
-    from the page's dict shape via ``rdf_core.add_value_to_graph``).
-  - ``_add_measured_pulse_properties`` writes ``dyn:hasPulseRiseTime``
-    and ``dyn:hasMeasuredWaveSpeed`` blank nodes carrying ``dc:source
-    "Computed"`` + ``prov:wasGeneratedBy`` the test, and still replaces
-    a prior value.
-  - The save gate (``rdf_core.validate_graph``) reports nothing on the
-    stamped nodes, while flagging an empty QV control on the same graph,
-    including its two missing stamp predicates
-    (``dyn:ComputedQuantityValueShape``).
-- ``_export_test`` provenance, run end to end into ``tmp_path`` with the
-  SHACL contract, the measured-pulse recompute and the dialogs stubbed:
+- ``_export_test`` provenance, run end to end into ``tmp_path`` through
+  the writer, with the SHACL contract, the measured-pulse recompute and
+  the dialogs stubbed:
   - No active user: refused with a "No Active User" warning before
     anything is written (specimen and elastic paths).
   - New vs edit follows ``state.loaded_test_ttl``: a fresh analysis over
@@ -93,15 +64,14 @@ from typing import Any
 
 import pytest
 from PyQt6.QtWidgets import QGroupBox, QLabel
-from rdflib import BNode, Graph, Literal, Namespace, URIRef
+from rdflib import Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
-from dynamat.gui.widgets.analysis.shpb.constants import COMPUTED_SOURCE, DYN_NS
+from dynamat.gui.widgets.analysis.shpb.constants import DYN_NS
 from dynamat.gui.widgets.analysis.shpb.pages.export_page import (
     SHPB_COMPRESSION_URI,
     _SUPPRESSED_ID_PROPERTIES,
     ExportPage,
-    _validation_scope,
 )
 
 
@@ -215,189 +185,6 @@ class TestConstruction:
 
 
 # ============================================================================
-# _rename_instance_ids
-# ============================================================================
-
-class TestRenameInstanceIds:
-
-    def _ns(self, page):
-        return Namespace(DYN_NS), page._instance_writer.ns_manager
-
-    def test_dashes_replaced_with_underscores(self, page, fresh_state):
-        # test_id with dashes -> the production URI is underscore-joined.
-        DYN, ns = self._ns(page)
-        src = Graph()
-        # _val_equipment node -> renamed to dyn:DYNML_A356_0001
-        src.add((DYN["_val_equipment"], RDF.type, DYN.SHPBCompression))
-        out = page._rename_instance_ids(src, "DYNML-A356-0001")
-        subjects = {str(s) for s in out.subjects()}
-        # Renamed (dashes -> underscores).
-        assert str(DYN["DYNML_A356_0001"]) in subjects
-        assert str(DYN["_val_equipment"]) not in subjects
-
-    def test_documented_val_replacements_applied(self, page):
-        DYN, ns = self._ns(page)
-        src = Graph()
-        # Seed every documented _val_* URI as a subject so we can verify
-        # each one gets renamed to its production counterpart.
-        for val_id in (
-            "_val_equipment",
-            "_val_alignment",
-            "_val_trust_card",
-            "_val_segmentation",
-            "_val_incident_daq",
-            "_val_transmitted_daq",
-        ):
-            src.add((DYN[val_id], RDF.type, DYN.X))
-
-        out = page._rename_instance_ids(src, "T0001")
-        subjects = {str(s) for s in out.subjects()}
-        assert str(DYN["T0001"]) in subjects
-        assert str(DYN["T0001_alignment"]) in subjects
-        assert str(DYN["T0001_trust_card"]) in subjects
-        assert str(DYN["T0001_segmentation"]) in subjects
-        assert str(DYN["T0001_incident_daq"]) in subjects
-        assert str(DYN["T0001_transmitted_daq"]) in subjects
-        # And none of the _val_* originals survive.
-        for val_id in (
-            "_val_equipment", "_val_alignment", "_val_trust_card",
-            "_val_segmentation", "_val_incident_daq", "_val_transmitted_daq",
-        ):
-            assert str(DYN[val_id]) not in subjects
-
-    def test_detection_pulse_types_three_for_specimen_tests(
-        self, page, fresh_state,
-    ):
-        fresh_state.is_elastic = False
-        DYN, _ns = self._ns(page)
-        src = Graph()
-        for pt in ("incident", "transmitted", "reflected"):
-            src.add((DYN[f"_val_{pt}_detection"], RDF.type, DYN.X))
-
-        out = page._rename_instance_ids(src, "T0001")
-        subjects = {str(s) for s in out.subjects()}
-        # All three pulse-type detection instances renamed to
-        # `_detect` (not the verbose `_detection` suffix).
-        assert str(DYN["T0001_incident_detect"]) in subjects
-        assert str(DYN["T0001_transmitted_detect"]) in subjects
-        assert str(DYN["T0001_reflected_detect"]) in subjects
-
-    def test_detection_pulse_types_two_for_elastic_tests(
-        self, page, fresh_state,
-    ):
-        fresh_state.is_elastic = True
-        DYN, _ns = self._ns(page)
-        src = Graph()
-        for pt in ("incident", "transmitted", "reflected"):
-            src.add((DYN[f"_val_{pt}_detection"], RDF.type, DYN.X))
-
-        out = page._rename_instance_ids(src, "T0001")
-        subjects = {str(s) for s in out.subjects()}
-        # Elastic mode: only incident + transmitted are renamed; the
-        # reflected URI passes through unchanged (no replacement).
-        assert str(DYN["T0001_incident_detect"]) in subjects
-        assert str(DYN["T0001_transmitted_detect"]) in subjects
-        # Reflected stays as _val (no key in replacements for elastic).
-        assert str(DYN["_val_reflected_detection"]) in subjects
-
-    def test_raw_series_uris_renamed(self, page, fresh_state):
-        DYN, _ns = self._ns(page)
-        # Seed state with raw series URIs.
-        fresh_state.raw_series_uris = {
-            "time": str(DYN["_val_time"]),
-            "incident": str(DYN["_val_incident"]),
-            "transmitted": str(DYN["_val_transmitted"]),
-        }
-        src = Graph()
-        src.add((URIRef(fresh_state.raw_series_uris["time"]),
-                 RDF.type, DYN.DataSeries))
-        src.add((URIRef(fresh_state.raw_series_uris["incident"]),
-                 RDF.type, DYN.DataSeries))
-
-        out = page._rename_instance_ids(src, "T0001")
-        subjects = {str(s) for s in out.subjects()}
-        assert str(DYN["T0001_time"]) in subjects
-        assert str(DYN["T0001_incident"]) in subjects
-
-    def test_windowed_and_processed_series_uris_renamed(
-        self, page, fresh_state,
-    ):
-        DYN, _ns = self._ns(page)
-        fresh_state.windowed_series_uris = {
-            "incident_windowed": str(DYN["_val_incident_windowed"]),
-        }
-        fresh_state.processed_series_uris = {
-            "stress_1w": str(DYN["_val_stress_1w"]),
-        }
-        src = Graph()
-        src.add((
-            URIRef(fresh_state.windowed_series_uris["incident_windowed"]),
-            RDF.type, DYN.DataSeries,
-        ))
-        src.add((
-            URIRef(fresh_state.processed_series_uris["stress_1w"]),
-            RDF.type, DYN.DataSeries,
-        ))
-
-        out = page._rename_instance_ids(src, "T0001")
-        subjects = {str(s) for s in out.subjects()}
-        assert str(DYN["T0001_incident_windowed"]) in subjects
-        assert str(DYN["T0001_stress_1w"]) in subjects
-
-    def test_processed_file_uri_renamed(self, page, fresh_state):
-        DYN, _ns = self._ns(page)
-        fresh_state.processed_file_uri = str(DYN["_val_processed_csv"])
-        src = Graph()
-        src.add((URIRef(fresh_state.processed_file_uri),
-                 RDF.type, DYN.AnalysisFile))
-
-        out = page._rename_instance_ids(src, "T0001")
-        subjects = {str(s) for s in out.subjects()}
-        assert str(DYN["T0001_processed_csv"]) in subjects
-
-    def test_bnode_subjects_preserved_as_bnodes(self, page, fresh_state):
-        # Documented invariant: a BNode subject (e.g. qudt:QuantityValue
-        # blank node) must NOT be converted to a URIRef.  Converting
-        # them would disconnect QV BNodes from their sub-triples and
-        # produce bare invalid QuantityValue nodes.
-        DYN, _ns = self._ns(page)
-        qv = BNode("test_qv_bnode")
-        src = Graph()
-        QUDT = Namespace("http://qudt.org/schema/qudt/")
-        src.add((qv, RDF.type, QUDT.QuantityValue))
-        src.add((qv, QUDT.numericValue, Literal(12.5)))
-        # The QV is also referenced as an object from a typed node.
-        src.add((DYN["_val_equipment"], DYN.hasLength, qv))
-
-        out = page._rename_instance_ids(src, "T0001")
-
-        # BNode subject survives — deduplicate via set since subjects()
-        # iterates once per triple.
-        bnode_subjects = {s for s in out.subjects() if isinstance(s, BNode)}
-        assert len(bnode_subjects) == 1
-        # Its sub-triples carry through (numericValue still on the BNode).
-        bn = next(iter(bnode_subjects))
-        values = list(out.objects(bn, QUDT.numericValue))
-        assert len(values) == 1
-        assert float(values[0]) == 12.5
-        # And it's still referenced from the renamed equipment node.
-        bn_objects = list(out.objects(DYN["T0001"], DYN.hasLength))
-        assert bn in bn_objects
-
-    def test_uris_not_in_map_pass_through_unchanged(self, page, fresh_state):
-        DYN, _ns = self._ns(page)
-        # A URI that's NOT one of the documented _val_* keys must
-        # survive verbatim through the rename pass.
-        other = DYN["Some_External_Individual"]
-        src = Graph()
-        src.add((other, RDF.type, DYN.SomethingElse))
-
-        out = page._rename_instance_ids(src, "T0001")
-        subjects = {str(s) for s in out.subjects()}
-        assert str(other) in subjects
-
-
-# ============================================================================
 # Report conversion (single source of truth)
 # ============================================================================
 
@@ -413,55 +200,15 @@ class TestReportConversion:
         assert not hasattr(ExportPage, "_report_to_validation_result")
 
 
-class TestValidationScope:
-    """Bare ``rdf:type`` hints stay out of the SHACL scope (review finding H8).
+class TestExportLivesInTheWriter:
+    """The page delegates; no second copy of the export to drift (2026-10-13)."""
 
-    The export types each certificate gauge ``dyn:StrainGauge`` so
-    ``sh:class`` resolves; the gauge is a catalog record, and in scope
-    it would trip the creation-stamp rule and block every export.
-    """
-
-    def test_type_hint_subjects_are_out_of_scope(self):
-        from rdflib import BNode, Graph, Literal, URIRef
-
-        dyn = DYN_NS
-        g = Graph()
-        test = URIRef(dyn + "T_0001")
-        gauge = URIRef(dyn + "StrainGauge_SG1")
-        qv = BNode()
-        g.add((test, RDF.type, URIRef(dyn + "SHPBCompression")))
-        g.add((test, URIRef(dyn + "hasStrikerVelocity"), qv))
-        g.add((qv, URIRef("http://qudt.org/schema/qudt/numericValue"), Literal(10.0)))
-        g.add((gauge, RDF.type, URIRef(dyn + "StrainGauge")))  # type hint only
-
-        scope = _validation_scope(g)
-        assert str(test) in scope
-        assert str(qv) in scope
-        assert str(gauge) not in scope
-
-
-# ============================================================================
-# _link_test_to_specimen
-# ============================================================================
-
-class TestLinkTestToSpecimen:
-
-    def test_no_op_when_specimen_id_missing(self, page, fresh_state, tmp_path):
-        fresh_state.specimen_id = None
-        # Must not raise and must not touch _instance_writer.
-        page._link_test_to_specimen(tmp_path, "T0001")
-
-    def test_warns_and_returns_when_ttl_missing(self, page, fresh_state, tmp_path, caplog):
-        import logging
-        fresh_state.specimen_id = "DYNML-A356-00001"
-        # Specimen TTL deliberately not created.
-        with caplog.at_level(logging.WARNING):
-            page._link_test_to_specimen(tmp_path, "T0001")
-        # Warning logged about missing TTL.
-        assert any(
-            "Specimen TTL not found" in rec.message
-            for rec in caplog.records
-        )
+    @pytest.mark.parametrize("name", [
+        "_rename_instance_ids", "_add_measured_pulse_properties",
+        "_link_test_to_specimen", "_promote_staging",
+    ])
+    def test_no_private_copy(self, name):
+        assert not hasattr(ExportPage, name)
 
 
 # ============================================================================
@@ -749,149 +496,6 @@ class TestCollectExportFormData:
 
 
 # ============================================================================
-# Computed pulse values carry dc:source + prov:wasGeneratedBy (finding H9)
-# ============================================================================
-
-_DCT = Namespace("http://purl.org/dc/terms/")
-_PROV = Namespace("http://www.w3.org/ns/prov#")
-_COMPUTED = Literal("Computed", datatype=XSD.string)
-
-
-class TestComputedProvenance:
-    """The seven wizard-computed pulse QVs reach the TTL stamped.
-
-    Five arrive from the equipment page stamped with its
-    ``dyn:_val_equipment`` placeholder (the page-level stamp is pinned in
-    ``test_equipment_page.py``); here, at the graph layer, a QV built from
-    the same dict shape through ``rdf_core.add_value_to_graph`` is run
-    through ``_rename_instance_ids``.  The other two are recomputed at
-    export by ``_add_measured_pulse_properties``.
-    """
-
-    def _equipment_graph(self, page) -> tuple[Graph, BNode]:
-        from dynamat.gui.parsers import rdf_core
-        from dynamat.gui.widgets.analysis.shpb.pages.equipment_page import (
-            _EQUIPMENT_INSTANCE_ID,
-        )
-
-        ns = page._instance_writer.ns_manager
-        placeholder = rdf_core.create_instance_uri(_EQUIPMENT_INSTANCE_ID, ns)
-        g = Graph()
-        g.add((placeholder, RDF.type, URIRef(SHPB_COMPRESSION_URI)))
-        rdf_core.add_value_to_graph(
-            g, placeholder, f"{DYN_NS}hasPulseDuration",
-            {"value": 0.123, "unit": "unit:MilliSEC",
-             "source": COMPUTED_SOURCE, "activity": str(placeholder)},
-            page.ontology_manager.graph, ns,
-        )
-        return g, next(g.objects(placeholder, URIRef(f"{DYN_NS}hasPulseDuration")))
-
-    def test_rename_maps_equipment_activity_to_test_uri(self, page):
-        g, qv = self._equipment_graph(page)
-        assert list(g.objects(qv, _PROV.wasGeneratedBy)) == [
-            URIRef(f"{DYN_NS}_val_equipment")
-        ]
-
-        out = page._rename_instance_ids(g, "DYNML-A356-0001")
-
-        test_uri = URIRef(f"{DYN_NS}DYNML_A356_0001")
-        assert list(out.objects(qv, _PROV.wasGeneratedBy)) == [test_uri]
-        assert list(out.objects(qv, _DCT.source)) == [_COMPUTED]
-        assert (test_uri, URIRef(f"{DYN_NS}hasPulseDuration"), qv) in out
-        assert URIRef(f"{DYN_NS}_val_equipment") not in set(out.all_nodes())
-
-    def _measured_state(self, fresh_state, monkeypatch):
-        import numpy as np
-        import dynamat.mechanical.shpb.core.pulse_characteristics as pc
-
-        fresh_state.is_elastic = True
-        fresh_state.sampling_interval = 0.1  # us
-        fresh_state.has_metrics = lambda: True
-        fresh_state.get_metric = lambda name: SimpleNamespace(
-            skipped=False, context={"rise_time_s": 12.5e-6},
-        )
-        fresh_state.equipment_properties = {
-            "incident_gauge": {"distance_from_specimen": 900.0},
-            "transmission_gauge": {"distance_from_specimen": 900.0},
-        }
-        fresh_state.get_raw_signal = lambda key: np.zeros(64)
-        monkeypatch.setattr(
-            pc, "calculate_measured_wave_speed",
-            lambda **_kw: (4950.0, 12.0),
-        )
-
-    def test_measured_properties_stamped(self, page, fresh_state, monkeypatch):
-        self._measured_state(fresh_state, monkeypatch)
-        test_node = URIRef(f"{DYN_NS}T_0001")
-        final = Graph()
-
-        page._add_measured_pulse_properties(
-            final, test_node, page._instance_writer.ns_manager,
-        )
-
-        for local in ("hasPulseRiseTime", "hasMeasuredWaveSpeed"):
-            nodes = list(final.objects(test_node, URIRef(f"{DYN_NS}{local}")))
-            assert len(nodes) == 1, local
-            qv = nodes[0]
-            assert list(final.objects(qv, _PROV.wasGeneratedBy)) == [test_node], local
-            assert list(final.objects(qv, _DCT.source)) == [_COMPUTED], local
-
-    def test_measured_properties_replace_prior_value(
-        self, page, fresh_state, monkeypatch,
-    ):
-        """The recompute still replaces a value carried in from the pages."""
-        self._measured_state(fresh_state, monkeypatch)
-        test_node = URIRef(f"{DYN_NS}T_0001")
-        final = Graph()
-        stale = BNode()
-        final.add((test_node, URIRef(f"{DYN_NS}hasMeasuredWaveSpeed"), stale))
-
-        page._add_measured_pulse_properties(
-            final, test_node, page._instance_writer.ns_manager,
-        )
-        speeds = list(final.objects(test_node, URIRef(f"{DYN_NS}hasMeasuredWaveSpeed")))
-        assert len(speeds) == 1 and speeds[0] != stale
-
-    def test_stamped_qv_passes_save_gate(self, page, fresh_state, monkeypatch, ontology_manager):
-        """The stamped QVs satisfy dyn:ComputedQuantityValueShape.
-
-        The SHPB shape requires the stamp on every present pulse value
-        (``tests/ontology/shapes/test_computed_quantity_value_shape.py``),
-        so the unstamped control QV is the only node reported on
-        dc:source / prov:wasGeneratedBy. The test node itself is
-        incomplete and fails its own shapes; the assertion is on the
-        stamped blank nodes and the two predicates.
-        """
-        from dynamat.gui.parsers import rdf_core
-
-        self._measured_state(fresh_state, monkeypatch)
-        g, pulse_qv = self._equipment_graph(page)
-        final = page._rename_instance_ids(g, "T0001")
-        test_node = URIRef(f"{DYN_NS}T0001")
-        page._add_measured_pulse_properties(
-            final, test_node, page._instance_writer.ns_manager,
-        )
-        stamped = set(final.subjects(_DCT.source, _COMPUTED))
-        assert pulse_qv in stamped and len(stamped) == 3
-        # Control: an empty QV on the same test, so the assertion below
-        # cannot pass because the gate never reached the blank nodes.
-        control = BNode()
-        final.add((control, RDF.type, URIRef("http://qudt.org/schema/qudt/QuantityValue")))
-        final.add((test_node, URIRef(f"{DYN_NS}hasPulseLength"), control))
-
-        result = rdf_core.validate_graph(final, ontology_manager)
-
-        issues = result.get_all_issues()
-        assert any(i.focus_node == str(control) for i in result.violations)
-        assert not [i for i in issues if i.focus_node in {str(n) for n in stamped}]
-        stamp_paths = {str(_DCT.source), str(_PROV.wasGeneratedBy)}
-        assert {
-            (i.focus_node, i.result_path) for i in issues
-            if i.result_path in stamp_paths
-        } == {(str(control), path) for path in stamp_paths}
-
-
-# ============================================================================
 # _export_test provenance: active user + new-vs-edit stamps
 # ============================================================================
 
@@ -906,9 +510,10 @@ _OLD_DATE = "2020-01-02T03:04:05"
 def export_harness(page, fresh_state, monkeypatch, tmp_path):
     """``_export_test`` end to end into ``tmp_path``.
 
-    Real merge, CSV staging, provenance stamping, TTL write and promote;
-    stubbed: the SHACL contract (conforms), the measured-pulse recompute
-    (needs real signals), dialogs and the hub push.  The specimen folder
+    Real merge, CSV staging, provenance stamping, TTL write and promote
+    (``write_test_bundle``); stubbed: the SHACL contract (conforms), the
+    measured-pulse recompute (needs real signals), dialogs and the hub
+    push.  The specimen folder
     and the elastic root both point into ``tmp_path``, so nothing is
     written outside it.
 
@@ -935,15 +540,17 @@ def export_harness(page, fresh_state, monkeypatch, tmp_path):
         "transmitted": [0.0] * 12,
     })
 
+    from dynamat.mechanical.shpb.io import record_writer
+    from dynamat.ontology import input_contract
+
     report = SimpleNamespace(conforms=True, warnings=[], infos=[])
     contract = SimpleNamespace(validate_graph=lambda graph, **_kw: report)
-    monkeypatch.setattr(
-        export_mod, "InputContract",
-        SimpleNamespace(from_ontology_manager=lambda _om: contract),
-    )
-    monkeypatch.setattr(export_mod, "augment_with_external_types", lambda g, _og: g)
+    # The writer imports these at call time, from their modules.
+    monkeypatch.setattr(input_contract.InputContract, "from_ontology_manager",
+                        lambda _om: contract)
+    monkeypatch.setattr(input_contract, "augment_with_external_types", lambda g, _og: g)
     monkeypatch.setattr(export_mod, "push_saved_paths", lambda *a, **kw: None)
-    monkeypatch.setattr(page, "_add_measured_pulse_properties", lambda *a, **kw: None)
+    monkeypatch.setattr(record_writer, "add_measured_pulse_properties", lambda *a, **kw: None)
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **kw: None)
     monkeypatch.setattr(page, "get_current_user", lambda: _ACTIVE_USER)
     dialogs: list[str] = []

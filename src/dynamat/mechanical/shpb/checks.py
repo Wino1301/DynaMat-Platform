@@ -354,7 +354,6 @@ def run_checks(inputs: CheckInputs) -> CheckReport:
     ctx["inputs"] = inputs
     signals = {"incident": inputs.incident_signal, "transmitted": inputs.transmitted_signal,
                "reflected": inputs.incident_signal}
-    dt = inputs.sampling_interval
 
     segments: dict[str, Segment] = {}
     for pulse in _PULSES:
@@ -767,7 +766,7 @@ def check_inputs_from_state(
     -------
     CheckInputs
     """
-    from dynamat.mechanical.shpb.regenerate import resolve_raw_column  # lazy: io chain
+    from dynamat.mechanical.shpb.pipeline import resolve_raw_column  # lazy: io chain
     from dynamat.ontology.query import extract_numeric_value
 
     to_si = ontology_manager.domain_queries.convert_property_to_si

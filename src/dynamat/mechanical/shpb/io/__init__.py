@@ -57,6 +57,9 @@ Public API
 - :func:`build_calculator`
 - :func:`build_series_graph`
 - :func:`resolve_equipment`
+- :func:`write_test_bundle` / :func:`assemble_test_graph` /
+  :class:`RecordWriteResult` -- the test-record writer
+  (:mod:`.record_writer`; the wizard's export and the headless service)
 """
 
 from .calculator_builder import build_calculator
@@ -65,6 +68,7 @@ from .equipment_resolver import resolve_equipment
 from .results_graph_builder import build_series_graph
 from .specimen_loader import SpecimenLoader
 from .ttl_loader import SHPBStateLike, TestTTLLoader
+from .record_writer import RecordWriteResult, assemble_test_graph, write_test_bundle
 
 __all__ = [
     'SpecimenLoader',
@@ -74,4 +78,7 @@ __all__ = [
     'build_calculator',
     'build_series_graph',
     'resolve_equipment',
+    'RecordWriteResult',
+    'assemble_test_graph',
+    'write_test_bundle',
 ]

@@ -1,0 +1,217 @@
+"""
+Integration test: the SHPB wizard's export and the Qt-free writer write the same record.
+
+The wizard's ``ExportPage`` delegates to
+:func:`dynamat.mechanical.shpb.io.record_writer.write_test_bundle`, with the
+page graphs its pages recorded; the headless SHPB service calls the same
+writer and lets it build the page graphs itself.  This module pins that
+the same analysis state gives isomorphic records both ways (timestamps
+aside), and that the record passes the real gate.
+
+Workflow:
+  1. Replay the frozen ``DYNML-SS316-0040`` test (its raw CSV, stored
+     windows and shifts) through :mod:`dynamat.mechanical.shpb.pipeline`
+     into a headless ``AnalysisState``; copy it into the wizard's
+     ``SHPBAnalysisState``.
+  2. GUI: each wizard page records its ``_build_page_graph``; the export
+     page's ``_export_test`` writes the bundle (dialogs and hub push
+     stubbed).
+  3. Headless: the same state through ``write_test_bundle``.
+  4. Compare the two TTLs without the creation / analysis / file
+     timestamps; check the gate passed.
+
+Ontology Terms
+--------------
+- ``dyn:SHPBCompression`` and its sub-instances; ``dyn:hasCreatedDate`` /
+  ``dyn:hasAnalysisTimestamp`` (the only triples allowed to differ)
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.analysis.shpb.pages` -- the GUI path
+- :mod:`dynamat.mechanical.shpb.io.record_writer` -- the writer
+
+Fixtures used:
+  - ``service_data_tree`` / ``service_ontology_manager`` (conftest) with
+    the SHPB catalog; ``qtbot``.
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import shutil
+from pathlib import Path
+
+import pytest
+from PyQt6.QtWidgets import QMessageBox
+from rdflib import Graph, URIRef
+from rdflib.compare import graph_diff, isomorphic, to_isomorphic
+
+DYN = "https://dynamat.utep.edu/ontology#"
+USER = DYN + "User_SvcTester"   # conftest.CATALOG_TTL
+FIXTURE_SPECIMEN = "DYNML-SS316-0040"
+FIXTURE_DIR = Path(__file__).resolve().parents[1] / "fixtures" / FIXTURE_SPECIMEN
+TEST_ID = "DYNML_SS316_0040_SHPBTest"
+
+
+def seed_fixture_specimen(specimens_dir: Path) -> Path:
+    """Copy the fixture's specimen record (only) into *specimens_dir*; return its folder."""
+    folder = specimens_dir / FIXTURE_SPECIMEN
+    folder.mkdir(parents=True, exist_ok=True)
+    source = FIXTURE_DIR / f"{FIXTURE_SPECIMEN}_specimen.ttl"
+    (folder / source.name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    return folder
+_VOLATILE = {URIRef(DYN + p) for p in ("hasCreatedDate", "hasAnalysisTimestamp", "hasModifiedDate")}
+
+
+def replayed_state(om):
+    """A headless state replaying the fixture test (stored windows and shifts)."""
+    from dynamat.mechanical.shpb import pipeline as P
+    from dynamat.mechanical.shpb.io import TestTTLLoader, resolve_equipment
+    from dynamat.mechanical.shpb.io.specimen_loader import SpecimenLoader
+    from dynamat.mechanical.shpb.io.record_setup import (
+        TEST_PLACEHOLDER, apply_pulse_uncertainties, compute_pulse_characteristics,
+        stamp_computed_pulse_values,
+    )
+    from dynamat.mechanical.shpb.regenerate import _load_specimen_data
+
+    state = P.AnalysisState()
+    TestTTLLoader(qudt_manager=om.qudt_manager).load(FIXTURE_DIR / f"{TEST_ID}.ttl", state)
+    state.loaded_test_ttl = None
+    state._loaded_from_previous = False
+    state.csv_file_path = FIXTURE_DIR / "raw" / f"{TEST_ID}_raw.csv"
+    state.specimen_id = FIXTURE_SPECIMEN
+    state.specimen_uri = DYN + "DYNML_SS316_0040"
+    state.specimen_data = _load_specimen_data(state.specimen_uri, om)
+    state.equipment_form_data[DYN + "hasTestID"] = TEST_ID
+    state.equipment_form_data[DYN + "performedOn"] = state.specimen_uri
+    loader = SpecimenLoader(om)
+    loader.load_specimen_files()
+    state.equipment_properties = resolve_equipment(
+        equipment_form_data=state.equipment_form_data, gauge_mapping=state.gauge_mapping,
+        specimen_loader=loader)
+    state.pulse_windows = P.stored_windows(state)
+    P.segment_pulses(state, P.SPECIMEN_PULSES)
+    P.apply_stored_shifts(state)
+    # The five pulse values as the equipment form's rules compute them over
+    # this (synthetic) catalog, then the page's uncertainties and stamp.
+    from dynamat.ontology.input_contract import get_cached_contract
+
+    outcome = get_cached_contract(om).rule_evaluator.evaluate(
+        DYN + "SHPBCompression", state.equipment_form_data)
+    for target, calc in outcome.calculations.items():
+        if calc.status == "computed":
+            state.equipment_form_data[target] = {
+                "value": calc.value, "unit": calc.unit, "uncertainty": calc.uncertainty or None,
+                "pattern": "quantity_value"}
+    state.pulse_characteristics = compute_pulse_characteristics(
+        state.equipment_properties, state.equipment_form_data, state.sampling_interval, om)
+    apply_pulse_uncertainties(state.equipment_form_data, state.pulse_characteristics)
+    # What the equipment page does on Next (the fixture predates the stamp).
+    stamp_computed_pulse_values(state.equipment_form_data, DYN + TEST_PLACEHOLDER)
+    P.calculate(state, om)
+    P.evaluate_metrics(state, om)
+    state.export_form_data = {DYN + "isAssessmentOverridden": False}
+    return state
+
+
+def _as_wizard_state(headless):
+    from dynamat.gui.widgets.analysis.shpb.state import SHPBAnalysisState
+
+    gui = SHPBAnalysisState()
+    for f in dataclasses.fields(gui):
+        if hasattr(headless, f.name):
+            setattr(gui, f.name, copy.deepcopy(getattr(headless, f.name)))
+    return gui
+
+
+def _without_volatile(path: Path) -> Graph:
+    g = Graph()
+    g.parse(str(path), format="turtle")
+    for triple in list(g):
+        if triple[1] in _VOLATILE:
+            g.remove(triple)
+    return g
+
+
+@pytest.fixture(scope="module")
+def om(service_ontology_manager):
+    return service_ontology_manager
+
+
+@pytest.fixture(scope="module")
+def specimen_folder(service_data_tree, om):
+    import dynamat.config as _cfg
+
+    return seed_fixture_specimen(_cfg.config.SPECIMENS_DIR)
+
+
+def _reset(folder: Path) -> None:
+    for item in folder.iterdir():
+        if item.name.endswith("_specimen.ttl"):
+            continue
+        shutil.rmtree(item) if item.is_dir() else item.unlink()
+    seed_fixture_specimen(folder.parent)
+
+
+def test_wizard_export_equals_the_writer(om, specimen_folder, qtbot, monkeypatch):
+    from dynamat.gui.widgets.analysis.shpb.pages import (
+        AlignmentPage, EquipmentPage, ExportPage, PulseDetectionPage, RawDataPage,
+        ResultsPage, SegmentationPage,
+    )
+    from dynamat.gui.widgets.analysis.shpb.pages import export_page as export_mod
+    from dynamat.gui.widgets.validation_results_dialog import ValidationResultsDialog
+    from dynamat.mechanical.shpb.io import write_test_bundle
+
+    headless = replayed_state(om)
+    gui = _as_wizard_state(headless)
+
+    # -- GUI: every page records its contribution, the export page writes.
+    for key, cls in (("raw_data", RawDataPage), ("equipment", EquipmentPage),
+                     ("pulse_detection", PulseDetectionPage), ("segmentation", SegmentationPage),
+                     ("alignment", AlignmentPage), ("results", ResultsPage)):
+        page = cls(state=gui, ontology_manager=om)
+        qtbot.addWidget(page)
+        graph = page._build_page_graph()
+        assert graph is not None, key
+        page._record_page_graph(graph, page_key=key)
+    export = ExportPage(state=gui, ontology_manager=om)
+    qtbot.addWidget(export)
+    export._record_page_graph(export._build_page_graph(), page_key="export")
+    monkeypatch.setattr(export, "get_current_user", lambda: USER)
+    monkeypatch.setattr(export, "show_error", lambda *a, **k: pytest.fail(f"export error {a}"))
+    monkeypatch.setattr(export, "show_warning", lambda *a, **k: None)
+    monkeypatch.setattr(export_mod, "push_saved_paths", lambda *a, **k: None)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+    monkeypatch.setattr(ValidationResultsDialog, "exec", lambda self: 0)
+    assert export._export_test() is True
+    gui_ttl = specimen_folder / f"{TEST_ID}.ttl"
+    gui_graph = _without_volatile(gui_ttl)
+    gui_files = sorted(p.relative_to(specimen_folder).as_posix()
+                       for p in specimen_folder.rglob("*") if p.is_file())
+    specimen_link = (specimen_folder / f"{FIXTURE_SPECIMEN}_specimen.ttl").read_text(encoding="utf-8")
+    assert f"dyn:{TEST_ID}" in specimen_link
+
+    # -- Headless: the same state, the writer builds the page graphs itself.
+    _reset(specimen_folder)
+    result = write_test_bundle(headless, ontology_manager=om, user=USER, is_new=True)
+    assert result.ok, [v.message for v in result.report.errors] if result.report else result.errors
+    assert result.linked_specimen
+    io_graph = _without_volatile(result.ttl_path)
+    io_files = sorted(p.relative_to(specimen_folder).as_posix()
+                      for p in specimen_folder.rglob("*") if p.is_file())
+
+    _, only_gui, only_io = graph_diff(to_isomorphic(gui_graph), to_isomorphic(io_graph))
+    assert isomorphic(gui_graph, io_graph), (sorted(map(str, only_gui))[:10], sorted(map(str, only_io))[:10])
+    assert gui_files == io_files
+    _reset(specimen_folder)
+
+
+def test_dry_run_writes_nothing(om, specimen_folder):
+    from dynamat.mechanical.shpb.io import write_test_bundle
+
+    before = sorted(p.name for p in specimen_folder.rglob("*"))
+    result = write_test_bundle(replayed_state(om), ontology_manager=om, user=USER, dry_run=True)
+    assert result.report is not None and result.report.conforms
+    assert not result.written
+    assert sorted(p.name for p in specimen_folder.rglob("*")) == before

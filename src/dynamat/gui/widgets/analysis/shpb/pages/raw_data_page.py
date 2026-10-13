@@ -34,8 +34,8 @@ Related Modules
 ---------------
 - :mod:`dynamat.gui.widgets.base.raw_data_loader` — supplies the
   :class:`RawDataLoaderWidget` consumed here
-- :mod:`dynamat.gui.parsers.rdf_core` — supplies graph helpers used
-  by the validation pipeline
+- :mod:`dynamat.mechanical.shpb.io.record_writer` — builds the page
+  graph (:func:`raw_data_graph`)
 - :mod:`dynamat.gui.widgets.base.property_display` — surfaces the
   computed sampling interval / total samples
 """
@@ -51,17 +51,16 @@ from PyQt6.QtWidgets import (
     QGroupBox, QGridLayout, QLabel, QComboBox, QScrollArea, QWidget,
     QVBoxLayout, QHBoxLayout, QSpinBox, QFormLayout,
 )
-from rdflib import Graph, Namespace, URIRef
-from rdflib.namespace import RDF
+from rdflib import Graph
 
 from .base_page import BaseSHPBPage
 from ......config import config
-from .....parsers import rdf_core
 from ....base.raw_data_loader import RawDataLoaderConfig, RawDataLoaderWidget
 from ....base.property_display import PropertyDisplayWidget, PropertyDisplayConfig
 from ....base.quantity_value_widget import QuantityValueWidget
-from ..constants import COMPUTED_SOURCE, DYN_NS
+from ..constants import DYN_NS
 from dynamat.ontology.query.form_defaults import class_defaults
+from dynamat.mechanical.shpb.io.record_writer import raw_data_graph
 
 logger = logging.getLogger(__name__)
 
@@ -460,176 +459,21 @@ class RawDataPage(BaseSHPBPage):
     def _build_page_graph(self) -> Optional[Graph]:
         """Build partial RDF graph for SHACL validation of raw data.
 
-        Creates:
-        - An AnalysisFile node with file metadata (via InstanceWriter)
-        - A RawSignal + DataSeries node per mapped column with
-          hasSamplingInterval and measuredBy; the sampling-interval QV
-          is stamped ``dc:source "Computed"`` and
-          ``prov:wasGeneratedBy dyn:_val_equipment`` (finding H9)
-        - SeriesType individual type declarations
-        - Strain gauge links on the equipment node
+        :func:`~dynamat.mechanical.shpb.io.record_writer.raw_data_graph`,
+        the builder the headless SHPB service uses too: the raw CSV
+        ``dyn:AnalysisFile``, a ``dyn:RawSignal`` per mapped column (its
+        sampling-interval QV stamped ``dc:source "Computed"`` +
+        ``prov:wasGeneratedBy dyn:_val_equipment``, finding H9), the gauge
+        links and the per-channel ``dyn:DAQChannelConfig`` instances.
+        Records the series URIs on ``state.raw_series_uris``.
 
         Returns:
             RDF graph, or None on error.
         """
         try:
-            DYN = Namespace(DYN_NS)
-            writer = self._instance_writer
-            g = Graph()
-            rdf_core.setup_namespaces(g, writer.ns_manager)
-
-            test_id = (
-                self.state.test_id
-                or (f"{self.state.specimen_id}_SHPBTest" if self.state.specimen_id else "_val")
+            return raw_data_graph(
+                self.state, writer=self._instance_writer, ontology_manager=self.ontology_manager,
             )
-
-            # AnalysisFile node
-            file_path = (
-                str(self.state.csv_file_path)
-                if self.state.csv_file_path
-                else "raw_data.csv"
-            )
-            file_form_data = {
-                f"{DYN_NS}hasFilePath": file_path,
-                f"{DYN_NS}hasFileFormat": "csv",
-            }
-            if self.state.total_samples is not None:
-                file_form_data[f"{DYN_NS}hasDataPointCount"] = self.state.total_samples
-            if self.state.raw_df is not None:
-                file_form_data[f"{DYN_NS}hasColumnCount"] = len(self.state.raw_df.columns)
-
-            raw_file_ref = writer.create_single_instance(
-                g, file_form_data, f"{DYN_NS}AnalysisFile", f"{test_id}_raw_csv"
-            )
-
-            # Sampling interval (μs) already stored on state
-            sampling_interval_us = self.state.sampling_interval
-
-            # The test's placeholder node, shared with the equipment page;
-            # ExportPage._rename_instance_ids rewrites it to the test URI
-            # in subject and object position alike.
-            equipment_node = DYN["_val_equipment"]
-
-            # Gauge URI mapping
-            inc_gauge = self.state.gauge_mapping.get("incident")
-            tra_gauge = self.state.gauge_mapping.get("transmitted")
-            gauge_for_signal: Dict[str, list] = {
-                "time": [u for u in (inc_gauge, tra_gauge) if u],
-                "incident": [inc_gauge] if inc_gauge else [],
-                "transmitted": [tra_gauge] if tra_gauge else [],
-            }
-
-            # Load ontology-driven series metadata
-            from dynamat.mechanical.shpb.io.series_config import get_series_metadata
-            series_metadata = get_series_metadata(self.ontology_manager)
-
-            for key, col_name in self.state.column_mapping.items():
-                meta = series_metadata.get(key, {})
-
-                series_form_data: Dict = {
-                    f"{DYN_NS}hasColumnName": col_name,
-                    f"{DYN_NS}hasDataFile": str(raw_file_ref),
-                }
-
-                # Add column index from raw_df column position
-                if self.state.raw_df is not None and col_name in self.state.raw_df.columns:
-                    col_idx = list(self.state.raw_df.columns).index(col_name)
-                    series_form_data[f"{DYN_NS}hasColumnIndex"] = col_idx
-
-                # Ontology-driven metadata
-                if meta.get('series_type'):
-                    series_form_data[f"{DYN_NS}hasSeriesType"] = meta['series_type']
-                if meta.get('unit'):
-                    series_form_data[f"{DYN_NS}hasSeriesUnit"] = meta['unit']
-                if meta.get('quantity_kind'):
-                    series_form_data[f"{DYN_NS}hasQuantityKind"] = meta['quantity_kind']
-                if meta.get('legend_name'):
-                    series_form_data[f"{DYN_NS}hasLegendName"] = meta['legend_name']
-
-                if self.state.total_samples is not None:
-                    series_form_data[f"{DYN_NS}hasDataPointCount"] = self.state.total_samples
-
-                if sampling_interval_us is not None and sampling_interval_us > 0:
-                    # Measured from the time column, never typed: stamped
-                    # dc:source "Computed" + prov:wasGeneratedBy the test.
-                    series_form_data[f"{DYN_NS}hasSamplingInterval"] = {
-                        'value': float(sampling_interval_us),
-                        'unit': 'http://qudt.org/vocab/unit/MicroSEC',
-                        'quantity_kind': 'http://qudt.org/vocab/quantitykind/Time',
-                        'source': COMPUTED_SOURCE,
-                        'activity': str(equipment_node),
-                    }
-                else:
-                    self.logger.warning(
-                        "No sampling interval available — "
-                        "SHACL validation will flag missing hasSamplingInterval"
-                    )
-
-                # measuredBy → strain gauge(s) as list
-                gauges = gauge_for_signal.get(key, [])
-                if gauges:
-                    series_form_data[f"{DYN_NS}measuredBy"] = gauges if len(gauges) > 1 else gauges[0]
-
-                series_ref = writer.create_single_instance(
-                    g, series_form_data, f"{DYN_NS}RawSignal", f"{test_id}_{key}"
-                )
-                # Also declare as DataSeries
-                g.add((series_ref, RDF.type, DYN.DataSeries))
-
-                # Store URI in state for cross-page linking
-                self.state.raw_series_uris[key] = str(series_ref)
-
-                # Declare SeriesType individual
-                series_type_uri = meta.get('series_type')
-                if series_type_uri:
-                    st_ref = URIRef(series_type_uri)
-                    g.add((st_ref, RDF.type, DYN.SeriesType))
-
-                # Declare gauge types
-                for gauge_uri in gauges:
-                    gauge_ref = URIRef(gauge_uri)
-                    g.add((gauge_ref, RDF.type, DYN.StrainGauge))
-                    g.add((gauge_ref, RDF.type, DYN.MeasurementEquipment))
-
-            # Strain gauge → SHPBCompression link triples
-            # Same subject URI as equipment page, without rdf:type
-            if inc_gauge:
-                gauge_ref = URIRef(inc_gauge)
-                g.add((equipment_node, DYN.hasIncidentStrainGauge, gauge_ref))
-                g.add((gauge_ref, RDF.type, DYN.StrainGauge))
-            if tra_gauge:
-                gauge_ref = URIRef(tra_gauge)
-                g.add((equipment_node, DYN.hasTransmissionStrainGauge, gauge_ref))
-                g.add((gauge_ref, RDF.type, DYN.StrainGauge))
-
-            # DAQChannelConfig instances (per-channel, per-test)
-            daq = self.state.daq_config or {}
-            for channel, link_prop, suffix in [
-                ('incident', DYN.hasIncidentDAQConfig, '_val_incident_daq'),
-                ('transmitted', DYN.hasTransmissionDAQConfig, '_val_transmitted_daq'),
-            ]:
-                cfg = daq.get(channel, {})
-                if not cfg:
-                    continue
-                daq_form: Dict = {}
-                fs = cfg.get('adc_full_scale')
-                if fs is not None:
-                    daq_form[f"{DYN_NS}hasADCFullScale"] = fs
-                bits = cfg.get('adc_bits')
-                if bits is not None:
-                    daq_form[f"{DYN_NS}hasADCBits"] = bits
-                trig = cfg.get('trigger_threshold')
-                if trig is not None:
-                    daq_form[f"{DYN_NS}hasTriggerThreshold"] = trig
-
-                if daq_form:
-                    daq_ref = writer.create_single_instance(
-                        g, daq_form, f"{DYN_NS}DAQChannelConfig", suffix
-                    )
-                    g.add((equipment_node, link_prop, daq_ref))
-
-            return g
-
         except Exception as e:
             self.logger.error(f"Failed to build validation graph: {e}")
             return None

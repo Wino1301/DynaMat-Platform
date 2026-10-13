@@ -1,11 +1,11 @@
 """Facade tests for dynamat.mechanical.shpb.io.__init__.
 
 The ``io`` subpackage bridges the SHPB analysis pipeline to raw CSV
-and RDF.  Its ``__init__`` re-exports seven symbols from six sibling
+and RDF.  Its ``__init__`` re-exports ten symbols from seven sibling
 modules.  This test pins the facade contract.
 
 Validates that:
-- ``__all__`` exposes exactly the seven documented public symbols.
+- ``__all__`` exposes exactly the ten documented public symbols.
 - ``SpecimenLoader`` resolves to ``specimen_loader.SpecimenLoader``.
 - ``CSVDataHandler`` resolves to ``csv_data_handler.CSVDataHandler``.
 - ``build_calculator`` resolves to
@@ -48,6 +48,9 @@ _EXPECTED_ALL = {
     "build_calculator",
     "build_series_graph",
     "resolve_equipment",
+    "RecordWriteResult",
+    "assemble_test_graph",
+    "write_test_bundle",
 }
 
 
@@ -57,7 +60,7 @@ class TestPackageAll:
     def test_all_matches_documented_public_api(self):
         assert set(io.__all__) == _EXPECTED_ALL
 
-    def test_all_has_seven_entries(self):
+    def test_all_has_ten_entries(self):
         assert len(io.__all__) == len(_EXPECTED_ALL)
 
     def test_all_has_no_duplicates(self):

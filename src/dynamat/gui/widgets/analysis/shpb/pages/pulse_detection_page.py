@@ -33,8 +33,8 @@ Related Modules
   :class:`PulseDetector`
 - :mod:`dynamat.gui.builders.customizable_form_builder` — supplies
   the per-class form builder
-- :mod:`dynamat.gui.parsers.rdf_core` — graph helpers for the
-  page-level cumulative SHACL validation
+- :mod:`dynamat.mechanical.shpb.io.record_writer` — builds the page
+  graph (:func:`detection_graph`)
 - :mod:`dynamat.ontology.query.binding_helpers` — clause + binding
   builders consumed by the polarity / metric lookup helpers
 - :mod:`dynamat.ontology.query.form_defaults` — class and per-link
@@ -62,8 +62,7 @@ from PyQt6.QtWidgets import (
     QTabWidget, QWidget,
 )
 from PyQt6.QtCore import Qt
-from rdflib import Graph, Namespace, URIRef
-from rdflib.namespace import RDF
+from rdflib import Graph
 
 from .base_page import BaseSHPBPage
 from ...shared.components import SignalSpec, multi_signal_specs
@@ -74,12 +73,12 @@ from ......ontology.query.binding_helpers import (
     finalize,
 )
 from .....builders.customizable_form_builder import CustomizableFormBuilder
-from .....parsers import rdf_core
 
 logger = logging.getLogger(__name__)
 
 from ..constants import COMPUTED_SOURCE, DYN_NS
 from dynamat.ontology.query.form_defaults import class_defaults, link_defaults
+from dynamat.mechanical.shpb.io.record_writer import detection_graph
 
 _DETECTION_CLASS_URI = f"{DYN_NS}PulseDetectionParams"
 
@@ -235,50 +234,16 @@ class PulseDetectionPage(BaseSHPBPage):
     def _build_page_graph(self) -> Optional[Graph]:
         """Build partial RDF graph for SHACL validation of pulse detection data.
 
-        Creates one PulseDetectionParams instance per pulse type using
-        InstanceWriter.  Pulse characteristics are now form fields on the
-        equipment page and included in its validation graph via cumulative
-        merge, so they are not duplicated here.
+        :func:`~dynamat.mechanical.shpb.io.record_writer.detection_graph`:
+        one ``dyn:PulseDetectionParams`` per active pulse (placeholder
+        ``dyn:_val_<pulse>_detection``), with ``rdf:type`` on the polarity,
+        metric and series targets.
 
         Returns:
             RDF graph with PulseDetectionParams instances, or None on error.
         """
         try:
-            DYN = Namespace(DYN_NS)
-            DETECTION_CLASS = f"{DYN_NS}PulseDetectionParams"
-            writer = self._instance_writer
-            graph = Graph()
-            rdf_core.setup_namespaces(graph, writer.ns_manager)
-
-            # Object properties needing rdf:type on their targets
-            range_type_map = {
-                "hasDetectionPolarity": DYN.PolarityType,
-                "hasSelectionMetric": DYN.DetectionMetric,
-                "appliedToSeries": DYN.DataSeries,
-            }
-
-            detection_refs = {}
-            for pulse_type in self._active_pulse_types:
-                form_data = self.state.detection_form_data.get(pulse_type, {})
-                if not form_data:
-                    continue
-
-                inst_id = f"_val_{pulse_type}_detection"
-                instance_ref = writer.create_single_instance(
-                    graph, form_data, DETECTION_CLASS, inst_id
-                )
-                detection_refs[pulse_type] = instance_ref
-
-                # Add rdf:type for object property targets
-                for prop_name, range_class in range_type_map.items():
-                    uri = f"{DYN_NS}{prop_name}"
-                    value = form_data.get(uri)
-                    if value and isinstance(value, str):
-                        obj_ref = rdf_core.resolve_uri(value, writer.ns_manager)
-                        graph.add((obj_ref, RDF.type, range_class))
-
-            return graph
-
+            return detection_graph(self.state, writer=self._instance_writer)
         except Exception as e:
             self.logger.error(f"Failed to build validation graph: {e}")
             return None

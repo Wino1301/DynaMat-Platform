@@ -81,19 +81,24 @@ import logging
 from typing import TYPE_CHECKING, Optional
 
 from PyQt6.QtWidgets import QVBoxLayout, QLabel, QWidget, QComboBox, QLineEdit
-from rdflib import Graph, Namespace, URIRef
-from rdflib.namespace import RDF
+from rdflib import Graph
 
 from .base_page import BaseSHPBPage
 from .....parsers import rdf_core
-from ......ontology.query import extract_numeric_value, extract_uncertainty_value
-from ......ontology.qudt import QUDTConverter  # direct unit conversions (e.g. unit:MicroSEC)
-from ......mechanical.shpb.core.pulse_characteristics import PulseCharacteristics
 from ......mechanical.shpb.io.specimen_loader import SpecimenLoader
 from ......mechanical.shpb.io.equipment_resolver import resolve_equipment
+from ......mechanical.shpb.io.record_writer import equipment_graph
+from ......mechanical.shpb.io.record_setup import (
+    TEST_PLACEHOLDER,
+    apply_pulse_uncertainties,
+    compute_pulse_characteristics,
+    next_elastic_test_id,
+    specimen_test_id,
+    stamp_computed_pulse_values,
+)
 from ......config import config
 from .....builders.customizable_form_builder import CustomizableFormBuilder
-from ..constants import COMPUTED_SOURCE, DYN_NS
+from ..constants import DYN_NS
 
 if TYPE_CHECKING:
     # Type-only: importing ``dependencies`` at module scope closes a cycle.
@@ -112,20 +117,9 @@ _EXCLUDED_FORM_GROUPS: frozenset[str] = frozenset(
     {"StrainGaugeConfiguration", "UserSelection"}
 )
 
-# Placeholder instance ID of the page graph; the export page renames it
-# to the test URI (subject and object position alike).
-_EQUIPMENT_INSTANCE_ID = "_val_equipment"
-
-# Pulse characteristics the form rules compute from the striker velocity
-# and the striker / incident bars (re-run when any of them changes);
-# stamped dc:source "Computed" + prov:wasGeneratedBy the test on save.
-_COMPUTED_PULSE_PROPERTIES: tuple[str, ...] = (
-    "hasPulseDuration",
-    "hasPulseLength",
-    "hasPulseSpeed",
-    "hasPulseStrainAmplitude",
-    "hasPulseStressAmplitude",
-)
+# Placeholder instance ID of the page graph; the export renames it to the
+# test URI (subject and object position alike).  Defined with the writer.
+_EQUIPMENT_INSTANCE_ID = TEST_PLACEHOLDER
 
 
 class EquipmentPage(BaseSHPBPage):
@@ -299,68 +293,26 @@ class EquipmentPage(BaseSHPBPage):
     def _build_page_graph(self) -> Optional[Graph]:
         """Build partial RDF graph scoped to equipment-page fields only.
 
-        Only includes properties from the equipment page form groups:
-        Identification, BarConfiguration, TestConditions,
-        PulseCharacteristics, and HighTemperatureTesting.
-        Properties set on other pages (alignment, science trust card,
-        detection params, segmentation, data series / analysis files,
-        strain gauges) are excluded so their shapes don't fire here;
-        ``dyn:hasUser`` is injected from the main-window user instead,
-        when one is selected.  This page writes no file: the graph is
-        its contribution to the export merge (and the TTL preview), and
-        ``ExportPage._export_test`` refuses to export without a user,
-        drops this ``dyn:hasUser`` and stamps the user selected at
-        export time, so a missing user here needs no second refusal.
+        :func:`~dynamat.mechanical.shpb.io.record_writer.equipment_graph`:
+        the test node (placeholder ``dyn:_val_equipment``) from
+        ``state.equipment_form_data``, without the properties other pages
+        own (alignment, trust card, detection, segmentation, data series
+        and files, strain gauges); ``dyn:hasUser`` from the main-window
+        user when one is selected.  This page writes no file: the graph
+        is its contribution to the export merge (and the TTL preview),
+        and the export refuses without a user and re-stamps
+        ``dyn:hasUser`` with the user selected then.
 
         Returns:
             RDF graph with SHPBCompression instance, or None on error.
         """
         if not self.state.equipment_form_data:
             return None
-
         try:
-            DYN = Namespace(DYN_NS)
-
-            # Downstream properties not on this page
-            exclude = {
-                # Alignment
-                "hasAlignmentParams",
-                # Science Trust Card (DQV metrics)
-                "hasScienceTrustCard",
-                # Detection
-                "hasPulseDetectionParams",
-                # Segmentation
-                "hasSegmentationParams",
-                # Data series
-                "hasDataSeries", "hasAnalysisFile",
-                # Strain gauges (set on raw data page)
-                "hasIncidentStrainGauge", "hasTransmissionStrainGauge",
-                # User is injected separately below
-                "hasUser",
-            }
-
-            # Build extra triples: inject user from main window context.
-            # Conditional on purpose: the export gates on the user and
-            # re-stamps dyn:hasUser itself (see the docstring).
-            extra_triples = []
-            current_user = self.get_current_user()
-            if current_user:
-                instance_uri = rdf_core.create_instance_uri(
-                    _EQUIPMENT_INSTANCE_ID, self._instance_writer.ns_manager,
-                )
-                extra_triples.append(
-                    (instance_uri, DYN.hasUser, URIRef(current_user))
-                )
-
-            return self._build_graph_from_form_data(
-                self.state.equipment_form_data,
-                f"{DYN_NS}SHPBCompression",
-                _EQUIPMENT_INSTANCE_ID,
-                exclude_properties=exclude,
-                extra_triples=extra_triples,
-                skip_range_types={"performedOn", "hasUser"},
+            return equipment_graph(
+                self.state, writer=self._instance_writer,
+                ontology_manager=self.ontology_manager, user=self.get_current_user() or None,
             )
-
         except Exception as e:
             self.logger.error(f"Failed to build validation graph: {e}")
             return None
@@ -414,7 +366,7 @@ class EquipmentPage(BaseSHPBPage):
 
                 # Generate test ID from specimen ID
                 if specimen_id:
-                    test_id = f"{specimen_id.replace('-', '_')}_SHPBTest"
+                    test_id = specimen_test_id(specimen_id)
                 else:
                     local_name = specimen_uri.split('#')[-1] if '#' in specimen_uri else specimen_uri.split('/')[-1]
                     test_id = f"{local_name}_SHPBTest"
@@ -525,37 +477,15 @@ class EquipmentPage(BaseSHPBPage):
     def _generate_elastic_test_id(self, test_date: str = None) -> str:
         """Generate auto-incremented elastic test ID.
 
-        Format: ELASTIC_SHPB_{YYYYMMDD}_{XXXX}
-        Scans ELASTIC_DIR for existing tests on the same date.
+        Format: ELASTIC_SHPB_{YYYYMMDD}_{XXXX};
+        :func:`~dynamat.mechanical.shpb.io.record_setup.next_elastic_test_id`
+        over ``config.ELASTIC_DIR``.
 
         Args:
             test_date: Date string in YYYYMMDD format.
                        Defaults to today if not provided.
         """
-        from datetime import date as date_cls
-        from dynamat.config import config
-
-        if not test_date:
-            test_date = date_cls.today().strftime('%Y%m%d')
-
-        prefix = f"ELASTIC_SHPB_{test_date}_"
-
-        # Find existing elastic tests for this date
-        seq = 1
-        if config.ELASTIC_DIR.exists():
-            existing = [
-                d.name for d in config.ELASTIC_DIR.iterdir()
-                if d.is_dir() and d.name.startswith(prefix)
-            ]
-            if existing:
-                for name in existing:
-                    try:
-                        num = int(name[len(prefix):])
-                        seq = max(seq, num + 1)
-                    except ValueError:
-                        pass
-
-        return f"{prefix}{seq:04d}"
+        return next_elastic_test_id(test_date or None, config.ELASTIC_DIR)
 
     def _restore_selections(self) -> None:
         """Restore previous selections from state equipment form data."""
@@ -604,184 +534,66 @@ class EquipmentPage(BaseSHPBPage):
     def _store_pulse_characteristics(self) -> None:
         """Store pulse characteristics in state for cross-page use (detection page).
 
-        Uses PulseCharacteristics to compute all 5 pulse values plus their
-        standard uncertainties from equipment properties.  All values are
-        converted to SI via PropertyUnitResolver (same pattern as results_page),
-        passed to the calculator, then converted back to ontology display units
-        for storage.
+        :func:`~dynamat.mechanical.shpb.io.record_setup.compute_pulse_characteristics`
+        computes the five pulse values and their uncertainties (and
+        ``pulse_points``) from the equipment, the striker velocity and
+        the sampling interval; the uncertainties go into the five pulse
+        QV dicts of ``state.equipment_form_data``
+        (:func:`~dynamat.mechanical.shpb.io.record_setup.apply_pulse_uncertainties`,
+        the form rules cannot propagate them through nested equipment
+        inputs) and into the widgets, so the user sees them.
 
         The detection page reads state.pulse_characteristics to auto-fill
         hasPulsePoints in its PulseDetectionParams forms.
 
-        Each of the 5 pulse QV dicts in ``state.equipment_form_data`` is
-        first stamped by :meth:`_stamp_computed_pulse_values`; the stamp
-        does not depend on the uncertainty computation below succeeding,
-        because the form rules have already computed the values by the
-        time this runs.
+        Each of the 5 pulse QV dicts is first stamped by
+        :meth:`_stamp_computed_pulse_values`; the stamp does not depend
+        on the uncertainty computation succeeding, because the form rules
+        have already computed the values by the time this runs.
         """
-        equipment = self.state.equipment_properties
         form_data = self.state.equipment_form_data
-        sampling_interval = self.state.sampling_interval
-
         if not form_data:
             return
         self._stamp_computed_pulse_values(form_data)
-        if not equipment:
+        if not self.state.equipment_properties:
             return
-
-        striker = equipment.get('striker_bar', {})
-        inc_bar = equipment.get('incident_bar', {})
-
-        striker_length = extract_numeric_value(striker.get('length'))
-        bar_wave_speed = extract_numeric_value(inc_bar.get('wave_speed'))
-        bar_density = extract_numeric_value(inc_bar.get('density'))
-
-        # Striker velocity from form QV widget
-        velocity_qv = form_data.get(f"{DYN_NS}hasStrikerVelocity")
-        striker_velocity = extract_numeric_value(velocity_qv)
-
-        if not all((striker_length, bar_wave_speed, bar_density,
-                     striker_velocity, sampling_interval)):
-            self.logger.warning("Missing inputs for pulse characteristics")
-            return
-
         try:
-            # ---- SI conversion via DomainQueries façade (logs one-shot
-            # warnings for properties missing dyn:hasUnit) ----
-            dq = self.ontology_manager.domain_queries
-            to_si = dq.convert_property_to_si
-            from_si = dq.convert_property_from_si
-
-            # Direct unit conversion (e.g. unit:MicroSEC) still goes
-            # through QUDTConverter — these calls already know the unit.
-            converter = QUDTConverter(self.ontology_manager.qudt_manager)
-
-            def _unc_si(val, prop):
-                """Convert absolute uncertainty to SI."""
-                return to_si(float(val), prop) if val else 0.0
-
-            # Input values → SI
-            L_si = to_si(float(striker_length), 'dyn:hasOriginalLength')
-            C_si = to_si(float(bar_wave_speed), 'dyn:hasWaveSpeed')
-            rho_si = to_si(float(bar_density), 'dyn:hasDensity')
-            V_si = to_si(float(striker_velocity), 'dyn:hasStrikerVelocity')
-            dt_si = converter.to_si(float(sampling_interval), 'unit:MicroSEC')
-
-            # Input uncertainties → SI
-            L_unc_si = _unc_si(striker.get('length_unc'), 'dyn:hasOriginalLength')
-            C_unc_si = _unc_si(inc_bar.get('wave_speed_unc'), 'dyn:hasWaveSpeed')
-            rho_unc_si = _unc_si(inc_bar.get('density_unc'), 'dyn:hasDensity')
-            V_unc_si = _unc_si(
-                extract_uncertainty_value(velocity_qv), 'dyn:hasStrikerVelocity'
+            chars = compute_pulse_characteristics(
+                self.state.equipment_properties, form_data,
+                self.state.sampling_interval, self.ontology_manager,
             )
-
-            # ---- Compute ----
-            calc = PulseCharacteristics(
-                striker_length=L_si,
-                bar_wave_speed=C_si,
-                bar_density=rho_si,
-                striker_length_unc=L_unc_si,
-                bar_wave_speed_unc=C_unc_si,
-                bar_density_unc=rho_unc_si,
-            )
-            result = calc.calculate(
-                striker_velocity=V_si,
-                sampling_interval=dt_si,
-                striker_velocity_unc=V_unc_si,
-            )
-
-            # ---- Convert results back to ontology display units ----
-            chars = {
-                'pulse_duration': from_si(result.pulse_duration, 'dyn:hasPulseDuration'),
-                'pulse_length': from_si(result.pulse_length, 'dyn:hasPulseLength'),
-                'pulse_speed': from_si(result.pulse_speed, 'dyn:hasPulseSpeed'),
-                'pulse_strain_amplitude': result.pulse_strain_amplitude,
-                'pulse_stress_amplitude': from_si(
-                    result.pulse_stress_amplitude, 'dyn:hasPulseStressAmplitude'
-                ),
-                'pulse_points': result.pulse_points,
-            }
-
-            # Store uncertainties (same display units as values)
-            if result.pulse_duration_unc is not None:
-                chars['pulse_duration_unc'] = from_si(
-                    result.pulse_duration_unc, 'dyn:hasPulseDuration'
-                )
-            if result.pulse_length_unc is not None:
-                chars['pulse_length_unc'] = from_si(
-                    result.pulse_length_unc, 'dyn:hasPulseLength'
-                )
-            if result.pulse_speed_unc is not None:
-                chars['pulse_speed_unc'] = from_si(
-                    result.pulse_speed_unc, 'dyn:hasPulseSpeed'
-                )
-            if result.pulse_strain_amplitude_unc is not None:
-                chars['pulse_strain_amplitude_unc'] = result.pulse_strain_amplitude_unc
-            if result.pulse_stress_amplitude_unc is not None:
-                chars['pulse_stress_amplitude_unc'] = from_si(
-                    result.pulse_stress_amplitude_unc, 'dyn:hasPulseStressAmplitude'
-                )
-
-            self.state.pulse_characteristics = chars
-
-            # ---- Write uncertainties back into form data + widgets ----
-            # The dependency system cannot propagate equipment-individual
-            # uncertainties (nested inputs are skipped).  Inject computed
-            # uncertainties into the QV dicts so the TTL writer includes
-            # qudt:standardUncertainty on all 5 pulse characteristic nodes,
-            # and update the form widgets so the user sees them.
-            unc_map = {
-                f"{DYN_NS}hasPulseDuration": chars.get('pulse_duration_unc'),
-                f"{DYN_NS}hasPulseLength": chars.get('pulse_length_unc'),
-                f"{DYN_NS}hasPulseSpeed": chars.get('pulse_speed_unc'),
-                f"{DYN_NS}hasPulseStrainAmplitude": chars.get('pulse_strain_amplitude_unc'),
-                f"{DYN_NS}hasPulseStressAmplitude": chars.get('pulse_stress_amplitude_unc'),
-            }
-            form_fields = self.form_widget.form_fields if self.form_widget else {}
-            for uri, unc in unc_map.items():
-                qv = form_data.get(uri)
-                if isinstance(qv, dict) and unc is not None and unc > 0:
-                    qv['uncertainty'] = unc
-
-                    # Update the widget spinbox so the uncertainty is visible
-                    field = form_fields.get(uri)
-                    if field and hasattr(field.widget, 'setShowUncertainty'):
-                        field.widget.setShowUncertainty(True)
-                        field.widget.uncertainty_spinbox.setValue(float(unc))
-
-            self.logger.info(
-                f"Pulse characteristics stored: {len(chars)} values, "
-                f"points={chars.get('pulse_points', 'N/A')}"
-            )
-
         except Exception as e:
             self.logger.error(f"Failed to compute pulse characteristics: {e}")
+            return
+        if chars is None:
+            return
+        self.state.pulse_characteristics = chars
+        applied = apply_pulse_uncertainties(form_data, chars)
+        form_fields = self.form_widget.form_fields if self.form_widget else {}
+        for uri, unc in applied.items():
+            field = form_fields.get(uri)
+            if field and hasattr(field.widget, 'setShowUncertainty'):
+                field.widget.setShowUncertainty(True)
+                field.widget.uncertainty_spinbox.setValue(float(unc))
+        self.logger.info(
+            f"Pulse characteristics stored: {len(chars)} values, "
+            f"points={chars.get('pulse_points', 'N/A')}"
+        )
 
     def _stamp_computed_pulse_values(self, form_data: dict) -> None:
         """Stamp the 5 pulse QV dicts as computed by this test.
 
-        The form rules (``gui_shpb_rules.ttl``, ``gui:shpb_calc_001``-
-        ``005``) fill the five pulse characteristics from the striker
-        velocity, the striker bar's length and the incident bar's wave
-        speed and density, and re-run when ``dyn:hasStrikerVelocity``,
-        ``dyn:hasStrikerBar`` or ``dyn:hasIncidentBar`` changes; the
-        operator never types them.  Each QV dict present in *form_data* gets
-        ``source = COMPUTED_SOURCE`` and ``activity`` = the page's
-        ``dyn:_val_equipment`` placeholder, which the export page's
-        ``_rename_instance_ids`` rewrites to the test URI, so the written
-        blank nodes carry ``dc:source`` + ``prov:wasGeneratedBy``.
+        :func:`~dynamat.mechanical.shpb.io.record_setup.stamp_computed_pulse_values`
+        with the page's ``dyn:_val_equipment`` placeholder as the activity,
+        which the export's ``rename_instance_ids`` rewrites to the test
+        URI, so the written blank nodes carry ``dc:source "Computed"`` +
+        ``prov:wasGeneratedBy`` the test.
 
         Parameters
         ----------
         form_data : dict
             ``state.equipment_form_data``; mutated in place.
         """
-        pulse_activity = str(rdf_core.create_instance_uri(
+        stamp_computed_pulse_values(form_data, str(rdf_core.create_instance_uri(
             _EQUIPMENT_INSTANCE_ID, self._instance_writer.ns_manager,
-        ))
-        for local_name in _COMPUTED_PULSE_PROPERTIES:
-            qv = form_data.get(f"{DYN_NS}{local_name}")
-            if isinstance(qv, dict):
-                qv['source'] = COMPUTED_SOURCE
-                qv['activity'] = pulse_activity
-
+        )))

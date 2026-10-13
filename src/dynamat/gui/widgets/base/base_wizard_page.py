@@ -32,7 +32,8 @@ Ontology Terms
 
 Related Modules
 ---------------
-- :mod:`dynamat.gui.parsers.rdf_core` — supplies graph helpers
+- :mod:`dynamat.gui.parsers.form_graph` — builds a page's graph from
+  its form data (:meth:`_build_graph_from_form_data`)
 - :mod:`dynamat.gui.widgets.base.plotting` — supplies
   :func:`create_plot_widget`
 - :mod:`dynamat.gui.widgets.validation_results_dialog` — opens at
@@ -79,11 +80,7 @@ from .measurement_widget import MeasurementWidget
 # facade is lazy, importing ``dynamat.gui.dependencies`` first would
 # hit the half-initialised module.
 
-from rdflib import Graph, Namespace, URIRef
-from rdflib.namespace import RDF
-
-from ....ontology.core.namespace_manager import NamespaceManager
-from ...parsers import rdf_core
+from rdflib import Graph
 
 # NOTE: ``create_plot_widget`` is imported inside :meth:`_create_plot`,
 # not here.  This module sits on the startup path (specimen_form →
@@ -777,26 +774,6 @@ class BaseWizardPage(QWizardPage):
             self._writer_cache = InstanceWriter(self.ontology_manager)
         return self._writer_cache
 
-    def _get_range_class(self, class_uri: str, property_local_name: str) -> str | None:
-        """Get rdfs:range class URI for an object property from cached metadata.
-
-        Args:
-            class_uri: Full URI of the OWL class (e.g. "https://dynamat.utep.edu/ontology#SHPBCompression")
-            property_local_name: Local name of the property (e.g. "hasStrikerBar")
-
-        Returns:
-            Full range class URI, or None if not found.
-        """
-        if not hasattr(self, '_metadata_cache'):
-            self._metadata_cache: dict[str, Any] = {}
-        if class_uri not in self._metadata_cache:
-            self._metadata_cache[class_uri] = self.ontology_manager.get_class_metadata_for_form(class_uri)
-        metadata = self._metadata_cache[class_uri]
-        for prop in metadata.properties:
-            if prop.name == property_local_name and prop.range_class:
-                return prop.range_class
-        return None
-
     def _build_graph_from_form_data(
         self,
         form_data: dict[str, Any],
@@ -808,9 +785,10 @@ class BaseWizardPage(QWizardPage):
     ) -> Graph:
         """Build an RDF graph from form data using InstanceWriter.
 
-        This delegates type conversion, URI resolution, and unit conversion
-        to InstanceWriter.create_single_instance(), then post-processes
-        object property targets to add rdf:type triples needed by SHACL.
+        Delegates to :func:`dynamat.gui.parsers.form_graph.graph_from_form_data`
+        (the instance, plus ``rdf:type`` on each object property's target
+        for SHACL ``sh:class``), the same build the headless SHPB
+        test-record writer uses.
 
         Args:
             form_data: Property URI -> value dict (from FormDataHandler).
@@ -824,52 +802,14 @@ class BaseWizardPage(QWizardPage):
         Returns:
             Populated RDF Graph.
         """
-        exclude_properties = exclude_properties or set()
-        skip_range_types = skip_range_types or set()
+        from ...parsers.form_graph import graph_from_form_data
 
-        # Filter form data by excluded property local names
-        filtered_data: dict[str, Any] = {}
-        for uri, value in form_data.items():
-            prop_name = NamespaceManager.extract_local_name(uri)
-            if prop_name not in exclude_properties:
-                filtered_data[uri] = value
-
-        # Build graph via InstanceWriter
-        writer = self._instance_writer
-        ns = writer.ns_manager
-        graph = Graph()
-        rdf_core.setup_namespaces(graph, ns)
-        instance_ref = writer.create_single_instance(
-            graph, filtered_data, class_uri, instance_id
+        return graph_from_form_data(
+            form_data, class_uri, instance_id,
+            writer=self._instance_writer, ontology_manager=self.ontology_manager,
+            exclude_properties=exclude_properties, extra_triples=extra_triples,
+            skip_range_types=skip_range_types,
         )
-
-        # Post-process: add rdf:type for object property targets
-        DYN = Namespace(self.DYN_NS)
-        for uri, value in filtered_data.items():
-            if value is None or value == "":
-                continue
-            prop_name = NamespaceManager.extract_local_name(uri)
-            if prop_name in skip_range_types:
-                continue
-
-            # Check if the value was resolved to a URIRef (object property)
-            rdf_value = rdf_core.convert_to_rdf_value(value, ns)
-            if isinstance(rdf_value, URIRef) and rdf_value != instance_ref:
-                range_class = self._get_range_class(class_uri, prop_name)
-                if range_class:
-                    range_ref = rdf_core.resolve_uri(range_class, ns)
-                    graph.add((rdf_value, RDF.type, range_ref))
-
-        # Add extra triples
-        if extra_triples:
-            for triple in extra_triples:
-                graph.add(triple)
-
-        self.logger.debug(
-            f"Built graph from form data: {len(graph)} triples, "
-            f"class={class_uri}, instance={instance_id}"
-        )
-        return graph
 
     # ==================== PAGE-GRAPH ACCUMULATION ====================
 

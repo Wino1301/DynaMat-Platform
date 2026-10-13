@@ -26,6 +26,14 @@ How it stays faithful
 - **Every other parameter comes off the TTL too**, through the one
   :class:`TestTTLLoader` the wizard uses, so a regenerated file reflects the
   analysis that was actually performed rather than current defaults.
+- **Windows are re-detected and checked against the stored indices**
+  (``dyn:hasStartIndex`` / ``dyn:hasEndIndex``).  A difference is reported
+  (:attr:`RegenerateResult.window_mismatch`, a ``WARN`` line from the CLI)
+  and the stored window is used: it is what the archive was computed from.
+  On the 2026-10-13 tree 4 windows of 160 tests re-detect one sample off.
+- **The stages are the shared pipeline** (:mod:`.pipeline`): the same
+  state, detection, segmentation, stored-shift alignment and calculation
+  the headless SHPB service runs.
 - **The time base is the stored ``dyn:hasSamplingInterval``**, because that
   is what the wizard aligned with — see :func:`_resolve_dt_ms` for when the
   raw column overrides it, and for the +4% bias the literal's rounding bakes
@@ -72,6 +80,7 @@ Related Modules
 - :mod:`dynamat.mechanical.shpb.io.ttl_loader` — the single TTL→params parser
 - :mod:`dynamat.mechanical.shpb.io.equipment_resolver` — the single equipment
   resolver
+- :mod:`dynamat.mechanical.shpb.pipeline` — the state and the stages
 - :mod:`dynamat.mechanical.shpb.core.pulse_alignment` — ``apply_shifts``
 - :mod:`dynamat.mechanical.shpb.reprocess` — the uncertainty reprocessor
 - :mod:`dynamat.__main__` — exposes this via ``dynamat --regenerate``
@@ -88,10 +97,30 @@ import pandas as pd
 from rdflib import Graph, Namespace
 from rdflib.namespace import RDF
 
-from .core import PulseDetector, PulseAligner
-from .io import TestTTLLoader, build_calculator, resolve_equipment
-from .io.sampling import measure_sampling_interval
+from . import pipeline
+from .core import PulseAligner  # noqa: F401  (tests patch regenerate.PulseAligner)
+from .io import TestTTLLoader, resolve_equipment
 from .io.specimen_loader import SpecimenLoader
+from .pipeline import (
+    PULSE_SOURCE_CHANNEL,
+    WINDOWED_RENAME,
+    AnalysisState,
+    apply_stored_shifts,
+    as_int,
+    calculate,
+    detect_windows,
+    form_number,
+    k_trials_of,
+    local_name,
+    measure_raw_dt_ms,
+    metric_of,
+    polarity_of,
+    resolve_dt_ms,
+    resolve_raw_column,
+    segment_points,
+    segment_pulses,
+    stored_windows,
+)
 
 if TYPE_CHECKING:
     from dynamat.ontology import OntologyManager
@@ -109,89 +138,28 @@ GATE_TOLERANCE = 1e-4
 # summary, but the gate compares every shared column, not just this one.
 GATE_COLUMN = "stress_1w"
 
-# Calculator output keys → the semantic names written to `processed/`.
-# Must match `results_page._calculate_results`, which is what wrote every
-# existing file and what `reprocess` reads back.
-_WINDOWED_RENAME = {
-    'time': 'time_windowed',
-    'incident': 'incident_windowed',
-    'transmitted': 'transmitted_windowed',
-    'reflected': 'reflected_windowed',
-}
-
-# Which raw channel each pulse is detected on.  The reflected wave travels
-# back up the incident bar, so it is recorded by the incident gauge.
-_PULSE_SOURCE_CHANNEL = {
-    'incident': 'incident',
-    'reflected': 'incident',
-    'transmitted': 'transmitted',
-}
-
-_DEFAULT_PULSE_POINTS = 15000
-_DEFAULT_K_TRIALS = "6000,4000,2000"
-
-# Time-unit local name → milliseconds, the unit PulseAligner works in.
-_TO_MS = {
-    'SEC': 1e3, 'MilliSEC': 1.0, 'MicroSEC': 1e-3, 'NanoSEC': 1e-6,
-}
-
-# Past this ratio the stored `hasSamplingInterval` is not a rounding of the
-# real spacing but a different quantity — in practice a pre-migration literal
-# recorded in the wrong unit (12.5 μs where 0.0125 μs was meant, a factor of
-# 1000).  Below it, the stored value is a lossy copy of the same number and is
-# what the archive was computed from, so it wins.  See `_resolve_dt_ms`.
-_DT_UNUSABLE_RATIO = 100.0
-
-# Warn — but still prefer the stored literal — past this much disagreement.
-_DT_DISAGREEMENT_RATIO = 1.01
-
 # The canonical raw-CSV columns.  `CSVDataHandler.REQUIRED_COLUMNS` is the
 # same list: `export_page` renames the imported frame to these names before
 # writing `raw/`, so the stored copy is always canonical regardless of what
 # the DAQ called its channels.
 _CANONICAL_COLUMNS = ('time', 'incident', 'transmitted')
 
-
-@dataclass
-class RegenState:
-    """Headless :class:`SHPBStateLike` container plus the pipeline's scratch.
-
-    The parser populates the first block; the stages below fill the rest.
-    Deliberately not the wizard's ``SHPBAnalysisState`` — that lives in the
-    GUI package, and importing it here would invert the layering.
-    """
-
-    # -- written by TestTTLLoader ---------------------------------------
-    raw_df: pd.DataFrame | None = None
-    csv_file_path: Path | None = None
-    total_samples: int | None = None
-    column_mapping: dict[str, str] = field(default_factory=dict)
-    gauge_mapping: dict[str, str | None] = field(default_factory=dict)
-    sampling_interval: float | None = None       # microseconds (μs)
-    raw_file_metadata: dict[str, Any] | None = None
-    daq_config: dict[str, dict[str, Any]] | None = None
-    equipment_form_data: dict[str, Any] | None = None
-    detection_form_data: dict[str, dict[str, Any]] = field(default_factory=dict)
-    segmentation_form_data: dict[str, Any] | None = None
-    alignment_form_data: dict[str, Any] | None = None
-    metrics_form_data: dict[str, Any] | None = None
-    equilibrium_form_data: dict[str, Any] | None = None
-    export_form_data: dict[str, Any] | None = None
-    test_id: str | None = None
-    _loaded_from_previous: bool = False
-    loaded_test_ttl: Path | None = None
-
-    # -- filled by the regeneration stages -------------------------------
-    raw_dt_ms: float | None = None
-    """Sample spacing measured off the raw time column, in milliseconds."""
-    is_elastic: bool = False
-    specimen_uri: str | None = None
-    specimen_data: dict[str, Any] | None = None
-    equipment_properties: dict[str, Any] | None = None
-    pulse_windows: dict[str, tuple] = field(default_factory=dict)
-    segmented_pulses: dict[str, np.ndarray] = field(default_factory=dict)
-    aligned_pulses: dict[str, np.ndarray | None] = field(default_factory=dict)
-    time_vector: np.ndarray | None = None
+# The pipeline state and stages this module runs (dynamat.mechanical.shpb.
+# pipeline, shared with the headless SHPB service).  The old private names
+# stay as aliases: the regenerate tests and the corpus probes use them.
+RegenState = AnalysisState
+_WINDOWED_RENAME = WINDOWED_RENAME
+_PULSE_SOURCE_CHANNEL = PULSE_SOURCE_CHANNEL
+_DEFAULT_PULSE_POINTS = pipeline._DEFAULT_PULSE_POINTS
+_DEFAULT_K_TRIALS = pipeline._DEFAULT_K_TRIALS
+_local = local_name
+_polarity = polarity_of
+_metric = metric_of
+_k_trials = k_trials_of
+_num = form_number
+_as_int = as_int
+_segment_points = segment_points
+_resolve_dt_ms = resolve_dt_ms
 
 
 @dataclass
@@ -205,6 +173,8 @@ class RegenerateResult:
     gate: "GateReport" | None = None
     skipped: str | None = None
     """Reason the specimen was skipped, or ``None`` when it was processed."""
+    window_mismatch: dict[str, tuple] = field(default_factory=dict)
+    """Pulse -> (re-detected, stored) window, for each that differs."""
 
     @property
     def ok(self) -> bool:
@@ -217,395 +187,49 @@ class RegenerateResult:
         return self.gate.max_error if self.gate else None
 
 
-# ----------------------------------------------------------------------
-# Parameter extraction
-# ----------------------------------------------------------------------
-
-def _local(value: Any) -> str:
-    """Local name of a URI-ish value; ``''`` for None."""
-    return str(value or "").rsplit("#", 1)[-1].rsplit("/", 1)[-1]
-
-
-def _polarity(value: Any) -> str:
-    """``dyn:TensilePolarity`` / ``'tensile'`` → ``'tensile'``."""
-    return "tensile" if "tensile" in _local(value).lower() else "compressive"
-
-
-def _metric(value: Any) -> str:
-    """``dyn:PeakMetric`` / ``'peak'`` → ``'peak'``, else ``'median'``."""
-    return "peak" if "peak" in _local(value).lower() else "median"
-
-
-def _k_trials(value: Any) -> tuple:
-    """Parse the stored k-trial list (``"6000,4000,2000"``)."""
-    if isinstance(value, (list, tuple)):
-        return tuple(float(v) for v in value)
-    text = str(value or _DEFAULT_K_TRIALS)
-    out = []
-    for part in text.replace(";", ",").split(","):
-        part = part.strip()
-        if part:
-            try:
-                out.append(float(part))
-            except ValueError:
-                logger.warning("Unparseable k-trial %r — ignored", part)
-    return tuple(out) or tuple(
-        float(v) for v in _DEFAULT_K_TRIALS.split(",")
-    )
-
-
-def _num(props: dict[str, Any], name: str, default=None):
-    """Read a numeric parameter, unwrapping a QuantityValue dict."""
-    value = props.get(f"{_DYN_NS}{name}", default)
-    if isinstance(value, dict):
-        value = value.get("value", default)
-    return value
-
-
-# ----------------------------------------------------------------------
-# Stages
-# ----------------------------------------------------------------------
-
-def resolve_raw_column(
-    raw_df: pd.DataFrame, channel: str, column_mapping: dict[str, str],
-) -> str | None:
-    """The column in ``raw_df`` holding *channel*, or ``None``.
-
-    Resolution order — **canonical name first**:
-
-    1. The canonical name itself (``time`` / ``incident`` / ``transmitted``).
-       ``export_page`` renames the imported frame to these before writing
-       ``raw/``, and ``CSVDataHandler.validate_structure`` rejects anything
-       else, so every stored raw CSV uses them.
-    2. A case-insensitive match, for hand-edited files.
-    3. ``dyn:hasColumnName`` from the TTL, as a last resort.
-
-    ``column_mapping`` records what the column was called **in the operator's
-    original DAQ export** (``Channel A``, ``Time``) — it is provenance about
-    the source file, not a key into the normalised copy.  Treating it as a
-    lookup key fails on every test imported from a DAQ that did not already
-    use the canonical names: 53 of 157 specimens in the synced tree, among
-    them all 24 AL6061T6.
-
-    Parameters
-    ----------
-    raw_df : pandas.DataFrame
-        The stored ``raw/`` frame. ``None`` is tolerated and yields ``None``.
-    channel : str
-        Canonical channel name — ``'time'``, ``'incident'`` or ``'transmitted'``.
-    column_mapping : dict of str to str
-        Canonical name → the operator's original DAQ column name. Provenance
-        about the source export, consulted only as the last resort above.
+def _detect_and_segment(state: AnalysisState, pulse_types) -> dict[str, tuple]:
+    """Re-detect each window, compare it with the stored one, segment on the stored one.
 
     Returns
     -------
-    str or None
-        The matching column label in ``raw_df``, or ``None`` when no stage of
-        the resolution order matches.
+    dict of str to tuple
+        Pulse -> ``(re-detected, stored)`` for each window that differs.
+        The stored window wins: it is what the archive was computed from.
+        A pulse with no stored window uses the re-detected one.
     """
-    if raw_df is None:
-        return None
-    columns = list(raw_df.columns)
-
-    if channel in columns:
-        return channel
-
-    lowered = {str(c).strip().lower(): c for c in columns}
-    if channel in lowered:
-        return lowered[channel]
-
-    mapped = (column_mapping or {}).get(channel)
-    if mapped and mapped in columns:
-        return mapped
-    if mapped and str(mapped).strip().lower() in lowered:
-        return lowered[str(mapped).strip().lower()]
-    return None
-
-
-def _segment_points(state: RegenState) -> int:
-    """Points per centred pulse segment, from wherever the TTL records it.
-
-    ``dyn:hasSegmentPoints`` (on ``SegmentationParams``) is the current
-    home.  Older exports record the same quantity — both are documented as
-    the ``n_points`` parameter — as ``dyn:hasCenteredSegmentPoints`` on
-    ``AlignmentParams``, and 16 specimens in the synced tree carry only that
-    one.  Reading just the current predicate silently fell through to the
-    15000 default against a stored 25000, which would have truncated a
-    25000-row archive by 40% on a ``--force`` rewrite: the parameter was
-    there all along, under the older name.
-    """
-    seg = state.segmentation_form_data or {}
-    stored = _num(seg, "hasSegmentPoints")
-    if stored is None:
-        stored = _num(state.alignment_form_data or {}, "hasCenteredSegmentPoints")
-        if stored is not None:
-            logger.debug(
-                "Segment length taken from dyn:hasCenteredSegmentPoints (%s) "
-                "— this TTL predates dyn:hasSegmentPoints", stored,
-            )
-    if stored is None:
-        logger.warning(
-            "No segment length on the test TTL — falling back to %d, which "
-            "will not match an archive segmented at any other length",
-            _DEFAULT_PULSE_POINTS,
-        )
-        return _DEFAULT_PULSE_POINTS
-    return int(stored)
-
-
-def _detect_and_segment(state: RegenState, pulse_types) -> None:
-    """Replay detection + segmentation using the TTL's stored parameters."""
-    seg = state.segmentation_form_data or {}
-    n_points = _segment_points(state)
-    thresh_ratio = float(_num(seg, "hasSegmentThreshold", 0.01))
-    sign_tolerance = float(_num(seg, "hasSegmentSignTolerance", 0.0) or 0.0)
-
+    detected = detect_windows(state, pulse_types)
+    stored = stored_windows(state, pulse_types)
+    mismatch = {}
     for pulse in pulse_types:
-        det = state.detection_form_data.get(pulse)
-        if not det:
-            raise ValueError(f"no detection parameters for the {pulse} pulse")
-
-        channel = _PULSE_SOURCE_CHANNEL[pulse]
-        column = resolve_raw_column(state.raw_df, channel, state.column_mapping)
-        if column is None:
-            raise ValueError(
-                f"raw column for {channel!r} missing from the CSV "
-                f"(columns: {list(state.raw_df.columns)})"
-            )
-        signal = state.raw_df[column].to_numpy()
-
-        pulse_points = int(_num(det, "hasPulsePoints", _DEFAULT_PULSE_POINTS))
-        polarity = _polarity(det.get(f"{_DYN_NS}hasDetectionPolarity"))
-        min_sep = _num(det, "hasMinSeparation")
-
-        detector = PulseDetector(
-            pulse_points=pulse_points,
-            k_trials=_k_trials(det.get(f"{_DYN_NS}hasKTrials")),
-            polarity=polarity,
-            min_separation=int(min_sep) if min_sep is not None else None,
-        )
-        window = detector.find_window(
-            signal,
-            lower_bound=_as_int(_num(det, "hasDetectionLowerBound")),
-            upper_bound=_as_int(_num(det, "hasDetectionUpperBound")),
-            metric=_metric(det.get(f"{_DYN_NS}hasSelectionMetric")),
-        )
-        state.pulse_windows[pulse] = window
-        state.segmented_pulses[pulse] = detector.segment_and_center(
-            signal, window, n_points,
-            polarity=polarity,
-            thresh_ratio=thresh_ratio,
-            sign_tolerance=sign_tolerance,
-        )
-
-
-def _as_int(value):
-    return int(value) if value is not None else None
-
-
-def measure_raw_dt_ms(
-    raw_df: pd.DataFrame, time_column: str | None, series_unit: str | None,
-) -> float | None:
-    """Sample spacing measured off the raw time column, in milliseconds.
-
-    Delegates to
-    :func:`~dynamat.mechanical.shpb.io.sampling.measure_sampling_interval` —
-    the one estimator the wizard also writes through, so the value persisted
-    to ``dyn:hasSamplingInterval`` and the value replayed from it cannot
-    diverge.  See that module for why it is the endpoint span rather than
-    ``median(diff(t))``.
-
-    ``series_unit`` is the ``dyn:hasSeriesUnit`` declared for that column; an
-    unrecognised or absent unit falls back to milliseconds, the wizard's
-    convention.
-
-    Parameters
-    ----------
-    raw_df : pandas.DataFrame
-        The stored ``raw/`` frame. ``None`` yields ``None``.
-    time_column : str or None
-        Label of the time column within ``raw_df``, as resolved by
-        :func:`resolve_raw_column`.
-    series_unit : str or None
-        The column's ``dyn:hasSeriesUnit`` URI. Unrecognised or absent units
-        are assumed to be milliseconds and logged at warning level.
-
-    Returns
-    -------
-    float or None
-        Sample spacing in milliseconds, or ``None`` when the column is absent
-        or the estimator cannot produce a finite positive spacing.
-    """
-    if raw_df is None or not time_column or time_column not in raw_df.columns:
-        return None
-    time = pd.to_numeric(raw_df[time_column], errors="coerce").to_numpy()
-    step = measure_sampling_interval(time)
-    if step is None:
-        return None
-
-    local = _local(series_unit)
-    factor = _TO_MS.get(local)
-    if factor is None:
-        if local:
+        window = stored.get(pulse, detected[pulse])
+        if pulse in stored and stored[pulse] != detected[pulse]:
+            mismatch[pulse] = (detected[pulse], stored[pulse])
             logger.warning(
-                "Unrecognised raw time unit %r — assuming milliseconds", local,
+                "%s window re-detects as %s, stored %s — segmenting on the stored one",
+                pulse, detected[pulse], stored[pulse],
             )
-        factor = 1.0
-    return step * factor
+        state.pulse_windows[pulse] = window
+    segment_pulses(state, pulse_types)
+    return mismatch
 
 
-def _resolve_dt_ms(state: RegenState) -> float:
-    """Sample spacing for the aligned time axis, in milliseconds.
-
-    Prefers ``dyn:hasSamplingInterval``, with the raw time column as a
-    **guard** rather than as the primary source.
-
-    This module reproduces an archive, and the archive is what the wizard
-    computed.  On the re-analysis path the wizard reads its time base from
-    ``state.sampling_interval`` (``alignment_page`` line 366), which on a
-    reload comes straight off this literal — so the literal, rounding and
-    all, is precisely what produced the stored ``processed/`` files.
-    Substituting a more accurate value makes the output *more correct* and
-    *less reproducible*; regenerating the archive is not the place to make
-    that trade, and doing it silently would rewrite history.
-
-    The measured value still decides two cases:
-
-    - **No literal.**  Nothing else to use.
-    - **Disagreement past** :data:`_DT_UNUSABLE_RATIO`.  A ~1000x gap is not
-      a rounding of the same number but a pre-migration literal recorded in
-      the wrong unit; 21 specimens in the synced tree carry one.  Those
-      archives were written before the literal was (mis)persisted, so the
-      measurement is both the correct and the reproducing choice.
-
-    A smaller disagreement is logged and left alone.  It is real — the stored
-    literal is a 2-significant-figure copy, so a 1.25e-05 ms spacing persists
-    as 0.013 μs and biases every time-integrated column (strain,
-    displacement, absorbed energy, adiabatic temperature rise) by +4% —
-    but it is baked into the archive and correcting it is a re-export, not a
-    regeneration.  Stress and strain *rate* do not integrate over ``dt`` and
-    are unaffected, which is why the bias hides.
-    """
-    stored_ms = (
-        float(state.sampling_interval) * 1e-3
-        if state.sampling_interval else None
-    )
-    measured_ms = state.raw_dt_ms
-
-    if stored_ms is None:
-        if measured_ms is None:
-            raise ValueError(
-                "no usable time base: the raw time column is unreadable and "
-                "the TTL carries no dyn:hasSamplingInterval"
-            )
-        logger.info(
-            "No dyn:hasSamplingInterval — using the raw time column "
-            "(%.6g ms)", measured_ms,
-        )
-        return measured_ms
-
-    if measured_ms is None:
-        logger.warning(
-            "Raw time column unmeasurable — using the stored sampling "
-            "interval (%.6g ms) unverified", stored_ms,
-        )
-        return stored_ms
-
-    ratio = max(stored_ms, measured_ms) / min(stored_ms, measured_ms)
-    if ratio > _DT_UNUSABLE_RATIO:
-        logger.warning(
-            "dyn:hasSamplingInterval (%.6g ms) disagrees with the raw time "
-            "column (%.6g ms) by %.4gx — too large to be rounding, treating "
-            "the literal as a wrong-unit artefact and using the raw column",
-            stored_ms, measured_ms, ratio,
-        )
-        return measured_ms
-    if ratio > _DT_DISAGREEMENT_RATIO:
-        logger.warning(
-            "dyn:hasSamplingInterval (%.6g ms) differs from the raw time "
-            "column (%.6g ms) by %.4gx — using the stored literal, which is "
-            "what the archive was computed from.  Time-integrated columns "
-            "carry this %.1f%% bias; fix by re-exporting, not regenerating.",
-            stored_ms, measured_ms, ratio, 100.0 * (ratio - 1.0),
-        )
-    return stored_ms
-
-
-def _align(state: RegenState) -> None:
+def _align(state: AnalysisState) -> None:
     """Apply the **stored** shifts and rebuild the aligned time axis.
 
     :meth:`PulseAligner.align` is never called here — that is the whole point
     of the module.  See the module docstring.
     """
-    align_form = state.alignment_form_data or {}
-    shift_t = _as_int(_num(align_form, "hasTransmittedShiftValue"))
-    shift_r = _as_int(_num(align_form, "hasReflectedShiftValue")) or 0
-    if shift_t is None:
-        raise ValueError(
-            "no stored dyn:hasTransmittedShiftValue — refusing to re-run the "
-            "stochastic alignment search"
-        )
-
-    incident = state.segmented_pulses['incident']
-    transmitted = state.segmented_pulses['transmitted']
-    reflected = state.segmented_pulses.get('reflected')
-
-    inc, trs, ref = PulseAligner.apply_shifts(
-        incident, transmitted, reflected, shift_t=shift_t, shift_r=shift_r,
-    )
-    state.aligned_pulses = {'incident': inc, 'transmitted': trs}
-    if not state.is_elastic:
-        state.aligned_pulses['reflected'] = ref
-
-    dt_ms = _resolve_dt_ms(state)
-
-    front_thresh = _num(align_form, "hasFrontThreshold")
-    kwargs = {} if front_thresh is None else {'front_thresh': float(front_thresh)}
-    time_aligned, _front_idx = PulseAligner.compute_aligned_time(
-        inc, dt_ms, **kwargs
-    )
-    state.time_vector = time_aligned
+    apply_stored_shifts(state)
 
 
-def _calculate(state: RegenState, ontology_manager) -> dict[str, Any]:
-    """Run the stress/strain calculation and convert to the stored units.
+def _calculate(state: AnalysisState, ontology_manager) -> dict[str, Any]:
+    """Run the stress/strain calculation; the processed frame in stored units.
 
-    Mirrors ``results_page._calculate_results``: the calculator returns SI,
-    and each array is converted back to its series-metadata display unit
-    under the semantic ``*_windowed`` names.  Existing ``processed/`` files
-    and :mod:`~dynamat.mechanical.shpb.reprocess` both assume that shape.
+    :func:`dynamat.mechanical.shpb.pipeline.calculate`, which mirrors
+    ``results_page._calculate_results``: existing ``processed/`` files and
+    :mod:`~dynamat.mechanical.shpb.reprocess` both assume its shape.
     """
-    from .io.series_config import (
-        get_series_metadata, get_windowed_series_metadata,
-    )
-
-    calculator, incident, transmitted, reflected, time_si, converter = (
-        build_calculator(
-            equipment=state.equipment_properties,
-            specimen_data=state.specimen_data,
-            aligned_pulses=state.aligned_pulses,
-            time_vector=state.time_vector,
-            ontology_manager=ontology_manager,
-            is_elastic=state.is_elastic,
-        )
-    )
-    results_si = calculator.calculate(incident, transmitted, reflected, time_si)
-
-    series_meta = get_series_metadata(ontology_manager)
-    windowed_meta = get_windowed_series_metadata(ontology_manager)
-    rename = dict(_WINDOWED_RENAME)
-    if state.is_elastic:
-        rename.pop('reflected', None)
-
-    results: dict[str, Any] = {}
-    for key, arr in results_si.items():
-        out_key = rename.get(key, key)
-        meta = series_meta.get(key) or windowed_meta.get(out_key)
-        if meta and meta.get('unit') and hasattr(arr, '__len__'):
-            results[out_key] = converter.array_from_si(arr, meta['unit'])
-        else:
-            results[out_key] = arr
-    return results
+    return calculate(state, ontology_manager)
 
 
 @dataclass
@@ -919,7 +543,7 @@ def regenerate_specimen(
         pulses = ('incident', 'transmitted') if state.is_elastic else (
             'incident', 'transmitted', 'reflected'
         )
-        _detect_and_segment(state, pulses)
+        result.window_mismatch = _detect_and_segment(state, pulses)
         _align(state)
         results = _calculate(state, ontology_manager)
 

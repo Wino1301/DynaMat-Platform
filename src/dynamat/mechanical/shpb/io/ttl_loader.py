@@ -84,16 +84,37 @@ OA = Namespace("http://www.w3.org/ns/oa#")
 # Target unit for state.sampling_interval (SHPB-native timescale)
 _SAMPLING_INTERVAL_TARGET_UNIT = str(UNIT.MicroSEC)
 
-# Properties on SHPBCompression that link to sub-instances (not equipment form data)
+# Properties on SHPBCompression that are not equipment form data: links to
+# sub-instances, values the export computes, and the provenance stamps the
+# writer sets.  Until 2026-10-13 the per-pulse detection links, the
+# analysis files, the rise time, the analysis timestamp and the stamps
+# were missing here and leaked into equipment_form_data, so a re-export
+# carried them back as if the operator had typed them.
 _SUB_INSTANCE_PREDICATES = {
     f"{DYN_NS}hasAlignmentParams",
     f"{DYN_NS}hasSegmentationParams",
     f"{DYN_NS}hasScienceTrustCard",
     f"{DYN_NS}hasDataSeries",
     f"{DYN_NS}hasPulseDetectionParams",
+    f"{DYN_NS}hasIncidentDetectionParams",
+    f"{DYN_NS}hasTransmittedDetectionParams",
+    f"{DYN_NS}hasReflectedDetectionParams",
     f"{DYN_NS}hasIncidentDAQConfig",
     f"{DYN_NS}hasTransmissionDAQConfig",
+    f"{DYN_NS}hasAnalysisFile",
+    f"{DYN_NS}hasCalibrationCertificate",
     f"{DYN_NS}performedOn",
+    # Computed by the export from the analysed signal, and its timestamp.
+    # (dyn:hasMeasuredWaveSpeed stays: a read-only field of the elastic
+    # equipment form, recomputed on every export.)
+    f"{DYN_NS}hasPulseRiseTime",
+    f"{DYN_NS}hasAnalysisTimestamp",
+    # Provenance stamps (dynamat.ontology.provenance)
+    f"{DYN_NS}hasCreatedBy",
+    f"{DYN_NS}hasCreatedDate",
+    f"{DYN_NS}hasModifiedBy",
+    f"{DYN_NS}hasModifiedDate",
+    f"{DYN_NS}hasAppVersion",
 }
 
 # Series type local names → column_mapping keys

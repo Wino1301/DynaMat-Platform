@@ -16,6 +16,11 @@ Ontology Terms
   -- ``dyn:SvcAlloy`` (``SVCA``, open), ``dyn:SvcControlled`` (``SVCX``)
 - ``dyn:SpecimenBatchID`` -- ``dyn:SvcBatch``, populates the material
 - ``dyn:PhaseDescription`` -- ``dyn:SvcPhases``
+- SHPB equipment with the URIs the frozen ``tests/fixtures/DYNML-SS316-0040``
+  test names (synthetic values, the lab's geometry): ``dyn:C350_Maraging``,
+  ``dyn:SS316``, the SC350 striker / incident / transmission bars,
+  ``dyn:StrainGauge_SHPB_001`` / ``_002``, ``dyn:PulseShaper_CU101_3mm_381um``
+  (:data:`SHPB_CATALOG_TTL`)
 
 Related Modules
 ---------------
@@ -85,6 +90,74 @@ dyn:SvcBatch a owl:NamedIndividual, dyn:SpecimenBatchID ;
     dyn:hasManufacturedDate "2026-02-03"^^xsd:date .
 """
 
+_QV = "a qudt:QuantityValue ; qudt:numericValue \"{v}\"^^xsd:double ; qudt:unit unit:{u}"
+
+# SHPB equipment named like the lab's catalog (the frozen SS316-0040 test
+# references these URIs); values synthetic but of the lab's order.
+SHPB_CATALOG_TTL = """\
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+dyn:C350_Maraging a owl:NamedIndividual, dyn:Material ;
+    rdfs:label "C350" ; dyn:hasMaterialName "C350" ; dyn:hasMaterialCode "SC350" ;
+    dyn:isExportControlled false ;
+    dyn:hasDensity [ """ + _QV.format(v="8.0825", u="GM-PER-CentiM3") + """ ] ;
+    dyn:hasElasticModulus [ """ + _QV.format(v="199990.0", u="MegaPA") + """ ] ;
+    dyn:hasPoissonsRatio [ """ + _QV.format(v="0.3", u="NUM") + """ ] ;
+    dyn:hasSpecificHeat [ """ + _QV.format(v="450.0", u="J-PER-KiloGM-K") + """ ] ;
+    dyn:hasWaveSpeed [ """ + _QV.format(v="4953.321", u="M-PER-SEC") + """ ] .
+
+dyn:SS316 a owl:NamedIndividual, dyn:Material ;
+    rdfs:label "SS316" ; dyn:hasMaterialName "SS316" ; dyn:hasMaterialCode "SS316" ;
+    dyn:isExportControlled false ;
+    dyn:hasDensity [ """ + _QV.format(v="7.99", u="GM-PER-CentiM3") + """ ] ;
+    dyn:hasElasticModulus [ """ + _QV.format(v="193000.0", u="MegaPA") + """ ] ;
+    dyn:hasPoissonsRatio [ """ + _QV.format(v="0.27", u="NUM") + """ ] ;
+    dyn:hasSpecificHeat [ """ + _QV.format(v="500.0", u="J-PER-KiloGM-K") + """ ] ;
+    dyn:hasWaveSpeed [ """ + _QV.format(v="5000.0", u="M-PER-SEC") + """ ] .
+
+dyn:StrikerBar_SC350_18in_0375in a owl:NamedIndividual, dyn:StrikerBar ;
+    rdfs:label "Striker SC350 18in" ; dyn:hasMaterial dyn:C350_Maraging ;
+    dyn:hasOriginalLength [ """ + _QV.format(v="457.2", u="MilliM") + """ ] ;
+    dyn:hasOriginalDiameter [ """ + _QV.format(v="9.525", u="MilliM") + """ ] ;
+    dyn:hasOriginalCrossSection [ """ + _QV.format(v="71.25574", u="MilliM2") + """ ] .
+
+dyn:IncidentBar_SC350_8ft_0375in a owl:NamedIndividual, dyn:IncidentBar ;
+    rdfs:label "Incident SC350 8ft" ; dyn:hasMaterial dyn:C350_Maraging ;
+    dyn:hasOriginalLength [ """ + _QV.format(v="2438.4", u="MilliM") + """ ] ;
+    dyn:hasOriginalDiameter [ """ + _QV.format(v="9.525", u="MilliM") + """ ] ;
+    dyn:hasOriginalCrossSection [ """ + _QV.format(v="71.25574", u="MilliM2") + """ ] .
+
+dyn:TransmissionBar_SC350_6ft_0375in a owl:NamedIndividual, dyn:TransmissionBar ;
+    rdfs:label "Transmission SC350 6ft" ; dyn:hasMaterial dyn:C350_Maraging ;
+    dyn:hasOriginalLength [ """ + _QV.format(v="1828.8", u="MilliM") + """ ] ;
+    dyn:hasOriginalDiameter [ """ + _QV.format(v="9.525", u="MilliM") + """ ] ;
+    dyn:hasOriginalCrossSection [ """ + _QV.format(v="71.25574", u="MilliM2") + """ ] .
+
+dyn:StrainGauge_SHPB_001 a owl:NamedIndividual, dyn:StrainGauge ;
+    rdfs:label "SG1" ;
+    dyn:hasGaugeFactor [ """ + _QV.format(v="2.06", u="NUM") + """ ] ;
+    dyn:hasGaugeResistance [ """ + _QV.format(v="120.0", u="OHM") + """ ] ;
+    dyn:hasCalibrationVoltage [ """ + _QV.format(v="2.0", u="V") + """ ] ;
+    dyn:hasCalibrationResistance [ """ + _QV.format(v="59950.0", u="OHM") + """ ] ;
+    dyn:hasDistanceFromSpecimen [ """ + _QV.format(v="1219.2", u="MilliM") + """ ] .
+
+dyn:StrainGauge_SHPB_002 a owl:NamedIndividual, dyn:StrainGauge ;
+    rdfs:label "SG2" ;
+    dyn:hasGaugeFactor [ """ + _QV.format(v="2.06", u="NUM") + """ ] ;
+    dyn:hasGaugeResistance [ """ + _QV.format(v="120.0", u="OHM") + """ ] ;
+    dyn:hasCalibrationVoltage [ """ + _QV.format(v="2.0", u="V") + """ ] ;
+    dyn:hasCalibrationResistance [ """ + _QV.format(v="59950.0", u="OHM") + """ ] ;
+    dyn:hasDistanceFromSpecimen [ """ + _QV.format(v="914.4", u="MilliM") + """ ] .
+
+dyn:PulseShaper_CU101_3mm_381um a owl:NamedIndividual, dyn:PulseShaper ;
+    rdfs:label "CU101 3 mm x 381 um" .
+"""
+
 # Specimen folders seeded so the allocator has something to count.
 SEEDED_FOLDERS: tuple[tuple[str, str], ...] = (
     ("SPECIMENS_DIR", "DYNML-SVCA-0003"),
@@ -114,6 +187,9 @@ def service_data_tree(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path
         )
         (root / "data" / "individuals" / "service_catalog.ttl").write_text(
             CATALOG_TTL, encoding="utf-8",
+        )
+        (root / "data" / "individuals" / "shpb_catalog.ttl").write_text(
+            SHPB_CATALOG_TTL, encoding="utf-8",
         )
         for attr, folder in SEEDED_FOLDERS:
             (root / _DATA_ROOTS[attr] / folder).mkdir()

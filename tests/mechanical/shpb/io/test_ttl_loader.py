@@ -176,6 +176,18 @@ class TestEquipmentFormData:
                 f"Sub-instance link {key} leaked into equipment_form_data"
             )
 
+    @pytest.mark.parametrize("local", [
+        "hasIncidentDetectionParams", "hasTransmittedDetectionParams",
+        "hasReflectedDetectionParams", "hasAnalysisFile", "hasPulseRiseTime",
+        "hasAnalysisTimestamp", "hasCreatedBy", "hasCreatedDate",
+        "hasModifiedBy", "hasModifiedDate", "hasAppVersion",
+    ])
+    def test_computed_links_and_stamps_stay_out(self, loaded_state, local):
+        # They leaked until 2026-10-13: a re-export then carried the per-pulse
+        # detection links, the files, the computed rise time and the old
+        # stamps back through the equipment page as if typed there.
+        assert f"https://dynamat.utep.edu/ontology#{local}" not in loaded_state.equipment_form_data
+
 
 class TestSegmentationFormData:
     """SegmentationParams was written to the TTL but never read back.

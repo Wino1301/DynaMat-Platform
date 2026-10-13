@@ -709,6 +709,9 @@ def _run_regenerate(
             specimen_id, om, apply=apply, force=force,
             specimen_loader=specimen_loader,
         )
+        for pulse, (detected, stored) in result.window_mismatch.items():
+            print(f"  WARN  {specimen_id}: {pulse} window re-detects as {detected}, "
+                  f"stored {stored}; the stored window is used")
         if result.skipped:
             skipped += 1
             if result.gate is not None and result.gate.drifted():
