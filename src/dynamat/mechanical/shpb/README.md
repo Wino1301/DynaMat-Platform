@@ -14,6 +14,22 @@ Split Hopkinson Pressure Bar analysis — pulse detection, stress-strain computa
 
 The package is **dual-mode**: notebooks consume `core` directly with plain numpy inputs (no ontology required), and the SHPB wizard drives the full `io → core → metrics` round-trip via the ontology-backed assembly helpers.
 
+Top-level modules beside the subpackages: `regenerate.py` (rebuild `processed/` from `raw/` + the stored parameters), `reprocess.py` (rewrite per-series uncertainties), and `checks.py`, the **acceptance checks** that replace the operator's visual checks (2026-10-13):
+
+| # | Check | Pass when |
+|---|---|---|
+| 1 | Windows replay | re-detection with the stored parameters gives the stored windows (`n/a` for hand-set windows) |
+| 2 | Bar wave speed | `2 d_inc / (t_ref - t_inc)` from the raw arrivals in 4750-5100 m/s |
+| 3 | Transmitted lag | raw transmitted arrival within 1500 samples of the catalog geometry |
+| 4 | Pulse duration | incident 50 % width / `2L/C` in 0.85-1.05 |
+| 5 | Segment containment | main lobe >= 500 samples from both segment edges; centring drops < 0.5 % of the energy |
+| 6 | Scoring region | >= 200 samples |
+| 7 | Shift bounds | searched shifts >= 20 samples inside their bounds (`n/a` for hand-set shifts) |
+| 8 | Search stability | 3 seeded runs within 10 samples (fail); score basin <= 200 samples (warn) |
+| 9 | Equilibrium | Stage-4 FBC plateau / CCC / NRMSE / SRCV in their trust-card bands (any Acceptable: warn) |
+
+`run_checks(CheckInputs) -> CheckReport` (each `CheckResult` carries status, value, unit, limits, detail); `check_inputs_from_state(state, om)` builds the inputs from a wizard or headless analysis state (catalog wave speeds and gauge distances, converted to SI); `write_diagnostics(report, dir)` writes `<test>_checks.json` and a 4-panel `<test>_checks.png` (raw traces with windows and expected arrivals; segments with edge margins; the equilibrium figure with the scoring region and science window; the score map over (T, R) with the bounds, the chosen point and the geometric prediction); `write_batch_report(reports, path)` writes one HTML page, failures first.  Thresholds are module constants citing the 2026-10-13 corpus.  Geometry checks use catalog wave speeds, never measured ones.
+
 ## Ontology Terms Used
 
 None at the package facade level.  Each subpackage declares its own URI inventory — see the per-subpackage README for the full list.  Summary:
