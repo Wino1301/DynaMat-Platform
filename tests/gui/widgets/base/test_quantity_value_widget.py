@@ -27,14 +27,20 @@ Validates that:
   ``MeasurementWidget._populate_units`` behaviour.
 - :meth:`getValue` / :meth:`setValue` round-trip, same for unit
   selectors (``setUnit``, ``setUnitBySymbol``).
-- :meth:`setUnit` with an unknown URI leaves the selection
-  unchanged.
+- :meth:`setUnit` with an unknown URI raises ``ValueError`` and leaves
+  the selection unchanged.
 - :meth:`getData` produces the canonical six-key dict;
   ``uncertainty`` is ``None`` when uncertainty controls are hidden
   OR when the value is 0; non-None when visible AND value > 0.
 - :meth:`setData` round-trips the canonical dict; prefers ``unit``
   over ``unit_symbol`` when both are present; skips uncertainty
-  when it is ``None``.
+  when it is ``None``.  A ``unit:`` CURIE and its full QUDT URI give
+  the identical widget state and the identical stored
+  ``qudt:QuantityValue`` (through ``rdf_core.create_quantity_value``
+  against the real ontology), also after :meth:`clear` has moved the
+  combo to index 0: that path stored 10 mm as 100 mm while the
+  CURIE was compared exactly.  An unknown unit raises before anything
+  is written.
 - :meth:`clear` resets both spinboxes to 0 and selects index 0.
 - :meth:`setReadOnly` cascades to spinbox + uncertainty (read-only)
   and combo (disabled); :meth:`isReadOnly` reflects the value
@@ -95,6 +101,15 @@ def _length_units():
         _unit("mm", "http://qudt.org/vocab/unit/MilliM", name="millimeter"),
         _unit("m", "http://qudt.org/vocab/unit/M", name="meter"),
         _unit("in", "http://qudt.org/vocab/unit/IN", name="inch"),
+    ]
+
+
+def _cm_first_length_units():
+    """The real length list's order: index 0 is ``cm``, not the default."""
+    return [
+        _unit("cm", "http://qudt.org/vocab/unit/CentiM", name="centimeter"),
+        _unit("in", "http://qudt.org/vocab/unit/IN", name="inch"),
+        _unit("mm", "http://qudt.org/vocab/unit/MilliM", name="millimeter"),
     ]
 
 
@@ -275,12 +290,19 @@ class TestValueAccess:
         w.setUnitBySymbol("m")
         assert w.getUnitSymbol() == "m"
 
-    def test_set_unit_unknown_uri_leaves_selection_unchanged(self, qtbot):
+    def test_set_unit_unknown_uri_raises_and_keeps_selection(self, qtbot):
         w = QuantityValueWidget(available_units=_length_units())
         qtbot.addWidget(w)
         initial = w.unit_combobox.currentIndex()
-        w.setUnit("http://qudt.org/vocab/unit/NotARealUnit")
+        with pytest.raises(ValueError, match="NotARealUnit"):
+            w.setUnit("http://qudt.org/vocab/unit/NotARealUnit")
         assert w.unit_combobox.currentIndex() == initial
+
+    def test_set_unit_accepts_curie(self, qtbot):
+        w = QuantityValueWidget(available_units=_length_units())
+        qtbot.addWidget(w)
+        w.setUnit("unit:IN")
+        assert w.getUnit() == "http://qudt.org/vocab/unit/IN"
 
 
 # ============================================================================
@@ -360,6 +382,70 @@ class TestGetSetData:
         w = QuantityValueWidget(available_units=_length_units())
         qtbot.addWidget(w)
         w.setData({"value": 1.0, "unit_symbol": "in"})
+        assert w.getUnitSymbol() == "in"
+
+    @pytest.mark.parametrize("unit", [
+        "unit:MilliM", "http://qudt.org/vocab/unit/MilliM",
+    ])
+    def test_set_data_curie_after_clear(self, qtbot, unit):
+        """After ``clear`` the combo sits on index 0 (``cm`` in the real,
+        alphabetical length list); the CURIE must still select mm."""
+        w = QuantityValueWidget(available_units=_cm_first_length_units())
+        qtbot.addWidget(w)
+        w.clear()
+        assert w.getUnitSymbol() == "cm"
+        w.setData({"value": 10.0, "unit": unit})
+        assert w.getValue() == pytest.approx(10.0)
+        assert w.getUnit() == "http://qudt.org/vocab/unit/MilliM"
+
+    def test_curie_and_full_uri_store_the_same_qv(self, qtbot, ontology_manager):
+        """The CURIE and the full URI give one stored value and unit."""
+        from rdflib import Graph, Namespace
+
+        from dynamat.gui.parsers import rdf_core
+
+        qudt = Namespace("http://qudt.org/schema/qudt/")
+
+        stored = []
+        for unit in ("unit:MilliM", "http://qudt.org/vocab/unit/MilliM"):
+            w = QuantityValueWidget(
+                available_units=_cm_first_length_units(),
+                quantity_kind="http://qudt.org/vocab/quantitykind/Length",
+            )
+            qtbot.addWidget(w)
+            w.clear()
+            w.setData({"value": 10.0, "unit": unit})
+            g = Graph()
+            node = rdf_core.create_quantity_value(
+                g, w.getData(),
+                property_uri="https://dynamat.utep.edu/ontology#hasOriginalLength",
+                ontology_graph=ontology_manager.graph,
+            )
+            stored.append((float(g.value(node, qudt.numericValue)),
+                           str(g.value(node, qudt.unit))))
+        assert stored[0] == stored[1] == (10.0, "http://qudt.org/vocab/unit/MilliM")
+
+    @pytest.mark.parametrize("data", [
+        {"value": 7.0, "unit": "unit:NotARealUnit"},
+        {"value": 7.0, "unit": "http://qudt.org/vocab/unit/KiloGM"},
+        {"value": 7.0, "unit_symbol": "furlong"},
+    ], ids=["unknown-curie", "foreign-full-uri", "unknown-symbol"])
+    def test_set_data_unknown_unit_raises_untouched(self, qtbot, data):
+        w = QuantityValueWidget(available_units=_length_units())
+        qtbot.addWidget(w)
+        w.setData({"value": 3.0, "unit": "http://qudt.org/vocab/unit/M"})
+        with pytest.raises(ValueError, match="not one of this widget's units"):
+            w.setData(data)
+        assert w.getValue() == pytest.approx(3.0)
+        assert w.getUnitSymbol() == "m"
+
+    def test_set_data_empty_unit_names_no_unit(self, qtbot):
+        """An empty ``unit`` (an empty-units widget's getData) keeps the
+        selection rather than raising."""
+        w = QuantityValueWidget(available_units=_length_units())
+        qtbot.addWidget(w)
+        w.setUnitBySymbol("in")
+        w.setData({"value": 2.0, "unit": "", "unit_symbol": ""})
         assert w.getUnitSymbol() == "in"
 
     def test_set_data_none_uncertainty_skipped(self, qtbot):

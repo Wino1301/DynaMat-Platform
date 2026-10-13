@@ -184,8 +184,15 @@ def set_widget_unit(widget: QWidget, unit_uri: str) -> None:
     widget : QWidget
         Target widget; only a :class:`MeasurementWidget` is touched.
     unit_uri : str
-        Unit URI to select. An unknown URI leaves the selection
-        unchanged.
+        Unit URI to select, full or ``unit:`` CURIE.
+
+    Raises
+    ------
+    ValueError
+        If the measurement widget does not offer *unit_uri*
+        (:meth:`MeasurementWidget.setUnit`); the calculation that
+        asked for it is then logged and skipped rather than shown in
+        the wrong unit.
     """
     if isinstance(widget, MeasurementWidget):
         widget.setUnit(unit_uri)

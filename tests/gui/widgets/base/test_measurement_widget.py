@@ -24,8 +24,12 @@ Validates that:
   through to ``QWidget`` (members reach it through ``super()``).
 - The shared unit behaviour holds through every member: default-unit
   selection by exact URI, by normalised (prefixed) URI and by the
-  ``is_default`` flag, fallback to the first unit, unknown URI / symbol
-  leaving the selection alone, ``unitChanged`` carrying the symbol, and
+  ``is_default`` flag, fallback to the first unit, ``setUnit`` matching a
+  ``unit:`` CURIE against a full stored URI, an unknown URI / symbol
+  raising ``ValueError`` with the selection left alone (from ``setUnit``
+  / ``setUnitBySymbol`` and from ``setData``, which then writes no
+  value; a widget with no unit choices drops the unit instead),
+  ``unitChanged`` carrying the symbol, and
   an empty unit list hiding an empty combo (``getUnit`` and
   ``getUnitSymbol`` both ``""``).  ``_normalize_uri`` is
   ``NamespaceManager.normalize_qudt_uri``.
@@ -118,7 +122,8 @@ def _surface() -> list[str]:
 _SHARED_UNIT_PUBLIC = ("getUnit", "getUnitSymbol", "setUnit", "setUnitBySymbol")
 _SHARED_UNIT_PRIVATE = (
     "_build_unit_combobox", "_populate_units", "_normalize_uri",
-    "_connect_unit_signals",
+    "_connect_unit_signals", "_unit_error", "_unit_index",
+    "_unit_symbol_index", "_resolve_data_unit",
 )
 
 
@@ -338,17 +343,47 @@ class TestSharedUnitMachinery:
         tip = w.unit_combobox.itemData(1, Qt.ItemDataRole.ToolTipRole)
         assert tip == "pascal"
 
-    def test_unknown_uri_and_symbol_leave_selection(self, qtbot, cls):
+    def test_unknown_uri_and_symbol_raise_and_keep_selection(self, qtbot, cls):
         w = _make(cls, qtbot)
-        w.setUnit("http://qudt.org/vocab/unit/KiloPA")
-        w.setUnitBySymbol("kPa")
+        with pytest.raises(ValueError, match="KiloPA"):
+            w.setUnit("http://qudt.org/vocab/unit/KiloPA")
+        with pytest.raises(ValueError, match="kPa"):
+            w.setUnitBySymbol("kPa")
         assert w.getUnit() == _MEGA_PA
 
-    def test_set_unit_compares_exactly(self, qtbot, cls):
-        """``setUnit`` matches the stored URI form, not a normalised one."""
+    def test_set_unit_normalises_curie(self, qtbot, cls):
+        """A ``unit:`` CURIE selects the item stored as a full URI."""
         w = _make(cls, qtbot)
         w.setUnit("unit:PA")
-        assert w.getUnit() == _MEGA_PA
+        assert w.getUnit() == _PA
+
+    def test_set_unit_matches_a_prefixed_stored_uri(self, qtbot, cls):
+        """A unit record that stored the CURIE matches the full URI."""
+        units = [SimpleNamespace(symbol="MPa", uri="unit:MegaPA"),
+                 SimpleNamespace(symbol="Pa", uri="unit:PA")]
+        w = _make(cls, qtbot, available_units=units)
+        w.setUnit(_PA)
+        assert w.getUnitSymbol() == "Pa"
+
+    def test_set_data_curie_and_full_uri_agree(self, qtbot, cls):
+        """After ``clear`` (index 0, MPa) a CURIE still selects Pa."""
+        states = []
+        for unit in ("unit:PA", _PA):
+            w = _make(cls, qtbot)
+            w.setMaximum(1e6)
+            w.clear()
+            w.setData({**_distinct_values(cls), "unit": unit})
+            states.append(w.getData())
+        assert states[0] == states[1]
+        assert states[0]["unit"] == _PA
+
+    def test_set_data_unknown_unit_raises_and_writes_nothing(self, qtbot, cls):
+        w = _make(cls, qtbot)
+        w.setMaximum(1e6)
+        before = w.getData()
+        with pytest.raises(ValueError, match="not one of this widget's units"):
+            w.setData({**_distinct_values(cls), "unit": "unit:KiloPA"})
+        assert w.getData() == before
 
     def test_unit_changed_carries_symbol_not_uri(self, qtbot, cls):
         w = _make(cls, qtbot)
@@ -362,6 +397,19 @@ class TestSharedUnitMachinery:
         assert w.unit_combobox.count() == 0
         assert w.unit_combobox.isHidden() is True
         assert (w.getUnit(), w.getUnitSymbol()) == ("", "")
+
+    def test_empty_units_drop_a_named_unit_in_set_data(self, qtbot, cls):
+        """No unit choices: the unit is dropped (warned), not raised.
+
+        Nothing is misread: ``getData`` still reports ``unit`` ``""``,
+        which ``rdf_core.create_quantity_value`` refuses.  A direct
+        ``setUnit`` still raises.
+        """
+        w = _make(cls, qtbot, default_unit=None, available_units=[])
+        w.setData({**_distinct_values(cls), "unit": _PA})
+        assert w.getUnit() == ""
+        with pytest.raises(ValueError):
+            w.setUnit(_PA)
 
     def test_normalize_uri_is_the_namespace_manager_expansion(self, cls):
         from dynamat.ontology.core.namespace_manager import NamespaceManager

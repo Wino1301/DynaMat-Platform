@@ -69,6 +69,20 @@ Notes
   degrades to a double spinbox), so only a direct construction whose
   unit lookup failed (the SHPB raw-data page's voltage fields) could
   reach that branch, and its stored ``unit`` was ``""`` either way.
+- **An unknown unit raises; it is never skipped.**
+  :meth:`MeasurementWidget.setUnit` compares URIs after
+  :meth:`NamespaceManager.normalize_qudt_uri` expansion of both sides,
+  so a ``unit:MilliM`` CURIE selects the ``http://qudt.org/vocab/unit/MilliM``
+  item.  A unit (URI or symbol) the widget does not offer raises
+  :class:`ValueError`.  Both used to compare exactly and leave the
+  selection unchanged on a miss: after :meth:`clear` (index 0, ``cm``
+  on a length field) ``setData({"value": 10, "unit": "unit:MilliM"})``
+  kept ``cm``, and the writer stored 100 mm.  ``setData`` resolves
+  the unit before writing any value (:meth:`_resolve_data_unit`), so
+  a refused dict leaves the widget untouched.  One exception: a widget
+  with no unit choices drops a named unit with a warning, since it
+  holds no unit to misread into and the writer refuses its unitless
+  ``getData``.
 - **The family is not the point-value type.** The corridor is
   deliberately not a :class:`QuantityValueWidget` subclass: the point
   value has a scalar ``getValue`` / ``setValue`` and an uncertainty
@@ -273,9 +287,95 @@ class MeasurementWidget(QWidget):
         """
         return self.unit_combobox.currentText()
 
+    def _unit_error(self, kind: str, unit: str) -> ValueError:
+        """Build the error an unknown unit URI or symbol raises."""
+        owner = getattr(self, "property_uri", None) or type(self).__name__
+        choices = ", ".join(
+            self.unit_combobox.itemText(i)
+            for i in range(self.unit_combobox.count())
+        ) or "none"
+        return ValueError(
+            f"{owner}: unit {kind} {unit!r} is not one of this widget's "
+            f"units ({choices}); refusing to keep the previous unit, which "
+            "would misread the value"
+        )
+
+    def _unit_index(self, unit_uri: str) -> int:
+        """
+        Return the combo index of *unit_uri*, compared after prefix expansion.
+
+        Both sides go through :meth:`_normalize_uri`
+        (:meth:`NamespaceManager.normalize_qudt_uri`), so ``unit:MilliM``
+        and ``http://qudt.org/vocab/unit/MilliM`` select the same item
+        whichever form the unit record stored.
+
+        Raises
+        ------
+        ValueError
+            If no unit choice matches.
+        """
+        target = self._normalize_uri(str(unit_uri))
+        if target:
+            for i in range(self.unit_combobox.count()):
+                if self._normalize_uri(str(self.unit_combobox.itemData(i) or "")) == target:
+                    return i
+        raise self._unit_error("URI", str(unit_uri))
+
+    def _unit_symbol_index(self, unit_symbol: str) -> int:
+        """
+        Return the combo index whose display symbol equals *unit_symbol*.
+
+        Raises
+        ------
+        ValueError
+            If no unit choice has that symbol.
+        """
+        if unit_symbol:
+            for i in range(self.unit_combobox.count()):
+                if self.unit_combobox.itemText(i) == unit_symbol:
+                    return i
+        raise self._unit_error("symbol", str(unit_symbol))
+
+    def _resolve_data_unit(self, data: dict[str, Any]) -> int | None:
+        """
+        Return the combo index a :meth:`setData` dict names, or None.
+
+        ``unit`` wins over ``unit_symbol``; an empty or missing value
+        means the dict names no unit (an empty-units widget's
+        :meth:`getData` reports ``""`` for both).  Members call this
+        *before* writing any value, so an unknown unit raises with the
+        widget untouched.
+
+        A widget with no unit choices (its QUDT lookup failed) holds no
+        unit at all, so a named unit is dropped with a warning instead
+        of raising: nothing can be misread, because its :meth:`getData`
+        reports ``unit`` ``""`` and
+        :func:`~dynamat.gui.parsers.rdf_core.create_quantity_value`
+        refuses a unitless value.
+
+        Raises
+        ------
+        ValueError
+            If the dict names a unit this widget does not offer.
+        """
+        named = data.get("unit") or data.get("unit_symbol")
+        if named and self.unit_combobox.count() == 0:
+            logger.warning(
+                "%s has no unit choices; unit %r not kept (the value "
+                "cannot be saved without one)",
+                getattr(self, "property_uri", None) or type(self).__name__,
+                named,
+            )
+            return None
+        if data.get("unit"):
+            return self._unit_index(data["unit"])
+        if data.get("unit_symbol"):
+            return self._unit_symbol_index(data["unit_symbol"])
+        return None
+
     def setUnit(self, unit_uri: str) -> None:
         """
-        Select the unit whose stored URI equals *unit_uri*.
+        Select the unit whose URI matches *unit_uri*.
 
         Works while the widget is read-only (the combo is only disabled,
         and ``setCurrentIndex`` ignores that), so the calculation engine
@@ -284,14 +384,20 @@ class MeasurementWidget(QWidget):
         Parameters
         ----------
         unit_uri : str
-            Unit URI in the same form the unit record stored; compared
-            exactly, not normalised.  An unknown URI leaves the
-            selection unchanged.
+            Unit URI, full or prefixed (``unit:MilliM``); compared after
+            :meth:`NamespaceManager.normalize_qudt_uri` expansion of
+            both sides, so the form the unit record stored does not
+            matter.
+
+        Raises
+        ------
+        ValueError
+            If *unit_uri* is not one of the widget's units.  The
+            selection is left unchanged; a value written next to an
+            unmatched unit would be read in whatever unit the combo
+            happened to show.
         """
-        for i in range(self.unit_combobox.count()):
-            if self.unit_combobox.itemData(i) == unit_uri:
-                self.unit_combobox.setCurrentIndex(i)
-                break
+        self.unit_combobox.setCurrentIndex(self._unit_index(unit_uri))
 
     def setUnitBySymbol(self, unit_symbol: str) -> None:
         """
@@ -300,13 +406,14 @@ class MeasurementWidget(QWidget):
         Parameters
         ----------
         unit_symbol : str
-            Displayed symbol. An unknown symbol leaves the selection
-            unchanged.
+            Displayed symbol, compared exactly.
+
+        Raises
+        ------
+        ValueError
+            If no unit has that symbol; the selection is left unchanged.
         """
-        for i in range(self.unit_combobox.count()):
-            if self.unit_combobox.itemText(i) == unit_symbol:
-                self.unit_combobox.setCurrentIndex(i)
-                break
+        self.unit_combobox.setCurrentIndex(self._unit_symbol_index(unit_symbol))
 
     # ------------------------------------------------------------------
     # Whole-widget data
@@ -332,6 +439,13 @@ class MeasurementWidget(QWidget):
         ----------
         data : dict
             Keys absent from *data* leave the matching control unchanged.
+
+        Raises
+        ------
+        ValueError
+            If *data* names a unit the widget does not offer
+            (:meth:`_resolve_data_unit`); members resolve the unit
+            before writing anything, so the widget is left untouched.
         """
         self._not_implemented("setData")
 

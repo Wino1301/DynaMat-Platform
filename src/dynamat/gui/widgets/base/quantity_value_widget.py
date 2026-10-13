@@ -331,19 +331,27 @@ class QuantityValueWidget(MeasurementWidget):
         Parameters
         ----------
         data : dict
-            Must contain ``value`` and one of ``unit`` / ``unit_symbol``.
+            Must contain ``value`` and one of ``unit`` (full URI or
+            ``unit:`` CURIE) / ``unit_symbol``; an empty one names no
+            unit and keeps the selection.
             ``uncertainty`` is applied only when present and non-None.
             A non-empty ``source`` goes to :meth:`setSource`; without
             one, a ``"Computed"`` source is cleared (the value written
             is not the engine's) and any other source is kept.
+
+        Raises
+        ------
+        ValueError
+            If the named unit is not one of the widget's units.  It is
+            checked before anything is written, so the widget is left
+            untouched.
         """
+        unit_index = self._resolve_data_unit(data)
         with self._programmatic_write():
             if "value" in data:
                 self.setValue(data["value"])
-            if "unit" in data:
-                self.setUnit(data["unit"])
-            elif "unit_symbol" in data:
-                self.setUnitBySymbol(data["unit_symbol"])
+            if unit_index is not None:
+                self.unit_combobox.setCurrentIndex(unit_index)
             if "uncertainty" in data and data["uncertainty"] is not None:
                 self.uncertainty_spinbox.setValue(float(data["uncertainty"]))
         source = data.get("source")

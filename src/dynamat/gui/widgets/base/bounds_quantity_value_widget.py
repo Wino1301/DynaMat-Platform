@@ -258,16 +258,22 @@ class BoundsQuantityValueWidget(MeasurementWidget):
         ----------
         data : dict
             Recognises ``lower_bound`` / ``upper_bound`` and one of
-            ``unit`` / ``unit_symbol``.
+            ``unit`` (full URI or ``unit:`` CURIE) / ``unit_symbol``.
+
+        Raises
+        ------
+        ValueError
+            If the named unit is not one of the widget's units.  It is
+            checked before either bound is written, so the widget is
+            left untouched.
         """
+        unit_index = self._resolve_data_unit(data)
         if "lower_bound" in data and data["lower_bound"] is not None:
             self.setLowerBound(float(data["lower_bound"]))
         if "upper_bound" in data and data["upper_bound"] is not None:
             self.setUpperBound(float(data["upper_bound"]))
-        if data.get("unit"):
-            self.setUnit(data["unit"])
-        elif data.get("unit_symbol"):
-            self.setUnitBySymbol(data["unit_symbol"])
+        if unit_index is not None:
+            self.unit_combobox.setCurrentIndex(unit_index)
 
     def clear(self) -> None:
         """Reset to the default 0 ≤ 1 corridor and select the first unit."""
