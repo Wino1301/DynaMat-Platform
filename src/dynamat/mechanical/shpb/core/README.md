@@ -104,6 +104,7 @@ For the production round-trip (display unit → SI → calculator → SI → dis
 - `dynamat.mechanical.shpb.io.calculator_builder` — bridges the wizard's analysis state to a configured `StressStrainCalculator` (handles the SI / display-unit round-trip).
 - `dynamat.mechanical.shpb.io.results_graph_builder` — consumes `calculate()` output (via the wizard's results page) to build the `dyn:DataSeries` RDF graph.
 - `dynamat.mechanical.shpb.metrics.bridge` — consumes calculator output (including the propagated `relative_uncertainty_*` scalars) to seed `evaluate_all` for DQV trust-card scoring.
+- `dynamat.mechanical.shpb.pipeline` — the same stages on a Qt-free state, for `regenerate` and the headless SHPB service (`dynamat.services.shpb_tests`, `dynamat shpb analyze`); `checks.py` replays `PulseDetector` / `segment` / `PulseAligner` for the acceptance checks.
 - `dynamat.gui.widgets.analysis.shpb.pages.{pulse_detection,alignment,results,export}_page` — wizard pages drive every class in this package except `TukeyWindow`, which is now used only by the notebooks under `notebooks/shpb/` (the wizard's Tukey page was retired as inert — its taper was written to state and never read).
 - `dynamat.ontology.rules.calculation_engine` — wraps `PulseCharacteristics` for the dependency-driven pulse-calc methods exposed to the wizard.
 - Notebooks under `notebooks/shpb/` — direct calculator usage for ad-hoc analysis.
@@ -132,6 +133,7 @@ For the production round-trip (display unit → SI → calculator → SI → dis
 - `src/dynamat/mechanical/shpb/metrics/` — DQV trust-card scoring built on top of calculator output.
 - `src/dynamat/mechanical/shpb/__init__.py` — package facade re-exporting the 6 user-facing classes (`PulseDetector` / `PulseAligner` / `PulseCharacteristics{,Result}` / `StressStrainCalculator` / `TukeyWindow`); the three provenance symbols (`ProvenanceRule` / `SHPB_PROVENANCE_RULES` / `walk_to_pulses`) live on the deeper `mechanical.shpb.core` import path and are consumed only by `mechanical.shpb.io.results_graph_builder`.
 - `src/dynamat/mechanical/shpb/io/calculator_builder.py` — canonical `StressStrainCalculator` constructor with SI round-trip.
+- `src/dynamat/mechanical/shpb/pipeline.py` — the stages without the GUI (detect, segment, align, calculate, trust card).
 - `src/dynamat/gui/widgets/analysis/shpb/pages/results_page.py` — production driver of the SHPB pipeline (calls `build_calculator` then `calculator.calculate(...)`).
 - `notebooks/shpb/SHPB_Analysis.ipynb` — interactive walk-through of the pipeline.
 - `memory/project_shpb_doc_pass_plan.md` — plan + commit log for the SHPB doc pass this README closes the core leg of.

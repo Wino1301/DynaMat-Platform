@@ -24,7 +24,9 @@ or unparseable file; the engine is
 [--renumber]`` and ``dynamat specimen export ID`` enter specimens from a
 CSV or JSON file under the specimen form's rules, without the GUI (dry
 run by default); :func:`main` hands every argument after ``specimen`` to
-:func:`dynamat.services.cli.main`.
+:func:`dynamat.services.cli.main`.  ``dynamat shpb setup|analyze ...``
+records SHPB test conditions from a lab log and analyses a test's raw
+signal the same way (:func:`dynamat.services.shpb_cli.main`).
 
 Invoked via ``python -m dynamat`` or the installed ``dynamat`` console
 script.
@@ -46,6 +48,7 @@ Related Modules
 - :mod:`dynamat.config` — paths (the ``--validate`` default roots) and
   ``ensure_directories``
 - :mod:`dynamat.services.cli` — the ``dynamat specimen`` command
+- :mod:`dynamat.services.shpb_cli` — the ``dynamat shpb`` command
 """
 from __future__ import annotations
 
@@ -744,8 +747,9 @@ def main() -> int:
     Parse argv, set up logging, and dispatch to the GUI or a side command.
 
     ``dynamat specimen ...`` is dispatched to
-    :func:`dynamat.services.cli.main` before anything else (its own
-    parser, logging and exit code).  Path / solver / sync settings
+    :func:`dynamat.services.cli.main` and ``dynamat shpb ...`` to
+    :func:`dynamat.services.shpb_cli.main` before anything else (their
+    own parsers, logging and exit codes).  Path / solver / sync settings
     commands run first (before ``ensure_directories``); then
     ``--reprocess``, ``--regenerate``,
     ``--info``, ``--check-ontology`` and ``--validate``, first match wins;
@@ -772,6 +776,7 @@ Examples:
     dynamat specimen create --from specimens.csv --user dyn:User_X           # dry run
     dynamat specimen create --from specimens.csv --user dyn:User_X --apply   # write
     dynamat specimen --help  # create / update / export specimens headlessly
+    dynamat shpb --help      # SHPB setup records from a lab log, headless analysis
     dynamat --set-lsdyna-exe "C:/Program Files/ANSYS Inc/v241/ansys/bin/winx64/lsdyna_dp.exe"
         """,
     )
@@ -922,6 +927,10 @@ Examples:
         from dynamat.services.cli import main as specimen_main
 
         return specimen_main(sys.argv[2:])
+    if sys.argv[1:2] == ["shpb"]:
+        from dynamat.services.shpb_cli import main as shpb_main
+
+        return shpb_main(sys.argv[2:])
 
     args = parser.parse_args()
 

@@ -54,6 +54,10 @@ CLI (`services/cli.py`, dispatched by `dynamat specimen ...`):
 - `dynamat specimen update --from FILE --user URI [--apply]`
 - `dynamat specimen export SPECIMEN_ID [--out FILE]`
 
+CLI (`services/shpb_cli.py`, dispatched by `dynamat shpb ...`):
+- `dynamat shpb setup --from FILE --user URI [--edit] [--apply]` — one setup record per CSV / JSON row (the `dynamat specimen` file format)
+- `dynamat shpb analyze ID --raw CSV --user URI [--gauges INC,TRS] [--columns K=COL,...] [--units K=UNIT,...] [--choices FILE] [--windows I0:I1,T0:T1,R0:R1] [--shifts T,R] [--seed N] [--report-dir DIR] [--no-search-checks] [--apply]` — edits the test record when one exists, else creates it; prints windows, shifts, their sources and the nine acceptance checks; exit 1 on an error or a gate violation, not on a failed check
+
 ## Usage
 
 ```python
@@ -77,6 +81,9 @@ if result.ok:
 ```bash
 dynamat specimen create --from specimens.csv --user dyn:User_ErwinCazares          # dry run
 dynamat specimen create --from specimens.csv --user dyn:User_ErwinCazares --apply  # write
+dynamat shpb setup --from shpb_log.csv --user dyn:User_ErwinCazares --apply
+dynamat shpb analyze DYNML-SS316-0040 --raw shot.csv --user dyn:User_ErwinCazares \
+    --gauges dyn:StrainGauge_SHPB_001,dyn:StrainGauge_SHPB_002 --report-dir reports/   # dry run
 ```
 
 ```python
@@ -104,7 +111,7 @@ print(result.windows, result.shifts, result.shift_source, result.checks.status)
 
 - **Upstream**: `dynamat.ontology.rules` (`RuleEvaluator`, `record_values`, `widget_kind`), `dynamat.ontology.rule_conformance` (`check_record`), `dynamat.ontology.provenance`, `dynamat.ontology.query` (`strip_batch_owned_for_export`, `specimens_root_for_material`), `dynamat.ontology.input_contract` (`get_cached_contract`: the gate's evaluator is reused), `dynamat.sync.specimen_ids`, `dynamat.gui.parsers` (`InstanceWriter`, `rdf_core`; Qt-free modules, imported inside functions), `dynamat.config`
 - **Upstream (SHPB)**: `dynamat.mechanical.shpb.pipeline`, `dynamat.mechanical.shpb.io` (`record_writer`, `record_setup`, `resolve_equipment`, `SpecimenLoader`), `dynamat.mechanical.shpb.checks`, `dynamat.ontology.query.form_defaults` (`class_defaults`, `sub_record_defaults`), `dynamat.ontology.rules.rule_evaluator.record_values` (the stored conditions of an edit); all imported inside functions
-- **Downstream**: `dynamat.gui.widgets.forms.specimen_form` (the form's save), `dynamat.__main__` (the `specimen` subcommand), the `enter-specimens` agent skill (`.claude/skills/`, local)
+- **Downstream**: `dynamat.gui.widgets.forms.specimen_form` (the form's save), `dynamat.__main__` (the `specimen` and `shpb` subcommands), the `enter-specimens` and `run-shpb-analysis` agent skills (`.claude/skills/`, local)
 
 ## Notes / Gotchas
 

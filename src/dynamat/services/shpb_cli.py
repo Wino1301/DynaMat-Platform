@@ -1,0 +1,326 @@
+"""
+``dynamat shpb`` -- record and analyse SHPB compression tests, headlessly.
+
+Role
+----
+The command-line face of :func:`dynamat.services.shpb_tests.save_shpb_test`:
+
+- ``dynamat shpb setup --from FILE --user URI [--edit] [--apply]`` --
+  one setup record (the test conditions from the lab log) per row of a
+  CSV or JSON file.
+- ``dynamat shpb analyze ID --raw CSV --user URI [--gauges INC,TRS]
+  [--columns ...] [--units ...] [--choices FILE] [--windows ...]
+  [--shifts T,R] [--seed N] [--report-dir DIR] [--no-search-checks]
+  [--apply]`` -- analyse one test (a specimen ID or its test ID): an
+  existing record is edited (its conditions and creation stamps kept),
+  otherwise a new one is created.
+
+As with ``dynamat specimen``, a run is a **dry run by default**: it
+prints what would be written (derived pulse values, windows, shifts and
+their sources, the acceptance checks, the gate's findings) and writes
+nothing to the data tree; ``--apply`` writes.  ``analyze`` writes the
+checks' JSON and 4-panel PNG to ``--report-dir`` on a dry run too.  The
+exit code is non-zero when any record has an error or a blocking gate
+violation; failed acceptance checks are reported, they do not change it
+(the operator reads the report and decides).
+
+Ontology Terms
+--------------
+- ``dyn:SHPBCompression`` -- the record class every row is saved as
+- ``dyn:User`` -- ``--user`` must name one
+- ``dyn:StrainGauge`` -- ``--gauges``
+- ``dyn:hasWindowSource`` / ``dyn:hasShiftSource`` -- ``"User"`` for
+  ``--windows`` / ``--shifts``, else ``"Computed"``
+
+Related Modules
+---------------
+- :mod:`dynamat.services.shpb_tests` -- the save service
+- :mod:`dynamat.services.cli` -- ``dynamat specimen``; its input-file
+  reader (:func:`~dynamat.services.cli.read_records`) and value
+  formatting are shared
+- :mod:`dynamat.__main__` -- dispatches ``dynamat shpb ...`` here
+
+Notes
+-----
+**Input files** (``setup --from``) are read like ``dynamat specimen``'s:
+JSON (an object or a list of objects) or CSV (header row; a measurement
+column ``hasStrikerLaunchPressure [unit:PSI]``, an uncertainty column
+``hasStrikerVelocity.uncertainty``).  ``performedOn`` names the specimen.
+
+**Choices file** (``analyze --choices``): JSON with the keys of
+``save_shpb_test(analysis=...)``: ``detection``, ``incident``,
+``transmitted``, ``reflected``, ``segmentation``, ``alignment``,
+``export``; each an object of that class's fields.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, TextIO
+
+from dynamat.services.cli import _format_value, _issue, _short, read_records
+
+logger = logging.getLogger(__name__)
+
+_PULSES = ("incident", "transmitted", "reflected")
+
+
+def main(argv: Sequence[str] | None = None, *, out: TextIO | None = None) -> int:
+    """
+    Run ``dynamat shpb ...``.
+
+    Parameters
+    ----------
+    argv : sequence of str or None, optional
+        Arguments after ``shpb``; ``None`` reads ``sys.argv[2:]``.
+    out : text stream or None, optional
+        Where results are printed; defaults to ``sys.stdout``.
+
+    Returns
+    -------
+    int
+        ``0`` when every record saved (or would save) cleanly, ``1`` when
+        any has an error or a blocking gate violation, ``2`` on a usage
+        or input-file error.
+    """
+    out = out or sys.stdout
+    args = _parser().parse_args(list(sys.argv[2:] if argv is None else argv))
+    logging.basicConfig(
+        level=logging.DEBUG if args.debug else logging.WARNING,
+        format="%(levelname)s %(name)s: %(message)s",
+    )
+    if args.command == "setup":
+        return _setup(args, out)
+    return _analyze(args, out)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="dynamat shpb",
+        description=(
+            "Record SHPB test conditions and analyse the raw signal under the wizard's "
+            "rules, without the GUI. Dry run by default: nothing is written without --apply."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+    dynamat shpb setup --from oct26_log.csv --user dyn:User_ErwinCazares
+    dynamat shpb setup --from oct26_log.csv --user dyn:User_ErwinCazares --apply
+    dynamat shpb analyze DYNML-ST4140-0001 --raw shot1.csv --user dyn:User_ErwinCazares \\
+        --gauges dyn:StrainGauge_SHPB_001,dyn:StrainGauge_SHPB_002 --report-dir reports/
+    dynamat shpb analyze DYNML-ST4140-0001 --raw shot1.csv --user dyn:User_ErwinCazares \\
+        --shifts 1000,-3066 --apply
+        """,
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    setup = commands.add_parser("setup", help="write setup records (test conditions)")
+    setup.add_argument("--from", dest="source", required=True, metavar="FILE",
+                       help="CSV or JSON file, one test per row / object")
+    setup.add_argument("--user", required=True, metavar="URI",
+                       help="dyn:User saving the records (full URI or dyn: CURIE)")
+    setup.add_argument("--edit", action="store_true",
+                       help="rewrite existing setup records (default: create new ones)")
+    setup.add_argument("--apply", action="store_true", help="write (default: dry run)")
+    setup.add_argument("--debug", action="store_true", help="debug logging")
+
+    analyze = commands.add_parser("analyze", help="analyse one test's raw signal")
+    analyze.add_argument("test", metavar="ID", help="specimen ID or SHPB test ID")
+    analyze.add_argument("--raw", required=True, metavar="CSV", help="raw signal CSV")
+    analyze.add_argument("--user", required=True, metavar="URI", help="dyn:User saving the record")
+    analyze.add_argument("--gauges", metavar="INC,TRS",
+                         help="incident and transmission strain gauges (default: the record's)")
+    analyze.add_argument("--columns", metavar="KEY=COL,...",
+                         help="time=...,incident=...,transmitted=... (default: canonical names)")
+    analyze.add_argument("--units", metavar="KEY=UNIT,...",
+                         help="unit each column was recorded in, e.g. time=unit:MicroSEC")
+    analyze.add_argument("--choices", metavar="FILE",
+                         help="JSON analysis choices (detection / segmentation / alignment ...)")
+    analyze.add_argument("--windows", metavar="I0:I1,T0:T1,R0:R1",
+                         help="incident, transmitted, reflected windows set by hand")
+    analyze.add_argument("--shifts", metavar="T,R", help="transmitted, reflected shifts set by hand")
+    analyze.add_argument("--seed", type=int, help="search seed (default: the ontology's)")
+    analyze.add_argument("--report-dir", metavar="DIR",
+                         help="write the acceptance checks' JSON + PNG here")
+    analyze.add_argument("--no-search-checks", action="store_true",
+                         help="skip the search-stability checks (3 more searches + score map)")
+    analyze.add_argument("--apply", action="store_true", help="write (default: dry run)")
+    analyze.add_argument("--debug", action="store_true", help="debug logging")
+    return parser
+
+
+# ============================================================================
+# Commands
+# ============================================================================
+
+def _setup(args: argparse.Namespace, out: TextIO) -> int:
+    from dynamat.services.shpb_tests import save_shpb_test
+
+    try:
+        rows = read_records(Path(args.source))
+    except (OSError, ValueError) as exc:
+        print(f"Cannot read {args.source}: {exc}", file=out)
+        return 2
+    if not rows:
+        print(f"No records in {args.source}", file=out)
+        return 2
+    apply = bool(args.apply)
+    mode = "edit" if args.edit else "create"
+    print(f"SHPB setup ({mode}) [{'APPLY' if apply else 'DRY RUN'}] - {len(rows)} record(s) "
+          f"from {args.source}", file=out)
+    failed = 0
+    for index, row in enumerate(rows, start=1):
+        result = save_shpb_test(row, args.user, stage="setup", mode=mode, dry_run=not apply)
+        failed += 0 if result.ok else 1
+        _print_header(f"[{index}/{len(rows)}]", result, out)
+        for prop, value in sorted(result.derived.items()):
+            print(f"    derived: {_short(prop)} = {_format_value(value)}", file=out)
+        _print_findings(result, out)
+    tail = "" if apply else " (dry run: no files written)"
+    print(f"\nDone: {len(rows) - failed} ok, {failed} with errors{tail}", file=out)
+    return 1 if failed else 0
+
+
+def _analyze(args: argparse.Namespace, out: TextIO) -> int:
+    from dynamat.config import config
+    from dynamat.services.shpb_tests import RawInput, save_shpb_test
+
+    try:
+        raw = RawInput(
+            csv=Path(args.raw),
+            columns=_pairs(args.columns),
+            units=_pairs(args.units),
+            gauges=_gauges(args.gauges),
+        )
+        choices = json.loads(Path(args.choices).read_text(encoding="utf-8")) if args.choices else None
+        windows = _windows(args.windows) if args.windows else None
+        shifts = _ints(args.shifts, 2, "--shifts") if args.shifts else None
+    except (OSError, ValueError) as exc:
+        print(f"Bad argument: {exc}", file=out)
+        return 2
+
+    specimen_id = _specimen_id(args.test)
+    test_ttl = config.resolve_specimen_dir(specimen_id) / f"{specimen_id.replace('-', '_')}_SHPBTest.ttl"
+    mode = "edit" if test_ttl.exists() else "create"
+    apply = bool(args.apply)
+    print(f"SHPB analysis ({mode}) [{'APPLY' if apply else 'DRY RUN'}] - {specimen_id}, "
+          f"raw {args.raw}", file=out)
+    result = save_shpb_test(
+        {"dyn:performedOn": specimen_id}, args.user, stage="analysis", mode=mode, raw=raw,
+        analysis=choices, windows=windows, shifts=shifts, seed=args.seed, dry_run=not apply,
+        report_dir=args.report_dir, run_search_checks=not args.no_search_checks,
+    )
+    _print_header("", result, out)
+    _print_analysis(result, out)
+    _print_findings(result, out)
+    tail = "" if apply else " (dry run: no files written to the data tree)"
+    print(f"\nDone: {'ok' if result.ok else 'with errors'}{tail}", file=out)
+    return 0 if result.ok else 1
+
+
+# ============================================================================
+# Argument parsing
+# ============================================================================
+
+def _specimen_id(text: str) -> str:
+    """``DYNML-SS316-0040`` from a specimen ID or a test ID (``DYNML_SS316_0040_SHPBTest``)."""
+    text = text.strip()
+    if text.startswith("dyn:"):
+        text = text[4:]
+    if text.endswith("_SHPBTest"):
+        text = text[: -len("_SHPBTest")]
+    return text.replace("_", "-")
+
+
+def _pairs(text: str | None) -> dict[str, str]:
+    if not text:
+        return {}
+    out = {}
+    for item in text.split(","):
+        key, sep, value = item.partition("=")
+        if not sep or not key.strip() or not value.strip():
+            raise ValueError(f"expected KEY=VALUE, got {item!r}")
+        out[key.strip()] = value.strip()
+    return out
+
+
+def _gauges(text: str | None) -> dict[str, str]:
+    if not text:
+        return {}
+    parts = [p.strip() for p in text.split(",")]
+    if len(parts) != 2 or not all(parts):
+        raise ValueError("--gauges takes INCIDENT,TRANSMISSION")
+    return {"incident": parts[0], "transmitted": parts[1]}
+
+
+def _ints(text: str, count: int, flag: str) -> tuple[int, ...]:
+    try:
+        values = tuple(int(v) for v in text.split(","))
+    except ValueError as exc:
+        raise ValueError(f"{flag} takes {count} integers, got {text!r}") from exc
+    if len(values) != count:
+        raise ValueError(f"{flag} takes {count} integers, got {text!r}")
+    return values
+
+
+def _windows(text: str) -> dict[str, tuple[int, int]]:
+    parts = text.split(",")
+    if len(parts) != 3:
+        raise ValueError("--windows takes I0:I1,T0:T1,R0:R1")
+    return {pulse: _ints(part.replace(":", ","), 2, "--windows")
+            for pulse, part in zip(_PULSES, parts)}
+
+
+# ============================================================================
+# Printing
+# ============================================================================
+
+def _print_header(prefix: str, result: Any, out: TextIO) -> None:
+    status = "OK" if result.ok else "ERROR"
+    action = ("wrote" if result.written else "would write") if result.ok else "not written"
+    lead = f"{prefix} " if prefix else ""
+    print(f"\n{lead}{status}  {result.test_id or '(no test ID)'}  {action} "
+          f"{result.ttl_path or ''}", file=out)
+
+
+def _print_analysis(result: Any, out: TextIO) -> None:
+    for pulse in _PULSES:
+        if pulse in result.windows:
+            start, end = result.windows[pulse]
+            print(f"    window {pulse:<11} {start:>7} - {end:<7} ({result.window_source})", file=out)
+    if result.expected_shifts is not None:
+        t, r = result.expected_shifts
+        print(f"    geometric shifts      T {t:9.0f}  R {r:9.0f}", file=out)
+    if result.search_bounds is not None:
+        (t0, t1), (r0, r1) = result.search_bounds
+        print(f"    search bounds         T [{t0}, {t1}]  R [{r0}, {r1}]  seed {result.seed}", file=out)
+    if result.shifts is not None:
+        t, r = result.shifts
+        print(f"    shifts                T {t:9d}  R {r:9d}  ({result.shift_source})", file=out)
+    report = result.checks
+    if report is not None:
+        print(f"    acceptance checks: {report.status.upper()}", file=out)
+        for check in report.results:
+            value = "" if check.value is None else f" = {check.value:.6g}{(' ' + check.unit) if check.unit else ''}"
+            print(f"      {check.number}. {check.status.upper():<4} {check.title}{value}", file=out)
+            if check.detail and check.status in ("fail", "warn"):
+                print(f"         {check.detail}", file=out)
+    for kind, path in sorted(result.diagnostics.items()):
+        print(f"    diagnostics ({kind}): {path}", file=out)
+
+
+def _print_findings(result: Any, out: TextIO) -> None:
+    for warning in result.warnings:
+        print(f"    warning: {warning}", file=out)
+    for error in result.errors:
+        print(f"    error: {error}", file=out)
+    if result.gate is not None:
+        for issue in result.gate.violations:
+            print(f"    gate violation: {_issue(issue)}", file=out)
+        for issue in result.gate.warnings:
+            print(f"    gate warning: {_issue(issue)}", file=out)

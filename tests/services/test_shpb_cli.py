@@ -1,0 +1,146 @@
+"""
+Tests for :mod:`dynamat.services.shpb_cli` -- the ``dynamat shpb`` command.
+
+Pins the tool contract on the temp data tree of ``conftest.py`` and the
+frozen ``DYNML-SS316-0040`` record: ``setup`` reads a CSV (unit headers,
+uncertainty columns), is a dry run by default and writes with
+``--apply``; a second create of the same test exits 1; ``analyze`` edits
+an existing record, takes ``--windows`` / ``--shifts`` (printed as
+``User``), prints the acceptance checks and writes their diagnostics to
+``--report-dir`` without touching the data tree; malformed arguments
+exit 2; ``dynamat shpb ...`` reaches this CLI before the GUI parser.
+
+Ontology Terms
+--------------
+- ``dyn:SHPBCompression`` -- the record written
+- ``dyn:hasWindowSource`` / ``dyn:hasShiftSource`` -- printed sources
+"""
+
+from __future__ import annotations
+
+import io
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+from dynamat.services import shpb_cli
+from dynamat.services import specimens as specimens_module
+
+USER = "dyn:User_SvcTester"   # conftest.CATALOG_TTL
+SPECIMEN = "DYNML-SS316-0040"
+TEST_ID = "DYNML_SS316_0040_SHPBTest"
+FIXTURE_DIR = Path(__file__).resolve().parents[1] / "fixtures" / SPECIMEN
+RAW_CSV = FIXTURE_DIR / "raw" / f"{TEST_ID}_raw.csv"
+
+_LOG_CSV = (
+    "performedOn,hasTestDate,hasStrikerBar,hasIncidentBar,hasTransmissionBar,"
+    "hasStrikerVelocity,hasStrikerVelocity.uncertainty,hasStrikerLaunchPressure [unit:PSI],"
+    "hasBarrelOffset [unit:IN],hasPulseShaper,hasLubrication\n"
+    f"{SPECIMEN},2025-05-29,StrikerBar_SC350_18in_0375in,IncidentBar_SC350_8ft_0375in,"
+    "TransmissionBar_SC350_6ft_0375in,21.69,0.01,75,0.75,PulseShaper_CU101_3mm_381um,true\n"
+)
+
+
+@pytest.fixture(autouse=True)
+def service_om(service_ontology_manager, monkeypatch):
+    """The CLI loads no ontology of its own: it uses the temp tree's manager."""
+    monkeypatch.setattr(specimens_module, "_DEFAULT_ONTOLOGY_MANAGER", service_ontology_manager)
+    return service_ontology_manager
+
+
+@pytest.fixture
+def folder(service_data_tree):
+    import dynamat.config as _cfg
+
+    target = _cfg.config.SPECIMENS_DIR / SPECIMEN
+    shutil.rmtree(target, ignore_errors=True)
+    target.mkdir(parents=True)
+    source = FIXTURE_DIR / f"{SPECIMEN}_specimen.ttl"
+    (target / source.name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    yield target
+    shutil.rmtree(target, ignore_errors=True)
+
+
+@pytest.fixture
+def log_csv(tmp_path) -> Path:
+    path = tmp_path / "log.csv"
+    path.write_text(_LOG_CSV, encoding="utf-8")
+    return path
+
+
+def _run(*argv: str) -> tuple[int, str]:
+    out = io.StringIO()
+    code = shpb_cli.main(list(argv), out=out)
+    return code, out.getvalue()
+
+
+def _files(folder: Path) -> list[str]:
+    return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
+
+
+class TestSetup:
+    def test_dry_run_then_apply(self, folder, log_csv):
+        code, text = _run("setup", "--from", str(log_csv), "--user", USER)
+        assert code == 0, text
+        assert "DRY RUN" in text and f"OK  {TEST_ID}  would write" in text
+        assert "derived: dyn:hasPulseDuration = 0.184603" in text and "(Computed)" in text
+        assert _files(folder) == [f"{SPECIMEN}_specimen.ttl"]
+
+        code, text = _run("setup", "--from", str(log_csv), "--user", USER, "--apply")
+        assert code == 0, text
+        assert f"{TEST_ID}.ttl" in _files(folder)
+
+        code, text = _run("setup", "--from", str(log_csv), "--user", USER)
+        assert code == 1 and "already exists" in text
+
+    def test_unreadable_file(self, tmp_path):
+        code, text = _run("setup", "--from", str(tmp_path / "log.xlsx"), "--user", USER)
+        assert code == 2 and "Cannot read" in text
+
+
+class TestAnalyze:
+    def test_dry_run_with_operator_windows_and_shifts(self, folder, log_csv, tmp_path):
+        assert _run("setup", "--from", str(log_csv), "--user", USER, "--apply")[0] == 0
+        before = _files(folder)
+        reports = tmp_path / "reports"
+        code, text = _run(
+            "analyze", TEST_ID, "--raw", str(RAW_CSV), "--user", USER,
+            "--gauges", "dyn:StrainGauge_SHPB_001,dyn:StrainGauge_SHPB_002",
+            "--windows", "31868:47250,73817:89199,68672:84054", "--shifts", "1000,-3066",
+            "--report-dir", str(reports), "--no-search-checks",
+        )
+        assert code == 0, text
+        assert "SHPB analysis (edit) [DRY RUN]" in text
+        assert "window incident      31868 - 47250   (User)" in text
+        assert "(User)" in text.split("shifts                T")[1].splitlines()[0]
+        assert "acceptance checks:" in text and "1. " in text
+        assert sorted(p.name for p in reports.iterdir()) == [f"{TEST_ID}_checks.json",
+                                                             f"{TEST_ID}_checks.png"]
+        assert _files(folder) == before
+
+    @pytest.mark.parametrize("extra, fragment", [
+        (("--shifts", "1000"), "--shifts takes 2 integers"),
+        (("--windows", "1:2,3:4"), "--windows takes"),
+        (("--gauges", "dyn:StrainGauge_SHPB_001"), "--gauges takes"),
+        (("--columns", "time"), "expected KEY=VALUE"),
+    ])
+    def test_bad_arguments(self, folder, extra, fragment):
+        code, text = _run("analyze", SPECIMEN, "--raw", str(RAW_CSV), "--user", USER, *extra)
+        assert code == 2 and fragment in text
+
+    def test_specimen_id_from_a_test_id(self):
+        assert shpb_cli._specimen_id("dyn:DYNML_SS316_0040_SHPBTest") == SPECIMEN
+        assert shpb_cli._specimen_id(SPECIMEN) == SPECIMEN
+
+
+def test_entry_point_dispatches_shpb(monkeypatch):
+    """``dynamat shpb ...`` reaches the SHPB CLI before the GUI parser."""
+    import dynamat.__main__ as entry
+
+    seen: list[list[str]] = []
+    monkeypatch.setattr(shpb_cli, "main", lambda argv: seen.append(list(argv)) or 0)
+    monkeypatch.setattr(sys, "argv", ["dynamat", "shpb", "setup", "--from", "x.csv"])
+    assert entry.main() == 0
+    assert seen == [["setup", "--from", "x.csv"]]

@@ -89,5 +89,5 @@ Stages 0/3/4/5/6 skip on critical-failure (SCD > 0 or PSC < 1.0).  Stages 2/7 al
 
 - `mechanical/shpb/core/README.md` — produces the SI arrays consumed here.
 - `mechanical/shpb/io/README.md` — the calculator-builder + results-graph layer one tier above.
-- `gui/widgets/analysis/shpb/pages/results_page.py` — sole live caller.
+- `gui/widgets/analysis/shpb/pages/results_page.py` — the wizard's caller; `mechanical/shpb/pipeline.py` (`evaluate_metrics`) the headless one (`dynamat shpb analyze`, `dynamat.services.shpb_tests`).
 - `tools/STATISTICS_SPEC.md` — DQV trust-card statistics specification.
