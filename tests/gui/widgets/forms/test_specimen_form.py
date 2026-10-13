@@ -577,49 +577,53 @@ class TestResolveContestedId:
 
 
 # ============================================================================
-# save_specimen — provenance stamps
+# save_specimen — the form calls the headless save service
 # ============================================================================
 
 _SAVE_ID = "DYNML-ZZUNIQUE-0001"
-_OLD_USER = _DYN + "User_Old"
 _NEW_USER = _DYN + "User_New"
 _STORED_TTL = f"""\
 @prefix dyn: <{_DYN}> .
-@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 
 dyn:DYNML_ZZUNIQUE_0001 a dyn:Specimen ;
-    dyn:hasSpecimenID "{_SAVE_ID}" ;
-    dyn:hasCreatedBy dyn:User_Old ;
-    dyn:hasCreatedDate "2020-01-01T00:00:00"^^xsd:dateTime ;
-    dyn:hasAppVersion "0.0.1" .
+    dyn:hasSpecimenID "{_SAVE_ID}" .
 """
 
 
 @pytest.fixture
 def save_harness(widget, monkeypatch, tmp_path):
-    """``widget`` wired so ``save_specimen`` runs end to end with no I/O
-    beyond *tmp_path*: form validation and data are stubbed, the output
-    path is a tmp file, the writer records the form data it receives,
-    and the hub claim / push are no-ops.  Returns ``(widget, output_path,
-    written)``; the active user is ``_NEW_USER``."""
+    """``widget`` wired so ``save_specimen`` runs with the service stubbed.
+
+    Form validation and data are stubbed, the output path is a tmp file,
+    :func:`dynamat.services.specimens.save_specimen` (imported by the form
+    as ``save_specimen_record``) records its call and reports a written
+    record, and the hub claim / push are no-ops.  The stamps themselves
+    are the service's (``tests/services``); here the form's part is
+    pinned: which mode, overwrite and claim it asks for.  Returns
+    ``(widget, output_path, calls)``; the active user is ``_NEW_USER``.
+    """
     from dynamat.gui.widgets.forms import specimen_form as mod
+    from dynamat.services.specimens import SaveResult
 
     out = tmp_path / "bundle" / f"{_SAVE_ID}_specimen.ttl"
-    written: Dict[str, Any] = {}
+    calls: list[dict[str, Any]] = []
 
-    def _write(form_data, class_uri, instance_id, output_path):
-        written.update(form_data)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        return output_path, SimpleNamespace(has_any_issues=lambda: False)
+    def _service(values, user, **kw):
+        calls.append({"values": dict(values), "user": user, **kw})
+        return SaveResult(
+            specimen_id=_SAVE_ID, mode=kw["mode"], dry_run=kw["dry_run"], written=True,
+            ttl_path=out, folder=out.parent, values=dict(values),
+            gate=SimpleNamespace(has_any_issues=lambda: False, conforms=True, violations=[]),
+        )
 
     widget.main_window = SimpleNamespace(get_current_user=lambda: _NEW_USER)
     monkeypatch.setattr(widget.form_builder, "validate_form", lambda form: [])
     monkeypatch.setattr(
         widget.form_builder, "get_form_data",
-        lambda form: {"dyn:hasSpecimenID": _SAVE_ID},
+        lambda form: {_DYN + "hasSpecimenID": _SAVE_ID},
     )
     monkeypatch.setattr(widget, "_compute_specimen_output_path", lambda data: out)
-    monkeypatch.setattr(widget.instance_writer, "write_instance", _write)
+    monkeypatch.setattr(mod, "save_specimen_record", _service)
     monkeypatch.setattr(widget, "_attempt_id_claim", lambda *a: None)
     monkeypatch.setattr(mod, "push_saved_paths", lambda *a, **kw: None)
     # Confirm the overwrite prompt (the shared fixture answers None).
@@ -627,49 +631,85 @@ def save_harness(widget, monkeypatch, tmp_path):
         QMessageBox, "warning",
         lambda *a, **kw: QMessageBox.StandardButton.Yes,
     )
-    return widget, out, written
+    return widget, out, calls
 
 
-class TestSaveSpecimenStamps:
-    """New-vs-edit for the stamps follows the form mode, not the file."""
+class TestSaveSpecimenThroughService:
+    """New-vs-edit follows the form mode, not the file (commit 9468e3b3)."""
 
-    def test_new_form_overwriting_existing_id_gets_fresh_stamps(self, save_harness):
+    def test_new_form_overwriting_existing_id_is_a_create(self, save_harness):
         """A new form saved over an existing ID (overwrite confirmed) is a
-        fresh record.  It used to take the edit branch because the file
-        existed, copying the replaced record's creator and date and
-        adding modification stamps."""
-        widget, out, written = save_harness
+        fresh record: a create with overwrite, so it gets fresh creation
+        stamps rather than the replaced record's."""
+        widget, out, calls = save_harness
         out.parent.mkdir(parents=True)
         out.write_text(_STORED_TTL, encoding="utf-8")
         assert widget.current_specimen_uri is None
 
         widget.save_specimen()
 
-        assert written[_DYN + "hasCreatedBy"] == _NEW_USER
-        assert not str(written[_DYN + "hasCreatedDate"]).startswith("2020")
-        assert _DYN + "hasModifiedBy" not in written
-        assert _DYN + "hasModifiedDate" not in written
+        assert len(calls) == 1
+        call = calls[0]
+        assert (call["mode"], call["overwrite"], call["dry_run"], call["claim"]) == (
+            "create", True, False, False)
+        assert call["user"] == _NEW_USER
+        assert call["values"] == {_DYN + "hasSpecimenID": _SAVE_ID}
+        assert widget.current_specimen_uri == _DYN + "DYNML_ZZUNIQUE_0001"
 
-    def test_edit_of_loaded_specimen_keeps_creation_stamps(self, save_harness):
-        widget, out, written = save_harness
+    def test_edit_of_loaded_specimen_is_an_update(self, save_harness):
+        widget, out, calls = save_harness
         out.parent.mkdir(parents=True)
         out.write_text(_STORED_TTL, encoding="utf-8")
         widget.current_specimen_uri = _DYN + "DYNML_ZZUNIQUE_0001"
 
         widget.save_specimen()
 
-        assert written[_DYN + "hasCreatedBy"] == _OLD_USER
-        assert str(written[_DYN + "hasCreatedDate"]).startswith("2020-01-01")
-        assert written[_DYN + "hasModifiedBy"] == _NEW_USER
-        assert _DYN + "hasModifiedDate" in written
+        assert (calls[0]["mode"], calls[0]["overwrite"]) == ("update", False)
 
-    def test_new_form_without_existing_file_gets_creation_stamps(self, save_harness):
-        widget, out, written = save_harness
+    def test_new_form_without_existing_file_is_a_plain_create(self, save_harness):
+        widget, _, calls = save_harness
 
         widget.save_specimen()
 
-        assert written[_DYN + "hasCreatedBy"] == _NEW_USER
-        assert _DYN + "hasModifiedBy" not in written
+        assert (calls[0]["mode"], calls[0]["overwrite"]) == ("create", False)
+
+    def test_edit_whose_file_is_gone_is_saved_as_new(self, save_harness):
+        widget, _, calls = save_harness
+        widget.current_specimen_uri = _DYN + "DYNML_ZZUNIQUE_0001"
+
+        widget.save_specimen()
+
+        assert calls[0]["mode"] == "create"
+
+    def test_declined_overwrite_does_not_call_the_service(self, save_harness, monkeypatch):
+        widget, out, calls = save_harness
+        out.parent.mkdir(parents=True)
+        out.write_text(_STORED_TTL, encoding="utf-8")
+        monkeypatch.setattr(
+            QMessageBox, "warning", lambda *a, **kw: QMessageBox.StandardButton.No,
+        )
+
+        widget.save_specimen()
+
+        assert calls == []
+
+    def test_service_errors_are_shown_and_nothing_follows(self, save_harness, monkeypatch):
+        from dynamat.gui.widgets.forms import specimen_form as mod
+        from dynamat.services.specimens import SaveResult
+
+        widget, _, _ = save_harness
+        monkeypatch.setattr(mod, "save_specimen_record", lambda values, user, **kw: SaveResult(
+            specimen_id=_SAVE_ID, mode="create", dry_run=False,
+            errors=("dyn:hasOriginalCrossSection does not match",)))
+        shown: list[tuple[str, str]] = []
+        monkeypatch.setattr(QMessageBox, "critical",
+                            lambda parent, title, text, *a, **kw: shown.append((title, text)))
+
+        widget.save_specimen()
+
+        assert shown and shown[0][0] == "Save Error"
+        assert "hasOriginalCrossSection" in shown[0][1]
+        assert widget.current_specimen_uri is None
 
 
 class TestSaveSpecimenRequiresUser:
@@ -685,7 +725,7 @@ class TestSaveSpecimenRequiresUser:
         None,
     ], ids=["no-user-selected", "no-main-window"])
     def test_save_blocked_without_user(self, save_harness, monkeypatch, main_window):
-        widget, out, written = save_harness
+        widget, out, calls = save_harness
         widget.main_window = main_window
         warnings: list[str] = []
         monkeypatch.setattr(
@@ -696,6 +736,6 @@ class TestSaveSpecimenRequiresUser:
         widget.save_specimen()
 
         assert warnings == ["No Active User"]
-        assert written == {}
+        assert calls == []
         assert not out.parent.exists()
         assert widget.current_specimen_uri is None

@@ -6,8 +6,11 @@ Role
 The application's main specimen editing widget. Composes
 :class:`OntologyFormBuilder` to render every property of
 ``dyn:Specimen`` as a labelled, grouped, validated form; routes saves
-through :class:`InstanceWriter` (with QUDT unit conversion and
-write-time SHACL validation); routes "Load Existing" through
+through the headless save service
+(:func:`dynamat.services.specimens.save_specimen`, which writes with
+:class:`InstanceWriter`: QUDT unit conversion, the ``gui:`` rules and
+write-time SHACL validation), so the GUI and the CLI write the same
+record; routes "Load Existing" through
 :class:`EntitySelectorDialog` against an
 :class:`InstanceQueryBuilder` index of every TTL under
 ``Config.SPECIMENS_DIR``. Stamps creation / modification metadata
@@ -36,8 +39,8 @@ Related Modules
 ---------------
 - :mod:`dynamat.gui.builders.ontology_form_builder` — supplies
   :class:`OntologyFormBuilder`
-- :mod:`dynamat.gui.parsers.instance_writer` — supplies
-  :class:`InstanceWriter`
+- :mod:`dynamat.services.specimens` — :func:`save_specimen`, the save
+  path (derivation, routing, stamps, writer, gate)
 - :mod:`dynamat.gui.widgets.base.entity_selector` — supplies the
   modal picker for "Load Existing"
 - :mod:`dynamat.gui.widgets.validation_results_dialog` — surfaces
@@ -61,16 +64,15 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from rdflib import RDF, Graph, URIRef
 
 from ....config import config
 from ....ontology import OntologyManager
 from ....ontology.qudt import QUDTManager
 from ....ontology.query import InstanceQueryBuilder, specimens_root_for_material
 from ...builders import OntologyFormBuilder
-from ....ontology.provenance import apply_provenance_stamps, read_creation_stamps
 from ....ontology.validation import ValidationResult
-from ...parsers import InstanceWriter
+from ....services.specimens import LINKED_RECORD_GROUPS
+from ....services.specimens import save_specimen as save_specimen_record
 from ....sync.specimen_ids import (
     claim_status,
     in_synced_tree,
@@ -87,7 +89,6 @@ from ...widgets.validation_results_dialog import ValidationResultsDialog
 
 logger = logging.getLogger(__name__)
 
-_DYN = "https://dynamat.utep.edu/ontology#"
 
 
 class SpecimenFormWidget(QWidget):
@@ -121,8 +122,6 @@ class SpecimenFormWidget(QWidget):
         Instantiated lazily; ``None`` when QUDT load fails.
     form_builder : OntologyFormBuilder
         Builder instance with dependencies pre-enabled.
-    instance_writer : InstanceWriter
-        Writer that performs unit conversion + SHACL validation on save.
     instance_query_builder : InstanceQueryBuilder
         SPARQL index over existing specimens; rebuilt on save.
         Resolved **lazily** on first read — the form itself never needs
@@ -173,9 +172,6 @@ class SpecimenFormWidget(QWidget):
         except Exception as e:
             self.logger.warning(f"Failed to initialize QUDT manager: {e}")
             self.qudt_manager = None
-
-        # Initialize instance writer for TTL serialization
-        self.instance_writer = InstanceWriter(ontology_manager)
 
         # Initialize form builder with dependencies
         self.form_builder = OntologyFormBuilder(ontology_manager)
@@ -780,19 +776,32 @@ class SpecimenFormWidget(QWidget):
     
     def save_specimen(self):
         """
-        Save the form to the specimen TTL with unit conversion and SHACL validation.
+        Save the form through the headless specimen save service.
+
+        The form collects its widgets' values, keeps its dialogs (missing
+        ID, no active user, overwrite prompt, validation results, success)
+        and calls :func:`dynamat.services.specimens.save_specimen`
+        (``dry_run=False``, ``claim=False``), so the GUI writes exactly
+        the record the CLI writes from the same values: rules re-derived,
+        export-control routing, provenance stamps, batch strip, the
+        ``InputContract`` gate.
 
         Provenance stamps follow the form mode, not the file on disk.  A
-        new form (``current_specimen_uri is None``) gets fresh
-        ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` / ``dyn:hasAppVersion``,
-        including when it overwrites an existing ID after the user
-        confirms.  An edit of a loaded specimen keeps the stored creation
-        stamps and adds ``dyn:hasModifiedBy`` / ``dyn:hasModifiedDate``;
-        if the stored TTL is absent or unreadable it is stamped as new.
-        The stamps come from
-        :func:`dynamat.ontology.provenance.apply_provenance_stamps`.
-        With no active user (``main_window.get_current_user()`` empty) the
-        save is refused with a warning before anything is written.
+        new form (``current_specimen_uri is None``) is a create and gets
+        fresh ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` /
+        ``dyn:hasAppVersion``, including when it overwrites an existing
+        ID after the user confirms (``overwrite=True``).  An edit of a
+        loaded specimen is an update: stored creation stamps kept,
+        ``dyn:hasModifiedBy`` / ``dyn:hasModifiedDate`` added, and only
+        the predicates the form governs rewritten (the read-only test /
+        model / simulation links and any non-form triple stay).  An edit
+        whose TTL is absent is saved as new; an unreadable one is
+        refused with the reader's error.  With no active user
+        (``main_window.get_current_user()`` empty) the save is refused
+        with a warning before anything is written.  A service error (a
+        derived value that disagrees with the rules, an unknown field)
+        is shown and nothing is written.  The hub ID claim of a new
+        specimen runs afterwards on a worker thread.
         """
         try:
             # First validate form structure
@@ -878,75 +887,49 @@ class SpecimenFormWidget(QWidget):
                     )
                     return
 
-            # Provenance stamps (dynamat.ontology.provenance, shared with
-            # the catalog editor).  New-vs-edit comes from the form mode,
-            # not from the file: a NEW form saved over an existing ID
-            # (overwrite confirmed above) is a fresh record and must not
-            # inherit the replaced record's creation stamps.  An edit whose
-            # file is absent (the loaded record's ID was changed) or
-            # unreadable is stamped as new too.
-            existing_stamps = None
-            if not was_new and output_path.exists():
-                try:
-                    existing_graph = Graph()
-                    existing_graph.parse(output_path, format='turtle')
-                    specimen_node = next(
-                        existing_graph.subjects(RDF.type, URIRef(f"{_DYN}Specimen")), None,
-                    )
-                    existing_stamps = (
-                        read_creation_stamps(existing_graph, specimen_node)
-                        if specimen_node is not None else {}
-                    )
-                except Exception as e:
-                    self.logger.warning(
-                        f"Could not load existing metadata from {output_path}: {e}"
-                    )
-            apply_provenance_stamps(data, current_user, existing=existing_stamps)
-            self.logger.info(
-                f"Stamped {'creation' if existing_stamps is None else 'modification'} "
-                f"metadata (user: {current_user})"
-            )
-
-            # Drop batch-owned predicates so the specimen TTL does not
-            # duplicate values that live on the linked SpecimenBatchID.
-            # Consumers fall through dyn:hasSpecimenBatchID at read time
-            # via merge_batch_inherited.  No-op when no batch is linked.
-            from dynamat.ontology.query import strip_batch_owned_for_export
-            strip_batch_owned_for_export(data)
-
-            # Update status
+            # The headless save service does the rest, as for the CLI:
+            # derived fields re-derived by the gui: rules (a disagreeing
+            # one is an error), hidden fields dropped, export-control
+            # routing, provenance stamps, batch-owned predicates stripped,
+            # the InputContract gate, raw/ and processed/.  New-vs-edit is
+            # the form mode, not the file: a NEW form saved over an
+            # existing ID (overwrite confirmed above) is a fresh record
+            # with fresh creation stamps; an edit whose TTL is gone is
+            # saved as new.  An edit rewrites only the predicates the form
+            # governs, so the test / model / simulation links and any
+            # non-form triple stay.  The claim runs below, on a worker.
+            mode = "create" if (was_new or not output_path.exists()) else "update"
             self.status_label.setText("Saving specimen with unit conversion and validation...")
             self.progress_bar.setVisible(True)
             self.progress_bar.setRange(0, 0)  # Indeterminate
 
-            # Write instance with automatic unit conversion and SHACL validation
-            # Use the specimen_id directly (already cleaned by _extract_specimen_id)
-            saved_path, validation_result = self.instance_writer.write_instance(
-                form_data=data,
-                class_uri="https://dynamat.utep.edu/ontology#Specimen",
-                instance_id=specimen_id,  # Use the extracted specimen ID
-                output_path=output_path
+            result = save_specimen_record(
+                data, current_user, mode=mode, dry_run=False,
+                ontology_manager=self.ontology_manager,
+                claim=False, overwrite=was_new and output_path.exists(),
             )
 
             self.progress_bar.setVisible(False)
+            for note in result.warnings:
+                self.logger.info(f"Save note for {specimen_id}: {note}")
 
-            # Handle validation results
-            if saved_path is None:
+            if result.errors:
+                QMessageBox.critical(
+                    self, "Save Error",
+                    "Cannot save specimen:\n\n"
+                    + "\n".join(f"- {error}" for error in result.errors),
+                )
+                self.status_label.setText("Save blocked")
+                return
+
+            validation_result = result.gate
+            if not result.written:
                 # Save was blocked by validation violations
                 self._show_validation_results(validation_result, allow_save=False)
                 self.status_label.setText("Save blocked by validation errors")
                 return
-
-            # Validation passed - now safe to create specimen subdirectories
-            # (main folder already created by instance_writer)
-            specimen_folder = Path(saved_path).parent
-            try:
-                (specimen_folder / "raw").mkdir(exist_ok=True)
-                (specimen_folder / "processed").mkdir(exist_ok=True)
-                self.logger.info(f"Created subdirectories in {specimen_folder}")
-            except Exception as e:
-                self.logger.warning(f"Failed to create subdirectories: {e}")
-                # Non-critical error, continue with save
+            saved_path = result.ttl_path
+            specimen_id = result.specimen_id
 
             # Check if there are warnings or infos (non-blocking issues)
             if validation_result.has_any_issues():
@@ -973,7 +956,7 @@ class SpecimenFormWidget(QWidget):
             # FEA model dialog reads this URI back as the specimen
             # reference for hasModel.
             from ...parsers import rdf_core
-            self.specimen_saved.emit(data)
+            self.specimen_saved.emit(result.values)
             self.is_modified = False
             self.original_data = data.copy()
             self.current_specimen_uri = str(
@@ -1022,7 +1005,8 @@ class SpecimenFormWidget(QWidget):
     # writers (SHPB wizard for tests; SpecimenFEAModelWidget for
     # FEA models in the Model Designer activity); the Specimen form
     # is a viewer for these links, never an editor.
-    _LOCKED_GROUPS_ON_LOAD: tuple[str, ...] = ("TestHistory", "GeometryModels")
+    # The service's update keeps the same groups' stored values (one list).
+    _LOCKED_GROUPS_ON_LOAD: tuple[str, ...] = LINKED_RECORD_GROUPS
 
     def _set_group_read_only(self, group_names: tuple[str, ...], read_only: bool) -> None:
         """Toggle read-only state on every form field belonging to *group_names*.

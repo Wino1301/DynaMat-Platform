@@ -105,7 +105,8 @@ class TestCreateDryRun:
             "isCharacterizationRepresentative": "false",
         }))
         assert result.ok, result.errors
-        assert result.values[DYN + "isCharacterizationRepresentative"] is False
+        # An unchecked box is unfilled, as on the form (never saved).
+        assert DYN + "isCharacterizationRepresentative" not in result.values
         assert result.values[DYN + "hasOriginalHeight"]["value"] == 6.5
 
 
@@ -394,3 +395,32 @@ class TestHubClaim:
     def test_sync_off_is_local(self, om):
         result = _save(om, _cylinder(**{"dyn:hasSpecimenID": "DYNML-SVCA-0306"}), dry_run=False)
         assert result.written and result.claim == "local"
+
+
+class TestFormOptions:
+    """The two options only the interactive form passes."""
+
+    def test_overwrite_replaces_the_bundle_with_fresh_stamps(self, om):
+        specimen_id = "DYNML-SVCA-0501"
+        first = _save(om, _cylinder(**{"dyn:hasSpecimenID": specimen_id,
+                                       "dyn:hasDescription": "old"}), dry_run=False)
+        assert first.written
+        graph = _graph(first.ttl_path)
+        node = URIRef(DYN + "DYNML_SVCA_0501")
+        graph.set((node, URIRef(HAS_CREATED_BY), URIRef(DYN + "User_Old")))
+        graph.serialize(first.ttl_path, format="turtle")
+
+        result = _save(om, _cylinder(**{"dyn:hasSpecimenID": specimen_id}),
+                       dry_run=False, overwrite=True)
+
+        assert result.written and result.folder == first.folder
+        graph = _graph(result.ttl_path)
+        assert graph.value(node, URIRef(HAS_CREATED_BY)) == URIRef(USER)
+        assert graph.value(node, URIRef(HAS_MODIFIED_BY)) is None
+        assert graph.value(node, URIRef(DYN + "hasDescription")) is None
+
+    def test_claim_false_skips_the_hub(self, om, repo_dir):
+        hub = _FakeHub(repo_dir)
+        result = _save(om, _cylinder(**{"dyn:hasSpecimenID": "DYNML-SVCA-0502"}),
+                       dry_run=False, sync_manager=hub, claim=False)
+        assert result.written and result.claim == "not_attempted" and hub.calls == []

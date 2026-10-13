@@ -83,8 +83,10 @@ Notes
 local names (``hasOriginalDiameter``).  An individual is a full URI, a
 CURIE or a bare local name.  A measurement is a number (in the
 property's ``dyn:hasUnit``) or a dict ``{"value", "unit",
-"uncertainty"}`` whose unit converts to it.  A zero measurement, an
-empty string and ``"(Select...)"`` mean "not filled", as on the form.
+"uncertainty"}`` whose unit converts to it.  A zero measurement or
+number, an unchecked box (``false``), an empty string and
+``"(Select...)"`` mean "not filled", as on the form, which never saves
+them.
 Provenance stamps are never accepted: the service sets them.
 
 **The record is the whole form.**  In update mode the supplied values
@@ -94,9 +96,16 @@ with :func:`specimen_values` to start from its stored state.
 
 **What is not the form's.**  The form is interactive; three of its
 behaviours have no meaning here and are not reproduced: the overwrite
-prompt (an existing ID is an error), the "Save anyway?" dialog for
-warnings (warnings are reported), and a date widget's default of today
-(an unsupplied date stays unset).
+prompt (an existing ID is an error; the form asks, then passes
+``overwrite=True``), the "Save anyway?" dialog for warnings (warnings are
+reported), and a date widget's default of today (an unsupplied date
+stays unset).
+
+**The form is a caller.**  ``SpecimenFormWidget.save_specimen`` collects
+its widgets' values and calls :func:`save_specimen` (``dry_run=False``,
+``claim=False``: it claims on a worker thread), keeping its dialogs; so
+the GUI and the CLI write the same record from the same values
+(``tests/services/test_gui_equivalence.py``).
 """
 
 from __future__ import annotations
@@ -294,6 +303,8 @@ def save_specimen(
     *,
     ontology_manager: OntologyManager | None = None,
     sync_manager: SyncManager | None = None,
+    claim: bool = True,
+    overwrite: bool = False,
 ) -> SaveResult:
     """
     Create or update one specimen record under the specimen form's rules.
@@ -328,6 +339,16 @@ def save_specimen(
         machine opted in to sync (``Config.SYNC_ENABLED``) and
         ``DYNAMAT_NO_SYNC`` is unset, as the main window does; otherwise
         no claim runs (``"local"``).
+    claim : bool, optional
+        ``False`` skips the hub claim (``claim == "not_attempted"``).  The
+        specimen form passes it: it claims on a worker thread instead, so
+        a slow hub never blocks the window.
+    overwrite : bool, optional
+        Create only.  ``True`` lets a new record replace an existing
+        bundle with the same ID (written fresh, with fresh creation
+        stamps, in the folder that already holds it).  The specimen form
+        passes it after the user confirms its "Saving will OVERWRITE it"
+        prompt; the CLI never does, so there an existing ID is an error.
 
     Returns
     -------
@@ -343,7 +364,9 @@ def save_specimen(
     if mode not in ("create", "update"):
         raise ValueError(f"mode must be 'create' or 'update', not {mode!r}")
     om = _ontology_manager(ontology_manager)
-    return _SpecimenSave(om, mode, dry_run, renumber, sync_manager).run(values, user)
+    return _SpecimenSave(
+        om, mode, dry_run, renumber, sync_manager, claim_id=claim, overwrite=overwrite,
+    ).run(values, user)
 
 
 def _default_sync_manager() -> SyncManager | None:
@@ -408,13 +431,15 @@ class _SpecimenSave:
 
     def __init__(
         self, om: OntologyManager, mode: Mode, dry_run: bool, renumber: bool,
-        sync_manager: SyncManager | None,
+        sync_manager: SyncManager | None, *, claim_id: bool = True, overwrite: bool = False,
     ) -> None:
         self.om = om
         self.mode = mode
         self.dry_run = dry_run
         self.renumber = renumber
         self.sync_manager = sync_manager
+        self.claim_id = claim_id
+        self.overwrite = overwrite
         self.evaluator = _evaluator(om)
         self.fields: dict[str, PropertyMetadata] = self.evaluator.form_fields(SPECIMEN_CLASS)
         self.errors: list[str] = []
@@ -495,14 +520,15 @@ class _SpecimenSave:
         if kind in ("object_combo", "combo") and meta.data_type == "object":
             return self._uri(str(raw).strip())
         if kind == "checkbox":
-            return _as_bool(raw)
+            # The form reads an unchecked box as unfilled and never saves it.
+            return _as_bool(raw) or None
         if kind == "double_spinbox":
-            return float(raw)
+            return float(raw) or None           # 0 = the spinbox minimum = unfilled
         if kind == "spinbox":
             number = float(raw)
             if number != int(number):
                 raise ValueError(f"expects a whole number, got {raw!r}")
-            return int(number)
+            return int(number) or None
         if kind == "date" or meta.data_type == "date":
             return _as_iso_date(raw)
         return str(raw).strip()
@@ -600,11 +626,13 @@ class _SpecimenSave:
 
         folder_name = _clean_id(specimen_id)
         existing = config.resolve_specimen_dir(folder_name)
-        root = specimens_root_for_material(self.om, final.get(HAS_MATERIAL))
-        folder = root / folder_name
+        if existing.exists() and self.overwrite:
+            folder = existing                  # the bundle that holds the ID wins
+        else:
+            folder = specimens_root_for_material(self.om, final.get(HAS_MATERIAL)) / folder_name
         ttl = _ttl_path(folder, folder_name)
-        restricted = root == config.RESTRICTED_SPECIMENS_DIR
-        if existing.exists():
+        restricted = folder.parent == config.RESTRICTED_SPECIMENS_DIR
+        if existing.exists() and not self.overwrite:
             self.errors.append(f"Specimen {specimen_id} already exists: {existing}")
         if self.errors:
             return self._result(specimen_id, values=final, derived=derived,
@@ -624,6 +652,9 @@ class _SpecimenSave:
             return self._result(specimen_id, values=data, derived=derived, ttl=ttl,
                                 folder=folder, restricted=restricted, gate=gate)
         _make_data_folders(folder)
+        if not self.claim_id:
+            return self._result(specimen_id, values=data, derived=derived, ttl=ttl,
+                                folder=folder, restricted=restricted, gate=gate, written=True)
         claim, renumbered_from = self._claim(specimen_id, folder, data)
         if renumbered_from is not None:
             specimen_id = data[HAS_SPECIMEN_ID]
@@ -711,7 +742,12 @@ class _SpecimenSave:
                                 ttl=ttl, folder=folder, restricted=restricted)
 
         graph = Graph()
-        graph.parse(ttl, format="turtle")
+        try:
+            graph.parse(ttl, format="turtle")
+        except Exception as exc:  # any parser failure: the record cannot be updated in place
+            self.errors.append(f"{ttl} cannot be read: {exc}")
+            return self._result(specimen_id, values=final, derived=derived,
+                                ttl=ttl, folder=folder, restricted=restricted)
         node = _specimen_node(graph, specimen_id, self.om)
         if node is None:
             self.errors.append(f"{ttl} holds no dyn:Specimen {specimen_id}")
