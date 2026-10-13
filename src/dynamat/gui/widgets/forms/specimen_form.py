@@ -62,12 +62,14 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from rdflib import RDF, Graph, URIRef
 
 from ....config import config
 from ....ontology import OntologyManager
 from ....ontology.qudt import QUDTManager
 from ....ontology.query import InstanceQueryBuilder, specimens_root_for_material
 from ...builders import OntologyFormBuilder
+from ....ontology.provenance import apply_provenance_stamps, read_creation_stamps
 from ....ontology.validation import ValidationResult
 from ...parsers import InstanceWriter
 from ....sync.specimen_ids import next_free_specimen_id
@@ -79,6 +81,8 @@ from ...widgets.base.entity_selector import (
 from ...widgets.validation_results_dialog import ValidationResultsDialog
 
 logger = logging.getLogger(__name__)
+
+_DYN = "https://dynamat.utep.edu/ontology#"
 
 
 class SpecimenFormWidget(QWidget):
@@ -780,6 +784,8 @@ class SpecimenFormWidget(QWidget):
         confirms.  An edit of a loaded specimen keeps the stored creation
         stamps and adds ``dyn:hasModifiedBy`` / ``dyn:hasModifiedDate``;
         if the stored TTL is absent or unreadable it is stamped as new.
+        The stamps come from
+        :func:`dynamat.ontology.provenance.apply_provenance_stamps`.
         With no active user (``main_window.get_current_user()`` empty) the
         save is refused with a warning before anything is written.
         """
@@ -867,60 +873,34 @@ class SpecimenFormWidget(QWidget):
                     )
                     return
 
-            # === ADD METADATA TRACKING ===
-            # Add metadata for creation/modification tracking
-            from datetime import datetime
-            from rdflib import Graph, Namespace, RDF
-
-            # New-vs-edit comes from the form mode, not from the file: a
-            # NEW form saved over an existing ID (overwrite confirmed
-            # above) is a fresh record and must not inherit the replaced
-            # record's creation stamps.  An edit whose file is absent
-            # (the loaded record's ID was changed) is stamped as new too.
-            is_new_record = was_new or not output_path.exists()
-
-            # Add metadata fields
-            if is_new_record:
-                # New file: add creation metadata
-                data['dyn:hasCreatedBy'] = current_user
-                data['dyn:hasCreatedDate'] = datetime.now().isoformat()
-                data['dyn:hasAppVersion'] = config.VERSION
-                self.logger.info(f"Added creation metadata for new specimen (user: {current_user})")
-            else:
-                # Editing existing file: preserve creation metadata, add modification metadata
+            # Provenance stamps (dynamat.ontology.provenance, shared with
+            # the catalog editor).  New-vs-edit comes from the form mode,
+            # not from the file: a NEW form saved over an existing ID
+            # (overwrite confirmed above) is a fresh record and must not
+            # inherit the replaced record's creation stamps.  An edit whose
+            # file is absent (the loaded record's ID was changed) or
+            # unreadable is stamped as new too.
+            existing_stamps = None
+            if not was_new and output_path.exists():
                 try:
-                    # Load existing TTL file to extract creation metadata
                     existing_graph = Graph()
                     existing_graph.parse(output_path, format='turtle')
-                    DYN = Namespace("https://dynamat.utep.edu/ontology#")
-
-                    # Find the specimen instance (there should be only one)
-                    specimen_uri = None
-                    for s in existing_graph.subjects(RDF.type, DYN.Specimen):
-                        specimen_uri = s
-                        break
-
-                    if specimen_uri:
-                        # Extract existing creation metadata
-                        for prop in [DYN.hasCreatedBy, DYN.hasCreatedDate, DYN.hasAppVersion]:
-                            for _, _, value in existing_graph.triples((specimen_uri, prop, None)):
-                                prop_name = str(prop).replace("https://dynamat.utep.edu/ontology#", "dyn:")
-                                data[prop_name] = str(value)
-                                self.logger.debug(f"Preserved creation metadata: {prop_name} = {value}")
-
-                    # Add modification metadata
-                    data['dyn:hasModifiedBy'] = current_user
-                    data['dyn:hasModifiedDate'] = datetime.now().isoformat()
-                    data['dyn:hasAppVersion'] = config.VERSION
-                    self.logger.info(f"Preserved creation metadata and added modification metadata (user: {current_user})")
-
+                    specimen_node = next(
+                        existing_graph.subjects(RDF.type, URIRef(f"{_DYN}Specimen")), None,
+                    )
+                    existing_stamps = (
+                        read_creation_stamps(existing_graph, specimen_node)
+                        if specimen_node is not None else {}
+                    )
                 except Exception as e:
-                    self.logger.warning(f"Could not load existing metadata from {output_path}: {e}")
-                    # Fallback: treat as new file if we can't read existing metadata
-                    data['dyn:hasCreatedBy'] = current_user
-                    data['dyn:hasCreatedDate'] = datetime.now().isoformat()
-                    data['dyn:hasAppVersion'] = config.VERSION
-                    self.logger.info(f"Fallback: Added creation metadata (could not read existing file)")
+                    self.logger.warning(
+                        f"Could not load existing metadata from {output_path}: {e}"
+                    )
+            apply_provenance_stamps(data, current_user, existing=existing_stamps)
+            self.logger.info(
+                f"Stamped {'creation' if existing_stamps is None else 'modification'} "
+                f"metadata (user: {current_user})"
+            )
 
             # Drop batch-owned predicates so the specimen TTL does not
             # duplicate values that live on the linked SpecimenBatchID.

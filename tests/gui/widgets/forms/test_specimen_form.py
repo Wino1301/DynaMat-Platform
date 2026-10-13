@@ -645,10 +645,10 @@ class TestSaveSpecimenStamps:
 
         widget.save_specimen()
 
-        assert written["dyn:hasCreatedBy"] == _NEW_USER
-        assert not str(written["dyn:hasCreatedDate"]).startswith("2020")
-        assert "dyn:hasModifiedBy" not in written
-        assert "dyn:hasModifiedDate" not in written
+        assert written[_DYN + "hasCreatedBy"] == _NEW_USER
+        assert not str(written[_DYN + "hasCreatedDate"]).startswith("2020")
+        assert _DYN + "hasModifiedBy" not in written
+        assert _DYN + "hasModifiedDate" not in written
 
     def test_edit_of_loaded_specimen_keeps_creation_stamps(self, save_harness):
         widget, out, written = save_harness
@@ -658,18 +658,18 @@ class TestSaveSpecimenStamps:
 
         widget.save_specimen()
 
-        assert written["dyn:hasCreatedBy"] == _OLD_USER
-        assert str(written["dyn:hasCreatedDate"]).startswith("2020-01-01")
-        assert written["dyn:hasModifiedBy"] == _NEW_USER
-        assert "dyn:hasModifiedDate" in written
+        assert written[_DYN + "hasCreatedBy"] == _OLD_USER
+        assert str(written[_DYN + "hasCreatedDate"]).startswith("2020-01-01")
+        assert written[_DYN + "hasModifiedBy"] == _NEW_USER
+        assert _DYN + "hasModifiedDate" in written
 
     def test_new_form_without_existing_file_gets_creation_stamps(self, save_harness):
         widget, out, written = save_harness
 
         widget.save_specimen()
 
-        assert written["dyn:hasCreatedBy"] == _NEW_USER
-        assert "dyn:hasModifiedBy" not in written
+        assert written[_DYN + "hasCreatedBy"] == _NEW_USER
+        assert _DYN + "hasModifiedBy" not in written
 
 
 class TestSaveSpecimenRequiresUser:

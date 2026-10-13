@@ -80,6 +80,8 @@ from dynamat.ontology import (
 
 `ConsensusRunner` lives at `dynamat.ontology.consensus`.
 
+`apply_provenance_stamps`, `read_creation_stamps` and `MissingUserError` live at `dynamat.ontology.provenance` (the shared H8 stamp writer: fresh creation stamps on a new record, kept creation + new modification stamps on an edit, refused with no user).  The `gui:` rule engines live at `dynamat.ontology.rules` (see `rules/README.md`).
+
 `validate_data_tree`, `format_report`, `TreeValidationReport`, `FileValidationResult` and `GroupSummary` live at `dynamat.ontology.tree_validation` (the engine behind `dynamat --validate`).
 
 Diagnostic TypedDicts (`SelectorRoleEntry`, `DisplayPropertyEntry`, `SchemaBuilderStatistics`, `SchemaBuilderSummary`, `LoaderStatistics`, `CacheStats`) stay at their defining sub-package.
@@ -97,6 +99,7 @@ dynamat/ontology/
 ├── input_contract.py                # InputContract (cross-file merge-and-scope SHACL engine)
 ├── rule_conformance.py              # Save-gate check: stored records vs the gui: form rules
 ├── generated_shapes.py              # Storage-unit shapes generated from dyn:hasUnit / qudt:hasQuantityKind
+├── provenance.py                    # apply_provenance_stamps / read_creation_stamps: the dyn:hasCreatedBy / hasModifiedBy / hasAppVersion stamps every writer sets
 ├── tree_validation.py               # validate_data_tree (behind `dynamat --validate`)
 │
 ├── rules/                           # Qt-free gui: rule engines + RuleEvaluator (see rules/README.md)

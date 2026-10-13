@@ -92,6 +92,7 @@ from ...sync_ui import push_saved_paths
 
 from ....config import config
 from ....ontology import OntologyManager
+from ....ontology.provenance import CREATION_STAMPS, apply_provenance_stamps
 from ...builders import OntologyFormBuilder
 from ...parsers import IndividualWriter
 from ..base.provenanced_quantity_value_widget import ProvenancedQuantityValueWidget
@@ -729,10 +730,12 @@ class IndividualManagerWidget(QWidget):
         on first save; ``dyn:hasModifiedBy`` / ``hasModifiedDate`` on update
         while preserving the original creation triples.
 
-        Mirrors the pattern established by
-        :class:`SpecimenFormWidget.save_specimen` so every dyn:Entity
-        instance the GUI authors carries consistent provenance metadata.
-        Mutates *data* in place — catalog writers consume the dict
+        The stamps come from
+        :func:`dynamat.ontology.provenance.apply_provenance_stamps`, which
+        :class:`SpecimenFormWidget.save_specimen` calls too, so every
+        dyn:Entity instance the GUI authors carries the same provenance
+        metadata; this method adds the user lookup and the bootstrap
+        exception.  Mutates *data* in place — catalog writers consume the dict
         directly via :func:`rdf_core.add_value_to_graph`.
 
         Behaviour:
@@ -764,8 +767,6 @@ class IndividualManagerWidget(QWidget):
             bootstrap exception; ``False`` when the save should abort
             because no active user is selected.
         """
-        from datetime import datetime
-
         current_user = None
         if self.main_window is not None and hasattr(self.main_window, "get_current_user"):
             try:
@@ -792,9 +793,7 @@ class IndividualManagerWidget(QWidget):
             )
             return False
 
-        now_iso = datetime.now().isoformat()
-        app_version = getattr(config, "VERSION", "unknown")
-
+        existing_stamps = None
         if self.is_edit_mode and self.current_individual_uri:
             # Preserve original creation metadata.  Re-read from disk
             # (via the in-memory graph) rather than relying on form
@@ -809,34 +808,15 @@ class IndividualManagerWidget(QWidget):
                     f"Failed to re-read existing entity metadata: {exc}"
                 )
                 existing = {}
+            existing_stamps = {
+                key: existing[key] for key in CREATION_STAMPS if existing.get(key)
+            }
 
-            DYN = str(self.ontology_manager.namespace_manager.DYN)
-            for prop_local in ("hasCreatedBy", "hasCreatedDate", "hasAppVersion"):
-                key = f"{DYN}{prop_local}"
-                if key in existing and existing[key]:
-                    data[key] = existing[key]
-            # An individual authored before the stamps were required may
-            # have none to preserve; dyn:ProvenanceStampRequiredShape requires
-            # them, so credit this edit as its creation.
-            data.setdefault(f"{DYN}hasCreatedBy", current_user)
-            data.setdefault(f"{DYN}hasCreatedDate", now_iso)
-
-            data[f"{DYN}hasModifiedBy"] = current_user
-            data[f"{DYN}hasModifiedDate"] = now_iso
-            # Refresh app version on every edit so the modification
-            # records the build that performed it.
-            data[f"{DYN}hasAppVersion"] = app_version
-            self.logger.info(
-                f"Stamped modification metadata (user={current_user})"
-            )
-        else:
-            DYN = str(self.ontology_manager.namespace_manager.DYN)
-            data[f"{DYN}hasCreatedBy"] = current_user
-            data[f"{DYN}hasCreatedDate"] = now_iso
-            data[f"{DYN}hasAppVersion"] = app_version
-            self.logger.info(
-                f"Stamped creation metadata (user={current_user})"
-            )
+        apply_provenance_stamps(data, current_user, existing=existing_stamps)
+        self.logger.info(
+            f"Stamped {'creation' if existing_stamps is None else 'modification'} "
+            f"metadata (user={current_user})"
+        )
 
         return True
 
