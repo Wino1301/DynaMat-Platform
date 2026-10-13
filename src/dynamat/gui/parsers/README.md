@@ -15,7 +15,8 @@ scalar coercion, BNode construction, typed serialisation, validation
 graph assembly — to `rdf_core`, the single source of truth for the
 dialect.  The package is the write counterpart of
 `dynamat.ontology.query.instance_query_builder`; round-trip parity is
-covered by `tests/ontology/test_instance_writer_qv.py`.
+covered by `TestRoundTripWithQueryBuilder` in
+`tests/gui/parsers/test_instance_writer.py`.
 
 ## Ontology Terms Used
 

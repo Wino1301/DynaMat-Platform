@@ -34,7 +34,8 @@ Related Modules
   :class:`ValidationResult` (the gate's return type).
 - :mod:`dynamat.ontology.query.instance_query_builder` — reader
   counterpart; round-tripping is covered by
-  ``tests/ontology/test_instance_writer_qv.py``.
+  ``TestRoundTripWithQueryBuilder`` in
+  ``tests/gui/parsers/test_instance_writer.py``.
 
 Notes
 -----

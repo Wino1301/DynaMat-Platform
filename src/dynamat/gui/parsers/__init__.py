@@ -33,7 +33,8 @@ Related Modules
   before writing; blocking violations abort the save.
 - :mod:`dynamat.ontology.query.instance_query_builder` — reader
   counterpart; round-tripping is covered by
-  ``tests/ontology/test_instance_writer_qv.py``.
+  ``TestRoundTripWithQueryBuilder`` in
+  ``tests/gui/parsers/test_instance_writer.py``.
 - :mod:`dynamat.gui.widgets.forms.individual_manager` — sole GUI
   consumer of :class:`IndividualWriter` (class-combo + form flow).
 - :mod:`dynamat.gui.widgets.shpb.pages` — primary GUI consumers of
