@@ -12,7 +12,7 @@ twin).  No counter is stored: deleting the highest-numbered specimen
 frees its number, deleting one mid-sequence leaves a gap that is never
 back-filled.
 
-Two callers share it:
+Three callers share it:
 
 - :meth:`dynamat.ontology.rules.generation_engine.GenerationEngine.generate_with_material_code`,
   which suggests the ID on the specimen form (``gui:specimen_c001``,
@@ -20,7 +20,10 @@ Two callers share it:
 - the specimen form's contested-ID renumber
   (:meth:`dynamat.gui.widgets.forms.specimen_form.SpecimenFormWidget._resolve_contested_id`),
   which proposes a free ID when the hub already holds the one just
-  claimed.
+  claimed;
+- the headless specimen save service
+  (:func:`dynamat.services.specimens.save_specimen`), which allocates
+  the ID of a new record.
 
 The ID is local until the hub confirms it (see
 :mod:`dynamat.sync.manager`): a sequence free here may already be held

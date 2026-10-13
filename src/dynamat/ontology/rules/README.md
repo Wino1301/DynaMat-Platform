@@ -58,7 +58,7 @@ print(area.value, area.unit)
 ## Dependencies
 
 - **Upstream**: `dynamat.config` (`Config.ONTOLOGY_DIR` for the default rule directory), `dynamat.sync.specimen_ids` (the specimen-ID sequence allocator), `dynamat.ontology` (`NamespaceManager`; `OntologyManager` injected, its `domain_queries` unit façade), `dynamat.ontology.query.quantity_helpers` (measurement BNode reader), `dynamat.mechanical.shpb.core.pulse_characteristics` (`PulseCharacteristics` backs the 5 pulse calc methods), `rdflib`
-- **Downstream**: `dynamat.ontology.rule_conformance` / `dynamat.ontology.input_contract` (the save gate), `dynamat.gui.dependencies.dependency_manager` (the Qt executor), `tools/validate_constraints.py`, `tools/validate_widget.py`
+- **Downstream**: `dynamat.ontology.rule_conformance` / `dynamat.ontology.input_contract` (the save gate), `dynamat.services.specimens` (the headless save service), `dynamat.gui.dependencies.dependency_manager` (the Qt executor), `tools/validate_constraints.py`, `tools/validate_widget.py`
 
 ## Notes / Gotchas
 

@@ -44,7 +44,9 @@ Ontology Terms
 
 Related Modules
 ---------------
-- :mod:`dynamat.ontology.input_contract` — the only caller
+- :mod:`dynamat.ontology.input_contract` — runs :func:`check_rule_conformance`
+- :mod:`dynamat.services.specimens` — runs :func:`check_record` on the
+  values a caller supplies, before writing
 - :mod:`dynamat.ontology.rules.rule_evaluator` — computes the
   expected outcome (Qt-free)
 - :mod:`dynamat.ontology.rules.condition_evaluator` — class
@@ -112,6 +114,7 @@ not need.
 Public API
 ----------
 - :func:`check_rule_conformance`
+- :func:`check_record`
 """
 
 from __future__ import annotations
@@ -212,8 +215,44 @@ def check_rule_conformance(
                              f"evaluated on this record: {exc}"),
                 ))
                 continue
-            results.extend(_Checker(evaluator, key, values, outcome).run())
+            results.extend(check_record(evaluator, key, values, outcome))
     return _dedupe(results)
+
+
+def check_record(
+    evaluator: RuleEvaluator,
+    focus: str,
+    values: dict[str, Any],
+    outcome: RuleOutcome,
+) -> list[ValidationViolation]:
+    """
+    Compare one record's values with the outcome the rules produce for them.
+
+    The per-record step of :func:`check_rule_conformance`, for a caller
+    that holds the values rather than a graph: the headless save service
+    (:mod:`dynamat.services.specimens`) checks the values a caller
+    supplied before it writes anything.
+
+    Parameters
+    ----------
+    evaluator : RuleEvaluator
+        The evaluator that produced *outcome*.
+    focus : str
+        Label of the record (its URI), carried as the violations'
+        focus node.
+    values : dict of str to Any
+        Full property URI to value, in :func:`record_values` shape.
+    outcome : RuleOutcome
+        ``evaluator.evaluate(class_uri, values)``.
+
+    Returns
+    -------
+    list of ValidationViolation
+        One ``"Violation"`` per finding, in the order visibility,
+        calculation, population, generation, filter (see the module
+        docstring); ``path`` is the field concerned.
+    """
+    return _Checker(evaluator, focus, values, outcome).run()
 
 
 def _dedupe(results: list[ValidationViolation]) -> list[ValidationViolation]:

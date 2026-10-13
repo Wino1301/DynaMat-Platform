@@ -36,6 +36,7 @@ Related Modules
 - :mod:`dynamat.gui.widgets.forms.individual_manager` -- catalog editor
   save (keeps its own ``dyn:User`` / ``dyn:Laboratory`` bootstrap
   exception before calling here)
+- :mod:`dynamat.services.specimens` -- the headless specimen save
 - :mod:`dynamat.config` -- ``config.VERSION``
 
 Notes

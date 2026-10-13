@@ -12,14 +12,17 @@ named formulas and their uncertainty propagation,
 :class:`RuleEvaluator` replays the form's full rule pass over one
 record's values and reports the outcome (:class:`RuleOutcome`).
 
-Two consumers share these engines, so the rules have one
+Three consumers share these engines, so the rules have one
 implementation:
 
 - the Qt form (:class:`dynamat.gui.dependencies.DependencyManager`),
   which runs them against live widgets;
 - the save gate (:class:`dynamat.ontology.input_contract.InputContract`,
   through :mod:`dynamat.ontology.rule_conformance`), which compares
-  every saved record with :meth:`RuleEvaluator.evaluate`'s outcome.
+  every saved record with :meth:`RuleEvaluator.evaluate`'s outcome;
+- the headless save service (:mod:`dynamat.services.specimens`), which
+  derives calculated, populated and generated fields with
+  :class:`RuleEvaluator` instead of trusting the caller.
 
 Nothing in this package imports PyQt6; ``tests/ontology/rules/
 test_rules_package.py`` pins that in a subprocess.

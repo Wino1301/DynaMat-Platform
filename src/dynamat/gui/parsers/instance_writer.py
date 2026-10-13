@@ -46,6 +46,10 @@ Notes
 - ``skip_validation=True`` is reserved for reanalysis overlays where
   SHACL would flag pre-existing violations in user data unrelated to
   the current save.
+- ``dry_run=True`` (:meth:`write_instance`, :meth:`update_instance`)
+  runs the same build and gate and writes nothing; the headless save
+  service (:mod:`dynamat.services.specimens`) reports what a save would
+  write that way.
 """
 
 from __future__ import annotations
@@ -213,6 +217,7 @@ class InstanceWriter:
         output_path: Path,
         additional_triples: list[tuple] | None = None,
         skip_validation: bool = False,
+        dry_run: bool = False,
     ) -> tuple[str | None, ValidationResult]:
         """
         Build a fresh graph for one instance, validate, and save.
@@ -232,12 +237,17 @@ class InstanceWriter:
             into the graph before validation.
         skip_validation : bool, optional
             Bypass SHACL; the save always succeeds.  Default ``False``.
+        dry_run : bool, optional
+            Build and validate the graph exactly as a save would, then
+            stop: nothing is written and no folder is created.  Default
+            ``False``.
 
         Returns
         -------
         tuple
             ``(saved_file_path, ValidationResult)``.  ``saved_file_path``
-            is ``None`` when blocking violations aborted the save.
+            is ``None`` when blocking violations aborted the save, and
+            always on a dry run.
 
         Raises
         ------
@@ -261,6 +271,9 @@ class InstanceWriter:
                     f"Validation failed with {len(validation_result.violations)} "
                     f"violation(s). Save blocked."
                 )
+                return None, validation_result
+            if dry_run:
+                logger.info(f"Dry run: instance {instance_id} not written")
                 return None, validation_result
 
             output_path = Path(output_path)
@@ -334,6 +347,7 @@ class InstanceWriter:
         updates: dict[str, Any],
         ttl_file: Path,
         skip_validation: bool = False,
+        dry_run: bool = False,
     ) -> tuple[str | None, ValidationResult]:
         """
         Replace property values on an existing instance in *ttl_file*.
@@ -354,6 +368,9 @@ class InstanceWriter:
             Existing TTL file to load, modify, and overwrite.
         skip_validation : bool, optional
             Bypass SHACL.  Default ``False``.
+        dry_run : bool, optional
+            Apply the updates to the loaded graph and validate it, but
+            leave *ttl_file* untouched.  Default ``False``.
 
         Returns
         -------
@@ -393,6 +410,9 @@ class InstanceWriter:
                     f"Validation failed with {len(validation_result.violations)} "
                     f"violation(s). Update blocked."
                 )
+                return None, validation_result
+            if dry_run:
+                logger.info(f"Dry run: instance {instance_uri} not updated")
                 return None, validation_result
 
             rdf_core.save_graph(graph, ttl_file)
