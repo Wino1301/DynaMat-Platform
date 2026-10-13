@@ -458,8 +458,9 @@ dyn:hasReflectedDetectionParams rdf:type owl:ObjectProperty ,
                                          owl:FunctionalProperty ;
                                 rdfs:domain dyn:SHPBCompression ;
                                 rdfs:range dyn:PulseDetectionParams ;
-                                rdfs:comment "Links test to reflected pulse detection configuration"@en ;
-                                rdfs:label "Reflected Detection Params"@en .
+                                rdfs:comment "Links test to reflected pulse detection configuration. The reflected pulse travels back up the incident bar in tension, so its detection parameters default to dyn:TensilePolarity (a per-link override of dyn:hasDetectionPolarity's class default, see gui:hasDefaultValue)."@en ;
+                                rdfs:label "Reflected Detection Params"@en ;
+                                gui:hasDefaultValue [ dyn:hasDetectionPolarity dyn:TensilePolarity ] .
 
 
 ###  https://dynamat.utep.edu/ontology#hasAlignmentParams

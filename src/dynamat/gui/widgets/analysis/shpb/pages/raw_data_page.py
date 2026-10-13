@@ -25,7 +25,8 @@ Ontology Terms
   (``dyn:_val_equipment`` here, renamed to the test URI at export)
 - ``dyn:DAQChannelConfig`` / ``dyn:hasADCFullScale`` /
   ``dyn:hasADCBits`` / ``dyn:hasTriggerThreshold`` — DAQ config
-  per channel
+  per channel; each field opens on its ``gui:hasDefaultValue``
+  (:func:`~dynamat.ontology.query.form_defaults.class_defaults`)
 - ``qudt:QuantityValue`` — every measurement (sampling interval,
   DAQ values) serialises as a QV BNode
 
@@ -60,11 +61,13 @@ from ....base.raw_data_loader import RawDataLoaderConfig, RawDataLoaderWidget
 from ....base.property_display import PropertyDisplayWidget, PropertyDisplayConfig
 from ....base.quantity_value_widget import QuantityValueWidget
 from ..constants import COMPUTED_SOURCE, DYN_NS
+from dynamat.ontology.query.form_defaults import class_defaults
 
 logger = logging.getLogger(__name__)
 
 # Full URI constant used by the ontology
 _SHPB_CLASS_URI = f"{DYN_NS}SHPBCompression"
+_DAQ_CLASS_URI = f"{DYN_NS}DAQChannelConfig"
 
 # Rows fed to the loader's preview table; the table itself shows 15 at a
 # time and scrolls through the rest.
@@ -307,7 +310,10 @@ class RawDataPage(BaseSHPBPage):
 
         Uses QuantityValueWidget for the two qudt:QuantityValue properties
         (ADC Full-Scale, Trigger Threshold) and QSpinBox for the integer
-        property (ADC Bits).
+        property (ADC Bits).  Each field opens on its ontology default
+        (``gui:hasDefaultValue`` on ``dyn:DAQChannelConfig``'s properties:
+        10 V, 16 bit, -300 mV), the same values the headless SHPB
+        service fills in when a caller leaves the DAQ out.
 
         Args:
             signal_key: 'incident' or 'transmitted'
@@ -317,6 +323,7 @@ class RawDataPage(BaseSHPBPage):
         """
         group = QGroupBox("DAQ Configuration")
         form = QFormLayout(group)
+        defaults = class_defaults(self.ontology_manager, _DAQ_CLASS_URI)
 
         # Resolve voltage units from QUDT manager
         voltage_units = []
@@ -335,15 +342,21 @@ class RawDataPage(BaseSHPBPage):
             property_uri=f"{DYN_NS}hasADCFullScale",
             quantity_kind="http://qudt.org/vocab/quantitykind/Voltage",
         )
-        adc_fullscale.setValue(10.0)
         adc_fullscale.setRange(0.1, 100.0)
         adc_fullscale.setDecimals(1)
+        # A measurement default is a number in the property's dyn:hasUnit,
+        # which is the unit the widget opens on.
+        fs_default = defaults.get(f"{DYN_NS}hasADCFullScale")
+        if fs_default is not None:
+            adc_fullscale.setValue(float(fs_default["value"]))
         form.addRow("ADC Full-Scale Range:", adc_fullscale)
 
         # ADC Bits (xsd:integer — plain QSpinBox)
         adc_bits = QSpinBox()
         adc_bits.setRange(8, 32)
-        adc_bits.setValue(16)
+        bits_default = defaults.get(f"{DYN_NS}hasADCBits")
+        if bits_default is not None:
+            adc_bits.setValue(int(bits_default))
         adc_bits.setSuffix(" bits")
         form.addRow("ADC Resolution:", adc_bits)
 
@@ -355,8 +368,10 @@ class RawDataPage(BaseSHPBPage):
             quantity_kind="http://qudt.org/vocab/quantitykind/Voltage",
         )
         trigger.setRange(-50000.0, 50000.0)
-        trigger.setValue(-300.0)
         trigger.setDecimals(1)
+        trig_default = defaults.get(f"{DYN_NS}hasTriggerThreshold")
+        if trig_default is not None:
+            trigger.setValue(float(trig_default["value"]))
         form.addRow("Trigger Threshold:", trigger)
 
         # Store references for later access

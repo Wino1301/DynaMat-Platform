@@ -249,6 +249,15 @@ dyn:hasWindowLength rdf:type owl:DatatypeProperty ,
                     rdfs:label "Window Length"@en .
 
 
+###  https://dynamat.utep.edu/ontology#hasWindowSource
+dyn:hasWindowSource rdf:type owl:DatatypeProperty ,
+                             owl:FunctionalProperty ;
+                    rdfs:domain dyn:PulseDetectionParams ;
+                    rdfs:range xsd:string ;
+                    rdfs:comment "Who chose this pulse window (dyn:hasStartIndex / dyn:hasEndIndex): \"User\" when a person (or a caller acting for one) supplied the indices, \"Computed\" when PulseDetector found them from the parameters on this node. Same two words as the dc:source vocabulary on computed quantity values (finding H9), so one query separates hand-set from detected values across the platform. Output property, not shown in forms."@en ;
+                    rdfs:label "Window Source"@en .
+
+
 #################################################################
 #    Data Properties - AlignmentParams
 #################################################################
@@ -455,6 +464,31 @@ dyn:hasFrontIndex rdf:type owl:DatatypeProperty ,
                   gui:hasGroupOrder 4 ;
                   gui:hasDisplayOrder 3 ;
                   gui:isReadOnly true .
+
+
+###  https://dynamat.utep.edu/ontology#hasAlignmentSeed
+dyn:hasAlignmentSeed rdf:type owl:DatatypeProperty ,
+                              owl:FunctionalProperty ;
+                     rdfs:domain dyn:AlignmentParams ;
+                     rdfs:range xsd:integer ;
+                     rdfs:comment "Random seed of the differential-evolution shift search (PulseAligner.align). The search is stochastic; with the seed stored, re-running it on the same segmented pulses and bounds returns the same shifts. Absent on tests aligned before the seed was recorded (2026-10-13): those searches were unseeded and cannot be repeated, only their stored shifts re-applied."@en ;
+                     rdfs:label "Alignment Seed"@en ;
+                     gui:hasDisplayName "Search Seed" ;
+                     gui:hasFormGroup "AlignmentResults" ;
+                     gui:hasGroupOrder 4 ;
+                     gui:hasDisplayOrder 4 ;
+                     gui:isReadOnly true ;
+                     gui:hasDefaultValue 1 ;
+                     dyn:hasMinValue 1 .
+
+
+###  https://dynamat.utep.edu/ontology#hasShiftSource
+dyn:hasShiftSource rdf:type owl:DatatypeProperty ,
+                            owl:FunctionalProperty ;
+                   rdfs:domain dyn:AlignmentParams ;
+                   rdfs:range xsd:string ;
+                   rdfs:comment "Who chose the shift pair (dyn:hasTransmittedShiftValue / dyn:hasReflectedShiftValue): \"User\" when a person set them, directly or by pinning both search bounds of each shift (min = max), \"Computed\" when the alignment search found them inside the bounds. Same two words as dyn:hasWindowSource and the dc:source vocabulary on computed quantity values. Output property, not shown in forms."@en ;
+                   rdfs:label "Shift Source"@en .
 
 
 #################################################################

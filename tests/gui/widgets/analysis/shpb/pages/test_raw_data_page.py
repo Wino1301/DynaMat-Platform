@@ -149,6 +149,41 @@ class TestConstruction:
 
 
 # ============================================================================
+# DAQ group: ontology defaults
+# ============================================================================
+
+class TestDaqDefaults:
+    """The DAQ fields open on ``dyn:DAQChannelConfig``'s ``gui:hasDefaultValue``.
+
+    They were hard-coded (10.0 V / 16 bit / -300 mV) in the page; the
+    headless SHPB service fills the same values from the same TTL.
+    """
+
+    def test_fields_open_on_the_ontology_defaults(
+        self, qtbot, fresh_state, ontology_manager, qudt_manager,
+    ):
+        page = RawDataPage(
+            state=fresh_state, ontology_manager=ontology_manager, qudt_manager=qudt_manager,
+        )
+        qtbot.addWidget(page)
+        group = page._create_daq_group("incident")   # keep the Qt parent alive
+        full_scale = page._inc_adc_fullscale.getData()
+        trigger = page._inc_trigger.getData()
+        assert full_scale["value"] == pytest.approx(10.0)
+        assert full_scale["unit"].endswith("/V")
+        assert page._inc_adc_bits.value() == 16
+        assert trigger["value"] == pytest.approx(-300.0)
+        assert trigger["unit"].endswith("/MilliV")
+
+    def test_defaults_come_from_the_ontology(self, page, monkeypatch):
+        from dynamat.gui.widgets.analysis.shpb.pages import raw_data_page as mod
+
+        monkeypatch.setattr(mod, "class_defaults", lambda _om, _cls: {f"{DYN_NS}hasADCBits": 14})
+        group = page._create_daq_group("transmitted")
+        assert group is not None and page._tra_adc_bits.value() == 14
+
+
+# ============================================================================
 # _compute_sampling_interval_us
 # ============================================================================
 

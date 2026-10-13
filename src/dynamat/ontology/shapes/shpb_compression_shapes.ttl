@@ -218,26 +218,12 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     # Pulse detection params — three named link properties (writer emits one per pulse type).
     # Each links to a dyn:PulseDetectionParams instance whose internal fields are validated
     # by PulseDetectionParamsShape (class-targeted, runs automatically).
-    # Reflected is conditional on test type — see ReflectedDetectionRequiredConstraint below.
-    sh:property [
-        sh:path dyn:hasIncidentDetectionParams ;
-        sh:minCount 1 ; sh:maxCount 1 ;
-        sh:class dyn:PulseDetectionParams ;
-        sh:message "Incident pulse detection parameters required" ;
-        sh:severity sh:Violation ;
-    ] ;
-    sh:property [
-        sh:path dyn:hasTransmittedDetectionParams ;
-        sh:minCount 1 ; sh:maxCount 1 ;
-        sh:class dyn:PulseDetectionParams ;
-        sh:message "Transmitted pulse detection parameters required" ;
-        sh:severity sh:Violation ;
-    ] ;
-    sh:property [
-        sh:path dyn:hasReflectedDetectionParams ;
-        sh:maxCount 1 ;
-        sh:class dyn:PulseDetectionParams ;
-    ] ;
+    # Required by dyn:SHPBCompressionAnalysisShape (incident, transmitted) and
+    # dyn:ReflectedDetectionRequiredConstraint (reflected, non-elastic tests),
+    # the two analysis-stage shapes a setup record is written without.
+    sh:property [ sh:path dyn:hasIncidentDetectionParams ; sh:maxCount 1 ; sh:class dyn:PulseDetectionParams ] ;
+    sh:property [ sh:path dyn:hasTransmittedDetectionParams ; sh:maxCount 1 ; sh:class dyn:PulseDetectionParams ] ;
+    sh:property [ sh:path dyn:hasReflectedDetectionParams ; sh:maxCount 1 ; sh:class dyn:PulseDetectionParams ] ;
 
     # DAQ channel configuration (per-test, per-channel sub-instances)
     sh:property [ sh:path dyn:hasIncidentDAQConfig ; sh:maxCount 1 ; sh:class dyn:DAQChannelConfig ] ;
@@ -260,6 +246,71 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     # (hasWaveDispersion qualitative-assessment shape removed — the
     # property was never declared or written; dispersion assessment
     # is covered by the DQV metric pipeline.)
+
+
+#################################################################
+#    Analysis stage vs setup stage
+#################################################################
+#
+# An SHPB test is entered in two stages.  The setup stage records the
+# test conditions and equipment from the lab log (dyn:SHPBCompressionShape
+# above holds them, always); the analysis stage adds the pulse windows,
+# shifts, processed series and trust card.  The shapes below split the
+# analysis requirements out so a writer can save a reviewed setup record
+# before the analysis exists:
+#
+# - dyn:SHPBCompressionAnalysisShape (targeted) and
+#   dyn:ReflectedDetectionRequiredConstraint (targeted, further down)
+#   require the analysis outputs.  They always apply to the stored tree,
+#   so `dynamat --validate` reports a setup-only record as incomplete.
+# - dyn:SHPBCompressionSetupShape (untargeted stage shape) replaces both
+#   at write time only: the headless SHPB service's setup stage passes it
+#   to InputContract.validate_graph(stage_shapes=...), which deactivates
+#   the replaced shapes and targets dyn:SHPBCompression with it for that
+#   one validation (dyn:replacesShape, core/annotation_vocabulary.ttl).
+
+dyn:SHPBCompressionAnalysisShape a sh:NodeShape ;
+    sh:targetClass dyn:SHPBCompression ;
+    rdfs:comment "Analysis-stage requirements of an SHPB test: the incident and transmitted pulse detection parameters (the reflected ones: dyn:ReflectedDetectionRequiredConstraint). Replaced by dyn:SHPBCompressionSetupShape when a conditions-only setup record is written." ;
+    sh:property [
+        sh:path dyn:hasIncidentDetectionParams ;
+        sh:minCount 1 ;
+        sh:message "Incident pulse detection parameters required" ;
+        sh:severity sh:Violation ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasTransmittedDetectionParams ;
+        sh:minCount 1 ;
+        sh:message "Transmitted pulse detection parameters required" ;
+        sh:severity sh:Violation ;
+    ] .
+
+dyn:SHPBCompressionSetupShape a sh:NodeShape ;
+    rdfs:label "SHPB test setup stage" ;
+    rdfs:comment "Stage shape for a conditions-only SHPB test record: the conditions and equipment entered from the lab log, reviewed by the operator, before any signal is analysed. Untargeted; a writer activates it with InputContract.validate_graph(stage_shapes=...), which deactivates the shapes it replaces (dyn:replacesShape). The record must name its specimen (the setup stage covers specimen tests only) and carry no analysis output, so a setup write can never pass a partial analysis off as complete. dyn:SHPBCompressionShape still applies alongside it." ;
+    dyn:replacesShape dyn:SHPBCompressionAnalysisShape , dyn:ReflectedDetectionRequiredConstraint ;
+    sh:property [
+        sh:path dyn:performedOn ;
+        sh:minCount 1 ;
+        sh:message "A setup record names the specimen the test is performed on" ;
+        sh:severity sh:Violation ;
+    ] ;
+    sh:property [ sh:path dyn:hasIncidentDetectionParams ; sh:maxCount 0 ;
+        sh:message "A setup record carries no analysis output (pulse detection); the analysis stage writes it" ] ;
+    sh:property [ sh:path dyn:hasTransmittedDetectionParams ; sh:maxCount 0 ;
+        sh:message "A setup record carries no analysis output (pulse detection); the analysis stage writes it" ] ;
+    sh:property [ sh:path dyn:hasReflectedDetectionParams ; sh:maxCount 0 ;
+        sh:message "A setup record carries no analysis output (pulse detection); the analysis stage writes it" ] ;
+    sh:property [ sh:path dyn:hasSegmentationParams ; sh:maxCount 0 ;
+        sh:message "A setup record carries no analysis output (segmentation); the analysis stage writes it" ] ;
+    sh:property [ sh:path dyn:hasAlignmentParams ; sh:maxCount 0 ;
+        sh:message "A setup record carries no analysis output (alignment); the analysis stage writes it" ] ;
+    sh:property [ sh:path dyn:hasScienceTrustCard ; sh:maxCount 0 ;
+        sh:message "A setup record carries no analysis output (trust card); the analysis stage writes it" ] ;
+    sh:property [ sh:path dyn:hasDataSeries ; sh:maxCount 0 ;
+        sh:message "A setup record carries no analysis output (data series); the analysis stage writes it" ] ;
+    sh:property [ sh:path dyn:hasAnalysisFile ; sh:maxCount 0 ;
+        sh:message "A setup record carries no analysis output (analysis files); the analysis stage writes it" ] .
 
 
 #################################################################
@@ -358,7 +409,15 @@ dyn:PulseDetectionParamsShape a sh:NodeShape ;
     # =========================================================================
 
     sh:property [ sh:path dyn:hasDetectionLowerBound ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
-    sh:property [ sh:path dyn:hasDetectionUpperBound ; sh:maxCount 1 ; sh:datatype xsd:integer ] .
+    sh:property [ sh:path dyn:hasDetectionUpperBound ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
+    # Optional (tests detected before 2026-10-13 do not record it).
+    sh:property [
+        sh:path dyn:hasWindowSource ;
+        sh:maxCount 1 ;
+        sh:in ( "User" "Computed" ) ;
+        sh:message "Window source must be 'User' (indices supplied) or 'Computed' (detected)" ;
+        sh:severity sh:Violation ;
+    ] .
 
 
 #################################################################
@@ -396,7 +455,23 @@ dyn:AlignmentParamsShape a sh:NodeShape ;
         sh:severity sh:Violation ;
     ] ;
     sh:property [ sh:path dyn:hasFrontIndex ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
-    sh:property [ sh:path dyn:hasCenteredSegmentPoints ; sh:maxCount 1 ; sh:datatype xsd:integer ] .
+    sh:property [ sh:path dyn:hasCenteredSegmentPoints ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
+    # Optional (tests aligned before 2026-10-13 record neither).
+    sh:property [
+        sh:path dyn:hasAlignmentSeed ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 1 ;
+        sh:message "Alignment seed must be a positive integer" ;
+        sh:severity sh:Violation ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasShiftSource ;
+        sh:maxCount 1 ;
+        sh:in ( "User" "Computed" ) ;
+        sh:message "Shift source must be 'User' (shifts set by hand) or 'Computed' (searched)" ;
+        sh:severity sh:Violation ;
+    ] .
 
 
 #################################################################
@@ -572,6 +647,9 @@ dyn:MomentumTrapDistanceConstraint a sh:NodeShape ;
 # Single conditional: reflected pulse detection params are required unless the
 # test is an ElasticTest (bar-on-bar calibration with no specimen, hence no
 # reflected pulse off the specimen face).
+#
+# Analysis-stage requirement: a setup record is written with
+# dyn:SHPBCompressionSetupShape in its place (see dyn:SHPBCompressionAnalysisShape).
 #
 # NOTE: implemented as sh:sparql rather than sh:if/sh:then. The latter is
 # part of SHACL-AF but pyshacl 0.30 silently ignores it (constraint never

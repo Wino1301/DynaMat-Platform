@@ -35,6 +35,9 @@ Validates that:
   verdict.
 - ``_sparql_prepared_query_cache`` memoises parsing, leaves results
   unchanged, and restores rdflib's ``SPARQLProcessor.query`` on exit.
+- A record that stopped at a stage shape (``dyn:replacesShape``) keeps
+  its full-shape violations and is labelled incomplete in the report and
+  its text; one that holds a later stage's output is not.
 """
 
 from __future__ import annotations
@@ -44,7 +47,7 @@ from types import SimpleNamespace
 
 import pytest
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
-from rdflib.namespace import RDF, XSD
+from rdflib.namespace import RDF, RDFS, XSD
 from rdflib.plugins.sparql.processor import SPARQLProcessor
 
 from dynamat.ontology.input_contract import (
@@ -370,6 +373,49 @@ class TestGroupingAndFormat:
 
         assert report.conforms
         assert format_report(report).endswith("Result: PASS")
+
+
+# ============================================================================
+# Records saved at an earlier stage
+# ============================================================================
+
+class TestIncompleteStage:
+    """A stage shape is never active here; its records are labelled, not excused."""
+
+    @staticmethod
+    def _add_draft_stage(manager) -> None:
+        g = manager.graph
+        stage = EX.WidgetDraftShape
+        g.add((stage, RDF.type, SH.NodeShape))
+        g.add((stage, URIRef("https://dynamat.utep.edu/ontology#replacesShape"), EX.WidgetShape))
+        g.add((stage, RDFS.label, Literal("widget draft stage")))
+        _property(g, stage, path=EX.partOf, maxCount=Literal(0))
+
+    def test_stage_record_labelled_and_still_reported(self, tmp_path, manager):
+        self._add_draft_stage(manager)
+        path = _write(tmp_path / "w.ttl", "ex:w1 a ex:Widget .\n")
+
+        report = validate_data_tree([tmp_path], manager)
+
+        entry = _entry(report, path)
+        assert entry.stage == "widget draft stage"
+        assert [v.message for v in entry.errors] == [_NAME_MESSAGE]
+        assert report.incomplete_files == [entry]
+        text = format_report(report)
+        assert "[Incomplete] saved at the widget draft stage" in text
+        assert "Incomplete records:     1 (saved at an earlier stage)" in text
+        assert text.endswith("Result: FAIL")
+
+    def test_record_with_a_later_output_is_not_labelled(self, tmp_path, manager):
+        self._add_draft_stage(manager)
+        path = _write(
+            tmp_path / "w.ttl", "ex:w1 a ex:Widget ; ex:partOf ex:a1 .\nex:a1 a ex:Assembly .\n",
+        )
+
+        report = validate_data_tree([tmp_path], manager)
+
+        assert _entry(report, path).stage is None
+        assert report.incomplete_files == []
 
 
 # ============================================================================

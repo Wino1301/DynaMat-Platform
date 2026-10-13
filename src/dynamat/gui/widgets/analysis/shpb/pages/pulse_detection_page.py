@@ -21,6 +21,9 @@ Ontology Terms
   ``dyn:hasMinSeparation`` — user-tuned detection parameters
 - ``dyn:hasSelectionMetric`` — drives metric selection (median /
   peak)
+- ``dyn:hasReflectedDetectionParams`` — its ``gui:hasDefaultValue``
+  per-link override (``dyn:TensilePolarity``) opens the reflected form
+  in tension (:meth:`_apply_pulse_type_defaults`)
 
 Related Modules
 ---------------
@@ -32,6 +35,8 @@ Related Modules
   page-level cumulative SHACL validation
 - :mod:`dynamat.ontology.query.binding_helpers` — clause + binding
   builders consumed by the polarity / metric lookup helpers
+- :mod:`dynamat.ontology.query.form_defaults` — class and per-link
+  ``gui:hasDefaultValue`` defaults
 
 SPARQL Bindings
 ---------------
@@ -72,6 +77,17 @@ from .....parsers import rdf_core
 logger = logging.getLogger(__name__)
 
 from ..constants import DYN_NS
+from dynamat.ontology.query.form_defaults import class_defaults, link_defaults
+
+_DETECTION_CLASS_URI = f"{DYN_NS}PulseDetectionParams"
+
+# Link from the test to each pulse's detection parameters; the link's
+# gui:hasDefaultValue carries that pulse's per-link default overrides.
+_DETECTION_LINKS = {
+    'incident': f"{DYN_NS}hasIncidentDetectionParams",
+    'transmitted': f"{DYN_NS}hasTransmittedDetectionParams",
+    'reflected': f"{DYN_NS}hasReflectedDetectionParams",
+}
 
 
 class PulseDetectionPage(BaseSHPBPage):
@@ -176,8 +192,8 @@ class PulseDetectionPage(BaseSHPBPage):
         # Restore parameters from state
         self._restore_params()
 
-        # Apply per-pulse-type defaults that the ontology cannot express
-        # (ontology defines one default per class, not per instance)
+        # Apply the per-link ontology defaults (the forms open on the class
+        # defaults) and the equipment-computed pulse points
         self._apply_pulse_type_defaults()
 
         # Update plot with raw signals
@@ -266,36 +282,40 @@ class PulseDetectionPage(BaseSHPBPage):
             return None
 
     def _apply_pulse_type_defaults(self) -> None:
-        """Apply per-pulse-type defaults that the ontology cannot express.
+        """Apply the per-pulse-type defaults on top of the class defaults.
 
-        The ontology defines a single default per class property (e.g.
-        ``CompressivePolarity`` for ``hasDetectionPolarity``).  This method
-        overrides those defaults where the pulse type demands a different
-        value — most importantly, setting reflected polarity to tensile.
+        The detection forms are all ``dyn:PulseDetectionParams``, so the
+        form builder opens each on the class defaults
+        (``dyn:CompressivePolarity`` for ``dyn:hasDetectionPolarity``).
+        The ontology also declares per-link overrides on the link from the
+        test to each form's instance (``gui:hasDefaultValue`` on
+        ``dyn:hasReflectedDetectionParams``: ``dyn:TensilePolarity``, since
+        the reflected wave travels back up the incident bar in tension);
+        :func:`~dynamat.ontology.query.form_defaults.link_defaults` reads
+        them and this method applies them, the same values the headless
+        SHPB service uses.
 
         It also propagates the equipment-computed ``pulse_points`` into all
-        three detection forms.  Only values that are still at the ontology
-        default (i.e. not already customised by the user or loaded from a
-        saved experiment) are overridden.
+        three detection forms.  A per-link override replaces a field only
+        while it still holds the class default (not customised by the user
+        or loaded from a saved experiment).
         """
         overrides: Dict[str, Dict[str, Any]] = {}
 
-        # --- Reflected polarity → Tensile (specimen tests only) ---
-        if not self.state.is_elastic:
-            tensile_uri = self._find_polarity_uri("tensile")
-            if tensile_uri:
-                reflected_form = self._pulse_forms.get('reflected')
-                if reflected_form:
-                    current = self.form_builder.get_form_data(
-                        reflected_form, ignore_visibility=True
-                    )
-                    current_polarity = current.get(f"{DYN_NS}hasDetectionPolarity")
-                    # Only override if still at the compressive default
-                    compressive_uri = self._find_polarity_uri("compressive")
-                    if not current_polarity or current_polarity == compressive_uri:
-                        overrides.setdefault('reflected', {})[
-                            f"{DYN_NS}hasDetectionPolarity"
-                        ] = tensile_uri
+        # --- Per-link ontology overrides (reflected polarity -> tensile) ---
+        class_defaults_ = class_defaults(self.ontology_manager, _DETECTION_CLASS_URI)
+        for pulse_type in self._active_pulse_types:
+            link = _DETECTION_LINKS.get(pulse_type)
+            form_widget = self._pulse_forms.get(pulse_type)
+            if not link or form_widget is None:
+                continue
+            link_overrides = link_defaults(self.ontology_manager.graph, link)
+            if not link_overrides:
+                continue
+            current = self.form_builder.get_form_data(form_widget, ignore_visibility=True)
+            for prop, value in link_overrides.items():
+                if current.get(prop) in (None, "", class_defaults_.get(prop)):
+                    overrides.setdefault(pulse_type, {})[prop] = value
 
         # --- Pulse points from equipment characteristics ---
         chars = self.state.pulse_characteristics

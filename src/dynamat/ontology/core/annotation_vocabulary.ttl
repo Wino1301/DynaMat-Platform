@@ -95,9 +95,8 @@ gui:allowsUserCreation rdf:type owl:AnnotationProperty ;
 
 ###  https://dynamat.utep.edu/ontology/gui#hasDefaultValue
 gui:hasDefaultValue rdf:type owl:AnnotationProperty ;
-                    rdfs:comment "Default value for form fields. Applied to spinboxes and text inputs on initial load."@en ;
-                    rdfs:label "Default Value"@en ;
-                    rdfs:range rdfs:Literal .
+                    rdfs:comment "Default value for a form field: a literal, or an individual IRI for an object property (dyn:CompressivePolarity on dyn:hasDetectionPolarity). Applied to spinboxes, text inputs and combo boxes on initial load, and read by the headless services as the value a field takes when the caller leaves it out. On an object property that links a record to a sub-record of a shared class (dyn:hasReflectedDetectionParams -> dyn:PulseDetectionParams) the value is a blank node of per-link overrides: each of its property / value pairs replaces that field's class-level default on the sub-record reached through this link only (the reflected pulse is detected with dyn:TensilePolarity, the other two with the class default)."@en ;
+                    rdfs:label "Default Value"@en .
 
 ###  https://dynamat.utep.edu/ontology/gui#hasSelectorRole
 gui:hasSelectorRole rdf:type owl:AnnotationProperty ;
@@ -122,6 +121,11 @@ gui:requiresProvenance rdf:type owl:AnnotationProperty ;
                        rdfs:comment "Marks a qudt:QuantityValue property whose form input should capture provenance (dc:source category, dc:bibliographicCitation, dc:contributor, dc:created). Triggers ProvenancedQuantityValueWidget dispatch in the widget factory. Currently used on catalog classes (Material, StrainGauge); experimental/derived values acquire provenance automatically through wizard flows rather than form annotation."@en ;
                        rdfs:label "Requires Provenance"@en ;
                        rdfs:range xsd:boolean .
+
+###  https://dynamat.utep.edu/ontology#replacesShape
+dyn:replacesShape rdf:type owl:AnnotationProperty ;
+                  rdfs:comment "Declares a stage shape: an untargeted SHACL node shape that a writer applies in place of the named shape(s) when it saves a record that is complete only up to an earlier stage (an SHPB test's conditions-only setup record, written before its analysis). The save gate (InputContract.validate_graph, stage_shapes=...) deactivates every replaced shape and gives the stage shape the replaced shapes' class targets for that one validation. Stored-tree validation (dynamat --validate) never activates a stage shape, so the full shapes still report such a record as incomplete."@en ;
+                  rdfs:label "Replaces Shape"@en .
 
 #################################################################
 #    3. Measurement Annotations - Units and Quantities

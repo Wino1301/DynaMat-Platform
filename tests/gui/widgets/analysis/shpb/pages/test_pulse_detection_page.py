@@ -155,6 +155,68 @@ class TestActivePulseTypes:
 
 
 # ============================================================================
+# _apply_pulse_type_defaults: per-link ontology defaults
+# ============================================================================
+
+class TestApplyPulseTypeDefaults:
+    """The reflected form opens tensile because the ontology says so.
+
+    The page used to set ``dyn:TensilePolarity`` from code ("a default the
+    ontology cannot express"); it now reads the per-link override
+    ``gui:hasDefaultValue`` on ``dyn:hasReflectedDetectionParams``.
+    """
+
+    _POLARITY = f"{DYN_NS}hasDetectionPolarity"
+
+    def _built(self, page):
+        page._setup_ui()
+        return page
+
+    def _polarity(self, page, pulse_type):
+        data = page.form_builder.get_form_data(page._pulse_forms[pulse_type], ignore_visibility=True)
+        return data.get(self._POLARITY)
+
+    def test_reflected_tensile_others_compressive(self, page):
+        page = self._built(page)
+        page._apply_pulse_type_defaults()
+        assert self._polarity(page, "reflected") == f"{DYN_NS}TensilePolarity"
+        assert self._polarity(page, "incident") == f"{DYN_NS}CompressivePolarity"
+        assert self._polarity(page, "transmitted") == f"{DYN_NS}CompressivePolarity"
+
+    def test_override_comes_from_the_ontology(self, page, monkeypatch):
+        from dynamat.gui.widgets.analysis.shpb.pages import pulse_detection_page as mod
+
+        monkeypatch.setattr(
+            mod, "link_defaults",
+            lambda _g, link: ({self._POLARITY: f"{DYN_NS}TensilePolarity"}
+                              if link.endswith("hasTransmittedDetectionParams") else {}),
+        )
+        page = self._built(page)
+        page._apply_pulse_type_defaults()
+        assert self._polarity(page, "transmitted") == f"{DYN_NS}TensilePolarity"
+        assert self._polarity(page, "reflected") == f"{DYN_NS}CompressivePolarity"
+
+    def test_override_replaces_only_a_field_at_its_class_default(self, page, monkeypatch):
+        from dynamat.gui.widgets.analysis.shpb.pages import pulse_detection_page as mod
+
+        k_trials = f"{DYN_NS}hasKTrials"
+        monkeypatch.setattr(
+            mod, "link_defaults",
+            lambda _g, link: {k_trials: "100"} if "Detection" in link else {},
+        )
+        page = self._built(page)
+        page.form_builder.set_form_data(page._pulse_forms["incident"], {k_trials: "500"})
+        page._apply_pulse_type_defaults()
+
+        def k(pulse_type):
+            return page.form_builder.get_form_data(
+                page._pulse_forms[pulse_type], ignore_visibility=True)[k_trials]
+
+        assert k("incident") == "500"          # the user's value survives
+        assert k("transmitted") == "100"       # class default replaced
+
+
+# ============================================================================
 # _parse_k_trials
 # ============================================================================
 

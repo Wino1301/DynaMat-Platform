@@ -53,6 +53,9 @@ Ontology Terms
 - ``dyn:SHPBCompressionShape`` — example pathway shape consumed by the gate
 - ``dyn:ReflectedDetectionRequiredConstraint`` — example conditional
   business rule fired by the gate for non-elastic SHPB tests
+- ``dyn:replacesShape`` — a stage shape (``dyn:SHPBCompressionSetupShape``)
+  a writer activates with ``validate_graph(stage_shapes=...)`` in place of
+  the shapes it names
 - ``sh:Violation``, ``sh:Warning``, ``sh:Info`` — severity terms that
   drive :class:`ValidationReport` slicing
 - ``dyn:hasUnit`` / ``qudt:hasQuantityKind`` — the T-Box annotations the
@@ -63,6 +66,8 @@ Related Modules
 ---------------
 - :mod:`dynamat.ontology.generated_shapes` — storage-unit shapes merged
   into the shapes graph
+- :mod:`dynamat.ontology.record_stages` — the stage-shape variant of the
+  shapes graph (imported lazily, only for a stage write)
 - :mod:`dynamat.ontology.rule_conformance` — the form-rule check, run
   when a :class:`RuleEvaluator` is attached (imported lazily: it loads
   the :mod:`dynamat.ontology.rules` engines)
@@ -92,6 +97,7 @@ Public API
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -397,6 +403,9 @@ class InputContract:
         # Ontology shapes plus the shapes generated from its storage-unit
         # annotations (generated_shapes); built lazily, invariant per graph.
         self._shapes_graph: Graph | None = None
+        # Variants of the shapes graph with stage shapes active
+        # (record_stages); one per distinct set of stage shapes.
+        self._stage_shapes_graphs: dict[frozenset[str], Graph] = {}
 
     @classmethod
     def from_ontology_manager(
@@ -447,6 +456,7 @@ class InputContract:
         scope_to_data: bool = True,
         merge_ontology: bool = True,
         scope_subjects: set[str] | None = None,
+        stage_shapes: Iterable[str] = (),
     ) -> ValidationReport:
         """
         Validate a data graph against the loaded ontology.
@@ -502,6 +512,13 @@ class InputContract:
             subjects of ``data_graph``; pre-augmented callers pass the
             subjects of the graph *before* augmentation so the injected
             type stubs do not bring catalog URIs into scope.
+        stage_shapes : iterable of str, optional
+            Stage shapes to activate for this validation (a record saved
+            complete only up to an earlier stage, such as an SHPB test's
+            setup record: ``dyn:SHPBCompressionSetupShape``).  Each one's
+            ``dyn:replacesShape`` targets are deactivated and it takes
+            their class targets; see :mod:`dynamat.ontology.record_stages`.
+            Default: none, the full shapes.
 
         Returns
         -------
@@ -552,7 +569,7 @@ class InputContract:
 
         _, results_graph, results_text = validate(
             effective_data,
-            shacl_graph=self._get_shapes_graph(),
+            shacl_graph=self._get_shapes_graph(stage_shapes),
             ont_graph=None,
             inference="none",
             abort_on_first=False,
@@ -604,8 +621,12 @@ class InputContract:
             raw_text=results_text or "",
         )
 
-    def _get_shapes_graph(self) -> Graph:
+    def _get_shapes_graph(self, stage_shapes: Iterable[str] = ()) -> Graph:
         """Lazy-build (and cache) the shapes graph pyshacl runs.
+
+        With *stage_shapes*, the variant with those stage shapes active
+        (:func:`~dynamat.ontology.record_stages.build_stage_shapes_graph`
+        over the base graph), cached per set of stage shapes.
 
         The ontology graph plus
         :func:`~dynamat.ontology.generated_shapes.build_unit_conformance_shapes`
@@ -635,7 +656,18 @@ class InputContract:
                 combined += self.ontology_graph
                 combined += generated
                 self._shapes_graph = combined
-        return self._shapes_graph
+        key = frozenset(str(s) for s in stage_shapes)
+        if not key:
+            return self._shapes_graph
+        if key not in self._stage_shapes_graphs:
+            from dynamat.ontology.record_stages import (  # lazy: only for stage writes
+                build_stage_shapes_graph,
+            )
+
+            self._stage_shapes_graphs[key] = build_stage_shapes_graph(
+                self._shapes_graph, sorted(key),
+            )
+        return self._stage_shapes_graphs[key]
 
     def _get_parents_of(self) -> dict[URIRef, set[URIRef]]:
         """Lazy-build (and cache) the ontology's ``rdfs:subClassOf`` parent map.

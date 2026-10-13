@@ -16,6 +16,11 @@
 
 # NOTE: Annotation properties (gui:*, qudt:hasQuantityKind, dyn:hasUnit) are
 # defined in core/annotation_vocabulary.ttl - do not redeclare here.
+#
+# Defaults (gui:hasDefaultValue) are the lab's oscilloscope settings: a
+# +/-10 V, 16-bit channel triggered at -300 mV.  A measurement default is a
+# number in the property's dyn:hasUnit (V / mV).  The SHPB raw-data page
+# and the headless SHPB service both read them from here.
 
 #################################################################
 #    Class Definition
@@ -41,6 +46,7 @@ dyn:hasADCFullScale rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "DAQConfiguration" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
+    gui:hasDefaultValue 10.0 ;
     rdfs:label "ADC Full-Scale Range"@en ;
     rdfs:comment "Maximum absolute voltage of the analog-to-digital converter channel (e.g. 10 V for a ±10 V range). Required for signal clipping detection (SCD) and full-scale range utilization (FSR) metrics."@en .
 
@@ -53,6 +59,7 @@ dyn:hasADCBits rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "DAQConfiguration" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 2 ;
+    gui:hasDefaultValue 16 ;
     rdfs:label "ADC Resolution (bits)"@en ;
     rdfs:comment "Bit depth of the analog-to-digital converter channel (e.g. 14 or 16). Determines the smallest resolvable voltage step (1 LSB = full_scale / 2^bits). Required for signal clipping detection (SCD)."@en .
 
@@ -67,6 +74,7 @@ dyn:hasTriggerThreshold rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "DAQConfiguration" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 3 ;
+    gui:hasDefaultValue -300.0 ;
     rdfs:label "Trigger Threshold"@en ;
     rdfs:comment "Voltage threshold on the DAQ channel that triggers data acquisition. Defines the pre-trigger buffer boundary used by BQI (baseline quality) metrics — the pre-trigger region is everything before this threshold is crossed."@en .
 

@@ -61,6 +61,16 @@ parsed blank node a fresh identifier; its display label names the
 property and URI subject it hangs under. A result that maps to no
 scanned file is kept in an ``unattributed`` bucket, never dropped.
 
+Records saved at an earlier stage: a writer may save a record that is
+complete only up to an earlier stage (an SHPB test's setup record,
+written from the lab log before the analysis), validated at write time
+against a stage shape instead of the full one
+(:mod:`dynamat.ontology.record_stages`).  This pass never activates a
+stage shape, so the full shapes still report such a record; each file
+holding one is also labelled with its stage
+(:attr:`FileValidationResult.stage`), so a setup-only record reads as
+"analysis pending" rather than as a broken writer.
+
 Logic lives here; printing lives in :mod:`dynamat.__main__`.
 
 Ontology Terms
@@ -75,11 +85,15 @@ Ontology Terms
   constraint that motivates per-record chunks
 - ``rdf:type`` — tree-wide index for cross-chunk ``sh:class``
   resolution, and the tie-break for multi-file subjects
+- ``dyn:replacesShape`` — marks a stage shape; a record that stopped at
+  one (``dyn:SHPBCompressionSetupShape``) is labelled incomplete
 
 Related Modules
 ---------------
 - :mod:`dynamat.ontology.input_contract` — the SHACL engine this
   module drives
+- :mod:`dynamat.ontology.record_stages` — which records stopped at an
+  earlier stage
 - :mod:`dynamat.ontology.manager` — supplies the ontology graph (shapes,
   classes, catalog individuals) and its prefix bindings
 - :mod:`dynamat.config` — the record-collection folder names
@@ -124,6 +138,7 @@ from dynamat.ontology.input_contract import (
     ValidationViolation,
     augment_with_external_types,
 )
+from dynamat.ontology.record_stages import incomplete_records, stage_label
 
 if TYPE_CHECKING:
     from dynamat.ontology.manager import OntologyManager
@@ -185,12 +200,18 @@ class FileValidationResult:
         file contributes no triples and counts as a failure.
     violations : list of ValidationViolation
         Every SHACL result attributed to this file, all severities.
+    stage : str or None
+        Label of the stage shape a record in this file stopped at (an
+        SHPB setup record: ``"SHPB test setup stage"``), or ``None``.
+        Informational: the full shapes still apply, so such a record
+        keeps its violations.
     """
 
     path: Path
     root: Path
     parse_error: str | None = None
     violations: list[ValidationViolation] = field(default_factory=list)
+    stage: str | None = None
 
     @property
     def relative_path(self) -> Path:
@@ -314,6 +335,11 @@ class TreeValidationReport:
     def files_with_violations(self) -> list[FileValidationResult]:
         """Files that failed to parse or hold at least one violation."""
         return [f for f in self.files if f.failed]
+
+    @property
+    def incomplete_files(self) -> list[FileValidationResult]:
+        """Files holding a record saved at an earlier stage (see :attr:`FileValidationResult.stage`)."""
+        return [f for f in self.files if f.stage is not None]
 
     @property
     def violation_count(self) -> int:
@@ -729,6 +755,10 @@ def validate_data_tree(
                 validation.violations, chunk, set(chunk_paths),
                 index, by_path, report, ns,
             )
+            for node, stage in incomplete_records(chunk, ontology_manager.graph).items():
+                label = stage_label(ontology_manager.graph, stage)
+                for owner in index.files_for(node, None, chunk, set(chunk_paths)):
+                    by_path[owner].stage = label
     report.validate_seconds = time.perf_counter() - t_val
 
     for entry in report.files:
@@ -854,8 +884,8 @@ def format_report(report: TreeValidationReport) -> str:
     """
     Render a :class:`TreeValidationReport` as CLI text.
 
-    Lists, per root, every file with a finding (parse failure or any
-    SHACL result), its results grouped by (severity, message) with a
+    Lists, per root, every file with a finding (parse failure, any
+    SHACL result, or a record saved at an earlier stage), its results grouped by (severity, message) with a
     count, the distinct paths and a sample of focus nodes; then any
     unattributed results; then a triage block grouping files by
     top-level folder and by specimen material code, each group with its
@@ -881,7 +911,10 @@ def format_report(report: TreeValidationReport) -> str:
 
     for root in report.roots:
         entries = [f for f in report.files if f.root == root]
-        noted = [f for f in entries if f.parse_error is not None or f.violations]
+        noted = [
+            f for f in entries
+            if f.parse_error is not None or f.violations or f.stage is not None
+        ]
         lines.append(f"Root: {root}  ({len(entries)} TTL files, {len(noted)} with findings)")
         for entry in noted:
             lines.append("")
@@ -889,6 +922,11 @@ def format_report(report: TreeValidationReport) -> str:
             if entry.parse_error is not None:
                 lines.append("  [Parse error] file could not be read as Turtle")
                 lines.append(f"      {entry.parse_error}")
+            if entry.stage is not None:
+                lines.append(
+                    f"  [Incomplete] saved at the {entry.stage}; the shapes "
+                    f"of the later stages report what it still lacks"
+                )
             lines.extend(_format_results(entry.violations, report.labels))
         lines.append("")
 
@@ -905,6 +943,7 @@ def format_report(report: TreeValidationReport) -> str:
         f"Files scanned:          {report.files_scanned}",
         f"Files with violations:  {len(report.files_with_violations)}",
         f"Parse errors:           {len(report.parse_errors)}",
+        f"Incomplete records:     {len(report.incomplete_files)} (saved at an earlier stage)",
         f"Violations:             {report.violation_count}",
         f"Warnings:               {report.warning_count}",
         f"Infos:                  {report.info_count}",
