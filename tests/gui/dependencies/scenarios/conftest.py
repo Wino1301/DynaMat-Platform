@@ -28,6 +28,8 @@ Related Modules
 - ``rule_scenario_headless_driver`` -- the headless driver
   (``RuleEvaluator``, the save gate's executor).
 - ``rule_scenarios`` -- synthetic catalog TTL, seeded folders, scenarios.
+- ``test_specimen_form_id_lock`` -- also uses the isolated tree, to drive
+  the real ``SpecimenFormWidget`` (the page that locks a loaded ID).
 - :mod:`dynamat.config` -- the roots patched here (precedent:
   ``routed_roots`` in ``tests/integration/test_export_control_boundary.py``).
 
