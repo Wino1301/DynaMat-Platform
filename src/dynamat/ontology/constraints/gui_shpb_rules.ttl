@@ -147,22 +147,11 @@ gui:shpb_calc_005 a gui:Constraint ;
 
 
 #================================================================
-# 4.0 Export Page – Validity Override Visibility
-# When the analyst enables the validity override, reveal the
-# manual validity selector and override reason fields.
-# These fields are hidden by default and auto-populated from
-# equilibrium metrics (FBC, SEQI, DSUF).
+# 4.0 Export Page - no validity-override rule
+# gui:export_c001 was removed 2026-10-13: it showed
+# dyn:hasTestValidity / dyn:hasValidityOverrideReason when
+# dyn:isValidityOverridden was true, but all three properties left the
+# ontology when the binary validity properties were replaced by the
+# DQV ScienceTrustCard (see the NOTE in shpb_compression_class.ttl), so
+# no form carried the trigger and the rule could never act.
 #================================================================
-
-gui:export_c001 a gui:Constraint ;
-    rdfs:label "Show validity override fields when override is enabled" ;
-    rdfs:comment "Reveals hasTestValidity and hasValidityOverrideReason when dyn:isValidityOverridden is true. Fields are hidden by default and populated by auto-assessment; only shown when analyst explicitly overrides." ;
-    dc:created "2026-02-17"^^xsd:date ;
-    gui:forClass dyn:SHPBCompression ;
-    gui:triggers dyn:isValidityOverridden ;
-    gui:triggerLogic gui:ALL ;
-    gui:whenValue "true"^^xsd:boolean ;
-    gui:showFields (dyn:hasTestValidity dyn:hasValidityOverrideReason) ;
-    gui:priority 5 .
-
-

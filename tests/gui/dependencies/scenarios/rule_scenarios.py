@@ -27,7 +27,7 @@ Ontology Terms
   and its subclasses ``dyn:LatticeManufacturingInstance`` /
   ``dyn:ModelInstance``.
 - ``gui:shpb_c001``, ``gui:shpb_c002``, ``gui:shpb_calc_001`` ..
-  ``gui:shpb_calc_005``, ``gui:export_c001`` -- ``dyn:SHPBCompression``.
+  ``gui:shpb_calc_005`` -- ``dyn:SHPBCompression``.
 - ``gui:specimen_batch_c001`` .. ``gui:specimen_batch_c006`` (no
   ``c004``, removed 2026-10-09) -- ``dyn:SpecimenBatchID``.
 - ``gui:calibration_c001`` / ``gui:calibration_c002`` --
@@ -141,14 +141,11 @@ SEEDED_SPECIMEN_FOLDERS: tuple[tuple[str, str], ...] = (
 # ============================================================================
 
 UNREACHABLE_RULES: dict[str, str] = {
-    # Its trigger dyn:isValidityOverridden and its targets
-    # dyn:hasTestValidity / dyn:hasValidityOverrideReason are no longer
-    # defined anywhere under ontology/class_properties/ (removed with the
-    # old validity properties; see the NOTE in shpb_compression_class.ttl),
-    # so no form carries a widget for them.  Pinned by
-    # test_unreachable_rules_stay_unreachable: re-adding the properties
-    # fails that test until a real scenario replaces this entry.
-    "gui:export_c001": "trigger and targets are not ontology properties; absent from every form",
+    # Empty since 2026-10-13, when its only entry, gui:export_c001 (trigger
+    # dyn:isValidityOverridden, targets no longer in the ontology), was
+    # removed from gui_shpb_rules.ttl.  A rule added here must name why no
+    # form can reach it; test_unreachable_rules_stay_unreachable then pins
+    # that its triggers stay off its form.
 }
 
 # ============================================================================
@@ -1461,9 +1458,6 @@ _SHPB: list[Scenario] = [
         "actions": [],
         "expected": {
             "visible_only": [],
-            "absent": [
-                "dyn:isValidityOverridden", "dyn:hasTestValidity", "dyn:hasValidityOverrideReason",
-            ],
             "values": {t: {"value": 0.0, "source": None} for t in _PULSE_TARGETS},
             "display": {"gui:shpb_c002": {}},
         },

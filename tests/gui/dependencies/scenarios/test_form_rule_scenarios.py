@@ -22,8 +22,9 @@ Workflow steps (per scenario, per driver):
 
 Ontology Terms
 --------------
-- ``gui:Constraint`` -- every shipped rule (57 since 2026-10-09:
-  ``gui:specimen_batch_c004`` removed, ``gui:design_c006`` added); the
+- ``gui:Constraint`` -- every shipped rule (56 since 2026-10-13:
+  ``gui:specimen_batch_c004`` removed and ``gui:design_c006`` added
+  2026-10-09, the dead ``gui:export_c001`` removed 2026-10-13); the
   coverage guard enumerates them from a real ``ConstraintManager``.
 - ``gui:showFields`` / ``gui:hideFields`` / ``gui:calculationTarget`` /
   ``gui:generationTarget`` / ``gui:populateFields`` /
