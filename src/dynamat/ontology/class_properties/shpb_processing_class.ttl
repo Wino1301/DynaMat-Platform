@@ -332,6 +332,34 @@ dyn:hasNRMSEWeight rdf:type owl:DatatypeProperty ,
                    gui:hasDefaultValue 0.15 .
 
 
+###  https://dynamat.utep.edu/ontology#hasRampMatchWeight
+dyn:hasRampMatchWeight rdf:type owl:DatatypeProperty ,
+                                owl:FunctionalProperty ;
+                       rdfs:domain dyn:AlignmentParams ;
+                       rdfs:range xsd:double ;
+                       rdfs:comment "Weight for the ramp-match criterion in the alignment fitness function: the correlation of the smoothed slopes of the incident and of (transmitted - reflected) over the incident's leading edge, i.e. how well their rising portions coincide on the equilibrium figure. Encodes the operator's first manual alignment step. Default 0 (term off): with it the fitness, and every alignment, is the four-term one."@en ;
+                       rdfs:label "Ramp Match Weight"@en ;
+                       gui:hasDisplayName "Ramp Match Weight" ;
+                       gui:hasFormGroup "FitnessWeights" ;
+                       gui:hasGroupOrder 2 ;
+                       gui:hasDisplayOrder 5 ;
+                       gui:hasDefaultValue 0.0 .
+
+
+###  https://dynamat.utep.edu/ontology#hasInitialLinearityWeight
+dyn:hasInitialLinearityWeight rdf:type owl:DatatypeProperty ,
+                                       owl:FunctionalProperty ;
+                              rdfs:domain dyn:AlignmentParams ;
+                              rdfs:range xsd:double ;
+                              rdfs:comment "Weight for the initial-linearity criterion in the alignment fitness function: R^2 of a straight line through 1-wave stress against 1-wave strain from t = 0 (dyn:hasFrontThreshold) to half the peak stress, i.e. how straight the stress-strain curve starts. Encodes the operator's second manual alignment step (retract the incident, move the reflected forward, until the initial portion is straight). Default 0 (term off)."@en ;
+                              rdfs:label "Initial Linearity Weight"@en ;
+                              gui:hasDisplayName "Initial Linearity Weight" ;
+                              gui:hasFormGroup "FitnessWeights" ;
+                              gui:hasGroupOrder 2 ;
+                              gui:hasDisplayOrder 6 ;
+                              gui:hasDefaultValue 0.0 .
+
+
 ###  https://dynamat.utep.edu/ontology#hasTransmittedSearchMin
 dyn:hasTransmittedSearchMin rdf:type owl:DatatypeProperty ,
                                      owl:FunctionalProperty ;

@@ -46,6 +46,10 @@ import numpy as np
 import pytest
 
 from dynamat.mechanical.shpb.core.pulse_alignment import (
+    GEOMETRIC_HALF_WIDTH_R_S,
+    GEOMETRIC_HALF_WIDTH_T_S,
+    geometric_search_bounds,
+    geometric_shifts,
     PulseAligner,
     DEFAULT_FRONT_THRESHOLD,
     _DE_MAXITER,
@@ -234,6 +238,96 @@ class TestSeededSearch:
         a = PulseAligner(bar_wave_speed=5000.0, specimen_height=1.0)
         first = a.align_elastic(inc, trs, t, search_bounds_t=(0, 120), seed=3)[2]
         assert a.align_elastic(inc, trs, t, search_bounds_t=(0, 120), seed=3)[2] == first
+
+
+class TestOperatorCriterionTerms:
+    """The 'ramp' and 'linearity' terms (S2) and their zero default."""
+
+    @staticmethod
+    def _pulses(n=3000):
+        x = np.zeros(n)
+        x[1000:1300] = np.linspace(0, 1, 300)
+        x[1300:2000] = 1.0
+        x[2000:2200] = np.linspace(1, 0, 200)
+        inc = -x
+        return inc, 0.6 * inc, -0.4 * inc       # T - R == I
+
+    def test_zero_weights_leave_the_fitness_unchanged(self):
+        inc, trs, ref = self._pulses()
+        idx = PulseAligner._find_linear_region(inc, 0.35)
+        base = PulseAligner(5000.0, 6.5)
+        extended = PulseAligner(5000.0, 6.5, weights={
+            "fbc": 0.35, "ccc": 0.25, "srcv": 0.25, "nrmse": 0.15,
+            "ramp": 0.0, "linearity": 0.0})
+        t = np.arange(len(inc), dtype=float)
+        for shifts in ((0, 0), (25, -40), (-60, 15)):
+            assert extended._fitness_function(shifts, inc, trs, ref, idx, t) == \
+                base._fitness_function(shifts, inc, trs, ref, idx, t)
+
+    def test_ramp_match_peaks_when_the_ramps_coincide(self):
+        inc, trs, ref = self._pulses()
+        a = PulseAligner(5000.0, 6.5)
+        aligned = a.score_terms(0, 0, inc, trs, ref)["ramp"]
+        late = a.score_terms(150, 150, inc, trs, ref)["ramp"]
+        assert aligned == pytest.approx(1.0, abs=1e-9)
+        assert late < aligned
+
+    def test_linearity_is_one_for_a_proportional_start_and_drops_with_a_toe(self):
+        inc, trs, ref = self._pulses()
+        # Constant strain rate (flat reflected) with stress rising
+        # linearly from t = 0: a straight stress-strain start.
+        n = len(inc)
+        ref_flat = np.zeros(n)
+        ref_flat[1000:2200] = 0.3
+        trs_ramp = np.zeros(n)
+        trs_ramp[1000:1600] = -np.linspace(0, 1, 600)
+        trs_ramp[1600:2200] = -1.0
+        a = PulseAligner(5000.0, 6.5)
+        straight = a.score_terms(0, 0, inc, trs_ramp, ref_flat)["linearity"]
+        # Transmitted late by 200 samples: strain builds before any stress.
+        toe = a.score_terms(200, 0, inc, trs_ramp, ref_flat)["linearity"]
+        assert straight > 0.99
+        assert toe < straight
+
+    def test_score_terms_fitness_is_the_weighted_sum(self):
+        inc, trs, ref = self._pulses()
+        a = PulseAligner(5000.0, 6.5, weights={
+            "fbc": 0.3, "ccc": 0.2, "srcv": 0.1, "nrmse": 0.1, "ramp": 0.2, "linearity": 0.1})
+        terms = a.score_terms(10, -5, inc, trs, ref)
+        expected = sum(a.weights[k] * terms[k] for k in a.weights)
+        assert terms["fitness"] == pytest.approx(expected)
+        idx = PulseAligner._find_linear_region(inc, 0.35)
+        assert -a._fitness_function((10, -5), inc, trs, ref, idx, None) == pytest.approx(expected)
+
+
+class TestProposeFrontThreshold:
+    @pytest.mark.parametrize("rise_us, expected", [
+        (None, 0.08), (0.0, 0.08), (10.0, 0.08),     # floor: the default
+        (16.2, 0.08), (18.8, 0.0928), (28.4, 0.1402),
+        (80.0, 0.2),                                 # cap
+    ])
+    def test_scales_with_rise_time(self, rise_us, expected):
+        rise = None if rise_us is None else rise_us * 1e-6
+        assert PulseAligner.propose_front_threshold(rise) == pytest.approx(expected, abs=5e-4)
+
+
+class TestGeometricShifts:
+    def test_formula(self):
+        dt = 12.5e-9
+        raw = {"incident": 27000, "transmitted": 60000, "reflected": 63000}
+        t, r = geometric_shifts(
+            raw, incident_gauge_distance=1.146, transmitted_gauge_distance=0.806,
+            incident_wave_speed=4953.3, transmitted_wave_speed=4953.3, sampling_interval=dt)
+        assert t == pytest.approx(33000 - (1.146 + 0.806) / 4953.3 / dt)
+        assert r == pytest.approx(36000 - 2 * 1.146 / 4953.3 / dt)
+
+    def test_bounds_are_centred_with_corpus_half_widths(self):
+        dt = 12.5e-9
+        bt, br = geometric_search_bounds((1000.4, -500.6), dt)
+        assert bt == (1000 - 2200, 1000 + 2200)
+        assert br == (-501 - 2800, -501 + 2800)
+        assert GEOMETRIC_HALF_WIDTH_T_S == pytest.approx(27.5e-6)
+        assert GEOMETRIC_HALF_WIDTH_R_S == pytest.approx(35e-6)
 
 
 # ============================================================================

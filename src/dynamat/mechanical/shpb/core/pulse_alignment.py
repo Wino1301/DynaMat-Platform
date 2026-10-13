@@ -93,12 +93,119 @@ _RAMP_HIGH_FRAC: float = 0.90
 # the 145 tests.  Relative, so it scales with the sampling rate.
 _RAMP_SMOOTH_FRAC: float = 0.05
 
+# --- The operator's criterion as score terms (both weighted 0 by default) ---
+# Ramp match ('ramp'): the incident's 10-90 % leading edge, widened on each
+# side by this fraction of its own length, is where the rising portions of
+# the incident and of (transmitted - reflected) are compared, so a T-R ramp
+# that starts somewhat early or late still overlaps it.
+_RAMP_MATCH_PAD_FRAC: float = 0.5
+# Initial linearity ('linearity'): the stress-strain portion scored for
+# straightness runs from t = 0 to where the 1-wave stress first reaches this
+# fraction of its peak (the loading part the operator straightens by hand).
+_LINEARITY_STRESS_FRAC: float = 0.5
+# Fewer samples than this in that portion: the term is 0 (no curve to judge).
+_LINEARITY_MIN_SAMPLES: int = 10
+
+# --- Front-threshold proposal (propose_front_threshold) ---
+# Median incident rise time (10-85 %) with the 381 um copper shaper on the
+# 2026-10-13 corpus, the configuration the default threshold suits.  Rise
+# times there: 16.2 us (381 um), 18.8 us (508 um), 28.4 us (635 um) median.
+_REFERENCE_RISE_TIME_S: float = 16.2e-6
+# Upper limit of a proposal: past it t = 0 would sit well up the ramp.
+_MAX_PROPOSED_FRONT_THRESHOLD: float = 0.2
+
+# --- Geometric search region (geometric_search_bounds) ---
+# Half-widths of the shift search around the geometric expectation, as
+# times: the 95th percentile of |stored shift - geometric shift| over the
+# 2026-10-13 corpus, among tests whose geometry is consistent (T: 58 tests,
+# gauge pairs without StrainGauge_SHPB_002, whose catalog distance is off
+# by ~300 mm; R: 137 tests, without SS316A356-0045..0050, whose reflected
+# pulse arrives ~3900 samples late).  2153 and 2773 samples at 12.5 ns,
+# rounded up to 2200 / 2800.  The operators' shifts sit systematically
+# before the geometry (T median -1330 samples): the ramps they match take
+# time to build through the specimen.
+GEOMETRIC_HALF_WIDTH_T_S: float = 2200 * 12.5e-9
+GEOMETRIC_HALF_WIDTH_R_S: float = 2800 * 12.5e-9
+
 # Fraction of peak |incident| at which `compute_aligned_time` places t=0.
 # Public because it is the single source of truth shared with the ontology
 # default on `dyn:hasFrontThreshold` and with the fallback in
 # `dynamat.gui.widgets.analysis.shpb.pages.alignment_page`, which reads the
 # user-supplied value from the form and lands here when the field is absent.
 DEFAULT_FRONT_THRESHOLD: float = 0.08
+
+
+def geometric_shifts(
+    raw_start: dict[str, int],
+    *,
+    incident_gauge_distance: float,
+    transmitted_gauge_distance: float,
+    incident_wave_speed: float,
+    transmitted_wave_speed: float,
+    sampling_interval: float,
+) -> tuple[float, float]:
+    """The shift pair the bar geometry predicts.
+
+    A wave reaches the specimen ``d_inc / c_inc`` after it passes the
+    incident gauge; the transmitted gauge sees it ``d_trs / c_trs``
+    later, the incident gauge sees its reflection ``d_inc / c_inc``
+    later.  Aligning the segments so each sample of the three traces
+    belongs to the same instant at the specimen needs::
+
+        shift_t = (raw_start_trs - raw_start_inc) - (d_inc/c_inc + d_trs/c_trs) / dt
+        shift_r = (raw_start_ref - raw_start_inc) - 2 d_inc/c_inc / dt
+
+    (the specimen's own transit, ~0.1 % of the bar transit, is left out).
+
+    Parameters
+    ----------
+    raw_start : dict of str to int
+        ``Segment.raw_start`` per pulse (``incident`` / ``transmitted``
+        / ``reflected``): raw-trace index of each segment's sample 0.
+    incident_gauge_distance, transmitted_gauge_distance : float
+        Gauge-to-specimen distances (m).
+    incident_wave_speed, transmitted_wave_speed : float
+        Bar wave speeds (m/s); the acceptance checks pass the catalog
+        values, not measured ones.
+    sampling_interval : float
+        Seconds per sample.
+
+    Returns
+    -------
+    tuple of (float, float)
+        ``(shift_t, shift_r)`` in samples (not rounded).
+    """
+    to_specimen = incident_gauge_distance / incident_wave_speed
+    lag_t = (to_specimen + transmitted_gauge_distance / transmitted_wave_speed) / sampling_interval
+    lag_r = 2.0 * to_specimen / sampling_interval
+    shift_t = (raw_start["transmitted"] - raw_start["incident"]) - lag_t
+    shift_r = (raw_start["reflected"] - raw_start["incident"]) - lag_r
+    return float(shift_t), float(shift_r)
+
+
+def geometric_search_bounds(
+    expected: tuple[float, float], sampling_interval: float,
+) -> tuple[tuple[int, int], tuple[int, int]]:
+    """Search bounds centred on the geometric shift pair.
+
+    Parameters
+    ----------
+    expected : tuple of (float, float)
+        :func:`geometric_shifts`.
+    sampling_interval : float
+        Seconds per sample.
+
+    Returns
+    -------
+    tuple of ((int, int), (int, int))
+        ``(bounds_t, bounds_r)``: the expectation plus or minus
+        :data:`GEOMETRIC_HALF_WIDTH_T_S` / :data:`GEOMETRIC_HALF_WIDTH_R_S`
+        in samples.
+    """
+    half_t = int(round(GEOMETRIC_HALF_WIDTH_T_S / sampling_interval))
+    half_r = int(round(GEOMETRIC_HALF_WIDTH_R_S / sampling_interval))
+    t, r = (int(round(v)) for v in expected)
+    return (t - half_t, t + half_t), (r - half_r, r + half_r)
 
 
 class PulseAligner:
@@ -143,10 +250,16 @@ class PulseAligner:
         wording was inverted.
     weights : dict, optional
         Fitness component weights — keys ``'fbc'``, ``'ccc'``,
-        ``'srcv'``, ``'nrmse'``.  Defaults to
+        ``'srcv'``, ``'nrmse'``, and optionally ``'ramp'`` and
+        ``'linearity'`` (the operator's criterion, see Notes; absent
+        means 0).  Defaults to
         ``{'fbc': 0.35, 'ccc': 0.25, 'srcv': 0.25, 'nrmse': 0.15}``.
         A ``logger.warning`` is emitted at construction if the
         weights do not sum to 1.0 (within atol 0.01).
+    front_threshold : float, default DEFAULT_FRONT_THRESHOLD (0.08)
+        Fraction of peak |incident| that places t = 0 for the
+        ``'linearity'`` term (:meth:`compute_aligned_time`).  Unused
+        while that term's weight is 0.
 
     Attributes
     ----------
@@ -158,6 +271,26 @@ class PulseAligner:
         As above.
     weights : dict
         Resolved weights (defaults applied).
+    front_threshold : float
+        As above.
+
+    Notes
+    -----
+    **The operator's criterion as two optional terms.**  Aligning by
+    hand, the operator (1) matches the rising linear portions of the
+    incident and of (transmitted - reflected) on the equilibrium figure,
+    then (2) nudges the shifts until the stress-strain curve starts with
+    a near-straight portion after t = 0.  ``'ramp'`` scores (1): the
+    correlation of the smoothed slopes of the two traces over the
+    incident's leading edge (:meth:`_ramp_match`).  ``'linearity'``
+    scores (2): R^2 of a straight line through 1-wave stress against
+    1-wave strain from t = 0 to half the peak stress
+    (:meth:`_initial_linearity`).  Both weight 0 by default, which
+    leaves the fitness, and every alignment, exactly as before; the
+    ontology declares them (``dyn:hasRampMatchWeight``,
+    ``dyn:hasInitialLinearityWeight``) like the other four.
+    :meth:`propose_front_threshold` is the third part of the criterion:
+    a t = 0 threshold from the measured rise time.
 
     See Also
     --------
@@ -190,16 +323,20 @@ class PulseAligner:
         specimen_height: float,
         k_linear: float = 0.35,
         weights: dict[str, float] | None = None,
+        front_threshold: float = DEFAULT_FRONT_THRESHOLD,
     ):
         self.bar_wave_speed = bar_wave_speed
         self.specimen_height = specimen_height
         self.k_linear = k_linear
+        self.front_threshold = front_threshold
         self.weights = weights or {
             'fbc': 0.35,
             'ccc': 0.25,
             'srcv': 0.25,
             'nrmse': 0.15
         }
+        # (incident key, ramp-match window, t = 0 index), cached per incident
+        self._incident_context: tuple[tuple, tuple[int, int], int] | None = None
 
         # Validate weights
         if not np.isclose(sum(self.weights.values()), 1.0, atol=0.01):
@@ -526,7 +663,205 @@ class PulseAligner:
             self.weights['nrmse'] * sim_nrmse
         )
 
+        # The operator's criterion (weight 0 by default: not computed).
+        w_ramp = self.weights.get('ramp', 0.0)
+        w_lin = self.weights.get('linearity', 0.0)
+        if w_ramp or w_lin:
+            window, t0 = self._context_for(inc)
+            if w_ramp:
+                fitness += w_ramp * self._ramp_match(inc, T - R, window)
+            if w_lin:
+                fitness += w_lin * self._initial_linearity(T, R, t0)
+
         return -fitness if not np.isnan(fitness) else 1e3
+
+    def score_terms(
+        self,
+        shift_t: int,
+        shift_r: int,
+        incident: np.ndarray,
+        transmitted: np.ndarray,
+        reflected: np.ndarray,
+        idx: np.ndarray | None = None,
+    ) -> dict[str, float]:
+        """Every term of the fitness at one shift pair, as similarities in [0, 1].
+
+        For diagnostics (the acceptance checks' score map, the corpus
+        comparisons): the weighted sum of these with :attr:`weights` is
+        the fitness :meth:`align` maximises.
+
+        Parameters
+        ----------
+        shift_t, shift_r : int
+            The shift pair.
+        incident, transmitted, reflected : np.ndarray
+            Segmented pulses (unshifted).
+        idx : np.ndarray or None, optional
+            Linear-region indices; ``None`` computes them.
+
+        Returns
+        -------
+        dict of str to float
+            ``fbc``, ``ccc``, ``srcv``, ``nrmse``, ``ramp``,
+            ``linearity`` (CCC clipped at 0, SRCV and NRMSE through
+            ``1 / (1 + x)``) and ``fitness`` (the weighted sum).
+        """
+        if idx is None:
+            idx = self._find_linear_region(incident, self.k_linear)
+        T = self._shift_signal(transmitted, shift_t)
+        R = self._shift_signal(reflected, shift_r)
+        window, t0 = self._context_for(incident)
+        terms = {
+            'fbc': self._force_balance_coefficient(incident, T, R, idx),
+            'ccc': max(0.0, self._concordance_correlation(incident, T, R, idx)),
+            'srcv': 1.0 / (1.0 + self._strain_rate_cv(R, idx)),
+            'nrmse': 1.0 / (1.0 + self._normalized_rmse(incident, T, R, idx)),
+            'ramp': self._ramp_match(incident, T - R, window),
+            'linearity': self._initial_linearity(T, R, t0),
+        }
+        terms['fitness'] = float(sum(self.weights.get(k, 0.0) * v for k, v in terms.items()))
+        return terms
+
+    def _context_for(self, incident: np.ndarray) -> tuple[tuple[int, int], int]:
+        """The incident's ramp-match window and t = 0 index, cached per incident array."""
+        # id alone could be reused by a new array once the old one is freed.
+        key = (id(incident), len(incident), float(np.sum(np.abs(incident))))
+        if self._incident_context is None or self._incident_context[0] != key:
+            magnitude = np.abs(np.asarray(incident, dtype=float))
+            peak_idx = int(np.argmax(magnitude)) if magnitude.size else 0
+            peak = magnitude[peak_idx] if magnitude.size else 0.0
+            below = np.flatnonzero(magnitude[:peak_idx + 1] < _RAMP_LOW_FRAC * peak)
+            lo = int(below[-1]) + 1 if below.size else 0
+            above = np.flatnonzero(magnitude[lo:peak_idx + 1] >= _RAMP_HIGH_FRAC * peak)
+            hi = lo + int(above[0]) if above.size else peak_idx
+            pad = int(round(_RAMP_MATCH_PAD_FRAC * max(hi - lo, 1)))
+            window = (max(0, lo - pad), min(len(magnitude), hi + pad + 1))
+            _, t0 = self.compute_aligned_time(incident, 1.0, front_thresh=self.front_threshold)
+            self._incident_context = (key, window, int(t0))
+        return self._incident_context[1], self._incident_context[2]
+
+    @staticmethod
+    def _ramp_match(
+        incident: np.ndarray, back: np.ndarray, window: tuple[int, int],
+    ) -> float:
+        """How well the rising portion of (transmitted - reflected) matches the incident's.
+
+        The correlation (Pearson) of the two smoothed slopes over
+        *window* (the incident's leading edge, padded), clipped at 0:
+        1 when the ramps coincide in time and shape, whatever their
+        amplitudes (FBC / NRMSE weigh amplitude).
+
+        Parameters
+        ----------
+        incident : np.ndarray
+            Incident pulse.
+        back : np.ndarray
+            Shifted transmitted minus shifted reflected.
+        window : tuple of (int, int)
+            ``[start, end)`` sample range compared.
+
+        Returns
+        -------
+        float
+            Similarity in [0, 1].
+        """
+        start, end = window
+        if end - start < 3:
+            return 0.0
+        width = max(1, int(round(_RAMP_SMOOTH_FRAC * (end - start))))
+        a = np.gradient(uniform_filter1d(np.asarray(incident[start:end], dtype=float), width))
+        b = np.gradient(uniform_filter1d(np.asarray(back[start:end], dtype=float), width))
+        sa, sb = np.std(a), np.std(b)
+        if sa == 0 or sb == 0:
+            return 0.0
+        corr = float(np.mean((a - a.mean()) * (b - b.mean())) / (sa * sb))
+        return max(0.0, corr)
+
+    @staticmethod
+    def _initial_linearity(transmitted: np.ndarray, reflected: np.ndarray, t0: int) -> float:
+        """How straight the stress-strain curve starts after t = 0.
+
+        1-wave stress is proportional to the transmitted strain and
+        1-wave strain to the running integral of the reflected strain,
+        so the shape of the curve needs no bar or specimen constants.
+        From *t0* to where the stress first reaches
+        :data:`_LINEARITY_STRESS_FRAC` of its peak, the score is the R^2
+        of a straight line through stress against strain.  A reflected
+        pulse that starts too early leaves a strain "toe" with no
+        stress; one that starts too late, a stress jump with no strain;
+        both bend the start of the curve.
+
+        Parameters
+        ----------
+        transmitted, reflected : np.ndarray
+            Shifted pulses (either sign each).
+        t0 : int
+            The t = 0 sample (:meth:`compute_aligned_time`).
+
+        Returns
+        -------
+        float
+            R^2 in [0, 1]; 0 when the portion has fewer than
+            :data:`_LINEARITY_MIN_SAMPLES` samples.
+        """
+        trs = np.asarray(transmitted, dtype=float)[t0:]
+        ref = np.asarray(reflected, dtype=float)[t0:]
+        if trs.size < _LINEARITY_MIN_SAMPLES:
+            return 0.0
+        stress = trs * (1.0 if trs[int(np.argmax(np.abs(trs)))] >= 0 else -1.0)
+        peak = float(np.max(stress))
+        if peak <= 0:
+            return 0.0
+        reached = np.flatnonzero(stress >= _LINEARITY_STRESS_FRAC * peak)
+        stop = int(reached[0]) + 1 if reached.size else stress.size
+        if stop < _LINEARITY_MIN_SAMPLES:
+            return 0.0
+        ref_sign = 1.0 if ref[int(np.argmax(np.abs(ref)))] >= 0 else -1.0
+        strain = np.cumsum(ref_sign * ref[:stop])
+        y = stress[:stop]
+        sx, sy = np.std(strain), np.std(y)
+        if sx == 0 or sy == 0:
+            return 0.0
+        r = float(np.mean((strain - strain.mean()) * (y - y.mean())) / (sx * sy))
+        return r * r
+
+    @staticmethod
+    def propose_front_threshold(rise_time_s: float | None) -> float:
+        """A t = 0 threshold from the incident's measured rise time.
+
+        A thicker pulse shaper lengthens the incident's rise, and an
+        early t = 0 then sets the shaper's slow start into the strain as
+        a micro-strain "toe" the material never showed.  The proposal
+        scales the default threshold (0.08, which suits the 381 um
+        copper shaper's 16.2 us rise) with the rise time, never below
+        the default and never above :data:`_MAX_PROPOSED_FRONT_THRESHOLD`:
+        18.8 us (508 um) gives 0.093, 28.4 us (635 um) 0.140.
+
+        Parameters
+        ----------
+        rise_time_s : float or None
+            The incident's 10-85 % rise time in seconds
+            (:meth:`PulseDetector.calculate_rise_time`); ``None`` or
+            non-positive returns the default.
+
+        Returns
+        -------
+        float
+            Fraction of peak |incident| for
+            :meth:`compute_aligned_time`.
+
+        Notes
+        -----
+        A proposal, reported beside the operator's threshold; nothing
+        applies it on its own.  On the 2026-10-13 corpus the stored
+        thresholds do not track the shaper (22 of 24 tests with the
+        635 um shaper used 0.08), so this cannot be fitted to past
+        choices; it encodes the operator's stated practice instead.
+        """
+        if not rise_time_s or rise_time_s <= 0:
+            return DEFAULT_FRONT_THRESHOLD
+        scaled = DEFAULT_FRONT_THRESHOLD * rise_time_s / _REFERENCE_RISE_TIME_S
+        return float(min(_MAX_PROPOSED_FRONT_THRESHOLD, max(DEFAULT_FRONT_THRESHOLD, scaled)))
 
     def align(
         self,

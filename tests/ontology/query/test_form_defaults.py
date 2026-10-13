@@ -68,6 +68,12 @@ class TestShippedDefaults:
         defaults = class_defaults(ontology_manager, DYN + "AlignmentParams")
         assert defaults[DYN + "hasAlignmentSeed"] == 1
 
+    def test_operator_criterion_weights_default_off(self, ontology_manager):
+        # S2: the new terms stay off until the user approves other weights.
+        defaults = class_defaults(ontology_manager, DYN + "AlignmentParams")
+        assert defaults[DYN + "hasRampMatchWeight"] == 0.0
+        assert defaults[DYN + "hasInitialLinearityWeight"] == 0.0
+
 
 class TestTypedDefault:
     """``typed_default`` follows the widget family."""

@@ -16,7 +16,9 @@ Ontology Terms
 --------------
 - ``dyn:AlignmentParams`` — class targeted by the form
 - ``dyn:hasFBCWeight`` / ``dyn:hasCCCWeight`` / ``dyn:hasSRCVWeight``
-  / ``dyn:hasNRMSEWeight`` — user-tuned alignment weights
+  / ``dyn:hasNRMSEWeight`` — user-tuned alignment weights;
+  ``dyn:hasRampMatchWeight`` / ``dyn:hasInitialLinearityWeight`` — the
+  operator's criterion as two more terms, 0 (off) by default
 - ``dyn:hasReflectedShiftValue`` / ``dyn:hasTransmittedShiftValue``
   — alignment outputs (sample-index shifts)
 - ``dyn:hasFrontThreshold`` — user-tuned fraction of peak
@@ -341,6 +343,9 @@ class AlignmentPage(BaseSHPBPage):
                 'ccc': form_data.get(f"{DYN_NS}hasCCCWeight", 0.25),
                 'srcv': form_data.get(f"{DYN_NS}hasSRCVWeight", 0.25),
                 'nrmse': form_data.get(f"{DYN_NS}hasNRMSEWeight", 0.15),
+                # The operator's criterion; 0 (the ontology default) = off.
+                'ramp': form_data.get(f"{DYN_NS}hasRampMatchWeight") or 0.0,
+                'linearity': form_data.get(f"{DYN_NS}hasInitialLinearityWeight") or 0.0,
             }
             search_bounds_t = (
                 form_data.get(f"{DYN_NS}hasTransmittedSearchMin", -100),
@@ -362,6 +367,11 @@ class AlignmentPage(BaseSHPBPage):
                 f"Weights:       fbc={weights['fbc']:.2f}  ccc={weights['ccc']:.2f}"
                 f"  srcv={weights['srcv']:.2f}  nrmse={weights['nrmse']:.2f}"
             )
+            if weights['ramp'] or weights['linearity']:
+                self._append_log(
+                    f"Criterion:     ramp={weights['ramp']:.2f}  "
+                    f"linearity={weights['linearity']:.2f}"
+                )
             self._append_log(
                 f"Bounds T:      [{search_bounds_t[0]}, {search_bounds_t[1]}]"
             )
@@ -449,7 +459,8 @@ class AlignmentPage(BaseSHPBPage):
                     bar_wave_speed=bar_wave_speed,
                     specimen_height=float(specimen_height),
                     k_linear=k_linear,
-                    weights=weights
+                    weights=weights,
+                    front_threshold=front_thresh,
                 )
                 try:
                     with redirect_stdout(stdout_buf):

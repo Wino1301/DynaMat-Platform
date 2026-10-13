@@ -589,6 +589,25 @@ class TestRunAlignmentSeedAndSource:
         assert calls["seed"] == 1                   # gui:hasDefaultValue
         assert fresh_state.alignment_form_data[f"{DYN_NS}hasShiftSource"] == "User"
 
+    def test_criterion_weights_and_front_threshold_reach_the_aligner(
+        self, page, fresh_state, monkeypatch,
+    ):
+        from dynamat.gui.widgets.analysis.shpb.pages import alignment_page as mod
+
+        built = {}
+        real_init = mod.PulseAligner.__init__
+
+        def _init(self_, *a, **kw):
+            built.update(kw)
+            real_init(self_, *a, **kw)
+
+        monkeypatch.setattr(mod.PulseAligner, "__init__", _init)
+        self._run(page, fresh_state, monkeypatch, {
+            f"{DYN_NS}hasRampMatchWeight": 0.2, f"{DYN_NS}hasFrontThreshold": 0.12})
+        assert built["weights"]["ramp"] == 0.2
+        assert built["weights"]["linearity"] == 0.0     # absent = off
+        assert built["front_threshold"] == 0.12
+
     def test_label_shows_the_scored_region(self, page, fresh_state, monkeypatch):
         self._run(page, fresh_state, monkeypatch, {})
         start, end = PulseAligner.scoring_region(_ramp_incident(), 0.35)
