@@ -162,16 +162,10 @@ class GenerationEngine:
         """
         try:
             processed_inputs = self._process_inputs(inputs)
-            result = template.format(**processed_inputs)
-            self.logger.debug(f"Generated value: {result}")
-            return result
-
-        except KeyError as e:
-            self.logger.error(f"Missing required input for template: {e}")
-            return None
         except Exception as e:
             self.logger.error(f"Generation failed: {e}")
             return None
+        return self._render(template, processed_inputs)
 
     def generate_with_material_code(
         self, template: str, material_uri: str | None,
@@ -184,6 +178,12 @@ class GenerationEngine:
         ``{sequence}``, and renders the template.  Replaces the inline
         orchestration that used to live in
         :meth:`DependencyManager._action_generate`.
+
+        The code is looked up once.  The resolved code goes straight to
+        :meth:`_render`, not back through :meth:`generate`, whose
+        :meth:`_process_inputs` would look the code itself up as a
+        material URI, miss, and log a spurious "No dyn:hasMaterialCode"
+        warning on every generated ID.
 
         Parameters
         ----------
@@ -215,12 +215,11 @@ class GenerationEngine:
         template_inputs: dict[str, Any] = {_MATERIAL_KEY: material_code}
 
         if "{" + _SEQUENCE_KEY + "}" in template:
-            template_inputs[_SEQUENCE_KEY] = self._get_next_specimen_sequence(material_code)
-            self.logger.debug(
-                f"Sequence {template_inputs[_SEQUENCE_KEY]} assigned for '{material_code}'"
-            )
+            sequence = self._get_next_specimen_sequence(material_code)
+            template_inputs[_SEQUENCE_KEY] = _SEQUENCE_FORMAT.format(sequence)
+            self.logger.debug(f"Sequence {sequence} assigned for '{material_code}'")
 
-        return self.generate(template, template_inputs)
+        return self._render(template, template_inputs)
 
     def template_pattern(
         self, template: str, material_uri: str | None,
@@ -275,6 +274,19 @@ class GenerationEngine:
     # ============================================================================
     # INPUT PROCESSING
     # ============================================================================
+
+    def _render(self, template: str, processed_inputs: dict[str, Any]) -> str | None:
+        """Format *template* with already-processed inputs; None on failure (logged)."""
+        try:
+            result = template.format(**processed_inputs)
+        except KeyError as e:
+            self.logger.error(f"Missing required input for template: {e}")
+            return None
+        except Exception as e:
+            self.logger.error(f"Generation failed: {e}")
+            return None
+        self.logger.debug(f"Generated value: {result}")
+        return result
 
     def _process_inputs(self, inputs: dict[str, Any]) -> dict[str, Any]:
         """Apply type-specific transforms to *inputs* before formatting.

@@ -18,6 +18,11 @@ Validates that:
   ontology and renders the template successfully for known materials.
 - The orchestrator only injects a {sequence} value when the template
   references it (no spurious sequence consumption).
+- The orchestrator looks the material code up once: a catalog material
+  that carries ``dyn:hasMaterialCode`` (``dyn:SS316``) renders with that
+  code and logs no "No dyn:hasMaterialCode" warning (it used to, on every
+  ID, because the resolved code was looked up again as a URI), while a
+  material without one still warns and falls back to its local name.
 - ``template_pattern`` compiles a regex that accepts exactly what the
   orchestrator renders for a material, with the sequence left open
   (four or more digits), and gives None when nothing can be rendered.
@@ -156,6 +161,40 @@ class TestGenerateWithMaterialCode:
         # No 4-digit suffix
         last = result.rsplit("-", 1)[-1]
         assert not (last.isdigit() and len(last) == 4)
+
+
+class TestMaterialCodeWarning:
+    """The missing-code warning fires for a missing code, and only then."""
+
+    _WARNING = "No dyn:hasMaterialCode"
+
+    @pytest.fixture
+    def fixed_sequence(self, engine, monkeypatch):
+        # Keep the specimen roots out of it: the sequence is not under test.
+        monkeypatch.setattr(engine, "_get_next_specimen_sequence", lambda code: 7)
+        return engine
+
+    def test_material_with_code_does_not_warn(
+        self, fixed_sequence, ontology_manager, caplog,
+    ):
+        material = ontology_manager.DYN.SS316
+        code = ontology_manager.graph.value(material, ontology_manager.DYN.hasMaterialCode)
+        assert code is not None, "catalog precondition: dyn:SS316 has a code"
+        with caplog.at_level("WARNING", logger="dynamat.ontology.rules.generation_engine"):
+            result = fixed_sequence.generate_with_material_code(
+                "DYNML-{materialCode}-{sequence}", str(material),
+            )
+        assert result == f"DYNML-{code}-0007"
+        assert self._WARNING not in caplog.text
+
+    def test_material_without_code_still_warns(self, fixed_sequence, caplog):
+        material = "https://dynamat.utep.edu/ontology#NoCatalogCode_X"
+        with caplog.at_level("WARNING", logger="dynamat.ontology.rules.generation_engine"):
+            result = fixed_sequence.generate_with_material_code(
+                "DYNML-{materialCode}-{sequence}", material,
+            )
+        assert result == "DYNML-NoCatalogCode_X-0007"
+        assert caplog.text.count(self._WARNING) == 1
 
 
 # ============================================================================
