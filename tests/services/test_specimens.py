@@ -175,6 +175,7 @@ class TestDerivedValues:
         assert result.values[DYN + "hasMaterial"] == DYN + "SvcAlloy"
         assert result.derived[DYN + "hasMaterial"] == DYN + "SvcAlloy"
         assert DYN + "hasManufacturingMethod" not in result.values
+        assert DYN + "hasManufacturingMethod" not in result.derived   # stripped, not stored
 
     def test_material_other_than_the_batch_is_an_error(self, om):
         result = _save(om, _cylinder(**{"dyn:hasSpecimenBatchID": "dyn:SvcBatch",

@@ -44,6 +44,8 @@ These write to a user data tree. Both are dry-run by default; read `--help` firs
 | `rename_specimen.py` | Renumbers a specimen within one data tree and rewrites every cross-bundle reference to it. |
 | `reconcile_user_data.py` | Merges one specimen tree into another, reconciling IDs the two share. |
 
+Entering specimens is not a script here: `dynamat specimen create | update | export` (the package CLI, `src/dynamat/services/cli.py`) saves specimens from a CSV or JSON file under the specimen form's rules, with the same dry-run-by-default / `--apply` convention.  See `src/dynamat/services/README.md`.
+
 ## Subfolders
 
 | Folder | Contents |

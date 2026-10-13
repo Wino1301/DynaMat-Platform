@@ -215,7 +215,8 @@ class SaveResult:
         only the governed predicates.
     derived : dict of str to Any
         The subset of :attr:`values` the rules produced: calculated
-        fields, read-only populated fields, an allocated ID.
+        fields, read-only populated fields that are stored (batch-owned
+        ones are stripped, so they are not listed), an allocated ID.
     gate : ValidationResult or None
         The save gate's report (SHACL, storage units, form rules);
         ``None`` when an error stopped the save before the gate.
@@ -655,6 +656,7 @@ class _SpecimenSave:
         data = dict(final)
         apply_provenance_stamps(data, user, existing=None)
         strip_batch_owned_for_export(data)
+        derived = {prop: value for prop, value in derived.items() if prop in data}
 
         from dynamat.gui.parsers import InstanceWriter  # Qt-free; see services README
 
@@ -782,6 +784,7 @@ class _SpecimenSave:
         data = {prop: value for prop, value in final.items() if prop not in linked}
         apply_provenance_stamps(data, user, existing=read_creation_stamps(graph, node))
         strip_batch_owned_for_export(data)
+        derived = {prop: value for prop, value in derived.items() if prop in data}
         governed = (set(self.fields) - linked) | set(STAMP_PREDICATES)
         updates = {prop: data.get(prop) for prop in sorted(governed)}
 

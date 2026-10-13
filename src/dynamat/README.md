@@ -9,7 +9,7 @@ map, see the repository-root `README.md` — this file documents
 only the package-level surface that lives directly under `src/dynamat/`:
 the central configuration (`config`) and the command-line entry point
 (`__main__`). Everything else is a subpackage with its own README (ontology,
-gui, mechanical, models, sync, analysis, lattice_generation, …). `Config` is
+gui, mechanical, models, services, sync, analysis, lattice_generation, …). `Config` is
 the single source of truth for filesystem locations and runtime toggles that
 every subpackage reads; `__main__` is the `python -m dynamat` entry point that
 bootstraps logging, ensures the user-data tree exists, and dispatches to the
@@ -44,6 +44,7 @@ CLI (`python -m dynamat`):
 - `--show-paths`, `--set-data-dir`, `--set-restricted-dir` (data-tree relocation)
 - `--set-lsdyna-exe`, `--set-sim-ncpu`, `--set-sim-memory` (solver settings)
 - `--reprocess` (headless SHPB reprocessor — pending enabler)
+- `specimen create|update --from FILE --user URI [--apply] [--renumber]`, `specimen export ID` (headless specimen entry under the form's rules, dry run by default; `dynamat.services.cli`, see `services/README.md`)
 
 ## Usage
 
