@@ -70,6 +70,7 @@ from ....ontology.query import InstanceQueryBuilder, specimens_root_for_material
 from ...builders import OntologyFormBuilder
 from ....ontology.validation import ValidationResult
 from ...parsers import InstanceWriter
+from ....sync.specimen_ids import next_free_specimen_id
 from ...sync_ui import push_saved_paths, start_background_sync
 from ...widgets.base.entity_selector import (
     EntitySelectorConfig,
@@ -650,7 +651,7 @@ class SpecimenFormWidget(QWidget):
         confirmation dialog lists exactly what will be removed.
 
         Sequence numbering is intentionally untouched: the next-ID
-        allocator (:meth:`GenerationEngine._get_next_specimen_sequence`)
+        allocator (:func:`dynamat.sync.specimen_ids.next_specimen_sequence`)
         re-scans folders as ``max(N)+1`` on every call, so deleting the
         highest-numbered specimen frees that ID for reuse on the next add
         while deleting a mid-sequence specimen leaves a permanent gap
@@ -1147,26 +1148,14 @@ class SpecimenFormWidget(QWidget):
             # offline / push failed — saved locally, claim retries on next sync
             self._set_id_confirmation("provisional")
 
-    def _next_free_specimen_id(self, material_code: str) -> str:
-        """Next un-used ``DYNML-{code}-{NNNN}`` across both specimen roots."""
-        pattern = re.compile(rf"^DYNML-{re.escape(material_code)}-(\d+)$", re.IGNORECASE)
-        hi = 0
-        for root in config.specimen_roots():
-            if not root.exists():
-                continue
-            for child in root.iterdir():
-                m = pattern.match(child.name)
-                if child.is_dir() and m:
-                    hi = max(hi, int(m.group(1)))
-        return f"DYNML-{material_code}-{hi + 1:04d}"
-
     def _resolve_contested_id(self) -> None:
         """
         Offer to renumber a contested specimen to a free ID and re-claim.
 
         The hub already holds the just-claimed ID (a different specimen).
         Rather than dead-ending at a warning, propose the next free local
-        ID, and on confirmation rename the on-disk bundle in place
+        ID (:func:`dynamat.sync.specimen_ids.next_free_specimen_id`, the
+        allocator the form's generated ID uses too), and on confirmation rename the on-disk bundle in place
         (:func:`rename_specimen` rewrites the token throughout), update the
         form's ID widget + current URI, and re-attempt the claim.
         """
@@ -1183,7 +1172,7 @@ class SpecimenFormWidget(QWidget):
             )
             return
 
-        free_id = self._next_free_specimen_id(m.group("code"))
+        free_id = next_free_specimen_id(m.group("code"))
         reply = QMessageBox.question(
             self, "Specimen ID already taken",
             f"'{contested_id}' is already claimed at the hub by another "

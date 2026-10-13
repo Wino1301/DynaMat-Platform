@@ -15,6 +15,8 @@ Related Modules
 - :mod:`dynamat.sync.manager` — :class:`SyncManager` and the full contract
 - :mod:`dynamat.sync.reconcile` — specimen-ID reconciliation and the
   calibration-run rename engine
+- :mod:`dynamat.sync.specimen_ids` — the specimen-ID allocator (next
+  free ``DYNML-{code}-{NNNN}``)
 - :mod:`dynamat.config` — the repository-root / export-control boundary
 - :mod:`dynamat.gui.sync_ui` — the status indicator and background driver
 """
@@ -31,6 +33,11 @@ from .reconcile import (
     rewrite_referrers,
     union_into,
 )
+from .specimen_ids import (
+    format_specimen_id,
+    next_free_specimen_id,
+    next_specimen_sequence,
+)
 
 __all__ = [
     "SyncManager",
@@ -43,4 +50,7 @@ __all__ = [
     "rename_specimen",
     "rewrite_referrers",
     "union_into",
+    "format_specimen_id",
+    "next_free_specimen_id",
+    "next_specimen_sequence",
 ]

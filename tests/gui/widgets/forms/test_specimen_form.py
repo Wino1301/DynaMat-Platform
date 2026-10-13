@@ -46,6 +46,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QComboBox, QLabel, QMessageBox, QToolBar
 
+from dynamat.gui.widgets.forms import specimen_form as specimen_form_module
 from dynamat.gui.widgets.forms.specimen_form import SpecimenFormWidget
 
 
@@ -524,21 +525,6 @@ class TestReadOnlyLockOnLoad:
 # Contested-ID resolution helper (reconcile layer)
 # ============================================================================
 
-class TestNextFreeSpecimenId:
-    """`_next_free_specimen_id` scans specimen roots for max+1 of a code."""
-
-    def test_first_when_none_exist(self, widget):
-        # A code with no existing folders -> sequence 1.
-        assert widget._next_free_specimen_id("ZZUNIQUE") == "DYNML-ZZUNIQUE-0001"
-
-    def test_returns_max_plus_one(self, widget, tmp_path):
-        sdir = tmp_path / "specimens"
-        sdir.mkdir(exist_ok=True)
-        for n in (1, 2, 7):
-            (sdir / f"DYNML-ZZUNIQUE-{n:04d}").mkdir()
-        assert widget._next_free_specimen_id("ZZUNIQUE") == "DYNML-ZZUNIQUE-0008"
-
-
 class TestResolveContestedId:
     """`_resolve_contested_id` renumbers through :mod:`dynamat.sync.reconcile`.
 
@@ -568,7 +554,8 @@ class TestResolveContestedId:
         monkeypatch.setattr(reconcile, "rename_specimen", _rename)
         monkeypatch.setattr(reconcile, "rewrite_referrers", _rewrite)
         monkeypatch.setattr(
-            widget, "_next_free_specimen_id", lambda code: "DYNML-ZZUNIQUE-0002",
+            specimen_form_module, "next_free_specimen_id",
+            lambda code: "DYNML-ZZUNIQUE-0002",
         )
         reclaims: list[tuple[str, Path]] = []
         monkeypatch.setattr(
