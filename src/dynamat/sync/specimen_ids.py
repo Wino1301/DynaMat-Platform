@@ -1,5 +1,5 @@
 """
-Specimen-ID allocation: the next free ``DYNML-{code}-{NNNN}`` sequence.
+Specimen-ID lifecycle: allocate a free ``DYNML-{code}-{NNNN}``, claim it at the hub.
 
 Role
 ----
@@ -25,9 +25,18 @@ Three callers share it:
   (:func:`dynamat.services.specimens.save_specimen`), which allocates
   the ID of a new record.
 
-The ID is local until the hub confirms it (see
-:mod:`dynamat.sync.manager`): a sequence free here may already be held
-at the hub by another workstation.
+The ID is local until the hub confirms it: a sequence free here may
+already be held at the hub by another workstation.  The **claim** is the
+push of the new bundle (:func:`claim_specimen_id`, over
+:meth:`SyncManager.sync_out`): accepted means ``"confirmed"``, a rebase
+conflict on the folder means ``"contested"`` (the hub holds the ID),
+anything else (offline, push failed) ``"provisional"`` (saved locally,
+retried at the next sync).  A bundle outside the synced tree (the
+export-controlled restricted tree) or a machine with sync off is never
+claimed: ``"local"``.  A contested ID is renumbered with
+:func:`renumber_specimen` (the reconcile rename engine) and claimed
+again.  The specimen form and the headless save service share this
+mapping and this renumber path.
 
 Ontology Terms
 --------------
@@ -39,8 +48,10 @@ Related Modules
 ---------------
 - :mod:`dynamat.config` -- ``config.specimen_roots()``, the two roots
   scanned by default
-- :mod:`dynamat.sync.reconcile` -- renames a bundle to the ID allocated
-  here
+- :mod:`dynamat.sync.reconcile` -- the rename engine behind
+  :func:`renumber_specimen`
+- :mod:`dynamat.sync.manager` -- :class:`SyncManager` / :class:`SyncReport`,
+  the push a claim is
 - :mod:`dynamat.ontology.rules.generation_engine` -- renders the
   generation template around the sequence
 
@@ -67,8 +78,13 @@ import logging
 import re
 from collections.abc import Iterable
 from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 
 from ..config import config
+from . import reconcile
+
+if TYPE_CHECKING:
+    from .manager import SyncManager, SyncReport
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +93,12 @@ SPECIMEN_ID_PREFIX = "DYNML"
 
 #: Zero-padded sequence width; mirrors ``GenerationEngine._SEQUENCE_FORMAT``.
 _SEQUENCE_WIDTH = 4
+
+#: Outcome of an ID claim (see the module Notes).
+ClaimStatus = Literal["confirmed", "contested", "provisional", "local"]
+
+# A specimen ID: the material code is everything between the prefix and the sequence.
+_SPECIMEN_ID_PATTERN = re.compile(rf"^{SPECIMEN_ID_PREFIX}-(?P<code>.+)-(?P<seq>\d+)$")
 
 
 def next_specimen_sequence(
@@ -170,3 +192,135 @@ def next_free_specimen_id(
         As for :func:`next_specimen_sequence`.
     """
     return format_specimen_id(material_code, next_specimen_sequence(material_code, roots))
+
+
+def material_code_of(specimen_id: str) -> str | None:
+    """
+    The material code of a ``DYNML-{code}-{NNNN}`` ID.
+
+    Parameters
+    ----------
+    specimen_id : str
+        A specimen ID.
+
+    Returns
+    -------
+    str or None
+        The code, or ``None`` when *specimen_id* is not in that form.
+    """
+    match = _SPECIMEN_ID_PATTERN.match(specimen_id)
+    return match.group("code") if match else None
+
+
+def claim_status(report: SyncReport | None) -> ClaimStatus:
+    """
+    Read an ID claim's outcome from the push report.
+
+    Parameters
+    ----------
+    report : SyncReport or None
+        The report of :meth:`SyncManager.sync_out` for the new bundle;
+        ``None`` when the push did not run (worker failure).
+
+    Returns
+    -------
+    {"confirmed", "contested", "provisional"}
+        ``"confirmed"`` when the push reached the hub, ``"contested"``
+        on a conflict (the hub already holds the ID), else
+        ``"provisional"``.
+    """
+    if report is not None and report.ok and report.pushed:
+        return "confirmed"
+    if report is not None and report.conflict:
+        return "contested"
+    return "provisional"
+
+
+def in_synced_tree(folder: Path, sync_manager: SyncManager) -> bool:
+    """
+    Whether *folder* lies in the tree *sync_manager* pushes.
+
+    Parameters
+    ----------
+    folder : pathlib.Path
+        A specimen bundle folder.
+    sync_manager : SyncManager
+        The hub sync manager (its ``repo_dir`` is the synced tree).
+
+    Returns
+    -------
+    bool
+        ``False`` for the restricted tree, which is never synced, and
+        when a path cannot be resolved.
+    """
+    try:
+        return folder.resolve().is_relative_to(Path(sync_manager.repo_dir).resolve())
+    except (OSError, ValueError):
+        return False
+
+
+def claim_specimen_id(
+    sync_manager: SyncManager | None, specimen_id: str, folder: Path,
+) -> tuple[ClaimStatus, SyncReport | None]:
+    """
+    Claim a new specimen's ID at the hub by pushing its bundle.
+
+    Synchronous; the specimen form runs the same push on a worker
+    thread and maps the report with :func:`claim_status`.
+
+    Parameters
+    ----------
+    sync_manager : SyncManager or None
+        The hub sync manager; ``None`` when sync is off.
+    specimen_id : str
+        The ID being claimed (used in the commit message).
+    folder : pathlib.Path
+        The specimen's bundle folder.
+
+    Returns
+    -------
+    tuple of (str, SyncReport or None)
+        ``("local", None)`` when sync is off or the folder is outside the
+        synced tree; otherwise :func:`claim_status` of the push and the
+        report.
+    """
+    if sync_manager is None or not in_synced_tree(folder, sync_manager):
+        return "local", None
+    report = sync_manager.sync_out(f"Add specimen {specimen_id}", paths=[folder])
+    status = claim_status(report)
+    logger.info("Claim of %s: %s (%s)", specimen_id, status, report.message if report else "")
+    return status, report
+
+
+def renumber_specimen(folder: Path, old_id: str, new_id: str) -> Path:
+    """
+    Renumber a specimen bundle in place and retarget its referrers.
+
+    The contested-ID path: :func:`reconcile.rename_specimen` rewrites
+    the ID token through the bundle (URIs, literals, file and folder
+    names), then :func:`reconcile.rewrite_referrers` retargets
+    references from other bundles in the local specimen, calibration
+    and batch roots (usually none for a new specimen).  Safe within one
+    coherent data tree, where every reference means this specimen.
+
+    Parameters
+    ----------
+    folder : pathlib.Path
+        The bundle folder named after *old_id*.
+    old_id, new_id : str
+        Hyphen-form IDs.
+
+    Returns
+    -------
+    pathlib.Path
+        The renamed bundle folder.
+    """
+    new_folder = reconcile.rename_specimen(folder, old_id, new_id)
+    referrers = reconcile.rewrite_referrers(
+        old_id, new_id,
+        (*config.specimen_roots(), *config.calibration_roots(), *config.batches_roots()),
+        skip_dir=new_folder,
+    )
+    if referrers:
+        logger.info("Retargeted %d referrer(s) to %s", len(referrers), new_id)
+    return new_folder

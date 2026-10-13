@@ -40,6 +40,8 @@ Functions:
 - `rewrite_referrers(old_id, new_id, search_roots, ...)` — rewrite a renamed token in TTLs outside its bundle
 - `next_specimen_sequence(material_code, roots=None) -> int` — the specimen-ID allocator: `max(N) + 1` over the `DYNML-{code}-{N}` folders of both specimen roots
 - `next_free_specimen_id(material_code, roots=None) -> str` / `format_specimen_id(material_code, sequence) -> str` — the composed `DYNML-{code}-{NNNN}`
+- `claim_specimen_id(sync_manager, specimen_id, folder) -> (status, report)` — push a new bundle as its ID claim; `claim_status(report)` maps a push report to `confirmed` / `contested` / `provisional` (`local` when sync is off or the folder is outside the synced tree, `in_synced_tree`)
+- `renumber_specimen(folder, old_id, new_id) -> Path` — the contested-ID renumber: `rename_specimen` + `rewrite_referrers` over the local specimen / calibration / batch roots; `material_code_of(specimen_id)` reads the code back
 
 ## Usage
 
@@ -64,7 +66,8 @@ if report.conflict:                       # overlapping edit — needs human rec
   - `dynamat.gui.sync_ui` — Qt adapter (`SyncReport`, `SyncStatus`): status indicator + threaded runners
   - `dynamat.gui.main_window` — lifecycle wiring (`SyncManager`, `SyncReport`): the three push triggers
   - `dynamat.ontology.rules.generation_engine` — `next_specimen_sequence` fills the `{sequence}` of the specimen-ID template (`gui:specimen_c001`)
-  - `dynamat.gui.widgets.forms.specimen_form` — `next_free_specimen_id` for the contested-ID renumber; `rename_specimen` / `rewrite_referrers`
+  - `dynamat.gui.widgets.forms.specimen_form` — the ID claim after a save (`in_synced_tree`, `claim_status`, async push through `sync_ui`) and the contested-ID renumber (`next_free_specimen_id`, `renumber_specimen`)
+  - `dynamat.services.specimens` — the headless save's allocation, synchronous claim (`claim_specimen_id`) and `renumber=True` path
 
 ## Notes / Gotchas
 
@@ -75,7 +78,7 @@ if report.conflict:                       # overlapping edit — needs human rec
 - **New-specimen detection** keys off the `specimens/<ID>/<ID>_specimen.ttl` filename convention, not an ontology query.
 - **Push triggers live in the GUI, not here** (`MainWindow` / `sync_ui.py`): pull-on-launch (+ retry stranded pushes / auto-reconcile), push-on-save (synchronous forms + async generator success slots + SimRun bundles + completed calibrations), and a blocking push-on-exit flush.
 - **Opt-in, off by default.** A fresh install never runs git or touches the network, and the toolbar shows no hub read-out. Turn sync on per machine with `dynamat --set-sync on` (writes `"sync_enabled": true` to the machine-local `paths.json`, read into `Config.SYNC_ENABLED` at import) or per session with `dynamat --sync`; `--no-sync` overrides a machine-level opt-in for one session, and a non-empty `DYNAMAT_NO_SYNC` environment variable (test suite, CI) vetoes every opt-in. When sync is off but the data tree is a git clone with a remote and nobody recorded a choice, launch logs a one-line notice pointing at `--set-sync`; `--set-sync off` silences it.
-- **One specimen-ID allocator (2026-10-13).** `specimen_ids.next_specimen_sequence` is the only next-ID computation: the form's generated ID (through `GenerationEngine`) and its contested-ID renumber both call it; the renumber used to carry its own copy, which matched whole folder names only (`^DYNML-{code}-(\d+)$`), so a renamed-aside `DYNML-X-0007-old` folder did not count and its number could be proposed again. Matching is start-anchored and case-insensitive; a missing root counts as empty, any other `OSError` propagates. The ID is local until the hub accepts the push (claim states confirmed / provisional / contested). Not sync-gated.
+- **One specimen-ID allocator (2026-10-13).** `specimen_ids.next_specimen_sequence` is the only next-ID computation: the form's generated ID (through `GenerationEngine`) and its contested-ID renumber both call it; the renumber used to carry its own copy, which matched whole folder names only (`^DYNML-{code}-(\d+)$`), so a renamed-aside `DYNML-X-0007-old` folder did not count and its number could be proposed again. Matching is start-anchored and case-insensitive; a missing root counts as empty, any other `OSError` propagates. The ID is local until the hub accepts the push. The claim mapping (accepted push = `confirmed`, rebase conflict = `contested`, anything else = `provisional`, sync off or restricted tree = `local`) and the renumber path live here too, so the form (async, badge on the ID widget, renumber on the user's yes) and the headless save service (synchronous, renumber only with `renumber=True`, at most 3 rounds) cannot drift. The allocator is not sync-gated.
 - **`reconcile` is not sync-gated.** `rename_specimen` / `rename_calibration_run` / `rewrite_referrers` are the platform's rename engine (specimen-ID change, calibration-run renumber) and run with sync off.
 
 ## See Also

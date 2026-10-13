@@ -29,7 +29,11 @@ from dynamat.ontology.provenance import (
     HAS_MODIFIED_BY,
 )
 from dynamat.services.specimens import save_specimen, specimen_values
-from dynamat.sync.specimen_ids import next_free_specimen_id
+from dynamat.sync.specimen_ids import (
+    format_specimen_id,
+    next_free_specimen_id,
+    next_specimen_sequence,
+)
 
 DYN = "https://dynamat.utep.edu/ontology#"
 USER = DYN + "User_SvcTester"   # conftest.CATALOG_TTL
@@ -295,3 +299,98 @@ def test_services_import_without_pyqt6():
                             text=True, timeout=180)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip().endswith("ok")
+
+
+# ============================================================================
+# Hub ID claim
+# ============================================================================
+
+class _FakeHub:
+    """Stands in for SyncManager: records sync_out calls, replays canned reports."""
+
+    def __init__(self, repo_dir: Path, *reports):
+        self.repo_dir = repo_dir
+        self.reports = list(reports)
+        self.calls: list[tuple[str, list[Path] | None]] = []
+
+    def sync_out(self, message, paths=None):
+        self.calls.append((message, paths))
+        return self.reports.pop(0)
+
+
+def _report(*, ok=True, pushed=True, conflict=False):
+    from dynamat.sync.manager import SyncReport
+
+    return SyncReport(action="sync_out", ok=ok, message="fake hub",
+                      pushed=pushed, conflict=conflict)
+
+
+@pytest.fixture
+def repo_dir(service_data_tree):
+    import dynamat.config as cfg
+
+    return cfg.config.USER_DATA_DIR
+
+
+class TestHubClaim:
+    def test_confirmed(self, om, repo_dir):
+        hub = _FakeHub(repo_dir, _report())
+        result = _save(om, _cylinder(**{"dyn:hasSpecimenID": "DYNML-SVCA-0301"}),
+                       dry_run=False, sync_manager=hub)
+        assert result.written and result.claim == "confirmed"
+        assert hub.calls == [("Add specimen DYNML-SVCA-0301", [result.folder])]
+
+    def test_unreachable_hub_is_provisional(self, om, repo_dir):
+        hub = _FakeHub(repo_dir, _report(ok=False, pushed=False))
+        result = _save(om, _cylinder(**{"dyn:hasSpecimenID": "DYNML-SVCA-0302"}),
+                       dry_run=False, sync_manager=hub)
+        assert result.claim == "provisional" and result.ok
+        assert any("could not be reached" in w for w in result.warnings)
+
+    def test_contested_is_reported_not_changed(self, om, repo_dir):
+        hub = _FakeHub(repo_dir, _report(ok=False, pushed=False, conflict=True))
+        result = _save(om, _cylinder(**{"dyn:hasSpecimenID": "DYNML-SVCA-0303"}),
+                       dry_run=False, sync_manager=hub)
+        assert result.claim == "contested"
+        assert result.specimen_id == "DYNML-SVCA-0303" and result.renumbered_from is None
+        assert result.ttl_path.exists()
+        assert len(hub.calls) == 1
+        assert any("renumber" in w for w in result.warnings)
+
+    def test_contested_with_renumber_moves_to_a_free_id(self, om, repo_dir):
+        hub = _FakeHub(repo_dir, _report(ok=False, pushed=False, conflict=True), _report())
+        # The contested folder itself is counted: next free is past 0304.
+        expected = format_specimen_id("SVCA", max(next_specimen_sequence("SVCA"), 305))
+        result = _save(om, _cylinder(**{"dyn:hasSpecimenID": "DYNML-SVCA-0304"}),
+                       dry_run=False, renumber=True, sync_manager=hub)
+        assert result.claim == "confirmed"
+        assert result.renumbered_from == "DYNML-SVCA-0304"
+        assert result.specimen_id == expected
+        assert result.values[DYN + "hasSpecimenID"] == expected
+        assert not (result.folder.parent / "DYNML-SVCA-0304").exists()
+        graph = _graph(result.ttl_path)
+        node = URIRef(DYN + expected.replace("-", "_"))
+        assert graph.value(node, URIRef(DYN + "hasSpecimenID")) == Literal(
+            expected, datatype=URIRef("http://www.w3.org/2001/XMLSchema#string"))
+        assert [c[0] for c in hub.calls] == ["Add specimen DYNML-SVCA-0304",
+                                            f"Add specimen {expected}"]
+
+    def test_restricted_bundle_is_never_claimed(self, om, repo_dir):
+        hub = _FakeHub(repo_dir)
+        result = _save(om, _cylinder(**{"dyn:hasMaterial": "dyn:SvcControlled"}),
+                       dry_run=False, sync_manager=hub)
+        assert result.written and result.claim == "local" and hub.calls == []
+
+    def test_dry_run_and_update_do_not_claim(self, om, repo_dir, stored_specimen):
+        hub = _FakeHub(repo_dir)
+        assert _save(om, _cylinder(), sync_manager=hub).claim == "not_attempted"
+        specimen_id = stored_specimen[0]
+        result = save_specimen(_cylinder(**{"dyn:hasSpecimenID": specimen_id}), USER,
+                               mode="update", dry_run=False, ontology_manager=om,
+                               sync_manager=hub)
+        assert result.written and result.claim == "not_attempted"
+        assert hub.calls == []
+
+    def test_sync_off_is_local(self, om):
+        result = _save(om, _cylinder(**{"dyn:hasSpecimenID": "DYNML-SVCA-0306"}), dry_run=False)
+        assert result.written and result.claim == "local"

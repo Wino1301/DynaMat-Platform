@@ -45,7 +45,6 @@ Related Modules
 """
 
 import logging
-import re
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -72,7 +71,13 @@ from ...builders import OntologyFormBuilder
 from ....ontology.provenance import apply_provenance_stamps, read_creation_stamps
 from ....ontology.validation import ValidationResult
 from ...parsers import InstanceWriter
-from ....sync.specimen_ids import next_free_specimen_id
+from ....sync.specimen_ids import (
+    claim_status,
+    in_synced_tree,
+    material_code_of,
+    next_free_specimen_id,
+    renumber_specimen,
+)
 from ...sync_ui import push_saved_paths, start_background_sync
 from ...widgets.base.entity_selector import (
     EntitySelectorConfig,
@@ -1101,12 +1106,8 @@ class SpecimenFormWidget(QWidget):
         mgr = getattr(self.main_window, "sync_manager", None) if self.main_window else None
         if mgr is None:
             return  # sync off / not configured — ID stays local-only
-        try:
-            repo = Path(mgr.repo_dir).resolve()
-            if not specimen_folder.resolve().is_relative_to(repo):
-                return  # restricted / outside the synced tree
-        except (OSError, ValueError):
-            return
+        if not in_synced_tree(specimen_folder, mgr):
+            return  # restricted / outside the synced tree
 
         self._pending_claim = (specimen_id, specimen_folder)
         self._set_id_confirmation("claiming")
@@ -1118,15 +1119,12 @@ class SpecimenFormWidget(QWidget):
         )
 
     def _on_id_claimed(self, report) -> None:
-        """Map a claim :class:`SyncReport` to the ID badge."""
-        if report is not None and report.ok and report.pushed:
-            self._set_id_confirmation("confirmed")
-        elif report is not None and report.conflict:
-            self._set_id_confirmation("contested")
+        """Map a claim :class:`SyncReport` to the ID badge (:func:`claim_status`)."""
+        status = claim_status(report)
+        # provisional: offline / push failed — saved locally, claim retries on next sync
+        self._set_id_confirmation(status)
+        if status == "contested":
             self._resolve_contested_id()
-        else:
-            # offline / push failed — saved locally, claim retries on next sync
-            self._set_id_confirmation("provisional")
 
     def _resolve_contested_id(self) -> None:
         """
@@ -1135,16 +1133,18 @@ class SpecimenFormWidget(QWidget):
         The hub already holds the just-claimed ID (a different specimen).
         Rather than dead-ending at a warning, propose the next free local
         ID (:func:`dynamat.sync.specimen_ids.next_free_specimen_id`, the
-        allocator the form's generated ID uses too), and on confirmation rename the on-disk bundle in place
-        (:func:`rename_specimen` rewrites the token throughout), update the
+        allocator the form's generated ID uses too), and on confirmation
+        rename the on-disk bundle in place
+        (:func:`dynamat.sync.specimen_ids.renumber_specimen`, the path the
+        headless save service's ``renumber=True`` takes), update the
         form's ID widget + current URI, and re-attempt the claim.
         """
         pending = getattr(self, "_pending_claim", None)
         if not pending:
             return
         contested_id, folder = pending
-        m = re.match(r"^DYNML-(?P<code>.+)-\d+$", contested_id)
-        if not m:
+        code = material_code_of(contested_id)
+        if code is None:
             QMessageBox.warning(
                 self, "Specimen ID already taken",
                 f"'{contested_id}' is already claimed at the hub. Your data is "
@@ -1152,7 +1152,7 @@ class SpecimenFormWidget(QWidget):
             )
             return
 
-        free_id = next_free_specimen_id(m.group("code"))
+        free_id = next_free_specimen_id(code)
         reply = QMessageBox.question(
             self, "Specimen ID already taken",
             f"'{contested_id}' is already claimed at the hub by another "
@@ -1165,25 +1165,12 @@ class SpecimenFormWidget(QWidget):
             self.status_label.setText("Saved locally with a contested ID")
             return
 
-        from ....sync.reconcile import rename_specimen, rewrite_referrers
         from ...parsers import rdf_core
         try:
-            new_folder = rename_specimen(folder, contested_id, free_id)
-            # Retarget any cross-bundle referrer (e.g. a calibration run
-            # that prov:used one of this specimen's tests) within the
-            # local tree.  Safe here: this is a renumber inside one
-            # coherent data tree, so every reference unambiguously means
-            # this specimen.  Usually a no-op for a freshly created one.
-            referrers = rewrite_referrers(
-                contested_id, free_id,
-                (*config.specimen_roots(), *config.calibration_roots(),
-                 *config.batches_roots()),
-                skip_dir=new_folder,
-            )
-            if referrers:
-                self.logger.info(
-                    f"Retargeted {len(referrers)} referrer(s) to {free_id}"
-                )
+            # Rename the bundle and retarget cross-bundle referrers (a
+            # calibration run that prov:used one of its tests) in the
+            # local tree; shared with the headless save service.
+            new_folder = renumber_specimen(folder, contested_id, free_id)
         except Exception as exc:
             self.logger.error(f"Failed to renumber {contested_id} -> {free_id}: {exc}")
             QMessageBox.critical(self, "Renumber failed", str(exc))

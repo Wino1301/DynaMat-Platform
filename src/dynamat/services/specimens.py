@@ -37,6 +37,17 @@ hand-writing TTL:
    (:data:`LINKED_RECORD_GROUPS`, ``dyn:hasSimulation``) and anything
    not on the form.
 
+5. **Claim** (an applied create only): push the new bundle to the hub,
+   as the form does after a save
+   (:func:`~dynamat.sync.specimen_ids.claim_specimen_id`), and report
+   ``"confirmed"`` / ``"contested"`` / ``"provisional"`` (``"local"``
+   when sync is off or the bundle is export-controlled).  A contested
+   ID is reported, not changed, unless ``renumber=True``: then the
+   bundle is renumbered to the next free ID with the form's reconcile
+   path (:func:`~dynamat.sync.specimen_ids.renumber_specimen`) and
+   claimed again.  An update is not pushed here; the next sync (the
+   app's exit flush, or ``SyncManager.sync_out``) publishes it.
+
 ``dry_run=True`` (the default) runs every step up to and including the
 gate and writes nothing.
 
@@ -61,7 +72,8 @@ Related Modules
 - :mod:`dynamat.ontology.rule_conformance` -- :func:`check_record`, the
   supplied-vs-derived comparison
 - :mod:`dynamat.ontology.provenance` -- the stamps
-- :mod:`dynamat.sync.specimen_ids` -- the ID allocator
+- :mod:`dynamat.sync.specimen_ids` -- the ID allocator, the hub claim
+  and the contested-ID renumber
 - :mod:`dynamat.ontology.query.export_control` -- the root for a new bundle
 - :mod:`dynamat.gui.parsers.instance_writer` -- the writer and its gate
 
@@ -90,6 +102,7 @@ warnings (warnings are reported), and a date widget's default of today
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -118,10 +131,16 @@ from dynamat.ontology.rules.rule_evaluator import (
     widget_kind,
 )
 from dynamat.ontology.types import COMPUTED_SOURCE
-from dynamat.sync.specimen_ids import next_specimen_sequence
+from dynamat.sync.specimen_ids import (
+    claim_specimen_id,
+    material_code_of,
+    next_free_specimen_id,
+    renumber_specimen,
+)
 
 if TYPE_CHECKING:
     from dynamat.ontology.manager import OntologyManager
+    from dynamat.sync.manager import SyncManager
     from dynamat.ontology.schema.metadata import PropertyMetadata
     from dynamat.ontology.validation import ValidationResult
 
@@ -148,6 +167,14 @@ _TRUE_WORDS = frozenset({"true", "1", "yes", "y"})
 _FALSE_WORDS = frozenset({"false", "0", "no", "n"})
 
 Mode = Literal["create", "update"]
+
+#: Renumber-and-reclaim rounds a contested create gets with ``renumber=True``
+#: (each round takes the next free local ID; a repeat contest means another
+#: workstation is claiming the same code at the same time).
+_MAX_RENUMBER_ATTEMPTS = 3
+
+# Environment variable that vetoes any hub traffic (the test suite sets it).
+_NO_SYNC_ENV = "DYNAMAT_NO_SYNC"
 
 
 @dataclass(frozen=True)
@@ -190,7 +217,15 @@ class SaveResult:
         Non-blocking notes (a hidden field dropped, a zero measurement
         read as unfilled, ...).
     claim : str
-        Hub ID claim status; ``"not_attempted"``.
+        Hub ID claim of an applied create: ``"confirmed"`` (the hub took
+        the push), ``"contested"`` (the hub already holds the ID),
+        ``"provisional"`` (hub unreachable; retried at the next sync),
+        ``"local"`` (sync off, or the restricted tree, which is never
+        synced); ``"not_attempted"`` for a dry run, an update or a
+        failed save.
+    renumbered_from : str or None
+        The contested ID a ``renumber=True`` create moved away from
+        (:attr:`specimen_id` is the new one).
     """
 
     specimen_id: str | None
@@ -206,6 +241,7 @@ class SaveResult:
     errors: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     claim: str = "not_attempted"
+    renumbered_from: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -257,6 +293,7 @@ def save_specimen(
     renumber: bool = False,
     *,
     ontology_manager: OntologyManager | None = None,
+    sync_manager: SyncManager | None = None,
 ) -> SaveResult:
     """
     Create or update one specimen record under the specimen form's rules.
@@ -281,11 +318,16 @@ def save_specimen(
         ``True`` (default): run everything up to and including the save
         gate, write nothing, and report what would be written.
     renumber : bool, optional
-        Whether a contested hub ID may be renumbered.  Only meaningful
-        once a hub claim runs after an applied create; this service does
-        not claim (``SaveResult.claim`` is ``"not_attempted"``).
+        ``False`` (default): a contested hub ID is reported
+        (``claim == "contested"``) and left as is.  ``True``: the new
+        bundle is renumbered to the next free ID and claimed again.
     ontology_manager : OntologyManager or None, optional
         Loaded ontology; ``None`` loads one (once per process).
+    sync_manager : SyncManager or None, optional
+        Hub sync manager for the claim.  ``None`` builds one when the
+        machine opted in to sync (``Config.SYNC_ENABLED``) and
+        ``DYNAMAT_NO_SYNC`` is unset, as the main window does; otherwise
+        no claim runs (``"local"``).
 
     Returns
     -------
@@ -301,7 +343,16 @@ def save_specimen(
     if mode not in ("create", "update"):
         raise ValueError(f"mode must be 'create' or 'update', not {mode!r}")
     om = _ontology_manager(ontology_manager)
-    return _SpecimenSave(om, mode, dry_run, renumber).run(values, user)
+    return _SpecimenSave(om, mode, dry_run, renumber, sync_manager).run(values, user)
+
+
+def _default_sync_manager() -> SyncManager | None:
+    """A hub manager when the machine opted in to sync, else ``None`` (main window's rule)."""
+    if not config.SYNC_ENABLED or os.environ.get(_NO_SYNC_ENV):
+        return None
+    from dynamat.sync import SyncManager
+
+    return SyncManager()
 
 
 def specimen_values(
@@ -355,11 +406,15 @@ def specimen_values(
 class _SpecimenSave:
     """One :func:`save_specimen` call: accumulates errors and warnings."""
 
-    def __init__(self, om: OntologyManager, mode: Mode, dry_run: bool, renumber: bool) -> None:
+    def __init__(
+        self, om: OntologyManager, mode: Mode, dry_run: bool, renumber: bool,
+        sync_manager: SyncManager | None,
+    ) -> None:
         self.om = om
         self.mode = mode
         self.dry_run = dry_run
         self.renumber = renumber
+        self.sync_manager = sync_manager
         self.evaluator = _evaluator(om)
         self.fields: dict[str, PropertyMetadata] = self.evaluator.form_fields(SPECIMEN_CLASS)
         self.errors: list[str] = []
@@ -565,11 +620,61 @@ class _SpecimenSave:
             form_data=data, class_uri=SPECIMEN_CLASS, instance_id=specimen_id,
             output_path=ttl, dry_run=self.dry_run,
         )
-        if saved is not None:
-            _make_data_folders(Path(saved).parent)
+        if saved is None:
+            return self._result(specimen_id, values=data, derived=derived, ttl=ttl,
+                                folder=folder, restricted=restricted, gate=gate)
+        _make_data_folders(folder)
+        claim, renumbered_from = self._claim(specimen_id, folder, data)
+        if renumbered_from is not None:
+            specimen_id = data[HAS_SPECIMEN_ID]
+            folder = config.resolve_specimen_dir(specimen_id)
+            ttl = _ttl_path(folder, specimen_id)
         return self._result(specimen_id, values=data, derived=derived, ttl=ttl,
                             folder=folder, restricted=restricted, gate=gate,
-                            written=saved is not None)
+                            written=True, claim=claim, renumbered_from=renumbered_from)
+
+    # -- hub claim -------------------------------------------------------
+
+    def _claim(
+        self, specimen_id: str, folder: Path, data: dict[str, Any],
+    ) -> tuple[str, str | None]:
+        """Claim the new ID at the hub; renumber a contested one when allowed.
+
+        Returns the claim status and the original ID when it was
+        renumbered (*data*'s ID is updated in place).
+        """
+        manager = self.sync_manager if self.sync_manager is not None else _default_sync_manager()
+        status, _ = claim_specimen_id(manager, specimen_id, folder)
+        original: str | None = None
+        attempts = 0
+        while status == "contested" and self.renumber and attempts < _MAX_RENUMBER_ATTEMPTS:
+            attempts += 1
+            code = material_code_of(specimen_id)
+            if code is None:
+                break
+            new_id = next_free_specimen_id(code)
+            try:
+                folder = renumber_specimen(folder, specimen_id, new_id)
+            except Exception as exc:  # rename failure: keep the contested bundle, report it
+                logger.error("Renumber %s -> %s failed: %s", specimen_id, new_id, exc)
+                self.warnings.append(f"Renumbering {specimen_id} to {new_id} failed: {exc}")
+                break
+            self.warnings.append(
+                f"{specimen_id} was contested at the hub; renumbered to {new_id}")
+            original = original or specimen_id
+            specimen_id = new_id
+            data[HAS_SPECIMEN_ID] = new_id
+            status, _ = claim_specimen_id(manager, specimen_id, folder)
+        if status == "contested":
+            self.warnings.append(
+                f"{specimen_id} is already claimed at the hub by another workstation; "
+                f"the record is saved locally. Save again with renumber=True "
+                f"(CLI: --renumber) to move it to a free ID")
+        elif status == "provisional":
+            self.warnings.append(
+                f"The hub could not be reached; {specimen_id} is saved locally and its "
+                f"claim is retried at the next sync")
+        return status, original
 
     def _allocate_id(self, outcome: RuleOutcome) -> str | None:
         """Render the ID generation rule with the next free sequence."""
@@ -680,12 +785,14 @@ class _SpecimenSave:
         derived: dict[str, Any] | None = None, ttl: Path | None = None,
         folder: Path | None = None, restricted: bool = False,
         gate: ValidationResult | None = None, written: bool = False,
+        claim: str = "not_attempted", renumbered_from: str | None = None,
     ) -> SaveResult:
         return SaveResult(
             specimen_id=specimen_id, mode=self.mode, dry_run=self.dry_run,
             written=written, ttl_path=ttl, folder=folder, restricted=restricted,
             values=dict(values or {}), derived=dict(derived or {}), gate=gate,
             errors=tuple(self.errors), warnings=tuple(self.warnings),
+            claim=claim, renumbered_from=renumbered_from,
         )
 
 

@@ -98,3 +98,67 @@ class TestSharedByGenerationEngine:
         engine = GenerationEngine(ontology_manager=None)
         assert engine._get_next_specimen_sequence("A356") == 42
         assert calls == ["A356"]
+
+
+class TestClaimHelpers:
+    """The claim mapping and renumber path the form and the service share."""
+
+    @staticmethod
+    def _report(**kw):
+        from dynamat.sync.manager import SyncReport
+
+        return SyncReport(action="sync_out", ok=kw.pop("ok", True), message="", **kw)
+
+    def test_claim_status_mapping(self):
+        from dynamat.sync.specimen_ids import claim_status
+
+        assert claim_status(self._report(pushed=True)) == "confirmed"
+        assert claim_status(self._report(ok=False, conflict=True)) == "contested"
+        assert claim_status(self._report(ok=False)) == "provisional"
+        assert claim_status(self._report(ok=True, pushed=False)) == "provisional"
+        assert claim_status(None) == "provisional"
+
+    def test_material_code_of(self):
+        from dynamat.sync.specimen_ids import material_code_of
+
+        assert material_code_of("DYNML-SS316A356-0012") == "SS316A356"
+        assert material_code_of("not-an-id") is None
+
+    def test_claim_outside_synced_tree_is_local(self, tmp_path):
+        from types import SimpleNamespace
+
+        from dynamat.sync.specimen_ids import claim_specimen_id
+
+        hub = SimpleNamespace(repo_dir=tmp_path / "repo", sync_out=pytest.fail)
+        (tmp_path / "repo").mkdir()
+        assert claim_specimen_id(hub, "DYNML-X-0001", tmp_path / "restricted" / "x") == ("local", None)
+        assert claim_specimen_id(None, "DYNML-X-0001", tmp_path / "repo" / "x") == ("local", None)
+
+    def test_claim_pushes_the_bundle(self, tmp_path):
+        from types import SimpleNamespace
+
+        from dynamat.sync.specimen_ids import claim_specimen_id
+
+        calls = []
+        report = self._report(pushed=True)
+        hub = SimpleNamespace(repo_dir=tmp_path,
+                              sync_out=lambda msg, paths=None: calls.append((msg, paths)) or report)
+        folder = tmp_path / "specimens" / "DYNML-X-0001"
+        assert claim_specimen_id(hub, "DYNML-X-0001", folder) == ("confirmed", report)
+        assert calls == [("Add specimen DYNML-X-0001", [folder])]
+
+    def test_renumber_uses_the_reconcile_engine(self, tmp_path, monkeypatch):
+        import dynamat.sync.reconcile as reconcile
+        from dynamat.sync.specimen_ids import renumber_specimen
+
+        calls = {}
+        monkeypatch.setattr(reconcile, "rename_specimen",
+                            lambda folder, old, new: calls.setdefault("rename", (folder, old, new))
+                            and tmp_path / new)
+        monkeypatch.setattr(reconcile, "rewrite_referrers",
+                            lambda old, new, roots, *, skip_dir=None:
+                            calls.setdefault("rewrite", (old, new, skip_dir)) and [])
+        new_folder = renumber_specimen(tmp_path / "DYNML-X-0001", "DYNML-X-0001", "DYNML-X-0002")
+        assert new_folder == tmp_path / "DYNML-X-0002"
+        assert calls["rename"] == (tmp_path / "DYNML-X-0001", "DYNML-X-0001", "DYNML-X-0002")
+        assert calls["rewrite"] == ("DYNML-X-0001", "DYNML-X-0002", tmp_path / "DYNML-X-0002")
