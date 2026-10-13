@@ -387,6 +387,73 @@ class TestSegmentAndCenter:
 # calculate_rise_time
 # ============================================================================
 
+class TestSegmentNoWrap:
+    """Centring shifts with zero fill; nothing wraps round the segment ends.
+
+    Until 2026-10-13 the centring was ``np.roll`` of the widened window,
+    which carried the samples shifted off one end onto the other (over
+    1 % of the pulse energy on 34 corpus pulses, 16 % on AL6061T6-0016's
+    reflected pulse).  The fill is zeros, not the trace beyond the
+    window, so the next wave on the bar stays out of the segment.
+    """
+
+    @staticmethod
+    def _signal():
+        # Detection window (1200, 1400), n_points 1000: the widened window
+        # is raw 800-1800.  A small burst early in it (820-850) is what
+        # the old roll carried round to the end; the main pulse late in it
+        # (1500-1700) makes the centring move the content left by ~300; a
+        # later wave (1850-1900) lies just past the window.
+        x = np.zeros(4000)
+        x[820:850] = -0.3
+        x[1500:1700] = -1.0
+        x[1850:1900] = -0.5
+        return x
+
+    def _segment(self):
+        det = PulseDetector(pulse_points=200, polarity="compressive")
+        return det.segment(self._signal(), (1200, 1400), n_points=1000, thresh_ratio=0.0)
+
+    def test_offsets(self):
+        seg = self._segment()
+        assert seg.context_start == 800
+        assert seg.centering_shift < 0                 # content moved left
+        assert seg.raw_start == seg.context_start - seg.centering_shift
+
+    def test_inside_the_window_it_is_the_trace(self):
+        seg = self._segment()
+        sig = self._signal()
+        keep = 1000 + seg.centering_shift              # samples still from the window
+        np.testing.assert_array_equal(seg.data[:keep], sig[seg.raw_start:seg.raw_start + keep])
+
+    def test_the_vacated_end_is_zero_not_wrapped_or_reread(self):
+        seg = self._segment()
+        keep = 1000 + seg.centering_shift
+        # Old roll: the early burst (raw 820-850) landed here.  Re-reading
+        # the trace would bring in the later wave (raw 1850-1900).
+        assert np.all(seg.data[keep:] == 0.0)
+
+    def test_segment_and_center_is_the_segment_data(self):
+        det = PulseDetector(pulse_points=200, polarity="compressive")
+        np.testing.assert_array_equal(
+            det.segment_and_center(self._signal(), (1200, 1400), 1000),
+            det.segment(self._signal(), (1200, 1400), 1000).data,
+        )
+
+    def test_centering_shift_is_the_move_applied(self):
+        seg = self._segment()
+        energy = seg.data ** 2
+        centre = int(np.round(np.sum(np.arange(1000) * energy) / np.sum(energy)))
+        assert abs(centre - 500) <= 30                 # centred after the move
+
+    def test_window_past_the_trace_end_is_zero_padded(self):
+        sig = np.zeros(600)
+        sig[500:590] = -1.0
+        det = PulseDetector(pulse_points=100, polarity="compressive")
+        seg = det.segment(sig, (480, 600), n_points=400, thresh_ratio=0.0)
+        assert np.count_nonzero(seg.data) == 90       # the pulse, nothing invented
+
+
 class TestCalculateRiseTime:
 
     def test_positive_pulse_rise_time(self):

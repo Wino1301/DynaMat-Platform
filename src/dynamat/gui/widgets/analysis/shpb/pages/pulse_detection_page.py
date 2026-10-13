@@ -17,6 +17,8 @@ Ontology Terms
 - ``dyn:hasPulsePoints`` / ``dyn:hasStartIndex`` /
   ``dyn:hasEndIndex`` / ``dyn:hasWindowLength`` — outputs of the
   detector, written to the form
+- ``dyn:hasWindowSource`` — ``"Computed"``: this page always detects
+  the windows it writes
 - ``dyn:hasDetectionPolarity`` / ``dyn:hasKTrials`` /
   ``dyn:hasMinSeparation`` — user-tuned detection parameters
 - ``dyn:hasSelectionMetric`` — drives metric selection (median /
@@ -76,7 +78,7 @@ from .....parsers import rdf_core
 
 logger = logging.getLogger(__name__)
 
-from ..constants import DYN_NS
+from ..constants import COMPUTED_SOURCE, DYN_NS
 from dynamat.ontology.query.form_defaults import class_defaults, link_defaults
 
 _DETECTION_CLASS_URI = f"{DYN_NS}PulseDetectionParams"
@@ -484,12 +486,14 @@ class PulseDetectionPage(BaseSHPBPage):
             if computed_pulse_points is not None:
                 form_data[f"{DYN_NS}hasPulsePoints"] = computed_pulse_points
 
-            # Inject computed window output properties
+            # Inject computed window output properties.  The page always
+            # detects its windows, so their source is "Computed".
             window = self.state.pulse_windows.get(pulse_type)
             if window:
                 form_data[f"{DYN_NS}hasStartIndex"] = window[0]
                 form_data[f"{DYN_NS}hasEndIndex"] = window[1]
                 form_data[f"{DYN_NS}hasWindowLength"] = window[1] - window[0]
+                form_data[f"{DYN_NS}hasWindowSource"] = COMPUTED_SOURCE
 
             # Inject appliedToSeries link using the URI stored by raw_data_page
             # Reflected detection is applied to the incident bar signal

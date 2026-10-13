@@ -384,7 +384,7 @@ dyn:Metric_TailTruncation a dqv:Metric ;
     dqv:inDimension dyn:DIM_GlobalSanity ;
     gui:hasFormGroup "Global Sanity" ;
     gui:hasGroupOrder 6 ;
-    rdfs:comment "Residual amplitude ratio at end of detected pulse window. Should be near zero."@en .
+    rdfs:comment "Residual amplitude ratio (mean |transmitted| over the last 21 samples / peak) where the analysed, aligned transmitted trace ends. Should be near zero; above 2 % the segment cut the pulse before it unloaded, so the strain integration is incomplete."@en .
 
 dyn:Metric_ATR a dqv:Metric ;
     skos:prefLabel "Adiabatic Temperature Rise"@en ;

@@ -69,7 +69,17 @@ from dynamat.gui.widgets.analysis.shpb.pages.alignment_page import (
 )
 from dynamat.mechanical.shpb.core.pulse_alignment import (
     DEFAULT_FRONT_THRESHOLD,
+    PulseAligner,
 )
+
+
+def _ramp_incident(n=4000, start=1000, rise=400, plateau=1500):
+    """A compressive trapezoid incident (ramp, plateau, ramp)."""
+    x = np.zeros(n)
+    x[start:start + rise] = np.linspace(0.0, 1.0, rise)
+    x[start + rise:start + rise + plateau] = 1.0
+    x[start + rise + plateau:start + 2 * rise + plateau] = np.linspace(1.0, 0.0, rise)
+    return -x
 
 
 @pytest.fixture
@@ -475,7 +485,7 @@ class TestRestoreLogDisplay:
         page._restore_log_display()
         assert page.log_display.toPlainText() == "untouched"
 
-    def test_appends_front_index_and_linear_region_when_present(
+    def test_appends_front_index_and_scoring_region_when_present(
         self, page, fresh_state, qtbot,
     ):
         fresh_state.alignment_form_data = {
@@ -484,16 +494,17 @@ class TestRestoreLogDisplay:
             f"{DYN_NS}hasFrontIndex": 1000,
             f"{DYN_NS}hasKLinear": 0.35,
         }
-        fresh_state.aligned_pulses = {
-            "incident": np.zeros(10000),
-        }
+        fresh_state.aligned_pulses = {"incident": _ramp_incident()}
         page.log_display = QPlainTextEdit()
         qtbot.addWidget(page.log_display)
         page._restore_log_display()
         text = page.log_display.toPlainText()
         assert "Front index:" in text
-        # Linear region = front_idx + k_linear * len(incident) = 1000 + 3500 = 4500
-        assert "[1000, 4500]" in text
+        # The region the aligner scores, not front_idx + k_linear * len
+        # (the pre-2026-10-13 display, "[1000, 4500]" here).
+        start, end = PulseAligner.scoring_region(fresh_state.aligned_pulses["incident"], 0.35)
+        assert f"Scoring region:    [{start}, {end}]" in text
+        assert "[1000, 4500]" not in text
 
     def test_skips_front_index_lines_when_incident_missing(
         self, page, fresh_state, qtbot,
@@ -511,6 +522,79 @@ class TestRestoreLogDisplay:
         # Shifts still appear, but front-index lines are skipped.
         assert "+12" in text
         assert "Front index:" not in text
+
+
+# ============================================================================
+# Seed, shift source, scoring region (2026-10-13)
+# ============================================================================
+
+class TestShiftSource:
+    """``"User"`` only when every shift's bounds are pinned (min = max)."""
+
+    @pytest.mark.parametrize("bt, br, elastic, expected", [
+        ((5, 5), (-3, -3), False, "User"),
+        ((5, 5), (-9, -3), False, "Computed"),
+        ((0, 9), (-3, -3), False, "Computed"),
+        ((5, 5), (-9, -3), True, "User"),      # elastic: no reflected shift
+        ((0, 9), (0, 0), True, "Computed"),
+    ])
+    def test_pinned_bounds(self, bt, br, elastic, expected):
+        assert AlignmentPage._shift_source(bt, br, elastic) == expected
+
+
+class TestRunAlignmentSeedAndSource:
+    """The search gets the form's seed; the seed and the shift source are stored."""
+
+    def _run(self, page, fresh_state, monkeypatch, form):
+        from dynamat.gui.widgets.analysis.shpb.pages import alignment_page as mod
+
+        inc = _ramp_incident()
+        fresh_state.segmented_pulses = {"incident": inc, "transmitted": 0.5 * inc,
+                                        "reflected": -0.5 * inc}
+        fresh_state.equipment_properties = {"incident_bar": {"wave_speed": 4953.3}}
+        fresh_state.specimen_data = {f"{DYN_NS}hasOriginalHeight": 6.5}
+        fresh_state.get_segmentation_param = lambda _name: 4000
+        calls = {}
+
+        def _align(self_, incident, transmitted, reflected, time_vector, **kw):
+            calls.update(kw)
+            return incident, transmitted, reflected, 7, -4
+
+        monkeypatch.setattr(mod.PulseAligner, "align", _align)
+        page._setup_ui()
+        monkeypatch.setattr(page.form_builder, "get_form_data", lambda _w: dict(form))
+        monkeypatch.setattr(page.form_builder, "set_form_data", lambda _w, _d: None)
+        monkeypatch.setattr(page, "show_error", lambda *a, **k: None)
+        page._run_alignment()
+        return calls
+
+    def test_seed_passed_and_stored_shifts_computed(self, page, fresh_state, monkeypatch):
+        form = {
+            f"{DYN_NS}hasAlignmentSeed": 5,
+            f"{DYN_NS}hasTransmittedSearchMin": 0, f"{DYN_NS}hasTransmittedSearchMax": 20,
+            f"{DYN_NS}hasReflectedSearchMin": -20, f"{DYN_NS}hasReflectedSearchMax": 0,
+        }
+        calls = self._run(page, fresh_state, monkeypatch, form)
+        assert calls["seed"] == 5
+        stored = fresh_state.alignment_form_data
+        assert stored[f"{DYN_NS}hasAlignmentSeed"] == 5
+        assert stored[f"{DYN_NS}hasShiftSource"] == "Computed"
+
+    def test_pinned_bounds_store_user_and_default_seed(self, page, fresh_state, monkeypatch):
+        form = {
+            f"{DYN_NS}hasTransmittedSearchMin": 7, f"{DYN_NS}hasTransmittedSearchMax": 7,
+            f"{DYN_NS}hasReflectedSearchMin": -4, f"{DYN_NS}hasReflectedSearchMax": -4,
+        }
+        calls = self._run(page, fresh_state, monkeypatch, form)
+        assert calls["seed"] == 1                   # gui:hasDefaultValue
+        assert fresh_state.alignment_form_data[f"{DYN_NS}hasShiftSource"] == "User"
+
+    def test_label_shows_the_scored_region(self, page, fresh_state, monkeypatch):
+        self._run(page, fresh_state, monkeypatch, {})
+        start, end = PulseAligner.scoring_region(_ramp_incident(), 0.35)
+        fresh_state.get_alignment_param = lambda name: {"hasKLinear": 0.35}.get(name)
+        page._update_results_display()
+        assert page.linear_label.text() == f"Linear Region: [{start}, {end}] ({end - start} samples)"
 
 
 # ============================================================================

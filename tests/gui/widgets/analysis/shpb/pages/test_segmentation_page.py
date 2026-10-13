@@ -84,6 +84,40 @@ def page(qtbot, fresh_state, ontology_manager):
 
 
 # ============================================================================
+# _segment_pulses: the centring shift reported is the one applied
+# ============================================================================
+
+class TestSegmentPulsesCentringShift:
+    """``state.centering_shifts`` holds the detector's real centring move.
+
+    The page recomputed the shift from the *centred* segment, where the
+    energy median already sits at the middle, so it always reported ~0.
+    """
+
+    def test_reports_the_applied_shift(self, page, fresh_state, monkeypatch):
+        import numpy as np
+
+        from dynamat.mechanical.shpb.core.pulse_windows import PulseDetector
+
+        sig = np.zeros(6000)
+        sig[2600:3000] = -1.0                       # energy late in its window
+        fresh_state.get_raw_signal = lambda _key: sig
+        fresh_state.pulse_windows = {"incident": (2000, 2400), "transmitted": (2000, 2400),
+                                     "reflected": (2000, 2400)}
+        page._setup_ui()
+        form = {f"{DYN_NS}hasSegmentPoints": 2000, f"{DYN_NS}hasSegmentThreshold": 0.01}
+        monkeypatch.setattr(page.form_builder, "get_form_data", lambda _w: dict(form))
+        monkeypatch.setattr(page, "_resolve_polarity", lambda _u: "compressive")
+        monkeypatch.setattr(page, "show_error", lambda *a, **k: None)
+        page._segment_pulses()
+
+        expected = PulseDetector(15000, polarity="compressive").segment(
+            sig, (2000, 2400), 2000, thresh_ratio=0.01).centering_shift
+        assert expected != 0
+        assert fresh_state.centering_shifts["incident"] == expected
+
+
+# ============================================================================
 # Class contracts
 # ============================================================================
 

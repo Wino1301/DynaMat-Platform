@@ -279,8 +279,10 @@ class SegmentationPage(BaseSHPBPage):
                     polarity=polarity
                 )
 
-                # Segment and center
-                segment = detector.segment_and_center(
+                # Segment and center; the detector reports the centring
+                # shift it applied (recomputing it from the centred segment,
+                # as this page did until 2026-10-13, always gave ~0).
+                result = detector.segment(
                     signal,
                     window,
                     n_points,
@@ -291,20 +293,13 @@ class SegmentationPage(BaseSHPBPage):
                 )
 
                 # Store results
-                self.state.segmented_pulses[pulse_type] = segment
+                self.state.segmented_pulses[pulse_type] = result.data
+                self.state.centering_shifts[pulse_type] = result.centering_shift
 
-                # Calculate centering shift approximation
-                idx = np.arange(len(segment))
-                energy = segment ** 2
-                if np.sum(energy) > 0:
-                    c = int(np.round(np.sum(idx * energy) / np.sum(energy)))
-                    shift = (n_points // 2) - c
-                else:
-                    shift = 0
-
-                self.state.centering_shifts[pulse_type] = shift
-
-                self.logger.info(f"Segmented {pulse_type}: {len(segment)} points, shift={shift}")
+                self.logger.info(
+                    f"Segmented {pulse_type}: {len(result.data)} points, "
+                    f"centring shift={result.centering_shift:+d}"
+                )
 
             # Save form data with computed values
             self._save_params()

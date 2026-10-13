@@ -17,11 +17,13 @@ specimen and reflected pulse are absent.
 
 Optimisation runs via SciPy's :func:`differential_evolution` over
 caller-bounded shift ranges, evaluated only over the *linear region*
-of the incident pulse (the falling-edge slice between the steepest
-slope's k-linear-fraction crossings).  Restricting to the linear
+of the incident pulse (its loading ramp: the slice of the leading edge
+between the steepest slope's k-linear-fraction crossings, see
+:meth:`PulseAligner.scoring_region`).  Restricting to the linear
 region focuses the fitness on the ramp where 1-wave / 3-wave
 agreement is physically meaningful — the plateau and tail are
-excluded.
+excluded.  The search is seeded (``seed``), so a stored seed repeats
+it exactly.
 
 Pure signal-processing — no RDF / ontology coupling, no Qt, no I/O.
 Stateless beyond the configured wave speed, specimen height,
@@ -61,6 +63,7 @@ import logging
 from typing import Sequence
 
 import numpy as np
+from scipy.ndimage import uniform_filter1d
 from scipy.optimize import differential_evolution
 
 logger = logging.getLogger(__name__)
@@ -73,6 +76,22 @@ _DE_STRATEGY: str = "best2bin"
 _DE_POPSIZE: int = 50
 _DE_MAXITER: int = 250
 _DE_TOL: float = 5e-5
+
+# The scoring (linear) region lies on the incident's leading edge, the part
+# of the rise between these fractions of peak |incident|.  Below the low one
+# sits the segmentation's amplitude-mask step (samples under
+# hasSegmentThreshold * peak are zeroed, 0.01 by default): a one-sample jump
+# whose raw gradient beat the real ramp on 121 of the 145 aligned tests of
+# the 2026-10-13 corpus and left a 3-sample scoring region.
+_RAMP_LOW_FRAC: float = 0.10
+_RAMP_HIGH_FRAC: float = 0.90
+
+# Moving-average width for the ramp slope, as a fraction of the 10-90 % edge
+# length (the edge spans 916-4937 samples on that corpus, so ~45-250 samples).
+# Raw sample-to-sample gradients are noise-dominated on the ramp; unsmoothed,
+# the walk-out to the k-linear crossing stopped within a few samples on 7 of
+# the 145 tests.  Relative, so it scales with the sampling rate.
+_RAMP_SMOOTH_FRAC: float = 0.05
 
 # Fraction of peak |incident| at which `compute_aligned_time` places t=0.
 # Public because it is the single source of truth shared with the ontology
@@ -99,9 +118,10 @@ class PulseAligner:
 
     Optimisation uses :func:`scipy.optimize.differential_evolution`
     over caller-supplied integer-shift bounds, evaluated only over
-    the incident pulse's *linear region* (the falling-edge slice
-    bounded by the steepest slope's ``k_linear`` fraction
-    crossings).
+    the incident pulse's *linear region* (the loading ramp bounded by
+    the steepest slope's ``k_linear`` fraction crossings, found on the
+    leading edge: :meth:`scoring_region`).  Pass ``seed`` to repeat a
+    search exactly.
 
     Parameters
     ----------
@@ -192,46 +212,113 @@ class PulseAligner:
     def _find_linear_region(
         incident: np.ndarray, k_linear: float
     ) -> np.ndarray:
-        """Return indices spanning the linear (falling-edge) region of *incident*.
+        """Return indices spanning the linear region of *incident*'s loading ramp.
 
-        Locates the steepest negative slope of the incident pulse,
-        then walks outward in both directions to the first samples
-        where the gradient recovers to ``k_linear`` of the steepest
-        slope.  The returned index range bounds the falling edge
-        used by :meth:`align` and :meth:`align_elastic` to evaluate
-        the fitness function — restricting the optimisation to this
-        region focuses on the ramp where 1-wave/3-wave agreement is
+        Finds the steepest point of the incident pulse's leading edge
+        and walks outward in both directions to the first samples
+        where the slope recovers to ``k_linear`` of that steepest
+        slope.  The returned index range is the ramp used by
+        :meth:`align` and :meth:`align_elastic` to evaluate the
+        fitness function — restricting the optimisation to it
+        focuses on the ramp where 1-wave/3-wave agreement is
         physically meaningful.
 
         Parameters
         ----------
         incident : np.ndarray
-            Incident pulse (1D).
+            Incident pulse (1D), either sign (a compressive incident is
+            negative; its loading ramp is the falling edge).
         k_linear : float
             Fraction of steepest slope used to bound the linear
-            region.  Typical 0.25-0.40.  Threshold is
-            ``k_linear * min(grad)``, so **lower k widens** the
-            region and **higher k narrows** it (the inverse of the
-            pre-2026-05-18 docstring wording).
+            region.  Typical 0.25-0.40.  The walk-out stops where the
+            slope falls to ``k_linear * steepest``, so **lower k
+            widens** the region and **higher k narrows** it.
 
         Returns
         -------
         np.ndarray
-            ``np.arange(fall_start, fall_end)`` index array.
+            ``np.arange(start, end)`` index array; empty for an
+            all-zero incident.
 
         Notes
         -----
+        Three steps, each fixing a failure seen on the 145 aligned
+        tests of the 2026-10-13 corpus:
+
+        1. **Leading edge only.**  The steepest point is searched where
+           ``|incident|`` rises from :data:`_RAMP_LOW_FRAC` (10 %) to
+           :data:`_RAMP_HIGH_FRAC` (90 %) of its peak, walking back from
+           the peak as :meth:`compute_aligned_time` does.  The global
+           steepest sample was the segmentation's amplitude-mask step
+           (``hasSegmentThreshold``, 1 % of peak): a one-sample jump
+           steeper than the real ramp, which gave a 3-sample region on
+           121 tests.
+        2. **Smoothed slope.**  The slope is the gradient of a moving
+           average :data:`_RAMP_SMOOTH_FRAC` (5 %) of the edge long;
+           raw gradients are noise-dominated on the ramp.
+        3. **Walk-out** to ``k_linear`` of the steepest (smoothed)
+           slope, as before.
+
+        Corpus result: region length median 3 -> 1223 samples (10th /
+        90th percentiles 3 / 883 -> 892 / 1990), never under 582; it
+        covers a median 75 % of the 10-90 % edge and starts at a median
+        13 % of peak, above the mask step.
+
         Shared between :meth:`align` (3-pulse specimen test) and
         :meth:`align_elastic` (2-pulse bar-on-bar calibration) so a
         single definition of "linear region" governs both fitness
-        evaluations.
+        evaluations; :meth:`scoring_region` is its public face.
         """
-        grad_inc = np.gradient(incident)
-        target_val = np.min(grad_inc) * k_linear
-        min_idx = np.argmin(grad_inc)
-        fall_start = np.where(grad_inc[:min_idx] >= target_val)[0][-1]
-        fall_end = np.where(grad_inc[min_idx:] >= target_val)[0][0] + min_idx
-        return np.arange(fall_start, fall_end)
+        incident = np.asarray(incident, dtype=float)
+        magnitude = np.abs(incident)
+        if magnitude.size == 0 or not np.any(magnitude > 0):
+            return np.arange(0)
+        peak_idx = int(np.argmax(magnitude))
+        # Work on the pulse with a positive peak: the ramp is then a rise.
+        x = incident if incident[peak_idx] > 0 else -incident
+        peak = x[peak_idx]
+
+        below = np.flatnonzero(x[:peak_idx + 1] < _RAMP_LOW_FRAC * peak)
+        edge_lo = int(below[-1]) + 1 if below.size else 0
+        above = np.flatnonzero(x[edge_lo:peak_idx + 1] >= _RAMP_HIGH_FRAC * peak)
+        edge_hi = edge_lo + int(above[0]) if above.size else peak_idx
+
+        width = max(1, int(round(_RAMP_SMOOTH_FRAC * max(edge_hi - edge_lo, 1))))
+        smoothed = uniform_filter1d(x, width) if width > 1 else x
+        slope = np.gradient(smoothed)
+        steepest = edge_lo + int(np.argmax(slope[edge_lo:edge_hi + 1]))
+        threshold = k_linear * slope[steepest]
+
+        flat_before = np.flatnonzero(slope[:steepest] <= threshold)
+        start = int(flat_before[-1]) + 1 if flat_before.size else 0
+        flat_after = np.flatnonzero(slope[steepest:] <= threshold)
+        end = steepest + int(flat_after[0]) if flat_after.size else len(x)
+        return np.arange(start, end)
+
+    @staticmethod
+    def scoring_region(incident: np.ndarray, k_linear: float) -> tuple[int, int]:
+        """The ``[start, end)`` sample range the alignment fitness is scored over.
+
+        Public face of the linear-region search, for callers that show
+        or check the region: the wizard's alignment page displays it,
+        the SHPB acceptance checks require it to be long enough.
+
+        Parameters
+        ----------
+        incident : np.ndarray
+            The incident pulse (segmented; alignment never shifts it).
+        k_linear : float
+            As on :class:`PulseAligner`.
+
+        Returns
+        -------
+        tuple of (int, int)
+            ``(start, end)``; ``(0, 0)`` for an all-zero incident.
+        """
+        idx = PulseAligner._find_linear_region(incident, k_linear)
+        if idx.size == 0:
+            return 0, 0
+        return int(idx[0]), int(idx[-1]) + 1
 
     @staticmethod
     def _shift_signal(signal: np.ndarray, shift: int) -> np.ndarray:
@@ -449,7 +536,8 @@ class PulseAligner:
         time_vector: np.ndarray,
         search_bounds_t: tuple[int, int] | None = None,
         search_bounds_r: tuple[int, int] | None = None,
-        debug: bool = False
+        debug: bool = False,
+        seed: int | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, int]:
         """Align transmitted and reflected pulses to incident.
 
@@ -474,6 +562,11 @@ class PulseAligner:
             Defaults to ±N/2.
         debug : bool
             Print optimization diagnostics.
+        seed : int or None, optional
+            Seed of the differential-evolution search
+            (``dyn:hasAlignmentSeed``).  The same seed on the same
+            pulses and bounds returns the same shifts; ``None`` draws
+            fresh entropy (unrepeatable, the pre-2026-10-13 behaviour).
 
         Returns
         -------
@@ -491,7 +584,8 @@ class PulseAligner:
         Raises
         ------
         ValueError
-            If input arrays have different heights.
+            If input arrays have different heights, or the incident has
+            no loading ramp to score (all zero).
         """
         # Validate inputs
         N = len(incident)
@@ -512,6 +606,8 @@ class PulseAligner:
 
         # Find linear region of incident pulse
         idx_linear = self._find_linear_region(incident, self.k_linear)
+        if idx_linear.size == 0:
+            raise ValueError("The incident pulse has no loading ramp to score (all zero)")
 
         if debug:
             if len(idx_linear) > 0:
@@ -536,6 +632,7 @@ class PulseAligner:
             tol=_DE_TOL,
             polish=True,
             disp=debug,
+            rng=seed,
         )
 
         # Extract optimal shifts
@@ -571,8 +668,9 @@ class PulseAligner:
         ``dyn:AlignmentParams`` as ``hasTransmittedShiftValue`` /
         ``hasReflectedShiftValue``), re-apply them deterministically.  This is
         what a headless reprocessor must use — re-running :meth:`align` would
-        invoke the unseeded, stochastic :func:`differential_evolution` and
-        drift every downstream metric.
+        re-run the stochastic :func:`differential_evolution` search (unseeded
+        on every test aligned before 2026-10-13) and drift every downstream
+        metric.
 
         Parameters
         ----------
@@ -714,6 +812,7 @@ class PulseAligner:
         time_vector: np.ndarray,
         search_bounds_t: tuple[int, int] | None = None,
         debug: bool = False,
+        seed: int | None = None,
     ) -> tuple[np.ndarray, np.ndarray, int]:
         """Align transmitted pulse to incident for elastic bar-to-bar tests.
 
@@ -734,6 +833,8 @@ class PulseAligner:
             Defaults to ±N/2 where N is pulse length.
         debug : bool
             Print optimization diagnostics.
+        seed : int or None, optional
+            Seed of the search, as in :meth:`align`.
 
         Returns
         -------
@@ -764,6 +865,8 @@ class PulseAligner:
 
         # Find linear region of incident pulse (shared with 3-pulse path)
         idx_linear = self._find_linear_region(incident, self.k_linear)
+        if idx_linear.size == 0:
+            raise ValueError("The incident pulse has no loading ramp to score (all zero)")
 
         if debug:
             if len(idx_linear) > 0:
@@ -786,6 +889,7 @@ class PulseAligner:
             tol=_DE_TOL,
             polish=True,
             disp=debug,
+            rng=seed,
         )
 
         shift_t = int(round(result.x[0]))

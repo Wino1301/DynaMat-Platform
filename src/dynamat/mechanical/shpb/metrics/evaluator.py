@@ -164,6 +164,8 @@ def evaluate_all(
     # Striker velocity (independently measured, e.g., timing gates)
     striker_velocity: float | None = None,
     striker_velocity_unc: float | None = None,
+    # Last aligned-transmitted sample that holds signal (TailTruncation)
+    transmitted_end_idx: int | None = None,
 ) -> MetricsResult:
     """Evaluate the full SHPB contextual-validity pipeline, Stages 0-8.
 
@@ -235,6 +237,11 @@ def evaluate_all(
     striker_velocity, striker_velocity_unc : float or None, optional
         Independently measured striker velocity + uncertainty (m/s)
         — typically from timing gates.
+    transmitted_end_idx : int or None, optional
+        Index of the last sample of ``aligned_transmitted`` that holds
+        signal rather than the zero fill of its alignment shift (a
+        negative shift pads the end).  ``TailTruncation`` reads the
+        residual there.  ``None``: the array's last sample.
 
     Returns
     -------
@@ -421,10 +428,15 @@ def evaluate_all(
     if not critical_failure:
         logger.debug("Stage 6: Global sanity")
         add(calculate_transmitted_snr(raw_signals, aligned_transmitted, pulse_start_idx, pulse_end_idx))
-        add(check_tail_truncation(
-            aligned_transmitted[pulse_start_idx:pulse_end_idx],
-            pulse_end_idx - pulse_start_idx,
-        ))
+        # The residual where the analysed transmitted trace ends, i.e. where
+        # every time integral stops; not at front + 2L/C, which ends the
+        # nominal pulse while a shaped pulse is still loading (that frame
+        # failed 145 of the 145 aligned tests of the 2026-10-13 corpus).
+        tail_end = (
+            len(aligned_transmitted) - 1 if transmitted_end_idx is None
+            else transmitted_end_idx
+        )
+        add(check_tail_truncation(aligned_transmitted, tail_end))
         add(calculate_adiabatic_temperature_rise(
             stress_1w[pulse_start_idx:pulse_end_idx] if stress_1w is not None else None,
             strain_1w[pulse_start_idx:pulse_end_idx] if strain_1w is not None else None,

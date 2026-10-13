@@ -51,6 +51,15 @@ against it rather than overwriting blind, and refuses to write on mismatch.
 That comparison is only as good as the reference: see
 :data:`GATE_TOLERANCE` and the caveat in :func:`compare_to_existing`.
 
+Since 2026-10-13 segmentation zero-fills the samples its centring move
+vacates instead of rolling them round to the other end
+(:meth:`PulseDetector.segment`).  Files written before carry the wrapped
+samples, so a dry run over the 2026-10-13 tree agrees with 14 stored
+files where it agreed with 74; the other 60 differ in the columns that
+integrate over the segment ends (``true_stress_3w``,
+``work_hardening_rate_*``).  The regenerated values are the corrected
+ones; the gate still refuses until ``--force``.
+
 Ontology Terms
 --------------
 - ``dyn:SHPBCompression`` — the test instance carrying every parameter

@@ -72,6 +72,12 @@ from typing import NotRequired, TypedDict
 # (ontology.consensus); never a user choice, so not in that widget's list.
 COMPUTED_SOURCE = "Computed"
 
+# The other side of the same vocabulary: a value a person chose (or a caller
+# acting for one).  Stored as dyn:hasWindowSource / dyn:hasShiftSource on SHPB
+# pulse windows and shift pairs, against COMPUTED_SOURCE for detected /
+# searched ones; it is also one of ProvenancedQuantityValueWidget's categories.
+USER_SOURCE = "User"
+
 
 class QuantityValueDict(TypedDict):
     """

@@ -146,6 +146,96 @@ class TestFindLinearRegion:
         assert len(idx_low_k) > len(idx_high_k)
 
 
+def _masked_ramp_pulse(n=25000, rise=1500, plateau=12000, fall=1500, start=5000,
+                      thresh=0.01, noise=0.0, seed=0):
+    """A compressive trapezoid as segmentation leaves it: noisy, |x| < thresh*peak zeroed."""
+    rng = np.random.default_rng(seed)
+    x = np.zeros(n)
+    x[start:start + rise] = np.linspace(0.0, 1.0, rise)
+    x[start + rise:start + rise + plateau] = 1.0
+    x[start + rise + plateau:start + rise + plateau + fall] = np.linspace(1.0, 0.0, fall)
+    x = -(x + noise * rng.standard_normal(n))
+    x[np.abs(x) < thresh * np.max(np.abs(x))] = 0.0
+    return x
+
+
+class TestScoringRegionOnTheRamp:
+    """The scoring region is the loading ramp, not the amplitude-mask step.
+
+    Before 2026-10-13 the region was grown around the global steepest
+    raw gradient; with segmentation's 1 % amplitude mask that is the
+    one-sample jump at the pulse foot, and the region was 3 samples on
+    121 of 145 aligned corpus tests.
+    """
+
+    def test_mask_step_is_not_the_region(self):
+        pulse = _masked_ramp_pulse(noise=0.002)
+        start, end = PulseAligner.scoring_region(pulse, k_linear=0.35)
+        # The ramp runs 5000-6500; the region covers most of it, give or
+        # take the smoothing width (5 % of the 10-90 % edge), and is not
+        # the few samples around the mask step at the pulse foot.
+        assert end - start > 1000
+        assert 4900 <= start and end <= 6600
+
+    def test_curved_ramp_region_starts_above_the_mask_step(self):
+        # A shaped (half-cosine) rise: steepest mid-ramp, flat at the foot.
+        x = np.zeros(20000)
+        x[4000:6000] = 0.5 - 0.5 * np.cos(np.linspace(0.0, np.pi, 2000))
+        x[6000:15000] = 1.0
+        x[15000:16000] = np.linspace(1.0, 0.0, 1000)
+        x[x < 0.01] = 0.0
+        start, end = PulseAligner.scoring_region(-x, k_linear=0.35)
+        assert x[start] > 0.02                    # clear of the 1 % mask step
+        assert 4000 < start < 5000 < end < 6000   # around the mid-ramp
+
+    def test_positive_pulse_is_handled_the_same_way(self):
+        pulse = _masked_ramp_pulse(noise=0.002)
+        assert PulseAligner.scoring_region(-pulse, 0.35) == PulseAligner.scoring_region(pulse, 0.35)
+
+    def test_all_zero_incident_has_no_region(self):
+        assert PulseAligner.scoring_region(np.zeros(100), 0.35) == (0, 0)
+        assert PulseAligner._find_linear_region(np.zeros(100), 0.35).size == 0
+
+    def test_region_matches_private_indices(self):
+        pulse = _masked_ramp_pulse()
+        idx = PulseAligner._find_linear_region(pulse, 0.35)
+        assert PulseAligner.scoring_region(pulse, 0.35) == (int(idx[0]), int(idx[-1]) + 1)
+
+    def test_align_refuses_an_all_zero_incident(self):
+        a = PulseAligner(bar_wave_speed=5000.0, specimen_height=6.0)
+        z = np.zeros(100)
+        with pytest.raises(ValueError, match="no loading ramp"):
+            a.align(z, z, z, np.arange(100.0), search_bounds_t=(-5, 5), search_bounds_r=(-5, 5))
+
+
+class TestSeededSearch:
+    """``seed`` makes the differential-evolution search repeatable."""
+
+    @staticmethod
+    def _pulses(n=1500, shift_t=40, shift_r=-30):
+        base = np.zeros(n)
+        base[300:400] = -np.linspace(0, 1, 100)
+        base[400:900] = -1.0
+        base[900:1000] = -np.linspace(1, 0, 100)
+        trs = 0.6 * np.roll(base, -shift_t)
+        ref = -0.4 * np.roll(base, -shift_r)
+        return base, trs, ref, np.arange(n, dtype=float)
+
+    def test_same_seed_same_shifts(self):
+        inc, trs, ref, t = self._pulses()
+        a = PulseAligner(bar_wave_speed=5000.0, specimen_height=6.0)
+        bounds = dict(search_bounds_t=(0, 120), search_bounds_r=(-120, 0))
+        first = a.align(inc, trs, ref, t, seed=7, **bounds)[3:]
+        second = a.align(inc, trs, ref, t, seed=7, **bounds)[3:]
+        assert first == second
+
+    def test_elastic_same_seed_same_shift(self):
+        inc, trs, _, t = self._pulses()
+        a = PulseAligner(bar_wave_speed=5000.0, specimen_height=1.0)
+        first = a.align_elastic(inc, trs, t, search_bounds_t=(0, 120), seed=3)[2]
+        assert a.align_elastic(inc, trs, t, search_bounds_t=(0, 120), seed=3)[2] == first
+
+
 # ============================================================================
 # _shift_signal
 # ============================================================================

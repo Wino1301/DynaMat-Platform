@@ -399,6 +399,14 @@ def extract_metrics_inputs(state, ontology_manager) -> dict:
         if stress_1w is not None:
             pulse_end_idx = min(pulse_end_idx, len(stress_1w))
 
+    # Last aligned-transmitted sample holding signal: a negative shift
+    # moves the trace left and zero-fills its end (TailTruncation).
+    transmitted_end_idx = None
+    if aligned_transmitted is not None and len(aligned_transmitted):
+        shift_t = extract_numeric_value(alignment_data.get(f"{DYN}hasTransmittedShiftValue"))
+        fill = -int(shift_t) if shift_t is not None and int(shift_t) < 0 else 0
+        transmitted_end_idx = max(0, len(aligned_transmitted) - 1 - fill)
+
     # Post-test dimensions → SI (may be None)
     final_length_raw = extract_numeric_value(specimen.get(f'{DYN}hasFinalHeight'))
     final_diameter_raw = extract_numeric_value(specimen.get(f'{DYN}hasFinalDiameter'))
@@ -509,6 +517,7 @@ def extract_metrics_inputs(state, ontology_manager) -> dict:
         'deformation_velocity': results_raw.get('deformation_velocity'),
         'striker_velocity': striker_velocity,
         'striker_velocity_unc': striker_velocity_unc,
+        'transmitted_end_idx': transmitted_end_idx,
     }
 
 

@@ -9,8 +9,9 @@ hardening-rate noise diagnostic.  All five metrics run in the
 post-critical-failure path of :func:`evaluator.evaluate_all`.
 
 * ``SNR_trs`` — transmitted-pulse signal-to-noise ratio (dB).
-* ``TailTruncation`` — fraction of peak amplitude remaining at the
-  end of the detected pulse window.
+* ``TailTruncation`` — fraction of peak amplitude remaining where the
+  analysed (aligned) transmitted trace ends: non-zero means the
+  segment cut the pulse before it unloaded.
 * ``ATR`` — adiabatic temperature rise estimate (K, Informational).
 * ``CPI`` — contact persistence index (fraction of pulse window
   with non-negative output-face velocity).
@@ -126,8 +127,36 @@ def check_tail_truncation(
 ) -> MetricValue:
     """Check for incomplete strain integration due to signal truncation.
 
-    Measures residual amplitude at the end of the detected pulse window
-    as a fraction of peak amplitude.
+    Measures the residual amplitude at *pulse_end_idx* (the mean of
+    ``|pulse|`` over the 21 samples ending there) as a fraction of the
+    peak amplitude.
+
+    Parameters
+    ----------
+    aligned_transmitted : np.ndarray
+        The aligned transmitted pulse, the whole analysed trace.
+    pulse_end_idx : int
+        Where the analysed trace ends: the last sample holding signal
+        (the evaluator passes the trace's end, minus the zero fill a
+        negative alignment shift adds).
+
+    Returns
+    -------
+    MetricValue
+        ``TailTruncation``; ``TailTruncated`` / ``Failed`` at or above
+        ``TAIL_TRUNCATION_THRESHOLD`` (2 % of peak).
+
+    Notes
+    -----
+    Until 2026-10-13 the evaluator passed the slice
+    ``[front_idx, front_idx + pulse_points]``, i.e. the incident's front
+    plus the nominal duration ``2L/C``.  A shaped pulse lasts longer
+    than ``2L/C`` (it adds the rise), so that end fell mid-pulse and the
+    metric failed every aligned test of the 2026-10-13 corpus (145 of
+    145; 98.6 % of stored cards).  Read at the analysed trace's end it
+    fails 40 of 145: on 27 the transmitted pulse never falls below 5 %
+    of its peak inside the 25 000-sample segment (a real cut), on 13 a
+    later wave reaches the segment end.
     """
     if aligned_transmitted is None or len(aligned_transmitted) == 0:
         return MetricValue(

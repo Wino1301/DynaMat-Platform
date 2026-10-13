@@ -49,6 +49,7 @@ and Technology, 105(1), 61-66.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Sequence, Literal
 
 import numpy as np
@@ -78,6 +79,61 @@ _DEFAULT_SIGN_TOLERANCE: float = 0.0
 # matching the typical leading-edge offset of an SHPB pulse.
 _TEMPLATE_PRE_FRAC: float = 0.2
 _TEMPLATE_POST_FRAC: float = 0.8
+
+
+@dataclass(frozen=True)
+class Segment:
+    """A centred pulse segment and where it sits in the raw trace.
+
+    Returned by :meth:`PulseDetector.segment`; ``data`` is what
+    :meth:`PulseDetector.segment_and_center` returns.
+
+    Attributes
+    ----------
+    data : np.ndarray
+        The centred, noise-masked segment (length ``n_points``).
+    raw_start : int
+        Raw-trace index of ``data[0]``: ``data[i]`` is
+        ``signal[raw_start + i]`` where that index lies in the widened
+        window (``context_start`` to ``context_start + n_points``) and
+        zero elsewhere (the padding the centring move leaves).  Maps a
+        segment index back to the raw trace, e.g. to compare arrival
+        times against the bar geometry.
+    centering_shift : int
+        Samples the energy-median centring moved the window: positive
+        moves the content right (the window starts earlier in the raw
+        trace).  ``raw_start = context_start - centering_shift``.
+    context_start : int
+        Raw index where the widened window started before centring.
+    """
+
+    data: np.ndarray
+    raw_start: int
+    centering_shift: int
+    context_start: int
+
+
+def _extract(signal: np.ndarray, start: int, n_points: int) -> np.ndarray:
+    """``signal[start:start + n_points]``, zero-padded where it leaves the trace."""
+    out = np.zeros(n_points, dtype=float)
+    lo = max(start, 0)
+    hi = min(start + n_points, len(signal))
+    if hi > lo:
+        out[lo - start:hi - start] = signal[lo:hi]
+    return out
+
+
+def _shift_zero_fill(x: np.ndarray, shift: int) -> np.ndarray:
+    """*x* moved right by *shift* samples (left when negative), zero-filled, same length."""
+    n = len(x)
+    out = np.zeros_like(x)
+    if abs(shift) >= n:
+        return out
+    if shift >= 0:
+        out[shift:] = x[:n - shift]
+    else:
+        out[:n + shift] = x[-shift:]
+    return out
 
 
 class PulseDetector:
@@ -367,6 +423,31 @@ class PulseDetector:
     ) -> np.ndarray:
         """Expand window, center on energy median, and clean noise.
 
+        The segment array of :meth:`segment`; see there for the
+        parameters and the procedure.
+
+        Returns
+        -------
+        np.ndarray
+            Length n_points pulse segment, centred and cleaned.
+        """
+        return self.segment(
+            signal, window, n_points, polarity=polarity,
+            thresh_ratio=thresh_ratio, sign_tolerance=sign_tolerance, debug=debug,
+        ).data
+
+    def segment(
+        self,
+        signal: np.ndarray,
+        window: tuple[int, int],
+        n_points: int,
+        polarity: Literal["compressive", "tensile"] | None = None,
+        thresh_ratio: float = 0.01,
+        sign_tolerance: float = _DEFAULT_SIGN_TOLERANCE,
+        debug: bool = False,
+    ) -> Segment:
+        """Expand window, center on energy median, and clean noise.
+
         Takes a detected pulse window and:
         1. Expands to n_points with padding
         2. Centers on energy-weighted median
@@ -395,20 +476,35 @@ class PulseDetector:
 
         Returns
         -------
-        np.ndarray
-            Length n_points pulse segment, centred and cleaned.
+        Segment
+            The segment (``.data``, length n_points, centred and
+            cleaned) with its raw-trace offset and centring shift.
 
         Notes
         -----
         Three-step procedure: (1) widen the window with
         ``half_pad = (n_points - L) // 2`` samples of leading
-        context (right-padded with zeros if the signal ends short);
-        (2) shift so the energy-weighted median sits at the segment
-        midpoint; (3) zero out samples whose magnitude falls below
-        ``thresh_ratio * max(|seg|)`` and whose sign disagrees with
-        ``polarity``.  The polarity sign mask is the noise-cleaning
-        step — without it, opposite-sign noise survives the
-        amplitude threshold.
+        context; (2) move the window so the energy-weighted median
+        sits at the segment midpoint; (3) zero out samples whose
+        magnitude falls below ``thresh_ratio * max(|seg|)`` and whose
+        sign disagrees with ``polarity``.  The polarity sign mask is
+        the noise-cleaning step — without it, opposite-sign noise
+        survives the amplitude threshold.
+
+        **Step (2) shifts with zero padding; it does not roll.**  The
+        widened window moves by ``centering_shift`` samples; the samples
+        moved past one end are dropped and the other end is zero-filled
+        (``raw_start = context_start - centering_shift`` maps what is
+        left back to the trace).  Until 2026-10-13 it was ``np.roll``,
+        which carried the dropped samples round to the other end: on
+        the 2026-10-13 corpus that wrapped more than 1 % of a pulse's
+        energy onto the far end on 34 pulses (16 % on AL6061T6-0016's
+        reflected pulse), and a wrapped burst survives the masks.
+        Zero-filling rather than re-reading the trace beyond the window
+        keeps the next wave on the bar (the transmitted bar's far-end
+        reflection, at up to ~30 % of peak on that corpus) out of the
+        segment and out of every integral over it.  Elsewhere the two
+        agree sample for sample.
 
         ``sign_tolerance`` softens step (3) from a hard sign floor
         into a one-sided bound: an opposite-sign sample survives when
@@ -423,28 +519,26 @@ class PulseDetector:
         if polarity is None:
             polarity = self.polarity
 
+        signal = np.asarray(signal, dtype=float)
         i0, i1 = window
         L = i1 - i0
         half_pad = max(0, (n_points - L) // 2)
 
-        # 1. Enlarge window with context
-        start = max(0, i0 - half_pad)
-        end = start + n_points
-        seg = signal[start:end]
+        # 1. Enlarge window with context (zero-padded past the trace end)
+        context_start = max(0, i0 - half_pad)
+        context = _extract(signal, context_start, n_points)
 
-        # Pad right if too short
-        if len(seg) < n_points:
-            seg = np.pad(seg, (0, n_points - len(seg)))
-
-        # 2. Center on energy median
-        idx = np.arange(len(seg))
-        energy = seg ** 2
-        c = int(np.round(np.sum(idx * energy) / np.sum(energy)))
+        # 2. Center on energy median: shift the window, zero-filling (no wrap)
+        idx = np.arange(n_points)
+        energy = context ** 2
+        total = np.sum(energy)
+        c = int(np.round(np.sum(idx * energy) / total)) if total > 0 else n_points // 2
         shift = (n_points // 2) - c
-        seg = np.roll(seg, shift)
+        raw_start = context_start - shift
+        seg = _shift_zero_fill(context, shift)
 
         if debug:
-            logger.debug(f"segment_and_center: energy centering shift={shift:+d} points")
+            logger.debug(f"segment: energy centering shift={shift:+d} points (raw start {raw_start})")
 
         # 3. Noise suppression
         mag_max = np.max(np.abs(seg))
@@ -468,9 +562,12 @@ class PulseDetector:
             else seg >= -sign_limit
         )
 
-        seg = seg * mask
-
-        return seg[:n_points]  # ensure exact length
+        return Segment(
+            data=seg * mask,
+            raw_start=int(raw_start),
+            centering_shift=int(shift),
+            context_start=int(context_start),
+        )
 
     def calculate_rise_time(
         self,

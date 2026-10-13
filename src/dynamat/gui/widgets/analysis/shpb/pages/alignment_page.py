@@ -24,6 +24,11 @@ Ontology Terms
   :meth:`_get_front_threshold`
 - ``dyn:hasFrontIndex`` — the resulting t=0 sample index
   (read-only output)
+- ``dyn:hasAlignmentSeed`` — seed passed to the search and stored, so
+  a re-run on the same pulses and bounds repeats the shifts
+- ``dyn:hasShiftSource`` — ``"User"`` when both search bounds of every
+  shift are pinned (min = max: the operator set the shifts by hand),
+  else ``"Computed"``
 
 Related Modules
 ---------------
@@ -61,7 +66,8 @@ from .....builders.customizable_form_builder import CustomizableFormBuilder
 
 logger = logging.getLogger(__name__)
 
-from ..constants import DYN_NS
+from ..constants import COMPUTED_SOURCE, DYN_NS, USER_SOURCE
+from dynamat.ontology.query.form_defaults import class_defaults
 
 
 class _TextWidgetLogHandler(logging.Handler):
@@ -269,12 +275,11 @@ class AlignmentPage(BaseSHPBPage):
                  f"Transmitted shift: {int(shift_t):+d} samples",
                  f"Reflected shift:   {int(shift_r):+d} samples"]
 
-        if front_idx is not None:
-            incident = (self.state.aligned_pulses or {}).get('incident')
-            if incident is not None:
-                linear_end = int(front_idx + k_linear * len(incident))
-                lines += [f"Front index:       {int(front_idx)}",
-                          f"Linear region:     [{int(front_idx)}, {linear_end}]"]
+        incident = (self.state.aligned_pulses or {}).get('incident')
+        if front_idx is not None and incident is not None:
+            start, end = PulseAligner.scoring_region(incident, float(k_linear))
+            lines += [f"Front index:       {int(front_idx)}",
+                      f"Scoring region:    [{start}, {end}] ({end - start} samples)"]
 
         self.log_display.setPlainText("\n".join(lines))
 
@@ -298,6 +303,23 @@ class AlignmentPage(BaseSHPBPage):
         """
         value = form_data.get(f"{DYN_NS}hasFrontThreshold")
         return DEFAULT_FRONT_THRESHOLD if value is None else float(value)
+
+    @staticmethod
+    def _shift_source(search_bounds_t, search_bounds_r, is_elastic: bool) -> str:
+        """``"User"`` when every shift's bounds are pinned (min = max), else ``"Computed"``.
+
+        Pinned bounds are how an operator sets a shift by hand on this
+        page: the search then has one candidate.  The elastic test has no
+        reflected shift, so only the transmitted bounds count.
+        """
+        pinned_t = search_bounds_t[0] == search_bounds_t[1]
+        pinned_r = is_elastic or search_bounds_r[0] == search_bounds_r[1]
+        return USER_SOURCE if pinned_t and pinned_r else COMPUTED_SOURCE
+
+    def _default_seed(self) -> int:
+        """The ontology's default search seed (``gui:hasDefaultValue`` on ``dyn:hasAlignmentSeed``)."""
+        defaults = class_defaults(self.ontology_manager, f"{DYN_NS}AlignmentParams")
+        return int(defaults.get(f"{DYN_NS}hasAlignmentSeed", 1))
 
     def _run_alignment(self) -> None:
         """Run pulse alignment optimization."""
@@ -328,6 +350,10 @@ class AlignmentPage(BaseSHPBPage):
                 form_data.get(f"{DYN_NS}hasReflectedSearchMin", -100),
                 form_data.get(f"{DYN_NS}hasReflectedSearchMax", 100),
             )
+            # Read-only field opened on its ontology default
+            # (gui:hasDefaultValue on dyn:hasAlignmentSeed); stored with
+            # the shifts so the search can be repeated exactly.
+            seed = int(form_data.get(f"{DYN_NS}hasAlignmentSeed") or self._default_seed())
 
             self._append_log(f"\n=== Parameters ===")
             self._append_log(f"k_linear:      {k_linear}")
@@ -342,6 +368,7 @@ class AlignmentPage(BaseSHPBPage):
             self._append_log(
                 f"Bounds R:      [{search_bounds_r[0]}, {search_bounds_r[1]}]"
             )
+            self._append_log(f"Seed:          {seed}")
 
             # Get equipment properties
             equipment = self.state.equipment_properties
@@ -393,6 +420,7 @@ class AlignmentPage(BaseSHPBPage):
                                 time_vector,
                                 search_bounds_t=search_bounds_t,
                                 debug=True,
+                                seed=seed,
                             )
                         )
                 finally:
@@ -434,6 +462,7 @@ class AlignmentPage(BaseSHPBPage):
                                 search_bounds_t=search_bounds_t,
                                 search_bounds_r=search_bounds_r,
                                 debug=True,
+                                seed=seed,
                             )
                         )
                 finally:
@@ -458,8 +487,11 @@ class AlignmentPage(BaseSHPBPage):
             )
             self.state.time_vector = time_aligned
 
-            # Linear region from front index
-            linear_end = int(front_idx + k_linear * len(aligned_inc_arr))
+            # The region the aligner actually scored (the incident is never
+            # shifted, so the segmented and aligned frames agree).  Until
+            # 2026-10-13 this showed front_idx + k_linear * len, a range
+            # the fitness never saw.
+            region_start, region_end = PulseAligner.scoring_region(aligned_inc_arr, k_linear)
 
             # Save form data with injected computed values.  hasFrontThreshold
             # is no longer injected here — it is a user input now, so
@@ -469,6 +501,10 @@ class AlignmentPage(BaseSHPBPage):
             form_data[f"{DYN_NS}hasReflectedShiftValue"] = shift_r
             form_data[f"{DYN_NS}hasFrontIndex"] = front_idx
             form_data[f"{DYN_NS}hasCenteredSegmentPoints"] = self.state.get_segmentation_param('hasSegmentPoints')
+            form_data[f"{DYN_NS}hasAlignmentSeed"] = seed
+            form_data[f"{DYN_NS}hasShiftSource"] = self._shift_source(
+                search_bounds_t, search_bounds_r, self.state.is_elastic,
+            )
             self.state.alignment_form_data = form_data
 
             # Update read-only fields in form display
@@ -486,7 +522,10 @@ class AlignmentPage(BaseSHPBPage):
             if not self.state.is_elastic:
                 self._append_log(f"Reflected shift:   {shift_r:+d} samples")
             self._append_log(f"Front index:       {front_idx}")
-            self._append_log(f"Linear region:     [{front_idx}, {linear_end}]")
+            self._append_log(
+                f"Scoring region:    [{region_start}, {region_end}] "
+                f"({region_end - region_start} samples)"
+            )
 
             # Update display
             self._update_results_display()
@@ -505,14 +544,15 @@ class AlignmentPage(BaseSHPBPage):
             self.hide_progress()
 
     def _update_results_display(self) -> None:
-        """Update display-only linear region label."""
-        front_idx = self.state.get_alignment_param('hasFrontIndex')
+        """Update the display-only label with the region the aligner scores."""
         k_linear = self.state.get_alignment_param('hasKLinear')
-        if front_idx is not None and k_linear is not None:
+        if k_linear is not None:
             incident = self.state.aligned_pulses.get('incident')
             if incident is not None:
-                linear_end = int(front_idx + k_linear * len(incident))
-                self.linear_label.setText(f"Linear Region: [{front_idx}, {linear_end}]")
+                start, end = PulseAligner.scoring_region(incident, float(k_linear))
+                self.linear_label.setText(
+                    f"Linear Region: [{start}, {end}] ({end - start} samples)"
+                )
                 return
         self.linear_label.setText("Linear Region: --")
 

@@ -314,6 +314,21 @@ class TestExtractMetricsInputs:
         assert out['pulse_start_idx'] == 250
         assert out['pulse_end_idx'] == 750
 
+    @pytest.mark.parametrize("shift, expected", [(-40, 59), (35, 99), (None, 99)])
+    def test_transmitted_end_skips_a_negative_shift_fill(self, shift, expected):
+        align = {} if shift is None else {f'{_DYN}hasTransmittedShiftValue': shift}
+        state = _StubState(
+            equipment_properties={
+                'incident_bar': {'material_uri': 'dyn:SS316'},
+                'striker_bar': {'length': 0.3},
+                'incident_gauge': {'distance_from_specimen': 1.0},
+            },
+            specimen_data={f'{_DYN}hasMaterial': 'dyn:SS316'},
+            calculation_results_si={'transmitted_windowed': np.zeros(100)},
+            alignment_form_data=align,
+        )
+        assert extract_metrics_inputs(state, _StubOM())['transmitted_end_idx'] == expected
+
     def test_empty_arrays_substitute_for_missing(self):
         state = _StubState(
             equipment_properties={

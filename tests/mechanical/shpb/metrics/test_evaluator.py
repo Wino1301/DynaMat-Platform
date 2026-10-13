@@ -109,6 +109,39 @@ def _make_full_inputs(n=1000, pulse_start=200, pulse_end=800,
 # evaluate_all — happy path
 # ============================================================================
 
+class TestTailTruncationFrame:
+    """``TailTruncation`` reads where the analysed transmitted trace ends.
+
+    Not at ``front_idx + pulse_points`` (front + 2L/C): a shaped pulse is
+    still loading there, which failed all 145 aligned corpus tests.
+    """
+
+    def test_reads_the_trace_end_not_the_pulse_window_end(self):
+        inputs = _make_full_inputs()
+        trs = np.zeros_like(inputs["aligned_transmitted"])
+        trs[100:900] = -1.0                       # loads past pulse_end, unloads in the trace
+        inputs["aligned_transmitted"] = trs
+        result = evaluate_all(**inputs)
+        assert result.metrics["TailTruncation"].value == pytest.approx(0.0)
+
+    def test_cut_pulse_fails(self):
+        inputs = _make_full_inputs()
+        trs = np.zeros_like(inputs["aligned_transmitted"])
+        trs[100:] = -1.0                          # still loaded where the trace ends
+        inputs["aligned_transmitted"] = trs
+        result = evaluate_all(**inputs)
+        assert result.metrics["TailTruncation"].tier == "Failed"
+
+    def test_transmitted_end_idx_excludes_the_shift_fill(self):
+        inputs = _make_full_inputs()
+        trs = np.zeros_like(inputs["aligned_transmitted"])
+        trs[100:-50] = -1.0                       # cut, then 50 samples of shift fill
+        inputs["aligned_transmitted"] = trs
+        assert evaluate_all(**inputs).metrics["TailTruncation"].tier == "Pass"
+        inputs["transmitted_end_idx"] = len(trs) - 51
+        assert evaluate_all(**inputs).metrics["TailTruncation"].tier == "Failed"
+
+
 class TestEvaluateAllHappyPath:
     def test_returns_metrics_result(self):
         result = evaluate_all(**_make_full_inputs())

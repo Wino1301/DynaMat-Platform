@@ -216,6 +216,19 @@ class TestApplyPulseTypeDefaults:
         assert k("transmitted") == "100"       # class default replaced
 
 
+class TestSaveParamsWindowSource:
+    """A detected window is stored with ``dyn:hasWindowSource "Computed"``."""
+
+    def test_detected_window_is_computed(self, page, fresh_state):
+        page._setup_ui()
+        fresh_state.pulse_windows = {"incident": (100, 900)}
+        page._save_params()
+        data = fresh_state.detection_form_data["incident"]
+        assert data[f"{DYN_NS}hasStartIndex"] == 100
+        assert data[f"{DYN_NS}hasWindowSource"] == "Computed"
+        assert f"{DYN_NS}hasWindowSource" not in fresh_state.detection_form_data["transmitted"]
+
+
 # ============================================================================
 # _parse_k_trials
 # ============================================================================
