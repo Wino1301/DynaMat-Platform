@@ -1,0 +1,818 @@
+"""
+Headless SHPB compression tests: the wizard's rules, pipeline and writer, without Qt.
+
+Role
+----
+:func:`save_shpb_test` writes one ``dyn:SHPBCompression`` specimen test
+in two stages, so an agent or a CLI can record a test from a lab log and
+analyse it later without hand-writing TTL:
+
+**Setup** (``stage="setup"``).  The test conditions from the lab log
+(bars, striker velocity and pressure, pulse shaper, momentum trap,
+lubrication, date, optionally the gauges), normalised like the
+equipment page's widgets and derived by the ``gui:`` rules
+(:class:`~dynamat.ontology.rules.RuleEvaluator`): the five pulse
+characteristics are computed (``dc:source "Computed"``), with the
+uncertainties the equipment page adds
+(:func:`~dynamat.mechanical.shpb.io.record_setup.compute_pulse_characteristics`).
+The record is gated with the setup stage shape
+(``dyn:SHPBCompressionSetupShape``: conditions complete, no analysis yet),
+stamped, written and linked from the specimen.  ``dynamat --validate``
+still reports it as an incomplete record until it is analysed.
+
+**Analysis** (``stage="analysis"``).  The stored setup record (its
+conditions; ``mode="edit"`` keeps its creation stamps), a raw CSV
+(:class:`RawInput`: column and unit map, gauges, DAQ), and analysis
+choices defaulting from the ontology (``gui:hasDefaultValue`` on the
+detection, segmentation and alignment classes; the reflected pulse's
+tensile polarity is a per-link default).  Then the wizard's stages on
+:class:`~dynamat.mechanical.shpb.pipeline.AnalysisState`:
+
+1. windows: given (``windows=``, flagged ``dyn:hasWindowSource "User"``)
+   or detected with :class:`PulseDetector` (``"Computed"``);
+2. segmentation;
+3. shifts: given (``shifts=``, bounds pinned to them, ``"User"``) or the
+   seeded search over the region centred on the shift pair the bar
+   geometry predicts
+   (:func:`~dynamat.mechanical.shpb.pipeline.expected_shifts`,
+   :func:`~dynamat.mechanical.shpb.core.pulse_alignment.geometric_search_bounds`;
+   ``"Computed"``, seed stored);
+4. stress-strain and the trust card;
+5. the acceptance checks (:mod:`dynamat.mechanical.shpb.checks`), with
+   their JSON + 4-panel PNG written to ``report_dir``;
+6. the record through
+   :func:`~dynamat.mechanical.shpb.io.record_writer.write_test_bundle`,
+   the writer the wizard's export calls.
+
+``dry_run=True`` (the default) runs everything up to and including the
+gate and writes nothing to the data tree; diagnostics still go to
+``report_dir`` when one is given.  The service never pushes to the hub;
+its caller does (the CLI leaves it to the next sync).
+
+Ontology Terms
+--------------
+- ``dyn:SHPBCompression`` -- the test; its form fields are the conditions
+- ``dyn:SpecimenTest`` -- the only ``dyn:hasTestType`` handled here
+  (elastic bar-on-bar tests are not)
+- ``dyn:performedOn`` / ``dyn:hasTestID`` -- the specimen and the ID
+  derived from it (``<specimen>_SHPBTest``)
+- ``dyn:hasPulseDuration`` / ``dyn:hasPulseLength`` / ``dyn:hasPulseSpeed``
+  / ``dyn:hasPulseStrainAmplitude`` / ``dyn:hasPulseStressAmplitude`` --
+  derived by ``gui:shpb_calc_001``-``005``
+- ``dyn:PulseDetectionParams`` / ``dyn:SegmentationParams`` /
+  ``dyn:AlignmentParams`` / ``dyn:DAQChannelConfig`` -- analysis choices
+- ``dyn:hasWindowSource`` / ``dyn:hasShiftSource`` -- ``"User"`` or
+  ``"Computed"``
+- ``dyn:hasAlignmentSeed`` -- the search seed
+- ``dyn:SHPBCompressionSetupShape`` -- the setup-stage gate
+- ``dyn:User`` -- the class ``user`` must be an instance of
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.pipeline` -- the analysis stages
+- :mod:`dynamat.mechanical.shpb.io.record_writer` -- the writer and gate
+- :mod:`dynamat.mechanical.shpb.io.record_setup` -- test ID, pulse
+  characteristics, the computed stamp
+- :mod:`dynamat.mechanical.shpb.checks` -- acceptance checks, diagnostics
+- :mod:`dynamat.services._form_values` -- value normalisation and rule
+  derivation shared with :mod:`dynamat.services.specimens`
+- :mod:`dynamat.services.cli` -- ``dynamat shpb setup | analyze``
+
+Notes
+-----
+**Values in.**  ``conditions`` keys and value shapes are those of
+:func:`dynamat.services.save_specimen` (full URIs, ``dyn:`` CURIEs or
+bare local names; a measurement as a number in the property's
+``dyn:hasUnit`` or ``{"value", "unit", "uncertainty"}``).
+``dyn:performedOn`` names the specimen (a URI, a CURIE or the specimen
+ID, ``DYNML-SS316-0040``).  The strain gauges may be given as
+``dyn:hasIncidentStrainGauge`` / ``dyn:hasTransmissionStrainGauge`` or
+in :class:`RawInput`.
+
+**Never from the caller.**  Provenance stamps; ``dyn:hasUser`` (it is
+``user``; a different one is an error); ``dyn:hasTestID`` (derived from
+the specimen; a different one is an error); the five pulse
+characteristics (derived; a supplied value that disagrees with the rules
+is an error, judged by the save gate's own comparison); the analysis
+outputs (window indices, shift values, front index: pass ``windows=`` /
+``shifts=`` instead, and they are flagged as set by hand).
+
+**Automatic detection.**  The detection parameters start at the
+ontology defaults, the wizard's starting values that an operator tunes
+per record; a misdetected window shows in checks 1 (replay) and 3
+(lag).  Per-pulse choices (``analysis={"reflected": {"hasKTrials":
+"1500,1000,500"}}``) or ``windows=`` correct it.
+
+**Edit.**  ``mode="edit"`` starts from the stored record's conditions
+(the computed pulse values re-derived), lays the supplied ones over
+them, and keeps the stored creation stamps.  A setup-stage edit of an
+analysed record is refused (it would drop the analysis).
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
+
+from rdflib import Graph, URIRef
+from rdflib.namespace import RDF
+
+from dynamat.config import config
+from dynamat.ontology.provenance import STAMP_PREDICATES, MissingUserError
+from dynamat.ontology.rules.rule_evaluator import record_values
+from dynamat.ontology.types import COMPUTED_SOURCE, USER_SOURCE
+from dynamat.services._form_values import DYN, FormValues, as_bool, curie, evaluator_for
+
+if TYPE_CHECKING:
+    from dynamat.mechanical.shpb.checks import CheckReport
+    from dynamat.mechanical.shpb.io.record_writer import RecordWriteResult
+    from dynamat.mechanical.shpb.pipeline import AnalysisState
+    from dynamat.ontology.manager import OntologyManager
+    from dynamat.ontology.validation import ValidationResult
+
+logger = logging.getLogger(__name__)
+
+SHPB_CLASS = DYN + "SHPBCompression"
+HAS_TEST_ID = DYN + "hasTestID"
+PERFORMED_ON = DYN + "performedOn"
+HAS_TEST_TYPE = DYN + "hasTestType"
+HAS_USER = DYN + "hasUser"
+SPECIMEN_TEST = DYN + "SpecimenTest"
+INCIDENT_GAUGE = DYN + "hasIncidentStrainGauge"
+TRANSMISSION_GAUGE = DYN + "hasTransmissionStrainGauge"
+_USER_CLASS = URIRef(DYN + "User")
+
+_DETECTION_CLASS = DYN + "PulseDetectionParams"
+_SEGMENTATION_CLASS = DYN + "SegmentationParams"
+_ALIGNMENT_CLASS = DYN + "AlignmentParams"
+_DAQ_CLASS = DYN + "DAQChannelConfig"
+
+#: Keys of ``analysis=``: the sub-record each one fills.
+ANALYSIS_KEYS: tuple[str, ...] = (
+    "detection", "incident", "transmitted", "reflected", "segmentation", "alignment", "export",
+)
+
+#: Links the record carries only once it is analysed (a setup edit refuses them).
+_ANALYSED_LINKS = (DYN + "hasAlignmentParams", DYN + "hasDataSeries", DYN + "hasScienceTrustCard")
+
+# DAQ form property -> the key the raw-data page stores in state.daq_config.
+_DAQ_KEYS = {"hasADCFullScale": "adc_full_scale", "hasADCBits": "adc_bits",
+             "hasTriggerThreshold": "trigger_threshold"}
+
+Stage = Literal["setup", "analysis"]
+Mode = Literal["create", "edit"]
+
+
+@dataclass(frozen=True)
+class RawInput:
+    """
+    The raw signal of an analysis-stage save.
+
+    Attributes
+    ----------
+    csv : pathlib.Path
+        Raw CSV (header row; one time and two gauge columns).
+    columns : mapping of str to str
+        ``time`` / ``incident`` / ``transmitted`` -> column name; a
+        channel left out is found by its canonical name (case ignored).
+    units : mapping of str to str
+        Channel -> unit the column was recorded in (``unit:MicroSEC``,
+        ``unit:MilliV``, ...); default: the raw series unit (ms, V).
+    gauges : mapping of str to str
+        ``incident`` / ``transmitted`` -> ``dyn:StrainGauge``; default:
+        the gauges in the conditions or the stored record.
+    daq : mapping of str to mapping
+        Channel -> ``dyn:DAQChannelConfig`` values (``hasADCFullScale``,
+        ``hasADCBits``, ``hasTriggerThreshold``); fields left out take
+        their ontology default (10 V, 16 bit, -300 mV).
+    """
+
+    csv: Path
+    columns: Mapping[str, str] = field(default_factory=dict)
+    units: Mapping[str, str] = field(default_factory=dict)
+    gauges: Mapping[str, str] = field(default_factory=dict)
+    daq: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SHPBSaveResult:
+    """
+    Outcome of one :func:`save_shpb_test` call.
+
+    Attributes
+    ----------
+    test_id : str or None
+        ``<specimen>_SHPBTest``; ``None`` when no specimen was named.
+    specimen_id : str or None
+    stage : {"setup", "analysis"}
+    mode : {"create", "edit"}
+    dry_run : bool
+    written : bool
+        ``True`` when the record was written (never on a dry run).
+    ttl_path : pathlib.Path or None
+        The test TTL written (or that would be).
+    values : dict of str to Any
+        The test's conditions as written (equipment form data).
+    derived : dict of str to Any
+        The subset the service derived (pulse characteristics, test ID,
+        test type).
+    windows : dict of str to (int, int)
+        Pulse windows (analysis).
+    window_source, shift_source : str or None
+        ``"User"`` (given) or ``"Computed"`` (detected / searched).
+    shifts : tuple of (int, int) or None
+        ``(transmitted, reflected)`` shift pair.
+    expected_shifts : tuple of (float, float) or None
+        The geometric shift pair (the centre of the automatic search).
+    search_bounds : tuple of ((int, int), (int, int)) or None
+        The search region used.
+    seed : int or None
+        The search seed.
+    checks : CheckReport or None
+        The acceptance checks (analysis).
+    diagnostics : dict of str to pathlib.Path
+        ``json`` / ``png`` written to the report directory.
+    gate : ValidationResult or None
+        The save gate's findings; ``None`` when an error stopped the save
+        before the gate.
+    record : RecordWriteResult or None
+        The writer's result.
+    errors, warnings : tuple of str
+    """
+
+    test_id: str | None
+    specimen_id: str | None
+    stage: Stage
+    mode: Mode
+    dry_run: bool
+    written: bool = False
+    ttl_path: Path | None = None
+    values: dict[str, Any] = field(default_factory=dict)
+    derived: dict[str, Any] = field(default_factory=dict)
+    windows: dict[str, tuple[int, int]] = field(default_factory=dict)
+    window_source: str | None = None
+    shifts: tuple[int, int] | None = None
+    shift_source: str | None = None
+    expected_shifts: tuple[float, float] | None = None
+    search_bounds: tuple[tuple[int, int], tuple[int, int]] | None = None
+    seed: int | None = None
+    checks: CheckReport | None = None
+    diagnostics: dict[str, Path] = field(default_factory=dict)
+    gate: ValidationResult | None = None
+    record: RecordWriteResult | None = None
+    errors: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        """``True`` when there are no errors and the gate passed."""
+        return not self.errors and self.gate is not None and bool(self.gate.conforms)
+
+    @property
+    def gate_violations(self) -> list[Any]:
+        """The gate's blocking issues (empty without a gate report)."""
+        return list(self.gate.violations) if self.gate is not None else []
+
+
+# ============================================================================
+# Public API
+# ============================================================================
+
+def save_shpb_test(
+    conditions: Mapping[str, Any],
+    user: str,
+    *,
+    stage: Stage = "setup",
+    raw: RawInput | None = None,
+    analysis: Mapping[str, Mapping[str, Any]] | None = None,
+    windows: Mapping[str, tuple[int, int]] | None = None,
+    shifts: tuple[int, int] | None = None,
+    seed: int | None = None,
+    mode: Mode = "create",
+    dry_run: bool = True,
+    report_dir: Path | str | None = None,
+    run_search_checks: bool = True,
+    ontology_manager: OntologyManager | None = None,
+) -> SHPBSaveResult:
+    """
+    Write (or dry-run) one SHPB specimen test, setup or analysis stage.
+
+    Parameters
+    ----------
+    conditions : mapping of str to Any
+        Test conditions (equipment form fields; see the module Notes).
+        ``dyn:performedOn`` is required.  At the analysis stage with
+        ``mode="edit"`` it may hold only ``dyn:performedOn``: the stored
+        conditions are used, the supplied ones laid over them.
+    user : str
+        URI (full or ``dyn:`` CURIE) of the ``dyn:User`` saving:
+        ``dyn:hasUser`` and the provenance stamps.  Required.
+    stage : {"setup", "analysis"}, optional
+        See the module docstring.
+    raw : RawInput or None, optional
+        The raw signal; required at the analysis stage.
+    analysis : mapping or None, optional
+        Analysis choices over the ontology defaults: ``"detection"``
+        (every pulse), ``"incident"`` / ``"transmitted"`` /
+        ``"reflected"`` (one pulse), ``"segmentation"``,
+        ``"alignment"`` (weights, k-linear, front threshold, search
+        bounds), ``"export"`` (``isAssessmentOverridden``,
+        ``hasOverrideReason``); each a mapping of that class's fields.
+    windows : mapping or None, optional
+        ``pulse -> (start, end)`` raw indices for all three pulses, set
+        by hand (``"User"``); ``None`` detects them.
+    shifts : tuple of (int, int) or None, optional
+        ``(transmitted, reflected)`` shift pair set by hand (``"User"``);
+        ``None`` searches.
+    seed : int or None, optional
+        Search seed; ``None`` takes the ontology default.
+    mode : {"create", "edit"}, optional
+        ``"create"`` (default): no test record may exist yet.
+        ``"edit"``: rewrite the existing one, keeping its creation stamps.
+    dry_run : bool, optional
+        ``True`` (default): write nothing to the data tree.
+    report_dir : path-like or None, optional
+        Where the acceptance checks' JSON + PNG go (analysis stage).
+    run_search_checks : bool, optional
+        Run the search-stability checks (three more seeded searches and a
+        score map: the slow part of the checks).
+    ontology_manager : OntologyManager or None, optional
+        Loaded ontology; ``None`` loads one (once per process).
+
+    Returns
+    -------
+    SHPBSaveResult
+        Never raises for bad input: problems are in ``errors``.
+
+    Raises
+    ------
+    ValueError
+        *stage* or *mode* is not one of its values (a programming error).
+    """
+    if stage not in ("setup", "analysis"):
+        raise ValueError(f"stage must be 'setup' or 'analysis', not {stage!r}")
+    if mode not in ("create", "edit"):
+        raise ValueError(f"mode must be 'create' or 'edit', not {mode!r}")
+    from dynamat.services.specimens import _ontology_manager
+
+    om = _ontology_manager(ontology_manager)
+    save = _SHPBSave(om, stage, mode, dry_run)
+    return save.run(
+        conditions, user, raw=raw, analysis=analysis or {}, windows=windows, shifts=shifts,
+        seed=seed, report_dir=Path(report_dir) if report_dir else None,
+        run_search_checks=run_search_checks,
+    )
+
+
+# ============================================================================
+# The save
+# ============================================================================
+
+class _SHPBSave:
+    """One :func:`save_shpb_test` call: accumulates errors and warnings."""
+
+    def __init__(self, om: OntologyManager, stage: Stage, mode: Mode, dry_run: bool) -> None:
+        self.om = om
+        self.stage = stage
+        self.mode = mode
+        self.dry_run = dry_run
+        self.evaluator = evaluator_for(om)
+        self.errors: list[str] = []
+        self.warnings: list[str] = []
+        self.form = self._form(SHPB_CLASS, "SHPB test")
+        self.out: dict[str, Any] = {}      # result fields gathered on the way
+        self.test_id: str | None = None
+        self.specimen_id: str | None = None
+        self.ttl: Path | None = None
+        self._loader: Any = None
+
+    def _form(self, class_uri: str, label: str) -> FormValues:
+        return FormValues(self.om, self.evaluator, class_uri, label=label,
+                          errors=self.errors, warnings=self.warnings)
+
+    # -- entry -----------------------------------------------------------
+
+    def run(self, conditions: Mapping[str, Any], user: str, **kwargs: Any) -> SHPBSaveResult:
+        user_uri = self._user(user)
+        specimen_uri = self._specimen(conditions)
+        if self.errors:
+            return self._result()
+        stored = self._stored_conditions()
+        if self.errors:
+            return self._result()
+        state = self._state(specimen_uri)
+        form_data = self._conditions(stored, conditions, user_uri, state)
+        if self.errors:
+            return self._result(values=form_data)
+        if self.stage == "setup":
+            return self._write(state, form_data, user_uri)
+        return self._analyse(state, form_data, user_uri, **kwargs)
+
+    # -- who and what ----------------------------------------------------
+
+    def _user(self, user: str) -> str | None:
+        if not user or not str(user).strip():
+            self.errors.append(str(MissingUserError(
+                "No user: every saved record names who created it (dyn:hasCreatedBy) "
+                "and who last modified it (dyn:hasModifiedBy); pass the dyn:User URI.")))
+            return None
+        uri = self.form.uri(str(user).strip())
+        if (URIRef(uri), RDF.type, _USER_CLASS) not in self.om.graph:
+            self.errors.append(f"{curie(uri)} is not a known dyn:User")
+        return uri
+
+    def _specimen(self, conditions: Mapping[str, Any]) -> str | None:
+        """The specimen URI from ``dyn:performedOn``; sets the test ID and TTL path."""
+        raw = None
+        for key, value in conditions.items():
+            if self.form.uri(str(key).strip()) == PERFORMED_ON:
+                raw = value
+        if raw is None or not str(raw).strip():
+            self.errors.append("dyn:performedOn (the specimen tested) is required")
+            return None
+        text = str(raw).strip()
+        uri = self.form.uri(text if ":" in text else text.replace("-", "_"))
+        local = uri.rsplit("#", 1)[-1]
+        from dynamat.mechanical.shpb.io.record_setup import specimen_test_id
+
+        self.specimen_id = local.replace("_", "-")
+        self.test_id = specimen_test_id(self.specimen_id)
+        folder = config.resolve_specimen_dir(self.specimen_id)
+        if not (folder / f"{self.specimen_id}_specimen.ttl").exists():
+            self.errors.append(f"No specimen record for {self.specimen_id}: {folder}")
+            return uri
+        self.ttl = folder / f"{self.test_id}.ttl"
+        return uri
+
+    def _stored_conditions(self) -> dict[str, Any]:
+        """The stored record's form-field values (edit), checked against the mode and stage."""
+        exists = self.ttl is not None and self.ttl.exists()
+        if self.mode == "create":
+            if exists:
+                self.errors.append(
+                    f"{self.test_id} already exists ({self.ttl}); save with mode='edit' "
+                    f"(CLI: an existing record is edited)")
+            return {}
+        if not exists:
+            self.errors.append(f"No test record to edit: {self.ttl}")
+            return {}
+        graph = Graph()
+        try:
+            graph.parse(self.ttl, format="turtle")
+        except Exception as exc:  # any parser failure: the record cannot be edited
+            self.errors.append(f"{self.ttl} cannot be read: {exc}")
+            return {}
+        node = URIRef(DYN + self.test_id)
+        if (node, RDF.type, URIRef(SHPB_CLASS)) not in graph:
+            self.errors.append(f"{self.ttl} holds no dyn:SHPBCompression {self.test_id}")
+            return {}
+        if self.stage == "setup" and any((node, URIRef(p), None) in graph for p in _ANALYSED_LINKS):
+            self.errors.append(
+                f"{self.test_id} is analysed; a setup-stage edit would drop its analysis "
+                f"(edit it at the analysis stage)")
+            return {}
+        values = record_values(graph, node)
+        return {prop: value for prop, value in values.items() if prop in self.form.fields}
+
+    def _state(self, specimen_uri: str | None) -> AnalysisState:
+        from dynamat.mechanical.shpb.pipeline import AnalysisState
+
+        return AnalysisState(test_id=self.test_id, specimen_id=self.specimen_id,
+                             specimen_uri=specimen_uri)
+
+    # -- conditions ------------------------------------------------------
+
+    def _conditions(
+        self, stored: dict[str, Any], supplied: Mapping[str, Any], user: str | None,
+        state: AnalysisState,
+    ) -> dict[str, Any]:
+        """The equipment form data: stored <- supplied, normalised, derived, stamped."""
+        from dynamat.mechanical.shpb.io.record_setup import (
+            COMPUTED_PULSE_PROPERTIES, TEST_PLACEHOLDER, apply_pulse_uncertainties,
+            compute_pulse_characteristics, stamp_computed_pulse_values,
+        )
+
+        computed = {DYN + local for local in COMPUTED_PULSE_PROPERTIES}
+        supplied_full = {self.form.uri(str(k).strip()): v for k, v in supplied.items()}
+        self._check_identity(supplied_full, user)
+        base = {p: v for p, v in stored.items()
+                if p not in computed and p not in (HAS_USER, HAS_TEST_ID, PERFORMED_ON)
+                and p not in STAMP_PREDICATES}
+        readonly = self._not_entered()
+        for prop in list(supplied_full):
+            if prop in readonly:
+                self.errors.append(f"{curie(prop)} is written by the analysis, not entered")
+                supplied_full.pop(prop)
+        for prop in (HAS_USER, HAS_TEST_ID, PERFORMED_ON):
+            supplied_full.pop(prop, None)
+        values = self.form.normalise({**base, **supplied_full})
+        test_type = values.get(HAS_TEST_TYPE)
+        if test_type is None:
+            values[HAS_TEST_TYPE] = SPECIMEN_TEST
+        elif test_type != SPECIMEN_TEST:
+            self.errors.append(f"dyn:hasTestType {curie(test_type)}: only dyn:SpecimenTest is "
+                               f"handled headless (elastic bar-on-bar tests are not)")
+        if self.errors:
+            return values
+
+        outcome = self.form.evaluate(values)
+        final, derived = self.form.derive(values, outcome, self.test_id or "new SHPB test")
+        final[HAS_TEST_ID] = self.test_id
+        final[PERFORMED_ON] = state.specimen_uri
+        derived[HAS_TEST_ID] = self.test_id
+        if test_type is None:
+            derived[HAS_TEST_TYPE] = SPECIMEN_TEST
+        state.gauge_mapping = {
+            "incident": final.pop(INCIDENT_GAUGE, None),
+            "transmitted": final.pop(TRANSMISSION_GAUGE, None),
+        }
+        state.equipment_form_data = final
+        if self.errors:
+            return final
+
+        state.equipment_properties = self._equipment(state)
+        if state.equipment_properties is not None:
+            chars = compute_pulse_characteristics(
+                state.equipment_properties, final, state.sampling_interval, self.om)
+            if chars is not None:
+                apply_pulse_uncertainties(final, chars)
+                state.pulse_characteristics = chars
+        stamp_computed_pulse_values(final, DYN + TEST_PLACEHOLDER)
+        self.out["derived"] = {p: final[p] for p in derived if p in final}
+        return final
+
+    def _check_identity(self, supplied: dict[str, Any], user: str | None) -> None:
+        """``dyn:hasUser`` / ``dyn:hasTestID`` may be given only as what the service sets."""
+        given_user = supplied.get(HAS_USER)
+        if given_user:
+            users = given_user if isinstance(given_user, (list, tuple)) else [given_user]
+            if {self.form.uri(str(u)) for u in users} != {user}:
+                self.errors.append(f"dyn:hasUser is the saving user ({curie(user or '')}), "
+                                   f"not {', '.join(map(str, users))}")
+        given_id = supplied.get(HAS_TEST_ID)
+        if given_id and str(given_id).strip() != self.test_id:
+            self.errors.append(f"dyn:hasTestID is derived from the specimen ({self.test_id}), "
+                               f"not {given_id}")
+
+    def _not_entered(self) -> set[str]:
+        """Read-only form fields no rule derives (``dyn:hasMeasuredWaveSpeed``)."""
+        rules = self.evaluator.constraints_for_class(SHPB_CLASS)
+        targets = {r.calculation_target for r in rules if r.calculation_target}
+        return {p for p, meta in self.form.fields.items() if meta.is_read_only and p not in targets}
+
+    def _equipment(self, state: AnalysisState) -> dict[str, Any] | None:
+        from dynamat.mechanical.shpb.io import resolve_equipment
+        from dynamat.mechanical.shpb.io.specimen_loader import SpecimenLoader
+
+        if self._loader is None:
+            self._loader = SpecimenLoader(self.om)
+            self._loader.load_specimen_files()
+        equipment = resolve_equipment(
+            equipment_form_data=state.equipment_form_data,
+            gauge_mapping={k: v for k, v in state.gauge_mapping.items() if v},
+            specimen_loader=self._loader,
+        )
+        if equipment is None:
+            self.warnings.append("The bars could not be resolved from the catalog; "
+                                 "pulse characteristics carry the rules' uncertainties only")
+        return equipment
+
+    # -- analysis --------------------------------------------------------
+
+    def _analyse(
+        self, state: AnalysisState, form_data: dict[str, Any], user: str | None, *,
+        raw: RawInput | None, analysis: Mapping[str, Mapping[str, Any]],
+        windows: Mapping[str, tuple[int, int]] | None, shifts: tuple[int, int] | None,
+        seed: int | None, report_dir: Path | None, run_search_checks: bool,
+    ) -> SHPBSaveResult:
+        from dynamat.mechanical.shpb import pipeline as P
+
+        if raw is None:
+            self.errors.append("The analysis stage needs the raw signal (raw=RawInput(csv=...))")
+            return self._result(values=form_data)
+        unknown = set(analysis) - set(ANALYSIS_KEYS)
+        if unknown:
+            self.errors.append(f"Unknown analysis keys {sorted(unknown)}; expected {list(ANALYSIS_KEYS)}")
+        state.specimen_data = P.load_specimen_data(state.specimen_uri, self.om)
+        if not state.specimen_data:
+            self.errors.append(f"Specimen {self.specimen_id} has no readable record")
+        try:
+            P.load_raw_csv(state, raw.csv, self.om, column_mapping=dict(raw.columns),
+                           unit_mapping=dict(raw.units))
+        except (OSError, ValueError, KeyError) as exc:
+            self.errors.append(f"Raw CSV {raw.csv}: {exc}")
+        if not state.sampling_interval:
+            self.errors.append("The sampling interval cannot be measured off the time column")
+        self._gauges(state, raw)
+        state.daq_config = self._daq(raw)
+        choices = self._choices(analysis)
+        if self.errors:
+            return self._result(values=form_data)
+
+        # Equipment (with the gauges) and the pulse characteristics, as the
+        # equipment page computes them once the raw data is loaded.
+        from dynamat.mechanical.shpb.io.record_setup import (
+            apply_pulse_uncertainties, compute_pulse_characteristics,
+        )
+
+        state.equipment_properties = self._equipment(state)
+        if state.equipment_properties is None:
+            self.errors.append("The equipment cannot be resolved (bars, gauges) from the catalog")
+            return self._result(values=form_data)
+        chars = compute_pulse_characteristics(
+            state.equipment_properties, form_data, state.sampling_interval, self.om)
+        if chars is None:
+            self.errors.append("Pulse characteristics need the striker velocity and the bars")
+            return self._result(values=form_data)
+        apply_pulse_uncertainties(form_data, chars)
+        state.pulse_characteristics = chars
+
+        try:
+            self._windows(state, choices, chars, windows)
+            state.segmentation_form_data = choices["segmentation"]
+            P.segment_pulses(state, P.SPECIMEN_PULSES)
+            self._align(state, choices, shifts, seed)
+            P.calculate(state, self.om)
+            P.evaluate_metrics(state, self.om)
+        except (ValueError, RuntimeError, KeyError) as exc:
+            self.errors.append(f"Analysis failed: {type(exc).__name__}: {exc}")
+            return self._result(values=form_data)
+        state.export_form_data = {DYN + "isAssessmentOverridden": False, **choices["export"]}
+
+        self._checks(state, report_dir, run_search_checks)
+        return self._write(state, form_data, user)
+
+    def _gauges(self, state: AnalysisState, raw: RawInput) -> None:
+        for channel in ("incident", "transmitted"):
+            given = raw.gauges.get(channel)
+            if given:
+                state.gauge_mapping[channel] = self.form.uri(str(given).strip())
+            if not state.gauge_mapping.get(channel):
+                self.errors.append(f"No {channel} strain gauge (RawInput.gauges or the conditions)")
+
+    def _daq(self, raw: RawInput) -> dict[str, dict[str, Any]]:
+        """``state.daq_config``: the ontology defaults, overridden per channel."""
+        from dynamat.ontology.query.form_defaults import class_defaults
+
+        defaults = class_defaults(self.om, _DAQ_CLASS)
+        form = self._form(_DAQ_CLASS, "DAQ channel")
+        out: dict[str, dict[str, Any]] = {}
+        for channel in ("incident", "transmitted"):
+            values = {**defaults, **form.normalise(raw.daq.get(channel) or {})}
+            out[channel] = {key: values.get(DYN + local) for local, key in _DAQ_KEYS.items()}
+        return out
+
+    def _choices(self, analysis: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+        """Per-sub-record analysis choices: ontology defaults <- the caller's."""
+        from dynamat.mechanical.shpb.io.record_writer import DETECTION_LINKS
+        from dynamat.ontology.query.form_defaults import class_defaults, sub_record_defaults
+
+        out: dict[str, Any] = {}
+        detection_form = self._form(_DETECTION_CLASS, "pulse detection")
+        common = detection_form.normalise(analysis.get("detection") or {})
+        for pulse, link in DETECTION_LINKS.items():
+            out[pulse] = {**sub_record_defaults(self.om, _DETECTION_CLASS, link), **common,
+                          **detection_form.normalise(analysis.get(pulse) or {})}
+        out["segmentation"] = {**class_defaults(self.om, _SEGMENTATION_CLASS),
+                               **self._form(_SEGMENTATION_CLASS, "segmentation").normalise(
+                                   analysis.get("segmentation") or {})}
+        alignment_form = self._form(_ALIGNMENT_CLASS, "alignment")
+        given = alignment_form.normalise(analysis.get("alignment") or {})
+        for prop in list(given):
+            if alignment_form.fields[prop].is_read_only:
+                self.errors.append(f"{curie(prop)} is an alignment output; pass shifts= or seed=")
+                given.pop(prop)
+        out["alignment"] = {**class_defaults(self.om, _ALIGNMENT_CLASS), **given}
+        out["alignment_given"] = set(given)
+        out["export"] = {}
+        for key, value in (analysis.get("export") or {}).items():
+            prop = self.form.uri(str(key).strip())
+            if prop == DYN + "isAssessmentOverridden":
+                out["export"][prop] = as_bool(value)
+            elif prop == DYN + "hasOverrideReason":
+                out["export"][prop] = str(value).strip()
+            else:
+                self.errors.append(f"{curie(prop)} is not an export choice "
+                                   f"(dyn:isAssessmentOverridden, dyn:hasOverrideReason)")
+        return out
+
+    def _windows(
+        self, state: AnalysisState, choices: dict[str, Any], chars: dict[str, Any],
+        windows: Mapping[str, tuple[int, int]] | None,
+    ) -> None:
+        from dynamat.mechanical.shpb import pipeline as P
+
+        for pulse in P.SPECIMEN_PULSES:
+            form = dict(choices[pulse])
+            if chars.get("pulse_points"):
+                form[DYN + "hasPulsePoints"] = int(chars["pulse_points"])
+            state.detection_form_data[pulse] = form
+        if windows is not None:
+            missing = set(P.SPECIMEN_PULSES) - set(windows)
+            if missing:
+                raise ValueError(f"windows= needs all three pulses; missing {sorted(missing)}")
+            n = len(state.raw_df)
+            found = {}
+            for pulse in P.SPECIMEN_PULSES:
+                start, end = (int(v) for v in windows[pulse])
+                if not 0 <= start < end <= n:
+                    raise ValueError(f"{pulse} window ({start}, {end}) is outside 0..{n}")
+                found[pulse] = (start, end)
+            source = USER_SOURCE
+        else:
+            found = P.detect_windows(state, P.SPECIMEN_PULSES)
+            source = COMPUTED_SOURCE
+        state.pulse_windows = found
+        for pulse, (start, end) in found.items():
+            state.detection_form_data[pulse].update({
+                DYN + "hasStartIndex": start, DYN + "hasEndIndex": end, DYN + "hasWindowLength": end - start,
+                DYN + "hasWindowSource": source,
+            })
+        self.out.update(windows=dict(found), window_source=source)
+
+    def _align(
+        self, state: AnalysisState, choices: dict[str, Any], shifts: tuple[int, int] | None,
+        seed: int | None,
+    ) -> None:
+        from dynamat.mechanical.shpb import pipeline as P
+        from dynamat.mechanical.shpb.core.pulse_alignment import geometric_search_bounds
+
+        form = dict(choices["alignment"])
+        form[DYN + "hasCenteredSegmentPoints"] = P.segment_points(state)
+        seed = int(seed if seed is not None else form.get(DYN + "hasAlignmentSeed") or 1)
+        form[DYN + "hasAlignmentSeed"] = seed
+        state.alignment_form_data = form
+        expected = P.expected_shifts(state, self.om)
+        self.out.update(expected_shifts=expected, seed=seed)
+
+        if shifts is not None:
+            shift_t, shift_r = (int(v) for v in shifts)
+            form.update({
+                DYN + "hasTransmittedSearchMin": shift_t, DYN + "hasTransmittedSearchMax": shift_t,
+                DYN + "hasReflectedSearchMin": shift_r, DYN + "hasReflectedSearchMax": shift_r,
+                DYN + "hasTransmittedShiftValue": shift_t, DYN + "hasReflectedShiftValue": shift_r,
+            })
+            form[DYN + "hasFrontIndex"] = P.apply_stored_shifts(state)
+            bounds = ((shift_t, shift_t), (shift_r, shift_r))
+        else:
+            given = choices["alignment_given"]
+            names = ("hasTransmittedSearchMin", "hasTransmittedSearchMax",
+                     "hasReflectedSearchMin", "hasReflectedSearchMax")
+            if all(DYN + n in given for n in names):
+                t0, t1, r0, r1 = (int(form[DYN + n]) for n in names)
+                bounds = ((t0, t1), (r0, r1))
+            elif expected is not None:
+                bounds = geometric_search_bounds(expected, float(state.sampling_interval) * 1e-6)
+            else:
+                raise ValueError("no bar geometry for the search region (gauge distances, "
+                                 "wave speeds); pass shifts= or the four search bounds")
+            shift_t, shift_r = P.search_shifts(state, bounds_t=bounds[0], bounds_r=bounds[1], seed=seed)
+        source = P.shift_source(bounds[0], bounds[1], state.is_elastic)
+        form[DYN + "hasShiftSource"] = source
+        self.out.update(shifts=(shift_t, shift_r), shift_source=source, search_bounds=bounds)
+
+    def _checks(self, state: AnalysisState, report_dir: Path | None, run_search: bool) -> None:
+        from dynamat.mechanical.shpb.checks import check_inputs_from_state, run_checks, write_diagnostics
+
+        try:
+            report = run_checks(check_inputs_from_state(
+                state, self.om, test_id=self.test_id, run_search=run_search))
+        except Exception as exc:  # the checks inform; their failure never blocks the record
+            logger.warning("Acceptance checks failed to run: %s", exc, exc_info=True)
+            self.warnings.append(f"Acceptance checks could not run: {exc}")
+            return
+        self.out["checks"] = report
+        if report_dir is not None:
+            self.out["diagnostics"] = write_diagnostics(report, report_dir)
+
+    # -- write -----------------------------------------------------------
+
+    def _write(self, state: AnalysisState, form_data: dict[str, Any], user: str | None) -> SHPBSaveResult:
+        from dynamat.mechanical.shpb.io.record_writer import write_test_bundle
+
+        record = write_test_bundle(
+            state, ontology_manager=self.om, user=user, stage=self.stage,
+            is_new=self.mode == "create", dry_run=self.dry_run,
+        )
+        self.errors.extend(record.errors)
+        if record.written and not record.linked_specimen:
+            self.warnings.append(f"{self.test_id} is written but the specimen TTL could not be "
+                                 f"linked (dyn:hasSHPBCompressionTest)")
+        gate = record.report.to_validation_result() if record.report is not None else None
+        return self._result(values=form_data, gate=gate, record=record, written=record.written,
+                            ttl=record.ttl_path or self.ttl)
+
+    def _result(
+        self, *, values: dict[str, Any] | None = None, gate: ValidationResult | None = None,
+        record: RecordWriteResult | None = None, written: bool = False, ttl: Path | None = None,
+    ) -> SHPBSaveResult:
+        return SHPBSaveResult(
+            test_id=self.test_id, specimen_id=self.specimen_id, stage=self.stage, mode=self.mode,
+            dry_run=self.dry_run, written=written, ttl_path=ttl or self.ttl,
+            values=dict(values or {}), gate=gate, record=record,
+            errors=tuple(self.errors), warnings=tuple(self.warnings),
+            **self.out,
+        )

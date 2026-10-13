@@ -14,7 +14,9 @@ An agent, a CLI or a script can enter records without the desktop application an
 
 Since 2026-10-13 the specimen form itself saves through `save_specimen`; `tests/services/test_gui_equivalence.py` pins that the form and the service write isomorphic graphs.
 
-Scope today: the **specimen** form.  Other forms follow the same pattern.
+Scope today: the **specimen** form and the **SHPB compression test** (specimen tests; `shpb_tests.py`, a setup stage from the lab log and an analysis stage on the raw signal).  Other forms follow the same pattern.  Both services normalise and derive their values through `_form_values.FormValues`, so they accept the same value shapes and refuse the same things.
+
+For SHPB tests the service composes the wizard's own Qt-free halves: `dynamat.mechanical.shpb.pipeline` (the analysis stages on an `AnalysisState`), `dynamat.mechanical.shpb.io.record_writer.write_test_bundle` (the writer the wizard's export page calls: files, stamps, gate, promote, specimen link, consensus), `dynamat.mechanical.shpb.io.record_setup` (test ID, pulse characteristics) and `dynamat.mechanical.shpb.checks` (acceptance checks and their diagnostics).  `tests/services/test_shpb_gui_equivalence.py` pins that the wizard's export and the writer write isomorphic records.
 
 ## Ontology Terms Used
 
@@ -27,6 +29,11 @@ Scope today: the **specimen** form.  Other forms follow the same pattern.
 - `dyn:hasCreatedBy` / `dyn:hasCreatedDate` / `dyn:hasModifiedBy` / `dyn:hasModifiedDate` / `dyn:hasAppVersion` — provenance stamps
 - `dyn:User` — the `user` argument must be one
 - `gui:Constraint` — every rule, through `RuleEvaluator`
+- `dyn:SHPBCompression` — the SHPB test; its form fields are the test conditions; `dyn:performedOn` names the specimen and `dyn:hasTestID` (`<specimen>_SHPBTest`) is derived from it
+- `dyn:hasPulseDuration` / `dyn:hasPulseLength` / `dyn:hasPulseSpeed` / `dyn:hasPulseStrainAmplitude` / `dyn:hasPulseStressAmplitude` — derived (`gui:shpb_calc_001`–`005`), `dc:source "Computed"`
+- `dyn:PulseDetectionParams` / `dyn:SegmentationParams` / `dyn:AlignmentParams` / `dyn:DAQChannelConfig` — analysis choices, defaulting from `gui:hasDefaultValue`
+- `dyn:hasWindowSource` / `dyn:hasShiftSource` — `"User"` (given) or `"Computed"` (detected / searched); `dyn:hasAlignmentSeed` — the search seed
+- `dyn:SHPBCompressionSetupShape` — the setup-stage gate
 
 ## Public API
 
@@ -34,6 +41,11 @@ From `dynamat.services` (defined in `specimens.py`):
 - `save_specimen(values, user, mode="create"|"update", dry_run=True, renumber=False, *, ontology_manager=None, sync_manager=None, claim=True, overwrite=False) -> SaveResult`
 - `specimen_values(specimen_id, *, ontology_manager=None) -> dict` — a stored specimen's input fields as JSON-ready values (derived fields left out)
 - `SaveResult` — frozen: `specimen_id`, `mode`, `dry_run`, `written`, `ttl_path`, `folder`, `restricted`, `values`, `derived`, `gate` (`ValidationResult`), `errors`, `warnings`, `claim`, `renumbered_from`; `ok`, `gate_violations`
+
+From `dynamat.services` (defined in `shpb_tests.py`):
+- `save_shpb_test(conditions, user, *, stage="setup"|"analysis", raw=None, analysis=None, windows=None, shifts=None, seed=None, mode="create"|"edit", dry_run=True, report_dir=None, run_search_checks=True, ontology_manager=None) -> SHPBSaveResult`
+- `RawInput(csv, columns={}, units={}, gauges={}, daq={})` — the raw signal of an analysis-stage save
+- `SHPBSaveResult` — frozen: `test_id`, `specimen_id`, `stage`, `mode`, `dry_run`, `written`, `ttl_path`, `values`, `derived`, `windows`, `window_source`, `shifts`, `shift_source`, `expected_shifts`, `search_bounds`, `seed`, `checks` (`CheckReport`), `diagnostics`, `gate` (`ValidationResult`), `record` (`RecordWriteResult`), `errors`, `warnings`; `ok`, `gate_violations`
 
 Also in `specimens.py`: `LINKED_RECORD_GROUPS` (the form groups an update keeps from disk; the specimen form locks the same groups on load).
 
@@ -67,9 +79,31 @@ dynamat specimen create --from specimens.csv --user dyn:User_ErwinCazares       
 dynamat specimen create --from specimens.csv --user dyn:User_ErwinCazares --apply  # write
 ```
 
+```python
+from dynamat.services import RawInput, save_shpb_test
+
+conditions = {
+    "dyn:performedOn": "DYNML-SS316-0040",
+    "dyn:hasTestDate": "2025-05-29",
+    "dyn:hasStrikerBar": "dyn:StrikerBar_SC350_18in_0375in",
+    "dyn:hasIncidentBar": "dyn:IncidentBar_SC350_8ft_0375in",
+    "dyn:hasTransmissionBar": "dyn:TransmissionBar_SC350_6ft_0375in",
+    "dyn:hasStrikerVelocity": 21.69,                    # m/s, the property's dyn:hasUnit
+    "dyn:hasStrikerLaunchPressure": {"value": 75, "unit": "unit:PSI"},
+    "dyn:hasPulseShaper": "dyn:PulseShaper_CU101_3mm_381um",
+}
+setup = save_shpb_test(conditions, "dyn:User_ErwinCazares", dry_run=False)   # setup record
+raw = RawInput(csv="shot_0040.csv", gauges={"incident": "dyn:StrainGauge_SHPB_001",
+                                            "transmitted": "dyn:StrainGauge_SHPB_002"})
+result = save_shpb_test({"dyn:performedOn": "DYNML-SS316-0040"}, "dyn:User_ErwinCazares",
+                        stage="analysis", mode="edit", raw=raw, report_dir="reports/")
+print(result.windows, result.shifts, result.shift_source, result.checks.status)
+```
+
 ## Dependencies
 
 - **Upstream**: `dynamat.ontology.rules` (`RuleEvaluator`, `record_values`, `widget_kind`), `dynamat.ontology.rule_conformance` (`check_record`), `dynamat.ontology.provenance`, `dynamat.ontology.query` (`strip_batch_owned_for_export`, `specimens_root_for_material`), `dynamat.ontology.input_contract` (`get_cached_contract`: the gate's evaluator is reused), `dynamat.sync.specimen_ids`, `dynamat.gui.parsers` (`InstanceWriter`, `rdf_core`; Qt-free modules, imported inside functions), `dynamat.config`
+- **Upstream (SHPB)**: `dynamat.mechanical.shpb.pipeline`, `dynamat.mechanical.shpb.io` (`record_writer`, `record_setup`, `resolve_equipment`, `SpecimenLoader`), `dynamat.mechanical.shpb.checks`, `dynamat.ontology.query.form_defaults` (`class_defaults`, `sub_record_defaults`), `dynamat.ontology.rules.rule_evaluator.record_values` (the stored conditions of an edit); all imported inside functions
 - **Downstream**: `dynamat.gui.widgets.forms.specimen_form` (the form's save), `dynamat.__main__` (the `specimen` subcommand), the `enter-specimens` agent skill (`.claude/skills/`, local)
 
 ## Notes / Gotchas
@@ -82,6 +116,10 @@ dynamat specimen create --from specimens.csv --user dyn:User_ErwinCazares --appl
 - **Hub claim.**  An applied create pushes its bundle (`claim_specimen_id`, the form's commit message) when sync is on (`Config.SYNC_ENABLED` and no `DYNAMAT_NO_SYNC`, or an injected `sync_manager`): `confirmed` / `provisional` (offline, retried at the next sync) / `contested` (the hub holds the ID; reported, unchanged) / `local` (sync off, or the restricted tree).  `renumber=True` moves a contested bundle to the next free ID (`renumber_specimen`) and claims again, at most 3 rounds.  Updates are not pushed here; the next sync publishes them.  The form passes `claim=False` and claims on a worker thread.
 - **Dry run is the default** of the function and of the CLI.  A dry run runs the gate on the exact graph a save would write (`InstanceWriter.write_instance(..., dry_run=True)` / `update_instance(..., dry_run=True)`); rows that leave the ID to the allocator all show the same next free number.
 - **Not reproduced from the form**: the "Save anyway?" dialog for gate warnings (they are reported), and a date widget's default of today (an unsupplied date stays unset).
+- **SHPB setup stage.**  Conditions only (bars, striker, shaper, momentum trap, lubrication, date, optionally the gauges): the five pulse characteristics are derived (with the equipment page's uncertainties, `compute_pulse_characteristics` without a sampling interval), `dyn:hasTestType` defaults to `dyn:SpecimenTest` (elastic tests are not handled), the gate runs with `dyn:SHPBCompressionSetupShape`, and `dynamat --validate` reports the record as incomplete until it is analysed.  `mode="create"` refuses an existing test record; `mode="edit"` starts from the stored conditions and keeps the creation stamps; a setup-stage edit of an analysed record is refused (it would drop the analysis).
+- **SHPB analysis stage.**  Detection, segmentation and alignment parameters start at the ontology defaults (the wizard's starting values; the reflected pulse's tensile polarity is a per-link default) and take the caller's `analysis=` choices.  The defaults are what an operator tunes per record in the wizard, so an automatic detection can pick the wrong wave (the frozen SS316-0040 record needs the operator's lower `dyn:hasKTrials` for its reflected pulse); checks 1 and 3 flag that, and the caller passes per-pulse choices or `windows=`.  Given windows / shifts are flagged `"User"`; a given shift pair pins its search bounds to itself, as the alignment page does.  Without shifts, the seeded search runs over `geometric_search_bounds` around `expected_shifts` (the catalog gauge distances and wave speeds), or over four bounds given in `analysis["alignment"]`.  The alignment outputs (shift values, front index, seed) are never choices.
+- **SHPB checks inform, they do not block.**  `result.checks` holds the acceptance checks (`dynamat.mechanical.shpb.checks`); with `report_dir` their JSON and 4-panel PNG are written there even on a dry run.  The gate alone decides whether the record can be written.  `run_search_checks=False` skips the three extra seeded searches and the score map.
+- **No push.**  The SHPB service never pushes to the hub (the wizard's export page does, after its write); the next sync publishes the record.
 - **One process-wide `OntologyManager`** is loaded on the first call without `ontology_manager`; pass one explicitly in long-lived code and tests.
 
 ## See Also

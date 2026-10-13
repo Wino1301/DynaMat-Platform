@@ -139,3 +139,59 @@ class TestRegenerateWindowCheck:
         assert mismatch == {"incident": ((s, e), (s + 1, e + 1))}
         assert state.pulse_windows["incident"] == (s + 1, e + 1)
         assert state.pulse_windows["transmitted"] == detected["transmitted"]
+
+
+class TestInputsAndGeometry:
+    """``load_raw_csv``, ``shift_source`` and ``expected_shifts`` (the headless service's inputs)."""
+
+    def test_load_raw_csv_maps_columns_and_converts_units(self, ontology_manager, tmp_path):
+        n = 4001
+        frame = pd.DataFrame({"t_us": np.arange(n) * DT_US - 5.0,      # microseconds
+                              "ChA": np.full(n, -250.0),                # millivolts
+                              "ChB": np.full(n, 120.0)})
+        path = tmp_path / "shot.csv"
+        frame.to_csv(path, index=False)
+        state = P.AnalysisState()
+        P.load_raw_csv(state, path, ontology_manager,
+                       column_mapping={"time": "t_us", "incident": "ChA", "transmitted": "ChB"},
+                       unit_mapping={"time": "unit:MicroSEC", "incident": "unit:MilliV",
+                                     "transmitted": "unit:MilliV"})
+        assert state.column_mapping == {"time": "t_us", "incident": "ChA", "transmitted": "ChB"}
+        assert state.sampling_interval == pytest.approx(DT_US)              # us, rounded as the page does
+        assert state.raw_dt_ms == pytest.approx(DT_US * 1e-3)
+        assert state.raw_df["ChA"].iloc[0] == pytest.approx(-0.25)          # V
+        assert state.raw_df["t_us"].iloc[0] == pytest.approx(-0.005)        # ms
+        assert state.unit_mapping["time"]["unit"].endswith("MilliSEC")
+        assert state.total_samples == n
+        np.testing.assert_allclose(state.get_raw_signal("reflected"), state.raw_df["ChA"])
+
+    def test_load_raw_csv_needs_every_channel(self, ontology_manager, tmp_path):
+        path = tmp_path / "shot.csv"
+        pd.DataFrame({"time": [0.0, 1e-5], "incident": [0.0, 0.0]}).to_csv(path, index=False)
+        with pytest.raises(ValueError, match="transmitted"):
+            P.load_raw_csv(P.AnalysisState(), path, ontology_manager)
+
+    @pytest.mark.parametrize("bt, br, elastic, expected", [
+        ((5, 5), (-3, -3), False, "User"), ((5, 5), (-9, -3), False, "Computed"),
+        ((5, 9), (-3, -3), False, "Computed"), ((5, 5), (-9, -3), True, "User"),
+    ])
+    def test_shift_source(self, bt, br, elastic, expected):
+        assert P.shift_source(bt, br, elastic) == expected
+
+    def test_expected_shifts_from_the_bar_geometry(self, ontology_manager):
+        from dynamat.mechanical.shpb.core.pulse_alignment import geometric_shifts
+
+        state = P.AnalysisState()
+        state.sampling_interval = DT_US
+        state.segment_raw_starts = {"incident": 20000, "transmitted": 52000, "reflected": 57000}
+        state.equipment_properties = {
+            "incident_gauge": {"distance_from_specimen": 1219.2},            # mm (dyn:hasUnit)
+            "transmission_gauge": {"distance_from_specimen": 914.4},
+            "incident_bar": {"wave_speed": 4953.3},                          # m/s
+            "transmission_bar": {"wave_speed": 4953.3},
+        }
+        assert P.expected_shifts(state, ontology_manager) == pytest.approx(geometric_shifts(
+            state.segment_raw_starts, incident_gauge_distance=1.2192, transmitted_gauge_distance=0.9144,
+            incident_wave_speed=4953.3, transmitted_wave_speed=4953.3, sampling_interval=DT_US * 1e-6))
+        state.equipment_properties.pop("transmission_gauge")
+        assert P.expected_shifts(state, ontology_manager) is None

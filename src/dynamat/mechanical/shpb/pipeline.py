@@ -22,6 +22,14 @@ and the test-record writer read):
    results in display units and in SI, as the results page keeps them;
 5. :func:`evaluate_metrics` -- the DQV trust card (specimen tests).
 
+Inputs: :func:`load_raw_csv` reads a raw CSV as the raw-data page
+does (column map, units converted to the raw series units, sampling
+interval off the whole time column), :func:`load_specimen_data` the
+specimen's flat property dict.  Geometry: :func:`expected_shifts` is the
+shift pair the bars and gauges predict (the centre of the automatic
+search region), :func:`shift_source` the ``"User"`` / ``"Computed"``
+rule of the alignment page.
+
 Parameters are read from the form-data dicts exactly as the wizard
 stores them (property-URI keys, ``qudt:QuantityValue`` dicts for
 measurements), so a test written by the wizard replays here unchanged.
@@ -41,6 +49,11 @@ Ontology Terms
 - ``dyn:AlignmentParams`` -- the shifts, bounds, weights, seed,
   ``dyn:hasFrontThreshold`` / ``dyn:hasFrontIndex``
 - ``dyn:hasSamplingInterval`` -- the time base (us on the state)
+- ``dyn:hasShiftSource`` -- :func:`shift_source`
+- ``dyn:hasDistanceFromSpecimen`` / ``dyn:hasWaveSpeed`` -- the geometry
+  of :func:`expected_shifts`
+- ``dyn:hasSeriesUnit`` -- the raw series units :func:`load_raw_csv`
+  converts to
 
 Related Modules
 ---------------
@@ -486,6 +499,131 @@ def resolve_dt_ms(state: AnalysisState) -> float:
 
 
 # ----------------------------------------------------------------------
+# Inputs: the specimen and a raw CSV
+# ----------------------------------------------------------------------
+
+#: Raw channels a specimen test maps (the ontology's raw series of
+#: ``dyn:SHPBCompression``, by their default column names).
+RAW_CHANNELS: tuple[str, ...] = ('time', 'incident', 'transmitted')
+
+
+def load_specimen_data(specimen_uri: str, ontology_manager: OntologyManager) -> dict[str, Any] | None:
+    """Specimen properties, flat-keyed by full ``dyn:`` URI.
+
+    :func:`build_calculator` reads ``dyn:hasOriginalCrossSection`` /
+    ``dyn:hasOriginalHeight`` / ``dyn:hasMaterial`` off this dict, so it needs
+    the flat shape from :meth:`InstanceQueryBuilder.load_full_instance_data`,
+    the same source the specimen-selection page uses.  ``SpecimenLoader``'s
+    ``get_specimen_data`` returns a *bucketed* dict
+    (``dimensions`` / ``material`` / ...) and is not interchangeable here.
+    Used by :mod:`~dynamat.mechanical.shpb.regenerate` and the headless
+    SHPB service.
+    """
+    from dynamat.config import config
+
+    builder = ontology_manager.get_instance_index(
+        config.specimen_roots(), f"{DYN_NS}Specimen", "*_specimen.ttl",
+    )
+    if builder is None:
+        logger.error("No specimen instance index available")
+        return None
+    data = builder.load_full_instance_data(specimen_uri)
+    if not data:
+        return None
+    data = dict(data)
+    data.setdefault("uri", specimen_uri)
+    return data
+
+
+def load_raw_csv(
+    state: AnalysisState,
+    csv_path: Path | str,
+    ontology_manager: OntologyManager,
+    *,
+    column_mapping: dict[str, str] | None = None,
+    unit_mapping: dict[str, str] | None = None,
+) -> None:
+    """Read a raw SHPB CSV into *state*, as the wizard's raw-data page does.
+
+    Each mapped column is converted from the unit it was recorded in to
+    its raw series' unit (``dyn:hasSeriesUnit`` of the class's raw
+    series: ms for time, V for the gauges), and the sampling interval is
+    measured off the whole time column and rounded the way the page
+    rounds it (:func:`~dynamat.mechanical.shpb.io.sampling.round_significant`).
+
+    Parameters
+    ----------
+    state : AnalysisState
+        Receives ``raw_df``, ``csv_file_path``, ``column_mapping``,
+        ``unit_mapping``, ``total_samples``, ``sampling_interval`` (us),
+        ``raw_dt_ms`` and ``raw_file_metadata``.
+    csv_path : path-like
+        The CSV.
+    ontology_manager : OntologyManager
+        Raw series units, unit conversion.
+    column_mapping : dict or None, optional
+        ``time`` / ``incident`` / ``transmitted`` -> column name in the
+        CSV; a channel left out is found by its canonical name (case
+        ignored).
+    unit_mapping : dict or None, optional
+        Channel -> unit the column was recorded in (URI or ``unit:``
+        CURIE); a channel left out is taken to be in its series unit.
+
+    Raises
+    ------
+    ValueError
+        A channel has no column, or a unit does not convert.
+    """
+    from dynamat.ontology.core.namespace_manager import NamespaceManager
+    from dynamat.ontology.qudt import QUDTConverter
+    from .io.sampling import round_significant
+
+    path = Path(csv_path)
+    frame = pd.read_csv(path)
+    given = column_mapping or {}
+    columns: dict[str, str] = {}
+    for channel in RAW_CHANNELS:
+        name = given.get(channel)
+        column = name if name in frame.columns else resolve_raw_column(frame, channel, {})
+        if column is None:
+            raise ValueError(f"no {channel!r} column in {path.name} "
+                             f"(columns: {list(frame.columns)})")
+        columns[channel] = column
+
+    series_units = {
+        s.get('default_column_name'): s.get('unit')
+        for s in ontology_manager.domain_queries.get_raw_series_for_class(f"{DYN_NS}SHPBCompression")
+    }
+    converter = QUDTConverter(ontology_manager.qudt_manager)
+    units: dict[str, dict[str, str]] = {}
+    for channel, column in columns.items():
+        target = series_units.get(channel) or ''
+        source = NamespaceManager.normalize_qudt_uri((unit_mapping or {}).get(channel) or '') or target
+        if source and target and source != target:
+            try:
+                frame[column] = converter.convert_array(frame[column].to_numpy(dtype=float), source, target)
+            except Exception as exc:  # any converter failure: the unit is unusable
+                raise ValueError(f"{channel}: {source} does not convert to {target}: {exc}") from exc
+        units[channel] = {'unit': target}
+
+    state.raw_df = frame
+    state.csv_file_path = path
+    state.column_mapping = columns
+    state.unit_mapping = units
+    state.total_samples = len(frame)
+    dt_ms = measure_sampling_interval(frame[columns['time']].to_numpy(dtype=float))
+    state.raw_dt_ms = dt_ms
+    state.sampling_interval = round_significant(dt_ms * 1e3) if dt_ms else None
+    state.raw_file_metadata = {
+        f"{DYN_NS}hasFilePath": str(path),
+        f"{DYN_NS}hasFileFormat": path.suffix.lstrip('.'),
+        f"{DYN_NS}hasFileSize": path.stat().st_size,
+        f"{DYN_NS}hasDataPointCount": len(frame),
+        f"{DYN_NS}hasColumnCount": len(frame.columns),
+    }
+
+
+# ----------------------------------------------------------------------
 # Stages
 # ----------------------------------------------------------------------
 
@@ -589,7 +727,7 @@ def _finish_alignment(state: AnalysisState, inc, trs, ref, dt_ms: float) -> int:
     return int(front_idx)
 
 
-def apply_stored_shifts(state: AnalysisState, dt_ms: float | None = None) -> None:
+def apply_stored_shifts(state: AnalysisState, dt_ms: float | None = None) -> int:
     """Apply the **stored** shifts and rebuild the aligned time axis.
 
     :meth:`PulseAligner.align` is never called here: a stored analysis
@@ -602,6 +740,11 @@ def apply_stored_shifts(state: AnalysisState, dt_ms: float | None = None) -> Non
         ``dyn:hasReflectedShiftValue``) in ``alignment_form_data``.
     dt_ms : float or None, optional
         Time step in ms; ``None`` resolves it with :func:`resolve_dt_ms`.
+
+    Returns
+    -------
+    int
+        The front index (t = 0 sample of the aligned time axis).
 
     Raises
     ------
@@ -620,7 +763,72 @@ def apply_stored_shifts(state: AnalysisState, dt_ms: float | None = None) -> Non
         state.segmented_pulses['incident'], state.segmented_pulses['transmitted'],
         state.segmented_pulses.get('reflected'), shift_t=shift_t, shift_r=shift_r,
     )
-    _finish_alignment(state, inc, trs, ref, resolve_dt_ms(state) if dt_ms is None else dt_ms)
+    return _finish_alignment(state, inc, trs, ref, resolve_dt_ms(state) if dt_ms is None else dt_ms)
+
+
+def shift_source(bounds_t: tuple[int, int], bounds_r: tuple[int, int], is_elastic: bool) -> str:
+    """``"User"`` when every shift's search bounds are pinned (min = max), else ``"Computed"``.
+
+    Pinned bounds are how an operator sets a shift by hand on the
+    wizard's alignment page (the search then has one candidate), and how
+    the headless service records a shift pair it was given.  An elastic
+    test has no reflected shift, so only the transmitted bounds count.
+    """
+    from dynamat.ontology.types import COMPUTED_SOURCE, USER_SOURCE
+
+    pinned_t = bounds_t[0] == bounds_t[1]
+    pinned_r = is_elastic or bounds_r[0] == bounds_r[1]
+    return USER_SOURCE if pinned_t and pinned_r else COMPUTED_SOURCE
+
+
+def _bar_geometry(state: AnalysisState, ontology_manager: OntologyManager) -> tuple[float, ...] | None:
+    """``(d_inc, d_trs, c_inc, c_trs)`` in SI from ``state.equipment_properties``, or ``None``."""
+    from dynamat.ontology.query import extract_numeric_value
+
+    eq = state.equipment_properties or {}
+    to_si = ontology_manager.domain_queries.convert_property_to_si
+
+    def si(value: Any, prop: str) -> float | None:
+        number = extract_numeric_value(value)
+        return to_si(float(number), prop) if number else None
+
+    values = (
+        si(eq.get('incident_gauge', {}).get('distance_from_specimen'), 'dyn:hasDistanceFromSpecimen'),
+        si(eq.get('transmission_gauge', {}).get('distance_from_specimen'), 'dyn:hasDistanceFromSpecimen'),
+        si(eq.get('incident_bar', {}).get('wave_speed'), 'dyn:hasWaveSpeed'),
+        si(eq.get('transmission_bar', {}).get('wave_speed'), 'dyn:hasWaveSpeed'),
+    )
+    return None if None in values else values
+
+
+def expected_shifts(state: AnalysisState, ontology_manager: OntologyManager) -> tuple[float, float] | None:
+    """The shift pair the bar geometry predicts for the segmented pulses.
+
+    :func:`~dynamat.mechanical.shpb.core.pulse_alignment.geometric_shifts`
+    over ``state.segment_raw_starts``, the two gauges' distances from the
+    specimen and the incident / transmission bars' catalog wave speeds
+    (``state.equipment_properties``, converted to SI through
+    ``dyn:hasUnit``), and the sampling interval: the centre of the
+    automatic search region, and what the acceptance checks compare with.
+
+    Returns
+    -------
+    tuple of (float, float) or None
+        ``(shift_t, shift_r)`` in samples; ``None`` when a distance, a
+        wave speed, a segment offset or the sampling interval is missing.
+    """
+    from .core.pulse_alignment import geometric_shifts
+
+    geometry = _bar_geometry(state, ontology_manager)
+    starts = state.segment_raw_starts
+    if geometry is None or not state.sampling_interval or not all(p in starts for p in SPECIMEN_PULSES):
+        return None
+    d_inc, d_trs, c_inc, c_trs = geometry
+    return geometric_shifts(
+        starts, incident_gauge_distance=d_inc, transmitted_gauge_distance=d_trs,
+        incident_wave_speed=c_inc, transmitted_wave_speed=c_trs,
+        sampling_interval=float(state.sampling_interval) * 1e-6,
+    )
 
 
 def search_shifts(

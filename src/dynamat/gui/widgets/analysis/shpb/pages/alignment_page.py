@@ -63,12 +63,13 @@ from ......mechanical.shpb.core.pulse_alignment import (
     PulseAligner,
     DEFAULT_FRONT_THRESHOLD,
 )
+from ......mechanical.shpb.pipeline import shift_source
 from ......ontology.query import extract_numeric_value
 from .....builders.customizable_form_builder import CustomizableFormBuilder
 
 logger = logging.getLogger(__name__)
 
-from ..constants import COMPUTED_SOURCE, DYN_NS, USER_SOURCE
+from ..constants import DYN_NS
 from dynamat.ontology.query.form_defaults import class_defaults
 
 
@@ -312,11 +313,11 @@ class AlignmentPage(BaseSHPBPage):
 
         Pinned bounds are how an operator sets a shift by hand on this
         page: the search then has one candidate.  The elastic test has no
-        reflected shift, so only the transmitted bounds count.
+        reflected shift, so only the transmitted bounds count.  The rule
+        is :func:`dynamat.mechanical.shpb.pipeline.shift_source`, which the
+        headless SHPB service applies too.
         """
-        pinned_t = search_bounds_t[0] == search_bounds_t[1]
-        pinned_r = is_elastic or search_bounds_r[0] == search_bounds_r[1]
-        return USER_SOURCE if pinned_t and pinned_r else COMPUTED_SOURCE
+        return shift_source(tuple(search_bounds_t), tuple(search_bounds_r), is_elastic)
 
     def _default_seed(self) -> int:
         """The ontology's default search seed (``gui:hasDefaultValue`` on ``dyn:hasAlignmentSeed``)."""

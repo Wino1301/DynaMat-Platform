@@ -96,8 +96,8 @@ def graph_from_form_data(
               for prop in ontology_manager.get_class_metadata_for_form(class_uri).properties
               if prop.range_class}
     for uri, value in filtered.items():
-        if value is None or value == "":
-            continue
+        if value is None or value == "" or isinstance(value, dict):
+            continue                           # a measurement is a blank node, typed by the writer
         name = NamespaceManager.extract_local_name(uri)
         if name in skip or not ranges.get(name):
             continue

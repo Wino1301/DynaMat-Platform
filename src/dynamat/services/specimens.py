@@ -114,7 +114,6 @@ import logging
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -122,7 +121,6 @@ from rdflib import Graph, URIRef
 from rdflib.namespace import RDF
 
 from dynamat.config import config
-from dynamat.ontology.core.namespace_manager import NamespaceManager
 from dynamat.ontology.provenance import (
     STAMP_PREDICATES,
     MissingUserError,
@@ -131,15 +129,14 @@ from dynamat.ontology.provenance import (
 )
 from dynamat.ontology.query.batch_inheritance import strip_batch_owned_for_export
 from dynamat.ontology.query.export_control import specimens_root_for_material
-from dynamat.ontology.query.quantity_helpers import BOUNDS_PATTERN, QUANTITY_VALUE_PATTERN
-from dynamat.ontology.rule_conformance import check_record
-from dynamat.ontology.rules.rule_evaluator import (
-    RuleEvaluator,
-    RuleOutcome,
-    record_values,
-    widget_kind,
+from dynamat.ontology.rules.rule_evaluator import RuleOutcome, record_values
+from dynamat.services._form_values import (
+    FormValues,
+    curie as _curie,
+    display as _display,
+    evaluator_for as _evaluator,
+    json_value as _json_value,
 )
-from dynamat.ontology.types import COMPUTED_SOURCE
 from dynamat.sync.specimen_ids import (
     claim_specimen_id,
     material_code_of,
@@ -150,7 +147,6 @@ from dynamat.sync.specimen_ids import (
 if TYPE_CHECKING:
     from dynamat.ontology.manager import OntologyManager
     from dynamat.sync.manager import SyncManager
-    from dynamat.ontology.schema.metadata import PropertyMetadata
     from dynamat.ontology.validation import ValidationResult
 
 logger = logging.getLogger(__name__)
@@ -165,15 +161,6 @@ _USER_CLASS = URIRef(_DYN + "User")
 #: wizard's tests, the Model Designer's FEA models).  The specimen form
 #: locks them on a loaded specimen; an update keeps their stored values.
 LINKED_RECORD_GROUPS: tuple[str, ...] = ("TestHistory", "GeometryModels")
-
-# The combo placeholder the form treats as "nothing selected".
-_PLACEHOLDER = "(Select...)"
-
-# Separator for several values of a multi-valued field given as one string (CSV).
-_MULTI_SEPARATOR = ";"
-
-_TRUE_WORDS = frozenset({"true", "1", "yes", "y"})
-_FALSE_WORDS = frozenset({"false", "0", "no", "n"})
 
 Mode = Literal["create", "update"]
 
@@ -281,14 +268,6 @@ def _ontology_manager(ontology_manager: OntologyManager | None) -> OntologyManag
 
         _DEFAULT_ONTOLOGY_MANAGER = OntologyManager()
     return _DEFAULT_ONTOLOGY_MANAGER
-
-
-def _evaluator(om: OntologyManager) -> RuleEvaluator:
-    """The save gate's evaluator for *om* (shares its rule and metadata caches)."""
-    from dynamat.ontology.input_contract import get_cached_contract
-
-    evaluator = get_cached_contract(om).rule_evaluator
-    return evaluator if evaluator is not None else RuleEvaluator(om)
 
 
 # ============================================================================
@@ -456,22 +435,23 @@ class _SpecimenSave:
         self.claim_id = claim_id
         self.overwrite = overwrite
         self.evaluator = _evaluator(om)
-        self.fields: dict[str, PropertyMetadata] = self.evaluator.form_fields(SPECIMEN_CLASS)
         self.errors: list[str] = []
         self.warnings: list[str] = []
+        self.form = FormValues(om, self.evaluator, SPECIMEN_CLASS, label="specimen",
+                               errors=self.errors, warnings=self.warnings)
+        self.fields = self.form.fields
 
     # -- entry -----------------------------------------------------------
 
     def run(self, values: Mapping[str, Any], user: str) -> SaveResult:
         user_uri = self._user(user)
-        supplied = self._normalise(values)
+        supplied = self.form.normalise(values)
         if self.errors:
             return self._result(supplied.get(HAS_SPECIMEN_ID))
 
-        outcome = self.evaluator.evaluate(SPECIMEN_CLASS, supplied)
-        for rule_uri, message in outcome.errors:
-            self.warnings.append(f"Rule {_curie(rule_uri)} not evaluated: {message}")
-        final, derived = self._derive(supplied, outcome)
+        outcome = self.form.evaluate(supplied)
+        final, derived = self.form.derive(
+            supplied, outcome, str(supplied.get(HAS_SPECIMEN_ID) or "new specimen"))
         if self.errors:
             return self._result(supplied.get(HAS_SPECIMEN_ID), values=final, derived=derived)
 
@@ -487,143 +467,10 @@ class _SpecimenSave:
                 "No user: every saved record names who created it (dyn:hasCreatedBy) "
                 "and who last modified it (dyn:hasModifiedBy); pass the dyn:User URI.")))
             return None
-        uri = self._uri(str(user).strip())
+        uri = self.form.uri(str(user).strip())
         if (URIRef(uri), RDF.type, _USER_CLASS) not in self.om.graph:
             self.errors.append(f"{_curie(uri)} is not a known dyn:User")
         return uri
-
-    # -- normalisation ---------------------------------------------------
-
-    def _normalise(self, values: Mapping[str, Any]) -> dict[str, Any]:
-        """Supplied values -> full-URI keys and the shapes the form's widgets give."""
-        out: dict[str, Any] = {}
-        for key, raw in values.items():
-            prop = self._uri(str(key).strip())
-            if prop in STAMP_PREDICATES:
-                self.errors.append(f"{_curie(prop)} is set by the service (provenance stamp)")
-                continue
-            meta = self.fields.get(prop)
-            if meta is None:
-                self.errors.append(f"{_curie(prop) if ':' in prop else key} is not a "
-                                   f"specimen form field")
-                continue
-            try:
-                value = self._coerce(prop, meta, raw)
-            except (TypeError, ValueError) as exc:
-                self.errors.append(f"{_curie(prop)}: {exc}")
-                continue
-            if value is not None:
-                out[prop] = value
-        return out
-
-    def _coerce(self, prop: str, meta: PropertyMetadata, raw: Any) -> Any:
-        """One value in the shape the field's widget reads back; ``None`` = not filled."""
-        if raw is None or (isinstance(raw, str) and raw.strip() in ("", _PLACEHOLDER)):
-            return None
-        kind = widget_kind(meta)
-        if kind == "measurement":
-            return self._measurement(prop, meta, raw)
-        if kind == "object_multi":
-            items = raw if isinstance(raw, (list, tuple)) else str(raw).split(_MULTI_SEPARATOR)
-            uris = [self._uri(str(i).strip()) for i in items
-                    if str(i).strip() not in ("", _PLACEHOLDER)]
-            return uris or None
-        if isinstance(raw, (list, tuple)):
-            if len(raw) != 1:
-                raise ValueError(f"takes one value, got {len(raw)}")
-            return self._coerce(prop, meta, raw[0])
-        if kind in ("object_combo", "combo") and meta.data_type == "object":
-            return self._uri(str(raw).strip())
-        if kind == "checkbox":
-            # The form reads an unchecked box as unfilled and never saves it.
-            return _as_bool(raw) or None
-        if kind == "double_spinbox":
-            return float(raw) or None           # 0 = the spinbox minimum = unfilled
-        if kind == "spinbox":
-            number = float(raw)
-            if number != int(number):
-                raise ValueError(f"expects a whole number, got {raw!r}")
-            return int(number) or None
-        if kind == "date" or meta.data_type == "date":
-            return _as_iso_date(raw)
-        return str(raw).strip()
-
-    def _measurement(self, prop: str, meta: PropertyMetadata, raw: Any) -> dict[str, Any] | None:
-        if meta.is_bounds:
-            raise ValueError("bounds corridors are not entered through this service")
-        unit = self.evaluator.storage_unit(prop)
-        if isinstance(raw, Mapping):
-            if "value" not in raw:
-                raise ValueError("a measurement dict needs a 'value'")
-            data = dict(raw)
-            data["value"] = float(data["value"])
-            data["unit"] = self._unit(str(data.get("unit") or unit or ""))
-            uncertainty = data.get("uncertainty")
-            data["uncertainty"] = float(uncertainty) if uncertainty not in (None, "") else None
-        else:
-            data = {"value": float(raw), "unit": unit, "uncertainty": None}
-        data["pattern"] = QUANTITY_VALUE_PATTERN
-        if data["value"] == 0:
-            self.warnings.append(f"{_curie(prop)} = 0 is read as not filled (as on the form)")
-            return None
-        if not data["unit"]:
-            raise ValueError("no unit given and the property declares no dyn:hasUnit")
-        self._check_unit(prop, data)
-        return data
-
-    def _check_unit(self, prop: str, data: dict[str, Any]) -> None:
-        """Refuse a unit the writer could not store in ``dyn:hasUnit`` (it would drop it)."""
-        from dynamat.gui.parsers import rdf_core  # Qt-free; see services README
-
-        try:
-            rdf_core.create_quantity_value(
-                Graph(), data, prop, self.om.graph, self.om.namespace_manager,
-            )
-        except (ValueError, TypeError) as exc:
-            raise ValueError(f"unit {_curie(data['unit'])} cannot be stored: {exc}") from exc
-
-    # -- derivation ------------------------------------------------------
-
-    def _derive(
-        self, supplied: dict[str, Any], outcome: RuleOutcome,
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Final field values per the rules; supplied derived values are checked."""
-        focus = str(supplied.get(HAS_SPECIMEN_ID) or "new specimen")
-        for finding in check_record(self.evaluator, focus, supplied, outcome):
-            path = finding.path
-            if path is not None and outcome.is_hidden(path):
-                continue                       # masked below, as the form does
-            if path is not None and path not in supplied:
-                continue                       # a missing derived value is derived
-            self.errors.append(finding.message)
-
-        final: dict[str, Any] = {}
-        for prop, value in outcome.form_values.items():
-            meta = self.fields.get(prop)
-            if meta is None:
-                continue
-            if outcome.is_hidden(prop):
-                if prop in supplied:
-                    self.warnings.append(
-                        f"{_curie(prop)} dropped: the form rules hide it for this record")
-                continue
-            try:
-                coerced = self._coerce(prop, meta, value)
-            except (TypeError, ValueError) as exc:
-                self.errors.append(f"{_curie(prop)} (derived): {exc}")
-                continue
-            if coerced is not None:
-                final[prop] = coerced
-
-        derived: dict[str, Any] = {}
-        for target, calc in outcome.calculations.items():
-            if calc.status == "computed" and target in final:
-                final[target] = {**final[target], "source": COMPUTED_SOURCE}
-                derived[target] = final[target]
-        for prop, population in outcome.populations.items():
-            if population.read_only and prop in final:
-                derived[prop] = final[prop]
-        return final, derived
 
     # -- create ----------------------------------------------------------
 
@@ -818,21 +665,6 @@ class _SpecimenSave:
 
     # -- helpers ---------------------------------------------------------
 
-    def _uri(self, text: str) -> str:
-        """Full URI of a full URI, a CURIE or a bare ``dyn:`` local name."""
-        if "://" in text:
-            return text
-        if ":" in text:
-            try:
-                return str(self.om.namespace_manager.resolve_prefixed_uri(text))
-            except Exception as exc:  # unknown prefix: report the text as given
-                logger.debug("Unresolvable CURIE %s: %s", text, exc)
-                return text
-        return _DYN + text
-
-    def _unit(self, text: str) -> str:
-        return NamespaceManager.normalize_qudt_uri(text) if text else text
-
     def _result(
         self, specimen_id: str | None, *, values: dict[str, Any] | None = None,
         derived: dict[str, Any] | None = None, ttl: Path | None = None,
@@ -885,57 +717,10 @@ def _same_links(supplied: Any, stored: Any) -> bool:
     return as_set(supplied) == as_set(stored)
 
 
-def _as_bool(raw: Any) -> bool:
-    if isinstance(raw, bool):
-        return raw
-    text = str(raw).strip().lower()
-    if text in _TRUE_WORDS:
-        return True
-    if text in _FALSE_WORDS:
-        return False
-    raise ValueError(f"expects true or false, got {raw!r}")
 
 
-def _as_iso_date(raw: Any) -> str:
-    if isinstance(raw, datetime):
-        return raw.date().isoformat()
-    if isinstance(raw, date):
-        return raw.isoformat()
-    text = str(raw).strip()
-    try:
-        return date.fromisoformat(text[:10]).isoformat()
-    except ValueError as exc:
-        raise ValueError(f"expects an ISO date (YYYY-MM-DD), got {raw!r}") from exc
 
 
-def _curie(uri: str) -> str:
-    """``dyn:`` / ``unit:`` CURIE of a platform URI, else the text."""
-    text = str(uri)
-    for base, prefix in ((_DYN, "dyn:"), ("http://qudt.org/vocab/unit/", "unit:")):
-        if text.startswith(base):
-            return prefix + text[len(base):]
-    return text
 
 
-def _display(value: Any) -> str:
-    if isinstance(value, list):
-        return ", ".join(_curie(v) for v in value) or "none"
-    return _curie(value) if value else "none"
 
-
-def _json_value(value: Any) -> Any:
-    """A :func:`record_values` value as JSON-ready input for :func:`save_specimen`."""
-    if isinstance(value, list):
-        return [_json_value(v) for v in value]
-    if isinstance(value, dict):
-        if value.get("pattern") == BOUNDS_PATTERN:
-            return {k: v for k, v in value.items() if k != "pattern"}
-        out = {"value": value.get("value"), "unit": _curie(value.get("unit") or "")}
-        if value.get("uncertainty"):
-            out["uncertainty"] = value["uncertainty"]
-        return out
-    if isinstance(value, (datetime, date)):
-        return value.isoformat()
-    if isinstance(value, str) and value.startswith(_DYN):
-        return _curie(value)
-    return value

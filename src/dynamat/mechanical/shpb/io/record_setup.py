@@ -136,7 +136,9 @@ def compute_pulse_characteristics(
     equipment_form_data : dict or None
         The test's form data (``dyn:hasStrikerVelocity``).
     sampling_interval_us : float or None
-        Sampling interval in microseconds.
+        Sampling interval in microseconds; ``None`` (a test without raw
+        data yet: the headless setup stage) computes everything but
+        ``pulse_points``.
     ontology_manager : OntologyManager
         Unit conversion.
 
@@ -145,8 +147,9 @@ def compute_pulse_characteristics(
     dict or None
         ``pulse_duration`` / ``pulse_length`` / ``pulse_speed`` /
         ``pulse_strain_amplitude`` / ``pulse_stress_amplitude`` (storage
-        units), each with ``*_unc`` when known, and ``pulse_points``;
-        ``None`` when an input is missing.
+        units), each with ``*_unc`` when known, and ``pulse_points``
+        (with a sampling interval); ``None`` when an equipment input or
+        the striker velocity is missing.
     """
     from dynamat.mechanical.shpb.core.pulse_characteristics import PulseCharacteristics
     from dynamat.ontology.qudt import QUDTConverter
@@ -161,7 +164,7 @@ def compute_pulse_characteristics(
     bar_density = extract_numeric_value(inc_bar.get('density'))
     velocity_qv = form_data.get(f"{_DYN}hasStrikerVelocity")
     striker_velocity = extract_numeric_value(velocity_qv)
-    if not all((striker_length, bar_wave_speed, bar_density, striker_velocity, sampling_interval_us)):
+    if not all((striker_length, bar_wave_speed, bar_density, striker_velocity)):
         logger.warning("Missing inputs for pulse characteristics")
         return None
 
@@ -180,9 +183,12 @@ def compute_pulse_characteristics(
         bar_wave_speed_unc=_unc_si(inc_bar.get('wave_speed_unc'), 'dyn:hasWaveSpeed'),
         bar_density_unc=_unc_si(inc_bar.get('density_unc'), 'dyn:hasDensity'),
     )
+    # Only pulse_points depends on the sampling interval; without one any
+    # positive value computes the rest, and pulse_points is dropped below.
+    interval_us = float(sampling_interval_us) if sampling_interval_us else 1.0
     result = calc.calculate(
         striker_velocity=to_si(float(striker_velocity), 'dyn:hasStrikerVelocity'),
-        sampling_interval=converter.to_si(float(sampling_interval_us), 'unit:MicroSEC'),
+        sampling_interval=converter.to_si(interval_us, 'unit:MicroSEC'),
         striker_velocity_unc=_unc_si(extract_uncertainty_value(velocity_qv), 'dyn:hasStrikerVelocity'),
     )
     chars: dict[str, Any] = {
@@ -201,6 +207,8 @@ def compute_pulse_characteristics(
             chars[f"{key}_unc"] = from_si(unc, prop)
     if result.pulse_strain_amplitude_unc is not None:
         chars['pulse_strain_amplitude_unc'] = result.pulse_strain_amplitude_unc
+    if not sampling_interval_us:
+        del chars['pulse_points']
     return chars
 
 

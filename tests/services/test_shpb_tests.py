@@ -1,0 +1,268 @@
+"""
+Tests for :mod:`dynamat.services.shpb_tests`: the headless SHPB test save.
+
+A temp data tree (``service_data_tree``) holds the synthetic SHPB catalog
+and the frozen ``DYNML-SS316-0040`` specimen; its stored test supplies the
+lab-log conditions, the raw CSV and the operator's windows and shifts.
+
+Validates that:
+- the setup stage derives the five pulse characteristics (stamped
+  ``Computed``), the test ID and the test type, passes the setup-stage
+  gate, writes nothing on a dry run, and on apply writes the record,
+  links the specimen and leaves a record ``incomplete_records`` reports;
+- a setup save refuses what the service sets or derives (stamps, a
+  different ``dyn:hasUser`` / ``dyn:hasTestID``, a disagreeing pulse
+  value, ``dyn:hasMeasuredWaveSpeed``), an elastic test type, no user,
+  an unknown specimen, an existing record on create;
+- a setup edit keeps the creation stamps;
+- the analysis stage with the operator's windows and shifts flags them
+  ``User``, replays the stored shifts, runs the checks and writes their
+  diagnostics; a dry run writes nothing to the data tree;
+- with no windows and shifts it detects (``Computed``) and searches the
+  region centred on the geometric shift pair (``Computed``, seed kept);
+- an applied analysis edit keeps the setup record's creation stamps,
+  writes the bundle files and passes the full gate; a setup edit of the
+  analysed record is refused;
+- an alignment output given as an analysis choice is refused.
+
+Ontology Terms
+--------------
+- ``dyn:SHPBCompression``, ``dyn:SHPBCompressionSetupShape``
+- ``dyn:hasWindowSource`` / ``dyn:hasShiftSource`` / ``dyn:hasAlignmentSeed``
+- ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` / ``dyn:hasModifiedBy``
+
+Fixtures used:
+  - ``service_data_tree`` / ``service_ontology_manager`` (conftest).
+"""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+from rdflib import Graph, Literal, URIRef
+from rdflib.namespace import XSD
+
+DYN = "https://dynamat.utep.edu/ontology#"
+USER = DYN + "User_SvcTester"
+SPECIMEN = "DYNML-SS316-0040"
+TEST_ID = "DYNML_SS316_0040_SHPBTest"
+FIXTURE_DIR = Path(__file__).resolve().parents[1] / "fixtures" / SPECIMEN
+RAW_CSV = FIXTURE_DIR / "raw" / f"{TEST_ID}_raw.csv"
+STORED_WINDOWS = {"incident": (31868, 47250), "transmitted": (73817, 89199),
+                  "reflected": (68672, 84054)}
+#: The operator's detection thresholds for this record (the ontology default,
+#: 6000 / 4000 / 2000, finds a single tensile candidate, the wrong one).
+OPERATOR_K_TRIALS = {"incident": "5000,2000,1000", "transmitted": "1500,1000,800",
+                     "reflected": "1500,1000,500"}
+STORED_SHIFTS = (1000, -3066)
+
+#: The fixture test's conditions as a lab log gives them.
+CONDITIONS = {
+    "performedOn": SPECIMEN,
+    "hasTestDate": "2025-05-29",
+    "hasStrikerBar": "StrikerBar_SC350_18in_0375in",
+    "hasIncidentBar": "IncidentBar_SC350_8ft_0375in",
+    "hasTransmissionBar": "TransmissionBar_SC350_6ft_0375in",
+    "hasStrikerVelocity": {"value": 21.69, "uncertainty": 0.01},
+    "hasStrikerLaunchPressure": {"value": 75, "unit": "unit:PSI", "uncertainty": 1},
+    "hasBarrelOffset": {"value": 0.75, "unit": "unit:IN"},
+    "hasPulseShaper": "PulseShaper_CU101_3mm_381um",
+    "hasLubrication": True,
+}
+
+
+@pytest.fixture(scope="module")
+def om(service_ontology_manager):
+    return service_ontology_manager
+
+
+@pytest.fixture
+def folder(service_data_tree):
+    """A fresh copy of the fixture specimen (record only) in the temp tree."""
+    import dynamat.config as _cfg
+
+    target = _cfg.config.SPECIMENS_DIR / SPECIMEN
+    shutil.rmtree(target, ignore_errors=True)
+    target.mkdir(parents=True)
+    source = FIXTURE_DIR / f"{SPECIMEN}_specimen.ttl"
+    (target / source.name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    yield target
+    shutil.rmtree(target, ignore_errors=True)
+
+
+def _save(om, conditions=None, **kwargs):
+    from dynamat.services.shpb_tests import save_shpb_test
+
+    kwargs.setdefault("user", USER)
+    return save_shpb_test(dict(CONDITIONS if conditions is None else conditions),
+                          ontology_manager=om, **kwargs)
+
+
+def _raw():
+    from dynamat.services.shpb_tests import RawInput
+
+    return RawInput(csv=RAW_CSV, gauges={"incident": "dyn:StrainGauge_SHPB_001",
+                                          "transmitted": "dyn:StrainGauge_SHPB_002"})
+
+
+def _files(folder: Path) -> list[str]:
+    return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
+
+
+def _messages(result) -> list[str]:
+    return list(result.errors) + [str(v.message) for v in result.gate_violations]
+
+
+# ============================================================================
+# Setup stage
+# ============================================================================
+
+class TestSetup:
+    def test_dry_run_derives_and_writes_nothing(self, om, folder):
+        before = _files(folder)
+        result = _save(om)
+        assert result.ok, _messages(result)
+        assert not result.written and _files(folder) == before
+        assert result.test_id == TEST_ID
+        derived = {k.rsplit("#", 1)[-1] for k in result.derived}
+        assert {"hasPulseDuration", "hasPulseLength", "hasPulseSpeed", "hasPulseStrainAmplitude",
+                "hasPulseStressAmplitude", "hasTestID", "hasTestType"} <= derived
+        duration = result.values[DYN + "hasPulseDuration"]
+        assert duration["source"] == "Computed"
+        assert duration["value"] == pytest.approx(0.184603, rel=1e-5)
+        strain = result.values[DYN + "hasPulseStrainAmplitude"]   # carries the velocity's uncertainty
+        assert strain["source"] == "Computed" and strain["uncertainty"] > 0
+        assert result.values[DYN + "hasBarrelOffset"]["unit"].endswith("IN")
+
+    def test_apply_writes_links_and_is_incomplete(self, om, folder):
+        from dynamat.ontology.record_stages import incomplete_records
+
+        result = _save(om, dry_run=False)
+        assert result.ok and result.written, _messages(result)
+        assert result.ttl_path == folder / f"{TEST_ID}.ttl"
+        assert _files(folder) == sorted([f"{SPECIMEN}_specimen.ttl", f"{TEST_ID}.ttl"])
+        assert f"dyn:{TEST_ID}" in (folder / f"{SPECIMEN}_specimen.ttl").read_text(encoding="utf-8")
+        graph = Graph().parse(result.ttl_path, format="turtle")
+        test = URIRef(DYN + TEST_ID)
+        assert (test, URIRef(DYN + "hasUser"), URIRef(USER)) in graph
+        assert (test, URIRef(DYN + "hasCreatedBy"), URIRef(USER)) in graph
+        assert str(test) in incomplete_records(graph, om.graph)
+
+        again = _save(om, dry_run=False)
+        assert any("already exists" in e for e in again.errors)
+
+    @pytest.mark.parametrize("extra, fragment", [
+        ({"hasCreatedBy": USER}, "provenance stamp"),
+        ({"hasUser": "dyn:User_Someone"}, "dyn:hasUser is the saving user"),
+        ({"hasTestID": "OTHER_SHPBTest"}, "dyn:hasTestID is derived"),
+        ({"hasPulseDuration": 0.5}, "hasPulseDuration"),
+        ({"hasMeasuredWaveSpeed": 4950}, "written by the analysis"),
+        ({"hasTestType": "ElasticTest"}, "only dyn:SpecimenTest"),
+        ({"hasSurfaceRoughness": 1}, "is not a SHPB test form field"),
+    ])
+    def test_refusals(self, om, folder, extra, fragment):
+        result = _save(om, {**CONDITIONS, **extra})
+        assert not result.ok
+        assert any(fragment in m for m in _messages(result)), _messages(result)
+
+    def test_agreeing_derived_value_is_accepted(self, om, folder):
+        assert _save(om, {**CONDITIONS, "hasPulseLength": 914.4}).ok
+
+    def test_needs_user_and_specimen(self, om, folder):
+        assert any("No user" in e for e in _save(om, user="").errors)
+        assert any("not a known dyn:User" in e for e in _save(om, user="dyn:Nobody").errors)
+        missing = _save(om, {**CONDITIONS, "performedOn": "DYNML-SS316-9999"})
+        assert any("No specimen record" in e for e in missing.errors)
+        assert any("performedOn" in e for e in _save(om, {"hasTestDate": "2025-05-29"}).errors)
+
+    def test_edit_keeps_creation_stamps(self, om, folder):
+        first = _save(om, dry_run=False)
+        assert first.ok, _messages(first)
+        created = Graph().parse(first.ttl_path, format="turtle").value(
+            URIRef(DYN + TEST_ID), URIRef(DYN + "hasCreatedDate"))
+        edit = _save(om, {"performedOn": SPECIMEN,
+                          "hasStrikerLaunchPressure": {"value": 80, "unit": "unit:PSI"}},
+                     mode="edit", dry_run=False)
+        assert edit.ok, _messages(edit)
+        graph = Graph().parse(edit.ttl_path, format="turtle")
+        test = URIRef(DYN + TEST_ID)
+        assert graph.value(test, URIRef(DYN + "hasCreatedDate")) == created
+        assert graph.value(test, URIRef(DYN + "hasModifiedBy")) == URIRef(USER)
+        # stored conditions kept, the supplied one replaced
+        assert graph.value(test, URIRef(DYN + "hasStrikerBar")) == URIRef(DYN + "StrikerBar_SC350_18in_0375in")
+        pressure = graph.value(test, URIRef(DYN + "hasStrikerLaunchPressure"))
+        assert graph.value(pressure, URIRef("http://qudt.org/schema/qudt/numericValue")).toPython() == 80
+
+
+# ============================================================================
+# Analysis stage
+# ============================================================================
+
+@pytest.fixture
+def setup_record(om, folder):
+    result = _save(om, dry_run=False)
+    assert result.ok, _messages(result)
+    return folder
+
+
+class TestAnalysis:
+    def test_operator_windows_and_shifts(self, om, setup_record, tmp_path):
+        before = _files(setup_record)
+        result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                       windows=STORED_WINDOWS, shifts=STORED_SHIFTS, report_dir=tmp_path,
+                       run_search_checks=False)
+        assert result.ok, _messages(result)
+        assert _files(setup_record) == before                    # dry run
+        assert (result.window_source, result.shift_source) == ("User", "User")
+        assert result.windows == STORED_WINDOWS and result.shifts == STORED_SHIFTS
+        assert result.search_bounds == ((1000, 1000), (-3066, -3066))
+        assert result.checks is not None and result.checks.results
+        assert result.diagnostics and all(p.exists() for p in result.diagnostics.values())
+        graph = result.record.graph
+        align = URIRef(DYN + f"{TEST_ID}_alignment")
+        assert graph.value(align, URIRef(DYN + "hasShiftSource")) == Literal("User", datatype=XSD.string)
+        detect = URIRef(DYN + f"{TEST_ID}_incident_detect")
+        assert graph.value(detect, URIRef(DYN + "hasWindowSource")) == Literal("User", datatype=XSD.string)
+
+    def test_detect_and_search(self, om, setup_record):
+        result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                       analysis={p: {"hasKTrials": k} for p, k in OPERATOR_K_TRIALS.items()},
+                       seed=3, run_search_checks=False)
+        assert result.ok, _messages(result)
+        assert (result.window_source, result.shift_source) == ("Computed", "Computed")
+        assert result.seed == 3 and result.expected_shifts is not None
+        (t0, t1), (r0, r1) = result.search_bounds
+        assert t0 < result.expected_shifts[0] < t1 and r0 < result.expected_shifts[1] < r1
+        assert t0 <= result.shifts[0] <= t1 and r0 <= result.shifts[1] <= r1
+        for pulse, (start, _) in result.windows.items():
+            # same wave as the operator's window (a quarter pulse; the pulse length differs)
+            assert abs(start - STORED_WINDOWS[pulse][0]) < 4000, (pulse, result.windows)
+
+    def test_apply_keeps_stamps_and_passes_the_full_gate(self, om, setup_record):
+        test = URIRef(DYN + TEST_ID)
+        created = Graph().parse(setup_record / f"{TEST_ID}.ttl", format="turtle").value(
+            test, URIRef(DYN + "hasCreatedDate"))
+        result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                       windows=STORED_WINDOWS, shifts=STORED_SHIFTS, dry_run=False,
+                       run_search_checks=False)
+        assert result.ok and result.written, _messages(result)
+        files = _files(setup_record)
+        assert f"raw/{TEST_ID}_raw.csv" in files and f"processed/{TEST_ID}_processed.csv" in files
+        graph = Graph().parse(result.ttl_path, format="turtle")
+        assert graph.value(test, URIRef(DYN + "hasCreatedDate")) == created
+        assert graph.value(test, URIRef(DYN + "hasModifiedBy")) == URIRef(USER)
+
+        refused = _save(om, mode="edit")
+        assert any("is analysed" in e for e in refused.errors)
+
+    def test_alignment_output_is_not_a_choice(self, om, setup_record):
+        result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                       analysis={"alignment": {"hasTransmittedShiftValue": 1000}})
+        assert any("alignment output" in e for e in result.errors)
+
+    def test_needs_raw_and_existing_record_for_edit(self, om, folder):
+        assert any("raw signal" in e for e in _save(om, stage="analysis").errors)
+        missing = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw())
+        assert any("No test record to edit" in e for e in missing.errors)

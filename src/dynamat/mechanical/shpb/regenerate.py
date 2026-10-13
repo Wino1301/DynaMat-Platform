@@ -111,6 +111,7 @@ from .pipeline import (
     detect_windows,
     form_number,
     k_trials_of,
+    load_specimen_data,
     local_name,
     measure_raw_dt_ms,
     metric_of,
@@ -521,7 +522,7 @@ def regenerate_specimen(
             specimen_loader = SpecimenLoader(ontology_manager)
             specimen_loader.load_specimen_files()
         if state.specimen_uri and not state.is_elastic:
-            state.specimen_data = _load_specimen_data(
+            state.specimen_data = load_specimen_data(
                 state.specimen_uri, ontology_manager
             )
             if not state.specimen_data:
@@ -661,32 +662,6 @@ def discover_missing(specimens_dir: Path | None = None) -> list:
         s for s in discover_specimens(specimens_dir)
         if not has_processed_output(s, specimens_dir)
     ]
-
-
-def _load_specimen_data(specimen_uri: str, ontology_manager) -> dict[str, Any] | None:
-    """Specimen properties, flat-keyed by full ``dyn:`` URI.
-
-    :func:`build_calculator` reads ``dyn:hasOriginalCrossSection`` /
-    ``dyn:hasOriginalHeight`` / ``dyn:hasMaterial`` off this dict, so it needs
-    the flat shape from :meth:`InstanceQueryBuilder.load_full_instance_data` —
-    the same source the specimen-selection page uses.  ``SpecimenLoader``'s
-    ``get_specimen_data`` returns a *bucketed* dict
-    (``dimensions`` / ``material`` / …) and is not interchangeable here.
-    """
-    from ...config import config
-
-    builder = ontology_manager.get_instance_index(
-        config.specimen_roots(), f"{_DYN_NS}Specimen", "*_specimen.ttl",
-    )
-    if builder is None:
-        logger.error("No specimen instance index available")
-        return None
-    data = builder.load_full_instance_data(specimen_uri)
-    if not data:
-        return None
-    data = dict(data)
-    data.setdefault("uri", specimen_uri)
-    return data
 
 
 def _time_series_unit(graph: Graph) -> str | None:

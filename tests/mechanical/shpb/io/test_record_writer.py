@@ -333,3 +333,17 @@ class TestRecordSetup:
             assert form[f"{DYN_NS}{p}"]["source"] == "Computed"
             assert form[f"{DYN_NS}{p}"]["activity"] == DYN_NS + "_val_equipment"
         assert "source" not in form[f"{DYN_NS}hasStrikerVelocity"]
+
+    def test_pulse_characteristics_without_a_sampling_interval(self, ontology_manager):
+        """The headless setup stage has no raw data yet: everything but ``pulse_points``."""
+        from dynamat.mechanical.shpb.io.record_setup import compute_pulse_characteristics
+
+        equipment = {"striker_bar": {"length": 457.2, "length_unc": 0.5},
+                     "incident_bar": {"wave_speed": 4953.3, "density": 8.0825}}
+        form = {f"{DYN_NS}hasStrikerVelocity": {"value": 20.0, "uncertainty": 0.1}}
+        with_dt = compute_pulse_characteristics(equipment, form, 0.0125, ontology_manager)
+        without = compute_pulse_characteristics(equipment, form, None, ontology_manager)
+        assert with_dt["pulse_points"] == int(with_dt["pulse_duration"] * 1e-3 / 12.5e-9)
+        assert "pulse_points" not in without
+        assert {k: v for k, v in with_dt.items() if k != "pulse_points"} == without
+        assert without["pulse_strain_amplitude_unc"] > 0

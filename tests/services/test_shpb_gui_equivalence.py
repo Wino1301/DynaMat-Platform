@@ -73,7 +73,7 @@ def replayed_state(om):
         TEST_PLACEHOLDER, apply_pulse_uncertainties, compute_pulse_characteristics,
         stamp_computed_pulse_values,
     )
-    from dynamat.mechanical.shpb.regenerate import _load_specimen_data
+    from dynamat.mechanical.shpb.pipeline import load_specimen_data
 
     state = P.AnalysisState()
     TestTTLLoader(qudt_manager=om.qudt_manager).load(FIXTURE_DIR / f"{TEST_ID}.ttl", state)
@@ -82,7 +82,7 @@ def replayed_state(om):
     state.csv_file_path = FIXTURE_DIR / "raw" / f"{TEST_ID}_raw.csv"
     state.specimen_id = FIXTURE_SPECIMEN
     state.specimen_uri = DYN + "DYNML_SS316_0040"
-    state.specimen_data = _load_specimen_data(state.specimen_uri, om)
+    state.specimen_data = load_specimen_data(state.specimen_uri, om)
     state.equipment_form_data[DYN + "hasTestID"] = TEST_ID
     state.equipment_form_data[DYN + "performedOn"] = state.specimen_uri
     loader = SpecimenLoader(om)

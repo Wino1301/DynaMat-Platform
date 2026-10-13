@@ -555,7 +555,10 @@ class EquipmentPage(BaseSHPBPage):
         if not form_data:
             return
         self._stamp_computed_pulse_values(form_data)
-        if not self.state.equipment_properties:
+        # The page runs after the raw-data page, so a missing sampling
+        # interval means no raw data: store nothing, as before the headless
+        # setup stage made the interval optional in compute_pulse_characteristics.
+        if not self.state.equipment_properties or not self.state.sampling_interval:
             return
         try:
             chars = compute_pulse_characteristics(
