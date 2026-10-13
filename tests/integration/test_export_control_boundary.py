@@ -67,7 +67,7 @@ import pytest
 from rdflib import Graph
 
 import dynamat.config as _cfg
-from dynamat.gui.dependencies.generation_engine import GenerationEngine
+from dynamat.ontology.rules.generation_engine import GenerationEngine
 from dynamat.ontology.consensus import ConsensusRunner
 from dynamat.ontology.query.export_control import (
     batches_root_for_batch,

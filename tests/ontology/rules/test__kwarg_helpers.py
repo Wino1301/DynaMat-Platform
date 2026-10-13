@@ -1,4 +1,4 @@
-"""Unit tests for dynamat.gui.dependencies._kwarg_helpers.
+"""Unit tests for dynamat.ontology.rules._kwarg_helpers.
 
 Single tiny function (``_extract_kwarg``) used by both calculation_engine
 and generation_engine to find a semantic-pattern input in a kwargs dict
@@ -17,7 +17,7 @@ Validates that:
 
 import pytest
 
-from dynamat.gui.dependencies._kwarg_helpers import _extract_kwarg
+from dynamat.ontology.rules._kwarg_helpers import _extract_kwarg
 
 
 class TestExtractKwarg:

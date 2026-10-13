@@ -30,7 +30,7 @@ Ontology Terms
 
 Related Modules
 ---------------
-- :mod:`dynamat.gui.dependencies.constraint_manager` -- produces the
+- :mod:`dynamat.ontology.rules.constraint_manager` -- produces the
   ``Constraint`` objects :func:`governed_fields` walks.
 - ``rule_scenario_qt_driver`` / ``rule_scenario_headless_driver`` --
   the two implementations of :class:`RuleDriver`.

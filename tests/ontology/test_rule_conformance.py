@@ -48,8 +48,8 @@ from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
 from dynamat.config import Config
-from dynamat.gui.dependencies.constraint_manager import ConstraintManager
-from dynamat.gui.dependencies.rule_evaluator import RuleEvaluator
+from dynamat.ontology.rules.constraint_manager import ConstraintManager
+from dynamat.ontology.rules.rule_evaluator import RuleEvaluator
 from dynamat.ontology.core.precision import round_significant
 from dynamat.ontology.manager import OntologyManager
 from dynamat.ontology.rule_conformance import check_rule_conformance

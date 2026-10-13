@@ -1,4 +1,4 @@
-"""Unit tests for dynamat.gui.dependencies.constraint_manager.
+"""Unit tests for dynamat.ontology.rules.constraint_manager.
 
 ConstraintManager loads constraint TTL files from
 ``Config.ONTOLOGY_DIR/constraints/`` and parses each ``gui:Constraint``
@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import pytest
 
-from dynamat.gui.dependencies.constraint_manager import (
+from dynamat.ontology.rules.constraint_manager import (
     Constraint,
     ConstraintManager,
     TriggerLogic,

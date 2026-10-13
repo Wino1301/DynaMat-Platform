@@ -33,10 +33,13 @@ Ontology Terms
 
 Related Modules
 ---------------
-- :mod:`dynamat.ontology.input_contract` — the save gate; runs
-  :class:`RuleEvaluator` through
-  :mod:`dynamat.ontology.rule_conformance`.  The one ontology -> GUI
-  import edge, kept Qt-free by this facade being lazy.
+- :mod:`dynamat.ontology.rules` — the Qt-free engines this package
+  drives (:class:`ConstraintManager`, :class:`CalculationEngine`,
+  :class:`GenerationEngine`, :class:`RuleEvaluator`, the condition
+  matcher).  They lived here until 2026-10-13; the old module paths
+  (``dynamat.ontology.rules.rule_evaluator`` and siblings) are
+  aliases of the canonical modules, and this facade still re-exports
+  their public names.
 - :mod:`dynamat.gui.builders.ontology_form_builder` — primary
   consumer; constructs a :class:`DependencyManager` after building
   each form and delegates field wiring.
@@ -68,29 +71,22 @@ broadcast channel — failures surface through three live channels:
 ``self.logger.error`` with full traceback, the bounded
 ``_recent_errors`` buffer (last 10, accessible via
 ``get_statistics()['errors']``), and the per-constraint /
-per-operation ``Counter`` tallies.  Two pure-function helper modules
-back the orchestrator: :mod:`widget_values` (widget-type dispatch
-for read / write / reset / signal-connect) and
-:mod:`condition_evaluator` (the four trigger-pattern matchers plus
-the underlying value-comparison primitives).
+per-operation ``Counter`` tallies.  :mod:`widget_values` (widget-type
+dispatch for read / write / reset / signal-connect) backs it here;
+the condition matcher and the engines live in
+:mod:`dynamat.ontology.rules`.
 
-:class:`RuleEvaluator` is the second executor of the same rules: it
-takes one record's values instead of live widgets and computes the
-outcome the rules produce (final visibility, derived values with
-their propagated uncertainty, populated values, the ID pattern and
-the allowed dropdown options).  The save gate
-(:class:`dynamat.ontology.input_contract.InputContract`) runs it as a
-conformance check, so it imports no Qt.
+:class:`RuleEvaluator` (in :mod:`dynamat.ontology.rules`) is the
+second executor of the same rules: it takes one record's values
+instead of live widgets and computes the outcome the rules produce.
+The save gate and the headless save service
+(:mod:`dynamat.services.specimens`) run it.
 
 Every re-export is materialised **lazily** through :pep:`562`
-``__getattr__``.  Python runs a package's ``__init__`` before any of
-its submodules, so the old eager ``from .dependency_manager import
-DependencyManager`` here meant that importing the Qt-free engines
-(:mod:`constraint_manager`, :mod:`condition_evaluator`,
-:mod:`calculation_engine`, :mod:`generation_engine`,
-:mod:`rule_evaluator`) loaded PyQt6 too.  The ontology layer's save
-gate imports those engines, and must stay importable without Qt.
-Mirrors the lazy facade in :mod:`dynamat.gui`.
+``__getattr__``, so ``from dynamat.gui.dependencies import
+ConstraintManager`` loads no Qt; only :class:`DependencyManager` (and
+:mod:`widget_values`) import PyQt6.  Mirrors the lazy facade in
+:mod:`dynamat.gui`.
 
 Examples
 --------
@@ -106,21 +102,22 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-#: Re-exported symbol -> the submodule that defines it.  Only
-#: ``dependency_manager`` imports PyQt6; the rest are Qt-free.
+#: Re-exported symbol -> the module that defines it.  Only
+#: ``dependency_manager`` imports PyQt6; the engines are the Qt-free
+#: :mod:`dynamat.ontology.rules` modules.
 _SYMBOL_MODULES = {
     # Main orchestrator (Qt)
     "DependencyManager": ".dependency_manager",
     # Qt-free record-level executor
-    "RuleEvaluator": ".rule_evaluator",
-    "RuleOutcome": ".rule_evaluator",
+    "RuleEvaluator": "dynamat.ontology.rules.rule_evaluator",
+    "RuleOutcome": "dynamat.ontology.rules.rule_evaluator",
     # Engines
-    "CalculationEngine": ".calculation_engine",
-    "GenerationEngine": ".generation_engine",
+    "CalculationEngine": "dynamat.ontology.rules.calculation_engine",
+    "GenerationEngine": "dynamat.ontology.rules.generation_engine",
     # Constraint system
-    "ConstraintManager": ".constraint_manager",
-    "Constraint": ".constraint_manager",
-    "TriggerLogic": ".constraint_manager",
+    "ConstraintManager": "dynamat.ontology.rules.constraint_manager",
+    "Constraint": "dynamat.ontology.rules.constraint_manager",
+    "TriggerLogic": "dynamat.ontology.rules.constraint_manager",
 }
 
 

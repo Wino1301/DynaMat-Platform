@@ -278,7 +278,7 @@ class TestInputContractConstruction:
         assert contract.ontology_graph is ontology_manager.graph
 
     def test_from_ontology_manager_is_rule_aware(self, ontology_manager):
-        from dynamat.gui.dependencies.rule_evaluator import RuleEvaluator
+        from dynamat.ontology.rules.rule_evaluator import RuleEvaluator
 
         contract = InputContract.from_ontology_manager(ontology_manager)
         assert isinstance(contract.rule_evaluator, RuleEvaluator)

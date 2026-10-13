@@ -150,7 +150,7 @@ wizard.show()
 
 - `src/dynamat/gui/core/README.md` — widget factory, form manager, data handler, SHACL validator
 - `src/dynamat/gui/builders/README.md` — `OntologyFormBuilder` and layout strategies
-- `src/dynamat/gui/dependencies/README.md` — TTL-driven constraint engine
+- `src/dynamat/gui/dependencies/README.md` — Qt executor of the `gui:` rules (the Qt-free engines live in `src/dynamat/ontology/rules/README.md`)
 - `src/dynamat/gui/widgets/README.md` — base primitives, plotting, forms, analysis pathways
 - `src/dynamat/gui/widgets/analysis/README.md` — analysis-pathway namespace (SHPB + calibration + shared)
 - `src/dynamat/gui/parsers/rdf_core.py` — `create_quantity_value` and the canonical RDF write helpers

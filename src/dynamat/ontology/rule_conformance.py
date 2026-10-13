@@ -4,7 +4,7 @@ Role
 ----
 The save gate's rule-conformance check.  For every in-scope record of a
 data graph whose class has ``gui:Constraint`` rules, it asks
-:class:`~dynamat.gui.dependencies.rule_evaluator.RuleEvaluator` what the
+:class:`~dynamat.ontology.rules.rule_evaluator.RuleEvaluator` what the
 rules produce for the record's values and reports each difference as a
 blocking :class:`~dynamat.ontology.input_contract.ValidationViolation`
 (``severity="Violation"``) in the same report as the SHACL results.
@@ -45,9 +45,9 @@ Ontology Terms
 Related Modules
 ---------------
 - :mod:`dynamat.ontology.input_contract` — the only caller
-- :mod:`dynamat.gui.dependencies.rule_evaluator` — computes the
-  expected outcome (Qt-free; see Notes for the layering)
-- :mod:`dynamat.gui.dependencies.condition_evaluator` — class
+- :mod:`dynamat.ontology.rules.rule_evaluator` — computes the
+  expected outcome (Qt-free)
+- :mod:`dynamat.ontology.rules.condition_evaluator` — class
   membership for filter checks
 - :mod:`dynamat.ontology.tree_validation` — attributes the results to
   files for ``dynamat --validate``
@@ -102,15 +102,12 @@ only through the legacy display-unit allowance (all specimen
 cross-sections from inch-typed diameters).  Everything else that differs differs by
 far more than rounding and is reported.
 
-**Layering.**  This module (ontology layer) imports
-:mod:`dynamat.gui.dependencies.rule_evaluator`, the one place the
-ontology layer depends on the GUI package.  The rule engines live in
-``gui/dependencies`` because the form is their first consumer, and
-moving them would churn every import site while two other change sets
-are open on the same files.  The edge is kept safe by the lazy
-``dynamat.gui.dependencies`` facade (no PyQt6 is loaded) and by
-:mod:`~dynamat.ontology.input_contract` importing this module only when
-a rule-aware contract validates.
+**Layering.**  The rule engines live in :mod:`dynamat.ontology.rules`
+(moved from ``gui/dependencies`` on 2026-10-13), so this module imports
+nothing from the GUI package.  :mod:`~dynamat.ontology.input_contract`
+still imports it lazily, only when a rule-aware contract validates:
+the engines load the SHPB pulse formulas, which a SHACL-only gate does
+not need.
 
 Public API
 ----------
@@ -127,19 +124,19 @@ from typing import TYPE_CHECKING, Any
 from rdflib import BNode, Graph, URIRef
 from rdflib.namespace import RDF
 
-from dynamat.gui.dependencies.condition_evaluator import is_instance_of_class
-from dynamat.gui.dependencies.rule_evaluator import (
+from dynamat.ontology.core.namespace_manager import NamespaceManager
+from dynamat.ontology.core.precision import round_significant
+from dynamat.ontology.input_contract import ValidationViolation
+from dynamat.ontology.rules.condition_evaluator import is_instance_of_class
+from dynamat.ontology.rules.rule_evaluator import (
     CalculationOutcome,
     RuleEvaluator,
     RuleOutcome,
     record_values,
 )
-from dynamat.ontology.core.namespace_manager import NamespaceManager
-from dynamat.ontology.core.precision import round_significant
-from dynamat.ontology.input_contract import ValidationViolation
 
 if TYPE_CHECKING:
-    from dynamat.gui.dependencies.constraint_manager import Constraint
+    from dynamat.ontology.rules.constraint_manager import Constraint
 
 logger = logging.getLogger(__name__)
 

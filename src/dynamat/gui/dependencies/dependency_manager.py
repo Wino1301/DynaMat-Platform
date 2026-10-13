@@ -49,15 +49,15 @@ Related Modules
 ---------------
 - :mod:`dynamat.gui.dependencies.widget_values` — widget-type dispatch
   (extract / set / reset / connect-signal) for primitive + QV widgets.
-- :mod:`dynamat.gui.dependencies.condition_evaluator` — pure-function
+- :mod:`dynamat.ontology.rules.condition_evaluator` — pure-function
   trigger-pattern matcher.
-- :mod:`dynamat.gui.dependencies.constraint_manager` — TTL constraint
+- :mod:`dynamat.ontology.rules.constraint_manager` — TTL constraint
   loader returning :class:`Constraint` instances.
-- :mod:`dynamat.gui.dependencies.calculation_engine`,
-  :mod:`dynamat.gui.dependencies.generation_engine` — operation
+- :mod:`dynamat.ontology.rules.calculation_engine`,
+  :mod:`dynamat.ontology.rules.generation_engine` — operation
   executors invoked from :meth:`_action_calculate` /
   :meth:`_action_generate`.
-- :mod:`dynamat.gui.dependencies.rule_evaluator` — the Qt-free twin
+- :mod:`dynamat.ontology.rules.rule_evaluator` — the Qt-free twin
   behind the save gate; shares the trigger read
   (``rule_trigger_values``), the calculation grouping
   (``calculation_rules_by_target``) and the cascade bound
@@ -105,18 +105,19 @@ from rdflib.namespace import RDFS
 from ...ontology import NamespaceManager, OntologyManager
 from ...ontology.core.precision import decimals_for
 from ...ontology.types import COMPUTED_SOURCE
-from ..core.data_handler import is_rule_hidden
-from . import condition_evaluator, widget_values
-from ._kwarg_helpers import _extract_kwarg
-from .calculation_engine import CalculationEngine
-from .constraint_manager import Constraint, ConstraintManager, TriggerLogic
-from .generation_engine import GenerationEngine
-from .rule_evaluator import (
+from ...ontology.rules import condition_evaluator
+from ...ontology.rules._kwarg_helpers import _extract_kwarg
+from ...ontology.rules.calculation_engine import CalculationEngine
+from ...ontology.rules.constraint_manager import Constraint, ConstraintManager, TriggerLogic
+from ...ontology.rules.generation_engine import GenerationEngine
+from ...ontology.rules.rule_evaluator import (
     MAX_RETRIGGER_DEPTH,
     calculation_rules_by_target,
     generation_rules_by_target,
     rule_trigger_values,
 )
+from ..core.data_handler import is_rule_hidden
+from . import widget_values
 
 if TYPE_CHECKING:
     from ..widgets.base.property_display import PropertyDisplayWidget

@@ -20,7 +20,7 @@ Ontology Terms
 Related Modules
 ---------------
 - :mod:`dynamat.gui.dependencies.dependency_manager` and
-  :mod:`dynamat.gui.dependencies.rule_evaluator` -- the two executors.
+  :mod:`dynamat.ontology.rules.rule_evaluator` -- the two executors.
 """
 
 from __future__ import annotations

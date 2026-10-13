@@ -31,7 +31,7 @@ Related Modules
 - :mod:`dynamat.gui.core.widget_ledger` — :class:`WidgetBuildRecord`
   (``requested_type``, ``decision_path``, ``created_type``,
   ``created_class``, ``is_mismatch``, ``message``, ``population``).
-- :mod:`dynamat.gui.dependencies.constraint_manager` — source of the
+- :mod:`dynamat.ontology.rules.constraint_manager` — source of the
   constraint analysis.
 - :mod:`tools.validators.unit_value_widget_validator` — measurement
   widget checks.
@@ -60,7 +60,7 @@ from PyQt6.QtWidgets import (
 )
 
 from dynamat.gui.core import WidgetFactory
-from dynamat.gui.dependencies import ConstraintManager
+from dynamat.ontology.rules import ConstraintManager
 from dynamat.ontology import OntologyManager, PropertyMetadata
 from tools.validators import validate_unit_value_widget
 

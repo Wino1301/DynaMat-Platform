@@ -1,4 +1,4 @@
-"""Unit tests for dynamat.gui.dependencies.calculation_engine.
+"""Unit tests for dynamat.ontology.rules.calculation_engine.
 
 CalculationEngine is a registry of pure-math functions (area + SHPB
 pulse characteristics) plus their uncertainty-propagation companions.
@@ -29,7 +29,7 @@ import math
 
 import pytest
 
-from dynamat.gui.dependencies.calculation_engine import CalculationEngine
+from dynamat.ontology.rules.calculation_engine import CalculationEngine
 
 
 @pytest.fixture

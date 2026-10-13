@@ -61,7 +61,7 @@ Related Modules
   coefficient default).
 - :mod:`dynamat.gui.widgets.analysis.shpb.pages` — wizard pages
   that drive every class in this package.
-- :mod:`dynamat.gui.dependencies.calculation_engine` — wraps
+- :mod:`dynamat.ontology.rules.calculation_engine` — wraps
   :class:`PulseCharacteristics` for the dependency-driven pulse
   calc methods exposed to the wizard.
 

@@ -44,7 +44,7 @@ instance (written by :class:`InstanceWriter`, not this module):
 
 Related Modules
 ---------------
-- :mod:`dynamat.gui.dependencies.calculation_engine` — primary
+- :mod:`dynamat.ontology.rules.calculation_engine` — primary
   consumer; backs the 5 derived pulse-calc methods on the wizard
   with this calculator.
 - :mod:`dynamat.mechanical.shpb.core.pulse_windows` — consumes

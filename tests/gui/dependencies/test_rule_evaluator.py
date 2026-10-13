@@ -1,4 +1,4 @@
-"""Unit tests for dynamat.gui.dependencies.rule_evaluator.
+"""Unit tests for dynamat.ontology.rules.rule_evaluator.
 
 ``RuleEvaluator`` runs the shipped ``gui:`` form rules over one record's
 values without Qt and reports the outcome the save gate compares
@@ -64,8 +64,8 @@ from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
 from dynamat.config import Config
-from dynamat.gui.dependencies.constraint_manager import ConstraintManager
-from dynamat.gui.dependencies.rule_evaluator import (
+from dynamat.ontology.rules.constraint_manager import ConstraintManager
+from dynamat.ontology.rules.rule_evaluator import (
     RuleEvaluator,
     as_widget_value,
     calculation_rules_by_target,
@@ -410,7 +410,7 @@ def test_evaluator_imports_without_pyqt6():
     probe = textwrap.dedent("""
         import sys
         sys.modules["PyQt6"] = None
-        from dynamat.gui.dependencies.rule_evaluator import RuleEvaluator
+        from dynamat.ontology.rules.rule_evaluator import RuleEvaluator
         import dynamat.gui.dependencies as deps
         assert deps.RuleEvaluator is RuleEvaluator
         assert not any(name.startswith("PyQt6.") for name in sys.modules)

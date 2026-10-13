@@ -105,7 +105,7 @@ See the three subpackage READMEs for the full per-symbol API reference.
 
 **Downstream** (imported by):
 - `dynamat.gui.widgets.analysis.shpb.pages.*` — production wizard pages drive every public class in this package.
-- `dynamat.gui.dependencies.calculation_engine` — wraps `PulseCharacteristics` for the dependency-driven pulse-calc methods exposed to the wizard.
+- `dynamat.ontology.rules.calculation_engine` — wraps `PulseCharacteristics` for the dependency-driven pulse-calc methods exposed to the wizard.
 - Notebooks under `notebooks/shpb/` — direct `core` + `metrics` usage for ad-hoc analysis.
 - `tests/unc/` — uncertainty-propagation regression tests across the `core` calculator and the `metrics` stage modules.
 

@@ -80,7 +80,7 @@ from rdflib.namespace import XSD
 
 from dynamat.gui.parsers import rdf_core
 from dynamat.gui.widgets.analysis.shpb.constants import COMPUTED_SOURCE, DYN_NS
-from dynamat.gui.dependencies.constraint_manager import ConstraintManager
+from dynamat.ontology.rules.constraint_manager import ConstraintManager
 from dynamat.gui.widgets.analysis.shpb.pages.equipment_page import (
     _EQUIPMENT_INSTANCE_ID,
     _EXCLUDED_FORM_GROUPS,

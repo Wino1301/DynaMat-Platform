@@ -28,7 +28,7 @@ Related Modules
   ``specimen_id`` widget type.
 - :mod:`dynamat.gui.dependencies.widget_values` — extract / set / reset /
   signal-connect dispatch.
-- :mod:`dynamat.gui.dependencies.generation_engine` — produces the full
+- :mod:`dynamat.ontology.rules.generation_engine` — produces the full
   ID string fed to :meth:`set_specimen_id`.
 """
 

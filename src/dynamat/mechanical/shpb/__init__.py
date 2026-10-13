@@ -57,7 +57,7 @@ Related Modules
 - :mod:`dynamat.ontology.query.shpb_domain_queries` — SHPB-specific
   batch queries consumed by ``io.specimen_loader`` (and increasingly
   by ``io.calculator_builder`` / ``metrics.bridge`` directly).
-- :mod:`dynamat.gui.dependencies.calculation_engine` — wraps
+- :mod:`dynamat.ontology.rules.calculation_engine` — wraps
   :class:`PulseCharacteristics` for the dependency-driven pulse
   calculations exposed to the wizard.
 - ``notebooks/shpb/`` — interactive notebooks consuming the ``core``

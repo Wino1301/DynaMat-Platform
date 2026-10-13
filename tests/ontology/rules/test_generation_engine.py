@@ -1,4 +1,4 @@
-"""Unit tests for dynamat.gui.dependencies.generation_engine.
+"""Unit tests for dynamat.ontology.rules.generation_engine.
 
 GenerationEngine renders ``{placeholder}`` templates and orchestrates
 the specimen-ID flow (material URI -> material code lookup -> next
@@ -27,7 +27,7 @@ from datetime import datetime
 
 import pytest
 
-from dynamat.gui.dependencies.generation_engine import GenerationEngine
+from dynamat.ontology.rules.generation_engine import GenerationEngine
 
 
 @pytest.fixture

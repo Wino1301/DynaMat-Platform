@@ -55,7 +55,7 @@ import pytest
 from rdflib import Graph, URIRef
 
 import dynamat.config as _cfg
-from dynamat.gui.dependencies.generation_engine import GenerationEngine
+from dynamat.ontology.rules.generation_engine import GenerationEngine
 from dynamat.gui.parsers import rdf_core
 from dynamat.ontology.query import (
     calibrations_using_tests,

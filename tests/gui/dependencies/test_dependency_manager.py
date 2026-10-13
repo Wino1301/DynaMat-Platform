@@ -115,7 +115,7 @@ from pathlib import Path
 
 import pytest
 
-from dynamat.gui.dependencies.constraint_manager import Constraint, TriggerLogic
+from dynamat.ontology.rules.constraint_manager import Constraint, TriggerLogic
 from dynamat.gui.dependencies.dependency_manager import (
     DependencyManager,
     _RECENT_ERRORS_WINDOW,

@@ -99,6 +99,8 @@ dynamat/ontology/
 ├── generated_shapes.py              # Storage-unit shapes generated from dyn:hasUnit / qudt:hasQuantityKind
 ├── tree_validation.py               # validate_data_tree (behind `dynamat --validate`)
 │
+├── rules/                           # Qt-free gui: rule engines + RuleEvaluator (see rules/README.md)
+│
 ├── core/                            # TTL loader + namespace registry
 │   ├── ontology_loader.py
 │   ├── namespace_manager.py
@@ -220,6 +222,7 @@ One short line per sub-package plus a link to its README — that's the source o
 | `cache/` | URI-keyed in-memory `MetadataCache` | [`cache/README.md`](cache/README.md) |
 | `qudt/` | Curated unit dictionary (`qudt_units.ttl`, no download) + `QUDTManager` + `QUDTConverter` + `PropertyUnitResolver` + `QVHelper` | [`qudt/README.md`](qudt/README.md) |
 | `consensus/` | Inverse-variance aggregation of measured QV values (`ConsensusRunner`) | [`consensus/README.md`](consensus/README.md) |
+| `rules/` | Qt-free executors of the `gui:` form rules (`ConstraintManager`, `CalculationEngine`, `GenerationEngine`, `RuleEvaluator`); moved from `gui/dependencies` 2026-10-13. The ontology layer imports nothing from `dynamat.gui` | [`rules/README.md`](rules/README.md) |
 
 ## Quick Start
 
@@ -362,7 +365,7 @@ The writers that produce these records require a creator and raise `ValueError` 
 
 **Generated checks at the gate (2026-10-09).** Two more checks run inside `InputContract`, both generated from the ontology rather than written beside it, so the GUI and the gate agree on any ontology change:
 
-- *Form rules.* `rule_conformance.check_rule_conformance` runs the `gui:` rules (`constraints/gui_*_rules.ttl`) over every in-scope record whose class has rules, through the Qt-free `gui.dependencies.RuleEvaluator` (the same full pass and calculation settlement the form runs when it loads a record; a field the rules hid does not drive other rules), the same engines the form runs (`ConstraintManager`, `condition_evaluator`, `CalculationEngine` with uncertainty propagation, the QUDT façade, `GenerationEngine`). Each difference is a `Violation` whose source shape is the rule's URI: a field the rules hide is stored; a derived value or its `qudt:standardUncertainty` differs from the formula over the stored inputs, is missing although its inputs are stored, or is stored although an input is missing or no rule deriving it applies (the form clears it; decided 2026-10-09); a `gui:makeReadOnly` populated field differs from the selected individual; a generated ID does not match its template for the material (only when a generation rule applies: the form keeps a loaded record's ID, decided 2026-10-12); a value is one a filtered dropdown excludes. Tolerance: relative `1e-5`, absolute `1e-6` in the storage unit, and a stored uncertainty must equal the propagated one to 6 significant figures (the platform's precision rule, `ontology.core.precision`, decided 2026-10-12); a documented legacy branch still accepts the old 6-decimal rounding in any unit the widget offers, which 18 records on the 2026-10-12 tree need (the module docstring has the derivation). A new or changed rule is enforced with no code change.
+- *Form rules.* `rule_conformance.check_rule_conformance` runs the `gui:` rules (`constraints/gui_*_rules.ttl`) over every in-scope record whose class has rules, through the Qt-free `ontology.rules.RuleEvaluator` (the same full pass and calculation settlement the form runs when it loads a record; a field the rules hid does not drive other rules), the same engines the form runs (`ConstraintManager`, `condition_evaluator`, `CalculationEngine` with uncertainty propagation, the QUDT façade, `GenerationEngine`). Each difference is a `Violation` whose source shape is the rule's URI: a field the rules hide is stored; a derived value or its `qudt:standardUncertainty` differs from the formula over the stored inputs, is missing although its inputs are stored, or is stored although an input is missing or no rule deriving it applies (the form clears it; decided 2026-10-09); a `gui:makeReadOnly` populated field differs from the selected individual; a generated ID does not match its template for the material (only when a generation rule applies: the form keeps a loaded record's ID, decided 2026-10-12); a value is one a filtered dropdown excludes. Tolerance: relative `1e-5`, absolute `1e-6` in the storage unit, and a stored uncertainty must equal the propagated one to 6 significant figures (the platform's precision rule, `ontology.core.precision`, decided 2026-10-12); a documented legacy branch still accepts the old 6-decimal rounding in any unit the widget offers, which 18 records on the 2026-10-12 tree need (the module docstring has the derivation). A new or changed rule is enforced with no code change.
 - *Storage units.* `dyn:hasUnit` is a measurement property's canonical **storage unit**, and `qudt:hasQuantityKind` its kind: every `qudt:QuantityValue` stored on the property uses both, whatever unit the form displayed (display units are presentation only). `generated_shapes.build_unit_conformance_shapes` writes one SHACL node shape per annotated property (`sh:targetObjectsOf` the property, namespace `https://dynamat.utep.edu/ontology/generated#`); `InputContract` merges them into its shapes graph once per contract and never into the ontology graph. `gui.parsers.rdf_core.create_quantity_value` normalises to the storage unit on write and refuses a value it cannot convert.
 
 The hand-written field-applicability shapes these checks supersede were removed from `specimen_shapes.ttl` (heat treatment, surface finish, AM, casting, machining, build angle, and the forbidden-dimension branches of the cylindrical / cubic / dogbone shapes), so a finding is reported once. Shapes enforcing what no `gui:` rule declares stay: required dimensions, post-test dimension warnings, the composite phase recommendation, and `dyn:BatchInheritanceConstraint` (the batch-owned strip is policy in `query/batch_inheritance.py`, not a rule).
@@ -377,7 +380,7 @@ The GUI form save gate moved from `SHACLValidator` onto `InputContract` in the H
 
 ### GUI Constraints (`constraints/*.ttl`)
 
-Behavior constraints that live outside SHACL — generation templates, dependency rules, read-only triggers. Parsed by `dynamat.gui.dependencies.ConstraintManager`; executed against live widgets by `DependencyManager` and against stored records, at every save gate, by `RuleEvaluator` (see *Generated checks at the gate* above).
+Behavior constraints that live outside SHACL — generation templates, dependency rules, read-only triggers. Parsed by `dynamat.ontology.rules.ConstraintManager`; executed against live widgets by `DependencyManager` and against stored records, at every save gate, by `RuleEvaluator` (see *Generated checks at the gate* above).
 
 ## Adding New Properties
 
@@ -442,7 +445,6 @@ Pair it with lazy acquisition at the consumer (see `SpecimenFormWidget.instance_
   - `numpy` — array conversion inside `QUDTConverter`
 - **Internal**:
   - `dynamat.config` — supplies `Config.QUDT_UNITS_EXTENSION`, `Config.USE_SCHEMA_CACHE`, `USER_INDIVIDUALS_DIR` (the CLI resolves the default `--validate` roots; `tree_validation` reads only the record-collection folder names, e.g. `SPECIMENS_DIR.name`)
-  - `dynamat.gui.dependencies` — the one ontology -> GUI edge: `rule_conformance` imports the Qt-free `RuleEvaluator` and `condition_evaluator`, and `InputContract.from_ontology_manager` builds the evaluator (lazy import). The package facade is lazy, so no PyQt6 loads; the engines stay in `gui/dependencies` rather than moving here (see `rule_conformance`'s Notes)
 - **Downstream** (imports from this package):
   - `dynamat.gui.parsers` — `InstanceWriter`, `IndividualWriter` (uses `NamespaceManager`, `QUDTManager`)
   - `dynamat.gui.core` — `WidgetFactory`, `FormManager`, `DataHandler`

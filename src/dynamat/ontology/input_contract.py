@@ -24,7 +24,7 @@ Two generated checks run in the same pass, so every gate enforces them:
   (:mod:`dynamat.ontology.generated_shapes`).
 - **Form rules.**  A contract built with :meth:`from_ontology_manager`
   carries a Qt-free
-  :class:`~dynamat.gui.dependencies.rule_evaluator.RuleEvaluator` and,
+  :class:`~dynamat.ontology.rules.rule_evaluator.RuleEvaluator` and,
   after pyshacl, compares every in-scope record with what the ``gui:``
   rules produce (:mod:`dynamat.ontology.rule_conformance`); differences
   join the report as violations whose source shape is the rule.
@@ -64,8 +64,8 @@ Related Modules
 - :mod:`dynamat.ontology.generated_shapes` — storage-unit shapes merged
   into the shapes graph
 - :mod:`dynamat.ontology.rule_conformance` — the form-rule check, run
-  when a :class:`RuleEvaluator` is attached (imported lazily: it reaches
-  into ``dynamat.gui.dependencies``, Qt-free)
+  when a :class:`RuleEvaluator` is attached (imported lazily: it loads
+  the :mod:`dynamat.ontology.rules` engines)
 - :mod:`dynamat.ontology.manager` — supplies the loaded ontology graph
   (shapes, class definitions, catalog individuals)
 - :mod:`dynamat.ontology.tree_validation` — data-tree consumer behind
@@ -99,8 +99,8 @@ from rdflib import Graph, URIRef
 from rdflib.namespace import RDF, RDFS, Namespace
 
 if TYPE_CHECKING:
-    from dynamat.gui.dependencies.rule_evaluator import RuleEvaluator
     from dynamat.ontology.manager import OntologyManager
+    from dynamat.ontology.rules.rule_evaluator import RuleEvaluator
     from dynamat.ontology.validation import ValidationResult
 
 SH = Namespace("http://www.w3.org/ns/shacl#")
@@ -407,7 +407,7 @@ class InputContract:
 
         The production constructor: every gate holds an
         :class:`OntologyManager`, and only a contract built here carries
-        the :class:`~dynamat.gui.dependencies.rule_evaluator.RuleEvaluator`
+        the :class:`~dynamat.ontology.rules.rule_evaluator.RuleEvaluator`
         that enforces the ``gui:`` form rules (it needs the manager's
         form metadata, catalog individuals and unit façade).
 
@@ -424,14 +424,13 @@ class InputContract:
 
         Notes
         -----
-        The evaluator is imported here, not at module level: it lives
-        in ``dynamat.gui.dependencies`` (Qt-free; see
-        :mod:`dynamat.ontology.rule_conformance` for the layering) and
-        loading it at import time would close a cycle through
-        :mod:`dynamat.ontology`'s ``__init__``.  Construction is cheap;
-        the rules are parsed on the first validation.
+        The evaluator is imported here, not at module level: loading
+        :mod:`dynamat.ontology.rules` at import time would close a cycle
+        through :mod:`dynamat.ontology`'s ``__init__`` (which imports
+        this module).  Construction is cheap; the rules are parsed on
+        the first validation.
         """
-        from dynamat.gui.dependencies.rule_evaluator import (  # lazy: see Notes
+        from dynamat.ontology.rules.rule_evaluator import (  # lazy: see Notes
             RuleEvaluator,
         )
 
@@ -576,7 +575,7 @@ class InputContract:
             ]
 
         if self.rule_evaluator is not None:
-            from dynamat.ontology.rule_conformance import (  # lazy: GUI-package engines
+            from dynamat.ontology.rule_conformance import (  # lazy: loads the rule engines
                 check_rule_conformance,
             )
 

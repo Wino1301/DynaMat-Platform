@@ -1,4 +1,4 @@
-"""Unit tests for dynamat.gui.dependencies.condition_evaluator.
+"""Unit tests for dynamat.ontology.rules.condition_evaluator.
 
 The pure-pattern-matching layer that decides whether a constraint's
 trigger condition is satisfied. Five functions: ``_apply_logic_gate``,
@@ -38,7 +38,7 @@ import pytest
 from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import RDF, RDFS
 
-from dynamat.gui.dependencies.condition_evaluator import (
+from dynamat.ontology.rules.condition_evaluator import (
     _apply_logic_gate,
     evaluate_condition,
     has_any_value,
@@ -48,7 +48,7 @@ from dynamat.gui.dependencies.condition_evaluator import (
     value_matches,
     value_matches_single,
 )
-from dynamat.gui.dependencies.constraint_manager import TriggerLogic
+from dynamat.ontology.rules.constraint_manager import TriggerLogic
 
 
 # ============================================================================

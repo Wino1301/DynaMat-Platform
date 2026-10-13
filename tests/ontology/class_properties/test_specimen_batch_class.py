@@ -130,7 +130,7 @@ class TestBatchFormVisibilityRules:
 
     @pytest.fixture(scope="class")
     def constraint_manager(self):
-        from dynamat.gui.dependencies.constraint_manager import ConstraintManager
+        from dynamat.ontology.rules.constraint_manager import ConstraintManager
         return ConstraintManager()
 
     def test_five_batch_constraints_loaded(self, constraint_manager):

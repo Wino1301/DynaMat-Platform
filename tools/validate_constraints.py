@@ -17,7 +17,7 @@ from pathlib import Path
 
 
 
-from dynamat.gui.dependencies import ConstraintManager
+from dynamat.ontology.rules import ConstraintManager
 
 
 # URI namespace mappings

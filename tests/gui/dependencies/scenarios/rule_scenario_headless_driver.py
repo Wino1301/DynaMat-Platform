@@ -4,7 +4,7 @@ Headless (Qt-free) implementation of the form-rule scenario driver.
 Role
 ----
 Replays scenario actions as edits to one stored record and runs the
-record through :class:`~dynamat.gui.dependencies.rule_evaluator.RuleEvaluator`
+record through :class:`~dynamat.ontology.rules.rule_evaluator.RuleEvaluator`
 (the executor behind the save gate) after every action, then reads the
 outcome back into the same driver-agnostic :class:`Outcome` the Qt
 driver reports.  This is the headless side of the Qt / headless parity
@@ -27,7 +27,7 @@ Related Modules
 - ``rule_scenario_spec`` -- the protocol and data shapes implemented
   here.
 - ``rule_scenario_qt_driver`` -- the reference (Qt) driver.
-- :mod:`dynamat.gui.dependencies.rule_evaluator` -- the code under test.
+- :mod:`dynamat.ontology.rules.rule_evaluator` -- the code under test.
 
 Notes
 -----
@@ -65,8 +65,8 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from dynamat.gui.dependencies.condition_evaluator import is_instance_of_class, is_placeholder
-from dynamat.gui.dependencies.rule_evaluator import (
+from dynamat.ontology.rules.condition_evaluator import is_instance_of_class, is_placeholder
+from dynamat.ontology.rules.rule_evaluator import (
     RuleEvaluator,
     RuleOutcome,
     as_widget_value,
