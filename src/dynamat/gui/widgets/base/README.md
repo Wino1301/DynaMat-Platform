@@ -43,7 +43,7 @@ Measurement widgets (one family):
 | `BoundsQuantityValueWidget` | `bounds_quantity_value_widget.py` | `"bounds"` | Corridor: lower + upper spinboxes + unit dropdown; not a `QuantityValueWidget` |
 
 Measurement helpers:
-- `UncertaintySpinBox` (`uncertainty_spinbox.py`) — the uncertainty field of both point-value widgets: holds every value (set by a calculation, loaded, or typed) rounded to 6 significant figures and shows the decimals that needs (`dynamat.ontology.core.precision`, the rule the calculated value fields follow; decided 2026-10-12).  A fixed 6-decimal spinbox rounded a `7.18e-8 m2` uncertainty to zero.
+- `UncertaintySpinBox` (`uncertainty_spinbox.py`) — the uncertainty field of both point-value widgets: holds every value (set by a calculation, loaded, or typed) rounded to 6 significant figures and shows the decimals that needs (`dynamat.ontology.core.precision`, the rule the calculated value fields follow; decided 2026-10-12).  A fixed 6-decimal spinbox rounded a `7.18e-8 m2` uncertainty to zero.  At its minimum (0.0, "not entered") the field is blank: `textFromValue` returns `""` there, display only, so `value()` stays 0.0 and the hosts' `getData()` still reports `uncertainty` None.  The hosts used to ask for the blank with `setSpecialValueText("")`, which Qt ignores (an empty special-value text switches the feature off), so a zero showed `0.000000` until 2026-10-13.
 
 Universal primitives:
 - `BaseWizardPage` — domain-agnostic wizard-page base with state access, plot factory, form save/restore, RDF graph construction, cumulative SHACL validation, and dialog conveniences

@@ -180,13 +180,12 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
         )
         value_row.addWidget(self.uncertainty_label, 0)
 
-        # Holds and shows 6 significant figures at any magnitude.
+        # Holds and shows 6 significant figures at any magnitude; blank at 0.
         self.uncertainty_spinbox = UncertaintySpinBox()
         self.uncertainty_spinbox.setMinimum(0.0)
         self.uncertainty_spinbox.setMaximum(1e10)
         self.uncertainty_spinbox.setSingleStep(0.01)
         self.uncertainty_spinbox.setValue(0.0)
-        self.uncertainty_spinbox.setSpecialValueText("")
         self.uncertainty_spinbox.setMinimumWidth(80)
         self.uncertainty_spinbox.setToolTip("Standard uncertainty")
         value_row.addWidget(self.uncertainty_spinbox, 0)
