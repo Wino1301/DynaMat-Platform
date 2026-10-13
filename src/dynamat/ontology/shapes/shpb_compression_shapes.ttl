@@ -414,7 +414,7 @@ dyn:PulseDetectionParamsShape a sh:NodeShape ;
     sh:property [
         sh:path dyn:hasWindowSource ;
         sh:maxCount 1 ;
-        sh:in ( "User" "Computed" ) ;
+        sh:in ( "User"^^xsd:string "Computed"^^xsd:string ) ;
         sh:message "Window source must be 'User' (indices supplied) or 'Computed' (detected)" ;
         sh:severity sh:Violation ;
     ] .
@@ -470,7 +470,7 @@ dyn:AlignmentParamsShape a sh:NodeShape ;
     sh:property [
         sh:path dyn:hasShiftSource ;
         sh:maxCount 1 ;
-        sh:in ( "User" "Computed" ) ;
+        sh:in ( "User"^^xsd:string "Computed"^^xsd:string ) ;
         sh:message "Shift source must be 'User' (shifts set by hand) or 'Computed' (searched)" ;
         sh:severity sh:Violation ;
     ] .

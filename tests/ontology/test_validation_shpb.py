@@ -197,3 +197,29 @@ class TestLubricationBoolean:
 
         assert len(after_result.violations) == before
         assert not _has_message(after_result, "ubrication")
+
+
+# ============================================================================
+# Window / shift source flags
+# ============================================================================
+
+class TestSourceFlags:
+    """``dyn:hasWindowSource`` / ``dyn:hasShiftSource`` take ``"User"`` or
+    ``"Computed"`` as the instance writer stores them: ``xsd:string``
+    literals.  The shapes' ``sh:in`` lists were untyped until 2026-10-13,
+    and an untyped literal is a different RDF term from the typed one the
+    writer produces, so every newly detected window failed the gate."""
+
+    @pytest.mark.parametrize("value, ok", [("User", True), ("Computed", True), ("Guessed", False)])
+    @pytest.mark.parametrize("cls, prop, fragment", [
+        ("PulseDetectionParams", "hasWindowSource", "Window source must be"),
+        ("AlignmentParams", "hasShiftSource", "Shift source must be"),
+    ])
+    def test_writer_literals(self, ontology_manager, shpb_graph, cls, prop, fragment, value, ok):
+        g, test_uri = shpb_graph
+        dyn = ontology_manager.DYN
+        node = URIRef(f"https://dynamat.utep.edu/ontology#TEST-001_{prop}")
+        g.add((node, RDF.type, dyn[cls]))
+        g.add((node, dyn[prop], Literal(value, datatype=XSD.string)))
+        result = create_validator(ontology_manager).validate(g)
+        assert _has_message(result, fragment) is not ok
