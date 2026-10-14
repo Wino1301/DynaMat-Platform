@@ -12,8 +12,8 @@ Validates that:
   links the specimen and leaves a record ``incomplete_records`` reports;
 - a setup save refuses what the service sets or derives (stamps, a
   different ``dyn:hasUser`` / ``dyn:hasTestID``, a disagreeing pulse
-  value, ``dyn:hasMeasuredWaveSpeed``), an elastic test type, no user,
-  an unknown specimen, an existing record on create;
+  value, ``dyn:hasMeasuredWaveSpeed``), an elastic test type on a
+  specimen, no user, an unknown specimen, an existing record on create;
 - a setup edit keeps the creation stamps;
 - the analysis stage with the operator's windows and shifts flags them
   ``User``, replays the stored shifts, runs the checks and writes their
@@ -23,7 +23,18 @@ Validates that:
 - an applied analysis edit keeps the setup record's creation stamps,
   writes the bundle files and passes the full gate; a setup edit of the
   analysed record is refused;
-- an alignment output given as an analysis choice is refused.
+- an alignment output given as an analysis choice is refused; a 0
+  search bound (a field whose minimum is negative) is a value, as on the
+  form, while a 0 weight (minimum 0) is not filled;
+- an elastic (bar-on-bar) test: the setup stage allocates the dated
+  ``ELASTIC_SHPB_<date>_<NNNN>`` ID, derives the type, names no
+  specimen and passes the setup gate (dry run writes nothing; the next
+  create gets the next number); it refuses a specimen, a missing date, a
+  different ID, an edit without an ID; the analysis detects two pulses,
+  searches one shift, writes the certificate and the measured wave
+  speed, runs the bar-on-bar checks, and never triggers the consensus on
+  a dry run (an applied write does); hand-set windows / one shift are
+  ``User``; a reflected window, choice or shift is refused.
 
 Ontology Terms
 --------------
@@ -159,7 +170,7 @@ class TestSetup:
         ({"hasTestID": "OTHER_SHPBTest"}, "dyn:hasTestID is derived"),
         ({"hasPulseDuration": 0.5}, "hasPulseDuration"),
         ({"hasMeasuredWaveSpeed": 4950}, "written by the analysis"),
-        ({"hasTestType": "ElasticTest"}, "only dyn:SpecimenTest"),
+        ({"hasTestType": "ElasticTest"}, "has no specimen"),
         ({"hasSurfaceRoughness": 1}, "is not a SHPB test form field"),
     ])
     def test_refusals(self, om, folder, extra, fragment):
@@ -262,7 +273,206 @@ class TestAnalysis:
                        analysis={"alignment": {"hasTransmittedShiftValue": 1000}})
         assert any("alignment output" in e for e in result.errors)
 
+    def test_zero_is_unfilled_only_at_the_spinbox_minimum(self, om):
+        from dynamat.services._form_values import FormValues, evaluator_for
+
+        form = FormValues(om, evaluator_for(om), DYN + "AlignmentParams", label="alignment",
+                          errors=[], warnings=[])
+        values = form.normalise({"hasTransmittedSearchMin": -300, "hasTransmittedSearchMax": 0,
+                                 "hasRampMatchWeight": 0.0})
+        assert values == {DYN + "hasTransmittedSearchMin": -300, DYN + "hasTransmittedSearchMax": 0}
+
     def test_needs_raw_and_existing_record_for_edit(self, om, folder):
         assert any("raw signal" in e for e in _save(om, stage="analysis").errors)
         missing = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw())
         assert any("No test record to edit" in e for e in missing.errors)
+
+
+# ============================================================================
+# Elastic (bar-on-bar) tests
+# ============================================================================
+
+ELASTIC_DATE = "2026-04-11"
+ELASTIC_ID = "ELASTIC_SHPB_20260411_0001"
+ELASTIC_CONDITIONS = {
+    "hasTestType": "ElasticTest",
+    "hasTestDate": ELASTIC_DATE,
+    "hasStrikerBar": "StrikerBar_SC350_18in_0375in",
+    "hasIncidentBar": "IncidentBar_SC350_8ft_0375in",
+    "hasTransmissionBar": "TransmissionBar_SC350_6ft_0375in",
+    "hasStrikerVelocity": {"value": 20.0, "uncertainty": 0.01},
+    "hasStrikerLaunchPressure": {"value": 40, "unit": "unit:PSI", "uncertainty": 0.01},
+    "hasLubrication": True,
+}
+_C = 4953.321                         # conftest C350 wave speed (m/s)
+_DT_S = 12.5e-9
+_LAG = int(round((1.2192 + 0.9144) / _C / _DT_S))       # SG001 + SG002 distances
+_PULSE = int(round(2 * 0.4572 / _C / _DT_S))            # 18 in striker
+
+
+@pytest.fixture(scope="module")
+def elastic_csv(tmp_path_factory) -> Path:
+    """A bar-on-bar shot: incident and transmitted pulses where the catalog geometry puts them."""
+    import numpy as np
+    import pandas as pd
+
+    def trapezoid(n, start, length, rise, amplitude):
+        x = np.zeros(n)
+        x[start:start + rise] = np.linspace(0, 1, rise)
+        x[start + rise:start + length - rise] = 1.0
+        x[start + length - rise:start + length] = np.linspace(1, 0, rise)
+        return amplitude * x
+
+    n = 130000
+    rng = np.random.default_rng(3)
+    frame = pd.DataFrame({
+        "time": np.arange(n) * _DT_S * 1e3,                                         # ms
+        "incident": trapezoid(n, 30000, _PULSE, 800, -1.0) + 0.002 * rng.standard_normal(n),
+        "transmitted": trapezoid(n, 30000 + _LAG, _PULSE, 800, -0.98) + 0.002 * rng.standard_normal(n),
+    })
+    path = tmp_path_factory.mktemp("elastic-raw") / "bar_on_bar.csv"
+    frame.to_csv(path, index=False)
+    return path
+
+
+@pytest.fixture
+def elastic_dir(service_data_tree):
+    import dynamat.config as _cfg
+
+    root = _cfg.config.ELASTIC_DIR
+    for child in root.iterdir():
+        shutil.rmtree(child)
+    yield root
+    for child in root.iterdir():
+        shutil.rmtree(child)
+
+
+def _elastic_raw(csv: Path):
+    from dynamat.services.shpb_tests import RawInput
+
+    return RawInput(csv=csv, gauges={"incident": "dyn:StrainGauge_SHPB_001",
+                                      "transmitted": "dyn:StrainGauge_SHPB_002"})
+
+
+@pytest.fixture
+def elastic_setup(om, elastic_dir):
+    result = _save(om, ELASTIC_CONDITIONS, dry_run=False)
+    assert result.ok and result.test_id == ELASTIC_ID, _messages(result)
+    return elastic_dir / ELASTIC_ID
+
+
+class TestElasticSetup:
+    def test_dry_run_allocates_and_writes_nothing(self, om, elastic_dir):
+        result = _save(om, ELASTIC_CONDITIONS)
+        assert result.ok, _messages(result)
+        assert result.is_elastic and result.test_id == ELASTIC_ID and result.specimen_id is None
+        assert result.ttl_path == elastic_dir / ELASTIC_ID / f"{ELASTIC_ID}.ttl"
+        assert not result.written and list(elastic_dir.iterdir()) == []
+        assert result.values[DYN + "hasTestType"] == DYN + "ElasticTest"     # supplied, not derived
+        assert result.derived[DYN + "hasTestID"] == ELASTIC_ID
+        assert result.values[DYN + "hasPulseDuration"]["source"] == "Computed"
+        assert DYN + "performedOn" not in result.values
+
+    def test_apply_writes_without_a_specimen_and_numbers_on(self, om, elastic_setup):
+        from dynamat.ontology.record_stages import incomplete_records
+
+        graph = Graph().parse(elastic_setup / f"{ELASTIC_ID}.ttl", format="turtle")
+        test = URIRef(DYN + ELASTIC_ID)
+        assert (test, URIRef(DYN + "hasTestType"), URIRef(DYN + "ElasticTest")) in graph
+        assert (test, URIRef(DYN + "performedOn"), None) not in graph
+        assert (test, URIRef(DYN + "hasCreatedBy"), URIRef(USER)) in graph
+        assert str(test) in incomplete_records(graph, om.graph)
+        assert _save(om, ELASTIC_CONDITIONS).test_id == "ELASTIC_SHPB_20260411_0002"
+
+    @pytest.mark.parametrize("change, fragment", [
+        ({"performedOn": SPECIMEN}, "has no specimen"),
+        ({"hasTestDate": None}, "ID is dated"),
+        ({"hasTestID": "ELASTIC_SHPB_20260411_0007"}, "allocated for the test date"),
+        ({"hasTestType": "SpecimenTest", "hasTestID": ELASTIC_ID}, "is not dyn:ElasticTest"),
+    ])
+    def test_refusals(self, om, elastic_dir, change, fragment):
+        conditions = {k: v for k, v in {**ELASTIC_CONDITIONS, **change}.items() if v is not None}
+        result = _save(om, conditions)
+        assert not result.ok and any(fragment in m for m in _messages(result)), _messages(result)
+
+    def test_edit_names_the_record(self, om, elastic_setup):
+        refused = _save(om, {"hasTestType": "ElasticTest"}, mode="edit")
+        assert any("names its record" in e for e in refused.errors)
+        edit = _save(om, {"hasTestID": ELASTIC_ID, "hasStrikerLaunchPressure": {"value": 45, "unit": "unit:PSI"}},
+                     mode="edit", dry_run=False)
+        assert edit.ok and edit.is_elastic, _messages(edit)
+        graph = Graph().parse(edit.ttl_path, format="turtle")
+        assert graph.value(URIRef(DYN + ELASTIC_ID), URIRef(DYN + "hasModifiedBy")) == URIRef(USER)
+
+
+class TestElasticAnalysis:
+    def test_detect_search_certificate_no_consensus_on_dry_run(self, om, elastic_setup, elastic_csv,
+                                                              tmp_path, monkeypatch):
+        from dynamat.mechanical.shpb.io import record_writer
+
+        monkeypatch.setattr(record_writer, "trigger_consensus",
+                            lambda *a, **k: pytest.fail("consensus triggered on a dry run"))
+        before = sorted(p.name for p in elastic_setup.rglob("*"))
+        result = _save(om, {"hasTestID": ELASTIC_ID}, stage="analysis", mode="edit",
+                       raw=_elastic_raw(elastic_csv), report_dir=tmp_path)
+        assert result.ok, _messages(result)
+        assert sorted(p.name for p in elastic_setup.rglob("*")) == before        # dry run
+        assert set(result.windows) == {"incident", "transmitted"}
+        assert (result.window_source, result.shift_source) == ("Computed", "Computed")
+        assert result.expected_shifts[1] == 0.0 and result.shifts[1] == 0
+        assert abs(result.shifts[0] - result.expected_shifts[0]) < 100
+        assert result.search_bounds[1] == (-100, 100)                     # reflected: form defaults
+        by = {c.number: c for c in result.checks.results}
+        assert "transmitted" in by[2].title and by[2].status == "pass"
+        assert by[9].key == "transmission_coefficient" and by[9].status == "pass"
+        assert by[8].status in ("pass", "warn")
+        graph = result.record.graph
+        test = URIRef(DYN + ELASTIC_ID)
+        cert = URIRef(DYN + f"CalCert_{ELASTIC_ID}")
+        assert (test, URIRef(DYN + "hasCalibrationCertificate"), cert) in graph
+        assert (test, URIRef(DYN + "hasMeasuredWaveSpeed"), None) in graph
+        assert (test, URIRef(DYN + "hasPulseRiseTime"), None) in graph
+        assert (test, URIRef(DYN + "hasReflectedDetectionParams"), None) not in graph
+        assert all(p.exists() for p in result.diagnostics.values())
+
+    def test_user_windows_and_one_shift(self, om, elastic_setup, elastic_csv):
+        first = _save(om, {"hasTestID": ELASTIC_ID}, stage="analysis", mode="edit",
+                      raw=_elastic_raw(elastic_csv), run_search_checks=False)
+        assert first.ok, _messages(first)
+        result = _save(om, {"hasTestID": ELASTIC_ID}, stage="analysis", mode="edit",
+                       raw=_elastic_raw(elastic_csv), windows=first.windows, shifts=(first.shifts[0],),
+                       run_search_checks=False)
+        assert result.ok, _messages(result)
+        assert (result.window_source, result.shift_source) == ("User", "User")
+        assert result.shifts == (first.shifts[0], 0)
+        assert result.search_bounds == ((first.shifts[0], first.shifts[0]), (-100, 100))
+
+    @pytest.mark.parametrize("kwargs, fragment", [
+        ({"shifts": (5, 3)}, "one shift"),
+        ({"windows": {"incident": (1, 2), "transmitted": (3, 4), "reflected": (5, 6)}}, "does not have"),
+        ({"analysis": {"reflected": {"hasKTrials": "1000"}}}, "no reflected pulse"),
+    ])
+    def test_reflected_inputs_refused(self, om, elastic_setup, elastic_csv, kwargs, fragment):
+        result = _save(om, {"hasTestID": ELASTIC_ID}, stage="analysis", mode="edit",
+                       raw=_elastic_raw(elastic_csv), run_search_checks=False, **kwargs)
+        assert not result.ok and any(fragment in e for e in result.errors), result.errors
+
+    def test_apply_writes_the_bundle_and_runs_the_consensus(self, om, elastic_setup, elastic_csv,
+                                                            monkeypatch):
+        from dynamat.mechanical.shpb.io import record_writer
+
+        calls = []
+        monkeypatch.setattr(record_writer, "trigger_consensus", lambda state, om_: calls.append(state) or [])
+        test = URIRef(DYN + ELASTIC_ID)
+        created = Graph().parse(elastic_setup / f"{ELASTIC_ID}.ttl", format="turtle").value(
+            test, URIRef(DYN + "hasCreatedDate"))
+        result = _save(om, {"hasTestID": ELASTIC_ID}, stage="analysis", mode="edit",
+                       raw=_elastic_raw(elastic_csv), dry_run=False, run_search_checks=False)
+        assert result.ok and result.written, _messages(result)
+        assert not result.warnings or not any("linked" in w for w in result.warnings)
+        files = sorted(p.relative_to(elastic_setup).as_posix() for p in elastic_setup.rglob("*") if p.is_file())
+        assert f"raw/{ELASTIC_ID}_raw.csv" in files and f"processed/{ELASTIC_ID}_processed.csv" in files
+        graph = Graph().parse(result.ttl_path, format="turtle")
+        assert graph.value(test, URIRef(DYN + "hasCreatedDate")) == created
+        assert (test, URIRef(DYN + "hasCalibrationCertificate"), None) in graph
+        assert len(calls) == 1 and calls[0].is_elastic

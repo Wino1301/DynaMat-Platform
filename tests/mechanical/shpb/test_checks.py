@@ -17,7 +17,12 @@ Validates that:
 - hand-set windows / shifts make checks 1, 7 and 8 ``n/a``;
 - the Stage-4 bands map Pass / Acceptable / Failed to pass / warn / fail;
 - ``write_diagnostics`` and ``write_batch_report`` write their files,
-  failures listed first.
+  failures listed first;
+- an elastic bar-on-bar record (two pulses) measures the bar wave speed
+  incident -> transmitted (check 2), judges the transmitted shift only
+  (7), repeats the 1-D elastic search (8) and the transmission
+  coefficient band (9); a wrong gauge distance fails 2 and 3; its
+  diagnostics plot draws the 1-D score curve.
 """
 
 from __future__ import annotations
@@ -202,3 +207,83 @@ class TestDiagnostics:
         text = out.read_text(encoding="utf-8")
         assert text.index("ZZZ_FAILING") < text.index("SYN_0001_SHPBTest")
         assert "1 fail" in text and "zzz.png" in text
+
+
+# ============================================================================
+# Elastic bar-on-bar tests
+# ============================================================================
+
+def _elastic_inputs(**overrides) -> CheckInputs:
+    """Incident and transmitted pulses only, the transmitted where both gauge distances put it."""
+    n = 130000
+    lag_t = int(round((D_INC + D_TRS) / C / DT))
+    rng = np.random.default_rng(1)
+    inc_channel = _trapezoid(n, INC_START, PULSE, 1200, -1.0) + 0.002 * rng.standard_normal(n)
+    trs_channel = _trapezoid(n, INC_START + lag_t, PULSE, 1200, -0.98) + 0.002 * rng.standard_normal(n)
+    signals = {"incident": inc_channel, "transmitted": trs_channel}
+    bounds = {"incident": (10000, 50000), "transmitted": (50000, 90000)}
+    windows, segments = {}, {}
+    for pulse, signal in signals.items():
+        detector = PulseDetector(PULSE, (6000.0, 4000.0, 2000.0), "compressive")
+        windows[pulse] = detector.find_window(signal, *bounds[pulse])
+        segments[pulse] = detector.segment(signal, windows[pulse], N_SEG, polarity="compressive")
+    shift_t, shift_r = geometric_shifts(
+        {p: s.raw_start for p, s in segments.items()},
+        incident_gauge_distance=D_INC, transmitted_gauge_distance=D_TRS,
+        incident_wave_speed=C, transmitted_wave_speed=C, sampling_interval=DT)
+    assert shift_r == 0.0                       # no reflected start: no reflected shift
+    shift_t = int(round(shift_t))
+    base = CheckInputs(
+        test_id="ELASTIC_SHPB_20260411_0001", incident_signal=inc_channel, transmitted_signal=trs_channel,
+        sampling_interval=DT, windows=windows,
+        polarity={"incident": "compressive", "transmitted": "compressive"},
+        segment_points=N_SEG, segment_threshold=0.01, sign_tolerance=0.0, shifts=(shift_t, 0),
+        bounds_t=(shift_t - 200, shift_t + 200), bounds_r=(-100, 100),
+        incident_gauge_distance=D_INC, transmitted_gauge_distance=D_TRS,
+        incident_wave_speed=C, transmitted_wave_speed=C, striker_length=STRIKER, striker_wave_speed=C,
+        equilibrium={"TC": 0.98}, run_search=False, is_elastic=True,
+    )
+    return replace(base, **overrides)
+
+
+@pytest.fixture(scope="module")
+def elastic_report():
+    return run_checks(_elastic_inputs())
+
+
+class TestElastic:
+    def test_clean_record(self, elastic_report):
+        status = _status(elastic_report)
+        assert {n: status[n] for n in (2, 3, 4, 5, 6, 7, 9)} == {
+            2: "pass", 3: "pass", 4: "pass", 5: "pass", 6: "pass", 7: "pass", 9: "pass"}
+        assert status[1] == "n/a" and status[8] == "n/a"   # no stored windows; search skipped
+        by = {r.number: r for r in elastic_report.results}
+        assert "transmitted" in by[2].title and by[2].value == pytest.approx(C, rel=0.02)
+        assert by[9].key == "transmission_coefficient" and by[9].value == pytest.approx(0.98)
+
+    def test_reflected_bounds_are_not_judged(self):
+        # The reflected shift sits on its (meaningless) bound: an elastic test ignores it.
+        report = run_checks(_elastic_inputs(bounds_r=(0, 100)))
+        assert _status(report)[7] == "pass"
+
+    def test_transmitted_shift_on_its_bound_fails(self):
+        inputs = _elastic_inputs()
+        report = run_checks(replace(inputs, bounds_t=(inputs.shifts[0], inputs.shifts[0] + 400)))
+        assert _status(report)[7] == "fail"
+
+    def test_wrong_gauge_distance_fails_the_speed_and_the_lag(self):
+        status = _status(run_checks(_elastic_inputs(transmitted_gauge_distance=0.5)))
+        assert status[2] == "fail" and status[3] == "fail"
+
+    @pytest.mark.parametrize("tc, expected", [(0.98, "pass"), (1.07, "warn"), (0.8, "fail")])
+    def test_transmission_coefficient_band(self, tc, expected):
+        assert _status(run_checks(_elastic_inputs(equilibrium={"TC": tc})))[9] == expected
+
+    def test_elastic_search_is_stable_and_plotted(self, tmp_path):
+        report = run_checks(_elastic_inputs(run_search=True))
+        result = next(r for r in report.results if r.number == 8)
+        assert result.status in ("pass", "warn") and result.value <= 10
+        assert len(report.facts["seeded_runs"]) == 3 and set(report.facts["basin_width"]) == {"T"}
+        assert "r" not in report.context["score_map"]      # one curve over T
+        paths = write_diagnostics(report, tmp_path)
+        assert paths["png"].stat().st_size > 10_000

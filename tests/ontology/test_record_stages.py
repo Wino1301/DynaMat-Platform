@@ -13,6 +13,8 @@ Ontology Terms
   ``dyn:ReflectedDetectionRequiredConstraint`` -- the replaced shapes
 - ``dyn:performedOn`` / ``dyn:hasAlignmentParams`` -- required /
   forbidden on a setup record
+- ``dyn:ElasticTest`` -- an elastic bar-on-bar setup record names no
+  specimen
 """
 
 from __future__ import annotations
@@ -39,13 +41,13 @@ _SETUP_OUTPUT_MSG = "A setup record carries no analysis output (alignment); the 
 _SETUP_SPECIMEN_MSG = "A setup record names the specimen the test is performed on"
 
 
-def _setup_record(*, specimen: bool = True) -> Graph:
+def _setup_record(*, specimen: bool = True, elastic: bool = False) -> Graph:
     g = Graph()
     test = DYN.TST_0001_SHPBTest
     g.add((test, RDF.type, DYN.SHPBCompression))
     g.add((test, DYN.hasTestID, Literal("TST_0001_SHPBTest")))
     g.add((test, DYN.hasTestDate, Literal("2026-10-01", datatype=XSD.date)))
-    g.add((test, DYN.hasTestType, DYN.SpecimenTest))
+    g.add((test, DYN.hasTestType, DYN.ElasticTest if elastic else DYN.SpecimenTest))
     if specimen:
         g.add((test, DYN.performedOn, DYN.TST_0001))
     return g
@@ -124,6 +126,11 @@ class TestGate:
         messages = _messages(contract, ontology_manager, _setup_record(specimen=False),
                              stage_shapes=[str(SHPB_SETUP_SHAPE)])
         assert _SETUP_SPECIMEN_MSG in messages
+
+    def test_elastic_setup_names_no_specimen(self, contract, ontology_manager):
+        messages = _messages(contract, ontology_manager, _setup_record(specimen=False, elastic=True),
+                             stage_shapes=[str(SHPB_SETUP_SHAPE)])
+        assert not any(m.startswith("A setup record") for m in messages), messages
 
     def test_variant_is_cached_per_stage_set(self, contract):
         first = contract._get_shapes_graph([str(SHPB_SETUP_SHAPE)])

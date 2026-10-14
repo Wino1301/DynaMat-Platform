@@ -29,6 +29,20 @@ run can accept or flag an analysis the same way every time:
 9. **Equilibrium** -- the Stage-4 equilibrium metrics (FBC plateau,
    CCC, NRMSE, SRCV) within their trust-card bands.
 
+**Elastic bar-on-bar tests** (``CheckInputs.is_elastic``: two pulses,
+no specimen, no reflected wave) run the same nine numbers with these
+substitutions: check 2 measures the bar wave speed from the incident ->
+transmitted arrivals, ``(d_inc + d_trs) / (t_transmitted - t_incident)``
+(the quantity the record stores as ``dyn:hasMeasuredWaveSpeed``), in
+the same band; check 7 judges the transmitted shift only; check 8
+repeats the one-dimensional elastic search and its basin along T; check
+9 judges the transmission coefficient ``TC`` (the calibration
+certificate's value) with the trust card's own band
+(:func:`~dynamat.mechanical.shpb.metrics.thresholds.assess_tc`).  Checks
+1, 3, 4, 5 and 6 apply unchanged: the windows, the transmitted arrival,
+the striker pulse length, the segment edges and the scoring region are
+the same operations on the two pulses.
+
 :func:`run_checks` takes a :class:`CheckInputs` (raw signals, the
 analysis choices, the geometry in SI) and returns a :class:`CheckReport`;
 :func:`write_diagnostics` writes its JSON and a 4-panel PNG
@@ -146,6 +160,10 @@ _EQUILIBRIUM_METRICS = (
     ("NRMSE", T.assess_nrmse),
     ("SRCV", T.assess_srcv),
 )
+# Elastic tests: the bar-to-bar transmission coefficient instead.
+_ELASTIC_METRICS = (
+    ("TC", T.assess_tc),
+)
 
 # Arrival detection on a raw trace: fraction of the pulse peak defining
 # the front (walking back from the peak) and the 50 % width.
@@ -158,11 +176,13 @@ _LOBE_FRAC: float = 0.05
 _ARRIVAL_MARGIN_FRAC: float = 0.2
 
 # Score map: points per axis, and the half-span around the chosen point
-# when the bounds are narrower.
+# when the bounds are narrower.  An elastic test's map is one curve over T.
 _MAP_POINTS: int = 41
+_MAP_POINTS_ELASTIC: int = 201
 _MAP_MIN_HALF_SPAN: int = 600
 
 _PULSES = ("incident", "transmitted", "reflected")
+_ELASTIC_PULSES = ("incident", "transmitted")
 _STATUS_RANK = {"fail": 0, "warn": 1, "pass": 2, "n/a": 3}
 
 
@@ -226,7 +246,7 @@ class CheckInputs:
         Striker length (m).
     equilibrium : mapping of str to float or None
         Stage-4 metric values by name (``FBC_Plateau``, ``CCC``,
-        ``NRMSE``, ``SRCV``).
+        ``NRMSE``, ``SRCV``); for an elastic test, ``TC``.
     science_window : tuple of (int, int) or None
         Science window in the aligned frame (panel 3 only).
     rise_time_s : float or None
@@ -234,6 +254,9 @@ class CheckInputs:
         threshold.
     run_search : bool
         ``False`` skips check 8 (three searches) and the score map.
+    is_elastic : bool
+        An elastic bar-on-bar test (incident and transmitted pulses
+        only); see the module docstring for the checks it changes.
     """
 
     test_id: str
@@ -266,6 +289,12 @@ class CheckInputs:
     science_window: tuple[int, int] | None = None
     rise_time_s: float | None = None
     run_search: bool = True
+    is_elastic: bool = False
+
+
+def _pulses(inputs: CheckInputs) -> tuple[str, ...]:
+    """The pulses of the test: two on an elastic test, three otherwise."""
+    return _ELASTIC_PULSES if inputs.is_elastic else _PULSES
 
 
 @dataclass(frozen=True)
@@ -435,6 +464,8 @@ def _check_windows(inputs: CheckInputs, signals: dict[str, np.ndarray]) -> Check
 
 
 def _check_wave_speed(inputs: CheckInputs, arrivals: dict[str, dict]) -> CheckResult:
+    if inputs.is_elastic:
+        return _check_elastic_wave_speed(inputs, arrivals)
     title = "Incident -> reflected bar wave speed"
     limits = f"{WAVE_SPEED_MIN:.0f}-{WAVE_SPEED_MAX:.0f} m/s"
     if not inputs.incident_gauge_distance or "reflected" not in arrivals or "incident" not in arrivals:
@@ -448,6 +479,24 @@ def _check_wave_speed(inputs: CheckInputs, arrivals: dict[str, dict]) -> CheckRe
     status: Status = "pass" if WAVE_SPEED_MIN <= speed <= WAVE_SPEED_MAX else "fail"
     return CheckResult(2, "wave_speed", title, status, round(speed, 1), "m/s", limits,
                        f"2 x {inputs.incident_gauge_distance * 1e3:.1f} mm over {lag} samples")
+
+
+def _check_elastic_wave_speed(inputs: CheckInputs, arrivals: dict[str, dict]) -> CheckResult:
+    """Check 2 of an elastic test: the wave crosses both gauges' distances to the bar interface."""
+    title = "Incident -> transmitted bar wave speed (bar-on-bar)"
+    limits = f"{WAVE_SPEED_MIN:.0f}-{WAVE_SPEED_MAX:.0f} m/s"
+    d_i, d_t = inputs.incident_gauge_distance, inputs.transmitted_gauge_distance
+    if not d_i or not d_t or "transmitted" not in arrivals or "incident" not in arrivals:
+        return CheckResult(2, "wave_speed", title, "n/a", limits=limits,
+                           detail="needs both gauge distances and both arrivals")
+    lag = arrivals["transmitted"]["front"] - arrivals["incident"]["front"]
+    if lag <= 0:
+        return CheckResult(2, "wave_speed", title, "fail", None, "m/s", limits,
+                           "transmitted front does not follow the incident front")
+    speed = (d_i + d_t) / (lag * inputs.sampling_interval)
+    status: Status = "pass" if WAVE_SPEED_MIN <= speed <= WAVE_SPEED_MAX else "fail"
+    return CheckResult(2, "wave_speed", title, status, round(speed, 1), "m/s", limits,
+                       f"({d_i * 1e3:.1f} + {d_t * 1e3:.1f}) mm over {lag} samples")
 
 
 def _check_transmitted_lag(inputs: CheckInputs, geometry: dict[str, Any]) -> CheckResult:
@@ -528,8 +577,10 @@ def _check_bounds(inputs: CheckInputs) -> CheckResult:
                            detail="shifts set by hand (dyn:hasShiftSource \"User\")")
     margins = []
     notes = []
-    for name, shift, bounds in (("T", inputs.shifts[0], inputs.bounds_t),
-                                ("R", inputs.shifts[1], inputs.bounds_r)):
+    searched = [("T", inputs.shifts[0], inputs.bounds_t)]
+    if not inputs.is_elastic:   # an elastic test has no reflected shift
+        searched.append(("R", inputs.shifts[1], inputs.bounds_r))
+    for name, shift, bounds in searched:
         lo, hi = bounds
         if lo == hi:
             continue
@@ -541,12 +592,15 @@ def _check_bounds(inputs: CheckInputs) -> CheckResult:
         return CheckResult(7, "shift_bounds", title, "n/a", limits=limits, detail="no searched shift")
     status: Status = "fail" if notes else "pass"
     return CheckResult(7, "shift_bounds", title, status, float(min(margins)), "samples", limits,
-                       "; ".join(notes) or "both shifts clear of their bounds")
+                       "; ".join(notes) or ("the shift is clear of its bounds" if inputs.is_elastic
+                                            else "both shifts clear of their bounds"))
 
 
 def _check_search(
     inputs: CheckInputs, segments: dict[str, Segment], aligner: PulseAligner, report: CheckReport,
 ) -> CheckResult:
+    if inputs.is_elastic:
+        return _check_elastic_search(inputs, segments, aligner, report)
     title = "Search stability (seeded runs, basin width)"
     limits = (f"runs within {SEED_AGREEMENT_SAMPLES} samples; basin <= {BASIN_WIDTH_MAX} samples")
     if not all(p in segments for p in _PULSES):
@@ -585,27 +639,72 @@ def _check_search(
                        f"runs {runs}; basin T {basin_t}, R {basin_r} samples")
 
 
+def _check_elastic_search(
+    inputs: CheckInputs, segments: dict[str, Segment], aligner: PulseAligner, report: CheckReport,
+) -> CheckResult:
+    """Check 8 of an elastic test: the one-dimensional search over T, repeated."""
+    title = "Search stability (seeded runs, basin width; elastic, T only)"
+    limits = (f"runs within {SEED_AGREEMENT_SAMPLES} samples; basin <= {BASIN_WIDTH_MAX} samples")
+    if not all(p in segments for p in _ELASTIC_PULSES):
+        return CheckResult(8, "search_stability", title, "n/a", limits=limits, detail="needs two segments")
+    inc, trs = segments["incident"].data, segments["transmitted"].data
+    if inputs.run_search:
+        geometric = report.context.get("geometry", {}).get("shifts")
+        report.context["score_map"] = _score_curve(inputs, aligner, inc, trs, geometric)
+    if inputs.shift_source == _USER_SOURCE:
+        return CheckResult(8, "search_stability", title, "n/a", limits=limits,
+                           detail="shift set by hand: no search to repeat")
+    if not inputs.run_search:
+        return CheckResult(8, "search_stability", title, "n/a", limits=limits, detail="search runs skipped")
+    t = np.arange(len(inc), dtype=float)
+    base = inputs.seed if inputs.seed is not None else 1
+    runs = [int(aligner.align_elastic(inc, trs, t, search_bounds_t=inputs.bounds_t, seed=base + k)[2])
+            for k in range(SEED_RUNS)]
+    spread = max(runs) - min(runs)
+    idx = PulseAligner._find_linear_region(inc, inputs.k_linear)
+    offsets = np.arange(-_BASIN_HALF_SPAN, _BASIN_HALF_SPAN + 1, _BASIN_STEP)
+    values = np.array([-aligner._elastic_fitness((inputs.shifts[0] + int(off),), inc, trs, idx)
+                       for off in offsets])
+    basin = int(_BASIN_STEP * np.sum(values >= values.max() - _BASIN_TOLERANCE))
+    report.facts["seeded_runs"] = runs
+    report.facts["basin_width"] = {"T": basin}
+    if spread > SEED_AGREEMENT_SAMPLES:
+        status: Status = "fail"
+    elif basin > BASIN_WIDTH_MAX:
+        status = "warn"
+    else:
+        status = "pass"
+    return CheckResult(8, "search_stability", title, status, float(spread), "samples", limits,
+                       f"runs {runs}; basin T {basin} samples")
+
+
 def _check_equilibrium(inputs: CheckInputs) -> CheckResult:
-    title = "Stage-4 equilibrium bands"
-    limits = "FBC plateau, CCC, NRMSE, SRCV within their trust-card bands"
+    if inputs.is_elastic:
+        title = "Bar-to-bar transmission coefficient band"
+        limits = "TC within its trust-card band (0.95-1.05 pass, 0.90-1.10 acceptable)"
+        key, metrics, missing = "transmission_coefficient", _ELASTIC_METRICS, "no transmission coefficient"
+    else:
+        title = "Stage-4 equilibrium bands"
+        limits = "FBC plateau, CCC, NRMSE, SRCV within their trust-card bands"
+        key, metrics, missing = "equilibrium", _EQUILIBRIUM_METRICS, "no equilibrium metrics"
     values = dict(inputs.equilibrium or {})
     tiers = {}
-    for name, assess in _EQUILIBRIUM_METRICS:
+    for name, assess in metrics:
         value = values.get(name)
         if value is None or (isinstance(value, float) and math.isnan(value)):
             continue
         tiers[name] = (float(value), assess(float(value)).tier)
     if not tiers:
-        return CheckResult(9, "equilibrium", title, "n/a", limits=limits, detail="no equilibrium metrics")
+        return CheckResult(9, key, title, "n/a", limits=limits, detail=missing)
     if any(t == "Failed" for _, t in tiers.values()):
         status: Status = "fail"
     elif any(t != "Pass" for _, t in tiers.values()):
         status = "warn"
     else:
         status = "pass"
-    detail = ", ".join(f"{n} {v:.3g} ({t})" for n, (v, t) in tiers.items())
+    detail = ", ".join(f"{n} {v:.4g} ({t})" for n, (v, t) in tiers.items())
     worst = tiers.get("FBC_Plateau", next(iter(tiers.values())))[0]
-    return CheckResult(9, "equilibrium", title, status, worst, None, limits, detail)
+    return CheckResult(9, key, title, status, worst, None, limits, detail)
 
 
 # ============================================================================
@@ -682,9 +781,10 @@ def _geometry(inputs: CheckInputs, segments: dict[str, Segment], arrivals: dict[
         out["implied_transmitted_distance"] = c_t * (measured * dt - d_i / c_i)
     if "incident" in arrivals and "reflected" in arrivals:
         out["measured_lag_r"] = int(arrivals["reflected"]["front"] - arrivals["incident"]["front"])
-    if all(p in segments for p in _PULSES):
+    pulses = _pulses(inputs)
+    if all(p in segments for p in pulses):
         out["shifts"] = list(geometric_shifts(
-            {p: segments[p].raw_start for p in _PULSES},
+            {p: segments[p].raw_start for p in pulses},
             incident_gauge_distance=d_i, transmitted_gauge_distance=d_t,
             incident_wave_speed=c_i, transmitted_wave_speed=c_t, sampling_interval=dt,
         ))
@@ -723,6 +823,18 @@ def _score_map(inputs: CheckInputs, aligner, inc, trs, ref, geometric=None) -> d
     return {"t": ts, "r": rs, "fitness": grid}
 
 
+def _score_curve(inputs: CheckInputs, aligner, inc, trs, geometric=None) -> dict[str, Any]:
+    """Elastic fitness over T covering the bounds, the chosen shift and the geometry."""
+    st = inputs.shifts[0]
+    needed = [inputs.bounds_t[0], inputs.bounds_t[1], st - _MAP_MIN_HALF_SPAN, st + _MAP_MIN_HALF_SPAN]
+    if geometric:
+        needed += [geometric[0] - 100, geometric[0] + 100]
+    ts = np.unique(np.linspace(min(needed), max(needed), _MAP_POINTS_ELASTIC).round().astype(int))
+    idx = PulseAligner._find_linear_region(inc, inputs.k_linear)
+    fitness = np.array([-aligner._elastic_fitness((int(t),), inc, trs, idx) for t in ts])
+    return {"t": ts, "fitness": fitness}
+
+
 # ============================================================================
 # Building the inputs from an analysis state
 # ============================================================================
@@ -744,8 +856,10 @@ def check_inputs_from_state(
     ``column_mapping``, ``sampling_interval`` (us), ``pulse_windows``,
     ``detection_form_data`` / ``segmentation_form_data`` /
     ``alignment_form_data`` (property-URI keyed), ``equipment_properties``
-    (stored units: mm, m/s), ``metrics_result`` (optional).  Lengths and
-    speeds are converted to SI through the ontology's ``dyn:hasUnit``.
+    (stored units: mm, m/s), ``metrics_result`` (optional), ``is_elastic``
+    (an elastic test: the incident and transmitted pulses only, check 9
+    on ``TC``).  Lengths and speeds are converted to SI through the
+    ontology's ``dyn:hasUnit``.
 
     Parameters
     ----------
@@ -783,9 +897,11 @@ def check_inputs_from_state(
         value = extract_numeric_value(raw_value) if raw_value is not None else None
         return default if value is None else value
 
-    polarity = {p: _polarity(det.get(p, {}).get(_DYN + "hasDetectionPolarity")) for p in _PULSES}
+    is_elastic = bool(getattr(state, "is_elastic", False))
+    pulses = _ELASTIC_PULSES if is_elastic else _PULSES
+    polarity = {p: _polarity(det.get(p, {}).get(_DYN + "hasDetectionPolarity")) for p in pulses}
     detection = {}
-    for pulse in _PULSES:
+    for pulse in pulses:
         form = det.get(pulse)
         if not form:
             continue
@@ -818,8 +934,9 @@ def check_inputs_from_state(
     }
     metrics = getattr(state, "metrics_result", None)
     if equilibrium is None and metrics is not None:
+        judged = dict(_ELASTIC_METRICS if is_elastic else _EQUILIBRIUM_METRICS)
         equilibrium = {name: mv.value for name, mv in metrics.metrics.items()
-                       if name in dict(_EQUILIBRIUM_METRICS) and not mv.skipped}
+                       if name in judged and not mv.skipped}
     science = getattr(metrics, "science_window", None) if metrics is not None else None
     rise = None
     dsi = metrics.metrics.get("DSI") if metrics is not None else None
@@ -831,7 +948,7 @@ def check_inputs_from_state(
         incident_signal=raw[inc_col].to_numpy(dtype=float),
         transmitted_signal=raw[trs_col].to_numpy(dtype=float),
         sampling_interval=float(state.sampling_interval) * 1e-6,
-        windows={p: tuple(map(int, w)) for p, w in (state.pulse_windows or {}).items()},
+        windows={p: tuple(map(int, w)) for p, w in (state.pulse_windows or {}).items() if p in pulses},
         polarity=polarity,
         segment_points=int(num(seg, "hasSegmentPoints", None) or num(align, "hasCenteredSegmentPoints", 25000)),
         segment_threshold=float(num(seg, "hasSegmentThreshold", 0.01)),
@@ -857,6 +974,7 @@ def check_inputs_from_state(
         science_window=(science.start_idx, science.end_idx) if science is not None else None,
         rise_time_s=rise,
         run_search=run_search,
+        is_elastic=is_elastic,
     )
 
 
@@ -941,7 +1059,9 @@ def _plot(report: CheckReport, path: Path) -> None:
         x0 = arrivals["incident"]["front"]
         ax.axvline(x0 * dt_us, color="tab:blue", ls=":", lw=1)
         ax.axvline((x0 + geometry["lag_t"]) * dt_us, color="tab:red", ls="--", lw=1, label="expected transmitted")
-        ax.axvline((x0 + geometry["lag_r"]) * dt_us, color="tab:green", ls="--", lw=1, label="expected reflected")
+        if not inputs.is_elastic:
+            ax.axvline((x0 + geometry["lag_r"]) * dt_us, color="tab:green", ls="--", lw=1,
+                       label="expected reflected")
     ax.set_title("Raw traces, windows, expected arrivals (catalog c)", fontsize=9)
     ax.set_xlabel("time (us)")
     ax.legend(fontsize=7)
@@ -981,14 +1101,38 @@ def _plot(report: CheckReport, path: Path) -> None:
             ax.axvspan((s - front) * dt_us, (e - front) * dt_us, alpha=0.08, color="green",
                        label="science window")
         ax.axvline(0, color="k", lw=0.6, ls="--")
-    ax.set_title(f"Equilibrium (T = {inputs.shifts[0]}, R = {inputs.shifts[1]})", fontsize=9)
+    if inputs.is_elastic and all(p in segments for p in _ELASTIC_PULSES):
+        inc, trs, _ = PulseAligner.apply_shifts(
+            segments["incident"].data, segments["transmitted"].data, None, inputs.shifts[0], 0)
+        _, front = PulseAligner.compute_aligned_time(inc, 1.0, front_thresh=inputs.front_threshold)
+        t = (np.arange(len(inc)) - front) * dt_us
+        ax.plot(t, inc, lw=0.8, color="tab:blue", label="incident")
+        ax.plot(t, trs, lw=0.8, color="tab:red", label="transmitted")
+        region = ctx.get("scoring_region")
+        if region:
+            ax.axvspan((region[0] - front) * dt_us, (region[1] - front) * dt_us, alpha=0.2,
+                       color="orange", label="scoring region")
+        ax.axvline(0, color="k", lw=0.6, ls="--")
+        ax.set_title(f"Bar-on-bar transmission (T = {inputs.shifts[0]})", fontsize=9)
+    else:
+        ax.set_title(f"Equilibrium (T = {inputs.shifts[0]}, R = {inputs.shifts[1]})", fontsize=9)
     ax.set_xlabel("time from t = 0 (us)")
     ax.legend(fontsize=7)
 
-    # 4. Score map
+    # 4. Score map (an elastic test: one curve over T)
     ax = axes[1, 1]
     score = ctx.get("score_map")
-    if score is not None:
+    if score is not None and inputs.is_elastic:
+        ax.plot(score["t"], score["fitness"], lw=0.9, color="tab:purple")
+        ax.axvspan(*inputs.bounds_t, alpha=0.12, color="gray", label="bounds")
+        ax.axvline(inputs.shifts[0], color="r", lw=1, label="chosen")
+        if geometry.get("shifts"):
+            ax.axvline(geometry["shifts"][0], color="k", ls="--", lw=1, label="geometry")
+        ax.set_title("Elastic score over T", fontsize=9)
+        ax.set_xlabel("transmitted shift T (samples)")
+        ax.set_ylabel("fitness")
+        ax.legend(fontsize=7)
+    elif score is not None:
         mesh = ax.pcolormesh(score["t"], score["r"], score["fitness"], shading="nearest", cmap="viridis")
         fig.colorbar(mesh, ax=ax, label="fitness")
         bt, br = inputs.bounds_t, inputs.bounds_r
@@ -1000,9 +1144,10 @@ def _plot(report: CheckReport, path: Path) -> None:
         ax.legend(fontsize=7)
     else:
         ax.text(0.5, 0.5, "score map not computed", ha="center", va="center", transform=ax.transAxes)
-    ax.set_title("Score over (T, R)", fontsize=9)
-    ax.set_xlabel("transmitted shift T (samples)")
-    ax.set_ylabel("reflected shift R (samples)")
+    if not (score is not None and inputs.is_elastic):
+        ax.set_title("Score over (T, R)", fontsize=9)
+        ax.set_xlabel("transmitted shift T (samples)")
+        ax.set_ylabel("reflected shift R (samples)")
 
     fig.tight_layout(rect=(0, 0, 1, 0.96))
     fig.savefig(path)

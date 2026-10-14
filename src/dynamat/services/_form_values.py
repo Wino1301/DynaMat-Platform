@@ -38,8 +38,12 @@ Value shapes (both services): keys are full property URIs, ``dyn:``
 CURIEs or bare local names; an individual is a full URI, a CURIE or a
 bare local name; a measurement is a number (in the property's
 ``dyn:hasUnit``) or a dict ``{"value", "unit", "uncertainty"}`` whose
-unit converts to it.  A zero measurement or number, an unchecked box,
-an empty string and ``"(Select...)"`` mean "not filled", as on a form.
+unit converts to it.  A zero measurement, a zero number on a field whose
+minimum is 0 (the spinbox default; a field with a negative
+``dyn:hasMinValue``, such as a shift search bound, keeps its 0), an
+unchecked box, an empty string and ``"(Select...)"`` mean "not filled",
+as on a form (``FormDataHandler._is_placeholder_value``: a spinbox still
+at its minimum).
 """
 
 from __future__ import annotations
@@ -165,12 +169,13 @@ class FormValues:
             # A form reads an unchecked box as unfilled and never saves it.
             return as_bool(raw) or None
         if kind == "double_spinbox":
-            return float(raw) or None           # 0 = the spinbox minimum = unfilled
+            number = float(raw)
+            return None if number == _spinbox_minimum(meta) == 0 else number
         if kind == "spinbox":
             number = float(raw)
             if number != int(number):
                 raise ValueError(f"expects a whole number, got {raw!r}")
-            return int(number) or None
+            return None if number == _spinbox_minimum(meta) == 0 else int(number)
         if kind == "date" or meta.data_type == "date":
             return as_iso_date(raw)
         return str(raw).strip()
@@ -299,6 +304,11 @@ class FormValues:
 # ============================================================================
 # Value helpers
 # ============================================================================
+
+def _spinbox_minimum(meta: PropertyMetadata) -> float:
+    """A numeric field's spinbox minimum: ``dyn:hasMinValue``, else 0 (``WidgetFactory``'s default)."""
+    return float(meta.min_value) if meta.min_value is not None else 0.0
+
 
 def as_bool(raw: Any) -> bool:
     """``True`` / ``False`` from a bool or a yes/no word; anything else is a ``ValueError``."""

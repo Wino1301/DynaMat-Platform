@@ -12,7 +12,9 @@ Workflow:
   1. Replay the frozen ``DYNML-SS316-0040`` test (its raw CSV, stored
      windows and shifts) through :mod:`dynamat.mechanical.shpb.pipeline`
      into a headless ``AnalysisState``; copy it into the wizard's
-     ``SHPBAnalysisState``.
+     ``SHPBAnalysisState``.  The elastic case: the state the headless
+     service builds for a synthetic bar-on-bar shot (its analysis stage,
+     dry run), captured where it calls the writer.
   2. GUI: each wizard page records its ``_build_page_graph``; the export
      page's ``_export_test`` writes the bundle (dialogs and hub push
      stubbed).
@@ -24,6 +26,8 @@ Ontology Terms
 --------------
 - ``dyn:SHPBCompression`` and its sub-instances; ``dyn:hasCreatedDate`` /
   ``dyn:hasAnalysisTimestamp`` (the only triples allowed to differ)
+- ``dyn:ElasticTest`` / ``dyn:GaugeCalibrationCertificate`` /
+  ``dyn:hasMeasuredWaveSpeed`` -- the elastic record
 
 Related Modules
 ---------------
@@ -154,19 +158,15 @@ def _reset(folder: Path) -> None:
     seed_fixture_specimen(folder.parent)
 
 
-def test_wizard_export_equals_the_writer(om, specimen_folder, qtbot, monkeypatch):
+def _wizard_export(gui, om, qtbot, monkeypatch) -> None:
+    """Every page records its contribution, the export page writes (dialogs and push stubbed)."""
     from dynamat.gui.widgets.analysis.shpb.pages import (
         AlignmentPage, EquipmentPage, ExportPage, PulseDetectionPage, RawDataPage,
         ResultsPage, SegmentationPage,
     )
     from dynamat.gui.widgets.analysis.shpb.pages import export_page as export_mod
     from dynamat.gui.widgets.validation_results_dialog import ValidationResultsDialog
-    from dynamat.mechanical.shpb.io import write_test_bundle
 
-    headless = replayed_state(om)
-    gui = _as_wizard_state(headless)
-
-    # -- GUI: every page records its contribution, the export page writes.
     for key, cls in (("raw_data", RawDataPage), ("equipment", EquipmentPage),
                      ("pulse_detection", PulseDetectionPage), ("segmentation", SegmentationPage),
                      ("alignment", AlignmentPage), ("results", ResultsPage)):
@@ -185,6 +185,21 @@ def test_wizard_export_equals_the_writer(om, specimen_folder, qtbot, monkeypatch
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
     monkeypatch.setattr(ValidationResultsDialog, "exec", lambda self: 0)
     assert export._export_test() is True
+
+
+def _assert_isomorphic(gui_graph: Graph, io_graph: Graph) -> None:
+    _, only_gui, only_io = graph_diff(to_isomorphic(gui_graph), to_isomorphic(io_graph))
+    assert isomorphic(gui_graph, io_graph), (sorted(map(str, only_gui))[:10], sorted(map(str, only_io))[:10])
+
+
+def test_wizard_export_equals_the_writer(om, specimen_folder, qtbot, monkeypatch):
+    from dynamat.mechanical.shpb.io import write_test_bundle
+
+    headless = replayed_state(om)
+    gui = _as_wizard_state(headless)
+
+    # -- GUI: every page records its contribution, the export page writes.
+    _wizard_export(gui, om, qtbot, monkeypatch)
     gui_ttl = specimen_folder / f"{TEST_ID}.ttl"
     gui_graph = _without_volatile(gui_ttl)
     gui_files = sorted(p.relative_to(specimen_folder).as_posix()
@@ -201,10 +216,99 @@ def test_wizard_export_equals_the_writer(om, specimen_folder, qtbot, monkeypatch
     io_files = sorted(p.relative_to(specimen_folder).as_posix()
                       for p in specimen_folder.rglob("*") if p.is_file())
 
-    _, only_gui, only_io = graph_diff(to_isomorphic(gui_graph), to_isomorphic(io_graph))
-    assert isomorphic(gui_graph, io_graph), (sorted(map(str, only_gui))[:10], sorted(map(str, only_io))[:10])
+    _assert_isomorphic(gui_graph, io_graph)
     assert gui_files == io_files
     _reset(specimen_folder)
+
+
+# ----------------------------------------------------------------------
+# Elastic (bar-on-bar) test
+# ----------------------------------------------------------------------
+
+_ELASTIC_CONDITIONS = {
+    "hasTestType": "ElasticTest",
+    "hasTestDate": "2026-04-11",
+    "hasStrikerBar": "StrikerBar_SC350_18in_0375in",
+    "hasIncidentBar": "IncidentBar_SC350_8ft_0375in",
+    "hasTransmissionBar": "TransmissionBar_SC350_6ft_0375in",
+    "hasStrikerVelocity": {"value": 20.0, "uncertainty": 0.01},
+    "hasLubrication": True,
+}
+
+
+def _bar_on_bar_csv(path: Path) -> Path:
+    """Incident and transmitted pulses where the conftest catalog geometry puts them."""
+    import numpy as np
+    import pandas as pd
+
+    dt, c, n = 12.5e-9, 4953.321, 130000
+    lag, pulse = int(round(2.1336 / c / dt)), int(round(0.9144 / c / dt))
+    ramp = np.linspace(0, 1, 800)
+
+    def shaped(start, amplitude):
+        x = np.zeros(n)
+        x[start:start + pulse] = amplitude
+        x[start:start + 800] *= ramp
+        x[start + pulse - 800:start + pulse] *= ramp[::-1]
+        return x
+
+    rng = np.random.default_rng(5)
+    pd.DataFrame({"time": np.arange(n) * dt * 1e3,
+                  "incident": shaped(30000, -1.0) + 0.002 * rng.standard_normal(n),
+                  "transmitted": shaped(30000 + lag, -0.98) + 0.002 * rng.standard_normal(n),
+                  }).to_csv(path, index=False)
+    return path
+
+
+def elastic_state(om, csv: Path):
+    """The state the headless service hands the writer for a bar-on-bar shot (dry run)."""
+    from dynamat.mechanical.shpb.io import record_writer
+    from dynamat.services.shpb_tests import RawInput, save_shpb_test
+
+    captured = []
+    real = record_writer.write_test_bundle
+
+    def capture(state, **kwargs):
+        captured.append(copy.deepcopy(state))
+        return real(state, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(record_writer, "write_test_bundle", capture)
+        result = save_shpb_test(
+            _ELASTIC_CONDITIONS, USER, stage="analysis", mode="create", ontology_manager=om,
+            raw=RawInput(csv=csv, gauges={"incident": "dyn:StrainGauge_SHPB_001",
+                                          "transmitted": "dyn:StrainGauge_SHPB_002"}),
+            run_search_checks=False)
+    assert result.ok and result.is_elastic, (result.errors, [v.message for v in result.gate_violations])
+    return captured[0]
+
+
+def test_wizard_export_equals_the_writer_elastic(om, service_data_tree, qtbot, monkeypatch, tmp_path):
+    import dynamat.config as _cfg
+    from dynamat.mechanical.shpb.io import write_test_bundle
+
+    root = _cfg.config.ELASTIC_DIR
+    headless = elastic_state(om, _bar_on_bar_csv(tmp_path / "shot.csv"))
+    folder = root / headless.test_id
+    assert headless.is_elastic and not folder.exists()
+    gui = _as_wizard_state(headless)
+
+    _wizard_export(gui, om, qtbot, monkeypatch)
+    gui_graph = _without_volatile(folder / f"{headless.test_id}.ttl")
+    gui_files = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
+    shutil.rmtree(folder)
+
+    result = write_test_bundle(headless, ontology_manager=om, user=USER, is_new=True)
+    assert result.ok, [v.message for v in result.report.errors] if result.report else result.errors
+    io_graph = _without_volatile(result.ttl_path)
+    io_files = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
+    shutil.rmtree(folder)
+
+    test = URIRef(DYN + headless.test_id)
+    assert (test, URIRef(DYN + "hasCalibrationCertificate"), None) in io_graph
+    assert (test, URIRef(DYN + "hasMeasuredWaveSpeed"), None) in io_graph
+    _assert_isomorphic(gui_graph, io_graph)
+    assert gui_files == io_files
 
 
 def test_dry_run_writes_nothing(om, specimen_folder):

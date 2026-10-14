@@ -287,13 +287,27 @@ dyn:SHPBCompressionAnalysisShape a sh:NodeShape ;
 
 dyn:SHPBCompressionSetupShape a sh:NodeShape ;
     rdfs:label "SHPB test setup stage" ;
-    rdfs:comment "Stage shape for a conditions-only SHPB test record: the conditions and equipment entered from the lab log, reviewed by the operator, before any signal is analysed. Untargeted; a writer activates it with InputContract.validate_graph(stage_shapes=...), which deactivates the shapes it replaces (dyn:replacesShape). The record must name its specimen (the setup stage covers specimen tests only) and carry no analysis output, so a setup write can never pass a partial analysis off as complete. dyn:SHPBCompressionShape still applies alongside it." ;
+    rdfs:comment "Stage shape for a conditions-only SHPB test record: the conditions and equipment entered from the lab log, reviewed by the operator, before any signal is analysed. Untargeted; a writer activates it with InputContract.validate_graph(stage_shapes=...), which deactivates the shapes it replaces (dyn:replacesShape). A specimen test's record must name its specimen (an elastic bar-on-bar test, dyn:hasTestType dyn:ElasticTest, has none) and no record may carry analysis output, so a setup write can never pass a partial analysis off as complete. dyn:SHPBCompressionShape still applies alongside it." ;
     dyn:replacesShape dyn:SHPBCompressionAnalysisShape , dyn:ReflectedDetectionRequiredConstraint ;
-    sh:property [
-        sh:path dyn:performedOn ;
-        sh:minCount 1 ;
+    # sh:sparql rather than sh:minCount: the requirement is conditional on
+    # the test type (see dyn:ReflectedDetectionRequiredConstraint for why
+    # not sh:if / sh:then).
+    sh:sparql [
+        a sh:SPARQLConstraint ;
         sh:message "A setup record names the specimen the test is performed on" ;
         sh:severity sh:Violation ;
+        sh:prefixes [
+            sh:declare [
+                sh:prefix "dyn" ;
+                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
+            ]
+        ] ;
+        sh:select """
+            SELECT ?this WHERE {
+                FILTER NOT EXISTS { ?this dyn:hasTestType dyn:ElasticTest }
+                FILTER NOT EXISTS { ?this dyn:performedOn ?specimen }
+            }
+        """ ;
     ] ;
     sh:property [ sh:path dyn:hasIncidentDetectionParams ; sh:maxCount 0 ;
         sh:message "A setup record carries no analysis output (pulse detection); the analysis stage writes it" ] ;

@@ -3,9 +3,10 @@ Headless SHPB compression tests: the wizard's rules, pipeline and writer, withou
 
 Role
 ----
-:func:`save_shpb_test` writes one ``dyn:SHPBCompression`` specimen test
-in two stages, so an agent or a CLI can record a test from a lab log and
-analyse it later without hand-writing TTL:
+:func:`save_shpb_test` writes one ``dyn:SHPBCompression`` test (a
+specimen test, or an elastic bar-on-bar calibration test) in two stages,
+so an agent or a CLI can record a test from a lab log and analyse it
+later without hand-writing TTL:
 
 **Setup** (``stage="setup"``).  The test conditions from the lab log
 (bars, striker velocity and pressure, pulse shaper, momentum trap,
@@ -49,13 +50,32 @@ gate and writes nothing to the data tree; diagnostics still go to
 ``report_dir`` when one is given.  The service never pushes to the hub;
 its caller does (the CLI leaves it to the next sync).
 
+**Elastic tests** (``dyn:hasTestType dyn:ElasticTest``, or a
+``dyn:hasTestID`` starting ``ELASTIC_SHPB_``): bar against bar, no
+specimen, two pulses.  The conditions name no ``dyn:performedOn``; a
+create allocates the next free ``ELASTIC_SHPB_<YYYYMMDD>_<NNNN>`` for
+``dyn:hasTestDate`` under ``Config.ELASTIC_DIR``
+(:func:`~dynamat.mechanical.shpb.io.record_setup.next_elastic_test_id`,
+the equipment page's allocator), an edit names the record by
+``dyn:hasTestID``.  The analysis detects, segments and aligns the
+incident and transmitted pulses only (one shift, the transmitted one,
+searched around the bar geometry's prediction), evaluates the reduced
+trust card, and the writer adds the measured bar wave speed
+(``dyn:hasMeasuredWaveSpeed``), the rise time and the
+``dyn:GaugeCalibrationCertificate`` and, on an applied analysis write,
+runs the consensus trigger (never on a dry run).
+
 Ontology Terms
 --------------
 - ``dyn:SHPBCompression`` -- the test; its form fields are the conditions
-- ``dyn:SpecimenTest`` -- the only ``dyn:hasTestType`` handled here
-  (elastic bar-on-bar tests are not)
+- ``dyn:SpecimenTest`` / ``dyn:ElasticTest`` -- the ``dyn:hasTestType``
+  values handled here
 - ``dyn:performedOn`` / ``dyn:hasTestID`` -- the specimen and the ID
-  derived from it (``<specimen>_SHPBTest``)
+  derived from it (``<specimen>_SHPBTest``); an elastic test has no
+  specimen and an allocated ID
+- ``dyn:hasTestDate`` -- dates an elastic test's ID
+- ``dyn:GaugeCalibrationCertificate`` / ``dyn:hasMeasuredWaveSpeed`` --
+  what the writer adds to an analysed elastic test
 - ``dyn:hasPulseDuration`` / ``dyn:hasPulseLength`` / ``dyn:hasPulseSpeed``
   / ``dyn:hasPulseStrainAmplitude`` / ``dyn:hasPulseStressAmplitude`` --
   derived by ``gui:shpb_calc_001``-``005``
@@ -90,12 +110,13 @@ ID, ``DYNML-SS316-0040``).  The strain gauges may be given as
 in :class:`RawInput`.
 
 **Never from the caller.**  Provenance stamps; ``dyn:hasUser`` (it is
-``user``; a different one is an error); ``dyn:hasTestID`` (derived from
-the specimen; a different one is an error); the five pulse
-characteristics (derived; a supplied value that disagrees with the rules
-is an error, judged by the save gate's own comparison); the analysis
-outputs (window indices, shift values, front index: pass ``windows=`` /
-``shifts=`` instead, and they are flagged as set by hand).
+``user``; a different one is an error); ``dyn:hasTestID`` on a create
+(derived from the specimen, or allocated for an elastic test; a
+different one is an error); the five pulse characteristics (derived; a
+supplied value that disagrees with the rules is an error, judged by the
+save gate's own comparison); the analysis outputs (window indices, shift
+values, front index: pass ``windows=`` / ``shifts=`` instead, and they
+are flagged as set by hand).
 
 **Automatic detection.**  The detection parameters start at the
 ontology defaults, the wizard's starting values that an operator tunes
@@ -139,8 +160,10 @@ SHPB_CLASS = DYN + "SHPBCompression"
 HAS_TEST_ID = DYN + "hasTestID"
 PERFORMED_ON = DYN + "performedOn"
 HAS_TEST_TYPE = DYN + "hasTestType"
+HAS_TEST_DATE = DYN + "hasTestDate"
 HAS_USER = DYN + "hasUser"
 SPECIMEN_TEST = DYN + "SpecimenTest"
+ELASTIC_TEST = DYN + "ElasticTest"
 INCIDENT_GAUGE = DYN + "hasIncidentStrainGauge"
 TRANSMISSION_GAUGE = DYN + "hasTransmissionStrainGauge"
 _USER_CLASS = URIRef(DYN + "User")
@@ -205,8 +228,11 @@ class SHPBSaveResult:
     Attributes
     ----------
     test_id : str or None
-        ``<specimen>_SHPBTest``; ``None`` when no specimen was named.
+        ``<specimen>_SHPBTest``, or an elastic test's
+        ``ELASTIC_SHPB_<YYYYMMDD>_<NNNN>``; ``None`` when neither could
+        be worked out.
     specimen_id : str or None
+        ``None`` for an elastic test.
     stage : {"setup", "analysis"}
     mode : {"create", "edit"}
     dry_run : bool
@@ -219,12 +245,15 @@ class SHPBSaveResult:
     derived : dict of str to Any
         The subset the service derived (pulse characteristics, test ID,
         test type).
+    is_elastic : bool
+        An elastic (bar-on-bar) test.
     windows : dict of str to (int, int)
-        Pulse windows (analysis).
+        Pulse windows (analysis): three, or two on an elastic test.
     window_source, shift_source : str or None
         ``"User"`` (given) or ``"Computed"`` (detected / searched).
     shifts : tuple of (int, int) or None
-        ``(transmitted, reflected)`` shift pair.
+        ``(transmitted, reflected)`` shift pair (reflected ``0`` on an
+        elastic test).
     expected_shifts : tuple of (float, float) or None
         The geometric shift pair (the centre of the automatic search).
     search_bounds : tuple of ((int, int), (int, int)) or None
@@ -248,6 +277,7 @@ class SHPBSaveResult:
     stage: Stage
     mode: Mode
     dry_run: bool
+    is_elastic: bool = False
     written: bool = False
     ttl_path: Path | None = None
     values: dict[str, Any] = field(default_factory=dict)
@@ -298,15 +328,19 @@ def save_shpb_test(
     ontology_manager: OntologyManager | None = None,
 ) -> SHPBSaveResult:
     """
-    Write (or dry-run) one SHPB specimen test, setup or analysis stage.
+    Write (or dry-run) one SHPB test, setup or analysis stage.
 
     Parameters
     ----------
     conditions : mapping of str to Any
         Test conditions (equipment form fields; see the module Notes).
-        ``dyn:performedOn`` is required.  At the analysis stage with
-        ``mode="edit"`` it may hold only ``dyn:performedOn``: the stored
-        conditions are used, the supplied ones laid over them.
+        A specimen test needs ``dyn:performedOn``.  An elastic test
+        gives ``dyn:hasTestType dyn:ElasticTest`` and no specimen; a
+        create needs ``dyn:hasTestDate`` (it dates the allocated ID), an
+        edit ``dyn:hasTestID``.  With ``mode="edit"`` the conditions may
+        hold only the record's identity (``dyn:performedOn``, or an
+        elastic test's ``dyn:hasTestID``): the stored conditions are
+        used, the supplied ones laid over them.
     user : str
         URI (full or ``dyn:`` CURIE) of the ``dyn:User`` saving:
         ``dyn:hasUser`` and the provenance stamps.  Required.
@@ -322,11 +356,12 @@ def save_shpb_test(
         bounds), ``"export"`` (``isAssessmentOverridden``,
         ``hasOverrideReason``); each a mapping of that class's fields.
     windows : mapping or None, optional
-        ``pulse -> (start, end)`` raw indices for all three pulses, set
-        by hand (``"User"``); ``None`` detects them.
-    shifts : tuple of (int, int) or None, optional
-        ``(transmitted, reflected)`` shift pair set by hand (``"User"``);
-        ``None`` searches.
+        ``pulse -> (start, end)`` raw indices for every pulse of the
+        test (three; ``incident`` and ``transmitted`` on an elastic
+        test), set by hand (``"User"``); ``None`` detects them.
+    shifts : tuple of int or None, optional
+        ``(transmitted, reflected)`` shift pair set by hand (``"User"``;
+        an elastic test: ``(transmitted,)``); ``None`` searches.
     seed : int or None, optional
         Search seed; ``None`` takes the ontology default.
     mode : {"create", "edit"}, optional
@@ -386,6 +421,7 @@ class _SHPBSave:
         self.out: dict[str, Any] = {}      # result fields gathered on the way
         self.test_id: str | None = None
         self.specimen_id: str | None = None
+        self.is_elastic = False
         self.ttl: Path | None = None
         self._loader: Any = None
 
@@ -397,7 +433,7 @@ class _SHPBSave:
 
     def run(self, conditions: Mapping[str, Any], user: str, **kwargs: Any) -> SHPBSaveResult:
         user_uri = self._user(user)
-        specimen_uri = self._specimen(conditions)
+        specimen_uri = self._identity(conditions)
         if self.errors:
             return self._result()
         stored = self._stored_conditions()
@@ -424,14 +460,49 @@ class _SHPBSave:
             self.errors.append(f"{curie(uri)} is not a known dyn:User")
         return uri
 
-    def _specimen(self, conditions: Mapping[str, Any]) -> str | None:
+    def _identity(self, conditions: Mapping[str, Any]) -> str | None:
+        """Specimen or elastic test; sets the test ID and TTL path, returns the specimen URI."""
+        from dynamat.mechanical.shpb.io.record_setup import ELASTIC_TEST_PREFIX
+
+        supplied = {self.form.uri(str(k).strip()): v for k, v in conditions.items()}
+        given_type = supplied.get(HAS_TEST_TYPE)
+        type_uri = self.form.uri(str(given_type).strip()) if given_type not in (None, "") else None
+        given_id = str(supplied.get(HAS_TEST_ID) or "").strip()
+        self.is_elastic = type_uri == ELASTIC_TEST or given_id.startswith(ELASTIC_TEST_PREFIX)
+        if self.is_elastic:
+            self._elastic_identity(supplied, type_uri, given_id)
+            return None
+        return self._specimen(supplied)
+
+    def _elastic_identity(self, supplied: dict[str, Any], type_uri: str | None, given_id: str) -> None:
+        """An elastic test's ID (allocated on create, given on edit) and TTL path."""
+        from dynamat.mechanical.shpb.io.record_setup import ELASTIC_TEST_PREFIX, next_elastic_test_id
+
+        if type_uri not in (None, ELASTIC_TEST):
+            self.errors.append(f"{given_id} is an elastic test ID; dyn:hasTestType {curie(type_uri)} "
+                               f"is not dyn:ElasticTest")
+        if str(supplied.get(PERFORMED_ON) or "").strip():
+            self.errors.append("An elastic (bar-on-bar) test has no specimen: leave dyn:performedOn out")
+        if self.mode == "create":
+            stamp = _id_date(supplied.get(HAS_TEST_DATE))
+            if stamp is None:
+                self.errors.append("An elastic test's ID is dated: dyn:hasTestDate (YYYY-MM-DD) is required")
+                return
+            self.test_id = next_elastic_test_id(stamp, config.ELASTIC_DIR)
+        elif not given_id.startswith(ELASTIC_TEST_PREFIX):
+            self.errors.append(f"An elastic test edit names its record: dyn:hasTestID "
+                               f"({ELASTIC_TEST_PREFIX}<YYYYMMDD>_<NNNN>)")
+            return
+        else:
+            self.test_id = given_id
+        self.ttl = config.ELASTIC_DIR / self.test_id / f"{self.test_id}.ttl"
+
+    def _specimen(self, supplied: dict[str, Any]) -> str | None:
         """The specimen URI from ``dyn:performedOn``; sets the test ID and TTL path."""
-        raw = None
-        for key, value in conditions.items():
-            if self.form.uri(str(key).strip()) == PERFORMED_ON:
-                raw = value
+        raw = supplied.get(PERFORMED_ON)
         if raw is None or not str(raw).strip():
-            self.errors.append("dyn:performedOn (the specimen tested) is required")
+            self.errors.append("dyn:performedOn (the specimen tested) is required "
+                               "(an elastic bar-on-bar test: dyn:hasTestType dyn:ElasticTest)")
             return None
         text = str(raw).strip()
         uri = self.form.uri(text if ":" in text else text.replace("-", "_"))
@@ -469,6 +540,9 @@ class _SHPBSave:
         if (node, RDF.type, URIRef(SHPB_CLASS)) not in graph:
             self.errors.append(f"{self.ttl} holds no dyn:SHPBCompression {self.test_id}")
             return {}
+        if self.is_elastic and (node, URIRef(HAS_TEST_TYPE), URIRef(ELASTIC_TEST)) not in graph:
+            self.errors.append(f"{self.test_id} is not recorded as a dyn:ElasticTest")
+            return {}
         if self.stage == "setup" and any((node, URIRef(p), None) in graph for p in _ANALYSED_LINKS):
             self.errors.append(
                 f"{self.test_id} is analysed; a setup-stage edit would drop its analysis "
@@ -481,7 +555,7 @@ class _SHPBSave:
         from dynamat.mechanical.shpb.pipeline import AnalysisState
 
         return AnalysisState(test_id=self.test_id, specimen_id=self.specimen_id,
-                             specimen_uri=specimen_uri)
+                             specimen_uri=specimen_uri, is_elastic=self.is_elastic)
 
     # -- conditions ------------------------------------------------------
 
@@ -510,21 +584,23 @@ class _SHPBSave:
             supplied_full.pop(prop, None)
         values = self.form.normalise({**base, **supplied_full})
         test_type = values.get(HAS_TEST_TYPE)
+        expected_type = ELASTIC_TEST if self.is_elastic else SPECIMEN_TEST
         if test_type is None:
-            values[HAS_TEST_TYPE] = SPECIMEN_TEST
-        elif test_type != SPECIMEN_TEST:
-            self.errors.append(f"dyn:hasTestType {curie(test_type)}: only dyn:SpecimenTest is "
-                               f"handled headless (elastic bar-on-bar tests are not)")
+            values[HAS_TEST_TYPE] = expected_type
+        elif test_type != expected_type:
+            self.errors.append(f"dyn:hasTestType {curie(test_type)}: the headless service handles "
+                               f"dyn:SpecimenTest and dyn:ElasticTest")
         if self.errors:
             return values
 
         outcome = self.form.evaluate(values)
         final, derived = self.form.derive(values, outcome, self.test_id or "new SHPB test")
         final[HAS_TEST_ID] = self.test_id
-        final[PERFORMED_ON] = state.specimen_uri
+        if not self.is_elastic:
+            final[PERFORMED_ON] = state.specimen_uri
         derived[HAS_TEST_ID] = self.test_id
         if test_type is None:
-            derived[HAS_TEST_TYPE] = SPECIMEN_TEST
+            derived[HAS_TEST_TYPE] = expected_type
         state.gauge_mapping = {
             "incident": final.pop(INCIDENT_GAUGE, None),
             "transmitted": final.pop(TRANSMISSION_GAUGE, None),
@@ -554,8 +630,8 @@ class _SHPBSave:
                                    f"not {', '.join(map(str, users))}")
         given_id = supplied.get(HAS_TEST_ID)
         if given_id and str(given_id).strip() != self.test_id:
-            self.errors.append(f"dyn:hasTestID is derived from the specimen ({self.test_id}), "
-                               f"not {given_id}")
+            origin = "allocated for the test date" if self.is_elastic else "derived from the specimen"
+            self.errors.append(f"dyn:hasTestID is {origin} ({self.test_id}), not {given_id}")
 
     def _not_entered(self) -> set[str]:
         """Read-only form fields no rule derives (``dyn:hasMeasuredWaveSpeed``)."""
@@ -596,9 +672,12 @@ class _SHPBSave:
         unknown = set(analysis) - set(ANALYSIS_KEYS)
         if unknown:
             self.errors.append(f"Unknown analysis keys {sorted(unknown)}; expected {list(ANALYSIS_KEYS)}")
-        state.specimen_data = P.load_specimen_data(state.specimen_uri, self.om)
-        if not state.specimen_data:
-            self.errors.append(f"Specimen {self.specimen_id} has no readable record")
+        if self.is_elastic and "reflected" in analysis:
+            self.errors.append("An elastic test has no reflected pulse (analysis key 'reflected')")
+        if not self.is_elastic:
+            state.specimen_data = P.load_specimen_data(state.specimen_uri, self.om)
+            if not state.specimen_data:
+                self.errors.append(f"Specimen {self.specimen_id} has no readable record")
         try:
             P.load_raw_csv(state, raw.csv, self.om, column_mapping=dict(raw.columns),
                            unit_mapping=dict(raw.units))
@@ -633,7 +712,7 @@ class _SHPBSave:
         try:
             self._windows(state, choices, chars, windows)
             state.segmentation_form_data = choices["segmentation"]
-            P.segment_pulses(state, P.SPECIMEN_PULSES)
+            P.segment_pulses(state, self._pulses())
             self._align(state, choices, shifts, seed)
             P.calculate(state, self.om)
             P.evaluate_metrics(state, self.om)
@@ -644,6 +723,11 @@ class _SHPBSave:
 
         self._checks(state, report_dir, run_search_checks)
         return self._write(state, form_data, user)
+
+    def _pulses(self) -> tuple[str, ...]:
+        from dynamat.mechanical.shpb import pipeline as P
+
+        return P.ELASTIC_PULSES if self.is_elastic else P.SPECIMEN_PULSES
 
     def _gauges(self, state: AnalysisState, raw: RawInput) -> None:
         for channel in ("incident", "transmitted"):
@@ -705,25 +789,29 @@ class _SHPBSave:
     ) -> None:
         from dynamat.mechanical.shpb import pipeline as P
 
-        for pulse in P.SPECIMEN_PULSES:
+        pulses = self._pulses()
+        for pulse in pulses:
             form = dict(choices[pulse])
             if chars.get("pulse_points"):
                 form[DYN + "hasPulsePoints"] = int(chars["pulse_points"])
             state.detection_form_data[pulse] = form
         if windows is not None:
-            missing = set(P.SPECIMEN_PULSES) - set(windows)
+            missing = set(pulses) - set(windows)
             if missing:
-                raise ValueError(f"windows= needs all three pulses; missing {sorted(missing)}")
+                raise ValueError(f"windows= needs every pulse ({', '.join(pulses)}); missing {sorted(missing)}")
+            extra = set(windows) - set(pulses)
+            if extra:
+                raise ValueError(f"windows= for pulses this test does not have: {sorted(extra)}")
             n = len(state.raw_df)
             found = {}
-            for pulse in P.SPECIMEN_PULSES:
+            for pulse in pulses:
                 start, end = (int(v) for v in windows[pulse])
                 if not 0 <= start < end <= n:
                     raise ValueError(f"{pulse} window ({start}, {end}) is outside 0..{n}")
                 found[pulse] = (start, end)
             source = USER_SOURCE
         else:
-            found = P.detect_windows(state, P.SPECIMEN_PULSES)
+            found = P.detect_windows(state, pulses)
             source = COMPUTED_SOURCE
         state.pulse_windows = found
         for pulse, (start, end) in found.items():
@@ -734,9 +822,15 @@ class _SHPBSave:
         self.out.update(windows=dict(found), window_source=source)
 
     def _align(
-        self, state: AnalysisState, choices: dict[str, Any], shifts: tuple[int, int] | None,
+        self, state: AnalysisState, choices: dict[str, Any], shifts: tuple[int, ...] | None,
         seed: int | None,
     ) -> None:
+        """Given shifts (bounds pinned to them) or the seeded search.
+
+        An elastic test has one shift, the transmitted one: the reflected
+        bounds keep the alignment form's values (the ontology defaults, as
+        the wizard stores them), unsearched, and the reflected shift is 0.
+        """
         from dynamat.mechanical.shpb import pipeline as P
         from dynamat.mechanical.shpb.core.pulse_alignment import geometric_search_bounds
 
@@ -747,32 +841,47 @@ class _SHPBSave:
         state.alignment_form_data = form
         expected = P.expected_shifts(state, self.om)
         self.out.update(expected_shifts=expected, seed=seed)
+        names_t = ("hasTransmittedSearchMin", "hasTransmittedSearchMax")
+        names_r = ("hasReflectedSearchMin", "hasReflectedSearchMax")
+        form_r = tuple(int(form.get(DYN + n) or 0) for n in names_r)
 
         if shifts is not None:
-            shift_t, shift_r = (int(v) for v in shifts)
+            shift_t, shift_r = self._given_shifts(shifts)
             form.update({
                 DYN + "hasTransmittedSearchMin": shift_t, DYN + "hasTransmittedSearchMax": shift_t,
-                DYN + "hasReflectedSearchMin": shift_r, DYN + "hasReflectedSearchMax": shift_r,
                 DYN + "hasTransmittedShiftValue": shift_t, DYN + "hasReflectedShiftValue": shift_r,
             })
+            if not self.is_elastic:
+                form.update({DYN + "hasReflectedSearchMin": shift_r, DYN + "hasReflectedSearchMax": shift_r})
             form[DYN + "hasFrontIndex"] = P.apply_stored_shifts(state)
-            bounds = ((shift_t, shift_t), (shift_r, shift_r))
+            bounds = ((shift_t, shift_t), form_r if self.is_elastic else (shift_r, shift_r))
         else:
             given = choices["alignment_given"]
-            names = ("hasTransmittedSearchMin", "hasTransmittedSearchMax",
-                     "hasReflectedSearchMin", "hasReflectedSearchMax")
-            if all(DYN + n in given for n in names):
-                t0, t1, r0, r1 = (int(form[DYN + n]) for n in names)
-                bounds = ((t0, t1), (r0, r1))
+            required = names_t if self.is_elastic else names_t + names_r
+            if all(DYN + n in given for n in required):
+                bounds = (tuple(int(form[DYN + n]) for n in names_t), form_r)
             elif expected is not None:
-                bounds = geometric_search_bounds(expected, float(state.sampling_interval) * 1e-6)
+                bounds_t, bounds_r = geometric_search_bounds(expected, float(state.sampling_interval) * 1e-6)
+                bounds = (bounds_t, form_r if self.is_elastic else bounds_r)
             else:
                 raise ValueError("no bar geometry for the search region (gauge distances, "
-                                 "wave speeds); pass shifts= or the four search bounds")
+                                 "wave speeds); pass shifts= or the search bounds")
             shift_t, shift_r = P.search_shifts(state, bounds_t=bounds[0], bounds_r=bounds[1], seed=seed)
         source = P.shift_source(bounds[0], bounds[1], state.is_elastic)
         form[DYN + "hasShiftSource"] = source
         self.out.update(shifts=(shift_t, shift_r), shift_source=source, search_bounds=bounds)
+
+    def _given_shifts(self, shifts: tuple[int, ...]) -> tuple[int, int]:
+        """``(T, R)`` from ``shifts=``: two values, or one (or ``(T, 0)``) on an elastic test."""
+        values = tuple(int(v) for v in shifts)
+        if self.is_elastic:
+            if len(values) == 1 or (len(values) == 2 and values[1] == 0):
+                return values[0], 0
+            raise ValueError(f"an elastic test has one shift, the transmitted one: shifts=(T,), "
+                             f"not {values}")
+        if len(values) != 2:
+            raise ValueError(f"shifts= takes (transmitted, reflected), not {values}")
+        return values
 
     def _checks(self, state: AnalysisState, report_dir: Path | None, run_search: bool) -> None:
         from dynamat.mechanical.shpb.checks import check_inputs_from_state, run_checks, write_diagnostics
@@ -798,7 +907,7 @@ class _SHPBSave:
             is_new=self.mode == "create", dry_run=self.dry_run,
         )
         self.errors.extend(record.errors)
-        if record.written and not record.linked_specimen:
+        if record.written and not record.linked_specimen and not self.is_elastic:
             self.warnings.append(f"{self.test_id} is written but the specimen TTL could not be "
                                  f"linked (dyn:hasSHPBCompressionTest)")
         gate = record.report.to_validation_result() if record.report is not None else None
@@ -811,8 +920,18 @@ class _SHPBSave:
     ) -> SHPBSaveResult:
         return SHPBSaveResult(
             test_id=self.test_id, specimen_id=self.specimen_id, stage=self.stage, mode=self.mode,
-            dry_run=self.dry_run, written=written, ttl_path=ttl or self.ttl,
+            dry_run=self.dry_run, is_elastic=self.is_elastic, written=written, ttl_path=ttl or self.ttl,
             values=dict(values or {}), gate=gate, record=record,
             errors=tuple(self.errors), warnings=tuple(self.warnings),
             **self.out,
         )
+
+
+def _id_date(value: Any) -> str | None:
+    """``YYYYMMDD`` of a ``dyn:hasTestDate`` value (``2026-04-11``, a date), or ``None``."""
+    if value is None:
+        return None
+    if isinstance(value, Mapping):
+        value = value.get("value")
+    text = str(value or "").strip()[:10].replace("-", "")
+    return text if len(text) == 8 and text.isdigit() else None
