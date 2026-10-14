@@ -8,8 +8,10 @@ Heaviest page in the wizard (1434 LOC). Runs
 material tests) stress-strain curves plus all derived series (force,
 displacement, particle velocity), enriches them with ontology
 metadata (series type URIs, units, derivation provenance), and
-populates the ``dyn:ScienceTrustCard`` DQV trust card with 29
-contextual-validity metrics across 8 evaluation stages. Stage where
+populates the ``dyn:ScienceTrustCard`` DQV trust card through
+:func:`dynamat.mechanical.shpb.pipeline.evaluate_metrics` (the full
+card of a specimen test, the reduced card of an elastic bar-on-bar
+test; the headless service runs the same function). Stage where
 re-analysis from a loaded TTL is wired in.
 
 Phase 5e will split this page: small reusable methods stay here;
@@ -38,6 +40,8 @@ Related Modules
   :class:`StressStrainCalculator`
 - :mod:`dynamat.mechanical.shpb.io.series_config` — supplies the
   enrichment metadata for every derived series
+- :mod:`dynamat.mechanical.shpb.pipeline` — ``evaluate_metrics``, the
+  trust card (both pathways)
 - :mod:`dynamat.ontology.query` — supplies
   :func:`extract_numeric_value` / :func:`extract_uncertainty_value`
 - :mod:`dynamat.ontology.qudt` — supplies :class:`QUDTConverter`
@@ -485,93 +489,18 @@ class ResultsPage(BaseSHPBPage):
             self.state.calculation_results = results
             self.state.calculation_results_si = results_si_named
 
-            # Evaluate contextual validity metrics
-            if self.state.is_elastic:
-                # Elastic tests: reduced signal-quality metrics
-                self.set_status("Evaluating elastic signal-quality metrics...")
+            # Evaluate the trust card: the full card of a specimen test
+            # (evaluate_all, 40 of the 41 metric individuals: all but TC),
+            # the reduced card of an elastic test (evaluate_elastic).  The
+            # Qt-free pipeline owns both branches; the headless service
+            # runs the same function.
+            self.set_status(
+                "Evaluating elastic signal-quality metrics..." if self.state.is_elastic
+                else "Evaluating contextual validity metrics..."
+            )
+            from dynamat.mechanical.shpb.pipeline import evaluate_metrics
 
-                from dynamat.mechanical.shpb.metrics import evaluate_elastic
-                from dynamat.mechanical.shpb.metrics.bridge import metrics_result_to_form_data
-
-                _to_si = self.ontology_manager.domain_queries.convert_property_to_si
-
-                equipment = self.state.equipment_properties or {}
-                inc_bar = equipment.get('incident_bar', {})
-                inc_gauge = equipment.get('incident_gauge', {})
-                striker = equipment.get('striker_bar', {})
-
-                # Build raw signals dict (only incident + transmitted for elastic)
-                raw_inc = self.state.get_raw_signal('incident')
-                raw_trs = self.state.get_raw_signal('transmitted')
-                raw_signals = {}
-                if raw_inc is not None:
-                    raw_signals['incident'] = raw_inc
-                if raw_trs is not None:
-                    raw_signals['transmitted'] = raw_trs
-
-                # DAQ metadata
-                daq = getattr(self.state, 'daq_config', None) or {}
-                inc_daq = daq.get('incident', {})
-                from dynamat.ontology.query import extract_numeric_value as _env
-                adc_fs = _env(inc_daq.get('adc_full_scale'))
-                adc_bits_raw = inc_daq.get('adc_bits')
-                adc_bits = int(adc_bits_raw) if adc_bits_raw is not None else None
-
-                # Pulse boundaries from detection
-                inc_window = self.state.pulse_windows.get('incident', (0, 0))
-
-                metrics_result = evaluate_elastic(
-                    raw_signals=raw_signals,
-                    time=self.state.time_vector,
-                    aligned_incident=self.state.aligned_pulses['incident'],
-                    aligned_transmitted=self.state.aligned_pulses['transmitted'],
-                    bar_diameter=_to_si(
-                        inc_bar.get('diameter', 0.0) or 0.0, 'dyn:hasOriginalDiameter'),
-                    bar_wave_speed=_to_si(
-                        inc_bar.get('wave_speed', 0.0) or 0.0, 'dyn:hasWaveSpeed'),
-                    striker_length=_to_si(
-                        striker.get('length', 0.0) or 0.0, 'dyn:hasOriginalLength'),
-                    gauge_to_specimen=_to_si(
-                        inc_gauge.get('distance_from_specimen', 0.0) or 0.0,
-                        'dyn:hasDistanceFromSpecimen'),
-                    pulse_start_idx=inc_window[0],
-                    pulse_end_idx=inc_window[1],
-                    adc_full_scale=adc_fs,
-                    adc_bits=adc_bits,
-                )
-                self.state.metrics_result = metrics_result
-
-                test_uri = f"dyn:{self.state.test_id.replace('-', '_')}" if self.state.test_id else "dyn:_val_equipment"
-                self.state.metrics_form_data = metrics_result_to_form_data(
-                    metrics_result, test_uri, self.ontology_manager
-                )
-                self.logger.info(
-                    f"Elastic metrics: {len(metrics_result.metrics)} evaluated"
-                )
-            else:
-                # Standard test: evaluate_all emits 40 of the 41 metric
-                # individuals (all but TC) across Stages 0-7
-                self.set_status("Evaluating contextual validity metrics...")
-
-                from dynamat.mechanical.shpb.metrics import evaluate_all
-                from dynamat.mechanical.shpb.metrics.bridge import (
-                    extract_metrics_inputs, metrics_result_to_form_data
-                )
-
-                inputs = extract_metrics_inputs(self.state, self.ontology_manager)
-                metrics_result = evaluate_all(**inputs)
-                self.state.metrics_result = metrics_result
-
-                # Convert to DQV form data for InstanceWriter serialization
-                clean_id = self.state.specimen_id.replace('-', '_') if self.state.specimen_id else None
-                test_uri = (
-                    f"dyn:{clean_id}_SHPBTest"
-                    if clean_id
-                    else "dyn:_val_equipment"
-                )
-                self.state.metrics_form_data = metrics_result_to_form_data(
-                    metrics_result, test_uri, self.ontology_manager
-                )
+            evaluate_metrics(self.state, self.ontology_manager)
 
             # Update display
             self._build_trust_card()

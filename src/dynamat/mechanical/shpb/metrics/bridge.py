@@ -65,9 +65,10 @@ Related Modules
 ---------------
 - :mod:`metrics.evaluator` — consumer of the kwargs dict produced
   here; produces the :class:`MetricsResult` consumed back here.
-- :mod:`gui.widgets.analysis.shpb.pages.results_page` — sole live
-  caller of both functions; populates ``state.calculation_results_si``
-  before invoking :func:`extract_metrics_inputs`.
+- :mod:`mechanical.shpb.pipeline` — ``evaluate_metrics``, the one live
+  caller (the wizard's results page and the headless service both run
+  it); ``pipeline.calculate`` populates ``state.calculation_results_si``
+  first.
 - :mod:`ontology.query.shpb_domain_queries` — direct consumer for
   bar density (:meth:`SHPBDomainQueries.get_bar_density`) and specimen
   material properties
@@ -81,6 +82,8 @@ Related Modules
 Public API
 ----------
 - :func:`extract_metrics_inputs`
+- :func:`extract_elastic_metrics_inputs` -- the elastic (bar-on-bar)
+  counterpart, kwargs of :func:`evaluator.evaluate_elastic`
 - :func:`metrics_result_to_form_data`
 """
 
@@ -518,6 +521,100 @@ def extract_metrics_inputs(state, ontology_manager) -> dict:
         'striker_velocity': striker_velocity,
         'striker_velocity_unc': striker_velocity_unc,
         'transmitted_end_idx': transmitted_end_idx,
+    }
+
+
+def extract_elastic_metrics_inputs(state, ontology_manager) -> dict:
+    """Build the kwargs dict consumed by :func:`evaluator.evaluate_elastic`.
+
+    The elastic (bar-on-bar) counterpart of :func:`extract_metrics_inputs`:
+    the raw incident and transmitted channels, the aligned pulses, the
+    incident bar's diameter and wave speed, the striker length, the
+    incident gauge's distance from the bar interface, the incident
+    pulse window and the incident channel's ADC metadata, every scalar
+    in SI.
+
+    Parameters
+    ----------
+    state : SHPBAnalysisState
+        Wizard or headless state after the calculation:
+        ``equipment_properties``, ``aligned_pulses`` (``incident`` /
+        ``transmitted``), ``calculation_results_si`` (or
+        ``time_vector``), ``pulse_windows``, ``raw_df``, ``daq_config``
+        (optional).
+    ontology_manager : OntologyManager
+        Scalar SI conversion through ``dyn:hasUnit``.
+
+    Returns
+    -------
+    dict
+        Kwargs for :func:`evaluator.evaluate_elastic`.
+
+    Raises
+    ------
+    ValueError
+        When ``ontology_manager`` is ``None``.
+
+    Notes
+    -----
+    **Time is in seconds**: ``time_windowed`` of
+    ``state.calculation_results_si`` (the aligned axis), else
+    ``state.time_vector`` (ms) converted.  Until 2026-10-14 the results
+    page passed ``state.time_vector`` in ms where seconds are expected,
+    so on every elastic test the dispersion metrics (``DSI``,
+    ``DSI_trs``) came out 1000x low and ``dyn:hasPulseRiseTime`` (the
+    DSI rise time the writer stores) 1000x high.
+
+    The aligned pulses are ``state.aligned_pulses`` (gauge voltages), as
+    the wizard always passed them, so the transmission coefficient
+    ``TC`` (and the calibration certificate carrying it) is a ratio of
+    the two gauges' voltages.
+    """
+    import numpy as np
+
+    from dynamat.ontology.query import extract_numeric_value
+
+    if ontology_manager is None:
+        raise ValueError(
+            "extract_elastic_metrics_inputs requires an ontology_manager for "
+            "property-unit conversion of scalar inputs"
+        )
+    _to_si = ontology_manager.domain_queries.convert_property_to_si
+
+    equipment = state.equipment_properties or {}
+    inc_bar = equipment.get('incident_bar', {})
+    inc_gauge = equipment.get('incident_gauge', {})
+    striker = equipment.get('striker_bar', {})
+
+    raw_signals = {}
+    for channel in ('incident', 'transmitted'):
+        signal = state.get_raw_signal(channel)
+        if signal is not None:
+            raw_signals[channel] = signal
+
+    daq = getattr(state, 'daq_config', None) or {}
+    inc_daq = daq.get('incident', {})
+    adc_bits_raw = inc_daq.get('adc_bits')
+
+    time = (state.calculation_results_si or {}).get('time_windowed')
+    if time is None and state.time_vector is not None:
+        time = np.asarray(state.time_vector, dtype=float) * 1e-3   # ms -> s
+    inc_window = (state.pulse_windows or {}).get('incident', (0, 0))
+
+    return {
+        'raw_signals': raw_signals,
+        'time': time if time is not None else np.array([]),
+        'aligned_incident': state.aligned_pulses['incident'],
+        'aligned_transmitted': state.aligned_pulses['transmitted'],
+        'bar_diameter': _to_si(inc_bar.get('diameter', 0.0) or 0.0, 'dyn:hasOriginalDiameter'),
+        'bar_wave_speed': _to_si(inc_bar.get('wave_speed', 0.0) or 0.0, 'dyn:hasWaveSpeed'),
+        'striker_length': _to_si(striker.get('length', 0.0) or 0.0, 'dyn:hasOriginalLength'),
+        'gauge_to_specimen': _to_si(
+            inc_gauge.get('distance_from_specimen', 0.0) or 0.0, 'dyn:hasDistanceFromSpecimen'),
+        'pulse_start_idx': int(inc_window[0]),
+        'pulse_end_idx': int(inc_window[1]),
+        'adc_full_scale': extract_numeric_value(inc_daq.get('adc_full_scale')),
+        'adc_bits': int(adc_bits_raw) if adc_bits_raw is not None else None,
     }
 
 

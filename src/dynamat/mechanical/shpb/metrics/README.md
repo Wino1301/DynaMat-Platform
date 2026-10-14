@@ -35,6 +35,7 @@ from dynamat.mechanical.shpb.metrics import (
 )
 from dynamat.mechanical.shpb.metrics.bridge import (
     extract_metrics_inputs,         # SHPBAnalysisState → evaluate_all kwargs
+    extract_elastic_metrics_inputs, # SHPBAnalysisState → evaluate_elastic kwargs (bar-on-bar)
     metrics_result_to_form_data,    # MetricsResult → InstanceWriter form-data
 )
 from dynamat.mechanical.shpb.metrics.thresholds import (
@@ -45,19 +46,18 @@ from dynamat.mechanical.shpb.metrics.thresholds import (
 
 ## Usage
 
-The canonical end-to-end path lives in `gui/widgets/analysis/shpb/pages/results_page.py`:
+The canonical end-to-end path is `mechanical/shpb/pipeline.py::evaluate_metrics`, which the wizard's results page and the headless SHPB service both call (since 2026-10-14; the page used to inline both branches):
 
 ```python
-inputs = extract_metrics_inputs(self.state, self.ontology_manager)
-metrics_result = evaluate_all(**inputs)
-self.state.metrics_result = metrics_result
-form_data = metrics_result_to_form_data(
-    metrics_result, test_uri, self.ontology_manager
-)
-self.state.metrics_form_data = form_data
+from dynamat.mechanical.shpb.pipeline import evaluate_metrics
+
+metrics_result = evaluate_metrics(state, ontology_manager)   # after pipeline.calculate
+# specimen test: evaluate_all(**extract_metrics_inputs(state, om))
+# elastic test:  evaluate_elastic(**extract_elastic_metrics_inputs(state, om))
+# both: state.metrics_result, state.metrics_form_data (metrics_result_to_form_data)
 ```
 
-Both `extract_metrics_inputs` and `metrics_result_to_form_data` require an `OntologyManager` — the former for property-unit conversion (scalar inputs flow through `om.domain_queries.convert_property_to_si`) and SHPB-specific SPARQL lookups (`om.shpb_queries.get_bar_density` / `get_specimen_material_properties`); the latter for namespace resolution (`om.namespace_manager.{DYN, DQV}`).
+`extract_metrics_inputs`, `extract_elastic_metrics_inputs` and `metrics_result_to_form_data` require an `OntologyManager` — the extractors for property-unit conversion (scalar inputs flow through `om.domain_queries.convert_property_to_si`) and SHPB-specific SPARQL lookups (`om.shpb_queries.get_bar_density` / `get_specimen_material_properties`); the latter for namespace resolution (`om.namespace_manager.{DYN, DQV}`).
 
 ## Stage Inventory
 
@@ -84,10 +84,11 @@ Stages 0/3/4/5/6 skip on critical-failure (SCD > 0 or PSC < 1.0).  Stages 2/7 al
 - **IOD → EYR data dependency.**  The only intra-stage data dependency in the package: `calculate_inelastic_onset` writes `onset_time_s` (seconds, SI) into its returned `MetricValue.context` dict, and `calculate_equilibrium_yield_ratio` reads that same key.  The `_s` suffix replaced an earlier `_ms` misnomer (commit `05b0f70`); the value is now genuinely seconds.
 - **`TailTruncation` reads where the analysed transmitted trace ends** (`evaluate_all(transmitted_end_idx=...)`; the bridge passes the last aligned-transmitted sample that is not the zero fill of a negative shift).  Until 2026-10-13 it read at `front_idx + pulse_points`, i.e. the incident's front plus the nominal `2L/C`; a shaped pulse is still loading there, so the metric failed every aligned test of the 2026-10-13 corpus (145 of 145).  At the trace end it fails 40: on 27 the transmitted pulse never drops below 5 % of its peak inside the 25 000-sample segment (the segment cuts it), on 13 a later wave reaches the segment end.  `ValidForFailureStrain` (Stage 8) reads the same value.
 - **Skipped metrics.**  When dependencies are missing or invalid, evaluators return `MetricValue(skipped=True, skip_reason="...", value=NaN)`.  `metrics_result_to_form_data` filters these out — skipped metrics produce zero triples on the trust card, keeping the RDF graph free of NaN-valued artefacts.
+- **The elastic card's time axis is in seconds (fixed 2026-10-14).**  `extract_elastic_metrics_inputs` passes the aligned axis from `state.calculation_results_si['time_windowed']`.  The results page used to pass `state.time_vector`, which is in ms, so on every elastic test `DSI` / `DSI_trs` came out 1000x low (always `Pass`) and the DSI rise time the writer stores as `dyn:hasPulseRiseTime` 1000x high.  On `ELASTIC_SHPB_20260410_0001` (raw time base): rise time 8.56 us, `DSI` 0.225 / `DSI_trs` 0.279 (`Failed`: dispersion correction required), previously 2.2e-4 / 2.8e-4.  `TC` does not depend on time and is unchanged.
 
 ## See Also
 
 - `mechanical/shpb/core/README.md` — produces the SI arrays consumed here.
 - `mechanical/shpb/io/README.md` — the calculator-builder + results-graph layer one tier above.
-- `gui/widgets/analysis/shpb/pages/results_page.py` — the wizard's caller; `mechanical/shpb/pipeline.py` (`evaluate_metrics`) the headless one (`dynamat shpb analyze`, `dynamat.services.shpb_tests`).
+- `mechanical/shpb/pipeline.py` (`evaluate_metrics`) — the one caller of both evaluators; the wizard's `results_page.py` and the headless service (`dynamat shpb analyze`, `dynamat.services.shpb_tests`) run it.
 - `tools/STATISTICS_SPEC.md` — DQV trust-card statistics specification.

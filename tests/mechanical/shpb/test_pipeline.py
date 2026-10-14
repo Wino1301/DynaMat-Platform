@@ -14,7 +14,12 @@ Validates that:
 - ``stored_windows`` reads ``dyn:hasStartIndex`` / ``dyn:hasEndIndex``;
 - ``AnalysisState`` answers the accessors the writer and bridge use;
 - ``regenerate._detect_and_segment`` reports a re-detected window that
-  differs from the stored one and segments on the stored one.
+  differs from the stored one and segments on the stored one;
+- elastic (bar-on-bar) tests: ``expected_shifts`` predicts the
+  transmitted shift alone (reflected 0), the seeded search runs the 1-D
+  elastic alignment, and ``evaluate_metrics`` evaluates the reduced card
+  with the aligned time axis in seconds (the DSI rise time is the
+  pulse's, not 1000x it) on ``dyn:<test_id>``.
 """
 
 from __future__ import annotations
@@ -195,3 +200,72 @@ class TestInputsAndGeometry:
             incident_wave_speed=4953.3, transmitted_wave_speed=4953.3, sampling_interval=DT_US * 1e-6))
         state.equipment_properties.pop("transmission_gauge")
         assert P.expected_shifts(state, ontology_manager) is None
+
+
+# ----------------------------------------------------------------------
+# Elastic (bar-on-bar) tests
+# ----------------------------------------------------------------------
+
+ELASTIC_RISE = 1200      # samples of the trapezoid's ramp
+
+
+def _elastic_state() -> P.AnalysisState:
+    """Two pulses, the transmitted 0.98 of the incident, where 1.146 + 0.806 m of bar put it."""
+    n = 130000
+    lag = int(round((1.146 + 0.806) / 4953.3 / (DT_US * 1e-6)))
+    rng = np.random.default_rng(2)
+    inc = _trapezoid(n, 30000, PULSE, ELASTIC_RISE, -1.0) + 0.002 * rng.standard_normal(n)
+    trs = _trapezoid(n, 30000 + lag, PULSE, ELASTIC_RISE, -0.98) + 0.002 * rng.standard_normal(n)
+    state = P.AnalysisState(test_id="ELASTIC_SHPB_20260411_0001", is_elastic=True)
+    state.raw_df = pd.DataFrame({"time": np.arange(n) * DT_US * 1e-3, "incident": inc, "transmitted": trs})
+    state.sampling_interval = DT_US
+    common = {f"{DYN}hasPulsePoints": PULSE, f"{DYN}hasKTrials": "6000,4000,2000",
+              f"{DYN}hasSelectionMetric": f"{DYN}MedianMetric",
+              f"{DYN}hasDetectionPolarity": f"{DYN}CompressivePolarity"}
+    state.detection_form_data = {
+        "incident": {**common, f"{DYN}hasDetectionLowerBound": 10000, f"{DYN}hasDetectionUpperBound": 55000},
+        "transmitted": {**common, f"{DYN}hasDetectionLowerBound": 50000, f"{DYN}hasDetectionUpperBound": 110000},
+    }
+    state.segmentation_form_data = {f"{DYN}hasSegmentPoints": 25000, f"{DYN}hasSegmentThreshold": 0.01}
+    state.alignment_form_data = {f"{DYN}hasFrontThreshold": 0.08}
+    state.equipment_properties = {
+        "incident_gauge": {"distance_from_specimen": 1146.0},             # mm
+        "transmission_gauge": {"distance_from_specimen": 806.0},
+        "incident_bar": {"wave_speed": 4953.3, "diameter": 9.525},        # m/s, mm
+        "transmission_bar": {"wave_speed": 4953.3},
+        "striker_bar": {"length": 457.2},
+    }
+    return state
+
+
+class TestElastic:
+    def test_expected_transmitted_shift_alone(self, ontology_manager):
+        state = _elastic_state()
+        state.pulse_windows = P.detect_windows(state, P.ELASTIC_PULSES)
+        P.segment_pulses(state, P.ELASTIC_PULSES)
+        assert set(state.segment_raw_starts) == {"incident", "transmitted"}
+        shift_t, shift_r = P.expected_shifts(state, ontology_manager)
+        assert shift_r == 0.0
+        assert abs(shift_t) < 50                                    # geometry consistent with the signal
+        found = P.search_shifts(state, bounds_t=(int(shift_t) - 300, int(shift_t) + 300),
+                                bounds_r=(-100, 100), seed=1)
+        assert found[1] == 0 and abs(found[0] - shift_t) < 50
+        assert set(state.aligned_pulses) == {"incident", "transmitted"}
+        assert state.alignment_form_data[f"{DYN}hasReflectedSearchMin"] == -100
+
+    def test_reduced_card_in_seconds(self, ontology_manager):
+        state = _elastic_state()
+        state.pulse_windows = P.detect_windows(state, P.ELASTIC_PULSES)
+        P.segment_pulses(state, P.ELASTIC_PULSES)
+        state.alignment_form_data[f"{DYN}hasTransmittedShiftValue"] = 0
+        P.apply_stored_shifts(state)
+        # What P.calculate leaves for the bridge: the aligned axis in seconds.
+        state.calculation_results_si = {"time_windowed": np.asarray(state.time_vector) * 1e-3}
+        result = P.evaluate_metrics(state, ontology_manager)
+        assert state.metrics_result is result
+        assert result.metrics["TC"].value == pytest.approx(0.98, abs=0.01)
+        # 10-85 % of a 1200-sample ramp at 12.5 ns: 11.25 us (the ms axis gave 11.25 "s" x 1e-3)
+        rise = result.metrics["DSI"].context["rise_time_s"]
+        assert rise == pytest.approx(0.75 * ELASTIC_RISE * DT_US * 1e-6, rel=0.05)
+        measurements = state.metrics_form_data[f"{ontology_manager.namespace_manager.DQV}hasQualityMeasurement"]
+        assert {m["computed_on"] for m in measurements} == {"dyn:ELASTIC_SHPB_20260411_0001"}

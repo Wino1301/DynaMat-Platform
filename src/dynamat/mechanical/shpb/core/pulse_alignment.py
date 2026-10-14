@@ -156,12 +156,16 @@ def geometric_shifts(
         shift_r = (raw_start_ref - raw_start_inc) - 2 d_inc/c_inc / dt
 
     (the specimen's own transit, ~0.1 % of the bar transit, is left out).
+    An elastic bar-on-bar test has no reflected pulse: without a
+    ``reflected`` start, ``shift_r`` is ``0.0`` (the bars meet, so the
+    same ``shift_t`` holds with no specimen in between).
 
     Parameters
     ----------
     raw_start : dict of str to int
         ``Segment.raw_start`` per pulse (``incident`` / ``transmitted``
-        / ``reflected``): raw-trace index of each segment's sample 0.
+        / ``reflected``; ``reflected`` absent for an elastic test):
+        raw-trace index of each segment's sample 0.
     incident_gauge_distance, transmitted_gauge_distance : float
         Gauge-to-specimen distances (m).
     incident_wave_speed, transmitted_wave_speed : float
@@ -179,6 +183,8 @@ def geometric_shifts(
     lag_t = (to_specimen + transmitted_gauge_distance / transmitted_wave_speed) / sampling_interval
     lag_r = 2.0 * to_specimen / sampling_interval
     shift_t = (raw_start["transmitted"] - raw_start["incident"]) - lag_t
+    if "reflected" not in raw_start:
+        return float(shift_t), 0.0
     shift_r = (raw_start["reflected"] - raw_start["incident"]) - lag_r
     return float(shift_t), float(shift_r)
 

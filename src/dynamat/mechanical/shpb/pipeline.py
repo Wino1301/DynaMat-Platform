@@ -20,7 +20,9 @@ and the test-record writer read):
    shift pair, or the seeded search;
 4. :func:`calculate` -- :func:`build_calculator` and the calculator,
    results in display units and in SI, as the results page keeps them;
-5. :func:`evaluate_metrics` -- the DQV trust card (specimen tests).
+5. :func:`evaluate_metrics` -- the DQV trust card (the full card of a
+   specimen test, the reduced card of an elastic bar-on-bar test); the
+   wizard's results page calls it too.
 
 Inputs: :func:`load_raw_csv` reads a raw CSV as the raw-data page
 does (column map, units converted to the raw series units, sampling
@@ -814,15 +816,18 @@ def expected_shifts(state: AnalysisState, ontology_manager: OntologyManager) -> 
     Returns
     -------
     tuple of (float, float) or None
-        ``(shift_t, shift_r)`` in samples; ``None`` when a distance, a
+        ``(shift_t, shift_r)`` in samples (``shift_r`` is ``0.0`` on an
+        elastic test: no reflected pulse); ``None`` when a distance, a
         wave speed, a segment offset or the sampling interval is missing.
     """
     from .core.pulse_alignment import geometric_shifts
 
     geometry = _bar_geometry(state, ontology_manager)
     starts = state.segment_raw_starts
-    if geometry is None or not state.sampling_interval or not all(p in starts for p in SPECIMEN_PULSES):
+    pulses = ELASTIC_PULSES if state.is_elastic else SPECIMEN_PULSES
+    if geometry is None or not state.sampling_interval or not all(p in starts for p in pulses):
         return None
+    starts = {p: starts[p] for p in pulses}
     d_inc, d_trs, c_inc, c_trs = geometry
     return geometric_shifts(
         starts, incident_gauge_distance=d_inc, transmitted_gauge_distance=d_trs,
@@ -955,25 +960,48 @@ def calculate(state: AnalysisState, ontology_manager: OntologyManager) -> dict[s
     return results
 
 
-def evaluate_metrics(state: AnalysisState, ontology_manager: OntologyManager) -> Any:
-    """Evaluate the trust card of a specimen test, as the results page does.
+def evaluate_metrics(state: Any, ontology_manager: OntologyManager) -> Any:
+    """Evaluate the test's trust card (the wizard's results page calls this too).
 
-    Writes ``state.metrics_result`` and ``state.metrics_form_data`` (the
-    ``dyn:ScienceTrustCard`` form data, computed on ``dyn:<test_id>``).
+    A specimen test gets the full card
+    (:func:`~dynamat.mechanical.shpb.metrics.evaluate_all` over
+    :func:`~dynamat.mechanical.shpb.metrics.bridge.extract_metrics_inputs`);
+    an elastic bar-on-bar test the reduced one
+    (:func:`~dynamat.mechanical.shpb.metrics.evaluate_elastic` over
+    :func:`~dynamat.mechanical.shpb.metrics.bridge.extract_elastic_metrics_inputs`:
+    clipping, pulse separation, baseline, range, dispersion, the
+    transmission coefficient ``TC`` the calibration certificate carries,
+    transmitted SNR).
 
-    Raises
-    ------
-    NotImplementedError
-        An elastic test (its reduced card is not wired headless yet).
+    Parameters
+    ----------
+    state : AnalysisState or SHPBAnalysisState
+        After :func:`calculate` (``calculation_results_si`` set).
+    ontology_manager : OntologyManager
+        Unit conversion, namespaces.
+
+    Returns
+    -------
+    MetricsResult
+        Also written to ``state.metrics_result``; its
+        ``dyn:ScienceTrustCard`` form data (computed on the test:
+        ``dyn:<specimen>_SHPBTest``, an elastic test's ``dyn:<test_id>``,
+        else the ``dyn:_val_equipment`` placeholder) to
+        ``state.metrics_form_data``.
     """
-    if state.is_elastic:
-        raise NotImplementedError("elastic (bar-on-bar) trust cards are not evaluated headless")
-    from .metrics import evaluate_all
-    from .metrics.bridge import extract_metrics_inputs, metrics_result_to_form_data
+    from .metrics import evaluate_all, evaluate_elastic
+    from .metrics.bridge import (
+        extract_elastic_metrics_inputs, extract_metrics_inputs, metrics_result_to_form_data,
+    )
 
-    metrics_result = evaluate_all(**extract_metrics_inputs(state, ontology_manager))
+    if state.is_elastic:
+        metrics_result = evaluate_elastic(**extract_elastic_metrics_inputs(state, ontology_manager))
+        clean_id = state.test_id.replace('-', '_') if state.test_id else None
+        test_uri = f"dyn:{clean_id}" if clean_id else "dyn:_val_equipment"
+    else:
+        metrics_result = evaluate_all(**extract_metrics_inputs(state, ontology_manager))
+        clean_id = state.specimen_id.replace('-', '_') if state.specimen_id else None
+        test_uri = f"dyn:{clean_id}_SHPBTest" if clean_id else "dyn:_val_equipment"
     state.metrics_result = metrics_result
-    clean_id = state.specimen_id.replace('-', '_') if state.specimen_id else None
-    test_uri = f"dyn:{clean_id}_SHPBTest" if clean_id else "dyn:_val_equipment"
     state.metrics_form_data = metrics_result_to_form_data(metrics_result, test_uri, ontology_manager)
     return metrics_result
