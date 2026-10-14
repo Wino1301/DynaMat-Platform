@@ -45,6 +45,7 @@ CLI (`python -m dynamat`):
 - `--set-lsdyna-exe`, `--set-sim-ncpu`, `--set-sim-memory` (solver settings)
 - `--reprocess` (headless SHPB reprocessor — pending enabler)
 - `specimen create|update --from FILE --user URI [--apply] [--renumber]`, `specimen export ID` (headless specimen entry under the form's rules, dry run by default; `dynamat.services.cli`, see `services/README.md`)
+- `catalog create|update --from FILE --user URI [--class CLASS] [--apply]`, `catalog export URI`, `catalog fields [CLASS]` (headless catalog entry under the catalog editor's rules, dry run by default; `dynamat.services.catalog_cli`)
 
 ## Usage
 

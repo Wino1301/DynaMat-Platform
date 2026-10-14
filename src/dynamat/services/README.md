@@ -12,9 +12,11 @@ An agent, a CLI or a script can enter records without the desktop application an
 - **ID lifecycle**: `dynamat.sync.specimen_ids` (allocate, claim at the hub, renumber a contested ID), shared with the specimen form.
 - **Write + gate**: `dynamat.gui.parsers.InstanceWriter` through `rdf_core.validate_graph` (the `InputContract` engine: SHACL, storage-unit shapes, form rules).
 
-Since 2026-10-13 the specimen form itself saves through `save_specimen`; `tests/services/test_gui_equivalence.py` pins that the form and the service write isomorphic graphs.
+Since 2026-10-13 the specimen form itself saves through `save_specimen`; `tests/services/test_gui_equivalence.py` pins that the form and the service write isomorphic graphs.  Since 2026-10-14 the catalog editor (`IndividualManagerWidget`) saves through `save_individual` the same way (`tests/services/test_catalog_gui_equivalence.py`).
 
-Scope today: the **specimen** form and the **SHPB compression test** (specimen tests and, since 2026-10-14, elastic bar-on-bar calibration tests; `shpb_tests.py`, a setup stage from the lab log and an analysis stage on the raw signal).  Other forms follow the same pattern.  Both services normalise and derive their values through `_form_values.FormValues`, so they accept the same value shapes and refuse the same things.
+Scope today: the **specimen** form, the **SHPB compression test** (specimen tests and, since 2026-10-14, elastic bar-on-bar calibration tests; `shpb_tests.py`, a setup stage from the lab log and an analysis stage on the raw signal) and the **catalog** (`catalog.py`: every class marked `gui:allowsUserCreation true` -- Material and its five subclasses, Bar and its three, StrainGauge, PulseShaper, SpecimenBatchID, PhaseDescription, JCParameterBounds, ZAParameterBounds, User, Laboratory, and the HeatTreatment / ManufacturingMethod / SurfaceFinish / PolishingCompound vocabularies).  Other forms follow the same pattern.  The services normalise and derive their values through `_form_values.FormValues` (the catalog in its catalog mode: measurement provenance, bounds corridors), so they accept the same value shapes and refuse the same things.
+
+For the catalog the service composes the editor's Qt-free rules in `dynamat.ontology.catalog` (identity URI, export-control routing and the stored-entry lookup, the one-bounds-card-per-material guard, the provenance strip and source check, the label / comment triples, the stamps) with `dynamat.gui.parsers.IndividualWriter` (build, gate, append / update / move).
 
 For SHPB tests the service composes the wizard's own Qt-free halves: `dynamat.mechanical.shpb.pipeline` (the analysis stages on an `AnalysisState`), `dynamat.mechanical.shpb.io.record_writer.write_test_bundle` (the writer the wizard's export page calls: files, stamps, gate, promote, specimen link, consensus), `dynamat.mechanical.shpb.io.record_setup` (test ID, pulse characteristics) and `dynamat.mechanical.shpb.checks` (acceptance checks and their diagnostics).  `tests/services/test_shpb_gui_equivalence.py` pins that the wizard's export and the writer write isomorphic records.
 
@@ -32,6 +34,10 @@ For SHPB tests the service composes the wizard's own Qt-free halves: `dynamat.me
 - `dyn:SHPBCompression` — the SHPB test; its form fields are the test conditions; `dyn:performedOn` names the specimen and `dyn:hasTestID` (`<specimen>_SHPBTest`) is derived from it
 - `dyn:hasPulseDuration` / `dyn:hasPulseLength` / `dyn:hasPulseSpeed` / `dyn:hasPulseStrainAmplitude` / `dyn:hasPulseStressAmplitude` — derived (`gui:shpb_calc_001`–`005`), `dc:source "Computed"`
 - `dyn:PulseDetectionParams` / `dyn:SegmentationParams` / `dyn:AlignmentParams` / `dyn:DAQChannelConfig` — analysis choices, defaulting from `gui:hasDefaultValue`
+- `gui:allowsUserCreation` — the catalog classes `save_individual` takes (the editor's class selector)
+- `gui:requiresProvenance` — catalog measurements that must name a `dc:source`; `dc:bibliographicCitation` / `dc:contributor` / `dc:created` — their provenance (the last two stamped by the service)
+- `prov:wasDerivedFrom` — the tests behind a `"Consensus"` catalog value, kept verbatim on an update
+- `dyn:hasTargetMaterial` — one bounds card (`dyn:JCParameterBounds` / `dyn:ZAParameterBounds`) per material and model
 - `dyn:hasWindowSource` / `dyn:hasShiftSource` — `"User"` (given) or `"Computed"` (detected / searched); `dyn:hasAlignmentSeed` — the search seed
 - `dyn:SHPBCompressionSetupShape` — the setup-stage gate (names the specimen unless the test is a `dyn:ElasticTest`)
 - `dyn:ElasticTest` / `dyn:hasTestDate` — an elastic bar-on-bar test, its ID (`ELASTIC_SHPB_<YYYYMMDD>_<NNNN>`) dated by the test date
@@ -51,6 +57,11 @@ From `dynamat.services` (defined in `shpb_tests.py`):
 
 Also in `specimens.py`: `LINKED_RECORD_GROUPS` (the form groups an update keeps from disk; the specimen form locks the same groups on load).
 
+From `dynamat.services` (defined in `catalog.py`):
+- `save_individual(class_uri, values, user, mode="create"|"update", dry_run=True, *, ontology_manager=None) -> CatalogSaveResult` — `class_uri` a catalog class or one of its subclasses (`None`: the values' `rdf:type`, or the stored entry's on update)
+- `individual_values(individual_uri, *, ontology_manager=None) -> dict` — a stored entry as `save_individual` input (derived fields and measurement stamps left out)
+- `CatalogSaveResult` — frozen: `individual_uri`, `class_uri`, `rdf_type`, `mode`, `dry_run`, `written`, `ttl_path`, `moved_from`, `restricted`, `values`, `derived`, `graph` (the entry as gated / written), `gate`, `errors`, `warnings`; `ok`, `gate_violations`, `turtle`
+
 CLI (`services/cli.py`, dispatched by `dynamat specimen ...`):
 - `dynamat specimen create --from FILE --user URI [--apply] [--renumber]`
 - `dynamat specimen update --from FILE --user URI [--apply]`
@@ -59,6 +70,12 @@ CLI (`services/cli.py`, dispatched by `dynamat specimen ...`):
 CLI (`services/shpb_cli.py`, dispatched by `dynamat shpb ...`):
 - `dynamat shpb setup --from FILE --user URI [--elastic] [--edit] [--apply]` — one setup record per CSV / JSON row (the `dynamat specimen` file format); `--elastic`: the rows are elastic bar-on-bar tests (`hasTestType` set to `ElasticTest` unless the row carries one; no `performedOn`; a create row needs `hasTestDate`, an edit row its `hasTestID`)
 - `dynamat shpb analyze ID --raw CSV --user URI [--gauges INC,TRS] [--columns K=COL,...] [--units K=UNIT,...] [--choices FILE] [--windows I0:I1,T0:T1,R0:R1] [--shifts T,R] [--seed N] [--report-dir DIR] [--no-search-checks] [--apply]` — edits the test record when one exists, else creates it; prints windows, shifts, their sources and the nine acceptance checks; exit 1 on an error or a gate violation, not on a failed check.  An elastic test's ID (`ELASTIC_SHPB_...`) takes `--windows I0:I1,T0:T1` and `--shifts T`, and must have been set up first (exit 1 otherwise)
+
+CLI (`services/catalog_cli.py`, dispatched by `dynamat catalog ...`):
+- `dynamat catalog create --from FILE [--class CLASS] --user URI [--apply] [--ttl]`
+- `dynamat catalog update --from FILE [--class CLASS] --user URI [--apply] [--ttl]`
+- `dynamat catalog export URI [--out FILE]` — the stored entry as JSON, the start of an update
+- `dynamat catalog fields [CLASS]` — the catalog classes, or one class's fields (kind, storage unit, source required, derived, read-only)
 
 ## Usage
 
@@ -112,11 +129,37 @@ result = save_shpb_test({"dyn:performedOn": "DYNML-SS316-0040"}, "dyn:User_Erwin
 print(result.windows, result.shifts, result.shift_source, result.checks.status)
 ```
 
+```python
+from dynamat.services import individual_values, save_individual
+
+values = {
+    "rdf:type": "dyn:SteelAlloy",                      # Material and Bar entries name a subclass
+    "rdfs:label": "Steel 4340",                        # English; {"text": ..., "lang": "es"} otherwise
+    "hasMaterialName": "AISI 4340", "hasMaterialCode": "ST4340",   # the code is the URI: dyn:ST4340
+    "hasDensity": {"value": 7.85, "unit": "unit:GM-PER-CentiM3", "uncertainty": 0.01,
+                   "source": "Literature", "citation": "ASM Handbook Vol. 1"},
+}
+result = save_individual("dyn:Material", values, "dyn:User_ErwinCazares")   # dry run
+print(result.individual_uri, result.ttl_path, result.ok, result.errors)
+print(result.turtle)                                   # the entry as it would be written
+values = individual_values("dyn:ST4140")               # export -> edit -> update
+values["dyn:hasYieldStrength"] = {"value": 655, "unit": "unit:MegaPA", "source": "Literature"}
+save_individual(None, values, "dyn:User_ErwinCazares", mode="update", dry_run=False)
+```
+
+```bash
+dynamat catalog fields dyn:StrainGauge
+dynamat catalog create --from gauges.csv --class dyn:StrainGauge --user dyn:User_ErwinCazares --ttl   # dry run
+dynamat catalog export dyn:ST4140 --out st4140.json
+dynamat catalog update --from st4140.json --user dyn:User_ErwinCazares --apply
+```
+
 ## Dependencies
 
 - **Upstream**: `dynamat.ontology.rules` (`RuleEvaluator`, `record_values`, `widget_kind`), `dynamat.ontology.rule_conformance` (`check_record`), `dynamat.ontology.provenance`, `dynamat.ontology.query` (`strip_batch_owned_for_export`, `specimens_root_for_material`), `dynamat.ontology.input_contract` (`get_cached_contract`: the gate's evaluator is reused), `dynamat.sync.specimen_ids`, `dynamat.gui.parsers` (`InstanceWriter`, `rdf_core`; Qt-free modules, imported inside functions), `dynamat.config`
 - **Upstream (SHPB)**: `dynamat.mechanical.shpb.pipeline`, `dynamat.mechanical.shpb.io` (`record_writer`, `record_setup`, `resolve_equipment`, `SpecimenLoader`), `dynamat.mechanical.shpb.checks`, `dynamat.ontology.query.form_defaults` (`class_defaults`, `sub_record_defaults`), `dynamat.ontology.rules.rule_evaluator.record_values` (the stored conditions of an edit); all imported inside functions
-- **Downstream**: `dynamat.gui.widgets.forms.specimen_form` (the form's save), `dynamat.__main__` (the `specimen` and `shpb` subcommands), the `enter-specimens` and `run-shpb-analysis` agent skills (`.claude/skills/`, local)
+- **Upstream (catalog)**: `dynamat.ontology.catalog` (identity, placement, guards, stamps), `dynamat.ontology.provenance` (`read_creation_stamps`), `dynamat.gui.parsers.IndividualWriter` (Qt-free, imported inside the function)
+- **Downstream**: `dynamat.gui.widgets.forms.specimen_form` and `dynamat.gui.widgets.forms.individual_manager` (the two forms' saves), `dynamat.__main__` (the `specimen`, `shpb` and `catalog` subcommands), the `enter-specimens`, `run-shpb-analysis` and `enter-catalog` agent skills (`.claude/skills/`, local)
 
 ## Notes / Gotchas
 
@@ -133,6 +176,12 @@ print(result.windows, result.shifts, result.shift_source, result.checks.status)
 - **SHPB analysis stage.**  Detection, segmentation and alignment parameters start at the ontology defaults (the wizard's starting values; the reflected pulse's tensile polarity is a per-link default) and take the caller's `analysis=` choices.  The defaults are what an operator tunes per record in the wizard, so an automatic detection can pick the wrong wave (the frozen SS316-0040 record needs the operator's lower `dyn:hasKTrials` for its reflected pulse); checks 1 and 3 flag that, and the caller passes per-pulse choices or `windows=`.  Given windows / shifts are flagged `"User"`; a given shift pair pins its search bounds to itself, as the alignment page does.  Without shifts, the seeded search runs over `geometric_search_bounds` around `expected_shifts` (the catalog gauge distances and wave speeds), or over four bounds given in `analysis["alignment"]`.  The alignment outputs (shift values, front index, seed) are never choices.
 - **SHPB checks inform, they do not block.**  `result.checks` holds the acceptance checks (`dynamat.mechanical.shpb.checks`); with `report_dir` their JSON and 4-panel PNG are written there even on a dry run.  The gate alone decides whether the record can be written.  `run_search_checks=False` skips the three extra seeded searches and the score map.
 - **No push.**  The SHPB service never pushes to the hub (the wizard's export page does, after its write); the next sync publishes the record.
+- **Catalog provenance follows the editor.**  A filled measurement on a `gui:requiresProvenance` field needs a source (Literature / User / Experimental; `"Computed"` only on a rule-derived value such as a bar's cross-section); it may carry a citation; the service stamps `dc:contributor` (the saving user) and `dc:created` (today, or the stored value's date on an edit).  Contributor / created in the input are refused.  A zero value is not filled (dropped, as the editor drops an untouched row).
+- **`"Consensus"` is ConsensusRunner's.**  As input it is refused; a stored Consensus value is kept verbatim on an update (with its `prov:wasDerivedFrom` tests) when the input leaves it out or repeats it as exported, and any other value for that field is an error.  The editor used to rewrite such a value with the editing user as contributor and without its `prov:wasDerivedFrom` list.
+- **Catalog identity.**  The URI comes from the class's identity fields (`dynamat.ontology.catalog.generate_individual_uri`: `dyn:{code}` for a material, `dyn:PulseShaper_CU101_3mm_381um`, `dyn:StrikerBar_SC350_18in_0375in`, `dyn:SS316_JCBounds`, `dyn:User_{First}{Last}`, else the label).  A URI already in the loaded catalog (user file or shipped fixture) is refused on create; a supplied `uri` must equal the generated one.  One bounds card per material and model: a second `dyn:JCParameterBounds` (or `dyn:ZAParameterBounds`) card for the same `dyn:hasTargetMaterial` is refused.  Material and Bar entries name their concrete subclass (`rdf:type`); the editor's combo opened on the first one.
+- **Catalog placement.**  `dyn:isExportControlled true`, or a link to a controlled material (a batch, a phase description), routes the entry to the restricted individuals file (never synced).  An update rewrites the entry in the file that holds it (searched in both roots, the class's file first, then any other `*.ttl`: the lab's `dyn:DynamatLab` sits in `user_individuals.ttl`); a flag flip moves it (`moved_from`).  An entry shipped with the package (`class_individuals/`) is not updated.
+- **Catalog update.**  The values are the editor's whole state: a field left out is cleared.  Kept from the file: non-form predicates, read-only links other tools write (a batch's `dyn:hasModel`; a different supplied value is an error), Consensus values, the creation stamps, and for a bootstrap save without a user (`dyn:User` / `dyn:Laboratory`) every stamp.  An unchecked `dyn:isExportControlled` is not saved (an explicit `false` on disk is dropped), as on the editor.
+- **Catalog: not reproduced from the editor**: an untouched date widget's default of today (an unsupplied date stays unset), the success / error dialogs, the reload after a save and the hub push (the editor does both after the service returns; `dynamat catalog --apply` reloads between rows and never pushes).  Delete stays in the editor.
 - **One process-wide `OntologyManager`** is loaded on the first call without `ontology_manager`; pass one explicitly in long-lived code and tests.
 
 ## See Also
@@ -140,5 +189,6 @@ print(result.windows, result.shifts, result.shift_source, result.checks.status)
 - `src/dynamat/ontology/rules/README.md` — the rule engines and `RuleEvaluator`
 - `src/dynamat/ontology/README.md` — the save gate (`InputContract`, rule conformance, provenance)
 - `src/dynamat/sync/README.md` — the ID allocator, the hub claim and the renumber path
-- `src/dynamat/gui/widgets/forms/README.md` — the specimen form, which saves through this service
+- `src/dynamat/gui/widgets/forms/README.md` — the specimen form and the catalog editor, which save through these services
+- `src/dynamat/ontology/catalog.py` — the catalog editor's Qt-free save rules
 - `tests/services/` — service, CLI and GUI-equivalence tests on an isolated data tree
