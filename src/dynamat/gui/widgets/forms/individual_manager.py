@@ -33,10 +33,15 @@ current class), reads the chosen individual's properties via
 :meth:`IndividualWriter.read_individual_data`, and populates the form
 through :meth:`OntologyFormBuilder.set_form_data`.
 
-URI generation for new individuals follows a small priority chain:
-``dyn:hasName`` if present, then class-specific patterns (User: first
-+ last name, Material: ``dyn:hasMaterialCode``), then ``rdfs:label``,
-then the first non-empty string field, then a timestamp fallback.
+The save rules that need no widget live in :mod:`dynamat.ontology.catalog`
+and this editor delegates to them: URI generation (class-specific
+identity first, then the ``rdfs:label`` band, ``dyn:hasName``, the first
+string field, a timestamp), the export-control file routing and the
+stored-entry lookup, the one-bounds-card-per-material guard, the
+data-shape strip and the source-required check, the label / comment
+triples and the creation / modification stamps.  What stays here is
+widget state: reading the form, the widget-state strip pass, the
+dialogs, the reload after a save and the hub push.
 
 Ontology Terms
 --------------
@@ -56,6 +61,8 @@ Related Modules
 - :mod:`dynamat.ontology.manager` — supplies
   :meth:`get_classes_with_individuals` for the dropdown population
   and :meth:`reload_ontology` triggered after each save
+- :mod:`dynamat.ontology.catalog` — the Qt-free save rules this editor
+  delegates to
 """
 
 import logging
@@ -90,9 +97,9 @@ from rdflib.namespace import RDFS
 from ...parsers import rdf_core
 from ...sync_ui import push_saved_paths
 
-from ....config import config
 from ....ontology import OntologyManager
-from ....ontology.provenance import CREATION_STAMPS, apply_provenance_stamps
+from ....ontology import catalog
+from ....ontology.provenance import CREATION_STAMPS
 from ...builders import OntologyFormBuilder
 from ...parsers import IndividualWriter
 from ..base.provenanced_quantity_value_widget import ProvenancedQuantityValueWidget
@@ -115,23 +122,6 @@ RDF_METADATA_LANGUAGES: list[tuple[str, str | None]] = [
     ("Portuguese (pt)", "pt"),
     ("No tag — xsd:string", None),
 ]
-
-# Class names whose individuals omit the class prefix in the generated URI.
-# Matches the established convention for materials (dyn:Al6061_T6,
-# dyn:SS316) over the strain-gauge convention (dyn:StrainGauge_SG_001).
-# When the form's selector points at one of these classes, Strategy 0/1/3/4/5
-# in :meth:`IndividualManagerWidget._generate_individual_uri` drop the
-# "{ClassName}_" prefix.
-NO_CLASS_PREFIX_CLASSES = {"Material", "SpecimenBatchID", "JCParameterBounds"}
-
-# Class names exempt from the active-user-required check at save time.
-# These are bootstrap classes that may need to be authored before any
-# User individual exists — on first run with empty user_individuals.ttl,
-# the user cannot pre-select themselves to author either a User or the
-# Laboratory they belong to.  Any class outside this set blocks save
-# when main_window.get_current_user() returns None.
-USER_INDEPENDENT_CLASSES = {"User", "Laboratory"}
-
 
 class IndividualManagerWidget(QWidget):
     """
@@ -531,47 +521,11 @@ class IndividualManagerWidget(QWidget):
     def _collect_concrete_subclasses(self, class_uri: str) -> list[tuple[str, str]]:
         """List concrete subclasses of *class_uri* as ``(label, prefixed_uri)``.
 
-        Walks ``rdfs:subClassOf+`` transitively, then sorts by label.
-        Concrete here means "any class in the chain except *class_uri*
-        itself" — the parent is excluded so the combo never offers the
-        abstract parent as a save target (matching the user-confirmed
-        decision that Material entries must be subclass-typed).
+        See Also
+        --------
+        dynamat.ontology.catalog.concrete_subclasses : The implementation.
         """
-        from rdflib.namespace import RDFS
-
-        ns = self.ontology_manager.namespace_manager
-        full_uri = ns.resolve_prefixed_uri(class_uri)
-        if full_uri is None:
-            return []
-
-        parent_ref = URIRef(str(full_uri))
-        graph = self.ontology_manager.graph
-
-        seen: set[URIRef] = set()
-
-        def walk(current: URIRef) -> None:
-            for s, _, _ in graph.triples((None, RDFS.subClassOf, current)):
-                if isinstance(s, URIRef) and s not in seen:
-                    seen.add(s)
-                    walk(s)
-
-        walk(parent_ref)
-
-        items: list[tuple[str, str]] = []
-        dyn_ns = str(ns.DYN)
-        for sub in seen:
-            labels = list(graph.objects(sub, RDFS.label))
-            display = str(labels[0]) if labels else str(sub).split("#")[-1]
-            sub_str = str(sub)
-            prefixed = (
-                f"dyn:{sub_str[len(dyn_ns):]}"
-                if sub_str.startswith(dyn_ns)
-                else sub_str
-            )
-            items.append((display, prefixed))
-
-        items.sort(key=lambda x: x[0].lower())
-        return items
+        return catalog.concrete_subclasses(self.ontology_manager, class_uri)
 
     def _resolve_actual_class_uri(self) -> str:
         """Return the rdf:type URI to write — combo selection if active.
@@ -625,145 +579,73 @@ class IndividualManagerWidget(QWidget):
                 widget._created = today
 
     def _collect_missing_source_fields(self, data: dict) -> list[str]:
-        """Return display labels of provenanced QVs in *data* lacking ``source``.
+        """Return local names of provenanced QVs in *data* lacking ``source``.
 
-        Source category is required for every catalog measurement that
-        survives :meth:`_strip_empty_provenanced_qvs` — by that point
-        the writer is committed to emitting a ``qudt:QuantityValue``
-        BNode for the property, so it needs a ``dc:source`` to anchor.
+        Restricted to the :class:`ProvenancedQuantityValueWidget` fields
+        on the form and judged on the post-strip dict (not the widget
+        tree), so the check and the writer agree on which properties are
+        written.  Empty list: the form may be saved.
 
-        Walks the form for every
-        :class:`ProvenancedQuantityValueWidget`, restricts attention to
-        widgets whose ``property_uri`` is still a key in *data*, and
-        collects the URI local-name of those whose payload has no
-        ``source`` field.  Driving the predicate from the post-strip
-        dict (rather than the widget tree) guarantees the validator and
-        the eventual writer never disagree on which properties need
-        provenance.
-
-        Empty list ⇒ form is OK to save.
+        See Also
+        --------
+        dynamat.ontology.catalog.missing_source_fields : The check.
         """
         if not self.current_form_widget or not data:
             return []
+        return catalog.missing_source_fields(data, self._provenanced_uris())
 
-        missing: list[str] = []
-        for widget in self.current_form_widget.findChildren(
-            ProvenancedQuantityValueWidget
-        ):
-            if not widget.property_uri:
-                continue
-            entry = data.get(widget.property_uri)
-            if entry is None:
-                continue
-            # `entry` is the QV-shaped dict produced by getData().  When
-            # the user selected a source category, getData() puts it
-            # under the "source" key (omitted otherwise).
-            if isinstance(entry, dict) and entry.get("source"):
-                continue
-            label = widget.property_uri.split("#")[-1]
-            missing.append(label)
-        return missing
+    def _provenanced_uris(self) -> list[str]:
+        """Property URIs of the form's provenanced measurement widgets, in form order."""
+        if not self.current_form_widget:
+            return []
+        return [
+            w.property_uri
+            for w in self.current_form_widget.findChildren(ProvenancedQuantityValueWidget)
+            if w.property_uri
+        ]
 
     def _strip_empty_provenanced_qvs(self, data: dict) -> dict:
         """Drop form-data entries the writer should not persist.
 
-        Two-pass strip so the validator and writer can rely on the
-        resulting dict carrying only deliberate user input:
+        Two passes, so the source check and the writer see only
+        deliberate input:
 
-        - **Pass A (widget-state):** remove keys whose cousin widget
-          passes :meth:`ProvenancedQuantityValueWidget.is_empty` —
-          every editable surface at its default (value/uncertainty 0,
-          no source, no citation).  Cheap fast-path for the common
-          "user never touched this row" case.
-        - **Pass B (data-shape):** belt-and-suspenders for whatever
-          Pass A missed.  Drop any provenanced-QV entry whose payload
-          has ``value == 0.0`` AND no ``source`` key.  Even with
-          residual widget state, a zero-value QV without a source
-          carries no user-meaningful information and would land as a
-          falsely-zero BNode (e.g. claiming a material has zero wave
-          speed) — strip rather than persist.
-
-        Without these passes a newly authored Material with only
-        density + modulus filled in would persist as having e.g. zero
-        specific heat, zero JC coefficients, all flagged as
-        deliberate-zero to downstream readers.
+        - **Pass A (widget state):** drop the keys whose cousin widget
+          passes :meth:`ProvenancedQuantityValueWidget.is_empty` (value,
+          uncertainty, source and citation all at their defaults).
+        - **Pass B (data shape):** drop any provenanced measurement with
+          ``value == 0.0`` and no ``source``
+          (:func:`dynamat.ontology.catalog.strip_unfilled_provenanced`),
+          whatever widget state is left; persisting it would claim, say,
+          a zero wave speed.
         """
         if not self.current_form_widget or not data:
             return data
-
-        # Pass A: widget-state strip.  Match by property_uri (both the
-        # form-data keys and widget.property_uri carry the full URI).
         empty_uris = {
             w.property_uri
-            for w in self.current_form_widget.findChildren(
-                ProvenancedQuantityValueWidget
-            )
+            for w in self.current_form_widget.findChildren(ProvenancedQuantityValueWidget)
             if w.is_empty() and w.property_uri
         }
         if empty_uris:
             data = {k: v for k, v in data.items() if k not in empty_uris}
-
-        # Pass B: data-shape strip.  Restrict to URIs that belong to a
-        # provenanced cousin on the form so plain QV / literal entries
-        # are left untouched.
-        provenanced_uris = {
-            w.property_uri
-            for w in self.current_form_widget.findChildren(
-                ProvenancedQuantityValueWidget
-            )
-            if w.property_uri
-        }
-        stripped: dict = {}
-        for key, value in data.items():
-            if key not in provenanced_uris:
-                stripped[key] = value
-                continue
-            if isinstance(value, dict) and value.get("value") == 0.0 and "source" not in value:
-                # Zero value with no source — user did not fill this row
-                # in a way that warrants a persistent QV BNode.
-                continue
-            stripped[key] = value
-        return stripped
+        return catalog.strip_unfilled_provenanced(data, self._provenanced_uris())
 
     def _stamp_entity_metadata(self, data: dict, individual_uri: str) -> bool:
         """Stamp ``dyn:hasCreatedBy`` / ``hasCreatedDate`` / ``hasAppVersion``
         on first save; ``dyn:hasModifiedBy`` / ``hasModifiedDate`` on update
         while preserving the original creation triples.
 
-        The stamps come from
-        :func:`dynamat.ontology.provenance.apply_provenance_stamps`, which
-        :class:`SpecimenFormWidget.save_specimen` calls too, so every
-        dyn:Entity instance the GUI authors carries the same provenance
-        metadata; this method adds the user lookup and the bootstrap
-        exception.  Mutates *data* in place — catalog writers consume the dict
-        directly via :func:`rdf_core.add_value_to_graph`.
-
-        Behaviour:
-        - Active user is read from ``main_window.get_current_user()``.
-        - When no user is selected and the current class is **not** in
-          :data:`USER_INDEPENDENT_CLASSES` (currently ``dyn:User`` and
-          ``dyn:Laboratory``), returns ``False`` — the caller
-          (save_individual) surfaces a blocking dialog and aborts the
-          save.  Those classes are the bootstrap exceptions: on a fresh
-          install the first User and the Lab they belong to have to be
-          authored before any User exists to attribute to.
-        - When the current class **is** in :data:`USER_INDEPENDENT_CLASSES`
-          and no active user is selected, the stamp is skipped silently
-          (bootstrap-safe); returns ``True``.
-        - New individuals get ``hasCreatedBy`` / ``hasCreatedDate`` /
-          ``hasAppVersion``.
-        - Edits read the existing creation triples back via
-          :meth:`IndividualWriter.read_individual_data` and re-inject
-          them so the create-author / create-date are preserved through
-          the update-individual rewrite cycle (which removes every
-          non-type triple before re-writing).  ``hasModifiedBy`` /
-          ``hasModifiedDate`` are added; ``hasAppVersion`` is refreshed
-          to the current build.
+        The user comes from ``main_window.get_current_user()``; an edit
+        re-reads the stored creation stamps through
+        :meth:`IndividualWriter.read_individual_data`.  The stamping and
+        the ``dyn:User`` / ``dyn:Laboratory`` bootstrap exception are
+        :func:`dynamat.ontology.catalog.stamp_entity_metadata`.  Mutates
+        *data* in place.
 
         Returns
         -------
         bool
-            ``True`` when metadata was stamped or skipped per the User
+            ``True`` when metadata was stamped or skipped per the
             bootstrap exception; ``False`` when the save should abort
             because no active user is selected.
         """
@@ -774,50 +656,41 @@ class IndividualManagerWidget(QWidget):
             except Exception as exc:
                 self.logger.warning(f"Failed to read active user for metadata stamp: {exc}")
 
-        # Bootstrap exception: on a fresh install the first User and the
-        # Lab they belong to must be authored before any active user is
-        # selectable.  USER_INDEPENDENT_CLASSES lists the catalog classes
-        # that may bypass the stamp; any other class blocks the save.
-        class_local = self._get_class_name(self.current_class_uri or "")
-        is_bootstrap_class = class_local in USER_INDEPENDENT_CLASSES
-
-        if not current_user:
-            if is_bootstrap_class:
-                self.logger.info(
-                    f"Authoring dyn:{class_local} without active-user stamp — "
-                    "bootstrap exception applied."
-                )
-                return True
-            self.logger.warning(
-                f"No active user selected — save blocked for dyn:{class_local}."
-            )
-            return False
-
         existing_stamps = None
-        if self.is_edit_mode and self.current_individual_uri:
-            # Preserve original creation metadata.  Re-read from disk
-            # (via the in-memory graph) rather than relying on form
-            # state, since the cousin / plain widgets do not surface
-            # these properties on the form.
+        if current_user and self.is_edit_mode and self.current_individual_uri:
+            # Preserve original creation metadata.  Re-read from the
+            # in-memory graph rather than form state: the widgets do not
+            # surface these properties.
             try:
                 existing = self.individual_writer.read_individual_data(
                     self.current_individual_uri,
                 )
             except Exception as exc:
-                self.logger.warning(
-                    f"Failed to re-read existing entity metadata: {exc}"
-                )
+                self.logger.warning(f"Failed to re-read existing entity metadata: {exc}")
                 existing = {}
             existing_stamps = {
                 key: existing[key] for key in CREATION_STAMPS if existing.get(key)
             }
 
-        apply_provenance_stamps(data, current_user, existing=existing_stamps)
+        class_local = self._get_class_name(self.current_class_uri or "")
+        ok = catalog.stamp_entity_metadata(
+            data, self.current_class_uri or "", current_user, existing_stamps,
+        )
+        if not current_user:
+            if ok:
+                self.logger.info(
+                    f"Authoring dyn:{class_local} without active-user stamp — "
+                    "bootstrap exception applied."
+                )
+            else:
+                self.logger.warning(
+                    f"No active user selected — save blocked for dyn:{class_local}."
+                )
+            return ok
         self.logger.info(
             f"Stamped {'creation' if existing_stamps is None else 'modification'} "
             f"metadata (user={current_user})"
         )
-
         return True
 
     def _populate_class_type(self, individual_uri: str) -> None:
@@ -863,36 +736,20 @@ class IndividualManagerWidget(QWidget):
     def _rdf_metadata_triples(self, individual_uri: str) -> list[tuple]:
         """Compute ``rdfs:label`` / ``rdfs:comment`` triples from the metadata band.
 
-        Blank fields are skipped per the append-mode convention.
-        Language codes pulled from each field's combo (``None`` selects
-        the plain ``xsd:string`` literal form).  Returns a list of
-        ``(subject, predicate, object)`` tuples ready to merge into a
-        graph or pass through ``IndividualWriter.write_individual``'s
-        ``extra_triples`` parameter.
+        Blank fields are skipped; each field's language combo gives its
+        tag (``None`` writes a plain ``xsd:string`` literal).
+
+        See Also
+        --------
+        dynamat.ontology.catalog.rdf_metadata_triples : The implementation.
         """
         if not self.label_edit or not self.comment_edit:
             return []
-
-        individual_ref = rdf_core.resolve_uri(
-            individual_uri, self.ontology_manager.namespace_manager,
+        return catalog.rdf_metadata_triples(
+            self.ontology_manager, individual_uri,
+            label=self.label_edit.text(), label_lang=self.label_lang_combo.currentData(),
+            comment=self.comment_edit.text(), comment_lang=self.comment_lang_combo.currentData(),
         )
-        triples: list[tuple] = []
-
-        label_text = self.label_edit.text().strip()
-        if label_text:
-            label_lang = self.label_lang_combo.currentData()
-            triples.append(
-                (individual_ref, RDFS.label, Literal(label_text, lang=label_lang))
-            )
-
-        comment_text = self.comment_edit.text().strip()
-        if comment_text:
-            comment_lang = self.comment_lang_combo.currentData()
-            triples.append(
-                (individual_ref, RDFS.comment, Literal(comment_text, lang=comment_lang))
-            )
-
-        return triples
 
     def _inject_rdf_metadata(self, graph, individual_uri: str) -> None:
         """Merge RDF metadata triples into *graph* in place.
@@ -947,156 +804,41 @@ class IndividualManagerWidget(QWidget):
                     break  # only first literal per predicate
 
     def _get_class_name(self, class_uri: str) -> str:
-        """Extract class name from URI"""
-        if "#" in class_uri:
-            return class_uri.split("#")[-1]
-        elif ":" in class_uri:
-            return class_uri.split(":")[-1]
-        else:
-            return class_uri
+        """Extract class name from URI (:func:`dynamat.ontology.catalog.class_local_name`)."""
+        return catalog.class_local_name(class_uri)
 
     def _qv_value_in_unit(self, entry: Any, to_unit_uri: str) -> float | None:
         """Return the numeric value from a QV dict converted to *to_unit_uri*.
 
-        Used by the URI generators that compose imperial / metric segments
-        from form-data dicts.  The form widget's ``value`` field is in
-        whatever unit the user picked on the unit combo (could be inches,
-        mm, cm, ...).  Without converting first, a user who selects
-        inches and types ``0.375`` would have the URI generator treat
-        ``0.375`` as if it were millimetres — emitting nonsense URIs
-        like ``dyn:StrikerBar_SC350_0in_0015in`` for what should be a
-        9.525 mm diameter.
-
-        Parameters
-        ----------
-        entry : Any
-            A QV dict (``{'value': float, 'unit': str, ...}``) or a bare
-            scalar.  Bare scalars are returned unchanged (no unit
-            information available; programmatic callers / tests pass
-            them already in the target unit).
-        to_unit_uri : str
-            Target unit URI (e.g. ``unit:MilliM`` full form).
-
-        Returns
-        -------
-        float or None
-            Converted value, or ``None`` when the entry is missing /
-            non-numeric / has an unknown unit.
+        See Also
+        --------
+        dynamat.ontology.catalog.qv_value_in_unit : The implementation.
         """
-        if isinstance(entry, dict):
-            raw = entry.get("value")
-            if raw is None:
-                return None
-            try:
-                raw = float(raw)
-            except (TypeError, ValueError):
-                return None
-            source_unit = entry.get("unit", "")
-            if not source_unit or source_unit == to_unit_uri:
-                return raw
-            try:
-                from dynamat.ontology.qudt import QUDTConverter
-                converter = QUDTConverter(self.ontology_manager.qudt_manager)
-                return converter.convert(raw, source_unit, to_unit_uri)
-            except Exception:
-                self.logger.warning(
-                    "Unit conversion failed for URI generator: "
-                    f"{raw} {source_unit} -> {to_unit_uri}; "
-                    "falling back to raw value"
-                )
-                return raw
-        try:
-            return float(entry) if entry is not None else None
-        except (TypeError, ValueError):
-            return None
+        return catalog.qv_value_in_unit(self.ontology_manager, entry, to_unit_uri)
 
     def _material_code_for_uri(self, material_uri: str) -> str | None:
         """Look up ``dyn:hasMaterialCode`` for a Material individual.
 
-        Used by the PhaseDescription URI generator (Strategy 2C) to
-        compose deterministic class-prefixed URIs from the selected
-        phase materials.  Returns the lang-stripped code on hit, the
-        Material's URI local-name as a fallback when the lookup misses
-        (every shipped Material has a code, but the fallback keeps the
-        URI generator robust against partially-annotated test data),
-        or ``None`` when the input does not resolve to anything in the
-        ontology graph.
+        See Also
+        --------
+        dynamat.ontology.catalog.material_code_for_uri : The implementation.
         """
-        if not material_uri or not self.ontology_manager:
-            return None
-        try:
-            DYN = "https://dynamat.utep.edu/ontology#"
-            subj = URIRef(material_uri)
-            code = self.ontology_manager.graph.value(
-                subj, URIRef(f"{DYN}hasMaterialCode")
-            )
-            if code is not None:
-                return str(code)
-            # Fallback: URI local-name (every Material gets a code in
-            # practice, but unannotated test individuals should still
-            # produce a usable URI rather than abort the save).
-            if "#" in material_uri:
-                return material_uri.split("#")[-1]
-            return material_uri.split("/")[-1] or None
-        except Exception as exc:
-            self.logger.warning(
-                f"Failed to resolve hasMaterialCode for {material_uri}: {exc}"
-            )
-            return None
+        return catalog.material_code_for_uri(self.ontology_manager, material_uri)
 
     def _conflicting_bounds_card(self, form_data: Dict[str, Any]) -> str | None:
         """Return an existing JCParameterBounds card targeting the same material.
 
-        Enforces one Level-2 (target-material) bounds set per material:
-        the JC optimisation corridor is a single curated artefact per
-        material, so a second card for the same ``dyn:hasTargetMaterial``
-        is rejected at save time.  The Level-1 class fallback
-        (``dyn:MetalJCBounds``, keyed on ``dyn:hasMaterialClass`` with no
-        target) is the deliberate exception and is never flagged.
+        Excludes only the card being edited (:attr:`current_individual_uri`,
+        ``None`` on a new save).
 
-        Excludes only the card actually being edited
-        (:attr:`current_individual_uri`, which is ``None`` on a new save).
-        That distinction matters because the derived URI for a target is
-        deterministic (``dyn:A356_JCBounds`` for A356): a *new* card for a
-        material that already has one must be caught here rather than
-        silently overwriting the existing card at the same URI, while
-        re-saving the loaded card is allowed.
-
-        Parameters
-        ----------
-        form_data : dict
-            Extracted form data; read for ``dyn:hasTargetMaterial``.
-
-        Returns
-        -------
-        str or None
-            Full URI of the conflicting card, or ``None`` when the class
-            is not ``JCParameterBounds``, no target is set, or the target
-            is unclaimed by any other card.
+        See Also
+        --------
+        dynamat.ontology.catalog.conflicting_bounds_card : The guard.
         """
-        if self._get_class_name(self.current_class_uri) != "JCParameterBounds":
-            return None
-
-        DYN = "https://dynamat.utep.edu/ontology#"
-        target = form_data.get(
-            "dyn:hasTargetMaterial", form_data.get(f"{DYN}hasTargetMaterial")
+        return catalog.conflicting_bounds_card(
+            self.ontology_manager, self.current_class_uri, form_data,
+            self.current_individual_uri,
         )
-        if not target:
-            return None
-
-        ns = self.ontology_manager.namespace_manager
-        target_ref = rdf_core.resolve_uri(str(target), ns)
-        self_ref = (
-            rdf_core.resolve_uri(str(self.current_individual_uri), ns)
-            if self.current_individual_uri
-            else None
-        )
-        pred = URIRef(f"{DYN}hasTargetMaterial")
-
-        for subj in self.ontology_manager.graph.subjects(pred, target_ref):
-            if subj != self_ref:
-                return str(subj)
-        return None
 
     def new_individual(self):
         """Clear form for new individual"""
@@ -1556,449 +1298,64 @@ class IndividualManagerWidget(QWidget):
             )
 
     def _generate_individual_uri(self, class_uri: str, form_data: Dict[str, Any]) -> str:
-        """Generate URI for individual based on class and data.
+        """Generate the URI for a new individual of *class_uri*.
 
-        Strategy chain (first match wins):
+        The bar class comes from the Class Type combo
+        (:meth:`_resolve_actual_class_uri`) and the label strategy reads
+        the RDF Metadata band.
 
-        2. **Class-specific patterns** — tried FIRST so the composed
-           URI is canonical for classes whose identity is the field
-           combination (User: hasFirstName+hasLastName; Material:
-           hasMaterialCode; PhaseDescription: composed from the two
-           phase materials' hasMaterialCode + volume-fraction
-           percentages, e.g. ``dyn:PhaseDescription_SS316_33_A356_66``;
-           PulseShaper: material code + integer mm diameter + integer
-           µm thickness, e.g. ``dyn:PulseShaper_CU101_3mm_381um``;
-           IncidentBar / StrikerBar / TransmissionBar: material code +
-           imperial length (ft when integer-feet, else in) + 4-digit
-           thousandths-of-inch diameter, e.g.
-           ``dyn:IncidentBar_SC350_8ft_0375in`` — preserves the lab's
-           existing bar-stock cataloguing convention).
-           SpecimenBatchID has no class-specific pattern — it relies on
-           Strategies 0 / 3 (rdfs:label sanitised) since the URI IS the
-           batch identifier; an earlier hasBatchID-driven Strategy 2D
-           was removed as a third source-of-truth that could drift from
-           URI / label.  Any class-specific branch that cannot compose
-           (missing field, lookup failure, value coercion error) falls
-           through to the label-driven strategies below.
-        0. rdfs:label from the hardcoded RDF Metadata band.  Fallback
-           for classes without a class-specific pattern, and for
-           class-specific classes when the canonical fields are
-           incomplete.  Sanitised to keep only alphanumerics +
-           underscore so the URI stays well-formed.
-        1. dyn:hasName from form_data (legacy — rarely seen now that
-           catalog individuals drop hasName per the StrainGauge
-           precedent).
-        3. rdfs:label in form_data (legacy — the metadata-band path
-           in Strategy 0 makes this rarely reachable, but harmless
-           to keep for programmatic callers).
-        4. First non-empty string field.
-        5. Timestamp fallback.
-
-        Ordering rationale: the class-specific URI is the canonical
-        identity that every other instance references (e.g.
-        ``dyn:hasPulseShaper dyn:PulseShaper_CU101_3mm_381um``).
-        rdfs:label is a human-readable display.  Letting a free-text
-        label override the canonical pattern caused real URIs like
-        ``dyn:PulseShaper_testing_pulse_shaper_indv_manager`` —
-        unrecoverable without an explicit migration.  Reordered
-        2026-05-26 after the first PulseShaper authored through the
-        editor surfaced the regression.
-
-        Classes listed in :data:`NO_CLASS_PREFIX_CLASSES` (Material) omit
-        the ``{ClassName}_`` URI prefix so the URI matches the existing
-        material convention (``dyn:Al6061_T6``, not
-        ``dyn:Material_Al6061_T6``).
+        See Also
+        --------
+        dynamat.ontology.catalog.generate_individual_uri : The strategy chain.
         """
-        import re
-        class_name = self._get_class_name(class_uri)
-        # Strip the class prefix entirely for classes whose individuals
-        # are conventionally named after the label / code only.
-        prefix = "" if class_name in NO_CLASS_PREFIX_CLASSES else f"{class_name}_"
-
-        # Strategy 2: Class-specific patterns.  Try these FIRST so the
-        # composed URI is canonical for classes whose identity is the
-        # field combination (User: first+last; Material: hasMaterialCode;
-        # PhaseDescription: phase materials + fractions; PulseShaper:
-        # material + diameter + thickness).  Any class-specific branch
-        # that cannot compose (missing field, lookup failure, value
-        # coercion error) falls through to the label-driven strategies
-        # below — that keeps the new-instance flow forgiving while
-        # ensuring the canonical pattern wins when the user has filled
-        # the required fields.
-        if class_name == "User":
-            first = form_data.get("dyn:hasFirstName", form_data.get("https://dynamat.utep.edu/ontology#hasFirstName", ""))
-            last = form_data.get("dyn:hasLastName", form_data.get("https://dynamat.utep.edu/ontology#hasLastName", ""))
-            if first and last:
-                return f"dyn:User_{first}{last}".replace(" ", "")
-
-        elif class_name == "Material":
-            code_keys = [
-                "dyn:hasMaterialCode",
-                "https://dynamat.utep.edu/ontology#hasMaterialCode"
-            ]
-            for key in code_keys:
-                if key in form_data and form_data[key]:
-                    code = str(form_data[key]).replace(" ", "_")
-                    return f"dyn:{code}"
-
-        elif class_name == "PulseShaper":
-            # Compose URI from material code + integer mm diameter + integer
-            # um thickness so the user-facing convention stays clean:
-            # dyn:PulseShaper_CU101_3mm_381um.  Reads hasMaterial ->
-            # hasMaterialCode, hasOriginalDiameter (-> mm), hasThickness
-            # (-> mm).  Values are normalised to mm via
-            # :meth:`_qv_value_in_unit` so the URI is unit-stable even
-            # when the user picks a non-default unit on the spinbox.
-            # Falls through to Strategy 3 (rdfs:label) if any field is
-            # missing, the material lookup fails, or value coercion fails.
-            DYN = "https://dynamat.utep.edu/ontology#"
-            MM = "http://qudt.org/vocab/unit/MilliM"
-
-            def _kv(local: str):
-                return form_data.get(
-                    f"dyn:{local}", form_data.get(f"{DYN}{local}")
-                )
-
-            mat = _kv("hasMaterial")
-            diam = self._qv_value_in_unit(_kv("hasOriginalDiameter"), MM)
-            thick = self._qv_value_in_unit(_kv("hasThickness"), MM)
-
-            if mat and diam is not None and thick is not None:
-                mat_code = self._material_code_for_uri(str(mat))
-                if mat_code:
-                    try:
-                        diam_mm = int(round(diam))
-                        thick_um = int(round(thick * 1000))
-                    except (TypeError, ValueError):
-                        diam_mm = thick_um = None
-                    if diam_mm is not None and thick_um is not None:
-                        return (
-                            f"dyn:PulseShaper_"
-                            f"{mat_code}_{diam_mm}mm_{thick_um}um"
-                        )
-
-        elif class_name in ("Bar", "IncidentBar", "StrikerBar", "TransmissionBar"):
-            # Compose URI from material code + imperial length + imperial
-            # diameter so new bar individuals match the lab's existing
-            # cataloguing convention (dyn:IncidentBar_SC350_8ft_0375in).
-            # Length: integer-feet when divisible by 12, else integer-
-            # inches (8ft, 12in, 18in, 6ft).  Diameter: 4-digit
-            # zero-padded thousandths-of-inch ("0375in" for 0.375").
-            #
-            # Subclass dispatch: the class selector shows only dyn:Bar;
-            # the user picks the concrete subclass via the Class Type
-            # combo (same pattern as Material -> AluminiumAlloy/...).
-            # When invoked with the parent ``"Bar"`` we resolve the
-            # combo selection via _resolve_actual_class_uri to pick
-            # the {ClassName} segment of the URI.  When invoked
-            # directly with a subclass name (test path, programmatic
-            # callers) we use it as-is.
-            #
-            # Reads hasMaterial -> hasMaterialCode, hasOriginalDiameter
-            # (mm), hasOriginalLength (mm).  Falls through to label
-            # strategies if any field is missing or value coercion fails.
-            DYN = "https://dynamat.utep.edu/ontology#"
-            MM = "http://qudt.org/vocab/unit/MilliM"
-
-            def _kv(local: str):
-                return form_data.get(
-                    f"dyn:{local}", form_data.get(f"{DYN}{local}")
-                )
-
-            def _length_to_imperial(mm: float) -> str:
-                """Render a length in mm as the lab's imperial segment.
-
-                The lab orders bar stock in inches.  Long bars (>= 2ft
-                AND divisible by 12 inches) get the feet abbreviation;
-                everything else stays in inches.  The 2ft threshold
-                matches the pre-catalog-editor convention: striker
-                bars at 12in / 18in stayed in inches, while incident /
-                transmission bars at 72in / 96in (and longer) switched
-                to ft.  Examples (post-mm-to-inch conversion via
-                25.4 mm/in):
-                    304.8 -> 12in,  457.2 -> 18in,
-                    1828.8 -> 6ft,  2438.4 -> 8ft.
-                """
-                inches = mm / 25.4
-                int_in = int(round(inches))
-                if int_in >= 24 and int_in % 12 == 0:
-                    return f"{int_in // 12}ft"
-                return f"{int_in}in"
-
-            def _diameter_to_imperial(mm: float) -> str:
-                """Render a diameter in mm as 4-digit zero-padded
-                thousandths-of-inch (URI-safe form of the lab's
-                fractional-inch stock spec).  9.525 -> '0375in'."""
-                inches = mm / 25.4
-                thousandths = int(round(inches * 1000))
-                return f"{thousandths:04d}in"
-
-            # Resolve subclass when invoked with the parent dyn:Bar.
-            if class_name == "Bar":
-                resolved_uri = self._resolve_actual_class_uri()
-                resolved = (
-                    self._get_class_name(resolved_uri) if resolved_uri else None
-                )
-                uri_class_name = (
-                    resolved
-                    if resolved in ("IncidentBar", "StrikerBar", "TransmissionBar")
-                    else None
-                )
-            else:
-                uri_class_name = class_name
-
-            mat = _kv("hasMaterial")
-            diam = self._qv_value_in_unit(_kv("hasOriginalDiameter"), MM)
-            length = self._qv_value_in_unit(_kv("hasOriginalLength"), MM)
-
-            if uri_class_name and mat and diam is not None and length is not None:
-                mat_code = self._material_code_for_uri(str(mat))
-                if mat_code:
-                    try:
-                        length_seg = _length_to_imperial(length)
-                        diam_seg = _diameter_to_imperial(diam)
-                    except (TypeError, ValueError):
-                        length_seg = diam_seg = None
-                    if length_seg and diam_seg:
-                        return (
-                            f"dyn:{uri_class_name}_"
-                            f"{mat_code}_{length_seg}_{diam_seg}"
-                        )
-
-        elif class_name == "PhaseDescription":
-            # Compose URI from the two phase materials' hasMaterialCode +
-            # volume-fraction percentages so new PhaseDescriptions match
-            # the existing fixture convention
-            # (dyn:PhaseDescription_SS316_33_A356_66).  Falls through to
-            # Strategy 3 (rdfs:label) if any of the four fields is missing
-            # or a material lookup fails — gives the user a sensible
-            # escape hatch.
-            DYN = "https://dynamat.utep.edu/ontology#"
-
-            def _kv(local: str):
-                return form_data.get(
-                    f"dyn:{local}", form_data.get(f"{DYN}{local}")
-                )
-
-            p1_mat = _kv("hasPhase1Material")
-            p2_mat = _kv("hasPhase2Material")
-            p1_frac = _kv("hasPhase1VolumeFraction")
-            p2_frac = _kv("hasPhase2VolumeFraction")
-
-            if p1_mat and p2_mat and p1_frac is not None and p2_frac is not None:
-                p1_code = self._material_code_for_uri(str(p1_mat))
-                p2_code = self._material_code_for_uri(str(p2_mat))
-                if p1_code and p2_code:
-                    try:
-                        p1_pct = int(round(float(p1_frac) * 100))
-                        p2_pct = int(round(float(p2_frac) * 100))
-                    except (TypeError, ValueError):
-                        p1_pct = p2_pct = None
-                    if p1_pct is not None and p2_pct is not None:
-                        return (
-                            f"dyn:PhaseDescription_"
-                            f"{p1_code}_{p1_pct}_{p2_code}_{p2_pct}"
-                        )
-
-        elif class_name == "JCParameterBounds":
-            # Compose URI from the bounds identity, matching the existing
-            # fixture convention exactly:
-            #   Level 2 (hasTargetMaterial set) -> dyn:{TargetLocalName}_JCBounds
-            #       (dyn:A356_JCBounds, dyn:SS316_JCBounds, dyn:Al6061_T6_JCBounds)
-            #   Level 1 (hasMaterialClass only)  -> dyn:{ClassLocalName}JCBounds
-            #       (dyn:MetalJCBounds)
-            # NOTE: keyed on the material's URI *local-name*, NOT
-            # hasMaterialCode — Al6061_T6's code is "AL6061T6" but the
-            # shipped card is dyn:Al6061_T6_JCBounds; the local name
-            # reproduces all three existing Level-2 URIs.  Class is in
-            # NO_CLASS_PREFIX_CLASSES so the prefix is empty.  Falls
-            # through to the label strategies when neither identity field
-            # is set.
-            DYN = "https://dynamat.utep.edu/ontology#"
-
-            def _kv(local: str):
-                return form_data.get(
-                    f"dyn:{local}", form_data.get(f"{DYN}{local}")
-                )
-
-            def _local_name(uri: str) -> str:
-                return str(uri).split("#")[-1].split("/")[-1]
-
-            target = _kv("hasTargetMaterial")
-            mat_class = _kv("hasMaterialClass")
-
-            if target:
-                seg = _local_name(target)
-                if seg:
-                    return f"dyn:{seg}_JCBounds"
-            if mat_class:
-                seg = _local_name(mat_class)
-                if seg:
-                    return f"dyn:{seg}JCBounds"
-
-        # Strategy 0: rdfs:label from the hardcoded RDF Metadata band.
-        # Runs AFTER class-specific composition so Strategy 2 wins when
-        # the user has filled the canonical-identity fields; runs HERE
-        # (before Strategy 3 / 4) so a typed label still drives the URI
-        # for classes that lack a class-specific pattern.
-        if self.label_edit and self.label_edit.text().strip():
-            raw = self.label_edit.text().strip()
-            # Sanitise: spaces -> _, hyphens -> _, drop anything else
-            # that isn't alphanumeric or underscore so the URI stays
-            # well-formed.
-            sanitised = re.sub(r"[^A-Za-z0-9_]", "_", raw.replace(" ", "_").replace("-", "_"))
-            sanitised = re.sub(r"_+", "_", sanitised).strip("_")
-            if sanitised:
-                return f"dyn:{prefix}{sanitised}"
-
-        # Strategy 1: Use dyn:hasName if available (legacy — rarely seen
-        # now that hasName is dropped from catalog individuals per the
-        # StrainGauge precedent).
-        name_keys = [
-            "dyn:hasName",
-            "https://dynamat.utep.edu/ontology#hasName"
-        ]
-
-        for key in name_keys:
-            if key in form_data and form_data[key]:
-                name = str(form_data[key]).replace(" ", "_").replace("-", "_")
-                return f"dyn:{prefix}{name}"
-
-        # Strategy 3: Use rdfs:label
-        label_keys = ["rdfs:label", "http://www.w3.org/2000/01/rdf-schema#label"]
-        for key in label_keys:
-            if key in form_data and form_data[key]:
-                label = str(form_data[key]).replace(" ", "_").replace("-", "_")
-                return f"dyn:{prefix}{label}"
-
-        # Strategy 4: Generic fallback (use first non-empty field)
-        for key, value in form_data.items():
-            if value and isinstance(value, str) and value.strip():
-                clean_value = value.strip()[:20].replace(" ", "_").replace("-", "_")
-                return f"dyn:{prefix}{clean_value}"
-
-        # Last resort: use timestamp
-        from datetime import datetime
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        return f"dyn:{prefix}{timestamp}"
+        return catalog.generate_individual_uri(
+            self.ontology_manager, class_uri, form_data,
+            actual_class_uri=self._resolve_actual_class_uri(),
+            label=self.label_edit.text() if self.label_edit else None,
+        )
 
     def _individuals_filename(self, class_uri: str) -> str:
         """Return the snake_case individuals filename for *class_uri*.
 
-        Filenames follow the platform's snake_case convention so
-        ``dyn:StrainGauge`` lands in ``strain_gauge_individuals.ttl``
-        rather than ``straingauge_individuals.ttl``.  The legacy
-        ``class_name.lower()`` shape was producing single-word names
-        for multi-word classes; this regex inserts an underscore
-        before each internal uppercase letter before lowercasing.
+        See Also
+        --------
+        dynamat.ontology.catalog.individuals_filename : The implementation.
         """
-        import re
-        class_name = self._get_class_name(class_uri)
-        # Two-pass CamelCase -> snake_case so acronym runs survive:
-        # "DAQChannelConfig" -> "daq_channel_config".  Pass 1 splits
-        # acronym/word boundaries (DAQChannel -> DAQ_Channel); pass 2
-        # splits lower-to-upper transitions.
-        step1 = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", class_name)
-        snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", step1).lower()
-        return f"{snake}_individuals.ttl"
+        return catalog.individuals_filename(class_uri)
 
     @staticmethod
     def _form_export_flag(form_data: Dict[str, Any]) -> bool:
-        """Read the ``dyn:isExportControlled`` checkbox state from form data.
-
-        Form-data keys appear in prefixed or full-URI form depending on
-        the builder path, so both spellings are checked.  Values may be
-        ``bool`` (checkbox) or a string literal after a load round-trip.
-        """
-        for key in (
-            "dyn:isExportControlled",
-            "https://dynamat.utep.edu/ontology#isExportControlled",
-        ):
-            value = form_data.get(key)
-            if isinstance(value, bool):
-                return value
-            if isinstance(value, str):
-                return value.strip().lower() == "true"
-        return False
+        """Read the ``dyn:isExportControlled`` state (:func:`dynamat.ontology.catalog.form_export_flag`)."""
+        return catalog.form_export_flag(form_data)
 
     def _form_references_controlled_material(self, form_data: Dict[str, Any]) -> bool:
         """Return ``True`` when any URI-valued field links to a controlled material.
 
-        The derived-individual closure rule: a ``dyn:SpecimenBatchID``
-        carrying ``dyn:hasMaterial`` → controlled material, or a
-        ``dyn:PhaseDescription`` whose ``hasPhase1/2Material`` is
-        flagged, must itself live in the restricted individuals file —
-        its triples reference the controlled URI.  Predicate-agnostic:
-        every URI-shaped string value (scalar or list element) is
-        flag-checked, so future material-link properties are covered
-        without touching this method.
+        See Also
+        --------
+        dynamat.ontology.catalog.references_controlled_material : The check.
         """
-        from dynamat.ontology.query import is_material_export_controlled
-        from dynamat.ontology import NamespaceManager
-
-        candidates: list[str] = []
-        for value in form_data.values():
-            items = value if isinstance(value, list) else [value]
-            for item in items:
-                if isinstance(item, str) and (
-                    NamespaceManager.looks_like_uri(item) or item.startswith("dyn:")
-                ):
-                    candidates.append(item)
-        return any(
-            is_material_export_controlled(self.ontology_manager, uri)
-            for uri in candidates
-        )
+        return catalog.references_controlled_material(self.ontology_manager, form_data)
 
     def _get_output_path(
         self, class_uri: str, form_data: Dict[str, Any] | None = None
     ) -> Path:
         """Determine output file path for class, routing by export-control flag.
 
-        A truthy ``dyn:isExportControlled`` in *form_data* — or any
-        URI-valued field referencing a controlled material (batches,
-        phase descriptions) — routes the file into
-        ``Config.RESTRICTED_INDIVIDUALS_DIR``, the local-only tree
-        excluded from lab-hub sync, so a controlled material's catalog
-        entry and everything that links to it never share a file with
-        syncable individuals.
+        See Also
+        --------
+        dynamat.ontology.catalog.individual_output_path : The routing.
         """
-        filename = self._individuals_filename(class_uri)
-        if form_data is not None and (
-            self._form_export_flag(form_data)
-            or self._form_references_controlled_material(form_data)
-        ):
-            return config.RESTRICTED_INDIVIDUALS_DIR / filename
-        return config.USER_INDIVIDUALS_DIR / filename
+        return catalog.individual_output_path(self.ontology_manager, class_uri, form_data)
 
     def _locate_individual_file(self, class_uri: str, individual_uri: str) -> Path | None:
         """Return the individuals file that actually contains *individual_uri*.
 
-        Searches the open (syncable) root first, then the restricted
-        root.  Needed for edit and delete: the on-disk location follows
-        the flag value at last save, which the current form state does
-        not necessarily reflect.  Returns ``None`` when neither file
-        holds the URI (e.g. catalog individuals shipped in the package's
-        ``class_individuals/`` tree, which this editor never rewrites).
+        See Also
+        --------
+        dynamat.ontology.catalog.locate_individual_file : The lookup.
         """
-        from rdflib import Graph
-
-        filename = self._individuals_filename(class_uri)
-        full_uri = URIRef(
-            str(self.ontology_manager.namespace_manager.resolve_prefixed_uri(individual_uri))
-        )
-        for root in config.individuals_roots():
-            candidate = root / filename
-            if not candidate.exists():
-                continue
-            try:
-                g = Graph()
-                g.parse(candidate, format="turtle")
-            except Exception as e:
-                self.logger.warning(f"Could not parse {candidate} while locating individual: {e}")
-                continue
-            if (full_uri, None, None) in g:
-                return candidate
-        return None
+        return catalog.locate_individual_file(self.ontology_manager, class_uri, individual_uri)
 
     def _show_shacl_violations(self, result):
         """Surface SHACL violations from a ValidationResult to the user."""
