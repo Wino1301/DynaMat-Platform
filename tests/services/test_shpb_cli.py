@@ -9,6 +9,11 @@ an existing record, takes ``--windows`` / ``--shifts`` (printed as
 ``User``), prints the acceptance checks and writes their diagnostics to
 ``--report-dir`` without touching the data tree; malformed arguments
 exit 2; ``dynamat shpb ...`` reaches this CLI before the GUI parser.
+Elastic bar-on-bar tests: ``setup --elastic`` allocates the dated ID
+(no specimen column) and writes under the elastic root; ``analyze
+ELASTIC_SHPB_...`` takes two windows and one shift (printed ``User``,
+no reflected shift), exits 1 for an elastic test never set up and 2 for
+three windows.
 
 Ontology Terms
 --------------
@@ -133,6 +138,94 @@ class TestAnalyze:
     def test_specimen_id_from_a_test_id(self):
         assert shpb_cli._specimen_id("dyn:DYNML_SS316_0040_SHPBTest") == SPECIMEN
         assert shpb_cli._specimen_id(SPECIMEN) == SPECIMEN
+
+
+_ELASTIC_LOG_CSV = (
+    "hasTestDate,hasStrikerBar,hasIncidentBar,hasTransmissionBar,hasStrikerVelocity,"
+    "hasStrikerLaunchPressure [unit:PSI],hasLubrication\n"
+    "2026-04-11,StrikerBar_SC350_18in_0375in,IncidentBar_SC350_8ft_0375in,"
+    "TransmissionBar_SC350_6ft_0375in,20.0,40,true\n"
+)
+ELASTIC_ID = "ELASTIC_SHPB_20260411_0001"
+
+
+@pytest.fixture
+def elastic_root(service_data_tree):
+    import dynamat.config as _cfg
+
+    root = _cfg.config.ELASTIC_DIR
+    for child in root.iterdir():
+        shutil.rmtree(child)
+    yield root
+    for child in root.iterdir():
+        shutil.rmtree(child)
+
+
+@pytest.fixture(scope="module")
+def elastic_raw(tmp_path_factory) -> Path:
+    """A bar-on-bar shot over the conftest catalog geometry (SG001 + SG002, 18 in striker)."""
+    import numpy as np
+    import pandas as pd
+
+    dt, c = 12.5e-9, 4953.321
+    lag, pulse, n = int(round(2.1336 / c / dt)), int(round(0.9144 / c / dt)), 130000
+    x = np.zeros(n)
+    x[30000:30000 + pulse] = -1.0
+    y = np.zeros(n)
+    y[30000 + lag:30000 + lag + pulse] = -0.98
+    ramp = np.linspace(0, 1, 800)
+    for arr in (x, y):
+        start = int(np.flatnonzero(arr)[0])
+        arr[start:start + 800] *= ramp
+        arr[start + pulse - 800:start + pulse] *= ramp[::-1]
+    rng = np.random.default_rng(4)
+    path = tmp_path_factory.mktemp("elastic-cli") / "shot.csv"
+    pd.DataFrame({"time": np.arange(n) * dt * 1e3, "incident": x + 0.002 * rng.standard_normal(n),
+                  "transmitted": y + 0.002 * rng.standard_normal(n)}).to_csv(path, index=False)
+    return path
+
+
+class TestElastic:
+    def test_setup_then_analyze_with_operator_windows_and_shift(self, elastic_root, elastic_raw, tmp_path):
+        log = tmp_path / "bar_on_bar.csv"
+        log.write_text(_ELASTIC_LOG_CSV, encoding="utf-8")
+        code, text = _run("setup", "--from", str(log), "--user", USER, "--elastic")
+        assert code == 0, text
+        assert "SHPB elastic setup (create) [DRY RUN]" in text and f"OK  {ELASTIC_ID}  would write" in text
+        assert list(elastic_root.iterdir()) == []
+        assert _run("setup", "--from", str(log), "--user", USER, "--elastic", "--apply")[0] == 0
+        assert (elastic_root / ELASTIC_ID / f"{ELASTIC_ID}.ttl").exists()
+
+        before = _files(elastic_root)
+        code, text = _run(
+            "analyze", ELASTIC_ID, "--raw", str(elastic_raw), "--user", USER,
+            "--gauges", "dyn:StrainGauge_SHPB_001,dyn:StrainGauge_SHPB_002",
+            "--windows", "30000:44768,64459:79227", "--shifts", "0",
+            "--report-dir", str(tmp_path / "reports"), "--no-search-checks",
+        )
+        assert code == 0, text
+        assert "SHPB elastic analysis (edit) [DRY RUN]" in text
+        assert "window transmitted   64459 - 79227   (User)" in text
+        shifts_line = text.split("shifts                T")[1].splitlines()[0]
+        assert "(User)" in shifts_line and "R" not in shifts_line
+        assert "window reflected" not in text
+        assert _files(elastic_root) == before
+
+    def test_analyze_needs_a_setup_record(self, elastic_root, elastic_raw):
+        code, text = _run("analyze", ELASTIC_ID, "--raw", str(elastic_raw), "--user", USER)
+        assert code == 1 and "setup --elastic" in text
+
+    @pytest.mark.parametrize("extra, fragment", [
+        (("--windows", "1:2,3:4,5:6"), "--windows takes I0:I1,T0:T1"),
+        (("--shifts", "10,-5"), "--shifts takes 1 integers"),
+    ])
+    def test_elastic_argument_shapes(self, elastic_root, elastic_raw, extra, fragment):
+        code, text = _run("analyze", ELASTIC_ID, "--raw", str(elastic_raw), "--user", USER, *extra)
+        assert code == 2 and fragment in text
+
+    def test_elastic_id(self):
+        assert shpb_cli._elastic_id(f"dyn:{ELASTIC_ID}") == ELASTIC_ID
+        assert shpb_cli._elastic_id(SPECIMEN) is None
 
 
 def test_entry_point_dispatches_shpb(monkeypatch):

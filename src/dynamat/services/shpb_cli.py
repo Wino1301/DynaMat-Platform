@@ -5,15 +5,23 @@ Role
 ----
 The command-line face of :func:`dynamat.services.shpb_tests.save_shpb_test`:
 
-- ``dynamat shpb setup --from FILE --user URI [--edit] [--apply]`` --
-  one setup record (the test conditions from the lab log) per row of a
-  CSV or JSON file.
+- ``dynamat shpb setup --from FILE --user URI [--elastic] [--edit]
+  [--apply]`` -- one setup record (the test conditions from the lab log)
+  per row of a CSV or JSON file.  ``--elastic``: the rows are elastic
+  bar-on-bar tests (``dyn:hasTestType dyn:ElasticTest``, no
+  ``performedOn``; each create is allocated the next
+  ``ELASTIC_SHPB_<YYYYMMDD>_<NNNN>`` for its ``hasTestDate``; an edit
+  row names its ``hasTestID``).  A row may also carry
+  ``hasTestType=ElasticTest`` itself.
 - ``dynamat shpb analyze ID --raw CSV --user URI [--gauges INC,TRS]
   [--columns ...] [--units ...] [--choices FILE] [--windows ...]
   [--shifts T,R] [--seed N] [--report-dir DIR] [--no-search-checks]
-  [--apply]`` -- analyse one test (a specimen ID or its test ID): an
-  existing record is edited (its conditions and creation stamps kept),
-  otherwise a new one is created.
+  [--apply]`` -- analyse one test (a specimen ID or its test ID, or an
+  elastic test's ``ELASTIC_SHPB_...`` ID): an existing record is edited
+  (its conditions and creation stamps kept), otherwise a specimen test
+  is created; an elastic test must have been set up first.  An elastic
+  test takes two windows (``--windows I0:I1,T0:T1``) and one shift
+  (``--shifts T``).
 
 As with ``dynamat specimen``, a run is a **dry run by default**: it
 prints what would be written (derived pulse values, windows, shifts and
@@ -68,6 +76,7 @@ from dynamat.services.cli import _format_value, _issue, _short, read_records
 logger = logging.getLogger(__name__)
 
 _PULSES = ("incident", "transmitted", "reflected")
+_ELASTIC_PULSES = ("incident", "transmitted")
 
 
 def main(argv: Sequence[str] | None = None, *, out: TextIO | None = None) -> int:
@@ -115,6 +124,9 @@ Examples:
         --gauges dyn:StrainGauge_SHPB_001,dyn:StrainGauge_SHPB_002 --report-dir reports/
     dynamat shpb analyze DYNML-ST4140-0001 --raw shot1.csv --user dyn:User_ErwinCazares \\
         --shifts 1000,-3066 --apply
+    dynamat shpb setup --from bar_on_bar.csv --elastic --user dyn:User_ErwinCazares --apply
+    dynamat shpb analyze ELASTIC_SHPB_20260411_0001 --raw shot.csv --user dyn:User_ErwinCazares \\
+        --gauges dyn:StrainGauge_SHPB_001,dyn:StrainGauge_SHPB_002 --report-dir reports/
         """,
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -124,13 +136,16 @@ Examples:
                        help="CSV or JSON file, one test per row / object")
     setup.add_argument("--user", required=True, metavar="URI",
                        help="dyn:User saving the records (full URI or dyn: CURIE)")
+    setup.add_argument("--elastic", action="store_true",
+                       help="elastic bar-on-bar tests (dyn:ElasticTest): no specimen, a dated test ID")
     setup.add_argument("--edit", action="store_true",
                        help="rewrite existing setup records (default: create new ones)")
     setup.add_argument("--apply", action="store_true", help="write (default: dry run)")
     setup.add_argument("--debug", action="store_true", help="debug logging")
 
     analyze = commands.add_parser("analyze", help="analyse one test's raw signal")
-    analyze.add_argument("test", metavar="ID", help="specimen ID or SHPB test ID")
+    analyze.add_argument("test", metavar="ID",
+                         help="specimen ID, SHPB test ID, or an elastic test's ELASTIC_SHPB_... ID")
     analyze.add_argument("--raw", required=True, metavar="CSV", help="raw signal CSV")
     analyze.add_argument("--user", required=True, metavar="URI", help="dyn:User saving the record")
     analyze.add_argument("--gauges", metavar="INC,TRS",
@@ -142,8 +157,10 @@ Examples:
     analyze.add_argument("--choices", metavar="FILE",
                          help="JSON analysis choices (detection / segmentation / alignment ...)")
     analyze.add_argument("--windows", metavar="I0:I1,T0:T1,R0:R1",
-                         help="incident, transmitted, reflected windows set by hand")
-    analyze.add_argument("--shifts", metavar="T,R", help="transmitted, reflected shifts set by hand")
+                         help="incident, transmitted, reflected windows set by hand "
+                              "(an elastic test: I0:I1,T0:T1)")
+    analyze.add_argument("--shifts", metavar="T,R",
+                         help="transmitted, reflected shifts set by hand (an elastic test: T)")
     analyze.add_argument("--seed", type=int, help="search seed (default: the ontology's)")
     analyze.add_argument("--report-dir", metavar="DIR",
                          help="write the acceptance checks' JSON + PNG here")
@@ -171,10 +188,13 @@ def _setup(args: argparse.Namespace, out: TextIO) -> int:
         return 2
     apply = bool(args.apply)
     mode = "edit" if args.edit else "create"
-    print(f"SHPB setup ({mode}) [{'APPLY' if apply else 'DRY RUN'}] - {len(rows)} record(s) "
+    kind = " elastic" if args.elastic else ""
+    print(f"SHPB{kind} setup ({mode}) [{'APPLY' if apply else 'DRY RUN'}] - {len(rows)} record(s) "
           f"from {args.source}", file=out)
     failed = 0
     for index, row in enumerate(rows, start=1):
+        if args.elastic and not any(str(k).strip().endswith("hasTestType") for k in row):
+            row = {**row, "dyn:hasTestType": "dyn:ElasticTest"}
         result = save_shpb_test(row, args.user, stage="setup", mode=mode, dry_run=not apply)
         failed += 0 if result.ok else 1
         _print_header(f"[{index}/{len(rows)}]", result, out)
@@ -190,6 +210,7 @@ def _analyze(args: argparse.Namespace, out: TextIO) -> int:
     from dynamat.config import config
     from dynamat.services.shpb_tests import RawInput, save_shpb_test
 
+    elastic_id = _elastic_id(args.test)
     try:
         raw = RawInput(
             csv=Path(args.raw),
@@ -198,20 +219,29 @@ def _analyze(args: argparse.Namespace, out: TextIO) -> int:
             gauges=_gauges(args.gauges),
         )
         choices = json.loads(Path(args.choices).read_text(encoding="utf-8")) if args.choices else None
-        windows = _windows(args.windows) if args.windows else None
-        shifts = _ints(args.shifts, 2, "--shifts") if args.shifts else None
+        windows = _windows(args.windows, _ELASTIC_PULSES if elastic_id else _PULSES) if args.windows else None
+        shifts = (_ints(args.shifts, 1 if elastic_id else 2, "--shifts") if args.shifts else None)
     except (OSError, ValueError) as exc:
         print(f"Bad argument: {exc}", file=out)
         return 2
 
-    specimen_id = _specimen_id(args.test)
-    test_ttl = config.resolve_specimen_dir(specimen_id) / f"{specimen_id.replace('-', '_')}_SHPBTest.ttl"
-    mode = "edit" if test_ttl.exists() else "create"
     apply = bool(args.apply)
-    print(f"SHPB analysis ({mode}) [{'APPLY' if apply else 'DRY RUN'}] - {specimen_id}, "
-          f"raw {args.raw}", file=out)
+    if elastic_id:
+        test_ttl = config.ELASTIC_DIR / elastic_id / f"{elastic_id}.ttl"
+        if not test_ttl.exists():
+            print(f"No elastic test record {elastic_id} ({test_ttl}); record its conditions first "
+                  f"with 'dynamat shpb setup --elastic'", file=out)
+            return 1
+        mode, label, conditions = "edit", elastic_id, {"dyn:hasTestID": elastic_id}
+    else:
+        specimen_id = _specimen_id(args.test)
+        test_ttl = config.resolve_specimen_dir(specimen_id) / f"{specimen_id.replace('-', '_')}_SHPBTest.ttl"
+        mode = "edit" if test_ttl.exists() else "create"
+        label, conditions = specimen_id, {"dyn:performedOn": specimen_id}
+    print(f"SHPB{' elastic' if elastic_id else ''} analysis ({mode}) [{'APPLY' if apply else 'DRY RUN'}] "
+          f"- {label}, raw {args.raw}", file=out)
     result = save_shpb_test(
-        {"dyn:performedOn": specimen_id}, args.user, stage="analysis", mode=mode, raw=raw,
+        conditions, args.user, stage="analysis", mode=mode, raw=raw,
         analysis=choices, windows=windows, shifts=shifts, seed=args.seed, dry_run=not apply,
         report_dir=args.report_dir, run_search_checks=not args.no_search_checks,
     )
@@ -226,6 +256,16 @@ def _analyze(args: argparse.Namespace, out: TextIO) -> int:
 # ============================================================================
 # Argument parsing
 # ============================================================================
+
+def _elastic_id(text: str) -> str | None:
+    """``ELASTIC_SHPB_20260411_0001`` (a ``dyn:`` CURIE accepted), or ``None`` for a specimen test."""
+    from dynamat.mechanical.shpb.io.record_setup import ELASTIC_TEST_PREFIX
+
+    text = text.strip()
+    if text.startswith("dyn:"):
+        text = text[4:]
+    return text if text.startswith(ELASTIC_TEST_PREFIX) else None
+
 
 def _specimen_id(text: str) -> str:
     """``DYNML-SS316-0040`` from a specimen ID or a test ID (``DYNML_SS316_0040_SHPBTest``)."""
@@ -268,12 +308,13 @@ def _ints(text: str, count: int, flag: str) -> tuple[int, ...]:
     return values
 
 
-def _windows(text: str) -> dict[str, tuple[int, int]]:
+def _windows(text: str, pulses: tuple[str, ...] = _PULSES) -> dict[str, tuple[int, int]]:
     parts = text.split(",")
-    if len(parts) != 3:
-        raise ValueError("--windows takes I0:I1,T0:T1,R0:R1")
+    if len(parts) != len(pulses):
+        shape = ",".join(f"{p[0].upper()}0:{p[0].upper()}1" for p in pulses)
+        raise ValueError(f"--windows takes {shape}")
     return {pulse: _ints(part.replace(":", ","), 2, "--windows")
-            for pulse, part in zip(_PULSES, parts)}
+            for pulse, part in zip(pulses, parts)}
 
 
 # ============================================================================
@@ -293,15 +334,18 @@ def _print_analysis(result: Any, out: TextIO) -> None:
         if pulse in result.windows:
             start, end = result.windows[pulse]
             print(f"    window {pulse:<11} {start:>7} - {end:<7} ({result.window_source})", file=out)
+    elastic = getattr(result, "is_elastic", False)    # an elastic test has no reflected shift
     if result.expected_shifts is not None:
         t, r = result.expected_shifts
-        print(f"    geometric shifts      T {t:9.0f}  R {r:9.0f}", file=out)
+        print(f"    geometric shifts      T {t:9.0f}" + ("" if elastic else f"  R {r:9.0f}"), file=out)
     if result.search_bounds is not None:
         (t0, t1), (r0, r1) = result.search_bounds
-        print(f"    search bounds         T [{t0}, {t1}]  R [{r0}, {r1}]  seed {result.seed}", file=out)
+        print(f"    search bounds         T [{t0}, {t1}]" + ("" if elastic else f"  R [{r0}, {r1}]")
+              + f"  seed {result.seed}", file=out)
     if result.shifts is not None:
         t, r = result.shifts
-        print(f"    shifts                T {t:9d}  R {r:9d}  ({result.shift_source})", file=out)
+        print(f"    shifts                T {t:9d}" + ("" if elastic else f"  R {r:9d}")
+              + f"  ({result.shift_source})", file=out)
     report = result.checks
     if report is not None:
         print(f"    acceptance checks: {report.status.upper()}", file=out)
