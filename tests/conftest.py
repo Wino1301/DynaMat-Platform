@@ -195,6 +195,41 @@ def _close_leftover_windows():
     app.processEvents()
 
 
+@pytest.fixture(autouse=True)
+def _drop_config_undo_shadows():
+    """Remove the instance copies ``monkeypatch`` leaves on ``config``.
+
+    A dozen tests patch a data root or ``resolve_specimen_dir`` on the
+    shared ``dynamat.config.config`` instance.  Those values live on the
+    ``Config`` class, so ``monkeypatch`` records the class value as the
+    "old" one and its undo ``setattr``s it back onto the *instance*.  The
+    copy then shadows the class for the rest of the worker's session:
+    a later fixture that redirects the roots by patching the class (the
+    service and rule-scenario conftests) sees the stale instance value,
+    and both fixtures assert this never happens, so their tests error.
+
+    Runs after ``monkeypatch``'s own teardown (autouse fixtures are set up
+    first, torn down last) and deletes only an instance attribute whose
+    value equals what the class would supply, i.e. an undo leftover.  A
+    deliberate instance-level patch that is still active differs from the
+    class value and is kept.
+    """
+    yield
+    import types
+
+    import dynamat.config as _cfg
+
+    cfg, cls = _cfg.config, type(_cfg.config)
+    for name, value in list(vars(cfg).items()):
+        if not hasattr(cls, name):
+            continue
+        class_value = getattr(cls, name)
+        if isinstance(class_value, types.FunctionType):
+            class_value = types.MethodType(class_value, cfg)
+        if value is class_value or value == class_value:
+            delattr(cfg, name)
+
+
 @pytest.fixture(scope="session")
 def assert_ttl_isomorphic_fixture():
     """Yield the ``assert_ttl_isomorphic`` helper as a fixture.
