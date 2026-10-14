@@ -63,7 +63,9 @@ logger = logging.getLogger(__name__)
 # "hasOriginalDiameter [unit:IN]": a measurement column with its unit.
 _UNIT_HEADER = re.compile(r"^(?P<field>[^\[\]]+?)\s*\[(?P<unit>[^\[\]]+)\]$")
 # "hasOriginalDiameter.uncertainty": the standard uncertainty column of a field.
-_UNCERTAINTY_SUFFIX = ".uncertainty"
+UNCERTAINTY_SUBKEY = "uncertainty"
+# Sub-keys that build a dict on their own, without a value column (a corridor).
+_STANDALONE_SUBKEYS = frozenset({"lower_bound", "upper_bound"})
 
 
 def main(argv: Sequence[str] | None = None, *, out: TextIO | None = None) -> int:
@@ -147,15 +149,22 @@ Examples:
 # Input files
 # ============================================================================
 
-def read_records(path: Path) -> list[dict[str, Any]]:
+def read_records(
+    path: Path, *, subkeys: tuple[str, ...] = (UNCERTAINTY_SUBKEY,),
+) -> list[dict[str, Any]]:
     """
-    Read specimen records from a JSON or CSV file.
+    Read records (one per row / object) from a JSON or CSV file.
 
     Parameters
     ----------
     path : pathlib.Path
         ``*.json`` (an object or a list of objects) or ``*.csv`` (header
         row; see the module Notes for measurement columns).
+    subkeys : tuple of str, optional
+        CSV column suffixes folded into a field's measurement dict
+        (``hasOriginalDiameter.uncertainty``); the specimen command takes
+        ``uncertainty``, ``dynamat catalog`` also ``source``, ``citation``,
+        ``lower_bound`` / ``upper_bound`` / ``unit`` and ``lang``.
 
     Returns
     -------
@@ -179,20 +188,23 @@ def read_records(path: Path) -> list[dict[str, Any]]:
         return records
     if suffix == ".csv":
         with path.open(newline="", encoding="utf-8-sig") as handle:
-            return [_csv_record(row) for row in csv.DictReader(handle)]
+            return [_csv_record(row, subkeys) for row in csv.DictReader(handle)]
     raise ValueError(f"expected a .csv or .json file, got {path.name}")
 
 
-def _csv_record(row: dict[str, str | None]) -> dict[str, Any]:
+def _csv_record(
+    row: dict[str, str | None], subkeys: tuple[str, ...] = (UNCERTAINTY_SUBKEY,),
+) -> dict[str, Any]:
     """One CSV row -> a values mapping (measurement columns folded into dicts)."""
     record: dict[str, Any] = {}
-    uncertainties: dict[str, str] = {}
+    parts: dict[str, dict[str, str]] = {}
     for header, cell in row.items():
         if header is None or cell is None or not cell.strip():
             continue
         header, cell = header.strip(), cell.strip()
-        if header.endswith(_UNCERTAINTY_SUFFIX):
-            uncertainties[header[: -len(_UNCERTAINTY_SUFFIX)].strip()] = cell
+        field_key, dot, subkey = header.rpartition(".")
+        if dot and subkey in subkeys:
+            parts.setdefault(field_key.strip(), {})[subkey] = cell
             continue
         match = _UNIT_HEADER.match(header)
         if match:
@@ -201,12 +213,14 @@ def _csv_record(row: dict[str, str | None]) -> dict[str, Any]:
             }
         else:
             record[header] = cell
-    for field_key, uncertainty in uncertainties.items():
+    for field_key, extra in parts.items():
         value = record.get(field_key)
         if isinstance(value, dict):
-            value["uncertainty"] = uncertainty
+            value.update(extra)
         elif value is not None:
-            record[field_key] = {"value": value, "uncertainty": uncertainty}
+            record[field_key] = {"value": value, **extra}
+        elif _STANDALONE_SUBKEYS & set(extra):
+            record[field_key] = dict(extra)
     return record
 
 

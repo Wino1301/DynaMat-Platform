@@ -49,6 +49,7 @@ Related Modules
   ``ensure_directories``
 - :mod:`dynamat.services.cli` — the ``dynamat specimen`` command
 - :mod:`dynamat.services.shpb_cli` — the ``dynamat shpb`` command
+- :mod:`dynamat.services.catalog_cli` — the ``dynamat catalog`` command
 """
 from __future__ import annotations
 
@@ -931,6 +932,10 @@ Examples:
         from dynamat.services.shpb_cli import main as shpb_main
 
         return shpb_main(sys.argv[2:])
+    if sys.argv[1:2] == ["catalog"]:
+        from dynamat.services.catalog_cli import main as catalog_main
+
+        return catalog_main(sys.argv[2:])
 
     args = parser.parse_args()
 
