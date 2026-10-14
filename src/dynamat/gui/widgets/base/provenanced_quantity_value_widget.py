@@ -35,15 +35,17 @@ Ontology Terms
   and locks the widget read-only.  "Computed"
   (:data:`~dynamat.ontology.types.COMPUTED_SOURCE`) is set by the
   calculation engine, never picked: see the Computed paragraph below.
-  Required field for the form-level validator in
-  :class:`IndividualManagerWidget`, which accepts any non-empty source,
-  "Computed" included.
+  Required for every filled catalog measurement by the catalog save
+  (:mod:`dynamat.services.catalog`, which the editor saves through):
+  Literature / User / Experimental, or "Computed" on a rule-derived
+  value.
 - ``dc:bibliographicCitation`` — free-text citation (handbook, spec
   sheet, paper).  Optional.
-- ``dc:contributor`` — URI of the ``dyn:User`` who entered the value.
-  Stamped automatically at save time from
-  :meth:`main_window.get_current_user`; not editable in the widget.
-- ``dc:created`` — ``xsd:date`` stamped at save time.  Not editable.
+- ``dc:contributor`` — URI of the ``dyn:User`` who saved the value.
+  Stamped by the catalog save service with the saving user; not
+  editable in the widget (:meth:`setContributor` only shows a loaded one).
+- ``dc:created`` — ``xsd:date`` stamped by the catalog save service
+  (today, or the stored value's date on an edit).  Not editable.
 
 Computed values lock the source: when the calculation engine fills the
 value (:meth:`setSource` with "Computed", through
@@ -68,8 +70,11 @@ Related Modules
 - :mod:`dynamat.gui.core.widget_factory` — dispatches to this widget
   when ``PropertyMetadata.requires_provenance`` is true.
 - :mod:`dynamat.gui.widgets.forms.individual_manager` — sole form-level
-  consumer; stamps contributor + created at save time and enforces the
-  source-required validation rule.
+  consumer; its save hands the widget values to
+  :mod:`dynamat.services.catalog`, which stamps contributor + created
+  and enforces the source-required rule.
+- :mod:`dynamat.ontology.catalog` — :data:`SOURCE_CATEGORIES`, the
+  categories this combo offers.
 """
 
 from __future__ import annotations
@@ -88,6 +93,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ....ontology.catalog import SOURCE_CATEGORIES as _CATALOG_SOURCE_CATEGORIES
 from ....ontology.types import COMPUTED_SOURCE
 from .quantity_value_widget import QuantityValueWidget
 from .uncertainty_spinbox import UncertaintySpinBox
@@ -95,12 +101,14 @@ from .uncertainty_spinbox import UncertaintySpinBox
 logger = logging.getLogger(__name__)
 
 
-# User-selectable categories for the dc:source combo.  Order matches
-# rough usage frequency on catalog entries.  "Consensus" is intentionally
-# excluded — consensus values are produced by ConsensusRunner and are
-# never authored by hand; loaded Consensus data is added transiently to
-# the combo via :meth:`ProvenancedQuantityValueWidget.setData`.
-SOURCE_CATEGORIES: list[str] = ["Literature", "User", "Experimental"]
+# User-selectable categories for the dc:source combo, from the catalog
+# save rules (dynamat.ontology.catalog.SOURCE_CATEGORIES, which the
+# headless catalog service checks too).  Order matches rough usage
+# frequency on catalog entries.  "Consensus" is intentionally excluded —
+# consensus values are produced by ConsensusRunner and are never authored
+# by hand; loaded Consensus data is added transiently to the combo via
+# :meth:`ProvenancedQuantityValueWidget.setData`.
+SOURCE_CATEGORIES: list[str] = list(_CATALOG_SOURCE_CATEGORIES)
 
 
 class ProvenancedQuantityValueWidget(QuantityValueWidget):
@@ -110,10 +118,9 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
     Inherits the spinbox / unit combo / uncertainty controls from
     :class:`QuantityValueWidget` and adds a second row containing the
     source-category combo, free-text citation input, and a read-only
-    contributor label.  Save-time stamps for ``dc:contributor`` and
-    ``dc:created`` are populated by the form layer
-    (:class:`IndividualManagerWidget`) rather than the widget itself —
-    the widget exposes :meth:`setContributor` for the form to call.
+    contributor label.  The ``dc:contributor`` / ``dc:created`` stamps
+    are the catalog save service's (:mod:`dynamat.services.catalog`),
+    not the widget's; :meth:`setContributor` shows a loaded value's.
 
     Consensus-source values are locked across every control to protect
     aggregates owned by the consensus module; selecting "Consensus" in
@@ -337,8 +344,9 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
     def setContributor(self, contributor_uri: str | None) -> None:
         """Stamp the contributor URI and refresh the label.
 
-        Called by :class:`IndividualManagerWidget` at save time from
-        ``main_window.get_current_user()``.  ``None`` clears the stamp.
+        :meth:`setData` calls it with a loaded value's contributor (the
+        catalog save service stamps the saving user, not this).  ``None``
+        clears the stamp.
         """
         self._contributor_uri = contributor_uri
         if contributor_uri:

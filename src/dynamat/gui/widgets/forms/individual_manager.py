@@ -7,10 +7,12 @@ The application's "create or edit a catalog individual" surface for
 any ontology class that has individuals (anything returned by
 :meth:`OntologyManager.get_classes_with_individuals`).  Class selector
 populates dynamically; the form regenerates per selected class via
-:class:`OntologyFormBuilder`.  Saves route through
-:class:`IndividualWriter` to ``Config.USER_INDIVIDUALS_DIR /
-{class_name}_individuals.ttl`` and trigger an ontology reload so the
-new individual appears in dropdowns elsewhere immediately.  Entries
+:class:`OntologyFormBuilder`.  Saves go through the headless catalog
+service (:func:`dynamat.services.catalog.save_individual`, the same
+call ``dynamat catalog`` makes) to ``Config.USER_INDIVIDUALS_DIR /
+{class_name}_individuals.ttl``; the editor then reloads the ontology so
+the new individual appears in dropdowns elsewhere immediately, and
+pushes the touched file to the hub.  Entries
 carrying a truthy ``dyn:isExportControlled`` (materials only, per the
 ontology) route to ``Config.RESTRICTED_INDIVIDUALS_DIR`` instead — the
 local-only tree excluded from lab-hub sync; toggling the flag on edit
@@ -23,10 +25,11 @@ current form state through
 :meth:`IndividualWriter.build_individual_graph` and un-collapses the
 pane.  What the user previews is byte-for-byte what gets written.
 
-Save flow is form-validate → ``build_individual_graph`` →
-:meth:`IndividualWriter.validate_individual_graph` (SHACL) → write +
-reload.  Blocking SHACL violations are surfaced through
-:meth:`_show_shacl_violations` before any file write.
+Save flow is form-validate → collect the form's values (the
+widget-state strip of untouched provenanced rows) → ``save_individual``
+(rules, provenance, URI, guards, routing, the SHACL gate, the write) →
+reload + push.  Service errors and blocking SHACL violations are shown
+before anything is written.
 
 Load-existing flow opens :class:`LoadIndividualDialog` (scoped to the
 current class), reads the chosen individual's properties via
@@ -34,14 +37,12 @@ current class), reads the chosen individual's properties via
 through :meth:`OntologyFormBuilder.set_form_data`.
 
 The save rules that need no widget live in :mod:`dynamat.ontology.catalog`
-and this editor delegates to them: URI generation (class-specific
-identity first, then the ``rdfs:label`` band, ``dyn:hasName``, the first
-string field, a timestamp), the export-control file routing and the
-stored-entry lookup, the one-bounds-card-per-material guard, the
-data-shape strip and the source-required check, the label / comment
-triples and the creation / modification stamps.  What stays here is
-widget state: reading the form, the widget-state strip pass, the
-dialogs, the reload after a save and the hub push.
+(URI generation, export-control routing and the stored-entry lookup, the
+bounds guard, the provenance strip and source check, the label / comment
+triples, the stamps) and :mod:`dynamat.services.catalog` (the save
+itself); the TTL preview uses the first.  What stays here is widget
+state: reading the form, the widget-state strip pass, the dialogs, the
+reload after a save and the hub push.
 
 Ontology Terms
 --------------
@@ -61,8 +62,8 @@ Related Modules
 - :mod:`dynamat.ontology.manager` — supplies
   :meth:`get_classes_with_individuals` for the dropdown population
   and :meth:`reload_ontology` triggered after each save
-- :mod:`dynamat.ontology.catalog` — the Qt-free save rules this editor
-  delegates to
+- :mod:`dynamat.ontology.catalog` — the Qt-free save rules (URI, routing)
+- :mod:`dynamat.services.catalog` — :func:`save_individual`, the save
 """
 
 import logging
@@ -99,7 +100,7 @@ from ...sync_ui import push_saved_paths
 
 from ....ontology import OntologyManager
 from ....ontology import catalog
-from ....ontology.provenance import CREATION_STAMPS
+from ....services.catalog import save_individual as save_catalog_individual
 from ...builders import OntologyFormBuilder
 from ...parsers import IndividualWriter
 from ..base.provenanced_quantity_value_widget import ProvenancedQuantityValueWidget
@@ -544,56 +545,6 @@ class IndividualManagerWidget(QWidget):
         if self.class_type_combo is not None:
             self.class_type_combo.setCurrentIndex(0)
 
-    def _stamp_provenance_widgets(self) -> None:
-        """Stamp contributor + created on every ProvenancedQuantityValueWidget.
-
-        Walks the current form for cousin-widget instances and applies
-        the active user URI from ``main_window.get_current_user()`` as
-        ``dc:contributor`` and ``date.today()`` as ``dc:created``.
-        Missing main_window or no-selected-user yields a soft skip:
-        contributor stays empty, save proceeds.  Called from
-        :meth:`save_individual` just before form data extraction.
-        """
-        if not self.current_form_widget:
-            return
-
-        from datetime import date
-
-        contributor_uri = None
-        if self.main_window is not None and hasattr(self.main_window, "get_current_user"):
-            try:
-                contributor_uri = self.main_window.get_current_user()
-            except Exception as exc:
-                self.logger.warning(f"Failed to read active user: {exc}")
-
-        today = date.today()
-        for widget in self.current_form_widget.findChildren(
-            ProvenancedQuantityValueWidget
-        ):
-            if contributor_uri:
-                widget.setContributor(contributor_uri)
-            # Only stamp created when the widget has no prior date (load
-            # path populates _created via setData); preserves the
-            # original creation date on edit-save.
-            if widget._created is None:
-                widget._created = today
-
-    def _collect_missing_source_fields(self, data: dict) -> list[str]:
-        """Return local names of provenanced QVs in *data* lacking ``source``.
-
-        Restricted to the :class:`ProvenancedQuantityValueWidget` fields
-        on the form and judged on the post-strip dict (not the widget
-        tree), so the check and the writer agree on which properties are
-        written.  Empty list: the form may be saved.
-
-        See Also
-        --------
-        dynamat.ontology.catalog.missing_source_fields : The check.
-        """
-        if not self.current_form_widget or not data:
-            return []
-        return catalog.missing_source_fields(data, self._provenanced_uris())
-
     def _provenanced_uris(self) -> list[str]:
         """Property URIs of the form's provenanced measurement widgets, in form order."""
         if not self.current_form_widget:
@@ -629,69 +580,6 @@ class IndividualManagerWidget(QWidget):
         if empty_uris:
             data = {k: v for k, v in data.items() if k not in empty_uris}
         return catalog.strip_unfilled_provenanced(data, self._provenanced_uris())
-
-    def _stamp_entity_metadata(self, data: dict, individual_uri: str) -> bool:
-        """Stamp ``dyn:hasCreatedBy`` / ``hasCreatedDate`` / ``hasAppVersion``
-        on first save; ``dyn:hasModifiedBy`` / ``hasModifiedDate`` on update
-        while preserving the original creation triples.
-
-        The user comes from ``main_window.get_current_user()``; an edit
-        re-reads the stored creation stamps through
-        :meth:`IndividualWriter.read_individual_data`.  The stamping and
-        the ``dyn:User`` / ``dyn:Laboratory`` bootstrap exception are
-        :func:`dynamat.ontology.catalog.stamp_entity_metadata`.  Mutates
-        *data* in place.
-
-        Returns
-        -------
-        bool
-            ``True`` when metadata was stamped or skipped per the
-            bootstrap exception; ``False`` when the save should abort
-            because no active user is selected.
-        """
-        current_user = None
-        if self.main_window is not None and hasattr(self.main_window, "get_current_user"):
-            try:
-                current_user = self.main_window.get_current_user()
-            except Exception as exc:
-                self.logger.warning(f"Failed to read active user for metadata stamp: {exc}")
-
-        existing_stamps = None
-        if current_user and self.is_edit_mode and self.current_individual_uri:
-            # Preserve original creation metadata.  Re-read from the
-            # in-memory graph rather than form state: the widgets do not
-            # surface these properties.
-            try:
-                existing = self.individual_writer.read_individual_data(
-                    self.current_individual_uri,
-                )
-            except Exception as exc:
-                self.logger.warning(f"Failed to re-read existing entity metadata: {exc}")
-                existing = {}
-            existing_stamps = {
-                key: existing[key] for key in CREATION_STAMPS if existing.get(key)
-            }
-
-        class_local = self._get_class_name(self.current_class_uri or "")
-        ok = catalog.stamp_entity_metadata(
-            data, self.current_class_uri or "", current_user, existing_stamps,
-        )
-        if not current_user:
-            if ok:
-                self.logger.info(
-                    f"Authoring dyn:{class_local} without active-user stamp — "
-                    "bootstrap exception applied."
-                )
-            else:
-                self.logger.warning(
-                    f"No active user selected — save blocked for dyn:{class_local}."
-                )
-            return ok
-        self.logger.info(
-            f"Stamped {'creation' if existing_stamps is None else 'modification'} "
-            f"metadata (user={current_user})"
-        )
-        return True
 
     def _populate_class_type(self, individual_uri: str) -> None:
         """Select the combo entry matching the individual's most-specific rdf:type.
@@ -806,39 +694,6 @@ class IndividualManagerWidget(QWidget):
     def _get_class_name(self, class_uri: str) -> str:
         """Extract class name from URI (:func:`dynamat.ontology.catalog.class_local_name`)."""
         return catalog.class_local_name(class_uri)
-
-    def _qv_value_in_unit(self, entry: Any, to_unit_uri: str) -> float | None:
-        """Return the numeric value from a QV dict converted to *to_unit_uri*.
-
-        See Also
-        --------
-        dynamat.ontology.catalog.qv_value_in_unit : The implementation.
-        """
-        return catalog.qv_value_in_unit(self.ontology_manager, entry, to_unit_uri)
-
-    def _material_code_for_uri(self, material_uri: str) -> str | None:
-        """Look up ``dyn:hasMaterialCode`` for a Material individual.
-
-        See Also
-        --------
-        dynamat.ontology.catalog.material_code_for_uri : The implementation.
-        """
-        return catalog.material_code_for_uri(self.ontology_manager, material_uri)
-
-    def _conflicting_bounds_card(self, form_data: Dict[str, Any]) -> str | None:
-        """Return an existing JCParameterBounds card targeting the same material.
-
-        Excludes only the card being edited (:attr:`current_individual_uri`,
-        ``None`` on a new save).
-
-        See Also
-        --------
-        dynamat.ontology.catalog.conflicting_bounds_card : The guard.
-        """
-        return catalog.conflicting_bounds_card(
-            self.ontology_manager, self.current_class_uri, form_data,
-            self.current_individual_uri,
-        )
 
     def new_individual(self):
         """Clear form for new individual"""
@@ -984,7 +839,24 @@ class IndividualManagerWidget(QWidget):
             )
 
     def save_individual(self):
-        """Save individual to TTL file"""
+        """
+        Save the form through the headless catalog save service.
+
+        The editor validates its widgets, collects their values (the
+        widget-state strip drops untouched provenanced rows), adds the
+        Class Type selection and the RDF Metadata band, and calls
+        :func:`dynamat.services.catalog.save_individual` (``dry_run=False``),
+        so the GUI writes exactly the entry ``dynamat catalog`` writes
+        from the same values: rules re-derived, the source-required check
+        and the measurement provenance stamps, the URI and the duplicate /
+        bounds guards, export-control routing (and the move when the flag
+        flips), the record stamps, the SHACL gate.  A loaded entry is an
+        update (``current_individual_uri``), anything else a create.  With
+        no active user the save is refused before the service runs,
+        except for ``dyn:User`` / ``dyn:Laboratory`` (bootstrap).  After a
+        write the editor reloads the ontology and pushes the touched
+        file(s) to the hub; the service does neither.
+        """
         if not self.current_class_uri or not self.current_form_widget:
             QMessageBox.warning(
                 self, "No Form",
@@ -993,98 +865,14 @@ class IndividualManagerWidget(QWidget):
             return
 
         try:
-            # Validate form
             errors = self.form_builder.validate_form(self.current_form_widget)
             if errors:
                 self._show_validation_errors(errors)
                 return
 
-            # Provenance: stamp contributor (from active user) + created
-            # date on every cousin widget before extracting form data so
-            # the dict that flows into the writer carries the provenance
-            # metadata.  Soft-stamp: missing user yields empty contributor;
-            # save still proceeds.
-            self._stamp_provenance_widgets()
-
-            # Get form data, then strip empty provenanced-QV entries so
-            # we don't persist zero-everything BNodes for measurements
-            # the user did not fill.  Strip must run before the
-            # source-required check so the validator and the writer
-            # agree on which properties get persisted — otherwise a
-            # widget that will be stripped can still block save by
-            # demanding a source the writer would never have asked for.
-            data = self.form_builder.get_form_data(self.current_form_widget)
-            data = self._strip_empty_provenanced_qvs(data)
-
-            # Source-category required check.  Every provenanced-QV
-            # property that survived the strip must carry a non-empty
-            # dc:source.  Walks the post-strip dict (not the widget
-            # tree) so the predicate matches the writer's emission
-            # rule exactly.
-            missing_sources = self._collect_missing_source_fields(data)
-            if missing_sources:
-                QMessageBox.warning(
-                    self, "Missing Provenance",
-                    "Source category is required for every catalog measurement you filled in.\n\n"
-                    "Please select a source (Literature / User / Experimental) "
-                    "on the following field(s):\n\n"
-                    + "\n".join(f"  • {name}" for name in missing_sources)
-                )
-                self.status_label.setText("Provenance source required")
-                return
-
-            if not data:
-                QMessageBox.warning(
-                    self, "Empty Form",
-                    "Please fill in at least one field before saving."
-                )
-                return
-
-            # Generate URI
-            if self.is_edit_mode and self.current_individual_uri:
-                individual_uri = self.current_individual_uri
-            else:
-                individual_uri = self._generate_individual_uri(self.current_class_uri, data)
-
-            # One Level-2 bounds set per material: block a save that would
-            # create a second JCParameterBounds card for a target material
-            # that already has one.  The optimisation corridor is a single
-            # curated artefact per material; a duplicate would shadow it
-            # (and, since the URI derives from the target, silently
-            # overwrite it).  The Level-1 class fallback (dyn:MetalJCBounds)
-            # is the deliberate exception and is never flagged.
-            conflict = self._conflicting_bounds_card(data)
-            if conflict:
-                ns_mgr = self.ontology_manager.namespace_manager
-                conflict_local = ns_mgr.extract_local_name(conflict)
-                target_local = ns_mgr.extract_local_name(
-                    str(data.get("dyn:hasTargetMaterial")
-                        or data.get(f"{self.ontology_manager.DYN}hasTargetMaterial"))
-                )
-                QMessageBox.warning(
-                    self, "Bounds Already Exist",
-                    f"A JC parameter bounds set already exists for "
-                    f"{target_local} ({conflict_local}).\n\n"
-                    "Keep one corridor per material — load and edit the "
-                    "existing entry instead of creating a second."
-                )
-                self.status_label.setText("Duplicate bounds target")
-                return
-
-            # Determine output path — routes to the restricted
-            # (local-only) individuals tree when the form carries a
-            # truthy dyn:isExportControlled.
-            output_path = self._get_output_path(self.current_class_uri, form_data=data)
-
-            # Entity provenance stamp (dyn:hasCreatedBy / hasCreatedDate /
-            # hasAppVersion on new, hasModifiedBy / hasModifiedDate on
-            # edit while preserving the original creation triples).
-            # Runs after the edit-mode branch above so the read-existing
-            # path sees the correct individual URI.  Returns False when
-            # no active user is selected for a class outside the
-            # USER_INDEPENDENT_CLASSES bootstrap allowlist — block the
-            # save with a friendly message.
-            if not self._stamp_entity_metadata(data, individual_uri):
+            current_user = self._current_user()
+            class_name = self._get_class_name(self.current_class_uri)
+            if not current_user and class_name not in catalog.USER_INDEPENDENT_CLASSES:
                 QMessageBox.warning(
                     self, "No Active User",
                     "Please select an active user before saving.\n\n"
@@ -1095,119 +883,56 @@ class IndividualManagerWidget(QWidget):
                 self.status_label.setText("Active user required")
                 return
 
-            # SHACL validation against the candidate graph (including the
-            # hardcoded RDF metadata band so violations on label/comment
-            # surface here rather than after the file write).
-            actual_class_uri = self._resolve_actual_class_uri()
-            candidate_graph = self.individual_writer.build_individual_graph(
-                class_uri=actual_class_uri,
-                individual_uri=individual_uri,
-                form_data=data,
+            mode = "update" if self.is_edit_mode and self.current_individual_uri else "create"
+            self.status_label.setText("Saving...")
+            result = save_catalog_individual(
+                self.current_class_uri, self._service_values(), current_user,
+                mode=mode, dry_run=False, ontology_manager=self.ontology_manager,
             )
-            self._inject_rdf_metadata(candidate_graph, individual_uri)
-            shacl_result = self.individual_writer.validate_individual_graph(candidate_graph)
-            if shacl_result.has_blocking_issues():
-                self._show_shacl_violations(shacl_result)
+            for note in result.warnings:
+                self.logger.info(f"Save note: {note}")
+            if result.errors:
+                QMessageBox.warning(
+                    self, "Cannot Save",
+                    "The entry was not saved:\n\n"
+                    + "\n".join(f"- {error}" for error in result.errors),
+                )
+                self.status_label.setText("Save blocked")
+                return
+            if not result.written:
+                self._show_shacl_violations(result.gate)
                 self.status_label.setText("SHACL validation failed")
                 return
 
-            # Save individual
-            self.status_label.setText("Saving...")
-
-            rdf_metadata_triples = self._rdf_metadata_triples(individual_uri)
-
-            # Track a prior on-disk location when an export-control toggle
-            # moves the individual between the syncable and restricted
-            # trees, so the syncable-side deletion is committed too.
-            moved_from: Path | None = None
-
-            if self.is_edit_mode and self.current_individual_uri:
-                # The on-disk file follows the export-control flag at
-                # LAST save; if the flag was toggled in this edit the
-                # individual must move between the syncable and the
-                # restricted individuals file (delete + fresh write),
-                # not be updated in place.
-                previous_path = self._locate_individual_file(
-                    self.current_class_uri, self.current_individual_uri
-                )
-                if previous_path is not None and previous_path != output_path:
-                    moved_from = previous_path
-                    self.individual_writer.delete_individual(
-                        individual_uri=self.current_individual_uri,
-                        output_path=previous_path,
-                    )
-                    self.individual_writer.write_individual(
-                        class_uri=actual_class_uri,
-                        individual_uri=individual_uri,
-                        form_data=data,
-                        output_path=output_path,
-                        extra_triples=rdf_metadata_triples,
-                    )
-                else:
-                    # Update existing — pass the resolved class so a combo
-                    # change (e.g. Metal → AluminiumAlloy) is reflected on disk.
-                    self.individual_writer.update_individual(
-                        individual_uri=self.current_individual_uri,
-                        form_data=data,
-                        output_path=output_path,
-                        extra_triples=rdf_metadata_triples,
-                        class_uri=actual_class_uri,
-                    )
-                mode_text = "updated"
-            else:
-                # Create new
-                self.individual_writer.write_individual(
-                    class_uri=actual_class_uri,
-                    individual_uri=individual_uri,
-                    form_data=data,
-                    output_path=output_path,
-                    extra_triples=rdf_metadata_triples,
-                )
-                mode_text = "created"
+            individual_uri = result.individual_uri
+            mode_text = "created" if mode == "create" else "updated"
 
             # Reload ontology (CRITICAL for making new individual available)
             self.logger.info("Reloading ontology to include new individual...")
             self.ontology_manager.reload_ontology()
 
-            # Signal success
             self.individual_saved.emit(self.current_class_uri, individual_uri)
             self.ontology_reloaded.emit()
-
-            class_name = self._get_class_name(self.current_class_uri)
             self.status_label.setText(f"{class_name} {mode_text} successfully")
-
             QMessageBox.information(
                 self, "Success",
                 f"{class_name} {mode_text} successfully!\n\n"
                 f"URI: {individual_uri}\n"
-                f"File: {output_path}\n\n"
+                f"File: {result.ttl_path}\n\n"
                 f"The new individual is now available in dropdowns."
             )
 
-            # Update state
             self.current_individual_uri = individual_uri
             self.is_edit_mode = True
             self.delete_action.setVisible(True)
-
             self.logger.info(f"Individual {mode_text}: {individual_uri}")
 
-            # Push the touched catalog file(s) to the hub immediately so
-            # the edit does not sit unsynced until app exit.  Fail-soft
-            # and background; restricted-tree paths are dropped by the
-            # helper.  Both the new location and any prior location (on an
-            # export-control move) are staged.
+            # Push the touched catalog file(s) to the hub now, fail-soft and
+            # in the background (restricted-tree paths are dropped by the
+            # helper); an export-control move touched two files.
             self._push_catalog_change(
                 mode_text, class_name, individual_uri,
-                [p for p in (output_path, moved_from) if p is not None],
-            )
-
-        except ValueError as e:
-            # Duplicate URI or other validation error
-            self.logger.warning(f"Validation error: {e}")
-            self.status_label.setText("Save failed")
-            QMessageBox.warning(
-                self, "Validation Error",
-                str(e)
+                [p for p in (result.ttl_path, result.moved_from) if p is not None],
             )
 
         except Exception as e:
@@ -1218,6 +943,44 @@ class IndividualManagerWidget(QWidget):
                 f"Failed to save individual:\n\n{str(e)}\n\n"
                 f"See log for details."
             )
+
+    def _current_user(self) -> str | None:
+        """The active user from ``main_window.get_current_user()``, or ``None``."""
+        if self.main_window is None or not hasattr(self.main_window, "get_current_user"):
+            return None
+        try:
+            return self.main_window.get_current_user() or None
+        except Exception as exc:
+            self.logger.warning(f"Failed to read active user: {exc}")
+            return None
+
+    def _service_values(self) -> dict[str, Any]:
+        """
+        The form as :func:`dynamat.services.catalog.save_individual` input.
+
+        The widgets' values after the widget-state strip, without the
+        measurement stamps (``contributor`` / ``created``: the service
+        stamps them), plus the Class Type selection (``"rdf:type"``), the
+        RDF Metadata band (``"rdfs:label"`` / ``"rdfs:comment"`` with
+        their language tags) and, for a loaded entry, its ``"uri"``.
+        """
+        data = self.form_builder.get_form_data(self.current_form_widget)
+        data = self._strip_empty_provenanced_qvs(data)
+        values: dict[str, Any] = {
+            prop: ({k: v for k, v in value.items() if k not in ("contributor", "created")}
+                   if isinstance(value, dict) else value)
+            for prop, value in data.items()
+        }
+        values["rdf:type"] = self._resolve_actual_class_uri()
+        if self.label_edit is not None and self.label_edit.text().strip():
+            values["rdfs:label"] = {"text": self.label_edit.text(),
+                                    "lang": self.label_lang_combo.currentData()}
+        if self.comment_edit is not None and self.comment_edit.text().strip():
+            values["rdfs:comment"] = {"text": self.comment_edit.text(),
+                                      "lang": self.comment_lang_combo.currentData()}
+        if self.is_edit_mode and self.current_individual_uri:
+            values["uri"] = self.current_individual_uri
+        return values
 
     def _push_catalog_change(
         self, mode_text: str, class_name: str, individual_uri: str,
@@ -1313,29 +1076,6 @@ class IndividualManagerWidget(QWidget):
             actual_class_uri=self._resolve_actual_class_uri(),
             label=self.label_edit.text() if self.label_edit else None,
         )
-
-    def _individuals_filename(self, class_uri: str) -> str:
-        """Return the snake_case individuals filename for *class_uri*.
-
-        See Also
-        --------
-        dynamat.ontology.catalog.individuals_filename : The implementation.
-        """
-        return catalog.individuals_filename(class_uri)
-
-    @staticmethod
-    def _form_export_flag(form_data: Dict[str, Any]) -> bool:
-        """Read the ``dyn:isExportControlled`` state (:func:`dynamat.ontology.catalog.form_export_flag`)."""
-        return catalog.form_export_flag(form_data)
-
-    def _form_references_controlled_material(self, form_data: Dict[str, Any]) -> bool:
-        """Return ``True`` when any URI-valued field links to a controlled material.
-
-        See Also
-        --------
-        dynamat.ontology.catalog.references_controlled_material : The check.
-        """
-        return catalog.references_controlled_material(self.ontology_manager, form_data)
 
     def _get_output_path(
         self, class_uri: str, form_data: Dict[str, Any] | None = None

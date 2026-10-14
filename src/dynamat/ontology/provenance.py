@@ -33,10 +33,12 @@ Ontology Terms
 Related Modules
 ---------------
 - :mod:`dynamat.gui.widgets.forms.specimen_form` -- specimen form save
-- :mod:`dynamat.gui.widgets.forms.individual_manager` -- catalog editor
-  save (keeps its own ``dyn:User`` / ``dyn:Laboratory`` bootstrap
-  exception before calling here)
+- :mod:`dynamat.ontology.catalog` -- the catalog save's
+  ``stamp_entity_metadata`` (the ``dyn:User`` / ``dyn:Laboratory``
+  bootstrap exception, then this)
 - :mod:`dynamat.services.specimens` -- the headless specimen save
+- :mod:`dynamat.services.catalog` -- the headless catalog save (the
+  catalog editor saves through it)
 - :mod:`dynamat.config` -- ``config.VERSION``
 
 Notes

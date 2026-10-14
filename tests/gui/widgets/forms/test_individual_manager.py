@@ -14,9 +14,11 @@ exercise:
 - The various toolbar action no-form / no-class guards open the
   documented QMessageBox dialogs (patched here to no-ops).
 - :meth:`_strip_empty_provenanced_qvs` two-pass strip (widget-state
-  Pass A + data-shape Pass B) and
-  :meth:`_collect_missing_source_fields` post-strip validator —
-  added 2026-05-23 to fix a save-blocked-on-untouched-row regression.
+  Pass A + data-shape Pass B) and the post-strip source check over the
+  form's provenanced widgets
+  (:func:`dynamat.ontology.catalog.missing_source_fields`, which the
+  catalog save service runs) — added 2026-05-23 to fix a
+  save-blocked-on-untouched-row regression.
   An engine-filled cousin (``setSource("Computed")``, e.g. the Bar's
   read-only ``dyn:hasOriginalCrossSection``) survives the strip and is
   not flagged, read through its own ``getData`` (finding H9).
@@ -68,6 +70,7 @@ from dynamat.config import config
 from dynamat.gui.widgets.forms.individual_manager import (
     IndividualManagerWidget,
 )
+from dynamat.ontology import catalog
 
 
 _DYN = "https://dynamat.utep.edu/ontology#"
@@ -76,6 +79,19 @@ _DYN = "https://dynamat.utep.edu/ontology#"
 # ============================================================================
 # Fixtures
 # ============================================================================
+
+def _conflict(widget, form_data):
+    """The save's bounds guard for the widget's class and loaded entry."""
+    return catalog.conflicting_bounds_card(
+        widget.ontology_manager, widget.current_class_uri, form_data,
+        widget.current_individual_uri,
+    )
+
+
+def _missing(widget, data):
+    """The save's source check over the form's provenanced widgets."""
+    return catalog.missing_source_fields(data, widget._provenanced_uris())
+
 
 @pytest.fixture
 def silence_messagebox(monkeypatch):
@@ -571,7 +587,7 @@ class TestUriStrategyJCBounds:
 
 
 # ============================================================================
-# _conflicting_bounds_card — one Level-2 bounds set per material
+# The bounds guard (catalog.conflicting_bounds_card) — one Level-2 set per material
 # ============================================================================
 
 # The A356 / SS316 bounds cards are user-contributed individuals: without
@@ -595,14 +611,14 @@ class TestDuplicateBoundsGuard:
         # A new card for A356 must be caught even though its derived URI
         # equals the existing card's URI (would otherwise overwrite it).
         self._set(widget, edit_uri=None)
-        conflict = widget._conflicting_bounds_card(
+        conflict = _conflict(widget, 
             {_DYN + "hasTargetMaterial": _DYN + "A356"}
         )
         assert conflict == _DYN + "A356_JCBounds"
 
     def test_new_save_for_unclaimed_target_allowed(self, widget):
         self._set(widget, edit_uri=None)
-        conflict = widget._conflicting_bounds_card(
+        conflict = _conflict(widget, 
             {_DYN + "hasTargetMaterial": _DYN + "Ti6Al4V"}
         )
         assert conflict is None
@@ -610,7 +626,7 @@ class TestDuplicateBoundsGuard:
     def test_editing_own_card_allowed(self, widget):
         # Re-saving the loaded A356 card keeps its own target — not a conflict.
         self._set(widget, edit_uri="dyn:A356_JCBounds")
-        conflict = widget._conflicting_bounds_card(
+        conflict = _conflict(widget, 
             {_DYN + "hasTargetMaterial": _DYN + "A356"}
         )
         assert conflict is None
@@ -619,7 +635,7 @@ class TestDuplicateBoundsGuard:
         # Editing A356's card but pointing it at SS316 (owned by another
         # card) must block.
         self._set(widget, edit_uri="dyn:A356_JCBounds")
-        conflict = widget._conflicting_bounds_card(
+        conflict = _conflict(widget, 
             {_DYN + "hasTargetMaterial": _DYN + "SS316"}
         )
         assert conflict == _DYN + "SS316_JCBounds"
@@ -627,12 +643,12 @@ class TestDuplicateBoundsGuard:
     def test_no_target_returns_none(self, widget):
         # A card with no target (e.g. a Level-1 fallback) is never flagged.
         self._set(widget, edit_uri=None)
-        assert widget._conflicting_bounds_card({}) is None
+        assert _conflict(widget, {}) is None
 
     def test_non_bounds_class_returns_none(self, widget):
         widget.current_class_uri = _DYN + "Material"
         widget.current_individual_uri = None
-        assert widget._conflicting_bounds_card(
+        assert _conflict(widget, 
             {_DYN + "hasTargetMaterial": _DYN + "A356"}
         ) is None
 
@@ -1192,7 +1208,7 @@ class TestStripEmptyProvenancedQvs:
     ):
         # Pass B targets value==0 AND no source.  A nonzero value with
         # no source is the validator's job to flag (kept here for
-        # _collect_missing_source_fields to surface), so the strip
+        # source check to surface), so the strip
         # leaves it alone.
         uri = _DYN + "hasDensity"
         cousin = _make_cousin(qtbot, uri, value=2.7)
@@ -1219,7 +1235,7 @@ class TestCollectMissingSourceFields:
         cousin = _make_cousin(qtbot, uri)
         _make_form_container(qtbot, widget, [cousin])
 
-        missing = widget._collect_missing_source_fields(data={})
+        missing = _missing(widget, {})
         assert missing == []
 
     def test_kept_entry_without_source_is_flagged(self, qtbot, widget):
@@ -1228,7 +1244,7 @@ class TestCollectMissingSourceFields:
         _make_form_container(qtbot, widget, [cousin])
 
         data = {uri: _qv(value=2.7)}  # No source
-        missing = widget._collect_missing_source_fields(data)
+        missing = _missing(widget, data)
 
         assert missing == ["hasDensity"]
 
@@ -1238,7 +1254,7 @@ class TestCollectMissingSourceFields:
         _make_form_container(qtbot, widget, [cousin])
 
         data = {uri: _qv(value=2.7, source="Literature")}
-        missing = widget._collect_missing_source_fields(data)
+        missing = _missing(widget, data)
 
         assert missing == []
 
@@ -1247,7 +1263,7 @@ class TestCollectMissingSourceFields:
         cousin = _make_cousin(qtbot, uri, value=2.7)
         _make_form_container(qtbot, widget, [cousin])
 
-        assert widget._collect_missing_source_fields(data={}) == []
+        assert _missing(widget, {}) == []
 
     def test_mixed_set_flags_only_unsourced_survivors(self, qtbot, widget):
         # Three cousins: one stripped (absent from data), one sourced
@@ -1268,7 +1284,7 @@ class TestCollectMissingSourceFields:
             u_sourced: _qv(value=70000, source="Literature"),
             u_unsourced: _qv(value=5000),
         }
-        missing = widget._collect_missing_source_fields(data)
+        missing = _missing(widget, data)
         assert missing == ["hasWaveSpeed"]
 
 
@@ -1291,7 +1307,7 @@ class TestComputedSourcePassesGate:
 
         data = widget._strip_empty_provenanced_qvs({uri: cousin.getData()})
         assert data[uri]["source"] == COMPUTED_SOURCE
-        assert widget._collect_missing_source_fields(data) == []
+        assert _missing(widget, data) == []
 
     def test_same_cousin_without_engine_fill_is_flagged(self, qtbot, widget):
         """Control: the read-only cousin cannot get a source by hand, so
@@ -1303,6 +1319,6 @@ class TestComputedSourcePassesGate:
         _make_form_container(qtbot, widget, [cousin])
 
         data = widget._strip_empty_provenanced_qvs({uri: cousin.getData()})
-        assert widget._collect_missing_source_fields(data) == [
+        assert _missing(widget, data) == [
             "hasOriginalCrossSection"
         ]

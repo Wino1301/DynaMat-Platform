@@ -133,9 +133,11 @@ from dynamat.ontology.rules.rule_evaluator import RuleOutcome, record_values
 from dynamat.services._form_values import (
     FormValues,
     curie as _curie,
+    derived_fields as _derived_fields,
     display as _display,
     evaluator_for as _evaluator,
     json_value as _json_value,
+    same_links as _same_links,
 )
 from dynamat.sync.specimen_ids import (
     claim_specimen_id,
@@ -406,14 +408,6 @@ def specimen_values(
         _curie(prop): _json_value(value)
         for prop, value in stored.items() if prop in fields and prop not in derived
     }
-
-
-def _derived_fields(outcome: RuleOutcome) -> set[str]:
-    """Fields the rules compute, or copy read-only, for this record (left out of an export)."""
-    derived = {target for target, calc in outcome.calculations.items()
-               if calc.status != "not_applicable"}
-    derived |= {prop for prop, pop in outcome.populations.items() if pop.read_only}
-    return derived
 
 
 # ============================================================================
@@ -710,17 +704,3 @@ def _make_data_folders(folder: Path) -> None:
     """Create the bundle's ``raw/`` and ``processed/`` folders (after a successful write)."""
     for name in ("raw", "processed"):
         (folder / name).mkdir(parents=True, exist_ok=True)
-
-
-def _same_links(supplied: Any, stored: Any) -> bool:
-    as_set = lambda v: {str(x) for x in (v if isinstance(v, list) else [v])} if v else set()  # noqa: E731
-    return as_set(supplied) == as_set(stored)
-
-
-
-
-
-
-
-
-

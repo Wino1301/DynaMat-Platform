@@ -35,8 +35,9 @@ Related Modules
 - :mod:`dynamat.config` — owns the open/restricted directory pairs.
 - :mod:`dynamat.gui.widgets.forms.specimen_form` — routes specimen
   bundles through :func:`specimens_root_for_material`.
-- :mod:`dynamat.gui.widgets.forms.individual_manager` — routes catalog
-  individual files through :func:`individuals_dir_for_flag`.
+- :mod:`dynamat.ontology.catalog` — routes catalog individual files
+  through :func:`individuals_dir_for_flag` (the catalog editor and
+  ``dynamat catalog`` both save through it).
 - :mod:`dynamat.ontology.consensus.consensus_runner` — routes consensus
   writes for flagged materials to the restricted individuals file.
 - ``tools/validate_export_boundary.py`` — standalone leak check over

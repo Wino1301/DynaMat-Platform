@@ -107,7 +107,8 @@ catalog.write_individual(
   - `dynamat.ontology.types.QuantityValueDict` — input shape accepted by `rdf_core.create_quantity_value`.
 - **Downstream** (what imports this module):
   - `dynamat.gui.widgets.forms.specimen_form` — specimen form save flow uses `InstanceWriter`.
-  - `dynamat.gui.widgets.forms.individual_manager` — sole consumer of `IndividualWriter` (class-combo + form).
+  - `dynamat.services.catalog` — the catalog save (`dynamat catalog` and the catalog editor's Save) builds, gates and writes entries through `IndividualWriter`.
+  - `dynamat.gui.widgets.forms.individual_manager` — the catalog editor; preview, Load Existing and Delete call `IndividualWriter` directly.
   - `dynamat.gui.widgets.base.base_wizard_page` — SHPB wizard base class; composes multi-instance graphs via `rdf_core` helpers.
   - `dynamat.gui.widgets.shpb.pages.*` (`raw_data_page`, `pulse_detection_page`, `results_page`, `equipment_page`, `export_page`) — per-page graph contributions land through direct `rdf_core.X(...)` calls.
 

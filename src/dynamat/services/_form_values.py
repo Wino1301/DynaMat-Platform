@@ -12,10 +12,10 @@ written from the formula and marked ``dc:source "Computed"``, read-only
 populated fields copied, and a supplied derived value that disagrees with
 the derived one reported as an error, judged by
 :func:`~dynamat.ontology.rule_conformance.check_record` (the save gate's
-own comparison).  :mod:`dynamat.services.specimens` (``dyn:Specimen``)
-and :mod:`dynamat.services.shpb_tests` (``dyn:SHPBCompression``) both
-run on it, so the two services accept the same value shapes and refuse
-the same things.
+own comparison).  :mod:`dynamat.services.specimens` (``dyn:Specimen``),
+:mod:`dynamat.services.shpb_tests` (``dyn:SHPBCompression``) and
+:mod:`dynamat.services.catalog` (the catalog classes) all run on it, so
+the services accept the same value shapes and refuse the same things.
 
 Ontology Terms
 --------------
@@ -29,8 +29,8 @@ Related Modules
 - :mod:`dynamat.ontology.rules.rule_evaluator` -- :class:`RuleEvaluator`,
   :func:`widget_kind`
 - :mod:`dynamat.ontology.rule_conformance` -- :func:`check_record`
-- :mod:`dynamat.services.specimens`, :mod:`dynamat.services.shpb_tests`
-  -- the callers
+- :mod:`dynamat.services.specimens`, :mod:`dynamat.services.shpb_tests`,
+  :mod:`dynamat.services.catalog` -- the callers
 
 Notes
 -----
@@ -44,6 +44,17 @@ minimum is 0 (the spinbox default; a field with a negative
 unchecked box, an empty string and ``"(Select...)"`` mean "not filled",
 as on a form (``FormDataHandler._is_placeholder_value``: a spinbox still
 at its minimum).
+
+**Catalog mode** (``FormValues(..., catalog=True)``, the catalog editor's
+fields): a measurement on a ``gui:requiresProvenance`` field also takes
+``"source"`` and ``"citation"``; any other key is refused, and
+``"contributor"`` / ``"created"`` are the service's to stamp.  A bounds
+corridor (a field whose class shape makes it ``is_bounds``, e.g. a
+``dyn:JCParameterBounds`` card's ``dyn:hasJCYieldStrength``) is a dict
+``{"lower_bound", "upper_bound", "unit"}``, converted to the property's
+``dyn:hasUnit``; both bounds ``0`` mean "not filled", a lower bound not
+below the upper is an error.  Outside catalog mode a bounds field is
+refused, as before.
 """
 
 from __future__ import annotations
@@ -77,6 +88,14 @@ PLACEHOLDER = "(Select...)"
 # Separator for several values of a multi-valued field given as one string (CSV).
 MULTI_SEPARATOR = ";"
 
+#: Keys a catalog measurement dict may carry: the value itself, the
+#: provenance the caller states, and the read-back keys a form adds.
+_CATALOG_QV_KEYS = frozenset({"value", "unit", "uncertainty", "source", "citation"})
+_CATALOG_BOUNDS_KEYS = frozenset({"lower_bound", "upper_bound", "unit"})
+_FORM_READBACK_KEYS = frozenset({"pattern", "unit_symbol", "quantity_kind"})
+#: Measurement provenance the catalog service stamps itself.
+_STAMPED_QV_KEYS = frozenset({"contributor", "created"})
+
 _TRUE_WORDS = frozenset({"true", "1", "yes", "y"})
 _FALSE_WORDS = frozenset({"false", "0", "no", "n"})
 
@@ -109,11 +128,14 @@ class FormValues:
         Record noun for messages ("specimen", "SHPB test").
     errors, warnings : list of str
         Where findings go.
+    catalog : bool, optional
+        Catalog mode (module Notes): provenance keys on provenanced
+        measurements and bounds corridors are accepted.
     """
 
     def __init__(
         self, om: OntologyManager, evaluator: RuleEvaluator, class_uri: str, *,
-        label: str, errors: list[str], warnings: list[str],
+        label: str, errors: list[str], warnings: list[str], catalog: bool = False,
     ) -> None:
         self.om = om
         self.evaluator = evaluator
@@ -121,6 +143,7 @@ class FormValues:
         self.label = label
         self.errors = errors
         self.warnings = warnings
+        self.catalog = catalog
         self.fields: dict[str, PropertyMetadata] = evaluator.form_fields(class_uri)
 
     # -- normalisation ---------------------------------------------------
@@ -182,12 +205,14 @@ class FormValues:
 
     def _measurement(self, prop: str, meta: PropertyMetadata, raw: Any) -> dict[str, Any] | None:
         if meta.is_bounds:
-            raise ValueError("bounds corridors are not entered through this service")
+            if not self.catalog:
+                raise ValueError("bounds corridors are not entered through this service")
+            return self._bounds(prop, raw)
         unit = self.evaluator.storage_unit(prop)
         if isinstance(raw, Mapping):
             if "value" not in raw:
                 raise ValueError("a measurement dict needs a 'value'")
-            data = dict(raw)
+            data = self._catalog_keys(meta, raw) if self.catalog else dict(raw)
             data["value"] = float(data["value"])
             data["unit"] = self.unit(str(data.get("unit") or unit or ""))
             uncertainty = data.get("uncertainty")
@@ -201,6 +226,62 @@ class FormValues:
         if not data["unit"]:
             raise ValueError("no unit given and the property declares no dyn:hasUnit")
         self._check_unit(prop, data)
+        return data
+
+    def _catalog_keys(self, meta: PropertyMetadata, raw: Mapping[str, Any]) -> dict[str, Any]:
+        """A catalog measurement dict reduced to its known keys; others are refused."""
+        stamped = sorted(_STAMPED_QV_KEYS & set(raw))
+        if stamped:
+            raise ValueError(f"{' / '.join(stamped)} are stamped by the service")
+        unknown = sorted(set(raw) - _CATALOG_QV_KEYS - _FORM_READBACK_KEYS)
+        if unknown:
+            raise ValueError(f"unknown measurement key(s) {', '.join(unknown)} "
+                             f"(value, unit, uncertainty, source, citation)")
+        data = {k: v for k, v in raw.items() if k in _CATALOG_QV_KEYS}
+        for key in ("source", "citation"):
+            text = str(data.pop(key, None) or "").strip()
+            if not text:
+                continue
+            if not getattr(meta, "requires_provenance", False):
+                raise ValueError(f"takes no {key}: it is not a provenanced catalog measurement")
+            data[key] = text
+        return data
+
+    def _bounds(self, prop: str, raw: Any) -> dict[str, Any] | None:
+        """A bounds corridor ``{"lower_bound", "upper_bound", "unit"}`` in the storage unit."""
+        if not isinstance(raw, Mapping):
+            raise ValueError("a bounds corridor is a dict {lower_bound, upper_bound, unit}")
+        unknown = sorted(set(raw) - _CATALOG_BOUNDS_KEYS - _FORM_READBACK_KEYS)
+        if unknown:
+            raise ValueError(f"unknown bounds key(s) {', '.join(unknown)} "
+                             f"(lower_bound, upper_bound, unit)")
+        if "lower_bound" not in raw or "upper_bound" not in raw:
+            raise ValueError("a bounds corridor needs 'lower_bound' and 'upper_bound'")
+        lower, upper = float(raw["lower_bound"]), float(raw["upper_bound"])
+        if lower == 0 and upper == 0:
+            self.warnings.append(f"{curie(prop)} = [0, 0] is read as not filled")
+            return None
+        storage = self.evaluator.storage_unit(prop)
+        given = self.unit(str(raw.get("unit") or "")) or None
+        if given and storage and given != storage:
+            from dynamat.ontology.qudt import QUDTConverter
+
+            converter = QUDTConverter(self.om.qudt_manager)
+            try:
+                if converter.resolve_si_unit_for(given) != converter.resolve_si_unit_for(storage):
+                    raise ValueError("the units measure different quantity kinds")
+                lower = converter.convert(lower, given, storage)
+                upper = converter.convert(upper, given, storage)
+            except Exception as exc:  # any converter failure: the corridor cannot be stored
+                raise ValueError(f"unit {curie(given)} cannot be stored in "
+                                 f"{curie(storage)}: {exc}") from exc
+        if lower >= upper:
+            raise ValueError(f"lower_bound ({lower:g}) must be below upper_bound ({upper:g})")
+        data: dict[str, Any] = {"lower_bound": lower, "upper_bound": upper,
+                                "pattern": BOUNDS_PATTERN}
+        unit = storage or given
+        if unit:
+            data["unit"] = unit
         return data
 
     def _check_unit(self, prop: str, data: dict[str, Any]) -> None:
@@ -342,6 +423,21 @@ def curie(uri: str) -> str:
         if text.startswith(base):
             return prefix + text[len(base):]
     return text
+
+
+def derived_fields(outcome: RuleOutcome) -> set[str]:
+    """Fields the rules compute, or copy read-only, for a record (left out of an export)."""
+    derived = {target for target, calc in outcome.calculations.items()
+               if calc.status != "not_applicable"}
+    derived |= {prop for prop, pop in outcome.populations.items() if pop.read_only}
+    return derived
+
+
+def same_links(supplied: Any, stored: Any) -> bool:
+    """Whether two link values (one URI or a list) name the same individuals."""
+    def as_set(value: Any) -> set[str]:
+        return {str(v) for v in (value if isinstance(value, list) else [value])} if value else set()
+    return as_set(supplied) == as_set(stored)
 
 
 def display(value: Any) -> str:

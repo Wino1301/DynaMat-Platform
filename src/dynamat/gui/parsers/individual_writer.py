@@ -44,8 +44,12 @@ Related Modules
   recursive BNode purge (:func:`rdf_core.remove_bnode_tree`).
 - :mod:`dynamat.gui.parsers.instance_writer` — overwrite-mode sibling
   for per-instance specimen / test files.
-- :mod:`dynamat.gui.widgets.forms.individual_manager` — sole GUI
-  consumer; owns the class-combo + form flow that feeds this writer.
+- :mod:`dynamat.services.catalog` — the catalog save (headless, and the
+  editor's): builds, gates and writes every catalog entry through this
+  writer.
+- :mod:`dynamat.gui.widgets.forms.individual_manager` — the catalog
+  editor; its TTL preview, Load Existing and Delete use this writer
+  directly, its save goes through :mod:`dynamat.services.catalog`.
 - :mod:`dynamat.ontology.query.quantity_helpers` — the shared
   measurement-BNode reader (:func:`extract_measurement_dict`) used by
   :meth:`IndividualWriter.read_individual_data`; the same reader backs
