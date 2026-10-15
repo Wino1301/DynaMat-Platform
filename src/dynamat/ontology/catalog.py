@@ -57,6 +57,9 @@ Related Modules
 - :mod:`dynamat.gui.widgets.forms.individual_manager` -- the editor;
   its methods delegate here
 - :mod:`dynamat.services.catalog` -- the headless save
+- :mod:`dynamat.ontology.consensus.consensus_runner` -- writes a
+  consensus value into the file :func:`locate_individual_file` finds,
+  else :func:`individual_output_path`
 - :mod:`dynamat.ontology.query.export_control` -- the controlled-material
   lookup
 - :mod:`dynamat.ontology.provenance` -- the stamps
@@ -757,9 +760,10 @@ def locate_individual_file(
         Prefixed or full URI.
     any_file : bool, optional
         ``False`` (the editor's delete): only the class's file in each
-        root.  ``True`` (the catalog service): then every other ``*.ttl``
-        in the two roots, for an entry filed elsewhere (the lab's
-        ``dyn:DynamatLab`` sits in ``user_individuals.ttl``).
+        root.  ``True`` (the catalog service, ``ConsensusRunner``): then
+        every other ``*.ttl`` in the two roots, for an entry filed
+        elsewhere (the lab's ``dyn:DynamatLab`` sits in
+        ``user_individuals.ttl``).
 
     Returns
     -------

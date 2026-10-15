@@ -43,7 +43,8 @@ Related Modules
   and ``USER_INDIVIDUALS_DIR``
 - :mod:`dynamat.ontology.qudt.qudt_manager` — reads ``QUDT_UNITS_EXTENSION``
 - :mod:`dynamat.ontology.consensus.consensus_runner` — reads
-  ``MIN_CONSENSUS_TESTS``, ``ELASTIC_DIR``, ``SPECIMENS_DIR``
+  ``MIN_CONSENSUS_TESTS``, ``ELASTIC_DIR``, ``specimen_roots()`` and
+  (through :mod:`dynamat.ontology.catalog`) the individuals roots
 - :mod:`dynamat.gui.core.form_manager` — gated on ``USE_METADATA_CACHE``
 - :mod:`dynamat.ontology.schema.gui_schema_builder` — gated on
   ``USE_SCHEMA_CACHE``

@@ -15,10 +15,10 @@ and verify the consensus QV BNode matches the closed-form IVW
 formula against the synthetic measurements.
 
 Workflow steps:
-  1. Set up isolated tmp ELASTIC_DIR + ONTOLOGY_DIR/class_individuals
-     so the runner doesn't touch production user-data or overwrite
-     real catalog files.
-  2. Write a minimal material_individuals.ttl carrying the target
+  1. Set up isolated tmp ELASTIC_DIR + the open / restricted
+     individuals roots so the runner doesn't touch production
+     user-data or overwrite real catalog files.
+  2. Write a minimal user material_individuals.ttl carrying the target
      material individual (no measurements yet — the catalog starts
      clean).
   3. Write N synthetic elastic test TTLs.  Each test ::SHPBCompression
@@ -110,23 +110,26 @@ TEST_BAR_URI = f"{DYN_NS}TestBar_ConsensusIntegTest"
 
 @pytest.fixture
 def isolated_dirs(monkeypatch, tmp_path) -> dict:
-    """Redirect both directories the runner touches to tmp_path.
+    """Redirect every directory the runner touches to tmp_path.
 
-    The runner reads from ``config.ELASTIC_DIR`` and writes to
-    ``config.ONTOLOGY_DIR / class_individuals / <target>.ttl``.
-    Patch both so the test never touches production user-data or
-    overwrites the real catalog.
+    The runner reads from ``config.ELASTIC_DIR`` and writes into the
+    user-individuals file that holds the target
+    (``config.USER_INDIVIDUALS_DIR`` / ``RESTRICTED_INDIVIDUALS_DIR``).
+    Patch all of them so the test never touches production user data.
     """
     elastic_dir = tmp_path / "elastic_tests"
     elastic_dir.mkdir(parents=True, exist_ok=True)
-    ontology_dir = tmp_path / "ontology"
-    (ontology_dir / "class_individuals").mkdir(parents=True, exist_ok=True)
+    individuals_dir = tmp_path / "individuals"
+    individuals_dir.mkdir(parents=True, exist_ok=True)
+    restricted_dir = tmp_path / "restricted" / "individuals"
+    restricted_dir.mkdir(parents=True, exist_ok=True)
 
     monkeypatch.setattr(_cfg.config, "ELASTIC_DIR", elastic_dir)
     monkeypatch.setattr(_cfg, "ELASTIC_DIR", elastic_dir, raising=False)
-    monkeypatch.setattr(_cfg.config, "ONTOLOGY_DIR", ontology_dir)
+    monkeypatch.setattr(_cfg.config, "USER_INDIVIDUALS_DIR", individuals_dir)
+    monkeypatch.setattr(_cfg.config, "RESTRICTED_INDIVIDUALS_DIR", restricted_dir)
 
-    return {"elastic_dir": elastic_dir, "ontology_dir": ontology_dir}
+    return {"elastic_dir": elastic_dir, "individuals_dir": individuals_dir}
 
 
 @pytest.fixture
@@ -137,10 +140,7 @@ def catalog_path(isolated_dirs) -> Path:
     individual.  The runner's job is to put the first consensus
     BNode there.
     """
-    path = (
-        isolated_dirs["ontology_dir"] / "class_individuals" /
-        "material_individuals.ttl"
-    )
+    path = isolated_dirs["individuals_dir"] / "material_individuals.ttl"
     path.write_text(
         f"""@prefix dyn: <{DYN_NS}> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .

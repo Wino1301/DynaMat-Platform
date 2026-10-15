@@ -1,12 +1,13 @@
 """Unit tests for dynamat.ontology.consensus.consensus_runner.
 
 Workflow layer that wraps the inverse-variance aggregator with TTL I/O.
-Tests redirect ``config.{ELASTIC_DIR,SPECIMENS_DIR,ONTOLOGY_DIR}`` to a
+Tests redirect ``config.{ELASTIC_DIR,SPECIMENS_DIR,ONTOLOGY_DIR}`` and
+the open / restricted individuals and specimen roots to a
 ``tmp_path``-based tree, build small test + catalog TTL files in the
 expected layout, and assert the runner discovers / aggregates / writes
 back correctly. The ``OntologyManager`` dependency is satisfied by a
-lightweight stub exposing only ``.graph`` (the bar → material fallback
-lookup is all the runner needs from it).
+lightweight stub exposing ``.graph`` (the bar → material fallback and
+the export-control lookup) and ``.namespace_manager``.
 
 Validates that:
 - ``count_tests`` returns the number of matching tests without writing.
@@ -23,6 +24,16 @@ Validates that:
 - Rise-time matching follows the direct ``test -> hasPulseShaper`` link.
 - Wave-speed scans only ``ELASTIC_DIR``; rise-time scans both
   ``ELASTIC_DIR`` and ``SPECIMENS_DIR``.
+- The value lands in the user-individuals file that holds the entry
+  (whatever its name), else the class's canonical user file; never
+  under ``ONTOLOGY_DIR/class_individuals`` (the packaged tree), and an
+  individual neither stored nor loaded is skipped.
+- The write is surgical: only the target's Consensus ``[ ... ]`` block
+  is replaced (or a new one inserted / a statement appended); comments,
+  order, number spellings, other individuals and CRLF stay byte-identical,
+  and the graph is isomorphic to the whole-file rewrite.  An unhandled
+  layout (a labelled ``_:b`` value) falls back to that rewrite with a
+  warning.
 """
 
 from __future__ import annotations
@@ -32,9 +43,12 @@ from typing import Optional
 
 import pytest
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
+from rdflib.compare import isomorphic
 from rdflib.namespace import RDF, XSD
 
+import dynamat.ontology.consensus.consensus_runner as consensus_module
 from dynamat.config import config
+from dynamat.ontology.consensus.aggregation import ConsensusResult
 from dynamat.ontology.consensus.consensus_runner import ConsensusRunner
 
 
@@ -156,8 +170,11 @@ def read_graph(path: Path) -> Graph:
 def env(tmp_path, monkeypatch):
     """Redirect config dirs to a tmp tree and lower MIN_CONSENSUS_TESTS to 3.
 
-    Returns a dict with ``elastic``, ``specimens``, ``ontology``, ``catalog_dir``,
-    ``material_ttl``, ``shaper_ttl`` paths and a ready-to-use StubOM."""
+    Returns a dict with ``elastic``, ``specimens``, ``ontology``,
+    ``catalog_dir`` (the packaged ``class_individuals/`` stand-in, which
+    the runner must never write), ``user_individuals``,
+    ``restricted_individuals``, the canonical user files ``material_ttl``
+    and ``shaper_ttl``, and a ready-to-use StubOM."""
     elastic = tmp_path / "elastic"
     specimens = tmp_path / "specimens"
     ontology = tmp_path / "ontology"
@@ -188,8 +205,10 @@ def env(tmp_path, monkeypatch):
         "specimens": specimens,
         "ontology": ontology,
         "catalog_dir": catalog_dir,
-        "material_ttl": catalog_dir / "material_individuals.ttl",
-        "shaper_ttl": catalog_dir / "mechanical_testing_individuals.ttl",
+        "user_individuals": user_individuals,
+        "restricted_individuals": restricted_individuals,
+        "material_ttl": user_individuals / "material_individuals.ttl",
+        "shaper_ttl": user_individuals / "pulse_shaper_individuals.ttl",
         "om": StubOM(),
     }
 
@@ -438,13 +457,13 @@ class TestRunWaveSpeed:
 
 class TestRunRiseTime:
 
-    def test_writes_to_mechanical_testing_individuals_ttl(self, env):
+    def test_writes_to_pulse_shaper_individuals_ttl(self, env):
         _make_three_risetime_tests(env, [15.0, 16.0, 14.0], [0.5, 0.5, 0.5])
         write_catalog(env["shaper_ttl"], SHAPER, type_uri=DYN.PulseShaper)
         runner = ConsensusRunner(env["om"])
         assert runner.run(str(SHAPER), "hasRiseTime") is True
         # Confirm the WRITE landed in shaper_ttl, not material_ttl
-        assert env["shaper_ttl"].exists()
+        assert next(read_graph(env["shaper_ttl"]).objects(SHAPER, DYN.hasRiseTime))
         assert not env["material_ttl"].exists()
 
     def test_correct_unit_and_quantity_kind(self, env):
@@ -684,3 +703,348 @@ class TestRobustness:
         g_out = read_graph(env["material_ttl"])
         bn = next(g_out.objects(MATERIAL, DYN.hasWaveSpeed))
         assert len(list(g_out.objects(bn, PROV.wasDerivedFrom))) == 3
+
+
+# ============================================================================
+# Target-file routing — the consensus lands next to the individual, never in src
+# ============================================================================
+
+class TestTargetFileRouting:
+
+    def test_shaper_in_user_tree_written_next_to_it_not_into_package(self, env):
+        """A pulse shaper the catalog filed in ``pulse_shaper_individuals.ttl``
+        gets its rise time there; the packaged ``class_individuals/`` file
+        is not touched (the 992f01ac stale-duplicate regression)."""
+        packaged = env["catalog_dir"] / "mechanical_testing_individuals.ttl"
+        packaged.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n", encoding="utf-8",
+        )
+        before = packaged.read_bytes()
+        user_file = config.USER_INDIVIDUALS_DIR / "pulse_shaper_individuals.ttl"
+        write_catalog(user_file, SHAPER, type_uri=DYN.PulseShaper)
+        _make_three_risetime_tests(env, [15.0, 16.0, 14.0], [0.5, 0.5, 0.5])
+
+        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime") is True
+
+        assert packaged.read_bytes() == before
+        g = read_graph(user_file)
+        bn = next(g.objects(SHAPER, DYN.hasRiseTime))
+        assert str(g.value(bn, DC.source)) == "Consensus"
+        assert (SHAPER, RDF.type, DYN.PulseShaper) in g
+
+    def test_entry_filed_in_another_user_file_updated_in_place(self, env):
+        """An entry stored outside its class file (``user_individuals.ttl``)
+        is updated where it is; no canonical file is created beside it."""
+        other = env["user_individuals"] / "user_individuals.ttl"
+        write_catalog(other, SHAPER, type_uri=DYN.PulseShaper)
+        _make_three_risetime_tests(env, [15.0, 16.0, 14.0], [0.5, 0.5, 0.5])
+
+        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime") is True
+
+        assert next(read_graph(other).objects(SHAPER, DYN.hasRiseTime))
+        assert not env["shaper_ttl"].exists()
+
+    def test_restricted_entry_updated_in_restricted_file(self, env):
+        """A controlled material stored in the restricted root keeps its
+        consensus there; the open tree gets nothing."""
+        restricted = env["restricted_individuals"] / "material_individuals.ttl"
+        write_catalog(restricted, MATERIAL)
+        env["om"].graph.add((MATERIAL, DYN.isExportControlled, Literal(True)))
+        _make_three_wavespeed_tests(env, [4950.0, 4960.0, 4940.0], [10.0, 10.0, 10.0])
+
+        assert ConsensusRunner(env["om"]).run(str(MATERIAL), "hasWaveSpeed") is True
+
+        assert next(read_graph(restricted).objects(MATERIAL, DYN.hasWaveSpeed))
+        assert not env["material_ttl"].exists()
+
+    def test_packaged_only_individual_gets_canonical_user_file(self, env):
+        """An individual only in the loaded graph (a packaged fixture) gets
+        the class's canonical user file, created on write, with the
+        canonical ``dc:`` prefix; the packaged file is untouched."""
+        packaged = env["catalog_dir"] / "mechanical_testing_individuals.ttl"
+        write_catalog(packaged, SHAPER, type_uri=DYN.PulseShaper)
+        before = packaged.read_bytes()
+        env["om"].graph.add((SHAPER, RDF.type, DYN.PulseShaper))
+        _make_three_risetime_tests(env, [15.0, 16.0, 14.0], [0.5, 0.5, 0.5])
+
+        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime") is True
+
+        assert packaged.read_bytes() == before
+        assert next(read_graph(env["shaper_ttl"]).objects(SHAPER, DYN.hasRiseTime))
+        assert "@prefix dc: <http://purl.org/dc/terms/>" in env["shaper_ttl"].read_text(
+            encoding="utf-8")
+
+    def test_unknown_individual_skipped(self, env):
+        """Neither stored in a user file nor loaded: run returns False and
+        writes nothing anywhere."""
+        _make_three_risetime_tests(env, [15.0, 16.0, 14.0], [0.5, 0.5, 0.5])
+
+        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime") is False
+
+        assert list(env["user_individuals"].iterdir()) == []
+        assert list(env["restricted_individuals"].iterdir()) == []
+        assert list(env["catalog_dir"].iterdir()) == []
+
+
+# ============================================================================
+# Surgical write — only the target's Consensus block changes in the file
+# ============================================================================
+
+CRLF = "\r\n"
+
+#: A hand-kept catalog file: comments, subjects out of rdflib's order,
+#: predicates unsorted, a literature block before the consensus one,
+#: mixed number spellings (``0.381``, ``2.0E1``, ``"15.5"^^xsd:double``,
+#: ``1``, ``14.0``), a string holding Turtle punctuation.  Written CRLF.
+HAND_KEPT = """# Lab catalog -- hand-kept comments survive
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix dc: <http://purl.org/dc/terms/> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
+@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+
+# The other shaper comes first (not rdflib's order)
+dyn:Shaper_Other a dyn:PulseShaper ;
+    dyn:hasThickness [ a qudt:QuantityValue ; qudt:numericValue 0.381 ; qudt:unit unit:MilliM ] ;
+    dyn:hasRiseTime [ a qudt:QuantityValue ;
+            dc:source "Consensus" ;
+            qudt:numericValue 2.0E1 ;
+            qudt:unit unit:MicroSEC ] .
+
+dyn:Shaper_PaperShim dyn:hasRiseTime [ a qudt:QuantityValue ;   # literature first
+            dc:source "Literature"^^xsd:string ;
+            qudt:numericValue "15.5"^^xsd:double ;
+            qudt:standardUncertainty 1 ;
+            qudt:unit unit:MicroSEC ],
+        [ a qudt:QuantityValue ;
+            dc:source "Consensus" ;
+            qudt:numericValue 14.0 ;
+            qudt:unit unit:MicroSEC ;
+            prov:wasDerivedFrom dyn:OldTest ] ;
+    a dyn:PulseShaper ;
+    dyn:hasNote "a [bracket]; and a . dot" .
+"""
+
+OLD_BLOCK_START = """[ a qudt:QuantityValue ;
+            dc:source "Consensus" ;
+            qudt:numericValue 14.0"""
+OLD_BLOCK_END = "prov:wasDerivedFrom dyn:OldTest ]"
+
+RESULT = ConsensusResult(
+    value=15.25, uncertainty=0.125, n_tests=2,
+    test_uris=[str(DYN.RiseTestB), str(DYN.RiseTestA)],
+)
+
+
+def _crlf(text: str) -> bytes:
+    return text.replace("\n", CRLF).encode("utf-8")
+
+
+def _write_rise_time(runner: ConsensusRunner, path: Path, shaper: URIRef = SHAPER,
+                     result: ConsensusResult = RESULT) -> None:
+    runner._write_consensus(
+        individual_uri=str(shaper), property_name="hasRiseTime", result=result,
+        unit_uri=UNIT.MicroSEC, qkdv_uri=QKDV.Time, target_file=path,
+    )
+
+
+def _full_rewrite_graph(runner: ConsensusRunner, original: bytes, tmp: Path,
+                        monkeypatch, **kwargs) -> Graph:
+    """The graph the pre-splice whole-file rewrite produces on a copy."""
+    copy = tmp / "full_rewrite_copy.ttl"
+    copy.write_bytes(original)
+    with monkeypatch.context() as m:
+        m.setattr(consensus_module, "_splice_consensus", lambda *a, **k: None)
+        _write_rise_time(runner, copy, **kwargs)
+    return read_graph(copy)
+
+
+class TestSurgicalWrite:
+
+    def test_replace_keeps_every_other_byte(self, env, monkeypatch, caplog):
+        """Comments, order, number spellings, CRLF and the other shaper's
+        own Consensus block are byte-identical; only the target block changes."""
+        path = env["shaper_ttl"]
+        original = _crlf(HAND_KEPT)
+        path.write_bytes(original)
+        runner = ConsensusRunner(env["om"])
+
+        _write_rise_time(runner, path)
+
+        new = path.read_bytes()
+        text = original.decode("utf-8")
+        start = text.index(OLD_BLOCK_START.replace("\n", CRLF))
+        end = text.index(OLD_BLOCK_END) + len(OLD_BLOCK_END)
+        prefix, suffix = original[:start], original[end:]
+        assert new.startswith(prefix) and new.endswith(suffix)
+        block = new[len(prefix):len(new) - len(suffix)].decode("utf-8")
+        assert block == CRLF.join([
+            "[ a qudt:QuantityValue ;",
+            '            dc:source "Consensus"^^xsd:string ;',
+            "            qudt:hasQuantityKind qkdv:Time ;",
+            '            qudt:numericValue "15.25"^^xsd:double ;',
+            '            qudt:standardUncertainty "0.125"^^xsd:double ;',
+            "            qudt:unit unit:MicroSEC ;",
+            "            prov:wasDerivedFrom dyn:RiseTestA,",
+            "                dyn:RiseTestB ]",
+        ])
+        assert new.count(b"\n") == new.count(b"\r\n")
+        assert "re-serializing" not in caplog.text  # before the reference copy below warns
+        assert isomorphic(read_graph(path),
+                          _full_rewrite_graph(runner, original, env["ontology"], monkeypatch))
+
+    def test_other_individuals_untouched(self, env):
+        """Several individuals in one file: the other shaper's Consensus
+        value is not the target's and stays exactly as stored."""
+        path = env["shaper_ttl"]
+        path.write_bytes(_crlf(HAND_KEPT))
+        _write_rise_time(ConsensusRunner(env["om"]), path)
+        g = read_graph(path)
+        other = [bn for bn in g.objects(OTHER_SHAPER, DYN.hasRiseTime)]
+        assert len(other) == 1
+        assert float(g.value(other[0], QUDT.numericValue)) == 20.0
+        sources = sorted(str(g.value(bn, DC.source)) for bn in g.objects(SHAPER, DYN.hasRiseTime))
+        assert sources == ["Consensus", "Literature"]
+
+    def test_insert_beside_literature_only_adds(self, env, monkeypatch):
+        """No Consensus block yet: the new one is inserted; not a byte of
+        the original is removed or changed."""
+        # Drop the Consensus block (and its comma) outright.
+        start = HAND_KEPT.index(",\n        " + OLD_BLOCK_START)
+        end = HAND_KEPT.index(OLD_BLOCK_END) + len(OLD_BLOCK_END)
+        text = HAND_KEPT[:start] + HAND_KEPT[end:]
+        original = _crlf(text)
+        path = env["shaper_ttl"]
+        path.write_bytes(original)
+        runner = ConsensusRunner(env["om"])
+
+        _write_rise_time(runner, path)
+
+        new = path.read_bytes()
+        common = next(i for i, (a, b) in enumerate(zip(original, new)) if a != b)
+        assert new[common:].endswith(original[common:])
+        inserted = new[common:len(new) - (len(original) - common)].decode("utf-8")
+        assert "dyn:hasRiseTime [ a qudt:QuantityValue ;" in inserted
+        assert inserted.count("\n") == inserted.count(CRLF)
+        assert isomorphic(read_graph(path),
+                          _full_rewrite_graph(runner, original, env["ontology"], monkeypatch))
+
+    def test_insert_into_individual_without_the_property(self, env, monkeypatch):
+        original = _crlf(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n\n"
+            "dyn:Shaper_PaperShim a dyn:PulseShaper ;\n"
+            '    dyn:hasNote "n" ;\n'
+            "    dyn:hasThickness 1.0 .\n"
+        )
+        path = env["shaper_ttl"]
+        path.write_bytes(original)
+        runner = ConsensusRunner(env["om"])
+
+        _write_rise_time(runner, path)
+
+        new = path.read_bytes().decode("utf-8")
+        # Missing prefixes added in alphabetical position; hasRiseTime lands
+        # between hasNote and hasThickness (rdflib's order), at their indent.
+        assert new.startswith(
+            "@prefix dc: <http://purl.org/dc/terms/> .\r\n"
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\r\n"
+            "@prefix prov: <http://www.w3.org/ns/prov#> .\r\n")
+        assert '    dyn:hasNote "n" ;\r\n    dyn:hasRiseTime [ a qudt:QuantityValue ;\r\n' in new
+        assert new.endswith("    dyn:hasThickness 1.0 .\r\n")
+        assert isomorphic(read_graph(path),
+                          _full_rewrite_graph(runner, original, env["ontology"], monkeypatch))
+
+    def test_appends_statement_when_file_lacks_the_individual(self, env):
+        """A packaged-only shaper whose canonical user file holds other
+        entries: a new statement is appended; the original is a byte prefix."""
+        env["om"].graph.add((SHAPER, RDF.type, DYN.PulseShaper))
+        start = HAND_KEPT.index("dyn:Shaper_PaperShim")
+        original = _crlf(HAND_KEPT[:start].rstrip("\n") + "\n")
+        env["shaper_ttl"].write_bytes(original)
+        _make_three_risetime_tests(env, [15.0, 16.0, 14.0], [0.5, 0.5, 0.5])
+
+        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime") is True
+
+        new = env["shaper_ttl"].read_bytes()
+        assert new.startswith(original)
+        assert new[len(original):].startswith(b"\r\ndyn:Shaper_PaperShim dyn:hasRiseTime [ a ")
+        assert next(read_graph(env["shaper_ttl"]).objects(SHAPER, DYN.hasRiseTime))
+
+    def test_one_line_block_stays_on_one_line(self, env):
+        original = (
+            "@prefix dc: <http://purl.org/dc/terms/> .\n"
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix qudt: <http://qudt.org/schema/qudt/> .\n\n"
+            'dyn:Shaper_PaperShim dyn:hasRiseTime [ a qudt:QuantityValue ; dc:source "Consensus" ; '
+            "qudt:numericValue 1.0 ] .\n"
+        ).encode("utf-8")
+        path = env["shaper_ttl"]
+        path.write_bytes(original)
+        _write_rise_time(ConsensusRunner(env["om"]), path)
+        new = path.read_bytes().decode("utf-8")
+        statement = [line for line in new.splitlines() if line.startswith("dyn:Shaper_PaperShim")]
+        assert len(statement) == 1
+        assert statement[0].endswith("prov:wasDerivedFrom dyn:RiseTestA, dyn:RiseTestB ] .")
+        assert "\r" not in new
+
+    def test_restricted_entry_edited_in_place(self, env):
+        """Export-controlled material in the restricted root: run() edits
+        its block there surgically; the open tree gets nothing."""
+        restricted = env["restricted_individuals"] / "material_individuals.ttl"
+        original = _crlf(
+            "@prefix dc: <http://purl.org/dc/terms/> .\n"
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
+            "@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .\n"
+            "@prefix qudt: <http://qudt.org/schema/qudt/> .\n"
+            "@prefix unit: <http://qudt.org/vocab/unit/> .\n"
+            "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\n"
+            "# controlled -- local only\n"
+            "dyn:Al6061_T6 a dyn:Material ;\n"
+            "    dyn:isExportControlled true ;\n"
+            "    dyn:hasWaveSpeed [ a qudt:QuantityValue ;\n"
+            '            dc:source "Consensus"^^xsd:string ;\n'
+            "            qudt:numericValue 4.9E3 ] .\n"
+            "\n"
+            "dyn:SS316 a dyn:Material .\n"
+        )
+        restricted.write_bytes(original)
+        env["om"].graph.add((MATERIAL, DYN.isExportControlled, Literal(True)))
+        _make_three_wavespeed_tests(env, [4950.0, 4960.0, 4940.0], [10.0, 10.0, 10.0])
+
+        assert ConsensusRunner(env["om"]).run(str(MATERIAL), "hasWaveSpeed") is True
+
+        new = restricted.read_bytes()
+        head = original[:original.index(b"[ a qudt:QuantityValue")]
+        tail = original[original.index(b"4.9E3 ]") + len(b"4.9E3 ]"):]
+        assert new.startswith(head) and new.endswith(tail)
+        assert b"qudt:numericValue \"4950.0\"^^xsd:double" in new
+        assert not env["material_ttl"].exists()
+
+    def test_unhandled_layout_falls_back_to_full_rewrite(self, env, monkeypatch, caplog):
+        """A Consensus value written as a labelled blank node cannot be
+        matched to a [ ... ] block: the whole file is re-serialized (with a
+        warning) and the value is still right."""
+        original = (
+            "@prefix dc: <http://purl.org/dc/terms/> .\n"
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix qudt: <http://qudt.org/schema/qudt/> .\n\n"
+            "# this comment is lost by the fallback\n"
+            "dyn:Shaper_PaperShim a dyn:PulseShaper ; dyn:hasRiseTime _:c1 .\n"
+            '_:c1 a qudt:QuantityValue ; dc:source "Consensus" ; qudt:numericValue 1.0 .\n'
+        ).encode("utf-8")
+        path = env["shaper_ttl"]
+        path.write_bytes(original)
+        runner = ConsensusRunner(env["om"])
+
+        with caplog.at_level("WARNING"):
+            _write_rise_time(runner, path)
+
+        assert "re-serializing the whole file" in caplog.text
+        assert b"this comment is lost" not in path.read_bytes()
+        g = read_graph(path)
+        values = [float(g.value(bn, QUDT.numericValue)) for bn in g.objects(SHAPER, DYN.hasRiseTime)]
+        assert values == [15.25]
+        assert isomorphic(g, _full_rewrite_graph(runner, original, env["ontology"], monkeypatch))

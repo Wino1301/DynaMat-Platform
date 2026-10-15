@@ -12,13 +12,19 @@ modified — only the consensus BNode (``dc:source "Consensus"``) is
 replaced on each update.
 
 The write target is routed per individual (see
-:meth:`ConsensusRunner._resolve_target_file`): export-controlled
-materials → the restricted user-individuals file (local-only);
-user-created individuals → the open user-individuals file; packaged
-catalog individuals (bars, pulse shapers) → the in-package
-``class_individuals/`` tree.  Specimen scanning covers both specimen
-roots so tests on restricted specimens contribute to their material's
-(restricted) consensus.
+:meth:`ConsensusRunner._resolve_target_file`) with the catalog's own
+placement rules (:mod:`dynamat.ontology.catalog`): the user-individuals
+file that already holds the entry (any ``*.ttl`` of the open or the
+restricted root), else the class's canonical file
+(``material_individuals.ttl``, ``pulse_shaper_individuals.ttl``) in the
+root its export-control routing picks.  A controlled entry is only ever
+written under the restricted (local-only) root.  Nothing is written
+under the package's ``class_individuals/`` tree: consensus is
+lab-derived data and the code repository is mirrored publicly.
+The write is surgical: only the target's Consensus ``[ ... ]`` block
+changes in the file (see :meth:`ConsensusRunner._write_consensus`).
+Specimen scanning covers both specimen roots so tests on restricted
+specimens contribute to their material's (restricted) consensus.
 
 Ontology Terms
 --------------
@@ -27,6 +33,8 @@ Ontology Terms
 - ``dyn:hasPulseRiseTime`` — measured rise-time value read from each test
 - ``dyn:hasWaveSpeed`` — consensus target property on material individuals
 - ``dyn:hasRiseTime`` — consensus target property on pulse-shaper individuals
+- ``dyn:Material`` / ``dyn:PulseShaper`` — catalog classes of the two targets;
+  name the canonical user file the consensus is written to
 - ``dyn:hasIncidentBar`` — traversed to resolve a test's bar for material matching
 - ``dyn:hasMaterial`` — links bar to material; lives in the ontology graph, not the test file
 - ``dyn:hasPulseShaper`` — links test to pulse shaper for rise-time matching
@@ -42,24 +50,32 @@ Related Modules
 ---------------
 - :mod:`dynamat.ontology.consensus.aggregation` — pure-math aggregator consumed here.
 - :mod:`dynamat.config` — supplies ``ELASTIC_DIR``, ``specimen_roots()``,
-  ``ONTOLOGY_DIR``, the user/restricted individuals dirs, and
-  ``MIN_CONSENSUS_TESTS``.
-- :mod:`dynamat.ontology.query.export_control` — flag lookup for the
-  restricted-file routing branch.
-- :mod:`dynamat.gui.widgets.shpb.pages.export_page` — current caller;
-  invokes :meth:`ConsensusRunner.run` after a test export.
+  the user/restricted individuals dirs, and ``MIN_CONSENSUS_TESTS``.
+- :mod:`dynamat.ontology.catalog` — ``locate_individual_file`` (the
+  stored entry) and ``individual_output_path`` (the class's canonical
+  file, export-control routed): the target-file rules, shared with the
+  catalog editor and the headless catalog service.
+- :mod:`dynamat.ontology.turtle_text` — finds the block's span in the
+  file's text for the surgical write.
+- :mod:`dynamat.mechanical.shpb.io.record_writer` — current caller;
+  ``trigger_consensus`` invokes :meth:`ConsensusRunner.run` after a test
+  is written (the SHPB export page and ``dynamat shpb analyze``).
 """
 
 from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, List, Tuple
 
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
+from rdflib.compare import isomorphic
 from rdflib.namespace import RDF, XSD
+from rdflib.term import Node
 
 from ...config import config
+from .. import turtle_text
+from ..catalog import individual_output_path, locate_individual_file
 from .aggregation import ConsensusResult, inverse_variance_weighted_mean
 
 if TYPE_CHECKING:
@@ -75,20 +91,29 @@ UNIT = Namespace("http://qudt.org/vocab/unit/")
 PROV = Namespace("http://www.w3.org/ns/prov#")
 DC = Namespace("http://purl.org/dc/terms/")
 
-# Maps consensus property name -> (measured property on test, unit URI,
-# quantity kind URI, scan dirs function, SPARQL link pattern)
+# rdflib's layout: a statement's predicates at 4 spaces, the lines of a
+# ``[ ... ]`` object under them at 12.  Used only when the file has no
+# block of its own to copy the indent from.
+_NESTED_INDENT = " " * 8
+_STATEMENT_BLOCK_INDENT = " " * 12
+
+# Consensus property name -> the measured property read from each test,
+# the consensus value's unit and quantity kind, and the catalog class of
+# the target individual, which names its canonical user file through
+# ``catalog.individuals_filename`` (Material -> material_individuals.ttl,
+# PulseShaper -> pulse_shaper_individuals.ttl).
 _PROPERTY_CONFIG = {
     "hasWaveSpeed": {
         "measured_prop": DYN.hasMeasuredWaveSpeed,
         "unit": UNIT["M-PER-SEC"],
         "quantity_kind": QKDV.Velocity,
-        "target_file": "material_individuals.ttl",
+        "catalog_class": str(DYN.Material),
     },
     "hasRiseTime": {
         "measured_prop": DYN.hasPulseRiseTime,
         "unit": UNIT.MicroSEC,
         "quantity_kind": QKDV.Time,
-        "target_file": "mechanical_testing_individuals.ttl",
+        "catalog_class": str(DYN.PulseShaper),
     },
 }
 
@@ -186,8 +211,9 @@ class ConsensusRunner:
         -------
         bool
             ``True`` if a consensus BNode was written; ``False`` if the
-            property is unknown or fewer than
-            ``config.MIN_CONSENSUS_TESTS`` valid measurements were found.
+            property is unknown, fewer than ``config.MIN_CONSENSUS_TESTS``
+            valid measurements were found, or no user-individuals file
+            can take the value (see :meth:`_resolve_target_file`).
         """
         cfg = _PROPERTY_CONFIG.get(property_name)
         if cfg is None:
@@ -209,7 +235,14 @@ class ConsensusRunner:
             )
             return False
 
-        target_file = self._resolve_target_file(individual_uri, cfg["target_file"])
+        target_file = self._resolve_target_file(individual_uri, cfg["catalog_class"])
+        if target_file is None:
+            logger.warning(
+                f"Consensus not written for {property_name} on "
+                f"{individual_uri}: the individual is neither stored in "
+                f"the user individuals tree nor known to the ontology"
+            )
+            return False
 
         self._write_consensus(
             individual_uri=individual_uri,
@@ -230,44 +263,99 @@ class ConsensusRunner:
 
     # ── Private helpers ──────────────────────────────────────────────────
 
-    def _resolve_target_file(self, individual_uri: str, filename: str) -> Path:
-        """Pick the catalog file the consensus BNode must be written to.
-
-        Routing, in priority order:
-
-        1. **Export-controlled individual** → the restricted user file
-           (``Config.RESTRICTED_INDIVIDUALS_DIR / filename``).  Consensus
-           on a controlled material carries ``prov:wasDerivedFrom`` test
-           URIs — it must never leave the local-only tree.
-        2. **User-created individual** (subject present in the open
-           user file) → ``Config.USER_INDIVIDUALS_DIR / filename``.
-           Writing user-material consensus into the packaged
-           ``class_individuals/`` tree would put lab-derived data into
-           the code repository (which is mirrored publicly).
-        3. **Packaged catalog individual** (bars, pulse shapers, shipped
-           materials) → ``Config.ONTOLOGY_DIR / class_individuals /
-           filename`` — the pre-existing behaviour.
+    def _resolve_target_file(
+        self, individual_uri: str, catalog_class: str,
+    ) -> Path | None:
         """
-        from dynamat.ontology.query.export_control import (
-            is_material_export_controlled,
+        The user-individuals file the consensus BNode is written to.
+
+        The catalog's placement rules, so a consensus value sits with the
+        entry the catalog editor and the headless catalog service read
+        and write:
+
+        1. **Stored entry**: the file that already holds the individual
+           (:func:`~dynamat.ontology.catalog.locate_individual_file`,
+           every ``*.ttl`` of the open, then the restricted root), so a
+           shaper filed in ``pulse_shaper_individuals.ttl`` or a lab
+           entry filed in ``user_individuals.ttl`` is updated in place.
+        2. **Canonical file**: otherwise (an individual shipped in the
+           package's ``class_individuals/``, or one only in the loaded
+           graph) the class's file in the root its export-control
+           routing picks
+           (:func:`~dynamat.ontology.catalog.individual_output_path` over
+           the individual's loaded triples).  The file is created on
+           write; the entry's other triples stay where they are.
+
+        A controlled entry (``dyn:isExportControlled true``, or a link to
+        a controlled material) is only ever written under
+        ``Config.RESTRICTED_INDIVIDUALS_DIR``: its consensus carries
+        ``prov:wasDerivedFrom`` links to restricted tests, so a stored
+        copy in the open root is passed over for the restricted file.
+        Never a file under ``Config.ONTOLOGY_DIR``: consensus is
+        lab-derived data and the code repository is mirrored publicly.
+
+        Parameters
+        ----------
+        individual_uri : str
+            Full URI of the target individual.
+        catalog_class : str
+            Full URI of its catalog class (``_PROPERTY_CONFIG``), which
+            names the canonical file.
+
+        Returns
+        -------
+        pathlib.Path or None
+            The target file; ``None`` when the individual is neither
+            stored in a user-individuals file nor known to the loaded
+            ontology (nothing to attach the value to).
+        """
+        subject = URIRef(individual_uri)
+        canonical = individual_output_path(
+            self.om, catalog_class, self._stored_fields(subject),
         )
+        controlled = canonical.parent == config.RESTRICTED_INDIVIDUALS_DIR
 
-        if is_material_export_controlled(self.om, individual_uri):
-            return config.RESTRICTED_INDIVIDUALS_DIR / filename
+        stored = locate_individual_file(
+            self.om, catalog_class, individual_uri, any_file=True,
+        )
+        if stored is not None:
+            if not controlled or stored.parent == config.RESTRICTED_INDIVIDUALS_DIR:
+                return stored
+            logger.warning(
+                f"{individual_uri} is export-controlled but stored in "
+                f"{stored}; consensus routed to {canonical} instead"
+            )
+            return canonical
 
-        user_file = config.USER_INDIVIDUALS_DIR / filename
-        if user_file.exists():
-            try:
-                g = Graph()
-                g.parse(user_file, format="turtle")
-                if (URIRef(individual_uri), None, None) in g:
-                    return user_file
-            except Exception as e:
-                logger.warning(
-                    f"Could not parse {user_file} while routing consensus: {e}"
-                )
+        if (subject, None, None) not in self.om.graph:
+            return None
+        return canonical
 
-        return config.ONTOLOGY_DIR / "class_individuals" / filename
+    def _stored_fields(self, subject: URIRef) -> dict[str, Any]:
+        """
+        The individual's loaded triples as catalog form data.
+
+        The export-control routing input of
+        :func:`~dynamat.ontology.catalog.individual_output_path`: keyed
+        by full predicate URI, a URI object as its string, a literal as
+        its Python value, a repeated predicate as a list.
+        """
+        fields: dict[str, Any] = {}
+        for predicate, obj in self.om.graph.predicate_objects(subject):
+            if isinstance(obj, URIRef):
+                value: Any = str(obj)
+            elif isinstance(obj, Literal):
+                value = obj.toPython()
+            else:
+                continue
+            key = str(predicate)
+            if key not in fields:
+                fields[key] = value
+            elif isinstance(fields[key], list):
+                fields[key].append(value)
+            else:
+                fields[key] = [fields[key], value]
+        return fields
 
     def _collect_measurements(
         self, individual_uri: str, property_name: str,
@@ -403,38 +491,98 @@ class ConsensusRunner:
         qkdv_uri: URIRef,
         target_file: Path,
     ) -> None:
-        """Write consensus QV BNode to the target individual's TTL file."""
-        g = Graph()
-        g.parse(target_file, format="turtle")
+        """
+        Write the consensus QV BNode into *target_file*, editing only its block.
 
+        The graph change is the same as ever: every BNode on the
+        property whose ``dc:source`` is ``"Consensus"`` is removed (with
+        its subtree) and one new Consensus BNode is added (its
+        ``dc:source`` typed ``xsd:string``, as the catalog writer stores
+        it, so a re-write of a catalog-saved value changes no other
+        byte); any other
+        value of the property (``"Literature"``, ``"User"``,
+        ``"Experimental"``, unsourced, a literal) stays.  The text change
+        is surgical (:func:`_splice_consensus`): the old ``[ ... ]``
+        block is replaced, or the new one inserted, and every other byte
+        of the file -- statement order, comments, prefixes, number
+        spellings, line endings -- is kept.  The edited text is re-parsed
+        and must be isomorphic to the graph change before it is written.
+
+        A layout the splice cannot place unambiguously (a labelled
+        ``_:b`` node, two Consensus blocks, a tokenizer failure, a failed
+        isomorphism check, a non-UTF-8 file) falls back to re-serializing
+        the whole graph through rdflib, with a warning: the value is
+        never silently dropped, only the file's layout is.  A missing
+        file is created by rdflib.
+        """
         individual_ref = URIRef(individual_uri)
         property_ref = DYN[property_name]
+        qv: list[tuple[URIRef, Node]] = [
+            (RDF.type, QUDT.QuantityValue),
+            (QUDT.numericValue, Literal(result.value, datatype=XSD.double)),
+            (QUDT.unit, unit_uri),
+            (QUDT.hasQuantityKind, qkdv_uri),
+            (QUDT.standardUncertainty, Literal(result.uncertainty, datatype=XSD.double)),
+            (DC.source, Literal("Consensus", datatype=XSD.string)),
+            *((PROV.wasDerivedFrom, URIRef(test_uri)) for test_uri in result.test_uris),
+        ]
 
-        # Remove existing Consensus BNode (keep Literature)
+        g = Graph()
+        if not target_file.exists():
+            target_file.parent.mkdir(parents=True, exist_ok=True)
+            self._full_write(g, individual_ref, property_ref, qv, target_file)
+            return
+
+        raw = target_file.read_bytes()
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = None
+        g.parse(data=raw, format="turtle")
+        new_text = None
+        if text is not None:
+            expected = Graph()
+            for triple in g:
+                expected.add(triple)
+            self._replace_consensus(expected, individual_ref, property_ref, qv)
+            new_text = _splice_consensus(
+                text, g, expected, individual_ref, property_ref, qv,
+            )
+        if new_text is None:
+            logger.warning(
+                f"Consensus for {property_name} on {individual_uri}: the block "
+                f"could not be placed in {target_file} as text; re-serializing "
+                f"the whole file"
+            )
+            self._full_write(g, individual_ref, property_ref, qv, target_file)
+            return
+        target_file.write_bytes(new_text.encode("utf-8"))
+
+    def _full_write(
+        self, g: Graph, individual_ref: URIRef, property_ref: URIRef,
+        qv: list[tuple[URIRef, Node]], target_file: Path,
+    ) -> None:
+        """Apply the consensus change to *g* and serialize all of it to *target_file* (the fallback)."""
+        # Canonical prefixes (dc -> dcterms, ...): without them rdflib
+        # writes dc:source under an auto-bound ``dct:`` prefix.
+        self.om.namespace_manager.setup_graph_namespaces(g)
+        self._replace_consensus(g, individual_ref, property_ref, qv)
+        g.serialize(target_file, format="turtle")
+
+    @classmethod
+    def _replace_consensus(
+        cls, g: Graph, individual_ref: URIRef, property_ref: URIRef,
+        qv: list[tuple[URIRef, Node]],
+    ) -> None:
+        """Drop every Consensus BNode on the property from *g* and add one built from *qv*."""
         for qv_bnode in list(g.objects(individual_ref, property_ref)):
-            if not isinstance(qv_bnode, BNode):
-                continue
-            source = g.value(qv_bnode, DC.source)
-            if source is not None and str(source) == "Consensus":
-                self._remove_bnode_tree(g, qv_bnode)
+            if isinstance(qv_bnode, BNode) and _is_consensus(g, qv_bnode):
+                cls._remove_bnode_tree(g, qv_bnode)
                 g.remove((individual_ref, property_ref, qv_bnode))
-
-        # Write new Consensus BNode
         bnode = BNode()
         g.add((individual_ref, property_ref, bnode))
-        g.add((bnode, RDF.type, QUDT.QuantityValue))
-        g.add((bnode, QUDT.numericValue,
-               Literal(result.value, datatype=XSD.double)))
-        g.add((bnode, QUDT.unit, unit_uri))
-        g.add((bnode, QUDT.hasQuantityKind, qkdv_uri))
-        g.add((bnode, QUDT.standardUncertainty,
-               Literal(result.uncertainty, datatype=XSD.double)))
-        g.add((bnode, DC.source, Literal("Consensus")))
-
-        for test_uri in result.test_uris:
-            g.add((bnode, PROV.wasDerivedFrom, URIRef(test_uri)))
-
-        g.serialize(target_file, format="turtle")
+        for predicate, obj in qv:
+            g.add((bnode, predicate, obj))
 
     @staticmethod
     def _remove_bnode_tree(g: Graph, bnode: BNode) -> None:
@@ -443,3 +591,176 @@ class ConsensusRunner:
             if isinstance(obj, BNode):
                 ConsensusRunner._remove_bnode_tree(g, obj)
         g.remove((bnode, None, None))
+
+
+# ── Surgical text edit ───────────────────────────────────────────────────
+
+def _is_consensus(g: Graph, node: Node) -> bool:
+    """``True`` when *node* carries ``dc:source "Consensus"`` (plain or ``xsd:string``)."""
+    return any(str(source) == "Consensus" for source in g.objects(node, DC.source))
+
+
+def _block_is_consensus(
+    block: str, prefixes: dict[str, str], subject: URIRef, prop: URIRef,
+) -> bool:
+    """
+    Whether one ``[ ... ]`` block of the file is a Consensus value.
+
+    Parsed on its own, with the file's prefixes, as the object of
+    ``subject prop``.
+
+    Raises
+    ------
+    ValueError
+        When the block does not parse in isolation.
+    """
+    head = "".join(f"@prefix {label}: <{ns}> .\n" for label, ns in prefixes.items())
+    g = Graph()
+    try:
+        g.parse(data=f"{head}<{subject}> <{prop}> {block} .", format="turtle")
+    except Exception as exc:  # rdflib raises a variety of parser errors
+        raise ValueError(f"block does not parse alone: {exc}") from exc
+    return any(_is_consensus(g, node) for node in g.objects(subject, prop))
+
+
+def _block_indent(text: str, block: turtle_text.Frame) -> str | None:
+    """Indent of the block's own predicate lines; ``None`` for a one-line block."""
+    for token in block.predicates[1:]:
+        indent = turtle_text.line_indent(text, token.start)
+        if indent is not None:
+            return indent
+    return None
+
+
+def _render_qv(
+    spelling: turtle_text.Spelling, qv: list[tuple[URIRef, Node]],
+    inner: str | None, nl: str,
+) -> str:
+    """
+    The ``[ ... ]`` text of the new Consensus BNode, laid out as rdflib does.
+
+    ``a`` on the ``[`` line, the other predicates one per line at
+    *inner* in IRI order, object-list continuations four spaces deeper,
+    objects sorted; on one line when *inner* is ``None``.
+    """
+    by_predicate: dict[str, list[Node]] = {}
+    for predicate, obj in qv:
+        by_predicate.setdefault(str(predicate), []).append(obj)
+    rdf_type = str(RDF.type)
+    ordered = sorted(by_predicate.items(), key=lambda item: (item[0] != rdf_type, item[0]))
+    object_sep = ", " if inner is None else f",{nl}{inner}    "
+    parts = [
+        f"{spelling.iri(predicate)} "
+        f"{object_sep.join(spelling.term(obj) for obj in sorted(objs))}"
+        for predicate, objs in ordered
+    ]
+    predicate_sep = " ; " if inner is None else f" ;{nl}{inner}"
+    return "[ " + predicate_sep.join(parts) + " ]"
+
+
+def _splice_consensus(
+    text: str, before: Graph, expected: Graph,
+    subject: URIRef, prop: URIRef, qv: list[tuple[URIRef, Node]],
+) -> str | None:
+    """
+    *text* with the Consensus block of ``subject prop`` replaced or inserted.
+
+    Located with :mod:`dynamat.ontology.turtle_text`:
+
+    - **Replace**: the one ``[ ... ]`` block under ``subject prop`` that
+      is a Consensus value is swapped for the new block, at its own
+      indent and line ending; the punctuation around it stays.
+    - **Insert** (no Consensus block yet): a ``prop [ ... ]`` line goes
+      into the subject's statement (the one already holding ``prop``,
+      else the first) in rdflib's predicate order, at the indent of a
+      sibling block or the statement's predicate indent plus
+      :data:`_NESTED_INDENT`; with no statement for the subject, a new
+      one is appended at the end of the file.
+
+    A missing ``@prefix`` the block needs is added in alphabetical
+    position.
+
+    Returns
+    -------
+    str or None
+        The new text, which re-parses to a graph isomorphic to
+        *expected*; ``None`` when the layout is not handled (the
+        caller re-serializes): a tokenizer failure, a ``prop`` value
+        written as a labelled ``_:b`` node (text blocks do not match the
+        graph's blank nodes), more than one Consensus block, a block
+        that does not parse alone, or a failed isomorphism check.
+    """
+    try:
+        frames = turtle_text.statements(text)
+    except ValueError as exc:
+        logger.debug(f"Consensus splice: {exc}")
+        return None
+    spelling = turtle_text.Spelling(text)
+    prefixes = dict(spelling.prefixes)
+    nl = turtle_text.file_newline(text)
+
+    own = [
+        frame for frame in frames
+        if frame.subject is not None
+        and turtle_text.resolve(frame.subject, prefixes) == str(subject)
+    ]
+    blocks = [
+        (frame, block) for frame in own for token, block in frame.brackets
+        if turtle_text.resolve(token.text, prefixes) == str(prop)
+    ]
+    if len(blocks) != sum(1 for o in before.objects(subject, prop) if isinstance(o, BNode)):
+        logger.debug("Consensus splice: text blocks do not match the graph's blank nodes")
+        return None
+    try:
+        consensus = [
+            (frame, block) for frame, block in blocks
+            if _block_is_consensus(text[block.start:block.end], prefixes, subject, prop)
+        ]
+    except ValueError as exc:
+        logger.debug(f"Consensus splice: {exc}")
+        return None
+    if len(consensus) > 1:
+        logger.debug("Consensus splice: more than one Consensus block")
+        return None
+
+    if consensus:
+        block = consensus[0][1]
+        line_nl = turtle_text.line_newline(text, block.start, nl)
+        rendered = _render_qv(spelling, qv, _block_indent(text, block), line_nl)
+        edits = [(block.start, block.end, rendered)]
+    elif own:
+        frame = blocks[0][0] if blocks else own[0]
+        inner = next(
+            (indent for _, block in blocks if (indent := _block_indent(text, block))), None,
+        )
+        if inner is None:
+            predicate_indent = next(
+                (indent for token in frame.predicates
+                 if (indent := turtle_text.line_indent(text, token.start))),
+                None,
+            )
+            if predicate_indent is not None:
+                inner = predicate_indent + _NESTED_INDENT
+        line_nl = turtle_text.line_newline(text, frame.start, nl)
+        rendered = _render_qv(spelling, qv, inner, line_nl)
+        edits = turtle_text.predicate_edits(
+            text, frame, [(prop, f"{spelling.iri(prop)} {rendered}")], prefixes, nl,
+        )
+    else:
+        rendered = _render_qv(spelling, qv, _STATEMENT_BLOCK_INDENT, nl)
+        statement = f"{spelling.iri(subject)} {spelling.iri(prop)} {rendered} ."
+        lead = "" if not text or text.endswith("\n") else nl
+        edits = [(len(text), len(text), f"{lead}{nl if text else ''}{statement}{nl}")]
+    edits += turtle_text.prefix_edits(text, spelling, nl)
+
+    new_text = turtle_text.apply_edits(text, edits)
+    after = Graph()
+    try:
+        after.parse(data=new_text, format="turtle")
+    except Exception as exc:  # rdflib raises a variety of parser errors
+        logger.debug(f"Consensus splice: edited text does not parse: {exc}")
+        return None
+    if not isomorphic(after, expected):
+        logger.debug("Consensus splice: edited graph is not the expected one")
+        return None
+    return new_text

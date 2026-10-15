@@ -39,7 +39,8 @@ Related Modules
   through :func:`individuals_dir_for_flag` (the catalog editor and
   ``dynamat catalog`` both save through it).
 - :mod:`dynamat.ontology.consensus.consensus_runner` — routes consensus
-  writes for flagged materials to the restricted individuals file.
+  writes for flagged entries to the restricted individuals file
+  (through :mod:`dynamat.ontology.catalog`).
 - ``tools/validate_export_boundary.py`` — standalone leak check over
   the syncable tree; consumes :func:`controlled_material_uris` /
   :func:`controlled_material_codes`.

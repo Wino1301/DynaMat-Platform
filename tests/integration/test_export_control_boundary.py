@@ -21,8 +21,10 @@ Workflow steps:
   6. ``get_instance_index`` with a directory tuple unions specimens
      from both roots into one builder.
   7. ``ConsensusRunner._resolve_target_file`` routes controlled →
-     restricted file, user-declared → open user file, packaged
-     catalog → in-package ``class_individuals/``.
+     restricted file (also over a stray open copy, and for a shaper
+     made of a controlled material), user-declared → the open user file
+     that holds it, an entry only in the loaded graph → the class's
+     open user file; never the in-package ``class_individuals/``.
   8. The boundary validator exits 0 on a clean tree and 1 when a
      controlled bundle or URI reference leaks into the syncable tree.
   9. Derived artifacts: ``references_export_controlled_material``
@@ -315,12 +317,44 @@ def test_step_6_instance_index_unions_roots(
 # Step 7: consensus target-file routing
 # ============================================================================
 
+MATERIAL_CLASS = f"{DYN}Material"
+PULSE_SHAPER_CLASS = f"{DYN}PulseShaper"
+
+
 def test_step_7_consensus_routes_controlled_to_restricted(stub_om, routed_roots):
     """Controlled material consensus lands in the restricted user file."""
     runner = ConsensusRunner(stub_om)
     assert (
-        runner._resolve_target_file(CONTROLLED_URI, "material_individuals.ttl")
+        runner._resolve_target_file(CONTROLLED_URI, MATERIAL_CLASS)
         == routed_roots["RESTRICTED_INDIVIDUALS_DIR"] / "material_individuals.ttl"
+    )
+
+
+def test_step_7_consensus_controlled_skips_stray_open_copy(stub_om, routed_roots):
+    """A controlled material found in the open user tree still gets its
+    consensus (restricted test URIs) in the restricted file."""
+    (routed_roots["USER_INDIVIDUALS_DIR"] / "material_individuals.ttl").write_text(
+        MATERIALS_TTL, encoding="utf-8",
+    )
+    runner = ConsensusRunner(stub_om)
+    assert (
+        runner._resolve_target_file(CONTROLLED_URI, MATERIAL_CLASS)
+        == routed_roots["RESTRICTED_INDIVIDUALS_DIR"] / "material_individuals.ttl"
+    )
+
+
+def test_step_7_consensus_routes_shaper_of_controlled_material(stub_om, routed_roots):
+    """A pulse shaper made of a controlled material routes restricted, as
+    the catalog files it (one object hop, ``catalog.individual_output_path``)."""
+    from rdflib import RDF, URIRef
+
+    shaper = URIRef(f"{DYN}PulseShaper_FCX_3mm_381um")
+    stub_om.graph.add((shaper, RDF.type, URIRef(PULSE_SHAPER_CLASS)))
+    stub_om.graph.add((shaper, URIRef(f"{DYN}hasMaterial"), URIRef(CONTROLLED_URI)))
+    runner = ConsensusRunner(stub_om)
+    assert (
+        runner._resolve_target_file(str(shaper), PULSE_SHAPER_CLASS)
+        == routed_roots["RESTRICTED_INDIVIDUALS_DIR"] / "pulse_shaper_individuals.ttl"
     )
 
 
@@ -331,19 +365,24 @@ def test_step_7_consensus_routes_user_material_to_user_file(stub_om, routed_root
     user_file.write_text(OPEN_MATERIAL_TTL, encoding="utf-8")
 
     runner = ConsensusRunner(stub_om)
-    assert (
-        runner._resolve_target_file(OPEN_URI, "material_individuals.ttl") == user_file
-    )
+    assert runner._resolve_target_file(OPEN_URI, MATERIAL_CLASS) == user_file
 
 
-def test_step_7_consensus_routes_catalog_material_to_package(stub_om, routed_roots):
-    """A packaged catalog individual (not in any user file) keeps the
-    pre-existing in-package target."""
+def test_step_7_consensus_unstored_material_routes_to_user_file(stub_om, routed_roots):
+    """An open material in no user file (a packaged fixture) gets the
+    class's open user file — not the in-package ``class_individuals/``,
+    whose contents are mirrored publicly (the 992f01ac regression)."""
     runner = ConsensusRunner(stub_om)
-    target = runner._resolve_target_file(
-        f"{DYN}C350_Maraging", "material_individuals.ttl",
-    )
-    assert target == _cfg.config.ONTOLOGY_DIR / "class_individuals" / "material_individuals.ttl"
+    target = runner._resolve_target_file(OPEN_URI, MATERIAL_CLASS)
+    assert target == routed_roots["USER_INDIVIDUALS_DIR"] / "material_individuals.ttl"
+    assert _cfg.config.ONTOLOGY_DIR not in target.parents
+
+
+def test_step_7_consensus_unknown_individual_has_no_target(stub_om, routed_roots):
+    """An individual neither stored nor loaded has nowhere to go: ``None``
+    (``run`` logs and returns False), never a fallback into the package."""
+    runner = ConsensusRunner(stub_om)
+    assert runner._resolve_target_file(f"{DYN}C350_Maraging", MATERIAL_CLASS) is None
 
 
 # ============================================================================
