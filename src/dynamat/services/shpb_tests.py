@@ -737,9 +737,13 @@ class _SHPBSave:
         from dynamat.mechanical.shpb.io import resolve_equipment
         from dynamat.mechanical.shpb.io.specimen_loader import SpecimenLoader
 
+        # Catalog reads only (bars, their materials, gauges), which the
+        # ontology graph holds: the specimen tree is never parsed into it.
+        # The specimen comes from its own record (the instance index in
+        # pipeline.load_specimen_data; its type for the gate in
+        # record_writer._gate_type_source).
         if self._loader is None:
             self._loader = SpecimenLoader(self.om)
-            self._loader.load_specimen_files()
         equipment = resolve_equipment(
             equipment_form_data=state.equipment_form_data,
             gauge_mapping={k: v for k, v in state.gauge_mapping.items() if v},

@@ -34,6 +34,9 @@ Validates that:
 - an applied analysis edit keeps the setup record's creation stamps,
   writes the bundle files and passes the full gate; a setup edit of the
   analysed record is refused;
+- repeated setup and analysis saves in one process leave ``om.graph``
+  the size it was and never parse the specimen tree into it (the gate
+  types the specimen from its own record);
 - an alignment output given as an analysis choice is refused; a 0
   search bound (a field whose minimum is negative) is a value, as on the
   form, while a 0 weight (minimum 0) is not filled;
@@ -502,6 +505,40 @@ class TestAnalysis:
         assert any("raw signal" in e for e in _save(om, stage="analysis").errors)
         missing = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw())
         assert any("No test record to edit" in e for e in missing.errors)
+
+
+class TestOntologyGraphUntouched:
+    """A save reads its own specimen record, never the specimen tree, and writes nothing to ``om.graph``.
+
+    Until 2026-10-15 every save parsed the whole specimen tree into the
+    shared graph (``SpecimenLoader.load_specimen_files`` in
+    ``_SHPBSave._equipment``): +200k triples on the first save, +63k on
+    each further one (re-parsed blank nodes are new nodes), and the gate,
+    whose shapes graph copied it, slowed with each save.  The equipment
+    is catalog data the graph already holds; the gate types
+    ``dyn:performedOn`` from the specimen's own record.
+    """
+
+    @pytest.fixture
+    def no_tree_parse(self, monkeypatch):
+        from dynamat.mechanical.shpb.io.specimen_loader import SpecimenLoader
+
+        def refuse(*_a, **_kw):
+            raise AssertionError("the save parsed the specimen tree into the ontology graph")
+
+        monkeypatch.setattr(SpecimenLoader, "load_specimen_files", refuse)
+
+    def test_repeated_saves_leave_the_graph_as_it_was(self, om, setup_record, no_tree_parse):
+        before = len(om.graph)
+        for _ in range(2):
+            setup = _save(om, mode="edit")
+            assert setup.ok, _messages(setup)
+            analysis = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                             windows=STORED_WINDOWS, shifts=STORED_SHIFTS, run_search_checks=False)
+            assert analysis.ok, _messages(analysis)
+            assert len(om.graph) == before
+        # the specimen is typed for the gate from its record, not from om.graph
+        assert (URIRef(DYN + SPECIMEN.replace("-", "_")), None, None) not in om.graph
 
 
 # ============================================================================

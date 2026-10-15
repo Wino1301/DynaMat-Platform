@@ -89,11 +89,10 @@ def replayed_state(om):
     state.specimen_data = load_specimen_data(state.specimen_uri, om)
     state.equipment_form_data[DYN + "hasTestID"] = TEST_ID
     state.equipment_form_data[DYN + "performedOn"] = state.specimen_uri
-    loader = SpecimenLoader(om)
-    loader.load_specimen_files()
+    # Catalog equipment reads, as the equipment page (no specimen-tree parse).
     state.equipment_properties = resolve_equipment(
         equipment_form_data=state.equipment_form_data, gauge_mapping=state.gauge_mapping,
-        specimen_loader=loader)
+        specimen_loader=SpecimenLoader(om))
     state.pulse_windows = P.stored_windows(state)
     P.segment_pulses(state, P.SPECIMEN_PULSES)
     P.apply_stored_shifts(state)

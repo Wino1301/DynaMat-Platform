@@ -700,10 +700,10 @@ def _run_regenerate(
     )
     om = OntologyManager()
 
-    # Built once: the specimen tree is the same for every target, and
-    # re-parsing it per specimen made a sweep quadratic in tree size.
+    # Catalog equipment queries only: the specimen tree is not parsed into
+    # the ontology graph (each specimen's record is read through the
+    # instance index).
     specimen_loader = SpecimenLoader(om)
-    specimen_loader.load_specimen_files()
 
     skipped = 0
     written = 0

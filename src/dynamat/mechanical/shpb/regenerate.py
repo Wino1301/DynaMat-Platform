@@ -473,12 +473,12 @@ def regenerate_specimen(
         an existing file, or could not run at all.  Needed when the reference
         predates a deliberate analysis change.
     specimen_loader : SpecimenLoader, optional
-        A pre-loaded loader to reuse.  Building one parses every specimen TTL
-        in the tree (341 files, ~7.5 s), which is invariant across specimens —
-        constructing it per call made a sweep quadratic in tree size and
-        accounted for roughly two thirds of ``--regenerate --all``'s runtime.
-        Omit it and one is built per call, which is right for a single
-        specimen.
+        The catalog query façade :func:`resolve_equipment` reads the bars,
+        their materials and the gauges through; omit it and one is built
+        (cheap: it parses nothing).  The specimen tree is not parsed into the
+        ontology graph (it used to be: ~7.5 s per loader, and every parse
+        added the tree's blank nodes again); the specimen comes from its own
+        record through the instance index (:func:`load_specimen_data`).
 
     Returns
     -------
@@ -520,7 +520,6 @@ def regenerate_specimen(
 
         if specimen_loader is None:
             specimen_loader = SpecimenLoader(ontology_manager)
-            specimen_loader.load_specimen_files()
         if state.specimen_uri and not state.is_elastic:
             state.specimen_data = load_specimen_data(
                 state.specimen_uri, ontology_manager

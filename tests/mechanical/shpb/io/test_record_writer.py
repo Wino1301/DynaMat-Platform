@@ -14,6 +14,11 @@ Validates that:
   production IDs, keeps blank nodes blank and other URIs unchanged, and
   rewrites a computed QV's ``prov:wasGeneratedBy dyn:_val_equipment``;
 - ``validation_scope`` leaves bare ``rdf:type`` hints out;
+- ``_gate_type_source`` types the ``dyn:performedOn`` specimen from its
+  own record (no other node of it), leaves it untyped when the record is
+  missing or unreadable, reads the ontology graph alone for an elastic
+  test or a record without an untyped specimen, and never writes
+  ``om.graph``;
 - ``link_test_to_specimen`` warns and returns ``False`` without a
   specimen TTL;
 - ``add_measured_pulse_properties`` stamps rise time and wave speed,
@@ -168,6 +173,67 @@ class TestValidationScope:
         scope = tr.validation_scope(g)
         assert str(DYN.T_0001) in scope and str(qv) in scope
         assert str(DYN.StrainGauge_SG1) not in scope
+
+
+class TestGateTypeSource:
+    """The gate's type stubs: the ontology graph plus the ``dyn:performedOn`` specimen's own record.
+
+    Replaced a whole-tree parse into ``om.graph`` (2026-10-15): the
+    specimen is the record's only data-tree reference, so its record alone
+    is read, into a side graph; ``om.graph`` is never written.
+    """
+
+    _SPECIMEN_ID = "DYNML-X-0001"
+    _SPECIMEN = DYN["DYNML_X_0001"]
+
+    def _record(self, folder, text=None):
+        path = folder / f"{self._SPECIMEN_ID}_specimen.ttl"
+        if text is not None:
+            path.write_text(text, encoding="utf-8")
+            return path
+        g = Graph()
+        g.add((self._SPECIMEN, RDF.type, DYN.Specimen))
+        g.add((self._SPECIMEN, DYN.hasSpecimenID, Literal(self._SPECIMEN_ID)))
+        g.add((DYN.DYNML_X_0002, RDF.type, DYN.Specimen))      # another node: not read
+        g.serialize(destination=str(path), format="turtle")
+        return path
+
+    def _final(self):
+        final = Graph()
+        final.add((DYN.T_0001, RDF.type, DYN.SHPBCompression))
+        final.add((DYN.T_0001, DYN.performedOn, self._SPECIMEN))
+        return final
+
+    def test_types_the_specimen_from_its_record_only(self, ontology_manager, tmp_path):
+        from dynamat.ontology.input_contract import augment_with_external_types
+
+        self._record(tmp_path)
+        before = len(ontology_manager.graph)
+        source = tr._gate_type_source(self._final(), _state(specimen_id=self._SPECIMEN_ID),
+                                      ontology_manager, tmp_path)
+        assert set(source.objects(self._SPECIMEN, RDF.type)) == {DYN.Specimen}
+        assert not set(source.objects(DYN.DYNML_X_0002, RDF.type))
+        augmented = augment_with_external_types(self._final(), source)
+        assert (self._SPECIMEN, RDF.type, DYN.Specimen) in augmented
+        assert len(ontology_manager.graph) == before
+
+    @pytest.mark.parametrize("text", [None, "this is @@ not turtle"], ids=["missing", "unreadable"])
+    def test_no_readable_record_leaves_the_specimen_untyped(self, ontology_manager, tmp_path, text):
+        if text is not None:
+            self._record(tmp_path, text)
+        source = tr._gate_type_source(self._final(), _state(specimen_id=self._SPECIMEN_ID),
+                                      ontology_manager, tmp_path)
+        assert not set(source.objects(self._SPECIMEN, RDF.type))
+
+    def test_elastic_or_typed_reads_the_ontology_graph_alone(self, ontology_manager, tmp_path):
+        self._record(tmp_path)
+        elastic = tr._gate_type_source(self._final(), _state(is_elastic=True), ontology_manager, tmp_path)
+        assert elastic is ontology_manager.graph
+        final = Graph()
+        final.add((DYN.T_0001, DYN.hasStrikerBar, DYN.StrikerBar_SC350_18in_0375in))
+        catalog_only = tr._gate_type_source(final, _state(specimen_id=self._SPECIMEN_ID),
+                                            ontology_manager, tmp_path)
+        assert catalog_only is ontology_manager.graph
 
 
 class TestLinkTestToSpecimen:

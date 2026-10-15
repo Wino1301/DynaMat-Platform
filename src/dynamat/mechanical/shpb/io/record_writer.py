@@ -767,6 +767,45 @@ def validation_scope(graph: Graph) -> set[str]:
     return {str(s) for s in set(graph.subjects()) if set(graph.predicates(s)) - {RDF.type}}
 
 
+def _gate_type_source(final: Graph, state: Any, ontology_manager: OntologyManager, save_dir: Path) -> Any:
+    """Where the gate's ``sh:class`` type stubs come from: the ontology graph plus the specimen record.
+
+    The record references catalog individuals (bars, gauges, shaper,
+    materials, the user), which the ontology graph types, and one
+    data-tree node: its ``dyn:performedOn`` specimen.  That node's
+    ``rdf:type`` triples are read from its own record
+    (``<save_dir>/<specimen ID>_specimen.ttl``, the file
+    :func:`link_test_to_specimen` updates) into a small side graph, and
+    the two are read together (:class:`rdflib.graph.ReadOnlyGraphAggregate`,
+    the type source of :func:`dynamat.ontology.tree_validation.validate_data_tree`),
+    so the ontology graph is never written: a save used to parse the
+    whole specimen tree into it, +63k triples per save.  A missing or
+    unreadable record leaves the specimen untyped and the gate reports
+    the ``sh:class`` violation on ``dyn:performedOn``, as an absent
+    specimen always did.  An elastic test names no specimen: the
+    ontology graph alone.
+    """
+    from rdflib.graph import ReadOnlyGraphAggregate
+
+    graph = ontology_manager.graph
+    untyped = [o for o in set(final.objects(None, _DYN.performedOn))
+               if isinstance(o, URIRef) and (o, RDF.type, None) not in graph]
+    if not untyped or state.is_elastic or not state.specimen_id:
+        return graph
+    types = Graph()
+    specimen_ttl = save_dir / f"{state.specimen_id}_specimen.ttl"
+    if specimen_ttl.exists():
+        record = Graph()
+        try:
+            record.parse(specimen_ttl, format="turtle")
+        except (OSError, SyntaxError) as exc:  # SyntaxError: rdflib's BadSyntax
+            logger.warning("Specimen record %s cannot be read for the gate: %s", specimen_ttl, exc)
+        for node in untyped:
+            for triple in record.triples((node, RDF.type, None)):
+                types.add(triple)
+    return ReadOnlyGraphAggregate([graph, types])
+
+
 def promote_staging(staging_dir: Path, save_dir: Path) -> list[Path]:
     """Move every staged file to the same relative path under *save_dir*; remove the staging tree."""
     moved = []
@@ -979,7 +1018,7 @@ def write_test_bundle(
         unexpected failure is in ``errors`` with nothing promoted.
     """
     from dynamat.gui.parsers import InstanceWriter, rdf_core
-    from dynamat.ontology.input_contract import InputContract, augment_with_external_types
+    from dynamat.ontology.input_contract import augment_with_external_types, get_cached_contract
     from dynamat.ontology.provenance import MissingUserError
     from dynamat.ontology.record_stages import SHPB_SETUP_SHAPE
 
@@ -1014,9 +1053,9 @@ def write_test_bundle(
         apply_test_stamps(final, test_node, user, is_new=is_new, target_ttl=target_ttl, now=now)
         _log_duplicates(final)
 
-        contract = InputContract.from_ontology_manager(ontology_manager)
+        contract = get_cached_contract(ontology_manager)
         report = contract.validate_graph(
-            augment_with_external_types(final, ontology_manager.graph),
+            augment_with_external_types(final, _gate_type_source(final, state, ontology_manager, save_dir)),
             merge_ontology=False, scope_subjects=validation_scope(final),
             stage_shapes=[str(SHPB_SETUP_SHAPE)] if stage == "setup" else (),
         )

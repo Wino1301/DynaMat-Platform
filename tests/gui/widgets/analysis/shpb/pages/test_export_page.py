@@ -546,8 +546,7 @@ def export_harness(page, fresh_state, monkeypatch, tmp_path):
     report = SimpleNamespace(conforms=True, warnings=[], infos=[])
     contract = SimpleNamespace(validate_graph=lambda graph, **_kw: report)
     # The writer imports these at call time, from their modules.
-    monkeypatch.setattr(input_contract.InputContract, "from_ontology_manager",
-                        lambda _om: contract)
+    monkeypatch.setattr(input_contract, "get_cached_contract", lambda _om: contract)
     monkeypatch.setattr(input_contract, "augment_with_external_types", lambda g, _og: g)
     monkeypatch.setattr(export_mod, "push_saved_paths", lambda *a, **kw: None)
     monkeypatch.setattr(record_writer, "add_measured_pulse_properties", lambda *a, **kw: None)

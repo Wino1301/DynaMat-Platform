@@ -11,7 +11,9 @@ Two responsibilities:
 
 1. **Specimen file loading + filtered discovery** —
    :meth:`SpecimenLoader.load_specimen_files` parses every
-   ``user_data/specimens/*/specimen.ttl`` into the manager's graph;
+   ``user_data/specimens/*/specimen.ttl`` into the manager's graph
+   (notebooks only: not idempotent, and no SHPB path calls it; see its
+   Notes);
    :meth:`SpecimenLoader.find_specimens` runs a SPARQL ``SELECT`` with
    optional material / shape / structure filters;
    :meth:`SpecimenLoader.get_specimen_data` returns one specimen's
@@ -189,6 +191,21 @@ class SpecimenLoader:
         int
             Count of TTL files successfully parsed.  ``0`` when no
             directory exists.
+
+        Notes
+        -----
+        Not idempotent: every call parses the files again, and rdflib
+        gives each re-parsed blank node (every ``qudt:QuantityValue``) a
+        new identity, so the shared graph grows by the tree's blank-node
+        triples each time (about 63k triples on the 2026-10 tree, after
+        ~200k on the first call).  No SHPB path calls it any more: the
+        wizard, the headless service and ``--regenerate`` resolve
+        equipment from the catalog the graph already holds, read the
+        specimen through the instance index
+        (:meth:`OntologyManager.get_instance_index`), and the export
+        gate types ``dyn:performedOn`` from the specimen's own record.
+        Kept for notebooks that query the whole tree with
+        :meth:`find_specimens`; call it once per manager.
         """
         from dynamat.config import config
 

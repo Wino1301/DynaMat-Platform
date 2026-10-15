@@ -67,8 +67,8 @@ Related Modules
 ---------------
 - :mod:`dynamat.mechanical.shpb.core.pulse_characteristics` —
   predicts pulse duration / length / amplitude from equipment
-- :mod:`dynamat.mechanical.shpb.io.specimen_loader` — reads
-  specimen / material properties for the constraint dependencies
+- :mod:`dynamat.mechanical.shpb.io.specimen_loader` — reads the
+  catalog bar / gauge / material properties ``resolve_equipment`` needs
 - :mod:`dynamat.gui.dependencies.dependency_manager` — drives
   field-level constraints
 - :mod:`dynamat.gui.builders.customizable_form_builder` — supplies
@@ -318,14 +318,17 @@ class EquipmentPage(BaseSHPBPage):
             return None
 
     def _initialize_specimen_loader(self) -> None:
-        """Initialize the specimen loader for property queries."""
+        """Initialize the specimen loader for the catalog equipment queries.
+
+        Bars, their materials and gauges are catalog individuals the
+        ontology graph already holds; the specimen tree is not parsed into
+        it (as the headless service, ``services.shpb_tests``).  The
+        specimen comes from its own record: the specimen page's instance
+        index, and the export gate's type source
+        (``record_writer._gate_type_source``).
+        """
         try:
             self.specimen_loader = SpecimenLoader(self.ontology_manager)
-
-            # Load specimen files if available — no-arg form walks both
-            # specimen roots (syncable + restricted).
-            self.specimen_loader.load_specimen_files()
-
             self.logger.info("Specimen loader initialized")
 
         except Exception as e:
