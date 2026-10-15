@@ -32,7 +32,9 @@ re-exported) holds the headless decision rules validated on 95
 operator-revised analyses: anchored window detection with its fallback
 ladder, the segment-length ladder, the T / R estimators and the
 verdicts of checks S, U and E, each returning its decision, evidence
-and asks.  It is not wired into the analysis yet.
+and asks.  Its T estimate (``t_estimate``) and equilibrium timing
+(``EquilibriumTiming``) are terms of :class:`PulseAligner`'s fitness;
+the rest is not wired into the analysis yet.
 
 The module-level :data:`SHPB_PROVENANCE_RULES` constant from
 ``stress_strain`` is re-exported here as the canonical chain-of-

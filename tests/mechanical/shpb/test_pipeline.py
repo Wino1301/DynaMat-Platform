@@ -269,3 +269,31 @@ class TestElastic:
         assert rise == pytest.approx(0.75 * ELASTIC_RISE * DT_US * 1e-6, rel=0.05)
         measurements = state.metrics_form_data[f"{ontology_manager.namespace_manager.DQV}hasQualityMeasurement"]
         assert {m["computed_on"] for m in measurements} == {"dyn:ELASTIC_SHPB_20260411_0001"}
+
+
+class TestAlignmentWeights:
+    """The one reader of the eight fitness weights (wizard, headless search, checks)."""
+
+    def test_absent_weights_are_the_legacy_fitness(self):
+        from dynamat.mechanical.shpb.core.pulse_alignment import LEGACY_WEIGHTS
+
+        weights = P.alignment_weights({})
+        assert {k: weights[k] for k in LEGACY_WEIGHTS} == LEGACY_WEIGHTS
+        assert weights["toe"] == weights["timing"] == weights["ramp"] == weights["linearity"] == 0.0
+
+    def test_stored_weights_win(self):
+        form = {f"{P.DYN_NS}{prop}": 0.125 for prop in P.WEIGHT_PROPERTIES.values()}
+        assert set(P.alignment_weights(form).values()) == {0.125}
+
+    def test_strain_factors_from_the_gauges(self):
+        from dynamat.mechanical.shpb.core.stress_strain import gauge_conversion_factor
+
+        gauge = {"gauge_factor": 2.1, "gauge_resistance": 350.0,
+                 "calibration_voltage": 5.0, "calibration_resistance": 59.0}
+        equipment = {"incident_gauge": gauge, "transmission_gauge": {**gauge, "gauge_factor": 2.0}}
+        k_i, k_t = P.strain_factors(equipment)
+        assert k_i == pytest.approx(gauge_conversion_factor(
+            {"gauge_res": 350.0, "gauge_factor": 2.1, "cal_voltage": 5.0, "cal_resistance": 59.0}))
+        assert k_t == pytest.approx(k_i * 2.1 / 2.0)
+        assert P.strain_factors({"incident_gauge": gauge}) is None
+        assert P.strain_factors(None) is None

@@ -204,6 +204,20 @@ class TestAlignV2:
         assert D.equilibrium_timing(I, T, R, -300, 300) > 100
         assert D.equilibrium_timing(I, np.zeros_like(T), np.zeros_like(R), 0, 0) == float("inf")
 
+    def test_t_estimate_is_the_t_half_of_align_v2(self):
+        I, T, R = _strain_pulses(700, -400)
+        shift, candidates = D.t_estimate(I, T)
+        decision = D.align_v2(I, T, R)
+        assert shift == decision.shift_t == -700
+        assert candidates == decision.t_candidates
+
+    def test_equilibrium_timing_object_matches_the_function(self):
+        I, T, R = _strain_pulses(300, 200)
+        timing = D.EquilibriumTiming(I, T, R)
+        for pair in ((-300, -200), (-300, 300), (0, 0), (-250, -180)):
+            assert timing(*pair) == D.equilibrium_timing(I, T, R, *pair)
+        assert D.EquilibriumTiming(np.zeros_like(I), T, R)(0, 0) == float("inf")
+
     def test_low_transmission_is_noted(self):
         I = _trapezoid(25000, 6000, 12000, 2000, 1.0e-3)
         T = np.minimum(I, 0.3e-3)

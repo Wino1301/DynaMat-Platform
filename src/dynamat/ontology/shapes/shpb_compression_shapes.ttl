@@ -457,6 +457,8 @@ dyn:AlignmentParamsShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasNRMSEWeight ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
     sh:property [ sh:path dyn:hasRampMatchWeight ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
     sh:property [ sh:path dyn:hasInitialLinearityWeight ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
+    sh:property [ sh:path dyn:hasToeWeight ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
+    sh:property [ sh:path dyn:hasTimingWeight ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
     sh:property [ sh:path dyn:hasReflectedShiftValue ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     sh:property [ sh:path dyn:hasTransmittedShiftValue ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     # Bounded like the other fraction-of-peak parameters now that it is a

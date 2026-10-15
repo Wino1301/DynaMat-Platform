@@ -7,7 +7,13 @@ that uses pre-shifted synthetic pulses so the optimiser's recovered
 shift is known.
 
 Validates that:
-- Module-level DE-config constants are the documented values.
+- Module-level DE-config constants are the documented values; the
+  default weights are the timing-decided fitness, the legacy four-term
+  weights keep their proportions as tie-breaks.
+- The 'toe' and 'timing' terms: T's toe target is
+  ``decision_rules.t_estimate`` in absolute strain, both terms peak at
+  the known shifts, the default fitness recovers known shifts in a wide
+  box, the search is integer and unpolished.
 - Constructor stores ``bar_wave_speed`` / ``specimen_height`` /
   ``k_linear`` / weights; defaults populate; warning fires when
   weights don't sum to 1.0.
@@ -45,9 +51,14 @@ import math
 import numpy as np
 import pytest
 
+from dynamat.mechanical.shpb.core import decision_rules as D
+from dynamat.mechanical.shpb.core import pulse_alignment as PA
 from dynamat.mechanical.shpb.core.pulse_alignment import (
+    DEFAULT_WEIGHTS,
     GEOMETRIC_HALF_WIDTH_R_S,
     GEOMETRIC_HALF_WIDTH_T_S,
+    LEGACY_WEIGHTS,
+    WEIGHT_KEYS,
     geometric_search_bounds,
     geometric_shifts,
     PulseAligner,
@@ -69,7 +80,7 @@ class TestModuleConstants:
         assert _DE_STRATEGY == "best2bin"
 
     def test_de_popsize(self):
-        assert _DE_POPSIZE == 50
+        assert _DE_POPSIZE == 15
 
     def test_de_maxiter(self):
         assert _DE_MAXITER == 250
@@ -98,9 +109,18 @@ class TestConstruction:
 
     def test_default_weights(self):
         a = PulseAligner(bar_wave_speed=5000.0, specimen_height=6.0)
-        assert a.weights == {
-            "fbc": 0.35, "ccc": 0.25, "srcv": 0.25, "nrmse": 0.15,
-        }
+        assert a.weights == DEFAULT_WEIGHTS
+        assert a.weights is not DEFAULT_WEIGHTS          # a copy: callers may edit theirs
+        assert set(DEFAULT_WEIGHTS) == set(WEIGHT_KEYS)
+        assert sum(DEFAULT_WEIGHTS.values()) == pytest.approx(1.0)
+        assert DEFAULT_WEIGHTS["toe"] == 0.63 and DEFAULT_WEIGHTS["timing"] == 0.27
+        assert DEFAULT_WEIGHTS["ramp"] == DEFAULT_WEIGHTS["linearity"] == 0.0
+
+    def test_legacy_weights_are_the_old_four_term_fitness(self):
+        assert LEGACY_WEIGHTS == {"fbc": 0.35, "ccc": 0.25, "srcv": 0.25, "nrmse": 0.15}
+        # The tie-breaks keep the old proportions at a tenth.
+        for key, value in LEGACY_WEIGHTS.items():
+            assert DEFAULT_WEIGHTS[key] == pytest.approx(0.1 * value)
 
     def test_custom_weights_passed_through(self):
         custom = {"fbc": 0.50, "ccc": 0.20, "srcv": 0.20, "nrmse": 0.10}
@@ -255,10 +275,9 @@ class TestOperatorCriterionTerms:
     def test_zero_weights_leave_the_fitness_unchanged(self):
         inc, trs, ref = self._pulses()
         idx = PulseAligner._find_linear_region(inc, 0.35)
-        base = PulseAligner(5000.0, 6.5)
+        base = PulseAligner(5000.0, 6.5, weights=LEGACY_WEIGHTS)
         extended = PulseAligner(5000.0, 6.5, weights={
-            "fbc": 0.35, "ccc": 0.25, "srcv": 0.25, "nrmse": 0.15,
-            "ramp": 0.0, "linearity": 0.0})
+            **LEGACY_WEIGHTS, "ramp": 0.0, "linearity": 0.0, "toe": 0.0, "timing": 0.0})
         t = np.arange(len(inc), dtype=float)
         for shifts in ((0, 0), (25, -40), (-60, 15)):
             assert extended._fitness_function(shifts, inc, trs, ref, idx, t) == \
@@ -292,12 +311,116 @@ class TestOperatorCriterionTerms:
     def test_score_terms_fitness_is_the_weighted_sum(self):
         inc, trs, ref = self._pulses()
         a = PulseAligner(5000.0, 6.5, weights={
-            "fbc": 0.3, "ccc": 0.2, "srcv": 0.1, "nrmse": 0.1, "ramp": 0.2, "linearity": 0.1})
+            "fbc": 0.2, "ccc": 0.1, "srcv": 0.1, "nrmse": 0.1, "ramp": 0.1, "linearity": 0.1,
+            "toe": 0.2, "timing": 0.1})
         terms = a.score_terms(10, -5, inc, trs, ref)
+        assert set(terms) == set(WEIGHT_KEYS) | {"fitness"}
         expected = sum(a.weights[k] * terms[k] for k in a.weights)
         assert terms["fitness"] == pytest.approx(expected)
         idx = PulseAligner._find_linear_region(inc, 0.35)
         assert -a._fitness_function((10, -5), inc, trs, ref, idx, None) == pytest.approx(expected)
+
+
+def _volt_pulses(delay_t: int, delay_r: int, *, k_i: float = 2.0, k_t: float = 4.0, n: int = 12000):
+    """Segments in volts whose strains satisfy ``I = T + R`` once T and R are shifted back.
+
+    T follows I's toe and plateaus at 60 % of it (absolute strain), R is
+    the rest; T is delayed by *delay_t*, R by *delay_r* samples.  The
+    gauges differ (``k_i`` / ``k_t`` strain per volt), so the volts alone
+    misplace T's toe.
+    """
+    I = np.zeros(n)
+    I[3000:4000] = np.linspace(0.0, 1.0e-3, 1000)
+    I[4000:8000] = 1.0e-3
+    I[8000:9000] = np.linspace(1.0e-3, 0.0, 1000)
+    T = np.roll(np.minimum(I, 0.6e-3), delay_t)
+    R = np.roll(I - np.minimum(I, 0.6e-3), delay_r)
+    return -I / k_i, -T / k_t, R / k_i, (k_i, k_t)
+
+
+class TestTimingTerms:
+    """The 'toe' and 'timing' terms (2026-10-15): the operator's criterion as timing."""
+
+    def test_toe_target_is_the_t_estimate_in_absolute_strain(self):
+        inc, trs, ref, factors = _volt_pulses(700, -400)
+        a = PulseAligner(5000.0, 6.5, strain_factors=factors)
+        I, T, _ = D.to_positive_strain(inc, trs, ref, *factors)
+        assert a.toe_target(inc, trs) == D.t_estimate(I, T)[0] == -700
+
+    def test_volts_alone_misplace_the_toe_when_the_gauges_differ(self):
+        inc, trs, _, _ = _volt_pulses(700, -400)
+        in_volts = PulseAligner(5000.0, 6.5).toe_target(inc, trs)
+        assert abs(in_volts - (-700)) >= 40       # 50 samples: T's toe read 2x too low
+
+    def test_both_terms_peak_at_the_known_shifts(self):
+        inc, trs, ref, factors = _volt_pulses(700, -400)
+        a = PulseAligner(5000.0, 6.5, strain_factors=factors)
+        best = a.score_terms(-700, 400, inc, trs, ref)
+        assert best["toe"] == pytest.approx(1.0)
+        assert best["timing"] == pytest.approx(1.0, abs=1e-3)
+        off_r = a.score_terms(-700, 600, inc, trs, ref)
+        assert off_r["toe"] == pytest.approx(1.0)       # judges T alone
+        assert off_r["timing"] < 0.5
+        off_t = a.score_terms(-500, 400, inc, trs, ref)
+        assert off_t["toe"] == pytest.approx(1.0 / (1.0 + (200 / PA.TOE_SCALE_SAMPLES) ** 2))
+
+    def test_default_fitness_recovers_the_shifts_in_a_wide_box(self):
+        inc, trs, ref, factors = _volt_pulses(700, -400)
+        a = PulseAligner(5000.0, 6.5, strain_factors=factors)
+        n = len(inc)
+        *_, shift_t, shift_r = a.align(inc, trs, ref, np.arange(n, dtype=float),
+                                       search_bounds_t=(-n // 2, n // 2),
+                                       search_bounds_r=(-n // 2, n // 2), seed=1)
+        assert abs(shift_t + 700) <= 5 and abs(shift_r - 400) <= 5
+
+    def test_shifted_at_equals_the_shifted_window(self):
+        x = np.arange(50, dtype=float) + 1.0
+        idx = np.arange(10, 30)
+        for s in (-35, -5, 0, 7, 40):
+            np.testing.assert_array_equal(PulseAligner._shifted_at(x, s, idx),
+                                          PulseAligner._shift_signal(x, s)[idx])
+
+    def test_elastic_terms_time_t_alone_at_the_incident_scale(self):
+        inc, _, _, factors = _volt_pulses(0, 0)
+        # T = 0.9 I in strain, delayed by 300 samples
+        trs = PulseAligner._shift_signal(0.9 * inc * factors[0] / factors[1], 300)
+        a = PulseAligner(5000.0, 1.0, strain_factors=factors)
+        terms_at = a._timing_for(inc, trs, None)
+        # absolute strain: T = 0.9 I reaches 5 % of I's peak ~6 samples later on the ramp
+        assert abs(terms_at[0] - (-300)) <= 10
+        # timed although T never reaches 0.9 of I's peak
+        assert terms_at[1](-300, 0) == pytest.approx(0.0, abs=1.0)
+        idx = PulseAligner._find_linear_region(inc, 0.35)
+        assert -a._elastic_fitness((-300,), inc, trs, idx) > -a._elastic_fitness((-150,), inc, trs, idx)
+
+    def test_elastic_without_timing_weights_is_the_old_blend(self):
+        inc, _, _, _ = _volt_pulses(0, 0)
+        trs = PulseAligner._shift_signal(inc, 40)
+        idx = PulseAligner._find_linear_region(inc, 0.35)
+        legacy = PulseAligner(5000.0, 1.0, weights=LEGACY_WEIGHTS)
+        for s in (-40, -10, 25):
+            t_shifted = PulseAligner._shift_signal(trs, s)
+            expected = (0.5 * max(0.0, PulseAligner._elastic_ncc(inc, t_shifted, idx))
+                        + 0.5 / (1.0 + PulseAligner._elastic_nrmse(inc, t_shifted, idx)))
+            assert -legacy._elastic_fitness((s,), inc, trs, idx) == pytest.approx(expected)
+
+    def test_search_is_integer_and_unpolished(self, monkeypatch):
+        seen = {}
+        real = PA.differential_evolution
+
+        def _spy(*args, **kwargs):
+            seen.update(kwargs)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(PA, "differential_evolution", _spy)
+        inc, trs, ref, factors = _volt_pulses(70, -40)
+        a = PulseAligner(5000.0, 6.5, strain_factors=factors)
+        a.align(inc, trs, ref, np.arange(12000.0), search_bounds_t=(-100, 0),
+                search_bounds_r=(0, 100), seed=2)
+        assert seen["polish"] is False and list(seen["integrality"]) == [True, True]
+        assert seen["popsize"] == _DE_POPSIZE
+        a.align_elastic(inc, trs, np.arange(12000.0), search_bounds_t=(-100, 0), seed=2)
+        assert seen["polish"] is False and list(seen["integrality"]) == [True]
 
 
 class TestProposeFrontThreshold:

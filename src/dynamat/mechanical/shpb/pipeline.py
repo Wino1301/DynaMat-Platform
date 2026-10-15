@@ -48,8 +48,13 @@ Ontology Terms
   ``dyn:hasStartIndex`` / ``dyn:hasEndIndex``
 - ``dyn:SegmentationParams`` -- ``dyn:hasSegmentPoints`` /
   ``dyn:hasSegmentThreshold`` / ``dyn:hasSegmentSignTolerance``
-- ``dyn:AlignmentParams`` -- the shifts, bounds, weights, seed,
-  ``dyn:hasFrontThreshold`` / ``dyn:hasFrontIndex``
+- ``dyn:AlignmentParams`` -- the shifts, bounds, seed,
+  ``dyn:hasFrontThreshold`` / ``dyn:hasFrontIndex``, the weights
+  (:data:`WEIGHT_PROPERTIES`: ``dyn:hasFBCWeight`` ... ``dyn:hasToeWeight``
+  / ``dyn:hasTimingWeight``, read by :func:`alignment_weights`)
+- ``dyn:hasGaugeFactor`` / ``dyn:hasGaugeResistance`` /
+  ``dyn:hasCalibrationVoltage`` / ``dyn:hasCalibrationResistance`` -- the
+  gauges' volts-to-strain factors (:func:`strain_factors`)
 - ``dyn:hasSamplingInterval`` -- the time base (us on the state)
 - ``dyn:hasShiftSource`` -- :func:`shift_source`
 - ``dyn:hasDistanceFromSpecimen`` / ``dyn:hasWaveSpeed`` -- the geometry
@@ -768,6 +773,74 @@ def apply_stored_shifts(state: AnalysisState, dt_ms: float | None = None) -> int
     return _finish_alignment(state, inc, trs, ref, resolve_dt_ms(state) if dt_ms is None else dt_ms)
 
 
+#: Fitness weight key (:data:`~dynamat.mechanical.shpb.core.pulse_alignment.WEIGHT_KEYS`)
+#: -> its ``dyn:AlignmentParams`` property.
+WEIGHT_PROPERTIES: dict[str, str] = {
+    'fbc': 'hasFBCWeight', 'ccc': 'hasCCCWeight', 'srcv': 'hasSRCVWeight', 'nrmse': 'hasNRMSEWeight',
+    'ramp': 'hasRampMatchWeight', 'linearity': 'hasInitialLinearityWeight',
+    'toe': 'hasToeWeight', 'timing': 'hasTimingWeight',
+}
+
+
+def alignment_weights(form: dict[str, Any] | None) -> dict[str, float]:
+    """The fitness weights an ``dyn:AlignmentParams`` form-data dict records.
+
+    A weight the form does not carry takes its value in the fitness
+    before 2026-10-15
+    (:data:`~dynamat.mechanical.shpb.core.pulse_alignment.LEGACY_WEIGHTS`:
+    FBC 0.35, CCC 0.25, SRCV 0.25, NRMSE 0.15, every other term 0), so a
+    record aligned before ``dyn:hasToeWeight`` / ``dyn:hasTimingWeight``
+    existed scores as it was aligned.  A new analysis's form carries all
+    eight (the ontology defaults).  The wizard's alignment page, the
+    headless search and the acceptance checks all read the weights here.
+
+    Parameters
+    ----------
+    form : dict or None
+        Property-URI keyed alignment form data (QV dicts unwrapped).
+
+    Returns
+    -------
+    dict of str to float
+        Keyed as :data:`WEIGHT_PROPERTIES`.
+    """
+    from .core.pulse_alignment import LEGACY_WEIGHTS
+
+    out = {}
+    for key, prop in WEIGHT_PROPERTIES.items():
+        value = form_number(form or {}, prop)
+        out[key] = float(LEGACY_WEIGHTS.get(key, 0.0) if value is None else value)
+    return out
+
+
+def strain_factors(equipment: dict[str, Any] | None) -> tuple[float, float] | None:
+    """Volts-to-strain factors ``(incident gauge, transmission gauge)``, or ``None``.
+
+    :func:`~dynamat.mechanical.shpb.core.stress_strain.gauge_conversion_factor`
+    of ``equipment_properties['incident_gauge']`` / ``['transmission_gauge']``
+    (the calculator's gauge parameters): what the alignment's ``'toe'``
+    and ``'timing'`` terms compare the pulses in.  ``None`` when a gauge
+    lacks a parameter (the terms then compare volts).
+    """
+    from dynamat.ontology.query import extract_numeric_value
+    from .core.stress_strain import gauge_conversion_factor
+    from .io.calculator_builder import _gauge_params
+
+    factors = []
+    for name in ('incident_gauge', 'transmission_gauge'):
+        params = _gauge_params((equipment or {}).get(name) or {})
+        if params is None:
+            return None
+        numbers = {k: extract_numeric_value(v) for k, v in params.items()}
+        if any(v is None for v in numbers.values()):
+            return None
+        try:
+            factors.append(float(gauge_conversion_factor(numbers)))
+        except ZeroDivisionError:
+            return None
+    return factors[0], factors[1]
+
+
 def shift_source(bounds_t: tuple[int, int], bounds_r: tuple[int, int], is_elastic: bool) -> str:
     """``"User"`` when every shift's search bounds are pinned (min = max), else ``"Computed"``.
 
@@ -850,8 +923,9 @@ def search_shifts(
     ----------
     state : AnalysisState
         Needs the segments, ``equipment_properties`` (incident bar wave
-        speed) and ``alignment_form_data`` (k-linear, the six weights,
-        the front threshold).
+        speed, the two gauges' parameters: :func:`strain_factors`) and
+        ``alignment_form_data`` (k-linear, the eight weights:
+        :func:`alignment_weights`, the front threshold).
     bounds_t, bounds_r : tuple of (int, int)
         Search bounds.
     seed : int
@@ -870,20 +944,13 @@ def search_shifts(
 
     form = state.alignment_form_data if state.alignment_form_data is not None else {}
     state.alignment_form_data = form
-    weights = {
-        'fbc': float(form_number(form, "hasFBCWeight", 0.35)),
-        'ccc': float(form_number(form, "hasCCCWeight", 0.25)),
-        'srcv': float(form_number(form, "hasSRCVWeight", 0.25)),
-        'nrmse': float(form_number(form, "hasNRMSEWeight", 0.15)),
-        'ramp': float(form_number(form, "hasRampMatchWeight", 0.0) or 0.0),
-        'linearity': float(form_number(form, "hasInitialLinearityWeight", 0.0) or 0.0),
-    }
     front_thresh = form_number(form, "hasFrontThreshold")
     wave_speed = extract_numeric_value(
         (state.equipment_properties or {}).get('incident_bar', {}).get('wave_speed')) or 1.0
     aligner = PulseAligner(
         bar_wave_speed=float(wave_speed), specimen_height=1.0,
-        k_linear=float(form_number(form, "hasKLinear", 0.35)), weights=weights,
+        k_linear=float(form_number(form, "hasKLinear", 0.35)), weights=alignment_weights(form),
+        strain_factors=strain_factors(state.equipment_properties),
         **({} if front_thresh is None else {'front_threshold': float(front_thresh)}),
     )
     inc = state.segmented_pulses['incident']

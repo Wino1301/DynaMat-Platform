@@ -60,6 +60,14 @@ def _trapezoid(n, start, length, rise, amplitude):
 
 
 def _record(*, reflected_delay=0, rng_seed=0):
+    """The raw channels of a clean record: in equilibrium at the geometric shifts.
+
+    The transmitted pulse rises as fast as the incident (1200 samples), so
+    T + R follows I's rise once aligned: the alignment's toe and timing
+    terms (2026-10-15) then agree on the geometric pair.  With a slower T
+    rise (1500, as before) no pair matches I's rise, the fitness is a flat
+    ridge and seeded runs land up to 21 samples apart on it.
+    """
     n = 130000
     lag_r = int(round(2 * D_INC / C / DT)) + reflected_delay
     lag_t = int(round((D_INC + D_TRS) / C / DT))
@@ -67,7 +75,7 @@ def _record(*, reflected_delay=0, rng_seed=0):
     inc_channel = (_trapezoid(n, INC_START, PULSE, 1200, -1.0)
                    + _trapezoid(n, INC_START + lag_r, PULSE, 1200, 0.45)
                    + 0.002 * rng.standard_normal(n))
-    trs_channel = _trapezoid(n, INC_START + lag_t, PULSE, 1500, -0.5) + 0.002 * rng.standard_normal(n)
+    trs_channel = _trapezoid(n, INC_START + lag_t, PULSE, 1200, -0.5) + 0.002 * rng.standard_normal(n)
     return inc_channel, trs_channel
 
 

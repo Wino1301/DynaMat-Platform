@@ -135,7 +135,17 @@ k-trials, polarity, bounds, separation, metric), the segmentation
 (points, threshold, sign tolerance) and the alignment inputs (search
 bounds, weights, k-linear, front threshold, seed), as ontology defaults
 <- stored <- ``analysis=``.  So a re-analysis re-runs the operator's
-detection and seeded search unless told otherwise.  Outputs are never
+detection and seeded search unless told otherwise.  A fitness weight the
+stored record does not carry is the value it had when the record was
+aligned (``dyn:hasToeWeight`` / ``dyn:hasTimingWeight`` did not exist
+before 2026-10-15: 0; FBC / CCC / SRCV / NRMSE 0.35 / 0.25 / 0.25 / 0.15),
+never the current default, so a re-analysis of an operator's record
+scores with the fitness it was aligned with.  ``realign=True`` is the
+explicit opt-in to the current method: the stored alignment inputs are
+dropped except the t = 0 threshold (``dyn:hasFrontThreshold``, the
+operator's choice), so the weights, search region and seed are those of
+a new analysis; the stored detection is kept (pass ``analysis=`` or
+``windows=`` to change it).  Outputs are never
 carried (windows, shifts, their sources, the front index); the stored
 shift pair is reported as ``SHPBSaveResult.stored_shifts``.  Stored
 search bounds pinned to one value (shifts set by hand) search one
@@ -205,6 +215,8 @@ _OUTPUT_FIELDS = frozenset(DYN + p for p in (
 ))
 #: The search seed: read-only on the form, but an input of the seeded search.
 _SEED = DYN + "hasAlignmentSeed"
+#: The t = 0 threshold: the one alignment input a realign keeps (the operator's choice).
+_FRONT_THRESHOLD = DYN + "hasFrontThreshold"
 
 # DAQ form property -> the key the raw-data page stores in state.daq_config.
 _DAQ_KEYS = {"hasADCFullScale": "adc_full_scale", "hasADCBits": "adc_bits",
@@ -355,6 +367,7 @@ def save_shpb_test(
     dry_run: bool = True,
     report_dir: Path | str | None = None,
     run_search_checks: bool = True,
+    realign: bool = False,
     ontology_manager: OntologyManager | None = None,
 ) -> SHPBSaveResult:
     """
@@ -404,6 +417,11 @@ def save_shpb_test(
     run_search_checks : bool, optional
         Run the search-stability checks (three more seeded searches and a
         score map: the slow part of the checks).
+    realign : bool, optional
+        An analysis edit of an analysed record: align with the current
+        method instead of the stored alignment inputs (kept: the t = 0
+        threshold, the detection).  ``False`` (default) replays the
+        stored inputs; see the module Notes (Edit).
     ontology_manager : OntologyManager or None, optional
         Loaded ontology; ``None`` loads one (once per process).
 
@@ -428,7 +446,7 @@ def save_shpb_test(
     return save.run(
         conditions, user, raw=raw, analysis=analysis or {}, windows=windows, shifts=shifts,
         seed=seed, report_dir=Path(report_dir) if report_dir else None,
-        run_search_checks=run_search_checks,
+        run_search_checks=run_search_checks, realign=realign,
     )
 
 
@@ -694,7 +712,7 @@ class _SHPBSave:
         self, state: AnalysisState, form_data: dict[str, Any], user: str | None, *,
         raw: RawInput | None, analysis: Mapping[str, Mapping[str, Any]],
         windows: Mapping[str, tuple[int, int]] | None, shifts: tuple[int, int] | None,
-        seed: int | None, report_dir: Path | None, run_search_checks: bool,
+        seed: int | None, report_dir: Path | None, run_search_checks: bool, realign: bool,
     ) -> SHPBSaveResult:
         from dynamat.mechanical.shpb import pipeline as P
 
@@ -719,7 +737,7 @@ class _SHPBSave:
             self.errors.append("The sampling interval cannot be measured off the time column")
         self._gauges(state, raw)
         state.daq_config = self._daq(raw)
-        choices = self._choices(analysis)
+        choices = self._choices(analysis, realign)
         self.out["stored_shifts"] = self._stored_shifts()
         if self.errors:
             return self._result(values=form_data)
@@ -782,7 +800,7 @@ class _SHPBSave:
             out[channel] = {key: values.get(DYN + local) for local, key in _DAQ_KEYS.items()}
         return out
 
-    def _choices(self, analysis: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    def _choices(self, analysis: Mapping[str, Mapping[str, Any]], realign: bool = False) -> dict[str, Any]:
         """Per-sub-record analysis choices: ontology defaults <- the stored record's <- the caller's.
 
         The stored layer exists on an edit of an analysed record: its
@@ -790,8 +808,12 @@ class _SHPBSave:
         re-analysis starts from the operator's choices instead of the
         ontology's.  Outputs are never carried (:data:`_OUTPUT_FIELDS`;
         the search seed is carried, so a stored seeded search re-runs).
-        ``"chosen"`` keys record which fields the stored record or the
-        caller set (the search region and the pulse points use them).
+        A fitness weight the stored alignment lacks is its value when
+        the record was aligned (:func:`_legacy_weights`), never the
+        current default.  *realign* keeps only the stored t = 0 threshold
+        of the alignment layer.  ``"chosen"`` keys record which fields
+        the stored record or the caller set (the search region and the
+        pulse points use them).
         """
         from dynamat.mechanical.shpb.io.record_writer import DETECTION_LINKS
         from dynamat.ontology.query.form_defaults import class_defaults, sub_record_defaults
@@ -815,6 +837,11 @@ class _SHPBSave:
                 self.errors.append(f"{curie(prop)} is an alignment output; pass shifts= or seed=")
                 given.pop(prop)
         stored = self._stored_sub_record(DYN + "hasAlignmentParams", alignment_form)
+        if self._has_sub_record(DYN + "hasAlignmentParams"):
+            if realign:
+                stored = {p: v for p, v in stored.items() if p == _FRONT_THRESHOLD}
+            else:
+                stored = {**_legacy_weights(stored), **stored}
         out["alignment"] = {**class_defaults(self.om, _ALIGNMENT_CLASS), **stored, **given}
         out["alignment_given"] = set(stored) | set(given)
         out["export"] = {}
@@ -828,6 +855,13 @@ class _SHPBSave:
                 self.errors.append(f"{curie(prop)} is not an export choice "
                                    f"(dyn:isAssessmentOverridden, dyn:hasOverrideReason)")
         return out
+
+    def _has_sub_record(self, link: str) -> bool:
+        """The stored record (edit) links a sub-record by *link*."""
+        if self._stored is None:
+            return False
+        graph, test = self._stored
+        return graph.value(test, URIRef(link)) is not None
 
     def _stored_sub_record(self, link: str, form: FormValues) -> dict[str, Any]:
         """The stored record's analysis inputs on the sub-record behind *link* (edit only).
@@ -1002,6 +1036,21 @@ class _SHPBSave:
             errors=tuple(self.errors), warnings=tuple(self.warnings),
             **self.out,
         )
+
+
+def _legacy_weights(stored: Mapping[str, Any]) -> dict[str, float]:
+    """The fitness weights a stored alignment lacks, at their value when it was aligned.
+
+    :func:`~dynamat.mechanical.shpb.pipeline.alignment_weights`'s rule
+    (absent = :data:`~dynamat.mechanical.shpb.core.pulse_alignment.LEGACY_WEIGHTS`,
+    every other term 0), written out so the re-analysed record carries
+    them explicitly.
+    """
+    from dynamat.mechanical.shpb.core.pulse_alignment import LEGACY_WEIGHTS
+    from dynamat.mechanical.shpb.pipeline import WEIGHT_PROPERTIES
+
+    return {DYN + prop: float(LEGACY_WEIGHTS.get(key, 0.0)) for key, prop in WEIGHT_PROPERTIES.items()
+            if DYN + prop not in stored}
 
 
 def _id_date(value: Any) -> str | None:

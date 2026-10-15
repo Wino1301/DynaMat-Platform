@@ -13,15 +13,15 @@ acceptance checks (:mod:`dynamat.mechanical.shpb.checks`) and the
 headless service (:mod:`dynamat.services.shpb_tests`) turn the asks
 into gates.
 
-**Status (2026-10-15).**  Nothing here is wired into the analysis
-yet.  The estimators and their verdicts (S, U, E), the segment-length
-and containment helpers and the raw-lag helpers hold whatever the
-platform's one analysis method becomes.  :func:`align_v2` (as an
-aligner), :func:`pick_front_threshold` and the session-mode rules are
-**not wired; pending the method decision**: the estimators may instead
-supply checks and the search bounds of the seeded differential
-evolution, and the front threshold stays the operator's per-test
-choice.
+**Status (2026-10-15).**  The platform's one alignment method is the
+seeded differential evolution of
+:class:`~dynamat.mechanical.shpb.core.pulse_alignment.PulseAligner`;
+the estimators here are terms of its fitness (:func:`t_estimate` is the
+target of its ``'toe'`` term, :class:`EquilibriumTiming` its
+``'timing'`` term), a source of its search bounds and checks (S, U, E),
+not a second aligner.  :func:`align_v2` (as an aligner),
+:func:`pick_front_threshold` and the session-mode rules are **not
+wired**: the front threshold stays the operator's per-test choice.
 
 The rules and every constant were validated read-only on 95
 operator-revised analyses (22 SS316 of the ``JCPINN_SS316_001``
@@ -1013,14 +1013,20 @@ def onset_guess(I: np.ndarray, T: np.ndarray, R: np.ndarray) -> tuple[int, int]:
         ``0`` for a pulse whose foot cannot be fitted.
     """
     fi = _line_foot(I)
+    fr = _line_foot(R)
+    return (_t_onset_guess(I, T),
+            int(round(fi - fr)) if np.isfinite(fi - fr) else 0)
+
+
+def _t_onset_guess(I: np.ndarray, T: np.ndarray) -> int:
+    """The T half of :func:`onset_guess` (it reads only I and T)."""
+    fi = _line_foot(I)
     t_hi = np.flatnonzero(T >= 0.3 * np.max(T))
     t_start = int(t_hi[0]) if t_hi.size else 0
     _, hi = _edge(I)
     rise = max(1, hi - int(fi if np.isfinite(fi) else 0))
     ft = _line_foot(T, peak=np.max(T[: t_start + 3 * rise]))
-    fr = _line_foot(R)
-    return (int(round(fi - ft)) if np.isfinite(fi - ft) else 0,
-            int(round(fi - fr)) if np.isfinite(fi - fr) else 0)
+    return int(round(fi - ft)) if np.isfinite(fi - ft) else 0
 
 
 def t_by_crossing(I: np.ndarray, T: np.ndarray, level: float) -> int | None:
@@ -1077,6 +1083,39 @@ def t_by_toe(I: np.ndarray, T: np.ndarray, top: float, center: int,
     return int(s[np.argmin(_l2_scan(T, I, w0, w1, s))])
 
 
+def t_estimate(I: np.ndarray, T: np.ndarray) -> tuple[int, dict[str, int | None]]:
+    """
+    T's toe on I's toe: the median of the three edge estimators (absolute strain).
+
+    :func:`t_by_crossing` at :data:`T_CROSS_LEVEL` and :func:`t_by_toe`
+    at each of :data:`T_TOE_TOPS`, the toe searches centred on the
+    :data:`T_GUESS_LEVEL` crossing (else the ramp-line foot guess).  The
+    T half of :func:`align_v2`, and the target of the seeded search's
+    ``'toe'`` term
+    (:class:`~dynamat.mechanical.shpb.core.pulse_alignment.PulseAligner`).
+
+    Parameters
+    ----------
+    I, T : np.ndarray
+        Positive-convention strain segments (:func:`to_positive_strain`).
+
+    Returns
+    -------
+    shift : int
+        The median.
+    candidates : dict of str to int or None
+        ``cross0.05``, ``toe0.1``, ``toe0.15`` (``None``: T never reaches
+        the crossing level).
+    """
+    c = t_by_crossing(I, T, T_GUESS_LEVEL)
+    c = _t_onset_guess(I, T) if c is None else c
+    cands: dict[str, int | None] = {f"cross{T_CROSS_LEVEL}": t_by_crossing(I, T, T_CROSS_LEVEL)}
+    for top in T_TOE_TOPS:
+        cands[f"toe{top}"] = t_by_toe(I, T, top, c)
+    vals = [v for v in cands.values() if v is not None]
+    return int(np.median(vals)), cands
+
+
 def r_by_l2(I: np.ndarray, T: np.ndarray, R: np.ndarray, shift_t: int, center: int,
             pre: int = R_L2_PRE, top: float = R_L2_TOP, half: int = SEARCH_HALF_R) -> int:
     """
@@ -1111,6 +1150,40 @@ def _level_times(x: np.ndarray, pk: float, levels: Sequence[float]) -> np.ndarra
     return np.array([_cross(x, f * pk, a) for f in levels])
 
 
+class EquilibriumTiming:
+    """
+    :func:`equilibrium_timing` over many shift pairs, I's crossing times computed once.
+
+    The measure the seeded search's ``'timing'`` term scores at every
+    candidate pair; an elastic bar-on-bar test passes ``R`` as zeros
+    (T alone against I).
+
+    Parameters
+    ----------
+    I, T, R : np.ndarray
+        Positive-convention strain segments (:func:`to_positive_strain`).
+    levels : sequence of float, optional
+        Fractions of I's peak.
+    """
+
+    def __init__(self, I: np.ndarray, T: np.ndarray, R: np.ndarray,
+                 levels: Sequence[float] = R_LEVELS) -> None:
+        self._T = np.asarray(T, dtype=float)
+        self._R = np.asarray(R, dtype=float)
+        self._levels = tuple(levels)
+        self._pk, hi = _edge(np.asarray(I, dtype=float))
+        self._ti = np.array([_cross(I, f * self._pk, hi) for f in self._levels])
+
+    def __call__(self, shift_t: int, shift_r: int) -> float:
+        """RMS (samples) of T + R's crossing times minus I's; ``inf`` when undefined."""
+        if not np.all(np.isfinite(self._ti)):
+            return float("inf")
+        tt = _level_times(_shift(self._T, shift_t) + _shift(self._R, shift_r), self._pk, self._levels)
+        if tt is None or not np.all(np.isfinite(tt)):
+            return float("inf")
+        return float(np.sqrt(np.mean((tt - self._ti) ** 2)))
+
+
 def equilibrium_timing(I: np.ndarray, T: np.ndarray, R: np.ndarray, shift_t: int, shift_r: int,
                        levels: Sequence[float] = R_LEVELS) -> float:
     """
@@ -1129,12 +1202,7 @@ def equilibrium_timing(I: np.ndarray, T: np.ndarray, R: np.ndarray, shift_t: int
     float
         ``inf`` when T + R never reaches 0.9 of I's peak.
     """
-    pk, hi = _edge(I)
-    ti = np.array([_cross(I, f * pk, hi) for f in levels])
-    tt = _level_times(_shift(T, shift_t) + _shift(R, shift_r), pk, levels)
-    if tt is None or not np.all(np.isfinite(tt)):
-        return float("inf")
-    return float(np.sqrt(np.mean((tt - ti) ** 2)))
+    return EquilibriumTiming(I, T, R, levels)(shift_t, shift_r)
 
 
 def r_by_timing(I: np.ndarray, T: np.ndarray, R: np.ndarray, shift_t: int, center: int,
@@ -1158,8 +1226,10 @@ def r_by_timing(I: np.ndarray, T: np.ndarray, R: np.ndarray, shift_t: int, cente
     tuple of (int, float)
         The shift and its timing RMS.
     """
+    timing = EquilibriumTiming(I, T, R, levels)
+
     def err(sr):
-        return equilibrium_timing(I, T, R, shift_t, sr, levels)
+        return timing(shift_t, sr)
     grid = range(center - half, center + half + 1, step)
     s0 = min(grid, key=err)
     best = min(range(s0 - step, s0 + step + 1), key=err)
@@ -1201,11 +1271,8 @@ def align_v2(I: np.ndarray, T: np.ndarray, R: np.ndarray) -> AlignmentDecision:
     gt, gr = onset_guess(I, T, R)
     c = t_by_crossing(I, T, T_GUESS_LEVEL)
     c = gt if c is None else c
-    cands: dict[str, int | None] = {f"cross{T_CROSS_LEVEL}": t_by_crossing(I, T, T_CROSS_LEVEL)}
-    for top in T_TOE_TOPS:
-        cands[f"toe{top}"] = t_by_toe(I, T, top, c)
+    st, cands = t_estimate(I, T)
     vals = [v for v in cands.values() if v is not None]
-    st = int(np.median(vals))
     rl2 = r_by_l2(I, T, R, st, gr)
     sr, terr = r_by_timing(I, T, R, st, rl2)
     rescued = False

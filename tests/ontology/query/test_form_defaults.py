@@ -69,10 +69,18 @@ class TestShippedDefaults:
         assert defaults[DYN + "hasAlignmentSeed"] == 1
 
     def test_operator_criterion_weights_default_off(self, ontology_manager):
-        # S2: the new terms stay off until the user approves other weights.
+        # S2: the shape terms stay off (linearity would tie the shifts to t = 0).
         defaults = class_defaults(ontology_manager, DYN + "AlignmentParams")
         assert defaults[DYN + "hasRampMatchWeight"] == 0.0
         assert defaults[DYN + "hasInitialLinearityWeight"] == 0.0
+
+    def test_alignment_weight_defaults_are_the_aligner_defaults(self, ontology_manager):
+        # 2026-10-15: toe and timing decide, the four equilibrium terms break ties.
+        from dynamat.mechanical.shpb.core.pulse_alignment import DEFAULT_WEIGHTS
+        from dynamat.mechanical.shpb.pipeline import WEIGHT_PROPERTIES
+
+        defaults = class_defaults(ontology_manager, DYN + "AlignmentParams")
+        assert {k: defaults[DYN + prop] for k, prop in WEIGHT_PROPERTIES.items()} == DEFAULT_WEIGHTS
 
 
 class TestTypedDefault:

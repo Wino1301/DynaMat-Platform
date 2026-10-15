@@ -606,6 +606,10 @@ class TestRunAlignmentSeedAndSource:
             f"{DYN_NS}hasRampMatchWeight": 0.2, f"{DYN_NS}hasFrontThreshold": 0.12})
         assert built["weights"]["ramp"] == 0.2
         assert built["weights"]["linearity"] == 0.0     # absent = off
+        # absent timing terms = the pre-2026-10-15 fitness (pipeline.alignment_weights)
+        assert built["weights"]["toe"] == built["weights"]["timing"] == 0.0
+        assert built["weights"]["fbc"] == 0.35
+        assert "strain_factors" in built
         assert built["front_threshold"] == 0.12
 
     def test_label_shows_the_scored_region(self, page, fresh_state, monkeypatch):

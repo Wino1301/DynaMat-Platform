@@ -335,6 +335,50 @@ class TestAnalysis:
         assert str(graph.value(incident, URIRef(DYN + "hasKTrials"))) == "5000.0,2000.0,1000.0"
         alignment = graph.value(test, URIRef(DYN + "hasAlignmentParams"))
         assert graph.value(alignment, URIRef(DYN + "hasFrontThreshold")).toPython() == pytest.approx(0.08)
+        # A legacy record replays with the fitness it was aligned with: its own
+        # four weights, the timing terms (absent then) at 0, not the defaults.
+        weights = P.alignment_weights({str(prop): value.toPython()
+                                       for prop, value in graph.predicate_objects(alignment)})
+        assert weights == {"fbc": 0.35, "ccc": 0.25, "srcv": 0.25, "nrmse": 0.15,
+                           "ramp": 0.0, "linearity": 0.0, "toe": 0.0, "timing": 0.0}
+        assert graph.value(alignment, URIRef(DYN + "hasToeWeight")) is not None   # written out
+
+    def test_realign_aligns_with_the_current_method(self, om, analysed_record, monkeypatch):
+        """``realign=True`` drops the stored alignment inputs except the t = 0 threshold.
+
+        The stored record's threshold is raised to 0.12 (the ontology
+        default is 0.08) so keeping it shows; its search region and
+        weights give way to a new analysis's (the geometric region, the
+        ontology's weights and seed).  The detection is still the stored one.
+        """
+        from dynamat.mechanical.shpb import pipeline as P
+        from dynamat.mechanical.shpb.core.pulse_alignment import DEFAULT_WEIGHTS
+
+        ttl = analysed_record / f"{TEST_ID}.ttl"
+        text = ttl.read_text(encoding="utf-8")
+        assert text.count("dyn:hasFrontThreshold 8e-02") == 1
+        ttl.write_text(text.replace("dyn:hasFrontThreshold 8e-02", "dyn:hasFrontThreshold 1.2e-01"),
+                       encoding="utf-8")
+        calls = []
+
+        def search(state, *, bounds_t, bounds_r, seed, dt_ms=None):
+            calls.append((tuple(bounds_t), tuple(bounds_r), seed, P.alignment_weights(state.alignment_form_data)))
+            state.alignment_form_data.update({DYN + "hasTransmittedShiftValue": 900,
+                                              DYN + "hasReflectedShiftValue": -3050})
+            state.alignment_form_data[DYN + "hasFrontIndex"] = P.apply_stored_shifts(state)
+            return 900, -3050
+
+        monkeypatch.setattr(P, "search_shifts", search)
+        result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                       run_search_checks=False, realign=True)
+        assert not result.errors, result.errors
+        (bounds_t, bounds_r, seed, weights), = calls
+        assert (bounds_t, bounds_r) != ((800, 1000), (-3100, -3000))      # not the stored region
+        assert seed == 1 and weights == DEFAULT_WEIGHTS
+        assert result.windows == STORED_WINDOWS                            # detection kept
+        graph, test = result.record.graph, URIRef(DYN + TEST_ID)
+        alignment = graph.value(test, URIRef(DYN + "hasAlignmentParams"))
+        assert graph.value(alignment, URIRef(DYN + "hasFrontThreshold")).toPython() == pytest.approx(0.12)
 
     def test_a_caller_choice_wins_over_the_stored_one(self, om, analysed_record):
         result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),

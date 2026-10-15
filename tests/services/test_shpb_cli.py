@@ -135,6 +135,22 @@ class TestAnalyze:
         code, text = _run("analyze", SPECIMEN, "--raw", str(RAW_CSV), "--user", USER, *extra)
         assert code == 2 and fragment in text
 
+    def test_realign_reaches_the_service(self, folder, monkeypatch):
+        from dynamat.services import shpb_tests
+
+        seen = {}
+
+        def save(conditions, user, **kwargs):
+            seen.update(kwargs)
+            return shpb_tests.SHPBSaveResult(test_id=TEST_ID, specimen_id=SPECIMEN, stage="analysis",
+                                             mode=kwargs["mode"], dry_run=True)
+
+        monkeypatch.setattr(shpb_tests, "save_shpb_test", save)
+        _run("analyze", SPECIMEN, "--raw", str(RAW_CSV), "--user", USER, "--realign")
+        assert seen["realign"] is True
+        _run("analyze", SPECIMEN, "--raw", str(RAW_CSV), "--user", USER)
+        assert seen["realign"] is False
+
     def test_specimen_id_from_a_test_id(self):
         assert shpb_cli._specimen_id("dyn:DYNML_SS316_0040_SHPBTest") == SPECIMEN
         assert shpb_cli._specimen_id(SPECIMEN) == SPECIMEN

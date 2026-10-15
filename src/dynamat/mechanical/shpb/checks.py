@@ -254,6 +254,9 @@ class CheckInputs:
         threshold.
     run_search : bool
         ``False`` skips check 8 (three searches) and the score map.
+    strain_factors : tuple of (float, float) or None
+        Volts-to-strain factors of the incident and transmission gauges,
+        for the fitness's ``'toe'`` / ``'timing'`` terms (``None``: volts).
     is_elastic : bool
         An elastic bar-on-bar test (incident and transmitted pulses
         only); see the module docstring for the checks it changes.
@@ -289,6 +292,7 @@ class CheckInputs:
     science_window: tuple[int, int] | None = None
     rise_time_s: float | None = None
     run_search: bool = True
+    strain_factors: tuple[float, float] | None = None
     is_elastic: bool = False
 
 
@@ -411,7 +415,7 @@ def run_checks(inputs: CheckInputs) -> CheckReport:
     aligner = PulseAligner(
         bar_wave_speed=inputs.incident_wave_speed or 1.0, specimen_height=1.0,
         k_linear=inputs.k_linear, weights=dict(inputs.weights) if inputs.weights else None,
-        front_threshold=inputs.front_threshold,
+        front_threshold=inputs.front_threshold, strain_factors=inputs.strain_factors,
     )
     ctx["aligner"] = aligner
     report.facts["proposed_front_threshold"] = PulseAligner.propose_front_threshold(inputs.rise_time_s)
@@ -880,7 +884,9 @@ def check_inputs_from_state(
     -------
     CheckInputs
     """
-    from dynamat.mechanical.shpb.pipeline import resolve_raw_column  # lazy: io chain
+    from dynamat.mechanical.shpb.pipeline import (  # lazy: io chain
+        alignment_weights, resolve_raw_column, strain_factors,
+    )
     from dynamat.ontology.query import extract_numeric_value
 
     to_si = ontology_manager.domain_queries.convert_property_to_si
@@ -926,12 +932,7 @@ def check_inputs_from_state(
     inc_bar, trs_bar, striker = eq.get("incident_bar", {}), eq.get("transmission_bar", {}), eq.get("striker_bar", {})
     inc_gauge, trs_gauge = eq.get("incident_gauge", {}), eq.get("transmission_gauge", {})
 
-    weights = {
-        "fbc": num(align, "hasFBCWeight", 0.35), "ccc": num(align, "hasCCCWeight", 0.25),
-        "srcv": num(align, "hasSRCVWeight", 0.25), "nrmse": num(align, "hasNRMSEWeight", 0.15),
-        "ramp": num(align, "hasRampMatchWeight", 0.0) or 0.0,
-        "linearity": num(align, "hasInitialLinearityWeight", 0.0) or 0.0,
-    }
+    weights = alignment_weights(align)
     metrics = getattr(state, "metrics_result", None)
     if equilibrium is None and metrics is not None:
         judged = dict(_ELASTIC_METRICS if is_elastic else _EQUILIBRIUM_METRICS)
@@ -974,6 +975,7 @@ def check_inputs_from_state(
         science_window=(science.start_idx, science.end_idx) if science is not None else None,
         rise_time_s=rise,
         run_search=run_search,
+        strain_factors=strain_factors(eq),
         is_elastic=is_elastic,
     )
 

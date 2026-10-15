@@ -3,38 +3,42 @@
 Role
 ----
 Aligns transmitted and reflected pulses to the incident pulse by
-finding integer sample shifts that maximise physical equilibrium
-criteria.  The 3-pulse aligner (:meth:`PulseAligner.align`) optimises
-two shifts (transmitted + reflected) against a weighted sum of four
-physics-informed metrics — Force Balance Coefficient (FBC),
-Concordance Correlation Coefficient (CCC), Strain Rate Coefficient
-of Variation (SRCV), and Normalised RMSE between the 1-wave and
-3-wave force traces.  The elastic 2-pulse variant
+finding integer sample shifts that maximise a weighted fitness.  The
+3-pulse aligner (:meth:`PulseAligner.align`) optimises two shifts
+(transmitted + reflected).  Since 2026-10-15 the fitness is decided by
+the operator's criterion as *timing*: ``'toe'`` (the transmitted pulse
+alone, its toe laid on the incident's, absolute strain) and ``'timing'``
+(the crossing times of transmitted + reflected against the incident at
+10-75 % of its peak); the four equilibrium metrics -- Force Balance
+Coefficient (FBC), Concordance Correlation Coefficient (CCC), Strain
+Rate Coefficient of Variation (SRCV), Normalised RMSE between the
+1-wave and 3-wave force traces -- stay as small-weight tie-breaks
+(:data:`DEFAULT_WEIGHTS`).  The elastic 2-pulse variant
 (:meth:`PulseAligner.align_elastic`) optimises a single shift
-(transmitted) against a shape-similarity blend of NCC + amplitude-
-normalised NRMSE — used during bar-on-bar calibration where the
-specimen and reflected pulse are absent.
+(transmitted) with the same two timing terms and an NCC +
+amplitude-normalised NRMSE blend -- used during bar-on-bar
+calibration where the specimen and reflected pulse are absent.
 
 Optimisation runs via SciPy's :func:`differential_evolution` over
-caller-bounded shift ranges, evaluated only over the *linear region*
-of the incident pulse (its loading ramp: the slice of the leading edge
-between the steepest slope's k-linear-fraction crossings, see
-:meth:`PulseAligner.scoring_region`).  Restricting to the linear
-region focuses the fitness on the ramp where 1-wave / 3-wave
-agreement is physically meaningful — the plateau and tail are
-excluded.  The search is seeded (``seed``), so a stored seed repeats
-it exactly.
+caller-bounded integer shift ranges; the equilibrium metrics are
+evaluated only over the *linear region* of the incident pulse (its
+loading ramp: the slice of the leading edge between the steepest
+slope's k-linear-fraction crossings, see
+:meth:`PulseAligner.scoring_region`).  The search is seeded
+(``seed``), so a stored seed repeats it exactly.
 
 Pure signal-processing — no RDF / ontology coupling, no Qt, no I/O.
 Stateless beyond the configured wave speed, specimen height,
-``k_linear`` fraction, and fitness weights.
+``k_linear`` fraction, fitness weights and gauge factors.
 
 Ontology Terms
 --------------
-None — pure signal-processing utility.  Alignment parameters are
-stored on the ``dyn:AlignmentParams`` instance by the wizard's
-alignment page (``dyn:hasKLinear``, ``dyn:hasFBCWeight``,
-``dyn:hasCCCWeight``, etc.); this module never reads or writes them.
+None read or written here.  Alignment parameters are stored on the
+``dyn:AlignmentParams`` instance by the callers (``dyn:hasKLinear``,
+``dyn:hasFBCWeight``, ``dyn:hasCCCWeight``, ``dyn:hasSRCVWeight``,
+``dyn:hasNRMSEWeight``, ``dyn:hasRampMatchWeight``,
+``dyn:hasInitialLinearityWeight``, ``dyn:hasToeWeight``,
+``dyn:hasTimingWeight``, the search bounds, ``dyn:hasAlignmentSeed``).
 
 Related Modules
 ---------------
@@ -72,10 +76,54 @@ logger = logging.getLogger(__name__)
 # Differential-evolution config shared by the 3-pulse and elastic
 # 2-pulse aligners.  Centralised here so future tuning changes one
 # place — both align() and align_elastic() forward to these values.
+# The shifts are integers (integrality on every axis) and there is no
+# gradient polish: L-BFGS-B on an objective constant between integers
+# never moved.  Population 15 per axis (SciPy's default): on the 95
+# operator-revised analyses (2026-10-15, wide box +/- N/2, seeds 1-5) it
+# gives the same shifts as 50 at a third of the evaluations (median 1590,
+# 0.63 s serial), seeds agreeing within 13 samples; 10 lost the basin once
+# (one seed 7195 samples off).
 _DE_STRATEGY: str = "best2bin"
-_DE_POPSIZE: int = 50
+_DE_POPSIZE: int = 15
 _DE_MAXITER: int = 250
 _DE_TOL: float = 5e-5
+
+# --- The operator's criterion as timing: the 'toe' and 'timing' terms ---
+# A gap of g samples scores 1 / (1 + (g / scale)^2): 1 on the target, 0.5
+# one scale away.  'toe' (T alone): T's shift against decision_rules.t_estimate
+# (T's toe on the incident's, absolute strain).  'timing' (T + R): the RMS of
+# the crossing-time gaps of T + R against the incident at 10/25/50/75 % of its
+# peak (decision_rules.EquilibriumTiming).  Scales: the operator's own scatter
+# on repeat analyses within a session (rules v2 study, 2026-10-14, 95 records,
+# session medians) T 176 and R 83 samples at 12.5 ns, so a gap inside the
+# operator's scatter keeps over half the term.  Halving or doubling both
+# changed the wide-box result by at most 4 % of records (2026-10-15).  Another
+# sampling rate needs re-validation.
+TOE_SCALE_SAMPLES: float = 176.0
+TIMING_SCALE_SAMPLES: float = 83.0
+
+#: Weight keys of the specimen fitness (:meth:`PulseAligner.align`).
+WEIGHT_KEYS: tuple[str, ...] = ('fbc', 'ccc', 'srcv', 'nrmse', 'ramp', 'linearity', 'toe', 'timing')
+
+#: The fitness before 2026-10-15: four equilibrium terms, nothing else.  What
+#: an analysed record without ``dyn:hasToeWeight`` / ``dyn:hasTimingWeight``
+#: replays with (absent terms are 0).
+LEGACY_WEIGHTS: dict[str, float] = {'fbc': 0.35, 'ccc': 0.25, 'srcv': 0.25, 'nrmse': 0.15}
+
+#: The default fitness (the ``gui:hasDefaultValue`` of the eight
+#: ``dyn:AlignmentParams`` weights).  Toe 0.63 and timing 0.27 decide; the
+#: four equilibrium terms keep 0.10 in their old proportions as tie-breaks;
+#: ramp and linearity stay off (linearity would tie the shifts to the t = 0
+#: threshold).  Chosen 2026-10-15 on the even-numbered half of the 95
+#: operator-revised analyses (one seeded run on the wide box, joint
+#: |dT|, |dR| <= 200 samples): toe:timing 30:70 60 %, 50:50 69 %, 70:30
+#: 71 %, 85:15 73 % (one record more, p90 |dR| 182 vs 174: 70:30 kept);
+#: tie-break total 0 / 0.05 / 0.10 / 0.20 / 0.35 all 69-71 %.  Held-out odd
+#: half 81 %, all 95 76 % (the old four-term fitness 2 %; the v2 rules 77 %).
+DEFAULT_WEIGHTS: dict[str, float] = {
+    'fbc': 0.035, 'ccc': 0.025, 'srcv': 0.025, 'nrmse': 0.015,
+    'ramp': 0.0, 'linearity': 0.0, 'toe': 0.63, 'timing': 0.27,
+}
 
 # The scoring (linear) region lies on the incident's leading edge, the part
 # of the rise between these fractions of peak |incident|.  Below the low one
@@ -133,6 +181,13 @@ GEOMETRIC_HALF_WIDTH_R_S: float = 2800 * 12.5e-9
 # `dynamat.gui.widgets.analysis.shpb.pages.alignment_page`, which reads the
 # user-supplied value from the form and lands here when the field is absent.
 DEFAULT_FRONT_THRESHOLD: float = 0.08
+
+
+def _similarity(gap: float, scale: float) -> float:
+    """``1 / (1 + (gap / scale)^2)``: 1 at no gap, 0.5 one scale away, 0 for an infinite gap."""
+    if not np.isfinite(gap):
+        return 0.0
+    return float(1.0 / (1.0 + (gap / scale) ** 2))
 
 
 def geometric_shifts(
@@ -217,22 +272,30 @@ def geometric_search_bounds(
 class PulseAligner:
     """Align transmitted and reflected pulses using multi-criteria optimisation.
 
-    Optimises integer sample shifts to maximise physical equilibrium
-    between 1-wave and 3-wave analysis methods using four physics-
-    informed metrics:
+    Optimises integer sample shifts against a weighted sum of terms, each
+    a similarity in [0, 1]:
 
-    - FBC   : Force Balance Coefficient (front vs back force)
-    - CCC   : Lin's Concordance Correlation Coefficient (incident vs
+    - toe    : the transmitted shift against T's toe laid on the
+      incident's (:func:`~dynamat.mechanical.shpb.core.decision_rules.t_estimate`),
+      ``1 / (1 + (gap / TOE_SCALE_SAMPLES)^2)``
+    - timing : RMS of the crossing-time gaps of (transmitted +
+      reflected) against the incident at 10/25/50/75 % of its peak
+      (:class:`~dynamat.mechanical.shpb.core.decision_rules.EquilibriumTiming`),
+      ``1 / (1 + (RMS / TIMING_SCALE_SAMPLES)^2)``
+    - FBC    : Force Balance Coefficient (front vs back force)
+    - CCC    : Lin's Concordance Correlation Coefficient (incident vs
       transmitted - reflected)
-    - SRCV  : Strain Rate Coefficient of Variation
+    - SRCV   : Strain Rate Coefficient of Variation
       (std(reflected) / mean(|reflected|), inverted via 1/(1+x))
-    - NRMSE : Normalised RMSE between incident and (transmitted -
+    - NRMSE  : Normalised RMSE between incident and (transmitted -
       reflected), inverted via 1/(1+x)
+    - ramp, linearity : the operator's criterion as shape (see Notes)
 
     Optimisation uses :func:`scipy.optimize.differential_evolution`
-    over caller-supplied integer-shift bounds, evaluated only over
-    the incident pulse's *linear region* (the loading ramp bounded by
-    the steepest slope's ``k_linear`` fraction crossings, found on the
+    over caller-supplied integer-shift bounds (integer trial vectors, no
+    gradient polish); the four equilibrium metrics are evaluated only
+    over the incident pulse's *linear region* (the loading ramp bounded
+    by the steepest slope's ``k_linear`` fraction crossings, found on the
     leading edge: :meth:`scoring_region`).  Pass ``seed`` to repeat a
     search exactly.
 
@@ -255,17 +318,25 @@ class PulseAligner:
         **higher k_linear narrows it**.  Surfaced 2026-05-18 — prior
         wording was inverted.
     weights : dict, optional
-        Fitness component weights — keys ``'fbc'``, ``'ccc'``,
-        ``'srcv'``, ``'nrmse'``, and optionally ``'ramp'`` and
-        ``'linearity'`` (the operator's criterion, see Notes; absent
-        means 0).  Defaults to
-        ``{'fbc': 0.35, 'ccc': 0.25, 'srcv': 0.25, 'nrmse': 0.15}``.
-        A ``logger.warning`` is emitted at construction if the
-        weights do not sum to 1.0 (within atol 0.01).
+        Fitness component weights, keys :data:`WEIGHT_KEYS` (``'fbc'``,
+        ``'ccc'``, ``'srcv'``, ``'nrmse'``, ``'ramp'``, ``'linearity'``,
+        ``'toe'``, ``'timing'``; absent means 0).  Defaults to
+        :data:`DEFAULT_WEIGHTS`; :data:`LEGACY_WEIGHTS` is the fitness
+        before 2026-10-15.  A ``logger.warning`` is emitted at
+        construction if the weights do not sum to 1.0 (within atol 0.01).
     front_threshold : float, default DEFAULT_FRONT_THRESHOLD (0.08)
         Fraction of peak |incident| that places t = 0 for the
         ``'linearity'`` term (:meth:`compute_aligned_time`).  Unused
-        while that term's weight is 0.
+        while that term's weight is 0; the ``'toe'`` term uses its own
+        crossings, so the default fitness is independent of the t = 0
+        threshold.
+    strain_factors : tuple of (float, float) or None, optional
+        Volts-to-strain factors of the incident and the transmission
+        gauge
+        (:func:`~dynamat.mechanical.shpb.core.stress_strain.gauge_conversion_factor`):
+        the ``'toe'`` and ``'timing'`` terms compare pulses in absolute
+        strain.  ``None`` compares the volts as they are, a fair
+        approximation only when the two gauges match.
 
     Attributes
     ----------
@@ -279,24 +350,38 @@ class PulseAligner:
         Resolved weights (defaults applied).
     front_threshold : float
         As above.
+    strain_factors : tuple of (float, float) or None
+        As above.
 
     Notes
     -----
-    **The operator's criterion as two optional terms.**  Aligning by
-    hand, the operator (1) matches the rising linear portions of the
-    incident and of (transmitted - reflected) on the equilibrium figure,
-    then (2) nudges the shifts until the stress-strain curve starts with
-    a near-straight portion after t = 0.  ``'ramp'`` scores (1): the
-    correlation of the smoothed slopes of the two traces over the
+    **Why the timing terms decide (2026-10-15).**  FBC, CCC and NRMSE
+    see only (transmitted - reflected) and SRCV only the reflected
+    pulse, so in a wide box T and R slide together at near-equal
+    fitness; and they score shape and amplitude over the mid-ramp, while
+    the operator aligns by timing (T's toe on the incident's toe; the
+    rising portions of T + R and I coincide).  On the 95
+    operator-revised analyses the four-term optimum on the wide box
+    (+/- N/2) was within 200 samples of the operator on 2 %, and it beat
+    the operator's own pair on fitness everywhere.  ``'toe'`` judges T
+    alone and breaks the ridge; ``'timing'`` then places R.  With
+    :data:`DEFAULT_WEIGHTS` the wide-box optimum is within 200 samples
+    (both shifts) on 76 % (the v2 rules, no search: 77 %; the
+    operator's own scatter is T 176 / R 83 samples, session median).
+
+    **The operator's criterion as shape.**  Aligning by hand, the
+    operator (1) matches the rising linear portions of the incident and
+    of (transmitted - reflected) on the equilibrium figure, then (2)
+    nudges the shifts until the stress-strain curve starts with a
+    near-straight portion after t = 0.  ``'ramp'`` scores (1) as shape:
+    the correlation of the smoothed slopes of the two traces over the
     incident's leading edge (:meth:`_ramp_match`).  ``'linearity'``
     scores (2): R^2 of a straight line through 1-wave stress against
     1-wave strain from t = 0 to half the peak stress
-    (:meth:`_initial_linearity`).  Both weight 0 by default, which
-    leaves the fitness, and every alignment, exactly as before; the
-    ontology declares them (``dyn:hasRampMatchWeight``,
-    ``dyn:hasInitialLinearityWeight``) like the other four.
-    :meth:`propose_front_threshold` is the third part of the criterion:
-    a t = 0 threshold from the measured rise time.
+    (:meth:`_initial_linearity`).  Both weight 0 by default
+    (``dyn:hasRampMatchWeight``, ``dyn:hasInitialLinearityWeight``).
+    :meth:`propose_front_threshold` proposes a t = 0 threshold from the
+    measured rise time (reported, never applied).
 
     See Also
     --------
@@ -330,19 +415,18 @@ class PulseAligner:
         k_linear: float = 0.35,
         weights: dict[str, float] | None = None,
         front_threshold: float = DEFAULT_FRONT_THRESHOLD,
+        strain_factors: tuple[float, float] | None = None,
     ):
         self.bar_wave_speed = bar_wave_speed
         self.specimen_height = specimen_height
         self.k_linear = k_linear
         self.front_threshold = front_threshold
-        self.weights = weights or {
-            'fbc': 0.35,
-            'ccc': 0.25,
-            'srcv': 0.25,
-            'nrmse': 0.15
-        }
+        self.strain_factors = strain_factors
+        self.weights = dict(weights) if weights else dict(DEFAULT_WEIGHTS)
         # (incident key, ramp-match window, t = 0 index), cached per incident
         self._incident_context: tuple[tuple, tuple[int, int], int] | None = None
+        # (pulses key, toe target, EquilibriumTiming), cached per pulse set
+        self._timing_context: tuple[tuple, int | None, object] | None = None
 
         # Validate weights
         if not np.isclose(sum(self.weights.values()), 1.0, atol=0.01):
@@ -626,9 +710,8 @@ class PulseAligner:
     ) -> float:
         """Negative fitness for minimization.
 
-        Combines four physics-informed metrics with user-defined weights:
-        - FBC and CCC are already in [0, 1] (CCC clipped to max(0, ccc))
-        - SRCV and NRMSE are converted via 1/(1+x) similarity transform
+        The weighted sum of :meth:`_terms` (each a similarity in [0, 1])
+        with :attr:`weights`; only the weighted terms are computed.
 
         Parameters
         ----------
@@ -646,40 +729,105 @@ class PulseAligner:
         float
             Negative weighted fitness (lower is better).
         """
-        shift_t, shift_r = shifts
-        T = self._shift_signal(trs, shift_t)
-        R = self._shift_signal(ref, shift_r)
-
-        # Calculate physics-informed metrics
-        fbc = self._force_balance_coefficient(inc, T, R, idx)
-        ccc = self._concordance_correlation(inc, T, R, idx)
-        srcv = self._strain_rate_cv(R, idx)
-        nrmse = self._normalized_rmse(inc, T, R, idx)
-
-        # Convert to similarities in [0, 1]
-        sim_ccc = max(0.0, ccc)
-        sim_srcv = 1.0 / (1.0 + srcv)
-        sim_nrmse = 1.0 / (1.0 + nrmse)
-
-        # Weighted sum
-        fitness = (
-            self.weights['fbc'] * fbc +
-            self.weights['ccc'] * sim_ccc +
-            self.weights['srcv'] * sim_srcv +
-            self.weights['nrmse'] * sim_nrmse
-        )
-
-        # The operator's criterion (weight 0 by default: not computed).
-        w_ramp = self.weights.get('ramp', 0.0)
-        w_lin = self.weights.get('linearity', 0.0)
-        if w_ramp or w_lin:
-            window, t0 = self._context_for(inc)
-            if w_ramp:
-                fitness += w_ramp * self._ramp_match(inc, T - R, window)
-            if w_lin:
-                fitness += w_lin * self._initial_linearity(T, R, t0)
-
+        weighted = {k: w for k, w in self.weights.items() if w}
+        terms = self._terms(int(round(shifts[0])), int(round(shifts[1])), inc, trs, ref, idx, weighted)
+        fitness = sum(w * terms[k] for k, w in weighted.items())
         return -fitness if not np.isnan(fitness) else 1e3
+
+    def _terms(
+        self, shift_t: int, shift_r: int, inc: np.ndarray, trs: np.ndarray, ref: np.ndarray,
+        idx: np.ndarray, keys,
+    ) -> dict[str, float]:
+        """The fitness terms named in *keys* at one shift pair, as similarities in [0, 1].
+
+        The four equilibrium metrics read only the scoring region, so
+        only those samples are shifted (:meth:`_shifted_at`, equal to
+        ``_shift_signal(x, s)[idx]``); ``ramp`` and ``linearity`` need
+        the whole shifted pulses, ``toe`` and ``timing`` the strain
+        context (:meth:`_timing_for`).
+        """
+        out: dict[str, float] = {}
+        if {'fbc', 'ccc', 'srcv', 'nrmse'} & set(keys):
+            local = np.arange(idx.size)
+            i_w = np.asarray(inc, dtype=float)[idx]
+            t_w = self._shifted_at(trs, shift_t, idx)
+            r_w = self._shifted_at(ref, shift_r, idx)
+            if 'fbc' in keys:
+                out['fbc'] = self._force_balance_coefficient(i_w, t_w, r_w, local)
+            if 'ccc' in keys:
+                out['ccc'] = max(0.0, self._concordance_correlation(i_w, t_w, r_w, local))
+            if 'srcv' in keys:
+                out['srcv'] = 1.0 / (1.0 + self._strain_rate_cv(r_w, local))
+            if 'nrmse' in keys:
+                out['nrmse'] = 1.0 / (1.0 + self._normalized_rmse(i_w, t_w, r_w, local))
+        if 'ramp' in keys or 'linearity' in keys:
+            T = self._shift_signal(trs, shift_t)
+            R = self._shift_signal(ref, shift_r)
+            window, t0 = self._context_for(inc)
+            if 'ramp' in keys:
+                out['ramp'] = self._ramp_match(inc, T - R, window)
+            if 'linearity' in keys:
+                out['linearity'] = self._initial_linearity(T, R, t0)
+        if 'toe' in keys or 'timing' in keys:
+            target, timing = self._timing_for(inc, trs, ref)
+            if 'toe' in keys:
+                out['toe'] = 0.0 if target is None else _similarity(shift_t - target, TOE_SCALE_SAMPLES)
+            if 'timing' in keys:
+                out['timing'] = _similarity(timing(shift_t, shift_r), TIMING_SCALE_SAMPLES)
+        return out
+
+    @staticmethod
+    def _shifted_at(signal: np.ndarray, shift: int, idx: np.ndarray) -> np.ndarray:
+        """``_shift_signal(signal, shift)[idx]`` without shifting the whole pulse."""
+        j = np.asarray(idx) - int(round(shift))
+        out = np.zeros(j.size)
+        ok = (j >= 0) & (j < len(signal))
+        out[ok] = np.asarray(signal, dtype=float)[j[ok]]
+        return out
+
+    def _timing_for(self, inc: np.ndarray, trs: np.ndarray, ref: np.ndarray | None):
+        """``(toe target, EquilibriumTiming)`` of the pulses, cached per pulse set.
+
+        The pulses go to positive-convention strain with
+        :attr:`strain_factors` (volts-to-strain of the incident and the
+        transmission gauge; ``None``: the volts as they are, a fair
+        approximation only when the two gauges match).  *ref* ``None``
+        (an elastic test) times T alone against the incident.
+        """
+        from . import decision_rules as rules
+
+        key = tuple((id(a), len(a), float(np.sum(np.abs(a)))) if a is not None else None
+                    for a in (inc, trs, ref))
+        if self._timing_context is None or self._timing_context[0] != key:
+            k_i, k_t = self.strain_factors or (1.0, 1.0)
+            reflected = np.zeros(len(inc)) if ref is None else ref
+            I, T, R = rules.to_positive_strain(inc, trs, reflected, k_i, k_t)
+            try:
+                target: int | None = rules.t_estimate(I, T)[0]
+            except (ValueError, IndexError):   # T never reaches a toe level: no target
+                logger.debug("No toe estimate for these pulses; the 'toe' term is 0")
+                target = None
+            # Bar on bar, T is I times the transmission coefficient (0.9-1.1):
+            # timed at I's peak scale, or a T under 0.9 I would never be timed.
+            peak_t = float(np.max(T)) if T.size else 0.0
+            timed_t = T * (float(np.max(I)) / peak_t) if ref is None and peak_t > 0 else T
+            self._timing_context = (key, target, rules.EquilibriumTiming(I, timed_t, R))
+        return self._timing_context[1], self._timing_context[2]
+
+    def toe_target(self, incident: np.ndarray, transmitted: np.ndarray) -> int | None:
+        """The transmitted shift the ``'toe'`` term scores against (:func:`decision_rules.t_estimate`).
+
+        Parameters
+        ----------
+        incident, transmitted : np.ndarray
+            Segmented pulses (volts, unshifted).
+
+        Returns
+        -------
+        int or None
+            ``None`` when T never reaches a toe level.
+        """
+        return self._timing_for(incident, transmitted, None)[0]
 
     def score_terms(
         self,
@@ -709,22 +857,14 @@ class PulseAligner:
         -------
         dict of str to float
             ``fbc``, ``ccc``, ``srcv``, ``nrmse``, ``ramp``,
-            ``linearity`` (CCC clipped at 0, SRCV and NRMSE through
-            ``1 / (1 + x)``) and ``fitness`` (the weighted sum).
+            ``linearity``, ``toe``, ``timing`` (CCC clipped at 0, SRCV
+            and NRMSE through ``1 / (1 + x)``, the two timing terms
+            through ``1 / (1 + (gap / scale)^2)``) and ``fitness`` (the
+            weighted sum).
         """
         if idx is None:
             idx = self._find_linear_region(incident, self.k_linear)
-        T = self._shift_signal(transmitted, shift_t)
-        R = self._shift_signal(reflected, shift_r)
-        window, t0 = self._context_for(incident)
-        terms = {
-            'fbc': self._force_balance_coefficient(incident, T, R, idx),
-            'ccc': max(0.0, self._concordance_correlation(incident, T, R, idx)),
-            'srcv': 1.0 / (1.0 + self._strain_rate_cv(R, idx)),
-            'nrmse': 1.0 / (1.0 + self._normalized_rmse(incident, T, R, idx)),
-            'ramp': self._ramp_match(incident, T - R, window),
-            'linearity': self._initial_linearity(T, R, t0),
-        }
+        terms = self._terms(int(shift_t), int(shift_r), incident, transmitted, reflected, idx, WEIGHT_KEYS)
         terms['fitness'] = float(sum(self.weights.get(k, 0.0) * v for k, v in terms.items()))
         return terms
 
@@ -962,7 +1102,7 @@ class PulseAligner:
             )
 
         # Run differential evolution
-        bounds = [search_bounds_t, search_bounds_r]
+        bounds = [tuple(int(v) for v in search_bounds_t), tuple(int(v) for v in search_bounds_r)]
         result = differential_evolution(
             self._fitness_function,
             bounds,
@@ -971,7 +1111,8 @@ class PulseAligner:
             popsize=_DE_POPSIZE,
             maxiter=_DE_MAXITER,
             tol=_DE_TOL,
-            polish=True,
+            polish=False,
+            integrality=[True, True],
             disp=debug,
             rng=seed,
         )
@@ -1118,7 +1259,13 @@ class PulseAligner:
     ) -> float:
         """Negative fitness for elastic 2-pulse alignment (minimization).
 
-        Combines NCC and NRMSE with equal weights.
+        ``w_toe * toe + w_timing * timing + (1 - w_toe - w_timing) *
+        (0.5 NCC + 0.5 NRMSE similarity)``, the two weights being
+        :attr:`weights` ``'toe'`` and ``'timing'`` (absent: 0, the
+        historical NCC + NRMSE blend).  ``toe`` is the specimen term
+        (T's toe on the incident's); ``timing`` times T alone against the
+        incident at the four levels, T scaled to the incident's peak (bar
+        on bar, T is the incident times the transmission coefficient).
 
         Parameters
         ----------
@@ -1134,16 +1281,24 @@ class PulseAligner:
         float
             Negative weighted fitness (lower is better).
         """
-        (shift_t,) = shifts
-        T = self._shift_signal(trs, shift_t)
-
-        ncc = self._elastic_ncc(inc, T, idx)
-        nrmse = self._elastic_nrmse(inc, T, idx)
-
-        sim_ncc = max(0.0, ncc)
-        sim_nrmse = 1.0 / (1.0 + nrmse)
-
-        fitness = 0.5 * sim_ncc + 0.5 * sim_nrmse
+        shift_t = int(round(shifts[0]))
+        w_toe = float(self.weights.get('toe') or 0.0)
+        w_timing = float(self.weights.get('timing') or 0.0)
+        w_shape = max(0.0, 1.0 - w_toe - w_timing)
+        fitness = 0.0
+        if w_shape:
+            local = np.arange(idx.size)
+            i_w = np.asarray(inc, dtype=float)[idx]
+            t_w = self._shifted_at(trs, shift_t, idx)
+            sim_ncc = max(0.0, self._elastic_ncc(i_w, t_w, local))
+            sim_nrmse = 1.0 / (1.0 + self._elastic_nrmse(i_w, t_w, local))
+            fitness += w_shape * (0.5 * sim_ncc + 0.5 * sim_nrmse)
+        if w_toe or w_timing:
+            target, timing = self._timing_for(inc, trs, None)
+            if w_toe and target is not None:
+                fitness += w_toe * _similarity(shift_t - target, TOE_SCALE_SAMPLES)
+            if w_timing:
+                fitness += w_timing * _similarity(timing(shift_t, 0), TIMING_SCALE_SAMPLES)
         return -fitness if not np.isnan(fitness) else 1e3
 
     def align_elastic(
@@ -1219,7 +1374,7 @@ class PulseAligner:
             logger.debug(f"Search bounds: transmitted={search_bounds_t}")
 
         # 1-D differential evolution
-        bounds = [search_bounds_t]
+        bounds = [tuple(int(v) for v in search_bounds_t)]
         result = differential_evolution(
             self._elastic_fitness,
             bounds,
@@ -1228,7 +1383,8 @@ class PulseAligner:
             popsize=_DE_POPSIZE,
             maxiter=_DE_MAXITER,
             tol=_DE_TOL,
-            polish=True,
+            polish=False,
+            integrality=[True],
             disp=debug,
             rng=seed,
         )

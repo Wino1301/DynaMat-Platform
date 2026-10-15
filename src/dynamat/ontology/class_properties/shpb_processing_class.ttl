@@ -281,13 +281,13 @@ dyn:hasFBCWeight rdf:type owl:DatatypeProperty ,
                           owl:FunctionalProperty ;
                  rdfs:domain dyn:AlignmentParams ;
                  rdfs:range xsd:double ;
-                 rdfs:comment "Weight for Force Balance Coefficient (FBC) criterion in alignment fitness function. FBC = 1 - mean(|front - back| / max(front, back)) where front=|inc|, back=|trs-ref|."@en ;
+                 rdfs:comment "Weight for Force Balance Coefficient (FBC) criterion in alignment fitness function. FBC = 1 - mean(|front - back| / max(front, back)) where front=|inc|, back=|trs-ref|. The four equilibrium terms are tie-breaks since 2026-10-15 (total weight 0.10 by default, in the 0.35/0.25/0.25/0.15 proportions they had as the whole fitness); an analysed record that predates dyn:hasToeWeight replays with its stored weights and the timing terms at 0."@en ;
                  rdfs:label "FBC Weight"@en ;
                  gui:hasDisplayName "FBC Weight" ;
                  gui:hasFormGroup "FitnessWeights" ;
                  gui:hasGroupOrder 2 ;
                  gui:hasDisplayOrder 1 ;
-                 gui:hasDefaultValue 0.35 .
+                 gui:hasDefaultValue 0.035 .
 
 
 ###  https://dynamat.utep.edu/ontology#hasCCCWeight
@@ -301,7 +301,7 @@ dyn:hasCCCWeight rdf:type owl:DatatypeProperty ,
                  gui:hasFormGroup "FitnessWeights" ;
                  gui:hasGroupOrder 2 ;
                  gui:hasDisplayOrder 2 ;
-                 gui:hasDefaultValue 0.25 .
+                 gui:hasDefaultValue 0.025 .
 
 
 ###  https://dynamat.utep.edu/ontology#hasSRCVWeight
@@ -315,7 +315,7 @@ dyn:hasSRCVWeight rdf:type owl:DatatypeProperty ,
                   gui:hasFormGroup "FitnessWeights" ;
                   gui:hasGroupOrder 2 ;
                   gui:hasDisplayOrder 3 ;
-                  gui:hasDefaultValue 0.25 .
+                  gui:hasDefaultValue 0.025 .
 
 
 ###  https://dynamat.utep.edu/ontology#hasNRMSEWeight
@@ -329,7 +329,7 @@ dyn:hasNRMSEWeight rdf:type owl:DatatypeProperty ,
                    gui:hasFormGroup "FitnessWeights" ;
                    gui:hasGroupOrder 2 ;
                    gui:hasDisplayOrder 4 ;
-                   gui:hasDefaultValue 0.15 .
+                   gui:hasDefaultValue 0.015 .
 
 
 ###  https://dynamat.utep.edu/ontology#hasRampMatchWeight
@@ -337,7 +337,7 @@ dyn:hasRampMatchWeight rdf:type owl:DatatypeProperty ,
                                 owl:FunctionalProperty ;
                        rdfs:domain dyn:AlignmentParams ;
                        rdfs:range xsd:double ;
-                       rdfs:comment "Weight for the ramp-match criterion in the alignment fitness function: the correlation of the smoothed slopes of the incident and of (transmitted - reflected) over the incident's leading edge, i.e. how well their rising portions coincide on the equilibrium figure. Encodes the operator's first manual alignment step. Default 0 (term off): with it the fitness, and every alignment, is the four-term one."@en ;
+                       rdfs:comment "Weight for the ramp-match criterion in the alignment fitness function: the correlation of the smoothed slopes of the incident and of (transmitted - reflected) over the incident's leading edge, i.e. how well their rising portions coincide on the equilibrium figure. Encodes the operator's first manual alignment step as shape; dyn:hasToeWeight and dyn:hasTimingWeight encode it as timing. Default 0 (term off)."@en ;
                        rdfs:label "Ramp Match Weight"@en ;
                        gui:hasDisplayName "Ramp Match Weight" ;
                        gui:hasFormGroup "FitnessWeights" ;
@@ -351,13 +351,41 @@ dyn:hasInitialLinearityWeight rdf:type owl:DatatypeProperty ,
                                        owl:FunctionalProperty ;
                               rdfs:domain dyn:AlignmentParams ;
                               rdfs:range xsd:double ;
-                              rdfs:comment "Weight for the initial-linearity criterion in the alignment fitness function: R^2 of a straight line through 1-wave stress against 1-wave strain from t = 0 (dyn:hasFrontThreshold) to half the peak stress, i.e. how straight the stress-strain curve starts. Encodes the operator's second manual alignment step (retract the incident, move the reflected forward, until the initial portion is straight). Default 0 (term off)."@en ;
+                              rdfs:comment "Weight for the initial-linearity criterion in the alignment fitness function: R^2 of a straight line through 1-wave stress against 1-wave strain from t = 0 (dyn:hasFrontThreshold) to half the peak stress, i.e. how straight the stress-strain curve starts. Encodes the operator's second manual alignment step (retract the incident, move the reflected forward, until the initial portion is straight). Default 0 (term off): with it on, the shifts would depend on the t = 0 threshold, which stays the operator's choice independent of the alignment."@en ;
                               rdfs:label "Initial Linearity Weight"@en ;
                               gui:hasDisplayName "Initial Linearity Weight" ;
                               gui:hasFormGroup "FitnessWeights" ;
                               gui:hasGroupOrder 2 ;
                               gui:hasDisplayOrder 6 ;
                               gui:hasDefaultValue 0.0 .
+
+
+###  https://dynamat.utep.edu/ontology#hasToeWeight
+dyn:hasToeWeight rdf:type owl:DatatypeProperty ,
+                          owl:FunctionalProperty ;
+                 rdfs:domain dyn:AlignmentParams ;
+                 rdfs:range xsd:double ;
+                 rdfs:comment "Weight for the toe criterion in the alignment fitness function: how close the transmitted shift lays the transmitted pulse's toe on the incident's (absolute strain; the target is the median of the 5 % crossing and the least-squares toe to 10 % and 15 % of the incident peak), scored 1 / (1 + (gap / 176 samples)^2). It judges the transmitted pulse alone, which pins the transmitted shift that the four equilibrium terms leave free along a ridge with the reflected one. Encodes the operator's first manual alignment step (the transmitted pulse's foot on the incident's). Applies to elastic bar-on-bar tests too. Absent on an analysed record aligned before 2026-10-15: that record replays with 0."@en ;
+                 rdfs:label "Toe Weight"@en ;
+                 gui:hasDisplayName "Toe Weight" ;
+                 gui:hasFormGroup "FitnessWeights" ;
+                 gui:hasGroupOrder 2 ;
+                 gui:hasDisplayOrder 7 ;
+                 gui:hasDefaultValue 0.63 .
+
+
+###  https://dynamat.utep.edu/ontology#hasTimingWeight
+dyn:hasTimingWeight rdf:type owl:DatatypeProperty ,
+                             owl:FunctionalProperty ;
+                    rdfs:domain dyn:AlignmentParams ;
+                    rdfs:range xsd:double ;
+                    rdfs:comment "Weight for the equilibrium-timing criterion in the alignment fitness function: the RMS of the gaps between the times (transmitted + reflected) and the incident cross 10, 25, 50 and 75 % of the incident peak (absolute strain, compressive positive), scored 1 / (1 + (RMS / 83 samples)^2): the rising portions of T + R and I coincide. On an elastic bar-on-bar test the transmitted pulse alone, scaled to the incident peak, is timed. Absent on an analysed record aligned before 2026-10-15: that record replays with 0."@en ;
+                    rdfs:label "Timing Weight"@en ;
+                    gui:hasDisplayName "Timing Weight" ;
+                    gui:hasFormGroup "FitnessWeights" ;
+                    gui:hasGroupOrder 2 ;
+                    gui:hasDisplayOrder 8 ;
+                    gui:hasDefaultValue 0.27 .
 
 
 ###  https://dynamat.utep.edu/ontology#hasTransmittedSearchMin

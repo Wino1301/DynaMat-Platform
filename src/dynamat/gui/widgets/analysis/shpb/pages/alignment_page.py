@@ -4,21 +4,26 @@ Wizard page 6 — multi-criterion pulse alignment for equilibrium.
 Role
 ----
 Runs :class:`PulseAligner` to find the reflected / transmitted
-shift values that maximise the equilibrium quality of the resulting
-stress-strain calculation. Aligns by a weighted combination of FBC
-(force balance), CCC (concordance correlation), SRCV (strain rate
-coefficient of variation), and NRMSE (normalised RMSE) — the
-weights live on the ``dyn:AlignmentParams`` form. Outputs the
+shift values: a weighted fitness decided by the toe and equilibrium-timing
+terms, with FBC (force balance), CCC (concordance correlation), SRCV
+(strain rate coefficient of variation) and NRMSE (normalised RMSE) as
+tie-breaks — the weights live on the ``dyn:AlignmentParams`` form; the
+gauges' volts-to-strain factors put the pulses in strain for the
+timing terms. Outputs the
 aligned pulse arrays to :attr:`state.aligned_pulses` and the time
 vector to :attr:`state.time_vector`.
 
 Ontology Terms
 --------------
 - ``dyn:AlignmentParams`` — class targeted by the form
-- ``dyn:hasFBCWeight`` / ``dyn:hasCCCWeight`` / ``dyn:hasSRCVWeight``
-  / ``dyn:hasNRMSEWeight`` — user-tuned alignment weights;
-  ``dyn:hasRampMatchWeight`` / ``dyn:hasInitialLinearityWeight`` — the
-  operator's criterion as two more terms, 0 (off) by default
+- ``dyn:hasToeWeight`` / ``dyn:hasTimingWeight`` — the deciding
+  fitness terms (T's toe on the incident's; the crossing times of
+  T + R against the incident); ``dyn:hasFBCWeight`` /
+  ``dyn:hasCCCWeight`` / ``dyn:hasSRCVWeight`` / ``dyn:hasNRMSEWeight``
+  — the equilibrium tie-breaks; ``dyn:hasRampMatchWeight`` /
+  ``dyn:hasInitialLinearityWeight`` — the operator's criterion as shape,
+  0 (off) by default.  Read by
+  :func:`dynamat.mechanical.shpb.pipeline.alignment_weights`
 - ``dyn:hasReflectedShiftValue`` / ``dyn:hasTransmittedShiftValue``
   — alignment outputs (sample-index shifts)
 - ``dyn:hasFrontThreshold`` — user-tuned fraction of peak
@@ -63,7 +68,7 @@ from ......mechanical.shpb.core.pulse_alignment import (
     PulseAligner,
     DEFAULT_FRONT_THRESHOLD,
 )
-from ......mechanical.shpb.pipeline import shift_source
+from ......mechanical.shpb.pipeline import alignment_weights, shift_source, strain_factors
 from ......ontology.query import extract_numeric_value
 from .....builders.customizable_form_builder import CustomizableFormBuilder
 
@@ -339,15 +344,8 @@ class AlignmentPage(BaseSHPBPage):
 
             k_linear = form_data.get(f"{DYN_NS}hasKLinear", 0.35)
             front_thresh = self._get_front_threshold(form_data)
-            weights = {
-                'fbc': form_data.get(f"{DYN_NS}hasFBCWeight", 0.35),
-                'ccc': form_data.get(f"{DYN_NS}hasCCCWeight", 0.25),
-                'srcv': form_data.get(f"{DYN_NS}hasSRCVWeight", 0.25),
-                'nrmse': form_data.get(f"{DYN_NS}hasNRMSEWeight", 0.15),
-                # The operator's criterion; 0 (the ontology default) = off.
-                'ramp': form_data.get(f"{DYN_NS}hasRampMatchWeight") or 0.0,
-                'linearity': form_data.get(f"{DYN_NS}hasInitialLinearityWeight") or 0.0,
-            }
+            # The eight fitness weights (absent: the pre-2026-10-15 value).
+            weights = alignment_weights(form_data)
             search_bounds_t = (
                 form_data.get(f"{DYN_NS}hasTransmittedSearchMin", -100),
                 form_data.get(f"{DYN_NS}hasTransmittedSearchMax", 100),
@@ -367,6 +365,9 @@ class AlignmentPage(BaseSHPBPage):
             self._append_log(
                 f"Weights:       fbc={weights['fbc']:.2f}  ccc={weights['ccc']:.2f}"
                 f"  srcv={weights['srcv']:.2f}  nrmse={weights['nrmse']:.2f}"
+            )
+            self._append_log(
+                f"Timing:        toe={weights['toe']:.3f}  timing={weights['timing']:.3f}"
             )
             if weights['ramp'] or weights['linearity']:
                 self._append_log(
@@ -421,6 +422,8 @@ class AlignmentPage(BaseSHPBPage):
                     bar_wave_speed=bar_wave_speed,
                     specimen_height=1.0,  # Placeholder (not used in elastic alignment)
                     k_linear=k_linear,
+                    weights=weights,
+                    strain_factors=strain_factors(equipment),
                 )
                 try:
                     with redirect_stdout(stdout_buf):
@@ -462,6 +465,7 @@ class AlignmentPage(BaseSHPBPage):
                     k_linear=k_linear,
                     weights=weights,
                     front_threshold=front_thresh,
+                    strain_factors=strain_factors(equipment),
                 )
                 try:
                     with redirect_stdout(stdout_buf):

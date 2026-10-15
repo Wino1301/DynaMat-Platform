@@ -15,13 +15,15 @@ The command-line face of :func:`dynamat.services.shpb_tests.save_shpb_test`:
   ``hasTestType=ElasticTest`` itself.
 - ``dynamat shpb analyze ID --raw CSV --user URI [--gauges INC,TRS]
   [--columns ...] [--units ...] [--choices FILE] [--windows ...]
-  [--shifts T,R] [--seed N] [--report-dir DIR] [--no-search-checks]
-  [--apply]`` -- analyse one test (a specimen ID or its test ID, or an
+  [--shifts T,R] [--seed N] [--realign] [--report-dir DIR]
+  [--no-search-checks] [--apply]`` -- analyse one test (a specimen ID or its test ID, or an
   elastic test's ``ELASTIC_SHPB_...`` ID): an existing record is edited
   (its conditions and creation stamps kept), otherwise a specimen test
   is created; an elastic test must have been set up first.  An elastic
   test takes two windows (``--windows I0:I1,T0:T1``) and one shift
-  (``--shifts T``).
+  (``--shifts T``).  Re-analysing an analysed record replays its stored
+  alignment inputs; ``--realign`` aligns it with the current method
+  instead (keeping its t = 0 threshold and detection).
 
 As with ``dynamat specimen``, a run is a **dry run by default**: it
 prints what would be written (derived pulse values, windows, shifts and
@@ -162,6 +164,9 @@ Examples:
     analyze.add_argument("--shifts", metavar="T,R",
                          help="transmitted, reflected shifts set by hand (an elastic test: T)")
     analyze.add_argument("--seed", type=int, help="search seed (default: the ontology's)")
+    analyze.add_argument("--realign", action="store_true",
+                         help="an analysed record: align with the current method, not its stored "
+                              "alignment inputs (its t = 0 threshold and detection are kept)")
     analyze.add_argument("--report-dir", metavar="DIR",
                          help="write the acceptance checks' JSON + PNG here")
     analyze.add_argument("--no-search-checks", action="store_true",
@@ -244,6 +249,7 @@ def _analyze(args: argparse.Namespace, out: TextIO) -> int:
         conditions, args.user, stage="analysis", mode=mode, raw=raw,
         analysis=choices, windows=windows, shifts=shifts, seed=args.seed, dry_run=not apply,
         report_dir=args.report_dir, run_search_checks=not args.no_search_checks,
+        realign=bool(args.realign),
     )
     _print_header("", result, out)
     _print_analysis(result, out)
