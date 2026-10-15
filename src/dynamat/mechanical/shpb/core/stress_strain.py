@@ -127,6 +127,36 @@ from ..metrics.thresholds import TAYLOR_QUINNEY_BETA
 logger = logging.getLogger(__name__)
 
 
+def gauge_conversion_factor(gauge_params: dict) -> float:
+    """Volts-to-strain factor ``Rg / (Vcal * GF * (Rg + Rcal))`` of one strain gauge.
+
+    The single source of the conversion: :meth:`StressStrainCalculator.voltage_to_strain`
+    multiplies by it, and the headless decision rules
+    (:func:`~dynamat.mechanical.shpb.core.decision_rules.to_positive_strain`)
+    use it to put the segments in strain.
+
+    Parameters
+    ----------
+    gauge_params : dict
+        ``'gauge_res'`` (ohms), ``'gauge_factor'`` (dimensionless),
+        ``'cal_voltage'`` (volts), ``'cal_resistance'`` (ohms), the keys
+        :class:`StressStrainCalculator` takes.
+
+    Returns
+    -------
+    float
+        Strain per volt.
+
+    Raises
+    ------
+    KeyError
+        A required key is missing.
+    """
+    gauge_res = float(gauge_params['gauge_res'])
+    return gauge_res / (float(gauge_params['cal_voltage']) * float(gauge_params['gauge_factor'])
+                        * (gauge_res + float(gauge_params['cal_resistance'])))
+
+
 # =============================================================================
 # Per-key provenance rules for every series produced by
 # :meth:`StressStrainCalculator.calculate`.  Single source of truth for
@@ -1306,13 +1336,5 @@ class StressStrainCalculator:
         forwarded into the ``relative_uncertainty_*`` propagation
         chains in :meth:`calculate`.
         """
-        gauge_res = gauge_params['gauge_res']
-        gauge_factor = gauge_params['gauge_factor']
-        cal_voltage = gauge_params['cal_voltage']
-        cal_resistance = gauge_params['cal_resistance']
-
-        conversion_factor = gauge_res / (cal_voltage * gauge_factor * (gauge_res + cal_resistance))
-        strain = voltage_array * conversion_factor
-
-        return strain
+        return voltage_array * gauge_conversion_factor(gauge_params)
 

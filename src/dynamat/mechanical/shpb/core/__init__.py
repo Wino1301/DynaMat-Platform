@@ -24,7 +24,15 @@ thin orchestrators around the four classes exposed here:
 Plus :class:`PulseCharacteristics` (theoretical pulse properties
 from striker geometry + bar material) and the standalone
 :func:`calculate_measured_wave_speed` (gauge-calibration helper)
-exposed via the ``pulse_characteristics`` module.
+exposed via the ``pulse_characteristics`` module, and
+``stress_strain.gauge_conversion_factor`` (the volts-to-strain factor).
+
+The :mod:`~dynamat.mechanical.shpb.core.decision_rules` module (not
+re-exported) holds the headless decision rules validated on 95
+operator-revised analyses: anchored window detection with its fallback
+ladder, the segment-length ladder, the T / R estimators and the
+verdicts of checks S, U and E, each returning its decision, evidence
+and asks.  It is not wired into the analysis yet.
 
 The module-level :data:`SHPB_PROVENANCE_RULES` constant from
 ``stress_strain`` is re-exported here as the canonical chain-of-

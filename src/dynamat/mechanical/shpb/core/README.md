@@ -41,7 +41,22 @@ Nine symbols re-exported from `dynamat.mechanical.shpb.core`:
 
 The ~29 per-method helpers exposed on `StressStrainCalculator` (`particle_velocity_1w`, `bar_force_3w`, `power_density`, `work_hardening_rate`, etc. — covering both 1-wave + 3-wave engineering / true quantities, face velocities, energy, hardening, and geometry) are public methods.  Callers that need a single derived quantity in isolation can invoke them directly rather than walking the `calculate()` result dict.
 
-The standalone module-level `calculate_measured_wave_speed` function in `pulse_characteristics.py` is also public but not in `__all__`; access via `from dynamat.mechanical.shpb.core.pulse_characteristics import calculate_measured_wave_speed`.
+The standalone module-level `calculate_measured_wave_speed` function in `pulse_characteristics.py` is also public but not in `__all__`; access via `from dynamat.mechanical.shpb.core.pulse_characteristics import calculate_measured_wave_speed`.  Likewise `gauge_conversion_factor` in `stress_strain.py`, the volts-to-strain factor `Rg / (Vcal * GF * (Rg + Rcal))` that `StressStrainCalculator.voltage_to_strain` multiplies by: `from dynamat.mechanical.shpb.core.stress_strain import gauge_conversion_factor`.
+
+### Decision rules (`decision_rules.py`)
+
+The headless SHPB decision rules (v2), validated read-only on 95 operator-revised analyses (2026-10-14), as Qt-free functions that each return a frozen result carrying the decision, its evidence and its *asks* (conditions under which an operator must answer).  Imported as a module, not re-exported: `from dynamat.mechanical.shpb.core import decision_rules`.  Every constant is a weak recommendation with its validated range in its comment; sample counts assume 12.5 ns sampling.
+
+| Function | Decides / judges |
+|---|---|
+| `choose_windows` / `anchored_windows` | Pulse windows: anchored matched-filter maxima (with geometry, then without), then `PulseDetector` with permissive k-trials, then an ask; the deciding rung is recorded as evidence |
+| `choose_segment_points`, `containment`, `lobe_bounds`, `dropped_energy` | Segment length along 25000 -> 35000 -> 40000 while a lobe crowds an edge with no energy dropped |
+| `t_by_crossing`, `t_by_toe`, `r_by_l2`, `r_by_timing`, `onset_guess`, `equilibrium_timing` | The T / R estimators in absolute strain (positive convention, `to_positive_strain`) |
+| `spread_verdict`, `user_shift_verdict`, `equilibrium_timing_verdict` | Checks S (estimator spread, R timing vs amplitude), U (a shift pair vs the estimate), E (equilibrium timing RMS) |
+| `raw_lags`, `shifts_from_raw_lags`, `striker_pulse_points` | Window-independent raw lags; `2L/c` of the logged striker |
+| `align_v2`, `pick_front_threshold`, `session_deviation(s)`, `session_*_flag` | **Not wired; pending the method decision**: a deterministic shift pair, the session-mode front threshold, session consistency and data flags |
+
+Nothing in `decision_rules` is wired into the pipeline, the service or the wizard yet.
 
 ## Usage
 
