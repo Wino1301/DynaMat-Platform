@@ -6,12 +6,14 @@ Role
 An operator accepts an SHPB analysis by looking at it: the raw traces
 and the detected windows, the segments, the equilibrium figure, the
 start of the stress-strain curve.  This module replaces those looks
-with nine quantitative checks, each returning ``pass`` / ``warn`` /
-``fail`` (or ``n/a``) with the value it judged, so an agent or a batch
-run can accept or flag an analysis the same way every time:
+with quantitative checks, each returning ``pass`` / ``warn`` / ``fail``
+(or ``n/a``) with the value it judged, so an agent or a batch run can
+accept or flag an analysis the same way every time:
 
-1. **Windows replay** -- re-detecting with the stored parameters gives
-   the stored windows (``n/a`` for windows the caller supplied).
+1. **Replay** -- re-detecting with the stored parameters gives the
+   stored windows (``n/a`` for windows the caller supplied), and one
+   seeded search on the stored box and seed gives the stored shifts
+   (``n/a`` for shifts set by hand; skipped with the search checks).
 2. **Bar wave speed** -- ``2 d_inc / (t_reflected - t_incident)`` from
    the raw arrivals lies in 4750-5100 m/s.
 3. **Transmitted lag** -- the raw transmitted arrival lies within 1500
@@ -22,26 +24,41 @@ run can accept or flag an analysis the same way every time:
    keeps 500 samples from both segment edges, and the centring move
    drops under 0.5 % of the window's energy.
 6. **Scoring region** -- the alignment scores at least 200 samples.
-7. **Shift bounds** -- each searched shift sits at least 20 samples
-   inside its bounds (``n/a`` for shifts the operator set).
-8. **Search stability** -- three seeded searches agree within 10
-   samples and the score basin is at most 200 samples wide.
-9. **Equilibrium** -- the Stage-4 equilibrium metrics (FBC plateau,
-   CCC, NRMSE, SRCV) within their trust-card bands.
+7. **Shift evidence** (key ``"U"`` / ``"S"``,
+   :mod:`~dynamat.mechanical.shpb.core.decision_rules`) -- shifts set by
+   hand against the v2 estimate on the same segments (U: pass <= 300,
+   warn <= 600 samples); searched shifts: the v2 estimators agree (S: T
+   spread <= 250, R timing vs amplitude <= 300).
+8. **Equilibrium timing** (key ``"E"``) -- RMS of the crossing-time gaps
+   of T + R against I at 10/25/50/75 % of I's peak at the chosen pair
+   (pass <= 320, warn <= 450 samples; the operators' p95 / max).
+9. **Equilibrium bands** -- the Stage-4 equilibrium metrics (FBC
+   plateau, CCC, NRMSE, SRCV) against their trust-card bands: a **test
+   descriptor**, never a failure (the operators' own analyses pass all
+   four on 5 of 95), ``warn`` when a band is missed.
+10. **Pulse-anchored windows** -- each detected window's centre within
+    half a pulse of the matched-filter window
+    (:func:`~dynamat.mechanical.shpb.core.decision_rules.anchored_windows`);
+    ``warn`` otherwise (one of the two picked another wave).
+
+Checks 7 to 10 were reworked on 2026-10-15: the search-region and
+seed-agreement checks (old 7 / 8) judged the old search, and the
+two-pass seeded ensemble reports its own spreads (``facts["alignment_search"]``
+when the caller passes them); the shift replay moved into check 1.
 
 **Elastic bar-on-bar tests** (``CheckInputs.is_elastic``: two pulses,
-no specimen, no reflected wave) run the same nine numbers with these
+no specimen, no reflected wave) run the same numbers with these
 substitutions: check 2 measures the bar wave speed from the incident ->
 transmitted arrivals, ``(d_inc + d_trs) / (t_transmitted - t_incident)``
 (the quantity the record stores as ``dyn:hasMeasuredWaveSpeed``), in
-the same band; check 7 judges the transmitted shift only; check 8
-repeats the one-dimensional elastic search and its basin along T; check
-9 judges the transmission coefficient ``TC`` (the calibration
-certificate's value) with the trust card's own band
-(:func:`~dynamat.mechanical.shpb.metrics.thresholds.assess_tc`).  Checks
-1, 3, 4, 5 and 6 apply unchanged: the windows, the transmitted arrival,
-the striker pulse length, the segment edges and the scoring region are
-the same operations on the two pulses.
+the same band; checks 7 and 8 are ``n/a`` (the v2 estimators are
+three-pulse rules); check 9 judges the transmission coefficient ``TC``
+(the calibration certificate's value) with the trust card's own band
+(:func:`~dynamat.mechanical.shpb.metrics.thresholds.assess_tc`), a
+calibration quantity that can fail.  Checks 1, 3, 4, 5, 6 and 10 apply
+unchanged: the windows, the shift replay, the transmitted arrival, the
+striker pulse length, the segment edges, the scoring region and the
+anchored windows are the same operations on the two pulses.
 
 :func:`run_checks` takes a :class:`CheckInputs` (raw signals, the
 analysis choices, the geometry in SI) and returns a :class:`CheckReport`;
@@ -73,6 +90,9 @@ Related Modules
   segmentation replayed here
 - :mod:`dynamat.mechanical.shpb.metrics.thresholds` -- the Stage-4
   bands of check 9
+- :mod:`dynamat.mechanical.shpb.core.decision_rules` -- the v2
+  estimators and verdicts of checks 7 and 8, the anchored windows of
+  check 10
 - :mod:`dynamat.services.shpb_tests` -- runs the checks on every
   headless analysis
 """
@@ -95,6 +115,7 @@ from .core.pulse_alignment import (
     PulseAligner,
     geometric_shifts,
 )
+from .core import decision_rules as D
 from .core.pulse_windows import PulseDetector, Segment
 from .metrics import thresholds as T
 
@@ -136,22 +157,9 @@ DROPPED_ENERGY_MAX: float = 0.005
 # Corpus: 3 samples on 121 of 145 before the S1 fix, 582-3363 after.
 SCORING_REGION_MIN: int = 200
 
-# --- 7. Distance of a searched shift from its bounds (samples) ---
-# Corpus: 83 of 145 stored shifts sit on a search bound.
-BOUND_MARGIN_MIN: int = 20
-
-# --- 8. Search stability ---
-# Three seeded searches must agree within 10 samples per shift; the
-# score basin (fitness within 0.005 of the best along each axis, probed
-# +/-300 samples in steps of 5) at most 200 samples wide.  Corpus
-# replays of the unseeded search: the stored-optimum basins ran
-# 450-605 samples wide (SS316A356-0072), runs differed by up to 24.
-SEED_RUNS: int = 3
-SEED_AGREEMENT_SAMPLES: int = 10
-BASIN_WIDTH_MAX: int = 200
-_BASIN_TOLERANCE: float = 0.005
-_BASIN_HALF_SPAN: int = 300
-_BASIN_STEP: int = 5
+# --- 7 / 8. Shift evidence and equilibrium timing: the bands live with the
+# estimators (decision_rules.U_PASS / U_WARN, ASK_T_SPREAD / ASK_R_DISAGREE,
+# E_PASS / E_WARN), validated on the 95 operator-revised analyses.
 
 # --- 9. Stage-4 equilibrium bands (the trust card's own assessors) ---
 _EQUILIBRIUM_METRICS = (
@@ -164,6 +172,14 @@ _EQUILIBRIUM_METRICS = (
 _ELASTIC_METRICS = (
     ("TC", T.assess_tc),
 )
+
+# --- 10. Pulse-anchored windows ---
+# A detected window whose centre lies further than this fraction of a pulse
+# (2L/c of the logged striker) from the matched-filter window's centre is
+# flagged.  95 operator-revised analyses, ontology-default detection
+# (2026-10-15): flags 30 of the 50 wrong pulses, 10 of the 235 right ones.
+# The criterion "the windows overlap" flagged 1 of the 50.
+_ANCHOR_CENTRE_FRAC: float = 0.5
 
 # Arrival detection on a raw trace: fraction of the pulse peak defining
 # the front (walking back from the peak) and the 50 % width.
@@ -184,6 +200,7 @@ _MAP_MIN_HALF_SPAN: int = 600
 _PULSES = ("incident", "transmitted", "reflected")
 _ELASTIC_PULSES = ("incident", "transmitted")
 _STATUS_RANK = {"fail": 0, "warn": 1, "pass": 2, "n/a": 3}
+_CHECK_NUMBERS = range(1, 11)
 
 
 # ============================================================================
@@ -232,7 +249,8 @@ class CheckInputs:
     window_source, shift_source : str
         ``"User"`` (set by hand) or ``"Computed"``.
     seed : int or None
-        The search seed; check 8 runs seeds ``seed .. seed + 2``.
+        The search seed (the chosen ensemble member's): check 1 replays
+        the search with it on the bounds.
     stored_windows : dict or None
         Windows the record stores (check 1); ``None`` when there is no
         stored analysis to compare.
@@ -253,10 +271,18 @@ class CheckInputs:
         Incident 10-85 % rise time; reported with its proposed front
         threshold.
     run_search : bool
-        ``False`` skips check 8 (three searches) and the score map.
+        ``False`` skips the shift replay of check 1 (one seeded search)
+        and the score map.
     strain_factors : tuple of (float, float) or None
         Volts-to-strain factors of the incident and transmission gauges,
-        for the fitness's ``'toe'`` / ``'timing'`` terms (``None``: volts).
+        for the fitness's ``'toe'`` / ``'timing'`` terms and the v2
+        estimators of checks 7 and 8 (``None``: volts for the fitness,
+        checks 7 and 8 ``n/a``).
+    search : mapping or None
+        The search the analysis ran
+        (:meth:`~dynamat.mechanical.shpb.core.pulse_alignment.EnsembleAlignment.to_dict`),
+        reported as ``facts["alignment_search"]`` (its passes' spreads
+        are the shift uncertainty).
     is_elastic : bool
         An elastic bar-on-bar test (incident and transmitted pulses
         only); see the module docstring for the checks it changes.
@@ -293,6 +319,7 @@ class CheckInputs:
     rise_time_s: float | None = None
     run_search: bool = True
     strain_factors: tuple[float, float] | None = None
+    search: Mapping[str, Any] | None = None
     is_elastic: bool = False
 
 
@@ -324,7 +351,7 @@ class CheckReport:
     ----------
     test_id : str
     results : list of CheckResult
-        Checks 1-9, in order.
+        Checks 1-10, in order.
     facts : dict
         JSON-ready measured quantities (arrivals, geometric shifts,
         scoring region, proposed front threshold, ...).
@@ -369,7 +396,7 @@ class CheckReport:
 
 def run_checks(inputs: CheckInputs) -> CheckReport:
     """
-    Run checks 1-9 on one analysis.
+    Run checks 1-10 on one analysis.
 
     Parameters
     ----------
@@ -420,28 +447,76 @@ def run_checks(inputs: CheckInputs) -> CheckReport:
     ctx["aligner"] = aligner
     report.facts["proposed_front_threshold"] = PulseAligner.propose_front_threshold(inputs.rise_time_s)
     report.facts["rise_time_s"] = inputs.rise_time_s
+    if inputs.search is not None:
+        report.facts["alignment_search"] = dict(inputs.search)
+    strain = _strain_segments(inputs, segments)
+    decision = _rules_v2(strain)
+    if decision is not None:
+        report.facts["rules_v2"] = decision.to_dict()
+    if inputs.run_search:
+        geometric = geometry.get("shifts")
+        pulses = _pulses(inputs)
+        if all(p in segments for p in pulses):
+            inc, trs = segments["incident"].data, segments["transmitted"].data
+            ctx["score_map"] = (_score_curve(inputs, aligner, inc, trs, geometric) if inputs.is_elastic
+                                else _score_map(inputs, aligner, inc, trs, segments["reflected"].data, geometric))
 
     report.results = [
-        _check_windows(inputs, signals),
+        _check_replay(inputs, signals, segments, aligner, report),
         _check_wave_speed(inputs, arrivals),
         _check_transmitted_lag(inputs, geometry),
         _check_duration(inputs, arrivals),
         _check_containment(inputs, signals, segments),
         _check_scoring_region(inputs, segments, report),
-        _check_bounds(inputs),
-        _check_search(inputs, segments, aligner, report),
+        _check_shift_evidence(inputs, decision),
+        _check_equilibrium_timing(inputs, strain, report),
         _check_equilibrium(inputs),
+        _check_anchored_windows(inputs, signals, report),
     ]
     return report
 
 
-def _check_windows(inputs: CheckInputs, signals: dict[str, np.ndarray]) -> CheckResult:
-    title = "Replayed windows equal stored windows"
+def _strain_segments(inputs: CheckInputs, segments: dict[str, Segment]):
+    """``(I, T, R)`` in positive-convention strain, or ``None`` (elastic, a missing segment or gauge)."""
+    if inputs.is_elastic or not inputs.strain_factors or not all(p in segments for p in _PULSES):
+        return None
+    return D.to_positive_strain(segments["incident"].data, segments["transmitted"].data,
+                                segments["reflected"].data, *inputs.strain_factors)
+
+
+def _rules_v2(strain) -> D.AlignmentDecision | None:
+    """The v2 estimate on the segments (checks 7 and 8), or ``None`` when it cannot be formed."""
+    if strain is None:
+        return None
+    try:
+        return D.align_v2(*strain)
+    except (ValueError, IndexError) as exc:   # degenerate pulses: the estimators have no edge to fit
+        logger.debug("v2 estimate unavailable: %s", exc)
+        return None
+
+
+def _check_replay(
+    inputs: CheckInputs, signals: dict[str, np.ndarray], segments: dict[str, Segment],
+    aligner: PulseAligner, report: CheckReport,
+) -> CheckResult:
+    """Check 1: the stored inputs reproduce the stored windows and shifts."""
+    title = "Replay: windows and shifts from the stored inputs"
+    parts = [_replay_windows(inputs, signals), _replay_shifts(inputs, segments, aligner, report)]
+    ran = [part for part in parts if part[0] != "n/a"]
+    detail = "; ".join(part[2] for part in parts)
+    if not ran:
+        return CheckResult(1, "replay", title, "n/a", detail=detail)
+    status: Status = "fail" if any(part[0] == "fail" for part in ran) else "pass"
+    return CheckResult(1, "replay", title, status, float(max(part[1] for part in ran)), "samples",
+                       "0 samples", detail)
+
+
+def _replay_windows(inputs: CheckInputs, signals: dict[str, np.ndarray]) -> tuple[str, float, str]:
+    """``(status, worst sample gap, detail)`` of re-detecting the windows."""
     if inputs.window_source == _USER_SOURCE:
-        return CheckResult(1, "windows_replay", title, "n/a",
-                           detail="windows supplied by hand (dyn:hasWindowSource \"User\")")
+        return "n/a", 0.0, "windows supplied by hand (dyn:hasWindowSource \"User\")"
     if not inputs.stored_windows or not inputs.detection:
-        return CheckResult(1, "windows_replay", title, "n/a", detail="no stored windows to replay")
+        return "n/a", 0.0, "no stored windows to replay"
     worst = 0
     notes = []
     for pulse, params in inputs.detection.items():
@@ -462,9 +537,31 @@ def _check_windows(inputs: CheckInputs, signals: dict[str, np.ndarray]) -> Check
         worst = max(worst, delta)
         if delta:
             notes.append(f"{pulse}: replayed {tuple(map(int, replayed))} vs stored {tuple(stored)}")
-    status: Status = "pass" if worst == 0 else "fail"
-    return CheckResult(1, "windows_replay", title, status, float(min(worst, 10 ** 9)), "samples",
-                       "0 samples", "; ".join(notes) or "all windows reproduce exactly")
+    return ("pass" if worst == 0 else "fail", float(min(worst, 10 ** 9)),
+            "; ".join(notes) or "all windows reproduce exactly")
+
+
+def _replay_shifts(
+    inputs: CheckInputs, segments: dict[str, Segment], aligner: PulseAligner, report: CheckReport,
+) -> tuple[str, float, str]:
+    """``(status, worst sample gap, detail)`` of one seeded search on the stored box and seed."""
+    if inputs.shift_source == _USER_SOURCE:
+        return "n/a", 0.0, "shifts set by hand (dyn:hasShiftSource \"User\")"
+    if not inputs.run_search:
+        return "n/a", 0.0, "shift replay skipped"
+    pulses = _pulses(inputs)
+    if not all(p in segments for p in pulses) or inputs.seed is None:
+        return "n/a", 0.0, "needs the segments and a seed"
+    inc, trs = segments["incident"].data, segments["transmitted"].data
+    ref = None if inputs.is_elastic else segments["reflected"].data
+    replay = aligner.align_ensemble(inc, trs, ref, np.arange(len(inc), dtype=float), inputs.bounds_t,
+                                    inputs.bounds_r, seed=int(inputs.seed), n_pass1=1, n_pass2=0)
+    report.facts["shift_replay"] = list(replay.shifts)
+    given = (int(inputs.shifts[0]), 0 if inputs.is_elastic else int(inputs.shifts[1]))
+    gap = max(abs(replay.shift_t - given[0]), abs(replay.shift_r - given[1]))
+    return ("pass" if gap == 0 else "fail", float(gap),
+            f"seed {inputs.seed} on the stored box gives {replay.shifts}"
+            + ("" if gap == 0 else f", stored {given}"))
 
 
 def _check_wave_speed(inputs: CheckInputs, arrivals: dict[str, dict]) -> CheckResult:
@@ -573,113 +670,35 @@ def _check_scoring_region(
                        f"[{start}, {end})")
 
 
-def _check_bounds(inputs: CheckInputs) -> CheckResult:
-    title = "Shifts inside their search bounds"
-    limits = f">= {BOUND_MARGIN_MIN} samples from a bound"
-    if inputs.shift_source == _USER_SOURCE:
-        return CheckResult(7, "shift_bounds", title, "n/a", limits=limits,
-                           detail="shifts set by hand (dyn:hasShiftSource \"User\")")
-    margins = []
-    notes = []
-    searched = [("T", inputs.shifts[0], inputs.bounds_t)]
-    if not inputs.is_elastic:   # an elastic test has no reflected shift
-        searched.append(("R", inputs.shifts[1], inputs.bounds_r))
-    for name, shift, bounds in searched:
-        lo, hi = bounds
-        if lo == hi:
-            continue
-        margin = min(shift - lo, hi - shift)
-        margins.append(margin)
-        if margin < BOUND_MARGIN_MIN:
-            notes.append(f"{name} = {shift} is {margin} from [{lo}, {hi}]")
-    if not margins:
-        return CheckResult(7, "shift_bounds", title, "n/a", limits=limits, detail="no searched shift")
-    status: Status = "fail" if notes else "pass"
-    return CheckResult(7, "shift_bounds", title, status, float(min(margins)), "samples", limits,
-                       "; ".join(notes) or ("the shift is clear of its bounds" if inputs.is_elastic
-                                            else "both shifts clear of their bounds"))
-
-
-def _check_search(
-    inputs: CheckInputs, segments: dict[str, Segment], aligner: PulseAligner, report: CheckReport,
-) -> CheckResult:
+def _check_shift_evidence(inputs: CheckInputs, decision: D.AlignmentDecision | None) -> CheckResult:
+    """Check 7: U (shifts set by hand vs the v2 estimate) or S (the v2 estimators agree)."""
+    user = inputs.shift_source == _USER_SOURCE
+    key, title = (("U", "Hand-set shifts vs the v2 estimate") if user
+                  else ("S", "The v2 shift estimators agree"))
     if inputs.is_elastic:
-        return _check_elastic_search(inputs, segments, aligner, report)
-    title = "Search stability (seeded runs, basin width)"
-    limits = (f"runs within {SEED_AGREEMENT_SAMPLES} samples; basin <= {BASIN_WIDTH_MAX} samples")
-    if not all(p in segments for p in _PULSES):
-        return CheckResult(8, "search_stability", title, "n/a", limits=limits, detail="needs three segments")
-    inc, trs, ref = (segments[p].data for p in _PULSES)
-    if inputs.run_search:
-        geometric = report.context.get("geometry", {}).get("shifts")
-        report.context["score_map"] = _score_map(inputs, aligner, inc, trs, ref, geometric)
-    if inputs.shift_source == _USER_SOURCE:
-        return CheckResult(8, "search_stability", title, "n/a", limits=limits,
-                           detail="shifts set by hand: no search to repeat")
-    if not inputs.run_search:
-        return CheckResult(8, "search_stability", title, "n/a", limits=limits, detail="search runs skipped")
-    t = np.arange(len(inc), dtype=float)
-    base = inputs.seed if inputs.seed is not None else 1
-    runs = []
-    for k in range(SEED_RUNS):
-        _, _, _, st, sr = aligner.align(inc, trs, ref, t, search_bounds_t=inputs.bounds_t,
-                                        search_bounds_r=inputs.bounds_r, seed=base + k)
-        runs.append((st, sr))
-    spread = max(max(r[0] for r in runs) - min(r[0] for r in runs),
-                 max(r[1] for r in runs) - min(r[1] for r in runs))
-    idx = PulseAligner._find_linear_region(inc, inputs.k_linear)
-    basin_t = _basin_width(aligner, inc, trs, ref, idx, inputs.shifts, axis=0)
-    basin_r = _basin_width(aligner, inc, trs, ref, idx, inputs.shifts, axis=1)
-    report.facts["seeded_runs"] = runs
-    report.facts["basin_width"] = {"T": basin_t, "R": basin_r}
-    basin = max(basin_t, basin_r)
-    if spread > SEED_AGREEMENT_SAMPLES:
-        status: Status = "fail"
-    elif basin > BASIN_WIDTH_MAX:
-        status = "warn"
-    else:
-        status = "pass"
-    return CheckResult(8, "search_stability", title, status, float(spread), "samples", limits,
-                       f"runs {runs}; basin T {basin_t}, R {basin_r} samples")
+        return CheckResult(7, key, title, "n/a", detail="the v2 estimators are three-pulse rules")
+    if decision is None:
+        return CheckResult(7, key, title, "n/a",
+                           detail="needs the three segments and both gauges' volts-to-strain factors")
+    verdict = (D.user_shift_verdict(tuple(inputs.shifts), decision.shifts) if user
+               else D.spread_verdict(decision))
+    return CheckResult(7, key, title, verdict.status, verdict.value, "samples", verdict.limits,
+                       verdict.detail)
 
 
-def _check_elastic_search(
-    inputs: CheckInputs, segments: dict[str, Segment], aligner: PulseAligner, report: CheckReport,
-) -> CheckResult:
-    """Check 8 of an elastic test: the one-dimensional search over T, repeated."""
-    title = "Search stability (seeded runs, basin width; elastic, T only)"
-    limits = (f"runs within {SEED_AGREEMENT_SAMPLES} samples; basin <= {BASIN_WIDTH_MAX} samples")
-    if not all(p in segments for p in _ELASTIC_PULSES):
-        return CheckResult(8, "search_stability", title, "n/a", limits=limits, detail="needs two segments")
-    inc, trs = segments["incident"].data, segments["transmitted"].data
-    if inputs.run_search:
-        geometric = report.context.get("geometry", {}).get("shifts")
-        report.context["score_map"] = _score_curve(inputs, aligner, inc, trs, geometric)
-    if inputs.shift_source == _USER_SOURCE:
-        return CheckResult(8, "search_stability", title, "n/a", limits=limits,
-                           detail="shift set by hand: no search to repeat")
-    if not inputs.run_search:
-        return CheckResult(8, "search_stability", title, "n/a", limits=limits, detail="search runs skipped")
-    t = np.arange(len(inc), dtype=float)
-    base = inputs.seed if inputs.seed is not None else 1
-    runs = [int(aligner.align_elastic(inc, trs, t, search_bounds_t=inputs.bounds_t, seed=base + k)[2])
-            for k in range(SEED_RUNS)]
-    spread = max(runs) - min(runs)
-    idx = PulseAligner._find_linear_region(inc, inputs.k_linear)
-    offsets = np.arange(-_BASIN_HALF_SPAN, _BASIN_HALF_SPAN + 1, _BASIN_STEP)
-    values = np.array([-aligner._elastic_fitness((inputs.shifts[0] + int(off),), inc, trs, idx)
-                       for off in offsets])
-    basin = int(_BASIN_STEP * np.sum(values >= values.max() - _BASIN_TOLERANCE))
-    report.facts["seeded_runs"] = runs
-    report.facts["basin_width"] = {"T": basin}
-    if spread > SEED_AGREEMENT_SAMPLES:
-        status: Status = "fail"
-    elif basin > BASIN_WIDTH_MAX:
-        status = "warn"
-    else:
-        status = "pass"
-    return CheckResult(8, "search_stability", title, status, float(spread), "samples", limits,
-                       f"runs {runs}; basin T {basin} samples")
+def _check_equilibrium_timing(inputs: CheckInputs, strain, report: CheckReport) -> CheckResult:
+    """Check 8: E, the equilibrium timing on the rising edge at the chosen pair."""
+    title = "Equilibrium timing (T + R vs I crossings)"
+    if inputs.is_elastic:
+        return CheckResult(8, "E", title, "n/a", detail="no reflected pulse")
+    if strain is None:
+        return CheckResult(8, "E", title, "n/a",
+                           detail="needs the three segments and both gauges' volts-to-strain factors")
+    rms = D.EquilibriumTiming(*strain)(int(inputs.shifts[0]), int(inputs.shifts[1]))
+    report.facts["equilibrium_timing_rms"] = rms if np.isfinite(rms) else None
+    verdict = D.equilibrium_timing_verdict(rms)
+    return CheckResult(8, "E", title, verdict.status, verdict.value, "samples", verdict.limits,
+                       verdict.detail)
 
 
 def _check_equilibrium(inputs: CheckInputs) -> CheckResult:
@@ -688,8 +707,8 @@ def _check_equilibrium(inputs: CheckInputs) -> CheckResult:
         limits = "TC within its trust-card band (0.95-1.05 pass, 0.90-1.10 acceptable)"
         key, metrics, missing = "transmission_coefficient", _ELASTIC_METRICS, "no transmission coefficient"
     else:
-        title = "Stage-4 equilibrium bands"
-        limits = "FBC plateau, CCC, NRMSE, SRCV within their trust-card bands"
+        title = "Stage-4 equilibrium bands (test descriptor)"
+        limits = "FBC plateau, CCC, NRMSE, SRCV against their trust-card bands; never a failure"
         key, metrics, missing = "equilibrium", _EQUILIBRIUM_METRICS, "no equilibrium metrics"
     values = dict(inputs.equilibrium or {})
     tiers = {}
@@ -700,15 +719,49 @@ def _check_equilibrium(inputs: CheckInputs) -> CheckResult:
         tiers[name] = (float(value), assess(float(value)).tier)
     if not tiers:
         return CheckResult(9, key, title, "n/a", limits=limits, detail=missing)
-    if any(t == "Failed" for _, t in tiers.values()):
-        status: Status = "fail"
+    if inputs.is_elastic and any(t == "Failed" for _, t in tiers.values()):
+        status: Status = "fail"          # a bar-on-bar calibration quantity
     elif any(t != "Pass" for _, t in tiers.values()):
-        status = "warn"
+        status = "warn"                  # a specimen test's equilibrium describes the test
     else:
         status = "pass"
     detail = ", ".join(f"{n} {v:.4g} ({t})" for n, (v, t) in tiers.items())
     worst = tiers.get("FBC_Plateau", next(iter(tiers.values())))[0]
     return CheckResult(9, key, title, status, worst, None, limits, detail)
+
+
+def _check_anchored_windows(
+    inputs: CheckInputs, signals: dict[str, np.ndarray], report: CheckReport,
+) -> CheckResult:
+    """Check 10: each detected window near the pulse-anchored (matched-filter) window."""
+    title = "Windows near the pulse-anchored windows"
+    if not (inputs.striker_length and inputs.striker_wave_speed and inputs.incident_gauge_distance
+            and inputs.incident_wave_speed):
+        return CheckResult(10, "anchored_windows", title, "n/a",
+                           detail="needs the striker length and wave speed and the incident gauge geometry")
+    pulse_points = D.striker_pulse_points(inputs.striker_length, inputs.striker_wave_speed,
+                                          inputs.sampling_interval)
+    limit = _ANCHOR_CENTRE_FRAC * pulse_points
+    limits = f"centre within {limit:.0f} samples ({_ANCHOR_CENTRE_FRAC} pulse)"
+    lag = inputs.incident_gauge_distance / inputs.incident_wave_speed / inputs.sampling_interval
+    anchored, _ = D.anchored_windows(np.asarray(inputs.incident_signal, float),
+                                     np.asarray(inputs.transmitted_signal, float), pulse_points,
+                                     lag, None if inputs.is_elastic else 2.0 * lag)
+    report.facts["anchored_windows"] = {p: list(w) for p, w in anchored.items()}
+    gaps, notes = {}, []
+    for pulse in _pulses(inputs):
+        window, anchor = inputs.windows.get(pulse), anchored.get(pulse)
+        if window is None or anchor is None:
+            notes.append(f"{pulse}: no {'window' if window is None else 'anchored window'}")
+            continue
+        gaps[pulse] = abs((window[0] + window[1]) / 2 - (anchor[0] + anchor[1]) / 2)
+        if gaps[pulse] > limit:
+            notes.append(f"{pulse}: centre {gaps[pulse]:.0f} samples from the anchored {tuple(anchor)}")
+    if not gaps:
+        return CheckResult(10, "anchored_windows", title, "n/a", limits=limits, detail="; ".join(notes))
+    status: Status = "warn" if any(g > limit for g in gaps.values()) else "pass"
+    return CheckResult(10, "anchored_windows", title, status, round(max(gaps.values()), 1), "samples",
+                       limits, "; ".join(notes) or "every window sits on its anchored pulse")
 
 
 # ============================================================================
@@ -795,18 +848,6 @@ def _geometry(inputs: CheckInputs, segments: dict[str, Segment], arrivals: dict[
     return out
 
 
-def _basin_width(aligner, inc, trs, ref, idx, shifts, axis: int) -> int:
-    """Samples along one axis where the fitness stays within tolerance of its best."""
-    offsets = np.arange(-_BASIN_HALF_SPAN, _BASIN_HALF_SPAN + 1, _BASIN_STEP)
-    values = []
-    for off in offsets:
-        pair = [shifts[0], shifts[1]]
-        pair[axis] += int(off)
-        values.append(-aligner._fitness_function(tuple(pair), inc, trs, ref, idx, None))
-    values = np.array(values)
-    return int(_BASIN_STEP * np.sum(values >= values.max() - _BASIN_TOLERANCE))
-
-
 def _score_map(inputs: CheckInputs, aligner, inc, trs, ref, geometric=None) -> dict[str, Any]:
     """Fitness on a grid over (T, R) covering the bounds, the chosen point and the geometry."""
     st, sr = inputs.shifts
@@ -851,6 +892,7 @@ def check_inputs_from_state(
     stored_windows: dict[str, tuple[int, int]] | None = None,
     equilibrium: Mapping[str, float] | None = None,
     run_search: bool = True,
+    search: Mapping[str, Any] | None = None,
 ) -> CheckInputs:
     """
     :class:`CheckInputs` from an SHPB analysis state.
@@ -879,6 +921,8 @@ def check_inputs_from_state(
         Stage-4 values; defaults to ``state.metrics_result``'s.
     run_search : bool, optional
         As :attr:`CheckInputs.run_search`.
+    search : mapping or None, optional
+        As :attr:`CheckInputs.search`.
 
     Returns
     -------
@@ -976,6 +1020,7 @@ def check_inputs_from_state(
         rise_time_s=rise,
         run_search=run_search,
         strain_factors=strain_factors(eq),
+        search=search,
         is_elastic=is_elastic,
     )
 
@@ -1181,7 +1226,7 @@ def write_batch_report(
     rows.sort(key=lambda r: (_STATUS_RANK.get(r["status"], 3), r["test_id"]))
     counts = {s: sum(1 for r in rows if r["status"] == s) for s in ("fail", "warn", "pass", "n/a")}
     colours = {"fail": "#f8d7da", "warn": "#fff3cd", "pass": "#d4edda", "n/a": "#eeeeee"}
-    numbers = range(1, 10)
+    numbers = _CHECK_NUMBERS
     head = "".join(f"<th>{n}</th>" for n in numbers)
     body = []
     for r in rows:
@@ -1219,13 +1264,15 @@ def write_batch_report(
 
 
 _CHECK_TITLES = {
-    1: "Replayed windows equal stored windows",
+    1: "Replay: stored inputs give the stored windows and shifts",
     2: f"Incident -> reflected bar wave speed {WAVE_SPEED_MIN:.0f}-{WAVE_SPEED_MAX:.0f} m/s",
     3: f"Incident -> transmitted lag within +/-{LAG_TOLERANCE_SAMPLES} samples of geometry",
     4: f"Incident 50 % width / (2L/C) in {DURATION_RATIO_MIN}-{DURATION_RATIO_MAX}",
     5: f"Lobe margin >= {LOBE_MARGIN_MIN} samples, dropped energy < {DROPPED_ENERGY_MAX:.1%}",
     6: f"Scoring region >= {SCORING_REGION_MIN} samples",
-    7: f"Searched shifts >= {BOUND_MARGIN_MIN} samples inside their bounds",
-    8: f"{SEED_RUNS} seeded runs within {SEED_AGREEMENT_SAMPLES} samples, basin <= {BASIN_WIDTH_MAX} samples",
-    9: "Stage-4 equilibrium bands (FBC plateau, CCC, NRMSE, SRCV)",
+    7: (f"Shift evidence: U (hand-set vs v2, pass <= {D.U_PASS}) / S (v2 spread <= {D.ASK_T_SPREAD}, "
+        f"R disagreement <= {D.ASK_R_DISAGREE})"),
+    8: f"Equilibrium timing RMS: pass <= {D.E_PASS:.0f}, warn <= {D.E_WARN:.0f} samples",
+    9: "Stage-4 equilibrium bands (test descriptor, never a failure)",
+    10: f"Windows within {_ANCHOR_CENTRE_FRAC} pulse of the pulse-anchored windows",
 }

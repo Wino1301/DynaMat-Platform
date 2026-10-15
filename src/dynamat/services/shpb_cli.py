@@ -339,7 +339,10 @@ def _print_analysis(result: Any, out: TextIO) -> None:
     for pulse in _PULSES:
         if pulse in result.windows:
             start, end = result.windows[pulse]
-            print(f"    window {pulse:<11} {start:>7} - {end:<7} ({result.window_source})", file=out)
+            source = getattr(result, "detection_source", {}).get(pulse)
+            print(f"    window {pulse:<11} {start:>7} - {end:<7} ({result.window_source}"
+                  + (f"; parameters {source}" if source and result.window_source != "User" else "") + ")",
+                  file=out)
     elastic = getattr(result, "is_elastic", False)    # an elastic test has no reflected shift
     if result.expected_shifts is not None:
         t, r = result.expected_shifts
@@ -350,7 +353,9 @@ def _print_analysis(result: Any, out: TextIO) -> None:
               + f"  seed {result.seed}", file=out)
     search = getattr(result, "alignment_search", None)
     if search:
+        centre = getattr(result, "search_centre", None)
         print(f"    search region         {result.search_region}"
+              + (f" around v2 ({centre[0]}" + ("" if elastic else f", {centre[1]}") + ")" if centre else "")
               + ("  (widened once)" if search.get("widened") else ""), file=out)
         for k, p in enumerate(search["passes"], start=1):
             (t0, t1), (r0, r1) = p["bounds_t"], p["bounds_r"]

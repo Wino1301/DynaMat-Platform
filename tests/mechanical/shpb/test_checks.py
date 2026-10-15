@@ -11,18 +11,22 @@ that does not replay.  Diagnostics: JSON + PNG per test, batch HTML
 with failures first.
 
 Validates that:
-- the clean record passes checks 1-7 and 9 (8 does not fail);
+- the clean record passes every check (1-10; the shift replay of check 1
+  runs with the search checks);
 - each injected defect fails its own check, with the value that shows
-  it (the implied gauge distance, the wave speed, the width ratio);
-- hand-set windows / shifts make checks 1, 7 and 8 ``n/a``;
-- the Stage-4 bands map Pass / Acceptable / Failed to pass / warn / fail;
+  it (the implied gauge distance, the wave speed, the width ratio, a
+  shift that does not replay, a hand-set shift far from the v2
+  estimate, a window on another wave);
+- hand-set windows / shifts make check 1 ``n/a`` and check 7 judge U;
+- the Stage-4 bands are a test descriptor: Pass / Acceptable / Failed map
+  to pass / warn / warn (never a failure on a specimen test);
 - ``write_diagnostics`` and ``write_batch_report`` write their files,
   failures listed first;
 - an elastic bar-on-bar record (two pulses) measures the bar wave speed
-  incident -> transmitted (check 2), judges the transmitted shift only
-  (7), repeats the 1-D elastic search (8) and the transmission
-  coefficient band (9); a wrong gauge distance fails 2 and 3; its
-  diagnostics plot draws the 1-D score curve.
+  incident -> transmitted (check 2), replays its one shift (1), leaves 7
+  and 8 ``n/a`` (three-pulse rules) and judges the transmission
+  coefficient band (9, which can fail); a wrong gauge distance fails 2
+  and 3; its diagnostics plot draws the 1-D score curve.
 """
 
 from __future__ import annotations
@@ -39,7 +43,7 @@ from dynamat.mechanical.shpb.checks import (
     write_batch_report,
     write_diagnostics,
 )
-from dynamat.mechanical.shpb.core.pulse_alignment import geometric_shifts
+from dynamat.mechanical.shpb.core.pulse_alignment import PulseAligner, geometric_shifts
 from dynamat.mechanical.shpb.core.pulse_windows import PulseDetector
 
 DT = 12.5e-9
@@ -98,11 +102,16 @@ def _inputs(**overrides) -> CheckInputs:
         {p: s.raw_start for p, s in segments.items()},
         incident_gauge_distance=D_INC, transmitted_gauge_distance=D_TRS,
         incident_wave_speed=C, transmitted_wave_speed=C, sampling_interval=DT))
+    bounds_t, bounds_r = (shift_t - 200, shift_t + 200), (shift_r - 200, shift_r + 200)
+    # The shifts a seeded search finds on that box (seed 1), as a searched record stores them.
+    *_, shift_t, shift_r = PulseAligner(C, 1.0, strain_factors=(1.0, 1.0)).align(
+        segments["incident"].data, segments["transmitted"].data, segments["reflected"].data,
+        np.arange(N_SEG, dtype=float), search_bounds_t=bounds_t, search_bounds_r=bounds_r, seed=1)
     base = CheckInputs(
         test_id="SYN_0001_SHPBTest", incident_signal=inc_channel, transmitted_signal=trs_channel,
         sampling_interval=DT, windows=windows, polarity=polarity, segment_points=N_SEG,
         segment_threshold=0.01, sign_tolerance=0.0, shifts=(shift_t, shift_r),
-        bounds_t=(shift_t - 200, shift_t + 200), bounds_r=(shift_r - 200, shift_r + 200),
+        bounds_t=bounds_t, bounds_r=bounds_r, strain_factors=(1.0, 1.0),
         stored_windows=dict(windows), detection=detection,
         incident_gauge_distance=D_INC, transmitted_gauge_distance=D_TRS,
         incident_wave_speed=C, transmitted_wave_speed=C, striker_length=STRIKER, striker_wave_speed=C,
@@ -124,9 +133,11 @@ def clean_report():
 class TestCleanRecord:
     def test_every_check_passes(self, clean_report):
         status = _status(clean_report)
-        assert {n: status[n] for n in (1, 2, 3, 4, 5, 6, 7, 9)} == {
-            1: "pass", 2: "pass", 3: "pass", 4: "pass", 5: "pass", 6: "pass", 7: "pass", 9: "pass"}
-        assert status[8] == "n/a"                        # run_search=False
+        assert status == {n: "pass" for n in range(1, 11)}, \
+            {r.number: (r.status, r.detail) for r in clean_report.results if r.status != "pass"}
+        by = {r.number: r for r in clean_report.results}
+        assert by[7].key == "S" and by[8].key == "E"         # searched shifts: the v2 estimators agree
+        assert "replay skipped" in by[1].detail             # run_search=False
 
     def test_values(self, clean_report):
         by = {r.number: r for r in clean_report.results}
@@ -134,13 +145,19 @@ class TestCleanRecord:
         assert abs(by[3].value) < 300
         assert 0.85 <= by[4].value <= 1.05
         assert by[6].value >= 200
+        assert by[8].value <= 320
+        assert "rules_v2" in clean_report.facts and "anchored_windows" in clean_report.facts
 
-    def test_seeded_search_is_stable(self):
+    def test_the_stored_search_replays(self):
         report = run_checks(_inputs(run_search=True))
-        result = next(r for r in report.results if r.number == 8)
-        assert result.status in ("pass", "warn")
-        assert result.value <= 10
+        result = next(r for r in report.results if r.number == 1)
+        assert result.status == "pass" and result.value == 0
+        assert tuple(report.facts["shift_replay"]) == _inputs().shifts
         assert "score_map" in report.context
+
+    def test_the_search_is_reported_when_passed(self):
+        search = {"shifts": [1, 2], "passes": [{"spread": [0.0, 1.5]}]}
+        assert run_checks(_inputs(search=search)).facts["alignment_search"] == search
 
 
 class TestInjectedDefects:
@@ -162,11 +179,34 @@ class TestInjectedDefects:
         assert result.status == "fail"
         assert result.value > 1.05
 
-    def test_shift_on_its_bound_fails(self):
+    def test_a_stored_shift_that_does_not_replay_fails(self):
+        inputs = _inputs(run_search=True)
+        st, sr = inputs.shifts
+        report = run_checks(replace(inputs, shifts=(st + 5, sr)))
+        result = next(r for r in report.results if r.number == 1)
+        assert result.status == "fail" and result.value == 5
+
+    def test_a_hand_set_shift_far_from_the_estimate_fails_u(self):
+        inputs = _inputs(shift_source="User")
+        st, sr = inputs.shifts
+        result = next(r for r in run_checks(replace(inputs, shifts=(st + 700, sr))).results if r.number == 7)
+        assert (result.key, result.status) == ("U", "fail") and result.value >= 600
+
+    def test_a_reflected_shift_off_the_rise_fails_e(self):
         inputs = _inputs()
         st, sr = inputs.shifts
-        report = run_checks(replace(inputs, bounds_t=(st - 200, st)))
-        assert _status(report)[7] == "fail"
+        warned = next(r for r in run_checks(replace(inputs, shifts=(st, sr + 800))).results if r.number == 8)
+        assert warned.status == "warn" and 320 < warned.value <= 450
+        result = next(r for r in run_checks(replace(inputs, shifts=(st, sr + 2000))).results if r.number == 8)
+        assert result.status == "fail" and result.value > 450
+
+    def test_a_window_on_another_wave_is_flagged(self):
+        inputs = _inputs()
+        windows = dict(inputs.windows)
+        s, e = windows["reflected"]
+        windows["reflected"] = (s + PULSE, e + PULSE)
+        result = next(r for r in run_checks(replace(inputs, windows=windows)).results if r.number == 10)
+        assert result.status == "warn" and result.value > PULSE / 2
 
     def test_window_that_does_not_replay_fails(self):
         inputs = _inputs()
@@ -183,18 +223,26 @@ class TestInjectedDefects:
 
 
 class TestHandSetChoices:
-    def test_user_windows_and_shifts_are_not_judged_as_searched(self):
+    def test_user_windows_and_shifts_are_not_replayed(self):
         report = run_checks(_inputs(window_source="User", shift_source="User", run_search=True))
         status = _status(report)
-        assert status[1] == status[7] == status[8] == "n/a"
+        assert status[1] == "n/a"
+        by = {r.number: r for r in report.results}
+        assert by[7].key == "U" and by[7].status == "pass"   # the hand-set pair agrees with v2
+        assert by[8].status == "pass"
         assert "score_map" in report.context            # still mapped for the plot
+
+    def test_without_gauge_factors_the_v2_checks_do_not_run(self):
+        status = _status(run_checks(_inputs(strain_factors=None)))
+        assert status[7] == status[8] == "n/a"
 
 
 class TestEquilibriumBands:
     @pytest.mark.parametrize("values, expected", [
         ({"FBC_Plateau": 0.95, "CCC": 0.97, "NRMSE": 0.08, "SRCV": 0.1}, "pass"),
         ({"FBC_Plateau": 0.87, "CCC": 0.97, "NRMSE": 0.08, "SRCV": 0.1}, "warn"),
-        ({"FBC_Plateau": 0.95, "CCC": 0.5, "NRMSE": 0.08, "SRCV": 0.1}, "fail"),
+        # a test descriptor: a Failed band warns, never fails (the operators pass 5/95)
+        ({"FBC_Plateau": 0.95, "CCC": 0.5, "NRMSE": 0.08, "SRCV": 0.1}, "warn"),
         ({}, "n/a"),
     ])
     def test_bands(self, values, expected):
@@ -262,22 +310,13 @@ def elastic_report():
 class TestElastic:
     def test_clean_record(self, elastic_report):
         status = _status(elastic_report)
-        assert {n: status[n] for n in (2, 3, 4, 5, 6, 7, 9)} == {
-            2: "pass", 3: "pass", 4: "pass", 5: "pass", 6: "pass", 7: "pass", 9: "pass"}
-        assert status[1] == "n/a" and status[8] == "n/a"   # no stored windows; search skipped
+        assert {n: status[n] for n in (2, 3, 4, 5, 6, 9, 10)} == {
+            2: "pass", 3: "pass", 4: "pass", 5: "pass", 6: "pass", 9: "pass", 10: "pass"}
+        assert status[1] == "n/a"                          # no stored windows; replay skipped
+        assert status[7] == status[8] == "n/a"             # three-pulse rules
         by = {r.number: r for r in elastic_report.results}
         assert "transmitted" in by[2].title and by[2].value == pytest.approx(C, rel=0.02)
         assert by[9].key == "transmission_coefficient" and by[9].value == pytest.approx(0.98)
-
-    def test_reflected_bounds_are_not_judged(self):
-        # The reflected shift sits on its (meaningless) bound: an elastic test ignores it.
-        report = run_checks(_elastic_inputs(bounds_r=(0, 100)))
-        assert _status(report)[7] == "pass"
-
-    def test_transmitted_shift_on_its_bound_fails(self):
-        inputs = _elastic_inputs()
-        report = run_checks(replace(inputs, bounds_t=(inputs.shifts[0], inputs.shifts[0] + 400)))
-        assert _status(report)[7] == "fail"
 
     def test_wrong_gauge_distance_fails_the_speed_and_the_lag(self):
         status = _status(run_checks(_elastic_inputs(transmitted_gauge_distance=0.5)))
@@ -287,11 +326,12 @@ class TestElastic:
     def test_transmission_coefficient_band(self, tc, expected):
         assert _status(run_checks(_elastic_inputs(equilibrium={"TC": tc})))[9] == expected
 
-    def test_elastic_search_is_stable_and_plotted(self, tmp_path):
-        report = run_checks(_elastic_inputs(run_search=True))
-        result = next(r for r in report.results if r.number == 8)
-        assert result.status in ("pass", "warn") and result.value <= 10
-        assert len(report.facts["seeded_runs"]) == 3 and set(report.facts["basin_width"]) == {"T"}
+    def test_elastic_shift_replays_and_is_plotted(self, tmp_path):
+        inputs = _elastic_inputs(run_search=True)
+        replayed = run_checks(inputs).facts["shift_replay"]
+        report = run_checks(replace(inputs, shifts=(replayed[0], 0)))
+        result = next(r for r in report.results if r.number == 1)
+        assert result.status == "pass" and replayed[1] == 0
         assert "r" not in report.context["score_map"]      # one curve over T
         paths = write_diagnostics(report, tmp_path)
         assert paths["png"].stat().st_size > 10_000

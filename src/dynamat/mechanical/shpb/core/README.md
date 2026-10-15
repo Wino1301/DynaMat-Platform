@@ -56,7 +56,7 @@ The headless SHPB decision rules (v2), validated read-only on 95 operator-revise
 | `raw_lags`, `shifts_from_raw_lags`, `striker_pulse_points` | Window-independent raw lags; `2L/c` of the logged striker |
 | `align_v2`, `pick_front_threshold`, `session_deviation(s)`, `session_*_flag` | **Not wired; pending the method decision**: a deterministic shift pair, the session-mode front threshold, session consistency and data flags |
 
-Only `t_estimate` and `EquilibriumTiming` are wired (through `PulseAligner`'s fitness); the rest of `decision_rules` is not wired into the pipeline, the service or the wizard yet.
+Wired: `t_estimate` and `EquilibriumTiming` (`PulseAligner`'s fitness), `align_v2`'s pair (the centre of the headless search box, `pipeline.toe_search_bounds`), the S / U / E verdicts and `anchored_windows` (acceptance checks 7, 8, 10).  Not wired: `choose_windows` as the detector (detection stays `PulseDetector`; anchored bounds measured worse), `choose_segment_points`, `pick_front_threshold`, the session rules.
 
 ## Usage
 

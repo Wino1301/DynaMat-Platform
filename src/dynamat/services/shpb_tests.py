@@ -30,18 +30,23 @@ tensile polarity is a per-link default).  Then the wizard's stages on
 :class:`~dynamat.mechanical.shpb.pipeline.AnalysisState`:
 
 1. windows: given (``windows=``, flagged ``dyn:hasWindowSource "User"``)
-   or detected with :class:`PulseDetector` (``"Computed"``);
+   or detected with :class:`PulseDetector` (``"Computed"``), its
+   parameters (k-trials, separation, metric) from the stored record (an
+   edit), else the analysed records of the same session (same test date,
+   bars and gauges: their modal values), else the ontology defaults;
 2. segmentation;
 3. shifts: given (``shifts=``, bounds pinned to them, ``"User"``) or the
    seeded search (``"Computed"``; the replay box and seed stored): the
    two-pass seeded ensemble
    (:func:`~dynamat.mechanical.shpb.pipeline.search_shifts`) over the
-   caller's bounds, or over the region centred on the shift pair the bar
-   geometry predicts
+   caller's bounds, else over the box around the v2 rules' shift pair
+   (:func:`~dynamat.mechanical.shpb.pipeline.toe_search_bounds`), else
+   around the shift pair the bar geometry predicts
    (:func:`~dynamat.mechanical.shpb.pipeline.expected_shifts`,
    :func:`~dynamat.mechanical.shpb.core.pulse_alignment.geometric_search_bounds`;
-   widened once when pass 1 sits on a bound, then an ask); on an edit,
-   one seeded search replaying the stored region and seed;
+   the automatic boxes are widened once when pass 1 sits on a bound, then
+   an ask); on an edit, one seeded search replaying the stored region and
+   seed;
 4. stress-strain and the trust card;
 5. the acceptance checks (:mod:`dynamat.mechanical.shpb.checks`), with
    their JSON + 4-panel PNG written to ``report_dir``;
@@ -124,9 +129,16 @@ are flagged as set by hand).
 
 **Automatic detection.**  The detection parameters start at the
 ontology defaults, the wizard's starting values that an operator tunes
-per record (on an edit of an analysed record, at its stored ones: see
-Edit); a misdetected window shows in checks 1 (replay) and 3
-(lag).  Per-pulse choices (``analysis={"reflected": {"hasKTrials":
+per record, over which lie the modal k-trials, separation and metric of
+the analysed records of the same session (same test date, incident /
+transmission bars and gauges; ``SHPBSaveResult.detection_source``), and
+on an edit of an analysed record its stored ones (see Edit).  On the 95
+operator-revised analyses (2026-10-15, pulse points from the logged
+striker) the session's modal parameters found the operator's pulse on
+96 % of pulses (all three on 80 of 91 records), the defaults on 79 %
+(50 of 95); bounding the detector to the pulse-anchored windows was
+worse (72-75 %), so it is a check (10) instead.  A misdetected window
+shows in checks 1 (replay), 3 (lag) and 10 (anchored).  Per-pulse choices (``analysis={"reflected": {"hasKTrials":
 "1500,1000,500"}}``) or ``windows=`` correct it.
 
 **Edit.**  ``mode="edit"`` starts from the stored record's conditions
@@ -219,6 +231,8 @@ _OUTPUT_FIELDS = frozenset(DYN + p for p in (
 ))
 #: The search seed: read-only on the form, but an input of the seeded search.
 _SEED = DYN + "hasAlignmentSeed"
+#: The detection parameters taken from the session's records (their modal values).
+_SESSION_DETECTION = frozenset(DYN + p for p in ("hasKTrials", "hasMinSeparation", "hasSelectionMetric"))
 #: The t = 0 threshold: the one alignment input a realign keeps (the operator's choice).
 _FRONT_THRESHOLD = DYN + "hasFrontThreshold"
 
@@ -306,7 +320,15 @@ class SHPBSaveResult:
     search_region : str or None
         Where the search box came from: ``"given"`` (the caller's
         bounds), ``"stored"`` (the record's: one seeded search, the
-        replay), ``"geometric"`` (around the geometric shift pair).
+        replay), ``"toe"`` (around the v2 rules' shift pair,
+        ``search_centre``), ``"geometric"`` (around the geometric shift
+        pair).
+    search_centre : tuple of (int, int) or None
+        The v2 pair the ``"toe"`` box is centred on.
+    detection_source : dict of str to str
+        Per pulse, where the detection parameters came from: ``"given"``,
+        ``"stored"``, ``"session (N)"`` (the modal values of N analysed
+        records of the same session) or ``"default"``.
     alignment_search : dict or None
         The search, JSON-ready
         (:meth:`~dynamat.mechanical.shpb.core.pulse_alignment.EnsembleAlignment.to_dict`):
@@ -346,6 +368,8 @@ class SHPBSaveResult:
     search_bounds: tuple[tuple[int, int], tuple[int, int]] | None = None
     seed: int | None = None
     search_region: str | None = None
+    search_centre: tuple[int, int] | None = None
+    detection_source: dict[str, str] = field(default_factory=dict)
     alignment_search: dict[str, Any] | None = None
     stored_shifts: tuple[int, int] | None = None
     checks: CheckReport | None = None
@@ -754,7 +778,7 @@ class _SHPBSave:
             self.errors.append("The sampling interval cannot be measured off the time column")
         self._gauges(state, raw)
         state.daq_config = self._daq(raw)
-        choices = self._choices(analysis, realign)
+        choices = self._choices(analysis, realign, self._session_records(state))
         self.out["stored_shifts"] = self._stored_shifts()
         if self.errors:
             return self._result(values=form_data)
@@ -817,7 +841,10 @@ class _SHPBSave:
             out[channel] = {key: values.get(DYN + local) for local, key in _DAQ_KEYS.items()}
         return out
 
-    def _choices(self, analysis: Mapping[str, Mapping[str, Any]], realign: bool = False) -> dict[str, Any]:
+    def _choices(
+        self, analysis: Mapping[str, Mapping[str, Any]], realign: bool = False,
+        session: list[tuple[Graph, URIRef]] | None = None,
+    ) -> dict[str, Any]:
         """Per-sub-record analysis choices: ontology defaults <- the stored record's <- the caller's.
 
         The stored layer exists on an edit of an analysed record: its
@@ -828,9 +855,11 @@ class _SHPBSave:
         A fitness weight the stored alignment lacks is its value when
         the record was aligned (:func:`_legacy_weights`), never the
         current default.  *realign* keeps only the stored t = 0 threshold
-        of the alignment layer.  ``"chosen"`` keys record which fields
-        the stored record or the caller set (the search region and the
-        pulse points use them).
+        of the alignment layer.  The detection takes, under the stored
+        layer, the modal k-trials / separation / metric of the *session*
+        records (:meth:`_session_records`).  ``"chosen"`` keys record which
+        fields the stored record or the caller set (the search region and
+        the pulse points use them).
         """
         from dynamat.mechanical.shpb.io.record_writer import DETECTION_LINKS
         from dynamat.ontology.query.form_defaults import class_defaults, sub_record_defaults
@@ -838,11 +867,16 @@ class _SHPBSave:
         out: dict[str, Any] = {}
         detection_form = self._form(_DETECTION_CLASS, "pulse detection")
         common = detection_form.normalise(analysis.get("detection") or {})
+        sources: dict[str, str] = {}
         for pulse, link in DETECTION_LINKS.items():
             stored = self._stored_sub_record(link, detection_form)
             given = {**common, **detection_form.normalise(analysis.get(pulse) or {})}
-            out[pulse] = {**sub_record_defaults(self.om, _DETECTION_CLASS, link), **stored, **given}
+            modal = _session_detection(session or [], link, detection_form)
+            out[pulse] = {**sub_record_defaults(self.om, _DETECTION_CLASS, link), **modal, **stored, **given}
             out[f"{pulse}_chosen"] = set(stored) | set(given)
+            sources[pulse] = ("given" if set(given) & _SESSION_DETECTION else "stored" if stored
+                              else f"session ({len(session or [])})" if modal else "default")
+        self.out["detection_source"] = sources
         segmentation_form = self._form(_SEGMENTATION_CLASS, "segmentation")
         out["segmentation"] = {**class_defaults(self.om, _SEGMENTATION_CLASS),
                                **self._stored_sub_record(DYN + "hasSegmentationParams", segmentation_form),
@@ -874,6 +908,52 @@ class _SHPBSave:
                 self.errors.append(f"{curie(prop)} is not an export choice "
                                    f"(dyn:isAssessmentOverridden, dyn:hasOverrideReason)")
         return out
+
+    def _session_records(self, state: AnalysisState) -> list[tuple[Graph, URIRef]]:
+        """The analysed specimen-test records of this test's session: same date, bars and gauges.
+
+        Each specimen folder's ``*_SHPBTest.ttl`` whose text names the
+        test date and carries an alignment is parsed and kept when its
+        ``dyn:hasTestDate``, ``dyn:hasIncidentBar`` /
+        ``dyn:hasTransmissionBar`` and ``dyn:hasIncidentStrainGauge`` /
+        ``dyn:hasTransmissionStrainGauge`` equal this test's (this test's
+        own record excluded).  Elastic tests have no session here.
+        """
+        if self.is_elastic:
+            return []
+        conditions = state.equipment_form_data or {}
+        date = _id_date(conditions.get(HAS_TEST_DATE))
+        wanted = {DYN + "hasIncidentBar": conditions.get(DYN + "hasIncidentBar"),
+                  DYN + "hasTransmissionBar": conditions.get(DYN + "hasTransmissionBar"),
+                  INCIDENT_GAUGE: state.gauge_mapping.get("incident"),
+                  TRANSMISSION_GAUGE: state.gauge_mapping.get("transmitted")}
+        if not date or not all(wanted.values()):
+            return []
+        iso = f"{date[:4]}-{date[4:6]}-{date[6:]}"
+        found = []
+        for root in config.specimen_roots():
+            for ttl in sorted(Path(root).glob("*/*_SHPBTest.ttl")):
+                if self.ttl is not None and ttl.resolve() == self.ttl.resolve():
+                    continue
+                try:
+                    text = ttl.read_text(encoding="utf-8")
+                except OSError as exc:
+                    logger.debug("Session scan skips %s: %s", ttl, exc)
+                    continue
+                if f'"{iso}"' not in text or "hasAlignmentParams" not in text:
+                    continue
+                graph = Graph()
+                try:
+                    graph.parse(ttl, format="turtle")
+                except Exception as exc:  # any parser failure: not a usable neighbour
+                    logger.debug("Session scan cannot read %s: %s", ttl, exc)
+                    continue
+                for node in graph.subjects(RDF.type, URIRef(SHPB_CLASS)):
+                    same = str(graph.value(node, URIRef(HAS_TEST_DATE)) or "")[:10] == iso and all(
+                        str(graph.value(node, URIRef(p)) or "") == str(v) for p, v in wanted.items())
+                    if same and graph.value(node, URIRef(DYN + "hasAlignmentParams")) is not None:
+                        found.append((graph, node))
+        return found
 
     def _has_sub_record(self, link: str) -> bool:
         """The stored record (edit) links a sub-record by *link*."""
@@ -963,8 +1043,14 @@ class _SHPBSave:
         the stored record's bounds (an edit) -> one seeded search with the
         stored seed, the replay of the stored search (an operator's record
         with its own fitness, a record aligned by the ensemble exactly);
-        else the box around the geometric shift pair -> the ensemble,
-        widened once when its pass-1 median sits on a bound.  The region
+        else the box around the v2 rules' shift pair
+        (:func:`~dynamat.mechanical.shpb.pipeline.toe_search_bounds`), else
+        around the geometric shift pair -> the ensemble, widened once when
+        its pass-1 median sits on a bound.  The session's neighbouring
+        records are not a rung: centred on their median raw lag, the box
+        missed the fitness's optimum on records that differ from their
+        session (95 operator-revised analyses: 6 asks and one silent wrong
+        pair at +/- 250 / 500, no gain in agreement; 2026-10-15).  The region
         that decided is ``SHPBSaveResult.search_region``, the passes
         ``alignment_search``; an ask is an error (the operator gives the
         bounds or the shifts).
@@ -1005,6 +1091,9 @@ class _SHPBSave:
                 region, box, ensemble, widen = "given", form_box, True, False
             elif all(p in stored for p in required):
                 region, box, ensemble, widen = "stored", form_box, False, False
+            elif (toe := P.toe_search_bounds(state)) is not None:
+                region, box, ensemble, widen = "toe", toe[:2], True, True
+                self.out["search_centre"] = toe[2]
             elif expected is not None:
                 bounds_t, bounds_r = geometric_search_bounds(expected, float(state.sampling_interval) * 1e-6)
                 region, box, ensemble, widen = "geometric", (bounds_t, bounds_r), True, True
@@ -1040,7 +1129,8 @@ class _SHPBSave:
 
         try:
             report = run_checks(check_inputs_from_state(
-                state, self.om, test_id=self.test_id, run_search=run_search))
+                state, self.om, test_id=self.test_id, run_search=run_search,
+                search=self.out.get("alignment_search")))
         except Exception as exc:  # the checks inform; their failure never blocks the record
             logger.warning("Acceptance checks failed to run: %s", exc, exc_info=True)
             self.warnings.append(f"Acceptance checks could not run: {exc}")
@@ -1077,6 +1167,22 @@ class _SHPBSave:
             errors=tuple(self.errors), warnings=tuple(self.warnings),
             **self.out,
         )
+
+
+def _session_detection(session: list[tuple[Graph, URIRef]], link: str, form: FormValues) -> dict[str, Any]:
+    """The modal :data:`_SESSION_DETECTION` values of the session records' sub-record behind *link*."""
+    from collections import Counter
+
+    votes: dict[str, Counter] = {}
+    for graph, test in session:
+        node = graph.value(test, URIRef(link))
+        if node is None:
+            continue
+        for prop, value in record_values(graph, node).items():
+            if prop in _SESSION_DETECTION and value is not None:
+                votes.setdefault(prop, Counter())[str(value)] += 1
+    modal = {prop: counts.most_common(1)[0][0] for prop, counts in votes.items()}
+    return form.normalise(modal) if modal else {}
 
 
 def _legacy_weights(stored: Mapping[str, Any]) -> dict[str, float]:

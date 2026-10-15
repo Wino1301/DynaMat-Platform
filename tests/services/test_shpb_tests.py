@@ -260,28 +260,65 @@ class TestAnalysis:
         assert graph.value(detect, URIRef(DYN + "hasWindowSource")) == Literal("User", datatype=XSD.string)
 
     def test_detect_and_search(self, om, setup_record):
-        """The geometric box alone misses this record's optimum: the ensemble asks.
+        """A new analysis searches around the v2 rules' pair, not the geometry.
 
         StrainGauge_SHPB_002's catalog distance puts the geometric T ~6000
-        samples late (the operator's T is 1000, the geometric 7150): the
-        pass-1 median sits on the box's bound, again after one widening
-        (x2, +/- 4400), so the operator is asked for bounds or shifts.
+        samples late (the operator's T is 1000, the geometric 7150): from
+        the geometric box the ensemble asked even after one widening
+        (R7).  The toe rung's box holds the fitness's optimum: no widening,
+        no ask, both shifts within the operator's p90 scatter (425 T).
         """
         result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
                        analysis={p: {"hasKTrials": k} for p, k in OPERATOR_K_TRIALS.items()},
                        seed=3, run_search_checks=False)
-        assert any("sits on a bound" in e and "after widening once" in e for e in result.errors), result.errors
-        assert result.search_region == "geometric" and result.alignment_search["widened"]
+        assert result.ok, _messages(result)
+        assert result.search_region == "toe" and not result.alignment_search["widened"]
+        assert result.detection_source == {p: "given" for p in ("incident", "transmitted", "reflected")}
         assert (result.window_source, result.shift_source) == ("Computed", "Computed")
         assert result.expected_shifts is not None
         first = result.alignment_search["passes"][0]
-        (t0, t1), (r0, r1) = first["bounds_t"], first["bounds_r"]
-        assert t0 < result.expected_shifts[0] < t1 and r0 < result.expected_shifts[1] < r1
-        assert len(result.alignment_search["passes"]) == 2          # pass 1, widened pass 1; no pass 2
-        assert 3 <= result.seed <= 7
+        c_t, c_r = result.search_centre
+        assert (first["bounds_t"], first["bounds_r"]) == ([c_t - 500, c_t + 500], [c_r - 500, c_r + 500])
+        assert len(result.alignment_search["passes"]) == 2 and 3 <= result.seed <= 12
+        assert abs(result.shifts[0] - STORED_SHIFTS[0]) <= 425 and abs(result.shifts[1] - STORED_SHIFTS[1]) <= 425
+        by = {c.number: c for c in result.checks.results}
+        assert by[7].key == "S" and by[8].key == "E"
         for pulse, (start, _) in result.windows.items():
             # same wave as the operator's window (a quarter pulse; the pulse length differs)
             assert abs(start - STORED_WINDOWS[pulse][0]) < 4000, (pulse, result.windows)
+
+    def test_detection_takes_the_session_records_modal_parameters(self, om, setup_record):
+        """A record of the same session (date, bars, gauges) lends its detection parameters.
+
+        The neighbour is the fixture's operator-analysed record under
+        another specimen ID: its per-pulse k-trials (the operator's) lie
+        over the ontology default, which picks the wrong reflected wave on
+        this record; the record being analysed has no stored detection.
+        """
+        import dynamat.config as _cfg
+
+        neighbour_dir = _cfg.config.SPECIMENS_DIR / "DYNML-SS316-0041"
+        neighbour_dir.mkdir(parents=True, exist_ok=True)
+        text = (FIXTURE_DIR / f"{TEST_ID}.ttl").read_text(encoding="utf-8")
+        (neighbour_dir / "DYNML_SS316_0041_SHPBTest.ttl").write_text(
+            text.replace("DYNML_SS316_0040", "DYNML_SS316_0041").replace("DYNML-SS316-0040", "DYNML-SS316-0041"),
+            encoding="utf-8")
+        try:
+            result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                           shifts=STORED_SHIFTS, run_search_checks=False)
+            assert result.ok, _messages(result)
+            assert result.detection_source == {p: "session (1)" for p in ("incident", "transmitted", "reflected")}
+            graph, test = result.record.graph, URIRef(DYN + TEST_ID)
+            reflected = graph.value(test, URIRef(DYN + "hasReflectedDetectionParams"))
+            assert str(graph.value(reflected, URIRef(DYN + "hasKTrials"))) == "1500.0,1000.0,500.0"
+            for pulse, (start, _) in result.windows.items():
+                assert abs(start - STORED_WINDOWS[pulse][0]) < 4000, (pulse, result.windows)
+            other = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                          shifts=STORED_SHIFTS, run_search_checks=False,
+                          analysis={"reflected": {"hasKTrials": "2500,1000"}})
+            assert other.detection_source["reflected"] == "given"
+        finally:
+            shutil.rmtree(neighbour_dir, ignore_errors=True)
 
     def test_apply_keeps_stamps_and_passes_the_full_gate(self, om, setup_record):
         test = URIRef(DYN + TEST_ID)
@@ -395,7 +432,7 @@ class TestAnalysis:
         assert not result.errors, result.errors
         (bounds_t, bounds_r, seed, weights, ensemble, widen), = calls
         assert (bounds_t, bounds_r) != ((800, 1000), (-3100, -3000))      # not the stored region
-        assert ensemble and widen and result.search_region == "geometric"
+        assert ensemble and widen and result.search_region == "toe"
         assert seed == 1 and weights == DEFAULT_WEIGHTS
         assert result.windows == STORED_WINDOWS                            # detection kept
         graph, test = result.record.graph, URIRef(DYN + TEST_ID)
@@ -559,7 +596,9 @@ class TestElasticAnalysis:
         by = {c.number: c for c in result.checks.results}
         assert "transmitted" in by[2].title and by[2].status == "pass"
         assert by[9].key == "transmission_coefficient" and by[9].status == "pass"
-        assert by[8].status in ("pass", "warn")
+        assert by[1].status == "pass" and result.checks.facts["shift_replay"][0] == result.shifts[0]
+        assert by[7].status == by[8].status == "n/a"          # the v2 rules are three-pulse rules
+        assert result.alignment_search is not None and result.search_region in ("toe", "geometric")
         graph = result.record.graph
         test = URIRef(DYN + ELASTIC_ID)
         cert = URIRef(DYN + f"CalCert_{ELASTIC_ID}")

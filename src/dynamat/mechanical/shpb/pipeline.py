@@ -28,10 +28,11 @@ and the test-record writer read):
 Inputs: :func:`load_raw_csv` reads a raw CSV as the raw-data page
 does (column map, units converted to the raw series units, sampling
 interval off the whole time column), :func:`load_specimen_data` the
-specimen's flat property dict.  Geometry: :func:`expected_shifts` is the
-shift pair the bars and gauges predict (the centre of the automatic
-search region), :func:`shift_source` the ``"User"`` / ``"Computed"``
-rule of the alignment page.
+specimen's flat property dict.  Search regions:
+:func:`toe_search_bounds` is the box around the v2 rules' shift pair
+(the first automatic region), :func:`expected_shifts` the shift pair the
+bars and gauges predict (the last); :func:`shift_source` the ``"User"``
+/ ``"Computed"`` rule of the alignment page.
 
 Parameters are read from the form-data dicts exactly as the wizard
 stores them (property-URI keys, ``qudt:QuantityValue`` dicts for
@@ -909,6 +910,60 @@ def expected_shifts(state: AnalysisState, ontology_manager: OntologyManager) -> 
         incident_wave_speed=c_inc, transmitted_wave_speed=c_trs,
         sampling_interval=float(state.sampling_interval) * 1e-6,
     )
+
+
+#: Half-width (samples) of the search box around the v2 rules' shift pair
+#: (:func:`toe_search_bounds`).  The operators' own T scatter between repeat
+#: analyses is 176 / 425 samples (session median / p90, 95 operator-revised
+#: analyses); on those 95 the ensemble gave the same shifts from +/- 250, 500
+#: and 1000 boxes (76 % within 200 samples, never widened, no ask, 2026-10-15).
+TOE_SEARCH_HALF_WIDTH: int = 500
+
+
+def toe_search_bounds(
+    state: AnalysisState,
+) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int]] | None:
+    """The search box around the v2 rules' shift pair, the ``"toe"`` rung of the search region.
+
+    The centre is :func:`~dynamat.mechanical.shpb.core.decision_rules.align_v2`
+    on the segments in absolute strain (T's toe on the incident's, R by
+    the equilibrium timing), the same estimate the fitness's ``'toe'``
+    term scores against, so the box holds the fitness's optimum; an
+    elastic test centres T on
+    :func:`~dynamat.mechanical.shpb.core.decision_rules.t_estimate` and
+    searches no R.  Half-width :data:`TOE_SEARCH_HALF_WIDTH`.
+
+    Parameters
+    ----------
+    state : AnalysisState
+        Needs the segments and the gauges' parameters
+        (``equipment_properties``, :func:`strain_factors`).
+
+    Returns
+    -------
+    tuple or None
+        ``(bounds_t, bounds_r, centre)``; ``None`` without both gauge
+        factors or when the estimators find no edge.
+    """
+    from .core import decision_rules as rules
+
+    factors = strain_factors(state.equipment_properties)
+    pulses = ELASTIC_PULSES if state.is_elastic else SPECIMEN_PULSES
+    if factors is None or not all(p in state.segmented_pulses for p in pulses):
+        return None
+    inc, trs = state.segmented_pulses['incident'], state.segmented_pulses['transmitted']
+    try:
+        if state.is_elastic:
+            I, T, _ = rules.to_positive_strain(inc, trs, np.zeros(len(inc)), *factors)
+            centre = (int(rules.t_estimate(I, T)[0]), 0)
+        else:
+            strain = rules.to_positive_strain(inc, trs, state.segmented_pulses['reflected'], *factors)
+            centre = tuple(int(v) for v in rules.align_v2(*strain).shifts)
+    except (ValueError, IndexError) as exc:   # no edge to fit: the rung cannot centre a box
+        logger.debug("No v2 estimate for the search box: %s", exc)
+        return None
+    half = TOE_SEARCH_HALF_WIDTH
+    return (centre[0] - half, centre[0] + half), (centre[1] - half, centre[1] + half), centre
 
 
 def search_shifts(

@@ -33,8 +33,10 @@ operator-revised analyses: anchored window detection with its fallback
 ladder, the segment-length ladder, the T / R estimators and the
 verdicts of checks S, U and E, each returning its decision, evidence
 and asks.  Its T estimate (``t_estimate``) and equilibrium timing
-(``EquilibriumTiming``) are terms of :class:`PulseAligner`'s fitness;
-the rest is not wired into the analysis yet.
+(``EquilibriumTiming``) are terms of :class:`PulseAligner`'s fitness,
+``align_v2``'s pair centres the headless search box, and the S / U / E
+verdicts and ``anchored_windows`` are acceptance checks; the window,
+segment-length and session rules are not wired.
 
 The module-level :data:`SHPB_PROVENANCE_RULES` constant from
 ``stress_strain`` is re-exported here as the canonical chain-of-

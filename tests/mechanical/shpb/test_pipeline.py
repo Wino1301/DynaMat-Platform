@@ -306,3 +306,28 @@ class TestAlignmentWeights:
         assert k_t == pytest.approx(k_i * 2.1 / 2.0)
         assert P.strain_factors({"incident_gauge": gauge}) is None
         assert P.strain_factors(None) is None
+
+
+class TestToeSearchBounds:
+    """The box around the v2 rules' pair: the first automatic search region (R8)."""
+
+    GAUGE = {"gauge_factor": 2.1, "gauge_resistance": 350.0,
+             "calibration_voltage": 5.0, "calibration_resistance": 59.0}
+
+    def test_centred_on_the_v2_pair(self, segmented):
+        import copy
+
+        from dynamat.mechanical.shpb.core import decision_rules as D
+
+        state = copy.deepcopy(segmented)
+        state.equipment_properties = {**state.equipment_properties,
+                                      "incident_gauge": self.GAUGE, "transmission_gauge": self.GAUGE}
+        bounds_t, bounds_r, centre = P.toe_search_bounds(state)
+        strain = D.to_positive_strain(*(state.segmented_pulses[p] for p in P.SPECIMEN_PULSES),
+                                      *P.strain_factors(state.equipment_properties))
+        assert centre == D.align_v2(*strain).shifts
+        half = P.TOE_SEARCH_HALF_WIDTH
+        assert bounds_t == (centre[0] - half, centre[0] + half) and bounds_r == (centre[1] - half, centre[1] + half)
+
+    def test_needs_both_gauges(self, segmented):
+        assert P.toe_search_bounds(segmented) is None        # no gauge parameters on the state

@@ -18,10 +18,15 @@ seeded differential evolution of
 :class:`~dynamat.mechanical.shpb.core.pulse_alignment.PulseAligner`;
 the estimators here are terms of its fitness (:func:`t_estimate` is the
 target of its ``'toe'`` term, :class:`EquilibriumTiming` its
-``'timing'`` term), a source of its search bounds and checks (S, U, E),
-not a second aligner.  :func:`align_v2` (as an aligner),
+``'timing'`` term), a source of its search bounds (:func:`align_v2`'s
+pair centres the ``"toe"`` box,
+:func:`~dynamat.mechanical.shpb.pipeline.toe_search_bounds`) and
+checks (S, U, E: checks 7 and 8 of
+:mod:`~dynamat.mechanical.shpb.checks`; :func:`anchored_windows`: check
+10), not a second aligner.  :func:`choose_windows` (as the detector),
 :func:`pick_front_threshold` and the session-mode rules are **not
-wired**: the front threshold stays the operator's per-test choice.
+wired**: detection stays :class:`PulseDetector`, the front threshold the
+operator's per-test choice.
 
 The rules and every constant were validated read-only on 95
 operator-revised analyses (22 SS316 of the ``JCPINN_SS316_001``
@@ -95,8 +100,8 @@ Related Modules
 - :mod:`dynamat.mechanical.shpb.core.stress_strain` --
   ``gauge_conversion_factor``, the volts-to-strain factor of
   :func:`to_positive_strain`
-- :mod:`dynamat.mechanical.shpb.checks` -- the acceptance checks the
-  S, U, E verdicts here are written for (not yet imported there)
+- :mod:`dynamat.mechanical.shpb.checks` -- checks 7 (U / S), 8 (E) and
+  10 (anchored windows) use the verdicts and windows here
 """
 
 from __future__ import annotations

@@ -18,17 +18,20 @@ Top-level modules beside the subpackages: `pipeline.py` (the Qt-free analysis st
 
 | # | Check | Pass when |
 |---|---|---|
-| 1 | Windows replay | re-detection with the stored parameters gives the stored windows (`n/a` for hand-set windows) |
+| 1 | Replay | re-detection with the stored parameters gives the stored windows (`n/a` for hand-set windows); one seeded search on the stored box and seed gives the stored shifts (`n/a` for hand-set shifts; with the search checks) |
 | 2 | Bar wave speed | `2 d_inc / (t_ref - t_inc)` from the raw arrivals in 4750-5100 m/s |
 | 3 | Transmitted lag | raw transmitted arrival within 1500 samples of the catalog geometry |
 | 4 | Pulse duration | incident 50 % width / `2L/C` in 0.85-1.05 |
 | 5 | Segment containment | main lobe >= 500 samples from both segment edges; centring drops < 0.5 % of the energy |
 | 6 | Scoring region | >= 200 samples |
-| 7 | Shift bounds | searched shifts >= 20 samples inside their bounds (`n/a` for hand-set shifts) |
-| 8 | Search stability | 3 seeded runs within 10 samples (fail); score basin <= 200 samples (warn) |
-| 9 | Equilibrium | Stage-4 FBC plateau / CCC / NRMSE / SRCV in their trust-card bands (any Acceptable: warn) |
+| 7 | Shift evidence (`U` / `S`) | hand-set shifts within 300 samples of the v2 estimate (warn <= 600; U); searched shifts: the v2 T estimators within 250, R timing vs amplitude within 300 (S) |
+| 8 | Equilibrium timing (`E`) | RMS of the T + R vs I crossing-time gaps at 10/25/50/75 % <= 320 samples (warn <= 450) |
+| 9 | Equilibrium bands | Stage-4 FBC plateau / CCC / NRMSE / SRCV against their trust-card bands: a test descriptor, `warn` at worst (the operators' analyses pass all four on 5 of 95) |
+| 10 | Pulse-anchored windows | each window's centre within half a pulse of the matched-filter window (`decision_rules.anchored_windows`); `warn` otherwise |
 
-An **elastic bar-on-bar test** (`CheckInputs.is_elastic`, set from the state) runs the same nine with these substitutions (2026-10-14): check 2 measures the bar wave speed incident -> transmitted, `(d_inc + d_trs) / (t_trs - t_inc)` (what the record stores as `dyn:hasMeasuredWaveSpeed`), in the same 4750-5100 m/s band; check 7 judges the transmitted shift only; check 8 repeats the one-dimensional elastic search (`align_elastic`, three seeds) and its basin along T; check 9 judges the transmission coefficient `TC` (the calibration certificate's value) with the trust card's own band (`assess_tc`: 0.95-1.05 pass, 0.90-1.10 warn).  Checks 1, 3, 4, 5, 6 apply unchanged (same operations on the two pulses).  The PNG's panel 3 shows the aligned incident and transmitted pulses, panel 4 the elastic fitness over T.  The thresholds are the specimen corpus's: there is no elastic corpus yet (2 records).
+Checks 7-10 were reworked on 2026-10-15 for the two-pass seeded ensemble: the old bounds and seed-agreement checks judged the old search; the ensemble reports its pass spreads (`facts["alignment_search"]`, from `CheckInputs.search`) and the shift replay moved into check 1.  U, S and E are `decision_rules`' verdicts on the v2 estimate (`facts["rules_v2"]`), which needs both gauges' volts-to-strain factors (`CheckInputs.strain_factors`), else `n/a`.
+
+An **elastic bar-on-bar test** (`CheckInputs.is_elastic`, set from the state) runs the same checks with these substitutions (2026-10-14, reworked 2026-10-15): check 2 measures the bar wave speed incident -> transmitted, `(d_inc + d_trs) / (t_trs - t_inc)` (what the record stores as `dyn:hasMeasuredWaveSpeed`), in the same 4750-5100 m/s band; checks 7 and 8 are `n/a` (the v2 estimators are three-pulse rules); check 9 judges the transmission coefficient `TC` (the calibration certificate's value) with the trust card's own band (`assess_tc`: 0.95-1.05 pass, 0.90-1.10 warn, else fail: a calibration quantity).  Checks 1 (the one-shift replay), 3, 4, 5, 6 and 10 apply unchanged (same operations on the two pulses).  The PNG's panel 3 shows the aligned incident and transmitted pulses, panel 4 the elastic fitness over T.  The thresholds are the specimen corpus's: there is no elastic corpus yet (2 records).
 
 `run_checks(CheckInputs) -> CheckReport` (each `CheckResult` carries status, value, unit, limits, detail); `check_inputs_from_state(state, om)` builds the inputs from a wizard or headless analysis state (catalog wave speeds and gauge distances, converted to SI); `write_diagnostics(report, dir)` writes `<test>_checks.json` and a 4-panel `<test>_checks.png` (raw traces with windows and expected arrivals; segments with edge margins; the equilibrium figure with the scoring region and science window; the score map over (T, R) with the bounds, the chosen point and the geometric prediction); `write_batch_report(reports, path)` writes one HTML page, failures first.  Thresholds are module constants citing the 2026-10-13 corpus.  Geometry checks use catalog wave speeds, never measured ones.
 
