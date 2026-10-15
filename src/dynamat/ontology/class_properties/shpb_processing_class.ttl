@@ -527,7 +527,7 @@ dyn:hasAlignmentSeed rdf:type owl:DatatypeProperty ,
                               owl:FunctionalProperty ;
                      rdfs:domain dyn:AlignmentParams ;
                      rdfs:range xsd:integer ;
-                     rdfs:comment "Random seed of the differential-evolution shift search (PulseAligner.align). The search is stochastic; with the seed stored, re-running it on the same segmented pulses and bounds returns the same shifts. Absent on tests aligned before the seed was recorded (2026-10-13): those searches were unseeded and cannot be repeated, only their stored shifts re-applied."@en ;
+                     rdfs:comment "Random seed of the differential-evolution shift search (PulseAligner.align). The search is stochastic; with the seed stored, re-running it on the same segmented pulses and bounds returns the same shifts. Since the two-pass seeded ensemble (2026-10-15) the stored seed is the chosen member's and the stored search bounds its pass's box, so one seeded search on them replays the shifts exactly. Absent on tests aligned before the seed was recorded (2026-10-13): those searches were unseeded and cannot be repeated, only their stored shifts re-applied."@en ;
                      rdfs:label "Alignment Seed"@en ;
                      gui:hasDisplayName "Search Seed" ;
                      gui:hasFormGroup "AlignmentResults" ;

@@ -170,7 +170,7 @@ Examples:
     analyze.add_argument("--report-dir", metavar="DIR",
                          help="write the acceptance checks' JSON + PNG here")
     analyze.add_argument("--no-search-checks", action="store_true",
-                         help="skip the search-stability checks (3 more searches + score map)")
+                         help="skip the shift replay of check 1 (one more search) and the score map")
     analyze.add_argument("--apply", action="store_true", help="write (default: dry run)")
     analyze.add_argument("--debug", action="store_true", help="debug logging")
     return parser

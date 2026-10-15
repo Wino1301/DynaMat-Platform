@@ -92,7 +92,8 @@ Ontology Terms
   ``dyn:AlignmentParams`` / ``dyn:DAQChannelConfig`` -- analysis choices
 - ``dyn:hasWindowSource`` / ``dyn:hasShiftSource`` -- ``"User"`` or
   ``"Computed"``
-- ``dyn:hasAlignmentSeed`` -- the search seed
+- ``dyn:hasAlignmentSeed`` -- the chosen ensemble member's seed (with the
+  stored bounds, one seeded search replays the shifts)
 - ``dyn:SHPBCompressionSetupShape`` -- the setup-stage gate
 - ``dyn:User`` -- the class ``user`` must be an instance of
 
@@ -456,8 +457,8 @@ def save_shpb_test(
     report_dir : path-like or None, optional
         Where the acceptance checks' JSON + PNG go (analysis stage).
     run_search_checks : bool, optional
-        Run the search-stability checks (three more seeded searches and a
-        score map: the slow part of the checks).
+        Run the shift replay of check 1 (one seeded search on the stored
+        box and seed) and the score map: the slow part of the checks.
     realign : bool, optional
         An analysis edit of an analysed record: align with the current
         method instead of the stored alignment inputs (kept: the t = 0

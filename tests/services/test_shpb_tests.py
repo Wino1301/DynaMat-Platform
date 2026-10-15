@@ -409,7 +409,7 @@ class TestAnalysis:
 
         The stored record's threshold is raised to 0.12 (the ontology
         default is 0.08) so keeping it shows; its search region and
-        weights give way to a new analysis's (the geometric region, the
+        weights give way to a new analysis's (the region around the v2 pair, the
         ontology's weights and seed).  The detection is still the stored one.
         """
         from dynamat.mechanical.shpb import pipeline as P
