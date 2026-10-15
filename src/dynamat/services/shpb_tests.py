@@ -33,11 +33,15 @@ tensile polarity is a per-link default).  Then the wizard's stages on
    or detected with :class:`PulseDetector` (``"Computed"``);
 2. segmentation;
 3. shifts: given (``shifts=``, bounds pinned to them, ``"User"``) or the
-   seeded search over the region centred on the shift pair the bar
+   seeded search (``"Computed"``; the replay box and seed stored): the
+   two-pass seeded ensemble
+   (:func:`~dynamat.mechanical.shpb.pipeline.search_shifts`) over the
+   caller's bounds, or over the region centred on the shift pair the bar
    geometry predicts
    (:func:`~dynamat.mechanical.shpb.pipeline.expected_shifts`,
    :func:`~dynamat.mechanical.shpb.core.pulse_alignment.geometric_search_bounds`;
-   ``"Computed"``, seed stored);
+   widened once when pass 1 sits on a bound, then an ask); on an edit,
+   one seeded search replaying the stored region and seed;
 4. stress-strain and the trust card;
 5. the acceptance checks (:mod:`dynamat.mechanical.shpb.checks`), with
    their JSON + 4-panel PNG written to ``report_dir``;
@@ -296,7 +300,18 @@ class SHPBSaveResult:
     search_bounds : tuple of ((int, int), (int, int)) or None
         The search region used.
     seed : int or None
-        The search seed.
+        The search seed: the chosen ensemble member's, stored as
+        ``dyn:hasAlignmentSeed`` (with ``search_bounds``, one seeded search
+        replays the shifts).
+    search_region : str or None
+        Where the search box came from: ``"given"`` (the caller's
+        bounds), ``"stored"`` (the record's: one seeded search, the
+        replay), ``"geometric"`` (around the geometric shift pair).
+    alignment_search : dict or None
+        The search, JSON-ready
+        (:meth:`~dynamat.mechanical.shpb.core.pulse_alignment.EnsembleAlignment.to_dict`):
+        each pass's box, seeds, members, median and spread (the shift
+        uncertainty), widening and asks.
     stored_shifts : tuple of (int, int) or None
         An analysis edit: the shift pair the stored record carried (the
         operator's, on a re-analysis of a legacy record).  Never applied
@@ -330,6 +345,8 @@ class SHPBSaveResult:
     expected_shifts: tuple[float, float] | None = None
     search_bounds: tuple[tuple[int, int], tuple[int, int]] | None = None
     seed: int | None = None
+    search_region: str | None = None
+    alignment_search: dict[str, Any] | None = None
     stored_shifts: tuple[int, int] | None = None
     checks: CheckReport | None = None
     diagnostics: dict[str, Path] = field(default_factory=dict)
@@ -844,6 +861,8 @@ class _SHPBSave:
                 stored = {**_legacy_weights(stored), **stored}
         out["alignment"] = {**class_defaults(self.om, _ALIGNMENT_CLASS), **stored, **given}
         out["alignment_given"] = set(stored) | set(given)
+        out["alignment_stored"] = set(stored)
+        out["alignment_caller"] = set(given)
         out["export"] = {}
         for key, value in (analysis.get("export") or {}).items():
             prop = self.form.uri(str(key).strip())
@@ -938,6 +957,18 @@ class _SHPBSave:
     ) -> None:
         """Given shifts (bounds pinned to them) or the seeded search.
 
+        The search region, in order: bounds the caller gave
+        (``analysis["alignment"]``, over the stored ones) -> the two-pass
+        seeded ensemble on that box, not widened (a bound hit is an ask);
+        the stored record's bounds (an edit) -> one seeded search with the
+        stored seed, the replay of the stored search (an operator's record
+        with its own fitness, a record aligned by the ensemble exactly);
+        else the box around the geometric shift pair -> the ensemble,
+        widened once when its pass-1 median sits on a bound.  The region
+        that decided is ``SHPBSaveResult.search_region``, the passes
+        ``alignment_search``; an ask is an error (the operator gives the
+        bounds or the shifts).
+
         An elastic test has one shift, the transmitted one: the reflected
         bounds keep the alignment form's values (the ontology defaults, as
         the wizard stores them), unsearched, and the reflected shift is 0.
@@ -967,17 +998,27 @@ class _SHPBSave:
             form[DYN + "hasFrontIndex"] = P.apply_stored_shifts(state)
             bounds = ((shift_t, shift_t), form_r if self.is_elastic else (shift_r, shift_r))
         else:
-            given = choices["alignment_given"]
-            required = names_t if self.is_elastic else names_t + names_r
-            if all(DYN + n in given for n in required):
-                bounds = (tuple(int(form[DYN + n]) for n in names_t), form_r)
+            stored, caller = choices["alignment_stored"], choices["alignment_caller"]
+            required = [DYN + n for n in (names_t if self.is_elastic else names_t + names_r)]
+            form_box = (tuple(int(form[DYN + n]) for n in names_t), form_r)
+            if any(p in caller for p in required) and all(p in stored | caller for p in required):
+                region, box, ensemble, widen = "given", form_box, True, False
+            elif all(p in stored for p in required):
+                region, box, ensemble, widen = "stored", form_box, False, False
             elif expected is not None:
                 bounds_t, bounds_r = geometric_search_bounds(expected, float(state.sampling_interval) * 1e-6)
-                bounds = (bounds_t, form_r if self.is_elastic else bounds_r)
+                region, box, ensemble, widen = "geometric", (bounds_t, bounds_r), True, True
             else:
                 raise ValueError("no bar geometry for the search region (gauge distances, "
                                  "wave speeds); pass shifts= or the search bounds")
-            shift_t, shift_r = P.search_shifts(state, bounds_t=bounds[0], bounds_r=bounds[1], seed=seed)
+            box = (box[0], form_r) if self.is_elastic else box
+            result = P.search_shifts(state, bounds_t=box[0], bounds_r=box[1], seed=seed,
+                                     ensemble=ensemble, widen=widen)
+            shift_t, shift_r = result.shifts
+            bounds = (result.bounds_t, form_r if self.is_elastic else result.bounds_r)
+            for ask in result.asks:
+                self.errors.append(f"Alignment: {ask.message}; {ask.answer}")
+            self.out.update(alignment_search=result.to_dict(), search_region=region, seed=result.seed)
         source = P.shift_source(bounds[0], bounds[1], state.is_elastic)
         form[DYN + "hasShiftSource"] = source
         self.out.update(shifts=(shift_t, shift_r), shift_source=source, search_bounds=bounds)

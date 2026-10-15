@@ -348,6 +348,18 @@ def _print_analysis(result: Any, out: TextIO) -> None:
         (t0, t1), (r0, r1) = result.search_bounds
         print(f"    search bounds         T [{t0}, {t1}]" + ("" if elastic else f"  R [{r0}, {r1}]")
               + f"  seed {result.seed}", file=out)
+    search = getattr(result, "alignment_search", None)
+    if search:
+        print(f"    search region         {result.search_region}"
+              + ("  (widened once)" if search.get("widened") else ""), file=out)
+        for k, p in enumerate(search["passes"], start=1):
+            (t0, t1), (r0, r1) = p["bounds_t"], p["bounds_r"]
+            seeds = p["seeds"]
+            print(f"      pass {k}: T [{t0}, {t1}]" + ("" if elastic else f" R [{r0}, {r1}]")
+                  + f"  seeds {seeds[0]}-{seeds[-1]}  median {p['median'][0]:.0f}"
+                  + ("" if elastic else f", {p['median'][1]:.0f}")
+                  + f"  spread {p['spread'][0]:.1f}" + ("" if elastic else f", {p['spread'][1]:.1f}"),
+                  file=out)
     if result.shifts is not None:
         t, r = result.shifts
         print(f"    shifts                T {t:9d}" + ("" if elastic else f"  R {r:9d}")

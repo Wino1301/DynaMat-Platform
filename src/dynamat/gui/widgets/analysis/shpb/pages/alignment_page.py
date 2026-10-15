@@ -3,7 +3,10 @@ Wizard page 6 — multi-criterion pulse alignment for equilibrium.
 
 Role
 ----
-Runs :class:`PulseAligner` to find the reflected / transmitted
+Runs the platform's one shift search,
+:func:`dynamat.mechanical.shpb.pipeline.search_shifts` (the two-pass
+seeded ensemble of :class:`PulseAligner`, the headless service's search
+too), over the operator's bounds to find the reflected / transmitted
 shift values: a weighted fitness decided by the toe and equilibrium-timing
 terms, with FBC (force balance), CCC (concordance correlation), SRCV
 (strain rate coefficient of variation) and NRMSE (normalised RMSE) as
@@ -31,8 +34,10 @@ Ontology Terms
   :meth:`_get_front_threshold`
 - ``dyn:hasFrontIndex`` — the resulting t=0 sample index
   (read-only output)
-- ``dyn:hasAlignmentSeed`` — seed passed to the search and stored, so
-  a re-run on the same pulses and bounds repeats the shifts
+- ``dyn:hasAlignmentSeed`` — the first seed passed to the search; the
+  chosen ensemble member's seed is stored with its box (the search
+  bounds the form then shows), so one seeded search on them repeats the
+  shifts
 - ``dyn:hasShiftSource`` — ``"User"`` when both search bounds of every
   shift are pinned (min = max: the operator set the shifts by hand),
   else ``"Computed"``
@@ -40,18 +45,17 @@ Ontology Terms
 Related Modules
 ---------------
 - :mod:`dynamat.mechanical.shpb.core.pulse_alignment` — supplies
-  :class:`PulseAligner`
+  :class:`PulseAligner` (scoring region, the ensemble)
+- :mod:`dynamat.mechanical.shpb.pipeline` — supplies
+  :func:`search_shifts`, :func:`alignment_weights`,
+  :func:`shift_source`
 - :mod:`dynamat.ontology.query` — supplies
   :func:`extract_numeric_value` for QV-aware specimen / equipment
   property reads
 """
 
-import io
 import logging
-from contextlib import redirect_stdout
 from typing import Optional, Dict
-
-import numpy as np
 
 from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -68,7 +72,7 @@ from ......mechanical.shpb.core.pulse_alignment import (
     PulseAligner,
     DEFAULT_FRONT_THRESHOLD,
 )
-from ......mechanical.shpb.pipeline import alignment_weights, shift_source, strain_factors
+from ......mechanical.shpb.pipeline import alignment_weights, search_shifts, shift_source
 from ......ontology.query import extract_numeric_value
 from .....builders.customizable_form_builder import CustomizableFormBuilder
 
@@ -123,7 +127,6 @@ class AlignmentPage(BaseSHPBPage):
         self.setTitle("Align Pulses")
         self.setSubTitle("Optimize pulse alignment for stress equilibrium.")
 
-        self.aligner: Optional[PulseAligner] = None
         self.plot_tabs: Optional[QTabWidget] = None
         self.log_display: Optional[QPlainTextEdit] = None
 
@@ -401,57 +404,12 @@ class AlignmentPage(BaseSHPBPage):
             if incident is None or transmitted is None:
                 raise ValueError("Segmented pulses not available")
 
-            # Create time vector in ms (PulseAligner convention: mm/ms, mm, ms)
+            # Time step in ms (PulseAligner convention: mm/ms, mm, ms)
             dt_ms = (self.state.sampling_interval or 1.0) * 1e-3  # μs → ms
-            time_vector = np.arange(len(incident)) * dt_ms
 
-            # Attach a temporary log handler and capture scipy's disp output
-            log_handler = _TextWidgetLogHandler(self.log_display)
-            log_handler.setLevel(logging.DEBUG)
-            aligner_logger = logging.getLogger(
-                'dynamat.mechanical.shpb.core.pulse_alignment'
-            )
-            aligner_logger.addHandler(log_handler)
-
-            self._append_log("\n=== Optimization ===")
-            stdout_buf = io.StringIO()
-
-            if self.state.is_elastic:
-                # --- Elastic 2-pulse alignment ---
-                self.aligner = PulseAligner(
-                    bar_wave_speed=bar_wave_speed,
-                    specimen_height=1.0,  # Placeholder (not used in elastic alignment)
-                    k_linear=k_linear,
-                    weights=weights,
-                    strain_factors=strain_factors(equipment),
-                )
-                try:
-                    with redirect_stdout(stdout_buf):
-                        aligned_inc, aligned_trs, shift_t = (
-                            self.aligner.align_elastic(
-                                incident,
-                                transmitted,
-                                time_vector,
-                                search_bounds_t=search_bounds_t,
-                                debug=True,
-                                seed=seed,
-                            )
-                        )
-                finally:
-                    aligner_logger.removeHandler(log_handler)
-
-                shift_r = 0  # No reflected shift
-
-                self.state.aligned_pulses = {
-                    'incident': aligned_inc,
-                    'transmitted': aligned_trs,
-                }
-            else:
-                # --- Standard 3-pulse alignment ---
-                reflected = self.state.segmented_pulses.get('reflected')
-                if reflected is None:
+            if not self.state.is_elastic:
+                if self.state.segmented_pulses.get('reflected') is None:
                     raise ValueError("Reflected segmented pulse not available")
-
                 specimen_data = self.state.specimen_data or {}
                 specimen_height = extract_numeric_value(
                     specimen_data.get(f'{DYN_NS}hasOriginalHeight')
@@ -459,77 +417,70 @@ class AlignmentPage(BaseSHPBPage):
                 if not specimen_height:
                     raise ValueError("Specimen height not available")
 
-                self.aligner = PulseAligner(
-                    bar_wave_speed=bar_wave_speed,
-                    specimen_height=float(specimen_height),
-                    k_linear=k_linear,
-                    weights=weights,
-                    front_threshold=front_thresh,
-                    strain_factors=strain_factors(equipment),
-                )
-                try:
-                    with redirect_stdout(stdout_buf):
-                        aligned_inc, aligned_trans, aligned_ref, shift_t, shift_r = (
-                            self.aligner.align(
-                                incident,
-                                transmitted,
-                                reflected,
-                                time_vector,
-                                search_bounds_t=search_bounds_t,
-                                search_bounds_r=search_bounds_r,
-                                debug=True,
-                                seed=seed,
-                            )
-                        )
-                finally:
-                    aligner_logger.removeHandler(log_handler)
+            # The search reads its inputs (weights, k-linear, front
+            # threshold) from the alignment form data, as the headless
+            # service's does: one search, pipeline.search_shifts.
+            self.state.alignment_form_data = dict(form_data)
 
-                self.state.aligned_pulses = {
-                    'incident': aligned_inc,
-                    'transmitted': aligned_trans,
-                    'reflected': aligned_ref
-                }
-
-            # Flush any scipy disp lines (differential_evolution uses print())
-            scipy_out = stdout_buf.getvalue().strip()
-            if scipy_out:
-                for line in scipy_out.splitlines():
-                    self._append_log(line)
-
-            # Compute aligned time axis (t=0 at incident pulse rise)
-            aligned_inc_arr = self.state.aligned_pulses['incident']
-            time_aligned, front_idx = PulseAligner.compute_aligned_time(
-                aligned_inc_arr, dt_ms, front_thresh=front_thresh
+            # Attach a temporary log handler for the aligner's messages
+            log_handler = _TextWidgetLogHandler(self.log_display)
+            log_handler.setLevel(logging.DEBUG)
+            aligner_logger = logging.getLogger(
+                'dynamat.mechanical.shpb.core.pulse_alignment'
             )
-            self.state.time_vector = time_aligned
+            aligner_logger.addHandler(log_handler)
+
+            self._append_log("\n=== Optimization (two-pass seeded ensemble) ===")
+            try:
+                # The operator's box is searched as given: a pass-1 median
+                # on a bound is reported (an ask), not widened.
+                result = search_shifts(
+                    self.state, bounds_t=tuple(search_bounds_t), bounds_r=tuple(search_bounds_r),
+                    seed=seed, dt_ms=dt_ms, ensemble=True, widen=False,
+                )
+            finally:
+                aligner_logger.removeHandler(log_handler)
+            shift_t, shift_r = result.shifts
+            for k, search_pass in enumerate(result.passes, start=1):
+                (t0, t1), (r0, r1) = search_pass.bounds_t, search_pass.bounds_r
+                med_t, med_r = search_pass.median
+                std_t, std_r = search_pass.spread
+                line = (f"Pass {k}: T [{t0}, {t1}]"
+                        + ("" if self.state.is_elastic else f" R [{r0}, {r1}]")
+                        + f"  seeds {search_pass.seeds[0]}-{search_pass.seeds[-1]}"
+                        + f"  median {med_t:.0f}" + ("" if self.state.is_elastic else f", {med_r:.0f}")
+                        + f"  spread {std_t:.1f}" + ("" if self.state.is_elastic else f", {std_r:.1f}"))
+                self._append_log(line)
+            for ask in result.asks:
+                self._append_log(f"ASK: {ask.message}; {ask.answer}")
 
             # The region the aligner actually scored (the incident is never
             # shifted, so the segmented and aligned frames agree).  Until
             # 2026-10-13 this showed front_idx + k_linear * len, a range
             # the fitness never saw.
+            aligned_inc_arr = self.state.aligned_pulses['incident']
             region_start, region_end = PulseAligner.scoring_region(aligned_inc_arr, k_linear)
 
-            # Save form data with injected computed values.  hasFrontThreshold
-            # is no longer injected here — it is a user input now, so
-            # get_form_data already carries the value the run used.
-            form_data = self.form_builder.get_form_data(self._form_widget)
-            form_data[f"{DYN_NS}hasTransmittedShiftValue"] = shift_t
-            form_data[f"{DYN_NS}hasReflectedShiftValue"] = shift_r
-            form_data[f"{DYN_NS}hasFrontIndex"] = front_idx
+            # The form data the search wrote: the shifts, the front index and
+            # the inputs that replay the choice with one seeded search (the
+            # chosen member's box and seed).  hasFrontThreshold is a user
+            # input, already carried.
+            form_data = dict(self.state.alignment_form_data)
+            front_idx = form_data[f"{DYN_NS}hasFrontIndex"]
             form_data[f"{DYN_NS}hasCenteredSegmentPoints"] = self.state.get_segmentation_param('hasSegmentPoints')
-            form_data[f"{DYN_NS}hasAlignmentSeed"] = seed
             form_data[f"{DYN_NS}hasShiftSource"] = self._shift_source(
                 search_bounds_t, search_bounds_r, self.state.is_elastic,
             )
             self.state.alignment_form_data = form_data
 
-            # Update read-only fields in form display
-            result_data = {
-                f"{DYN_NS}hasTransmittedShiftValue": shift_t,
-                f"{DYN_NS}hasFrontIndex": front_idx,
-            }
-            if not self.state.is_elastic:
-                result_data[f"{DYN_NS}hasReflectedShiftValue"] = shift_r
+            # Update the form display: results, and the replay box and seed
+            # (what the record stores, so Next keeps them).
+            replay_keys = (
+                "hasTransmittedShiftValue", "hasFrontIndex", "hasAlignmentSeed",
+                "hasTransmittedSearchMin", "hasTransmittedSearchMax",
+            ) + (() if self.state.is_elastic else (
+                "hasReflectedShiftValue", "hasReflectedSearchMin", "hasReflectedSearchMax"))
+            result_data = {f"{DYN_NS}{k}": form_data[f"{DYN_NS}{k}"] for k in replay_keys}
             self.form_builder.set_form_data(self._form_widget, result_data)
 
             # Show results summary in log
@@ -547,7 +498,11 @@ class AlignmentPage(BaseSHPBPage):
             self._update_results_display()
             self._update_plots()
 
-            self.set_status("Alignment completed successfully")
+            if result.asks:
+                self.set_status("Alignment completed with a pass-1 median on a bound: "
+                                "widen the bounds or set the shifts", is_error=True)
+            else:
+                self.set_status("Alignment completed successfully")
             self.logger.info(f"Alignment: shift_t={shift_t}, shift_r={shift_r}")
 
         except Exception as e:

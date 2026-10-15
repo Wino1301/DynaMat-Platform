@@ -95,15 +95,24 @@ class TestStages:
         import copy
 
         first = copy.deepcopy(segmented)
-        shifts = P.search_shifts(first, bounds_t=(1000, 1600), bounds_r=(-1800, -1200), seed=3)
+        # a box around this record's optimum (~(24, -188)): the ensemble does not ask
+        result = P.search_shifts(first, bounds_t=(-400, 400), bounds_r=(-400, 400), seed=3)
         form = first.alignment_form_data
-        assert (form[f"{DYN}hasTransmittedShiftValue"], form[f"{DYN}hasReflectedShiftValue"]) == shifts
-        assert form[f"{DYN}hasAlignmentSeed"] == 3
-        assert form[f"{DYN}hasTransmittedSearchMin"] == 1000
+        assert (form[f"{DYN}hasTransmittedShiftValue"], form[f"{DYN}hasReflectedShiftValue"]) == result.shifts
+        # the stored inputs replay the choice: the chosen member's box and seed
+        assert form[f"{DYN}hasAlignmentSeed"] == result.seed and 3 <= result.seed < 13
+        assert (form[f"{DYN}hasTransmittedSearchMin"], form[f"{DYN}hasTransmittedSearchMax"]) == result.bounds_t
+        assert -400 <= result.bounds_t[0] <= result.bounds_t[1] <= 400
+        assert len(result.passes) == 2 and not result.asks
         assert form[f"{DYN}hasFrontIndex"] >= 0
         assert first.time_vector is not None and set(first.aligned_pulses) == set(P.SPECIMEN_PULSES)
         second = copy.deepcopy(segmented)
-        assert P.search_shifts(second, bounds_t=(1000, 1600), bounds_r=(-1800, -1200), seed=3) == shifts
+        assert P.search_shifts(second, bounds_t=(-400, 400), bounds_r=(-400, 400), seed=3).shifts \
+            == result.shifts
+        replay = copy.deepcopy(segmented)
+        again = P.search_shifts(replay, bounds_t=result.bounds_t, bounds_r=result.bounds_r,
+                                seed=result.seed, ensemble=False)
+        assert again.shifts == result.shifts and len(again.passes) == 1
 
     def test_stored_shifts_replay_without_search(self, segmented, monkeypatch):
         import copy
@@ -248,7 +257,7 @@ class TestElastic:
         assert shift_r == 0.0
         assert abs(shift_t) < 50                                    # geometry consistent with the signal
         found = P.search_shifts(state, bounds_t=(int(shift_t) - 300, int(shift_t) + 300),
-                                bounds_r=(-100, 100), seed=1)
+                                bounds_r=(-100, 100), seed=1).shifts
         assert found[1] == 0 and abs(found[0] - shift_t) < 50
         assert set(state.aligned_pulses) == {"incident", "transmitted"}
         assert state.alignment_form_data[f"{DYN}hasReflectedSearchMin"] == -100

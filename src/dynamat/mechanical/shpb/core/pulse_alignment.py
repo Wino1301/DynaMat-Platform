@@ -25,7 +25,10 @@ evaluated only over the *linear region* of the incident pulse (its
 loading ramp: the slice of the leading edge between the steepest
 slope's k-linear-fraction crossings, see
 :meth:`PulseAligner.scoring_region`).  The search is seeded
-(``seed``), so a stored seed repeats it exactly.
+(``seed``), so a stored seed repeats it exactly;
+:meth:`PulseAligner.align_ensemble` runs the two-pass seeded ensemble
+(a wide pass, a confirming narrow pass) whose choice is one such seeded
+search, replayed from its box and seed (:class:`EnsembleAlignment`).
 
 Pure signal-processing — no RDF / ontology coupling, no Qt, no I/O.
 Stateless beyond the configured wave speed, specimen height,
@@ -64,6 +67,7 @@ Testing and Applications. Springer.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Sequence
 
 import numpy as np
@@ -125,6 +129,122 @@ DEFAULT_WEIGHTS: dict[str, float] = {
     'ramp': 0.0, 'linearity': 0.0, 'toe': 0.63, 'timing': 0.27,
 }
 
+# --- Two-pass seeded ensemble (PulseAligner.align_ensemble) ---
+# Seeded runs per pass.  Pass 1 searches the given box, pass 2 a narrow box
+# around pass 1's median.
+ENSEMBLE_PASS1_RUNS: int = 5
+ENSEMBLE_PASS2_RUNS: int = 5
+# Pass-2 half-width per axis: clip(factor * pass-1 std, min, max) samples.
+_PASS2_SPREAD_FACTOR: float = 3.0
+_PASS2_HALF_MIN: int = 100
+_PASS2_HALF_MAX: int = 1000
+# A pass median this close to a bound (samples) sits on it.
+_BOUND_EDGE: int = 10
+# A pass-1 median on a bound widens the box once by this factor (about its centre).
+_WIDEN_FACTOR: float = 2.0
+
+
+@dataclass(frozen=True)
+class SearchPass:
+    """
+    One pass of the seeded ensemble: its box and each member's shift pair.
+
+    Attributes
+    ----------
+    bounds_t, bounds_r : tuple of (int, int)
+        The box searched (``bounds_r`` is ``(0, 0)`` on an elastic test).
+    seeds : tuple of int
+        One seed per member.
+    shifts : tuple of (int, int)
+        Each member's shift pair, in seed order.
+    """
+
+    bounds_t: tuple[int, int]
+    bounds_r: tuple[int, int]
+    seeds: tuple[int, ...]
+    shifts: tuple[tuple[int, int], ...]
+
+    @property
+    def median(self) -> tuple[float, float]:
+        """Per-axis median of the members' shifts."""
+        values = np.asarray(self.shifts, dtype=float)
+        return float(np.median(values[:, 0])), float(np.median(values[:, 1]))
+
+    @property
+    def spread(self) -> tuple[float, float]:
+        """Per-axis standard deviation of the members' shifts (samples)."""
+        values = np.asarray(self.shifts, dtype=float)
+        return float(np.std(values[:, 0])), float(np.std(values[:, 1]))
+
+    def on_bound(self, edge: int = _BOUND_EDGE) -> tuple[bool, bool]:
+        """Whether the median sits within *edge* of a bound, per searched (not pinned) axis."""
+        out = []
+        for value, (lo, hi) in zip(self.median, (self.bounds_t, self.bounds_r)):
+            out.append(bool(lo != hi and min(value - lo, hi - value) <= edge))
+        return out[0], out[1]
+
+    def closest_to_median(self) -> int:
+        """Index of the member nearest the median (the lowest seed on a tie)."""
+        values = np.asarray(self.shifts, dtype=float)
+        return int(np.argmin(np.hypot(*(values - np.asarray(self.median)).T)))
+
+    def to_dict(self) -> dict:
+        """JSON-ready form."""
+        return {"bounds_t": list(self.bounds_t), "bounds_r": list(self.bounds_r),
+                "seeds": list(self.seeds), "shifts": [list(s) for s in self.shifts],
+                "median": list(self.median), "spread": list(self.spread),
+                "on_bound": list(self.on_bound())}
+
+
+@dataclass(frozen=True)
+class EnsembleAlignment:
+    """
+    The two-pass seeded ensemble's choice and what replays it.
+
+    Attributes
+    ----------
+    shift_t, shift_r : int
+        The chosen member's shift pair (``shift_r`` 0 on an elastic test).
+    seed : int
+        Its seed.
+    bounds_t, bounds_r : tuple of (int, int)
+        Its pass's box: one seeded search with *seed* on this box returns
+        the pair exactly (what the record stores).
+    passes : tuple of SearchPass
+        Pass 1 (and, after a widening, the widened pass 1) then pass 2.
+    widened : bool
+        Pass 1's median sat on a bound and the box was widened once.
+    asks : tuple
+        :class:`~dynamat.mechanical.shpb.core.decision_rules.Ask` items:
+        ``"bounds"`` when pass 1 still sits on a bound (no pass 2 ran).
+    """
+
+    shift_t: int
+    shift_r: int
+    seed: int
+    bounds_t: tuple[int, int]
+    bounds_r: tuple[int, int]
+    passes: tuple[SearchPass, ...]
+    widened: bool = False
+    asks: tuple = ()
+
+    @property
+    def shifts(self) -> tuple[int, int]:
+        """``(shift_t, shift_r)``."""
+        return self.shift_t, self.shift_r
+
+    @property
+    def spreads(self) -> tuple[tuple[float, float], ...]:
+        """Per-pass ``(std T, std R)``: the shift uncertainty the seeds show."""
+        return tuple(p.spread for p in self.passes)
+
+    def to_dict(self) -> dict:
+        """JSON-ready form."""
+        return {"shifts": [self.shift_t, self.shift_r], "seed": self.seed,
+                "bounds_t": list(self.bounds_t), "bounds_r": list(self.bounds_r),
+                "widened": self.widened, "passes": [p.to_dict() for p in self.passes],
+                "asks": [a.to_dict() for a in self.asks]}
+
 # The scoring (linear) region lies on the incident's leading edge, the part
 # of the rise between these fractions of peak |incident|.  Below the low one
 # sits the segmentation's amplitude-mask step (samples under
@@ -181,6 +301,15 @@ GEOMETRIC_HALF_WIDTH_R_S: float = 2800 * 12.5e-9
 # `dynamat.gui.widgets.analysis.shpb.pages.alignment_page`, which reads the
 # user-supplied value from the form and lands here when the field is absent.
 DEFAULT_FRONT_THRESHOLD: float = 0.08
+
+
+def _widen(bounds: tuple[int, int], limit: tuple[int, int]) -> tuple[int, int]:
+    """*bounds* widened by :data:`_WIDEN_FACTOR` about its centre, inside *limit*."""
+    lo, hi = bounds
+    if lo == hi:
+        return bounds
+    centre, half = (lo + hi) / 2.0, (hi - lo) / 2.0 * _WIDEN_FACTOR
+    return max(limit[0], int(np.floor(centre - half))), min(limit[1], int(np.ceil(centre + half)))
 
 
 def _similarity(gap: float, scale: float) -> float:
@@ -388,6 +517,7 @@ class PulseAligner:
     PulseAligner.align : Three-pulse aligner (specimen tests).
     PulseAligner.align_elastic : Two-pulse aligner (bar-on-bar
         calibration; no specimen, no reflected pulse).
+    PulseAligner.align_ensemble : The two-pass seeded ensemble of either.
     PulseAligner.compute_aligned_time : Centre time vector on the
         aligned incident-pulse rise.
 
@@ -1399,6 +1529,128 @@ class PulseAligner:
         trs_aligned = self._shift_signal(transmitted, shift_t)
 
         return inc_aligned, trs_aligned, shift_t
+
+    def align_ensemble(
+        self,
+        incident: np.ndarray,
+        transmitted: np.ndarray,
+        reflected: np.ndarray | None,
+        time_vector: np.ndarray,
+        search_bounds_t: tuple[int, int],
+        search_bounds_r: tuple[int, int] | None = None,
+        *,
+        seed: int = 1,
+        n_pass1: int = ENSEMBLE_PASS1_RUNS,
+        n_pass2: int = ENSEMBLE_PASS2_RUNS,
+        widen: bool = True,
+    ) -> EnsembleAlignment:
+        """Two-pass seeded ensemble of :meth:`align` (or :meth:`align_elastic`).
+
+        Pass 1 runs *n_pass1* seeded searches (seeds ``seed`` ...) on the
+        given box.  When their median sits on a bound of a searched axis
+        and *widen* is set, the box is widened once (x
+        :data:`_WIDEN_FACTOR` about its centre, never past +/- N/2) and
+        pass 1 re-runs; a median still on a bound (or on the first hit
+        without *widen*) stops there with a ``"bounds"`` ask, the operator
+        deciding.  Pass 2 runs *n_pass2* seeded searches (the next seeds)
+        on a box centred on pass 1's median, half-width per axis
+        ``clip(_PASS2_SPREAD_FACTOR * pass-1 std, _PASS2_HALF_MIN,
+        _PASS2_HALF_MAX)``, inside pass 1's box.  The choice is the
+        pass-2 member closest to the pass-2 median: a real seeded search,
+        so one :meth:`align` with its seed on the pass-2 box replays it
+        exactly.  Bounds pinned on every searched axis (shifts set by
+        hand) run one search, no ensemble.
+
+        Parameters
+        ----------
+        incident, transmitted : np.ndarray
+            Segmented pulses (volts).
+        reflected : np.ndarray or None
+            ``None`` for an elastic bar-on-bar test (one shift, T).
+        time_vector : np.ndarray
+            Time axis, same length as the pulses.
+        search_bounds_t : tuple of (int, int)
+            Pass 1's transmitted box.
+        search_bounds_r : tuple of (int, int) or None, optional
+            Pass 1's reflected box (ignored on an elastic test).
+        seed : int, optional
+            The first seed; members take ``seed``, ``seed + 1``, ...
+        n_pass1, n_pass2 : int, optional
+            Members per pass.  ``n_pass1=1, n_pass2=0`` is one seeded
+            search on the box, nothing judged: the replay of a stored
+            search.
+        widen : bool, optional
+            Widen a pass-1 box whose median sits on a bound once.  The
+            callers set it for a box they chose automatically, not for a
+            box an operator or a caller gave.
+
+        Returns
+        -------
+        EnsembleAlignment
+        """
+        from . import decision_rules as rules
+
+        elastic = reflected is None
+        n = len(incident)
+        limit = (-(n // 2), n // 2)
+
+        def run_pass(bounds_t, bounds_r, seeds):
+            shifts = []
+            for s in seeds:
+                if elastic:
+                    st = int(self.align_elastic(incident, transmitted, time_vector,
+                                                search_bounds_t=bounds_t, seed=s)[2])
+                    shifts.append((st, 0))
+                else:
+                    *_, st, sr = self.align(incident, transmitted, reflected, time_vector,
+                                            search_bounds_t=bounds_t, search_bounds_r=bounds_r, seed=s)
+                    shifts.append((int(st), int(sr)))
+            return SearchPass(tuple(bounds_t), tuple(bounds_r), tuple(seeds), tuple(shifts))
+
+        def chosen(p: SearchPass, passes, widened=False, asks=()):
+            k = p.closest_to_median()
+            st, sr = p.shifts[k]
+            return EnsembleAlignment(st, sr, p.seeds[k], p.bounds_t, p.bounds_r, tuple(passes),
+                                     widened, tuple(asks))
+
+        b_t = tuple(int(v) for v in search_bounds_t)
+        b_r = (0, 0) if elastic else tuple(int(v) for v in (search_bounds_r or limit))
+        if b_t[0] == b_t[1] and (elastic or b_r[0] == b_r[1]):
+            single = run_pass(b_t, b_r, (int(seed),))
+            return chosen(single, (single,))
+
+        seeds1 = tuple(int(seed) + k for k in range(n_pass1))
+        passes = [run_pass(b_t, b_r, seeds1)]
+        if n_pass2 <= 0:                     # pass 1 alone: a replay, nothing judged
+            return chosen(passes[0], passes)
+        widened = False
+        if any(passes[-1].on_bound()):
+            if widen:
+                b_t, b_r = (_widen(b_t, limit), b_r if elastic else _widen(b_r, limit))
+                passes.append(run_pass(b_t, b_r, seeds1))
+                widened = True
+            if not widen or any(passes[-1].on_bound()):
+                p = passes[-1]
+                ask = rules.make_ask(
+                    "bounds",
+                    f"the pass-1 median ({p.median[0]:.0f}, {p.median[1]:.0f}) sits on a bound of "
+                    f"T {list(p.bounds_t)}" + ("" if elastic else f", R {list(p.bounds_r)}")
+                    + (" after widening once" if widened else ""),
+                    pass1=p.to_dict())
+                return chosen(p, passes, widened, (ask,))
+
+        p1 = passes[-1]
+        centre = p1.median
+        boxes = []
+        for value, std, (lo, hi) in zip(centre, p1.spread, (p1.bounds_t, p1.bounds_r)):
+            half = int(np.ceil(np.clip(_PASS2_SPREAD_FACTOR * std, _PASS2_HALF_MIN, _PASS2_HALF_MAX)))
+            c = int(round(value))
+            boxes.append((lo, hi) if lo == hi else (max(lo, c - half), min(hi, c + half)))
+        b2_t = boxes[0]
+        b2_r = (0, 0) if elastic else boxes[1]
+        seeds2 = tuple(int(seed) + n_pass1 + k for k in range(n_pass2))
+        passes.append(run_pass(b2_t, b2_r, seeds2))
+        return chosen(passes[-1], passes, widened)
 
     @staticmethod
     def compute_aligned_time(

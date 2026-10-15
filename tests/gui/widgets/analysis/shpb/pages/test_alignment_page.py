@@ -138,9 +138,6 @@ class TestConstruction:
     def test_subtitle_non_empty(self, page):
         assert page.subTitle().strip() != ""
 
-    def test_aligner_starts_none(self, page):
-        assert page.aligner is None
-
     def test_plot_tabs_starts_none(self, page):
         assert page.plot_tabs is None
 
@@ -543,42 +540,83 @@ class TestShiftSource:
 
 
 class TestRunAlignmentSeedAndSource:
-    """The search gets the form's seed; the seed and the shift source are stored."""
+    """The page runs the platform's one search, ``pipeline.search_shifts``.
 
-    def _run(self, page, fresh_state, monkeypatch, form):
-        from dynamat.gui.widgets.analysis.shpb.pages import alignment_page as mod
+    The search is stubbed in most tests (it records what it is given and
+    writes what the real one writes: the replay box, the chosen member's
+    seed, the shifts and the front index);
+    ``test_the_real_search_replays_from_what_the_form_stores`` runs it.
+    The stub is installed on the page module's ``search_shifts``: the name
+    the page imports and calls.
+    """
 
+    CHOSEN_SEED = 8
+    REPLAY_T, REPLAY_R = (2, 12), (-14, -2)
+
+    def _pulses(self, fresh_state):
         inc = _ramp_incident()
         fresh_state.segmented_pulses = {"incident": inc, "transmitted": 0.5 * inc,
                                         "reflected": -0.5 * inc}
         fresh_state.equipment_properties = {"incident_bar": {"wave_speed": 4953.3}}
         fresh_state.specimen_data = {f"{DYN_NS}hasOriginalHeight": 6.5}
         fresh_state.get_segmentation_param = lambda _name: 4000
+        fresh_state.get_alignment_param = lambda name: fresh_state.alignment_form_data.get(f"{DYN_NS}{name}")
+
+    def _run(self, page, fresh_state, monkeypatch, form, asks=()):
+        from dynamat.gui.widgets.analysis.shpb.pages import alignment_page as mod
+        from dynamat.mechanical.shpb.core.pulse_alignment import EnsembleAlignment, SearchPass
+
+        self._pulses(fresh_state)
         calls = {}
 
-        def _align(self_, incident, transmitted, reflected, time_vector, **kw):
-            calls.update(kw)
-            return incident, transmitted, reflected, 7, -4
+        def _search(state, *, bounds_t, bounds_r, seed, dt_ms=None, ensemble=True, widen=False):
+            calls.update(bounds_t=bounds_t, bounds_r=bounds_r, seed=seed, dt_ms=dt_ms,
+                         ensemble=ensemble, widen=widen, form=dict(state.alignment_form_data))
+            pinned = bounds_t[0] == bounds_t[1] and bounds_r[0] == bounds_r[1]
+            box_t, box_r = (bounds_t, bounds_r) if pinned else (self.REPLAY_T, self.REPLAY_R)
+            chosen = seed if pinned else self.CHOSEN_SEED
+            state.aligned_pulses = dict(state.segmented_pulses)
+            state.alignment_form_data.update({
+                f"{DYN_NS}hasTransmittedSearchMin": box_t[0], f"{DYN_NS}hasTransmittedSearchMax": box_t[1],
+                f"{DYN_NS}hasReflectedSearchMin": box_r[0], f"{DYN_NS}hasReflectedSearchMax": box_r[1],
+                f"{DYN_NS}hasTransmittedShiftValue": 7, f"{DYN_NS}hasReflectedShiftValue": -4,
+                f"{DYN_NS}hasAlignmentSeed": chosen, f"{DYN_NS}hasFrontIndex": 1000,
+            })
+            one = SearchPass(tuple(box_t), tuple(box_r), (chosen,), ((7, -4),))
+            return EnsembleAlignment(7, -4, chosen, tuple(box_t), tuple(box_r), (one,), asks=tuple(asks))
 
-        monkeypatch.setattr(mod.PulseAligner, "align", _align)
+        monkeypatch.setattr(mod, "search_shifts", _search)
         page._setup_ui()
+        shown = {}
         monkeypatch.setattr(page.form_builder, "get_form_data", lambda _w: dict(form))
-        monkeypatch.setattr(page.form_builder, "set_form_data", lambda _w, _d: None)
+        monkeypatch.setattr(page.form_builder, "set_form_data", lambda _w, d: shown.update(d))
         monkeypatch.setattr(page, "show_error", lambda *a, **k: None)
         page._run_alignment()
+        calls["shown"] = shown
         return calls
 
-    def test_seed_passed_and_stored_shifts_computed(self, page, fresh_state, monkeypatch):
+    def test_the_form_box_and_seed_go_to_the_ensemble_and_the_replay_inputs_are_stored(
+        self, page, fresh_state, monkeypatch,
+    ):
         form = {
             f"{DYN_NS}hasAlignmentSeed": 5,
             f"{DYN_NS}hasTransmittedSearchMin": 0, f"{DYN_NS}hasTransmittedSearchMax": 20,
             f"{DYN_NS}hasReflectedSearchMin": -20, f"{DYN_NS}hasReflectedSearchMax": 0,
         }
         calls = self._run(page, fresh_state, monkeypatch, form)
-        assert calls["seed"] == 5
+        assert (calls["bounds_t"], calls["bounds_r"], calls["seed"]) == ((0, 20), (-20, 0), 5)
+        assert calls["ensemble"] is True and calls["widen"] is False     # the operator's box, not widened
+        assert calls["dt_ms"] == pytest.approx(1e-3)
         stored = fresh_state.alignment_form_data
-        assert stored[f"{DYN_NS}hasAlignmentSeed"] == 5
+        assert stored[f"{DYN_NS}hasAlignmentSeed"] == self.CHOSEN_SEED
+        assert (stored[f"{DYN_NS}hasTransmittedSearchMin"], stored[f"{DYN_NS}hasTransmittedSearchMax"]) \
+            == self.REPLAY_T
         assert stored[f"{DYN_NS}hasShiftSource"] == "Computed"
+        assert stored[f"{DYN_NS}hasCenteredSegmentPoints"] == 4000
+        # the form shows what the record stores, so Next keeps the replay inputs
+        assert calls["shown"][f"{DYN_NS}hasAlignmentSeed"] == self.CHOSEN_SEED
+        assert calls["shown"][f"{DYN_NS}hasReflectedSearchMin"] == self.REPLAY_R[0]
+        assert calls["shown"][f"{DYN_NS}hasTransmittedShiftValue"] == 7
 
     def test_pinned_bounds_store_user_and_default_seed(self, page, fresh_state, monkeypatch):
         form = {
@@ -589,28 +627,24 @@ class TestRunAlignmentSeedAndSource:
         assert calls["seed"] == 1                   # gui:hasDefaultValue
         assert fresh_state.alignment_form_data[f"{DYN_NS}hasShiftSource"] == "User"
 
-    def test_criterion_weights_and_front_threshold_reach_the_aligner(
+    def test_criterion_weights_and_front_threshold_reach_the_search(
         self, page, fresh_state, monkeypatch,
     ):
-        from dynamat.gui.widgets.analysis.shpb.pages import alignment_page as mod
-
-        built = {}
-        real_init = mod.PulseAligner.__init__
-
-        def _init(self_, *a, **kw):
-            built.update(kw)
-            real_init(self_, *a, **kw)
-
-        monkeypatch.setattr(mod.PulseAligner, "__init__", _init)
-        self._run(page, fresh_state, monkeypatch, {
+        calls = self._run(page, fresh_state, monkeypatch, {
             f"{DYN_NS}hasRampMatchWeight": 0.2, f"{DYN_NS}hasFrontThreshold": 0.12})
-        assert built["weights"]["ramp"] == 0.2
-        assert built["weights"]["linearity"] == 0.0     # absent = off
-        # absent timing terms = the pre-2026-10-15 fitness (pipeline.alignment_weights)
-        assert built["weights"]["toe"] == built["weights"]["timing"] == 0.0
-        assert built["weights"]["fbc"] == 0.35
-        assert "strain_factors" in built
-        assert built["front_threshold"] == 0.12
+        assert calls["form"][f"{DYN_NS}hasRampMatchWeight"] == 0.2
+        assert calls["form"][f"{DYN_NS}hasFrontThreshold"] == 0.12
+
+    def test_an_ask_is_reported_not_raised(self, page, fresh_state, monkeypatch):
+        from dynamat.mechanical.shpb.core import decision_rules as D
+
+        statuses = []
+        monkeypatch.setattr(page, "set_status", lambda text, is_error=False: statuses.append((text, is_error)))
+        ask = D.make_ask("bounds", "the pass-1 median (0, -2) sits on a bound")
+        self._run(page, fresh_state, monkeypatch, {}, asks=(ask,))
+        assert "ASK: the pass-1 median" in page.log_display.toPlainText()
+        assert statuses[-1][1] is True and "bound" in statuses[-1][0]
+        assert fresh_state.alignment_form_data[f"{DYN_NS}hasTransmittedShiftValue"] == 7
 
     def test_label_shows_the_scored_region(self, page, fresh_state, monkeypatch):
         self._run(page, fresh_state, monkeypatch, {})
@@ -618,6 +652,32 @@ class TestRunAlignmentSeedAndSource:
         fresh_state.get_alignment_param = lambda name: {"hasKLinear": 0.35}.get(name)
         page._update_results_display()
         assert page.linear_label.text() == f"Linear Region: [{start}, {end}] ({end - start} samples)"
+
+    def test_the_real_search_replays_from_what_the_form_stores(self, page, fresh_state, monkeypatch):
+        """No stub: the ensemble runs, and one seeded search on the stored box and seed repeats it."""
+        self._pulses(fresh_state)
+        form = {
+            f"{DYN_NS}hasAlignmentSeed": 3, f"{DYN_NS}hasKLinear": 0.35,
+            f"{DYN_NS}hasTransmittedSearchMin": -40, f"{DYN_NS}hasTransmittedSearchMax": 40,
+            f"{DYN_NS}hasReflectedSearchMin": -40, f"{DYN_NS}hasReflectedSearchMax": 40,
+        }
+        page._setup_ui()
+        monkeypatch.setattr(page.form_builder, "get_form_data", lambda _w: dict(form))
+        monkeypatch.setattr(page.form_builder, "set_form_data", lambda _w, _d: None)
+        monkeypatch.setattr(page, "show_error", lambda *a, **k: pytest.fail(f"alignment failed: {a}"))
+        page._run_alignment()
+        stored = fresh_state.alignment_form_data
+        box_t = (stored[f"{DYN_NS}hasTransmittedSearchMin"], stored[f"{DYN_NS}hasTransmittedSearchMax"])
+        box_r = (stored[f"{DYN_NS}hasReflectedSearchMin"], stored[f"{DYN_NS}hasReflectedSearchMax"])
+        assert -40 <= box_t[0] <= box_t[1] <= 40 and 3 <= stored[f"{DYN_NS}hasAlignmentSeed"] <= 12
+        inc, trs, ref = (fresh_state.segmented_pulses[p] for p in ("incident", "transmitted", "reflected"))
+        from dynamat.mechanical.shpb.pipeline import alignment_weights
+
+        *_, st, sr = PulseAligner(4953.3, 1.0, weights=alignment_weights(stored)).align(
+            inc, trs, ref, np.arange(len(inc), dtype=float), search_bounds_t=box_t, search_bounds_r=box_r,
+            seed=stored[f"{DYN_NS}hasAlignmentSeed"])
+        assert (st, sr) == (stored[f"{DYN_NS}hasTransmittedShiftValue"],
+                            stored[f"{DYN_NS}hasReflectedShiftValue"])
 
 
 # ============================================================================

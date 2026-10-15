@@ -423,6 +423,75 @@ class TestTimingTerms:
         assert seen["polish"] is False and list(seen["integrality"]) == [True]
 
 
+class TestAlignEnsemble:
+    """The two-pass seeded ensemble (R7, 2026-10-15)."""
+
+    @staticmethod
+    def _setup():
+        inc, trs, ref, factors = _volt_pulses(700, -400)
+        return PulseAligner(5000.0, 6.5, strain_factors=factors), inc, trs, ref, np.arange(len(inc), dtype=float)
+
+    def test_the_choice_replays_with_one_seeded_search(self):
+        a, inc, trs, ref, t = self._setup()
+        e = a.align_ensemble(inc, trs, ref, t, (-1500, 0), (0, 1500), seed=1)
+        assert not e.asks and not e.widened and len(e.passes) == 2
+        p1, p2 = e.passes
+        assert p1.seeds == (1, 2, 3, 4, 5) and p2.seeds == (6, 7, 8, 9, 10)
+        assert p1.bounds_t[0] <= p2.bounds_t[0] <= p2.bounds_t[1] <= p1.bounds_t[1]
+        assert (e.bounds_t, e.bounds_r) == (p2.bounds_t, p2.bounds_r) and e.seed in p2.seeds
+        assert abs(e.shift_t + 700) <= 5 and abs(e.shift_r - 400) <= 5
+        *_, st, sr = a.align(inc, trs, ref, t, search_bounds_t=e.bounds_t, search_bounds_r=e.bounds_r,
+                             seed=e.seed)
+        assert (st, sr) == e.shifts                      # the replay is exact
+        assert e.to_dict()["passes"][1]["seeds"] == [6, 7, 8, 9, 10]
+
+    def test_pass_two_box_is_floored_around_the_pass_one_median(self):
+        a, inc, trs, ref, t = self._setup()
+        e = a.align_ensemble(inc, trs, ref, t, (-1500, 0), (0, 1500), seed=1)
+        p1, p2 = e.passes
+        centre = int(round(p1.median[0]))
+        assert p2.bounds_t == (centre - PA._PASS2_HALF_MIN, centre + PA._PASS2_HALF_MIN)
+
+    def test_a_bound_hit_widens_once(self):
+        a, inc, trs, ref, t = self._setup()
+        # T's optimum (-700) lies outside (-600, 0); widened x2 about -300: (-900, 300)
+        e = a.align_ensemble(inc, trs, ref, t, (-600, 0), (0, 1500), seed=1)
+        assert e.widened and not e.asks and len(e.passes) == 3
+        assert e.passes[1].bounds_t == (-900, 300)
+        assert abs(e.shift_t + 700) <= 5
+
+    def test_a_second_bound_hit_asks(self):
+        a, inc, trs, ref, t = self._setup()
+        e = a.align_ensemble(inc, trs, ref, t, (0, 400), (0, 1500), seed=1)
+        assert e.widened and len(e.passes) == 2              # pass 1 twice, no pass 2
+        assert [ask.key for ask in e.asks] == ["bounds"]
+        assert "after widening once" in e.asks[0].message
+        assert (e.bounds_t, e.bounds_r) == (e.passes[1].bounds_t, e.passes[1].bounds_r)
+
+    def test_without_widening_the_first_bound_hit_asks(self):
+        a, inc, trs, ref, t = self._setup()
+        e = a.align_ensemble(inc, trs, ref, t, (-600, 0), (0, 1500), seed=1, widen=False)
+        assert not e.widened and len(e.passes) == 1 and [ask.key for ask in e.asks] == ["bounds"]
+
+    def test_pinned_bounds_and_the_replay_mode_run_one_search(self):
+        a, inc, trs, ref, t = self._setup()
+        pinned = a.align_ensemble(inc, trs, ref, t, (-700, -700), (400, 400), seed=4)
+        assert pinned.shifts == (-700, 400) and pinned.seed == 4 and len(pinned.passes[0].seeds) == 1
+        once = a.align_ensemble(inc, trs, ref, t, (-800, -600), (300, 500), seed=4, n_pass1=1, n_pass2=0)
+        *_, st, sr = a.align(inc, trs, ref, t, search_bounds_t=(-800, -600), search_bounds_r=(300, 500), seed=4)
+        assert once.shifts == (st, sr) and len(once.passes) == 1 and not once.asks
+
+    def test_elastic_ensemble_searches_t_alone(self):
+        inc, _, _, factors = _volt_pulses(0, 0)
+        trs = PulseAligner._shift_signal(inc * factors[0] / factors[1], 300)
+        a = PulseAligner(5000.0, 1.0, strain_factors=factors)
+        e = a.align_ensemble(inc, trs, None, np.arange(len(inc), dtype=float), (-800, 200), seed=1)
+        assert e.shift_r == 0 and e.bounds_r == (0, 0) and not e.asks
+        assert abs(e.shift_t + 300) <= 5
+        assert a.align_elastic(inc, trs, np.arange(len(inc), dtype=float), search_bounds_t=e.bounds_t,
+                               seed=e.seed)[2] == e.shift_t
+
+
 class TestProposeFrontThreshold:
     @pytest.mark.parametrize("rise_us, expected", [
         (None, 0.08), (0.0, 0.08), (10.0, 0.08),     # floor: the default

@@ -72,7 +72,9 @@ Conventions
 * Ask keys are stable strings: ``"windows"``, ``"4"`` (striker),
   ``"S"`` (estimators), ``"E"`` (equilibrium timing),
   ``"front_threshold"``, ``"G"`` (session), ``"D2"`` / ``"D3"`` (data
-  flags).  The checks reuse them as their IDs.
+  flags), ``"bounds"`` (the seeded ensemble's pass 1 on a bound,
+  :meth:`~dynamat.mechanical.shpb.core.pulse_alignment.PulseAligner.align_ensemble`).
+  The checks reuse them as their IDs.
 
 Ontology Terms
 --------------
@@ -232,6 +234,7 @@ ANSWERS: dict[str, str] = {
     "G": "confirm the test (seating, gap, gauge geometry) by accepting, or give the shift pair",
     "D2": "confirm the session's incident gauge geometry (catalog) by accepting",
     "D3": "confirm the transmitted gauge distance (catalog) by accepting",
+    "bounds": "give the shift search bounds or the shift pair by hand",
 }
 
 

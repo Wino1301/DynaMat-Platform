@@ -17,7 +17,8 @@ and the test-record writer read):
    ``dyn:SegmentationParams`` form data, keeping each segment's raw
    offset;
 3. :func:`apply_stored_shifts` or :func:`search_shifts` -- the stored
-   shift pair, or the seeded search;
+   shift pair, or the seeded search (the two-pass seeded ensemble, or
+   one seeded search replaying a stored one);
 4. :func:`calculate` -- :func:`build_calculator` and the calculator,
    results in display units and in SI, as the results page keeps them;
 5. :func:`evaluate_metrics` -- the DQV trust card (the full card of a
@@ -81,6 +82,7 @@ import numpy as np
 import pandas as pd
 
 from .core import PulseAligner, PulseDetector
+from .core.pulse_alignment import EnsembleAlignment
 from .io import build_calculator
 from .io.sampling import measure_sampling_interval
 
@@ -916,8 +918,21 @@ def search_shifts(
     bounds_r: tuple[int, int],
     seed: int,
     dt_ms: float | None = None,
-) -> tuple[int, int]:
+    ensemble: bool = True,
+    widen: bool = False,
+) -> EnsembleAlignment:
     """Run the seeded shift search with the alignment form data's weights.
+
+    The one search of the platform: the wizard's alignment page, the
+    headless service and the acceptance checks' replays call it.  With
+    *ensemble* it is the two-pass seeded ensemble
+    (:meth:`~dynamat.mechanical.shpb.core.pulse_alignment.PulseAligner.align_ensemble`)
+    on the box *bounds_t* / *bounds_r* (pass 1, seeds ``seed``...), the
+    choice its pass-2 member nearest the pass-2 median; without, one
+    seeded search on the box (the replay of a stored search).  Either
+    way the alignment form data receives the inputs that replay the
+    choice with one seeded search: the chosen member's box and seed.
+    Bounds pinned on every shift (set by hand) search one candidate.
 
     Parameters
     ----------
@@ -927,18 +942,29 @@ def search_shifts(
         ``alignment_form_data`` (k-linear, the eight weights:
         :func:`alignment_weights`, the front threshold).
     bounds_t, bounds_r : tuple of (int, int)
-        Search bounds.
+        Search bounds (pass 1's box).  An elastic test searches T only;
+        its *bounds_r* is written back unsearched.
     seed : int
-        Search seed (stored as ``dyn:hasAlignmentSeed``).
+        The (first) search seed; the chosen member's is stored as
+        ``dyn:hasAlignmentSeed``.
     dt_ms : float or None, optional
         Time step in ms; ``None`` resolves it with :func:`resolve_dt_ms`.
+    ensemble : bool, optional
+        The two-pass ensemble (default) or one seeded search.
+    widen : bool, optional
+        Let the ensemble widen a pass-1 box whose median sits on a bound
+        once (for a box chosen automatically; an operator's or a
+        caller's box is not widened: its bound hit is an ask).
 
     Returns
     -------
-    tuple of (int, int)
-        ``(shift_t, shift_r)``; also applied to the state (aligned
-        pulses, time axis) and written to ``alignment_form_data`` with
-        the bounds, the seed and the front index.
+    EnsembleAlignment
+        The choice, the replay box and seed, every pass (members,
+        medians, spreads) and the asks (``"bounds"``: the box excluded
+        the optimum, the operator decides).  The chosen shifts are also
+        applied to the state (aligned pulses, time axis) and written to
+        ``alignment_form_data`` with the replay box, the seed and the
+        front index.
     """
     from dynamat.ontology.query import extract_numeric_value
 
@@ -955,28 +981,26 @@ def search_shifts(
     )
     inc = state.segmented_pulses['incident']
     trs = state.segmented_pulses['transmitted']
+    ref = None if state.is_elastic else state.segmented_pulses['reflected']
     dt_ms = resolve_dt_ms(state) if dt_ms is None else dt_ms
     time = np.arange(len(inc)) * dt_ms
-    if state.is_elastic:
-        a_inc, a_trs, shift_t = aligner.align_elastic(
-            inc, trs, time, search_bounds_t=tuple(bounds_t), seed=seed)
-        shift_r, a_ref = 0, None
-    else:
-        a_inc, a_trs, a_ref, shift_t, shift_r = aligner.align(
-            inc, trs, state.segmented_pulses['reflected'], time,
-            search_bounds_t=tuple(bounds_t), search_bounds_r=tuple(bounds_r), seed=seed)
+    passes = {} if ensemble else {'n_pass1': 1, 'n_pass2': 0}
+    result = aligner.align_ensemble(inc, trs, ref, time, tuple(bounds_t), tuple(bounds_r),
+                                    seed=int(seed), widen=widen, **passes)
+    a_inc, a_trs, a_ref = PulseAligner.apply_shifts(inc, trs, ref, result.shift_t, result.shift_r)
     front_idx = _finish_alignment(state, a_inc, a_trs, a_ref, dt_ms)
+    stored_r = tuple(bounds_r) if state.is_elastic else result.bounds_r
     form.update({
-        f"{DYN_NS}hasTransmittedSearchMin": int(bounds_t[0]),
-        f"{DYN_NS}hasTransmittedSearchMax": int(bounds_t[1]),
-        f"{DYN_NS}hasReflectedSearchMin": int(bounds_r[0]),
-        f"{DYN_NS}hasReflectedSearchMax": int(bounds_r[1]),
-        f"{DYN_NS}hasTransmittedShiftValue": int(shift_t),
-        f"{DYN_NS}hasReflectedShiftValue": int(shift_r),
-        f"{DYN_NS}hasAlignmentSeed": int(seed),
+        f"{DYN_NS}hasTransmittedSearchMin": int(result.bounds_t[0]),
+        f"{DYN_NS}hasTransmittedSearchMax": int(result.bounds_t[1]),
+        f"{DYN_NS}hasReflectedSearchMin": int(stored_r[0]),
+        f"{DYN_NS}hasReflectedSearchMax": int(stored_r[1]),
+        f"{DYN_NS}hasTransmittedShiftValue": int(result.shift_t),
+        f"{DYN_NS}hasReflectedShiftValue": int(result.shift_r),
+        f"{DYN_NS}hasAlignmentSeed": int(result.seed),
         f"{DYN_NS}hasFrontIndex": front_idx,
     })
-    return int(shift_t), int(shift_r)
+    return result
 
 
 def calculate(state: AnalysisState, ontology_manager: OntologyManager) -> dict[str, Any]:

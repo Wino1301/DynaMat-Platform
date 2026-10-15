@@ -124,6 +124,14 @@ def _raw():
                                           "transmitted": "dyn:StrainGauge_SHPB_002"})
 
 
+def _one_search(bounds_t, bounds_r, seed, shifts):
+    """What a stubbed ``pipeline.search_shifts`` returns: one seeded member on the box."""
+    from dynamat.mechanical.shpb.core.pulse_alignment import EnsembleAlignment, SearchPass
+
+    one = SearchPass(tuple(bounds_t), tuple(bounds_r), (seed,), (tuple(shifts),))
+    return EnsembleAlignment(shifts[0], shifts[1], seed, tuple(bounds_t), tuple(bounds_r), (one,))
+
+
 def _files(folder: Path) -> list[str]:
     return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
 
@@ -252,15 +260,25 @@ class TestAnalysis:
         assert graph.value(detect, URIRef(DYN + "hasWindowSource")) == Literal("User", datatype=XSD.string)
 
     def test_detect_and_search(self, om, setup_record):
+        """The geometric box alone misses this record's optimum: the ensemble asks.
+
+        StrainGauge_SHPB_002's catalog distance puts the geometric T ~6000
+        samples late (the operator's T is 1000, the geometric 7150): the
+        pass-1 median sits on the box's bound, again after one widening
+        (x2, +/- 4400), so the operator is asked for bounds or shifts.
+        """
         result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
                        analysis={p: {"hasKTrials": k} for p, k in OPERATOR_K_TRIALS.items()},
                        seed=3, run_search_checks=False)
-        assert result.ok, _messages(result)
+        assert any("sits on a bound" in e and "after widening once" in e for e in result.errors), result.errors
+        assert result.search_region == "geometric" and result.alignment_search["widened"]
         assert (result.window_source, result.shift_source) == ("Computed", "Computed")
-        assert result.seed == 3 and result.expected_shifts is not None
-        (t0, t1), (r0, r1) = result.search_bounds
+        assert result.expected_shifts is not None
+        first = result.alignment_search["passes"][0]
+        (t0, t1), (r0, r1) = first["bounds_t"], first["bounds_r"]
         assert t0 < result.expected_shifts[0] < t1 and r0 < result.expected_shifts[1] < r1
-        assert t0 <= result.shifts[0] <= t1 and r0 <= result.shifts[1] <= r1
+        assert len(result.alignment_search["passes"]) == 2          # pass 1, widened pass 1; no pass 2
+        assert 3 <= result.seed <= 7
         for pulse, (start, _) in result.windows.items():
             # same wave as the operator's window (a quarter pulse; the pulse length differs)
             assert abs(start - STORED_WINDOWS[pulse][0]) < 4000, (pulse, result.windows)
@@ -311,18 +329,20 @@ class TestAnalysis:
 
         calls = []
 
-        def search(state, *, bounds_t, bounds_r, seed, dt_ms=None):
-            calls.append((tuple(bounds_t), tuple(bounds_r), seed))
+        def search(state, *, bounds_t, bounds_r, seed, dt_ms=None, ensemble=True, widen=False):
+            calls.append((tuple(bounds_t), tuple(bounds_r), seed, ensemble))
             state.alignment_form_data.update({DYN + "hasTransmittedShiftValue": 900,
                                               DYN + "hasReflectedShiftValue": -3050})
             state.alignment_form_data[DYN + "hasFrontIndex"] = P.apply_stored_shifts(state)
-            return 900, -3050
+            return _one_search(bounds_t, bounds_r, seed, (900, -3050))
 
         monkeypatch.setattr(P, "search_shifts", search)
         result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
                        run_search_checks=False)
         assert not result.errors, result.errors
-        assert calls == [((800, 1000), (-3100, -3000), 1)]      # stored region; legacy record: default seed
+        # stored region, one seeded search (the replay); legacy record: default seed
+        assert calls == [((800, 1000), (-3100, -3000), 1, False)]
+        assert result.search_region == "stored"
         assert result.stored_shifts == STORED_SHIFTS and result.shifts == (900, -3050)
         assert result.search_bounds == ((800, 1000), (-3100, -3000))
         assert result.shift_source == "Computed" and result.window_source == "Computed"
@@ -361,19 +381,21 @@ class TestAnalysis:
                        encoding="utf-8")
         calls = []
 
-        def search(state, *, bounds_t, bounds_r, seed, dt_ms=None):
-            calls.append((tuple(bounds_t), tuple(bounds_r), seed, P.alignment_weights(state.alignment_form_data)))
+        def search(state, *, bounds_t, bounds_r, seed, dt_ms=None, ensemble=True, widen=False):
+            calls.append((tuple(bounds_t), tuple(bounds_r), seed, P.alignment_weights(state.alignment_form_data),
+                          ensemble, widen))
             state.alignment_form_data.update({DYN + "hasTransmittedShiftValue": 900,
                                               DYN + "hasReflectedShiftValue": -3050})
             state.alignment_form_data[DYN + "hasFrontIndex"] = P.apply_stored_shifts(state)
-            return 900, -3050
+            return _one_search(bounds_t, bounds_r, seed, (900, -3050))
 
         monkeypatch.setattr(P, "search_shifts", search)
         result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
                        run_search_checks=False, realign=True)
         assert not result.errors, result.errors
-        (bounds_t, bounds_r, seed, weights), = calls
+        (bounds_t, bounds_r, seed, weights, ensemble, widen), = calls
         assert (bounds_t, bounds_r) != ((800, 1000), (-3100, -3000))      # not the stored region
+        assert ensemble and widen and result.search_region == "geometric"
         assert seed == 1 and weights == DEFAULT_WEIGHTS
         assert result.windows == STORED_WINDOWS                            # detection kept
         graph, test = result.record.graph, URIRef(DYN + TEST_ID)
