@@ -49,7 +49,7 @@ tensile polarity is a per-link default).  Then the wizard's stages on
    seed;
 4. stress-strain and the trust card;
 5. the acceptance checks (:mod:`dynamat.mechanical.shpb.checks`), with
-   their JSON + 4-panel PNG written to ``report_dir``;
+   their JSON + 6-panel PNG written to ``report_dir``;
 6. the record through
    :func:`~dynamat.mechanical.shpb.io.record_writer.write_test_bundle`,
    the writer the wizard's export calls.

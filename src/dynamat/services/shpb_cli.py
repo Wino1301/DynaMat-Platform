@@ -29,7 +29,7 @@ As with ``dynamat specimen``, a run is a **dry run by default**: it
 prints what would be written (derived pulse values, windows, shifts and
 their sources, the acceptance checks, the gate's findings) and writes
 nothing to the data tree; ``--apply`` writes.  ``analyze`` writes the
-checks' JSON and 4-panel PNG to ``--report-dir`` on a dry run too.  The
+checks' JSON and 6-panel PNG to ``--report-dir`` on a dry run too.  The
 exit code is non-zero when any record has an error or a blocking gate
 violation; failed acceptance checks are reported, they do not change it
 (the operator reads the report and decides).

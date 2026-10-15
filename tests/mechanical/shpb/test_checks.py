@@ -37,9 +37,13 @@ import numpy as np
 import pytest
 
 from dynamat.mechanical.shpb.checks import (
+    FRONT_THRESHOLD_CANDIDATES,
+    TOE_STRAIN_FLAG,
+    TOE_STRESS_FRACTION,
     CheckInputs,
     DetectionReplay,
     run_checks,
+    toe_strain,
     write_batch_report,
     write_diagnostics,
 )
@@ -51,6 +55,8 @@ C = 4953.3
 D_INC, D_TRS = 1.146, 0.806
 STRIKER = 0.4572
 PULSE = int(round(2 * STRIKER / C / DT))          # 14768 samples
+HEIGHT = 6.5e-3                                   # specimen height (m)
+FACTORS = (1e-3, 1e-3)                            # volts-to-strain: a 1 V incident is 1e-3 strain
 INC_START = 30000
 N_SEG = 25000
 
@@ -104,14 +110,14 @@ def _inputs(**overrides) -> CheckInputs:
         incident_wave_speed=C, transmitted_wave_speed=C, sampling_interval=DT))
     bounds_t, bounds_r = (shift_t - 200, shift_t + 200), (shift_r - 200, shift_r + 200)
     # The shifts a seeded search finds on that box (seed 1), as a searched record stores them.
-    *_, shift_t, shift_r = PulseAligner(C, 1.0, strain_factors=(1.0, 1.0)).align(
+    *_, shift_t, shift_r = PulseAligner(C, 1.0, strain_factors=FACTORS).align(
         segments["incident"].data, segments["transmitted"].data, segments["reflected"].data,
         np.arange(N_SEG, dtype=float), search_bounds_t=bounds_t, search_bounds_r=bounds_r, seed=1)
     base = CheckInputs(
         test_id="SYN_0001_SHPBTest", incident_signal=inc_channel, transmitted_signal=trs_channel,
         sampling_interval=DT, windows=windows, polarity=polarity, segment_points=N_SEG,
         segment_threshold=0.01, sign_tolerance=0.0, shifts=(shift_t, shift_r),
-        bounds_t=bounds_t, bounds_r=bounds_r, strain_factors=(1.0, 1.0),
+        bounds_t=bounds_t, bounds_r=bounds_r, strain_factors=FACTORS, specimen_height=HEIGHT,
         stored_windows=dict(windows), detection=detection,
         incident_gauge_distance=D_INC, transmitted_gauge_distance=D_TRS,
         incident_wave_speed=C, transmitted_wave_speed=C, striker_length=STRIKER, striker_wave_speed=C,
@@ -133,7 +139,7 @@ def clean_report():
 class TestCleanRecord:
     def test_every_check_passes(self, clean_report):
         status = _status(clean_report)
-        assert status == {n: "pass" for n in range(1, 11)}, \
+        assert status == {n: "pass" for n in range(1, 12)}, \
             {r.number: (r.status, r.detail) for r in clean_report.results if r.status != "pass"}
         by = {r.number: r for r in clean_report.results}
         assert by[7].key == "S" and by[8].key == "E"         # searched shifts: the v2 estimators agree
@@ -220,6 +226,51 @@ class TestInjectedDefects:
     def test_short_segment_fails_containment(self):
         report = run_checks(_inputs(segment_points=15500))
         assert _status(report)[5] == "fail"
+
+
+class TestFrontThresholdDescriptor:
+    """Check 11: the toe strain at the chosen t = 0 threshold, beside the candidates."""
+
+    def test_the_candidates_are_tabulated(self, clean_report):
+        facts = clean_report.facts["front_threshold"]
+        assert facts["chosen"] == 0.08 and facts["stress_fraction"] == TOE_STRESS_FRACTION
+        assert list(facts["candidates"]) == [f"{c:.2f}" for c in FRONT_THRESHOLD_CANDIDATES]
+        assert facts["candidates"]["0.08"] == pytest.approx(facts["toe_strain"])
+        assert facts["toe_strain"] < TOE_STRAIN_FLAG
+        assert set(clean_report.context["toe_curves"]) == {0.02, 0.08, 0.2}
+
+    def test_strain_before_stress_is_flagged_not_failed(self):
+        # the transmitted pulse 2500 samples late: strain accumulates before any stress
+        inputs = _inputs()
+        st, sr = inputs.shifts
+        result = next(r for r in run_checks(replace(inputs, shifts=(st + 2500, sr))).results if r.number == 11)
+        assert result.status == "warn" and result.value > TOE_STRAIN_FLAG
+
+    def test_stress_at_t0_is_the_pulse_start_not_a_defect(self):
+        # the transmitted pulse 600 samples early: stress already rising at t = 0
+        inputs = _inputs()
+        st, sr = inputs.shifts
+        result = next(r for r in run_checks(replace(inputs, shifts=(st - 600, sr))).results if r.number == 11)
+        assert result.status == "pass"
+
+    def test_needs_the_specimen_height(self):
+        assert _status(run_checks(_inputs(specimen_height=None)))[11] == "n/a"
+
+    def test_toe_strain_against_a_hand_count(self):
+        # Constant reflected strain r from sample 1000 on, transmitted ramping from 1000 to 2000:
+        # stress reaches TOE_STRESS_FRACTION of its peak after 1000 * fraction samples.
+        n, r = 5000, 1e-4
+        inc = np.zeros(n)
+        inc[1000:4000] = -1.0
+        ref = np.zeros(n)
+        ref[1000:4000] = r
+        trs = np.zeros(n)
+        trs[1000:2000] = -np.linspace(0, 1, 1000)
+        trs[2000:4000] = -1.0
+        value = toe_strain(inc, trs, ref, front_threshold=0.08, bar_wave_speed=5000.0, specimen_height=0.005,
+                           sampling_interval=1e-8, strain_factors=(1.0, 1.0))
+        reached = int(np.ceil(TOE_STRESS_FRACTION * 999))           # samples after t = 0
+        assert value == pytest.approx(2 * 5000.0 * r / 0.005 * reached * 1e-8, rel=0.01)
 
 
 class TestHandSetChoices:
@@ -313,7 +364,7 @@ class TestElastic:
         assert {n: status[n] for n in (2, 3, 4, 5, 6, 9, 10)} == {
             2: "pass", 3: "pass", 4: "pass", 5: "pass", 6: "pass", 9: "pass", 10: "pass"}
         assert status[1] == "n/a"                          # no stored windows; replay skipped
-        assert status[7] == status[8] == "n/a"             # three-pulse rules
+        assert status[7] == status[8] == status[11] == "n/a"   # three-pulse rules; no specimen
         by = {r.number: r for r in elastic_report.results}
         assert "transmitted" in by[2].title and by[2].value == pytest.approx(C, rel=0.02)
         assert by[9].key == "transmission_coefficient" and by[9].value == pytest.approx(0.98)

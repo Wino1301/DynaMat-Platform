@@ -40,6 +40,15 @@ accept or flag an analysis the same way every time:
     half a pulse of the matched-filter window
     (:func:`~dynamat.mechanical.shpb.core.decision_rules.anchored_windows`);
     ``warn`` otherwise (one of the two picked another wave).
+11. **t = 0 threshold** (a descriptor) -- the toe strain
+    (:func:`toe_strain`: the 1-wave strain when the 1-wave stress first
+    reaches 30 % of its peak) at the chosen threshold, ``warn`` above
+    1.5 %, with the toe strain each candidate threshold 0.02 .. 0.20
+    would give (``facts["front_threshold"]``, plot panels 5 and 6), so the
+    operator sees the trade.  The threshold stays the operator's
+    per-test choice: nothing applies a candidate, and the alignment does
+    not depend on it.  A stress already above zero at t = 0 is the pulse
+    start, never flagged.
 
 Checks 7 to 10 were reworked on 2026-10-15: the search-region and
 seed-agreement checks (old 7 / 8) judged the old search, and the
@@ -62,11 +71,13 @@ anchored windows are the same operations on the two pulses.
 
 :func:`run_checks` takes a :class:`CheckInputs` (raw signals, the
 analysis choices, the geometry in SI) and returns a :class:`CheckReport`;
-:func:`write_diagnostics` writes its JSON and a 4-panel PNG
+:func:`write_diagnostics` writes its JSON and a 6-panel PNG
 (raw traces with windows and expected arrivals; segments with edge
 margins; the aligned equilibrium figure with the scoring region and
 science window; the score map over the shift pair with the bounds, the
-chosen point and the geometric prediction); :func:`write_batch_report`
+chosen point and the geometric prediction; the start of the 1-wave
+stress-strain curve at the chosen and the extreme candidate thresholds;
+the candidate thresholds' toe strains); :func:`write_batch_report`
 writes one HTML page over many reports, failures first.
 
 Thresholds are module constants, each with the corpus evidence it
@@ -117,6 +128,7 @@ from .core.pulse_alignment import (
 )
 from .core import decision_rules as D
 from .core.pulse_windows import PulseDetector, Segment
+from .core.stress_strain import _integrate_from_origin
 from .metrics import thresholds as T
 
 if TYPE_CHECKING:
@@ -181,6 +193,22 @@ _ELASTIC_METRICS = (
 # The criterion "the windows overlap" flagged 1 of the 50.
 _ANCHOR_CENTRE_FRAC: float = 0.5
 
+# --- 11. The t = 0 threshold descriptor (the toe strain) ---
+#: The candidate t = 0 thresholds tabulated beside the chosen one (0.02 .. 0.20).
+FRONT_THRESHOLD_CANDIDATES: tuple[float, ...] = tuple(round(0.02 * k, 2) for k in range(1, 11))
+#: The toe strain is the 1-wave strain when the 1-wave stress first reaches
+#: this fraction of its peak, a yield-like level.  95 operator-revised
+#: analyses at their own thresholds (2026-10-15): 0.3 gives medians 0.12 %
+#: (SS316), 0.24 % (A356), 0.20 % overall, the user's "yield near 0.2 %";
+#: 0.5 sits up the hardening curve (median 6 %), 0.2 in the elastic rise
+#: (0.01 %).
+TOE_STRESS_FRACTION: float = 0.3
+#: Above this toe strain the start of the curve is flagged (a warning, never a
+#: failure): the user's example of an "exponential" start (500 MPa near 1.5 %
+#: strain).  The operators' own analyses exceed it on 7 of 95 (p93); 0.002
+#: would flag 51 of 95, 0.005 20, 0.02 5.
+TOE_STRAIN_FLAG: float = 0.015
+
 # Arrival detection on a raw trace: fraction of the pulse peak defining
 # the front (walking back from the peak) and the 50 % width.
 _FRONT_FRAC: float = 0.10
@@ -200,7 +228,7 @@ _MAP_MIN_HALF_SPAN: int = 600
 _PULSES = ("incident", "transmitted", "reflected")
 _ELASTIC_PULSES = ("incident", "transmitted")
 _STATUS_RANK = {"fail": 0, "warn": 1, "pass": 2, "n/a": 3}
-_CHECK_NUMBERS = range(1, 11)
+_CHECK_NUMBERS = range(1, 12)
 
 
 # ============================================================================
@@ -262,6 +290,8 @@ class CheckInputs:
         Catalog bar wave speeds (m/s), never measured ones.
     striker_length : float or None
         Striker length (m).
+    specimen_height : float or None
+        Specimen height (m), for the 1-wave strain of check 11.
     equilibrium : mapping of str to float or None
         Stage-4 metric values by name (``FBC_Plateau``, ``CCC``,
         ``NRMSE``, ``SRCV``); for an elastic test, ``TC``.
@@ -314,6 +344,7 @@ class CheckInputs:
     transmitted_wave_speed: float | None = None
     striker_length: float | None = None
     striker_wave_speed: float | None = None
+    specimen_height: float | None = None
     equilibrium: Mapping[str, float] | None = None
     science_window: tuple[int, int] | None = None
     rise_time_s: float | None = None
@@ -351,7 +382,7 @@ class CheckReport:
     ----------
     test_id : str
     results : list of CheckResult
-        Checks 1-10, in order.
+        Checks 1-11, in order.
     facts : dict
         JSON-ready measured quantities (arrivals, geometric shifts,
         scoring region, proposed front threshold, ...).
@@ -396,7 +427,7 @@ class CheckReport:
 
 def run_checks(inputs: CheckInputs) -> CheckReport:
     """
-    Run checks 1-10 on one analysis.
+    Run checks 1-11 on one analysis.
 
     Parameters
     ----------
@@ -472,6 +503,7 @@ def run_checks(inputs: CheckInputs) -> CheckReport:
         _check_equilibrium_timing(inputs, strain, report),
         _check_equilibrium(inputs),
         _check_anchored_windows(inputs, signals, report),
+        _check_front_threshold(inputs, segments, report),
     ]
     return report
 
@@ -728,6 +760,111 @@ def _check_equilibrium(inputs: CheckInputs) -> CheckResult:
     detail = ", ".join(f"{n} {v:.4g} ({t})" for n, (v, t) in tiers.items())
     worst = tiers.get("FBC_Plateau", next(iter(tiers.values())))[0]
     return CheckResult(9, key, title, status, worst, None, limits, detail)
+
+
+def _check_front_threshold(inputs: CheckInputs, segments: dict[str, Segment], report: CheckReport) -> CheckResult:
+    """Check 11: the toe strain at the chosen t = 0 threshold, and at the candidates (a descriptor)."""
+    title = f"t = 0 threshold: 1-wave strain at {TOE_STRESS_FRACTION:.0%} of the peak stress"
+    limits = f"<= {TOE_STRAIN_FLAG:.3f} (a descriptor: warn above, never a failure)"
+    if inputs.is_elastic:
+        return CheckResult(11, "front_threshold", title, "n/a", limits=limits, detail="no specimen")
+    if not (inputs.specimen_height and inputs.incident_wave_speed and inputs.strain_factors
+            and all(p in segments for p in _PULSES)):
+        return CheckResult(11, "front_threshold", title, "n/a", limits=limits,
+                           detail="needs the three segments, the specimen height, the bar wave speed "
+                                  "and both gauges' volts-to-strain factors")
+    aligned = PulseAligner.apply_shifts(segments["incident"].data, segments["transmitted"].data,
+                                        segments["reflected"].data, *inputs.shifts)
+    common = (inputs.incident_wave_speed, inputs.specimen_height, inputs.sampling_interval,
+              inputs.strain_factors)
+    chosen = toe_strain(*aligned, front_threshold=inputs.front_threshold,
+                        bar_wave_speed=common[0], specimen_height=common[1],
+                        sampling_interval=common[2], strain_factors=common[3])
+    table = {f"{c:.2f}": toe_strain(*aligned, front_threshold=c, bar_wave_speed=common[0],
+                                    specimen_height=common[1], sampling_interval=common[2],
+                                    strain_factors=common[3])
+             for c in FRONT_THRESHOLD_CANDIDATES}
+    report.facts["front_threshold"] = {"chosen": float(inputs.front_threshold), "toe_strain": chosen,
+                                       "stress_fraction": TOE_STRESS_FRACTION, "candidates": table}
+    report.context["toe_curves"] = {
+        th: _one_wave_start(*aligned, th, *common)
+        for th in sorted({float(inputs.front_threshold), FRONT_THRESHOLD_CANDIDATES[0],
+                          FRONT_THRESHOLD_CANDIDATES[-1]})}
+    if chosen is None:
+        return CheckResult(11, "front_threshold", title, "n/a", limits=limits, detail="no stress after t = 0")
+    status: Status = "warn" if chosen > TOE_STRAIN_FLAG else "pass"
+    span = [v for v in table.values() if v is not None]
+    detail = (f"threshold {inputs.front_threshold:g}: toe strain {chosen:.4f}; candidates "
+              f"{FRONT_THRESHOLD_CANDIDATES[0]:.2f}-{FRONT_THRESHOLD_CANDIDATES[-1]:.2f} give "
+              f"{min(span):.4f}-{max(span):.4f}" if span else f"threshold {inputs.front_threshold:g}")
+    return CheckResult(11, "front_threshold", title, status, round(chosen, 6), None, limits, detail)
+
+
+def toe_strain(
+    incident: np.ndarray,
+    transmitted: np.ndarray,
+    reflected: np.ndarray,
+    *,
+    front_threshold: float,
+    bar_wave_speed: float,
+    specimen_height: float,
+    sampling_interval: float,
+    strain_factors: tuple[float, float],
+) -> float | None:
+    """The 1-wave strain accumulated when the 1-wave stress first reaches a fraction of its peak.
+
+    t = 0 at *front_threshold* (:meth:`PulseAligner.compute_aligned_time`),
+    strain accumulated from there as the calculator does
+    (``2 c |R| / h`` integrated from t = 0,
+    :func:`~dynamat.mechanical.shpb.core.stress_strain._integrate_from_origin`),
+    stress proportional to the transmitted strain; the strain is read where
+    the stress first reaches :data:`TOE_STRESS_FRACTION` of its peak after
+    t = 0.  A straight start reaches that level at a small strain (the
+    yield near 0.2 %); a t = 0 set too early on the shaper's rise adds a
+    strain "toe" first (the "exponential" start).  A stress already above
+    zero at t = 0 is the pulse start, never judged here.
+
+    Parameters
+    ----------
+    incident, transmitted, reflected : np.ndarray
+        The **aligned** pulses (volts).
+    front_threshold : float
+        Fraction of peak |incident| that places t = 0.
+    bar_wave_speed : float
+        Incident bar wave speed (m/s).
+    specimen_height : float
+        Specimen height (m).
+    sampling_interval : float
+        Seconds per sample.
+    strain_factors : tuple of (float, float)
+        Volts-to-strain factors of the incident and transmission gauges.
+
+    Returns
+    -------
+    float or None
+        The toe strain; ``None`` without stress after t = 0.
+    """
+    start = _one_wave_start(incident, transmitted, reflected, front_threshold, bar_wave_speed,
+                            specimen_height, sampling_interval, strain_factors)
+    if start is None:
+        return None
+    strain, stress = start
+    reached = int(np.flatnonzero(stress >= TOE_STRESS_FRACTION)[0])
+    return float(strain[reached])
+
+
+def _one_wave_start(incident, transmitted, reflected, front_threshold, bar_wave_speed, specimen_height,
+                    sampling_interval, strain_factors) -> tuple[np.ndarray, np.ndarray] | None:
+    """1-wave ``(strain, stress / peak stress)`` from t = 0 to the stress peak, or ``None``."""
+    _, front = PulseAligner.compute_aligned_time(incident, 1.0, front_thresh=float(front_threshold))
+    _, T, R = D.to_positive_strain(incident, transmitted, reflected, *strain_factors)
+    time = (np.arange(len(R)) - front) * float(sampling_interval)
+    strain = _integrate_from_origin(2.0 * float(bar_wave_speed) * np.abs(R) / float(specimen_height), time)
+    stress = T[front:]
+    if stress.size == 0 or not np.max(stress) > 0:
+        return None
+    peak = int(np.argmax(stress))
+    return strain[front:front + peak + 1], stress[:peak + 1] / stress[peak]
 
 
 def _check_anchored_windows(
@@ -1015,6 +1152,8 @@ def check_inputs_from_state(
         transmitted_wave_speed=si(trs_bar.get("wave_speed"), "dyn:hasWaveSpeed"),
         striker_length=si(striker.get("length"), "dyn:hasOriginalLength"),
         striker_wave_speed=si(striker.get("wave_speed"), "dyn:hasWaveSpeed"),
+        specimen_height=si((getattr(state, "specimen_data", None) or {}).get(_DYN + "hasOriginalHeight"),
+                           "dyn:hasOriginalHeight"),
         equilibrium=equilibrium,
         science_window=(science.start_idx, science.end_idx) if science is not None else None,
         rise_time_s=rise,
@@ -1039,12 +1178,12 @@ def _int_or_none(value: Any) -> int | None:
 
 
 # ============================================================================
-# Diagnostics: JSON, 4-panel PNG, batch HTML
+# Diagnostics: JSON, 6-panel PNG, batch HTML
 # ============================================================================
 
 def write_diagnostics(report: CheckReport, out_dir: Path | str) -> dict[str, Path]:
     """
-    Write a report's JSON and its 4-panel diagnostic PNG.
+    Write a report's JSON and its 6-panel diagnostic PNG.
 
     Parameters
     ----------
@@ -1079,16 +1218,16 @@ def _json_default(obj: Any) -> Any:
 
 
 def _plot(report: CheckReport, path: Path) -> None:
-    """The 4-panel figure (Agg canvas: no pyplot, no global backend)."""
+    """The 6-panel figure (Agg canvas: no pyplot, no global backend)."""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
     ctx = report.context
     inputs: CheckInputs = ctx["inputs"]
     dt_us = inputs.sampling_interval * 1e6
-    fig = Figure(figsize=(14, 10), dpi=100)
+    fig = Figure(figsize=(14, 14), dpi=100)
     FigureCanvasAgg(fig)
-    axes = fig.subplots(2, 2)
+    axes = fig.subplots(3, 2)
     fig.suptitle(f"{report.test_id}: {report.status.upper()}  ("
                  + ", ".join(f"{r.number}:{r.status}" for r in report.results) + ")", fontsize=10)
 
@@ -1196,6 +1335,43 @@ def _plot(report: CheckReport, path: Path) -> None:
         ax.set_xlabel("transmitted shift T (samples)")
         ax.set_ylabel("reflected shift R (samples)")
 
+    # 5. Start of the 1-wave stress-strain curve at the chosen and the extreme thresholds
+    ax = axes[2, 0]
+    curves = ctx.get("toe_curves") or {}
+    for th, curve in curves.items():
+        if curve is None:
+            continue
+        strain, stress = curve
+        chosen = th == float(inputs.front_threshold)
+        ax.plot(strain * 100.0, stress, lw=1.4 if chosen else 0.8, ls="-" if chosen else "--",
+                label=f"t = 0 at {th:g}" + (" (chosen)" if chosen else ""))
+    if curves:
+        ax.axhline(TOE_STRESS_FRACTION, color="gray", lw=0.6, ls=":")
+        ax.axvline(TOE_STRAIN_FLAG * 100.0, color="tab:red", lw=0.6, ls=":", label="flag")
+        ax.set_xlim(0, max(3 * TOE_STRAIN_FLAG * 100.0, 0.5))
+        ax.legend(fontsize=7)
+    else:
+        ax.text(0.5, 0.5, "no 1-wave start", ha="center", va="center", transform=ax.transAxes)
+    ax.set_title(f"Start of the 1-wave curve (stress / peak; toe at {TOE_STRESS_FRACTION:.0%})", fontsize=9)
+    ax.set_xlabel("1-wave strain (%)")
+    ax.set_ylabel("stress / peak")
+
+    # 6. The candidate thresholds' toe strains
+    ax = axes[2, 1]
+    ax.axis("off")
+    descriptor = report.facts.get("front_threshold")
+    if descriptor:
+        lines = [f"t = 0 threshold -> toe strain (%) at {TOE_STRESS_FRACTION:.0%} of the peak stress", ""]
+        for th, value in descriptor["candidates"].items():
+            mark = "  <- chosen" if abs(float(th) - descriptor["chosen"]) < 1e-9 else ""
+            lines.append(f"  {th}   {'-' if value is None else f'{value * 100:.3f}'}{mark}")
+        if descriptor["chosen"] not in [float(t) for t in descriptor["candidates"]]:
+            chosen_toe = descriptor["toe_strain"]
+            lines.append(f"  {descriptor['chosen']:g} (chosen)   "
+                         + ("-" if chosen_toe is None else f"{chosen_toe * 100:.3f}"))
+        lines += ["", f"flag above {TOE_STRAIN_FLAG * 100:.1f} % (a descriptor, never a failure)"]
+        ax.text(0.02, 0.98, "\n".join(lines), va="top", family="monospace", fontsize=8, transform=ax.transAxes)
+
     fig.tight_layout(rect=(0, 0, 1, 0.96))
     fig.savefig(path)
 
@@ -1275,4 +1451,6 @@ _CHECK_TITLES = {
     8: f"Equilibrium timing RMS: pass <= {D.E_PASS:.0f}, warn <= {D.E_WARN:.0f} samples",
     9: "Stage-4 equilibrium bands (test descriptor, never a failure)",
     10: f"Windows within {_ANCHOR_CENTRE_FRAC} pulse of the pulse-anchored windows",
+    11: f"t = 0 threshold: toe strain at {TOE_STRESS_FRACTION:.0%} of the peak stress <= {TOE_STRAIN_FLAG} "
+        "(descriptor)",
 }

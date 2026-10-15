@@ -283,6 +283,10 @@ class TestAnalysis:
         assert abs(result.shifts[0] - STORED_SHIFTS[0]) <= 425 and abs(result.shifts[1] - STORED_SHIFTS[1]) <= 425
         by = {c.number: c for c in result.checks.results}
         assert by[7].key == "S" and by[8].key == "E"
+        # the t = 0 descriptor: the operator's 0.08 and the candidates' toe strains, never a failure
+        assert by[11].status in ("pass", "warn")
+        descriptor = result.checks.facts["front_threshold"]
+        assert descriptor["chosen"] == pytest.approx(0.08) and len(descriptor["candidates"]) == 10
         for pulse, (start, _) in result.windows.items():
             # same wave as the operator's window (a quarter pulse; the pulse length differs)
             assert abs(start - STORED_WINDOWS[pulse][0]) < 4000, (pulse, result.windows)
