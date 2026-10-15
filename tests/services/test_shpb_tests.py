@@ -20,6 +20,12 @@ Validates that:
   diagnostics; a dry run writes nothing to the data tree;
 - with no windows and shifts it detects (``Computed``) and searches the
   region centred on the geometric shift pair (``Computed``, seed kept);
+- an analysis edit of an analysed record (the fixture's stored operator
+  analysis) starts from its stored choices: the stored detection
+  replays the stored windows, segmentation threshold 0.001 and pulse
+  points 15383 are kept, the seeded search gets the stored region and
+  seed, the stored shifts are reported, never carried; a caller's
+  choice still wins over the stored one;
 - an applied analysis edit keeps the setup record's creation stamps,
   writes the bundle files and passes the full gate; a setup edit of the
   analysed record is refused;
@@ -218,6 +224,14 @@ def setup_record(om, folder):
     return folder
 
 
+@pytest.fixture
+def analysed_record(folder):
+    """The fixture specimen with its stored, operator-analysed test record (TTL only)."""
+    source = FIXTURE_DIR / f"{TEST_ID}.ttl"
+    (folder / source.name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    return folder
+
+
 class TestAnalysis:
     def test_operator_windows_and_shifts(self, om, setup_record, tmp_path):
         before = _files(setup_record)
@@ -281,6 +295,60 @@ class TestAnalysis:
         values = form.normalise({"hasTransmittedSearchMin": -300, "hasTransmittedSearchMax": 0,
                                  "hasRampMatchWeight": 0.0})
         assert values == {DYN + "hasTransmittedSearchMin": -300, DYN + "hasTransmittedSearchMax": 0}
+
+    def test_reanalysis_starts_from_the_stored_choices(self, om, analysed_record, monkeypatch):
+        """An edit of an analysed record re-runs the operator's detection and seeded search.
+
+        The fixture's stored choices differ from the ontology defaults:
+        segmentation threshold 0.001 (default 0.01), pulse points 15383
+        (the striker gives 14768), per-pulse k-trials, search bounds
+        [800, 1000] / [-3100, -3000]; its stored shifts are outputs and
+        are not carried.  The seeded search itself is stubbed (it records
+        the region and seed it is given; ``test_detect_and_search`` runs
+        the real one); detection and segmentation run for real.
+        """
+        from dynamat.mechanical.shpb import pipeline as P
+
+        calls = []
+
+        def search(state, *, bounds_t, bounds_r, seed, dt_ms=None):
+            calls.append((tuple(bounds_t), tuple(bounds_r), seed))
+            state.alignment_form_data.update({DYN + "hasTransmittedShiftValue": 900,
+                                              DYN + "hasReflectedShiftValue": -3050})
+            state.alignment_form_data[DYN + "hasFrontIndex"] = P.apply_stored_shifts(state)
+            return 900, -3050
+
+        monkeypatch.setattr(P, "search_shifts", search)
+        result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                       run_search_checks=False)
+        assert not result.errors, result.errors
+        assert calls == [((800, 1000), (-3100, -3000), 1)]      # stored region; legacy record: default seed
+        assert result.stored_shifts == STORED_SHIFTS and result.shifts == (900, -3050)
+        assert result.search_bounds == ((800, 1000), (-3100, -3000))
+        assert result.shift_source == "Computed" and result.window_source == "Computed"
+        assert result.windows == STORED_WINDOWS                 # the stored detection replays
+        graph, test = result.record.graph, URIRef(DYN + TEST_ID)
+        segmentation = graph.value(test, URIRef(DYN + "hasSegmentationParams"))
+        assert graph.value(segmentation, URIRef(DYN + "hasSegmentThreshold")).toPython() == pytest.approx(0.001)
+        incident = graph.value(test, URIRef(DYN + "hasIncidentDetectionParams"))
+        assert graph.value(incident, URIRef(DYN + "hasPulsePoints")).toPython() == 15383
+        assert str(graph.value(incident, URIRef(DYN + "hasKTrials"))) == "5000.0,2000.0,1000.0"
+        alignment = graph.value(test, URIRef(DYN + "hasAlignmentParams"))
+        assert graph.value(alignment, URIRef(DYN + "hasFrontThreshold")).toPython() == pytest.approx(0.08)
+
+    def test_a_caller_choice_wins_over_the_stored_one(self, om, analysed_record):
+        result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                       windows=STORED_WINDOWS, shifts=STORED_SHIFTS, run_search_checks=False,
+                       analysis={"segmentation": {"hasSegmentThreshold": 0.01},
+                                 "incident": {"hasPulsePoints": 14000}})
+        assert not result.errors, result.errors
+        graph, test = result.record.graph, URIRef(DYN + TEST_ID)
+        segmentation = graph.value(test, URIRef(DYN + "hasSegmentationParams"))
+        assert graph.value(segmentation, URIRef(DYN + "hasSegmentThreshold")).toPython() == pytest.approx(0.01)
+        incident = graph.value(test, URIRef(DYN + "hasIncidentDetectionParams"))
+        assert graph.value(incident, URIRef(DYN + "hasPulsePoints")).toPython() == 14000
+        transmitted = graph.value(test, URIRef(DYN + "hasTransmittedDetectionParams"))
+        assert graph.value(transmitted, URIRef(DYN + "hasPulsePoints")).toPython() == 15383   # stored
 
     def test_needs_raw_and_existing_record_for_edit(self, om, folder):
         assert any("raw signal" in e for e in _save(om, stage="analysis").errors)

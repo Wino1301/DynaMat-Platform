@@ -120,14 +120,28 @@ are flagged as set by hand).
 
 **Automatic detection.**  The detection parameters start at the
 ontology defaults, the wizard's starting values that an operator tunes
-per record; a misdetected window shows in checks 1 (replay) and 3
+per record (on an edit of an analysed record, at its stored ones: see
+Edit); a misdetected window shows in checks 1 (replay) and 3
 (lag).  Per-pulse choices (``analysis={"reflected": {"hasKTrials":
 "1500,1000,500"}}``) or ``windows=`` correct it.
 
 **Edit.**  ``mode="edit"`` starts from the stored record's conditions
 (the computed pulse values re-derived), lays the supplied ones over
 them, and keeps the stored creation stamps.  A setup-stage edit of an
-analysed record is refused (it would drop the analysis).
+analysed record is refused (it would drop the analysis).  An
+analysis-stage edit of an analysed record also starts from its stored
+**analysis choices**: each pulse's detection parameters (pulse points,
+k-trials, polarity, bounds, separation, metric), the segmentation
+(points, threshold, sign tolerance) and the alignment inputs (search
+bounds, weights, k-linear, front threshold, seed), as ontology defaults
+<- stored <- ``analysis=``.  So a re-analysis re-runs the operator's
+detection and seeded search unless told otherwise.  Outputs are never
+carried (windows, shifts, their sources, the front index); the stored
+shift pair is reported as ``SHPBSaveResult.stored_shifts``.  Stored
+search bounds pinned to one value (shifts set by hand) search one
+candidate and keep ``"User"``, by :func:`~dynamat.mechanical.shpb.pipeline.shift_source`.
+The striker's pulse points (``2L/C``) apply only where neither the
+stored record nor the caller chose ``dyn:hasPulsePoints``.
 """
 
 from __future__ import annotations
@@ -180,6 +194,17 @@ ANALYSIS_KEYS: tuple[str, ...] = (
 
 #: Links the record carries only once it is analysed (a setup edit refuses them).
 _ANALYSED_LINKS = (DYN + "hasAlignmentParams", DYN + "hasDataSeries", DYN + "hasScienceTrustCard")
+
+#: Analysis outputs an edit never carries from the stored record into the new
+#: analysis's choices (windows, shifts, their sources, the front index, the
+#: segment length the alignment page copies).
+_OUTPUT_FIELDS = frozenset(DYN + p for p in (
+    "hasStartIndex", "hasEndIndex", "hasWindowLength", "hasWindowSource",
+    "hasTransmittedShiftValue", "hasReflectedShiftValue", "hasShiftSource", "hasFrontIndex",
+    "hasCenteredSegmentPoints",
+))
+#: The search seed: read-only on the form, but an input of the seeded search.
+_SEED = DYN + "hasAlignmentSeed"
 
 # DAQ form property -> the key the raw-data page stores in state.daq_config.
 _DAQ_KEYS = {"hasADCFullScale": "adc_full_scale", "hasADCBits": "adc_bits",
@@ -260,6 +285,10 @@ class SHPBSaveResult:
         The search region used.
     seed : int or None
         The search seed.
+    stored_shifts : tuple of (int, int) or None
+        An analysis edit: the shift pair the stored record carried (the
+        operator's, on a re-analysis of a legacy record).  Never applied
+        unless passed as ``shifts=``.
     checks : CheckReport or None
         The acceptance checks (analysis).
     diagnostics : dict of str to pathlib.Path
@@ -289,6 +318,7 @@ class SHPBSaveResult:
     expected_shifts: tuple[float, float] | None = None
     search_bounds: tuple[tuple[int, int], tuple[int, int]] | None = None
     seed: int | None = None
+    stored_shifts: tuple[int, int] | None = None
     checks: CheckReport | None = None
     diagnostics: dict[str, Path] = field(default_factory=dict)
     gate: ValidationResult | None = None
@@ -424,6 +454,7 @@ class _SHPBSave:
         self.is_elastic = False
         self.ttl: Path | None = None
         self._loader: Any = None
+        self._stored: tuple[Graph, URIRef] | None = None   # an edit's stored record and node
 
     def _form(self, class_uri: str, label: str) -> FormValues:
         return FormValues(self.om, self.evaluator, class_uri, label=label,
@@ -548,6 +579,7 @@ class _SHPBSave:
                 f"{self.test_id} is analysed; a setup-stage edit would drop its analysis "
                 f"(edit it at the analysis stage)")
             return {}
+        self._stored = (graph, node)
         values = record_values(graph, node)
         return {prop: value for prop, value in values.items() if prop in self.form.fields}
 
@@ -688,6 +720,7 @@ class _SHPBSave:
         self._gauges(state, raw)
         state.daq_config = self._daq(raw)
         choices = self._choices(analysis)
+        self.out["stored_shifts"] = self._stored_shifts()
         if self.errors:
             return self._result(values=form_data)
 
@@ -750,7 +783,16 @@ class _SHPBSave:
         return out
 
     def _choices(self, analysis: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
-        """Per-sub-record analysis choices: ontology defaults <- the caller's."""
+        """Per-sub-record analysis choices: ontology defaults <- the stored record's <- the caller's.
+
+        The stored layer exists on an edit of an analysed record: its
+        detection (per pulse), segmentation and alignment inputs, so a
+        re-analysis starts from the operator's choices instead of the
+        ontology's.  Outputs are never carried (:data:`_OUTPUT_FIELDS`;
+        the search seed is carried, so a stored seeded search re-runs).
+        ``"chosen"`` keys record which fields the stored record or the
+        caller set (the search region and the pulse points use them).
+        """
         from dynamat.mechanical.shpb.io.record_writer import DETECTION_LINKS
         from dynamat.ontology.query.form_defaults import class_defaults, sub_record_defaults
 
@@ -758,19 +800,23 @@ class _SHPBSave:
         detection_form = self._form(_DETECTION_CLASS, "pulse detection")
         common = detection_form.normalise(analysis.get("detection") or {})
         for pulse, link in DETECTION_LINKS.items():
-            out[pulse] = {**sub_record_defaults(self.om, _DETECTION_CLASS, link), **common,
-                          **detection_form.normalise(analysis.get(pulse) or {})}
+            stored = self._stored_sub_record(link, detection_form)
+            given = {**common, **detection_form.normalise(analysis.get(pulse) or {})}
+            out[pulse] = {**sub_record_defaults(self.om, _DETECTION_CLASS, link), **stored, **given}
+            out[f"{pulse}_chosen"] = set(stored) | set(given)
+        segmentation_form = self._form(_SEGMENTATION_CLASS, "segmentation")
         out["segmentation"] = {**class_defaults(self.om, _SEGMENTATION_CLASS),
-                               **self._form(_SEGMENTATION_CLASS, "segmentation").normalise(
-                                   analysis.get("segmentation") or {})}
+                               **self._stored_sub_record(DYN + "hasSegmentationParams", segmentation_form),
+                               **segmentation_form.normalise(analysis.get("segmentation") or {})}
         alignment_form = self._form(_ALIGNMENT_CLASS, "alignment")
         given = alignment_form.normalise(analysis.get("alignment") or {})
         for prop in list(given):
             if alignment_form.fields[prop].is_read_only:
                 self.errors.append(f"{curie(prop)} is an alignment output; pass shifts= or seed=")
                 given.pop(prop)
-        out["alignment"] = {**class_defaults(self.om, _ALIGNMENT_CLASS), **given}
-        out["alignment_given"] = set(given)
+        stored = self._stored_sub_record(DYN + "hasAlignmentParams", alignment_form)
+        out["alignment"] = {**class_defaults(self.om, _ALIGNMENT_CLASS), **stored, **given}
+        out["alignment_given"] = set(stored) | set(given)
         out["export"] = {}
         for key, value in (analysis.get("export") or {}).items():
             prop = self.form.uri(str(key).strip())
@@ -783,6 +829,36 @@ class _SHPBSave:
                                    f"(dyn:isAssessmentOverridden, dyn:hasOverrideReason)")
         return out
 
+    def _stored_sub_record(self, link: str, form: FormValues) -> dict[str, Any]:
+        """The stored record's analysis inputs on the sub-record behind *link* (edit only).
+
+        Form fields only, outputs left out (:data:`_OUTPUT_FIELDS`, and
+        any other read-only field except the search seed), normalised as
+        the caller's values are.
+        """
+        if self._stored is None:
+            return {}
+        graph, test = self._stored
+        node = graph.value(test, URIRef(link))
+        if node is None:
+            return {}
+        inputs = {prop: value for prop, value in record_values(graph, node).items()
+                  if prop in form.fields and prop not in _OUTPUT_FIELDS
+                  and (prop == _SEED or not form.fields[prop].is_read_only)}
+        return form.normalise(inputs)
+
+    def _stored_shifts(self) -> tuple[int, int] | None:
+        """The stored record's shift pair (``dyn:hasTransmittedShiftValue`` / ``ReflectedShiftValue``)."""
+        if self._stored is None:
+            return None
+        graph, test = self._stored
+        node = graph.value(test, URIRef(DYN + "hasAlignmentParams"))
+        shift_t = graph.value(node, URIRef(DYN + "hasTransmittedShiftValue")) if node is not None else None
+        if shift_t is None:
+            return None
+        shift_r = graph.value(node, URIRef(DYN + "hasReflectedShiftValue"))
+        return int(shift_t.toPython()), int(shift_r.toPython()) if shift_r is not None else 0
+
     def _windows(
         self, state: AnalysisState, choices: dict[str, Any], chars: dict[str, Any],
         windows: Mapping[str, tuple[int, int]] | None,
@@ -792,7 +868,8 @@ class _SHPBSave:
         pulses = self._pulses()
         for pulse in pulses:
             form = dict(choices[pulse])
-            if chars.get("pulse_points"):
+            # The striker's 2L/C unless the stored record or the caller chose one.
+            if chars.get("pulse_points") and DYN + "hasPulsePoints" not in choices[f"{pulse}_chosen"]:
                 form[DYN + "hasPulsePoints"] = int(chars["pulse_points"])
             state.detection_form_data[pulse] = form
         if windows is not None:
