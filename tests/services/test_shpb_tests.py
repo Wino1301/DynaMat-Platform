@@ -26,6 +26,11 @@ Validates that:
   points 15383 are kept, the seeded search gets the stored region and
   seed, the stored shifts are reported, never carried; a caller's
   choice still wins over the stored one;
+- replay or search on an edit is ``pipeline.search_mode``'s rule (the
+  wizard's alignment page applies it too): the stored box given again,
+  the t = 0 threshold or a seed on a record that stores none replay; a
+  changed weight or k-linear runs the ensemble on the stored box, not
+  widened;
 - an applied analysis edit keeps the setup record's creation stamps,
   writes the bundle files and passes the full gate; a setup edit of the
   analysed record is refused;
@@ -403,6 +408,42 @@ class TestAnalysis:
         assert weights == {"fbc": 0.35, "ccc": 0.25, "srcv": 0.25, "nrmse": 0.15,
                            "ramp": 0.0, "linearity": 0.0, "toe": 0.0, "timing": 0.0}
         assert graph.value(alignment, URIRef(DYN + "hasToeWeight")) is not None   # written out
+
+    @pytest.mark.parametrize("alignment, seed, ensemble", [
+        ({}, None, False),                                                  # the replay
+        ({"hasTransmittedSearchMin": 800, "hasTransmittedSearchMax": 1000}, None, False),   # the stored box
+        ({"hasFrontThreshold": 0.12}, None, False),                         # not a search input
+        ({}, 7, False),                       # no stored seed (legacy): the given one runs the replay
+        ({"hasToeWeight": 0.5}, None, True),
+        ({"hasKLinear": 0.3}, None, True),
+    ])
+    def test_replay_or_search_is_the_rule_the_wizard_applies(
+        self, om, analysed_record, monkeypatch, alignment, seed, ensemble,
+    ):
+        """``pipeline.search_mode`` decides, as on the wizard's alignment page.
+
+        Unchanged search inputs (the stored values given again, the t = 0
+        threshold) replay; a changed weight or k-linear runs the ensemble
+        on the stored box, not widened (the record's box: a bound hit is
+        an ask).
+        """
+        from dynamat.mechanical.shpb import pipeline as P
+
+        calls = []
+
+        def search(state, *, bounds_t, bounds_r, seed, dt_ms=None, ensemble=True, widen=False):
+            calls.append((tuple(bounds_t), tuple(bounds_r), seed, ensemble, widen))
+            state.alignment_form_data.update({DYN + "hasTransmittedShiftValue": 900,
+                                              DYN + "hasReflectedShiftValue": -3050})
+            state.alignment_form_data[DYN + "hasFrontIndex"] = P.apply_stored_shifts(state)
+            return _one_search(bounds_t, bounds_r, seed, (900, -3050))
+
+        monkeypatch.setattr(P, "search_shifts", search)
+        result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                       run_search_checks=False, analysis={"alignment": alignment}, seed=seed)
+        assert not result.errors, result.errors
+        assert calls == [((800, 1000), (-3100, -3000), seed or 1, ensemble, False)]
+        assert result.search_region == "stored"
 
     def test_realign_aligns_with_the_current_method(self, om, analysed_record, monkeypatch):
         """``realign=True`` drops the stored alignment inputs except the t = 0 threshold.

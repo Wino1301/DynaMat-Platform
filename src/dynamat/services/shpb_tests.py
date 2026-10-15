@@ -46,7 +46,9 @@ tensile polarity is a per-link default).  Then the wizard's stages on
    :func:`~dynamat.mechanical.shpb.core.pulse_alignment.geometric_search_bounds`;
    the automatic boxes are widened once when pass 1 sits on a bound, then
    an ask); on an edit, one seeded search replaying the stored region and
-   seed;
+   seed while the caller changes none of the search inputs
+   (:func:`~dynamat.mechanical.shpb.pipeline.search_mode`, the wizard's
+   rule too), else the ensemble on the stored region;
 4. stress-strain and the trust card;
 5. the acceptance checks (:mod:`dynamat.mechanical.shpb.checks`), with
    their JSON + 6-panel PNG written to ``report_dir``;
@@ -854,8 +856,9 @@ class _SHPBSave:
         ontology's.  Outputs are never carried (:data:`_OUTPUT_FIELDS`;
         the search seed is carried, so a stored seeded search re-runs).
         A fitness weight the stored alignment lacks is its value when
-        the record was aligned (:func:`_legacy_weights`), never the
-        current default.  *realign* keeps only the stored t = 0 threshold
+        the record was aligned
+        (:func:`~dynamat.mechanical.shpb.pipeline.absent_weights`), never
+        the current default.  *realign* keeps only the stored t = 0 threshold
         of the alignment layer.  The detection takes, under the stored
         layer, the modal k-trials / separation / metric of the *session*
         records (:meth:`_session_records`).  ``"chosen"`` keys record which
@@ -863,6 +866,7 @@ class _SHPBSave:
         the pulse points use them).
         """
         from dynamat.mechanical.shpb.io.record_writer import DETECTION_LINKS
+        from dynamat.mechanical.shpb.pipeline import absent_weights
         from dynamat.ontology.query.form_defaults import class_defaults, sub_record_defaults
 
         out: dict[str, Any] = {}
@@ -893,8 +897,9 @@ class _SHPBSave:
             if realign:
                 stored = {p: v for p, v in stored.items() if p == _FRONT_THRESHOLD}
             else:
-                stored = {**_legacy_weights(stored), **stored}
+                stored = {**absent_weights(stored), **stored}
         out["alignment"] = {**class_defaults(self.om, _ALIGNMENT_CLASS), **stored, **given}
+        out["alignment_record"] = stored
         out["alignment_given"] = set(stored) | set(given)
         out["alignment_stored"] = set(stored)
         out["alignment_caller"] = set(given)
@@ -1038,13 +1043,19 @@ class _SHPBSave:
     ) -> None:
         """Given shifts (bounds pinned to them) or the seeded search.
 
-        The search region, in order: bounds the caller gave
+        Replay or search is
+        :func:`~dynamat.mechanical.shpb.pipeline.search_mode`'s rule, the
+        one the wizard's alignment page applies to a loaded record: an
+        edit whose search inputs (box, weights, k-linear, seed) the caller
+        leaves unchanged -> one seeded search on the stored box and seed,
+        the replay of the stored search (an operator's record with its own
+        fitness, a record aligned by the ensemble exactly).  Otherwise the
+        search region, in order: bounds the caller gave
         (``analysis["alignment"]``, over the stored ones) -> the two-pass
         seeded ensemble on that box, not widened (a bound hit is an ask);
-        the stored record's bounds (an edit) -> one seeded search with the
-        stored seed, the replay of the stored search (an operator's record
-        with its own fitness, a record aligned by the ensemble exactly);
-        else the box around the v2 rules' shift pair
+        the stored record's bounds under a changed weight, k-linear or
+        ``seed=`` -> the ensemble on them, not widened; else the box
+        around the v2 rules' shift pair
         (:func:`~dynamat.mechanical.shpb.pipeline.toe_search_bounds`), else
         around the geometric shift pair -> the ensemble, widened once when
         its pass-1 median sits on a bound.  The session's neighbouring
@@ -1088,10 +1099,12 @@ class _SHPBSave:
             stored, caller = choices["alignment_stored"], choices["alignment_caller"]
             required = [DYN + n for n in (names_t if self.is_elastic else names_t + names_r)]
             form_box = (tuple(int(form[DYN + n]) for n in names_t), form_r)
-            if any(p in caller for p in required) and all(p in stored | caller for p in required):
+            if P.search_mode(choices["alignment_record"], form, is_elastic=self.is_elastic) == "replay":
+                region, box, ensemble, widen = "stored", form_box, False, False
+            elif any(p in caller for p in required) and all(p in stored | caller for p in required):
                 region, box, ensemble, widen = "given", form_box, True, False
             elif all(p in stored for p in required):
-                region, box, ensemble, widen = "stored", form_box, False, False
+                region, box, ensemble, widen = "stored", form_box, True, False
             elif (toe := P.toe_search_bounds(state)) is not None:
                 region, box, ensemble, widen = "toe", toe[:2], True, True
                 self.out["search_centre"] = toe[2]
@@ -1184,21 +1197,6 @@ def _session_detection(session: list[tuple[Graph, URIRef]], link: str, form: For
                 votes.setdefault(prop, Counter())[str(value)] += 1
     modal = {prop: counts.most_common(1)[0][0] for prop, counts in votes.items()}
     return form.normalise(modal) if modal else {}
-
-
-def _legacy_weights(stored: Mapping[str, Any]) -> dict[str, float]:
-    """The fitness weights a stored alignment lacks, at their value when it was aligned.
-
-    :func:`~dynamat.mechanical.shpb.pipeline.alignment_weights`'s rule
-    (absent = :data:`~dynamat.mechanical.shpb.core.pulse_alignment.LEGACY_WEIGHTS`,
-    every other term 0), written out so the re-analysed record carries
-    them explicitly.
-    """
-    from dynamat.mechanical.shpb.core.pulse_alignment import LEGACY_WEIGHTS
-    from dynamat.mechanical.shpb.pipeline import WEIGHT_PROPERTIES
-
-    return {DYN + prop: float(LEGACY_WEIGHTS.get(key, 0.0)) for key, prop in WEIGHT_PROPERTIES.items()
-            if DYN + prop not in stored}
 
 
 def _id_date(value: Any) -> str | None:

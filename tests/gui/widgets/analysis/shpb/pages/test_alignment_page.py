@@ -41,6 +41,12 @@ Validates that:
   (only non-None state values are merged in).
 - ``_append_log`` appends when ``log_display`` is set; no-ops
   silently when ``log_display`` is ``None``.
+- A loaded record's re-run (``state.loaded_alignment_form_data``) is the
+  replay while its search inputs are unchanged: one seeded search on the
+  stored box and seed, the stored shifts exactly (specimen and elastic;
+  pinned bounds stay ``"User"``; a legacy record shows and replays with
+  its legacy weights); a changed bound, weight or k-linear, or a new
+  analysis, runs the ensemble; the t = 0 threshold is not a search input.
 - ``_restore_log_display`` short-circuits when state empty or
   log_display None; emits the documented summary lines when
   shift values present; appends front-index + linear-region
@@ -93,6 +99,7 @@ def fresh_state():
         specimen_data={},
         equipment_properties={},
         sampling_interval=1.0,
+        loaded_alignment_form_data=None,
     )
     s._aligned_flag = False
     s.has_aligned_pulses = lambda: s._aligned_flag
@@ -678,6 +685,145 @@ class TestRunAlignmentSeedAndSource:
             seed=stored[f"{DYN_NS}hasAlignmentSeed"])
         assert (st, sr) == (stored[f"{DYN_NS}hasTransmittedShiftValue"],
                             stored[f"{DYN_NS}hasReflectedShiftValue"])
+
+
+class TestReRunOfALoadedRecord:
+    """A loaded record re-runs as the replay until the operator changes a search input.
+
+    ``pipeline.search_mode`` decides, the headless service's rule: the
+    form compared with ``state.loaded_alignment_form_data`` (what the
+    loader read).  The search is the real one, spied (it records its
+    calls and delegates), and the form is the real ontology form, so a
+    value the widgets would not round-trip shows as a change.
+    """
+
+    BOX = (-40, 40)
+
+    def _record(self, page, fresh_state, monkeypatch, *, elastic=False):
+        """A record the page's search aligned (the ensemble), loaded back as the loader leaves it."""
+        from dynamat.mechanical.shpb import pipeline
+
+        TestRunAlignmentSeedAndSource()._pulses(fresh_state)
+        fresh_state.is_elastic = elastic
+        if elastic:
+            del fresh_state.segmented_pulses["reflected"]
+        page._setup_ui()
+        monkeypatch.setattr(page, "show_error", lambda *a, **k: pytest.fail(f"alignment failed: {a}"))
+        real_get = page.form_builder.get_form_data
+        # the page reads its form off screen here (no window shown)
+        monkeypatch.setattr(page.form_builder, "get_form_data",
+                            lambda w, **k: real_get(w, ignore_visibility=True))
+        form = page.form_builder.get_form_data(page._form_widget)
+        form.update({f"{DYN_NS}hasTransmittedSearchMin": self.BOX[0],
+                     f"{DYN_NS}hasTransmittedSearchMax": self.BOX[1],
+                     f"{DYN_NS}hasReflectedSearchMin": self.BOX[0],
+                     f"{DYN_NS}hasReflectedSearchMax": self.BOX[1], f"{DYN_NS}hasAlignmentSeed": 3})
+        fresh_state.alignment_form_data = form
+        pipeline.search_shifts(fresh_state, bounds_t=self.BOX, bounds_r=self.BOX, seed=3, dt_ms=1e-3)
+        stored = dict(fresh_state.alignment_form_data)
+        fresh_state.loaded_alignment_form_data = dict(stored)
+        fresh_state.alignment_form_data = dict(stored)
+        page._restore_params()
+        return stored
+
+    def _rerun(self, page, monkeypatch, changes=None):
+        from dynamat.gui.widgets.analysis.shpb.pages import alignment_page as mod
+
+        if changes:
+            page.form_builder.set_form_data(page._form_widget, changes)
+        calls = []
+        real = mod.search_shifts
+
+        def spy(state, **kwargs):
+            calls.append(kwargs)
+            return real(state, **kwargs)
+
+        monkeypatch.setattr(mod, "search_shifts", spy)
+        page._run_alignment()
+        return calls
+
+    @staticmethod
+    def _shifts(form):
+        return form[f"{DYN_NS}hasTransmittedShiftValue"], form[f"{DYN_NS}hasReflectedShiftValue"]
+
+    def test_unchanged_re_run_replays_the_stored_shifts_exactly(self, page, fresh_state, monkeypatch):
+        stored = self._record(page, fresh_state, monkeypatch)
+        calls = self._rerun(page, monkeypatch)
+        assert len(calls) == 1 and calls[0]["ensemble"] is False and calls[0]["widen"] is False
+        box_t = (stored[f"{DYN_NS}hasTransmittedSearchMin"], stored[f"{DYN_NS}hasTransmittedSearchMax"])
+        box_r = (stored[f"{DYN_NS}hasReflectedSearchMin"], stored[f"{DYN_NS}hasReflectedSearchMax"])
+        assert (calls[0]["bounds_t"], calls[0]["bounds_r"], calls[0]["seed"]) \
+            == (box_t, box_r, stored[f"{DYN_NS}hasAlignmentSeed"])
+        after = fresh_state.alignment_form_data
+        assert self._shifts(after) == self._shifts(stored)
+        assert after[f"{DYN_NS}hasAlignmentSeed"] == stored[f"{DYN_NS}hasAlignmentSeed"]
+        assert after[f"{DYN_NS}hasShiftSource"] == "Computed"
+        assert "Replay" in page.log_display.toPlainText()
+
+    def test_a_changed_bound_runs_the_ensemble(self, page, fresh_state, monkeypatch):
+        stored = self._record(page, fresh_state, monkeypatch)
+        wider = stored[f"{DYN_NS}hasTransmittedSearchMin"] - 10
+        calls = self._rerun(page, monkeypatch, {f"{DYN_NS}hasTransmittedSearchMin": wider})
+        assert len(calls) == 1 and calls[0]["ensemble"] is True and calls[0]["widen"] is False
+        assert calls[0]["bounds_t"][0] == wider
+
+    @pytest.mark.parametrize("prop, value", [("hasToeWeight", 0.5), ("hasKLinear", 0.3)])
+    def test_a_changed_weight_or_k_linear_runs_the_ensemble(self, page, fresh_state, monkeypatch, prop, value):
+        self._record(page, fresh_state, monkeypatch)
+        calls = self._rerun(page, monkeypatch, {f"{DYN_NS}{prop}": value})
+        assert calls[0]["ensemble"] is True
+
+    def test_the_front_threshold_is_not_a_search_input(self, page, fresh_state, monkeypatch):
+        stored = self._record(page, fresh_state, monkeypatch)
+        calls = self._rerun(page, monkeypatch, {f"{DYN_NS}hasFrontThreshold": 0.12})
+        assert calls[0]["ensemble"] is False
+        assert self._shifts(fresh_state.alignment_form_data) == self._shifts(stored)
+
+    def test_pinned_bounds_replay_as_user(self, page, fresh_state, monkeypatch):
+        self._record(page, fresh_state, monkeypatch)
+        pinned = {f"{DYN_NS}hasTransmittedSearchMin": 7, f"{DYN_NS}hasTransmittedSearchMax": 7,
+                  f"{DYN_NS}hasReflectedSearchMin": -4, f"{DYN_NS}hasReflectedSearchMax": -4}
+        fresh_state.loaded_alignment_form_data.update(pinned)
+        fresh_state.alignment_form_data.update(pinned)
+        page._restore_params()
+        calls = self._rerun(page, monkeypatch)
+        assert calls[0]["ensemble"] is False
+        assert self._shifts(fresh_state.alignment_form_data) == (7, -4)
+        assert fresh_state.alignment_form_data[f"{DYN_NS}hasShiftSource"] == "User"
+
+    def test_a_legacy_record_replays_with_its_own_fitness(self, page, fresh_state, monkeypatch):
+        """No toe / timing weights and no seed on the record: the form shows the legacy 0, the default seed runs."""
+        stored = self._record(page, fresh_state, monkeypatch)
+        legacy = {k: v for k, v in stored.items()
+                  if k not in (f"{DYN_NS}hasToeWeight", f"{DYN_NS}hasTimingWeight", f"{DYN_NS}hasAlignmentSeed")}
+        fresh_state.loaded_alignment_form_data = dict(legacy)
+        fresh_state.alignment_form_data = dict(legacy)
+        page._form_widget = None
+        page._setup_ui()                      # a fresh form: the widgets open on the current defaults
+        page._restore_params()
+        calls = self._rerun(page, monkeypatch)
+        assert calls[0]["ensemble"] is False and calls[0]["seed"] == 1
+        # the widgets showed 0, not the 0.63 / 0.27 defaults (a zero spin box
+        # reads back as unfilled, which alignment_weights reads as the legacy 0)
+        from dynamat.mechanical.shpb.pipeline import alignment_weights
+
+        weights = alignment_weights(fresh_state.alignment_form_data)
+        assert weights["toe"] == 0.0 and weights["timing"] == 0.0
+
+    def test_a_new_analysis_runs_the_ensemble(self, page, fresh_state, monkeypatch):
+        self._record(page, fresh_state, monkeypatch)
+        fresh_state.loaded_alignment_form_data = None
+        calls = self._rerun(page, monkeypatch)
+        assert calls[0]["ensemble"] is True
+
+    def test_elastic_replays_and_a_changed_bound_searches(self, page, fresh_state, monkeypatch):
+        stored = self._record(page, fresh_state, monkeypatch, elastic=True)
+        calls = self._rerun(page, monkeypatch)
+        assert calls[0]["ensemble"] is False
+        assert fresh_state.alignment_form_data[f"{DYN_NS}hasTransmittedShiftValue"] \
+            == stored[f"{DYN_NS}hasTransmittedShiftValue"]
+        calls = self._rerun(page, monkeypatch, {f"{DYN_NS}hasTransmittedSearchMax": self.BOX[1] + 10})
+        assert calls[-1]["ensemble"] is True
 
 
 # ============================================================================

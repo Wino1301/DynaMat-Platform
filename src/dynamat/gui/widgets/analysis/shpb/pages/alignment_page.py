@@ -16,6 +16,18 @@ timing terms. Outputs the
 aligned pulse arrays to :attr:`state.aligned_pulses` and the time
 vector to :attr:`state.time_vector`.
 
+A re-run on a loaded record whose search inputs (box, weights,
+k-linear, seed) the operator left unchanged is the replay: one seeded
+search on the record's stored box and seed, the stored shifts exactly,
+as the headless service replays an edit.  Once a search input changes,
+the run is the ensemble on the form's inputs, as for a new analysis.
+:func:`dynamat.mechanical.shpb.pipeline.search_mode` is that rule, for
+both; it compares the form with ``state.loaded_alignment_form_data``
+(the record as the loader read it).  A weight the loaded record does
+not carry is shown at the value it was aligned with
+(:func:`~dynamat.mechanical.shpb.pipeline.absent_weights`), not the
+current default.
+
 Ontology Terms
 --------------
 - ``dyn:AlignmentParams`` — class targeted by the form
@@ -47,8 +59,8 @@ Related Modules
 - :mod:`dynamat.mechanical.shpb.core.pulse_alignment` — supplies
   :class:`PulseAligner` (scoring region, the ensemble)
 - :mod:`dynamat.mechanical.shpb.pipeline` — supplies
-  :func:`search_shifts`, :func:`alignment_weights`,
-  :func:`shift_source`
+  :func:`search_shifts`, :func:`search_mode`, :func:`alignment_weights`,
+  :func:`absent_weights`, :func:`shift_source`
 - :mod:`dynamat.ontology.query` — supplies
   :func:`extract_numeric_value` for QV-aware specimen / equipment
   property reads
@@ -72,7 +84,9 @@ from ......mechanical.shpb.core.pulse_alignment import (
     PulseAligner,
     DEFAULT_FRONT_THRESHOLD,
 )
-from ......mechanical.shpb.pipeline import alignment_weights, search_shifts, shift_source
+from ......mechanical.shpb.pipeline import (
+    absent_weights, alignment_weights, search_mode, search_shifts, shift_source,
+)
 from ......ontology.query import extract_numeric_value
 from .....builders.customizable_form_builder import CustomizableFormBuilder
 
@@ -249,6 +263,23 @@ class AlignmentPage(BaseSHPBPage):
             self.logger.error(f"Failed to build validation graph: {e}")
             return None
 
+    def _restore_params(self) -> None:
+        """Restore the form from state, every weight shown at the value the search reads.
+
+        A weight the form data lacks (a record aligned before the term
+        existed) is filled with its legacy value
+        (:func:`~dynamat.mechanical.shpb.pipeline.absent_weights`), so the
+        form shows, and a re-run replays with, the record's fitness rather
+        than the widgets' current defaults.
+
+        See Also
+        --------
+        BaseWizardPage._restore_params
+        """
+        data = self.state.alignment_form_data
+        if data:
+            self.form_builder.set_form_data(self._form_widget, {**absent_weights(data), **data})
+
     def _save_params(self) -> None:
         """Save parameters from ontology form to state as form-data dict.
 
@@ -361,6 +392,12 @@ class AlignmentPage(BaseSHPBPage):
             # (gui:hasDefaultValue on dyn:hasAlignmentSeed); stored with
             # the shifts so the search can be repeated exactly.
             seed = int(form_data.get(f"{DYN_NS}hasAlignmentSeed") or self._default_seed())
+            form_data[f"{DYN_NS}hasAlignmentSeed"] = seed
+            # Replay (a loaded record, search inputs unchanged) or the
+            # ensemble: the headless service's rule.
+            replay = search_mode(
+                self.state.loaded_alignment_form_data, form_data, is_elastic=self.state.is_elastic,
+            ) == "replay"
 
             self._append_log(f"\n=== Parameters ===")
             self._append_log(f"k_linear:      {k_linear}")
@@ -430,13 +467,15 @@ class AlignmentPage(BaseSHPBPage):
             )
             aligner_logger.addHandler(log_handler)
 
-            self._append_log("\n=== Optimization (two-pass seeded ensemble) ===")
+            self._append_log(
+                "\n=== Replay (one seeded search on the stored box and seed) ===" if replay
+                else "\n=== Optimization (two-pass seeded ensemble) ===")
             try:
                 # The operator's box is searched as given: a pass-1 median
                 # on a bound is reported (an ask), not widened.
                 result = search_shifts(
                     self.state, bounds_t=tuple(search_bounds_t), bounds_r=tuple(search_bounds_r),
-                    seed=seed, dt_ms=dt_ms, ensemble=True, widen=False,
+                    seed=seed, dt_ms=dt_ms, ensemble=not replay, widen=False,
                 )
             finally:
                 aligner_logger.removeHandler(log_handler)
@@ -501,6 +540,8 @@ class AlignmentPage(BaseSHPBPage):
             if result.asks:
                 self.set_status("Alignment completed with a pass-1 median on a bound: "
                                 "widen the bounds or set the shifts", is_error=True)
+            elif replay:
+                self.set_status("Alignment replayed from the record's stored box and seed")
             else:
                 self.set_status("Alignment completed successfully")
             self.logger.info(f"Alignment: shift_t={shift_t}, shift_r={shift_r}")

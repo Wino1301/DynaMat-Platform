@@ -11,6 +11,10 @@ Validates that:
 - ``search_shifts`` writes the bounds, shifts, seed and front index into
   the alignment form and repeats exactly with the same seed;
 - ``apply_stored_shifts`` replays them without searching;
+- ``search_mode`` (the wizard's and the service's rule) replays a stored
+  seeded search while its inputs (box, weights with the legacy rule,
+  k-linear, seed) are unchanged, and searches anew on any change; the t = 0
+  threshold counts only under a weighted linearity term;
 - ``stored_windows`` reads ``dyn:hasStartIndex`` / ``dyn:hasEndIndex``;
 - ``AnalysisState`` answers the accessors the writer and bridge use;
 - ``regenerate._detect_and_segment`` reports a re-detected window that
@@ -306,6 +310,101 @@ class TestAlignmentWeights:
         assert k_t == pytest.approx(k_i * 2.1 / 2.0)
         assert P.strain_factors({"incident_gauge": gauge}) is None
         assert P.strain_factors(None) is None
+
+
+class TestSearchMode:
+    """``search_mode``: replay a stored seeded search or search anew, the wizard's and the service's rule."""
+
+    BOX = {"hasTransmittedSearchMin": 2, "hasTransmittedSearchMax": 212,
+           "hasReflectedSearchMin": -300, "hasReflectedSearchMax": -90}
+
+    def _stored(self, **extra):
+        from dynamat.mechanical.shpb.core.pulse_alignment import DEFAULT_WEIGHTS
+
+        form = {f"{DYN}{k}": v for k, v in self.BOX.items()}
+        form.update({f"{DYN}{P.WEIGHT_PROPERTIES[k]}": w for k, w in DEFAULT_WEIGHTS.items()})
+        form.update({f"{DYN}hasKLinear": 0.35, f"{DYN}hasAlignmentSeed": 8, f"{DYN}hasFrontThreshold": 0.08,
+                     f"{DYN}hasTransmittedShiftValue": 100, f"{DYN}hasReflectedShiftValue": -200})
+        form.update({f"{DYN}{k}": v for k, v in extra.items()})
+        return form
+
+    def test_unchanged_inputs_replay(self):
+        stored = self._stored()
+        assert P.search_mode(stored, dict(stored), is_elastic=False) == "replay"
+
+    def test_no_record_or_no_stored_box_searches(self):
+        stored = self._stored()
+        assert P.search_mode(None, stored, is_elastic=False) == "search"
+        assert P.search_mode({}, stored, is_elastic=False) == "search"
+        partial = {k: v for k, v in stored.items() if k != f"{DYN}hasReflectedSearchMax"}
+        assert P.search_mode(partial, stored, is_elastic=False) == "search"
+
+    @pytest.mark.parametrize("prop, value", [
+        ("hasTransmittedSearchMin", 1), ("hasReflectedSearchMax", -89), ("hasToeWeight", 0.5),
+        ("hasFBCWeight", 0.0), ("hasKLinear", 0.4), ("hasAlignmentSeed", 9),
+    ])
+    def test_a_changed_search_input_searches(self, prop, value):
+        stored = self._stored()
+        assert P.search_mode(stored, {**stored, f"{DYN}{prop}": value}, is_elastic=False) == "search"
+
+    def test_outputs_and_the_threshold_are_not_search_inputs(self):
+        stored = self._stored()
+        current = {**stored, f"{DYN}hasFrontThreshold": 0.12, f"{DYN}hasTransmittedShiftValue": 0,
+                   f"{DYN}hasFrontIndex": 4000, f"{DYN}hasShiftSource": "User"}
+        assert P.search_mode(stored, current, is_elastic=False) == "replay"
+
+    def test_the_threshold_counts_under_a_weighted_linearity_term(self):
+        stored = self._stored(hasInitialLinearityWeight=0.2)
+        current = {**stored, f"{DYN}hasFrontThreshold": 0.12}
+        assert P.search_mode(stored, current, is_elastic=False) == "search"
+
+    def test_the_form_precision_is_unchanged(self):
+        stored = self._stored()
+        current = {**stored, f"{DYN}hasCCCWeight": stored[f"{DYN}hasCCCWeight"] + 1e-9}
+        assert P.search_mode(stored, current, is_elastic=False) == "replay"
+
+    def test_a_legacy_record_replays_with_its_legacy_weights_and_any_seed(self):
+        """No toe / timing weight, no seed (aligned before 2026-10-15): absent = legacy, seed = the current."""
+        legacy = {f"{DYN}{k}": v for k, v in self.BOX.items()}
+        legacy.update({f"{DYN}hasFBCWeight": 0.35, f"{DYN}hasCCCWeight": 0.25,
+                       f"{DYN}hasSRCVWeight": 0.25, f"{DYN}hasNRMSEWeight": 0.15, f"{DYN}hasKLinear": 0.35})
+        shown = {**P.absent_weights(legacy), **legacy, f"{DYN}hasAlignmentSeed": 1}
+        assert shown[f"{DYN}hasToeWeight"] == 0.0 and shown[f"{DYN}hasTimingWeight"] == 0.0
+        assert P.search_mode(legacy, shown, is_elastic=False) == "replay"
+        assert P.search_mode(legacy, {**shown, f"{DYN}hasAlignmentSeed": 5}, is_elastic=False) == "replay"
+        # the current defaults are not the record's fitness: a new search
+        current = {**shown, f"{DYN}hasToeWeight": 0.63, f"{DYN}hasTimingWeight": 0.27}
+        assert P.search_mode(legacy, current, is_elastic=False) == "search"
+
+    def test_elastic_ignores_the_unsearched_reflected_bounds(self):
+        stored = self._stored()
+        no_r = {k: v for k, v in stored.items() if "Reflected" not in k}
+        assert P.search_mode(no_r, {**stored, f"{DYN}hasReflectedSearchMin": -5}, is_elastic=True) == "replay"
+        assert P.search_mode(no_r, no_r, is_elastic=False) == "search"       # a specimen test needs R
+        assert P.search_mode(no_r, {**no_r, f"{DYN}hasTransmittedSearchMax": 300},
+                             is_elastic=True) == "search"
+
+    def test_absent_weights(self):
+        from dynamat.mechanical.shpb.core.pulse_alignment import LEGACY_WEIGHTS
+
+        assert P.absent_weights(self._stored()) == {}
+        filled = P.absent_weights({f"{DYN}hasToeWeight": 0.5})
+        assert f"{DYN}hasToeWeight" not in filled and filled[f"{DYN}hasTimingWeight"] == 0.0
+        assert filled[f"{DYN}hasFBCWeight"] == LEGACY_WEIGHTS["fbc"]
+
+    def test_a_searched_record_replays_its_shifts(self, segmented):
+        """End to end: the ensemble's stored inputs say replay, and one seeded search on them repeats it."""
+        import copy
+
+        first = copy.deepcopy(segmented)
+        result = P.search_shifts(first, bounds_t=(-400, 400), bounds_r=(-400, 400), seed=3)
+        stored = dict(first.alignment_form_data)
+        assert P.search_mode(stored, dict(stored), is_elastic=False) == "replay"
+        replay = copy.deepcopy(segmented)
+        replay.alignment_form_data = dict(stored)
+        again = P.search_shifts(replay, bounds_t=result.bounds_t, bounds_r=result.bounds_r,
+                                seed=stored[f"{DYN}hasAlignmentSeed"], ensemble=False)
+        assert again.shifts == result.shifts
 
 
 class TestToeSearchBounds:

@@ -18,7 +18,9 @@ and the test-record writer read):
    offset;
 3. :func:`apply_stored_shifts` or :func:`search_shifts` -- the stored
    shift pair, or the seeded search (the two-pass seeded ensemble, or
-   one seeded search replaying a stored one);
+   one seeded search replaying a stored one; :func:`search_mode` is the
+   rule, shared by the wizard and the headless service, that picks
+   between the two);
 4. :func:`calculate` -- :func:`build_calculator` and the calculator,
    results in display units and in SI, as the results page keeps them;
 5. :func:`evaluate_metrics` -- the DQV trust card (the full card of a
@@ -50,10 +52,13 @@ Ontology Terms
   ``dyn:hasStartIndex`` / ``dyn:hasEndIndex``
 - ``dyn:SegmentationParams`` -- ``dyn:hasSegmentPoints`` /
   ``dyn:hasSegmentThreshold`` / ``dyn:hasSegmentSignTolerance``
-- ``dyn:AlignmentParams`` -- the shifts, bounds, seed,
+- ``dyn:AlignmentParams`` -- the shifts, bounds
+  (:data:`SEARCH_BOX_PROPERTIES`), seed, ``dyn:hasKLinear``,
   ``dyn:hasFrontThreshold`` / ``dyn:hasFrontIndex``, the weights
   (:data:`WEIGHT_PROPERTIES`: ``dyn:hasFBCWeight`` ... ``dyn:hasToeWeight``
-  / ``dyn:hasTimingWeight``, read by :func:`alignment_weights`)
+  / ``dyn:hasTimingWeight``, read by :func:`alignment_weights`); the
+  search inputs among them (:func:`search_inputs`) decide replay vs
+  search (:func:`search_mode`)
 - ``dyn:hasGaugeFactor`` / ``dyn:hasGaugeResistance`` /
   ``dyn:hasCalibrationVoltage`` / ``dyn:hasCalibrationResistance`` -- the
   gauges' volts-to-strain factors (:func:`strain_factors`)
@@ -77,7 +82,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -118,6 +123,7 @@ ELASTIC_PULSES: tuple[str, ...] = ('incident', 'transmitted')
 # Fallbacks only for TTLs that predate a parameter (the form always has one).
 _DEFAULT_PULSE_POINTS = 15000
 _DEFAULT_K_TRIALS = "6000,4000,2000"
+_DEFAULT_K_LINEAR = 0.35
 
 # Time-unit local name -> milliseconds, the unit PulseAligner works in.
 _TO_MS = {
@@ -176,6 +182,7 @@ class AnalysisState:
     export_form_data: dict[str, Any] | None = None
     _loaded_from_previous: bool = False
     loaded_test_ttl: Path | None = None
+    loaded_alignment_form_data: dict[str, Any] | None = None   # the loaded record's, as stored
 
     # -- computed ---------------------------------------------------------
     raw_dt_ms: float | None = None
@@ -816,6 +823,109 @@ def alignment_weights(form: dict[str, Any] | None) -> dict[str, float]:
     return out
 
 
+def absent_weights(form: dict[str, Any] | None) -> dict[str, float]:
+    """The fitness weights *form* does not carry, at the value :func:`alignment_weights` reads for them.
+
+    Property-URI keyed, so a caller can lay them under the form data and
+    carry every weight explicitly: the headless service writes them out
+    on a re-analysed record, the wizard's alignment page shows them in
+    its form for a loaded record (the record's fitness, not the current
+    defaults).  Empty for a form that carries all eight.
+    """
+    from .core.pulse_alignment import LEGACY_WEIGHTS
+
+    return {f"{DYN_NS}{prop}": float(LEGACY_WEIGHTS.get(key, 0.0))
+            for key, prop in WEIGHT_PROPERTIES.items() if form_number(form or {}, prop) is None}
+
+
+#: The search box on ``dyn:AlignmentParams``: (min, max) per searched shift.
+SEARCH_BOX_PROPERTIES: dict[str, tuple[str, str]] = {
+    'transmitted': ('hasTransmittedSearchMin', 'hasTransmittedSearchMax'),
+    'reflected': ('hasReflectedSearchMin', 'hasReflectedSearchMax'),
+}
+
+#: Decimals the alignment form's double spin boxes keep (the widget factory's
+#: six): a weight or k-linear equal to that precision is an unchanged input.
+_INPUT_DECIMALS = 6
+
+
+def search_inputs(form: dict[str, Any] | None, *, is_elastic: bool) -> dict[str, Any]:
+    """The seeded search's inputs a ``dyn:AlignmentParams`` form records, as :func:`search_shifts` reads them.
+
+    The box (the transmitted bounds, and the reflected ones on a
+    specimen test: an elastic test searches T only), k-linear, the eight
+    weights (:func:`alignment_weights`: an absent one is its legacy
+    value), the seed, and the t = 0 threshold only while the
+    ``'linearity'`` term is weighted (the one term it moves; at the
+    default weight 0 it is not a search input).  An absent bound or seed
+    is ``None``; weights and k-linear are rounded to the form's
+    precision.
+    """
+    from .core.pulse_alignment import DEFAULT_FRONT_THRESHOLD
+
+    form = form or {}
+    names = SEARCH_BOX_PROPERTIES['transmitted'] + (() if is_elastic else SEARCH_BOX_PROPERTIES['reflected'])
+    out: dict[str, Any] = {name: as_int(form_number(form, name)) for name in names}
+    out['hasKLinear'] = round(float(form_number(form, 'hasKLinear', _DEFAULT_K_LINEAR)), _INPUT_DECIMALS)
+    weights = alignment_weights(form)
+    out.update({WEIGHT_PROPERTIES[key]: round(value, _INPUT_DECIMALS) for key, value in weights.items()})
+    out['hasAlignmentSeed'] = as_int(form_number(form, 'hasAlignmentSeed'))
+    if weights['linearity']:
+        threshold = form_number(form, 'hasFrontThreshold')
+        out['hasFrontThreshold'] = round(
+            float(DEFAULT_FRONT_THRESHOLD if threshold is None else threshold), _INPUT_DECIMALS)
+    return out
+
+
+def search_mode(
+    stored: dict[str, Any] | None, current: dict[str, Any], *, is_elastic: bool,
+) -> Literal['replay', 'search']:
+    """Replay a stored seeded search, or search anew: the rule the wizard and the headless service share.
+
+    ``'replay'`` when *stored* (an analysed record's alignment inputs)
+    carries the whole search box and *current* (the inputs the next run
+    would use) changes none of its :func:`search_inputs`: one seeded
+    search on the stored box, seed and weights, which returns the stored
+    shifts of a record the ensemble aligned (an operator's legacy record
+    replays with the fitness it was aligned with).  ``'search'``
+    otherwise: no stored record, a record without a box (a realign
+    dropped it), or an input changed (a bound, a weight, k-linear, the
+    seed, the threshold under a weighted linearity term) -- the two-pass
+    ensemble on the current inputs, as for a new analysis.  A record
+    that stores no seed (aligned before seeds were stored) replays with
+    the current one.  Which box a search uses, and whether it may widen,
+    stays the caller's (the operator's or the caller's box, the record's,
+    or an automatic region).
+
+    Parameters
+    ----------
+    stored : dict or None
+        The record's ``dyn:AlignmentParams`` form data as stored (the
+        layer the record itself carries, no ontology defaults under it:
+        a default box is not a stored one).  ``None``: no analysed record.
+    current : dict
+        The alignment form data the next run reads.
+    is_elastic : bool
+        A bar-on-bar test: only the transmitted bounds are searched.
+
+    Returns
+    -------
+    str
+        ``'replay'`` (one seeded search) or ``'search'`` (the ensemble).
+    """
+    if not stored:
+        return 'search'
+    before = search_inputs(stored, is_elastic=is_elastic)
+    box = SEARCH_BOX_PROPERTIES['transmitted'] + (() if is_elastic else SEARCH_BOX_PROPERTIES['reflected'])
+    if any(before[name] is None for name in box):
+        return 'search'
+    after = search_inputs(current, is_elastic=is_elastic)
+    if before['hasAlignmentSeed'] is None:     # no stored seed: the current one runs the replay
+        before.pop('hasAlignmentSeed')
+        after.pop('hasAlignmentSeed')
+    return 'replay' if before == after else 'search'
+
+
 def strain_factors(equipment: dict[str, Any] | None) -> tuple[float, float] | None:
     """Volts-to-strain factors ``(incident gauge, transmission gauge)``, or ``None``.
 
@@ -984,7 +1094,8 @@ def search_shifts(
     (:meth:`~dynamat.mechanical.shpb.core.pulse_alignment.PulseAligner.align_ensemble`)
     on the box *bounds_t* / *bounds_r* (pass 1, seeds ``seed``...), the
     choice its pass-2 member nearest the pass-2 median; without, one
-    seeded search on the box (the replay of a stored search).  Either
+    seeded search on the box (the replay of a stored search; which one
+    a re-run is, :func:`search_mode` decides).  Either
     way the alignment form data receives the inputs that replay the
     choice with one seeded search: the chosen member's box and seed.
     Bounds pinned on every shift (set by hand) search one candidate.
@@ -1030,7 +1141,7 @@ def search_shifts(
         (state.equipment_properties or {}).get('incident_bar', {}).get('wave_speed')) or 1.0
     aligner = PulseAligner(
         bar_wave_speed=float(wave_speed), specimen_height=1.0,
-        k_linear=float(form_number(form, "hasKLinear", 0.35)), weights=alignment_weights(form),
+        k_linear=float(form_number(form, "hasKLinear", _DEFAULT_K_LINEAR)), weights=alignment_weights(form),
         strain_factors=strain_factors(state.equipment_properties),
         **({} if front_thresh is None else {'front_threshold': float(front_thresh)}),
     )

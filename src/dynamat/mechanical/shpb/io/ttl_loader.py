@@ -166,6 +166,7 @@ class SHPBStateLike(Protocol):
     detection_form_data: dict[str, dict[str, Any]]
     segmentation_form_data: dict[str, Any] | None
     alignment_form_data: dict[str, Any] | None
+    loaded_alignment_form_data: dict[str, Any] | None
     metrics_form_data: dict[str, Any] | None
     equilibrium_form_data: dict[str, Any] | None   # legacy
     export_form_data: dict[str, Any] | None
@@ -531,9 +532,18 @@ class TestTTLLoader:
             break  # Only one expected
 
     def _load_alignment_form_data(self, state: SHPBStateLike) -> None:
-        """Extract AlignmentParams into state.alignment_form_data."""
+        """Extract AlignmentParams into state.alignment_form_data.
+
+        A copy is kept as ``state.loaded_alignment_form_data`` (``None``
+        when the record has no alignment): the record's search inputs,
+        which the alignment page edits in ``alignment_form_data`` and
+        :func:`~dynamat.mechanical.shpb.pipeline.search_mode` compares
+        with to tell a replay from a new search.
+        """
+        state.loaded_alignment_form_data = None
         for align_uri in self._graph.subjects(RDF.type, DYN.AlignmentParams):
             state.alignment_form_data = self._extract_properties(align_uri)
+            state.loaded_alignment_form_data = dict(state.alignment_form_data)
             break  # Only one expected
 
     def _load_trust_card_form_data(self, state: SHPBStateLike) -> None:

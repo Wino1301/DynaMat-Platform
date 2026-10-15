@@ -208,6 +208,11 @@ class SHPBAnalysisState(AnalysisStateBase):
     # elastic test, to skip the prompt.  The export page writes an edit
     # (stored creation stamps kept) only back onto this file.
     loaded_test_ttl: Optional[Path] = None
+    # The loaded record's dyn:AlignmentParams as stored (TestTTLLoader; None
+    # without one).  alignment_form_data is what the alignment page edits;
+    # pipeline.search_mode compares the two: unchanged search inputs replay
+    # the stored search, a changed one runs the ensemble.
+    loaded_alignment_form_data: Optional[Dict[str, Any]] = None
 
     # ==================== EXPORT ====================
     test_id: Optional[str] = None
@@ -471,5 +476,6 @@ class SHPBAnalysisState(AnalysisStateBase):
         if stage <= 12:
             self.test_id = None
             self.loaded_test_ttl = None
+            self.loaded_alignment_form_data = None
             self.export_form_data = None
             self.exported_file_path = None
