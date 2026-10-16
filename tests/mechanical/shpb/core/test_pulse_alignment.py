@@ -63,8 +63,10 @@ from dynamat.mechanical.shpb.core.pulse_alignment import (
     geometric_shifts,
     PulseAligner,
     DEFAULT_FRONT_THRESHOLD,
+    DE_POPSIZE,
+    MEMBER_AGREEMENT_SAMPLES,
+    SearchPass,
     _DE_MAXITER,
-    _DE_POPSIZE,
     _DE_STRATEGY,
     _DE_TOL,
 )
@@ -80,7 +82,7 @@ class TestModuleConstants:
         assert _DE_STRATEGY == "best2bin"
 
     def test_de_popsize(self):
-        assert _DE_POPSIZE == 15
+        assert DE_POPSIZE == 15
 
     def test_de_maxiter(self):
         assert _DE_MAXITER == 250
@@ -418,7 +420,7 @@ class TestTimingTerms:
         a.align(inc, trs, ref, np.arange(12000.0), search_bounds_t=(-100, 0),
                 search_bounds_r=(0, 100), seed=2)
         assert seen["polish"] is False and list(seen["integrality"]) == [True, True]
-        assert seen["popsize"] == _DE_POPSIZE
+        assert seen["popsize"] == DE_POPSIZE
         a.align_elastic(inc, trs, np.arange(12000.0), search_bounds_t=(-100, 0), seed=2)
         assert seen["polish"] is False and list(seen["integrality"]) == [True]
 
@@ -490,6 +492,23 @@ class TestAlignEnsemble:
         assert abs(e.shift_t + 300) <= 5
         assert a.align_elastic(inc, trs, np.arange(len(inc), dtype=float), search_bounds_t=e.bounds_t,
                                seed=e.seed)[2] == e.shift_t
+
+
+class TestMemberAgreement:
+    """``SearchPass.agreement``: members within the tolerance of the chosen pair (run dashboard)."""
+
+    def test_default_tolerance_is_20_samples(self):
+        assert MEMBER_AGREEMENT_SAMPLES == 20
+
+    def test_counts_members_within_the_tolerance_on_both_axes(self):
+        p = SearchPass((0, 1000), (-1000, 0), (6, 7, 8, 9, 10),
+                       ((500, -500), (520, -500), (521, -500), (500, -479), (500, -521)))
+        assert p.agreement((500, -500)) == 2              # 520 is in, 521 / -479 / -521 are out
+        assert p.agreement((500, -500), tolerance=21) == 5
+
+    def test_a_pinned_axis_is_not_judged(self):
+        elastic = SearchPass((0, 1000), (0, 0), (1, 2, 3), ((500, 0), (510, 0), (600, 0)))
+        assert elastic.agreement((500, 99)) == 2
 
 
 class TestProposeFrontThreshold:

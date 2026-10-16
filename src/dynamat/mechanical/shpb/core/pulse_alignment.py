@@ -88,7 +88,8 @@ logger = logging.getLogger(__name__)
 # 0.63 s serial), seeds agreeing within 13 samples; 10 lost the basin once
 # (one seed 7195 samples off).
 _DE_STRATEGY: str = "best2bin"
-_DE_POPSIZE: int = 15
+#: Public: the run dashboard (``mechanical.shpb.report``) prints it with the method settings.
+DE_POPSIZE: int = 15
 _DE_MAXITER: int = 250
 _DE_TOL: float = 5e-5
 
@@ -142,6 +143,11 @@ _PASS2_HALF_MAX: int = 1000
 _BOUND_EDGE: int = 10
 # A pass-1 median on a bound widens the box once by this factor (about its centre).
 _WIDEN_FACTOR: float = 2.0
+# Members within this many samples of the chosen pair (each searched axis) agree
+# with it (SearchPass.agreement; the run dashboard flags a pass 2 with fewer than 4
+# of 5 agreeing).  Popsize 15 on the 95 operator-revised analyses: seeds agree
+# within 13 samples when they share a basin.
+MEMBER_AGREEMENT_SAMPLES: int = 20
 
 
 @dataclass(frozen=True)
@@ -182,6 +188,28 @@ class SearchPass:
         for value, (lo, hi) in zip(self.median, (self.bounds_t, self.bounds_r)):
             out.append(bool(lo != hi and min(value - lo, hi - value) <= edge))
         return out[0], out[1]
+
+    def agreement(self, pair: tuple[int, int], tolerance: int = MEMBER_AGREEMENT_SAMPLES) -> int:
+        """
+        How many members lie within *tolerance* samples of *pair* on every searched axis.
+
+        Parameters
+        ----------
+        pair : tuple of (int, int)
+            The chosen ``(shift_t, shift_r)``.
+        tolerance : int, optional
+            Samples; :data:`MEMBER_AGREEMENT_SAMPLES` by default.
+
+        Returns
+        -------
+        int
+            Agreeing members, out of ``len(self.shifts)``.  A pinned axis
+            (``lo == hi``, the reflected axis of an elastic test) is not
+            judged.
+        """
+        searched = [lo != hi for lo, hi in (self.bounds_t, self.bounds_r)]
+        return sum(1 for member in self.shifts
+                   if all(not on or abs(m - c) <= tolerance for m, c, on in zip(member, pair, searched)))
 
     def closest_to_median(self) -> int:
         """Index of the member nearest the median (the lowest seed on a tie)."""
@@ -1238,7 +1266,7 @@ class PulseAligner:
             bounds,
             args=(incident, transmitted, reflected, idx_linear, time_vector),
             strategy=_DE_STRATEGY,
-            popsize=_DE_POPSIZE,
+            popsize=DE_POPSIZE,
             maxiter=_DE_MAXITER,
             tol=_DE_TOL,
             polish=False,
@@ -1510,7 +1538,7 @@ class PulseAligner:
             bounds,
             args=(incident, transmitted, idx_linear),
             strategy=_DE_STRATEGY,
-            popsize=_DE_POPSIZE,
+            popsize=DE_POPSIZE,
             maxiter=_DE_MAXITER,
             tol=_DE_TOL,
             polish=False,
