@@ -8,8 +8,10 @@ uncertainty columns), is a dry run by default and writes with
 an existing record, takes ``--windows`` / ``--shifts`` (printed as
 ``User``), prints the acceptance checks and writes their diagnostics and
 the run dashboard (row file, ``index.html``, ``run_data.json``,
-``runs.csv``, ``report.json``) to ``--report-dir`` without touching the
-data tree; malformed arguments
+``runs.csv``, ``report.json`` with the ``--report-title``) to
+``--report-dir`` without touching the data tree; the title is saved
+before the service runs; malformed arguments (a title without a report
+directory among them)
 exit 2; ``dynamat shpb ...`` reaches this CLI before the GUI parser.
 Elastic bar-on-bar tests: ``setup --elastic`` allocates the dated ID
 (no specimen column) and writes under the elastic root; ``analyze
@@ -26,6 +28,7 @@ Ontology Terms
 from __future__ import annotations
 
 import io
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -116,7 +119,7 @@ class TestAnalyze:
             "analyze", TEST_ID, "--raw", str(RAW_CSV), "--user", USER,
             "--gauges", "dyn:StrainGauge_SHPB_001,dyn:StrainGauge_SHPB_002",
             "--windows", "31868:47250,73817:89199,68672:84054", "--shifts", "1000,-3066",
-            "--report-dir", str(reports), "--no-search-checks",
+            "--report-dir", str(reports), "--report-title", "Landing check", "--no-search-checks",
         )
         assert code == 0, text
         assert "SHPB analysis (edit) [DRY RUN]" in text
@@ -130,6 +133,10 @@ class TestAnalyze:
             "index.html", "report.json", "run_data.json", "runs.csv",   # the directory's dashboard
         ])
         assert f"diagnostics (index): {reports / 'index.html'}" in text
+        data = json.loads((reports / "run_data.json").read_text(encoding="utf-8"))
+        assert data["run"]["title"] == "Landing check" and data["tests"][0]["id"] == TEST_ID
+        assert data["tests"][0]["gauges"] == {"incident": "StrainGauge_SHPB_001",
+                                              "transmission": "StrainGauge_SHPB_002"}
         assert _files(folder) == before
 
     @pytest.mark.parametrize("extra, fragment", [
@@ -137,10 +144,29 @@ class TestAnalyze:
         (("--windows", "1:2,3:4"), "--windows takes"),
         (("--gauges", "dyn:StrainGauge_SHPB_001"), "--gauges takes"),
         (("--columns", "time"), "expected KEY=VALUE"),
+        (("--report-title", "x"), "need --report-dir"),
     ])
     def test_bad_arguments(self, folder, extra, fragment):
         code, text = _run("analyze", SPECIMEN, "--raw", str(RAW_CSV), "--user", USER, *extra)
         assert code == 2 and fragment in text
+
+    def test_the_report_title_is_saved_before_the_service_runs(self, folder, monkeypatch, tmp_path):
+        from dynamat.services import shpb_tests
+
+        seen = {}
+
+        def save(conditions, user, **kwargs):
+            seen.update(json.loads((Path(kwargs["report_dir"]) / "report.json").read_text(encoding="utf-8")))
+            return shpb_tests.SHPBSaveResult(test_id=TEST_ID, specimen_id=SPECIMEN, stage="analysis",
+                                             mode=kwargs["mode"], dry_run=True)
+
+        monkeypatch.setattr(shpb_tests, "save_shpb_test", save)
+        _run("analyze", SPECIMEN, "--raw", str(RAW_CSV), "--user", USER, "--report-dir", str(tmp_path),
+             "--report-title", "Session 12", "--report-subtitle", "six shots")
+        assert (seen["title"], seen["subtitle"]) == ("Session 12", "six shots")
+        seen.clear()
+        _run("analyze", SPECIMEN, "--raw", str(RAW_CSV), "--user", USER, "--report-dir", str(tmp_path))
+        assert seen["title"] == "Session 12"                        # kept without the flag
 
     def test_realign_reaches_the_service(self, folder, monkeypatch):
         from dynamat.services import shpb_tests

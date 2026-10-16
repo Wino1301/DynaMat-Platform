@@ -15,8 +15,9 @@ The command-line face of :func:`dynamat.services.shpb_tests.save_shpb_test`:
   ``hasTestType=ElasticTest`` itself.
 - ``dynamat shpb analyze ID --raw CSV --user URI [--gauges INC,TRS]
   [--columns ...] [--units ...] [--choices FILE] [--windows ...]
-  [--shifts T,R] [--seed N] [--realign] [--report-dir DIR]
-  [--no-search-checks] [--apply]`` -- analyse one test (a specimen ID or its test ID, or an
+  [--shifts T,R] [--seed N] [--realign] [--report-dir DIR
+  [--report-title TEXT] [--report-subtitle TEXT]] [--no-search-checks]
+  [--apply]`` -- analyse one test (a specimen ID or its test ID, or an
   elastic test's ``ELASTIC_SHPB_...`` ID): an existing record is edited
   (its conditions and creation stamps kept), otherwise a specimen test
   is created; an elastic test must have been set up first.  An elastic
@@ -30,10 +31,14 @@ prints what would be written (derived pulse values, windows, shifts and
 their sources, the acceptance checks, the gate's findings) and writes
 nothing to the data tree; ``--apply`` writes.  ``analyze`` writes the
 checks' JSON and 6-panel PNG to ``--report-dir`` on a dry run too, with
-the run dashboard: the test's row file and the directory's ``runs.csv``
-and ``index.html`` rebuilt from every row there
+the run dashboard: the test's row file and the directory's ``runs.csv``,
+``run_data.json`` and ``index.html`` rebuilt from every row there
 (:mod:`dynamat.mechanical.shpb.report`; run many tests into one
-directory and open ``index.html``).  The
+directory and open ``index.html``).  ``--report-title`` /
+``--report-subtitle`` name the page; they are saved in the directory's
+``report.json`` (:func:`~dynamat.mechanical.shpb.report.write_report_info`)
+before the analysis, so every later run into the directory keeps them
+(default title: the directory's name).  The
 exit code is non-zero when any record has an error or a blocking gate
 violation; failed acceptance checks are reported, they do not change it
 (the operator reads the report and decides).
@@ -127,7 +132,8 @@ Examples:
     dynamat shpb setup --from oct26_log.csv --user dyn:User_ErwinCazares
     dynamat shpb setup --from oct26_log.csv --user dyn:User_ErwinCazares --apply
     dynamat shpb analyze DYNML-ST4140-0001 --raw shot1.csv --user dyn:User_ErwinCazares \\
-        --gauges dyn:StrainGauge_SHPB_001,dyn:StrainGauge_SHPB_002 --report-dir reports/
+        --gauges dyn:StrainGauge_SHPB_001,dyn:StrainGauge_SHPB_002 --report-dir reports/ \\
+        --report-title "ST4140, 2026-10-26 session"
     dynamat shpb analyze DYNML-ST4140-0001 --raw shot1.csv --user dyn:User_ErwinCazares \\
         --shifts 1000,-3066 --apply
     dynamat shpb setup --from bar_on_bar.csv --elastic --user dyn:User_ErwinCazares --apply
@@ -173,7 +179,12 @@ Examples:
                               "alignment inputs (its t = 0 threshold and detection are kept)")
     analyze.add_argument("--report-dir", metavar="DIR",
                          help="write the acceptance checks' JSON + PNG and the run dashboard "
-                              "(this test's row, DIR/index.html, DIR/runs.csv) here")
+                              "(this test's row, DIR/index.html, DIR/run_data.json, DIR/runs.csv) here")
+    analyze.add_argument("--report-title", metavar="TEXT",
+                         help="the dashboard page's title, kept by later runs into --report-dir "
+                              "(default: the directory's name)")
+    analyze.add_argument("--report-subtitle", metavar="TEXT",
+                         help="the line under the dashboard's title, kept like --report-title")
     analyze.add_argument("--no-search-checks", action="store_true",
                          help="skip the shift replay of check 1 (one more search) and the score map")
     analyze.add_argument("--apply", action="store_true", help="write (default: dry run)")
@@ -231,6 +242,8 @@ def _analyze(args: argparse.Namespace, out: TextIO) -> int:
         choices = json.loads(Path(args.choices).read_text(encoding="utf-8")) if args.choices else None
         windows = _windows(args.windows, _ELASTIC_PULSES if elastic_id else _PULSES) if args.windows else None
         shifts = (_ints(args.shifts, 1 if elastic_id else 2, "--shifts") if args.shifts else None)
+        if (args.report_title is not None or args.report_subtitle is not None) and not args.report_dir:
+            raise ValueError("--report-title / --report-subtitle need --report-dir")
     except (OSError, ValueError) as exc:
         print(f"Bad argument: {exc}", file=out)
         return 2
@@ -250,6 +263,10 @@ def _analyze(args: argparse.Namespace, out: TextIO) -> int:
         label, conditions = specimen_id, {"dyn:performedOn": specimen_id}
     print(f"SHPB{' elastic' if elastic_id else ''} analysis ({mode}) [{'APPLY' if apply else 'DRY RUN'}] "
           f"- {label}, raw {args.raw}", file=out)
+    if args.report_title is not None or args.report_subtitle is not None:
+        from dynamat.mechanical.shpb.report import write_report_info
+
+        write_report_info(args.report_dir, title=args.report_title, subtitle=args.report_subtitle)
     result = save_shpb_test(
         conditions, args.user, stage="analysis", mode=mode, raw=raw,
         analysis=choices, windows=windows, shifts=shifts, seed=args.seed, dry_run=not apply,
