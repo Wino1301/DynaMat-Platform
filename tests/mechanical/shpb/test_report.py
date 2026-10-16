@@ -373,7 +373,7 @@ class TestRebuild:
         page = paths["index"].read_text(encoding="utf-8")
         assert page.count("<tr id='t-DYNML_SS316_") == 4
         assert "Needs attention (1)" in page and "href='#t-DYNML_SS316_0003_SHPBTest'" in page
-        assert "<td class='checks flag'>" in page and "title='3. check 3: fail - detail 3'" in page
+        assert "<td class='checks flag' title='failed: 3 check 3'>" in page and "title='3. check 3: fail - detail 3'" in page
         assert "href='DYNML_SS316_0001_SHPBTest_checks.png'><img class='thumb'" in page
         assert len(list(report_dir.glob("session_*.png"))) == 1 and "<img class='panel'" in page
         assert "4 dry-run" in page and f"href='{R.CSV_FILE}'" in page

@@ -992,7 +992,8 @@ def _table_row(record: Mapping[str, Any], row: Mapping[str, Any], session_number
     for _, cols in COLUMN_GROUPS:
         for key, _ in cols:
             if key == "checks":
-                cells.append(f"<td class='checks{' flag' if key in flags else ''}'>{_checks_cell(row)}</td>")
+                title = f" title='{esc(flags[key])}'" if key in flags else ""
+                cells.append(f"<td class='checks{' flag' if key in flags else ''}'{title}>{_checks_cell(row)}</td>")
                 continue
             value = record.get(key)
             if key == "session":
