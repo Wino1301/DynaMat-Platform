@@ -9,6 +9,8 @@
 @prefix qudt: <http://qudt.org/schema/qudt/> .
 @prefix unit: <http://qudt.org/vocab/unit/> .
 @prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix dc: <http://purl.org/dc/terms/> .
 
 # =============================================================================
 # DynaMat Platform - SHPB Compression SHACL Shapes
@@ -20,7 +22,10 @@
 #    computed-value stamp on the seven wizard-computed pulse values via
 #    dyn:ComputedQuantityValueShape in qudt_shapes.ttl)
 # 2. PulseDetectionParams (detection configuration per pulse)
-# 3. AlignmentParams (alignment configuration and results)
+# 3. AlignmentParams (the shift search's inputs; the deprecated results of
+#    records written before 2026-10-16), the result shifts on the test
+#    (dyn:ShiftResultShape) and the search (dyn:ShiftSearchActivityShape /
+#    dyn:ShiftSearchPassShape / dyn:ShiftSearchRunShape)
 # 4. ScienceTrustCard link (contextual validity — shapes in dqv_shapes.ttl)
 # 5. SegmentationParams (segment extraction parameters)
 # 6. Business rules (pulse shaper, lubrication, dimensions)
@@ -210,6 +215,16 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasScienceTrustCard ; sh:maxCount 1 ; sh:class dyn:ScienceTrustCard ] ;
     sh:property [ sh:path dyn:hasSegmentationParams ; sh:maxCount 1 ; sh:class dyn:SegmentationParams ] ;
 
+    # Alignment results (since 2026-10-16; the shift search that chose a
+    # searched shift is dyn:ShiftSearchActivityShape's).  Each shift is a
+    # unitless QV, computed (stamped, prov:wasGeneratedBy the search) or
+    # set by hand; dyn:hasFrontIndex is in the analysis metadata below.
+    sh:property [ sh:path dyn:hasShiftSearch ; sh:maxCount 1 ; sh:class dyn:ShiftSearchActivity ] ;
+    sh:property [ sh:path dyn:hasTransmittedShift ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ;
+        sh:node dyn:ShiftResultShape ] ;
+    sh:property [ sh:path dyn:hasReflectedShift ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ;
+        sh:node dyn:ShiftResultShape ] ;
+
     # Output links (writer-emitted; class-targeted shapes validate the linked instances)
     sh:property [ sh:path dyn:hasCalibrationCertificate ; sh:maxCount 1 ; sh:class dyn:GaugeCalibrationCertificate ] ;
     sh:property [ sh:path dyn:hasDataSeries ; sh:class dyn:DataSeries ] ;
@@ -319,6 +334,14 @@ dyn:SHPBCompressionSetupShape a sh:NodeShape ;
         sh:message "A setup record carries no analysis output (segmentation); the analysis stage writes it" ] ;
     sh:property [ sh:path dyn:hasAlignmentParams ; sh:maxCount 0 ;
         sh:message "A setup record carries no analysis output (alignment); the analysis stage writes it" ] ;
+    sh:property [ sh:path dyn:hasShiftSearch ; sh:maxCount 0 ;
+        sh:message "A setup record carries no analysis output (shift search); the analysis stage writes it" ] ;
+    sh:property [ sh:path dyn:hasTransmittedShift ; sh:maxCount 0 ;
+        sh:message "A setup record carries no analysis output (transmitted shift); the analysis stage writes it" ] ;
+    sh:property [ sh:path dyn:hasReflectedShift ; sh:maxCount 0 ;
+        sh:message "A setup record carries no analysis output (reflected shift); the analysis stage writes it" ] ;
+    sh:property [ sh:path dyn:hasFrontIndex ; sh:maxCount 0 ;
+        sh:message "A setup record carries no analysis output (front index); the analysis stage writes it" ] ;
     sh:property [ sh:path dyn:hasScienceTrustCard ; sh:maxCount 0 ;
         sh:message "A setup record carries no analysis output (trust card); the analysis stage writes it" ] ;
     sh:property [ sh:path dyn:hasDataSeries ; sh:maxCount 0 ;
@@ -440,17 +463,13 @@ dyn:PulseDetectionParamsShape a sh:NodeShape ;
 
 dyn:AlignmentParamsShape a sh:NodeShape ;
     sh:targetClass dyn:AlignmentParams ;
-    rdfs:comment "Validation rules for alignment parameter instances" ;
+    rdfs:comment "Validation rules for alignment parameter instances: the inputs of the shift search" ;
 
     # =========================================================================
     # CARDINALITY CONSTRAINTS
     # =========================================================================
 
     sh:property [ sh:path dyn:hasKLinear ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
-    sh:property [ sh:path dyn:hasReflectedSearchMin ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
-    sh:property [ sh:path dyn:hasReflectedSearchMax ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
-    sh:property [ sh:path dyn:hasTransmittedSearchMin ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
-    sh:property [ sh:path dyn:hasTransmittedSearchMax ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     sh:property [ sh:path dyn:hasFBCWeight ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
     sh:property [ sh:path dyn:hasCCCWeight ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
     sh:property [ sh:path dyn:hasSRCVWeight ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
@@ -459,8 +478,6 @@ dyn:AlignmentParamsShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasInitialLinearityWeight ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
     sh:property [ sh:path dyn:hasToeWeight ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
     sh:property [ sh:path dyn:hasTimingWeight ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
-    sh:property [ sh:path dyn:hasReflectedShiftValue ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
-    sh:property [ sh:path dyn:hasTransmittedShiftValue ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     # Bounded like the other fraction-of-peak parameters now that it is a
     # user-editable input rather than a read-only record of a constant.
     sh:property [
@@ -472,8 +489,25 @@ dyn:AlignmentParamsShape a sh:NodeShape ;
         sh:message "Front threshold must be between 0 and 1 (exclusive)" ;
         sh:severity sh:Violation ;
     ] ;
-    sh:property [ sh:path dyn:hasFrontIndex ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     sh:property [ sh:path dyn:hasCenteredSegmentPoints ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
+    # The requested pass-1 search box (since 2026-10-16): a corridor per
+    # searched shift (a shift set by hand has none; an elastic test no
+    # reflected one), and where it came from.
+    sh:property [ sh:path dyn:hasTransmittedShift ; sh:maxCount 1 ; sh:node dyn:BoundsQuantityValueShape ;
+        sh:name "Transmitted Shift Search Box" ] ;
+    sh:property [ sh:path dyn:hasReflectedShift ; sh:maxCount 1 ; sh:node dyn:BoundsQuantityValueShape ;
+        sh:name "Reflected Shift Search Box" ] ;
+    sh:property [ sh:path dyn:hasShiftSearchRegion ; sh:maxCount 1 ; sh:class dyn:ShiftSearchRegion ] ;
+
+    # Deprecated 2026-10-16 (records written before then; writers no longer
+    # write them, readers still read them, the stored tree still validates).
+    sh:property [ sh:path dyn:hasReflectedSearchMin ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
+    sh:property [ sh:path dyn:hasReflectedSearchMax ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
+    sh:property [ sh:path dyn:hasTransmittedSearchMin ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
+    sh:property [ sh:path dyn:hasTransmittedSearchMax ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
+    sh:property [ sh:path dyn:hasReflectedShiftValue ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
+    sh:property [ sh:path dyn:hasTransmittedShiftValue ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
+    sh:property [ sh:path dyn:hasFrontIndex ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     # Optional (tests aligned before 2026-10-13 record neither).
     sh:property [
         sh:path dyn:hasAlignmentSeed ;
@@ -490,6 +524,73 @@ dyn:AlignmentParamsShape a sh:NodeShape ;
         sh:message "Shift source must be 'User' (shifts set by hand) or 'Computed' (searched)" ;
         sh:severity sh:Violation ;
     ] .
+
+
+#################################################################
+#    Shift search: activity, passes, chosen run, result shifts
+#################################################################
+#
+# The search is an activity (dyn:ActivityShape in core_shapes.ttl requires
+# its dyn:hasUser; dyn:ProvenanceStampRequiredShape its creation stamps,
+# both written by the test-record writer); its passes and chosen run are
+# entities, nested evidence of the stamped test and activity in the same
+# file, so they carry no stamps of their own.
+
+dyn:ShiftResultShape a sh:NodeShape ;
+    rdfs:comment "A shift the analysis applied (dyn:hasTransmittedShift / dyn:hasReflectedShift on the test): unitless (generated storage-unit shapes), dc:source \"User\" (set by hand) or \"Computed\" with the computed-value stamp (prov:wasGeneratedBy the dyn:ShiftSearchActivity). Untargeted; applied via sh:node." ;
+    sh:property [
+        sh:path dc:source ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "User"^^xsd:string "Computed"^^xsd:string ) ;
+        sh:message "A shift says who chose it: dc:source \"User\" (set by hand) or \"Computed\" (searched)" ;
+        sh:severity sh:Violation ;
+    ] ;
+    sh:or (
+        [ sh:property [ sh:path dc:source ; sh:hasValue "User"^^xsd:string ] ]
+        dyn:ComputedQuantityValueShape
+    ) ;
+    sh:message "A computed shift names the shift search that chose it (prov:wasGeneratedBy, an IRI)" .
+
+dyn:ShiftSearchActivityShape a sh:NodeShape ;
+    sh:targetClass dyn:ShiftSearchActivity ;
+    rdfs:comment "Validation rules for a shift search: its method, settings, the alignment inputs it used, its passes and the run it chose" ;
+    sh:property [ sh:path dyn:hasShiftSearchMethod ; sh:minCount 1 ; sh:maxCount 1 ; sh:class dyn:ShiftSearchMethod ;
+        sh:message "A shift search names its method (dyn:SeededDEEnsemble or dyn:SingleSeededSearch)" ] ;
+    sh:property [ sh:path prov:used ; sh:minCount 1 ; sh:class dyn:AlignmentParams ;
+        sh:message "A shift search names the alignment inputs it used (prov:used dyn:AlignmentParams)" ] ;
+    sh:property [ sh:path dyn:hasPopulationSize ; sh:maxCount 1 ; sh:datatype xsd:integer ; sh:minInclusive 1 ] ;
+    sh:property [ sh:path dyn:hasAgreementTolerance ; sh:maxCount 1 ; sh:datatype xsd:integer ; sh:minInclusive 0 ] ;
+    sh:property [ sh:path dyn:hasRunsPerPass ; sh:maxCount 1 ; sh:datatype xsd:integer ; sh:minInclusive 1 ] ;
+    sh:property [ sh:path dyn:isBoxWidened ; sh:maxCount 1 ; sh:datatype xsd:boolean ] ;
+    sh:property [ sh:path dyn:hasShiftSearchPass ; sh:minCount 1 ; sh:class dyn:ShiftSearchPass ;
+        sh:message "A shift search records at least one pass" ] ;
+    sh:property [ sh:path dyn:hasChosenShiftRun ; sh:minCount 1 ; sh:maxCount 1 ; sh:class dyn:ShiftSearchRun ;
+        sh:message "A shift search records the run it chose" ] .
+
+dyn:ShiftSearchPassShape a sh:NodeShape ;
+    sh:targetClass dyn:ShiftSearchPass ;
+    rdfs:comment "Validation rules for one pass of a shift search: its number, box, seeds and statistics" ;
+    sh:property [ sh:path dyn:hasPassNumber ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:integer ; sh:minInclusive 1 ] ;
+    sh:property [ sh:path dyn:hasFirstSeed ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:integer ; sh:minInclusive 1 ] ;
+    sh:property [ sh:path dyn:hasRunCount ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:integer ; sh:minInclusive 1 ] ;
+    sh:property [ sh:path dyn:hasAgreeingRunCount ; sh:maxCount 1 ; sh:datatype xsd:integer ; sh:minInclusive 0 ] ;
+    sh:property [ sh:path dyn:hasTransmittedShift ; sh:maxCount 1 ; sh:node dyn:BoundsQuantityValueShape ;
+        sh:name "Transmitted Shift Box" ] ;
+    sh:property [ sh:path dyn:hasReflectedShift ; sh:maxCount 1 ; sh:node dyn:BoundsQuantityValueShape ;
+        sh:name "Reflected Shift Box" ] ;
+    sh:property [ sh:path dyn:hasTransmittedShiftMedian ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
+    sh:property [ sh:path dyn:hasReflectedShiftMedian ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] .
+
+dyn:ShiftSearchRunShape a sh:NodeShape ;
+    sh:targetClass dyn:ShiftSearchRun ;
+    rdfs:comment "Validation rules for the chosen run of a shift search: its seed, pass, shifts and fitness" ;
+    sh:property [ sh:path dyn:hasSeed ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:integer ; sh:minInclusive 1 ;
+        sh:message "The chosen run records its seed (with its pass's box, the replay)" ] ;
+    sh:property [ sh:path dyn:inShiftSearchPass ; sh:minCount 1 ; sh:maxCount 1 ; sh:class dyn:ShiftSearchPass ] ;
+    sh:property [ sh:path dyn:hasFitnessValue ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
+    sh:property [ sh:path dyn:hasTransmittedShift ; sh:minCount 1 ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
+    sh:property [ sh:path dyn:hasReflectedShift ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] .
 
 
 #################################################################

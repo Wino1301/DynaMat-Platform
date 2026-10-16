@@ -171,7 +171,7 @@ dyn:hasSeed rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 2 ;
     gui:isReadOnly true ;
-    rdfs:comment "Random seed used for this calibration run (ensures reproducibility). Domain-free — used on both JCParameterCard and PINNHyperparameterConfig. SHACL enforces per-class."@en .
+    rdfs:comment "Random seed used for this calibration run (ensures reproducibility). Domain-free — used on JCParameterCard, PINNHyperparameterConfig and (since 2026-10-16) the chosen dyn:ShiftSearchRun of an SHPB shift search, whose seed with its pass's box replays the run. SHACL enforces per-class."@en .
 
 dyn:hasUncertaintySource rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:range xsd:string ;

@@ -10,7 +10,10 @@
 # Pulse Detection Individuals
 # =============================================================================
 # This file defines individuals used by the PulseDetectionParams class,
-# primarily for form dropdown population in the pulse detection page.
+# primarily for form dropdown population in the pulse detection page, and
+# the two enumerations of the pulse-alignment shift search
+# (dyn:ShiftSearchMethod, dyn:ShiftSearchRegion; see
+# class_properties/shpb_processing_class.ttl).
 # =============================================================================
 
 # -----------------------------------------------------------------------------
@@ -56,3 +59,31 @@ dyn:PeakMetric rdf:type owl:NamedIndividual, dyn:DetectionMetric ;
     rdfs:label "Peak"@en ;
     rdfs:comment "Use maximum peak value for pulse window selection."@en ;
     dyn:hasMetricValue "peak" .
+
+# -----------------------------------------------------------------------------
+# Shift Search Method Individuals (dyn:hasShiftSearchMethod)
+# -----------------------------------------------------------------------------
+
+dyn:SeededDEEnsemble rdf:type owl:NamedIndividual, dyn:ShiftSearchMethod ;
+    rdfs:label "Seeded DE ensemble"@en ;
+    rdfs:comment "The two-pass seeded differential-evolution ensemble (PulseAligner.align_ensemble): pass 1 runs consecutive seeds on the requested box (widened once when its median sits on a bound of an automatic box), pass 2 the next seeds on a narrow box around pass 1's median; the choice is the pass-2 run nearest the pass-2 median. A new analysis, and a re-analysis whose search inputs changed."@en .
+
+dyn:SingleSeededSearch rdf:type owl:NamedIndividual, dyn:ShiftSearchMethod ;
+    rdfs:label "Single seeded search"@en ;
+    rdfs:comment "One seeded differential-evolution search on one box: the replay of a stored search (the chosen run's seed on its pass's box). Recorded when the replayed record holds no search evidence (written before 2026-10-16) or the replay did not reproduce the stored choice; a replay that reproduces a stored ensemble keeps the ensemble's record."@en .
+
+# -----------------------------------------------------------------------------
+# Shift Search Region Individuals (dyn:hasShiftSearchRegion)
+# -----------------------------------------------------------------------------
+
+dyn:ToeSearchRegion rdf:type owl:NamedIndividual, dyn:ShiftSearchRegion ;
+    rdfs:label "toe"@en ;
+    rdfs:comment "The box around the v2 rules' shift pair (pipeline.toe_search_bounds: T's toe on the incident's, R by the equilibrium timing), +/- pipeline.TOE_SEARCH_HALF_WIDTH samples: the first automatic region."@en .
+
+dyn:GeometricSearchRegion rdf:type owl:NamedIndividual, dyn:ShiftSearchRegion ;
+    rdfs:label "geometric"@en ;
+    rdfs:comment "The box around the shift pair the bar geometry predicts (pipeline.expected_shifts, pulse_alignment.geometric_search_bounds): the automatic region when the v2 rules find no edge."@en .
+
+dyn:GivenSearchRegion rdf:type owl:NamedIndividual, dyn:ShiftSearchRegion ;
+    rdfs:label "given"@en ;
+    rdfs:comment "A box typed by the operator on the alignment page or given by a headless caller; searched as given, never widened."@en .

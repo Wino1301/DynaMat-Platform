@@ -4,6 +4,7 @@
 @prefix dyn: <https://dynamat.utep.edu/ontology#> .
 @prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
 @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix xml: <http://www.w3.org/XML/1998/namespace> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
@@ -51,6 +52,39 @@ dyn:PulseDetectionParams rdf:type owl:Class ;
 dyn:AlignmentParams rdf:type owl:Class ;
                     rdfs:label "Alignment Parameters"@en ;
                     rdfs:comment "Configuration for PulseAligner optimization including fitness weights, linear region fraction, and search bounds for transmitted and reflected pulse shifts."@en .
+
+
+###  https://dynamat.utep.edu/ontology#ShiftSearchActivity
+dyn:ShiftSearchActivity rdf:type owl:Class ;
+                        rdfs:subClassOf dyn:Activity ;
+                        rdfs:label "Shift Search Activity"@en ;
+                        rdfs:comment "One run of the platform's pulse-alignment shift search (pipeline.search_shifts): the two-pass seeded differential-evolution ensemble, or one seeded search (the replay of a stored one). It used the test's dyn:AlignmentParams (prov:used) and records its method (dyn:hasShiftSearchMethod), the differential-evolution settings that are code constants (dyn:hasPopulationSize, dyn:hasAgreementTolerance, dyn:hasRunsPerPass), whether the pass-1 box was widened (dyn:isBoxWidened), its passes (dyn:hasShiftSearchPass) and the run it chose (dyn:hasChosenShiftRun). The searched shifts on the test are prov:wasGeneratedBy it. Linked from the test by dyn:hasShiftSearch. An activity, so it names its operator (dyn:hasUser, the analysis's user) and carries the creation stamps, like the test. A test whose shifts were all set by hand has none."@en .
+
+
+###  https://dynamat.utep.edu/ontology#ShiftSearchPass
+dyn:ShiftSearchPass rdf:type owl:Class ;
+                    rdfs:subClassOf prov:Entity ;
+                    rdfs:label "Shift Search Pass"@en ;
+                    rdfs:comment "The record of one pass of a dyn:ShiftSearchActivity, as evidence rather than as a sub-activity (an entity, so it needs no operator or stamps of its own: the activity carries them): its order (dyn:hasPassNumber), the box it searched (dyn:hasTransmittedShift / dyn:hasReflectedShift as dyn:BoundsQuantityValue; a shift set by hand has none), its seeds (dyn:hasFirstSeed, dyn:hasRunCount: the runs take consecutive seeds), the per-axis median of its runs' shifts with their standard deviation as the uncertainty (dyn:hasTransmittedShiftMedian / dyn:hasReflectedShiftMedian), and how many runs agree with the chosen pair (dyn:hasAgreeingRunCount). The individual runs are not stored, only the chosen one (dyn:ShiftSearchRun). Pass 1 searches the requested box (searched again, widened, when its median sat on a bound), the last pass a narrow box around pass 1's median; the last pass's box and the chosen run's seed replay the choice with one seeded search."@en .
+
+
+###  https://dynamat.utep.edu/ontology#ShiftSearchRun
+dyn:ShiftSearchRun rdf:type owl:Class ;
+                   rdfs:subClassOf prov:Entity ;
+                   rdfs:label "Shift Search Run"@en ;
+                   rdfs:comment "The chosen run of a dyn:ShiftSearchActivity: the last pass's run nearest that pass's median (dyn:inShiftSearchPass). Carries its seed (dyn:hasSeed), its shift pair (dyn:hasTransmittedShift / dyn:hasReflectedShift as qudt:QuantityValue, unitless sample counts) and its fitness (dyn:hasFitnessValue). One seeded search with this seed on its pass's box returns this pair exactly."@en .
+
+
+###  https://dynamat.utep.edu/ontology#ShiftSearchMethod
+dyn:ShiftSearchMethod rdf:type owl:Class ;
+                      rdfs:label "Shift Search Method"@en ;
+                      rdfs:comment "Enumeration of the pulse-alignment shift search methods (individuals dyn:SeededDEEnsemble, dyn:SingleSeededSearch)."@en .
+
+
+###  https://dynamat.utep.edu/ontology#ShiftSearchRegion
+dyn:ShiftSearchRegion rdf:type owl:Class ;
+                      rdfs:label "Shift Search Region"@en ;
+                      rdfs:comment "Enumeration of where a requested shift search box came from (individuals dyn:ToeSearchRegion, dyn:GeometricSearchRegion, dyn:GivenSearchRegion; the search_region words of the headless SHPB service: toe, geometric, given)."@en .
 
 
 ###  https://dynamat.utep.edu/ontology#SegmentationParams
@@ -545,6 +579,205 @@ dyn:hasShiftSource rdf:type owl:DatatypeProperty ,
                    rdfs:range xsd:string ;
                    rdfs:comment "Who chose the shift pair (dyn:hasTransmittedShiftValue / dyn:hasReflectedShiftValue): \"User\" when a person set them, directly or by pinning both search bounds of each shift (min = max), \"Computed\" when the alignment search found them inside the bounds. Same two words as dyn:hasWindowSource and the dc:source vocabulary on computed quantity values. Output property, not shown in forms."@en ;
                    rdfs:label "Shift Source"@en .
+
+
+#################################################################
+#    Shift search: the requested box, the search, its results
+#################################################################
+#
+# The same two properties carry a shift in all four places, as the
+# Johnson-Cook parameters do on dyn:Material / dyn:JCParameterBounds /
+# dyn:JCParameterCard: a dyn:BoundsQuantityValue corridor where it is a
+# box (dyn:AlignmentParams: the requested pass-1 box; dyn:ShiftSearchPass:
+# the box that pass searched), a qudt:QuantityValue where it is a value
+# (dyn:ShiftSearchRun: the chosen run's shift; dyn:SHPBCompression: the
+# shift the analysis applied).  The class's shape says which.  Shifts are
+# unitless sample counts (integers held in xsd:double).  No gui:
+# annotations: dyn:SHPBCompression is the equipment page's conditions
+# form, and the alignment page builds its box widgets itself.
+
+###  https://dynamat.utep.edu/ontology#hasTransmittedShift
+dyn:hasTransmittedShift rdf:type owl:ObjectProperty ,
+                                 owl:FunctionalProperty ;
+                        rdfs:domain [ rdf:type owl:Class ;
+                                      owl:unionOf ( dyn:AlignmentParams dyn:ShiftSearchPass
+                                                    dyn:ShiftSearchRun dyn:SHPBCompression ) ] ;
+                        rdfs:range [ rdf:type owl:Class ;
+                                     owl:unionOf ( qudt:QuantityValue dyn:BoundsQuantityValue ) ] ;
+                        qudt:hasQuantityKind qkdv:Dimensionless ;
+                        dyn:hasUnit "unit:UNITLESS" ;
+                        rdfs:comment "Shift of the transmitted pulse against the incident, in samples (positive = later). On dyn:SHPBCompression the shift the analysis applied, a qudt:QuantityValue with dc:source \"Computed\" (prov:wasGeneratedBy the dyn:ShiftSearchActivity, or the test itself for a stored shift re-applied without a search, a record written before 2026-10-16; qudt:standardUncertainty the last pass's standard deviation when an ensemble chose it) or \"User\" (set by hand: no search evidence). On dyn:AlignmentParams the requested pass-1 search box and on dyn:ShiftSearchPass the box that pass searched, both dyn:BoundsQuantityValue corridors (qudt:lowerBound / qudt:upperBound); a shift set by hand has no box (a corridor has lower < upper). On dyn:ShiftSearchRun the chosen run's shift. Replaces dyn:hasTransmittedShiftValue and dyn:hasTransmittedSearchMin / Max."@en ;
+                        rdfs:label "Transmitted Shift"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasReflectedShift
+dyn:hasReflectedShift rdf:type owl:ObjectProperty ,
+                               owl:FunctionalProperty ;
+                      rdfs:domain [ rdf:type owl:Class ;
+                                    owl:unionOf ( dyn:AlignmentParams dyn:ShiftSearchPass
+                                                  dyn:ShiftSearchRun dyn:SHPBCompression ) ] ;
+                      rdfs:range [ rdf:type owl:Class ;
+                                   owl:unionOf ( qudt:QuantityValue dyn:BoundsQuantityValue ) ] ;
+                      qudt:hasQuantityKind qkdv:Dimensionless ;
+                      dyn:hasUnit "unit:UNITLESS" ;
+                      rdfs:comment "Shift of the reflected pulse against the incident, in samples, in the same four places and shapes as dyn:hasTransmittedShift. Absent on an elastic bar-on-bar test (no reflected pulse). Replaces dyn:hasReflectedShiftValue and dyn:hasReflectedSearchMin / Max."@en ;
+                      rdfs:label "Reflected Shift"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasShiftSearchRegion
+dyn:hasShiftSearchRegion rdf:type owl:ObjectProperty ,
+                                  owl:FunctionalProperty ;
+                         rdfs:domain dyn:AlignmentParams ;
+                         rdfs:range dyn:ShiftSearchRegion ;
+                         rdfs:comment "Where the requested search box (dyn:hasTransmittedShift / dyn:hasReflectedShift on this node) came from: dyn:ToeSearchRegion (the box around the v2 rules' shift pair), dyn:GeometricSearchRegion (around the pair the bar geometry predicts) or dyn:GivenSearchRegion (typed by the operator or given by the caller). A re-analysis of a stored box keeps the stored region. Absent when every shift was set by hand, and on a box carried from a record written before 2026-10-16. Output property, not shown in forms."@en ;
+                         rdfs:label "Shift Search Region"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasShiftSearch
+dyn:hasShiftSearch rdf:type owl:ObjectProperty ,
+                            owl:FunctionalProperty ;
+                   rdfs:domain dyn:SHPBCompression ;
+                   rdfs:range dyn:ShiftSearchActivity ;
+                   rdfs:comment "Links an analysed SHPB test to the shift search that chose its searched shifts. Absent when every shift was set by hand, and on records analysed before 2026-10-16."@en ;
+                   rdfs:label "Shift Search"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasShiftSearchMethod
+dyn:hasShiftSearchMethod rdf:type owl:ObjectProperty ,
+                                  owl:FunctionalProperty ;
+                         rdfs:domain dyn:ShiftSearchActivity ;
+                         rdfs:range dyn:ShiftSearchMethod ;
+                         rdfs:comment "The search the activity ran: dyn:SeededDEEnsemble (the two-pass seeded ensemble of a new analysis or a re-search) or dyn:SingleSeededSearch (one seeded search: the replay of a stored search whose evidence the record does not hold, or that no longer reproduces it)."@en ;
+                         rdfs:label "Shift Search Method"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasPopulationSize
+dyn:hasPopulationSize rdf:type owl:DatatypeProperty ,
+                               owl:FunctionalProperty ;
+                      rdfs:domain dyn:ShiftSearchActivity ;
+                      rdfs:range xsd:integer ;
+                      rdfs:comment "Differential-evolution population size per searched axis of every run (SciPy popsize; pulse_alignment.DE_POPSIZE, a code constant)."@en ;
+                      rdfs:label "Population Size"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasAgreementTolerance
+dyn:hasAgreementTolerance rdf:type owl:DatatypeProperty ,
+                                   owl:FunctionalProperty ;
+                          rdfs:domain dyn:ShiftSearchActivity ;
+                          rdfs:range xsd:integer ;
+                          rdfs:comment "Samples within which a run agrees with the chosen shift pair on every searched axis (dyn:hasAgreeingRunCount; pulse_alignment.MEMBER_AGREEMENT_SAMPLES, a code constant)."@en ;
+                          rdfs:label "Agreement Tolerance"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasRunsPerPass
+dyn:hasRunsPerPass rdf:type owl:DatatypeProperty ,
+                            owl:FunctionalProperty ;
+                   rdfs:domain dyn:ShiftSearchActivity ;
+                   rdfs:range xsd:integer ;
+                   rdfs:comment "Seeded runs per pass the method runs (pulse_alignment.ENSEMBLE_PASS1_RUNS = ENSEMBLE_PASS2_RUNS for the ensemble, a code constant; 1 for a single seeded search). Each pass records its own dyn:hasRunCount."@en ;
+                   rdfs:label "Runs Per Pass"@en .
+
+
+###  https://dynamat.utep.edu/ontology#isBoxWidened
+dyn:isBoxWidened rdf:type owl:DatatypeProperty ,
+                          owl:FunctionalProperty ;
+                 rdfs:domain dyn:ShiftSearchActivity ;
+                 rdfs:range xsd:boolean ;
+                 rdfs:comment "Pass 1's median sat on a bound of the requested box and the box was widened once, the widened pass 1 re-run with the same seeds (an automatic box only; an operator's or a caller's box is never widened: its bound hit stops the save with an ask)."@en ;
+                 rdfs:label "Box Widened"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasShiftSearchPass
+dyn:hasShiftSearchPass rdf:type owl:ObjectProperty ;
+                       rdfs:domain dyn:ShiftSearchActivity ;
+                       rdfs:range dyn:ShiftSearchPass ;
+                       rdfs:comment "A pass of the search (one link per pass, numbered by dyn:hasPassNumber in the order they ran)."@en ;
+                       rdfs:label "Shift Search Pass"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasChosenShiftRun
+dyn:hasChosenShiftRun rdf:type owl:ObjectProperty ,
+                               owl:FunctionalProperty ;
+                      rdfs:domain dyn:ShiftSearchActivity ;
+                      rdfs:range dyn:ShiftSearchRun ;
+                      rdfs:comment "The run whose shift pair the search chose (the last pass's run nearest that pass's median)."@en ;
+                      rdfs:label "Chosen Shift Run"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasPassNumber
+dyn:hasPassNumber rdf:type owl:DatatypeProperty ,
+                           owl:FunctionalProperty ;
+                  rdfs:domain dyn:ShiftSearchPass ;
+                  rdfs:range xsd:integer ;
+                  rdfs:comment "Order of the pass in its search, from 1 (pass 1 on the requested box; a widened pass 1 takes the next number; the last is the narrow pass the choice comes from)."@en ;
+                  rdfs:label "Pass Number"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasFirstSeed
+dyn:hasFirstSeed rdf:type owl:DatatypeProperty ,
+                          owl:FunctionalProperty ;
+                 rdfs:domain dyn:ShiftSearchPass ;
+                 rdfs:range xsd:integer ;
+                 rdfs:comment "Seed of the pass's first run; its dyn:hasRunCount runs take consecutive seeds from it. Pass 1's is the search's first seed (an input: the same first seed on the same box and pulses re-runs the whole search)."@en ;
+                 rdfs:label "First Seed"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasRunCount
+dyn:hasRunCount rdf:type owl:DatatypeProperty ,
+                         owl:FunctionalProperty ;
+                rdfs:domain dyn:ShiftSearchPass ;
+                rdfs:range xsd:integer ;
+                rdfs:comment "Seeded runs the pass ran."@en ;
+                rdfs:label "Run Count"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasTransmittedShiftMedian
+dyn:hasTransmittedShiftMedian rdf:type owl:ObjectProperty ,
+                                       owl:FunctionalProperty ;
+                              rdfs:domain dyn:ShiftSearchPass ;
+                              rdfs:range qudt:QuantityValue ;
+                              qudt:hasQuantityKind qkdv:Dimensionless ;
+                              dyn:hasUnit "unit:UNITLESS" ;
+                              rdfs:comment "Median of the pass's runs' transmitted shifts (samples), with their standard deviation as qudt:standardUncertainty (the spread; the last pass's is the uncertainty of the chosen shift). Absent when the transmitted shift was set by hand."@en ;
+                              rdfs:label "Transmitted Shift Median"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasReflectedShiftMedian
+dyn:hasReflectedShiftMedian rdf:type owl:ObjectProperty ,
+                                     owl:FunctionalProperty ;
+                            rdfs:domain dyn:ShiftSearchPass ;
+                            rdfs:range qudt:QuantityValue ;
+                            qudt:hasQuantityKind qkdv:Dimensionless ;
+                            dyn:hasUnit "unit:UNITLESS" ;
+                            rdfs:comment "Median of the pass's runs' reflected shifts (samples), with their standard deviation as qudt:standardUncertainty. Absent when the reflected shift was set by hand, and on an elastic test."@en ;
+                            rdfs:label "Reflected Shift Median"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasAgreeingRunCount
+dyn:hasAgreeingRunCount rdf:type owl:DatatypeProperty ,
+                                 owl:FunctionalProperty ;
+                        rdfs:domain dyn:ShiftSearchPass ;
+                        rdfs:range xsd:integer ;
+                        rdfs:comment "How many of the pass's runs lie within dyn:hasAgreementTolerance samples of the chosen shift pair on every searched axis (the run dashboard flags a last pass with fewer than 4 of 5)."@en ;
+                        rdfs:label "Agreeing Run Count"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasFitnessValue
+dyn:hasFitnessValue rdf:type owl:DatatypeProperty ,
+                             owl:FunctionalProperty ;
+                    rdfs:domain dyn:ShiftSearchRun ;
+                    rdfs:range xsd:double ;
+                    rdfs:comment "The alignment fitness at the run's shift pair: the weighted sum of the fitness terms with the dyn:AlignmentParams weights, the value the search maximised (PulseAligner.fitness)."@en ;
+                    rdfs:label "Fitness Value"@en .
+
+
+###  https://dynamat.utep.edu/ontology#inShiftSearchPass
+dyn:inShiftSearchPass rdf:type owl:ObjectProperty ,
+                               owl:FunctionalProperty ;
+                      rdfs:domain dyn:ShiftSearchRun ;
+                      rdfs:range dyn:ShiftSearchPass ;
+                      rdfs:comment "The pass the run belongs to (with its dyn:hasSeed, that pass's box replays it)."@en ;
+                      rdfs:label "In Shift Search Pass"@en .
 
 
 #################################################################
