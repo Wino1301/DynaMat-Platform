@@ -942,8 +942,9 @@ class ModelGenFile:
         ``"KFile"``, ``"OBJ_Phase1"``.
     path
         Absolute path to the file (in temp_dir for staged runs, in the
-        activity folder post-finalize). The writer derives both the
-        relative ``hasFilePath`` and the ``hasFileSize`` from this.
+        activity folder post-finalize). The writer derives the relative
+        ``hasFilePath`` from this, and the ``hasFileSize`` too unless
+        ``size_bytes`` is set.
     file_format
         Plain-string format tag for ``dyn:hasFileFormat`` — uppercase
         canonical (``"NPZ"`` / ``"STL"`` / ``"OBJ"`` / ``"KFILE"``).
@@ -958,6 +959,11 @@ class ModelGenFile:
         mints a :class:`dyn:FEAMeshDescriptor` BNode for this artifact
         under :class:`dyn:hasMeshDescriptor`.  Populated by solid-element
         exporters (k-file); left ``None`` for STL / OBJ / NPZ.
+    size_bytes
+        Optional ``dyn:hasFileSize``, for a file that is not at ``path``
+        yet: the finalizers build the bundle against the slot paths and
+        take the sizes from the staged files, because the files move
+        only after the save gate passes. ``None`` stats ``path``.
     """
 
     uri_suffix: str
@@ -965,6 +971,7 @@ class ModelGenFile:
     file_format: str
     applies_to_phase: str | None = None
     mesh_stats: "MeshStats | None" = None
+    size_bytes: int | None = None
 
 
 def format_run_summary_lines(

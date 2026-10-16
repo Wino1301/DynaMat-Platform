@@ -27,6 +27,12 @@ Validates:
   ``dyn:hasModifiedBy`` / ``hasModifiedDate`` (the specimen-form edit
   contract), with the edited value reflected.
 - The manufacturing finalize honours ``force_model_number`` too.
+- ``dyn:hasFileSize`` is the staged file's size: the bundle is built
+  against the slot paths before the files move there.
+- A save the gate blocks touches nothing on disk, on both the FEA and
+  the manufacturing tail: an edit-overwrite that fails validation leaves
+  the existing slot byte-identical and the staged artifacts in the temp
+  folder (the slot is cleared and filled only after the gate passes).
 """
 
 from __future__ import annotations
@@ -136,6 +142,15 @@ def _activity_subject(g: Graph) -> URIRef:
     return next(g.subjects(RDF.type, URIRef(f"{DYN}ModelGenerationActivity")))
 
 
+def _snapshot(folder: Path) -> dict[str, bytes]:
+    """``{file name: bytes}`` of every file in *folder*."""
+    return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+
+def _staged_files(gr: GenerationResult) -> list[Path]:
+    return [Path(p) for paths in gr.export_paths.values() for p in paths]
+
+
 class TestBatchFEADerivation:
     """A batch variant is a ModelInstance rooted at the batch, not a specimen."""
 
@@ -196,6 +211,26 @@ class TestBatchFEADerivation:
         )
         g, model = _model_subject(Path(artifacts["ttl"]))
         assert (model, URIRef(f"{DYN}hasModelBatch"), URIRef(f"{DYN}BATCH_T")) in g
+
+    def test_file_sizes_come_from_staged_files(self, ontology_manager, tmp_path):
+        writer = FEAModelWriter(ontology_manager)
+        artifacts = writer.finalize_lattice_batch_fea_model(
+            generation_result=_staged_lattice(tmp_path),
+            batch_folder=tmp_path / "BATCH-T",
+        )
+        ttl = Path(artifacts["ttl"])
+        g = Graph()
+        g.parse(ttl, format="turtle")
+        recorded = {
+            str(next(g.objects(f, URIRef(f"{DYN}hasFileName")))): int(size)
+            for f, size in g.subject_objects(URIRef(f"{DYN}hasFileSize"))
+        }
+        on_disk = {
+            p.name: p.stat().st_size
+            for p in ttl.parent.iterdir() if p.suffix != ".ttl"
+        }
+        assert recorded == on_disk
+        assert len(recorded) == 2
 
     def test_missing_batch_ids_rejected(self, ontology_manager, tmp_path):
         writer = FEAModelWriter(ontology_manager)
@@ -275,6 +310,30 @@ class TestEditOverwrite:
         frac = next(g1.objects(model1, URIRef(f"{DYN}hasInterfaceFraction")))
         assert float(frac) == 0.3
 
+    def test_blocked_overwrite_keeps_slot_and_staged_run(
+        self, ontology_manager, tmp_path,
+    ):
+        writer = FEAModelWriter(ontology_manager)
+        batch_folder = tmp_path / "BATCH-T"
+        first = writer.finalize_lattice_batch_fea_model(
+            generation_result=_staged_lattice(tmp_path, stage_name="s0"),
+            batch_folder=batch_folder,
+        )
+        slot = Path(first["ttl"]).parent
+        before = _snapshot(slot)
+
+        # No operator: no dyn:hasUser / dyn:hasCreatedBy, so the gate blocks.
+        blocked = _staged_lattice(tmp_path, stage_name="s1")
+        blocked.operator_uri = None
+        with pytest.raises(ValueError, match="SHACL validation blocked"):
+            writer.finalize_lattice_batch_fea_model(
+                generation_result=blocked, batch_folder=batch_folder,
+                force_model_number=1,
+            )
+
+        assert _snapshot(slot) == before
+        assert all(p.exists() for p in _staged_files(blocked))
+
 
 class TestManufacturingForceModelNumber:
     """The manufacturing finalize gained force_model_number for edits too."""
@@ -314,3 +373,27 @@ class TestManufacturingForceModelNumber:
         assert Path(overwritten["ttl"]).parent.name == "BATCH-T_ModelGen_001"
         # Still a single bundle — slot reused, not appended.
         assert len(list(batch_folder.rglob("*_ModelGen_*.ttl"))) == 1
+
+    def test_blocked_overwrite_keeps_slot_and_staged_run(
+        self, ontology_manager, tmp_path,
+    ):
+        writer = ManufacturingModelWriter(ontology_manager)
+        batch_folder = tmp_path / "BATCH-T"
+        first = writer.finalize_lattice_model(
+            generation_result=self._staged_manufacturing(tmp_path, stage_name="s0"),
+            batch_folder=batch_folder,
+        )
+        slot = Path(first["ttl"]).parent
+        before = _snapshot(slot)
+
+        # No operator: no dyn:hasUser / dyn:hasCreatedBy, so the gate blocks.
+        blocked = self._staged_manufacturing(tmp_path, stage_name="s1")
+        blocked.operator_uri = None
+        with pytest.raises(ValueError, match="SHACL validation blocked"):
+            writer.finalize_lattice_model(
+                generation_result=blocked, batch_folder=batch_folder,
+                force_model_number=1,
+            )
+
+        assert _snapshot(slot) == before
+        assert all(p.exists() for p in _staged_files(blocked))

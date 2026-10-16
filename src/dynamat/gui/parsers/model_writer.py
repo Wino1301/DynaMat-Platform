@@ -481,10 +481,12 @@ def _build_model_bundle_graph(
             graph, file_ref, "dyn:hasFileName", file_path.name,
             ontology_manager.graph, ns_manager,
         )
-        if file_path.exists():
+        size = f.size_bytes
+        if size is None and file_path.exists():
+            size = file_path.stat().st_size
+        if size is not None:
             rdf_core.add_value_to_graph(
-                graph, file_ref, "dyn:hasFileSize",
-                int(file_path.stat().st_size),
+                graph, file_ref, "dyn:hasFileSize", int(size),
                 ontology_manager.graph, ns_manager,
             )
         if f.applies_to_phase is not None:
@@ -529,13 +531,22 @@ def _write_model_bundle(
     extra_predicates: list[tuple] | None = None,
     skip_validation: bool = False,
     emit_model_batch_link: bool = False,
+    before_save: Callable[[], None] | None = None,
 ) -> Path:
     """
     Build the Activity + Model + ModelGenArtifact bundle and save to a single TTL.
 
     Wraps :func:`_build_model_bundle_graph` with SHACL validation and
     on-disk serialisation. See that function for the produced triple
-    shape.
+    shape and the other parameters.
+
+    Parameters
+    ----------
+    before_save
+        Runs after the gate passes and before the TTL is written. The
+        finalizers clear the slot and move the staged artifacts into it
+        here (:func:`_land_staged_artifacts`), so a blocked save leaves
+        both untouched. ``None`` skips the step.
 
     Returns
     -------
@@ -564,12 +575,94 @@ def _write_model_bundle(
         context=f"{instance_class_uri} {model_local!r}",
     )
 
+    if before_save is not None:
+        before_save()
+
     output_ttl_path = Path(output_ttl_path)
     output_ttl_path.parent.mkdir(parents=True, exist_ok=True)
     rdf_core.save_graph(graph, output_ttl_path)
     ontology_manager.bump_disk_reload_count()
     logger.info("Wrote model bundle to %s", output_ttl_path)
     return output_ttl_path
+
+
+def _staged_model_files(
+    export_paths: dict[str, list[Path]],
+    activity_dir: Path,
+    n: int,
+    *,
+    phase_uris: tuple[str | None, str | None] = (None, None),
+    export_stats: dict[str, list] | None = None,
+) -> tuple[list[ModelGenFile], dict[str, list[Path]], list[tuple[Path, Path]]]:
+    """
+    Plan the promotion of a staged run into slot *n*, without touching the slot.
+
+    Maps each staged artifact to its path in *activity_dir*, swapping the
+    ``model_000`` stub for the ``Model_{NNN}`` slug, and builds the
+    :class:`ModelGenFile` records against those paths. The files are
+    still staged, so each record's ``size_bytes`` comes from its staged
+    source. The moves run in :func:`_land_staged_artifacts`, after the
+    save gate passes.
+
+    Parameters
+    ----------
+    export_paths
+        ``{format: [Path, ...]}`` of the staged artifacts
+        (:attr:`GenerationResult.export_paths`).
+    activity_dir
+        The ``{base_id}_ModelGen_{NNN}`` slot folder.
+    n
+        Model-generation counter of the slot.
+    phase_uris, export_stats
+        Passed through to :func:`build_model_gen_files`.
+
+    Returns
+    -------
+    files : list[ModelGenFile]
+        Records for the bundle, at their slot paths.
+    final_export_paths : dict[str, list[Path]]
+        *export_paths* with every path replaced by its slot path.
+    moves : list[tuple[Path, Path]]
+        ``(staged, slot)`` path pairs for :func:`_land_staged_artifacts`.
+    """
+    old_stem = "model_000"
+    new_stem = f"Model_{n:03d}"
+    final_export_paths: dict[str, list[Path]] = {}
+    moves: list[tuple[Path, Path]] = []
+    for fmt, paths in export_paths.items():
+        final: list[Path] = []
+        for src in paths:
+            src = Path(src)
+            dst = activity_dir / src.name.replace(old_stem, new_stem, 1)
+            moves.append((src, dst))
+            final.append(dst)
+        final_export_paths[fmt] = final
+
+    files = build_model_gen_files(
+        final_export_paths, phase_uris=phase_uris, export_stats=export_stats,
+    )
+    staged_sizes = {dst: src.stat().st_size for src, dst in moves if src.exists()}
+    for f in files:
+        f.size_bytes = staged_sizes.get(f.path)
+    return files, final_export_paths, moves
+
+
+def _land_staged_artifacts(
+    activity_dir: Path, moves: list[tuple[Path, Path]],
+) -> None:
+    """
+    Clear slot *activity_dir* and move the staged artifacts into it.
+
+    The ``before_save`` step of both finalize tails, so it runs only once
+    the save gate has passed. A forced overwrite lands on an existing
+    slot, which is cleared first; a next-free slot never exists
+    (:func:`next_model_number` counts folders as well as files).
+    """
+    if activity_dir.exists():
+        shutil.rmtree(activity_dir)
+    activity_dir.mkdir(parents=True, exist_ok=True)
+    for src, dst in moves:
+        shutil.move(str(src), str(dst))
 
 
 def _promote_fea_bundle(
@@ -608,9 +701,10 @@ def _promote_fea_bundle(
     form-data builders (``is_manufacturing=False``), and the
     specimen-transform injection.  Callers compute the model number
     *n* (next-free or forced-overwrite) and pre-create *root_folder*;
-    this helper owns the activity-subfolder lifecycle (it ``rmtree``s
-    an existing slot so the forced-overwrite path lands clean — a
-    next-free slot never exists, so the guard is a no-op there).
+    this helper owns the activity-subfolder lifecycle. Only once the
+    save gate passes does it clear an existing slot (the
+    forced-overwrite path) and move the staged artifacts in, so a
+    blocked save leaves the old slot and the staged run untouched.
 
     Parameters
     ----------
@@ -648,40 +742,18 @@ def _promote_fea_bundle(
     model_local = model_local_name(base_id, n)
 
     activity_dir = root_folder / activity_folder_name(base_id, n)
-    # Forced-overwrite lands on an existing slot — clear it first. A
-    # next-free slot never exists, so this is a no-op on that path.
-    if activity_dir.exists():
-        shutil.rmtree(activity_dir)
-    activity_dir.mkdir(parents=True, exist_ok=True)
 
-    final_export_paths: dict[str, list[Path]] = {}
-    old_stem = "model_000"
-    new_stem = f"Model_{n:03d}"
-    for fmt, paths in generation_result.export_paths.items():
-        moved: list[Path] = []
-        for src in paths:
-            src = Path(src)
-            new_name = src.name.replace(old_stem, new_stem, 1)
-            dst = activity_dir / new_name
-            shutil.move(str(src), str(dst))
-            moved.append(dst)
-        final_export_paths[fmt] = moved
-
-    # Per-file ModelGenArtifact records. Lattice designs carry a
-    # PhaseDescription; monolithic does not, so phase_uris is omitted.
-    if generation_result.family == "lattice":
-        phase_uris = get_phase_uris_for_design(
-            generation_result.design_uri, ontology.graph,
-        )
-        files = build_model_gen_files(
-            final_export_paths, phase_uris=phase_uris,
-            export_stats=generation_result.export_stats,
-        )
-    else:
-        files = build_model_gen_files(
-            final_export_paths,
-            export_stats=generation_result.export_stats,
-        )
+    # Per-file ModelGenArtifact records at their slot paths. Lattice
+    # designs carry a PhaseDescription; monolithic does not.
+    phase_uris = (
+        get_phase_uris_for_design(generation_result.design_uri, ontology.graph)
+        if generation_result.family == "lattice"
+        else (None, None)
+    )
+    files, final_export_paths, moves = _staged_model_files(
+        generation_result.export_paths, activity_dir, n,
+        phase_uris=phase_uris, export_stats=generation_result.export_stats,
+    )
 
     instance_form = instance_form_builder(
         generation_result.config,
@@ -724,6 +796,7 @@ def _promote_fea_bundle(
         output_ttl_path=output_ttl,
         skip_validation=skip_validation,
         emit_model_batch_link=emit_model_batch_link,
+        before_save=lambda: _land_staged_artifacts(activity_dir, moves),
     )
 
     artifacts: dict[str, Path] = {"ttl": output_ttl}
@@ -1068,8 +1141,8 @@ class ManufacturingModelWriter:
 
         ``force_model_number`` lands the bundle in a specific
         ``_ModelGen_{NNN}`` slot instead of the next free one — the
-        edit-existing overwrite path (the writer ``rmtree``s the target
-        folder before re-creating it).
+        edit-existing overwrite path (the writer clears the target
+        folder once the gate passes, then re-creates it).
 
         Parameters
         ----------
@@ -1169,9 +1242,10 @@ class ManufacturingModelWriter:
         Promotes a staged run into ``batches/{batch_id}/{batch_id}_ModelGen_{NNN}/``:
         scans the batch parent folder for the next free ``_ModelGen_{NNN}``
         slot (or uses ``force_model_number`` — the edit-overwrite path),
-        creates the activity subfolder, moves + renames the staged
-        artifacts (``model_000`` → ``Model_{NNN}``), and writes the
-        activity ttl bundle inside the subfolder.
+        plans the move + rename of the staged artifacts (``model_000`` →
+        ``Model_{NNN}``), and writes the activity ttl bundle inside the
+        subfolder. The slot is cleared and filled only once the save
+        gate passes, so a blocked save leaves the disk untouched.
         """
         batch_folder = Path(batch_folder)
         batch_folder.mkdir(parents=True, exist_ok=True)
@@ -1193,36 +1267,15 @@ class ManufacturingModelWriter:
         activity_dir = batch_folder / activity_folder_name(
             generation_result.batch_id, n,
         )
-        # Overwrite path: clear the existing slot first so the new bundle
-        # lands clean. No-op on the next-free path (folder doesn't exist).
-        if force_model_number is not None and activity_dir.exists():
-            shutil.rmtree(activity_dir)
-        activity_dir.mkdir(parents=True, exist_ok=True)
-
-        # Move + rename every staged artifact from temp_dir into the new
-        # activity folder, swapping the ``model_000`` stub for the
-        # ``Model_{NNN}`` slug. Track the final paths so the bundle
-        # builder sees them.
-        final_export_paths: dict[str, list[Path]] = {}
-        old_stem = "model_000"
-        new_stem = f"Model_{n:03d}"
-        for fmt, paths in generation_result.export_paths.items():
-            moved: list[Path] = []
-            for src in paths:
-                src = Path(src)
-                new_name = src.name.replace(old_stem, new_stem, 1)
-                dst = activity_dir / new_name
-                shutil.move(str(src), str(dst))
-                moved.append(dst)
-            final_export_paths[fmt] = moved
-
         # Per-file ModelGenArtifact records (phase URIs from the design)
+        # at their slot paths; the slot is cleared and filled in
+        # before_save, after the gate.
         phase_uris = get_phase_uris_for_design(
             generation_result.design_uri, self.ontology.graph,
         )
-        files = build_model_gen_files(
-            final_export_paths, phase_uris=phase_uris,
-            export_stats=generation_result.export_stats,
+        files, final_export_paths, moves = _staged_model_files(
+            generation_result.export_paths, activity_dir, n,
+            phase_uris=phase_uris, export_stats=generation_result.export_stats,
         )
 
         instance_form = instance_form_builder(
@@ -1257,6 +1310,7 @@ class ManufacturingModelWriter:
             output_ttl_path=output_ttl,
             skip_validation=skip_validation,
             emit_model_batch_link=True,
+            before_save=lambda: _land_staged_artifacts(activity_dir, moves),
         )
 
         artifacts: dict[str, Path] = {"ttl": output_ttl}
@@ -1886,8 +1940,8 @@ class FEAModelWriter:
         ``force_model_number`` lands the bundle in a specific
         ``_ModelGen_{NNN}`` slot instead of the next free one.
         Used by the edit-existing flow to overwrite a previously
-        saved model in place — the writer ``rmtree``s the target
-        folder before re-creating it.
+        saved model in place — the writer clears the target folder
+        once the gate passes, then re-creates it.
 
         Parameters
         ----------
@@ -1985,7 +2039,9 @@ class FEAModelWriter:
         slot (or uses ``force_model_number`` when supplied — overwrite
         path), creates the activity subfolder, moves + renames the
         staged artifacts (``model_000`` → ``Model_{NNN}``), and writes
-        the activity ttl bundle inside the subfolder.
+        the activity ttl bundle inside the subfolder. The slot is
+        cleared and filled only once the save gate passes
+        (:func:`_promote_fea_bundle`).
         """
         if generation_result.specimen_id is None or generation_result.specimen_folder is None:
             raise ValueError(
