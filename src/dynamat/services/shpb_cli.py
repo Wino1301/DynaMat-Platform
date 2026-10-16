@@ -29,7 +29,11 @@ As with ``dynamat specimen``, a run is a **dry run by default**: it
 prints what would be written (derived pulse values, windows, shifts and
 their sources, the acceptance checks, the gate's findings) and writes
 nothing to the data tree; ``--apply`` writes.  ``analyze`` writes the
-checks' JSON and 6-panel PNG to ``--report-dir`` on a dry run too.  The
+checks' JSON and 6-panel PNG to ``--report-dir`` on a dry run too, with
+the run dashboard: the test's row file and the directory's ``runs.csv``
+and ``index.html`` rebuilt from every row there
+(:mod:`dynamat.mechanical.shpb.report`; run many tests into one
+directory and open ``index.html``).  The
 exit code is non-zero when any record has an error or a blocking gate
 violation; failed acceptance checks are reported, they do not change it
 (the operator reads the report and decides).
@@ -168,7 +172,8 @@ Examples:
                          help="an analysed record: align with the current method, not its stored "
                               "alignment inputs (its t = 0 threshold and detection are kept)")
     analyze.add_argument("--report-dir", metavar="DIR",
-                         help="write the acceptance checks' JSON + PNG here")
+                         help="write the acceptance checks' JSON + PNG and the run dashboard "
+                              "(this test's row, DIR/index.html, DIR/runs.csv) here")
     analyze.add_argument("--no-search-checks", action="store_true",
                          help="skip the shift replay of check 1 (one more search) and the score map")
     analyze.add_argument("--apply", action="store_true", help="write (default: dry run)")

@@ -54,7 +54,11 @@ tensile polarity is a per-link default).  Then the wizard's stages on
    their JSON + 6-panel PNG written to ``report_dir``;
 6. the record through
    :func:`~dynamat.mechanical.shpb.io.record_writer.write_test_bundle`,
-   the writer the wizard's export calls.
+   the writer the wizard's export calls;
+7. with ``report_dir``, the run dashboard
+   (:mod:`dynamat.mechanical.shpb.report`): this test's row file, then
+   the directory's ``runs.csv`` and ``index.html`` rebuilt from every row
+   file there (any status: saved, dry run, asked, failed).
 
 ``dry_run=True`` (the default) runs everything up to and including the
 gate and writes nothing to the data tree; diagnostics still go to
@@ -106,6 +110,8 @@ Related Modules
 - :mod:`dynamat.mechanical.shpb.io.record_setup` -- test ID, pulse
   characteristics, the computed stamp
 - :mod:`dynamat.mechanical.shpb.checks` -- acceptance checks, diagnostics
+- :mod:`dynamat.mechanical.shpb.report` -- the run dashboard of a report
+  directory
 - :mod:`dynamat.services._form_values` -- value normalisation and rule
   derivation shared with :mod:`dynamat.services.specimens`
 - :mod:`dynamat.services.cli` -- ``dynamat shpb setup | analyze``
@@ -176,8 +182,9 @@ stored record nor the caller chose ``dyn:hasPulsePoints``.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -337,6 +344,16 @@ class SHPBSaveResult:
         (:meth:`~dynamat.mechanical.shpb.core.pulse_alignment.EnsembleAlignment.to_dict`):
         each pass's box, seeds, members, median and spread (the shift
         uncertainty), widening and asks.
+    ensemble_spread : tuple of (float, float) or None
+        Pass 2's ``(std T, std R)`` in samples
+        (:attr:`~dynamat.mechanical.shpb.core.pulse_alignment.SearchPass.spread`);
+        ``None`` when no pass 2 ran (shifts set by hand, a replay, an ask).
+        Reported only, never stored on the record.
+    member_agreement : tuple of (int, int) or None
+        ``(agreeing, members)`` of pass 2: the members within
+        ``MEMBER_AGREEMENT_SAMPLES`` (20) of the chosen pair
+        (:meth:`~dynamat.mechanical.shpb.core.pulse_alignment.SearchPass.agreement`);
+        ``None`` as for *ensemble_spread*.  Reported only.
     stored_shifts : tuple of (int, int) or None
         An analysis edit: the shift pair the stored record carried (the
         operator's, on a re-analysis of a legacy record).  Never applied
@@ -344,13 +361,24 @@ class SHPBSaveResult:
     checks : CheckReport or None
         The acceptance checks (analysis).
     diagnostics : dict of str to pathlib.Path
-        ``json`` / ``png`` written to the report directory.
+        Written to the report directory: ``json`` / ``png`` (the checks),
+        ``row`` / ``thumb`` (this test's dashboard row and thumbnail),
+        ``csv`` / ``index`` (the directory's ``runs.csv`` and
+        ``index.html``).
     gate : ValidationResult or None
         The save gate's findings; ``None`` when an error stopped the save
         before the gate.
     record : RecordWriteResult or None
         The writer's result.
     errors, warnings : tuple of str
+    summary : dict or None
+        The analysis as the run dashboard reads it
+        (:func:`~dynamat.mechanical.shpb.report.analysis_summary`): bars,
+        striker, material, amplitude ratios, E, yield, peak stress, max
+        strain, plateau strain rate, the curves downsampled.  Reported
+        only.
+    elapsed_s : float or None
+        Wall time of the call (seconds), without the dashboard rebuild.
     """
 
     test_id: str | None
@@ -374,6 +402,8 @@ class SHPBSaveResult:
     search_centre: tuple[int, int] | None = None
     detection_source: dict[str, str] = field(default_factory=dict)
     alignment_search: dict[str, Any] | None = None
+    ensemble_spread: tuple[float, float] | None = None
+    member_agreement: tuple[int, int] | None = None
     stored_shifts: tuple[int, int] | None = None
     checks: CheckReport | None = None
     diagnostics: dict[str, Path] = field(default_factory=dict)
@@ -381,6 +411,8 @@ class SHPBSaveResult:
     record: RecordWriteResult | None = None
     errors: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
+    summary: dict[str, Any] | None = None
+    elapsed_s: float | None = None
 
     @property
     def ok(self) -> bool:
@@ -457,7 +489,10 @@ def save_shpb_test(
     dry_run : bool, optional
         ``True`` (default): write nothing to the data tree.
     report_dir : path-like or None, optional
-        Where the acceptance checks' JSON + PNG go (analysis stage).
+        Where the acceptance checks' JSON + PNG go (analysis stage), and
+        the run dashboard: this test's row file, the directory's
+        ``runs.csv`` and ``index.html`` rebuilt
+        (:func:`~dynamat.mechanical.shpb.report.update_dashboard`).
     run_search_checks : bool, optional
         Run the shift replay of check 1 (one seeded search on the stored
         box and seed) and the score map: the slow part of the checks.
@@ -485,13 +520,30 @@ def save_shpb_test(
         raise ValueError(f"mode must be 'create' or 'edit', not {mode!r}")
     from dynamat.services.specimens import _ontology_manager
 
+    started = time.perf_counter()
     om = _ontology_manager(ontology_manager)
     save = _SHPBSave(om, stage, mode, dry_run)
-    return save.run(
+    report_path = Path(report_dir) if report_dir else None
+    result = save.run(
         conditions, user, raw=raw, analysis=analysis or {}, windows=windows, shifts=shifts,
-        seed=seed, report_dir=Path(report_dir) if report_dir else None,
-        run_search_checks=run_search_checks, realign=realign,
+        seed=seed, report_dir=report_path, run_search_checks=run_search_checks, realign=realign,
     )
+    result = replace(result, elapsed_s=time.perf_counter() - started)
+    if report_path is not None and stage == "analysis":
+        result = _dashboard(result, report_path)
+    return result
+
+
+def _dashboard(result: SHPBSaveResult, report_dir: Path) -> SHPBSaveResult:
+    """*result* with its dashboard row written and the directory's page rebuilt (informs, never blocks)."""
+    from dynamat.mechanical.shpb.report import update_dashboard
+
+    try:
+        paths = update_dashboard(result, report_dir)
+    except Exception as exc:  # the dashboard informs; its failure never changes the save
+        logger.warning("Run dashboard not updated in %s: %s", report_dir, exc, exc_info=True)
+        return replace(result, warnings=(*result.warnings, f"Run dashboard not updated: {exc}"))
+    return replace(result, diagnostics={**result.diagnostics, **paths})
 
 
 # ============================================================================
@@ -821,6 +873,7 @@ class _SHPBSave:
         state.export_form_data = {DYN + "isAssessmentOverridden": False, **choices["export"]}
 
         self._checks(state, report_dir, run_search_checks)
+        self._summary(state)
         return self._write(state, form_data, user)
 
     def _pulses(self) -> tuple[str, ...]:
@@ -1126,6 +1179,11 @@ class _SHPBSave:
             for ask in result.asks:
                 self.errors.append(f"Alignment: {ask.message}; {ask.answer}")
             self.out.update(alignment_search=result.to_dict(), search_region=region, seed=result.seed)
+            if ensemble and not result.asks and len(result.passes) >= 2:
+                # pass 2 (the last pass): its spread and the members agreeing with the choice
+                last = result.passes[-1]
+                self.out.update(ensemble_spread=last.spread,
+                                member_agreement=(last.agreement(result.shifts), len(last.shifts)))
         source = P.shift_source(bounds[0], bounds[1], state.is_elastic)
         form[DYN + "hasShiftSource"] = source
         self.out.update(shifts=(shift_t, shift_r), shift_source=source, search_bounds=bounds)
@@ -1156,6 +1214,16 @@ class _SHPBSave:
         self.out["checks"] = report
         if report_dir is not None:
             self.out["diagnostics"] = write_diagnostics(report, report_dir)
+
+    def _summary(self, state: AnalysisState) -> None:
+        """The dashboard's view of the analysis (:func:`~dynamat.mechanical.shpb.report.analysis_summary`)."""
+        from dynamat.mechanical.shpb.report import analysis_summary
+
+        try:
+            self.out["summary"] = analysis_summary(state, self.om)
+        except Exception as exc:  # the summary informs; its failure never blocks the record
+            logger.warning("Analysis summary failed: %s", exc, exc_info=True)
+            self.warnings.append(f"Analysis summary could not be computed: {exc}")
 
     # -- write -----------------------------------------------------------
 

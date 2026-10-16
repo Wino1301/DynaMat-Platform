@@ -6,8 +6,9 @@ frozen ``DYNML-SS316-0040`` record: ``setup`` reads a CSV (unit headers,
 uncertainty columns), is a dry run by default and writes with
 ``--apply``; a second create of the same test exits 1; ``analyze`` edits
 an existing record, takes ``--windows`` / ``--shifts`` (printed as
-``User``), prints the acceptance checks and writes their diagnostics to
-``--report-dir`` without touching the data tree; malformed arguments
+``User``), prints the acceptance checks and writes their diagnostics and
+the run dashboard (row file, thumbnail, ``index.html``, ``runs.csv``, one
+session panel) to ``--report-dir`` without touching the data tree; malformed arguments
 exit 2; ``dynamat shpb ...`` reaches this CLI before the GUI parser.
 Elastic bar-on-bar tests: ``setup --elastic`` allocates the dated ID
 (no specimen column) and writes under the elastic root; ``analyze
@@ -121,8 +122,14 @@ class TestAnalyze:
         assert "window incident      31868 - 47250   (User)" in text
         assert "(User)" in text.split("shifts                T")[1].splitlines()[0]
         assert "acceptance checks:" in text and "1. " in text
-        assert sorted(p.name for p in reports.iterdir()) == [f"{TEST_ID}_checks.json",
-                                                             f"{TEST_ID}_checks.png"]
+        names = sorted(p.name for p in reports.iterdir())
+        assert [n for n in names if not n.startswith("session_")] == sorted([
+            f"{TEST_ID}_checks.json", f"{TEST_ID}_checks.png",      # the checks
+            f"{TEST_ID}_row.json", f"{TEST_ID}_thumb.png",          # the dashboard row
+            "index.html", "runs.csv",                               # the directory's dashboard
+        ])
+        assert sum(n.startswith("session_") for n in names) == 1    # one session panel
+        assert f"diagnostics (index): {reports / 'index.html'}" in text
         assert _files(folder) == before
 
     @pytest.mark.parametrize("extra, fragment", [

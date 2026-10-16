@@ -17,7 +17,11 @@ Validates that:
 - a setup edit keeps the creation stamps;
 - the analysis stage with the operator's windows and shifts flags them
   ``User``, replays the stored shifts, runs the checks and writes their
-  diagnostics; a dry run writes nothing to the data tree;
+  diagnostics and the run dashboard (row file, ``runs.csv``,
+  ``index.html``; no ensemble spread for hand-set shifts); a dry run
+  writes nothing to the data tree;
+- a searched analysis reports pass 2's spread and member agreement on the
+  result (never on the record) and the dashboard summary (E, peak stress);
 - with no windows and shifts it detects (``Computed``) and searches the
   region centred on the geometric shift pair (``Computed``, seed kept);
 - an analysis edit of an analysed record (the fixture's stored operator
@@ -62,6 +66,7 @@ Fixtures used:
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -261,6 +266,11 @@ class TestAnalysis:
         assert result.search_bounds == ((1000, 1000), (-3066, -3066))
         assert result.checks is not None and result.checks.results
         assert result.diagnostics and all(p.exists() for p in result.diagnostics.values())
+        assert {"row", "csv", "index", "thumb"} <= set(result.diagnostics)
+        assert result.ensemble_spread is None and result.member_agreement is None    # hand-set shifts
+        assert result.elapsed_s > 0 and result.summary["peak_stress_mpa"] > 0
+        page = result.diagnostics["index"].read_text(encoding="utf-8")
+        assert f"<tr id='t-{TEST_ID}'" in page and "n/a (User)" in page
         graph = result.record.graph
         align = URIRef(DYN + f"{TEST_ID}_alignment")
         assert graph.value(align, URIRef(DYN + "hasShiftSource")) == Literal("User", datatype=XSD.string)
@@ -288,6 +298,12 @@ class TestAnalysis:
         c_t, c_r = result.search_centre
         assert (first["bounds_t"], first["bounds_r"]) == ([c_t - 500, c_t + 500], [c_r - 500, c_r + 500])
         assert len(result.alignment_search["passes"]) == 2 and 3 <= result.seed <= 12
+        # pass 2's spread and agreement: reported on the result, never stored
+        assert result.ensemble_spread == tuple(result.alignment_search["passes"][1]["spread"])
+        agree, members = result.member_agreement
+        assert members == 5 and 1 <= agree <= 5
+        stored = {str(p) for p in result.record.graph.predicates()}
+        assert not any("Spread" in p or "Agreement" in p for p in stored)
         assert abs(result.shifts[0] - STORED_SHIFTS[0]) <= 425 and abs(result.shifts[1] - STORED_SHIFTS[1]) <= 425
         by = {c.number: c for c in result.checks.results}
         assert by[7].key == "S" and by[8].key == "E"
@@ -689,6 +705,8 @@ class TestElasticAnalysis:
         assert (test, URIRef(DYN + "hasPulseRiseTime"), None) in graph
         assert (test, URIRef(DYN + "hasReflectedDetectionParams"), None) not in graph
         assert all(p.exists() for p in result.diagnostics.values())
+        row = json.loads(result.diagnostics["row"].read_text(encoding="utf-8"))
+        assert row["is_elastic"] and row["test_id"] == ELASTIC_ID and row["member_agreement"][1] == 5
 
     def test_user_windows_and_one_shift(self, om, elastic_setup, elastic_csv):
         first = _save(om, {"hasTestID": ELASTIC_ID}, stage="analysis", mode="edit",
