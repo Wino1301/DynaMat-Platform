@@ -1071,29 +1071,15 @@ class _SHPBSave:
                 form[DYN + "hasPulsePoints"] = points
             state.detection_form_data[pulse] = form
         if windows is not None:
-            missing = set(pulses) - set(windows)
-            if missing:
-                raise ValueError(f"windows= needs every pulse ({', '.join(pulses)}); missing {sorted(missing)}")
-            extra = set(windows) - set(pulses)
-            if extra:
-                raise ValueError(f"windows= for pulses this test does not have: {sorted(extra)}")
-            n = len(state.raw_df)
-            found = {}
-            for pulse in pulses:
-                start, end = (int(v) for v in windows[pulse])
-                if not 0 <= start < end <= n:
-                    raise ValueError(f"{pulse} window ({start}, {end}) is outside 0..{n}")
-                found[pulse] = (start, end)
+            # The hand-set rule the wizard applies to a loaded record's "User" windows.
+            found = P.check_windows(windows, pulses, len(state.raw_df))
             source = USER_SOURCE
         else:
             found = P.detect_windows(state, pulses)
             source = COMPUTED_SOURCE
         state.pulse_windows = found
-        for pulse, (start, end) in found.items():
-            state.detection_form_data[pulse].update({
-                DYN + "hasStartIndex": start, DYN + "hasEndIndex": end, DYN + "hasWindowLength": end - start,
-                DYN + "hasWindowSource": source,
-            })
+        for pulse, window in found.items():
+            state.detection_form_data[pulse].update(P.window_fields(window, source))
         self.out.update(windows=dict(found), window_source=source)
 
     def _align(

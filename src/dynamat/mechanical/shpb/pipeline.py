@@ -14,7 +14,10 @@ and the test-record writer read):
 1. :func:`detect_windows` -- :class:`PulseDetector` with each pulse's
    ``dyn:PulseDetectionParams`` form data (:func:`derived_pulse_points`,
    shared by the wizard and the headless service, fills the striker's
-   pulse points where none was chosen);
+   pulse points where none was chosen); hand-set windows instead pass
+   :func:`check_windows`, and :func:`window_fields` gives the outputs
+   either kind stores; :func:`user_windows` reads a record's stored
+   hand-set (``"User"``) windows, which the wizard keeps on re-open;
 2. :func:`segment_pulses` -- :meth:`PulseDetector.segment` with the
    ``dyn:SegmentationParams`` form data, keeping each segment's raw
    offset;
@@ -51,7 +54,8 @@ Ontology Terms
   ``dyn:hasKTrials`` / ``dyn:hasDetectionPolarity`` /
   ``dyn:hasMinSeparation`` / ``dyn:hasDetectionLowerBound`` /
   ``dyn:hasDetectionUpperBound`` / ``dyn:hasSelectionMetric`` /
-  ``dyn:hasStartIndex`` / ``dyn:hasEndIndex``
+  ``dyn:hasStartIndex`` / ``dyn:hasEndIndex`` / ``dyn:hasWindowLength``
+  / ``dyn:hasWindowSource`` (:func:`window_fields`, :func:`user_windows`)
 - ``dyn:SegmentationParams`` -- ``dyn:hasSegmentPoints`` /
   ``dyn:hasSegmentThreshold`` / ``dyn:hasSegmentSignTolerance``
 - ``dyn:AlignmentParams`` -- the shifts, bounds
@@ -386,6 +390,29 @@ def stored_windows(state: AnalysisState, pulses=SPECIMEN_PULSES) -> dict[str, tu
     return out
 
 
+def user_windows(state: AnalysisState, pulses=SPECIMEN_PULSES) -> dict[str, tuple[int, int]]:
+    """The hand-set windows among the :func:`stored_windows`.
+
+    A pulse's window is hand-set when its detection form data carries
+    ``dyn:hasWindowSource "User"`` (the headless ``windows=`` /
+    ``--windows``).  The wizard keeps such a window when it re-opens the
+    record instead of re-detecting over it; a detected (``"Computed"``)
+    window is re-detected from the stored parameters.
+
+    Returns
+    -------
+    dict of str to (int, int)
+        ``(start, end)`` per pulse whose stored window is hand-set; empty
+        when none is.
+    """
+    from dynamat.ontology.types import USER_SOURCE
+
+    return {
+        pulse: window for pulse, window in stored_windows(state, pulses).items()
+        if str((state.detection_form_data.get(pulse) or {}).get(f"{DYN_NS}hasWindowSource") or "") == USER_SOURCE
+    }
+
+
 # ----------------------------------------------------------------------
 # Time base
 # ----------------------------------------------------------------------
@@ -684,6 +711,68 @@ def derived_pulse_points(chars: dict[str, Any] | None, chosen) -> int | None:
         return None
     points = (chars or {}).get("pulse_points")
     return int(points) if points else None
+
+
+def check_windows(
+    windows: dict[str, tuple[int, int]], pulses, n_samples: int,
+) -> dict[str, tuple[int, int]]:
+    """Validate hand-set windows: one per pulse, each inside the raw signal.
+
+    The rule the headless service applies to ``windows=`` and the
+    wizard's detection page to a loaded record's hand-set windows
+    (:func:`user_windows`).
+
+    Parameters
+    ----------
+    windows : mapping of str to (int, int)
+        ``(start, end)`` sample indices per pulse.
+    pulses : iterable of str
+        The pulses the test has; *windows* must name exactly these.
+    n_samples : int
+        Length of the raw signal.
+
+    Returns
+    -------
+    dict of str to (int, int)
+        The windows as ``int`` pairs, in *pulses* order.
+
+    Raises
+    ------
+    ValueError
+        A pulse is missing or extra, or a window is not
+        ``0 <= start < end <= n_samples``.
+    """
+    pulses = list(pulses)
+    missing = set(pulses) - set(windows)
+    if missing:
+        raise ValueError(f"windows= needs every pulse ({', '.join(pulses)}); missing {sorted(missing)}")
+    extra = set(windows) - set(pulses)
+    if extra:
+        raise ValueError(f"windows= for pulses this test does not have: {sorted(extra)}")
+    found: dict[str, tuple[int, int]] = {}
+    for pulse in pulses:
+        start, end = (int(v) for v in windows[pulse])
+        if not 0 <= start < end <= n_samples:
+            raise ValueError(f"{pulse} window ({start}, {end}) is outside 0..{n_samples}")
+        found[pulse] = (start, end)
+    return found
+
+
+def window_fields(window: tuple[int, int], source: str) -> dict[str, Any]:
+    """The detection outputs one window writes on its ``dyn:PulseDetectionParams``.
+
+    ``dyn:hasStartIndex`` / ``dyn:hasEndIndex`` / ``dyn:hasWindowLength``
+    and ``dyn:hasWindowSource`` (``"Computed"`` for a detected window,
+    ``"User"`` for a hand-set one), as the wizard's detection page and
+    the headless service both store them.
+    """
+    start, end = (int(v) for v in window)
+    return {
+        f"{DYN_NS}hasStartIndex": start,
+        f"{DYN_NS}hasEndIndex": end,
+        f"{DYN_NS}hasWindowLength": end - start,
+        f"{DYN_NS}hasWindowSource": source,
+    }
 
 
 def detect_windows(state: AnalysisState, pulses) -> dict[str, tuple[int, int]]:

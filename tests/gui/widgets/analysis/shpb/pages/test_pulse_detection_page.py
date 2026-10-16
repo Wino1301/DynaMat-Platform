@@ -19,6 +19,11 @@ Validates that:
   field a per-link default would replace); a new analysis, or a pulse
   without stored points, gets the striker's derived value; a typed value
   is saved as typed.
+- A loaded record's hand-set windows (``dyn:hasWindowSource "User"``,
+  the headless ``--windows``) are kept on entry and saved as ``"User"``;
+  a re-detected pulse becomes ``"Computed"``; detected (``"Computed"``)
+  stored windows are not restored (re-detected as before); a window
+  outside the raw signal, or a pulse already detected, is left alone.
 - Class contracts: REQUIRES carries ``dyn:hasDataSeries`` +
   ``dyn:hasIncidentBar``; PROVIDES is the three documented
   detection-params URIs (incident / transmitted / reflected).
@@ -309,6 +314,77 @@ class TestSaveParamsWindowSource:
         assert data[f"{DYN_NS}hasStartIndex"] == 100
         assert data[f"{DYN_NS}hasWindowSource"] == "Computed"
         assert f"{DYN_NS}hasWindowSource" not in fresh_state.detection_form_data["transmitted"]
+
+
+class TestLoadedRecordKeepsHandSetWindows:
+    """A loaded record's "User" windows are kept, not re-detected (audit D7).
+
+    Until 2026-10-16 the page dropped every stored window: re-opening a
+    record re-saved with ``--windows`` re-detected on "Detect All" and
+    stamped ``"Computed"`` (A356-0024, windows +200: T 2589 -> 2584).
+    """
+
+    _STORED = {"incident": (33051, 47819), "transmitted": (68522, 83290),
+               "reflected": (71064, 85832)}
+
+    @pytest.fixture
+    def loaded(self, page, fresh_state):
+        import pandas as pd
+        from dynamat.mechanical.shpb.pipeline import window_fields
+
+        fresh_state.raw_df = pd.DataFrame({"time": range(160004)})
+        fresh_state.get_raw_signal = lambda _key: None
+        fresh_state.has_detected_pulses = lambda: {"incident", "transmitted", "reflected"} <= set(
+            fresh_state.pulse_windows)
+        fresh_state.detection_form_data = {
+            pulse: {f"{DYN_NS}hasPulsePoints": 14768, **window_fields(window, "User")}
+            for pulse, window in self._STORED.items()}
+        page._setup_ui()
+        return page
+
+    def test_entry_keeps_the_hand_set_windows(self, loaded, fresh_state):
+        loaded.initializePage()
+        assert fresh_state.pulse_windows == self._STORED
+        loaded._save_params()
+        for pulse, (start, end) in self._STORED.items():
+            data = fresh_state.detection_form_data[pulse]
+            assert (data[f"{DYN_NS}hasStartIndex"], data[f"{DYN_NS}hasEndIndex"]) == (start, end)
+            assert data[f"{DYN_NS}hasWindowLength"] == end - start
+            assert data[f"{DYN_NS}hasWindowSource"] == "User", pulse
+
+    def test_a_redetected_pulse_is_computed(self, loaded, fresh_state):
+        loaded.initializePage()
+        # What _detect_pulse leaves behind for the pulse it detects.
+        loaded.detectors["incident"] = object()
+        fresh_state.pulse_windows["incident"] = (32851, 47619)
+        loaded._save_params()
+        assert fresh_state.detection_form_data["incident"][f"{DYN_NS}hasWindowSource"] == "Computed"
+        assert fresh_state.detection_form_data["incident"][f"{DYN_NS}hasStartIndex"] == 32851
+        assert fresh_state.detection_form_data["reflected"][f"{DYN_NS}hasWindowSource"] == "User"
+
+    def test_a_redetected_pulse_stays_computed_on_reentry(self, loaded, fresh_state):
+        loaded.initializePage()
+        fresh_state.pulse_windows["incident"] = (32851, 47619)
+        loaded.detectors["incident"] = object()
+        loaded.initializePage()   # Back without saving, then Next: detectors cleared
+        assert fresh_state.pulse_windows["incident"] == (32851, 47619)
+        loaded._save_params()
+        assert fresh_state.detection_form_data["incident"][f"{DYN_NS}hasWindowSource"] == "Computed"
+
+    def test_detected_stored_windows_are_not_restored(self, loaded, fresh_state):
+        from dynamat.mechanical.shpb.pipeline import window_fields
+
+        for pulse, window in self._STORED.items():
+            fresh_state.detection_form_data[pulse].update(window_fields(window, "Computed"))
+        loaded.initializePage()
+        assert fresh_state.pulse_windows == {}
+
+    def test_a_window_outside_the_signal_is_not_restored(self, loaded, fresh_state):
+        import pandas as pd
+
+        fresh_state.raw_df = pd.DataFrame({"time": range(80000)})
+        loaded.initializePage()
+        assert fresh_state.pulse_windows == {}
 
 
 # ============================================================================

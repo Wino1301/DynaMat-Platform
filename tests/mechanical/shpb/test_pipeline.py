@@ -18,6 +18,10 @@ Validates that:
 - ``derived_pulse_points`` (the wizard's and the service's rule) gives the
   striker's pulse points only where ``dyn:hasPulsePoints`` was not chosen;
 - ``stored_windows`` reads ``dyn:hasStartIndex`` / ``dyn:hasEndIndex``;
+  ``user_windows`` keeps those stored with ``dyn:hasWindowSource "User"``;
+  ``check_windows`` (the hand-set rule of the service and the wizard)
+  wants one window per pulse inside the signal; ``window_fields`` gives
+  the four stored outputs of a window;
 - ``AnalysisState`` answers the accessors the writer and bridge use;
 - ``regenerate._detect_and_segment`` reports a re-detected window that
   differs from the stored one and segments on the stored one;
@@ -423,6 +427,43 @@ class TestDerivedPulsePoints:
     def test_nothing_derived(self):
         assert P.derived_pulse_points(None, set()) is None
         assert P.derived_pulse_points({}, set()) is None
+
+
+class TestHandSetWindows:
+    """``check_windows`` / ``window_fields`` / ``user_windows``: hand-set windows (audit D7)."""
+
+    _PULSES = ("incident", "transmitted", "reflected")
+
+    def test_check_windows_accepts_one_window_per_pulse(self):
+        windows = {"incident": (10.0, 20), "transmitted": (30, 40), "reflected": (50, 60)}
+        assert P.check_windows(windows, self._PULSES, 100) == {
+            "incident": (10, 20), "transmitted": (30, 40), "reflected": (50, 60)}
+
+    @pytest.mark.parametrize("windows, message", [
+        ({"incident": (10, 20), "transmitted": (30, 40)}, "missing"),
+        ({"incident": (10, 20), "transmitted": (30, 40), "reflected": (50, 60), "x": (1, 2)}, "does not have"),
+        ({"incident": (10, 20), "transmitted": (30, 40), "reflected": (50, 101)}, "outside 0..100"),
+        ({"incident": (20, 20), "transmitted": (30, 40), "reflected": (50, 60)}, "outside 0..100"),
+    ])
+    def test_check_windows_refuses(self, windows, message):
+        with pytest.raises(ValueError, match=message):
+            P.check_windows(windows, self._PULSES, 100)
+
+    def test_window_fields(self):
+        assert P.window_fields((100, 900), "User") == {
+            f"{DYN}hasStartIndex": 100, f"{DYN}hasEndIndex": 900,
+            f"{DYN}hasWindowLength": 800, f"{DYN}hasWindowSource": "User"}
+
+    def test_user_windows_keeps_only_hand_set_ones(self):
+        state = P.AnalysisState()
+        state.detection_form_data = {
+            "incident": P.window_fields((100, 900), "User"),
+            "transmitted": P.window_fields((1100, 1900), "Computed"),
+            "reflected": {f"{DYN}hasWindowSource": "User", f"{DYN}hasStartIndex": 5},  # no end
+        }
+        assert P.user_windows(state) == {"incident": (100, 900)}
+        assert P.stored_windows(state) == {"incident": (100, 900), "transmitted": (1100, 1900)}
+        assert P.user_windows(state, ["transmitted"]) == {}
 
 
 class TestToeSearchBounds:
