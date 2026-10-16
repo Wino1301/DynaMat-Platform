@@ -51,6 +51,16 @@ Validates that:
   - Returns ``max(existing seq) + 1`` when matching tests exist.
   - Ignores subdirectories with non-matching prefixes (other
     dates) and entries with non-integer suffixes (defensive).
+- Elastic test ID on the built form (audit D4, 2026-10-16):
+  - A loaded elastic test keeps its ID when the page restores its
+    stored test date (the date handler used to allocate the next free
+    ``ELASTIC_SHPB_<date>_<NNNN>``, so the export wrote a second record
+    of the shot), and when the operator edits its date; the export page
+    then sees an edit (``_is_new_test`` False).
+  - A new elastic test gets the next free ID on its date, a new one
+    when the operator changes the date, and keeps it when the page is
+    re-entered (the restore is not a change; the handler is connected
+    once).
 - ``_extract_equipment_properties`` early-return branches:
   - Returns False (with logger.error) when ``specimen_loader``
     is None.
@@ -99,6 +109,7 @@ def fresh_state():
         specimen_id=None,
         specimen_uri=None,
         test_id=None,
+        loaded_test_ttl=None,
         equipment_form_data={},
         equipment_properties=None,
         gauge_mapping={},
@@ -506,6 +517,109 @@ class TestGenerateElasticTestId:
         assert page._generate_elastic_test_id(
             test_date="20260519",
         ) == "ELASTIC_SHPB_20260519_0004"
+
+
+# ============================================================================
+# Elastic test ID: a loaded test keeps it (audit D4)
+# ============================================================================
+
+_ELASTIC_ID = "ELASTIC_SHPB_20260410_0002"
+
+
+class TestElasticTestIdOnReload:
+    """Re-opening an elastic test must not re-ID it.
+
+    The page connects the test-date handler, then restores the stored
+    equipment form data; restoring the stored date fired the handler,
+    which allocated the next free ``ELASTIC_SHPB_<date>_<NNNN>`` (0003
+    here), so the export wrote a new record with fresh creation stamps
+    and the elastic consensus counted the shot twice.  Only a new test
+    is (re-)IDed, from its date.
+    """
+
+    @pytest.fixture
+    def elastic_page(self, page, fresh_state, monkeypatch, tmp_path):
+        from dynamat.config import config as cfg
+
+        root = tmp_path / "elastic"
+        for seq in (1, 2):
+            (root / f"ELASTIC_SHPB_20260410_{seq:04d}").mkdir(parents=True)
+        monkeypatch.setattr(cfg, "ELASTIC_DIR", root)
+        fresh_state.is_elastic = True
+        fresh_state._loaded_from_previous = True
+        page._setup_ui()
+        assert page.form_widget is not None
+        return page
+
+    @staticmethod
+    def _load(state, root):
+        """The state ``TestTTLLoader.load`` leaves for the stored test."""
+        ttl = root / _ELASTIC_ID / f"{_ELASTIC_ID}.ttl"
+        ttl.write_text("", encoding="utf-8")
+        state.test_id = _ELASTIC_ID
+        state.loaded_test_ttl = ttl
+        state.equipment_form_data = {f"{DYN_NS}hasTestDate": date_cls(2026, 4, 10)}
+
+    @staticmethod
+    def _shown_id(page):
+        return page.form_widget.form_fields[f"{DYN_NS}hasTestID"].widget.text()
+
+    @staticmethod
+    def _date_widget(page):
+        return page.form_widget.form_fields[f"{DYN_NS}hasTestDate"].widget
+
+    def test_loaded_test_keeps_its_id(self, elastic_page, fresh_state, tmp_path):
+        self._load(fresh_state, tmp_path / "elastic")
+        elastic_page.initializePage()
+        assert self._date_widget(elastic_page).date().toString("yyyyMMdd") == "20260410"
+        assert fresh_state.test_id == _ELASTIC_ID
+        assert self._shown_id(elastic_page) == _ELASTIC_ID
+
+    def test_loaded_test_keeps_its_id_when_date_edited(
+        self, elastic_page, fresh_state, tmp_path,
+    ):
+        from PyQt6.QtCore import QDate
+
+        self._load(fresh_state, tmp_path / "elastic")
+        elastic_page.initializePage()
+        self._date_widget(elastic_page).setDate(QDate(2026, 4, 11))
+        assert fresh_state.test_id == _ELASTIC_ID
+
+    def test_export_of_loaded_test_is_an_edit(self, elastic_page, fresh_state, tmp_path, ontology_manager):
+        from dynamat.gui.widgets.analysis.shpb.pages.export_page import ExportPage
+
+        self._load(fresh_state, tmp_path / "elastic")
+        elastic_page.initializePage()
+        export = ExportPage(state=fresh_state, ontology_manager=ontology_manager)
+        assert export._is_new_test() is False
+
+    def test_new_test_takes_next_id_of_edited_date(self, elastic_page, fresh_state):
+        from PyQt6.QtCore import QDate
+
+        elastic_page.initializePage()
+        today = date_cls.today().strftime("%Y%m%d")
+        assert fresh_state.test_id == f"ELASTIC_SHPB_{today}_0001"
+
+        self._date_widget(elastic_page).setDate(QDate(2026, 4, 10))
+        assert fresh_state.test_id == "ELASTIC_SHPB_20260410_0003"
+        assert self._shown_id(elastic_page) == "ELASTIC_SHPB_20260410_0003"
+
+    def test_new_test_keeps_its_id_on_reentry(self, elastic_page, fresh_state, monkeypatch):
+        from PyQt6.QtCore import QDate
+
+        elastic_page.initializePage()
+        self._date_widget(elastic_page).setDate(QDate(2026, 4, 10))
+        elastic_page._save_to_state()
+        # Back and Next again: one connection, and the restore is no change.
+        calls: list[str] = []
+        original = elastic_page._generate_elastic_test_id
+        monkeypatch.setattr(
+            elastic_page, "_generate_elastic_test_id",
+            lambda d=None: calls.append(d) or original(d),
+        )
+        elastic_page.initializePage()
+        assert fresh_state.test_id == "ELASTIC_SHPB_20260410_0003"
+        assert calls == []
 
 
 # ============================================================================

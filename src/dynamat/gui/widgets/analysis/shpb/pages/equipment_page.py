@@ -29,7 +29,8 @@ Ontology Terms
 - ``dyn:SHPBCompression`` — target class for the form
 - ``dyn:hasTestID`` / ``dyn:hasTestDate`` / ``dyn:hasTestType`` —
   test identification; the ID is generated here from the specimen
-  (or the next elastic-test sequence) and shown read-only
+  (or, for a new elastic test, the next sequence on its date) and
+  shown read-only; a loaded elastic test keeps its stored ID
 - ``dyn:performedOn`` — specimen ref, rendered read-only from the
   specimen page's selection; an input (``REQUIRES``), not an output
 - ``dyn:hasIncidentBar`` / ``dyn:hasTransmissionBar`` /
@@ -185,6 +186,10 @@ class EquipmentPage(BaseSHPBPage):
         self.form_widget: Optional[QWidget] = None
         self.form_builder: Optional[CustomizableFormBuilder] = None
         self.dependency_manager: Optional[DependencyManager] = None
+        # The elastic date handler is connected once, and ignores the
+        # programmatic date writes of _restore_selections.
+        self._date_signal_connected = False
+        self._restoring = False
 
     def _setup_ui(self) -> None:
         """Setup page UI using customizable form builder."""
@@ -245,8 +250,13 @@ class EquipmentPage(BaseSHPBPage):
         # Populate identification fields from specimen selection (cross-page data)
         self._populate_from_specimen_selection()
 
-        # Restore previous selections if any
-        self._restore_selections()
+        # Restore previous selections if any.  Restoring the stored test
+        # date must not re-ID an elastic test (_on_elastic_date_changed).
+        self._restoring = True
+        try:
+            self._restore_selections()
+        finally:
+            self._restoring = False
 
     def validatePage(self) -> bool:
         """Validate before allowing Next."""
@@ -349,7 +359,9 @@ class EquipmentPage(BaseSHPBPage):
 
             if self.state.is_elastic:
                 if self.state._loaded_from_previous and self.state.test_id:
-                    # Preserve test ID loaded from a previous elastic test
+                    # Keep the ID of a loaded elastic test (an edit, written
+                    # back to its own record) or the one this new test was
+                    # given on an earlier visit of the page.
                     test_id = self.state.test_id
                 else:
                     # Get date from form (hasTestDate widget)
@@ -449,16 +461,31 @@ class EquipmentPage(BaseSHPBPage):
         if not self.form_widget:
             return
 
+        if self._date_signal_connected:
+            return
         date_uri = f"{DYN_NS}hasTestDate"
         form_fields = self.form_widget.form_fields
         if date_uri in form_fields:
             widget = form_fields[date_uri].widget
             if hasattr(widget, 'dateChanged'):
                 widget.dateChanged.connect(self._on_elastic_date_changed)
+                self._date_signal_connected = True
 
     def _on_elastic_date_changed(self) -> None:
-        """Recompute elastic test ID when the user changes the test date."""
-        if not self.state.is_elastic:
+        """Recompute the elastic test ID when the user changes the date of a new test.
+
+        Only a new elastic test is re-IDed: the ID encodes the date and
+        its sequence (``ELASTIC_SHPB_<YYYYMMDD>_<NNNN>``), so the next free
+        one on the new date is allocated.  A loaded test
+        (``state.loaded_test_ttl`` set) keeps its ID whatever its date:
+        re-IDing it would write a second record of the same shot, with
+        fresh creation stamps, and the elastic consensus would count the
+        shot twice.  Nor does the page's own restore of the stored date
+        (``_restoring``) count as a change.
+        """
+        if not self.state.is_elastic or self._restoring:
+            return
+        if self.state.loaded_test_ttl is not None:
             return
 
         test_date = self._get_form_test_date()
