@@ -826,17 +826,30 @@ def link_test_to_specimen(
     specimen_dir: Path, specimen_id: str, specimen_uri: str | None, test_id_clean: str,
     *, writer: InstanceWriter,
 ) -> bool:
-    """Add ``dyn:hasSHPBCompressionTest`` to the specimen TTL; ``False`` when it could not."""
+    """
+    Add ``dyn:hasSHPBCompressionTest`` to the specimen TTL; ``False`` when it could not.
+
+    The link is written into the specimen file's text
+    (:func:`rdf_core.add_triple`); one already there is a success.  Until
+    2026-10-16 this was ``InstanceWriter.update_instance``, which replaced
+    the property's value and re-serialized the whole file.  A specimen has
+    one test file, whose URI is deterministic (``DYNML_<id>_SHPBTest``;
+    all 201 links in the data tree checked that day), so adding is the
+    same as replacing.  Bumps the ontology's disk-reload count, which
+    ``update_instance`` did: the record write has no other bump.
+    """
+    from dynamat.gui.parsers import rdf_core
+
     specimen_ttl = specimen_dir / f"{specimen_id}_specimen.ttl"
     if not specimen_ttl.exists():
         logger.warning("Specimen TTL not found: %s", specimen_ttl)
         return False
     try:
-        writer.update_instance(
-            instance_uri=specimen_uri or f"dyn:{specimen_id.replace('-', '_')}",
-            updates={'dyn:hasSHPBCompressionTest': f"dyn:{test_id_clean}"},
-            ttl_file=specimen_ttl, skip_validation=True,
+        rdf_core.add_triple(
+            specimen_ttl, specimen_uri or f"dyn:{specimen_id.replace('-', '_')}",
+            "dyn:hasSHPBCompressionTest", f"dyn:{test_id_clean}", writer.ns_manager,
         )
+        writer.ontology.bump_disk_reload_count()
         return True
     except Exception as exc:  # the test is written; a failed back-link is reported
         logger.error("Failed to link test to specimen: %s", exc)

@@ -93,6 +93,62 @@ class TestStatements:
             tt.statements("dyn:A dyn:p [ a dyn:X ;")
 
 
+class TestObjects:
+
+    @staticmethod
+    def _texts(text, frame):
+        return [[text[s:e] for s, e in spans] for spans in frame.objects]
+
+    def test_one_list_per_predicate_literals_and_blocks_whole(self):
+        a, b = tt.statements(DOC)
+        texts = self._texts(DOC, a)
+        assert texts[0] == ["dyn:Thing"]
+        assert texts[1] == ['"text with [ ] ; . # inside"']
+        assert texts[2] == ['"""multi\n line ] ."""@en']
+        assert texts[3] == [
+            "[ a qudt:QuantityValue ;\n            qudt:numericValue 1.5 ]",
+            "[ a qudt:QuantityValue ; qudt:numericValue 2.0 ]",
+        ]
+        assert self._texts(DOC, b) == [["3"]]
+
+    def test_object_list_datatypes_and_collections(self):
+        text = (
+            '@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n'
+            'dyn:A dyn:p dyn:x,\n        dyn:y ;\n'
+            '    dyn:q "1.5"^^<http://www.w3.org/2001/XMLSchema#double>, "2"^^dyn:T ;\n'
+            '    dyn:r ( dyn:a dyn:b ) .\n'
+        )
+        (a,) = tt.statements(text)
+        assert self._texts(text, a) == [
+            ["dyn:x", "dyn:y"],
+            ['"1.5"^^<http://www.w3.org/2001/XMLSchema#double>', '"2"^^dyn:T'],
+            ["( dyn:a dyn:b )"],
+        ]
+
+    def test_bracket_subject_objects_do_not_crash(self):
+        text = "[ a <https://dynamat.utep.edu/ontology#X> ] .\n"
+        assert len(tt.statements(text)) == 1
+
+
+class TestObjectEdits:
+
+    def test_append_continues_a_multiline_list_at_its_indent(self):
+        text = "dyn:A dyn:p dyn:x,\r\n        dyn:y .\r\n"
+        (a,) = tt.statements(text)
+        edit = tt.append_object_edit(text, a, 0, "dyn:z", "\n")
+        assert tt.apply_edits(text, [edit]) == "dyn:A dyn:p dyn:x,\r\n        dyn:y,\r\n        dyn:z .\r\n"
+
+    def test_append_to_a_one_line_statement_stays_on_the_line(self):
+        text = "dyn:A dyn:p dyn:x .\n"
+        (a,) = tt.statements(text)
+        edit = tt.append_object_edit(text, a, 0, "dyn:z", "\n")
+        assert tt.apply_edits(text, [edit]) == "dyn:A dyn:p dyn:x, dyn:z .\n"
+
+    def test_remove_only_predicate_is_not_handled(self):
+        (a,) = tt.statements("dyn:A dyn:p dyn:x .\n")
+        assert tt.remove_object_edit(a, 0, 0) is None
+
+
 class TestResolve:
 
     def test_forms(self):

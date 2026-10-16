@@ -102,7 +102,7 @@ dynamat/ontology/
 ├── provenance.py                    # apply_provenance_stamps / read_creation_stamps: the dyn:hasCreatedBy / hasModifiedBy / hasAppVersion stamps every writer sets
 ├── tree_validation.py               # validate_data_tree (behind `dynamat --validate`)
 ├── record_stages.py                 # Stage shapes (dyn:replacesShape): write a record complete only up to an earlier stage
-├── turtle_text.py                   # Turtle as text: tokenizer, statement/block spans, prefix spelling, in-place edits (keeps every untouched byte)
+├── turtle_text.py                   # Turtle as text: tokenizer, statement/block/object spans, prefix spelling, in-place edits (keeps every untouched byte)
 │
 ├── rules/                           # Qt-free gui: rule engines + RuleEvaluator (see rules/README.md)
 │

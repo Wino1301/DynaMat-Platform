@@ -15,8 +15,8 @@ alone:
   comment-aware, so a ``[`` or ``.`` inside a literal or a comment is
   never mistaken for syntax);
 - :func:`statements` -- every top-level statement as a :class:`Frame`
-  with its predicate tokens and the ``[ ... ]`` blocks directly under
-  them, each with its source offsets;
+  with its predicate tokens, each predicate's object spans and the
+  ``[ ... ]`` blocks directly under them, each with its source offsets;
 - :func:`resolve`, :func:`prefix_map` -- token -> full IRI;
 - :class:`Spelling` -- how a term is written in this file (its own
   prefix labels; a missing prefix is added lazily) and
@@ -25,6 +25,9 @@ alone:
 - :func:`predicate_edits` -- insert ``predicate object`` lines into a
   statement or a block in rdflib's predicate order, copying the
   neighbouring line's indent and line ending;
+- :func:`append_object_edit`, :func:`remove_object_edit` -- add an
+  object to a predicate's object list, or cut one (with the whole
+  ``predicate object`` pair when it is the only object);
 - :func:`file_newline`, :func:`line_newline`, :func:`line_indent`,
   :func:`apply_edits` -- layout helpers.
 
@@ -37,6 +40,10 @@ Related Modules
 ---------------
 - :mod:`dynamat.ontology.consensus.consensus_runner` -- replaces or
   inserts a consensus value in a user catalog file through this module.
+- :mod:`dynamat.gui.parsers.rdf_core` -- ``add_triple`` /
+  ``remove_triple`` edit a specimen's back-links (``dyn:hasModel``,
+  ``dyn:hasSimulation``, ``dyn:hasSHPBCompressionTest``) in place
+  through this module.
 - ``tools/migrations/backfill_computed_qv_provenance.py`` (H9),
   ``migrate_provenance_stamps.py`` (H8), ``migrate_type_bounds_nodes.py``
   (H5) -- the historical one-shot migrations this was lifted from (the
@@ -74,6 +81,9 @@ DEFAULT_PREFIXES: tuple[tuple[str, str], ...] = (
     ("http://qudt.org/vocab/unit/", "unit"),
     ("http://qudt.org/vocab/quantitykind/", "qkdv"),
 )
+
+# Indent of an object-list continuation line below its predicate (rdflib's layout).
+_CONTINUATION_INDENT = "    "
 
 # A local name safe to write as ``prefix:local`` without escaping.
 _SIMPLE_LOCAL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
@@ -126,6 +136,11 @@ class Frame:
         the ``[`` to the ``]`` (bracket), both delimiters included.
     predicates : list of Token
         Predicate tokens at this frame's level.
+    objects : list of list of tuple
+        ``objects[i]`` holds the ``(start, end)`` span of each object of
+        ``predicates[i]``, in source order: an IRI or prefixed name, a
+        literal with its ``^^datatype`` or ``@lang``, or a whole
+        ``[ ... ]`` / ``( ... )``.
     brackets : list of tuple
         ``(predicate token, bracket frame)`` for each ``[ ... ]`` object
         directly at this frame's level.
@@ -138,6 +153,7 @@ class Frame:
     start: int = 0
     end: int = 0
     predicates: list[Token] = field(default_factory=list)
+    objects: list[list[tuple[int, int]]] = field(default_factory=list)
     brackets: list[tuple[Token, Frame]] = field(default_factory=list)
     expect_predicate: bool = True
     last_end: int = 0
@@ -201,12 +217,24 @@ def statements(text: str) -> list[Frame]:
         frame.end = tokens[i].end
         if stack[-1].kind != "collection":
             stack[-1].expect_predicate = False
+            if stack[-1].objects:
+                stack[-1].objects[-1].append((frame.start, frame.end))
 
     def close_statement(i: int) -> None:
         frame = stack.pop()
         frame.last_end = tokens[i - 1].end
         frame.end = tokens[i].end
         found.append(frame)
+
+    def add_object(frame: Frame, tok: Token) -> None:
+        if not frame.objects:
+            return  # after a bracket subject: no predicate to file it under
+        spans = frame.objects[-1]
+        # ``^^datatype`` and ``@lang`` continue the literal before them.
+        if spans and (tok.text.startswith(("^^", "@")) or text.endswith("^^", *spans[-1])):
+            spans[-1] = (spans[-1][0], tok.end)
+        else:
+            spans.append((tok.start, tok.end))
 
     i = 0
     while i < len(tokens):
@@ -241,9 +269,11 @@ def statements(text: str) -> list[Frame]:
             elif text_ == "(":
                 stack.append(Frame("collection", start=tok.start))
             elif text_ == ")":
-                stack.pop()
+                collection = stack.pop()
                 if stack[-1].kind != "collection":
                     stack[-1].expect_predicate = False
+                    if stack[-1].objects:
+                        stack[-1].objects[-1].append((collection.start, tok.end))
         elif frame.expect_predicate:
             if text_ == "]" and frame.kind == "bracket":
                 close_bracket(i)
@@ -253,6 +283,7 @@ def statements(text: str) -> list[Frame]:
                 pass
             else:
                 frame.predicates.append(tok)
+                frame.objects.append([])
                 frame.expect_predicate = False
         else:
             if text_ == "[":
@@ -265,6 +296,8 @@ def statements(text: str) -> list[Frame]:
                 close_bracket(i)
             elif text_ == "." and frame.kind == "statement":
                 close_statement(i)
+            elif tok.kind != "punct":
+                add_object(frame, tok)
         i += 1
     if stack:
         raise ValueError(f"unterminated {stack[-1].kind} at end of file")
@@ -468,6 +501,60 @@ def predicate_edits(
             new = "".join(f" ; {line}" for line in tail)
         edits.append((frame.last_end, frame.last_end, new))
     return edits
+
+
+def append_object_edit(
+    text: str, frame: Frame, index: int, spelled: str, nl: str,
+) -> tuple[int, int, str]:
+    """
+    Edit appending *spelled* to the object list of ``frame.predicates[index]``.
+
+    A list laid out one object per line gets the new object on its own
+    line at the last object's indent; a single object on a line that
+    starts with its predicate gets a continuation line
+    :data:`_CONTINUATION_INDENT` deeper than the predicate, as rdflib
+    lays a list out; anything else gets ``, obj`` on the same line.
+    """
+    spans = frame.objects[index]
+    last_start, last_end = spans[-1]
+    indent = line_indent(text, last_start) if len(spans) > 1 else None
+    if indent is None and len(spans) == 1:
+        predicate_indent = line_indent(text, frame.predicates[index].start)
+        if predicate_indent is not None:
+            indent = predicate_indent + _CONTINUATION_INDENT
+    if indent is None:
+        return (last_end, last_end, f", {spelled}")
+    return (last_end, last_end, f",{line_newline(text, last_start, nl)}{indent}{spelled}")
+
+
+def remove_object_edit(frame: Frame, index: int, n: int) -> tuple[int, int, str] | None:
+    """
+    Edit cutting object *n* of ``frame.predicates[index]``, with its separator.
+
+    One of several objects: the object goes with the comma before it
+    (after it, for the first) and the whitespace between.  The only
+    object: the whole ``predicate object`` pair goes with its ``;``, from
+    the predicate to the next predicate, or, for the frame's last
+    predicate, from the end of the previous predicate's objects.  Text
+    between (a comment line, say) goes with it.
+
+    Returns
+    -------
+    tuple or None
+        The edit; ``None`` when the pair is the frame's only predicate
+        (the statement itself would have to go).
+    """
+    spans = frame.objects[index]
+    start, end = spans[n]
+    if len(spans) > 1:
+        if n > 0:
+            return (spans[n - 1][1], end, "")
+        return (start, spans[1][0], "")
+    if index + 1 < len(frame.predicates):
+        return (frame.predicates[index].start, frame.predicates[index + 1].start, "")
+    if index > 0 and frame.objects[index - 1]:
+        return (frame.objects[index - 1][-1][1], end, "")
+    return None
 
 
 def apply_edits(text: str, edits: Iterable[tuple[int, int, str]]) -> str:

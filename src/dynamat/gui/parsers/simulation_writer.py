@@ -528,15 +528,6 @@ def build_sim_run_graph(
 _HAS_SIMULATION = "dyn:hasSimulation"
 
 
-def _ref(uri: str, ns) -> URIRef:
-    """Resolve a prefixed or full URI string to a :class:`~rdflib.URIRef`."""
-    if uri.startswith("http"):
-        return URIRef(uri)
-    if ":" in uri:
-        return ns.resolve_prefixed_uri(uri)
-    return URIRef(uri)
-
-
 def _specimen_ttl_path(specimen_id: str) -> Path:
     """Absolute path to ``{specimen}/{specimen_id}_specimen.ttl``."""
     from dynamat.config import config
@@ -552,9 +543,10 @@ def link_specimen_simulation(
 ) -> bool:
     """Append ``<specimen> dyn:hasSimulation <activity>`` to the specimen TTL.
 
-    Idempotent; mirrors the FEA ``dyn:hasModel`` append in
-    ``SpecimenFEAModelWidget``. The triple lives on the specimen TTL (not the
-    SimRun bundle) so the specimen form's read-only "Simulations" group
+    Idempotent; written into the specimen file's text by
+    :func:`rdf_core.add_triple`, as the FEA ``dyn:hasModel`` append in
+    ``SpecimenFEAModelWidget`` is. The triple lives on the specimen TTL (not
+    the SimRun bundle) so the specimen form's read-only "Simulations" group
     surfaces it. No-op (warns) when the specimen TTL is absent.
 
     Parameters
@@ -581,19 +573,9 @@ def link_specimen_simulation(
             "Specimen TTL %s absent; skipping dyn:hasSimulation link", specimen_ttl,
         )
         return False
-    g = Graph()
-    g.parse(specimen_ttl, format="turtle")
-    triple = (
-        _ref(specimen_uri, ns),
-        rdf_core.resolve_uri(_HAS_SIMULATION, ns),
-        _ref(activity_uri, ns),
+    return rdf_core.add_triple(
+        specimen_ttl, specimen_uri, _HAS_SIMULATION, activity_uri, ns,
     )
-    if triple in g:
-        return False
-    g.add(triple)
-    rdf_core.save_graph(g, specimen_ttl)
-    logger.info("Linked dyn:hasSimulation %s onto %s", activity_uri, specimen_ttl.name)
-    return True
 
 
 def unlink_specimen_simulation(
@@ -604,7 +586,8 @@ def unlink_specimen_simulation(
     The round-trip pair of :func:`link_specimen_simulation`, called when a
     SimRun is deleted (mirrors FEA's ``dyn:hasModel`` strip on delete).
     Removes the link by object regardless of subject, so the caller need not
-    know the specimen URI.
+    know the specimen URI, and cuts it from the file's text
+    (:func:`rdf_core.remove_triple`).
 
     Parameters
     ----------
@@ -624,18 +607,7 @@ def unlink_specimen_simulation(
     specimen_ttl = _specimen_ttl_path(specimen_id)
     if not specimen_ttl.exists():
         return False
-    g = Graph()
-    g.parse(specimen_ttl, format="turtle")
-    pred = rdf_core.resolve_uri(_HAS_SIMULATION, ns)
-    obj = _ref(activity_uri, ns)
-    matches = list(g.subjects(pred, obj))
-    if not matches:
-        return False
-    for subj in matches:
-        g.remove((subj, pred, obj))
-    rdf_core.save_graph(g, specimen_ttl)
-    logger.info("Unlinked dyn:hasSimulation %s from %s", activity_uri, specimen_ttl.name)
-    return True
+    return rdf_core.remove_triple(specimen_ttl, None, _HAS_SIMULATION, activity_uri, ns)
 
 
 def write_sim_run_bundle(

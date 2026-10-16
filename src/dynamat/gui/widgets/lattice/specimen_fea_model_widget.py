@@ -1779,24 +1779,17 @@ class _FEASubForm(QWidget):
         return None
 
     def _append_has_model(self, model_uri: str) -> None:
-        """Add ``<specimen> dyn:hasModel <model_uri>`` to the specimen TTL."""
+        """Add ``<specimen> dyn:hasModel <model_uri>`` to the specimen TTL, editing its text in place."""
         if not self._specimen_folder or not self._specimen_id:
             return
         specimen_ttl = self._specimen_folder / f"{self._specimen_id}_specimen.ttl"
         if not specimen_ttl.exists():
             logger.warning("Specimen TTL not on disk: %s", specimen_ttl)
             return
-        g = Graph()
-        g.parse(specimen_ttl, format="turtle")
-        triple = (
-            URIRef(self._specimen_uri),
-            _DYN("hasModel"),
-            URIRef(model_uri),
+        rdf_core.add_triple(
+            specimen_ttl, self._specimen_uri, f"{_DYN_NS}hasModel", model_uri,
+            self.ontology_manager.namespace_manager,
         )
-        if triple not in g:
-            g.add(triple)
-            rdf_core.save_graph(g, specimen_ttl)
-            logger.info("Appended dyn:hasModel %s onto %s", model_uri, specimen_ttl.name)
 
     def _discard_staged_run(self) -> None:
         if self._temp_dir and self._temp_dir.exists():

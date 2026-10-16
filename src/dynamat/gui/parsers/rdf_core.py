@@ -55,6 +55,8 @@ Related Modules
 - :mod:`dynamat.ontology.query.instance_query_builder` — reader
   counterpart that produces the same :class:`QuantityValueDict` shape
   these writers consume.
+- :mod:`dynamat.ontology.turtle_text` — finds the statement and object
+  spans :func:`add_triple` / :func:`remove_triple` edit in place.
 
 Notes
 -----
@@ -81,8 +83,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
+from rdflib.compare import isomorphic
 from rdflib.namespace import OWL, RDF, RDFS, XSD
 
+from ...ontology import turtle_text
 from ...ontology.core.precision import round_significant
 from ...ontology.types import QuantityValueDict
 
@@ -869,7 +873,123 @@ def remove_bnode_tree(graph: Graph, bnode: BNode) -> None:
     graph.remove((bnode, None, None))
 
 
-def remove_triple(
+def _add_link_edits(
+    text: str, s: URIRef, p: URIRef, o: URIRef,
+) -> list[tuple[int, int, str]] | None:
+    """
+    Text edits adding ``s p o`` to the statement of *s*; ``None`` when the layout is not handled.
+
+    The object joins *p*'s object list when a statement of *s* has one
+    (:func:`turtle_text.append_object_edit`); otherwise a ``p o`` line
+    goes into the first statement of *s* in rdflib's predicate order
+    (:func:`turtle_text.predicate_edits`).  Not handled: a tokenizer
+    failure, or no statement for *s*.
+    """
+    try:
+        frames = turtle_text.statements(text)
+    except ValueError as exc:
+        logger.debug(f"add_triple: {exc}")
+        return None
+    spelling = turtle_text.Spelling(text)
+    prefixes = dict(spelling.prefixes)
+    nl = turtle_text.file_newline(text)
+    own = [
+        frame for frame in frames
+        if frame.subject is not None
+        and turtle_text.resolve(frame.subject, prefixes) == str(s)
+    ]
+    if not own:
+        logger.debug(f"add_triple: no statement for {s}")
+        return None
+    listed = [
+        (frame, i) for frame in own for i, token in enumerate(frame.predicates)
+        if turtle_text.resolve(token.text, prefixes) == str(p) and frame.objects[i]
+    ]
+    if listed:
+        frame, i = listed[0]
+        edits = [turtle_text.append_object_edit(text, frame, i, spelling.iri(o), nl)]
+    else:
+        edits = turtle_text.predicate_edits(
+            text, own[0], [(p, f"{spelling.iri(p)} {spelling.iri(o)}")], prefixes, nl,
+        )
+    return edits + turtle_text.prefix_edits(text, spelling, nl)
+
+
+def _remove_link_edits(
+    text: str, subjects: set, p: URIRef, o: URIRef,
+) -> list[tuple[int, int, str]] | None:
+    """
+    Text edits cutting ``s p o`` for every *s* in *subjects*; ``None`` when the layout is not handled.
+
+    Not handled: a tokenizer failure, a text occurrence count other than
+    one per subject (a duplicate, or a subject written as a blank node),
+    or a pair that is its statement's only predicate.
+    """
+    try:
+        frames = turtle_text.statements(text)
+    except ValueError as exc:
+        logger.debug(f"remove_triple: {exc}")
+        return None
+    prefixes = turtle_text.prefix_map(text)
+    wanted = {str(subject) for subject in subjects}
+    edits: list[tuple[int, int, str]] = []
+    for frame in frames:
+        if frame.subject is None or turtle_text.resolve(frame.subject, prefixes) not in wanted:
+            continue
+        for i, token in enumerate(frame.predicates):
+            if turtle_text.resolve(token.text, prefixes) != str(p):
+                continue
+            for n, (start, end) in enumerate(frame.objects[i]):
+                if turtle_text.resolve(text[start:end], prefixes) != str(o):
+                    continue
+                edit = turtle_text.remove_object_edit(frame, i, n)
+                if edit is None:
+                    logger.debug(f"remove_triple: {p} is the only predicate of its statement")
+                    return None
+                edits.append(edit)
+    if len(edits) != len(subjects):
+        logger.debug(f"remove_triple: {len(edits)} text occurrences for {len(subjects)} triples")
+        return None
+    return edits
+
+
+def _write_link_edit(
+    ttl_path: Path,
+    text: str,
+    edits: list[tuple[int, int, str]] | None,
+    expected: Graph,
+    *,
+    context: str,
+) -> None:
+    """
+    Write *text* with *edits* applied, or re-serialize *expected* when that is not safe.
+
+    The edited text is written only when it re-parses to a graph
+    isomorphic to *expected*, the check
+    :mod:`dynamat.ontology.consensus.consensus_runner` makes on its
+    splice; otherwise, and when *edits* is ``None``, the whole file is
+    re-serialized through :func:`save_graph`, with a warning.
+    """
+    if edits is not None:
+        new_text = turtle_text.apply_edits(text, edits)
+        after = Graph()
+        try:
+            after.parse(data=new_text, format="turtle")
+        except Exception as exc:  # rdflib raises a variety of parser errors
+            logger.debug(f"{context}: edited text does not parse: {exc}")
+        else:
+            if isomorphic(after, expected):
+                ttl_path.write_bytes(new_text.encode("utf-8"))
+                return
+            logger.debug(f"{context}: edited graph is not the expected one")
+    logger.warning(
+        f"{context}: {ttl_path.name} could not be edited as text; "
+        f"re-serializing the whole file"
+    )
+    save_graph(expected, ttl_path)
+
+
+def add_triple(
     ttl_path: Path,
     subject_uri: str,
     predicate_uri: str,
@@ -877,35 +997,42 @@ def remove_triple(
     ns_manager: NamespaceManager | None = None,
 ) -> bool:
     """
-    Remove a single ``(subject, predicate, object)`` URI triple from a TTL file.
+    Add a single ``(subject, predicate, object)`` URI triple to a TTL file, in place.
 
-    Back-link cleanup for delete flows: when a test or model is deleted,
-    the owning specimen's ``dyn:hasSHPBCompressionTest`` /
-    ``dyn:hasModel`` link must be stripped so the specimen record does
-    not point at a gone URI.  All three terms are resolved through
-    :func:`resolve_uri`, so prefixed or full forms both work.  The file
-    is re-serialised through :func:`save_graph` only when a matching
-    triple was actually present.
+    Back-link writer for save flows: a saved model, simulation run or
+    SHPB test is linked from its specimen (``dyn:hasModel``,
+    ``dyn:hasSimulation``, ``dyn:hasSHPBCompressionTest``).  The link is
+    written into the file's text, appended to the predicate's object
+    list or as a new ``predicate object`` line in rdflib's predicate
+    order, so every other byte (comments, statement order, number
+    spellings, line endings) stays.  A layout that cannot be edited that
+    way is re-serialized through :func:`save_graph`, with a warning (see
+    :func:`_write_link_edit`).  All three terms are resolved through
+    :func:`resolve_uri`, so prefixed or full forms both work.
 
     Parameters
     ----------
     ttl_path : pathlib.Path
-        TTL file to load, mutate, and overwrite.
+        TTL file to edit.
     subject_uri, predicate_uri, object_uri : str
-        Prefixed or full URIs identifying the triple to remove.
+        Prefixed or full URIs identifying the triple to add.
     ns_manager : NamespaceManager, optional
         Namespace registry for URI resolution.
 
     Returns
     -------
     bool
-        ``True`` if the triple was found and removed (file rewritten),
-        ``False`` if the file is missing or the triple was absent
-        (no write performed).
+        ``True`` if the triple was added (file rewritten), ``False`` if
+        the file is missing or already holds the triple (no write
+        performed).
+
+    See Also
+    --------
+    remove_triple : the delete-flow counterpart.
     """
     ttl_path = Path(ttl_path)
     if not ttl_path.exists():
-        logger.warning(f"remove_triple: file not found {ttl_path}")
+        logger.warning(f"add_triple: file not found {ttl_path}")
         return False
 
     s = resolve_uri(subject_uri, ns_manager)
@@ -916,12 +1043,88 @@ def remove_triple(
     setup_namespaces(graph, ns_manager)
     graph.parse(ttl_path, format="turtle")
 
-    if (s, p, o) not in graph:
-        logger.debug(f"remove_triple: ({s}, {p}, {o}) absent from {ttl_path}")
+    if (s, p, o) in graph:
+        logger.debug(f"add_triple: ({s}, {p}, {o}) already in {ttl_path}")
         return False
 
-    graph.remove((s, p, o))
-    save_graph(graph, ttl_path)
+    text = ttl_path.read_bytes().decode("utf-8")
+    edits = _add_link_edits(text, s, p, o)
+    graph.add((s, p, o))
+    _write_link_edit(ttl_path, text, edits, graph, context="add_triple")
+    logger.info(f"Added triple ({p} -> {o}) to {ttl_path}")
+    return True
+
+
+def remove_triple(
+    ttl_path: Path,
+    subject_uri: str | None,
+    predicate_uri: str,
+    object_uri: str,
+    ns_manager: NamespaceManager | None = None,
+) -> bool:
+    """
+    Remove a single ``(subject, predicate, object)`` URI triple from a TTL file, in place.
+
+    Back-link cleanup for delete flows: when a test, model or simulation
+    run is deleted, the owning specimen's ``dyn:hasSHPBCompressionTest``
+    / ``dyn:hasModel`` / ``dyn:hasSimulation`` link must be stripped so
+    the specimen record does not point at a gone URI.  The link is cut
+    from the file's text (from its object list, or the whole
+    ``predicate object`` line when it is the only object), so every
+    other byte stays; a layout that cannot be edited that way is
+    re-serialized through :func:`save_graph`, with a warning (see
+    :func:`_write_link_edit`).  All three terms are resolved through
+    :func:`resolve_uri`, so prefixed or full forms both work.
+
+    Parameters
+    ----------
+    ttl_path : pathlib.Path
+        TTL file to edit.
+    subject_uri : str or None
+        Prefixed or full subject URI; ``None`` removes
+        ``predicate object`` from every subject that has it.
+    predicate_uri, object_uri : str
+        Prefixed or full URIs identifying the triple to remove.
+    ns_manager : NamespaceManager, optional
+        Namespace registry for URI resolution.
+
+    Returns
+    -------
+    bool
+        ``True`` if the triple was found and removed (file rewritten),
+        ``False`` if the file is missing or the triple was absent
+        (no write performed).
+
+    See Also
+    --------
+    add_triple : the save-flow counterpart.
+    """
+    ttl_path = Path(ttl_path)
+    if not ttl_path.exists():
+        logger.warning(f"remove_triple: file not found {ttl_path}")
+        return False
+
+    p = resolve_uri(predicate_uri, ns_manager)
+    o = resolve_uri(object_uri, ns_manager)
+
+    graph = Graph()
+    setup_namespaces(graph, ns_manager)
+    graph.parse(ttl_path, format="turtle")
+
+    if subject_uri is None:
+        subjects = set(graph.subjects(p, o))
+    else:
+        s = resolve_uri(subject_uri, ns_manager)
+        subjects = {s} if (s, p, o) in graph else set()
+    if not subjects:
+        logger.debug(f"remove_triple: ({subject_uri}, {p}, {o}) absent from {ttl_path}")
+        return False
+
+    text = ttl_path.read_bytes().decode("utf-8")
+    edits = _remove_link_edits(text, subjects, p, o)
+    for subject in subjects:
+        graph.remove((subject, p, o))
+    _write_link_edit(ttl_path, text, edits, graph, context="remove_triple")
     logger.info(f"Removed triple ({p} -> {o}) from {ttl_path}")
     return True
 

@@ -244,6 +244,31 @@ class TestLinkTestToSpecimen:
             assert tr.link_test_to_specimen(tmp_path, "DYNML-A356-00001", None, "T0001", writer=writer) is False
         assert any("Specimen TTL not found" in r.message for r in caplog.records)
 
+    def test_link_is_written_into_the_specimen_text(self, writer, tmp_path):
+        text = (
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\r\n"
+            "\r\n"
+            "# kept\r\n"
+            "dyn:DYNML_A356_00001 a dyn:Specimen ;\r\n"
+            '    dyn:hasSpecimenID "DYNML-A356-00001" .\r\n'
+        )
+        specimen_ttl = tmp_path / "DYNML-A356-00001_specimen.ttl"
+        specimen_ttl.write_bytes(text.encode("utf-8"))
+        before = writer.ontology.disk_reload_count
+        linked = tr.link_test_to_specimen(
+            tmp_path, "DYNML-A356-00001", None, "DYNML_A356_00001_SHPBTest", writer=writer,
+        )
+        assert linked is True
+        assert specimen_ttl.read_bytes().decode("utf-8") == text.replace(
+            '    dyn:hasSpecimenID',
+            "    dyn:hasSHPBCompressionTest dyn:DYNML_A356_00001_SHPBTest ;\r\n    dyn:hasSpecimenID",
+        )
+        assert writer.ontology.disk_reload_count == before + 1
+        # A second link of the same test is a success that writes nothing.
+        assert tr.link_test_to_specimen(
+            tmp_path, "DYNML-A356-00001", None, "DYNML_A356_00001_SHPBTest", writer=writer,
+        ) is True
+
 
 # ============================================================================
 # Measured pulse properties (finding H9)
