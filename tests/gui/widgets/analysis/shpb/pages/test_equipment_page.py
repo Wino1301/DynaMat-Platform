@@ -61,6 +61,11 @@ Validates that:
     when the operator changes the date, and keeps it when the page is
     re-entered (the restore is not a change; the handler is connected
     once).
+- Test type (audit D8, 2026-10-16): a new specimen test's form gives
+  ``dyn:hasTestType dyn:SpecimenTest`` (it gave none, so the gate warned
+  "Test type should be specified"), an elastic test ``dyn:ElasticTest``,
+  both read-only and both ``record_setup.shpb_test_type``, the rule the
+  headless service applies.
 - ``_extract_equipment_properties`` early-return branches:
   - Returns False (with logger.error) when ``specimen_loader``
     is None.
@@ -620,6 +625,41 @@ class TestElasticTestIdOnReload:
         elastic_page.initializePage()
         assert fresh_state.test_id == "ELASTIC_SHPB_20260410_0003"
         assert calls == []
+
+
+# ============================================================================
+# Test type: the pathway's, as headless (audit D8)
+# ============================================================================
+
+class TestTestTypeFollowsThePathway:
+    """The equipment form records the test type the headless service writes."""
+
+    def test_shared_rule(self):
+        from dynamat.mechanical.shpb.io.record_setup import shpb_test_type
+
+        assert shpb_test_type(False) == f"{DYN_NS}SpecimenTest"
+        assert shpb_test_type(True) == f"{DYN_NS}ElasticTest"
+
+    @pytest.mark.parametrize("is_elastic, expected", [
+        (False, "SpecimenTest"), (True, "ElasticTest"),
+    ], ids=["specimen", "elastic"])
+    def test_new_test_form_carries_the_type(
+        self, page, fresh_state, monkeypatch, tmp_path, is_elastic, expected,
+    ):
+        from dynamat.config import config as cfg
+
+        monkeypatch.setattr(cfg, "ELASTIC_DIR", tmp_path / "elastic")
+        fresh_state.is_elastic = is_elastic
+        fresh_state._loaded_from_previous = is_elastic
+        fresh_state.specimen_id = None if is_elastic else "DYNML-TST-0001"
+        fresh_state.specimen_uri = None if is_elastic else f"{DYN_NS}DYNML_TST_0001"
+        page._setup_ui()
+        page.initializePage()
+        widget = page.form_widget.form_fields[f"{DYN_NS}hasTestType"].widget
+        assert widget.currentData() == f"{DYN_NS}{expected}"
+        assert not widget.isEnabled()
+        data = page.form_builder.get_form_data(page.form_widget, ignore_visibility=True)
+        assert data[f"{DYN_NS}hasTestType"] == f"{DYN_NS}{expected}"
 
 
 # ============================================================================

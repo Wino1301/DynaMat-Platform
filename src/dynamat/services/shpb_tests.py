@@ -713,7 +713,7 @@ class _SHPBSave:
         """The equipment form data: stored <- supplied, normalised, derived, stamped."""
         from dynamat.mechanical.shpb.io.record_setup import (
             COMPUTED_PULSE_PROPERTIES, TEST_PLACEHOLDER, apply_pulse_uncertainties,
-            compute_pulse_characteristics, stamp_computed_pulse_values,
+            compute_pulse_characteristics, shpb_test_type, stamp_computed_pulse_values,
         )
 
         computed = {DYN + local for local in COMPUTED_PULSE_PROPERTIES}
@@ -731,7 +731,7 @@ class _SHPBSave:
             supplied_full.pop(prop, None)
         values = self.form.normalise({**base, **supplied_full})
         test_type = values.get(HAS_TEST_TYPE)
-        expected_type = ELASTIC_TEST if self.is_elastic else SPECIMEN_TEST
+        expected_type = shpb_test_type(self.is_elastic)   # the wizard's rule too
         if test_type is None:
             values[HAS_TEST_TYPE] = expected_type
         elif test_type != expected_type:

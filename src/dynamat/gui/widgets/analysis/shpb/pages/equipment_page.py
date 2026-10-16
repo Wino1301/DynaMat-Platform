@@ -28,7 +28,9 @@ Ontology Terms
 --------------
 - ``dyn:SHPBCompression`` — target class for the form
 - ``dyn:hasTestID`` / ``dyn:hasTestDate`` / ``dyn:hasTestType`` —
-  test identification; the ID is generated here from the specimen
+  test identification; the type is ``dyn:SpecimenTest`` or
+  ``dyn:ElasticTest`` (``record_setup.shpb_test_type``, the headless
+  service's rule), shown read-only; the ID is generated here from the specimen
   (or, for a new elastic test, the next sequence on its date) and
   shown read-only; a loaded elastic test keeps its stored ID
 - ``dyn:performedOn`` — specimen ref, rendered read-only from the
@@ -94,6 +96,7 @@ from ......mechanical.shpb.io.record_setup import (
     apply_pulse_uncertainties,
     compute_pulse_characteristics,
     next_elastic_test_id,
+    shpb_test_type,
     specimen_test_id,
     stamp_computed_pulse_values,
 )
@@ -397,21 +400,23 @@ class EquipmentPage(BaseSHPBPage):
 
             self.state.test_id = test_id
 
-        # 2. Set Test Type for elastic tests
+        # 2. Set the test type: the pathway decides it, as headless
+        # (record_setup.shpb_test_type: SpecimenTest or ElasticTest).
         test_type_uri = f"{DYN_NS}hasTestType"
-        if self.state.is_elastic and test_type_uri in form_fields:
-            test_type_field = form_fields[test_type_uri]
-            widget = test_type_field.widget
-            elastic_uri = f"{DYN_NS}ElasticTest"
+        if test_type_uri in form_fields:
+            widget = form_fields[test_type_uri].widget
+            type_uri = shpb_test_type(self.state.is_elastic)
             if isinstance(widget, QComboBox):
-                index = widget.findData(elastic_uri)
+                index = widget.findData(type_uri)
                 if index >= 0:
                     widget.setCurrentIndex(index)
                 else:
-                    widget.addItem("Elastic Calibration Test", elastic_uri)
+                    label = ("Elastic Calibration Test" if self.state.is_elastic
+                             else "Material Specimen Test")
+                    widget.addItem(label, type_uri)
                     widget.setCurrentIndex(widget.count() - 1)
                 widget.setEnabled(False)
-                self.logger.info("Set Test Type: ElasticTest (read-only)")
+                self.logger.info(f"Set Test Type: {type_uri.split('#')[-1]} (read-only)")
 
         # 3. Set Test Specimen reference (skip for elastic)
         if not self.state.is_elastic:

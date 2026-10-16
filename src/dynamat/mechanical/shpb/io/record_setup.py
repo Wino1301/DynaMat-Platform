@@ -10,6 +10,8 @@ headless SHPB service computes them identically:
   underscores>_SHPBTest`` (:func:`specimen_test_id`); an elastic
   bar-on-bar test is the next free ``ELASTIC_SHPB_<YYYYMMDD>_<NNNN>``
   under the elastic root (:func:`next_elastic_test_id`).
+- **The test type** (:func:`shpb_test_type`): ``dyn:SpecimenTest``,
+  or ``dyn:ElasticTest`` for a bar-on-bar test.
 - **Pulse characteristics** (:func:`compute_pulse_characteristics`):
   :class:`PulseCharacteristics` over the striker length, the incident
   bar's wave speed and density, the striker velocity and the sampling
@@ -23,6 +25,7 @@ headless SHPB service computes them identically:
 Ontology Terms
 --------------
 - ``dyn:hasTestID`` -- the generated ID
+- ``dyn:hasTestType`` -- ``dyn:SpecimenTest`` / ``dyn:ElasticTest``
 - ``dyn:hasPulseDuration`` / ``dyn:hasPulseLength`` /
   ``dyn:hasPulseSpeed`` / ``dyn:hasPulseStrainAmplitude`` /
   ``dyn:hasPulseStressAmplitude`` -- values from ``gui:shpb_calc_001``-
@@ -60,6 +63,10 @@ SHPB_TEST_SUFFIX = "_SHPBTest"
 #: Prefix of an elastic (bar-on-bar) test's ID; date and sequence follow.
 ELASTIC_TEST_PREFIX = "ELASTIC_SHPB_"
 
+#: ``dyn:hasTestType`` of a specimen test and of an elastic (bar-on-bar) test.
+SPECIMEN_TEST_TYPE = _DYN + "SpecimenTest"
+ELASTIC_TEST_TYPE = _DYN + "ElasticTest"
+
 #: Placeholder ID of the test node in the wizard's page graphs; the
 #: writer renames it to the test URI (subject and object position).
 TEST_PLACEHOLDER = "_val_equipment"
@@ -79,6 +86,29 @@ COMPUTED_PULSE_PROPERTIES: tuple[str, ...] = (
 def specimen_test_id(specimen_id: str) -> str:
     """``DYNML-SS316-0040`` -> ``DYNML_SS316_0040_SHPBTest``."""
     return f"{specimen_id.replace('-', '_')}{SHPB_TEST_SUFFIX}"
+
+
+def shpb_test_type(is_elastic: bool) -> str:
+    """
+    The ``dyn:hasTestType`` an SHPB test records.
+
+    ``dyn:ElasticTest`` for an elastic bar-on-bar test (no specimen),
+    else ``dyn:SpecimenTest``.  The wizard's equipment page and the
+    headless service both write it, so a record says what kind of test
+    it is whichever route made it (the gate warns "Test type should be
+    specified" without one).
+
+    Parameters
+    ----------
+    is_elastic : bool
+        Whether the test is an elastic bar-on-bar test.
+
+    Returns
+    -------
+    str
+        Full URI of the test type individual.
+    """
+    return ELASTIC_TEST_TYPE if is_elastic else SPECIMEN_TEST_TYPE
 
 
 def next_elastic_test_id(test_date: str | date | None, elastic_dir: Path) -> str:
