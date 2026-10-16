@@ -1,0 +1,438 @@
+"""
+Tests for :mod:`dynamat.mechanical.shpb.report`, the headless run dashboard.
+
+Synthetic service results (a ``SimpleNamespace`` with the
+:class:`~dynamat.services.shpb_tests.SHPBSaveResult` attributes the row
+builder reads, real :class:`~dynamat.mechanical.shpb.checks.CheckResult`
+items) become rows; nothing runs an analysis.
+
+Validates that:
+- the 1-wave results (E, the 0.2 % offset yield, peak, plateau rate,
+  flow stress, 1w-3w RMS) come out of a bilinear curve as constructed;
+- the row builder maps the run status (saved / dry-run / asked / failed)
+  and labels the ensemble columns ``n/a (User)`` / ``n/a (replay)`` /
+  ``n/a (asked)`` when no pass 2 ran;
+- every flag rule fires just past its threshold and not at it (bound
+  distance, pass-2 std, member agreement, session MAD, striker velocity,
+  toe strain, E/reference, a failed check, default detection, a window at
+  the record edge, the equilibrium spread);
+- the session median / scaled MAD, its floor and the minimum session
+  size;
+- the rebuild reads every row file of a directory (skipping damaged and
+  foreign ones) into ``runs.csv``, the session panels and ``index.html``;
+- the page carries the verdict markup: a dropdown and note per row, the
+  export button, the export header of the 2026-10-15 verdict file plus
+  the note, ``localStorage`` behind try/catch;
+- ``code_sha`` reads a checkout's, a worktree's and a packed ref without
+  running git.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from dynamat.mechanical.shpb import report as R
+from dynamat.mechanical.shpb.checks import TOE_STRAIN_FLAG, CheckResult
+
+SESSION = {"test_date": "2026-10-02", "incident_bar": "IncidentBar_A", "transmission_bar": "TransmissionBar_A",
+           "striker_bar": "StrikerBar_A"}
+
+
+def _checks(statuses: str = "PPPPPPPPPPP", toe: float | None = 0.002, timing: float | None = 20.0,
+            detail5: str = ""):
+    names = {"P": "pass", "W": "warn", "F": "fail", "-": "n/a"}
+    results = []
+    for number, char in enumerate(statuses, start=1):
+        value = toe if number == 11 else timing if number == 8 else None
+        detail = detail5 if number == 5 else f"detail {number}"
+        results.append(CheckResult(number, f"k{number}", f"check {number}", names[char], value, None, "", detail))
+    return SimpleNamespace(results=results)
+
+
+def _summary(**over):
+    s = {**SESSION, "pulse_shaper": "Shaper", "striker_velocity_m_s": 20.0, "striker_length_mm": 457.2,
+         "material": "SS316", "n_samples": 125000, "weights": {"toe": 0.63, "timing": 0.27},
+         "k_linear": 0.35, "front_threshold": 0.08, "amp_t_over_i": 0.6, "amp_r_over_i": 0.7,
+         "e_gpa": 190.0, "e_ref_gpa": 193.0, "yield_mpa": 600.0, "peak_stress_mpa": 1500.0, "max_strain": 0.25,
+         "plateau_strain_rate": 1500.0, "flow_stress_mpa": 1300.0, "rms_1w_3w_pct": 3.0, "fbc": 0.93,
+         "curves": {}}
+    s.update(over)
+    return s
+
+
+def _result(test="DYNML-SS316-0001", **over):
+    """A synthetic SHPBSaveResult: a dry-run ensemble analysis with clean numbers."""
+    ns = dict(
+        test_id=test.replace("-", "_") + "_SHPBTest", specimen_id=test, is_elastic=False, mode="edit",
+        dry_run=True, written=False, ok=True, elapsed_s=10.0, errors=(),
+        windows={"incident": (30000, 45000), "transmitted": (70000, 85000), "reflected": (60000, 75000)},
+        window_source="Computed",
+        detection_source={"incident": "session (5)", "transmitted": "session (5)", "reflected": "session (5)"},
+        shifts=(1000, -3000), search_bounds=((900, 1100), (-3100, -2900)), stored_shifts=(990, -2990),
+        shift_source="Computed", search_region="toe", seed=7,
+        alignment_search={"asks": [], "passes": []}, ensemble_spread=(3.0, 4.0), member_agreement=(5, 5),
+        checks=_checks(), diagnostics={}, summary=_summary(),
+    )
+    ns.update(over)
+    return SimpleNamespace(**ns)
+
+
+def _records(*results):
+    return R.table_records([R.build_row(r) for r in results])
+
+
+def _by_test(records):
+    return {r["test_id"]: r for r in records}
+
+
+def _session(n=3, **over_last):
+    """*n* clean tests of one session; the last one takes *over_last*."""
+    out = [_result(f"DYNML-SS316-{k:04d}", shifts=(1000 + 5 * k, -3000 - 5 * k),
+                   search_bounds=((900 + 5 * k, 1100 + 5 * k), (-3100 - 5 * k, -2900 - 5 * k)))
+           for k in range(1, n)]
+    out.append(_result(f"DYNML-SS316-{n:04d}", **over_last))
+    return out
+
+
+# ============================================================================
+# Results from the 1-wave curve
+# ============================================================================
+
+class TestCurveResults:
+    """A bilinear curve: 200 GPa to 400 MPa (0.2 % strain), then 2 GPa hardening to 20 % strain."""
+
+    @staticmethod
+    def _curve():
+        strain = np.linspace(0.0, 0.2, 20001)
+        stress = np.where(strain <= 0.002, 200e9 * strain, 400e6 + 2e9 * (strain - 0.002))
+        rate = np.full_like(strain, 1000.0)
+        return strain, stress, rate
+
+    def test_modulus_yield_peak_and_strain(self):
+        strain, stress, rate = self._curve()
+        out = R.curve_results(strain, stress, rate, None, (5000, 15000))
+        assert out["e_gpa"] == pytest.approx(200.0, rel=1e-3)        # fit 10-40 % of peak: elastic branch
+        # offset line 200 GPa x (eps - 0.002) meets the hardening branch at eps ~ 0.00402
+        assert out["yield_mpa"] == pytest.approx(404.0, rel=5e-3)
+        assert out["peak_stress_mpa"] == pytest.approx(796.0, rel=1e-6)
+        assert out["max_strain"] == pytest.approx(0.2)
+
+    def test_plateau_rate_flow_stress_and_rms_over_the_science_window(self):
+        strain, stress, rate = self._curve()
+        out = R.curve_results(strain, stress, rate, stress * 1.05, (5000, 15000))
+        assert out["plateau_strain_rate"] == pytest.approx(1000.0)
+        assert out["flow_stress_mpa"] == pytest.approx(stress[5000:15000].mean() / 1e6, rel=1e-3)
+        expected = 100 * np.sqrt(np.mean((0.05 * stress[5000:15000]) ** 2)) / stress.max()
+        assert out["rms_1w_3w_pct"] == pytest.approx(expected)
+
+    def test_without_a_science_window_the_plateau_is_where_the_rate_is_high(self):
+        strain, stress, _ = self._curve()
+        rate = np.zeros_like(strain)
+        rate[100:900] = 2000.0
+        rate[:100] = 100.0
+        out = R.curve_results(strain, stress, rate, None, None)
+        assert out["plateau_strain_rate"] == pytest.approx(2000.0)
+
+    def test_no_curve_gives_blanks(self):
+        assert set(R.curve_results(None, None, None, None, None).values()) == {None}
+
+
+# ============================================================================
+# The row
+# ============================================================================
+
+class TestBuildRow:
+
+    @pytest.mark.parametrize("over, status", [
+        ({}, "dry-run"),
+        ({"written": True, "dry_run": False}, "saved"),
+        ({"ok": False, "errors": ("Alignment: the box excludes the optimum; give bounds",),
+          "alignment_search": {"asks": [{"key": "bounds"}]}}, "asked"),
+        ({"ok": False, "errors": ("No specimen record",)}, "failed"),
+    ])
+    def test_status(self, over, status):
+        assert R.build_row(_result(**over))["status"] == status
+
+    def test_ensemble_columns_carry_the_numbers(self):
+        rec = _records(_result())[0]
+        assert (rec["ensemble_std_t"], rec["ensemble_std_r"], rec["member_agreement"]) == (3.0, 4.0, "5/5")
+
+    @pytest.mark.parametrize("over, note", [
+        ({"shift_source": "User", "ensemble_spread": None, "member_agreement": None}, "n/a (User)"),
+        ({"ensemble_spread": None, "member_agreement": None, "search_region": "stored"}, "n/a (replay)"),
+        ({"ensemble_spread": None, "member_agreement": None, "ok": False,
+          "alignment_search": {"asks": [{"key": "bounds"}]}}, "n/a (asked)"),
+    ])
+    def test_no_pass_two_is_labelled(self, over, note):
+        rec = _records(_result(**over))[0]
+        assert rec["ensemble_std_t"] == rec["ensemble_std_r"] == rec["member_agreement"] == note
+
+    def test_identity_detection_alignment_results_checks(self):
+        rec = _records(_result(checks=_checks("-PFPPPPPWPP")))[0]
+        assert rec["material"] == "SS316" and rec["striker_velocity_m_s"] == 20.0
+        assert (rec["start_incident"], rec["start_transmitted"], rec["start_reflected"]) == (30000, 70000, 60000)
+        assert rec["detection_source"] == "session (5)"
+        assert rec["bounds_t"] == "[900, 1100]" and rec["bound_dist_t_pct"] == pytest.approx(100.0)
+        assert rec["e_over_ref"] == pytest.approx(190 / 193)
+        assert rec["toe_strain_pct"] == pytest.approx(0.2) and rec["timing_rms"] == 20.0
+        assert rec["checks"] == "-PFPPPPPWPP"
+
+    def test_a_pinned_box_has_no_bound_distance(self):
+        rec = _records(_result(shift_source="User", search_bounds=((1000, 1000), (-3000, -3000)),
+                               ensemble_spread=None, member_agreement=None))[0]
+        assert rec["bound_dist_t_pct"] == rec["bound_dist_r_pct"] == "pinned"
+        assert "bound_dist_t_pct" not in rec["flags"]
+
+    def test_an_elastic_test_has_no_reflected_columns(self):
+        rec = _records(_result("ELASTIC", test_id="ELASTIC_SHPB_20260411_0001", specimen_id=None,
+                               is_elastic=True, shifts=(500, 0), search_bounds=((400, 600), (-100, 100)),
+                               windows={"incident": (1, 2), "transmitted": (3, 4)},
+                               ensemble_spread=(2.0, 0.0)))[0]
+        assert rec["shift_r"] == rec["start_reflected"] == rec["ensemble_std_r"] == "n/a"
+
+    def test_a_failed_analysis_still_gives_a_row(self):
+        row = R.build_row(SimpleNamespace(test_id="DYNML_X_0001_SHPBTest", specimen_id="DYNML-X-0001",
+                                          errors=("Raw CSV missing",), ok=False))
+        rec = R.table_records([row])[0]
+        assert rec["status"] == "failed" and rec["flags"]["status"] == "failed: Raw CSV missing"
+
+
+# ============================================================================
+# Flag thresholds
+# ============================================================================
+
+class TestFlagThresholds:
+
+    def test_constants(self):
+        assert (R.BOUND_NEAR_FRACTION, R.ENSEMBLE_STD_MAX, R.MIN_AGREEING_MEMBERS) == (0.10, 50.0, 4)
+        assert (R.SESSION_MAD_LIMIT, R.SESSION_MIN_TESTS) == (3.0, 3)
+        assert (R.STRIKER_VELOCITY_TOLERANCE, R.E_REFERENCE_TOLERANCE) == (0.10, 0.30)
+        assert TOE_STRAIN_FLAG == 0.015
+
+    def test_a_clean_result_has_no_flag(self):
+        assert _records(_result())[0]["flags"] == {}
+
+    @pytest.mark.parametrize("shift, flagged", [(1009, True), (1011, False)])
+    def test_shift_within_ten_percent_of_a_bound(self, shift, flagged):
+        # box (1000, 1200): half-width 100; 1009 is 9 %, 1011 is 11 % from the low bound
+        rec = _records(_result(shifts=(shift, -3000), search_bounds=((1000, 1200), (-3100, -2900))))[0]
+        assert ("bound_dist_t_pct" in rec["flags"]) is flagged
+
+    @pytest.mark.parametrize("std, flagged", [(50.0, False), (50.5, True)])
+    def test_pass_two_std(self, std, flagged):
+        rec = _records(_result(ensemble_spread=(3.0, std)))[0]
+        assert ("ensemble_std_r" in rec["flags"]) is flagged
+
+    @pytest.mark.parametrize("agree, flagged", [(4, False), (3, True)])
+    def test_member_agreement(self, agree, flagged):
+        rec = _records(_result(member_agreement=(agree, 5)))[0]
+        assert ("member_agreement" in rec["flags"]) is flagged
+
+    @pytest.mark.parametrize("toe, flagged", [(0.015, False), (0.0151, True)])
+    def test_toe_strain(self, toe, flagged):
+        rec = _records(_result(checks=_checks(toe=toe)))[0]
+        assert ("toe_strain_pct" in rec["flags"]) is flagged
+
+    @pytest.mark.parametrize("e, flagged", [(193 * 1.29, False), (193 * 1.31, True), (193 * 0.69, True)])
+    def test_modulus_against_the_reference(self, e, flagged):
+        rec = _records(_result(summary=_summary(e_gpa=e)))[0]
+        assert ("e_over_ref" in rec["flags"]) is flagged
+
+    def test_no_reference_no_flag(self):
+        rec = _records(_result(summary=_summary(e_gpa=50.0, e_ref_gpa=None)))[0]
+        assert rec["e_over_ref"] is None and "e_over_ref" not in rec["flags"]
+
+    def test_a_failed_check(self):
+        rec = _records(_result(checks=_checks("PPFPPPPPWPP")))[0]
+        assert rec["flags"]["checks"] == "failed: 3 check 3"
+        assert "checks" not in _records(_result(checks=_checks("PPWPPPPPWPP")))[0]["flags"]
+
+    def test_default_detection_parameters(self):
+        rec = _records(_result(detection_source={"incident": "default", "transmitted": "session (5)",
+                                                 "reflected": "default"}))[0]
+        assert rec["flags"]["detection_source"] == "default detection parameters (incident, reflected)"
+        user = _records(_result(window_source="User", detection_source={"incident": "default"}))[0]
+        assert "detection_source" not in user["flags"]
+
+    def test_a_window_at_the_record_edge_or_a_cut_lobe(self):
+        rec = _records(_result(windows={"incident": (0, 15000), "transmitted": (110000, 125000),
+                                        "reflected": (60000, 75000)}))[0]
+        assert {"start_incident", "start_transmitted"} <= set(rec["flags"])
+        assert "start_reflected" not in rec["flags"]
+        cut = _records(_result(checks=_checks("PPPPFPPPPPP", detail5="reflected: margin 120, dropped 0.00%")))[0]
+        assert cut["flags"]["start_reflected"].startswith("segment cuts the pulse")
+
+    def test_striker_velocity_off_the_session(self):
+        ok = _records(*_session(3, summary=_summary(striker_velocity_m_s=21.9)))
+        assert not any("striker_velocity_m_s" in r["flags"] for r in ok)
+        off = _records(*_session(3, summary=_summary(striker_velocity_m_s=22.1)))
+        assert "striker_velocity_m_s" in off[-1]["flags"]
+
+    def test_equilibrium_outside_the_session_spread(self):
+        sess = [_result(f"DYNML-SS316-{k:04d}", summary=_summary(fbc=0.90 + 0.01 * k)) for k in range(1, 5)]
+        sess.append(_result("DYNML-SS316-0005", summary=_summary(fbc=0.60)))
+        recs = _by_test(_records(*sess))
+        assert "fbc" in recs["DYNML_SS316_0005_SHPBTest"]["flags"]
+        assert not any("fbc" in r["flags"] for t, r in recs.items() if t != "DYNML_SS316_0005_SHPBTest")
+
+
+# ============================================================================
+# Session median / MAD
+# ============================================================================
+
+class TestSessionMad:
+
+    def test_needs_three_tests(self):
+        assert R.session_spread([1.0, 2.0], 0.0) is None
+        assert R.session_spread([1.0, None, 2.0, float("nan")], 0.0) is None
+
+    def test_median_and_scaled_mad(self):
+        med, mad = R.session_spread([100, 110, 120, 130, 1000], 0.0)
+        assert med == 120 and mad == pytest.approx(1.4826 * 10)
+
+    def test_floor(self):
+        assert R.session_spread([1000, 1000, 1001], 10.0) == (1000, 10.0)
+
+    def test_deviation(self):
+        assert R.mad_deviation(150, (120, 10)) == (30, 3.0)
+        assert R.mad_deviation(None, (120, 10)) is None and R.mad_deviation(1, None) is None
+        assert R.mad_deviation(5, (5, 0.0)) == (0, 0.0)
+        assert R.mad_deviation(6, (5, 0.0))[1] == float("inf")
+
+    def test_session_columns_and_the_three_mad_flag(self):
+        # T: 1005, 1010, 1015, 1020 and the last at 1100: median 1015, MAD 1.4826 x 5 -> floor 10
+        tests = [_result(f"DYNML-SS316-{k:04d}", shifts=(1000 + 5 * k, -3000),
+                         search_bounds=((800, 1300), (-3100, -2900))) for k in range(1, 5)]
+        tests.append(_result("DYNML-SS316-0005", shifts=(1100, -3000), search_bounds=((800, 1300), (-3100, -2900))))
+        recs = _by_test(_records(*tests))
+        last = recs["DYNML_SS316_0005_SHPBTest"]
+        assert last["session_dev_t"] == pytest.approx(85.0) and last["session_dev_t_mad"] == pytest.approx(8.5)
+        assert "session_dev_t_mad" in last["flags"] and "session_dev_r_mad" not in last["flags"]
+        within = recs["DYNML_SS316_0004_SHPBTest"]
+        assert within["session_dev_t_mad"] == pytest.approx(0.5) and "session_dev_t_mad" not in within["flags"]
+
+    def test_a_session_of_two_is_not_judged(self):
+        recs = _records(_result("DYNML-SS316-0001"), _result("DYNML-SS316-0002", shifts=(5000, -3000)))
+        assert all(r["session_dev_t"] is None for r in recs)
+
+    def test_sessions_split_by_date_bars_and_striker(self):
+        a = _result("DYNML-SS316-0001")
+        b = _result("DYNML-SS316-0002", summary=_summary(striker_bar="StrikerBar_B"))
+        c = _result("DYNML-SS316-0003", summary=_summary(test_date="2026-10-03"))
+        assert len({r["session"] for r in _records(a, b, c)}) == 3
+        assert R.session_key(R.build_row(a)) == "2026-10-02 | IncidentBar_A | TransmissionBar_A | StrikerBar_A"
+
+
+# ============================================================================
+# The rebuild: rows -> runs.csv, panels, index.html
+# ============================================================================
+
+def _curves():
+    t = np.linspace(0, 250, 50)
+    strain = np.linspace(0, 25, 50)
+    return {"time_us": list(t), "incident": list(np.sin(t / 80)), "t_plus_r": list(np.sin(t / 80)),
+            "strain_rate_1w": list(1500 + 0 * t), "strain_1w": list(strain), "stress_1w": list(600 + 30 * strain),
+            "strain_3w": list(strain), "stress_3w": list(610 + 30 * strain)}
+
+
+@pytest.fixture
+def report_dir(tmp_path):
+    for k, over in enumerate(({}, {}, {"checks": _checks("PPFPPPPPWPP")}, {}), start=1):
+        result = _result(f"DYNML-SS316-{k:04d}", summary=_summary(curves=_curves()), **over)
+        result.diagnostics = {"png": tmp_path / f"DYNML_SS316_{k:04d}_SHPBTest_checks.png"}
+        R.write_row(R.build_row(result, tmp_path), tmp_path)
+    return tmp_path
+
+
+class TestRebuild:
+
+    def test_one_row_file_and_thumbnail_per_test(self, report_dir):
+        assert len(list(report_dir.glob(f"*{R.ROW_SUFFIX}"))) == 4
+        row = json.loads((report_dir / "DYNML_SS316_0001_SHPBTest_row.json").read_text(encoding="utf-8"))
+        assert row["thumbnail_png"] == "DYNML_SS316_0001_SHPBTest_thumb.png"
+        assert (report_dir / row["thumbnail_png"]).stat().st_size > 0
+        assert row["diagnostic_png"] == "DYNML_SS316_0001_SHPBTest_checks.png"      # relative link
+
+    def test_csv_and_page_from_every_row(self, report_dir):
+        (report_dir / f"broken{R.ROW_SUFFIX}").write_text("{not json", encoding="utf-8")
+        (report_dir / f"old{R.ROW_SUFFIX}").write_text(json.dumps({"row_version": 0, "test_id": "X"}),
+                                                       encoding="utf-8")
+        paths = R.rebuild_dashboard(report_dir)
+        rows = list(csv.DictReader(io.StringIO(paths["csv"].read_text(encoding="utf-8"))))
+        assert [r["test_id"] for r in rows] == [f"DYNML_SS316_{k:04d}_SHPBTest" for k in range(1, 5)]
+        assert tuple(rows[0]) == R.CSV_COLUMNS
+        assert rows[2]["flags"] == "checks: failed: 3 check 3" and rows[0]["flags"] == ""
+        page = paths["index"].read_text(encoding="utf-8")
+        assert page.count("<tr id='t-DYNML_SS316_") == 4
+        assert "Needs attention (1)" in page and "href='#t-DYNML_SS316_0003_SHPBTest'" in page
+        assert "<td class='checks flag'>" in page and "title='3. check 3: fail - detail 3'" in page
+        assert "href='DYNML_SS316_0001_SHPBTest_checks.png'><img class='thumb'" in page
+        assert len(list(report_dir.glob("session_*.png"))) == 1 and "<img class='panel'" in page
+        assert "4 dry-run" in page and f"href='{R.CSV_FILE}'" in page
+        assert "http://" not in page and "https://" not in page      # self-contained
+
+    def test_update_dashboard_writes_and_rebuilds(self, tmp_path):
+        paths = R.update_dashboard(_result(summary=_summary(curves=_curves())), tmp_path)
+        assert set(paths) == {"row", "thumb", "csv", "index"} and all(p.exists() for p in paths.values())
+
+
+class TestVerdictMarkup:
+
+    def test_dropdown_note_export_and_guarded_storage(self, report_dir):
+        page = R.rebuild_dashboard(report_dir)["index"].read_text(encoding="utf-8")
+        assert page.count("<select class='verdict'") == 4 and page.count("<input class='note'") == 4
+        for option in ("approve", "reject", "revisit"):
+            assert f"<option>{option}</option>" in page
+        assert "<button type='button' id='export-verdicts'>Export verdicts CSV</button>" in page
+        data = json.loads(re.search(r"<script type='application/json' id='verdict-data'>(.*?)</script>",
+                                    page, re.S).group(1))
+        assert data["header"] == ["t", "verdict", "N_dT", "N_dR", "N_rms1w", "N_rms3w", "op_bound_T",
+                                  "op_bound_R", "N_toe", "A_toe", "N_E", "A_E", "op_thr", "note"]
+        first = data["rows"][0]
+        assert first["t"] == "SS316_0001" and (first["N_dT"], first["N_dR"]) == (10, -10)
+        assert (first["op_bound_T"], first["N_E"], first["op_thr"]) == ("inside", 20.0, 0.08)
+        script = page[page.index("<script>"):]
+        for access in ("localStorage.getItem", "localStorage.setItem"):
+            line = next(ln for ln in script.splitlines() if access in ln)
+            assert "try {" in line, line
+
+
+# ============================================================================
+# code_sha
+# ============================================================================
+
+class TestCodeSha:
+
+    SHA = "0123456789abcdef0123456789abcdef01234567"
+
+    def test_a_checkout(self, tmp_path):
+        (tmp_path / ".git" / "refs" / "heads").mkdir(parents=True)
+        (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        (tmp_path / ".git" / "refs" / "heads" / "main").write_text(self.SHA + "\n", encoding="utf-8")
+        (tmp_path / "src").mkdir()
+        assert R.code_sha(tmp_path / "src") == self.SHA[:12]
+
+    def test_a_worktree_with_a_packed_ref(self, tmp_path):
+        common = tmp_path / "main" / ".git"
+        gitdir = common / "worktrees" / "wt"
+        gitdir.mkdir(parents=True)
+        (gitdir / "HEAD").write_text("ref: refs/heads/feature\n", encoding="utf-8")
+        (gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+        (common / "packed-refs").write_text(f"# pack-refs\n{self.SHA} refs/heads/feature\n", encoding="utf-8")
+        tree = tmp_path / "wt"
+        tree.mkdir()
+        (tree / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+        assert R.code_sha(tree) == self.SHA[:12]
+
+    def test_a_detached_head(self, tmp_path):
+        (tmp_path / ".git").mkdir()
+        (tmp_path / ".git" / "HEAD").write_text(self.SHA + "\n", encoding="utf-8")
+        assert R.code_sha(tmp_path) == self.SHA[:12]
