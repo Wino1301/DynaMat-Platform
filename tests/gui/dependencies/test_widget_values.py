@@ -19,6 +19,8 @@ Validates that:
   ``datetime``) into a ``QDateEdit``; ``reset_widget_to_default``
   returns each supported widget to its empty/zero state (a date to
   today, its construction default).
+- A rule's spinbox write marks the widget as set (a zero is then
+  saved) and ``reset_widget_to_default`` clears the mark (audit D2).
 - ``set_field_visibility`` toggles widget + label together.
 - ``set_widget_enabled`` toggles the disabled flag.
 - ``connect_trigger_signal`` wires the right change-signal per widget
@@ -308,6 +310,21 @@ class TestSetWidgetSource:
 # ============================================================================
 # reset_widget_to_default
 # ============================================================================
+
+class TestSpinboxSetMark:
+    """A rule's zero is a value; a cleared field is not filled (``data_handler.is_value_set``)."""
+
+    def test_set_then_reset(self, qtbot):
+        from PyQt6.QtWidgets import QDoubleSpinBox, QSpinBox
+        from dynamat.gui.core.data_handler import is_value_set
+
+        for widget in (QSpinBox(), QDoubleSpinBox()):
+            qtbot.addWidget(widget)
+            set_widget_value(widget, 0, logger=logging.getLogger("test"))
+            assert is_value_set(widget)
+            reset_widget_to_default(widget)
+            assert not is_value_set(widget)
+
 
 class TestResetWidgetToDefault:
 

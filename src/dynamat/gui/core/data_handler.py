@@ -18,7 +18,10 @@ behaviours:
   dependency layer's populated-date write.
 - **Placeholder filtering** — empty strings, ``"(Select...)"``-style
   combo-box defaults, and untouched spinbox minima are dropped so they
-  do not become spurious triples.
+  do not become spurious triples.  A plain spinbox has no blank state,
+  so a zero at its minimum is "not filled" only while nothing set it
+  (:func:`is_value_set`): its ontology default, a loaded record, a
+  form rule or the operator does, and a reset clears it.
 - **Measurement-widget awareness** — round-trips the whole
   :meth:`MeasurementWidget.getData` dict of any measurement widget:
   ``{value, unit, unit_symbol, quantity_kind, pattern, uncertainty}``
@@ -113,6 +116,77 @@ def is_rule_hidden(widget: QWidget) -> bool:
     return widget.isHidden() and widget.testAttribute(
         Qt.WidgetAttribute.WA_WState_ExplicitShowHide
     )
+
+
+#: Qt dynamic property on a plain spinbox field: something gave it its value.
+_VALUE_SET_PROPERTY = "dynamatValueSet"
+
+
+def mark_value_set(widget: QWidget, is_set: bool = True) -> None:
+    """
+    Record whether a plain spinbox field holds a value someone set.
+
+    A ``QSpinBox`` / ``QDoubleSpinBox`` cannot be blank, so the form
+    layer reads a zero at the widget's minimum as "not filled"
+    (:meth:`FormDataHandler._is_placeholder_value`).  That is right for
+    an untouched field and wrong for a zero something set: the field's
+    ``gui:hasDefaultValue`` (:class:`WidgetFactory`), a loaded record or
+    a form rule (:meth:`FormDataHandler.set_widget_value`,
+    :func:`dynamat.gui.dependencies.widget_values.set_widget_value`) or
+    the operator (a value change while the widget has focus, connected
+    by :func:`track_operator_edits`).  Each marks the widget; a reset
+    (:meth:`FormDataHandler.reset_widget_value`,
+    :func:`dynamat.gui.dependencies.widget_values.reset_widget_to_default`)
+    unmarks it.
+
+    Parameters
+    ----------
+    widget : QWidget
+        A form field's input widget; anything but a plain spinbox is
+        ignored.
+    is_set : bool, optional
+        ``False`` to clear the mark.
+    """
+    if isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+        widget.setProperty(_VALUE_SET_PROPERTY, bool(is_set))
+
+
+def is_value_set(widget: QWidget) -> bool:
+    """
+    Return whether :func:`mark_value_set` marked *widget* as holding a set value.
+
+    Parameters
+    ----------
+    widget : QWidget
+        A form field's input widget.
+
+    Returns
+    -------
+    bool
+        ``True`` for a marked plain spinbox; ``False`` otherwise
+        (including any widget the form factory did not build).
+    """
+    return widget.property(_VALUE_SET_PROPERTY) is True
+
+
+def track_operator_edits(widget: QWidget) -> None:
+    """
+    Mark a plain spinbox as set when the operator changes its value.
+
+    Connects ``valueChanged``: a change while the widget has keyboard
+    focus (typing, the arrows, the wheel) is the operator's; a
+    programmatic one (a restore, a rule, a reset) is not counted here,
+    those paths mark or unmark the widget themselves.
+
+    Parameters
+    ----------
+    widget : QWidget
+        A plain spinbox; anything else is ignored.
+    """
+    if isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+        widget.valueChanged.connect(
+            lambda _value, w=widget: mark_value_set(w) if w.hasFocus() else None
+        )
 
 
 def coerce_qdate(value: Any) -> QDate | None:
@@ -452,16 +526,27 @@ class FormDataHandler:
         bool
             True for recognised placeholder strings
             (see :data:`_TEXT_PLACEHOLDERS`) and for zero numeric
-            values emitted by a spinbox that is still at its minimum.
-            A zero value the user explicitly entered (spinbox moved
-            off-minimum) returns False.
+            values emitted by a spinbox that is still at its minimum
+            and that nothing set (:func:`is_value_set`).  A zero off the
+            minimum (a field whose ``dyn:hasMinValue`` is negative), or
+            one its ontology default, a loaded record, a form rule or
+            the operator set, returns False.
 
         Notes
         -----
         The numeric heuristic requires the widget context to avoid
         discarding legitimate zeros.  Without a widget, zero is
         conservatively treated as a placeholder for backward
-        compatibility with earlier callers.
+        compatibility with earlier callers.  Measurement widgets keep
+        the minimum-only rule (a zero measurement is "not filled", as
+        in the headless form model).
+
+        Until 2026-10-16 every zero at a plain spinbox's minimum was
+        dropped, so no form wrote one: the SHPB wizard omitted the
+        zero-default ``dyn:hasRampMatchWeight`` /
+        ``dyn:hasInitialLinearityWeight`` / ``dyn:hasSegmentSignTolerance``,
+        an operator's 0 for ``dyn:hasFBCWeight`` became the legacy 0.35,
+        and re-saving a record dropped its stored zeros.
         """
         if isinstance(value, str):
             return value.strip() in _TEXT_PLACEHOLDERS
@@ -478,7 +563,7 @@ class FormDataHandler:
         if isinstance(value, (int, float)):
             if value == 0 or value == 0.0:
                 if widget and isinstance(widget, (QSpinBox, QDoubleSpinBox)):
-                    return widget.value() == widget.minimum()
+                    return widget.value() == widget.minimum() and not is_value_set(widget)
                 return True
             return False
 
@@ -831,20 +916,22 @@ class FormDataHandler:
         return success
 
     def _set_spinbox_value(self, widget: QSpinBox, value: Any) -> bool:
-        """Coerce *value* to int and set; return False on coercion failure."""
+        """Coerce *value* to int, set and mark set (:func:`mark_value_set`); False on coercion failure."""
         try:
             widget.setValue(int(value))
-            return True
         except (ValueError, TypeError):
             return False
+        mark_value_set(widget)
+        return True
 
     def _set_double_spinbox_value(self, widget: QDoubleSpinBox, value: Any) -> bool:
-        """Coerce *value* to float and set; return False on coercion failure."""
+        """Coerce *value* to float, set and mark set (:func:`mark_value_set`); False on coercion failure."""
         try:
             widget.setValue(float(value))
-            return True
         except (ValueError, TypeError):
             return False
+        mark_value_set(widget)
+        return True
 
     def _set_date_edit_value(self, widget: QDateEdit, value: Any) -> bool:
         """Apply *value* to *widget* — accepts ISO string, ``datetime.date``,
@@ -948,7 +1035,8 @@ class FormDataHandler:
           empty text.
         - :class:`QSpinBox`, :class:`QDoubleSpinBox` — numeric value
           reset to the widget's ``minimum()`` (respects any
-          ontology-driven lower bound).
+          ontology-driven lower bound), and the set mark cleared
+          (:func:`mark_value_set`), so the field reads as not filled.
         - :class:`QComboBox` — index 0 when the combo has any items
           (first entry is typically the ``"(Select...)"`` placeholder
           for non-required object combos).
@@ -982,6 +1070,7 @@ class FormDataHandler:
                 return True
             if isinstance(widget, (QSpinBox, QDoubleSpinBox)):
                 widget.setValue(widget.minimum())
+                mark_value_set(widget, False)
                 return True
             if isinstance(widget, QComboBox):
                 if widget.count() > 0:

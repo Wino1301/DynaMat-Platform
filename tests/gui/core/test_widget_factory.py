@@ -258,6 +258,20 @@ class TestCreateWidget:
         qtbot.addWidget(widget)
         assert isinstance(widget, QDoubleSpinBox)
 
+    @pytest.mark.parametrize("data_type", ["integer", "double"])
+    def test_a_default_marks_the_spinbox_set(self, factory, qtbot, data_type):
+        """A ``gui:hasDefaultValue`` is a value, 0 included (audit D2); no default is not."""
+        from dynamat.gui.core.data_handler import is_value_set
+
+        prop = _make_property(data_type=data_type)
+        bare = factory.create_widget(prop)
+        qtbot.addWidget(bare)
+        assert not is_value_set(bare)
+        prop.default_value = 0
+        defaulted = factory.create_widget(prop)
+        qtbot.addWidget(defaulted)
+        assert defaulted.value() == 0 and is_value_set(defaulted)
+
     def test_creates_qcheckbox_for_boolean(self, factory, qtbot):
         from PyQt6.QtWidgets import QCheckBox
         widget = factory.create_widget(_make_property(data_type="boolean"))

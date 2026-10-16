@@ -43,7 +43,10 @@ Validates that:
   types the specimen from its own record);
 - an alignment output given as an analysis choice is refused; a 0
   search bound (a field whose minimum is negative) is a value, as on the
-  form, while a 0 weight (minimum 0) is not filled;
+  form, while a 0 weight (minimum 0) is not filled by default; the
+  service's analysis forms keep zeros (``keep_zeros``), so a given (or
+  stored) 0 FBC weight is searched and written as 0, as on the wizard's
+  form since audit D2;
 - an elastic (bar-on-bar) test: the setup stage allocates the dated
   ``ELASTIC_SHPB_<date>_<NNNN>`` ID, derives the type, names no
   specimen and passes the setup gate (dry run writes nothing; the next
@@ -383,6 +386,36 @@ class TestAnalysis:
         values = form.normalise({"hasTransmittedSearchMin": -300, "hasTransmittedSearchMax": 0,
                                  "hasRampMatchWeight": 0.0})
         assert values == {DYN + "hasTransmittedSearchMin": -300, DYN + "hasTransmittedSearchMax": 0}
+
+    def test_analysis_forms_keep_zeros(self, om):
+        """``keep_zeros``: a 0 weight is a choice (the SHPB service's analysis forms)."""
+        from dynamat.services._form_values import FormValues, evaluator_for
+
+        form = FormValues(om, evaluator_for(om), DYN + "AlignmentParams", label="alignment",
+                          errors=[], warnings=[], keep_zeros=True)
+        assert form.normalise({"hasFBCWeight": 0, "hasRampMatchWeight": 0.0}) == {
+            DYN + "hasFBCWeight": 0.0, DYN + "hasRampMatchWeight": 0.0}
+
+    def test_a_given_zero_weight_is_searched_and_written(self, om, analysed_record, monkeypatch):
+        """A 0 FBC weight is searched with 0 (it was dropped, so the default 0.035 ran)."""
+        from dynamat.mechanical.shpb import pipeline as P
+
+        weights = []
+
+        def search(state, *, bounds_t, bounds_r, seed, dt_ms=None, ensemble=True, widen=False):
+            weights.append(P.alignment_weights(state.alignment_form_data))
+            state.alignment_form_data.update({DYN + "hasTransmittedShiftValue": 900,
+                                              DYN + "hasReflectedShiftValue": -3050})
+            state.alignment_form_data[DYN + "hasFrontIndex"] = P.apply_stored_shifts(state)
+            return _one_search(bounds_t, bounds_r, seed, (900, -3050))
+
+        monkeypatch.setattr(P, "search_shifts", search)
+        result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                       run_search_checks=False, analysis={"alignment": {"hasFBCWeight": 0}})
+        assert not result.errors, result.errors
+        assert weights and weights[0]["fbc"] == 0.0
+        alignment = result.record.graph.value(URIRef(DYN + TEST_ID), URIRef(DYN + "hasAlignmentParams"))
+        assert result.record.graph.value(alignment, URIRef(DYN + "hasFBCWeight")).toPython() == 0.0
 
     def test_reanalysis_starts_from_the_stored_choices(self, om, analysed_record, monkeypatch):
         """An edit of an analysed record re-runs the operator's detection and seeded search.

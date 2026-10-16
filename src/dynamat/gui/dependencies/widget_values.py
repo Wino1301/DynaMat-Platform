@@ -73,7 +73,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core.data_handler import coerce_qdate
+from ..core.data_handler import coerce_qdate, mark_value_set
 from ..widgets.base.measurement_widget import MeasurementWidget
 from ..widgets.base.quantity_value_widget import QuantityValueWidget
 from ..widgets.base.specimen_id_widget import SpecimenIDWidget
@@ -238,8 +238,11 @@ def set_widget_value(widget: QWidget, value: Any, *, logger: logging.Logger) -> 
     :func:`~dynamat.gui.core.data_handler.coerce_qdate` reads (an ISO
     string from an individual, a ``datetime.date`` from a loaded
     record) and logs a warning for anything else, so a batch's
-    ``dyn:hasManufacturedDate`` lands on the specimen form.  Unknown
-    widget types are silently ignored.
+    ``dyn:hasManufacturedDate`` lands on the specimen form.  A plain
+    spinbox is marked as set
+    (:func:`~dynamat.gui.core.data_handler.mark_value_set`), so a rule's
+    zero is saved like any other value.  Unknown widget types are
+    silently ignored.
 
     Parameters
     ----------
@@ -264,9 +267,11 @@ def set_widget_value(widget: QWidget, value: Any, *, logger: logging.Logger) -> 
         return
     if isinstance(widget, QSpinBox):
         widget.setValue(int(value))
+        mark_value_set(widget)   # a rule's value, 0 included
         return
     if isinstance(widget, QDoubleSpinBox):
         widget.setValue(float(value))
+        mark_value_set(widget)
         return
     if isinstance(widget, QuantityValueWidget):
         # Point-only: a bare scalar lands on the value spinbox.
@@ -388,7 +393,10 @@ def reset_widget_to_default(widget: QWidget) -> None:
     reset through :meth:`MeasurementWidget.clear`.  A ``QDateEdit``
     goes back to today, its construction default (as
     :meth:`FormDataHandler.reset_widget_value` does), so clearing a
-    batch does not leave the batch's date behind.
+    batch does not leave the batch's date behind.  A plain spinbox goes
+    to 0 with its set mark cleared
+    (:func:`~dynamat.gui.core.data_handler.mark_value_set`): a cleared
+    field reads as not filled.
 
     Parameters
     ----------
@@ -403,8 +411,10 @@ def reset_widget_to_default(widget: QWidget) -> None:
         widget.clear()
     elif isinstance(widget, QSpinBox):
         widget.setValue(0)
+        mark_value_set(widget, False)   # cleared: not filled
     elif isinstance(widget, QDoubleSpinBox):
         widget.setValue(0.0)
+        mark_value_set(widget, False)
     elif isinstance(widget, QuantityValueWidget):
         # Point-only: zero the value, keep the unit and uncertainty.
         widget.setValue(0.0)

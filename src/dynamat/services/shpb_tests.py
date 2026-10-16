@@ -571,9 +571,9 @@ class _SHPBSave:
         self._loader: Any = None
         self._stored: tuple[Graph, URIRef] | None = None   # an edit's stored record and node
 
-    def _form(self, class_uri: str, label: str) -> FormValues:
+    def _form(self, class_uri: str, label: str, *, keep_zeros: bool = False) -> FormValues:
         return FormValues(self.om, self.evaluator, class_uri, label=label,
-                          errors=self.errors, warnings=self.warnings)
+                          errors=self.errors, warnings=self.warnings, keep_zeros=keep_zeros)
 
     # -- entry -----------------------------------------------------------
 
@@ -928,7 +928,8 @@ class _SHPBSave:
         from dynamat.ontology.query.form_defaults import class_defaults, sub_record_defaults
 
         out: dict[str, Any] = {}
-        detection_form = self._form(_DETECTION_CLASS, "pulse detection")
+        # Analysis choices keep their zeros (a 0 weight is a choice; FormValues keep_zeros).
+        detection_form = self._form(_DETECTION_CLASS, "pulse detection", keep_zeros=True)
         common = detection_form.normalise(analysis.get("detection") or {})
         sources: dict[str, str] = {}
         for pulse, link in DETECTION_LINKS.items():
@@ -940,11 +941,11 @@ class _SHPBSave:
             sources[pulse] = ("given" if set(given) & _SESSION_DETECTION else "stored" if stored
                               else f"session ({len(session or [])})" if modal else "default")
         self.out["detection_source"] = sources
-        segmentation_form = self._form(_SEGMENTATION_CLASS, "segmentation")
+        segmentation_form = self._form(_SEGMENTATION_CLASS, "segmentation", keep_zeros=True)
         out["segmentation"] = {**class_defaults(self.om, _SEGMENTATION_CLASS),
                                **self._stored_sub_record(DYN + "hasSegmentationParams", segmentation_form),
                                **segmentation_form.normalise(analysis.get("segmentation") or {})}
-        alignment_form = self._form(_ALIGNMENT_CLASS, "alignment")
+        alignment_form = self._form(_ALIGNMENT_CLASS, "alignment", keep_zeros=True)
         given = alignment_form.normalise(analysis.get("alignment") or {})
         for prop in list(given):
             if alignment_form.fields[prop].is_read_only:

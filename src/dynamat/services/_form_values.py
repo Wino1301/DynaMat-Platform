@@ -43,7 +43,11 @@ minimum is 0 (the spinbox default; a field with a negative
 ``dyn:hasMinValue``, such as a shift search bound, keeps its 0), an
 unchecked box, an empty string and ``"(Select...)"`` mean "not filled",
 as on a form (``FormDataHandler._is_placeholder_value``: a spinbox still
-at its minimum).
+at its minimum).  ``keep_zeros=True`` (the SHPB service's analysis
+forms) keeps a zero number: on the wizard's form a zero something set
+(an ontology default, a loaded record, a rule, the operator) is saved
+since 2026-10-16, and a stored or given analysis zero (a fitness weight,
+the segment sign tolerance) is such a choice.
 
 **Catalog mode** (``FormValues(..., catalog=True)``, the catalog editor's
 fields): a measurement on a ``gui:requiresProvenance`` field also takes
@@ -131,11 +135,18 @@ class FormValues:
     catalog : bool, optional
         Catalog mode (module Notes): provenance keys on provenanced
         measurements and bounds corridors are accepted.
+    keep_zeros : bool, optional
+        A zero number is a value, not "not filled" (module Notes).  The
+        SHPB service's analysis forms (detection, segmentation,
+        alignment): a stored or given ``dyn:hasFBCWeight`` 0 is a
+        choice, as on the wizard's form, where a zero something set is
+        saved (``data_handler.is_value_set``).
     """
 
     def __init__(
         self, om: OntologyManager, evaluator: RuleEvaluator, class_uri: str, *,
         label: str, errors: list[str], warnings: list[str], catalog: bool = False,
+        keep_zeros: bool = False,
     ) -> None:
         self.om = om
         self.evaluator = evaluator
@@ -144,6 +155,7 @@ class FormValues:
         self.errors = errors
         self.warnings = warnings
         self.catalog = catalog
+        self.keep_zeros = keep_zeros
         self.fields: dict[str, PropertyMetadata] = evaluator.form_fields(class_uri)
 
     # -- normalisation ---------------------------------------------------
@@ -193,15 +205,19 @@ class FormValues:
             return as_bool(raw) or None
         if kind == "double_spinbox":
             number = float(raw)
-            return None if number == _spinbox_minimum(meta) == 0 else number
+            return None if self._unfilled_zero(meta, number) else number
         if kind == "spinbox":
             number = float(raw)
             if number != int(number):
                 raise ValueError(f"expects a whole number, got {raw!r}")
-            return None if number == _spinbox_minimum(meta) == 0 else int(number)
+            return None if self._unfilled_zero(meta, number) else int(number)
         if kind == "date" or meta.data_type == "date":
             return as_iso_date(raw)
         return str(raw).strip()
+
+    def _unfilled_zero(self, meta: PropertyMetadata, number: float) -> bool:
+        """A zero at a 0 spinbox minimum reads as not filled, unless ``keep_zeros``."""
+        return not self.keep_zeros and number == _spinbox_minimum(meta) == 0
 
     def _measurement(self, prop: str, meta: PropertyMetadata, raw: Any) -> dict[str, Any] | None:
         if meta.is_bounds:

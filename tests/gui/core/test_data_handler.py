@@ -25,6 +25,14 @@ Validates that:
   property-URI -> value dicts, honouring widget visibility unless
   overridden via ``ignore_visibility=True``.
 - ``populate_form_data`` pushes a payload back into a form's widgets.
+- A zero at a plain spinbox's minimum (audit D2, 2026-10-16) is "not
+  filled" only while nothing set it: a ``set_widget_value`` (a loaded
+  record, a template) or an operator edit (a change while focused)
+  makes it a value, a reset clears that; a zero off the minimum is
+  always a value.  On the real ``dyn:AlignmentParams`` /
+  ``dyn:SegmentationParams`` forms the zero-default weights and sign
+  tolerance are read back, and an FBC weight set to 0 reads 0, so the
+  search (``pipeline.alignment_weights``) uses 0, not the legacy 0.35.
 - Measurement widgets (point value and bounds corridor) share one
   probe for extract / dict write / reset: the whole ``getData`` dict
   comes out (never just the first child spinbox), a dict goes back in,
@@ -542,6 +550,80 @@ class TestExtractFormData:
         assert is_rule_hidden(child)
         child.setVisible(True)
         assert not is_rule_hidden(child)
+
+
+class TestZeroAtSpinboxMinimum:
+    """A spinbox has no blank state: its minimum reads as "not filled" until something sets it."""
+
+    def _form(self, qtbot, widget):
+        return _make_form_widget(qtbot, {"dyn:hasWeight": widget})
+
+    def test_untouched_zero_at_minimum_is_not_filled(self, handler, qtbot):
+        form = self._form(qtbot, QDoubleSpinBox())
+        assert handler.extract_form_data(form) == {}
+
+    def test_a_set_zero_is_a_value(self, handler, qtbot):
+        for widget in (QDoubleSpinBox(), QSpinBox()):
+            form = self._form(qtbot, widget)
+            widget.setValue(3)
+            assert handler.set_widget_value(widget, 0) is True
+            assert handler.extract_form_data(form) == {"dyn:hasWeight": 0}
+
+    def test_reset_clears_the_mark(self, handler, qtbot):
+        from dynamat.gui.core.data_handler import is_value_set
+
+        widget = QDoubleSpinBox()
+        form = self._form(qtbot, widget)
+        handler.set_widget_value(widget, 0.0)
+        assert is_value_set(widget)
+        handler.reset_widget_value(widget)
+        assert not is_value_set(widget)
+        assert handler.extract_form_data(form) == {}
+
+    def test_an_operator_zero_is_a_value(self, handler, qtbot):
+        """A change while the widget has focus is the operator's; a programmatic one is not."""
+        from dynamat.gui.core.data_handler import track_operator_edits
+
+        widget = QDoubleSpinBox()
+        form = self._form(qtbot, widget)
+        track_operator_edits(widget)
+        widget.setValue(0.5)
+        widget.setValue(0.0)                    # programmatic, no focus
+        assert handler.extract_form_data(form) == {}
+        widget.hasFocus = lambda: True          # the operator's edit
+        widget.setValue(0.5)
+        widget.setValue(0.0)
+        assert handler.extract_form_data(form) == {"dyn:hasWeight": 0.0}
+
+    def test_zero_off_the_minimum_is_a_value(self, handler, qtbot):
+        widget = QDoubleSpinBox()
+        widget.setRange(-10.0, 10.0)
+        widget.setValue(0.0)
+        form = self._form(qtbot, widget)
+        assert handler.extract_form_data(form) == {"dyn:hasWeight": 0.0}
+
+    def test_real_alignment_and_segmentation_forms_keep_zeros(self, qtbot, ontology_manager):
+        """The SHPB wizard's forms: zero defaults read back, a set 0 is searched with."""
+        from dynamat.gui.builders.customizable_form_builder import CustomizableFormBuilder
+        from dynamat.mechanical.shpb.pipeline import alignment_weights
+
+        dyn = "https://dynamat.utep.edu/ontology#"
+        builder = CustomizableFormBuilder(ontology_manager)
+        alignment = builder.build_form(dyn + "AlignmentParams", parent=None)
+        qtbot.addWidget(alignment)
+        alignment.show()
+        data = builder.get_form_data(alignment)
+        assert data[dyn + "hasRampMatchWeight"] == 0.0
+        assert data[dyn + "hasInitialLinearityWeight"] == 0.0
+        builder.set_form_data(alignment, {dyn + "hasFBCWeight": 0.0, dyn + "hasToeWeight": 0.0})
+        data = builder.get_form_data(alignment)
+        assert data[dyn + "hasFBCWeight"] == 0.0 and data[dyn + "hasToeWeight"] == 0.0
+        assert alignment_weights(data)["fbc"] == 0.0
+
+        segmentation = builder.build_form(dyn + "SegmentationParams", parent=None)
+        qtbot.addWidget(segmentation)
+        segmentation.show()
+        assert builder.get_form_data(segmentation)[dyn + "hasSegmentSignTolerance"] == 0.0
 
 
 # ============================================================================

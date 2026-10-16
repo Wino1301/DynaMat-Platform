@@ -83,6 +83,7 @@ from PyQt6.QtCore import Qt, QDate
 
 from ...ontology import PropertyMetadata, OntologyManager, InstanceResult
 from ...ontology.core import NamespaceManager
+from .data_handler import mark_value_set, track_operator_edits
 from .widget_ledger import (
     _ERROR_WIDGET_TYPE,
     _UNRESOLVED_DECISION_PATH,
@@ -835,6 +836,8 @@ class WidgetFactory:
 
         if prop.default_value is not None:
             widget.setValue(int(prop.default_value))
+            mark_value_set(widget)   # the default is a value, 0 included
+        track_operator_edits(widget)
 
         return widget
 
@@ -858,6 +861,8 @@ class WidgetFactory:
 
         if prop.default_value is not None:
             widget.setValue(float(prop.default_value))
+            mark_value_set(widget)   # the default is a value, 0 included
+        track_operator_edits(widget)
 
         return widget
 
