@@ -19,10 +19,25 @@ Validates that:
 - the session median / scaled MAD, its floor and the minimum session
   size;
 - the rebuild reads every row file of a directory (skipping damaged and
-  foreign ones) into ``runs.csv``, the session panels and ``index.html``;
-- the page carries the verdict markup: a dropdown and note per row, the
-  export button, the export header of the 2026-10-15 verdict file plus
-  the note, ``localStorage`` behind try/catch;
+  foreign ones, reading version 1 rows without their gauges) into
+  ``runs.csv``, ``run_data.json`` and ``index.html``, the page carrying
+  the same data; no thumbnail or session PNG is drawn;
+- ``report.json`` keeps the title, subtitle and creation time across
+  rebuilds; the title defaults to the directory's name;
+- the data contract (schema ``dynamat.shpb.run-dashboard/2``): the run
+  block, sessions ``S1`` ... in date order with their tests, the test
+  entry's keys, the thinned curves, and every flag tier: action (a
+  failed run, a cut window), review (bound, ensemble, agreement, session,
+  equilibrium, striker, toe, a failed check), info (E vs reference,
+  default detection) and known (check 3 on a ``StrainGauge_SHPB_002``
+  transmission gauge; another gauge, or that gauge as incident, stays
+  review);
+- ``analysis_summary`` takes the gauges from the state's gauge mapping,
+  else the conditions;
+- the template ships as package data and loads with
+  ``importlib.resources``; the injected JSON cannot close its script
+  element; ``localStorage`` sits behind try/catch; the inline script
+  parses (``node --check``, when node is on PATH);
 - ``code_sha`` reads a checkout's, a worktree's and a packed ref without
   running git.
 """
@@ -33,6 +48,9 @@ import csv
 import io
 import json
 import re
+import shutil
+import subprocess
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -332,14 +350,12 @@ class TestSessionMad:
 
 
 # ============================================================================
-# The rebuild: rows -> runs.csv, panels, index.html
+# The rebuild: rows -> runs.csv, run_data.json, index.html
 # ============================================================================
 
 def _curves():
-    t = np.linspace(0, 250, 50)
     strain = np.linspace(0, 25, 50)
-    return {"time_us": list(t), "incident": list(np.sin(t / 80)), "t_plus_r": list(np.sin(t / 80)),
-            "strain_rate_1w": list(1500 + 0 * t), "strain_1w": list(strain), "stress_1w": list(600 + 30 * strain),
+    return {"strain_1w": list(strain), "stress_1w": list(600 + 30 * strain),
             "strain_3w": list(strain), "stress_3w": list(610 + 30 * strain)}
 
 
@@ -352,57 +368,271 @@ def report_dir(tmp_path):
     return tmp_path
 
 
+def _injected(page: str) -> dict:
+    """The JSON the page carries in its run-data script element."""
+    text = re.search(r'<script type="application/json" id="run-data">(.*?)</script>', page, re.S).group(1)
+    return json.loads(text)
+
+
 class TestRebuild:
 
-    def test_one_row_file_and_thumbnail_per_test(self, report_dir):
+    def test_one_row_file_per_test(self, report_dir):
         assert len(list(report_dir.glob(f"*{R.ROW_SUFFIX}"))) == 4
         row = json.loads((report_dir / "DYNML_SS316_0001_SHPBTest_row.json").read_text(encoding="utf-8"))
-        assert row["thumbnail_png"] == "DYNML_SS316_0001_SHPBTest_thumb.png"
-        assert (report_dir / row["thumbnail_png"]).stat().st_size > 0
+        assert row["row_version"] == R.ROW_VERSION == 2
         assert row["diagnostic_png"] == "DYNML_SS316_0001_SHPBTest_checks.png"      # relative link
+        assert {"unit", "limits"} <= set(row["checks"][0]) and "thumbnail_png" not in row
+        assert not list(report_dir.glob("*.png"))                                  # no thumbnail drawn
 
-    def test_csv_and_page_from_every_row(self, report_dir):
+    def test_csv_data_and_page_from_every_row(self, report_dir):
         (report_dir / f"broken{R.ROW_SUFFIX}").write_text("{not json", encoding="utf-8")
         (report_dir / f"old{R.ROW_SUFFIX}").write_text(json.dumps({"row_version": 0, "test_id": "X"}),
                                                        encoding="utf-8")
         paths = R.rebuild_dashboard(report_dir)
+        assert set(paths) == {"csv", "data", "index"}
         rows = list(csv.DictReader(io.StringIO(paths["csv"].read_text(encoding="utf-8"))))
         assert [r["test_id"] for r in rows] == [f"DYNML_SS316_{k:04d}_SHPBTest" for k in range(1, 5)]
         assert tuple(rows[0]) == R.CSV_COLUMNS
         assert rows[2]["flags"] == "checks: failed: 3 check 3" and rows[0]["flags"] == ""
+        data = json.loads(paths["data"].read_text(encoding="utf-8"))
         page = paths["index"].read_text(encoding="utf-8")
-        assert page.count("<tr id='t-DYNML_SS316_") == 4
-        assert "Needs attention (1)" in page and "href='#t-DYNML_SS316_0003_SHPBTest'" in page
-        assert "<td class='checks flag' title='failed: 3 check 3'>" in page and "title='3. check 3: fail - detail 3'" in page
-        assert "href='DYNML_SS316_0001_SHPBTest_checks.png'><img class='thumb'" in page
-        assert len(list(report_dir.glob("session_*.png"))) == 1 and "<img class='panel'" in page
-        assert "4 dry-run" in page and f"href='{R.CSV_FILE}'" in page
-        assert "http://" not in page and "https://" not in page      # self-contained
+        assert _injected(page) == data and "/*__RUN_DATA__*/" not in page
+        assert page.startswith("<!doctype html>") and '<meta charset="utf-8">' in page
+        assert [t["id"] for t in data["tests"]] == [r["test_id"] for r in rows]
+        assert data["tests"][0]["diagnostic"] == "DYNML_SS316_0001_SHPBTest_checks.png"   # beside index.html
+        assert not list(report_dir.glob("session_*.png"))                                # SVG on the page
+        # the only network references are the fonts (system fallbacks offline)
+        assert set(re.findall(r"https?://([^/\"']+)", page)) == {"fonts.googleapis.com"}
 
     def test_update_dashboard_writes_and_rebuilds(self, tmp_path):
         paths = R.update_dashboard(_result(summary=_summary(curves=_curves())), tmp_path)
-        assert set(paths) == {"row", "thumb", "csv", "index"} and all(p.exists() for p in paths.values())
+        assert set(paths) == {"row", "csv", "data", "index"} and all(p.exists() for p in paths.values())
+
+    def test_version_one_rows_still_read(self, tmp_path):
+        """A 2026-10-15 row (no gauges, checks without unit / limits) is read; its gauges are unknown."""
+        row = R.build_row(_result(checks=_checks("PPFPPPPPPPP")))
+        row.update(row_version=1, thumbnail_png="x_thumb.png")
+        for check in row["checks"]:
+            del check["unit"], check["limits"]
+        R.write_row(row, tmp_path)
+        test = json.loads(R.rebuild_dashboard(tmp_path)["data"].read_text(encoding="utf-8"))["tests"][0]
+        assert test["gauges"] == {"incident": None, "transmission": None}
+        assert [(f["key"], f["tier"]) for f in test["flags"]] == [("check_3", "review")]
+        assert test["checks"][2]["unit"] is None and test["checks"][2]["limits"] is None
 
 
-class TestVerdictMarkup:
+class TestReportInfo:
 
-    def test_dropdown_note_export_and_guarded_storage(self, report_dir):
-        page = R.rebuild_dashboard(report_dir)["index"].read_text(encoding="utf-8")
-        assert page.count("<select class='verdict'") == 4 and page.count("<input class='note'") == 4
-        for option in ("approve", "reject", "revisit"):
-            assert f"<option>{option}</option>" in page
-        assert "<button type='button' id='export-verdicts'>Export verdicts CSV</button>" in page
-        data = json.loads(re.search(r"<script type='application/json' id='verdict-data'>(.*?)</script>",
-                                    page, re.S).group(1))
-        assert data["header"] == ["t", "verdict", "N_dT", "N_dR", "N_rms1w", "N_rms3w", "op_bound_T",
-                                  "op_bound_R", "N_toe", "A_toe", "N_E", "A_E", "op_thr", "note"]
-        first = data["rows"][0]
-        assert first["t"] == "SS316_0001" and (first["N_dT"], first["N_dR"]) == (10, -10)
-        assert (first["op_bound_T"], first["N_E"], first["op_thr"]) == ("inside", 20.0, 0.08)
-        script = page[page.index("<script>"):]
+    def test_title_defaults_to_the_directory_name(self, report_dir):
+        data = json.loads(R.rebuild_dashboard(report_dir)["data"].read_text(encoding="utf-8"))
+        assert data["run"]["title"] == report_dir.name and data["run"]["subtitle"] is None
+
+    def test_title_and_creation_time_persist_across_rebuilds(self, report_dir):
+        R.rebuild_dashboard(report_dir, title="Landing check", subtitle="nine tests")
+        first = json.loads((report_dir / R.INFO_FILE).read_text(encoding="utf-8"))
+        assert (first["title"], first["subtitle"]) == ("Landing check", "nine tests") and first["created"]
+        data = json.loads(R.rebuild_dashboard(report_dir)["data"].read_text(encoding="utf-8"))
+        assert (data["run"]["title"], data["run"]["subtitle"]) == ("Landing check", "nine tests")
+        assert data["run"]["created"] == first["created"]          # the page keys its verdicts on it
+
+    def test_write_report_info_before_any_row(self, tmp_path):
+        """The CLI saves the title first; the service's rebuild then reads it."""
+        R.write_report_info(tmp_path / "new", title="Session 12")
+        R.update_dashboard(_result(), tmp_path / "new")
+        data = json.loads((tmp_path / "new" / R.DATA_FILE).read_text(encoding="utf-8"))
+        assert data["run"]["title"] == "Session 12"
+
+    def test_an_empty_string_clears(self, tmp_path):
+        R.write_report_info(tmp_path, title="A", subtitle="B")
+        assert R.write_report_info(tmp_path, subtitle="")["subtitle"] is None
+        assert R.write_report_info(tmp_path)["title"] == "A"
+
+
+# ============================================================================
+# The data contract
+# ============================================================================
+
+def _data(*results):
+    return R.dashboard_data([R.build_row(r) for r in results], title="t")
+
+
+def _tiers(test) -> dict[str, str]:
+    return {f["key"]: f["tier"] for f in test["flags"]}
+
+
+class TestDashboardData:
+
+    def test_schema_and_run(self, report_dir):
+        data = R.dashboard_data(R.read_rows(report_dir), title="Run", subtitle="sub", created="2026-10-16T09:00:00")
+        assert data["schema"] == R.SCHEMA == "dynamat.shpb.run-dashboard/2"
+        run = data["run"]
+        assert (run["title"], run["subtitle"], run["kind"], run["created"]) == (
+            "Run", "sub", "shpb-analyze", "2026-10-16T09:00:00")
+        assert run["status"] == {"dry-run": 4} and run["elapsed_s"] == pytest.approx(40.0)
+        assert run["method"]["weights"] == {"toe": 0.63, "timing": 0.27} and run["method"]["k_linear"] == 0.35
+        assert run["method"]["ensemble"]["agreement_samples"] == 20
+        assert run["thresholds"]["session_mad_limit"] == R.SESSION_MAD_LIMIT
+        assert run["thresholds"]["toe_strain_flag"] == TOE_STRAIN_FLAG
+        assert len(run["dates"]) == 1 and run["code_sha"] and run["rules_version"]
+
+    def test_test_entry_shape(self, report_dir):
+        test = R.dashboard_data(R.read_rows(report_dir), title="t")["tests"][0]
+        assert set(test) == {"id", "specimen", "material", "session", "status", "mode", "elastic", "elapsed_s",
+                             "striker_velocity_m_s", "pulse_shaper", "gauges", "detection", "alignment",
+                             "equilibrium", "results", "checks", "flags", "curves", "diagnostic", "errors"}
+        assert test["alignment"]["shifts"] == [1000, -3000] and test["alignment"]["agreement"] == [5, 5]
+        assert test["results"]["max_strain_pct"] == pytest.approx(25.0)
+        assert test["checks"][0] == {"number": 1, "title": "check 1", "status": "pass", "value": None,
+                                     "unit": None, "limits": "", "detail": "detail 1"}
+        # every second stored point, strain in %, stress in MPa
+        assert len(test["curves"]["strain_1w"]) == 25 and test["curves"]["stress_1w"][0] == pytest.approx(600.0)
+
+    def test_sessions_in_date_order_with_their_tests(self):
+        late = [_result(f"DYNML-SS316-{k:04d}", summary=_summary(test_date="2026-10-09", striker_velocity_m_s=v))
+                for k, v in ((1, 21.0), (2, 20.0), (3, 20.5))]
+        early = _result("DYNML-A356-0001", summary=_summary(material="A356", pulse_shaper="Cu"))
+        data = _data(*late, early)
+        assert [(s["id"], s["date"], len(s["tests"])) for s in data["sessions"]] == [
+            ("S1", "2026-10-02", 1), ("S2", "2026-10-09", 3)]
+        s1, s2 = data["sessions"]
+        assert (s1["judged"], s2["judged"]) == (False, True)                 # SESSION_MIN_TESTS
+        assert s1["materials"] == ["A356"] and s1["shapers"] == ["Cu"]
+        assert s2["velocity_range"] == [20.0, 21.0] and s2["striker_bar"] == "StrikerBar_A"
+        assert s2["tests"] == [f"DYNML_SS316_{k:04d}_SHPBTest" for k in (1, 2, 3)]
+        assert {t["id"]: t["session"] for t in data["tests"]}["DYNML_A356_0001_SHPBTest"] == "S1"
+
+    def test_action_tier(self):
+        failed = _data(_result(ok=False, errors=("Raw CSV missing",)))["tests"][0]
+        assert _tiers(failed)["status"] == "action"
+        cut = _data(_result(windows={"incident": (0, 15000), "transmitted": (70000, 85000),
+                                     "reflected": (60000, 75000)}))["tests"][0]
+        assert _tiers(cut)["start_incident"] == "action"
+        assert next(f for f in cut["flags"] if f["key"] == "start_incident")["label"] == "Window cut"
+
+    @pytest.mark.parametrize("over, key", [
+        ({"shifts": (1009, -3000), "search_bounds": ((1000, 1200), (-3100, -2900))}, "bound_dist_t_pct"),
+        ({"ensemble_spread": (60.0, 4.0)}, "ensemble_std_t"),
+        ({"member_agreement": (3, 5)}, "member_agreement"),
+        ({"checks": _checks(toe=0.02)}, "toe_strain_pct"),
+        ({"checks": _checks("PPPPPPFPPPP")}, "check_7"),
+    ])
+    def test_review_tier(self, over, key):
+        assert _tiers(_data(_result(**over))["tests"][0])[key] == "review"
+
+    def test_review_tier_off_the_session(self):
+        tests = [_result(f"DYNML-SS316-{k:04d}", shifts=(1000 + 5 * k, -3000), summary=_summary(fbc=0.90 + 0.01 * k),
+                         search_bounds=((800, 1300), (-3100, -2900))) for k in range(1, 5)]
+        tests.append(_result("DYNML-SS316-0005", shifts=(1100, -3000), search_bounds=((800, 1300), (-3100, -2900)),
+                             summary=_summary(fbc=0.60, striker_velocity_m_s=25.0)))
+        tiers = _tiers(_data(*tests)["tests"][-1])
+        keys = ("session_dev_t_mad", "fbc", "striker_velocity_m_s")
+        assert {k: tiers[k] for k in keys} == dict.fromkeys(keys, "review")
+
+    def test_info_tier(self):
+        test = _data(_result(summary=_summary(e_gpa=60.0),
+                             detection_source={"incident": "default", "transmitted": "default",
+                                               "reflected": "default"}))["tests"][0]
+        assert _tiers(test) == {"e_over_ref": "info", "detection_source": "info"}
+        labels = {f["key"]: f["label"] for f in test["flags"]}
+        assert labels == {"e_over_ref": "E vs reference", "detection_source": "Default detection"}
+
+    def test_known_issue_on_the_legacy_transmission_gauge(self):
+        data = _data(_result(checks=_checks("PPFPPPPPPPP"),
+                             summary=_summary(incident_gauge="StrainGauge_SHPB_001",
+                                              transmission_gauge="StrainGauge_SHPB_002")))
+        flag = data["tests"][0]["flags"][0]
+        assert (flag["key"], flag["tier"], flag["label"], flag["text"]) == (
+            "check_3", "known", "Check 3", "check 3: detail 3")
+        assert data["tests"][0]["gauges"] == {"incident": "StrainGauge_SHPB_001",
+                                              "transmission": "StrainGauge_SHPB_002"}
+        assert data["run"]["known_issues"] == [R.KNOWN_ISSUES[0].text]
+
+    @pytest.mark.parametrize("gauges", [
+        {"incident_gauge": "StrainGauge_SHPB_003", "transmission_gauge": "StrainGauge_SHPB_005"},
+        {"incident_gauge": "StrainGauge_SHPB_002", "transmission_gauge": "StrainGauge_SHPB_001"},  # wrong role
+    ])
+    def test_another_gauge_leaves_the_check_for_review(self, gauges):
+        data = _data(_result(checks=_checks("PPFPPPPPPPP"), summary=_summary(**gauges)))
+        assert _tiers(data["tests"][0]) == {"check_3": "review"} and data["run"]["known_issues"] == []
+
+    def test_the_rule_explains_only_its_check(self):
+        data = _data(_result(checks=_checks("PFFPPPPPPPP"), summary=_summary(transmission_gauge="StrainGauge_SHPB_002")))
+        assert _tiers(data["tests"][0]) == {"check_2": "review", "check_3": "known"}
+
+    def test_known_issue_rules(self):
+        rule = R.KnownIssue(3, "transmission", "StrainGauge_SHPB_002", "text")
+        assert rule.explains(3, {"transmission": "StrainGauge_SHPB_002"})
+        assert not rule.explains(2, {"transmission": "StrainGauge_SHPB_002"})
+        assert not rule.explains(3, {"incident": "StrainGauge_SHPB_002", "transmission": None})
+        assert set(R.FLAG_TIERS.values()) == {"action", "review", "info"} and R.CHECK_FLAG_TIER == "review"
+        assert set(R.FLAG_TIERS) == set(R.FLAG_LABELS)
+
+    def test_non_finite_numbers_become_null(self):
+        data = _data(_result(summary=_summary(fbc=float("nan"), e_gpa=float("inf"))))
+        assert data["tests"][0]["equilibrium"]["fbc"] is None and data["tests"][0]["results"]["e_gpa"] is None
+        json.dumps(data, allow_nan=False)
+
+
+class TestAnalysisSummaryGauges:
+    """The gauges come from the state's gauge mapping, else the conditions (a CURIE or a URI)."""
+
+    @staticmethod
+    def _state(mapping, conditions):
+        return SimpleNamespace(equipment_form_data=conditions, alignment_form_data={}, equipment_properties={},
+                               specimen_data={}, gauge_mapping=mapping, raw_df=None, calculation_results_si={},
+                               is_elastic=False, metrics_result=None)
+
+    def test_mapping_then_conditions(self):
+        dyn = "https://dynamat.utep.edu/ontology#"
+        state = self._state({"incident": dyn + "StrainGauge_SHPB_001"},
+                            {dyn + "hasIncidentStrainGauge": dyn + "StrainGauge_SHPB_009",
+                             dyn + "hasTransmissionStrainGauge": "dyn:StrainGauge_SHPB_002"})
+        out = R.analysis_summary(state, None)
+        assert (out["incident_gauge"], out["transmission_gauge"]) == ("StrainGauge_SHPB_001", "StrainGauge_SHPB_002")
+
+    def test_none_known(self):
+        out = R.analysis_summary(self._state({}, {}), None)
+        assert out["incident_gauge"] is None and out["transmission_gauge"] is None
+
+
+# ============================================================================
+# The page
+# ============================================================================
+
+class TestPage:
+
+    def test_the_template_ships_and_loads(self):
+        from importlib import resources
+
+        resource = resources.files("dynamat.mechanical.shpb") / "templates" / "run_dashboard.html"
+        assert resource.is_file()
+        template = R.page_template()
+        assert template.count('<script type="application/json" id="run-data">/*__RUN_DATA__*/null</script>') == 1
+        pyproject = tomllib.loads((Path(__file__).parents[3] / "pyproject.toml").read_text(encoding="utf-8"))
+        assert "mechanical/shpb/templates/*.html" in pyproject["tool"]["setuptools"]["package-data"]["dynamat"]
+
+    def test_injection_cannot_close_the_script_element(self):
+        hostile = "</script><script>alert(1)</script>"
+        page = R.render_page(_data(_result(ok=False, errors=(hostile,))))
+        assert hostile not in page and "<\\/script><script>alert(1)<\\/script>" in page
+        assert page.count("</script>") == R.page_template().count("</script>")
+        assert _injected(page)["tests"][0]["errors"] == [hostile]
+
+    def test_verdict_storage_is_guarded(self):
+        script = R.page_template()
         for access in ("localStorage.getItem", "localStorage.setItem"):
             line = next(ln for ln in script.splitlines() if access in ln)
             assert "try {" in line, line
+        assert '["test", "verdict", "T", "R", "source", "flags", "note"]' in script     # the export header
+
+    @pytest.mark.skipif(shutil.which("node") is None, reason="node not on PATH")
+    def test_the_inline_script_parses(self, tmp_path):
+        script = re.findall(r"<script>(.*?)</script>", R.page_template(), re.S)
+        assert len(script) == 1
+        path = tmp_path / "dashboard.js"
+        path.write_text(script[0], encoding="utf-8")
+        done = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
 
 
 # ============================================================================

@@ -89,5 +89,6 @@ include = ["dynamat*"]
 # The ontology (T-Box, class properties, individuals, SHACL shapes) is
 # read at runtime from inside the package, so every .ttl must ship in
 # the wheel or OntologyManager() has nothing to load. The .qss file is
-# the GUI stylesheet.
-dynamat = ["**/*.ttl", "**/*.qss"]
+# the GUI stylesheet. The .html template is the SHPB run dashboard's page
+# (mechanical/shpb/report.py loads it with importlib.resources).
+dynamat = ["**/*.ttl", "**/*.qss", "mechanical/shpb/templates/*.html"]

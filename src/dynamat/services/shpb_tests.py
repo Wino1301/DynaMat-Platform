@@ -57,8 +57,9 @@ tensile polarity is a per-link default).  Then the wizard's stages on
    the writer the wizard's export calls;
 7. with ``report_dir``, the run dashboard
    (:mod:`dynamat.mechanical.shpb.report`): this test's row file, then
-   the directory's ``runs.csv`` and ``index.html`` rebuilt from every row
-   file there (any status: saved, dry run, asked, failed).
+   the directory's ``runs.csv``, ``run_data.json`` and ``index.html``
+   rebuilt from every row file there (any status: saved, dry run, asked,
+   failed).
 
 ``dry_run=True`` (the default) runs everything up to and including the
 gate and writes nothing to the data tree; diagnostics still go to
@@ -362,8 +363,8 @@ class SHPBSaveResult:
         The acceptance checks (analysis).
     diagnostics : dict of str to pathlib.Path
         Written to the report directory: ``json`` / ``png`` (the checks),
-        ``row`` / ``thumb`` (this test's dashboard row and thumbnail),
-        ``csv`` / ``index`` (the directory's ``runs.csv`` and
+        ``row`` (this test's dashboard row), ``csv`` / ``data`` /
+        ``index`` (the directory's ``runs.csv``, ``run_data.json`` and
         ``index.html``).
     gate : ValidationResult or None
         The save gate's findings; ``None`` when an error stopped the save
@@ -374,9 +375,9 @@ class SHPBSaveResult:
     summary : dict or None
         The analysis as the run dashboard reads it
         (:func:`~dynamat.mechanical.shpb.report.analysis_summary`): bars,
-        striker, material, amplitude ratios, E, yield, peak stress, max
-        strain, plateau strain rate, the curves downsampled.  Reported
-        only.
+        striker, strain gauges, material, amplitude ratios, E, yield,
+        peak stress, max strain, plateau strain rate, the stress-strain
+        curves downsampled.  Reported only.
     elapsed_s : float or None
         Wall time of the call (seconds), without the dashboard rebuild.
     """
@@ -491,7 +492,7 @@ def save_shpb_test(
     report_dir : path-like or None, optional
         Where the acceptance checks' JSON + PNG go (analysis stage), and
         the run dashboard: this test's row file, the directory's
-        ``runs.csv`` and ``index.html`` rebuilt
+        ``runs.csv``, ``run_data.json`` and ``index.html`` rebuilt
         (:func:`~dynamat.mechanical.shpb.report.update_dashboard`).
     run_search_checks : bool, optional
         Run the shift replay of check 1 (one seeded search on the stored

@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SHPB Run Review</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: a lab run sheet. Stamp header, summary, attention, session cards, then the test ledger grouped by session. */
+:root {
+  --bg: #eef1f4; --surface: #ffffff; --sunk: #f6f8fa; --ink: #15202b; --muted: #5b6977; --faint: #8794a1;
+  --line: #d9dfe5; --accent: #1d5ea8; --accent-soft: #e3ecf7;
+  --ok: #2c7a4b; --ok-soft: #e2f1e8; --review: #a8650f; --review-soft: #fbefdc;
+  --action: #b8362a; --action-soft: #f9e2df; --known: #6c55a0; --known-soft: #ece7f6; --info: #56677a; --info-soft: #e7ebf0;
+  --f-display: "Barlow Semi Condensed", "Arial Narrow", "Segoe UI", sans-serif;
+  --f-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --f-mono: "IBM Plex Mono", "Cascadia Mono", Consolas, monospace;
+  --r: 6px;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0e1318; --surface: #151c23; --sunk: #11171d; --ink: #e4e9ee; --muted: #98a5b2; --faint: #6d7a87;
+  --line: #27313b; --accent: #6ea6e6; --accent-soft: #1a2a3c;
+  --ok: #5cbf86; --ok-soft: #15291e; --review: #e3a64b; --review-soft: #2e2311; --action: #f0786c; --action-soft: #33191a;
+  --known: #b29be0; --known-soft: #241e33; --info: #94a5b8; --info-soft: #1c232b; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #0e1318; --surface: #151c23; --sunk: #11171d; --ink: #e4e9ee; --muted: #98a5b2; --faint: #6d7a87;
+  --line: #27313b; --accent: #6ea6e6; --accent-soft: #1a2a3c;
+  --ok: #5cbf86; --ok-soft: #15291e; --review: #e3a64b; --review-soft: #2e2311; --action: #f0786c; --action-soft: #33191a;
+  --known: #b29be0; --known-soft: #241e33; --info: #94a5b8; --info-soft: #1c232b; color-scheme: dark }
+
+* { box-sizing: border-box }
+body { background: var(--bg); color: var(--ink); font: 14px/1.5 var(--f-body); margin: 0 }
+.wrap { max-width: 1320px; margin: 0 auto; padding-block: 28px 64px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 28px }
+h1, h2, h3 { font-family: var(--f-display); text-wrap: balance; margin: 0; letter-spacing: .01em }
+h2 { font-size: 22px; font-weight: 600 }
+h3 { font-size: 17px; font-weight: 600 }
+.eyebrow { font: 500 11px/1 var(--f-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted) }
+.mono, td.num, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums }
+.muted { color: var(--muted) }
+a { color: var(--accent) }
+button, select, input { font: inherit; color: inherit }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+
+/* Header */
+.masthead { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px; align-items: end;
+  border-bottom: 2px solid var(--ink); padding-bottom: 18px }
+.masthead h1 { font-size: clamp(30px, 4.4vw, 46px); font-weight: 700; line-height: 1.02; margin-top: 8px }
+.masthead .sub { color: var(--muted); margin: 8px 0 0; max-width: 68ch }
+.stamp { display: grid; grid-template-columns: auto auto; gap: 3px 14px; font: 12px/1.5 var(--f-mono);
+  border: 1px solid var(--line); background: var(--surface); padding: 10px 14px; border-radius: var(--r) }
+.stamp dt { color: var(--muted) } .stamp dd { margin: 0 }
+
+/* Summary */
+.summary { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 2fr); gap: 20px; align-items: stretch }
+.verdict-line { font-size: 17px; line-height: 1.55; margin: 0; max-width: 60ch; align-self: center }
+.verdict-line b { font-weight: 600 }
+.tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--line);
+  border: 1px solid var(--line); border-radius: var(--r); overflow: hidden }
+.tile { background: var(--surface); padding: 14px 16px; display: grid; gap: 2px }
+.tile .n { font: 600 34px/1 var(--f-display); font-variant-numeric: tabular-nums }
+.tile .l { font-size: 12px; color: var(--muted) }
+.tile.action .n { color: var(--action) } .tile.review .n { color: var(--review) } .tile.ok .n { color: var(--ok) }
+
+/* Chips and pills */
+.chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; line-height: 1; padding: 4px 8px;
+  border-radius: 999px; white-space: nowrap; font-weight: 500 }
+.chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor }
+.t-action { color: var(--action); background: var(--action-soft) } .t-review { color: var(--review); background: var(--review-soft) }
+.t-known { color: var(--known); background: var(--known-soft) } .t-info { color: var(--info); background: var(--info-soft) }
+.t-ok { color: var(--ok); background: var(--ok-soft) }
+.pill { font: 500 11px/1 var(--f-mono); padding: 3px 6px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap }
+.pill.user { color: var(--known); border-color: currentColor }
+
+/* Attention */
+.attention { display: grid; gap: 10px }
+.att-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 16px }
+.att-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: 10px }
+.att { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 12px 14px; display: grid; gap: 8px }
+.att header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
+.att header a { font: 600 15px/1.2 var(--f-mono); text-decoration: none; color: var(--ink) }
+.att header a:hover { color: var(--accent) }
+.att ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px }
+.att li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: start; font-size: 13px }
+.att li .chip { margin-top: 1px }
+.none { padding: 14px 16px; border: 1px dashed var(--line); border-radius: var(--r); color: var(--muted) }
+details.quiet > summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 4px 0 }
+details.quiet[open] > summary { margin-bottom: 8px }
+
+/* Sessions */
+.sessions { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr)); gap: 14px }
+.session { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 16px; display: grid; gap: 12px; align-content: start; min-width: 0 }
+.session header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap }
+.sid { font: 700 13px/1 var(--f-mono); color: var(--surface); background: var(--ink); padding: 4px 6px; border-radius: 4px; margin-right: 8px }
+.setup { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; font-size: 12.5px; margin: 0 }
+.setup dt { color: var(--muted) } .setup dd { margin: 0; font-family: var(--f-mono); font-size: 12px; overflow-wrap: anywhere }
+.chart { width: 100%; height: auto; display: block }
+.chart text { fill: var(--muted); font: 10.5px var(--f-mono) }
+.chart .grid { stroke: var(--line); stroke-width: 1 }
+.chart .axis { stroke: var(--faint); stroke-width: 1 }
+.chart .band { fill: var(--accent-soft) }
+.chart-cap { font-size: 12px; color: var(--muted); margin: -4px 0 0 }
+
+/* Ledger */
+.ledger-head { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; justify-content: space-between }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; background: var(--surface) }
+.seg button { border: 0; background: none; padding: 6px 12px; cursor: pointer; font-size: 13px }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--surface) }
+.btn { border: 1px solid var(--line); background: var(--surface); border-radius: var(--r); padding: 6px 12px; cursor: pointer; font-size: 13px }
+.btn:hover { border-color: var(--accent) }
+.scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface) }
+table.ledger { border-collapse: collapse; width: 100%; min-width: 1080px; font-size: 13px }
+.ledger th { font: 500 11px/1.25 var(--f-body); color: var(--muted); text-align: right; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: bottom; background: var(--sunk) }
+.ledger th.l, .ledger td.l { text-align: left }
+.ledger th .u { display: block; font: 400 10.5px var(--f-mono); color: var(--faint) }
+.ledger thead tr.grp th { text-align: left; font: 600 10.5px/1 var(--f-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--faint); border-bottom: 0; padding-bottom: 0 }
+.ledger td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: right; vertical-align: middle }
+.ledger tr.sess td { background: var(--sunk); text-align: left; font-size: 12.5px; color: var(--muted); padding: 7px 10px }
+.ledger tr.sess td b { color: var(--ink); font-weight: 600 }
+.ledger tr.test { cursor: pointer }
+.ledger tr.test:hover td { background: var(--accent-soft) }
+.ledger tr.test[aria-expanded="true"] td { background: var(--accent-soft); border-bottom-color: transparent }
+td.flagcell { color: var(--action); font-weight: 600 }
+td.warncell { color: var(--review); font-weight: 600 }
+.tid { font: 600 13px var(--f-mono); white-space: nowrap }
+.tid small { display: block; font: 400 11.5px var(--f-body); color: var(--muted) }
+.shift { display: grid; justify-items: end; gap: 3px }
+.track { position: relative; width: 74px; height: 6px; border-radius: 3px; background: var(--line) }
+.track i { position: absolute; top: -2px; width: 3px; height: 10px; border-radius: 1px; background: var(--ink); transform: translateX(-1px) }
+.track.edge i { background: var(--action) }
+.track .z { position: absolute; inset: 0 auto 0 0; width: 10%; background: var(--action-soft) } .track .z.r { inset: 0 0 0 auto }
+.dots { display: inline-grid; grid-auto-flow: column; gap: 2px }
+.dots span { width: 9px; height: 14px; border-radius: 2px; background: var(--ok) }
+.dots .warn { background: var(--review) } .dots .fail { background: var(--action) } .dots .known { background: var(--known) }
+.dots .na { background: none; box-shadow: inset 0 0 0 1px var(--faint) }
+.flags { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; max-width: 210px; margin-left: auto }
+select.verdict { border: 1px solid var(--line); border-radius: 4px; background: var(--surface); padding: 3px 4px; font-size: 12.5px }
+select.verdict.v-approve { color: var(--ok); border-color: currentColor } select.verdict.v-reject { color: var(--action); border-color: currentColor }
+select.verdict.v-revisit { color: var(--review); border-color: currentColor }
+
+/* Drawer */
+tr.drawer > td { padding: 0 !important; background: var(--sunk) !important; text-align: left }
+.dr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 20px; padding: 16px 18px 20px; border-bottom: 2px solid var(--accent) }
+.dr h4 { margin: 0 0 6px; font: 600 11px/1 var(--f-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted) }
+.kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px 18px }
+.kv dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; font-size: 12.5px; align-content: start }
+.kv dt { color: var(--muted) } .kv dd { margin: 0; font-family: var(--f-mono); font-size: 12px; text-align: right }
+.checks { width: 100%; border-collapse: collapse; font-size: 12px }
+.checks td { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top }
+.checks td.n { font-family: var(--f-mono); color: var(--muted); width: 22px }
+.checks .st { font: 600 11px var(--f-mono); text-transform: uppercase }
+.st.pass { color: var(--ok) } .st.warn { color: var(--review) } .st.fail { color: var(--action) } .st.known { color: var(--known) } .st.na { color: var(--faint) }
+.dr-stack { display: grid; gap: 16px; align-content: start; min-width: 0 }
+.note { width: 100%; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); padding: 6px 8px; font-size: 13px }
+.diag img { border: 1px solid var(--line); border-radius: 4px; background: #fff; cursor: zoom-in }
+.diag.big img { cursor: zoom-out }
+.export { display: grid; gap: 8px }
+.export textarea { width: 100%; min-height: 140px; font: 12px var(--f-mono); border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); padding: 8px }
+
+/* Footer */
+.method { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 20px; border-top: 1px solid var(--line); padding-top: 20px; font-size: 13px }
+.method ul { margin: 6px 0 0; padding-left: 18px; color: var(--muted) }
+.method li { margin: 2px 0 }
+.weights { display: grid; gap: 4px; margin-top: 8px }
+.weights div { display: grid; grid-template-columns: 70px minmax(0, 1fr) 44px; gap: 8px; align-items: center; font: 12px var(--f-mono) }
+.weights span.bar { height: 8px; background: var(--accent); border-radius: 2px; min-width: 1px }
+
+@media (max-width: 860px) {
+  .masthead, .summary, .dr { grid-template-columns: minmax(0, 1fr) }
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+}
+@media (prefers-reduced-motion: no-preference) { .ledger tr.test td { transition: background .12s } }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+
+<script type="application/json" id="run-data">/*__RUN_DATA__*/null</script>
+<script>
+(function () {
+"use strict";
+const D = JSON.parse(document.getElementById("run-data").textContent);
+const app = document.getElementById("app");
+const TIER_ORDER = ["action", "review", "known", "info"];
+const TIER_WORD = { action: "Action", review: "Review", known: "Known issue", info: "Info" };
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* storage blocked: the page keeps state in memory */ } },
+};
+const KEY = "shpb-review:" + D.run.title + ":" + D.run.created;
+const verdicts = JSON.parse(store.get(KEY) || "{}");
+
+// ---- helpers -------------------------------------------------------------
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const isNum = v => typeof v === "number" && isFinite(v);
+const f = (v, d = 0) => isNum(v) ? v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }) : (v === "n/a" ? "n/a" : "–");
+const shortId = id => String(id).replace(/^DYNML_/, "").replace(/_SHPBTest$/, "").replace(/_(\d+)$/, "-$1");
+const local = s => String(s || "").replace(/^(IncidentBar|TransmissionBar|StrikerBar|PulseShaper|StrainGauge)_/, "");
+const human = s => local(s).split("_").map(p => p.replace(/^0(\d{3})in$/, "0.$1 in").replace(/(\d)(ft|in|mm)$/, "$1 $2").replace(/(\d)um$/, "$1 µm")).join(" · ");
+const dateLong = s => { if (!s) return "–"; const d = new Date(s.slice(0, 10) + "T12:00:00"); return d.toLocaleDateString("en-US", { day: "numeric", month: "short", year: "numeric" }); };
+const tiersOf = t => new Set(t.flags.map(x => x.tier));
+const needsAttention = t => t.flags.some(x => x.tier === "action" || x.tier === "review");
+const worst = t => TIER_ORDER.find(k => t.flags.some(x => x.tier === k)) || "ok";
+const knownChecks = t => new Set(t.flags.filter(x => x.tier === "known").map(x => Number(x.key.split("_")[1])));
+
+// ---- charts (inline SVG, one scale per axis) -----------------------------
+function nice(max, n) {
+  const raw = max / n, p = Math.pow(10, Math.floor(Math.log10(raw))), m = raw / p;
+  const step = (m <= 1 ? 1 : m <= 2 ? 2 : m <= 2.5 ? 2.5 : m <= 5 ? 5 : 10) * p;
+  return { step, top: Math.ceil(max / step) * step };
+}
+function stressStrain(series, { w = 440, h = 250, legend = false } = {}) {
+  const pad = { l: 46, r: 14, t: 10, b: 34 };
+  let xm = 0, ym = 0;
+  series.forEach(s => s.x.forEach((x, i) => { const y = s.y[i]; if (isNum(x) && isNum(y)) { xm = Math.max(xm, x); ym = Math.max(ym, y); } }));
+  if (!xm || !ym) return "<p class='muted'>No curve.</p>";
+  const X = nice(xm, 5), Y = nice(ym, 4);
+  const sx = x => pad.l + (x / X.top) * (w - pad.l - pad.r), sy = y => h - pad.b - (y / Y.top) * (h - pad.t - pad.b);
+  let g = "";
+  for (let v = 0; v <= Y.top + 1e-9; v += Y.step) g += `<line class="grid" x1="${pad.l}" x2="${w - pad.r}" y1="${sy(v)}" y2="${sy(v)}"/><text x="${pad.l - 6}" y="${sy(v) + 3.5}" text-anchor="end">${f(v)}</text>`;
+  for (let v = 0; v <= X.top + 1e-9; v += X.step) g += `<text x="${sx(v)}" y="${h - pad.b + 15}" text-anchor="middle">${f(v, X.step < 1 ? 1 : 0)}</text>`;
+  g += `<line class="axis" x1="${pad.l}" x2="${w - pad.r}" y1="${h - pad.b}" y2="${h - pad.b}"/>`;
+  g += `<text x="${(pad.l + w - pad.r) / 2}" y="${h - 4}" text-anchor="middle">strain, %</text>`;
+  g += `<text transform="translate(11 ${(pad.t + h - pad.b) / 2}) rotate(-90)" text-anchor="middle">stress, MPa</text>`;
+  const lines = series.map(s => {
+    const pts = []; s.x.forEach((x, i) => { const y = s.y[i]; if (isNum(x) && isNum(y)) pts.push(sx(x).toFixed(1) + "," + sy(Math.max(0, y)).toFixed(1)); });
+    const end = pts[pts.length - 1];
+    const lab = s.label && end ? `<text x="${Math.min(+end.split(",")[0] + 4, w - pad.r - 2)}" y="${+end.split(",")[1] + 3.5}" style="fill:${s.color}" text-anchor="${+end.split(",")[0] > w - 60 ? "end" : "start"}">${esc(s.label)}</text>` : "";
+    return `<polyline points="${pts.join(" ")}" fill="none" stroke="${s.color}" stroke-width="${s.width || 1.6}" ${s.dash ? `stroke-dasharray="${s.dash}"` : ""} stroke-linejoin="round"/>` + lab;
+  }).join("");
+  const leg = legend ? series.map((s, i) => `<g transform="translate(${pad.l + 10 + i * 110} ${pad.t + 8})"><line x1="0" x2="18" y1="0" y2="0" stroke="${s.color}" stroke-width="2" ${s.dash ? `stroke-dasharray="${s.dash}"` : ""}/><text x="24" y="3.5">${esc(s.name)}</text></g>`).join("") : "";
+  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="stress-strain curves">${g}${lines}${leg}</svg>`;
+}
+function shiftStrip(members, limit) {
+  const w = 440, h = 150, pad = { l: 46, r: 14, t: 10, b: 30 };
+  const zs = members.flatMap(t => (t.alignment.session_dev_mad || []).filter(isNum).map(Math.abs));
+  const top = Math.max(limit * 1.5, Math.ceil(Math.max(0, ...zs) + 0.5));
+  const n = members.length, sx = i => pad.l + (n === 1 ? 0.5 : i / (n - 1)) * (w - pad.l - pad.r - 30) + 15;
+  const sy = z => pad.t + (1 - (Math.max(-top, Math.min(top, z)) + top) / (2 * top)) * (h - pad.t - pad.b);
+  let g = `<rect class="band" x="${pad.l}" width="${w - pad.l - pad.r}" y="${sy(limit)}" height="${sy(-limit) - sy(limit)}"/>`;
+  [-limit, 0, limit].forEach(v => g += `<line class="${v ? "grid" : "axis"}" x1="${pad.l}" x2="${w - pad.r}" y1="${sy(v)}" y2="${sy(v)}"/><text x="${pad.l - 6}" y="${sy(v) + 3.5}" text-anchor="end">${v > 0 ? "+" : ""}${v}</text>`);
+  members.forEach((t, i) => {
+    const [zt, zr] = t.alignment.session_dev_mad || [];
+    const out = z => isNum(z) && Math.abs(z) > limit;
+    if (isNum(zt)) g += `<circle cx="${sx(i) - 4}" cy="${sy(zt)}" r="4.2" style="fill:${out(zt) ? "var(--action)" : "var(--accent)"}"><title>${esc(shortId(t.id))} T ${f(t.alignment.session_dev[0])} samples (${f(zt, 1)} MAD)</title></circle>`;
+    if (isNum(zr)) g += `<circle cx="${sx(i) + 4}" cy="${sy(zr)}" r="3.6" style="fill:var(--surface);stroke:${out(zr) ? "var(--action)" : "var(--accent)"}" stroke-width="1.8"><title>${esc(shortId(t.id))} R ${f(t.alignment.session_dev[1])} samples (${f(zr, 1)} MAD)</title></circle>`;
+    g += `<text x="${sx(i)}" y="${h - pad.b + 15}" text-anchor="middle">${esc(shortId(t.id).split("-").pop())}</text>`;
+  });
+  g += `<text transform="translate(11 ${(pad.t + h - pad.b) / 2}) rotate(-90)" text-anchor="middle">MAD</text>`;
+  g += `<g transform="translate(${w - pad.r - 120} ${h - 6})"><circle cx="0" cy="-3" r="3.6" style="fill:var(--accent)"/><text x="7" y="0">T</text><circle cx="30" cy="-3" r="3.2" style="fill:var(--surface);stroke:var(--accent)" stroke-width="1.8"/><text x="37" y="0">R</text><text x="60" y="0">shot order</text></g>`;
+  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="shift deviation from the session median">${g}</svg>`;
+}
+
+// ---- sections --------------------------------------------------------------
+const tests = D.tests, sessions = D.sessions, run = D.run, th = run.thresholds;
+const attention = tests.filter(needsAttention);
+const knownOnly = tests.filter(t => !needsAttention(t) && t.flags.some(x => x.tier === "known"));
+const clean = tests.filter(t => !needsAttention(t) && !t.flags.some(x => x.tier === "known"));
+const failedRuns = tests.filter(t => t.status === "failed" || t.status === "asked");
+
+function masthead() {
+  const st = Object.entries(run.status).map(([k, v]) => `${v} ${k}`).join(", ");
+  return `<header class="masthead"><div><div class="eyebrow">DynaMat · SHPB analysis run</div><h1>${esc(run.title)}</h1>
+    <p class="sub">${esc(run.subtitle || "")}</p></div>
+    <dl class="stamp"><dt>run</dt><dd>${esc(run.dates.join(" – "))}</dd><dt>status</dt><dd>${esc(st)}</dd>
+    <dt>code</dt><dd>${esc(run.code_sha.join(", "))}</dd><dt>rules</dt><dd>${esc(run.rules_version.join(", "))}</dd>
+    <dt>time</dt><dd>${f(run.elapsed_s / 60, 1)} min</dd></dl></header>`;
+}
+function summary() {
+  const s = sessions.length;
+  const line = `<b>${tests.length} tests</b> across <b>${s} session${s === 1 ? "" : "s"}</b>, ${Object.keys(run.status).join(" and ")}. `
+    + (attention.length ? `<b>${attention.length}</b> need${attention.length === 1 ? "s" : ""} a look` : "None need a look")
+    + (knownOnly.length ? `, <b>${knownOnly.length}</b> carry only a known issue` : "")
+    + `, and <b>${clean.length}</b> ${clean.length === 1 ? "is" : "are"} clean.`
+    + (failedRuns.length ? ` ${failedRuns.length} did not finish.` : "");
+  const tile = (n, l, cls) => `<div class="tile ${cls}"><span class="n">${n}</span><span class="l">${l}</span></div>`;
+  return `<section class="summary" aria-label="Summary"><p class="verdict-line">${line}</p><div class="tiles">
+    ${tile(tests.length, "tests analysed", "")}${tile(attention.length, "need attention", attention.length ? "review" : "ok")}
+    ${tile(knownOnly.length, "known issue only", "")}${tile(failedRuns.length, "did not finish", failedRuns.length ? "action" : "ok")}</div></section>`;
+}
+function attentionBlock() {
+  const card = t => {
+    const fl = t.flags.filter(x => x.tier === "action" || x.tier === "review").sort((a, b) => TIER_ORDER.indexOf(a.tier) - TIER_ORDER.indexOf(b.tier));
+    return `<article class="att"><header><span class="chip t-${worst(t)}">${TIER_WORD[worst(t)]}</span><a href="#t-${esc(t.id)}" data-open="${esc(t.id)}">${esc(shortId(t.id))}</a>
+      <span class="muted">${esc(t.material)} · ${esc(t.session)}</span></header>
+      <ul>${fl.map(x => `<li><span class="chip t-${x.tier}">${esc(x.label)}</span><span>${esc(x.text)}</span></li>`).join("")}</ul></article>`;
+  };
+  const quiet = tests.filter(t => t.flags.some(x => x.tier === "known" || x.tier === "info"));
+  const quietList = quiet.map(t => `<li><a href="#t-${esc(t.id)}" data-open="${esc(t.id)}" class="mono">${esc(shortId(t.id))}</a> ${t.flags.filter(x => x.tier === "known" || x.tier === "info").map(x => `<span class="chip t-${x.tier}" title="${esc(x.text)}">${esc(x.label)}</span>`).join(" ")}</li>`).join("");
+  return `<section class="attention" aria-labelledby="att-h"><div class="att-head"><h2 id="att-h">Needs attention</h2>
+    <span class="muted">Action: the run or a window failed. Review: a judgement call on the alignment, the session or the checks.</span></div>
+    ${attention.length ? `<div class="att-list">${attention.map(card).join("")}</div>` : `<div class="none">Nothing needs a look. Every test passed the flag rules.</div>`}
+    ${quiet.length ? `<details class="quiet"><summary>Known issues and information on ${quiet.length} more test${quiet.length === 1 ? "" : "s"} (not counted above)</summary>
+      <ul style="margin:0;padding-left:18px;display:grid;gap:6px">${quietList}</ul>
+      ${(run.known_issues || []).map(k => `<p class="muted" style="margin:8px 0 0;font-size:13px">${esc(k)}</p>`).join("")}</details>` : ""}</section>`;
+}
+function sessionCards() {
+  const cards = sessions.map(s => {
+    const m = tests.filter(t => t.session === s.id);
+    const flagged = m.filter(needsAttention).length;
+    const series = m.filter(t => !t.elastic).map(t => ({ x: t.curves.strain_1w, y: t.curves.stress_1w, label: shortId(t.id).split("-").pop(),
+      color: needsAttention(t) ? "var(--review)" : "var(--accent)", width: needsAttention(t) ? 2 : 1.5 }));
+    const v = s.velocity_range;
+    return `<article class="session"><header><h3><span class="sid">${s.id}</span>${esc(dateLong(s.date))}</h3>
+      <span>${m.length} test${m.length === 1 ? "" : "s"} · ${flagged ? `<span class="chip t-review">${flagged} need attention</span>` : `<span class="chip t-ok">clean</span>`}</span></header>
+      <dl class="setup"><dt>Material</dt><dd>${esc(s.materials.join(", "))}</dd>
+        <dt>Incident</dt><dd>${esc(human(s.incident_bar))}</dd><dt>Transmission</dt><dd>${esc(human(s.transmission_bar))}</dd>
+        <dt>Striker</dt><dd>${esc(human(s.striker_bar))}${v ? ` at ${v[0] === v[1] ? f(v[0], 2) : f(v[0], 2) + "–" + f(v[1], 2)} m/s` : ""}</dd>
+        <dt>Shaper</dt><dd>${esc(s.shapers.map(human).join(", ") || "none")}</dd></dl>
+      ${series.length ? stressStrain(series) : ""}<p class="chart-cap">1-wave stress–strain, one line per test${flagged ? "; amber lines need attention" : ""}.</p>
+      ${s.judged ? shiftStrip(m, th.session_mad_limit) + `<p class="chart-cap">Each test's T and R shift against the session median, in scaled MADs; the band is ±${th.session_mad_limit}. Same bars and striker, so the shifts should cluster.</p>`
+        : `<p class="chart-cap">Shift consistency not judged: fewer than ${th.session_min_tests} tests in the session.</p>`}</article>`;
+  }).join("");
+  return `<section aria-labelledby="ses-h" style="display:grid;gap:12px"><h2 id="ses-h">Sessions</h2>
+    <p class="muted" style="margin:0">A session is the tests of one day on the same bars and striker. It is the reference for the shift and equilibrium flags.</p>
+    <div class="sessions">${cards}</div></section>`;
+}
+
+// ---- ledger -------------------------------------------------------------------
+let filter = "all";
+const flagKeys = t => new Set(t.flags.filter(x => x.tier === "action" || x.tier === "review").map(x => x.key));
+function boundTrack(shift, box) {
+  if (!isNum(shift) || !box || box.length !== 2) return "";
+  const [a, b] = box;
+  if (a === b) return `<span class="pill user" title="pinned by hand at ${a}">pinned</span>`;
+  const p = (shift - a) / (b - a), edge = Math.min(p, 1 - p) < th.bound_near_fraction / 2;
+  return `<span class="track${edge ? " edge" : ""}" title="box ${a} … ${b}"><span class="z"></span><span class="z r"></span><i style="left:${(Math.max(0, Math.min(1, p)) * 100).toFixed(1)}%"></i></span>`;
+}
+function checkDots(t) {
+  const known = knownChecks(t);
+  return `<span class="dots" aria-label="checks">${t.checks.map(c => {
+    const cls = c.status === "fail" && known.has(c.number) ? "known" : c.status === "n/a" ? "na" : c.status === "pass" ? "" : c.status;
+    return `<span class="${cls}" title="${esc(c.number + ". " + c.title + ": " + c.status + (c.detail ? " – " + c.detail : ""))}"></span>`;
+  }).join("")}</span>`;
+}
+function testRow(t) {
+  const fk = flagKeys(t), a = t.alignment, e = t.equilibrium, r = t.results;
+  const cell = (keys, html, cls = "num") => {
+    const hit = t.flags.find(x => keys.includes(x.key) && (x.tier === "action" || x.tier === "review"));
+    return `<td class="${cls}${hit ? (hit.tier === "action" ? " flagcell" : " warncell") : ""}"${hit ? ` title="${esc(hit.text)}"` : ""}>${html}</td>`;
+  };
+  const shiftCell = (i, keys) => a.shifts && (i === 0 || !t.elastic) ? cell(keys, `<span class="shift">${f(a.shifts[i])}${boundTrack(a.shifts[i], (a.bounds || [])[i])}</span>`) : `<td class="num">n/a</td>`;
+  const chips = t.flags.filter(x => x.tier !== "info").sort((p, q) => TIER_ORDER.indexOf(p.tier) - TIER_ORDER.indexOf(q.tier))
+    .map(x => `<span class="chip t-${x.tier}" title="${esc(x.text)}">${esc(x.label)}</span>`);
+  const uniq = [...new Map(chips.map(c => [c, c])).values()];
+  const v = verdicts[t.id] || {};
+  return `<tr class="test" id="t-${esc(t.id)}" data-id="${esc(t.id)}" aria-expanded="false" tabindex="0">
+    <td class="l"><span class="tid">${esc(shortId(t.id))}<small>${esc(t.material)}${t.status !== "saved" ? ` · ${esc(t.status)}` : ""}</small></span></td>
+    ${cell(["striker_velocity_m_s"], f(t.striker_velocity_m_s, 2))}
+    ${shiftCell(0, ["bound_dist_t_pct", "ensemble_std_t", "session_dev_t_mad", "member_agreement"])}
+    ${shiftCell(1, ["bound_dist_r_pct", "ensemble_std_r", "session_dev_r_mad", "member_agreement"])}
+    <td class="l">${a.source === "User" ? `<span class="pill user">User</span>` : `<span class="pill">${esc(a.source || "–")}</span>`}</td>
+    ${cell(["fbc"], f(e.fbc, 3))}${cell(["rms_1w_3w_pct"], f(e.rms_1w_3w_pct, 1))}
+    ${cell([], f(r.yield_mpa))}${cell([], f(r.peak_stress_mpa))}${cell([], f(r.flow_stress_mpa))}
+    ${cell([], f(r.plateau_strain_rate))}${cell([], f(r.max_strain_pct, 1))}${cell(["toe_strain_pct"], f(r.toe_strain_pct, 2))}
+    ${cell(["status"], checkDots(t), "l")}
+    <td><div class="flags">${uniq.join("") || `<span class="chip t-ok">clean</span>`}</div></td>
+    <td><select class="verdict${v.verdict ? " v-" + v.verdict : ""}" id="v-${esc(t.id)}" data-id="${esc(t.id)}" aria-label="verdict for ${esc(shortId(t.id))}">
+      ${["", "approve", "reject", "revisit"].map(o => `<option value="${o}"${v.verdict === o ? " selected" : ""}>${o || "—"}</option>`).join("")}</select></td></tr>`;
+}
+const COLS = 16;
+function drawer(t) {
+  const a = t.alignment, d = t.detection, r = t.results, e = t.equilibrium, w = d.windows || {};
+  const known = knownChecks(t), v = verdicts[t.id] || {};
+  const kv = (title, pairs) => `<dl><dt style="grid-column:1/-1"><h4>${title}</h4></dt>${pairs.map(([k, val]) => `<dt>${k}</dt><dd>${val}</dd>`).join("")}</dl>`;
+  const box = i => (a.bounds || [])[i] ? `${a.bounds[i][0]} … ${a.bounds[i][1]}` : "–";
+  const ens = a.ensemble_note || (a.ensemble_std ? `std ${f(a.ensemble_std[0], 1)} / ${f(a.ensemble_std[1], 1)}` : "–");
+  const stored = a.stored_shifts && a.stored_shifts[0] != null ? `${f(a.stored_shifts[0])} / ${f(a.stored_shifts[1])}` : "new";
+  const curve = stressStrain([
+    { x: t.curves.strain_1w, y: t.curves.stress_1w, color: "var(--accent)", width: 2, name: "1-wave" },
+    { x: t.curves.strain_3w, y: t.curves.stress_3w, color: "var(--muted)", width: 1.4, dash: "5 4", name: "3-wave" }], { w: 520, h: 280, legend: true });
+  const flags = t.flags.length ? `<ul style="margin:0;padding:0;list-style:none;display:grid;gap:6px">${t.flags.map(x => `<li style="display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;font-size:12.5px"><span class="chip t-${x.tier}">${esc(x.label)}</span><span>${esc(x.text)}</span></li>`).join("")}</ul>` : `<p class="muted" style="margin:0">No flags.</p>`;
+  return `<tr class="drawer" data-for="${esc(t.id)}"><td colspan="${COLS}"><div class="dr">
+    <div class="dr-stack"><div>${curve}</div>
+      <div><h4>Flags</h4>${flags}</div>
+      <div><h4>Note</h4><input class="note" id="n-${esc(t.id)}" data-id="${esc(t.id)}" placeholder="Why approve, reject or revisit" value="${esc(v.note || "")}"></div>
+      ${t.diagnostic ? `<div class="diag"><h4>Diagnostic (6 panels)</h4><img src="${esc(t.diagnostic)}" alt="six-panel diagnostic for ${esc(shortId(t.id))}" loading="lazy" style="max-width:100%"></div>` : ""}</div>
+    <div class="dr-stack"><div class="kv">
+      ${kv("Specimen", [["specimen", esc(t.specimen)], ["shaper", esc(human(t.pulse_shaper))], ["incident gauge", esc(local(t.gauges.incident) || "–")], ["transmission gauge", esc(local(t.gauges.transmission) || "–")], ["run time", f(t.elapsed_s, 1) + " s"]])}
+      ${kv("Detection", [["I window", w.incident ? w.incident.join(" … ") : "–"], ["T window", w.transmitted ? w.transmitted.join(" … ") : "–"], ["R window", w.reflected ? w.reflected.join(" … ") : "n/a"], ["parameters", esc(Object.values(d.source || {})[0] || "–")], ["t = 0 threshold", f(d.front_threshold, 3)], ["T/I · R/I", `${f(d.amp_t_over_i, 2)} · ${f(d.amp_r_over_i, 2)}`]])}
+      ${kv("Alignment", [["shifts T / R", `${f(a.shifts?.[0])} / ${f(a.shifts?.[1])}`], ["box T", box(0)], ["box R", box(1)], ["stored", stored], ["seed", f(a.seed)], ["ensemble", esc(ens)], ["vs session", isNum(a.session_dev_mad?.[0]) ? `${f(a.session_dev_mad[0], 1)} / ${f(a.session_dev_mad[1], 1)} MAD` : "not judged"]])}
+      ${kv("Results", [["E (10–40 % peak)", f(r.e_gpa, 1) + " GPa"], ["reference E", r.e_ref_gpa ? f(r.e_ref_gpa) + " GPa" : "–"], ["timing RMS", f(e.timing_rms, 1) + " samples"], ["1w–3w RMS", f(e.rms_1w_3w_pct, 1) + " %"]])}
+    </div>
+    <div><h4>Acceptance checks</h4><table class="checks"><tbody>${t.checks.map(c => {
+      const st = c.status === "fail" && known.has(c.number) ? "known" : c.status === "n/a" ? "na" : c.status;
+      return `<tr><td class="n">${c.number}</td><td>${esc(c.title)}<div class="muted">${esc(c.detail || "")}</div></td><td class="st ${st}">${st === "known" ? "known" : esc(c.status)}</td><td class="mono" style="text-align:right;white-space:nowrap">${isNum(c.value) ? f(c.value, Math.abs(c.value) < 10 ? 3 : 1) : ""} ${esc(c.unit || "")}<div class="muted">${esc(c.limits || "")}</div></td></tr>`;
+    }).join("")}</tbody></table></div></div></div></td></tr>`;
+}
+function ledger() {
+  const head = `<thead><tr class="grp"><th class="l"></th><th>Setup</th><th colspan="3" class="l">Alignment</th><th colspan="2" class="l">Equilibrium</th><th colspan="6" class="l">Results (1-wave)</th><th colspan="3" class="l">Review</th></tr>
+    <tr><th class="l">Test</th><th>striker<span class="u">m/s</span></th><th>T shift<span class="u">samples</span></th><th>R shift<span class="u">samples</span></th><th class="l">source</th>
+    <th>FBC<span class="u">0–1</span></th><th>1w–3w<span class="u">% peak</span></th><th>σ<sub>y</sub><span class="u">MPa</span></th><th>σ peak<span class="u">MPa</span></th><th>σ flow<span class="u">MPa</span></th>
+    <th>ε̇ plateau<span class="u">1/s</span></th><th>ε max<span class="u">%</span></th><th>toe<span class="u">%</span></th><th class="l">checks<span class="u">1 … 11</span></th><th>flags</th><th>verdict</th></tr></thead>`;
+  const body = sessions.map(s => {
+    const m = tests.filter(t => t.session === s.id).filter(t => filter === "all" || (filter === "attention" ? needsAttention(t) : !needsAttention(t)));
+    if (!m.length) return "";
+    return `<tr class="sess"><td colspan="${COLS}"><b>${s.id}</b> · ${esc(dateLong(s.date))} · ${esc(human(s.striker_bar))} striker · ${esc(s.materials.join(", "))}</td></tr>` + m.map(testRow).join("");
+  }).join("");
+  return `${head}<tbody>${body || `<tr><td colspan="${COLS}" class="l muted">No tests match this filter.</td></tr>`}</tbody>`;
+}
+function ledgerSection() {
+  return `<section aria-labelledby="led-h" style="display:grid;gap:12px"><div class="ledger-head"><h2 id="led-h">Tests</h2>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><div class="seg" role="group" aria-label="filter">
+      <button type="button" id="f-all" data-f="all" aria-pressed="true">All ${tests.length}</button>
+      <button type="button" id="f-attention" data-f="attention" aria-pressed="false">Needs attention ${attention.length}</button>
+      <button type="button" id="f-clean" data-f="clean" aria-pressed="false">Others ${tests.length - attention.length}</button></div>
+    <button type="button" class="btn" id="export-btn">Copy verdicts CSV</button></div></div>
+    <p class="muted" style="margin:0">Click a row for its curve, the detection and alignment detail, the acceptance checks and the diagnostic. A coloured cell carries a flag; hover it for the reason. Verdicts and notes stay in this browser.</p>
+    <div class="scroll"><table class="ledger" id="ledger">${ledger()}</table></div>
+    <div class="export" id="export" hidden><textarea id="export-text" readonly aria-label="verdicts CSV"></textarea><span class="muted" id="export-msg"></span></div></section>`;
+}
+function methodBlock() {
+  const wts = Object.entries(run.method.weights || {}).sort((a, b) => b[1] - a[1]);
+  const max = Math.max(...wts.map(x => x[1]), 1e-9), en = run.method.ensemble || {};
+  return `<footer class="method"><div><h3>Alignment method</h3><p class="muted" style="margin:4px 0 0">Two-pass seeded ensemble, ${en.pass1_runs ?? "–"} + ${en.pass2_runs ?? "–"} runs, population ${en.popsize ?? "–"}; members agree within ${en.agreement_samples ?? "–"} samples.</p>
+      <div class="weights">${wts.map(([k, v]) => `<div><span>${esc(k)}</span><span class="bar" style="width:${(v / max * 100).toFixed(1)}%"></span><span style="text-align:right">${f(v, 3)}</span></div>`).join("")}</div></div>
+    <div><h3>Flag rules</h3><ul>
+      <li>Shift within ${f(th.bound_near_fraction * 100)} % of the half-width from its search-box edge (review)</li>
+      <li>Pass-2 spread above ${f(th.ensemble_std_max)} samples, or fewer than ${th.min_agreeing_members} members agreeing (review)</li>
+      <li>Shift, FBC, timing or 1w–3w RMS more than ${f(th.session_mad_limit)} MAD off its session (sessions of ${th.session_min_tests}+; review)</li>
+      <li>Striker velocity more than ${f(th.striker_velocity_tolerance * 100)} % off the session median (review)</li>
+      <li>Toe strain above ${f(th.toe_strain_flag * 100, 1)} % (review); a failed acceptance check (review, or known issue)</li>
+      <li>A run that failed or asked for bounds, a window cut at the record edge (action)</li>
+      <li>E outside ±${f(th.e_reference_tolerance * 100)} % of the reference, default detection parameters (info)</li></ul></div>
+    <div><h3>Data</h3><p class="muted" style="margin:4px 0 0">Rendered from <span class="mono">run_data.json</span> (${esc(D.schema)}). The same template renders every run; only the data changes.</p></div></footer>`;
+}
+
+// ---- render + events ---------------------------------------------------------------
+app.innerHTML = masthead() + summary() + attentionBlock() + sessionCards() + ledgerSection() + methodBlock();
+const table = document.getElementById("ledger");
+function save() { store.set(KEY, JSON.stringify(verdicts)); }
+function toggle(id, force) {
+  const tr = table.querySelector(`tr.test[data-id="${CSS.escape(id)}"]`); if (!tr) return;
+  const open = tr.getAttribute("aria-expanded") === "true", want = force ?? !open;
+  if (open === want) return;
+  tr.setAttribute("aria-expanded", String(want));
+  if (want) tr.insertAdjacentHTML("afterend", drawer(tests.find(t => t.id === id)));
+  else tr.nextElementSibling?.matches("tr.drawer") && tr.nextElementSibling.remove();
+}
+function redraw() { table.innerHTML = ledger(); }
+table.addEventListener("click", ev => {
+  if (ev.target.closest("select, input, a")) return;
+  const img = ev.target.closest(".diag"); if (img) { img.classList.toggle("big"); img.querySelector("img").style.maxWidth = img.classList.contains("big") ? "none" : "100%"; img.style.overflowX = "auto"; return; }
+  const tr = ev.target.closest("tr.test"); if (tr) toggle(tr.dataset.id);
+});
+table.addEventListener("keydown", ev => { const tr = ev.target.closest("tr.test"); if (tr && (ev.key === "Enter" || ev.key === " ") && ev.target === tr) { ev.preventDefault(); toggle(tr.dataset.id); } });
+table.addEventListener("change", ev => {
+  const s = ev.target.closest("select.verdict"); if (!s) return;
+  (verdicts[s.dataset.id] ||= {}).verdict = s.value; s.className = "verdict" + (s.value ? " v-" + s.value : ""); save();
+});
+table.addEventListener("input", ev => { const n = ev.target.closest("input.note"); if (n) { (verdicts[n.dataset.id] ||= {}).note = n.value; save(); } });
+document.querySelectorAll(".seg button").forEach(b => b.addEventListener("click", () => {
+  filter = b.dataset.f; document.querySelectorAll(".seg button").forEach(x => x.setAttribute("aria-pressed", String(x === b))); redraw();
+}));
+document.addEventListener("click", ev => {
+  const a = ev.target.closest("a[data-open]"); if (!a) return;
+  ev.preventDefault(); filter = "all"; document.querySelectorAll(".seg button").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.f === "all"))); redraw();
+  toggle(a.dataset.open, true); document.getElementById("t-" + a.dataset.open)?.scrollIntoView({ behavior: "smooth", block: "start" });
+});
+document.getElementById("export-btn").addEventListener("click", () => {
+  const q = v => /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+  const lines = [["test", "verdict", "T", "R", "source", "flags", "note"].join(",")].concat(tests.map(t => {
+    const v = verdicts[t.id] || {};
+    return [t.id, v.verdict || "", t.alignment.shifts?.[0] ?? "", t.elastic ? "" : (t.alignment.shifts?.[1] ?? ""), t.alignment.source || "",
+      t.flags.map(x => x.tier + ":" + x.label).join(" | "), v.note || ""].map(x => q(String(x))).join(",");
+  }));
+  const text = lines.join("\n"), box = document.getElementById("export"), ta = document.getElementById("export-text"), msg = document.getElementById("export-msg");
+  ta.value = text; box.hidden = false;
+  const fallback = () => { ta.focus(); ta.select(); msg.textContent = "Selected: press Ctrl+C to copy."; };
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(() => { msg.textContent = `Copied ${tests.length} rows to the clipboard.`; }, fallback); else fallback();
+});
+})();
+</script>
+</body>
+</html>

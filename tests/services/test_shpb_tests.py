@@ -266,11 +266,16 @@ class TestAnalysis:
         assert result.search_bounds == ((1000, 1000), (-3066, -3066))
         assert result.checks is not None and result.checks.results
         assert result.diagnostics and all(p.exists() for p in result.diagnostics.values())
-        assert {"row", "csv", "index", "thumb"} <= set(result.diagnostics)
+        assert {"row", "csv", "data", "index"} <= set(result.diagnostics)
         assert result.ensemble_spread is None and result.member_agreement is None    # hand-set shifts
         assert result.elapsed_s > 0 and result.summary["peak_stress_mpa"] > 0
-        page = result.diagnostics["index"].read_text(encoding="utf-8")
-        assert f"<tr id='t-{TEST_ID}'" in page and "n/a (User)" in page
+        assert (result.summary["incident_gauge"], result.summary["transmission_gauge"]) == (
+            "StrainGauge_SHPB_001", "StrainGauge_SHPB_002")
+        data = json.loads(result.diagnostics["data"].read_text(encoding="utf-8"))
+        test = next(t for t in data["tests"] if t["id"] == TEST_ID)
+        assert test["alignment"]["ensemble_note"] == "n/a (User)"
+        assert test["gauges"] == {"incident": "StrainGauge_SHPB_001", "transmission": "StrainGauge_SHPB_002"}
+        assert TEST_ID in result.diagnostics["index"].read_text(encoding="utf-8")
         graph = result.record.graph
         align = URIRef(DYN + f"{TEST_ID}_alignment")
         assert graph.value(align, URIRef(DYN + "hasShiftSource")) == Literal("User", datatype=XSD.string)
