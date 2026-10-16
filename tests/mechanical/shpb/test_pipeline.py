@@ -15,6 +15,8 @@ Validates that:
   seeded search while its inputs (box, weights with the legacy rule,
   k-linear, seed) are unchanged, and searches anew on any change; the t = 0
   threshold counts only under a weighted linearity term;
+- ``derived_pulse_points`` (the wizard's and the service's rule) gives the
+  striker's pulse points only where ``dyn:hasPulsePoints`` was not chosen;
 - ``stored_windows`` reads ``dyn:hasStartIndex`` / ``dyn:hasEndIndex``;
 - ``AnalysisState`` answers the accessors the writer and bridge use;
 - ``regenerate._detect_and_segment`` reports a re-detected window that
@@ -405,6 +407,22 @@ class TestSearchMode:
         again = P.search_shifts(replay, bounds_t=result.bounds_t, bounds_r=result.bounds_r,
                                 seed=stored[f"{DYN}hasAlignmentSeed"], ensemble=False)
         assert again.shifts == result.shifts
+
+
+class TestDerivedPulsePoints:
+    """``derived_pulse_points``: the striker's 2L/C only where no pulse points were chosen."""
+
+    def test_applies_where_none_chosen(self):
+        assert P.derived_pulse_points({"pulse_points": 14768.0}, set()) == 14768
+        assert P.derived_pulse_points({"pulse_points": 14768}, {f"{DYN}hasKTrials": "6000"}) == 14768
+
+    def test_a_chosen_value_wins(self):
+        assert P.derived_pulse_points({"pulse_points": 14768}, {f"{DYN}hasPulsePoints"}) is None
+        assert P.derived_pulse_points({"pulse_points": 14768}, {f"{DYN}hasPulsePoints": 14200}) is None
+
+    def test_nothing_derived(self):
+        assert P.derived_pulse_points(None, set()) is None
+        assert P.derived_pulse_points({}, set()) is None
 
 
 class TestToeSearchBounds:

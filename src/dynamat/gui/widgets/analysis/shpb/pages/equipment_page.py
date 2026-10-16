@@ -547,7 +547,15 @@ class EquipmentPage(BaseSHPBPage):
         inputs) and into the widgets, so the user sees them.
 
         The detection page reads state.pulse_characteristics to auto-fill
-        hasPulsePoints in its PulseDetectionParams forms.
+        ``dyn:hasPulsePoints`` in its PulseDetectionParams forms, where
+        ``state.detection_form_data`` chose none
+        (:func:`~dynamat.mechanical.shpb.pipeline.derived_pulse_points`).
+        When the derived ``pulse_points`` differ from the ones this page
+        stored before (the operator changed the striker, or the sampling
+        interval), the stored ``dyn:hasPulsePoints`` is dropped from every
+        pulse's detection form data: the new striker is the newer choice.
+        The first computation after a load or a new analysis drops
+        nothing, so a loaded record keeps its stored pulse points.
 
         Each of the 5 pulse QV dicts is first stamped by
         :meth:`_stamp_computed_pulse_values`; the stamp does not depend
@@ -573,6 +581,10 @@ class EquipmentPage(BaseSHPBPage):
             return
         if chars is None:
             return
+        previous = (self.state.pulse_characteristics or {}).get('pulse_points')
+        if previous is not None and chars.get('pulse_points') != previous:
+            for detection in self.state.detection_form_data.values():
+                detection.pop(f"{DYN_NS}hasPulsePoints", None)
         self.state.pulse_characteristics = chars
         applied = apply_pulse_uncertainties(form_data, chars)
         form_fields = self.form_widget.form_fields if self.form_widget else {}

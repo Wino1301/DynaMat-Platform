@@ -12,7 +12,9 @@ here, on :class:`AnalysisState`, which carries the same attributes
 and the test-record writer read):
 
 1. :func:`detect_windows` -- :class:`PulseDetector` with each pulse's
-   ``dyn:PulseDetectionParams`` form data;
+   ``dyn:PulseDetectionParams`` form data (:func:`derived_pulse_points`,
+   shared by the wizard and the headless service, fills the striker's
+   pulse points where none was chosen);
 2. :func:`segment_pulses` -- :meth:`PulseDetector.segment` with the
    ``dyn:SegmentationParams`` form data, keeping each segment's raw
    offset;
@@ -653,6 +655,35 @@ def _signal(state: AnalysisState, pulse: str) -> np.ndarray:
             f"(columns: {list(state.raw_df.columns) if state.raw_df is not None else []})"
         )
     return state.raw_df[column].to_numpy()
+
+
+def derived_pulse_points(chars: dict[str, Any] | None, chosen) -> int | None:
+    """The striker's pulse points for one pulse's detection, or ``None`` where one was chosen.
+
+    The rule the wizard's detection page and the headless service share:
+    ``pulse_characteristics['pulse_points']`` (``2L/C`` of the striker
+    at the sampling interval) fills ``dyn:hasPulsePoints`` only where
+    neither the stored record nor the operator / caller chose it, so an
+    edit of an analysed record re-detects with its stored pulse points.
+
+    Parameters
+    ----------
+    chars : dict or None
+        The pulse characteristics
+        (:func:`~dynamat.mechanical.shpb.io.record_setup.compute_pulse_characteristics`).
+    chosen : collection of str
+        The detection properties (full URIs) chosen for this pulse.
+
+    Returns
+    -------
+    int or None
+        The pulse points to apply; ``None`` when ``dyn:hasPulsePoints``
+        is chosen or nothing was derived.
+    """
+    if f"{DYN_NS}hasPulsePoints" in chosen:
+        return None
+    points = (chars or {}).get("pulse_points")
+    return int(points) if points else None
 
 
 def detect_windows(state: AnalysisState, pulses) -> dict[str, tuple[int, int]]:

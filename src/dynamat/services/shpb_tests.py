@@ -1066,8 +1066,9 @@ class _SHPBSave:
         for pulse in pulses:
             form = dict(choices[pulse])
             # The striker's 2L/C unless the stored record or the caller chose one.
-            if chars.get("pulse_points") and DYN + "hasPulsePoints" not in choices[f"{pulse}_chosen"]:
-                form[DYN + "hasPulsePoints"] = int(chars["pulse_points"])
+            points = P.derived_pulse_points(chars, choices[f"{pulse}_chosen"])
+            if points is not None:
+                form[DYN + "hasPulsePoints"] = points
             state.detection_form_data[pulse] = form
         if windows is not None:
             missing = set(pulses) - set(windows)

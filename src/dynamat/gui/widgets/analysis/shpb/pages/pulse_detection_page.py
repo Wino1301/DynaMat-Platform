@@ -79,6 +79,7 @@ logger = logging.getLogger(__name__)
 from ..constants import COMPUTED_SOURCE, DYN_NS
 from dynamat.ontology.query.form_defaults import class_defaults, link_defaults
 from dynamat.mechanical.shpb.io.record_writer import detection_graph
+from dynamat.mechanical.shpb.pipeline import derived_pulse_points
 
 _DETECTION_CLASS_URI = f"{DYN_NS}PulseDetectionParams"
 
@@ -262,10 +263,18 @@ class PulseDetectionPage(BaseSHPBPage):
         them and this method applies them, the same values the headless
         SHPB service uses.
 
-        It also propagates the equipment-computed ``pulse_points`` into all
-        three detection forms.  A per-link override replaces a field only
-        while it still holds the class default (not customised by the user
-        or loaded from a saved experiment).
+        It also fills ``dyn:hasPulsePoints`` with the equipment-computed
+        ``pulse_points`` (the striker's ``2L/C``).  Neither replaces a
+        chosen value: a field ``state.detection_form_data`` carries for
+        the pulse (a loaded record's stored detection, or what this page
+        saved on an earlier visit) is kept, as the headless service keeps
+        the stored detection on a re-analysis
+        (:func:`~dynamat.mechanical.shpb.pipeline.derived_pulse_points`
+        is the shared pulse-points rule).  A changed striker is a newer
+        choice: the equipment page then drops the stored pulse points
+        (:meth:`EquipmentPage._store_pulse_characteristics`), and the
+        derived value applies.  A per-link override also replaces a field
+        only while the form still holds the class default.
         """
         overrides: Dict[str, Dict[str, Any]] = {}
 
@@ -279,19 +288,20 @@ class PulseDetectionPage(BaseSHPBPage):
             link_overrides = link_defaults(self.ontology_manager.graph, link)
             if not link_overrides:
                 continue
+            chosen = self.state.detection_form_data.get(pulse_type) or {}
             current = self.form_builder.get_form_data(form_widget, ignore_visibility=True)
             for prop, value in link_overrides.items():
-                if current.get(prop) in (None, "", class_defaults_.get(prop)):
+                if prop not in chosen and current.get(prop) in (None, "", class_defaults_.get(prop)):
                     overrides.setdefault(pulse_type, {})[prop] = value
 
-        # --- Pulse points from equipment characteristics ---
-        chars = self.state.pulse_characteristics
-        if chars:
-            pulse_points = chars.get('pulse_points')
-            if pulse_points is not None:
-                pp_uri = f"{DYN_NS}hasPulsePoints"
-                for pulse_type in self._active_pulse_types:
-                    overrides.setdefault(pulse_type, {})[pp_uri] = int(pulse_points)
+        # --- Pulse points from equipment characteristics, where none was chosen ---
+        for pulse_type in self._active_pulse_types:
+            points = derived_pulse_points(
+                self.state.pulse_characteristics,
+                self.state.detection_form_data.get(pulse_type) or {},
+            )
+            if points is not None:
+                overrides.setdefault(pulse_type, {})[f"{DYN_NS}hasPulsePoints"] = points
 
         # Apply all overrides
         for pulse_type, data in overrides.items():
@@ -432,24 +442,18 @@ class PulseDetectionPage(BaseSHPBPage):
         Uses ``ignore_visibility=True`` to read all tabs regardless of
         which one is currently active in the QTabWidget.
 
-        Injects computed output properties (window indices) and pulse_points
-        into the form data. Reflected detection is applied to the incident
-        bar signal (same bar).
+        Injects computed output properties (window indices) into the form
+        data. ``dyn:hasPulsePoints`` is the form's: the value the windows
+        were detected with (:meth:`_apply_pulse_type_defaults` filled it
+        from the striker unless one was chosen), not the striker's ``2L/C``
+        over it.  Reflected detection is applied to the incident bar
+        signal (same bar).
         """
-        # Get computed pulse_points if available
-        computed_pulse_points = None
-        if self.state.pulse_characteristics:
-            computed_pulse_points = self.state.pulse_characteristics.get('pulse_points')
-
         for pulse_type in self._active_pulse_types:
             form_widget = self._pulse_forms[pulse_type]
             form_data = self.form_builder.get_form_data(
                 form_widget, ignore_visibility=True
             )
-
-            # Inject computed pulse_points from pulse characteristics
-            if computed_pulse_points is not None:
-                form_data[f"{DYN_NS}hasPulsePoints"] = computed_pulse_points
 
             # Inject computed window output properties.  The page always
             # detects its windows, so their source is "Computed".

@@ -10,9 +10,15 @@ Heavy detection methods (``_detect_pulse``, ``_detect_current_pulse``,
 ``_apply_pulse_type_defaults``, ``_get_current_params``,
 ``_update_plot``, ``_update_results_display``) require ``_setup_ui``
 to have built the form widgets + plot widget + result labels and
-the per-pulse PulseDetector wiring.  Skipped here.
+the per-pulse PulseDetector wiring.  Skipped here, except the form
+round trip of ``_restore_params`` / ``_apply_pulse_type_defaults`` /
+``_save_params`` (the classes below that call ``_setup_ui``).
 
 Validates that:
+- A loaded record keeps its stored ``dyn:hasPulsePoints`` (and a stored
+  field a per-link default would replace); a new analysis, or a pulse
+  without stored points, gets the striker's derived value; a typed value
+  is saved as typed.
 - Class contracts: REQUIRES carries ``dyn:hasDataSeries`` +
   ``dyn:hasIncidentBar``; PROVIDES is the three documented
   detection-params URIs (incident / transmitted / reflected).
@@ -214,6 +220,82 @@ class TestApplyPulseTypeDefaults:
 
         assert k("incident") == "500"          # the user's value survives
         assert k("transmitted") == "100"       # class default replaced
+
+
+class TestLoadedRecordKeepsStoredDetection:
+    """A loaded record re-detects with its stored detection, as the headless service does.
+
+    Until 2026-10-16 the page wrote the striker's 2L/C over every pulse's
+    ``dyn:hasPulsePoints`` on entry and again on save, so re-opening
+    DYNML-SS316-0030 (stored 14200) detected and stored 14768 and moved its
+    windows.  The derived value fills only a pulse whose
+    ``state.detection_form_data`` chose none
+    (``pipeline.derived_pulse_points``); a per-link default replaces no
+    stored field either.
+    """
+
+    _PP = f"{DYN_NS}hasPulsePoints"
+    _POLARITY = f"{DYN_NS}hasDetectionPolarity"
+
+    def _form(self, page, pulse_type):
+        return page.form_builder.get_form_data(page._pulse_forms[pulse_type], ignore_visibility=True)
+
+    def _enter(self, page):
+        """What ``initializePage`` does to the forms."""
+        page._restore_params()
+        page._apply_pulse_type_defaults()
+
+    def test_loaded_record_keeps_its_pulse_points(self, page, fresh_state):
+        page._setup_ui()
+        fresh_state.pulse_characteristics = {"pulse_points": 14768}
+        fresh_state.detection_form_data = {
+            pulse: {self._PP: 14200} for pulse in ("incident", "transmitted", "reflected")}
+        self._enter(page)
+        for pulse in ("incident", "transmitted", "reflected"):
+            assert self._form(page, pulse)[self._PP] == 14200, pulse
+        assert page._get_current_params("incident")["pulse_points"] == 14200
+        fresh_state.pulse_windows = {"incident": (33240, 47440)}
+        page._save_params()
+        for pulse in ("incident", "transmitted", "reflected"):
+            assert fresh_state.detection_form_data[pulse][self._PP] == 14200, pulse
+
+    def test_new_analysis_gets_the_derived_pulse_points(self, page, fresh_state):
+        page._setup_ui()
+        fresh_state.pulse_characteristics = {"pulse_points": 14768}
+        self._enter(page)
+        for pulse in ("incident", "transmitted", "reflected"):
+            assert self._form(page, pulse)[self._PP] == 14768, pulse
+        page._save_params()
+        assert fresh_state.detection_form_data["transmitted"][self._PP] == 14768
+
+    def test_only_a_pulse_without_stored_points_takes_the_derived_value(self, page, fresh_state):
+        """A pulse whose stored record lacks the field (or whose striker changed) is filled."""
+        page._setup_ui()
+        fresh_state.pulse_characteristics = {"pulse_points": 14768}
+        fresh_state.detection_form_data = {"incident": {self._PP: 14200},
+                                           "transmitted": {f"{DYN_NS}hasKTrials": "6000,4000,2000"}}
+        self._enter(page)
+        assert self._form(page, "incident")[self._PP] == 14200
+        assert self._form(page, "transmitted")[self._PP] == 14768
+        assert self._form(page, "reflected")[self._PP] == 14768
+
+    def test_a_typed_value_is_saved_as_typed(self, page, fresh_state):
+        """The record stores the pulse points the windows were detected with, not 2L/C over them."""
+        page._setup_ui()
+        fresh_state.pulse_characteristics = {"pulse_points": 14768}
+        self._enter(page)
+        page.form_builder.set_form_data(page._pulse_forms["incident"], {self._PP: 13000})
+        page._save_params()
+        assert fresh_state.detection_form_data["incident"][self._PP] == 13000
+        assert fresh_state.detection_form_data["reflected"][self._PP] == 14768
+
+    def test_stored_reflected_polarity_is_not_replaced_by_the_link_default(self, page, fresh_state):
+        """A stored compressive reflected detection stays compressive (the link default is tensile)."""
+        page._setup_ui()
+        compressive = f"{DYN_NS}CompressivePolarity"
+        fresh_state.detection_form_data = {"reflected": {self._POLARITY: compressive}}
+        self._enter(page)
+        assert self._form(page, "reflected")[self._POLARITY] == compressive
 
 
 class TestSaveParamsWindowSource:

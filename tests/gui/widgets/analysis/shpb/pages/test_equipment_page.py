@@ -56,6 +56,9 @@ Validates that:
     is None.
   - Returns False when ``equipment_form_data`` is None / empty.
   - Returns False when any required bar URI is missing.
+- ``_store_pulse_characteristics`` drops the detection's stored
+  ``dyn:hasPulsePoints`` only when the derived ``pulse_points`` changed
+  (a new striker), never on the first computation after a load.
 - Computed-pulse provenance (finding H9), on the real ontology manager
   with an unbuilt form (``form_widget`` None):
   - ``_store_pulse_characteristics`` stamps each of the 5 pulse QV
@@ -662,3 +665,42 @@ class TestComputedPulseProvenance:
         velocity = next(graph.objects(subject, URIRef(f"{DYN_NS}hasStrikerVelocity")))
         assert (velocity, _PROV.wasGeneratedBy, None) not in graph
         assert (velocity, _DCT.source, None) not in graph
+
+
+class TestStrikerChangeReleasesStoredPulsePoints:
+    """A changed striker is a newer choice than the detection's stored pulse points.
+
+    ``_store_pulse_characteristics`` drops ``dyn:hasPulsePoints`` from every
+    pulse's detection form data when the derived ``pulse_points`` changed,
+    so the detection page fills the new 2L/C
+    (``pipeline.derived_pulse_points``).  The first computation after a
+    load drops nothing: a loaded record keeps its stored pulse points.
+    """
+
+    _PP = f"{DYN_NS}hasPulsePoints"
+
+    def _detection(self, fresh_state):
+        fresh_state.detection_form_data = {
+            pulse: {self._PP: 14200, f"{DYN_NS}hasKTrials": "6000,4000,2000"}
+            for pulse in ("incident", "transmitted", "reflected")}
+
+    def test_first_computation_keeps_stored_points(self, pulse_page, fresh_state):
+        self._detection(fresh_state)
+        pulse_page._store_pulse_characteristics()
+        assert fresh_state.pulse_characteristics["pulse_points"]
+        assert all(d[self._PP] == 14200 for d in fresh_state.detection_form_data.values())
+
+    def test_unchanged_striker_keeps_stored_points(self, pulse_page, fresh_state):
+        self._detection(fresh_state)
+        pulse_page._store_pulse_characteristics()
+        pulse_page._store_pulse_characteristics()
+        assert all(d[self._PP] == 14200 for d in fresh_state.detection_form_data.values())
+
+    def test_changed_striker_drops_stored_points(self, pulse_page, fresh_state):
+        self._detection(fresh_state)
+        pulse_page._store_pulse_characteristics()
+        fresh_state.equipment_properties["striker_bar"]["length"] = 457.2
+        pulse_page._store_pulse_characteristics()
+        for data in fresh_state.detection_form_data.values():
+            assert self._PP not in data
+            assert data[f"{DYN_NS}hasKTrials"] == "6000,4000,2000"   # other choices stay
