@@ -73,7 +73,8 @@ from typing import NotRequired, TypedDict
 COMPUTED_SOURCE = "Computed"
 
 # The other side of the same vocabulary: a value a person chose (or a caller
-# acting for one).  Stored as dyn:hasWindowSource / dyn:hasShiftSource on SHPB
+# acting for one).  Stored as dyn:hasWindowSource and as dc:source on each SHPB
+# result shift (dyn:hasShiftSource on records written before 2026-10-16) on SHPB
 # pulse windows and shift pairs, against COMPUTED_SOURCE for detected /
 # searched ones; it is also one of ProvenancedQuantityValueWidget's categories.
 USER_SOURCE = "User"

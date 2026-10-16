@@ -110,6 +110,9 @@ Stage = Literal["setup", "analysis"]
 
 #: Placeholder IDs of the wizard's page graphs (renamed on write).
 ALIGNMENT_PLACEHOLDER = "_val_alignment"
+#: The shift search's nodes: the activity, its passes (``<prefix>_pass_<n>``)
+#: and chosen run, renamed ``<test>_shift_search...`` on write.
+SHIFT_SEARCH_PLACEHOLDER = "_val_shift_search"
 SEGMENTATION_PLACEHOLDER = "_val_segmentation"
 TRUST_CARD_PLACEHOLDER = "_val_trust_card"
 DAQ_PLACEHOLDERS = {"incident": "_val_incident_daq", "transmitted": "_val_transmitted_daq"}
@@ -127,6 +130,8 @@ EQUIPMENT_EXCLUDED_PROPERTIES = frozenset({
     "hasAlignmentParams", "hasScienceTrustCard", "hasPulseDetectionParams",
     "hasSegmentationParams", "hasDataSeries", "hasAnalysisFile",
     "hasIncidentStrainGauge", "hasTransmissionStrainGauge", "hasUser",
+    # the alignment page's results and search (alignment_graph)
+    "hasTransmittedShift", "hasReflectedShift", "hasFrontIndex", "hasShiftSearch",
 })
 
 # Parquet twin of the processed CSV.
@@ -346,11 +351,40 @@ def segmentation_graph(state: Any, *, writer: InstanceWriter, ontology_manager: 
 
 
 def alignment_graph(state: Any, *, writer: InstanceWriter, ontology_manager: OntologyManager) -> Graph | None:
-    """The alignment page's contribution: the ``dyn:AlignmentParams`` instance."""
+    """
+    The alignment page's contribution: the inputs, the shift search and its results.
+
+    The ``dyn:AlignmentParams`` instance from ``state.alignment_form_data``
+    (the inputs: weights, k-linear, the t = 0 threshold, the centred
+    segment length) and, through
+    :func:`~dynamat.mechanical.shpb.io.shift_search.add_alignment_triples`,
+    its requested box and region, the shifts and front index on the test
+    (placeholder ``dyn:_val_equipment``), and the
+    ``dyn:ShiftSearchActivity`` with its passes and chosen run from
+    ``state.shift_search`` (placeholders :data:`SHIFT_SEARCH_PLACEHOLDER`).
+    The activity's operator and stamps are the writer's
+    (:func:`write_test_bundle`).
+    """
+    from dynamat.gui.parsers import rdf_core
+
+    from . import shift_search as SS
+
     if not state.alignment_form_data:
         return None
-    return graph_from_form_data(state.alignment_form_data, f"{DYN_NS}AlignmentParams",
-                                ALIGNMENT_PLACEHOLDER, writer=writer, ontology_manager=ontology_manager)
+    inputs = {k: v for k, v in state.alignment_form_data.items() if k not in SS.NON_INPUT_ALIGNMENT_PROPERTIES}
+    graph = graph_from_form_data(inputs, f"{DYN_NS}AlignmentParams",
+                                 ALIGNMENT_PLACEHOLDER, writer=writer, ontology_manager=ontology_manager)
+    ns = writer.ns_manager
+    SS.add_alignment_triples(
+        graph, test_node=rdf_core.create_instance_uri(TEST_PLACEHOLDER, ns),
+        align_node=rdf_core.create_instance_uri(ALIGNMENT_PLACEHOLDER, ns),
+        form=state.alignment_form_data, search=getattr(state, "shift_search", None),
+        is_elastic=bool(state.is_elastic),
+        names={"activity": _DYN[SHIFT_SEARCH_PLACEHOLDER], "pass": _DYN[f"{SHIFT_SEARCH_PLACEHOLDER}_pass"],
+               "run": _DYN[f"{SHIFT_SEARCH_PLACEHOLDER}_run"]},
+        ontology_graph=ontology_manager.graph, ns_manager=ns,
+    )
+    return graph
 
 
 def results_graph(state: Any, *, writer: InstanceWriter, ontology_manager: OntologyManager) -> Graph | None:
@@ -514,7 +548,8 @@ def rename_instance_ids(graph: Graph, state: Any, ns_manager: Any) -> Graph:
 
     ``dyn:_val_equipment`` -> ``dyn:<test id>``; ``_val_alignment`` /
     ``_val_segmentation`` / ``_val_trust_card`` / the DAQ and detection
-    placeholders -> ``<test id>_<role>``; raw series, raw CSV, windowed
+    placeholders -> ``<test id>_<role>``; the shift search's
+    ``_val_shift_search...`` -> ``<test id>_shift_search...``; raw series, raw CSV, windowed
     and processed series and the processed CSV by the URIs the state
     recorded (the raw-data page may have used a ``_val`` prefix, before
     the test ID existed).  Blank-node subjects stay blank nodes.
@@ -558,6 +593,11 @@ def rename_instance_ids(graph: Graph, state: Any, ns_manager: Any) -> Graph:
         replacements[uri] = str(_DYN[f"{clean}_{key}"])
     if state.processed_file_uri:
         replacements[state.processed_file_uri] = str(_DYN[f"{clean}_processed_csv"])
+
+    search_prefix = str(_DYN[SHIFT_SEARCH_PLACEHOLDER])
+    for node in set(graph.subjects()) | set(graph.objects()):
+        if isinstance(node, URIRef) and str(node).startswith(search_prefix):
+            replacements[str(node)] = str(_DYN[f"{clean}_shift_search"]) + str(node)[len(search_prefix):]
 
     final = Graph()
     rdf_core.setup_namespaces(final, ns_manager)
@@ -716,7 +756,7 @@ def apply_test_stamps(
     now: datetime | None = None,
 ) -> None:
     """
-    Operator and provenance stamps on the test, through the shared stamp writer.
+    Operator and provenance stamps on the test (or its shift search), through the shared stamp writer.
 
     ``dyn:hasUser`` is *user*; :func:`dynamat.ontology.provenance.
     apply_provenance_stamps` decides the rest: a new test gets creation
@@ -1064,6 +1104,10 @@ def write_test_bundle(
                                           ns_manager=ns)
             add_calibration_certificate(final, state, clean)
         apply_test_stamps(final, test_node, user, is_new=is_new, target_ttl=target_ttl, now=now)
+        # The shift search is an activity too: its operator and stamps (an
+        # edit keeps the stored search's creation stamps, if it had one).
+        for activity in list(final.subjects(RDF.type, _DYN.ShiftSearchActivity)):
+            apply_test_stamps(final, activity, user, is_new=is_new, target_ttl=target_ttl, now=now)
         _log_duplicates(final)
 
         contract = get_cached_contract(ontology_manager)

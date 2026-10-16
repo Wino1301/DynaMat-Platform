@@ -36,6 +36,15 @@ Ontology Terms
   SHACL-required clipping-detection metadata
 - ``dyn:ScienceTrustCard`` + ``dqv:QualityMeasurement`` — DQV trust
   card extracted into ``state.metrics_form_data``
+- ``dyn:hasTransmittedShift`` / ``dyn:hasReflectedShift`` /
+  ``dyn:hasShiftSearchRegion`` / ``dyn:hasShiftSearch`` /
+  ``dyn:hasFrontIndex`` — the alignment's requested box (into
+  ``state.alignment_form_data``), results and search (into
+  ``state.shift_search``), read in either schema by
+  :mod:`dynamat.mechanical.shpb.io.shift_search` (the deprecated
+  ``dyn:hasTransmittedShiftValue`` / ``dyn:hasTransmittedSearchMin`` /
+  ``dyn:hasAlignmentSeed`` / ``dyn:hasShiftSource`` of a record written
+  before 2026-10-16 included)
 
 Related Modules
 ---------------
@@ -109,6 +118,12 @@ _SUB_INSTANCE_PREDICATES = {
     # equipment form, recomputed on every export.)
     f"{DYN_NS}hasPulseRiseTime",
     f"{DYN_NS}hasAnalysisTimestamp",
+    # The alignment's results and its shift search (alignment form data and
+    # state.shift_search, through io.shift_search).
+    f"{DYN_NS}hasTransmittedShift",
+    f"{DYN_NS}hasReflectedShift",
+    f"{DYN_NS}hasFrontIndex",
+    f"{DYN_NS}hasShiftSearch",
     # Provenance stamps (dynamat.ontology.provenance)
     f"{DYN_NS}hasCreatedBy",
     f"{DYN_NS}hasCreatedDate",
@@ -167,6 +182,8 @@ class SHPBStateLike(Protocol):
     segmentation_form_data: dict[str, Any] | None
     alignment_form_data: dict[str, Any] | None
     loaded_alignment_form_data: dict[str, Any] | None
+    shift_search: Any | None                    # io.shift_search.ShiftSearch
+    loaded_shift_search: Any | None
     metrics_form_data: dict[str, Any] | None
     equilibrium_form_data: dict[str, Any] | None   # legacy
     export_form_data: dict[str, Any] | None
@@ -532,19 +549,35 @@ class TestTTLLoader:
             break  # Only one expected
 
     def _load_alignment_form_data(self, state: SHPBStateLike) -> None:
-        """Extract AlignmentParams into state.alignment_form_data.
+        """Extract the alignment: inputs into ``state.alignment_form_data``, results into ``state.shift_search``.
 
-        A copy is kept as ``state.loaded_alignment_form_data`` (``None``
-        when the record has no alignment): the record's search inputs,
-        which the alignment page edits in ``alignment_form_data`` and
-        :func:`~dynamat.mechanical.shpb.pipeline.search_mode` compares
-        with to tell a replay from a new search.
+        The ``dyn:AlignmentParams`` inputs, with the requested box and
+        region (:func:`~dynamat.mechanical.shpb.io.shift_search.read_box`;
+        a shift set by hand is a pinned box), and the shifts, front index
+        and search (:func:`~dynamat.mechanical.shpb.io.shift_search.read_shift_search`),
+        in either schema; the deprecated result properties of a legacy
+        record never reach the form data.  Copies are kept as
+        ``state.loaded_alignment_form_data`` / ``state.loaded_shift_search``
+        (``None`` when the record has no alignment): the record's search
+        inputs and search, which
+        :func:`~dynamat.mechanical.shpb.pipeline.search_mode` compares the
+        edited form with to tell a replay from a new search, and
+        :func:`~dynamat.mechanical.shpb.pipeline.align_shifts` replays.
         """
+        from . import shift_search as SS
+
         state.loaded_alignment_form_data = None
-        for align_uri in self._graph.subjects(RDF.type, DYN.AlignmentParams):
-            state.alignment_form_data = self._extract_properties(align_uri)
-            state.loaded_alignment_form_data = dict(state.alignment_form_data)
-            break  # Only one expected
+        state.loaded_shift_search = None
+        align_uri = SS.alignment_node(self._graph, self._test_uri)
+        if align_uri is None:
+            return
+        is_elastic = bool(getattr(state, "is_elastic", False)) or SS.is_elastic_test(self._graph, self._test_uri)
+        inputs = {k: v for k, v in self._extract_properties(align_uri).items()
+                  if k not in SS.NON_INPUT_ALIGNMENT_PROPERTIES}
+        state.alignment_form_data = {**inputs, **SS.read_box(self._graph, self._test_uri, is_elastic=is_elastic)}
+        state.loaded_alignment_form_data = dict(state.alignment_form_data)
+        state.shift_search = SS.read_shift_search(self._graph, self._test_uri, is_elastic=is_elastic)
+        state.loaded_shift_search = state.shift_search
 
     def _load_trust_card_form_data(self, state: SHPBStateLike) -> None:
         """Extract ScienceTrustCard into state.metrics_form_data.

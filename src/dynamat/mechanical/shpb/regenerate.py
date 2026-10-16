@@ -19,8 +19,10 @@ How it stays faithful
 ---------------------
 - **Stored shifts are applied, never re-derived.**
   :meth:`PulseAligner.apply_shifts` re-applies the integer shifts persisted on
-  ``dyn:AlignmentParams`` (``hasTransmittedShiftValue`` /
-  ``hasReflectedShiftValue``).  :meth:`PulseAligner.align` — an unseeded
+  test (``dyn:hasTransmittedShift`` / ``dyn:hasReflectedShift``; a
+  legacy record's ``dyn:hasTransmittedShiftValue`` /
+  ``dyn:hasReflectedShiftValue``, read by the loader into
+  ``state.shift_search``).  :meth:`PulseAligner.align` — an unseeded
   ``scipy.optimize.differential_evolution`` search — is never called:
   re-running it yields different shifts and drifts every derived metric.
 - **Every other parameter comes off the TTL too**, through the one

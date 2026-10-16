@@ -95,6 +95,7 @@ class _StubState:
         self.time_vector = kwargs.get('time_vector')
         self.sampling_interval = kwargs.get('sampling_interval', 0.001)
         self.alignment_form_data = kwargs.get('alignment_form_data', {})
+        self.shift_search = kwargs.get('shift_search')
         self.pulse_characteristics = kwargs.get('pulse_characteristics', {})
         self.equipment_form_data = kwargs.get('equipment_form_data', {})
         self.daq_config = kwargs.get('daq_config', {})
@@ -298,7 +299,9 @@ class TestExtractMetricsInputs:
             extract_metrics_inputs(state, _StubOM())
         assert any('material URI missing' in r.message for r in caplog.records)
 
-    def test_pulse_boundaries_from_alignment_form(self):
+    def test_pulse_boundaries_from_the_front_index(self):
+        from dynamat.mechanical.shpb.io.shift_search import ShiftSearch
+
         state = _StubState(
             equipment_properties={
                 'incident_bar': {'material_uri': 'dyn:SS316'},
@@ -307,7 +310,7 @@ class TestExtractMetricsInputs:
             },
             specimen_data={f'{_DYN}hasMaterial': 'dyn:SS316'},
             calculation_results_si={'stress_1w': np.zeros(1000)},
-            alignment_form_data={f'{_DYN}hasFrontIndex': 250},
+            shift_search=ShiftSearch(0, 0, "Computed", "Computed", front_index=250),
             pulse_characteristics={'pulse_points': 500},
         )
         out = extract_metrics_inputs(state, _StubOM())
@@ -316,7 +319,9 @@ class TestExtractMetricsInputs:
 
     @pytest.mark.parametrize("shift, expected", [(-40, 59), (35, 99), (None, 99)])
     def test_transmitted_end_skips_a_negative_shift_fill(self, shift, expected):
-        align = {} if shift is None else {f'{_DYN}hasTransmittedShiftValue': shift}
+        from dynamat.mechanical.shpb.io.shift_search import ShiftSearch
+
+        search = None if shift is None else ShiftSearch(shift, 0, "Computed", "Computed")
         state = _StubState(
             equipment_properties={
                 'incident_bar': {'material_uri': 'dyn:SS316'},
@@ -325,7 +330,7 @@ class TestExtractMetricsInputs:
             },
             specimen_data={f'{_DYN}hasMaterial': 'dyn:SS316'},
             calculation_results_si={'transmitted_windowed': np.zeros(100)},
-            alignment_form_data=align,
+            shift_search=search,
         )
         assert extract_metrics_inputs(state, _StubOM())['transmitted_end_idx'] == expected
 

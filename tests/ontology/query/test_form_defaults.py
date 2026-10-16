@@ -64,9 +64,14 @@ class TestShippedDefaults:
         assert defaults[DYN + "hasDetectionPolarity"] == DYN + "TensilePolarity"
         assert defaults[DYN + "hasKTrials"] == "6000,4000,2000"   # class defaults kept
 
-    def test_alignment_seed_default(self, ontology_manager):
+    def test_alignment_seed_is_not_a_form_field(self, ontology_manager):
+        """The search seed left the alignment form (2026-10-16): the first seed is a code default."""
+        from dynamat.mechanical.shpb.core.pulse_alignment import DEFAULT_SEARCH_SEED
+
         defaults = class_defaults(ontology_manager, DYN + "AlignmentParams")
-        assert defaults[DYN + "hasAlignmentSeed"] == 1
+        assert DYN + "hasAlignmentSeed" not in defaults
+        assert not any(k.endswith(("SearchMin", "SearchMax", "ShiftValue")) for k in defaults)
+        assert DEFAULT_SEARCH_SEED == 1
 
     def test_operator_criterion_weights_default_off(self, ontology_manager):
         # S2: the shape terms stay off (linearity would tie the shifts to t = 0).

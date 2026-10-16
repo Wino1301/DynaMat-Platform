@@ -51,7 +51,7 @@ dyn:PulseDetectionParams rdf:type owl:Class ;
 ###  https://dynamat.utep.edu/ontology#AlignmentParams
 dyn:AlignmentParams rdf:type owl:Class ;
                     rdfs:label "Alignment Parameters"@en ;
-                    rdfs:comment "Configuration for PulseAligner optimization including fitness weights, linear region fraction, and search bounds for transmitted and reflected pulse shifts."@en .
+                    rdfs:comment "The inputs of the pulse-alignment shift search (PulseAligner): the fitness weights, the linear-region fraction, the t = 0 threshold, the centred segment length, and the requested pass-1 search box (dyn:hasTransmittedShift / dyn:hasReflectedShift as dyn:BoundsQuantityValue corridors, with the region they came from, dyn:hasShiftSearchRegion). Inputs only since 2026-10-16: the search that ran on them is a dyn:ShiftSearchActivity (prov:used this node) and the shifts it chose sit on the test (dyn:hasTransmittedShift / dyn:hasReflectedShift qudt:QuantityValue, dyn:hasFrontIndex). Records written before then also carry the deprecated result and replay properties here (dyn:hasTransmittedShiftValue, dyn:hasTransmittedSearchMin, dyn:hasAlignmentSeed, dyn:hasShiftSource, ...); readers still read them."@en .
 
 
 ###  https://dynamat.utep.edu/ontology#ShiftSearchActivity
@@ -425,93 +425,61 @@ dyn:hasTimingWeight rdf:type owl:DatatypeProperty ,
 ###  https://dynamat.utep.edu/ontology#hasTransmittedSearchMin
 dyn:hasTransmittedSearchMin rdf:type owl:DatatypeProperty ,
                                      owl:FunctionalProperty ;
+                            owl:deprecated true ;
                             rdfs:domain dyn:AlignmentParams ;
                             rdfs:range xsd:integer ;
-                            rdfs:comment "Minimum shift value for transmitted pulse search (samples)"@en ;
-                            rdfs:label "Transmitted Search Min"@en ;
-                            gui:hasDisplayName "Transmitted Min (samples)" ;
-                            gui:hasFormGroup "ShiftSearchBounds" ;
-                            gui:hasGroupOrder 3 ;
-                            gui:hasDisplayOrder 1 ;
-                            gui:hasDefaultValue -100 ;
-                            dyn:hasMinValue -10000 .
+                            rdfs:comment "Deprecated 2026-10-16: the lower bound of the transmitted shift search box, stored on dyn:AlignmentParams by records written before then (for a record the ensemble aligned, the chosen member's pass box, not the requested one). Replaced by dyn:hasTransmittedShift as a dyn:BoundsQuantityValue (qudt:lowerBound) on dyn:AlignmentParams (the requested box) and on each dyn:ShiftSearchPass (the box that pass searched). Writers no longer write it; readers still read it."@en ;
+                            rdfs:label "Transmitted Search Min"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#hasTransmittedSearchMax
 dyn:hasTransmittedSearchMax rdf:type owl:DatatypeProperty ,
                                      owl:FunctionalProperty ;
+                            owl:deprecated true ;
                             rdfs:domain dyn:AlignmentParams ;
                             rdfs:range xsd:integer ;
-                            rdfs:comment "Maximum shift value for transmitted pulse search (samples)"@en ;
-                            rdfs:label "Transmitted Search Max"@en ;
-                            gui:hasDisplayName "Transmitted Max (samples)" ;
-                            gui:hasFormGroup "ShiftSearchBounds" ;
-                            gui:hasGroupOrder 3 ;
-                            gui:hasDisplayOrder 2 ;
-                            gui:hasDefaultValue 100 ;
-                            dyn:hasMinValue -10000 .
+                            rdfs:comment "Deprecated 2026-10-16: the upper bound of the transmitted shift search box (see dyn:hasTransmittedSearchMin). Replaced by dyn:hasTransmittedShift as a dyn:BoundsQuantityValue (qudt:upperBound). Writers no longer write it; readers still read it."@en ;
+                            rdfs:label "Transmitted Search Max"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#hasReflectedSearchMin
 dyn:hasReflectedSearchMin rdf:type owl:DatatypeProperty ,
                                    owl:FunctionalProperty ;
+                          owl:deprecated true ;
                           rdfs:domain dyn:AlignmentParams ;
                           rdfs:range xsd:integer ;
-                          rdfs:comment "Minimum shift value for reflected pulse search (samples)"@en ;
-                          rdfs:label "Reflected Search Min"@en ;
-                          gui:hasDisplayName "Reflected Min (samples)" ;
-                          gui:hasFormGroup "ShiftSearchBounds" ;
-                          gui:hasGroupOrder 3 ;
-                          gui:hasDisplayOrder 3 ;
-                          gui:hasDefaultValue -100 ;
-                          dyn:hasMinValue -10000 .
+                          rdfs:comment "Deprecated 2026-10-16: the lower bound of the reflected shift search box (see dyn:hasTransmittedSearchMin). Replaced by dyn:hasReflectedShift as a dyn:BoundsQuantityValue (qudt:lowerBound) on dyn:AlignmentParams and dyn:ShiftSearchPass. Writers no longer write it; readers still read it."@en ;
+                          rdfs:label "Reflected Search Min"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#hasReflectedSearchMax
 dyn:hasReflectedSearchMax rdf:type owl:DatatypeProperty ,
                                    owl:FunctionalProperty ;
+                          owl:deprecated true ;
                           rdfs:domain dyn:AlignmentParams ;
                           rdfs:range xsd:integer ;
-                          rdfs:comment "Maximum shift value for reflected pulse search (samples)"@en ;
-                          rdfs:label "Reflected Search Max"@en ;
-                          gui:hasDisplayName "Reflected Max (samples)" ;
-                          gui:hasFormGroup "ShiftSearchBounds" ;
-                          gui:hasGroupOrder 3 ;
-                          gui:hasDisplayOrder 4 ;
-                          gui:hasDefaultValue 100 ;
-                          dyn:hasMinValue -10000 .
+                          rdfs:comment "Deprecated 2026-10-16: the upper bound of the reflected shift search box (see dyn:hasTransmittedSearchMin). Replaced by dyn:hasReflectedShift as a dyn:BoundsQuantityValue (qudt:upperBound). Writers no longer write it; readers still read it."@en ;
+                          rdfs:label "Reflected Search Max"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#hasTransmittedShiftValue
 dyn:hasTransmittedShiftValue rdf:type owl:DatatypeProperty ,
                                       owl:FunctionalProperty ;
+                             owl:deprecated true ;
                              rdfs:domain dyn:AlignmentParams ;
                              rdfs:range xsd:integer ;
-                             rdfs:comment "Optimized shift value applied to transmitted pulse in samples"@en ;
-                             rdfs:label "Transmitted Shift Value"@en ;
-                             gui:hasDisplayName "Transmitted Shift (samples)" ;
-                             gui:hasFormGroup "AlignmentResults" ;
-                             gui:hasGroupOrder 4 ;
-                             gui:hasDisplayOrder 1 ;
-                             gui:isReadOnly true ;
-                             dyn:hasMinValue -10000 ;
-                             dyn:hasMaxValue 10000 .
+                             rdfs:comment "Deprecated 2026-10-16: the transmitted shift (samples) stored on dyn:AlignmentParams by records written before then. Replaced by dyn:hasTransmittedShift on the test, a unitless qudt:QuantityValue with dc:source \"Computed\" (prov:wasGeneratedBy the dyn:ShiftSearchActivity, qudt:standardUncertainty the last pass's spread) or \"User\" (set by hand). Writers no longer write it; readers still read it."@en ;
+                             rdfs:label "Transmitted Shift Value"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#hasReflectedShiftValue
 dyn:hasReflectedShiftValue rdf:type owl:DatatypeProperty ,
                                     owl:FunctionalProperty ;
+                           owl:deprecated true ;
                            rdfs:domain dyn:AlignmentParams ;
                            rdfs:range xsd:integer ;
-                           rdfs:comment "Optimized shift value applied to reflected pulse in samples"@en ;
-                           rdfs:label "Reflected Shift Value"@en ;
-                           gui:hasDisplayName "Reflected Shift (samples)" ;
-                           gui:hasFormGroup "AlignmentResults" ;
-                           gui:hasGroupOrder 4 ;
-                           gui:hasDisplayOrder 2 ;
-                           gui:isReadOnly true ;
-                           dyn:hasMinValue -10000 ;
-                           dyn:hasMaxValue 10000 .
+                           rdfs:comment "Deprecated 2026-10-16: the reflected shift (samples) stored on dyn:AlignmentParams by records written before then. Replaced by dyn:hasReflectedShift on the test (see dyn:hasTransmittedShiftValue). Writers no longer write it; readers still read it."@en ;
+                           rdfs:label "Reflected Shift Value"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#hasCenteredSegmentPoints
@@ -545,39 +513,30 @@ dyn:hasFrontThreshold rdf:type owl:DatatypeProperty ,
 ###  https://dynamat.utep.edu/ontology#hasFrontIndex
 dyn:hasFrontIndex rdf:type owl:DatatypeProperty ,
                            owl:FunctionalProperty ;
-                  rdfs:domain dyn:AlignmentParams ;
+                  rdfs:domain [ rdf:type owl:Class ;
+                                owl:unionOf ( dyn:SHPBCompression dyn:AlignmentParams ) ] ;
                   rdfs:range xsd:integer ;
-                  rdfs:comment "Sample index where t=0 is set (incident pulse rise at hasFrontThreshold fraction of max amplitude)"@en ;
-                  rdfs:label "Front Index"@en ;
-                  gui:hasDisplayName "Front Index (t=0)" ;
-                  gui:hasFormGroup "AlignmentResults" ;
-                  gui:hasGroupOrder 4 ;
-                  gui:hasDisplayOrder 3 ;
-                  gui:isReadOnly true .
+                  rdfs:comment "Sample index of the aligned pulses where t = 0 is set: the first incident sample reaching dyn:hasFrontThreshold of its peak. An analysis result: on the test (dyn:SHPBCompression) since 2026-10-16, with the shifts; records written before then carry it on dyn:AlignmentParams, and readers still read it there. Output property, not shown in forms."@en ;
+                  rdfs:label "Front Index"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#hasAlignmentSeed
 dyn:hasAlignmentSeed rdf:type owl:DatatypeProperty ,
                               owl:FunctionalProperty ;
+                     owl:deprecated true ;
                      rdfs:domain dyn:AlignmentParams ;
                      rdfs:range xsd:integer ;
-                     rdfs:comment "Random seed of the differential-evolution shift search (PulseAligner.align). The search is stochastic; with the seed stored, re-running it on the same segmented pulses and bounds returns the same shifts. Since the two-pass seeded ensemble (2026-10-15) the stored seed is the chosen member's and the stored search bounds its pass's box, so one seeded search on them replays the shifts exactly. Absent on tests aligned before the seed was recorded (2026-10-13): those searches were unseeded and cannot be repeated, only their stored shifts re-applied."@en ;
-                     rdfs:label "Alignment Seed"@en ;
-                     gui:hasDisplayName "Search Seed" ;
-                     gui:hasFormGroup "AlignmentResults" ;
-                     gui:hasGroupOrder 4 ;
-                     gui:hasDisplayOrder 4 ;
-                     gui:isReadOnly true ;
-                     gui:hasDefaultValue 1 ;
-                     dyn:hasMinValue 1 .
+                     rdfs:comment "Deprecated 2026-10-16: the seed of the shift search stored on dyn:AlignmentParams between 2026-10-13 and then (since 2026-10-15 the chosen ensemble member's, replayed with the stored search bounds). Replaced by dyn:hasSeed on the chosen dyn:ShiftSearchRun (with its pass's box, the replay) and dyn:hasFirstSeed on each dyn:ShiftSearchPass. Absent on records aligned before 2026-10-13: those searches were unseeded. Writers no longer write it; readers still read it."@en ;
+                     rdfs:label "Alignment Seed"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#hasShiftSource
 dyn:hasShiftSource rdf:type owl:DatatypeProperty ,
                             owl:FunctionalProperty ;
+                   owl:deprecated true ;
                    rdfs:domain dyn:AlignmentParams ;
                    rdfs:range xsd:string ;
-                   rdfs:comment "Who chose the shift pair (dyn:hasTransmittedShiftValue / dyn:hasReflectedShiftValue): \"User\" when a person set them, directly or by pinning both search bounds of each shift (min = max), \"Computed\" when the alignment search found them inside the bounds. Same two words as dyn:hasWindowSource and the dc:source vocabulary on computed quantity values. Output property, not shown in forms."@en ;
+                   rdfs:comment "Deprecated 2026-10-16: who chose the shift pair (\"User\" or \"Computed\"), stored on dyn:AlignmentParams by records written before then, one word for both shifts. Replaced by dc:source on each shift quantity value on the test (dyn:hasTransmittedShift / dyn:hasReflectedShift), so the two shifts can differ; a \"Computed\" shift is prov:wasGeneratedBy its dyn:ShiftSearchActivity. Writers no longer write it; readers still read it."@en ;
                    rdfs:label "Shift Source"@en .
 
 

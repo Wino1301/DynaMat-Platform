@@ -88,8 +88,8 @@ callers store the decisions on ``dyn:PulseDetectionParams``
 (``dyn:hasStartIndex`` / ``dyn:hasEndIndex``, ``dyn:hasPulsePoints``,
 ``dyn:hasDetectionLowerBound`` / ``dyn:hasDetectionUpperBound``),
 ``dyn:SegmentationParams`` (``dyn:hasSegmentPoints``) and
-``dyn:AlignmentParams`` (``dyn:hasTransmittedShiftValue`` /
-``dyn:hasReflectedShiftValue``, ``dyn:hasFrontThreshold``).
+the test (``dyn:hasTransmittedShift`` / ``dyn:hasReflectedShift``) and
+``dyn:AlignmentParams`` (``dyn:hasFrontThreshold``).
 
 Related Modules
 ---------------

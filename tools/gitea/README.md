@@ -249,8 +249,10 @@ know the *existing* file is the stale side (e.g. it predates a deliberate
 analysis change).
 
 > **CRITICAL.** Regeneration must **apply the stored alignment shift values**
-> from each test TTL (`AlignmentParams.hasTransmittedShiftValue` /
-> `hasReflectedShiftValue`) and must **never re-run the alignment search**.
+> from each test TTL (the test's `dyn:hasTransmittedShift` /
+> `dyn:hasReflectedShift`; on records written before 2026-10-16
+> `AlignmentParams.hasTransmittedShiftValue` / `hasReflectedShiftValue`)
+> and must **never re-run the alignment search**.
 > That search (`scipy.optimize.differential_evolution` in
 > `src/dynamat/mechanical/shpb/core/pulse_alignment.py`) is unseeded and
 > stochastic — re-running it drifts and breaks reproducibility of every derived

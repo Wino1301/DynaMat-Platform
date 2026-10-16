@@ -45,6 +45,11 @@ Validates that:
   ``SHPBStateLike`` exactly as it does the wizard's state.
 - The compatibility re-export at the old GUI path still resolves to
   the same class.
+- The alignment reads through ``io.shift_search`` in both schemas: the
+  legacy fixture's bounds become the requested box and its results a
+  legacy ``state.shift_search``; a record in the 2026-10-16 schema loads
+  its box, region and search back equal; no result reaches the equipment
+  or alignment form data.
 - All three ``PulseDetectionParams`` are classified — by URI suffix,
   and by the polarity / applied-series fallback, both of which read
   values stored as URIs rather than bare strings.
@@ -235,6 +240,48 @@ class TestAlignmentFormData:
             "https://dynamat.utep.edu/ontology#hasFrontThreshold"
         ] == pytest.approx(0.08)
 
+    def test_a_legacy_record_reads_its_box_and_results(self, loaded_state):
+        """Schema before 2026-10-16: bounds and results on dyn:AlignmentParams, read through io.shift_search."""
+        from dynamat.mechanical.shpb.io import shift_search as SS
+
+        form = loaded_state.alignment_form_data
+        assert SS.box_of(form, "transmitted") == (800, 1000) and SS.box_of(form, "reflected") == (-3100, -3000)
+        assert not any(key in SS.LEGACY_ALIGNMENT_PROPERTIES for key in form)
+        record = loaded_state.shift_search
+        assert record.legacy and record.shifts == (1000, -3066) and record.front_index == 4681
+        assert loaded_state.loaded_shift_search is record
+        assert loaded_state.loaded_alignment_form_data == form
+
+    def test_a_new_schema_record_reads_back(self, loader, ss316_0040_test_ttl, tmp_path):
+        """The record the writer writes (2026-10-16) loads into the same form box and ShiftSearch."""
+        from dynamat.mechanical.shpb.core.pulse_alignment import EnsembleAlignment, SearchPass
+        from dynamat.mechanical.shpb.io import shift_search as SS
+
+        graph = Graph().parse(ss316_0040_test_ttl, format="turtle")
+        test = DYN["DYNML_SS316_0040_SHPBTest"]
+        align = SS.alignment_node(graph, test)
+        for prop in SS.LEGACY_ALIGNMENT_PROPERTIES:
+            graph.remove((align, URIRef(prop), None))
+        p1 = SearchPass((800, 1200), (-3300, -2800), (1, 2), ((1000, -3066), (1004, -3060)))
+        p2 = SearchPass((900, 1100), (-3166, -2966), (3, 4), ((1000, -3066), (1001, -3065)))
+        record = SS.from_ensemble(EnsembleAlignment(1000, -3066, 3, (900, 1100), (-3166, -2966), (p1, p2)),
+                                  ensemble=True, fitness=0.8, front_index=4681, is_elastic=False)
+        form = {SS.TRANSMITTED_SHIFT: SS.box_dict(800, 1200), SS.REFLECTED_SHIFT: SS.box_dict(-3300, -2800),
+                SS.SHIFT_SEARCH_REGION: SS.REGION_INDIVIDUALS["given"]}
+        SS.add_alignment_triples(graph, test_node=test, align_node=align, form=form, search=record,
+                                 is_elastic=False, names={"activity": DYN["S"], "pass": DYN["S_pass"],
+                                                          "run": DYN["S_run"]})
+        ttl = tmp_path / ss316_0040_test_ttl.name
+        graph.serialize(ttl, format="turtle")
+        state = SHPBAnalysisState()
+        assert loader.load(ttl, state) is True
+        assert state.shift_search == record
+        assert {k: state.alignment_form_data[k] for k in form} == form
+        assert not any(key in SS.LEGACY_ALIGNMENT_PROPERTIES for key in state.alignment_form_data)
+        # the results and the search link never reach the equipment form
+        assert not any(k.endswith(("Shift", "hasShiftSearch", "hasFrontIndex"))
+                       for k in state.equipment_form_data)
+
 
 class TestRetiredTukeyVocabulary:
     """The Tukey subsystem is gone; its vocabulary must not resurface.
@@ -424,6 +471,9 @@ class _HeadlessState:
     detection_form_data: dict = field(default_factory=dict)
     segmentation_form_data: Optional[dict] = None
     alignment_form_data: Optional[dict] = None
+    loaded_alignment_form_data: Optional[dict] = None
+    shift_search: Optional[Any] = None
+    loaded_shift_search: Optional[Any] = None
     metrics_form_data: Optional[dict] = None
     equilibrium_form_data: Optional[dict] = None
     export_form_data: Optional[dict] = None

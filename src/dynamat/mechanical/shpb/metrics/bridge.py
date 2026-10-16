@@ -41,7 +41,8 @@ Read (state-side):
   uncertainties via QuantityValue ``qudt:standardUncertainty`` BNodes)
 - ``dyn:hasFinalHeight`` / ``dyn:hasFinalDiameter`` — post-test dims
 - ``dyn:hasStrikerVelocity`` — equipment form
-- ``dyn:hasFrontIndex`` — pulse alignment form
+- ``dyn:hasFrontIndex`` / ``dyn:hasTransmittedShift`` — the alignment's
+  results (``state.shift_search``, :mod:`dynamat.mechanical.shpb.io.shift_search`)
 - ``dyn:hasWaveSpeed`` / ``dyn:hasElasticModulus`` /
   ``dyn:hasOriginalLength`` / ``dyn:hasOriginalDiameter`` /
   ``dyn:hasOriginalCrossSection`` / ``dyn:hasDistanceFromSpecimen``
@@ -391,8 +392,8 @@ def extract_metrics_inputs(state, ontology_manager) -> dict:
     pulse_start_idx = 0
     pulse_end_idx = len(stress_1w) if stress_1w is not None else 0
 
-    alignment_data = getattr(state, 'alignment_form_data', None) or {}
-    front_idx = alignment_data.get(f'{DYN}hasFrontIndex')
+    search = getattr(state, 'shift_search', None)
+    front_idx = search.front_index if search is not None else None
     pulse_chars = getattr(state, 'pulse_characteristics', None) or {}
     pulse_points = pulse_chars.get('pulse_points')
 
@@ -406,7 +407,7 @@ def extract_metrics_inputs(state, ontology_manager) -> dict:
     # moves the trace left and zero-fills its end (TailTruncation).
     transmitted_end_idx = None
     if aligned_transmitted is not None and len(aligned_transmitted):
-        shift_t = extract_numeric_value(alignment_data.get(f"{DYN}hasTransmittedShiftValue"))
+        shift_t = search.shift_t if search is not None else None
         fill = -int(shift_t) if shift_t is not None and int(shift_t) < 0 else 0
         transmitted_end_idx = max(0, len(aligned_transmitted) - 1 - fill)
 

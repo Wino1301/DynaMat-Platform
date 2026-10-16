@@ -8,13 +8,21 @@ Validates that:
 - ``detect_windows`` finds the three pulses with the forms' parameters
   (the reflected one tensile, on the incident channel);
 - ``segment_pulses`` stores segments, centring shifts and raw offsets;
-- ``search_shifts`` writes the bounds, shifts, seed and front index into
-  the alignment form and repeats exactly with the same seed;
-- ``apply_stored_shifts`` replays them without searching;
+- ``search_shifts`` records the shifts, front index and the search's
+  evidence (passes, chosen seed and fitness) on ``state.shift_search``,
+  leaves the alignment form (the inputs) alone, and repeats exactly with
+  the same seed; the last pass's box and the chosen seed replay it;
+- ``apply_stored_shifts`` replays ``state.shift_search``'s shifts without
+  searching;
 - ``search_mode`` (the wizard's and the service's rule) replays a stored
-  seeded search while its inputs (box, weights with the legacy rule,
-  k-linear, seed) are unchanged, and searches anew on any change; the t = 0
-  threshold counts only under a weighted linearity term;
+  seeded search while its inputs (requested box, weights with the legacy
+  rule, k-linear, first seed) are unchanged, and searches anew on any
+  change; the t = 0 threshold counts only under a weighted linearity term;
+- ``align_shifts`` keeps a stored search's evidence when its replay
+  reproduces the chosen run, and records a legacy record's replay as one
+  seeded search;
+- ``automatic_search_box`` (the wizard's and the service's new-analysis
+  box) is the toe box, else the geometric one;
 - ``derived_pulse_points`` (the wizard's and the service's rule) gives the
   striker's pulse points only where ``dyn:hasPulsePoints`` was not chosen;
 - ``stored_windows`` reads ``dyn:hasStartIndex`` / ``dyn:hasEndIndex``;
@@ -105,16 +113,22 @@ class TestStages:
         import copy
 
         first = copy.deepcopy(segmented)
+        inputs = dict(first.alignment_form_data)
         # a box around this record's optimum (~(24, -188)): the ensemble does not ask
         result = P.search_shifts(first, bounds_t=(-400, 400), bounds_r=(-400, 400), seed=3)
-        form = first.alignment_form_data
-        assert (form[f"{DYN}hasTransmittedShiftValue"], form[f"{DYN}hasReflectedShiftValue"]) == result.shifts
-        # the stored inputs replay the choice: the chosen member's box and seed
-        assert form[f"{DYN}hasAlignmentSeed"] == result.seed and 3 <= result.seed < 13
-        assert (form[f"{DYN}hasTransmittedSearchMin"], form[f"{DYN}hasTransmittedSearchMax"]) == result.bounds_t
+        record = first.shift_search
+        assert first.alignment_form_data == inputs                     # the inputs are not touched
+        assert record.shifts == result.shifts and record.source_t == record.source_r == "Computed"
+        assert record.method == "SeededDEEnsemble" and record.seed == result.seed and 3 <= result.seed < 13
+        assert len(record.passes) == 2 and not result.asks
+        assert record.passes[0].bounds_t == (-400, 400) and record.passes[0].first_seed == 3
+        assert record.passes[-1].bounds_t == result.bounds_t and record.passes[-1].first_seed == 8
+        assert record.passes[-1].spread == pytest.approx(result.passes[-1].spread, rel=1e-5)   # stored at 6 s.f.
+        assert record.passes[-1].agreeing == result.passes[-1].agreement(result.shifts)
+        assert record.uncertainty("transmitted") == pytest.approx(result.passes[-1].spread[0], rel=1e-5)
+        assert record.fitness is not None and 0.0 < record.fitness <= 1.0
         assert -400 <= result.bounds_t[0] <= result.bounds_t[1] <= 400
-        assert len(result.passes) == 2 and not result.asks
-        assert form[f"{DYN}hasFrontIndex"] >= 0
+        assert record.front_index >= 0
         assert first.time_vector is not None and set(first.aligned_pulses) == set(P.SPECIMEN_PULSES)
         second = copy.deepcopy(segmented)
         assert P.search_shifts(second, bounds_t=(-400, 400), bounds_r=(-400, 400), seed=3).shifts \
@@ -127,11 +141,13 @@ class TestStages:
     def test_stored_shifts_replay_without_search(self, segmented, monkeypatch):
         import copy
 
+        from dynamat.mechanical.shpb.io.shift_search import ShiftSearch
+
         state = copy.deepcopy(segmented)
-        state.alignment_form_data.update({f"{DYN}hasTransmittedShiftValue": 1300,
-                                          f"{DYN}hasReflectedShiftValue": -1500})
+        state.shift_search = ShiftSearch(1300, -1500, "Computed", "Computed")
         monkeypatch.setattr(P.PulseAligner, "align", lambda *a, **k: pytest.fail("searched"))
-        P.apply_stored_shifts(state)
+        front = P.apply_stored_shifts(state)
+        assert state.shift_search.front_index == front
         np.testing.assert_array_equal(
             state.aligned_pulses["transmitted"][1300:], state.segmented_pulses["transmitted"][:-1300])
 
@@ -270,13 +286,16 @@ class TestElastic:
                                 bounds_r=(-100, 100), seed=1).shifts
         assert found[1] == 0 and abs(found[0] - shift_t) < 50
         assert set(state.aligned_pulses) == {"incident", "transmitted"}
-        assert state.alignment_form_data[f"{DYN}hasReflectedSearchMin"] == -100
+        record = state.shift_search
+        assert record.passes[0].bounds_r is None and record.uncertainty("reflected") is None
 
     def test_reduced_card_in_seconds(self, ontology_manager):
         state = _elastic_state()
         state.pulse_windows = P.detect_windows(state, P.ELASTIC_PULSES)
         P.segment_pulses(state, P.ELASTIC_PULSES)
-        state.alignment_form_data[f"{DYN}hasTransmittedShiftValue"] = 0
+        from dynamat.mechanical.shpb.io.shift_search import ShiftSearch
+
+        state.shift_search = ShiftSearch(0, 0, "Computed", "Computed")
         P.apply_stored_shifts(state)
         # What P.calculate leaves for the bridge: the aligned axis in seconds.
         state.calculation_results_si = {"time_windowed": np.asarray(state.time_vector) * 1e-3}
@@ -321,42 +340,49 @@ class TestAlignmentWeights:
 class TestSearchMode:
     """``search_mode``: replay a stored seeded search or search anew, the wizard's and the service's rule."""
 
-    BOX = {"hasTransmittedSearchMin": 2, "hasTransmittedSearchMax": 212,
-           "hasReflectedSearchMin": -300, "hasReflectedSearchMax": -90}
+    BOX = {"transmitted": (2, 212), "reflected": (-300, -90)}
 
     def _stored(self, **extra):
         from dynamat.mechanical.shpb.core.pulse_alignment import DEFAULT_WEIGHTS
+        from dynamat.mechanical.shpb.io.shift_search import SHIFT_PROPERTIES, box_dict
 
-        form = {f"{DYN}{k}": v for k, v in self.BOX.items()}
+        form = {SHIFT_PROPERTIES[axis]: box_dict(*box) for axis, box in self.BOX.items()}
         form.update({f"{DYN}{P.WEIGHT_PROPERTIES[k]}": w for k, w in DEFAULT_WEIGHTS.items()})
-        form.update({f"{DYN}hasKLinear": 0.35, f"{DYN}hasAlignmentSeed": 8, f"{DYN}hasFrontThreshold": 0.08,
-                     f"{DYN}hasTransmittedShiftValue": 100, f"{DYN}hasReflectedShiftValue": -200})
+        form.update({f"{DYN}hasKLinear": 0.35, f"{DYN}hasFrontThreshold": 0.08})
         form.update({f"{DYN}{k}": v for k, v in extra.items()})
         return form
 
     def test_unchanged_inputs_replay(self):
         stored = self._stored()
         assert P.search_mode(stored, dict(stored), is_elastic=False) == "replay"
+        assert P.search_mode(stored, dict(stored), is_elastic=False, stored_seed=8, seed=8) == "replay"
 
     def test_no_record_or_no_stored_box_searches(self):
         stored = self._stored()
         assert P.search_mode(None, stored, is_elastic=False) == "search"
         assert P.search_mode({}, stored, is_elastic=False) == "search"
-        partial = {k: v for k, v in stored.items() if k != f"{DYN}hasReflectedSearchMax"}
+        partial = {k: v for k, v in stored.items() if k != f"{DYN}hasReflectedShift"}
         assert P.search_mode(partial, stored, is_elastic=False) == "search"
 
     @pytest.mark.parametrize("prop, value", [
-        ("hasTransmittedSearchMin", 1), ("hasReflectedSearchMax", -89), ("hasToeWeight", 0.5),
-        ("hasFBCWeight", 0.0), ("hasKLinear", 0.4), ("hasAlignmentSeed", 9),
+        ("hasTransmittedShift", (1, 212)), ("hasReflectedShift", (-300, -89)), ("hasToeWeight", 0.5),
+        ("hasFBCWeight", 0.0), ("hasKLinear", 0.4),
     ])
     def test_a_changed_search_input_searches(self, prop, value):
+        from dynamat.mechanical.shpb.io.shift_search import box_dict
+
         stored = self._stored()
-        assert P.search_mode(stored, {**stored, f"{DYN}{prop}": value}, is_elastic=False) == "search"
+        changed = box_dict(*value) if isinstance(value, tuple) else value
+        assert P.search_mode(stored, {**stored, f"{DYN}{prop}": changed}, is_elastic=False) == "search"
+
+    def test_a_changed_first_seed_searches(self):
+        stored = self._stored()
+        assert P.search_mode(stored, dict(stored), is_elastic=False, stored_seed=8, seed=9) == "search"
 
     def test_outputs_and_the_threshold_are_not_search_inputs(self):
         stored = self._stored()
-        current = {**stored, f"{DYN}hasFrontThreshold": 0.12, f"{DYN}hasTransmittedShiftValue": 0,
-                   f"{DYN}hasFrontIndex": 4000, f"{DYN}hasShiftSource": "User"}
+        current = {**stored, f"{DYN}hasFrontThreshold": 0.12, f"{DYN}hasCenteredSegmentPoints": 25000,
+                   f"{DYN}hasShiftSearchRegion": f"{DYN}GivenSearchRegion"}
         assert P.search_mode(stored, current, is_elastic=False) == "replay"
 
     def test_the_threshold_counts_under_a_weighted_linearity_term(self):
@@ -371,23 +397,28 @@ class TestSearchMode:
 
     def test_a_legacy_record_replays_with_its_legacy_weights_and_any_seed(self):
         """No toe / timing weight, no seed (aligned before 2026-10-15): absent = legacy, seed = the current."""
-        legacy = {f"{DYN}{k}": v for k, v in self.BOX.items()}
+        from dynamat.mechanical.shpb.io.shift_search import SHIFT_PROPERTIES, box_dict
+
+        legacy = {SHIFT_PROPERTIES[axis]: box_dict(*box) for axis, box in self.BOX.items()}
         legacy.update({f"{DYN}hasFBCWeight": 0.35, f"{DYN}hasCCCWeight": 0.25,
                        f"{DYN}hasSRCVWeight": 0.25, f"{DYN}hasNRMSEWeight": 0.15, f"{DYN}hasKLinear": 0.35})
-        shown = {**P.absent_weights(legacy), **legacy, f"{DYN}hasAlignmentSeed": 1}
+        shown = {**P.absent_weights(legacy), **legacy}
         assert shown[f"{DYN}hasToeWeight"] == 0.0 and shown[f"{DYN}hasTimingWeight"] == 0.0
-        assert P.search_mode(legacy, shown, is_elastic=False) == "replay"
-        assert P.search_mode(legacy, {**shown, f"{DYN}hasAlignmentSeed": 5}, is_elastic=False) == "replay"
+        assert P.search_mode(legacy, shown, is_elastic=False, stored_seed=None, seed=1) == "replay"
+        assert P.search_mode(legacy, shown, is_elastic=False, stored_seed=None, seed=5) == "replay"
         # the current defaults are not the record's fitness: a new search
         current = {**shown, f"{DYN}hasToeWeight": 0.63, f"{DYN}hasTimingWeight": 0.27}
         assert P.search_mode(legacy, current, is_elastic=False) == "search"
 
-    def test_elastic_ignores_the_unsearched_reflected_bounds(self):
+    def test_elastic_ignores_the_unsearched_reflected_box(self):
+        from dynamat.mechanical.shpb.io.shift_search import box_dict
+
         stored = self._stored()
         no_r = {k: v for k, v in stored.items() if "Reflected" not in k}
-        assert P.search_mode(no_r, {**stored, f"{DYN}hasReflectedSearchMin": -5}, is_elastic=True) == "replay"
+        assert P.search_mode(no_r, {**stored, f"{DYN}hasReflectedShift": box_dict(-5, 5)},
+                             is_elastic=True) == "replay"
         assert P.search_mode(no_r, no_r, is_elastic=False) == "search"       # a specimen test needs R
-        assert P.search_mode(no_r, {**no_r, f"{DYN}hasTransmittedSearchMax": 300},
+        assert P.search_mode(no_r, {**no_r, f"{DYN}hasTransmittedShift": box_dict(2, 300)},
                              is_elastic=True) == "search"
 
     def test_absent_weights(self):
@@ -398,19 +429,86 @@ class TestSearchMode:
         assert f"{DYN}hasToeWeight" not in filled and filled[f"{DYN}hasTimingWeight"] == 0.0
         assert filled[f"{DYN}hasFBCWeight"] == LEGACY_WEIGHTS["fbc"]
 
-    def test_a_searched_record_replays_its_shifts(self, segmented):
-        """End to end: the ensemble's stored inputs say replay, and one seeded search on them repeats it."""
+
+class TestAlignShifts:
+    """``align_shifts``: the replay keeps a reproduced search's evidence; a legacy replay is one seeded search."""
+
+    def _searched(self, segmented):
         import copy
 
+        from dynamat.mechanical.shpb.io.shift_search import SHIFT_PROPERTIES, box_dict
+
         first = copy.deepcopy(segmented)
-        result = P.search_shifts(first, bounds_t=(-400, 400), bounds_r=(-400, 400), seed=3)
-        stored = dict(first.alignment_form_data)
-        assert P.search_mode(stored, dict(stored), is_elastic=False) == "replay"
+        first.alignment_form_data.update({SHIFT_PROPERTIES["transmitted"]: box_dict(-400, 400),
+                                          SHIFT_PROPERTIES["reflected"]: box_dict(-400, 400)})
+        result = P.align_shifts(first, mode="search", bounds_t=(-400, 400), bounds_r=(-400, 400), seed=3)
+        return first, result
+
+    def test_a_searched_record_replays_its_shifts(self, segmented):
+        """End to end: the stored inputs say replay, one seeded search repeats it, the evidence is kept."""
+        import copy
+
+        first, result = self._searched(segmented)
+        stored_form, stored = dict(first.alignment_form_data), first.shift_search
+        assert P.search_mode(stored_form, dict(stored_form), is_elastic=False,
+                             stored_seed=stored.first_seed, seed=3) == "replay"
         replay = copy.deepcopy(segmented)
-        replay.alignment_form_data = dict(stored)
-        again = P.search_shifts(replay, bounds_t=result.bounds_t, bounds_r=result.bounds_r,
-                                seed=stored[f"{DYN}hasAlignmentSeed"], ensemble=False)
+        replay.alignment_form_data = dict(stored_form)
+        again = P.align_shifts(replay, mode="replay", bounds_t=(-400, 400), bounds_r=(-400, 400), seed=3,
+                               stored=stored)
+        assert again.shifts == result.shifts and len(again.passes) == 1
+        assert again.bounds_t == stored.passes[-1].bounds_t and again.seed == stored.seed
+        assert replay.shift_search == stored                         # the ensemble's record, kept
+
+    def test_a_replay_that_does_not_reproduce_records_what_ran(self, segmented):
+        import copy
+        from dataclasses import replace
+
+        first, _ = self._searched(segmented)
+        drifted = replace(first.shift_search, shift_t=first.shift_search.shift_t + 50)
+        replay = copy.deepcopy(segmented)
+        replay.alignment_form_data = dict(first.alignment_form_data)
+        P.align_shifts(replay, mode="replay", bounds_t=(-400, 400), bounds_r=(-400, 400), seed=3, stored=drifted)
+        assert replay.shift_search.method == "SingleSeededSearch"
+        assert replay.shift_search.shifts == first.shift_search.shifts
+        assert len(replay.shift_search.passes) == 1 and replay.shift_search.passes[0].run_count == 1
+
+    def test_a_legacy_replay_is_one_seeded_search_on_its_box(self, segmented):
+        import copy
+
+        from dynamat.mechanical.shpb.io.shift_search import SHIFT_PROPERTIES, ShiftSearch, box_dict
+
+        first, result = self._searched(segmented)
+        legacy = ShiftSearch(*result.shifts, "Computed", "Computed", seed=result.seed, legacy=True)
+        replay = copy.deepcopy(segmented)
+        replay.alignment_form_data.update({SHIFT_PROPERTIES["transmitted"]: box_dict(*result.bounds_t),
+                                           SHIFT_PROPERTIES["reflected"]: box_dict(*result.bounds_r)})
+        again = P.align_shifts(replay, mode="replay", bounds_t=result.bounds_t, bounds_r=result.bounds_r,
+                               seed=1, stored=legacy)
         assert again.shifts == result.shifts
+        record = replay.shift_search
+        assert record.method == "SingleSeededSearch" and record.seed == result.seed
+        assert record.passes[0].bounds_t == result.bounds_t and record.uncertainty("transmitted") is None
+
+    def test_pinned_boxes_record_user_shifts_and_no_search(self, segmented):
+        import copy
+
+        state = copy.deepcopy(segmented)
+        P.align_shifts(state, mode="search", bounds_t=(30, 30), bounds_r=(-190, -190), seed=1)
+        record = state.shift_search
+        assert record.shifts == (30, -190) and (record.source_t, record.source_r) == ("User", "User")
+        assert record.method is None and not record.passes and record.source(False) == "User"
+
+    def test_one_pinned_shift_is_user_the_other_searched(self, segmented):
+        import copy
+
+        state = copy.deepcopy(segmented)
+        P.align_shifts(state, mode="search", bounds_t=(30, 30), bounds_r=(-400, 400), seed=1)
+        record = state.shift_search
+        assert record.shift_t == 30 and (record.source_t, record.source_r) == ("User", "Computed")
+        assert record.method == "SeededDEEnsemble"
+        assert all(p.bounds_t is None and p.bounds_r is not None for p in record.passes)
+        assert record.uncertainty("transmitted") is None and record.uncertainty("reflected") is not None
 
 
 class TestDerivedPulsePoints:
@@ -489,3 +587,18 @@ class TestToeSearchBounds:
 
     def test_needs_both_gauges(self, segmented):
         assert P.toe_search_bounds(segmented) is None        # no gauge parameters on the state
+
+
+class TestAutomaticSearchBox:
+    """``automatic_search_box``: the toe box, else the geometric one (both routes' new-analysis box)."""
+
+    def test_toe_first_then_geometry(self, segmented, ontology_manager, monkeypatch):
+        monkeypatch.setattr(P, "toe_search_bounds", lambda state: ((1, 3), (4, 6), (2, 5)))
+        assert P.automatic_search_box(segmented, ontology_manager) == ("toe", (1, 3), (4, 6), (2, 5))
+        monkeypatch.setattr(P, "toe_search_bounds", lambda state: None)
+        monkeypatch.setattr(P, "expected_shifts", lambda state, om: (1000.0, -500.0))
+        region, bounds_t, bounds_r, centre = P.automatic_search_box(segmented, ontology_manager)
+        assert region == "geometric" and centre is None
+        assert bounds_t[0] < 1000 < bounds_t[1] and bounds_r[0] < -500 < bounds_r[1]
+        monkeypatch.setattr(P, "expected_shifts", lambda state, om: None)
+        assert P.automatic_search_box(segmented, ontology_manager) is None

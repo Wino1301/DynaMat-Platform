@@ -21,7 +21,16 @@ Validates that:
   ``run_data.json`` with both strain gauges, ``index.html``; no ensemble
   spread for hand-set shifts); a dry run writes nothing to the data tree;
 - a searched analysis reports pass 2's spread and member agreement on the
-  result (never on the record) and the dashboard summary (E, peak stress);
+  result and the dashboard summary (E, peak stress), and records the
+  search (schema 2026-10-16): the requested box and its region on
+  ``dyn:AlignmentParams``, the shifts on the test (``Computed``,
+  ``prov:wasGeneratedBy`` the ``dyn:ShiftSearchActivity``, the pass-2
+  spread as uncertainty), the activity's passes and chosen run; no
+  deprecated property is written;
+- hand-set shifts are ``dc:source "User"`` per shift, with no search and
+  no box;
+- a saved search, re-analysed unchanged, replays with one seeded search on
+  its last pass's box and the chosen seed and keeps its record;
 - with no windows and shifts it detects (``Computed``) and searches the
   region centred on the geometric shift pair (``Computed``, seed kept);
 - an analysis edit of an analysed record (the fixture's stored operator
@@ -31,19 +40,20 @@ Validates that:
   seed, the stored shifts are reported, never carried; a caller's
   choice still wins over the stored one;
 - replay or search on an edit is ``pipeline.search_mode``'s rule (the
-  wizard's alignment page applies it too): the stored box given again,
-  the t = 0 threshold or a seed on a record that stores none replay; a
-  changed weight or k-linear runs the ensemble on the stored box, not
-  widened;
+  wizard's alignment page applies it too): the stored box given again
+  (``{"hasTransmittedShift": {"lower_bound", "upper_bound"}}``), the t = 0
+  threshold or a seed on a record that stores none replay; a changed
+  weight or k-linear runs the ensemble on the stored box, not widened; a
+  changed box is the caller's (``given``), not widened;
 - an applied analysis edit keeps the setup record's creation stamps,
   writes the bundle files and passes the full gate; a setup edit of the
   analysed record is refused;
 - repeated setup and analysis saves in one process leave ``om.graph``
   the size it was and never parse the specimen tree into it (the gate
   types the specimen from its own record);
-- an alignment output given as an analysis choice is refused; a 0
-  search bound (a field whose minimum is negative) is a value, as on the
-  form, while a 0 weight (minimum 0) is not filled by default; the
+- an alignment output (a deprecated result property) given as an
+  analysis choice is refused, the deprecated search-bound keys with the
+  replacement named; a 0 weight (minimum 0) is not filled by default; the
   service's analysis forms keep zeros (``keep_zeros``), so a given (or
   stored) 0 FBC weight is searched and written as 0, as on the wizard's
   form since audit D2;
@@ -60,7 +70,9 @@ Validates that:
 Ontology Terms
 --------------
 - ``dyn:SHPBCompression``, ``dyn:SHPBCompressionSetupShape``
-- ``dyn:hasWindowSource`` / ``dyn:hasShiftSource`` / ``dyn:hasAlignmentSeed``
+- ``dyn:hasWindowSource``; ``dyn:hasTransmittedShift`` / ``dyn:hasReflectedShift``
+  (box and result), ``dyn:ShiftSearchActivity`` / ``dyn:ShiftSearchPass`` /
+  ``dyn:ShiftSearchRun``; the legacy fixture's ``dyn:hasTransmittedSearchMin`` ...
 - ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` / ``dyn:hasModifiedBy``
 
 Fixtures used:
@@ -146,6 +158,31 @@ def _one_search(bounds_t, bounds_r, seed, shifts):
 
     one = SearchPass(tuple(bounds_t), tuple(bounds_r), (seed,), (tuple(shifts),))
     return EnsembleAlignment(shifts[0], shifts[1], seed, tuple(bounds_t), tuple(bounds_r), (one,))
+
+
+def _stub_search(calls, record):
+    """A ``pipeline.search_shifts`` stand-in: records its call, sets ``state.shift_search``, applies (900, -3050)."""
+    from dynamat.mechanical.shpb import pipeline as P
+    from dynamat.mechanical.shpb.io.shift_search import from_ensemble
+
+    def search(state, *, bounds_t, bounds_r, seed, dt_ms=None, ensemble=True, widen=False):
+        calls.append(record(state, tuple(bounds_t), tuple(bounds_r), seed, ensemble, widen))
+        result = _one_search(bounds_t, bounds_r, seed, (900, -3050))
+        state.shift_search = from_ensemble(result, ensemble=ensemble, fitness=0.5, front_index=None,
+                                           is_elastic=state.is_elastic)
+        P.apply_stored_shifts(state)
+        return result
+
+    return search
+
+
+_DEPRECATED = ("hasTransmittedShiftValue", "hasReflectedShiftValue", "hasTransmittedSearchMin",
+               "hasTransmittedSearchMax", "hasReflectedSearchMin", "hasReflectedSearchMax",
+               "hasAlignmentSeed", "hasShiftSource")
+
+
+def _no_deprecated(graph) -> bool:
+    return not any((None, URIRef(DYN + p), None) in graph for p in _DEPRECATED)
 
 
 def _files(folder: Path) -> list[str]:
@@ -280,8 +317,19 @@ class TestAnalysis:
         assert test["gauges"] == {"incident": "StrainGauge_SHPB_001", "transmission": "StrainGauge_SHPB_002"}
         assert TEST_ID in result.diagnostics["index"].read_text(encoding="utf-8")
         graph = result.record.graph
-        align = URIRef(DYN + f"{TEST_ID}_alignment")
-        assert graph.value(align, URIRef(DYN + "hasShiftSource")) == Literal("User", datatype=XSD.string)
+        test, align = URIRef(DYN + TEST_ID), URIRef(DYN + f"{TEST_ID}_alignment")
+        dc_source = URIRef("http://purl.org/dc/terms/source")
+        numeric = URIRef("http://qudt.org/schema/qudt/numericValue")
+        for prop, value in (("hasTransmittedShift", 1000), ("hasReflectedShift", -3066)):
+            qv = graph.value(test, URIRef(DYN + prop))
+            assert graph.value(qv, dc_source) == Literal("User", datatype=XSD.string)
+            assert graph.value(qv, numeric).toPython() == value
+            assert graph.value(qv, URIRef("http://www.w3.org/ns/prov#wasGeneratedBy")) is None
+            assert graph.value(align, URIRef(DYN + prop)) is None          # a pinned box is no corridor
+        assert graph.value(test, URIRef(DYN + "hasShiftSearch")) is None    # nothing was searched
+        assert graph.value(test, URIRef(DYN + "hasFrontIndex")) is not None
+        assert _no_deprecated(graph)
+        assert result.shift_search["sources"] == ["User", "User"] and result.shift_search["method"] is None
         detect = URIRef(DYN + f"{TEST_ID}_incident_detect")
         assert graph.value(detect, URIRef(DYN + "hasWindowSource")) == Literal("User", datatype=XSD.string)
 
@@ -306,12 +354,28 @@ class TestAnalysis:
         c_t, c_r = result.search_centre
         assert (first["bounds_t"], first["bounds_r"]) == ([c_t - 500, c_t + 500], [c_r - 500, c_r + 500])
         assert len(result.alignment_search["passes"]) == 2 and 3 <= result.seed <= 12
-        # pass 2's spread and agreement: reported on the result, never stored
+        # pass 2's spread and agreement: reported on the result and recorded on the search
         assert result.ensemble_spread == tuple(result.alignment_search["passes"][1]["spread"])
         agree, members = result.member_agreement
         assert members == 5 and 1 <= agree <= 5
-        stored = {str(p) for p in result.record.graph.predicates()}
-        assert not any("Spread" in p or "Agreement" in p for p in stored)
+        graph, test = result.record.graph, URIRef(DYN + TEST_ID)
+        assert _no_deprecated(graph)
+        activity = graph.value(test, URIRef(DYN + "hasShiftSearch"))
+        assert activity == URIRef(DYN + f"{TEST_ID}_shift_search")
+        assert graph.value(activity, URIRef(DYN + "hasShiftSearchMethod")) == URIRef(DYN + "SeededDEEnsemble")
+        assert graph.value(activity, URIRef(DYN + "hasUser")) == URIRef(USER)
+        assert graph.value(activity, URIRef(DYN + "hasCreatedBy")) == URIRef(USER)
+        align = graph.value(test, URIRef(DYN + "hasAlignmentParams"))
+        assert graph.value(activity, URIRef("http://www.w3.org/ns/prov#used")) == align
+        assert graph.value(align, URIRef(DYN + "hasShiftSearchRegion")) == URIRef(DYN + "ToeSearchRegion")
+        record = result.shift_search
+        assert record["method"] == "SeededDEEnsemble" and record["seed"] == result.seed
+        assert record["passes"][0]["bounds_t"] == first["bounds_t"] and record["passes"][0]["first_seed"] == 3
+        assert record["passes"][-1]["agreeing"] == agree
+        uncertainty = URIRef("http://qudt.org/schema/qudt/standardUncertainty")
+        shift_t = graph.value(test, URIRef(DYN + "hasTransmittedShift"))
+        assert graph.value(shift_t, uncertainty).toPython() == pytest.approx(result.ensemble_spread[0], rel=1e-5)
+        assert graph.value(shift_t, URIRef("http://www.w3.org/ns/prov#wasGeneratedBy")) == activity
         assert abs(result.shifts[0] - STORED_SHIFTS[0]) <= 425 and abs(result.shifts[1] - STORED_SHIFTS[1]) <= 425
         by = {c.number: c for c in result.checks.results}
         assert by[7].key == "S" and by[8].key == "E"
@@ -376,16 +440,25 @@ class TestAnalysis:
     def test_alignment_output_is_not_a_choice(self, om, setup_record):
         result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
                        analysis={"alignment": {"hasTransmittedShiftValue": 1000}})
-        assert any("alignment output" in e for e in result.errors)
+        assert any("hasTransmittedShiftValue is not a alignment form field" in e for e in result.errors)
+
+    def test_deprecated_box_keys_name_the_replacement(self, om, setup_record):
+        result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                       analysis={"alignment": {"hasTransmittedSearchMin": -300, "hasTransmittedSearchMax": 0}})
+        assert sum('"hasTransmittedShift": {"lower_bound"' in e for e in result.errors) == 2, result.errors
+
+    def test_a_box_above_its_upper_bound_is_refused(self, om, setup_record):
+        result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                       analysis={"alignment": {"hasTransmittedShift": {"lower_bound": 5, "upper_bound": 0}}})
+        assert any("is above upper bound" in e for e in result.errors), result.errors
 
     def test_zero_is_unfilled_only_at_the_spinbox_minimum(self, om):
         from dynamat.services._form_values import FormValues, evaluator_for
 
         form = FormValues(om, evaluator_for(om), DYN + "AlignmentParams", label="alignment",
                           errors=[], warnings=[])
-        values = form.normalise({"hasTransmittedSearchMin": -300, "hasTransmittedSearchMax": 0,
-                                 "hasRampMatchWeight": 0.0})
-        assert values == {DYN + "hasTransmittedSearchMin": -300, DYN + "hasTransmittedSearchMax": 0}
+        values = form.normalise({"hasRampMatchWeight": 0.0, "hasToeWeight": 0.5})
+        assert values == {DYN + "hasToeWeight": 0.5}
 
     def test_analysis_forms_keep_zeros(self, om):
         """``keep_zeros``: a 0 weight is a choice (the SHPB service's analysis forms)."""
@@ -401,15 +474,8 @@ class TestAnalysis:
         from dynamat.mechanical.shpb import pipeline as P
 
         weights = []
-
-        def search(state, *, bounds_t, bounds_r, seed, dt_ms=None, ensemble=True, widen=False):
-            weights.append(P.alignment_weights(state.alignment_form_data))
-            state.alignment_form_data.update({DYN + "hasTransmittedShiftValue": 900,
-                                              DYN + "hasReflectedShiftValue": -3050})
-            state.alignment_form_data[DYN + "hasFrontIndex"] = P.apply_stored_shifts(state)
-            return _one_search(bounds_t, bounds_r, seed, (900, -3050))
-
-        monkeypatch.setattr(P, "search_shifts", search)
+        monkeypatch.setattr(P, "search_shifts", _stub_search(
+            weights, lambda state, *_: P.alignment_weights(state.alignment_form_data)))
         result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
                        run_search_checks=False, analysis={"alignment": {"hasFBCWeight": 0}})
         assert not result.errors, result.errors
@@ -431,15 +497,8 @@ class TestAnalysis:
         from dynamat.mechanical.shpb import pipeline as P
 
         calls = []
-
-        def search(state, *, bounds_t, bounds_r, seed, dt_ms=None, ensemble=True, widen=False):
-            calls.append((tuple(bounds_t), tuple(bounds_r), seed, ensemble))
-            state.alignment_form_data.update({DYN + "hasTransmittedShiftValue": 900,
-                                              DYN + "hasReflectedShiftValue": -3050})
-            state.alignment_form_data[DYN + "hasFrontIndex"] = P.apply_stored_shifts(state)
-            return _one_search(bounds_t, bounds_r, seed, (900, -3050))
-
-        monkeypatch.setattr(P, "search_shifts", search)
+        monkeypatch.setattr(P, "search_shifts", _stub_search(
+            calls, lambda state, bt, br, seed, ensemble, widen: (bt, br, seed, ensemble)))
         result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
                        run_search_checks=False)
         assert not result.errors, result.errors
@@ -458,6 +517,14 @@ class TestAnalysis:
         assert str(graph.value(incident, URIRef(DYN + "hasKTrials"))) == "5000.0,2000.0,1000.0"
         alignment = graph.value(test, URIRef(DYN + "hasAlignmentParams"))
         assert graph.value(alignment, URIRef(DYN + "hasFrontThreshold")).toPython() == pytest.approx(0.08)
+        # The legacy record's box becomes the requested box; the replay is one seeded search.
+        assert result.stored_seed is None and _no_deprecated(graph)
+        assert result.shift_search["method"] == "SingleSeededSearch"
+        assert result.shift_search["passes"][0]["bounds_t"] == [800, 1000]
+        lower = URIRef("http://qudt.org/schema/qudt/lowerBound")
+        box_t = graph.value(alignment, URIRef(DYN + "hasTransmittedShift"))
+        assert graph.value(box_t, lower).toPython() == 800.0
+        assert graph.value(alignment, URIRef(DYN + "hasShiftSearchRegion")) is None   # unknown for a legacy box
         # A legacy record replays with the fitness it was aligned with: its own
         # four weights, the timing terms (absent then) at 0, not the defaults.
         weights = P.alignment_weights({str(prop): value.toPython()
@@ -468,7 +535,7 @@ class TestAnalysis:
 
     @pytest.mark.parametrize("alignment, seed, ensemble", [
         ({}, None, False),                                                  # the replay
-        ({"hasTransmittedSearchMin": 800, "hasTransmittedSearchMax": 1000}, None, False),   # the stored box
+        ({"hasTransmittedShift": {"lower_bound": 800, "upper_bound": 1000}}, None, False),   # the stored box
         ({"hasFrontThreshold": 0.12}, None, False),                         # not a search input
         ({}, 7, False),                       # no stored seed (legacy): the given one runs the replay
         ({"hasToeWeight": 0.5}, None, True),
@@ -487,20 +554,29 @@ class TestAnalysis:
         from dynamat.mechanical.shpb import pipeline as P
 
         calls = []
-
-        def search(state, *, bounds_t, bounds_r, seed, dt_ms=None, ensemble=True, widen=False):
-            calls.append((tuple(bounds_t), tuple(bounds_r), seed, ensemble, widen))
-            state.alignment_form_data.update({DYN + "hasTransmittedShiftValue": 900,
-                                              DYN + "hasReflectedShiftValue": -3050})
-            state.alignment_form_data[DYN + "hasFrontIndex"] = P.apply_stored_shifts(state)
-            return _one_search(bounds_t, bounds_r, seed, (900, -3050))
-
-        monkeypatch.setattr(P, "search_shifts", search)
+        monkeypatch.setattr(P, "search_shifts", _stub_search(
+            calls, lambda state, bt, br, seed, ensemble, widen: (bt, br, seed, ensemble, widen)))
         result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
                        run_search_checks=False, analysis={"alignment": alignment}, seed=seed)
         assert not result.errors, result.errors
         assert calls == [((800, 1000), (-3100, -3000), seed or 1, ensemble, False)]
         assert result.search_region == "stored"
+
+    def test_a_changed_box_is_the_callers_and_never_widens(self, om, analysed_record, monkeypatch):
+        from dynamat.mechanical.shpb import pipeline as P
+
+        calls = []
+        monkeypatch.setattr(P, "search_shifts", _stub_search(
+            calls, lambda state, bt, br, seed, ensemble, widen: (bt, br, ensemble, widen)))
+        result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                       run_search_checks=False,
+                       analysis={"alignment": {"hasTransmittedShift": {"lower_bound": 700, "upper_bound": 1100}}})
+        assert not result.errors, result.errors
+        assert calls == [((700, 1100), (-3100, -3000), True, False)]
+        assert result.search_region == "given"
+        graph, test = result.record.graph, URIRef(DYN + TEST_ID)
+        alignment = graph.value(test, URIRef(DYN + "hasAlignmentParams"))
+        assert graph.value(alignment, URIRef(DYN + "hasShiftSearchRegion")) == URIRef(DYN + "GivenSearchRegion")
 
     def test_realign_aligns_with_the_current_method(self, om, analysed_record, monkeypatch):
         """``realign=True`` drops the stored alignment inputs except the t = 0 threshold.
@@ -519,16 +595,9 @@ class TestAnalysis:
         ttl.write_text(text.replace("dyn:hasFrontThreshold 8e-02", "dyn:hasFrontThreshold 1.2e-01"),
                        encoding="utf-8")
         calls = []
-
-        def search(state, *, bounds_t, bounds_r, seed, dt_ms=None, ensemble=True, widen=False):
-            calls.append((tuple(bounds_t), tuple(bounds_r), seed, P.alignment_weights(state.alignment_form_data),
-                          ensemble, widen))
-            state.alignment_form_data.update({DYN + "hasTransmittedShiftValue": 900,
-                                              DYN + "hasReflectedShiftValue": -3050})
-            state.alignment_form_data[DYN + "hasFrontIndex"] = P.apply_stored_shifts(state)
-            return _one_search(bounds_t, bounds_r, seed, (900, -3050))
-
-        monkeypatch.setattr(P, "search_shifts", search)
+        monkeypatch.setattr(P, "search_shifts", _stub_search(
+            calls, lambda state, bt, br, seed, ensemble, widen: (
+                bt, br, seed, P.alignment_weights(state.alignment_form_data), ensemble, widen)))
         result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
                        run_search_checks=False, realign=True)
         assert not result.errors, result.errors
@@ -540,6 +609,33 @@ class TestAnalysis:
         graph, test = result.record.graph, URIRef(DYN + TEST_ID)
         alignment = graph.value(test, URIRef(DYN + "hasAlignmentParams"))
         assert graph.value(alignment, URIRef(DYN + "hasFrontThreshold")).toPython() == pytest.approx(0.12)
+
+    def test_a_saved_search_replays_and_keeps_its_record(self, om, setup_record, monkeypatch):
+        """Write the new schema, read it back, replay it exactly (one seeded search), keep the evidence."""
+        from dynamat.mechanical.shpb import pipeline as P
+
+        first = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                      analysis={p: {"hasKTrials": k} for p, k in OPERATOR_K_TRIALS.items()},
+                      seed=3, run_search_checks=False, dry_run=False)
+        assert first.ok and first.written, _messages(first)
+        stored = Graph().parse(first.ttl_path, format="turtle")
+        assert _no_deprecated(stored)
+        real, calls = P.search_shifts, []
+
+        def spy(state, **kwargs):
+            calls.append((kwargs["bounds_t"], kwargs["bounds_r"], kwargs["seed"], kwargs["ensemble"]))
+            return real(state, **kwargs)
+
+        monkeypatch.setattr(P, "search_shifts", spy)
+        again = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                      run_search_checks=False)
+        assert again.ok, _messages(again)
+        last = first.shift_search["passes"][-1]
+        assert calls == [(tuple(last["bounds_t"]), tuple(last["bounds_r"]), first.seed, False)]
+        assert again.shifts == first.shifts and again.stored_shifts == first.shifts
+        assert again.stored_seed == first.seed and again.search_region == "stored"
+        assert again.shift_search == first.shift_search                  # the ensemble's record, kept
+        assert again.windows == first.windows
 
     def test_a_caller_choice_wins_over_the_stored_one(self, om, analysed_record):
         result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
@@ -728,7 +824,7 @@ class TestElasticAnalysis:
         assert (result.window_source, result.shift_source) == ("Computed", "Computed")
         assert result.expected_shifts[1] == 0.0 and result.shifts[1] == 0
         assert abs(result.shifts[0] - result.expected_shifts[0]) < 100
-        assert result.search_bounds[1] == (-100, 100)                     # reflected: form defaults
+        assert result.search_bounds[1] == (0, 0)                          # no reflected shift to search
         by = {c.number: c for c in result.checks.results}
         assert "transmitted" in by[2].title and by[2].status == "pass"
         assert by[9].key == "transmission_coefficient" and by[9].status == "pass"
@@ -742,6 +838,8 @@ class TestElasticAnalysis:
         assert (test, URIRef(DYN + "hasMeasuredWaveSpeed"), None) in graph
         assert (test, URIRef(DYN + "hasPulseRiseTime"), None) in graph
         assert (test, URIRef(DYN + "hasReflectedDetectionParams"), None) not in graph
+        assert (None, URIRef(DYN + "hasReflectedShift"), None) not in graph      # one shift, one box
+        assert (test, URIRef(DYN + "hasTransmittedShift"), None) in graph and _no_deprecated(graph)
         assert all(p.exists() for p in result.diagnostics.values())
         row = json.loads(result.diagnostics["row"].read_text(encoding="utf-8"))
         assert row["is_elastic"] and row["test_id"] == ELASTIC_ID and row["member_agreement"][1] == 5
@@ -756,7 +854,7 @@ class TestElasticAnalysis:
         assert result.ok, _messages(result)
         assert (result.window_source, result.shift_source) == ("User", "User")
         assert result.shifts == (first.shifts[0], 0)
-        assert result.search_bounds == ((first.shifts[0], first.shifts[0]), (-100, 100))
+        assert result.search_bounds == ((first.shifts[0], first.shifts[0]), (0, 0))
 
     @pytest.mark.parametrize("kwargs, fragment", [
         ({"shifts": (5, 3)}, "one shift"),

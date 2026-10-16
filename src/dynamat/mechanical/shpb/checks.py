@@ -88,10 +88,14 @@ Ontology Terms
 --------------
 None read or written here: inputs are plain numbers and arrays.  The
 values come from ``dyn:PulseDetectionParams`` / ``dyn:SegmentationParams``
-/ ``dyn:AlignmentParams`` (``dyn:hasWindowSource``,
-``dyn:hasShiftSource``, ``dyn:hasAlignmentSeed``), the bars' material
-``dyn:hasWaveSpeed`` and the gauges' ``dyn:hasDistanceFromSpecimen``,
-through :func:`check_inputs_from_state`.
+/ ``dyn:AlignmentParams`` (``dyn:hasWindowSource``, the weights), the
+alignment's results and search (``dc:source`` on ``dyn:hasTransmittedShift`` /
+``dyn:hasReflectedShift``; the last ``dyn:ShiftSearchPass`` box and the
+chosen ``dyn:ShiftSearchRun``'s ``dyn:hasSeed``, or a legacy record's
+``dyn:hasShiftSource`` / search bounds / ``dyn:hasAlignmentSeed``, as
+``state.shift_search``), the bars' material ``dyn:hasWaveSpeed`` and the
+gauges' ``dyn:hasDistanceFromSpecimen``, through
+:func:`check_inputs_from_state`.
 
 Related Modules
 ---------------
@@ -139,7 +143,7 @@ logger = logging.getLogger(__name__)
 Status = Literal["pass", "warn", "fail", "n/a"]
 
 _DYN = "https://dynamat.utep.edu/ontology#"
-_USER_SOURCE = "User"   # dyn:hasWindowSource / dyn:hasShiftSource, set by hand
+_USER_SOURCE = "User"   # dyn:hasWindowSource / dc:source on a result shift, set by hand
 
 # --- 2. Bar wave speed (m/s) from the incident -> reflected arrivals ---
 # Corpus: 4534-5058 m/s (5th-95th pct), median 4883; 16 of 143 outside.
@@ -271,14 +275,15 @@ class CheckInputs:
     shifts : tuple of (int, int)
         The analysis's ``(shift_t, shift_r)``.
     bounds_t, bounds_r : tuple of (int, int)
-        Their search bounds.
+        The box of the one seeded search that replays them (the chosen
+        run's pass box; a shift set by hand pinned to its value).
     k_linear, weights, front_threshold
         Alignment parameters.
     window_source, shift_source : str
         ``"User"`` (set by hand) or ``"Computed"``.
     seed : int or None
-        The search seed (the chosen ensemble member's): check 1 replays
-        the search with it on the bounds.
+        The chosen run's seed: check 1 replays the search with it on the
+        bounds.
     stored_windows : dict or None
         Windows the record stores (check 1); ``None`` when there is no
         stored analysis to compare.
@@ -578,7 +583,7 @@ def _replay_shifts(
 ) -> tuple[str, float, str]:
     """``(status, worst sample gap, detail)`` of one seeded search on the stored box and seed."""
     if inputs.shift_source == _USER_SOURCE:
-        return "n/a", 0.0, "shifts set by hand (dyn:hasShiftSource \"User\")"
+        return "n/a", 0.0, "shifts set by hand (dc:source \"User\")"
     if not inputs.run_search:
         return "n/a", 0.0, "shift replay skipped"
     pulses = _pulses(inputs)
@@ -1065,6 +1070,8 @@ def check_inputs_from_state(
     -------
     CheckInputs
     """
+    from dynamat.mechanical.shpb.core.pulse_alignment import DEFAULT_SEARCH_SEED
+    from dynamat.mechanical.shpb.io import shift_search
     from dynamat.mechanical.shpb.pipeline import (  # lazy: io chain
         alignment_weights, resolve_raw_column, strain_factors,
     )
@@ -1114,6 +1121,14 @@ def check_inputs_from_state(
     inc_gauge, trs_gauge = eq.get("incident_gauge", {}), eq.get("transmission_gauge", {})
 
     weights = alignment_weights(align)
+    # The applied shifts and the one seeded search that replays them (the
+    # record's last pass box and chosen seed; a legacy record's stored box
+    # and seed), from state.shift_search (io.shift_search).
+    record = getattr(state, "shift_search", None)
+    replay_t, replay_r, replay_seed = (0, 0), (0, 0), DEFAULT_SEARCH_SEED
+    if record is not None:
+        replay_t, replay_r, stored_seed = shift_search.replay_inputs(record, align, is_elastic=is_elastic)
+        replay_seed = DEFAULT_SEARCH_SEED if stored_seed is None else stored_seed
     metrics = getattr(state, "metrics_result", None)
     if equilibrium is None and metrics is not None:
         judged = dict(_ELASTIC_METRICS if is_elastic else _EQUILIBRIUM_METRICS)
@@ -1135,15 +1150,15 @@ def check_inputs_from_state(
         segment_points=int(num(seg, "hasSegmentPoints", None) or num(align, "hasCenteredSegmentPoints", 25000)),
         segment_threshold=float(num(seg, "hasSegmentThreshold", 0.01)),
         sign_tolerance=float(num(seg, "hasSegmentSignTolerance", 0.0) or 0.0),
-        shifts=(int(num(align, "hasTransmittedShiftValue", 0)), int(num(align, "hasReflectedShiftValue", 0) or 0)),
-        bounds_t=(int(num(align, "hasTransmittedSearchMin", 0)), int(num(align, "hasTransmittedSearchMax", 0))),
-        bounds_r=(int(num(align, "hasReflectedSearchMin", 0)), int(num(align, "hasReflectedSearchMax", 0))),
+        shifts=record.shifts if record is not None else (0, 0),
+        bounds_t=replay_t,
+        bounds_r=replay_r,
         k_linear=float(num(align, "hasKLinear", 0.35)),
         weights=weights,
         front_threshold=float(num(align, "hasFrontThreshold", DEFAULT_FRONT_THRESHOLD)),
         window_source=window_source,
-        shift_source=str(align.get(_DYN + "hasShiftSource") or "Computed"),
-        seed=_int_or_none(num(align, "hasAlignmentSeed")) or 1,
+        shift_source=record.source(is_elastic) if record is not None else "Computed",
+        seed=replay_seed,
         stored_windows=stored_windows,
         detection=detection or None,
         incident_gauge_distance=si(inc_gauge.get("distance_from_specimen"), "dyn:hasDistanceFromSpecimen"),

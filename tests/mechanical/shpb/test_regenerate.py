@@ -111,7 +111,10 @@ class TestParameterCoercion:
 class TestAlignmentUsesStoredShifts:
     """Re-running the unseeded search would drift every derived metric."""
 
-    def _state(self, **align):
+    def _state(self, shift_t=None, shift_r=0):
+        """The stored shifts as the loader leaves them (``state.shift_search``; ``None``: none stored)."""
+        from dynamat.mechanical.shpb.io.shift_search import ShiftSearch
+
         state = R.RegenState()
         state.segmented_pulses = {
             'incident': np.ones(64),
@@ -119,7 +122,9 @@ class TestAlignmentUsesStoredShifts:
             'reflected': np.ones(64) * 3,
         }
         state.sampling_interval = 13.0
-        state.alignment_form_data = {f"{DYN}{k}": v for k, v in align.items()}
+        state.alignment_form_data = {}
+        if shift_t is not None:
+            state.shift_search = ShiftSearch(shift_t, shift_r, "Computed", "Computed")
         return state
 
     def test_applies_stored_shifts(self, monkeypatch):
@@ -130,9 +135,7 @@ class TestAlignmentUsesStoredShifts:
             return incident, transmitted, reflected
 
         monkeypatch.setattr(R.PulseAligner, "apply_shifts", staticmethod(_spy))
-        state = self._state(
-            hasTransmittedShiftValue=2400, hasReflectedShiftValue=-1250,
-        )
+        state = self._state(shift_t=2400, shift_r=-1250)
         R._align(state)
         assert seen == {'shift_t': 2400, 'shift_r': -1250}
 
@@ -143,25 +146,25 @@ class TestAlignmentUsesStoredShifts:
             )
 
         monkeypatch.setattr(R.PulseAligner, "align", _boom)
-        state = self._state(hasTransmittedShiftValue=10, hasReflectedShiftValue=-5)
+        state = self._state(shift_t=10, shift_r=-5)
         R._align(state)  # must not raise
         assert state.time_vector is not None
 
     def test_missing_stored_shift_is_refused(self):
-        state = self._state(hasReflectedShiftValue=-5)
+        state = self._state()
         with pytest.raises(ValueError, match="refusing to re-run"):
             R._align(state)
 
     def test_no_time_base_is_refused(self):
         """Neither a measurable raw column nor a stored interval."""
-        state = self._state(hasTransmittedShiftValue=10)
+        state = self._state(shift_t=10)
         state.sampling_interval = None
         state.raw_dt_ms = None
         with pytest.raises(ValueError, match="no usable time base"):
             R._align(state)
 
     def test_time_axis_spans_sampling_interval_times_length(self):
-        state = self._state(hasTransmittedShiftValue=0, hasReflectedShiftValue=0)
+        state = self._state(shift_t=0, shift_r=0)
         R._align(state)
         # The axis is `arange(n) * dt`, so n samples span (n-1) intervals:
         # 64 samples at 13 μs (0.013 ms) → 0.819 ms, not 0.832.
@@ -169,14 +172,14 @@ class TestAlignmentUsesStoredShifts:
         assert span == pytest.approx(63 * 0.013, rel=1e-6)
 
     def test_time_axis_step_matches_sampling_interval(self):
-        state = self._state(hasTransmittedShiftValue=0, hasReflectedShiftValue=0)
+        state = self._state(shift_t=0, shift_r=0)
         R._align(state)
         steps = np.diff(state.time_vector)
         # μs → ms: the aligner works in milliseconds.
         assert np.allclose(steps, 0.013, rtol=1e-9)
 
     def test_elastic_drops_the_reflected_channel(self):
-        state = self._state(hasTransmittedShiftValue=1)
+        state = self._state(shift_t=1)
         state.is_elastic = True
         R._align(state)
         assert 'reflected' not in state.aligned_pulses

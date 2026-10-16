@@ -48,8 +48,11 @@ Ontology Terms
 - ``dyn:SHPBCompression`` -- the record class every row is saved as
 - ``dyn:User`` -- ``--user`` must name one
 - ``dyn:StrainGauge`` -- ``--gauges``
-- ``dyn:hasWindowSource`` / ``dyn:hasShiftSource`` -- ``"User"`` for
-  ``--windows`` / ``--shifts``, else ``"Computed"``
+- ``dyn:hasWindowSource`` / ``dc:source`` on each result shift --
+  ``"User"`` for ``--windows`` / ``--shifts``, else ``"Computed"``
+- ``dyn:ShiftSearchActivity`` -- the search the record keeps (printed:
+  its method, chosen seed and fitness; a replay that reproduces it keeps
+  it)
 
 Related Modules
 ---------------
@@ -69,7 +72,9 @@ column ``hasStrikerLaunchPressure [unit:PSI]``, an uncertainty column
 **Choices file** (``analyze --choices``): JSON with the keys of
 ``save_shpb_test(analysis=...)``: ``detection``, ``incident``,
 ``transmitted``, ``reflected``, ``segmentation``, ``alignment``,
-``export``; each an object of that class's fields.
+``export``; each an object of that class's fields.  A search box is
+``{"alignment": {"hasTransmittedShift": {"lower_bound": -300,
+"upper_bound": 0}}}`` (``hasReflectedShift`` alike, in samples).
 """
 
 from __future__ import annotations
@@ -173,7 +178,8 @@ Examples:
                               "(an elastic test: I0:I1,T0:T1)")
     analyze.add_argument("--shifts", metavar="T,R",
                          help="transmitted, reflected shifts set by hand (an elastic test: T)")
-    analyze.add_argument("--seed", type=int, help="search seed (default: the ontology's)")
+    analyze.add_argument("--seed", type=int,
+                         help="the search's first seed (default: the stored search's, else 1)")
     analyze.add_argument("--realign", action="store_true",
                          help="an analysed record: align with the current method, not its stored "
                               "alignment inputs (its t = 0 threshold and detection are kept)")
@@ -387,10 +393,17 @@ def _print_analysis(result: Any, out: TextIO) -> None:
                   + ("" if elastic else f", {p['median'][1]:.0f}")
                   + f"  spread {p['spread'][0]:.1f}" + ("" if elastic else f", {p['spread'][1]:.1f}"),
                   file=out)
+    record = getattr(result, "shift_search", None)
     if result.shifts is not None:
         t, r = result.shifts
-        print(f"    shifts                T {t:9d}" + ("" if elastic else f"  R {r:9d}")
-              + f"  ({result.shift_source})", file=out)
+        sources = (record or {}).get("sources") or [result.shift_source, result.shift_source]
+        print(f"    shifts                T {t:9d} ({sources[0]})"
+              + ("" if elastic else f"  R {r:9d} ({sources[1]})"), file=out)
+    if record and record.get("method"):
+        fitness = record.get("fitness")
+        print(f"    recorded search       {record['method']}, {len(record.get('passes') or [])} pass(es), "
+              f"chosen seed {record.get('seed')}"
+              + ("" if fitness is None else f", fitness {fitness:.4f}"), file=out)
     report = result.checks
     if report is not None:
         print(f"    acceptance checks: {report.status.upper()}", file=out)

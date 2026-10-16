@@ -21,11 +21,14 @@ and the test-record writer read):
 2. :func:`segment_pulses` -- :meth:`PulseDetector.segment` with the
    ``dyn:SegmentationParams`` form data, keeping each segment's raw
    offset;
-3. :func:`apply_stored_shifts` or :func:`search_shifts` -- the stored
-   shift pair, or the seeded search (the two-pass seeded ensemble, or
-   one seeded search replaying a stored one; :func:`search_mode` is the
-   rule, shared by the wizard and the headless service, that picks
-   between the two);
+3. :func:`apply_stored_shifts` or :func:`align_shifts` -- the stored
+   shift pair, or the seeded search (:func:`search_shifts`: the two-pass
+   seeded ensemble, or one seeded search replaying a stored one;
+   :func:`search_mode` is the rule, shared by the wizard and the headless
+   service, that picks between the two).  The shifts, the front index and
+   the search's evidence land on ``state.shift_search``
+   (:class:`~dynamat.mechanical.shpb.io.shift_search.ShiftSearch`), the
+   inputs stay on ``state.alignment_form_data``;
 4. :func:`calculate` -- :func:`build_calculator` and the calculator,
    results in display units and in SI, as the results page keeps them;
 5. :func:`evaluate_metrics` -- the DQV trust card (the full card of a
@@ -38,8 +41,9 @@ interval off the whole time column), :func:`load_specimen_data` the
 specimen's flat property dict.  Search regions:
 :func:`toe_search_bounds` is the box around the v2 rules' shift pair
 (the first automatic region), :func:`expected_shifts` the shift pair the
-bars and gauges predict (the last); :func:`shift_source` the ``"User"``
-/ ``"Computed"`` rule of the alignment page.
+bars and gauges predict (the last); :func:`shift_source` the one-word
+``"User"`` / ``"Computed"`` rule for a pair (each shift carries its own
+on the record).
 
 Parameters are read from the form-data dicts exactly as the wizard
 stores them (property-URI keys, ``qudt:QuantityValue`` dicts for
@@ -58,18 +62,24 @@ Ontology Terms
   / ``dyn:hasWindowSource`` (:func:`window_fields`, :func:`user_windows`)
 - ``dyn:SegmentationParams`` -- ``dyn:hasSegmentPoints`` /
   ``dyn:hasSegmentThreshold`` / ``dyn:hasSegmentSignTolerance``
-- ``dyn:AlignmentParams`` -- the shifts, bounds
-  (:data:`SEARCH_BOX_PROPERTIES`), seed, ``dyn:hasKLinear``,
-  ``dyn:hasFrontThreshold`` / ``dyn:hasFrontIndex``, the weights
+- ``dyn:AlignmentParams`` -- the search inputs: the requested box
+  (``dyn:hasTransmittedShift`` / ``dyn:hasReflectedShift`` corridors,
+  bounds dicts in the form data, with ``dyn:hasShiftSearchRegion``),
+  ``dyn:hasKLinear``, ``dyn:hasFrontThreshold``, the weights
   (:data:`WEIGHT_PROPERTIES`: ``dyn:hasFBCWeight`` ... ``dyn:hasToeWeight``
-  / ``dyn:hasTimingWeight``, read by :func:`alignment_weights`); the
-  search inputs among them (:func:`search_inputs`) decide replay vs
-  search (:func:`search_mode`)
+  / ``dyn:hasTimingWeight``, read by :func:`alignment_weights`); those
+  inputs (:func:`search_inputs`) and the search's first seed decide
+  replay vs search (:func:`search_mode`)
+- ``dyn:ShiftSearchActivity`` / ``dyn:hasTransmittedShift`` /
+  ``dyn:hasReflectedShift`` / ``dyn:hasFrontIndex`` on the test -- the
+  search and its results, kept as ``state.shift_search`` (written and
+  read by :mod:`dynamat.mechanical.shpb.io.shift_search`)
 - ``dyn:hasGaugeFactor`` / ``dyn:hasGaugeResistance`` /
   ``dyn:hasCalibrationVoltage`` / ``dyn:hasCalibrationResistance`` -- the
   gauges' volts-to-strain factors (:func:`strain_factors`)
 - ``dyn:hasSamplingInterval`` -- the time base (us on the state)
-- ``dyn:hasShiftSource`` -- :func:`shift_source`
+- ``dc:source`` on each result shift -- ``"User"`` / ``"Computed"``
+  (:func:`shift_source` words the pair)
 - ``dyn:hasDistanceFromSpecimen`` / ``dyn:hasWaveSpeed`` -- the geometry
   of :func:`expected_shifts`
 - ``dyn:hasSeriesUnit`` -- the raw series units :func:`load_raw_csv`
@@ -96,6 +106,7 @@ import pandas as pd
 from .core import PulseAligner, PulseDetector
 from .core.pulse_alignment import EnsembleAlignment
 from .io import build_calculator
+from .io import shift_search as SS
 from .io.sampling import measure_sampling_interval
 
 if TYPE_CHECKING:
@@ -189,6 +200,7 @@ class AnalysisState:
     _loaded_from_previous: bool = False
     loaded_test_ttl: Path | None = None
     loaded_alignment_form_data: dict[str, Any] | None = None   # the loaded record's, as stored
+    loaded_shift_search: Any | None = None   # the loaded record's ShiftSearch (io.shift_search)
 
     # -- computed ---------------------------------------------------------
     raw_dt_ms: float | None = None
@@ -201,6 +213,8 @@ class AnalysisState:
     segment_raw_starts: dict[str, int] = field(default_factory=dict)
     aligned_pulses: dict[str, np.ndarray | None] = field(default_factory=dict)
     time_vector: np.ndarray | None = None
+    shift_search: Any | None = None
+    """The applied shifts, front index and search evidence (:class:`~.io.shift_search.ShiftSearch`)."""
     calculation_results: dict[str, Any] | None = None
     calculation_results_si: dict[str, Any] | None = None
     metrics_result: Any | None = None
@@ -873,34 +887,37 @@ def apply_stored_shifts(state: AnalysisState, dt_ms: float | None = None) -> int
     Parameters
     ----------
     state : AnalysisState
-        Needs the segments and ``dyn:hasTransmittedShiftValue`` (and
-        ``dyn:hasReflectedShiftValue``) in ``alignment_form_data``.
+        Needs the segments and the stored shifts on ``state.shift_search``
+        (the record's ``dyn:hasTransmittedShift`` / ``dyn:hasReflectedShift``,
+        or a legacy record's ``dyn:hasTransmittedShiftValue`` /
+        ``dyn:hasReflectedShiftValue``, as the loader reads them).
     dt_ms : float or None, optional
         Time step in ms; ``None`` resolves it with :func:`resolve_dt_ms`.
 
     Returns
     -------
     int
-        The front index (t = 0 sample of the aligned time axis).
+        The front index (t = 0 sample of the aligned time axis), also set
+        on ``state.shift_search``.
 
     Raises
     ------
     ValueError
-        No stored transmitted shift, or no usable time base.
+        No stored shifts, or no usable time base.
     """
-    align_form = state.alignment_form_data or {}
-    shift_t = as_int(form_number(align_form, "hasTransmittedShiftValue"))
-    shift_r = as_int(form_number(align_form, "hasReflectedShiftValue")) or 0
-    if shift_t is None:
+    search = state.shift_search
+    if search is None:
         raise ValueError(
-            "no stored dyn:hasTransmittedShiftValue — refusing to re-run the "
+            "no stored shifts (dyn:hasTransmittedShift) — refusing to re-run the "
             "stochastic alignment search"
         )
     inc, trs, ref = PulseAligner.apply_shifts(
         state.segmented_pulses['incident'], state.segmented_pulses['transmitted'],
-        state.segmented_pulses.get('reflected'), shift_t=shift_t, shift_r=shift_r,
+        state.segmented_pulses.get('reflected'), shift_t=search.shift_t, shift_r=search.shift_r,
     )
-    return _finish_alignment(state, inc, trs, ref, resolve_dt_ms(state) if dt_ms is None else dt_ms)
+    front = _finish_alignment(state, inc, trs, ref, resolve_dt_ms(state) if dt_ms is None else dt_ms)
+    state.shift_search = SS.with_front_index(search, front)
+    return front
 
 
 #: Fitness weight key (:data:`~dynamat.mechanical.shpb.core.pulse_alignment.WEIGHT_KEYS`)
@@ -958,12 +975,6 @@ def absent_weights(form: dict[str, Any] | None) -> dict[str, float]:
             for key, prop in WEIGHT_PROPERTIES.items() if form_number(form or {}, prop) is None}
 
 
-#: The search box on ``dyn:AlignmentParams``: (min, max) per searched shift.
-SEARCH_BOX_PROPERTIES: dict[str, tuple[str, str]] = {
-    'transmitted': ('hasTransmittedSearchMin', 'hasTransmittedSearchMax'),
-    'reflected': ('hasReflectedSearchMin', 'hasReflectedSearchMax'),
-}
-
 #: Decimals the alignment form's double spin boxes keep (the widget factory's
 #: six): a weight or k-linear equal to that precision is an unchanged input.
 _INPUT_DECIMALS = 6
@@ -972,24 +983,26 @@ _INPUT_DECIMALS = 6
 def search_inputs(form: dict[str, Any] | None, *, is_elastic: bool) -> dict[str, Any]:
     """The seeded search's inputs a ``dyn:AlignmentParams`` form records, as :func:`search_shifts` reads them.
 
-    The box (the transmitted bounds, and the reflected ones on a
-    specimen test: an elastic test searches T only), k-linear, the eight
-    weights (:func:`alignment_weights`: an absent one is its legacy
-    value), the seed, and the t = 0 threshold only while the
+    The requested box (``'transmitted'``, and ``'reflected'`` on a
+    specimen test: an elastic test searches T only; ``(lower, upper)``
+    from the ``dyn:hasTransmittedShift`` / ``dyn:hasReflectedShift``
+    bounds dict, :func:`~dynamat.mechanical.shpb.io.shift_search.box_of`),
+    k-linear, the eight weights (:func:`alignment_weights`: an absent one
+    is its legacy value), and the t = 0 threshold only while the
     ``'linearity'`` term is weighted (the one term it moves; at the
-    default weight 0 it is not a search input).  An absent bound or seed
-    is ``None``; weights and k-linear are rounded to the form's
-    precision.
+    default weight 0 it is not a search input).  An absent box is
+    ``None``; weights and k-linear are rounded to the form's precision.
+    The search's seed is not on the form (it is pass 1's first seed on
+    the record): :func:`search_mode` compares it separately.
     """
     from .core.pulse_alignment import DEFAULT_FRONT_THRESHOLD
 
     form = form or {}
-    names = SEARCH_BOX_PROPERTIES['transmitted'] + (() if is_elastic else SEARCH_BOX_PROPERTIES['reflected'])
-    out: dict[str, Any] = {name: as_int(form_number(form, name)) for name in names}
+    axes = ('transmitted',) if is_elastic else ('transmitted', 'reflected')
+    out: dict[str, Any] = {axis: SS.box_of(form, axis) for axis in axes}
     out['hasKLinear'] = round(float(form_number(form, 'hasKLinear', _DEFAULT_K_LINEAR)), _INPUT_DECIMALS)
     weights = alignment_weights(form)
     out.update({WEIGHT_PROPERTIES[key]: round(value, _INPUT_DECIMALS) for key, value in weights.items()})
-    out['hasAlignmentSeed'] = as_int(form_number(form, 'hasAlignmentSeed'))
     if weights['linearity']:
         threshold = form_number(form, 'hasFrontThreshold')
         out['hasFrontThreshold'] = round(
@@ -999,23 +1012,25 @@ def search_inputs(form: dict[str, Any] | None, *, is_elastic: bool) -> dict[str,
 
 def search_mode(
     stored: dict[str, Any] | None, current: dict[str, Any], *, is_elastic: bool,
+    stored_seed: int | None = None, seed: int | None = None,
 ) -> Literal['replay', 'search']:
     """Replay a stored seeded search, or search anew: the rule the wizard and the headless service share.
 
     ``'replay'`` when *stored* (an analysed record's alignment inputs)
-    carries the whole search box and *current* (the inputs the next run
-    would use) changes none of its :func:`search_inputs`: one seeded
-    search on the stored box, seed and weights, which returns the stored
-    shifts of a record the ensemble aligned (an operator's legacy record
-    replays with the fitness it was aligned with).  ``'search'``
-    otherwise: no stored record, a record without a box (a realign
-    dropped it), or an input changed (a bound, a weight, k-linear, the
-    seed, the threshold under a weighted linearity term) -- the two-pass
-    ensemble on the current inputs, as for a new analysis.  A record
-    that stores no seed (aligned before seeds were stored) replays with
-    the current one.  Which box a search uses, and whether it may widen,
-    stays the caller's (the operator's or the caller's box, the record's,
-    or an automatic region).
+    carries the whole requested box and *current* (the inputs the next
+    run would use) changes none of its :func:`search_inputs`, nor the
+    seed: one seeded search on the stored choice's box and seed
+    (:func:`align_shifts`), which returns the stored shifts of a record
+    the ensemble aligned (an operator's legacy record replays with the
+    fitness it was aligned with).  ``'search'`` otherwise: no stored
+    record, a record without a box (a realign dropped it), or an input
+    changed (a bound, a weight, k-linear, the seed, the threshold under a
+    weighted linearity term) -- the two-pass ensemble on the current
+    inputs, as for a new analysis.  A record that stores no seed (aligned
+    before seeds were stored) replays with the current one.  Which box a
+    search uses, and whether it may widen, stays the caller's (the
+    operator's or the caller's box, the record's, or an automatic
+    region).
 
     Parameters
     ----------
@@ -1026,7 +1041,13 @@ def search_mode(
     current : dict
         The alignment form data the next run reads.
     is_elastic : bool
-        A bar-on-bar test: only the transmitted bounds are searched.
+        A bar-on-bar test: only the transmitted box is searched.
+    stored_seed : int or None, optional
+        The stored search's first seed
+        (:attr:`~dynamat.mechanical.shpb.io.shift_search.ShiftSearch.first_seed`;
+        a legacy record's stored seed); ``None``: none stored.
+    seed : int or None, optional
+        The first seed the next run would use.
 
     Returns
     -------
@@ -1036,13 +1057,11 @@ def search_mode(
     if not stored:
         return 'search'
     before = search_inputs(stored, is_elastic=is_elastic)
-    box = SEARCH_BOX_PROPERTIES['transmitted'] + (() if is_elastic else SEARCH_BOX_PROPERTIES['reflected'])
-    if any(before[name] is None for name in box):
+    if any(before[axis] is None for axis in (('transmitted',) if is_elastic else ('transmitted', 'reflected'))):
         return 'search'
     after = search_inputs(current, is_elastic=is_elastic)
-    if before['hasAlignmentSeed'] is None:     # no stored seed: the current one runs the replay
-        before.pop('hasAlignmentSeed')
-        after.pop('hasAlignmentSeed')
+    if stored_seed is not None and seed is not None and int(stored_seed) != int(seed):
+        return 'search'
     return 'replay' if before == after else 'search'
 
 
@@ -1081,6 +1100,9 @@ def shift_source(bounds_t: tuple[int, int], bounds_r: tuple[int, int], is_elasti
     wizard's alignment page (the search then has one candidate), and how
     the headless service records a shift pair it was given.  An elastic
     test has no reflected shift, so only the transmitted bounds count.
+    One word for the pair, as the checks and the run dashboard report
+    it; the record carries one per shift (``dc:source`` on each result,
+    :func:`~dynamat.mechanical.shpb.io.shift_search.from_ensemble`).
     """
     from dynamat.ontology.types import COMPUTED_SOURCE, USER_SOURCE
 
@@ -1196,6 +1218,50 @@ def toe_search_bounds(
     return (centre[0] - half, centre[0] + half), (centre[1] - half, centre[1] + half), centre
 
 
+def automatic_search_box(
+    state: AnalysisState, ontology_manager: OntologyManager,
+) -> tuple[str, tuple[int, int], tuple[int, int], tuple[int, int] | None] | None:
+    """The automatic search box of a new analysis: the rule the wizard and the headless service share.
+
+    The box around the v2 rules' shift pair (:func:`toe_search_bounds`,
+    region ``"toe"``), else around the pair the bar geometry predicts
+    (:func:`expected_shifts` and
+    :func:`~dynamat.mechanical.shpb.core.pulse_alignment.geometric_search_bounds`,
+    region ``"geometric"``).  Either is searched with widening (the
+    ensemble widens it once when pass 1's median sits on a bound); a box
+    the operator or the caller gives instead is searched as given.
+    The record stores the box as the requested one with its region
+    (``dyn:ToeSearchRegion`` / ``dyn:GeometricSearchRegion``).
+
+    Parameters
+    ----------
+    state : AnalysisState
+        Needs the segments and the gauges' parameters (the toe box), or
+        the segment offsets, gauge distances and bar wave speeds (the
+        geometric box).
+    ontology_manager : OntologyManager
+        Unit conversion for the geometry.
+
+    Returns
+    -------
+    tuple or None
+        ``(region, bounds_t, bounds_r, centre)``: *centre* the v2 pair
+        of a toe box, ``None`` for a geometric one; *bounds_r* ``(0, 0)``
+        on an elastic test.  ``None`` when neither box can be built.
+    """
+    from .core.pulse_alignment import geometric_search_bounds
+
+    toe = toe_search_bounds(state)
+    if toe is not None:
+        bounds_t, bounds_r, centre = toe
+        return "toe", tuple(bounds_t), (0, 0) if state.is_elastic else tuple(bounds_r), tuple(centre)
+    expected = expected_shifts(state, ontology_manager)
+    if expected is None:
+        return None
+    bounds_t, bounds_r = geometric_search_bounds(expected, float(state.sampling_interval) * 1e-6)
+    return "geometric", tuple(bounds_t), (0, 0) if state.is_elastic else tuple(bounds_r), None
+
+
 def search_shifts(
     state: AnalysisState,
     *,
@@ -1216,9 +1282,13 @@ def search_shifts(
     choice its pass-2 member nearest the pass-2 median; without, one
     seeded search on the box (the replay of a stored search; which one
     a re-run is, :func:`search_mode` decides).  Either
-    way the alignment form data receives the inputs that replay the
-    choice with one seeded search: the chosen member's box and seed.
-    Bounds pinned on every shift (set by hand) search one candidate.
+    way ``state.shift_search`` receives the shifts, the front index and
+    the search's evidence
+    (:func:`~dynamat.mechanical.shpb.io.shift_search.from_ensemble`: the
+    passes, the chosen run's seed and fitness; its last pass's box and
+    seed replay the choice with one seeded search).  The alignment form
+    data (the inputs) is not changed.  Bounds pinned on every shift (set
+    by hand) search one candidate.
 
     Parameters
     ----------
@@ -1231,8 +1301,8 @@ def search_shifts(
         Search bounds (pass 1's box).  An elastic test searches T only;
         its *bounds_r* is written back unsearched.
     seed : int
-        The (first) search seed; the chosen member's is stored as
-        ``dyn:hasAlignmentSeed``.
+        The (first) search seed (pass 1's ``dyn:hasFirstSeed``; the
+        chosen run's is its ``dyn:hasSeed``).
     dt_ms : float or None, optional
         Time step in ms; ``None`` resolves it with :func:`resolve_dt_ms`.
     ensemble : bool, optional
@@ -1248,9 +1318,8 @@ def search_shifts(
         The choice, the replay box and seed, every pass (members,
         medians, spreads) and the asks (``"bounds"``: the box excluded
         the optimum, the operator decides).  The chosen shifts are also
-        applied to the state (aligned pulses, time axis) and written to
-        ``alignment_form_data`` with the replay box, the seed and the
-        front index.
+        applied to the state (aligned pulses, time axis) and recorded on
+        ``state.shift_search``.
     """
     from dynamat.ontology.query import extract_numeric_value
 
@@ -1275,18 +1344,73 @@ def search_shifts(
                                     seed=int(seed), widen=widen, **passes)
     a_inc, a_trs, a_ref = PulseAligner.apply_shifts(inc, trs, ref, result.shift_t, result.shift_r)
     front_idx = _finish_alignment(state, a_inc, a_trs, a_ref, dt_ms)
-    stored_r = tuple(bounds_r) if state.is_elastic else result.bounds_r
-    form.update({
-        f"{DYN_NS}hasTransmittedSearchMin": int(result.bounds_t[0]),
-        f"{DYN_NS}hasTransmittedSearchMax": int(result.bounds_t[1]),
-        f"{DYN_NS}hasReflectedSearchMin": int(stored_r[0]),
-        f"{DYN_NS}hasReflectedSearchMax": int(stored_r[1]),
-        f"{DYN_NS}hasTransmittedShiftValue": int(result.shift_t),
-        f"{DYN_NS}hasReflectedShiftValue": int(result.shift_r),
-        f"{DYN_NS}hasAlignmentSeed": int(result.seed),
-        f"{DYN_NS}hasFrontIndex": front_idx,
-    })
+    fitness = aligner.fitness(result.shift_t, result.shift_r, inc, trs, ref)
+    state.shift_search = SS.from_ensemble(result, ensemble=ensemble, fitness=fitness, front_index=front_idx,
+                                          is_elastic=state.is_elastic)
     return result
+
+
+def align_shifts(
+    state: AnalysisState,
+    *,
+    mode: Literal['replay', 'search'],
+    bounds_t: tuple[int, int],
+    bounds_r: tuple[int, int],
+    seed: int,
+    widen: bool = False,
+    stored: Any | None = None,
+    dt_ms: float | None = None,
+) -> EnsembleAlignment:
+    """Run :func:`search_mode`'s verdict: the replay of a stored search, or the ensemble.
+
+    The one execution the wizard's alignment page and the headless
+    service share.  ``'search'``: the two-pass ensemble on the requested
+    box (*bounds_t* / *bounds_r*, first seed *seed*, widened once when
+    *widen*).  ``'replay'``: one seeded search on the stored choice's box
+    and seed (:func:`~dynamat.mechanical.shpb.io.shift_search.replay_inputs`
+    of *stored*; a legacy record's stored box and seed, *seed* when it
+    stored none).  When the replay reproduces a stored search's chosen
+    run (same shifts, same seed) the record keeps that search's evidence
+    (its method, passes and uncertainties; only the front index is
+    recomputed), so re-saving an analysis does not lose its ensemble;
+    otherwise the replay is recorded as what ran, one seeded search.
+
+    Parameters
+    ----------
+    state : AnalysisState
+        As :func:`search_shifts`.
+    mode : {'replay', 'search'}
+        :func:`search_mode`'s verdict.
+    bounds_t, bounds_r : tuple of (int, int)
+        The requested (pass-1) box of a search.
+    seed : int
+        The first seed of a search (and of a replay with no stored seed).
+    widen : bool, optional
+        As :func:`search_shifts` (an automatic box only).
+    stored : ShiftSearch or None, optional
+        The record's search (``state.loaded_shift_search``); a replay
+        needs it.
+    dt_ms : float or None, optional
+        As :func:`search_shifts`.
+
+    Returns
+    -------
+    EnsembleAlignment
+        :func:`search_shifts`' result; ``state.shift_search`` holds the
+        record.
+    """
+    if mode == 'replay' and stored is not None:
+        box_t, box_r, stored_seed = SS.replay_inputs(stored, state.alignment_form_data,
+                                                     is_elastic=state.is_elastic)
+        result = search_shifts(state, bounds_t=box_t, bounds_r=box_r,
+                               seed=int(seed if stored_seed is None else stored_seed),
+                               dt_ms=dt_ms, ensemble=False, widen=False)
+        if (not stored.legacy and stored.searched and result.shifts == stored.shifts
+                and int(result.seed) == stored.seed):
+            state.shift_search = SS.with_front_index(stored, state.shift_search.front_index)
+        return result
+    return search_shifts(state, bounds_t=bounds_t, bounds_r=bounds_r, seed=int(seed), dt_ms=dt_ms,
+                         ensemble=True, widen=widen)
 
 
 def calculate(state: AnalysisState, ontology_manager: OntologyManager) -> dict[str, Any]:

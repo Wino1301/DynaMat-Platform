@@ -41,7 +41,12 @@ None read or written here.  Alignment parameters are stored on the
 ``dyn:hasFBCWeight``, ``dyn:hasCCCWeight``, ``dyn:hasSRCVWeight``,
 ``dyn:hasNRMSEWeight``, ``dyn:hasRampMatchWeight``,
 ``dyn:hasInitialLinearityWeight``, ``dyn:hasToeWeight``,
-``dyn:hasTimingWeight``, the search bounds, ``dyn:hasAlignmentSeed``).
+``dyn:hasTimingWeight``, the requested box ``dyn:hasTransmittedShift`` /
+``dyn:hasReflectedShift``); the search's passes, seeds and fitness on the
+``dyn:ShiftSearchActivity`` (:mod:`dynamat.mechanical.shpb.io.shift_search`,
+from :class:`EnsembleAlignment`, :data:`DE_POPSIZE`,
+:data:`MEMBER_AGREEMENT_SAMPLES`, :data:`ENSEMBLE_PASS1_RUNS`,
+:meth:`PulseAligner.fitness`).
 
 Related Modules
 ---------------
@@ -148,6 +153,9 @@ _WIDEN_FACTOR: float = 2.0
 # of 5 agreeing).  Popsize 15 on the 95 operator-revised analyses: seeds agree
 # within 13 samples when they share a basin.
 MEMBER_AGREEMENT_SAMPLES: int = 20
+#: The first seed of a search no caller seeds (pass 1's first run; the record
+#: stores it as the pass's ``dyn:hasFirstSeed``).
+DEFAULT_SEARCH_SEED: int = 1
 
 
 @dataclass(frozen=True)
@@ -1026,6 +1034,41 @@ class PulseAligner:
         terms['fitness'] = float(sum(self.weights.get(k, 0.0) * v for k, v in terms.items()))
         return terms
 
+    def fitness(
+        self,
+        shift_t: int,
+        shift_r: int,
+        incident: np.ndarray,
+        transmitted: np.ndarray,
+        reflected: np.ndarray | None = None,
+    ) -> float:
+        """The fitness the search maximises, at one shift pair.
+
+        The value :meth:`align` (a specimen test) or :meth:`align_elastic`
+        (*reflected* ``None``) reaches at its result: the negated objective
+        of their :func:`differential_evolution` call at this pair, so the
+        chosen run's fitness is recorded without re-running the search.
+
+        Parameters
+        ----------
+        shift_t, shift_r : int
+            The shift pair (*shift_r* ignored on an elastic test).
+        incident, transmitted : np.ndarray
+            Segmented pulses (unshifted).
+        reflected : np.ndarray or None, optional
+            ``None`` for an elastic bar-on-bar test.
+
+        Returns
+        -------
+        float
+            The weighted fitness (higher is better).
+        """
+        idx = self._find_linear_region(incident, self.k_linear)
+        if reflected is None:
+            return float(-self._elastic_fitness([shift_t], incident, transmitted, idx))
+        return float(-self._fitness_function([shift_t, shift_r], incident, transmitted, reflected, idx,
+                                             np.empty(0)))
+
     def _context_for(self, incident: np.ndarray) -> tuple[tuple[int, int], int]:
         """The incident's ramp-match window and t = 0 index, cached per incident array."""
         # id alone could be reused by a new array once the old one is freed.
@@ -1203,7 +1246,7 @@ class PulseAligner:
             Print optimization diagnostics.
         seed : int or None, optional
             Seed of the differential-evolution search
-            (``dyn:hasAlignmentSeed``).  The same seed on the same
+            (the chosen run's ``dyn:hasSeed``).  The same seed on the same
             pulses and bounds returns the same shifts; ``None`` draws
             fresh entropy (unrepeatable, the pre-2026-10-13 behaviour).
 
@@ -1305,8 +1348,8 @@ class PulseAligner:
 
         The reproducible counterpart to :meth:`align`: given the shift values
         an earlier search already found (persisted on the test's
-        ``dyn:AlignmentParams`` as ``hasTransmittedShiftValue`` /
-        ``hasReflectedShiftValue``), re-apply them deterministically.  This is
+        test as ``dyn:hasTransmittedShift`` / ``dyn:hasReflectedShift``),
+        re-apply them deterministically.  This is
         what a headless reprocessor must use — re-running :meth:`align` would
         re-run the stochastic :func:`differential_evolution` search (unseeded
         on every test aligned before 2026-10-13) and drift every downstream
