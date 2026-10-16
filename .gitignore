@@ -12,6 +12,8 @@ GEMINI.md
 
 # Runtime artefacts
 logs/
+# Agent work output (run dashboards, logs, study outputs): one folder per session, never committed
+agent_runs/
 *.stackdump
 
 # Byte-compiled / optimized / DLL files

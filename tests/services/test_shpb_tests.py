@@ -18,8 +18,8 @@ Validates that:
 - the analysis stage with the operator's windows and shifts flags them
   ``User``, replays the stored shifts, runs the checks and writes their
   diagnostics and the run dashboard (row file, ``runs.csv``,
-  ``index.html``; no ensemble spread for hand-set shifts); a dry run
-  writes nothing to the data tree;
+  ``run_data.json`` with both strain gauges, ``index.html``; no ensemble
+  spread for hand-set shifts); a dry run writes nothing to the data tree;
 - a searched analysis reports pass 2's spread and member agreement on the
   result (never on the record) and the dashboard summary (E, peak stress);
 - with no windows and shifts it detects (``Computed``) and searches the
