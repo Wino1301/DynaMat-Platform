@@ -16,15 +16,34 @@ timing terms. Outputs the
 aligned pulse arrays to :attr:`state.aligned_pulses` and the time
 vector to :attr:`state.time_vector`.
 
+The requested pass-1 box is two corridor widgets under the form (the
+catalog editor's :class:`BoundsQuantityValueWidget`, in samples; a
+shift is set by hand by pinning its box, lower = upper).  A new analysis
+opens on the headless service's automatic box
+(:func:`~dynamat.mechanical.shpb.pipeline.automatic_search_box`: around
+the v2 rules' shift pair, region ``toe``, else around the geometric
+pair, ``geometric``; widened once when pass 1 sits on a bound); a box
+the operator edits is ``given`` (searched as typed, a bound hit is an
+ask); a loaded record's box keeps its stored region.  The detection
+parameters are not lent from the session as the CLI lends them (an
+intended difference for a new analysis: the detection page opens on
+the ontology defaults).
+
 A re-run on a loaded record whose search inputs (box, weights,
-k-linear, seed) the operator left unchanged is the replay: one seeded
-search on the record's stored box and seed, the stored shifts exactly,
-as the headless service replays an edit.  Once a search input changes,
-the run is the ensemble on the form's inputs, as for a new analysis.
-:func:`dynamat.mechanical.shpb.pipeline.search_mode` is that rule, for
-both; it compares the form with ``state.loaded_alignment_form_data``
-(the record as the loader read it).  A weight the loaded record does
-not carry is shown at the value it was aligned with
+k-linear) the operator left unchanged is the replay: one seeded search
+on the stored choice's box and seed, the stored shifts exactly, as the
+headless service replays an edit; a replay that reproduces the stored
+search keeps its record (passes, uncertainties).  Once a search input
+changes, the run is the ensemble on the form's inputs, as for a new
+analysis.  :func:`dynamat.mechanical.shpb.pipeline.search_mode` is that
+rule and :func:`~dynamat.mechanical.shpb.pipeline.align_shifts` its
+execution, for both; they compare the form with
+``state.loaded_alignment_form_data`` and replay
+``state.loaded_shift_search`` (the record as the loader read it).  The
+results and the search land on ``state.shift_search``; the page graph
+is :func:`~dynamat.mechanical.shpb.io.record_writer.alignment_graph`,
+the headless writer's.  A weight the loaded record does not carry is
+shown at the value it was aligned with
 (:func:`~dynamat.mechanical.shpb.pipeline.absent_weights`), not the
 current default.
 
@@ -39,28 +58,30 @@ Ontology Terms
   ``dyn:hasInitialLinearityWeight`` — the operator's criterion as shape,
   0 (off) by default.  Read by
   :func:`dynamat.mechanical.shpb.pipeline.alignment_weights`
-- ``dyn:hasReflectedShiftValue`` / ``dyn:hasTransmittedShiftValue``
-  — alignment outputs (sample-index shifts)
+- ``dyn:hasTransmittedShift`` / ``dyn:hasReflectedShift`` — the
+  requested box (corridors on ``dyn:AlignmentParams``) and the applied
+  shifts (on the test: ``dc:source "User"`` for a pinned box, else
+  ``"Computed"`` from the ``dyn:ShiftSearchActivity``)
+- ``dyn:hasShiftSearchRegion`` — ``dyn:ToeSearchRegion`` /
+  ``dyn:GivenSearchRegion`` (or the loaded record's)
 - ``dyn:hasFrontThreshold`` — user-tuned fraction of peak
   |incident| that defines t=0; read from the form by
   :meth:`_get_front_threshold`
 - ``dyn:hasFrontIndex`` — the resulting t=0 sample index
-  (read-only output)
-- ``dyn:hasAlignmentSeed`` — the first seed passed to the search; the
-  chosen ensemble member's seed is stored with its box (the search
-  bounds the form then shows), so one seeded search on them repeats the
-  shifts
-- ``dyn:hasShiftSource`` — ``"User"`` when both search bounds of every
-  shift are pinned (min = max: the operator set the shifts by hand),
-  else ``"Computed"``
+- ``dyn:ShiftSearchActivity`` — the search, its passes and chosen run
+  (the last pass's box and the run's seed replay the shifts)
 
 Related Modules
 ---------------
 - :mod:`dynamat.mechanical.shpb.core.pulse_alignment` — supplies
   :class:`PulseAligner` (scoring region, the ensemble)
 - :mod:`dynamat.mechanical.shpb.pipeline` — supplies
-  :func:`search_shifts`, :func:`search_mode`, :func:`alignment_weights`,
-  :func:`absent_weights`, :func:`shift_source`
+  :func:`align_shifts`, :func:`search_mode`, :func:`automatic_search_box`,
+  :func:`alignment_weights`, :func:`absent_weights`
+- :mod:`dynamat.mechanical.shpb.io.shift_search` — the box in form data
+  (:func:`box_dict`, :func:`box_of`), the region individuals
+- :mod:`dynamat.mechanical.shpb.io.record_writer` — supplies
+  :func:`alignment_graph`, the page graph
 - :mod:`dynamat.ontology.query` — supplies
   :func:`extract_numeric_value` for QV-aware specimen / equipment
   property reads
@@ -72,7 +93,7 @@ from typing import Optional, Dict
 from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QGroupBox, QGridLayout, QTabWidget, QWidget,
-    QPlainTextEdit,
+    QPlainTextEdit, QFormLayout,
 )
 
 from PyQt6.QtGui import QFont
@@ -83,17 +104,24 @@ from ...shared.components import SignalSpec, multi_signal_specs
 from ......mechanical.shpb.core.pulse_alignment import (
     PulseAligner,
     DEFAULT_FRONT_THRESHOLD,
+    DEFAULT_SEARCH_SEED,
 )
+from ......mechanical.shpb.io import shift_search as SS
+from ......mechanical.shpb.io.record_writer import alignment_graph
 from ......mechanical.shpb.pipeline import (
-    absent_weights, alignment_weights, search_mode, search_shifts, shift_source,
+    absent_weights, alignment_weights, align_shifts, automatic_search_box, search_mode,
 )
 from ......ontology.query import extract_numeric_value
 from .....builders.customizable_form_builder import CustomizableFormBuilder
+from ....base.bounds_quantity_value_widget import BoundsQuantityValueWidget
 
 logger = logging.getLogger(__name__)
 
 from ..constants import DYN_NS
-from dynamat.ontology.query.form_defaults import class_defaults
+
+#: Range of the box spinboxes (samples): the ensemble never searches past
+#: half a segment (+/- 12500 at the default 25000 points).
+_BOX_LIMIT: float = 1e6
 
 
 class _TextWidgetLogHandler(logging.Handler):
@@ -147,6 +175,13 @@ class AlignmentPage(BaseSHPBPage):
         # Ontology-driven form
         self.form_builder = CustomizableFormBuilder(ontology_manager)
         self._form_widget: Optional[QWidget] = None
+        # The requested search box: one corridor widget per shift, the
+        # automatic box proposed for a new analysis and its region word.
+        self._box_widgets: Dict[str, BoundsQuantityValueWidget] = {}
+        self._box_labels: Dict[str, QLabel] = {}
+        self._proposed_box: Optional[tuple] = None
+        self._proposed_region: Optional[str] = None
+        self._region_label: Optional[QLabel] = None
 
     def _setup_ui(self) -> None:
         """Setup page UI with ontology-driven form."""
@@ -161,6 +196,30 @@ class AlignmentPage(BaseSHPBPage):
             ALIGNMENT_CLASS, parent=None
         )
         params_layout.addWidget(self._form_widget)
+
+        # The requested pass-1 search box (dyn:hasTransmittedShift /
+        # dyn:hasReflectedShift corridors), built here: the properties carry
+        # no gui: annotations (they are also the test's results).
+        box_group = QGroupBox("Shift Search Box (samples)")
+        box_layout = QFormLayout(box_group)
+        for axis, label in (("transmitted", "Transmitted"), ("reflected", "Reflected")):
+            widget = BoundsQuantityValueWidget(
+                property_uri=SS.SHIFT_PROPERTIES[axis], quantity_kind=SS.DIMENSIONLESS,
+            )
+            widget.setRange(-_BOX_LIMIT, _BOX_LIMIT)
+            widget.setDecimals(0)
+            widget.setSingleStep(10)
+            widget.setToolTip(
+                f"Pass-1 search box of the {axis} shift (lower <= upper, samples); "
+                f"lower = upper sets the shift by hand"
+            )
+            self._box_widgets[axis] = widget
+            self._box_labels[axis] = QLabel(label)
+            box_layout.addRow(self._box_labels[axis], widget)
+        self._region_label = QLabel("Region: --")
+        self._region_label.setStyleSheet("color: gray; font-size: 10px;")
+        box_layout.addRow(self._region_label)
+        params_layout.addWidget(box_group)
 
         # "Linear Region" display label (not persisted, display-only)
         self.linear_label = QLabel("Linear Region: --")
@@ -207,6 +266,7 @@ class AlignmentPage(BaseSHPBPage):
         # hasFrontThreshold, which is now an input and would otherwise
         # silently revert to the ontology default.
         self._restore_params()
+        self._propose_box()
         if self.state.has_aligned_pulses():
             self._update_results_display()
             self._restore_log_display()
@@ -245,19 +305,22 @@ class AlignmentPage(BaseSHPBPage):
         return True
 
     def _build_page_graph(self) -> Optional[Graph]:
-        """Build partial RDF graph for SHACL validation of alignment data.
+        """The page's contribution to the record: the headless writer's alignment graph.
+
+        :func:`~dynamat.mechanical.shpb.io.record_writer.alignment_graph`:
+        the ``dyn:AlignmentParams`` inputs with the requested box and
+        region, the shifts and front index on the test, and the
+        ``dyn:ShiftSearchActivity`` from ``state.shift_search``.
 
         Returns:
-            RDF graph with AlignmentParams instance, or None on error.
+            The graph, or None on error.
         """
         if not self.state.alignment_form_data:
             return None
 
         try:
-            return self._build_graph_from_form_data(
-                self.state.alignment_form_data,
-                f"{DYN_NS}AlignmentParams",
-                "_val_alignment",
+            return alignment_graph(
+                self.state, writer=self._instance_writer, ontology_manager=self.ontology_manager,
             )
         except Exception as e:
             self.logger.error(f"Failed to build validation graph: {e}")
@@ -279,12 +342,14 @@ class AlignmentPage(BaseSHPBPage):
         data = self.state.alignment_form_data
         if data:
             self.form_builder.set_form_data(self._form_widget, {**absent_weights(data), **data})
+        self._show_box(data or {})
 
     def _save_params(self) -> None:
         """Save parameters from ontology form to state as form-data dict.
 
-        Merges widget values with previously injected computed values
-        (e.g. shift values from alignment) that the form may not capture.
+        Merges widget values with the values the form does not hold: the
+        box and region the last run searched (set by :meth:`_run_alignment`,
+        so the record's box is the one its search used).
         """
         form_data = self.form_builder.get_form_data(self._form_widget)
         # Preserve computed values already in state that the form may not capture
@@ -299,23 +364,78 @@ class AlignmentPage(BaseSHPBPage):
         if self.log_display is not None:
             self.log_display.appendPlainText(message)
 
+    def _axes(self) -> tuple:
+        """The searched shifts: the transmitted one, and the reflected one on a specimen test."""
+        return ("transmitted",) if self.state.is_elastic else ("transmitted", "reflected")
+
+    def _show_box(self, data: Dict) -> None:
+        """Set the box widgets from *data*'s requested box and show its region."""
+        for axis, widget in self._box_widgets.items():
+            visible = axis in self._axes()
+            widget.setVisible(visible)
+            self._box_labels[axis].setVisible(visible)
+            box = SS.box_of(data, axis)
+            if box is not None:
+                widget.setLowerBound(float(box[0]))
+                widget.setUpperBound(float(box[1]))
+        if self._region_label is not None:
+            word = SS.region_word(data)
+            self._region_label.setText(f"Region: {word}" if word else "Region: --")
+
+    def _widget_box(self, axis: str) -> tuple:
+        """``(lower, upper)`` the *axis* box widget holds, in whole samples."""
+        widget = self._box_widgets[axis]
+        return int(round(widget.getLowerBound())), int(round(widget.getUpperBound()))
+
+    def _propose_box(self) -> None:
+        """Open a new analysis on the headless service's automatic box.
+
+        Only when the state holds no box (no loaded record, no earlier
+        run): :func:`~dynamat.mechanical.shpb.pipeline.automatic_search_box`,
+        the rule the CLI applies (the box around the v2 rules' shift pair,
+        else around the geometric pair), shown in the box inputs.  Run
+        untouched, it is searched as the CLI searches it (widened once,
+        recorded with its region); edited, it is the operator's box.
+        Without either (no gauge factors, no geometry) the operator types
+        the box.
+        """
+        self._proposed_box = None
+        self._proposed_region = None
+        if SS.box_of(self.state.alignment_form_data, "transmitted") is not None:
+            return
+        try:
+            auto = automatic_search_box(self.state, self.ontology_manager)
+        except Exception as exc:  # the proposal is a convenience; a failure leaves the box to the operator
+            self.logger.debug(f"No automatic search box: {exc}")
+            auto = None
+        if auto is None:
+            if self._region_label is not None:
+                self._region_label.setText("Region: no automatic box (type one)")
+            return
+        region, bounds_t, bounds_r, _ = auto
+        self._proposed_box = (tuple(bounds_t), tuple(bounds_r))
+        self._proposed_region = region
+        data = {SS.TRANSMITTED_SHIFT: SS.box_dict(*bounds_t), SS.SHIFT_SEARCH_REGION: SS.REGION_INDIVIDUALS[region]}
+        if not self.state.is_elastic:
+            data[SS.REFLECTED_SHIFT] = SS.box_dict(*bounds_r)
+        self._show_box(data)
+
     def _restore_log_display(self) -> None:
         """Repopulate log display from saved state when re-entering the page."""
-        if not self.state.alignment_form_data or self.log_display is None:
+        search = self.state.shift_search
+        if not self.state.alignment_form_data or self.log_display is None or search is None:
             return
 
         d = self.state.alignment_form_data
-        shift_t = d.get(f"{DYN_NS}hasTransmittedShiftValue")
-        shift_r = d.get(f"{DYN_NS}hasReflectedShiftValue")
-        front_idx = d.get(f"{DYN_NS}hasFrontIndex")
+        front_idx = search.front_index
         k_linear = d.get(f"{DYN_NS}hasKLinear", 0.35)
 
-        if shift_t is None or shift_r is None:
-            return
-
         lines = ["=== Previous Alignment Results ===",
-                 f"Transmitted shift: {int(shift_t):+d} samples",
-                 f"Reflected shift:   {int(shift_r):+d} samples"]
+                 f"Transmitted shift: {search.shift_t:+d} samples ({search.source_t})"]
+        if not self.state.is_elastic:
+            lines.append(f"Reflected shift:   {search.shift_r:+d} samples ({search.source_r})")
+        if search.method:
+            lines.append(f"Search:            {search.method}, chosen seed {search.seed}")
 
         incident = (self.state.aligned_pulses or {}).get('incident')
         if front_idx is not None and incident is not None:
@@ -346,23 +466,6 @@ class AlignmentPage(BaseSHPBPage):
         value = form_data.get(f"{DYN_NS}hasFrontThreshold")
         return DEFAULT_FRONT_THRESHOLD if value is None else float(value)
 
-    @staticmethod
-    def _shift_source(search_bounds_t, search_bounds_r, is_elastic: bool) -> str:
-        """``"User"`` when every shift's bounds are pinned (min = max), else ``"Computed"``.
-
-        Pinned bounds are how an operator sets a shift by hand on this
-        page: the search then has one candidate.  The elastic test has no
-        reflected shift, so only the transmitted bounds count.  The rule
-        is :func:`dynamat.mechanical.shpb.pipeline.shift_source`, which the
-        headless SHPB service applies too.
-        """
-        return shift_source(tuple(search_bounds_t), tuple(search_bounds_r), is_elastic)
-
-    def _default_seed(self) -> int:
-        """The ontology's default search seed (``gui:hasDefaultValue`` on ``dyn:hasAlignmentSeed``)."""
-        defaults = class_defaults(self.ontology_manager, f"{DYN_NS}AlignmentParams")
-        return int(defaults.get(f"{DYN_NS}hasAlignmentSeed", 1))
-
     def _run_alignment(self) -> None:
         """Run pulse alignment optimization."""
         self.show_progress()
@@ -380,24 +483,42 @@ class AlignmentPage(BaseSHPBPage):
             front_thresh = self._get_front_threshold(form_data)
             # The eight fitness weights (absent: the pre-2026-10-15 value).
             weights = alignment_weights(form_data)
-            search_bounds_t = (
-                form_data.get(f"{DYN_NS}hasTransmittedSearchMin", -100),
-                form_data.get(f"{DYN_NS}hasTransmittedSearchMax", 100),
-            )
-            search_bounds_r = (
-                form_data.get(f"{DYN_NS}hasReflectedSearchMin", -100),
-                form_data.get(f"{DYN_NS}hasReflectedSearchMax", 100),
-            )
-            # Read-only field opened on its ontology default
-            # (gui:hasDefaultValue on dyn:hasAlignmentSeed); stored with
-            # the shifts so the search can be repeated exactly.
-            seed = int(form_data.get(f"{DYN_NS}hasAlignmentSeed") or self._default_seed())
-            form_data[f"{DYN_NS}hasAlignmentSeed"] = seed
+            # The requested box (the widgets) and where it came from: the
+            # proposed automatic box untouched -> toe (may widen); the loaded
+            # record's box untouched -> its stored region; else given.
+            search_bounds_t = self._widget_box("transmitted")
+            search_bounds_r = (0, 0) if self.state.is_elastic else self._widget_box("reflected")
+            for axis, box in zip(self._axes(), (search_bounds_t, search_bounds_r)):
+                if box[0] > box[1]:
+                    raise ValueError(f"The {axis} search box has its lower bound above its upper bound")
+                form_data[SS.SHIFT_PROPERTIES[axis]] = SS.box_dict(*box)
+            loaded = self.state.loaded_alignment_form_data or {}
+            loaded_box = (SS.box_of(loaded, "transmitted"),
+                          (0, 0) if self.state.is_elastic else SS.box_of(loaded, "reflected"))
+            if self._proposed_box is not None and (search_bounds_t, search_bounds_r) == self._proposed_box:
+                region = self._proposed_region
+                form_data[SS.SHIFT_SEARCH_REGION] = SS.REGION_INDIVIDUALS[region]
+            elif loaded and (search_bounds_t, search_bounds_r) == loaded_box:
+                region = "stored"
+                if loaded.get(SS.SHIFT_SEARCH_REGION):
+                    form_data[SS.SHIFT_SEARCH_REGION] = loaded[SS.SHIFT_SEARCH_REGION]
+            else:
+                region = "given"
+                form_data[SS.SHIFT_SEARCH_REGION] = SS.REGION_INDIVIDUALS["given"]
+            # A shift set by hand (pinned box) has no region to record.
+            if all(box[0] == box[1] for box in (search_bounds_t, search_bounds_r)[:len(self._axes())]):
+                form_data.pop(SS.SHIFT_SEARCH_REGION, None)
+            # The search's first seed: the loaded search's, else the default.
+            stored = self.state.loaded_shift_search
+            stored_seed = stored.first_seed if stored is not None else None
+            seed = int(stored_seed if stored_seed is not None else DEFAULT_SEARCH_SEED)
             # Replay (a loaded record, search inputs unchanged) or the
             # ensemble: the headless service's rule.
-            replay = search_mode(
+            mode = search_mode(
                 self.state.loaded_alignment_form_data, form_data, is_elastic=self.state.is_elastic,
-            ) == "replay"
+                stored_seed=stored_seed, seed=seed,
+            )
+            replay = mode == "replay"
 
             self._append_log(f"\n=== Parameters ===")
             self._append_log(f"k_linear:      {k_linear}")
@@ -417,9 +538,11 @@ class AlignmentPage(BaseSHPBPage):
             self._append_log(
                 f"Bounds T:      [{search_bounds_t[0]}, {search_bounds_t[1]}]"
             )
-            self._append_log(
-                f"Bounds R:      [{search_bounds_r[0]}, {search_bounds_r[1]}]"
-            )
+            if not self.state.is_elastic:
+                self._append_log(
+                    f"Bounds R:      [{search_bounds_r[0]}, {search_bounds_r[1]}]"
+                )
+            self._append_log(f"Region:        {region}")
             self._append_log(f"Seed:          {seed}")
 
             # Get equipment properties
@@ -468,18 +591,21 @@ class AlignmentPage(BaseSHPBPage):
             aligner_logger.addHandler(log_handler)
 
             self._append_log(
-                "\n=== Replay (one seeded search on the stored box and seed) ===" if replay
+                "\n=== Replay (one seeded search on the stored choice's box and seed) ===" if replay
                 else "\n=== Optimization (two-pass seeded ensemble) ===")
             try:
-                # The operator's box is searched as given: a pass-1 median
-                # on a bound is reported (an ask), not widened.
-                result = search_shifts(
-                    self.state, bounds_t=tuple(search_bounds_t), bounds_r=tuple(search_bounds_r),
-                    seed=seed, dt_ms=dt_ms, ensemble=not replay, widen=False,
+                # An operator's box is searched as given: a pass-1 median on
+                # a bound is reported (an ask), not widened.  The automatic
+                # box widens once, as the headless service's does.
+                result = align_shifts(
+                    self.state, mode=mode, bounds_t=tuple(search_bounds_t),
+                    bounds_r=tuple(search_bounds_r), seed=seed, widen=region in ("toe", "geometric"),
+                    stored=stored, dt_ms=dt_ms,
                 )
             finally:
                 aligner_logger.removeHandler(log_handler)
-            shift_t, shift_r = result.shifts
+            search = self.state.shift_search
+            shift_t, shift_r = search.shifts
             for k, search_pass in enumerate(result.passes, start=1):
                 (t0, t1), (r0, r1) = search_pass.bounds_t, search_pass.bounds_r
                 med_t, med_r = search_pass.median
@@ -500,33 +626,24 @@ class AlignmentPage(BaseSHPBPage):
             aligned_inc_arr = self.state.aligned_pulses['incident']
             region_start, region_end = PulseAligner.scoring_region(aligned_inc_arr, k_linear)
 
-            # The form data the search wrote: the shifts, the front index and
-            # the inputs that replay the choice with one seeded search (the
-            # chosen member's box and seed).  hasFrontThreshold is a user
-            # input, already carried.
+            # The inputs the record stores: the form, the box and region the
+            # search used, the segment length.  The shifts, front index and
+            # the search's evidence are on state.shift_search.
             form_data = dict(self.state.alignment_form_data)
-            front_idx = form_data[f"{DYN_NS}hasFrontIndex"]
+            front_idx = search.front_index
             form_data[f"{DYN_NS}hasCenteredSegmentPoints"] = self.state.get_segmentation_param('hasSegmentPoints')
-            form_data[f"{DYN_NS}hasShiftSource"] = self._shift_source(
-                search_bounds_t, search_bounds_r, self.state.is_elastic,
-            )
             self.state.alignment_form_data = form_data
-
-            # Update the form display: results, and the replay box and seed
-            # (what the record stores, so Next keeps them).
-            replay_keys = (
-                "hasTransmittedShiftValue", "hasFrontIndex", "hasAlignmentSeed",
-                "hasTransmittedSearchMin", "hasTransmittedSearchMax",
-            ) + (() if self.state.is_elastic else (
-                "hasReflectedShiftValue", "hasReflectedSearchMin", "hasReflectedSearchMax"))
-            result_data = {f"{DYN_NS}{k}": form_data[f"{DYN_NS}{k}"] for k in replay_keys}
-            self.form_builder.set_form_data(self._form_widget, result_data)
+            self._show_box(form_data)
 
             # Show results summary in log
             self._append_log("\n=== Results ===")
-            self._append_log(f"Transmitted shift: {shift_t:+d} samples")
+            self._append_log(f"Transmitted shift: {shift_t:+d} samples ({search.source_t})")
             if not self.state.is_elastic:
-                self._append_log(f"Reflected shift:   {shift_r:+d} samples")
+                self._append_log(f"Reflected shift:   {shift_r:+d} samples ({search.source_r})")
+            if search.method:
+                kept = replay and search.method != SS.SINGLE_METHOD
+                self._append_log(f"Recorded search:   {search.method}, chosen seed {search.seed}"
+                                 + (" (the stored search, reproduced)" if kept else ""))
             self._append_log(f"Front index:       {front_idx}")
             self._append_log(
                 f"Scoring region:    [{region_start}, {region_end}] "

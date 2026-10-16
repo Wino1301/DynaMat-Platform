@@ -295,6 +295,7 @@ class SegmentationPage(BaseSHPBPage):
                 # Store results
                 self.state.segmented_pulses[pulse_type] = result.data
                 self.state.centering_shifts[pulse_type] = result.centering_shift
+                self.state.segment_raw_starts[pulse_type] = result.raw_start
 
                 self.logger.info(
                     f"Segmented {pulse_type}: {len(result.data)} points, "

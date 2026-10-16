@@ -168,11 +168,18 @@ class SHPBAnalysisState(AnalysisStateBase):
     segmentation_form_data: Optional[Dict[str, Any]] = None
     segmented_pulses: Dict[str, np.ndarray] = field(default_factory=dict)
     centering_shifts: Dict[str, int] = field(default_factory=dict)
+    # Each segment's first raw sample (pipeline.expected_shifts: the geometric
+    # search box of a new analysis, as the headless pipeline keeps it).
+    segment_raw_starts: Dict[str, int] = field(default_factory=dict)
 
     # ==================== ALIGNMENT (dyn:AlignmentParams form) ====================
     alignment_form_data: Optional[Dict[str, Any]] = None
     aligned_pulses: Dict[str, np.ndarray] = field(default_factory=dict)
     time_vector: Optional[np.ndarray] = None
+    # The applied shifts, front index and the search that chose them
+    # (dynamat.mechanical.shpb.io.shift_search.ShiftSearch): the alignment's
+    # results; alignment_form_data holds only its inputs (and requested box).
+    shift_search: Optional[Any] = None
 
     # ==================== RESULTS (enriched calculation output) ====================
     # {key: {'data': array, 'series_type': uri, 'unit': uri, 'derived_from': [uris], ...}}
@@ -213,6 +220,9 @@ class SHPBAnalysisState(AnalysisStateBase):
     # pipeline.search_mode compares the two: unchanged search inputs replay
     # the stored search, a changed one runs the ensemble.
     loaded_alignment_form_data: Optional[Dict[str, Any]] = None
+    # The loaded record's ShiftSearch (TestTTLLoader; None without one): a
+    # replay that reproduces it keeps its evidence (pipeline.align_shifts).
+    loaded_shift_search: Optional[Any] = None
 
     # ==================== EXPORT ====================
     test_id: Optional[str] = None
@@ -456,11 +466,13 @@ class SHPBAnalysisState(AnalysisStateBase):
             self.segmentation_form_data = None
             self.segmented_pulses = {}
             self.centering_shifts = {}
+            self.segment_raw_starts = {}
 
         if stage <= 7:
             self.alignment_form_data = None
             self.aligned_pulses = {}
             self.time_vector = None
+            self.shift_search = None
 
         if stage <= 9:
             self.enriched_results = None
@@ -477,5 +489,6 @@ class SHPBAnalysisState(AnalysisStateBase):
             self.test_id = None
             self.loaded_test_ttl = None
             self.loaded_alignment_form_data = None
+            self.loaded_shift_search = None
             self.export_form_data = None
             self.exported_file_path = None

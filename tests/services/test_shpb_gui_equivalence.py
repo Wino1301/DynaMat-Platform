@@ -220,6 +220,46 @@ def test_wizard_export_equals_the_writer(om, specimen_folder, qtbot, monkeypatch
     _reset(specimen_folder)
 
 
+def test_wizard_export_equals_the_writer_searched(om, specimen_folder, qtbot, monkeypatch):
+    """A searched alignment: the requested box and region, the search, its passes and chosen run.
+
+    The wizard's alignment page records the headless writer's
+    ``alignment_graph`` (schema 2026-10-16), so the two routes write the
+    same search section.
+    """
+    from dynamat.mechanical.shpb.core.pulse_alignment import EnsembleAlignment, SearchPass
+    from dynamat.mechanical.shpb.io import shift_search as SS
+    from dynamat.mechanical.shpb.io import write_test_bundle
+
+    _reset(specimen_folder)
+    headless = replayed_state(om)
+    p1 = SearchPass((800, 1200), (-3300, -2800), (1, 2, 3, 4, 5),
+                    ((1000, -3066), (1002, -3060), (998, -3070), (1001, -3066), (1000, -3065)))
+    p2 = SearchPass((900, 1100), (-3166, -2966), (6, 7, 8, 9, 10),
+                    ((1001, -3066), (1000, -3066), (999, -3067), (1000, -3065), (1002, -3066)))
+    result = EnsembleAlignment(1000, -3066, 7, (900, 1100), (-3166, -2966), (p1, p2))
+    headless.shift_search = SS.from_ensemble(result, ensemble=True, fitness=0.8, is_elastic=False,
+                                             front_index=headless.shift_search.front_index)
+    headless.alignment_form_data.update({SS.TRANSMITTED_SHIFT: SS.box_dict(800, 1200),
+                                         SS.REFLECTED_SHIFT: SS.box_dict(-3300, -2800),
+                                         SS.SHIFT_SEARCH_REGION: SS.REGION_INDIVIDUALS["toe"]})
+    gui = _as_wizard_state(headless)
+
+    _wizard_export(gui, om, qtbot, monkeypatch)
+    gui_graph = _without_volatile(specimen_folder / f"{TEST_ID}.ttl")
+    _reset(specimen_folder)
+    written = write_test_bundle(headless, ontology_manager=om, user=USER, is_new=True)
+    assert written.ok, [v.message for v in written.report.errors] if written.report else written.errors
+    io_graph = _without_volatile(written.ttl_path)
+    _reset(specimen_folder)
+
+    test, activity = URIRef(DYN + TEST_ID), URIRef(DYN + f"{TEST_ID}_shift_search")
+    assert (test, URIRef(DYN + "hasShiftSearch"), activity) in io_graph
+    assert (activity, URIRef(DYN + "hasChosenShiftRun"), URIRef(DYN + f"{TEST_ID}_shift_search_run")) in io_graph
+    assert len(set(io_graph.objects(activity, URIRef(DYN + "hasShiftSearchPass")))) == 2
+    _assert_isomorphic(gui_graph, io_graph)
+
+
 # ----------------------------------------------------------------------
 # Elastic (bar-on-bar) test
 # ----------------------------------------------------------------------
