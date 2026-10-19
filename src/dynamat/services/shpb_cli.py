@@ -15,7 +15,7 @@ The command-line face of :func:`dynamat.services.shpb_tests.save_shpb_test`:
   ``hasTestType=ElasticTest`` itself.
 - ``dynamat shpb analyze ID --raw CSV --user URI [--gauges INC,TRS]
   [--columns ...] [--units ...] [--choices FILE] [--windows ...]
-  [--shifts T,R] [--seed N] [--realign] [--report-dir DIR
+  [--shifts T,R] [--seed N] [--realign] [--drop-overrides] [--report-dir DIR
   [--report-title TEXT] [--report-subtitle TEXT]] [--no-search-checks]
   [--apply]`` -- analyse one test (a specimen ID or its test ID, or an
   elastic test's ``ELASTIC_SHPB_...`` ID): an existing record is edited
@@ -24,7 +24,27 @@ The command-line face of :func:`dynamat.services.shpb_tests.save_shpb_test`:
   test takes two windows (``--windows I0:I1,T0:T1``) and one shift
   (``--shifts T``).  Re-analysing an analysed record replays its stored
   alignment inputs; ``--realign`` aligns it with the current method
-  instead (keeping its t = 0 threshold and detection).
+  instead (keeping its detection).
+- ``dynamat shpb choices TTL [--out FILE]`` -- the operator values a
+  stored test record applied (each pulse's window, pulse points and
+  k-trials, the shifts, the t = 0 threshold, the segment length), as an
+  ``analyze --choices`` file (stdout without ``--out``); any schema the
+  platform has written is read.  Re-analysing a record with the values
+  of another version of it: ``git show <commit>:<path> > old.ttl``, then
+  ``dynamat shpb choices old.ttl --out old.json`` and ``dynamat shpb
+  analyze ID --raw ... --choices old.json``.
+
+**Operator values** (2026-10-19).  ``--windows`` / ``--shifts`` and the
+choices file's ``hasPulsePoints`` / ``hasFrontThreshold`` /
+``hasSegmentPoints`` are the operator's values: the method still runs
+(detection, search, today's rules), its computed values are recorded, and
+each operator value that differs is recorded beside its computed value
+(``dc:source "User"``, ``prov:wasDerivedFrom`` it) and is the one the
+analysis uses; one equal to the computed value is recorded once, as
+computed.  A re-analysis keeps the stored record's operator values in
+effect (``--realign`` too: it recomputes the computed values only);
+``--drop-overrides`` discards them, so the computed values alone are
+used and recorded.
 
 As with ``dynamat specimen``, a run is a **dry run by default**: it
 prints what would be written (derived pulse values, windows, shifts and
@@ -48,8 +68,10 @@ Ontology Terms
 - ``dyn:SHPBCompression`` -- the record class every row is saved as
 - ``dyn:User`` -- ``--user`` must name one
 - ``dyn:StrainGauge`` -- ``--gauges``
-- ``dyn:hasWindowSource`` / ``dc:source`` on each result shift --
-  ``"User"`` for ``--windows`` / ``--shifts``, else ``"Computed"``
+- ``dc:source`` on each ``dyn:PulseWindow`` and result shift, and on
+  ``dyn:hasPulsePoints`` / ``dyn:hasFrontThreshold`` /
+  ``dyn:hasSegmentPoints`` -- ``"Computed"`` (always) and ``"User"``
+  (the operator's value, when it differs)
 - ``dyn:ShiftSearchActivity`` -- the search the record keeps (printed:
   its method, chosen seed and fitness; a replay that reproduces it keeps
   it)
@@ -74,7 +96,12 @@ column ``hasStrikerLaunchPressure [unit:PSI]``, an uncertainty column
 ``transmitted``, ``reflected``, ``segmentation``, ``alignment``,
 ``export``; each an object of that class's fields.  A search box is
 ``{"alignment": {"hasTransmittedShift": {"lower_bound": -300,
-"upper_bound": 0}}}`` (``hasReflectedShift`` alike, in samples).
+"upper_bound": 0}}}`` (``hasReflectedShift`` alike, in samples; lower <
+upper).  Two more keys carry the operator's analysis outputs, so one file
+holds everything an operator set on a record: ``"windows"``
+(``{"incident": [start, end], ...}``, as ``--windows``) and ``"shifts"``
+(``[T, R]``, or ``[T]`` on an elastic test, as ``--shifts``); a flag and
+the same key together is an error.
 """
 
 from __future__ import annotations
@@ -121,6 +148,8 @@ def main(argv: Sequence[str] | None = None, *, out: TextIO | None = None) -> int
     )
     if args.command == "setup":
         return _setup(args, out)
+    if args.command == "choices":
+        return _choices(args, out)
     return _analyze(args, out)
 
 
@@ -182,7 +211,11 @@ Examples:
                          help="the search's first seed (default: the stored search's, else 1)")
     analyze.add_argument("--realign", action="store_true",
                          help="an analysed record: align with the current method, not its stored "
-                              "alignment inputs (its t = 0 threshold and detection are kept)")
+                              "alignment inputs (its detection and operator values are kept)")
+    analyze.add_argument("--drop-overrides", action="store_true",
+                         help="an analysed record: discard its stored operator values (windows, "
+                              "pulse points, t = 0 threshold, segment length, shifts); the computed "
+                              "values alone are used and recorded")
     analyze.add_argument("--report-dir", metavar="DIR",
                          help="write the acceptance checks' JSON + PNG and the run dashboard "
                               "(this test's row, DIR/index.html, DIR/run_data.json, DIR/runs.csv) here")
@@ -195,6 +228,11 @@ Examples:
                          help="skip the shift replay of check 1 (one more search) and the score map")
     analyze.add_argument("--apply", action="store_true", help="write (default: dry run)")
     analyze.add_argument("--debug", action="store_true", help="debug logging")
+
+    choices = commands.add_parser("choices", help="a stored record's operator values, as a --choices file")
+    choices.add_argument("ttl", metavar="TTL", help="a stored *_SHPBTest.ttl (any version of it)")
+    choices.add_argument("--out", metavar="FILE", help="write the JSON here (default: stdout)")
+    choices.add_argument("--debug", action="store_true", help="debug logging")
     return parser
 
 
@@ -246,8 +284,11 @@ def _analyze(args: argparse.Namespace, out: TextIO) -> int:
             gauges=_gauges(args.gauges),
         )
         choices = json.loads(Path(args.choices).read_text(encoding="utf-8")) if args.choices else None
-        windows = _windows(args.windows, _ELASTIC_PULSES if elastic_id else _PULSES) if args.windows else None
+        pulses = _ELASTIC_PULSES if elastic_id else _PULSES
+        windows = _windows(args.windows, pulses) if args.windows else None
         shifts = (_ints(args.shifts, 1 if elastic_id else 2, "--shifts") if args.shifts else None)
+        if choices is not None:
+            choices, windows, shifts = _operator_outputs(choices, windows, shifts, pulses)
         if (args.report_title is not None or args.report_subtitle is not None) and not args.report_dir:
             raise ValueError("--report-title / --report-subtitle need --report-dir")
     except (OSError, ValueError) as exc:
@@ -277,7 +318,7 @@ def _analyze(args: argparse.Namespace, out: TextIO) -> int:
         conditions, args.user, stage="analysis", mode=mode, raw=raw,
         analysis=choices, windows=windows, shifts=shifts, seed=args.seed, dry_run=not apply,
         report_dir=args.report_dir, run_search_checks=not args.no_search_checks,
-        realign=bool(args.realign),
+        realign=bool(args.realign), drop_overrides=bool(args.drop_overrides),
     )
     _print_header("", result, out)
     _print_analysis(result, out)
@@ -285,6 +326,23 @@ def _analyze(args: argparse.Namespace, out: TextIO) -> int:
     tail = "" if apply else " (dry run: no files written to the data tree)"
     print(f"\nDone: {'ok' if result.ok else 'with errors'}{tail}", file=out)
     return 0 if result.ok else 1
+
+
+def _choices(args: argparse.Namespace, out: TextIO) -> int:
+    from dynamat.services.shpb_tests import analysis_choices
+
+    try:
+        choices = analysis_choices(Path(args.ttl))
+    except (OSError, ValueError) as exc:
+        print(f"Cannot read {args.ttl}: {exc}", file=out)
+        return 2
+    text = json.dumps(choices, indent=2)
+    if args.out:
+        Path(args.out).write_text(text + "\n", encoding="utf-8")
+        print(f"Choices of {args.ttl} written to {args.out}", file=out)
+    else:
+        print(text, file=out)
+    return 0
 
 
 # ============================================================================
@@ -355,6 +413,31 @@ def _windows(text: str, pulses: tuple[str, ...] = _PULSES) -> dict[str, tuple[in
 # Printing
 # ============================================================================
 
+def _operator_outputs(
+    choices: Any, windows: dict[str, tuple[int, int]] | None, shifts: tuple[int, ...] | None,
+    pulses: tuple[str, ...],
+) -> tuple[dict[str, Any], dict[str, tuple[int, int]] | None, tuple[int, ...] | None]:
+    """Pop the choices file's ``"windows"`` / ``"shifts"`` keys (the operator's outputs), checked like the flags."""
+    if not isinstance(choices, dict):
+        raise ValueError("the choices file holds one JSON object")
+    choices = dict(choices)
+    given_windows = choices.pop("windows", None)
+    given_shifts = choices.pop("shifts", None)
+    if given_windows is not None:
+        if windows is not None:
+            raise ValueError("--windows and the choices file's \"windows\" both given")
+        if not isinstance(given_windows, dict):
+            raise ValueError("choices \"windows\": {\"incident\": [start, end], ...}")
+        windows = _windows(",".join(f"{int(given_windows[p][0])}:{int(given_windows[p][1])}"
+                                    for p in pulses if p in given_windows), pulses)
+    if given_shifts is not None:
+        if shifts is not None:
+            raise ValueError("--shifts and the choices file's \"shifts\" both given")
+        values = given_shifts if isinstance(given_shifts, (list, tuple)) else [given_shifts]
+        shifts = _ints(",".join(str(int(v)) for v in values), 1 if len(pulses) == 2 else 2, "choices \"shifts\"")
+    return choices, windows, shifts
+
+
 def _print_header(prefix: str, result: Any, out: TextIO) -> None:
     status = "OK" if result.ok else "ERROR"
     action = ("wrote" if result.written else "would write") if result.ok else "not written"
@@ -364,12 +447,18 @@ def _print_header(prefix: str, result: Any, out: TextIO) -> None:
 
 
 def _print_analysis(result: Any, out: TextIO) -> None:
+    sources = getattr(result, "window_sources", None) or {}
+    computed_windows = getattr(result, "computed_windows", None) or {}
     for pulse in _PULSES:
         if pulse in result.windows:
             start, end = result.windows[pulse]
             source = getattr(result, "detection_source", {}).get(pulse)
-            print(f"    window {pulse:<11} {start:>7} - {end:<7} ({result.window_source}"
-                  + (f"; parameters {source}" if source and result.window_source != "User" else "") + ")",
+            word = sources.get(pulse) or result.window_source
+            computed = computed_windows.get(pulse)
+            beside = (f"; computed {computed[0]} - {computed[1]}"
+                      if word == "User" and computed is not None else "")
+            print(f"    window {pulse:<11} {start:>7} - {end:<7} ({word}"
+                  + (f"; parameters {source}" if source else "") + beside + ")",
                   file=out)
     elastic = getattr(result, "is_elastic", False)    # an elastic test has no reflected shift
     if result.expected_shifts is not None:
@@ -396,9 +485,13 @@ def _print_analysis(result: Any, out: TextIO) -> None:
     record = getattr(result, "shift_search", None)
     if result.shifts is not None:
         t, r = result.shifts
-        sources = (record or {}).get("sources") or [result.shift_source, result.shift_source]
+        sources = ((record or {}).get("applied_sources") or (record or {}).get("sources")
+                   or [result.shift_source, result.shift_source])
+        computed = getattr(result, "computed_shifts", None)
         print(f"    shifts                T {t:9d} ({sources[0]})"
-              + ("" if elastic else f"  R {r:9d} ({sources[1]})"), file=out)
+              + ("" if elastic else f"  R {r:9d} ({sources[1]})")
+              + (f"  computed T {computed[0]}" + ("" if elastic else f", R {computed[1]}")
+                 if computed is not None and tuple(computed) != tuple(result.shifts) else ""), file=out)
     if record and record.get("method"):
         fitness = record.get("fitness")
         print(f"    recorded search       {record['method']}, {len(record.get('passes') or [])} pass(es), "

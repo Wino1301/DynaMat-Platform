@@ -754,10 +754,10 @@ def build_row(result: Any, report_dir: Path | str | None = None) -> dict[str, An
     search = getattr(result, "alignment_search", None) or {}
     shift_source = getattr(result, "shift_source", None)
     status = run_status(result)
-    if shift_source == "User":
-        ensemble_note = "n/a (User)"
-    elif getattr(result, "ensemble_spread", None) is not None:
+    if getattr(result, "ensemble_spread", None) is not None:
         ensemble_note = None
+    elif shift_source == "User" and getattr(result, "computed_shifts", None) is None:
+        ensemble_note = "n/a (User)"
     elif search.get("asks"):
         ensemble_note = "n/a (asked)"
     elif getattr(result, "shifts", None) is not None:
@@ -786,11 +786,14 @@ def build_row(result: Any, report_dir: Path | str | None = None) -> dict[str, An
         "summary": summary,
         "windows": {p: list(w) for p, w in (getattr(result, "windows", None) or {}).items()},
         "window_source": getattr(result, "window_source", None),
+        "window_sources": dict(getattr(result, "window_sources", None) or {}),
+        "computed_windows": {p: list(w) for p, w in (getattr(result, "computed_windows", None) or {}).items()},
         "detection_source": dict(getattr(result, "detection_source", None) or {}),
         "shifts": _list(getattr(result, "shifts", None)),
         "search_bounds": [list(b) for b in getattr(result, "search_bounds", None) or ()],
         "stored_shifts": _list(getattr(result, "stored_shifts", None)),
         "shift_source": shift_source,
+        "computed_shifts": _list(getattr(result, "computed_shifts", None)),
         "search_region": getattr(result, "search_region", None),
         "seed": getattr(result, "seed", None),
         "ensemble_spread": _list(getattr(result, "ensemble_spread", None)),

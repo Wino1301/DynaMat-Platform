@@ -29,14 +29,14 @@ detection, segmentation and alignment classes; the reflected pulse's
 tensile polarity is a per-link default).  Then the wizard's stages on
 :class:`~dynamat.mechanical.shpb.pipeline.AnalysisState`:
 
-1. windows: given (``windows=``, flagged ``dyn:hasWindowSource "User"``)
-   or detected with :class:`PulseDetector` (``"Computed"``), its
-   parameters (k-trials, separation, metric) from the stored record (an
-   edit), else the analysed records of the same session (same test date,
-   bars and gauges: their modal values), else the ontology defaults;
+1. windows: detected with :class:`PulseDetector` (the computed
+   windows), its parameters (k-trials, separation, metric) from the
+   stored record (an edit), else the analysed records of the same session
+   (same test date, bars and gauges: their modal values), else the
+   ontology defaults; the operator's windows (``windows=``, or a stored
+   record's) are in effect over them;
 2. segmentation;
-3. shifts: given (``shifts=``, each stored ``dc:source "User"``) or the
-   seeded search (``"Computed"``, recorded as a
+3. shifts: the seeded search (the computed shifts, recorded as a
    ``dyn:ShiftSearchActivity`` with its passes and chosen run, whose last
    box and seed replay it): the two-pass seeded ensemble
    (:func:`~dynamat.mechanical.shpb.pipeline.search_shifts`) over the
@@ -52,7 +52,8 @@ tensile polarity is a per-link default).  Then the wizard's stages on
    :func:`~dynamat.mechanical.shpb.pipeline.search_mode` and
    :func:`~dynamat.mechanical.shpb.pipeline.align_shifts`, the wizard's
    rule and execution too; a replay that reproduces a stored search keeps
-   its evidence), else the ensemble on the stored box;
+   its evidence), else the ensemble on the stored box; the operator's
+   shifts (``shifts=``, or a stored record's) are in effect over them;
 4. stress-strain and the trust card;
 5. the acceptance checks (:mod:`dynamat.mechanical.shpb.checks`), with
    their JSON + 6-panel PNG written to ``report_dir``;
@@ -85,6 +86,22 @@ trust card, and the writer adds the measured bar wave speed
 ``dyn:GaugeCalibrationCertificate`` and, on an applied analysis write,
 runs the consensus trigger (never on a dry run).
 
+**Operator values** (2026-10-19: an operator-set value outweighs a
+computed one).  For each pulse's window and pulse points, the t = 0
+threshold, the segment length and the shifts the record keeps the
+method's (computed) value and, when the operator's differs, the
+operator's beside it (``dc:source "User"``, ``prov:wasDerivedFrom`` the
+computed one; :mod:`dynamat.mechanical.shpb.io.operator_values`).  The
+operator's values come from the caller (``windows=``, ``shifts=``,
+``analysis=`` ``hasPulsePoints`` / ``hasFrontThreshold`` /
+``hasSegmentPoints``) or, on an edit, from the stored record; a given
+value equal to the computed one is stored once, as computed.  "Computed"
+is today's method: the detector's windows (with the parameters in
+effect), the striker's 2L/C, the ontology defaults of the threshold and
+the segment length, the seeded search's shifts.  ``k-trials`` stays one
+plain choice (the wizard and this service compute different k-trials for
+a new analysis: the session lending is the service's only).
+
 Ontology Terms
 --------------
 - ``dyn:SHPBCompression`` -- the test; its form fields are the conditions
@@ -101,8 +118,10 @@ Ontology Terms
   derived by ``gui:shpb_calc_001``-``005``
 - ``dyn:PulseDetectionParams`` / ``dyn:SegmentationParams`` /
   ``dyn:AlignmentParams`` / ``dyn:DAQChannelConfig`` -- analysis choices
-- ``dyn:hasWindowSource`` / ``dc:source`` on each result shift --
-  ``"User"`` or ``"Computed"``
+- ``dyn:hasPulseWindow`` (``dyn:PulseWindow``), ``dyn:hasPulsePoints``,
+  ``dyn:hasFrontThreshold``, ``dyn:hasSegmentPoints`` and the shifts --
+  operator value pairs, ``dc:source`` ``"Computed"`` and ``"User"``
+  (the deprecated ``dyn:hasWindowSource`` of older records is read)
 - ``dyn:hasTransmittedShift`` / ``dyn:hasReflectedShift`` /
   ``dyn:hasShiftSearchRegion`` -- the requested box on
   ``dyn:AlignmentParams`` (a caller's box: ``analysis["alignment"]``
@@ -145,8 +164,8 @@ in :class:`RawInput`.
 different one is an error); the five pulse characteristics (derived; a
 supplied value that disagrees with the rules is an error, judged by the
 save gate's own comparison); the analysis outputs (window indices, shift
-values, front index: pass ``windows=`` / ``shifts=`` instead, and they
-are flagged as set by hand).
+values, front index: pass ``windows=`` / ``shifts=`` instead: the
+operator's values, recorded beside the computed ones).
 
 **Automatic detection.**  The detection parameters start at the
 ontology defaults, the wizard's starting values that an operator tunes
@@ -180,17 +199,21 @@ before 2026-10-15: 0; FBC / CCC / SRCV / NRMSE 0.35 / 0.25 / 0.25 / 0.15),
 never the current default, so a re-analysis of an operator's record
 scores with the fitness it was aligned with.  ``realign=True`` is the
 explicit opt-in to the current method: the stored alignment inputs are
-dropped except the t = 0 threshold (``dyn:hasFrontThreshold``, the
-operator's choice), so the weights, search region and seed are those of
-a new analysis; the stored detection is kept (pass ``analysis=`` or
-``windows=`` to change it).  Outputs are never
-carried (windows, shifts, their sources, the front index); the stored
-shift pair and the stored choice's seed are reported as
-``SHPBSaveResult.stored_shifts`` / ``stored_seed``.  A stored shift set
-by hand (``dc:source "User"``, or a legacy record's pinned bounds) is a
-box pinned to it: it searches one candidate and stays ``"User"``.
-The striker's pulse points (``2L/C``) apply only where neither the
-stored record nor the caller chose ``dyn:hasPulsePoints``.
+dropped, so the weights, search region and seed are those of a new
+analysis (the computed shifts are searched anew); the stored detection
+and every stored operator value are kept (pass ``analysis=`` or
+``windows=`` to change them).  ``drop_overrides=True`` discards the
+stored operator values (windows, pulse points, threshold, segment
+length, shifts): the computed values alone are then in effect and
+stored.  Computed outputs are never carried (the computed windows and
+shifts are recomputed, the front index too); the stored record's
+operator values are (each stays in effect over the recomputed value; a
+legacy record's unsourced window / shift / plain setting is the
+operator's, and is stored as computed when it equals the recomputed
+value).  The stored applied shift pair and the stored choice's seed are
+reported as ``SHPBSaveResult.stored_shifts`` / ``stored_seed``.  The
+striker's pulse points (``2L/C``, the computed value) apply where
+neither the stored record nor the caller set an operator value.
 """
 
 from __future__ import annotations
@@ -251,17 +274,17 @@ _ANALYSED_LINKS = (DYN + "hasAlignmentParams", DYN + "hasDataSeries", DYN + "has
 #: alignment page copies).  The alignment's box, region, results and search
 #: are read through :mod:`dynamat.mechanical.shpb.io.shift_search`.
 _OUTPUT_FIELDS = frozenset(DYN + p for p in (
-    "hasStartIndex", "hasEndIndex", "hasWindowLength", "hasWindowSource",
+    "hasStartIndex", "hasEndIndex", "hasWindowLength", "hasWindowSource", "hasPulseWindow",
     "hasCenteredSegmentPoints",
 ))
+#: The settings kept as operator value pairs: read with io.operator_values, never as plain fields.
+_PAIR_SETTINGS = frozenset(DYN + p for p in ("hasPulsePoints", "hasFrontThreshold", "hasSegmentPoints"))
 #: Deprecated alignment inputs a caller may still name: the error points to the replacement.
 _LEGACY_BOX_KEYS = frozenset(DYN + p for p in (
     "hasTransmittedSearchMin", "hasTransmittedSearchMax", "hasReflectedSearchMin", "hasReflectedSearchMax",
 ))
 #: The detection parameters taken from the session's records (their modal values).
 _SESSION_DETECTION = frozenset(DYN + p for p in ("hasKTrials", "hasMinSeparation", "hasSelectionMetric"))
-#: The t = 0 threshold: the one alignment input a realign keeps (the operator's choice).
-_FRONT_THRESHOLD = DYN + "hasFrontThreshold"
 
 # DAQ form property -> the key the raw-data page stores in state.daq_config.
 _DAQ_KEYS = {"hasADCFullScale": "adc_full_scale", "hasADCBits": "adc_bits",
@@ -332,10 +355,18 @@ class SHPBSaveResult:
     windows : dict of str to (int, int)
         Pulse windows (analysis): three, or two on an elastic test.
     window_source, shift_source : str or None
-        ``"User"`` (given) or ``"Computed"`` (detected / searched).
+        ``"User"`` (an operator's value in effect: any window; every
+        shift) or ``"Computed"`` (detected / searched).
+    window_sources : dict of str to str
+        Per pulse, ``"User"`` or ``"Computed"``: whose window is in effect.
+    computed_windows : dict of str to (int, int)
+        The detector's windows (recorded beside the operator's).
     shifts : tuple of (int, int) or None
-        ``(transmitted, reflected)`` shift pair (reflected ``0`` on an
-        elastic test).
+        ``(transmitted, reflected)`` shift pair applied (reflected ``0``
+        on an elastic test): the operator's where set, else the computed.
+    computed_shifts : tuple of (int, int) or None
+        The search's pair (``None``: no computed shifts, the operator's
+        alone).
     expected_shifts : tuple of (float, float) or None
         The geometric shift pair (the centre of the automatic search).
     search_bounds : tuple of ((int, int), (int, int)) or None
@@ -373,9 +404,7 @@ class SHPBSaveResult:
         (:meth:`~dynamat.mechanical.shpb.core.pulse_alignment.SearchPass.agreement`);
         ``None`` as for *ensemble_spread*.  Reported only.
     stored_shifts : tuple of (int, int) or None
-        An analysis edit: the shift pair the stored record carried (the
-        operator's, on a re-analysis of a legacy record).  Never applied
-        unless passed as ``shifts=``.
+        An analysis edit: the shift pair the stored record applied.
     stored_seed : int or None
         An analysis edit: the stored choice's seed (``None``: none stored).
     shift_search : dict or None
@@ -418,8 +447,11 @@ class SHPBSaveResult:
     derived: dict[str, Any] = field(default_factory=dict)
     windows: dict[str, tuple[int, int]] = field(default_factory=dict)
     window_source: str | None = None
+    window_sources: dict[str, str] = field(default_factory=dict)
+    computed_windows: dict[str, tuple[int, int]] = field(default_factory=dict)
     shifts: tuple[int, int] | None = None
     shift_source: str | None = None
+    computed_shifts: tuple[int, int] | None = None
     expected_shifts: tuple[float, float] | None = None
     search_bounds: tuple[tuple[int, int], tuple[int, int]] | None = None
     seed: int | None = None
@@ -471,6 +503,7 @@ def save_shpb_test(
     report_dir: Path | str | None = None,
     run_search_checks: bool = True,
     realign: bool = False,
+    drop_overrides: bool = False,
     ontology_manager: OntologyManager | None = None,
 ) -> SHPBSaveResult:
     """
@@ -504,10 +537,14 @@ def save_shpb_test(
     windows : mapping or None, optional
         ``pulse -> (start, end)`` raw indices for every pulse of the
         test (three; ``incident`` and ``transmitted`` on an elastic
-        test), set by hand (``"User"``); ``None`` detects them.
+        test): the operator's windows, in effect over the detected ones
+        (each stored ``"User"`` beside the computed window when it
+        differs); ``None`` keeps a stored record's operator windows.
     shifts : tuple of int or None, optional
-        ``(transmitted, reflected)`` shift pair set by hand (``"User"``;
-        an elastic test: ``(transmitted,)``); ``None`` searches.
+        ``(transmitted, reflected)``: the operator's shifts (an elastic
+        test: ``(transmitted,)``), in effect over the searched ones (the
+        search still runs; each stored ``"User"`` beside the computed
+        shift when it differs); ``None`` keeps a stored record's.
     seed : int or None, optional
         The search's first seed; ``None`` takes the stored search's (an
         edit), else :data:`~dynamat.mechanical.shpb.core.pulse_alignment.DEFAULT_SEARCH_SEED`.
@@ -528,7 +565,13 @@ def save_shpb_test(
         An analysis edit of an analysed record: align with the current
         method instead of the stored alignment inputs (kept: the t = 0
         threshold, the detection).  ``False`` (default) replays the
-        stored inputs; see the module Notes (Edit).
+        stored inputs; see the module Notes (Edit).  Either way the
+        stored operator values stay in effect.
+    drop_overrides : bool, optional
+        An analysis edit: discard the stored operator values (windows,
+        pulse points, threshold, segment length, shifts), so the computed
+        values alone are in effect and stored.  Given values
+        (``windows=`` / ``shifts=`` / ``analysis=``) still apply.
     ontology_manager : OntologyManager or None, optional
         Loaded ontology; ``None`` loads one (once per process).
 
@@ -555,6 +598,7 @@ def save_shpb_test(
     result = save.run(
         conditions, user, raw=raw, analysis=analysis or {}, windows=windows, shifts=shifts,
         seed=seed, report_dir=report_path, run_search_checks=run_search_checks, realign=realign,
+        drop_overrides=drop_overrides,
     )
     result = replace(result, elapsed_s=time.perf_counter() - started)
     if report_path is not None and stage == "analysis":
@@ -841,6 +885,7 @@ class _SHPBSave:
         raw: RawInput | None, analysis: Mapping[str, Mapping[str, Any]],
         windows: Mapping[str, tuple[int, int]] | None, shifts: tuple[int, int] | None,
         seed: int | None, report_dir: Path | None, run_search_checks: bool, realign: bool,
+        drop_overrides: bool = False,
     ) -> SHPBSaveResult:
         from dynamat.mechanical.shpb import pipeline as P
 
@@ -865,9 +910,9 @@ class _SHPBSave:
             self.errors.append("The sampling interval cannot be measured off the time column")
         self._gauges(state, raw)
         state.daq_config = self._daq(raw)
-        choices = self._choices(analysis, realign, self._session_records(state))
+        choices = self._choices(analysis, realign, self._session_records(state), drop_overrides=drop_overrides)
         stored = self._stored_search()
-        self.out["stored_shifts"] = stored.shifts if stored is not None else None
+        self.out["stored_shifts"] = stored.applied if stored is not None else None
         self.out["stored_seed"] = stored.seed if stored is not None else None
         if self.errors:
             return self._result(values=form_data)
@@ -933,7 +978,7 @@ class _SHPBSave:
 
     def _choices(
         self, analysis: Mapping[str, Mapping[str, Any]], realign: bool = False,
-        session: list[tuple[Graph, URIRef]] | None = None,
+        session: list[tuple[Graph, URIRef]] | None = None, *, drop_overrides: bool = False,
     ) -> dict[str, Any]:
         """Per-sub-record analysis choices: ontology defaults <- the stored record's <- the caller's.
 
@@ -949,25 +994,40 @@ class _SHPBSave:
         A fitness weight the stored alignment lacks is its value when
         the record was aligned
         (:func:`~dynamat.mechanical.shpb.pipeline.absent_weights`), never
-        the current default.  *realign* keeps only the stored t = 0 threshold
-        of the alignment layer.  The detection takes, under the stored
-        layer, the modal k-trials / separation / metric of the *session*
-        records (:meth:`_session_records`).  ``"chosen"`` keys record which
-        fields the stored record or the caller set (the search region and
-        the pulse points use them).
+        the current default.  *realign* drops the stored alignment inputs
+        (the box, weights, k-linear, region and search).  The detection
+        takes, under the stored layer, the modal k-trials / separation /
+        metric of the *session* records (:meth:`_session_records`).
+        ``"chosen"`` keys record which fields the stored record or the
+        caller set (the search region and the pulse points use them).
+
+        The operator value pairs
+        (:mod:`~dynamat.mechanical.shpb.io.operator_values`): the stored
+        layer carries a setting (pulse points, threshold, segment length)
+        only as the operator's value, never a computed one (recomputed);
+        ``"stored_windows"`` / ``"stored_shifts"`` are the stored
+        operator windows and shifts.  *drop_overrides* leaves all of them
+        out; *realign* keeps them.
         """
+        from dynamat.mechanical.shpb.io import operator_values as OV
         from dynamat.mechanical.shpb.io import shift_search as SS
         from dynamat.mechanical.shpb.io.record_writer import DETECTION_LINKS
         from dynamat.mechanical.shpb.pipeline import absent_weights
         from dynamat.ontology.query.form_defaults import class_defaults, sub_record_defaults
 
-        out: dict[str, Any] = {}
+        keep = not drop_overrides
+        out: dict[str, Any] = {"stored_windows": {}, "stored_shifts": (None, None)}
         # Analysis choices keep their zeros (a 0 weight is a choice; FormValues keep_zeros).
         detection_form = self._form(_DETECTION_CLASS, "pulse detection", keep_zeros=True)
         common = detection_form.normalise(analysis.get("detection") or {})
         sources: dict[str, str] = {}
         for pulse, link in DETECTION_LINKS.items():
             stored = self._stored_sub_record(link, detection_form)
+            if keep:
+                stored.update(self._stored_operator_settings(link, (OV.PULSE_POINTS,)))
+                window = self._stored_pair(link, None).user
+                if window is not None:
+                    out["stored_windows"][pulse] = window
             given = {**common, **detection_form.normalise(analysis.get(pulse) or {})}
             modal = _session_detection(session or [], link, detection_form)
             out[pulse] = {**sub_record_defaults(self.om, _DETECTION_CLASS, link), **modal, **stored, **given}
@@ -976,8 +1036,11 @@ class _SHPBSave:
                               else f"session ({len(session or [])})" if modal else "default")
         self.out["detection_source"] = sources
         segmentation_form = self._form(_SEGMENTATION_CLASS, "segmentation", keep_zeros=True)
-        out["segmentation"] = {**class_defaults(self.om, _SEGMENTATION_CLASS),
-                               **self._stored_sub_record(DYN + "hasSegmentationParams", segmentation_form),
+        stored_segmentation = self._stored_sub_record(DYN + "hasSegmentationParams", segmentation_form)
+        if keep:
+            stored_segmentation.update(self._stored_operator_settings(DYN + "hasSegmentationParams",
+                                                                      (OV.SEGMENT_POINTS,)))
+        out["segmentation"] = {**class_defaults(self.om, _SEGMENTATION_CLASS), **stored_segmentation,
                                **segmentation_form.normalise(analysis.get("segmentation") or {})}
         alignment_form = self._form(_ALIGNMENT_CLASS, "alignment", keep_zeros=True)
         given_raw = dict(analysis.get("alignment") or {})
@@ -991,12 +1054,15 @@ class _SHPBSave:
         stored_search = None
         if self._has_sub_record(DYN + "hasAlignmentParams"):
             if realign:
-                stored = {p: v for p, v in stored.items() if p == _FRONT_THRESHOLD}
+                stored = {}
             else:
                 graph, test = self._stored
                 stored = {**absent_weights(stored), **stored,
                           **SS.read_box(graph, test, is_elastic=self.is_elastic)}
                 stored_search = self._stored_search()
+            if keep:
+                stored.update(self._stored_operator_settings(DYN + "hasAlignmentParams", (OV.FRONT_THRESHOLD,)))
+                out["stored_shifts"] = SS.user_shifts(self._stored_search(), is_elastic=self.is_elastic)
         out["alignment"] = {**class_defaults(self.om, _ALIGNMENT_CLASS), **stored, **given}
         out["alignment_search"] = stored_search
         out["alignment_record"] = stored
@@ -1083,8 +1149,30 @@ class _SHPBSave:
         if node is None:
             return {}
         inputs = {prop: value for prop, value in record_values(graph, node).items()
-                  if prop in form.fields and prop not in _OUTPUT_FIELDS and not form.fields[prop].is_read_only}
+                  if prop in form.fields and prop not in _OUTPUT_FIELDS and prop not in _PAIR_SETTINGS
+                  and not form.fields[prop].is_read_only}
         return form.normalise(inputs)
+
+    def _stored_pair(self, link: str, prop: str | None) -> Any:
+        """The stored record's operator value pair of *prop* (``None``: the window) on the sub-record behind *link*."""
+        from dynamat.mechanical.shpb.io import operator_values as OV
+
+        if self._stored is None:
+            return OV.StoredPair()
+        graph, test = self._stored
+        node = graph.value(test, URIRef(link))
+        if node is None:
+            return OV.StoredPair()
+        return OV.read_window(graph, node) if prop is None else OV.read_setting(graph, node, prop)
+
+    def _stored_operator_settings(self, link: str, props: tuple[str, ...]) -> dict[str, Any]:
+        """The stored operator values of *props* on the sub-record behind *link* (computed ones are recomputed)."""
+        out = {}
+        for prop in props:
+            user = self._stored_pair(link, prop).user
+            if user is not None:
+                out[prop] = user
+        return out
 
     def _stored_search(self) -> ShiftSearch | None:
         """The stored record's shifts and search, either schema (:func:`~dynamat.mechanical.shpb.io.shift_search.read_shift_search`)."""
@@ -1099,9 +1187,10 @@ class _SHPBSave:
         """The caller's search box in ``analysis["alignment"]``, popped from *given* as bounds dicts.
 
         ``{"hasTransmittedShift": {"lower_bound": lo, "upper_bound": hi}}``
-        (or ``[lo, hi]``), the reflected one alike; lower = upper pins the
-        shift (set by hand).  The deprecated min / max keys are refused
-        with the replacement named.
+        (or ``[lo, hi]``), the reflected one alike; a box has lower <
+        upper (the operator's shift is ``shifts=``, recorded beside the
+        computed one: a pinned box no longer sets it).  The deprecated
+        min / max keys are refused with the replacement named.
         """
         from dynamat.mechanical.shpb.io import shift_search as SS
 
@@ -1130,8 +1219,9 @@ class _SHPBSave:
                 self.errors.append(f"{curie(prop)}: a search box is "
                                    f'{{"lower_bound": ..., "upper_bound": ...}} in samples, not {raw!r}')
                 continue
-            if lower > upper:
-                self.errors.append(f"{curie(prop)}: lower bound {lower} is above upper bound {upper}")
+            if lower >= upper:
+                self.errors.append(f"{curie(prop)}: lower bound {lower} is not below upper bound {upper} "
+                                   f"(to set the shift, pass shifts=: the operator's shift)")
                 continue
             out[prop] = SS.box_dict(lower, upper)
         return out
@@ -1145,28 +1235,50 @@ class _SHPBSave:
         pulses = self._pulses()
         for pulse in pulses:
             form = dict(choices[pulse])
-            # The striker's 2L/C unless the stored record or the caller chose one.
+            # The striker's 2L/C (the computed value) unless the stored record or the caller set one.
             points = P.derived_pulse_points(chars, choices[f"{pulse}_chosen"])
             if points is not None:
                 form[DYN + "hasPulsePoints"] = points
             state.detection_form_data[pulse] = form
+        n_samples = len(state.raw_df)
         if windows is not None:
-            # The hand-set rule the wizard applies to a loaded record's "User" windows.
-            found = P.check_windows(windows, pulses, len(state.raw_df))
-            source = USER_SOURCE
+            # The hand-set rule the wizard applies to a loaded record's operator windows.
+            user = P.check_windows(windows, pulses, n_samples)
         else:
-            found = P.detect_windows(state, pulses)
-            source = COMPUTED_SOURCE
-        state.pulse_windows = found
-        for pulse, window in found.items():
-            state.detection_form_data[pulse].update(P.window_fields(window, source))
-        self.out.update(windows=dict(found), window_source=source)
+            user = {}
+            for pulse, window in (choices.get("stored_windows") or {}).items():
+                if pulse in pulses:
+                    user.update(P.check_windows({pulse: window}, [pulse], n_samples))
+        # The computed windows, always: the detector with the parameters in effect.
+        computed = P.detect_windows(state, pulses, missing_ok=bool(user))
+        missing = [p for p in pulses if p not in computed and p not in user]
+        if missing:
+            raise RuntimeError(f"no {', '.join(missing)} window detected; pass windows=")
+        for pulse in user:
+            if pulse not in computed:
+                self.warnings.append(f"No {pulse} window detected: the operator's is recorded without "
+                                     f"a computed one")
+        state.computed_windows, state.user_windows = dict(computed), dict(user)
+        found = P.settle_windows(state, pulses)
+        sources = {p: USER_SOURCE if p in state.user_windows else COMPUTED_SOURCE for p in pulses}
+        self.out.update(windows=dict(found), computed_windows=dict(computed), window_sources=sources,
+                        window_source=USER_SOURCE if state.user_windows else COMPUTED_SOURCE)
 
     def _align(
         self, state: AnalysisState, choices: dict[str, Any], shifts: tuple[int, ...] | None,
         seed: int | None,
     ) -> None:
-        """Given shifts (stored as set by hand) or the seeded search.
+        """The seeded search (the computed shifts), with the operator's shifts in effect over them.
+
+        The operator's shifts are ``shifts=`` or the stored record's
+        (``choices["stored_shifts"]``); they never pin the search box: the
+        search runs as below, and each operator shift that differs from
+        the computed one is applied and stored beside it
+        (:func:`~dynamat.mechanical.shpb.io.shift_search.with_overrides`).
+        With operator shifts on every axis an ask is a warning (the
+        computed value is uncertain, the operator's is in effect), and a
+        record with no search box at all keeps the operator's shifts
+        alone.
 
         Replay or search is
         :func:`~dynamat.mechanical.shpb.pipeline.search_mode`'s rule, the
@@ -1219,33 +1331,38 @@ class _SHPBSave:
         axes = ("transmitted",) if self.is_elastic else ("transmitted", "reflected")
         required = [SS.SHIFT_PROPERTIES[axis] for axis in axes]
 
-        if shifts is not None:
-            shift_t, shift_r = self._given_shifts(shifts)
-            form[SS.TRANSMITTED_SHIFT] = SS.box_dict(shift_t, shift_t)
-            if not self.is_elastic:
-                form[SS.REFLECTED_SHIFT] = SS.box_dict(shift_r, shift_r)
-            form.pop(SS.SHIFT_SEARCH_REGION, None)
-            state.shift_search = SS.ShiftSearch(shift_t, shift_r, USER_SOURCE, USER_SOURCE)
-            P.apply_stored_shifts(state)
-            bounds = ((shift_t, shift_t), (0, 0) if self.is_elastic else (shift_r, shift_r))
+        user_t, user_r = (self._given_shifts(shifts) if shifts is not None
+                          else choices.get("stored_shifts") or (None, None))
+        if self.is_elastic:
+            user_r = None
+        every_axis = user_t is not None and (self.is_elastic or user_r is not None)
+        stored, caller = choices["alignment_stored"], choices["alignment_caller"]
+        mode = P.search_mode(choices["alignment_record"], form, is_elastic=self.is_elastic,
+                             stored_seed=stored_seed, seed=seed)
+        if mode == "replay":
+            region, box, widen = "stored", None, False
+        elif any(p in caller for p in required) and all(p in stored | caller for p in required):
+            region, box, widen = "given", None, False
+            form[SS.SHIFT_SEARCH_REGION] = SS.REGION_INDIVIDUALS["given"]
+        elif all(p in stored for p in required):
+            region, box, widen = "stored", None, False
+        elif (auto := P.automatic_search_box(state, self.om)) is not None:
+            region, box, widen = auto[0], auto[1:3], True
+            if auto[3] is not None:
+                self.out["search_centre"] = auto[3]
+        elif every_axis:
+            region = None
         else:
-            stored, caller = choices["alignment_stored"], choices["alignment_caller"]
-            mode = P.search_mode(choices["alignment_record"], form, is_elastic=self.is_elastic,
-                                 stored_seed=stored_seed, seed=seed)
-            if mode == "replay":
-                region, box, widen = "stored", None, False
-            elif any(p in caller for p in required) and all(p in stored | caller for p in required):
-                region, box, widen = "given", None, False
-                form[SS.SHIFT_SEARCH_REGION] = SS.REGION_INDIVIDUALS["given"]
-            elif all(p in stored for p in required):
-                region, box, widen = "stored", None, False
-            elif (auto := P.automatic_search_box(state, self.om)) is not None:
-                region, box, widen = auto[0], auto[1:3], True
-                if auto[3] is not None:
-                    self.out["search_centre"] = auto[3]
-            else:
-                raise ValueError("no bar geometry for the search region (gauge distances, "
-                                 "wave speeds); pass shifts= or the search bounds")
+            raise ValueError("no bar geometry for the search region (gauge distances, "
+                             "wave speeds); pass the search bounds")
+        if region is None:
+            # Nothing to search: the operator's shifts alone (no computed sibling).
+            self.warnings.append("No search box (no stored or given box, no bar geometry): the "
+                                 "operator's shifts are recorded without computed ones")
+            state.shift_search = SS.ShiftSearch(int(user_t), int(user_r or 0), USER_SOURCE, USER_SOURCE)
+            P.apply_stored_shifts(state)
+            bounds = ((int(user_t),) * 2, (0, 0) if self.is_elastic else (int(user_r),) * 2)
+        else:
             if box is not None:
                 form[SS.TRANSMITTED_SHIFT] = SS.box_dict(*box[0])
                 if not self.is_elastic:
@@ -1256,7 +1373,9 @@ class _SHPBSave:
             result = P.align_shifts(state, mode=mode, bounds_t=box_t, bounds_r=box_r, seed=seed, widen=widen,
                                     stored=stored_search)
             for ask in result.asks:
-                self.errors.append(f"Alignment: {ask.message}; {ask.answer}")
+                (self.warnings if every_axis else self.errors).append(
+                    f"Alignment: {ask.message}; {ask.answer}"
+                    + ("; the operator's shifts are in effect" if every_axis else ""))
             self.out.update(alignment_search=result.to_dict(), search_region=region,
                             seed=state.shift_search.seed if state.shift_search.seed is not None else result.seed)
             bounds = (result.bounds_t, (0, 0) if self.is_elastic else result.bounds_r)
@@ -1265,9 +1384,14 @@ class _SHPBSave:
                 last = result.passes[-1]
                 self.out.update(ensemble_spread=last.spread,
                                 member_agreement=(last.agreement(result.shifts), len(last.shifts)))
+            if user_t is not None or user_r is not None:
+                state.shift_search = SS.with_overrides(state.shift_search, user_t, user_r,
+                                                       is_elastic=self.is_elastic)
+                P.apply_stored_shifts(state)
         search = state.shift_search
-        self.out.update(shifts=search.shifts, shift_source=search.source(self.is_elastic), search_bounds=bounds,
-                        shift_search=search.to_dict())
+        computed = search.shifts if COMPUTED_SOURCE in (search.source_t, search.source_r) else None
+        self.out.update(shifts=search.applied, shift_source=search.source(self.is_elastic), search_bounds=bounds,
+                        computed_shifts=computed, shift_search=search.to_dict())
 
     def _given_shifts(self, shifts: tuple[int, ...]) -> tuple[int, int]:
         """``(T, R)`` from ``shifts=``: two values, or one (or ``(T, 0)``) on an elastic test."""
@@ -1334,6 +1458,91 @@ class _SHPBSave:
             errors=tuple(self.errors), warnings=tuple(self.warnings),
             **self.out,
         )
+
+
+def analysis_choices(ttl: Path | str) -> dict[str, Any]:
+    """
+    The operator values a stored test record applied, as an ``analyze --choices`` file.
+
+    The values the record's analysis used (an operator value where one is
+    set, else the computed one), read in any schema the platform has
+    written (:mod:`~dynamat.mechanical.shpb.io.operator_values`,
+    :mod:`~dynamat.mechanical.shpb.io.shift_search`; legacy literals and
+    flat window fields included): each pulse's window, ``dyn:hasPulsePoints``
+    and ``dyn:hasKTrials``, the shifts, ``dyn:hasFrontThreshold`` and
+    ``dyn:hasSegmentPoints``.  Given back to
+    :func:`save_shpb_test` (``dynamat shpb analyze ... --choices``) they
+    are the operator's values: each one equal to the method's computed
+    value is stored as computed, a different one as the operator's beside
+    it.  The migration of a record to its values at another commit reads
+    that version (``git show <commit>:<file>``) through this function.
+
+    Parameters
+    ----------
+    ttl : path-like
+        A ``*_SHPBTest.ttl`` (or an elastic test's TTL).
+
+    Returns
+    -------
+    dict
+        JSON-ready: ``"windows"`` (pulse -> ``[start, end]``), ``"shifts"``
+        (``[T, R]``; ``[T]`` on an elastic test), one object per pulse
+        (``hasPulsePoints``, ``hasKTrials``), ``"alignment"``
+        (``hasFrontThreshold``), ``"segmentation"`` (``hasSegmentPoints``);
+        a value the record lacks is left out.
+
+    Raises
+    ------
+    ValueError
+        The file holds no ``dyn:SHPBCompression``.
+    """
+    from dynamat.mechanical.shpb.io import operator_values as OV
+    from dynamat.mechanical.shpb.io import shift_search as SS
+    from dynamat.mechanical.shpb.io.record_writer import DETECTION_LINKS
+
+    graph = Graph()
+    graph.parse(str(ttl), format="turtle")
+    test = next(iter(graph.subjects(RDF.type, URIRef(SHPB_CLASS))), None)
+    if test is None:
+        raise ValueError(f"{ttl} holds no dyn:SHPBCompression")
+    is_elastic = SS.is_elastic_test(graph, test)
+    out: dict[str, Any] = {"windows": {}}
+    for pulse, link in DETECTION_LINKS.items():
+        node = graph.value(test, URIRef(link))
+        if node is None:
+            continue
+        window = OV.read_window(graph, node).effective
+        if window is not None:
+            out["windows"][pulse] = [int(window[0]), int(window[1])]
+        pulse_choices: dict[str, Any] = {}
+        points = OV.read_setting(graph, node, OV.PULSE_POINTS).effective
+        if points is not None:
+            pulse_choices["hasPulsePoints"] = int(points)
+        k_trials = graph.value(node, URIRef(DYN + "hasKTrials"))
+        if k_trials is not None:
+            pulse_choices["hasKTrials"] = str(k_trials)
+        if pulse_choices:
+            out[pulse] = pulse_choices
+    if not out["windows"]:
+        out.pop("windows")
+    search = SS.read_shift_search(graph, test, is_elastic=is_elastic)
+    if search is not None:
+        t, r = search.applied
+        out["shifts"] = [int(t)] if is_elastic else [int(t), int(r)]
+    align = SS.alignment_node(graph, test)
+    if align is not None:
+        threshold = OV.read_setting(graph, align, OV.FRONT_THRESHOLD).effective
+        if threshold is not None:
+            out["alignment"] = {"hasFrontThreshold": float(threshold)}
+    segmentation = graph.value(test, URIRef(DYN + "hasSegmentationParams"))
+    points = (OV.read_setting(graph, segmentation, OV.SEGMENT_POINTS).effective
+              if segmentation is not None else None)
+    if points is None and align is not None:
+        legacy = graph.value(align, URIRef(DYN + "hasCenteredSegmentPoints"))
+        points = None if legacy is None else int(legacy.toPython())
+    if points is not None:
+        out["segmentation"] = {"hasSegmentPoints": int(points)}
+    return out
 
 
 def _session_detection(session: list[tuple[Graph, URIRef]], link: str, form: FormValues) -> dict[str, Any]:

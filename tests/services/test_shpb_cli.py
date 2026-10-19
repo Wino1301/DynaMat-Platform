@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -123,8 +124,10 @@ class TestAnalyze:
         )
         assert code == 0, text
         assert "SHPB analysis (edit) [DRY RUN]" in text
-        assert "window incident      31868 - 47250   (User)" in text
-        assert "(User)" in text.split("shifts                T")[1].splitlines()[0]
+        # the operator's window and shifts, the computed ones beside them (2026-10-19)
+        assert re.search(r"window incident\s+31868 - 47250\s+\(User; .*computed \d+ - \d+\)", text), text
+        shifts_line = text.split("shifts                T")[1].splitlines()[0]
+        assert "(User)" in shifts_line and "computed T" in shifts_line
         assert "acceptance checks:" in text and "1. " in text
         names = sorted(p.name for p in reports.iterdir())
         assert names == sorted([
@@ -183,6 +186,46 @@ class TestAnalyze:
         assert seen["realign"] is True
         _run("analyze", SPECIMEN, "--raw", str(RAW_CSV), "--user", USER)
         assert seen["realign"] is False
+        assert seen["drop_overrides"] is False
+        _run("analyze", SPECIMEN, "--raw", str(RAW_CSV), "--user", USER, "--drop-overrides")
+        assert seen["drop_overrides"] is True
+
+    def test_the_choices_file_carries_the_operators_windows_and_shifts(self, folder, monkeypatch, tmp_path):
+        """``"windows"`` / ``"shifts"`` in the choices file are ``--windows`` / ``--shifts`` (2026-10-19)."""
+        from dynamat.services import shpb_tests
+
+        seen = {}
+
+        def save(conditions, user, **kwargs):
+            seen.update(kwargs)
+            return shpb_tests.SHPBSaveResult(test_id=TEST_ID, specimen_id=SPECIMEN, stage="analysis",
+                                             mode=kwargs["mode"], dry_run=True)
+
+        monkeypatch.setattr(shpb_tests, "save_shpb_test", save)
+        choices = tmp_path / "choices.json"
+        choices.write_text(json.dumps({
+            "incident": {"hasPulsePoints": 14200},
+            "windows": {"incident": [31868, 47250], "transmitted": [73817, 89199], "reflected": [68672, 84054]},
+            "shifts": [1000, -3066]}), encoding="utf-8")
+        _run("analyze", SPECIMEN, "--raw", str(RAW_CSV), "--user", USER, "--choices", str(choices))
+        assert seen["windows"]["reflected"] == (68672, 84054) and seen["shifts"] == (1000, -3066)
+        assert seen["analysis"] == {"incident": {"hasPulsePoints": 14200}}
+        code, text = _run("analyze", SPECIMEN, "--raw", str(RAW_CSV), "--user", USER, "--choices", str(choices),
+                          "--shifts", "1000,-3066")
+        assert code == 2 and "both given" in text
+
+    def test_choices_reads_a_stored_records_operator_values(self, tmp_path):
+        """``dynamat shpb choices``: the values a (legacy) record applied, as a --choices file."""
+        out = tmp_path / "choices.json"
+        code, text = _run("choices", str(RAW_CSV.parents[1] / f"{TEST_ID}.ttl"), "--out", str(out))
+        assert code == 0, text
+        choices = json.loads(out.read_text(encoding="utf-8"))
+        assert choices["windows"]["incident"] == [31868, 47250] and choices["shifts"] == [1000, -3066]
+        assert choices["incident"] == {"hasPulsePoints": 15383, "hasKTrials": "5000.0,2000.0,1000.0"}
+        assert choices["alignment"] == {"hasFrontThreshold": 0.08}
+        assert choices["segmentation"] == {"hasSegmentPoints": 25000}
+        code, text = _run("choices", str(tmp_path / "missing.ttl"))
+        assert code == 2
 
     def test_specimen_id_from_a_test_id(self):
         assert shpb_cli._specimen_id("dyn:DYNML_SS316_0040_SHPBTest") == SPECIMEN
@@ -254,9 +297,9 @@ class TestElastic:
         )
         assert code == 0, text
         assert "SHPB elastic analysis (edit) [DRY RUN]" in text
-        assert "window transmitted   64459 - 79227   (User)" in text
+        assert re.search(r"window transmitted\s+64459 - 79227\s+\((User|Computed)", text), text
         shifts_line = text.split("shifts                T")[1].splitlines()[0]
-        assert "(User)" in shifts_line and "R" not in shifts_line
+        assert re.search(r"\((User|Computed)\)", shifts_line) and " R " not in shifts_line
         assert "window reflected" not in text
         assert _files(elastic_root) == before
 

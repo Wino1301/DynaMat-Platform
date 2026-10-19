@@ -14,10 +14,11 @@ and the test-record writer read):
 1. :func:`detect_windows` -- :class:`PulseDetector` with each pulse's
    ``dyn:PulseDetectionParams`` form data (:func:`derived_pulse_points`,
    shared by the wizard and the headless service, fills the striker's
-   pulse points where none was chosen); hand-set windows instead pass
-   :func:`check_windows`, and :func:`window_fields` gives the outputs
-   either kind stores; :func:`user_windows` reads a record's stored
-   hand-set (``"User"``) windows, which the wizard keeps on re-open;
+   pulse points where the operator chose none): the computed windows
+   (``state.computed_windows``); the operator's windows
+   (``state.user_windows``, hand-set ones pass :func:`check_windows`)
+   stay in effect over them, :func:`settle_windows` sets the windows the
+   analysis uses (:func:`effective_windows`);
 2. :func:`segment_pulses` -- :meth:`PulseDetector.segment` with the
    ``dyn:SegmentationParams`` form data, keeping each segment's raw
    offset;
@@ -45,6 +46,17 @@ bars and gauges predict (the last); :func:`shift_source` the one-word
 ``"User"`` / ``"Computed"`` rule for a pair (each shift carries its own
 on the record).
 
+**Operator values** (2026-10-19): an operator-set value outweighs a
+computed one.  The record keeps the method's value of each pulse's
+window and pulse points, the t = 0 threshold, the segment length and the
+shifts, and the operator's beside it when it differs
+(:mod:`~dynamat.mechanical.shpb.io.operator_values`).  The form data
+holds the value in effect; :func:`computed_settings` is the method's
+value of the three settings, today's rule on both routes (the striker's
+2L/C, the ontology defaults), and ``state.operator_settings`` names the
+settings an operator set (the computed value is recomputed for the
+others).
+
 Parameters are read from the form-data dicts exactly as the wizard
 stores them (property-URI keys, ``qudt:QuantityValue`` dicts for
 measurements), so a test written by the wizard replays here unchanged.
@@ -58,8 +70,11 @@ Ontology Terms
   ``dyn:hasKTrials`` / ``dyn:hasDetectionPolarity`` /
   ``dyn:hasMinSeparation`` / ``dyn:hasDetectionLowerBound`` /
   ``dyn:hasDetectionUpperBound`` / ``dyn:hasSelectionMetric`` /
-  ``dyn:hasStartIndex`` / ``dyn:hasEndIndex`` / ``dyn:hasWindowLength``
-  / ``dyn:hasWindowSource`` (:func:`window_fields`, :func:`user_windows`)
+  ``dyn:hasPulseWindow`` (``dyn:PulseWindow``: ``dyn:hasStartIndex`` /
+  ``dyn:hasEndIndex``, computed and the operator's)
+- ``dyn:hasPulsePoints`` / ``dyn:hasFrontThreshold`` /
+  ``dyn:hasSegmentPoints`` -- operator value pairs
+  (:func:`computed_settings`)
 - ``dyn:SegmentationParams`` -- ``dyn:hasSegmentPoints`` /
   ``dyn:hasSegmentThreshold`` / ``dyn:hasSegmentSignTolerance``
 - ``dyn:AlignmentParams`` -- the search inputs: the requested box
@@ -139,6 +154,9 @@ ELASTIC_PULSES: tuple[str, ...] = ('incident', 'transmitted')
 
 # Fallbacks only for TTLs that predate a parameter (the form always has one).
 _DEFAULT_PULSE_POINTS = 15000
+#: The segment length the ontology defaults to (``dyn:hasSegmentPoints``); the
+#: fallback of :func:`computed_settings` when no ontology is at hand.
+_DEFAULT_SEGMENT_POINTS = 25000
 _DEFAULT_K_TRIALS = "6000,4000,2000"
 _DEFAULT_K_LINEAR = 0.35
 
@@ -201,6 +219,8 @@ class AnalysisState:
     loaded_test_ttl: Path | None = None
     loaded_alignment_form_data: dict[str, Any] | None = None   # the loaded record's, as stored
     loaded_shift_search: Any | None = None   # the loaded record's ShiftSearch (io.shift_search)
+    operator_settings: dict[str, Any] = field(default_factory=dict)
+    """The settings an operator set (:func:`~.io.operator_values.slot` keys -> value): kept over the computed ones."""
 
     # -- computed ---------------------------------------------------------
     raw_dt_ms: float | None = None
@@ -208,6 +228,11 @@ class AnalysisState:
     equipment_properties: dict[str, Any] | None = None
     pulse_characteristics: dict[str, Any] | None = None
     pulse_windows: dict[str, tuple] = field(default_factory=dict)
+    """The windows the analysis uses (:func:`settle_windows`: the operator's, else the computed ones)."""
+    computed_windows: dict[str, tuple] = field(default_factory=dict)
+    """The detector's windows (the method's; a loaded record: the stored computed ones)."""
+    user_windows: dict[str, tuple] = field(default_factory=dict)
+    """The operator's windows, kept over the computed ones."""
     segmented_pulses: dict[str, np.ndarray] = field(default_factory=dict)
     centering_shifts: dict[str, int] = field(default_factory=dict)
     segment_raw_starts: dict[str, int] = field(default_factory=dict)
@@ -374,10 +399,10 @@ def segment_points(state: AnalysisState) -> int:
     25000-row archive by 40% on a ``--force`` rewrite: the parameter was
     there all along, under the older name.
     """
-    seg = state.segmentation_form_data or {}
+    seg = getattr(state, "segmentation_form_data", None) or {}
     stored = form_number(seg, "hasSegmentPoints")
     if stored is None:
-        stored = form_number(state.alignment_form_data or {}, "hasCenteredSegmentPoints")
+        stored = form_number(getattr(state, "alignment_form_data", None) or {}, "hasCenteredSegmentPoints")
         if stored is not None:
             logger.debug(
                 "Segment length taken from dyn:hasCenteredSegmentPoints (%s) "
@@ -390,41 +415,133 @@ def segment_points(state: AnalysisState) -> int:
             _DEFAULT_PULSE_POINTS,
         )
         return _DEFAULT_PULSE_POINTS
-    return int(stored)
+    return int(round(float(stored)))
 
 
-def stored_windows(state: AnalysisState, pulses=SPECIMEN_PULSES) -> dict[str, tuple[int, int]]:
-    """The windows the detection form data records (``dyn:hasStartIndex`` / ``dyn:hasEndIndex``)."""
+def effective_windows(state: AnalysisState, pulses=SPECIMEN_PULSES) -> dict[str, tuple[int, int]]:
+    """The window each pulse uses: the operator's (``state.user_windows``), else the computed one.
+
+    On a record the :class:`~dynamat.mechanical.shpb.io.TestTTLLoader`
+    loaded, the windows it applied (the stored operator / computed pair,
+    :func:`~dynamat.mechanical.shpb.io.operator_values.read_window`).
+    """
     out: dict[str, tuple[int, int]] = {}
     for pulse in pulses:
-        det = state.detection_form_data.get(pulse) or {}
-        start, end = as_int(form_number(det, "hasStartIndex")), as_int(form_number(det, "hasEndIndex"))
-        if start is not None and end is not None:
-            out[pulse] = (start, end)
+        window = state.user_windows.get(pulse) or state.computed_windows.get(pulse)
+        if window is not None:
+            out[pulse] = (int(window[0]), int(window[1]))
     return out
 
 
-def user_windows(state: AnalysisState, pulses=SPECIMEN_PULSES) -> dict[str, tuple[int, int]]:
-    """The hand-set windows among the :func:`stored_windows`.
+def settle_windows(state: AnalysisState, pulses=SPECIMEN_PULSES) -> dict[str, tuple[int, int]]:
+    """Set ``state.pulse_windows`` to the :func:`effective_windows` and return them.
 
-    A pulse's window is hand-set when its detection form data carries
-    ``dyn:hasWindowSource "User"`` (the headless ``windows=`` /
-    ``--windows``).  The wizard keeps such a window when it re-opens the
-    record instead of re-detecting over it; a detected (``"Computed"``)
-    window is re-detected from the stored parameters.
+    An operator window equal to the computed one is dropped
+    (:func:`~dynamat.mechanical.shpb.io.operator_values.operator_value`):
+    the computed window alone is then in effect, and stored.
+    """
+    from .io.operator_values import operator_value
+
+    state.user_windows = {
+        pulse: tuple(int(v) for v in window) for pulse, window in state.user_windows.items()
+        if operator_value(window, state.computed_windows.get(pulse)) is not None
+    }
+    state.pulse_windows = effective_windows(state, pulses)
+    return dict(state.pulse_windows)
+
+
+def computed_settings(
+    state: AnalysisState, ontology_manager: OntologyManager | None = None, pulses=SPECIMEN_PULSES,
+) -> dict[str, Any]:
+    """The method's value of each operator-overridable setting, as both routes compute it today.
+
+    ``dyn:hasPulsePoints`` per pulse: the striker's 2L/C at the sampling
+    interval (``state.pulse_characteristics['pulse_points']``), else the
+    ontology default; ``dyn:hasFrontThreshold`` and
+    ``dyn:hasSegmentPoints``: the ontology defaults
+    (``gui:hasDefaultValue``), the values the wizard's forms open on and
+    the headless service starts from.  No new decision rule is wired
+    here (``decision_rules.pick_front_threshold`` /
+    ``choose_segment_points`` stay unwired).
+
+    Parameters
+    ----------
+    state : AnalysisState
+        Needs ``pulse_characteristics`` for the pulse points.
+    ontology_manager : OntologyManager or None, optional
+        For the defaults; ``None`` uses the pipeline's fallbacks (the
+        same numbers: 15000, 0.08, 25000).
+    pulses : iterable of str, optional
+        The test's pulses.
 
     Returns
     -------
-    dict of str to (int, int)
-        ``(start, end)`` per pulse whose stored window is hand-set; empty
-        when none is.
+    dict
+        :func:`~dynamat.mechanical.shpb.io.operator_values.slot` keys
+        (``"incident|<hasPulsePoints>"`` ..., the threshold and segment
+        property URIs) -> the computed value.
     """
-    from dynamat.ontology.types import USER_SOURCE
+    from .core.pulse_alignment import DEFAULT_FRONT_THRESHOLD
+    from .io import operator_values as OV
 
-    return {
-        pulse: window for pulse, window in stored_windows(state, pulses).items()
-        if str((state.detection_form_data.get(pulse) or {}).get(f"{DYN_NS}hasWindowSource") or "") == USER_SOURCE
-    }
+    def default(class_name: str, prop: str, fallback: float) -> float:
+        if ontology_manager is None:
+            return fallback
+        from dynamat.ontology.query.form_defaults import class_defaults
+
+        value = OV.setting_from_form(class_defaults(ontology_manager, f"{DYN_NS}{class_name}").get(prop))
+        return fallback if value is None else value
+
+    points = (getattr(state, "pulse_characteristics", None) or {}).get("pulse_points")
+    pulse_points = (int(points) if points else
+                    int(default("PulseDetectionParams", OV.PULSE_POINTS, _DEFAULT_PULSE_POINTS)))
+    out: dict[str, Any] = {OV.slot(OV.PULSE_POINTS, pulse): pulse_points for pulse in pulses}
+    out[OV.FRONT_THRESHOLD] = float(default("AlignmentParams", OV.FRONT_THRESHOLD, DEFAULT_FRONT_THRESHOLD))
+    out[OV.SEGMENT_POINTS] = int(default("SegmentationParams", OV.SEGMENT_POINTS, _DEFAULT_SEGMENT_POINTS))
+    return out
+
+
+def note_operator_setting(
+    state: AnalysisState, prop: str, value: Any, computed: dict[str, Any], pulse: str | None = None,
+) -> Any | None:
+    """Record whether a setting's form *value* is the operator's (``state.operator_settings``).
+
+    The value is the operator's when it differs from the computed one
+    (*computed*, :func:`computed_settings`); equal (the method's value
+    accepted, or typed back) it is not, and a previous operator value
+    for the slot is dropped.  The wizard's pages call it when they save
+    their forms, so a later visit keeps the operator's value and
+    recomputes a computed one.
+
+    Parameters
+    ----------
+    state : AnalysisState
+        Holds ``operator_settings``.
+    prop : str
+        One of :data:`~dynamat.mechanical.shpb.io.operator_values.SETTINGS`.
+    value : Any
+        The form's value (a number or a QV dict; ``None``: not set).
+    computed : dict
+        :func:`computed_settings`.
+    pulse : str or None, optional
+        The pulse of a per-pulse setting (``dyn:hasPulsePoints``).
+
+    Returns
+    -------
+    Any or None
+        The operator's value, or ``None`` when the computed one is in effect.
+    """
+    from .io import operator_values as OV
+
+    key = OV.slot(prop, pulse)
+    user = OV.operator_value(OV.setting_from_form(value), computed.get(key))
+    settings = dict(getattr(state, "operator_settings", None) or {})
+    if user is None:
+        settings.pop(key, None)
+    else:
+        settings[key] = int(round(float(user))) if OV.SETTINGS[prop] else float(user)
+    state.operator_settings = settings
+    return settings.get(key)
 
 
 # ----------------------------------------------------------------------
@@ -703,9 +820,11 @@ def derived_pulse_points(chars: dict[str, Any] | None, chosen) -> int | None:
 
     The rule the wizard's detection page and the headless service share:
     ``pulse_characteristics['pulse_points']`` (``2L/C`` of the striker
-    at the sampling interval) fills ``dyn:hasPulsePoints`` only where
-    neither the stored record nor the operator / caller chose it, so an
-    edit of an analysed record re-detects with its stored pulse points.
+    at the sampling interval, the computed value) fills
+    ``dyn:hasPulsePoints`` only where the operator chose none (a stored
+    operator value, or the caller / the typed form), so an edit of an
+    analysed record re-detects with its operator's pulse points and
+    recomputes computed ones.
 
     Parameters
     ----------
@@ -713,7 +832,8 @@ def derived_pulse_points(chars: dict[str, Any] | None, chosen) -> int | None:
         The pulse characteristics
         (:func:`~dynamat.mechanical.shpb.io.record_setup.compute_pulse_characteristics`).
     chosen : collection of str
-        The detection properties (full URIs) chosen for this pulse.
+        The detection properties (full URIs) the operator chose for this
+        pulse.
 
     Returns
     -------
@@ -732,9 +852,9 @@ def check_windows(
 ) -> dict[str, tuple[int, int]]:
     """Validate hand-set windows: one per pulse, each inside the raw signal.
 
-    The rule the headless service applies to ``windows=`` and the
-    wizard's detection page to a loaded record's hand-set windows
-    (:func:`user_windows`).
+    The rule the headless service applies to ``windows=`` (and to a
+    stored record's operator windows) and the wizard's detection page to
+    a loaded record's operator windows (``state.user_windows``).
 
     Parameters
     ----------
@@ -772,25 +892,10 @@ def check_windows(
     return found
 
 
-def window_fields(window: tuple[int, int], source: str) -> dict[str, Any]:
-    """The detection outputs one window writes on its ``dyn:PulseDetectionParams``.
-
-    ``dyn:hasStartIndex`` / ``dyn:hasEndIndex`` / ``dyn:hasWindowLength``
-    and ``dyn:hasWindowSource`` (``"Computed"`` for a detected window,
-    ``"User"`` for a hand-set one), as the wizard's detection page and
-    the headless service both store them.
-    """
-    start, end = (int(v) for v in window)
-    return {
-        f"{DYN_NS}hasStartIndex": start,
-        f"{DYN_NS}hasEndIndex": end,
-        f"{DYN_NS}hasWindowLength": end - start,
-        f"{DYN_NS}hasWindowSource": source,
-    }
-
-
-def detect_windows(state: AnalysisState, pulses) -> dict[str, tuple[int, int]]:
-    """Run :class:`PulseDetector` per pulse with its detection form data.
+def detect_windows(
+    state: AnalysisState, pulses, *, missing_ok: bool = False,
+) -> dict[str, tuple[int, int]]:
+    """Run :class:`PulseDetector` per pulse with its detection form data: the computed windows.
 
     Parameters
     ----------
@@ -798,6 +903,9 @@ def detect_windows(state: AnalysisState, pulses) -> dict[str, tuple[int, int]]:
         Needs ``raw_df`` and ``detection_form_data[pulse]``.
     pulses : iterable of str
         Pulse names (``incident`` / ``transmitted`` / ``reflected``).
+    missing_ok : bool, optional
+        A pulse the detector finds nothing for is left out instead of
+        raising (a caller with the operator's window for it).
 
     Returns
     -------
@@ -810,7 +918,8 @@ def detect_windows(state: AnalysisState, pulses) -> dict[str, tuple[int, int]]:
     ValueError
         A pulse has no detection parameters or its raw column is missing.
     RuntimeError
-        :meth:`PulseDetector.find_window` found nothing.
+        :meth:`PulseDetector.find_window` found nothing (unless
+        *missing_ok*).
     """
     out: dict[str, tuple[int, int]] = {}
     for pulse in pulses:
@@ -824,12 +933,18 @@ def detect_windows(state: AnalysisState, pulses) -> dict[str, tuple[int, int]]:
             polarity=polarity_of(det.get(f"{DYN_NS}hasDetectionPolarity")),
             min_separation=int(min_sep) if min_sep is not None else None,
         )
-        window = detector.find_window(
-            _signal(state, pulse),
-            lower_bound=as_int(form_number(det, "hasDetectionLowerBound")),
-            upper_bound=as_int(form_number(det, "hasDetectionUpperBound")),
-            metric=metric_of(det.get(f"{DYN_NS}hasSelectionMetric")),
-        )
+        try:
+            window = detector.find_window(
+                _signal(state, pulse),
+                lower_bound=as_int(form_number(det, "hasDetectionLowerBound")),
+                upper_bound=as_int(form_number(det, "hasDetectionUpperBound")),
+                metric=metric_of(det.get(f"{DYN_NS}hasSelectionMetric")),
+            )
+        except RuntimeError as exc:
+            if not missing_ok:
+                raise
+            logger.info("No %s window detected (%s); the operator's is used", pulse, exc)
+            continue
         out[pulse] = (int(window[0]), int(window[1]))
     return out
 
@@ -882,7 +997,9 @@ def apply_stored_shifts(state: AnalysisState, dt_ms: float | None = None) -> int
     """Apply the **stored** shifts and rebuild the aligned time axis.
 
     :meth:`PulseAligner.align` is never called here: a stored analysis
-    replays exactly (see :func:`search_shifts` for a new one).
+    replays exactly (see :func:`search_shifts` for a new one).  The
+    applied pair is :attr:`~dynamat.mechanical.shpb.io.shift_search.ShiftSearch.applied`:
+    the operator's shift where one is set over the computed one.
 
     Parameters
     ----------
@@ -913,7 +1030,7 @@ def apply_stored_shifts(state: AnalysisState, dt_ms: float | None = None) -> int
         )
     inc, trs, ref = PulseAligner.apply_shifts(
         state.segmented_pulses['incident'], state.segmented_pulses['transmitted'],
-        state.segmented_pulses.get('reflected'), shift_t=search.shift_t, shift_r=search.shift_r,
+        state.segmented_pulses.get('reflected'), shift_t=search.applied[0], shift_r=search.applied[1],
     )
     front = _finish_alignment(state, inc, trs, ref, resolve_dt_ms(state) if dt_ms is None else dt_ms)
     state.shift_search = SS.with_front_index(search, front)
@@ -1407,7 +1524,10 @@ def align_shifts(
                                dt_ms=dt_ms, ensemble=False, widen=False)
         if (not stored.legacy and stored.searched and result.shifts == stored.shifts
                 and int(result.seed) == stored.seed):
-            state.shift_search = SS.with_front_index(stored, state.shift_search.front_index)
+            # the stored computed search only: the caller sets the operator's shifts again
+            state.shift_search = SS.with_front_index(
+                SS.with_overrides(stored, None, None, is_elastic=state.is_elastic),
+                state.shift_search.front_index)
         return result
     return search_shifts(state, bounds_t=bounds_t, bounds_r=bounds_r, seed=int(seed), dt_ms=dt_ms,
                          ensemble=True, widen=widen)

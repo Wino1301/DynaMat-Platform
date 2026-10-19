@@ -54,6 +54,10 @@ Ontology Terms
   series and files (``dyn:hasFilePath`` relative to the bundle)
 - ``dyn:hasPulseRiseTime`` / ``dyn:hasMeasuredWaveSpeed`` --
   ``dc:source "Computed"`` + ``prov:wasGeneratedBy`` the test
+- ``dyn:hasPulseWindow`` / ``dyn:hasPulsePoints`` / ``dyn:hasFrontThreshold``
+  / ``dyn:hasSegmentPoints`` / the shifts -- operator value pairs
+  (:mod:`~dynamat.mechanical.shpb.io.operator_values`: the computed value,
+  and the operator's beside it when it differs)
 - ``dyn:GaugeCalibrationCertificate`` -- elastic tests
 - ``dyn:hasUser`` / ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` /
   ``dyn:hasModifiedBy`` / ``dyn:hasModifiedDate`` / ``dyn:hasAppVersion``
@@ -313,9 +317,19 @@ def detection_graph(state: Any, *, writer: InstanceWriter) -> Graph:
 
     A form without ``dyn:appliedToSeries`` gets the raw series its pulse
     was detected on (the reflected pulse: the incident bar's), as the
-    detection page injects it.
+    detection page injects it.  Each pulse's ``dyn:hasPulsePoints`` and
+    window are operator value pairs
+    (:mod:`~dynamat.mechanical.shpb.io.operator_values`): the computed
+    pulse points (:func:`~dynamat.mechanical.shpb.pipeline.computed_settings`)
+    and the form's when they differ; the computed window
+    (``state.computed_windows``) and the one used (``state.pulse_windows``)
+    when it differs.  Window fields left in the form data (a legacy
+    record's) are never written.
     """
     from dynamat.gui.parsers import rdf_core
+
+    from ..pipeline import computed_settings
+    from . import operator_values as OV
 
     graph = _new_graph(writer)
     range_types = {
@@ -323,18 +337,31 @@ def detection_graph(state: Any, *, writer: InstanceWriter) -> Graph:
         "hasSelectionMetric": _DYN.DetectionMetric,
         "appliedToSeries": _DYN.DataSeries,
     }
-    for pulse in active_pulses(state):
+    pulses = active_pulses(state)
+    ontology = getattr(writer, "ontology", None)
+    computed = computed_settings(state, ontology, pulses)
+    test_node = rdf_core.create_instance_uri(TEST_PLACEHOLDER, writer.ns_manager)
+    computed_windows = getattr(state, "computed_windows", None) or {}
+    for pulse in pulses:
         form_data = dict(state.detection_form_data.get(pulse) or {})
         if not form_data:
             continue
+        points = OV.setting_from_form(form_data.pop(OV.PULSE_POINTS, None))
+        for prop in OV.WINDOW_PROPERTIES:
+            form_data.pop(prop, None)
         applied = f"{DYN_NS}appliedToSeries"
         if not form_data.get(applied):
             series_key = "incident" if pulse == "reflected" else pulse
             uri = state.raw_series_uris.get(series_key)
             if uri:
                 form_data[applied] = uri
-        writer.create_single_instance(graph, form_data, f"{DYN_NS}PulseDetectionParams",
-                                      detection_placeholder(pulse))
+        node = writer.create_single_instance(graph, form_data, f"{DYN_NS}PulseDetectionParams",
+                                             detection_placeholder(pulse))
+        OV.add_setting(graph, node, OV.PULSE_POINTS, computed=computed[OV.slot(OV.PULSE_POINTS, pulse)],
+                       effective=points, generated_by=test_node,
+                       ontology_graph=getattr(ontology, "graph", None), ns_manager=writer.ns_manager)
+        OV.add_window(graph, node, computed=computed_windows.get(pulse),
+                      effective=(getattr(state, "pulse_windows", None) or {}).get(pulse), generated_by=test_node)
         for name, range_class in range_types.items():
             value = form_data.get(f"{DYN_NS}{name}")
             if value and isinstance(value, str):
@@ -343,11 +370,33 @@ def detection_graph(state: Any, *, writer: InstanceWriter) -> Graph:
 
 
 def segmentation_graph(state: Any, *, writer: InstanceWriter, ontology_manager: OntologyManager) -> Graph | None:
-    """The segmentation page's contribution: the ``dyn:SegmentationParams`` instance."""
+    """
+    The segmentation page's contribution: the ``dyn:SegmentationParams`` instance.
+
+    ``dyn:hasSegmentPoints`` is an operator value pair
+    (:mod:`~dynamat.mechanical.shpb.io.operator_values`): the computed
+    length (:func:`~dynamat.mechanical.shpb.pipeline.computed_settings`)
+    and the one used (:func:`~dynamat.mechanical.shpb.pipeline.segment_points`)
+    when it differs.
+    """
+    from dynamat.gui.parsers import rdf_core
+
+    from ..pipeline import computed_settings, segment_points
+    from . import operator_values as OV
+
     if not state.segmentation_form_data:
         return None
-    return graph_from_form_data(state.segmentation_form_data, f"{DYN_NS}SegmentationParams",
-                                SEGMENTATION_PLACEHOLDER, writer=writer, ontology_manager=ontology_manager)
+    form = {k: v for k, v in state.segmentation_form_data.items() if k != OV.SEGMENT_POINTS}
+    graph = graph_from_form_data(form, f"{DYN_NS}SegmentationParams",
+                                 SEGMENTATION_PLACEHOLDER, writer=writer, ontology_manager=ontology_manager)
+    ns = writer.ns_manager
+    node = rdf_core.create_instance_uri(SEGMENTATION_PLACEHOLDER, ns)
+    graph.add((node, RDF.type, _DYN.SegmentationParams))
+    OV.add_setting(graph, node, OV.SEGMENT_POINTS,
+                   computed=computed_settings(state, ontology_manager, active_pulses(state))[OV.SEGMENT_POINTS],
+                   effective=segment_points(state), generated_by=rdf_core.create_instance_uri(TEST_PLACEHOLDER, ns),
+                   ontology_graph=ontology_manager.graph, ns_manager=ns)
+    return graph
 
 
 def alignment_graph(state: Any, *, writer: InstanceWriter, ontology_manager: OntologyManager) -> Graph | None:
@@ -363,18 +412,33 @@ def alignment_graph(state: Any, *, writer: InstanceWriter, ontology_manager: Ont
     ``dyn:ShiftSearchActivity`` with its passes and chosen run from
     ``state.shift_search`` (placeholders :data:`SHIFT_SEARCH_PLACEHOLDER`).
     The activity's operator and stamps are the writer's
-    (:func:`write_test_bundle`).
+    (:func:`write_test_bundle`).  ``dyn:hasFrontThreshold`` and the
+    shifts are operator value pairs
+    (:mod:`~dynamat.mechanical.shpb.io.operator_values`): the computed
+    threshold (:func:`~dynamat.mechanical.shpb.pipeline.computed_settings`)
+    and the form's when it differs; the search's shifts and the
+    operator's over them.
     """
     from dynamat.gui.parsers import rdf_core
 
+    from ..pipeline import computed_settings
+    from . import operator_values as OV
     from . import shift_search as SS
 
     if not state.alignment_form_data:
         return None
-    inputs = {k: v for k, v in state.alignment_form_data.items() if k not in SS.NON_INPUT_ALIGNMENT_PROPERTIES}
+    inputs = {k: v for k, v in state.alignment_form_data.items()
+              if k not in SS.NON_INPUT_ALIGNMENT_PROPERTIES and k != OV.FRONT_THRESHOLD}
     graph = graph_from_form_data(inputs, f"{DYN_NS}AlignmentParams",
                                  ALIGNMENT_PLACEHOLDER, writer=writer, ontology_manager=ontology_manager)
     ns = writer.ns_manager
+    align_node = rdf_core.create_instance_uri(ALIGNMENT_PLACEHOLDER, ns)
+    graph.add((align_node, RDF.type, _DYN.AlignmentParams))
+    OV.add_setting(graph, align_node, OV.FRONT_THRESHOLD,
+                   computed=computed_settings(state, ontology_manager, active_pulses(state))[OV.FRONT_THRESHOLD],
+                   effective=OV.setting_from_form(state.alignment_form_data.get(OV.FRONT_THRESHOLD)),
+                   generated_by=rdf_core.create_instance_uri(TEST_PLACEHOLDER, ns),
+                   ontology_graph=ontology_manager.graph, ns_manager=ns)
     SS.add_alignment_triples(
         graph, test_node=rdf_core.create_instance_uri(TEST_PLACEHOLDER, ns),
         align_node=rdf_core.create_instance_uri(ALIGNMENT_PLACEHOLDER, ns),

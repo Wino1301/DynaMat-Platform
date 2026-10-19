@@ -8,16 +8,25 @@ schemas (records written before 2026-10-16 keep the flat
 
 Validates that:
 - the legacy golden fixture (``DYNML-SS316-0040``, search bounds
-  [800, 1000] / [-3100, -3000], shifts 1000 / -3066, no seed) reads as a
-  legacy record: its bounds as the requested box, its shifts and front
-  index, no seed; a legacy ``"User"`` record reads ``User`` per shift;
+  [800, 1000] / [-3100, -3000], shifts 1000 / -3066, no seed, no shift
+  source) reads as a legacy record: its bounds as the requested box, its
+  shifts and front index, no seed; with no source its shifts are the
+  operator's (2026-10-19), as with ``"User"``; ``"Computed"`` reads
+  computed;
 - a record written with :func:`add_alignment_triples` reads back equal
   (:func:`read_shift_search` == the record written, :func:`read_box` ==
   the box written), integer shifts exact through ``xsd:double`` (large and
   negative counts included), the region kept;
 - a pinned box (a shift set by hand) is not written as a corridor and
-  reads back as a pinned box from its ``"User"`` result; a ``"Computed"``
-  shift with no search names the test (``prov:wasGeneratedBy``);
+  reads back as no box (a re-analysis searches an automatic one); a
+  ``"Computed"`` shift with no search names the test
+  (``prov:wasGeneratedBy``);
+- the operator's shifts over the computed ones (2026-10-19):
+  :func:`with_overrides` keeps one only when it differs, the record
+  writes both (the operator's ``prov:wasDerivedFrom`` the computed one)
+  and reads them back; :attr:`ShiftSearch.applied` is the operator's
+  pair; :func:`user_shifts` is what a re-analysis keeps (an override, or
+  a shift that is the operator's alone);
 - an elastic record carries no reflected box or shift;
 - :func:`from_ensemble` marks a pinned axis ``User`` with no box on any
   pass, gives no method when nothing was searched, and keeps the spreads
@@ -93,7 +102,9 @@ class TestLegacyRecord:
         assert SS.SHIFT_SEARCH_REGION not in box
         record = SS.read_shift_search(graph, test, is_elastic=False)
         assert record.legacy and record.shifts == (1000, -3066) and record.seed is None
-        assert record.front_index == 4681 and record.source(False) == "Computed"
+        # no dyn:hasShiftSource: the operator's (2026-10-19)
+        assert record.front_index == 4681 and record.source(False) == "User"
+        assert SS.user_shifts(record, is_elastic=False) == (1000, -3066)
         assert SS.replay_inputs(record, box, is_elastic=False) == ((800, 1000), (-3100, -3000), None)
 
     def test_a_legacy_user_record_is_user_per_shift(self, ss316_0040_test_ttl):
@@ -103,6 +114,23 @@ class TestLegacyRecord:
         graph.add((align, URIRef(DYN + "hasShiftSource"), Literal("User", datatype=XSD.string)))
         record = SS.read_shift_search(graph, test, is_elastic=False)
         assert (record.source_t, record.source_r) == ("User", "User")
+
+    def test_a_legacy_computed_record_is_computed(self, ss316_0040_test_ttl):
+        graph = Graph().parse(ss316_0040_test_ttl, format="turtle")
+        test = URIRef(DYN + "DYNML_SS316_0040_SHPBTest")
+        graph.add((SS.alignment_node(graph, test), URIRef(DYN + "hasShiftSource"),
+                   Literal("Computed", datatype=XSD.string)))
+        record = SS.read_shift_search(graph, test, is_elastic=False)
+        assert record.source(False) == "Computed" and SS.user_shifts(record, is_elastic=False) == (None, None)
+
+    def test_a_pinned_legacy_box_is_no_search_box(self, ss316_0040_test_ttl):
+        graph = Graph().parse(ss316_0040_test_ttl, format="turtle")
+        test = URIRef(DYN + "DYNML_SS316_0040_SHPBTest")
+        align = SS.alignment_node(graph, test)
+        for prop, value in (("hasTransmittedSearchMin", 1000), ("hasTransmittedSearchMax", 1000)):
+            graph.set((align, URIRef(DYN + prop), Literal(value, datatype=XSD.integer)))
+        box = SS.read_box(graph, test, is_elastic=False)
+        assert SS.box_of(box, "transmitted") is None and SS.box_of(box, "reflected") == (-3100, -3000)
 
 
 class TestRoundTrip:
@@ -133,7 +161,7 @@ class TestRoundTrip:
         qv = graph.value(TEST, URIRef(SS.TRANSMITTED_SHIFT))
         assert str(graph.value(qv, URIRef("http://purl.org/dc/terms/source"))) == "User"
         assert graph.value(qv, PROV_GEN) is None
-        assert SS.box_of(SS.read_box(graph, TEST, is_elastic=False), "transmitted") == (250, 250)
+        assert SS.box_of(SS.read_box(graph, TEST, is_elastic=False), "transmitted") is None
         assert SS.read_shift_search(graph, TEST, is_elastic=False) == record
         assert SS.replay_inputs(record, form, is_elastic=False)[0] == (250, 250)
 
@@ -152,6 +180,46 @@ class TestRoundTrip:
         assert SS.read_shift_search(graph, TEST, is_elastic=True) == record
         assert SS.REFLECTED_SHIFT not in SS.read_box(graph, TEST, is_elastic=True)
         assert SS.replay_inputs(record, form, is_elastic=True) == ((-300, 300), (0, 0), 1)
+
+
+class TestOperatorShifts:
+    """The operator's shifts over the computed ones (2026-10-19)."""
+
+    def _record(self):
+        return SS.from_ensemble(_ensemble(), ensemble=True, fitness=0.5, front_index=5127, is_elastic=False)
+
+    def test_equal_is_no_override(self):
+        record = SS.with_overrides(self._record(), -12345, -4321, is_elastic=False)
+        assert (record.user_t, record.user_r) == (None, None) and not record.overridden
+        assert record.applied == record.shifts and record.source(False) == "Computed"
+
+    def test_different_is_applied_and_written_beside_the_computed(self, form):
+        record = SS.with_overrides(self._record(), -12000, None, is_elastic=False)
+        assert record.applied == (-12000, -4321) and record.applied_sources == ("User", "Computed")
+        assert record.shifts == (-12345, -4321) and record.source(False) == "Computed"
+        graph = _written(record, form)
+        values = {str(graph.value(v, URIRef("http://purl.org/dc/terms/source"))): v
+                  for v in graph.objects(TEST, URIRef(SS.TRANSMITTED_SHIFT))}
+        assert set(values) == {"Computed", "User"}
+        assert graph.value(values["User"], URIRef("http://www.w3.org/ns/prov#wasDerivedFrom")) == values["Computed"]
+        assert graph.value(values["Computed"], PROV_GEN) == NAMES["activity"]
+        assert len(list(graph.objects(TEST, URIRef(SS.REFLECTED_SHIFT)))) == 1
+        assert SS.read_shift_search(graph, TEST, is_elastic=False) == record
+        assert SS.user_shifts(record, is_elastic=False) == (-12000, None)
+
+    def test_overrides_are_replaced_not_stacked(self):
+        record = SS.with_overrides(self._record(), -12000, -4000, is_elastic=False)
+        again = SS.with_overrides(record, None, -4100, is_elastic=False)
+        assert (again.user_t, again.user_r) == (None, -4100)
+
+    def test_a_shift_without_a_computed_value_takes_the_operators(self):
+        lone = SS.ShiftSearch(1000, -3066, "User", "User")
+        record = SS.with_overrides(lone, 1010, None, is_elastic=False)
+        assert record.shifts == (1010, -3066) and record.user_t is None and record.source(False) == "User"
+
+    def test_elastic_has_one_shift(self):
+        record = SS.with_overrides(self._record(), -12000, -4000, is_elastic=True)
+        assert record.user_r is None and SS.user_shifts(record, is_elastic=True) == (-12000, None)
 
 
 class TestFromEnsemble:

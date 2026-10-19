@@ -29,10 +29,12 @@ How it stays faithful
   :class:`TestTTLLoader` the wizard uses, so a regenerated file reflects the
   analysis that was actually performed rather than current defaults.
 - **Windows are re-detected and checked against the stored indices**
-  (``dyn:hasStartIndex`` / ``dyn:hasEndIndex``).  A difference is reported
+  (the stored computed ``dyn:PulseWindow``, else the stored window, legacy
+  ``dyn:hasStartIndex`` / ``dyn:hasEndIndex``).  A difference is reported
   (:attr:`RegenerateResult.window_mismatch`, a ``WARN`` line from the CLI)
-  and the stored window is used: it is what the archive was computed from.
-  On the 2026-10-13 tree 4 windows of 160 tests re-detect one sample off.
+  and the window the record applied is used (the operator's, else the
+  computed one): it is what the archive was computed from.  On the
+  2026-10-13 tree 4 windows of 160 tests re-detect one sample off.
 - **The stages are the shared pipeline** (:mod:`.pipeline`): the same
   state, detection, segmentation, stored-shift alignment and calculation
   the headless SHPB service runs.
@@ -121,8 +123,8 @@ from .pipeline import (
     resolve_dt_ms,
     resolve_raw_column,
     segment_points,
+    effective_windows,
     segment_pulses,
-    stored_windows,
 )
 
 if TYPE_CHECKING:
@@ -191,7 +193,13 @@ class RegenerateResult:
 
 
 def _detect_and_segment(state: AnalysisState, pulse_types) -> dict[str, tuple]:
-    """Re-detect each window, compare it with the stored one, segment on the stored one.
+    """Re-detect each window, compare it with the stored one, segment on the applied one.
+
+    The re-detection is compared with the stored computed window (the
+    detector's), else with the stored window (a legacy record's, or an
+    operator window with no computed sibling).  The segments are cut on
+    the window the record applied (:func:`~dynamat.mechanical.shpb.pipeline.effective_windows`:
+    the operator's, else the computed one).
 
     Returns
     -------
@@ -200,17 +208,21 @@ def _detect_and_segment(state: AnalysisState, pulse_types) -> dict[str, tuple]:
         The stored window wins: it is what the archive was computed from.
         A pulse with no stored window uses the re-detected one.
     """
-    detected = detect_windows(state, pulse_types)
-    stored = stored_windows(state, pulse_types)
+    applied = effective_windows(state, pulse_types)
+    detected = detect_windows(state, pulse_types, missing_ok=bool(applied))
     mismatch = {}
     for pulse in pulse_types:
-        window = stored.get(pulse, detected[pulse])
-        if pulse in stored and stored[pulse] != detected[pulse]:
-            mismatch[pulse] = (detected[pulse], stored[pulse])
+        reference = state.computed_windows.get(pulse) or applied.get(pulse)
+        found = detected.get(pulse)
+        if reference is not None and found is not None and tuple(reference) != found:
+            mismatch[pulse] = (found, tuple(reference))
             logger.warning(
                 "%s window re-detects as %s, stored %s — segmenting on the stored one",
-                pulse, detected[pulse], stored[pulse],
+                pulse, found, tuple(reference),
             )
+        window = applied.get(pulse) or found
+        if window is None:
+            raise RuntimeError(f"no {pulse} window stored, and none detected")
         state.pulse_windows[pulse] = window
     segment_pulses(state, pulse_types)
     return mismatch

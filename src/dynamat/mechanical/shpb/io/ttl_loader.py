@@ -45,6 +45,12 @@ Ontology Terms
   ``dyn:hasTransmittedShiftValue`` / ``dyn:hasTransmittedSearchMin`` /
   ``dyn:hasAlignmentSeed`` / ``dyn:hasShiftSource`` of a record written
   before 2026-10-16 included)
+- ``dyn:hasPulseWindow`` / ``dyn:hasPulsePoints`` / ``dyn:hasFrontThreshold``
+  / ``dyn:hasSegmentPoints`` — operator value pairs, read by
+  :mod:`dynamat.mechanical.shpb.io.operator_values` (the legacy flat
+  window fields and plain literals included): the form data gets the
+  value the record applied, ``state.operator_settings`` the operator's,
+  ``state.computed_windows`` / ``state.user_windows`` the two windows
 
 Related Modules
 ---------------
@@ -184,6 +190,10 @@ class SHPBStateLike(Protocol):
     loaded_alignment_form_data: dict[str, Any] | None
     shift_search: Any | None                    # io.shift_search.ShiftSearch
     loaded_shift_search: Any | None
+    computed_windows: dict[str, tuple]          # the stored computed windows
+    user_windows: dict[str, tuple]              # the stored operator windows
+    pulse_windows: dict[str, tuple]             # the windows the record applied
+    operator_settings: dict[str, Any]           # io.operator_values.slot -> operator value
     metrics_form_data: dict[str, Any] | None
     equilibrium_form_data: dict[str, Any] | None   # legacy
     export_form_data: dict[str, Any] | None
@@ -484,8 +494,22 @@ class TestTTLLoader:
         Classified by URI suffix, falling back to the pulse's polarity and
         the series it was applied to.  Both routes must cope with values
         stored as **URIs** (``dyn:CompressivePolarity``), not bare strings.
+
+        The operator value pairs
+        (:mod:`~dynamat.mechanical.shpb.io.operator_values`): the form
+        data's ``dyn:hasPulsePoints`` is the count the record detected
+        with (the operator's, else the computed one), an operator count
+        also lands in ``state.operator_settings``; the windows never
+        reach the form data: the computed one goes to
+        ``state.computed_windows``, the operator's to
+        ``state.user_windows``, the one applied to ``state.pulse_windows``.
         """
+        from . import operator_values as OV
+
         state.detection_form_data = {}
+        state.computed_windows = {}
+        state.user_windows = {}
+        settings = dict(getattr(state, "operator_settings", None) or {})
 
         for det_uri in self._graph.subjects(RDF.type, DYN.PulseDetectionParams):
             props = self._extract_properties(det_uri)
@@ -496,7 +520,24 @@ class TestTTLLoader:
                     "parameters will fall back to defaults", det_uri,
                 )
                 continue
+            for prop in OV.WINDOW_PROPERTIES | {OV.PULSE_POINTS}:
+                props.pop(prop, None)
+            points = OV.read_setting(self._graph, det_uri, OV.PULSE_POINTS)
+            if points.effective is not None:
+                props[OV.PULSE_POINTS] = points.effective
+            if points.user is not None:
+                settings[OV.slot(OV.PULSE_POINTS, key)] = points.user
+            windows = OV.read_window(self._graph, det_uri)
+            if windows.computed is not None:
+                state.computed_windows[key] = windows.computed
+            if windows.user is not None:
+                state.user_windows[key] = windows.user
             state.detection_form_data[key] = props
+        state.operator_settings = settings
+        state.pulse_windows = {
+            pulse: state.user_windows.get(pulse) or state.computed_windows[pulse]
+            for pulse in set(state.user_windows) | set(state.computed_windows)
+        }
 
         missing = {"incident", "transmitted", "reflected"} - set(
             state.detection_form_data
@@ -543,10 +584,33 @@ class TestTTLLoader:
         return None
 
     def _load_segmentation_form_data(self, state: SHPBStateLike) -> None:
-        """Extract SegmentationParams into state.segmentation_form_data."""
+        """Extract SegmentationParams into state.segmentation_form_data.
+
+        ``dyn:hasSegmentPoints`` is the length the record applied (the
+        operator's, else the computed one); an operator length also
+        lands in ``state.operator_settings``.
+        """
+        from . import operator_values as OV
+
         for seg_uri in self._graph.subjects(RDF.type, DYN.SegmentationParams):
-            state.segmentation_form_data = self._extract_properties(seg_uri)
+            props = self._extract_properties(seg_uri)
+            props.pop(OV.SEGMENT_POINTS, None)
+            self._apply_setting(state, props, seg_uri, OV.SEGMENT_POINTS)
+            state.segmentation_form_data = props
             break  # Only one expected
+
+    def _apply_setting(self, state: SHPBStateLike, props: dict[str, Any], node: Any, prop: str) -> None:
+        """Put one operator value pair's applied value into *props*, the operator's into ``state.operator_settings``."""
+        from . import operator_values as OV
+
+        pair = OV.read_setting(self._graph, node, prop)
+        if pair.effective is not None:
+            props[prop] = pair.effective
+        settings = dict(getattr(state, "operator_settings", None) or {})
+        settings.pop(prop, None)
+        if pair.user is not None:
+            settings[prop] = pair.user
+        state.operator_settings = settings
 
     def _load_alignment_form_data(self, state: SHPBStateLike) -> None:
         """Extract the alignment: inputs into ``state.alignment_form_data``, results into ``state.shift_search``.
@@ -564,6 +628,7 @@ class TestTTLLoader:
         edited form with to tell a replay from a new search, and
         :func:`~dynamat.mechanical.shpb.pipeline.align_shifts` replays.
         """
+        from . import operator_values as OV
         from . import shift_search as SS
 
         state.loaded_alignment_form_data = None
@@ -573,7 +638,8 @@ class TestTTLLoader:
             return
         is_elastic = bool(getattr(state, "is_elastic", False)) or SS.is_elastic_test(self._graph, self._test_uri)
         inputs = {k: v for k, v in self._extract_properties(align_uri).items()
-                  if k not in SS.NON_INPUT_ALIGNMENT_PROPERTIES}
+                  if k not in SS.NON_INPUT_ALIGNMENT_PROPERTIES and k != OV.FRONT_THRESHOLD}
+        self._apply_setting(state, inputs, align_uri, OV.FRONT_THRESHOLD)
         state.alignment_form_data = {**inputs, **SS.read_box(self._graph, self._test_uri, is_elastic=is_elastic)}
         state.loaded_alignment_form_data = dict(state.alignment_form_data)
         state.shift_search = SS.read_shift_search(self._graph, self._test_uri, is_elastic=is_elastic)

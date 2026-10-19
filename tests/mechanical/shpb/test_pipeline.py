@@ -25,10 +25,13 @@ Validates that:
   box) is the toe box, else the geometric one;
 - ``derived_pulse_points`` (the wizard's and the service's rule) gives the
   striker's pulse points only where ``dyn:hasPulsePoints`` was not chosen;
-- ``stored_windows`` reads ``dyn:hasStartIndex`` / ``dyn:hasEndIndex``;
-  ``user_windows`` keeps those stored with ``dyn:hasWindowSource "User"``;
+- ``effective_windows`` is the operator's window over the computed one;
+  ``settle_windows`` drops an operator window equal to the computed one
+  and sets ``state.pulse_windows``; ``computed_settings`` is the striker's
+  2L/C and the ontology defaults; ``note_operator_setting`` keeps a form
+  value as the operator's only when it differs (2026-10-19);
   ``check_windows`` (the hand-set rule of the service and the wizard)
-  wants one window per pulse inside the signal; ``window_fields`` gives
+  wants one window per pulse inside the signal; formerly ``window_fields`` gave
   the four stored outputs of a window;
 - ``AnalysisState`` answers the accessors the writer and bridge use;
 - ``regenerate._detect_and_segment`` reports a re-detected window that
@@ -153,10 +156,11 @@ class TestStages:
 
 
 class TestStateAndForms:
-    def test_stored_windows(self):
+    def test_effective_windows(self):
         state = _state()
-        state.detection_form_data["incident"].update({f"{DYN}hasStartIndex": 5, f"{DYN}hasEndIndex": 9})
-        assert P.stored_windows(state) == {"incident": (5, 9)}
+        state.computed_windows = {"incident": (5, 9), "transmitted": (20, 30)}
+        state.user_windows = {"transmitted": (21, 31)}
+        assert P.effective_windows(state) == {"incident": (5, 9), "transmitted": (21, 31)}
 
     def test_accessors(self):
         state = _state()
@@ -172,9 +176,8 @@ class TestRegenerateWindowCheck:
         state = _state()
         detected = dict(segmented.pulse_windows)
         s, e = detected["incident"]
-        for pulse, (ws, we) in detected.items():
-            state.detection_form_data[pulse].update({f"{DYN}hasStartIndex": ws, f"{DYN}hasEndIndex": we})
-        state.detection_form_data["incident"].update({f"{DYN}hasStartIndex": s + 1, f"{DYN}hasEndIndex": e + 1})
+        state.computed_windows = dict(detected)                  # the stored computed windows
+        state.computed_windows["incident"] = (s + 1, e + 1)
         mismatch = R._detect_and_segment(state, P.SPECIMEN_PULSES)
         assert mismatch == {"incident": ((s, e), (s + 1, e + 1))}
         assert state.pulse_windows["incident"] == (s + 1, e + 1)
@@ -528,7 +531,7 @@ class TestDerivedPulsePoints:
 
 
 class TestHandSetWindows:
-    """``check_windows`` / ``window_fields`` / ``user_windows``: hand-set windows (audit D7)."""
+    """``check_windows`` / ``settle_windows`` / the computed settings: operator values (D7, 2026-10-19)."""
 
     _PULSES = ("incident", "transmitted", "reflected")
 
@@ -547,21 +550,37 @@ class TestHandSetWindows:
         with pytest.raises(ValueError, match=message):
             P.check_windows(windows, self._PULSES, 100)
 
-    def test_window_fields(self):
-        assert P.window_fields((100, 900), "User") == {
-            f"{DYN}hasStartIndex": 100, f"{DYN}hasEndIndex": 900,
-            f"{DYN}hasWindowLength": 800, f"{DYN}hasWindowSource": "User"}
-
-    def test_user_windows_keeps_only_hand_set_ones(self):
+    def test_settle_windows_keeps_only_differing_operator_windows(self):
         state = P.AnalysisState()
-        state.detection_form_data = {
-            "incident": P.window_fields((100, 900), "User"),
-            "transmitted": P.window_fields((1100, 1900), "Computed"),
-            "reflected": {f"{DYN}hasWindowSource": "User", f"{DYN}hasStartIndex": 5},  # no end
-        }
-        assert P.user_windows(state) == {"incident": (100, 900)}
-        assert P.stored_windows(state) == {"incident": (100, 900), "transmitted": (1100, 1900)}
-        assert P.user_windows(state, ["transmitted"]) == {}
+        state.computed_windows = {"incident": (100, 900), "transmitted": (1100, 1900), "reflected": (5, 50)}
+        state.user_windows = {"incident": (120, 920), "transmitted": (1100, 1900)}     # T equals: accepted
+        assert P.settle_windows(state) == {"incident": (120, 920), "transmitted": (1100, 1900),
+                                           "reflected": (5, 50)}
+        assert state.user_windows == {"incident": (120, 920)}
+        assert state.pulse_windows["incident"] == (120, 920)
+
+    def test_computed_settings_are_todays_rule(self, ontology_manager):
+        from dynamat.mechanical.shpb.io import operator_values as OV
+
+        state = P.AnalysisState(pulse_characteristics={"pulse_points": 14768})
+        computed = P.computed_settings(state, ontology_manager)
+        assert computed[OV.slot(OV.PULSE_POINTS, "reflected")] == 14768
+        assert computed[OV.FRONT_THRESHOLD] == pytest.approx(0.08)
+        assert computed[OV.SEGMENT_POINTS] == 25000
+        # without the pulse characteristics: the ontology default
+        assert P.computed_settings(P.AnalysisState(), ontology_manager)[OV.slot(OV.PULSE_POINTS, "incident")] == 15000
+
+    def test_note_operator_setting(self):
+        from dynamat.mechanical.shpb.io import operator_values as OV
+
+        state = P.AnalysisState()
+        computed = {OV.FRONT_THRESHOLD: 0.08, OV.slot(OV.PULSE_POINTS, "incident"): 14768}
+        assert P.note_operator_setting(state, OV.FRONT_THRESHOLD, {"value": 0.1}, computed) == 0.1
+        assert P.note_operator_setting(state, OV.PULSE_POINTS, 14200.0, computed, "incident") == 14200
+        assert state.operator_settings == {OV.FRONT_THRESHOLD: 0.1, OV.slot(OV.PULSE_POINTS, "incident"): 14200}
+        # typing the computed value back drops the operator's
+        assert P.note_operator_setting(state, OV.FRONT_THRESHOLD, 0.08, computed) is None
+        assert OV.FRONT_THRESHOLD not in state.operator_settings
 
 
 class TestToeSearchBounds:

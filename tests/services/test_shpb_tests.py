@@ -15,11 +15,14 @@ Validates that:
   value, ``dyn:hasMeasuredWaveSpeed``), an elastic test type on a
   specimen, no user, an unknown specimen, an existing record on create;
 - a setup edit keeps the creation stamps;
-- the analysis stage with the operator's windows and shifts flags them
-  ``User``, replays the stored shifts, runs the checks and writes their
-  diagnostics and the run dashboard (row file, ``runs.csv``,
-  ``run_data.json`` with both strain gauges, ``index.html``; no ensemble
-  spread for hand-set shifts); a dry run writes nothing to the data tree;
+- the analysis stage with the operator's windows and shifts (2026-10-19)
+  still detects and searches: the record keeps the computed windows and
+  shifts and the operator's beside them (``dc:source "User"``,
+  ``prov:wasDerivedFrom`` the computed value), applies the operator's,
+  runs the checks and writes their diagnostics and the run dashboard
+  (row file, ``runs.csv``, ``run_data.json`` with both strain gauges,
+  ``index.html``); a dry run writes nothing to the data tree; operator
+  values equal to the computed ones are stored once, as computed;
 - a searched analysis reports pass 2's spread and member agreement on the
   result and the dashboard summary (E, peak stress), and records the
   search (schema 2026-10-16): the requested box and its region on
@@ -27,18 +30,19 @@ Validates that:
   ``prov:wasGeneratedBy`` the ``dyn:ShiftSearchActivity``, the pass-2
   spread as uncertainty), the activity's passes and chosen run; no
   deprecated property is written;
-- hand-set shifts are ``dc:source "User"`` per shift, with no search and
-  no box;
+- a box is a corridor (lower < upper; a pinned box is refused);
 - a saved search, re-analysed unchanged, replays with one seeded search on
   its last pass's box and the chosen seed and keeps its record;
 - with no windows and shifts it detects (``Computed``) and searches the
   region centred on the geometric shift pair (``Computed``, seed kept);
 - an analysis edit of an analysed record (the fixture's stored operator
-  analysis) starts from its stored choices: the stored detection
-  replays the stored windows, segmentation threshold 0.001 and pulse
-  points 15383 are kept, the seeded search gets the stored region and
-  seed, the stored shifts are reported, never carried; a caller's
-  choice still wins over the stored one;
+  analysis, a legacy record: unsourced windows, shifts and pulse points
+  are the operator's) starts from its stored choices: the stored
+  operator windows, shifts and pulse points 15383 stay in effect over
+  the recomputed computed values (14768, the stubbed search's pair),
+  segmentation threshold 0.001 is kept, the seeded search gets the
+  stored region and seed; ``drop_overrides`` discards the stored
+  operator values; a caller's choice still wins over the stored one;
 - replay or search on an edit is ``pipeline.search_mode``'s rule (the
   wizard's alignment page applies it too): the stored box given again
   (``{"hasTransmittedShift": {"lower_bound", "upper_bound"}}``), the t = 0
@@ -64,13 +68,15 @@ Validates that:
   different ID, an edit without an ID; the analysis detects two pulses,
   searches one shift, writes the certificate and the measured wave
   speed, runs the bar-on-bar checks, and never triggers the consensus on
-  a dry run (an applied write does); hand-set windows / one shift are
-  ``User``; a reflected window, choice or shift is refused.
+  a dry run (an applied write does); operator windows / one shift equal
+  to the computed ones are stored as computed only; a reflected window,
+  choice or shift is refused.
 
 Ontology Terms
 --------------
 - ``dyn:SHPBCompression``, ``dyn:SHPBCompressionSetupShape``
-- ``dyn:hasWindowSource``; ``dyn:hasTransmittedShift`` / ``dyn:hasReflectedShift``
+- ``dyn:hasPulseWindow`` / ``dyn:hasPulsePoints`` / ``dyn:hasFrontThreshold``
+  (operator value pairs); ``dyn:hasTransmittedShift`` / ``dyn:hasReflectedShift``
   (box and result), ``dyn:ShiftSearchActivity`` / ``dyn:ShiftSearchPass`` /
   ``dyn:ShiftSearchRun``; the legacy fixture's ``dyn:hasTransmittedSearchMin`` ...
 - ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` / ``dyn:hasModifiedBy``
@@ -179,6 +185,29 @@ def _stub_search(calls, record):
 _DEPRECATED = ("hasTransmittedShiftValue", "hasReflectedShiftValue", "hasTransmittedSearchMin",
                "hasTransmittedSearchMax", "hasReflectedSearchMin", "hasReflectedSearchMax",
                "hasAlignmentSeed", "hasShiftSource")
+
+
+def _pair(graph, node, prop):
+    """``(computed, operator's)`` of one operator value pair on *node* (io.operator_values)."""
+    from dynamat.mechanical.shpb.io import operator_values as OV
+
+    if prop == "window":
+        pair = OV.read_window(graph, node)
+    else:
+        pair = OV.read_setting(graph, node, DYN + prop)
+    return pair.computed, pair.user
+
+
+def _shift_pair(graph, prop):
+    """``{source: value}`` of one shift on the test, and the operator QV's derivation target's source."""
+    dc_source = URIRef("http://purl.org/dc/terms/source")
+    numeric = URIRef("http://qudt.org/schema/qudt/numericValue")
+    values = {str(graph.value(v, dc_source)): v for v in graph.objects(URIRef(DYN + TEST_ID), URIRef(DYN + prop))}
+    out = {source: graph.value(v, numeric).toPython() for source, v in values.items()}
+    if "User" in values:
+        derived = graph.value(values["User"], URIRef("http://www.w3.org/ns/prov#wasDerivedFrom"))
+        out["derived_from"] = str(graph.value(derived, dc_source))
+    return out
 
 
 def _no_deprecated(graph) -> bool:
@@ -300,44 +329,51 @@ def analysed_record(folder):
 
 
 class TestAnalysis:
-    def test_operator_windows_and_shifts(self, om, setup_record, tmp_path):
+    def test_operator_windows_and_shifts(self, om, setup_record, tmp_path, monkeypatch):
+        """The operator's windows and shifts over the computed ones (2026-10-19).
+
+        The search is stubbed (it returns 900 / -3050 on the box it is
+        given); detection runs for real with the ontology defaults.  The
+        record keeps both values of each shift and window that differs.
+        """
+        from dynamat.mechanical.shpb import pipeline as P
+
+        calls = []
+        monkeypatch.setattr(P, "search_shifts", _stub_search(calls, lambda state, *rest: rest))
         before = _files(setup_record)
         result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
                        windows=STORED_WINDOWS, shifts=STORED_SHIFTS, report_dir=tmp_path,
                        run_search_checks=False)
         assert result.ok, _messages(result)
         assert _files(setup_record) == before                    # dry run
+        assert calls                                              # the search ran for the computed shifts
         assert (result.window_source, result.shift_source) == ("User", "User")
         assert result.windows == STORED_WINDOWS and result.shifts == STORED_SHIFTS
-        assert result.search_bounds == ((1000, 1000), (-3066, -3066))
+        assert result.computed_shifts == (900, -3050)
         assert result.checks is not None and result.checks.results
         assert result.diagnostics and all(p.exists() for p in result.diagnostics.values())
         assert {"row", "csv", "data", "index"} <= set(result.diagnostics)
-        assert result.ensemble_spread is None and result.member_agreement is None    # hand-set shifts
         assert result.elapsed_s > 0 and result.summary["peak_stress_mpa"] > 0
         assert (result.summary["incident_gauge"], result.summary["transmission_gauge"]) == (
             "StrainGauge_SHPB_001", "StrainGauge_SHPB_002")
         data = json.loads(result.diagnostics["data"].read_text(encoding="utf-8"))
         test = next(t for t in data["tests"] if t["id"] == TEST_ID)
-        assert test["alignment"]["ensemble_note"] == "n/a (User)"
         assert test["gauges"] == {"incident": "StrainGauge_SHPB_001", "transmission": "StrainGauge_SHPB_002"}
         assert TEST_ID in result.diagnostics["index"].read_text(encoding="utf-8")
         graph = result.record.graph
         test, align = URIRef(DYN + TEST_ID), URIRef(DYN + f"{TEST_ID}_alignment")
         dc_source = URIRef("http://purl.org/dc/terms/source")
         numeric = URIRef("http://qudt.org/schema/qudt/numericValue")
-        for prop, value in (("hasTransmittedShift", 1000), ("hasReflectedShift", -3066)):
-            qv = graph.value(test, URIRef(DYN + prop))
-            assert graph.value(qv, dc_source) == Literal("User", datatype=XSD.string)
-            assert graph.value(qv, numeric).toPython() == value
-            assert graph.value(qv, URIRef("http://www.w3.org/ns/prov#wasGeneratedBy")) is None
-            assert graph.value(align, URIRef(DYN + prop)) is None          # a pinned box is no corridor
-        assert graph.value(test, URIRef(DYN + "hasShiftSearch")) is None    # nothing was searched
+        assert (dc_source, numeric, align) and graph.value(test, URIRef(DYN + "hasShiftSearch")) is not None
+        for prop, value, computed in (("hasTransmittedShift", 1000, 900), ("hasReflectedShift", -3066, -3050)):
+            assert _shift_pair(graph, prop) == {"Computed": computed, "User": value, "derived_from": "Computed"}
         assert graph.value(test, URIRef(DYN + "hasFrontIndex")) is not None
         assert _no_deprecated(graph)
-        assert result.shift_search["sources"] == ["User", "User"] and result.shift_search["method"] is None
+        assert result.shift_search["applied_sources"] == ["User", "User"]
         detect = URIRef(DYN + f"{TEST_ID}_incident_detect")
-        assert graph.value(detect, URIRef(DYN + "hasWindowSource")) == Literal("User", datatype=XSD.string)
+        computed_window, user_window = _pair(graph, detect, "window")
+        assert user_window == STORED_WINDOWS["incident"] and computed_window == result.computed_windows["incident"]
+        assert graph.value(detect, URIRef(DYN + "hasWindowSource")) is None       # deprecated, not written
 
     def test_detect_and_search(self, om, setup_record):
         """A new analysis searches around the v2 rules' pair, not the geometry.
@@ -456,7 +492,10 @@ class TestAnalysis:
     def test_a_box_above_its_upper_bound_is_refused(self, om, setup_record):
         result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
                        analysis={"alignment": {"hasTransmittedShift": {"lower_bound": 5, "upper_bound": 0}}})
-        assert any("is above upper bound" in e for e in result.errors), result.errors
+        assert any("is not below upper bound" in e for e in result.errors), result.errors
+        pinned = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                       analysis={"alignment": {"hasTransmittedShift": {"lower_bound": 5, "upper_bound": 5}}})
+        assert any("pass shifts=" in e for e in pinned.errors), pinned.errors
 
     def test_zero_is_unfilled_only_at_the_spinbox_minimum(self, om):
         from dynamat.services._form_values import FormValues, evaluator_for
@@ -511,18 +550,25 @@ class TestAnalysis:
         # stored region, one seeded search (the replay); legacy record: default seed
         assert calls == [((800, 1000), (-3100, -3000), 1, False)]
         assert result.search_region == "stored"
-        assert result.stored_shifts == STORED_SHIFTS and result.shifts == (900, -3050)
+        # the legacy record's unsourced shifts are the operator's: kept over the recomputed ones
+        assert result.stored_shifts == STORED_SHIFTS and result.shifts == STORED_SHIFTS
+        assert result.computed_shifts == (900, -3050)
         assert result.search_bounds == ((800, 1000), (-3100, -3000))
-        assert result.shift_source == "Computed" and result.window_source == "Computed"
-        assert result.windows == STORED_WINDOWS                 # the stored detection replays
+        # the legacy unsourced windows equal the recomputed ones: stored once, as computed
+        assert result.shift_source == "User" and result.window_source == "Computed"
+        assert result.windows == STORED_WINDOWS == result.computed_windows
         graph, test = result.record.graph, URIRef(DYN + TEST_ID)
         segmentation = graph.value(test, URIRef(DYN + "hasSegmentationParams"))
         assert graph.value(segmentation, URIRef(DYN + "hasSegmentThreshold")).toPython() == pytest.approx(0.001)
         incident = graph.value(test, URIRef(DYN + "hasIncidentDetectionParams"))
-        assert graph.value(incident, URIRef(DYN + "hasPulsePoints")).toPython() == 15383
+        # the stored 15383 is the operator's; the computed 2L/C is recorded beside it
+        assert _pair(graph, incident, "hasPulsePoints") == (14768, 15383)
         assert str(graph.value(incident, URIRef(DYN + "hasKTrials"))) == "5000.0,2000.0,1000.0"
         alignment = graph.value(test, URIRef(DYN + "hasAlignmentParams"))
-        assert graph.value(alignment, URIRef(DYN + "hasFrontThreshold")).toPython() == pytest.approx(0.08)
+        # the stored 0.08 equals the computed threshold: stored once, as computed
+        assert _pair(graph, alignment, "hasFrontThreshold") == (pytest.approx(0.08), None)
+        for prop in ("hasTransmittedShift", "hasReflectedShift"):
+            assert _shift_pair(graph, prop)["derived_from"] == "Computed"
         # The legacy record's box becomes the requested box; the replay is one seeded search.
         assert result.stored_seed is None and _no_deprecated(graph)
         assert result.shift_search["method"] == "SingleSeededSearch"
@@ -534,7 +580,8 @@ class TestAnalysis:
         # A legacy record replays with the fitness it was aligned with: its own
         # four weights, the timing terms (absent then) at 0, not the defaults.
         weights = P.alignment_weights({str(prop): value.toPython()
-                                       for prop, value in graph.predicate_objects(alignment)})
+                                       for prop, value in graph.predicate_objects(alignment)
+                                       if isinstance(value, Literal)})
         assert weights == {"fbc": 0.35, "ccc": 0.25, "srcv": 0.25, "nrmse": 0.15,
                            "ramp": 0.0, "linearity": 0.0, "toe": 0.0, "timing": 0.0}
         assert graph.value(alignment, URIRef(DYN + "hasToeWeight")) is not None   # written out
@@ -585,10 +632,11 @@ class TestAnalysis:
         assert graph.value(alignment, URIRef(DYN + "hasShiftSearchRegion")) == URIRef(DYN + "GivenSearchRegion")
 
     def test_realign_aligns_with_the_current_method(self, om, analysed_record, monkeypatch):
-        """``realign=True`` drops the stored alignment inputs except the t = 0 threshold.
+        """``realign=True`` drops the stored alignment inputs; the operator values stay.
 
         The stored record's threshold is raised to 0.12 (the ontology
-        default is 0.08) so keeping it shows; its search region and
+        default is 0.08): an operator value, kept over the computed 0.08;
+        its search region and
         weights give way to a new analysis's (the region around the v2 pair, the
         ontology's weights and seed).  The detection is still the stored one.
         """
@@ -614,7 +662,54 @@ class TestAnalysis:
         assert result.windows == STORED_WINDOWS                            # detection kept
         graph, test = result.record.graph, URIRef(DYN + TEST_ID)
         alignment = graph.value(test, URIRef(DYN + "hasAlignmentParams"))
-        assert graph.value(alignment, URIRef(DYN + "hasFrontThreshold")).toPython() == pytest.approx(0.12)
+        assert _pair(graph, alignment, "hasFrontThreshold") == (pytest.approx(0.08), pytest.approx(0.12))
+        assert result.shifts == STORED_SHIFTS and result.computed_shifts == (900, -3050)   # operator's kept
+
+    def test_drop_overrides_keeps_the_computed_values_only(self, om, analysed_record, monkeypatch):
+        """``drop_overrides=True``: the stored operator values give way to the computed ones."""
+        from dynamat.mechanical.shpb import pipeline as P
+
+        monkeypatch.setattr(P, "search_shifts", _stub_search([], lambda state, *rest: rest))
+        result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                       run_search_checks=False, drop_overrides=True,
+                       analysis={p: {"hasKTrials": k} for p, k in OPERATOR_K_TRIALS.items()})
+        assert not result.errors, result.errors
+        assert (result.window_source, result.shift_source) == ("Computed", "Computed")
+        assert result.shifts == (900, -3050) and result.windows == result.computed_windows
+        graph, test = result.record.graph, URIRef(DYN + TEST_ID)
+        incident = graph.value(test, URIRef(DYN + "hasIncidentDetectionParams"))
+        assert _pair(graph, incident, "hasPulsePoints") == (14768, None)
+        assert _pair(graph, incident, "window")[1] is None
+        assert set(_shift_pair(graph, "hasTransmittedShift")) == {"Computed"}
+
+    def test_a_reanalysed_override_record_keeps_its_operator_values(self, om, analysed_record, monkeypatch):
+        """Write an override record, re-analyse it: the operator values stay, the computed ones are recomputed."""
+        from dynamat.mechanical.shpb import pipeline as P
+
+        monkeypatch.setattr(P, "search_shifts", _stub_search([], lambda state, *rest: rest))
+        first = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                      run_search_checks=False, dry_run=False, shifts=(1010, -3066),
+                      analysis={"alignment": {"hasFrontThreshold": 0.1}})
+        assert first.ok, _messages(first)
+        again = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                      run_search_checks=False)
+        assert not again.errors, again.errors
+        assert again.shifts == (1010, -3066) and again.computed_shifts == (900, -3050)
+        assert again.windows == first.windows
+        graph, test = again.record.graph, URIRef(DYN + TEST_ID)
+        alignment = graph.value(test, URIRef(DYN + "hasAlignmentParams"))
+        assert _pair(graph, alignment, "hasFrontThreshold") == (pytest.approx(0.08), pytest.approx(0.1))
+        assert _shift_pair(graph, "hasTransmittedShift") == {"Computed": 900, "User": 1010,
+                                                             "derived_from": "Computed"}
+        # stating the computed value accepts it: the operator's is dropped
+        accepted = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                         run_search_checks=False, shifts=(900, -3050),
+                         analysis={"alignment": {"hasFrontThreshold": 0.08}})
+        assert not accepted.errors, accepted.errors
+        graph = accepted.record.graph
+        assert set(_shift_pair(graph, "hasTransmittedShift")) == {"Computed"}
+        alignment = graph.value(URIRef(DYN + TEST_ID), URIRef(DYN + "hasAlignmentParams"))
+        assert _pair(graph, alignment, "hasFrontThreshold") == (pytest.approx(0.08), None)
 
     def test_a_saved_search_replays_and_keeps_its_record(self, om, setup_record, monkeypatch):
         """Write the new schema, read it back, replay it exactly (one seeded search), keep the evidence."""
@@ -653,9 +748,9 @@ class TestAnalysis:
         segmentation = graph.value(test, URIRef(DYN + "hasSegmentationParams"))
         assert graph.value(segmentation, URIRef(DYN + "hasSegmentThreshold")).toPython() == pytest.approx(0.01)
         incident = graph.value(test, URIRef(DYN + "hasIncidentDetectionParams"))
-        assert graph.value(incident, URIRef(DYN + "hasPulsePoints")).toPython() == 14000
+        assert _pair(graph, incident, "hasPulsePoints") == (14768, 14000)
         transmitted = graph.value(test, URIRef(DYN + "hasTransmittedDetectionParams"))
-        assert graph.value(transmitted, URIRef(DYN + "hasPulsePoints")).toPython() == 15383   # stored
+        assert _pair(graph, transmitted, "hasPulsePoints") == (14768, 15383)   # stored operator value
 
     def test_needs_raw_and_existing_record_for_edit(self, om, folder):
         assert any("raw signal" in e for e in _save(om, stage="analysis").errors)
@@ -858,9 +953,13 @@ class TestElasticAnalysis:
                        raw=_elastic_raw(elastic_csv), windows=first.windows, shifts=(first.shifts[0],),
                        run_search_checks=False)
         assert result.ok, _messages(result)
-        assert (result.window_source, result.shift_source) == ("User", "User")
-        assert result.shifts == (first.shifts[0], 0)
-        assert result.search_bounds == ((first.shifts[0], first.shifts[0]), (0, 0))
+        # the operator's values equal the computed ones: stored once, as computed
+        assert (result.window_source, result.shift_source) == ("Computed", "Computed")
+        assert result.shifts == (first.shifts[0], 0) and result.computed_shifts == (first.shifts[0], 0)
+        graph = result.record.graph
+        dc_source = URIRef("http://purl.org/dc/terms/source")
+        for value in graph.objects(URIRef(DYN + ELASTIC_ID), URIRef(DYN + "hasTransmittedShift")):
+            assert str(graph.value(value, dc_source)) == "Computed"
 
     @pytest.mark.parametrize("kwargs, fragment", [
         ({"shifts": (5, 3)}, "one shift"),

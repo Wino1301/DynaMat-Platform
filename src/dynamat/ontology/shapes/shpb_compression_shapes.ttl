@@ -92,10 +92,10 @@ dyn:OperatorValueShape a sh:NodeShape ;
 # touch them.
 dyn:OperatorOverrideSiblingConstraint a sh:NodeShape ;
     sh:targetClass dyn:SHPBCompression , dyn:PulseDetectionParams , dyn:AlignmentParams , dyn:SegmentationParams ;
+    sh:severity sh:Warning ;
     sh:sparql [
         a sh:SPARQLConstraint ;
         sh:message "An operator value (dc:source \"User\") of {?path} has no computed value of the same property it derives from (prov:wasDerivedFrom); re-analyse the test to record the method's value" ;
-        sh:severity sh:Warning ;
         sh:prefixes [
             sh:declare [ sh:prefix "dyn" ; sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ] ,
                        [ sh:prefix "dc" ; sh:namespace "http://purl.org/dc/terms/"^^xsd:anyURI ] ,

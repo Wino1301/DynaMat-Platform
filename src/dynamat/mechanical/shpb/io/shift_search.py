@@ -21,16 +21,23 @@ things on a test record (since 2026-10-16):
   search;
 - **results** on the test: ``dyn:hasTransmittedShift`` /
   ``dyn:hasReflectedShift`` as unitless ``qudt:QuantityValue`` (sample
-  counts), ``dc:source "Computed"`` with ``prov:wasGeneratedBy`` the
-  search and the last pass's spread as ``qudt:standardUncertainty``, or
-  ``dc:source "User"`` per shift for a shift set by hand (no search
-  evidence); and ``dyn:hasFrontIndex``.
+  counts), an operator value pair since 2026-10-19
+  (:mod:`~dynamat.mechanical.shpb.io.operator_values`): the search's
+  shift, ``dc:source "Computed"`` with ``prov:wasGeneratedBy`` the search
+  and the last pass's spread as ``qudt:standardUncertainty``, always; and
+  the operator's shift set over it, ``dc:source "User"`` with
+  ``prov:wasDerivedFrom`` the computed one, when it differs (the shift
+  the analysis applied).  A shift with no computed sibling is the
+  operator's alone (a legacy record, or no box could be searched); and
+  ``dyn:hasFrontIndex``.
 
 In memory the inputs stay in the alignment form-data dict (the box as a
-bounds dict, :func:`box_dict`; a shift set by hand is a pinned box,
-lower = upper, which a corridor cannot store, so the writer stores it
-only as a ``"User"`` result and the reader pins the box again), and the
-search and results are a :class:`ShiftSearch` (``state.shift_search``).
+bounds dict, :func:`box_dict`, a corridor: lower < upper), and the
+search and results are a :class:`ShiftSearch` (``state.shift_search``):
+the search's shifts and the operator's over them
+(:attr:`ShiftSearch.user_t` / :attr:`ShiftSearch.user_r`, set by
+:func:`with_overrides`; :attr:`ShiftSearch.applied` is the pair the
+analysis applies).
 This module is the one place both directions live:
 :func:`from_ensemble` builds the record from a search,
 :func:`add_alignment_triples` writes it (the test-record writer, the
@@ -42,7 +49,10 @@ Records written before 2026-10-16 keep the old flat schema until they are
 re-analysed: the shifts, the box (the chosen member's pass box for a
 record the ensemble aligned), the seed and one shift source on
 ``dyn:AlignmentParams``.  The readers read it (:attr:`ShiftSearch.legacy`);
-the writer never writes it.
+the writer never writes it.  A legacy shift with no source, or source
+``"User"``, is the operator's (no computed sibling until the next
+re-analysis computes one); a pinned legacy box (a shift set by hand) is
+no search box.
 
 Ontology Terms
 --------------
@@ -66,6 +76,7 @@ Ontology Terms
   ``dyn:inShiftSearchPass``
 - ``dyn:hasFrontIndex`` -- the t = 0 sample, on the test
 - ``dc:source`` / ``prov:wasGeneratedBy`` -- result provenance (H9)
+- ``prov:wasDerivedFrom`` -- an operator shift's computed shift
 - deprecated, read only: ``dyn:hasTransmittedShiftValue`` /
   ``dyn:hasReflectedShiftValue`` / ``dyn:hasTransmittedSearchMin`` /
   ``dyn:hasTransmittedSearchMax`` / ``dyn:hasReflectedSearchMin`` /
@@ -149,6 +160,7 @@ _D = {name: URIRef(DYN_NS + name) for name in (
     "hasAlignmentSeed", "hasShiftSource",
 )}
 _PROV_USED = URIRef(_PROV_NS + "used")
+_PROV_DERIVED = URIRef(_PROV_NS + "wasDerivedFrom")
 
 
 # ============================================================================
@@ -199,9 +211,12 @@ class ShiftSearch:
     Attributes
     ----------
     shift_t, shift_r : int
-        The applied shifts (samples; ``shift_r`` 0 on an elastic test).
+        The search's shifts (samples; ``shift_r`` 0 on an elastic test);
+        for a shift with no computed value (source ``"User"``: a legacy
+        record, or no box to search) the operator's.
     source_t, source_r : str
-        ``"Computed"`` (searched) or ``"User"`` (set by hand), per shift.
+        ``"Computed"`` (searched) or ``"User"`` (the operator's, no
+        computed value), per shift.
     front_index : int or None
         The t = 0 sample of the aligned pulses.
     method : str or None
@@ -220,6 +235,10 @@ class ShiftSearch:
         The method's settings (code constants at the time it ran).
     legacy : bool
         Read from a record written before 2026-10-16 (no search evidence).
+    user_t, user_r : int or None
+        The operator's shift set over the computed one (``dc:source
+        "User"``, ``prov:wasDerivedFrom`` it), the shift the analysis
+        applies; ``None`` when the computed shift is in effect.
     """
 
     shift_t: int
@@ -236,11 +255,32 @@ class ShiftSearch:
     agreement_tolerance: int | None = None
     runs_per_pass: int | None = None
     legacy: bool = False
+    user_t: int | None = None
+    user_r: int | None = None
 
     @property
     def shifts(self) -> tuple[int, int]:
-        """``(shift_t, shift_r)``."""
+        """``(shift_t, shift_r)``: the search's (computed) pair."""
         return self.shift_t, self.shift_r
+
+    @property
+    def applied(self) -> tuple[int, int]:
+        """The pair the analysis applies: the operator's shift where set, else the computed one."""
+        return (self.shift_t if self.user_t is None else self.user_t,
+                self.shift_r if self.user_r is None else self.user_r)
+
+    @property
+    def applied_sources(self) -> tuple[str, str]:
+        """``dc:source`` of each applied shift (``"User"`` where the operator's is in effect)."""
+        from dynamat.ontology.types import USER_SOURCE
+
+        return (USER_SOURCE if self.user_t is not None else self.source_t,
+                USER_SOURCE if self.user_r is not None else self.source_r)
+
+    @property
+    def overridden(self) -> bool:
+        """An operator shift is set over a computed one."""
+        return self.user_t is not None or self.user_r is not None
 
     @property
     def searched(self) -> bool:
@@ -253,10 +293,11 @@ class ShiftSearch:
         return self.passes[0].first_seed if self.passes else self.seed
 
     def source(self, is_elastic: bool) -> str:
-        """One word for the pair: ``"User"`` when every shift was set by hand, else ``"Computed"``."""
+        """One word for the applied pair: ``"User"`` when every applied shift is the operator's, else ``"Computed"``."""
         from dynamat.ontology.types import COMPUTED_SOURCE, USER_SOURCE
 
-        user = self.source_t == USER_SOURCE and (is_elastic or self.source_r == USER_SOURCE)
+        source_t, source_r = self.applied_sources
+        user = source_t == USER_SOURCE and (is_elastic or source_r == USER_SOURCE)
         return USER_SOURCE if user else COMPUTED_SOURCE
 
     def uncertainty(self, axis: str) -> float | None:
@@ -274,7 +315,8 @@ class ShiftSearch:
     def to_dict(self) -> dict[str, Any]:
         """JSON-ready form."""
         return {"shifts": [self.shift_t, self.shift_r], "sources": [self.source_t, self.source_r],
-                "front_index": self.front_index, "method": self.method, "seed": self.seed,
+                "user": [self.user_t, self.user_r], "applied": list(self.applied),
+                "applied_sources": list(self.applied_sources), "front_index": self.front_index, "method": self.method, "seed": self.seed,
                 "fitness": self.fitness, "widened": self.widened,
                 "passes": [p.to_dict() for p in self.passes], "legacy": self.legacy}
 
@@ -418,6 +460,69 @@ def with_front_index(search: ShiftSearch, front_index: int) -> ShiftSearch:
     return replace(search, front_index=int(front_index))
 
 
+def with_overrides(
+    search: ShiftSearch, user_t: int | None, user_r: int | None, *, is_elastic: bool,
+) -> ShiftSearch:
+    """
+    *search* with the operator's shifts set over its computed ones.
+
+    A shift equal to the computed one is no override (stored once, as
+    computed: an operator who accepts the method's shift ends with the
+    computed value only); an elastic test has no reflected shift.  A
+    shift the search has no computed value for (source ``"User"``)
+    takes the operator's value as its own.  Any override *search*
+    already carried is replaced.
+
+    Parameters
+    ----------
+    search : ShiftSearch
+        The computed shifts (a search, a replay, or a stored record).
+    user_t, user_r : int or None
+        The operator's shifts; ``None`` keeps the computed one.
+    is_elastic : bool
+        A bar-on-bar test: one shift.
+
+    Returns
+    -------
+    ShiftSearch
+    """
+    from dynamat.ontology.types import USER_SOURCE
+
+    from .operator_values import operator_value
+
+    out = replace(search, user_t=None, user_r=None)
+    for axis, given in (("t", user_t), ("r", None if is_elastic else user_r)):
+        if given is None:
+            continue
+        if getattr(out, f"source_{axis}") == USER_SOURCE:       # no computed value to override
+            out = replace(out, **{f"shift_{axis}": int(given)})
+            continue
+        override = operator_value(int(given), getattr(out, f"shift_{axis}"))
+        out = replace(out, **{f"user_{axis}": None if override is None else int(override)})
+    return out
+
+
+def user_shifts(search: ShiftSearch | None, *, is_elastic: bool) -> tuple[int | None, int | None]:
+    """The operator's shifts a stored record keeps in effect, per axis (``None``: the computed one).
+
+    An operator shift over a computed one, or a shift that is the
+    operator's alone (source ``"User"``: a legacy record's unsourced or
+    hand-set shift).  A re-analysis recomputes the computed shifts and
+    sets these over them (:func:`with_overrides`).
+    """
+    from dynamat.ontology.types import USER_SOURCE
+
+    if search is None:
+        return None, None
+    t = search.user_t if search.user_t is not None else (
+        search.shift_t if search.source_t == USER_SOURCE else None)
+    if is_elastic:
+        return t, None
+    r = search.user_r if search.user_r is not None else (
+        search.shift_r if search.source_r == USER_SOURCE else None)
+    return t, r
+
+
 # ============================================================================
 # Writing
 # ============================================================================
@@ -465,7 +570,7 @@ def add_alignment_triples(
         Passed to the quantity-value writers.
     """
     from dynamat.gui.parsers import rdf_core
-    from dynamat.ontology.types import COMPUTED_SOURCE
+    from dynamat.ontology.types import COMPUTED_SOURCE, USER_SOURCE
 
     axes = ("transmitted",) if is_elastic else ("transmitted", "reflected")
 
@@ -478,7 +583,7 @@ def add_alignment_triples(
         graph.add((node, URIRef(prop), bnode))
 
     def value(node: URIRef, prop: str, number: float, *, uncertainty: float | None = None,
-              source: str | None = None, activity: URIRef | None = None) -> None:
+              source: str | None = None, activity: URIRef | None = None) -> Any:
         qv: dict[str, Any] = {"value": float(number), "unit": UNITLESS, "quantity_kind": DIMENSIONLESS}
         if uncertainty is not None:
             qv["uncertainty"] = float(uncertainty)
@@ -489,6 +594,7 @@ def add_alignment_triples(
         bnode = rdf_core.create_quantity_value(graph, qv, property_uri=prop,
                                                ontology_graph=ontology_graph, ns_manager=ns_manager)
         graph.add((node, URIRef(prop), bnode))
+        return bnode
 
     for axis in axes:
         corridor(align_node, axis, box_of(form, axis))
@@ -501,16 +607,20 @@ def add_alignment_triples(
         return
 
     activity = names["activity"] if search.searched else None
-    for axis, number, source in (("transmitted", search.shift_t, search.source_t),
-                                 ("reflected", search.shift_r, search.source_r)):
+    for axis, number, source, user in (("transmitted", search.shift_t, search.source_t, search.user_t),
+                                       ("reflected", search.shift_r, search.source_r, search.user_r)):
         if axis not in axes:
             continue
         # A computed shift names the search that chose it; one re-applied
         # without a search (a legacy record's stored shift, no evidence
         # recorded) names the test, as the test's other computed values do.
         generated_by = (activity or test_node) if source == COMPUTED_SOURCE else None
-        value(test_node, SHIFT_PROPERTIES[axis], number, uncertainty=search.uncertainty(axis), source=source,
-              activity=generated_by)
+        computed = value(test_node, SHIFT_PROPERTIES[axis], number, uncertainty=search.uncertainty(axis),
+                         source=source, activity=generated_by)
+        if user is not None and source == COMPUTED_SOURCE:
+            # The operator's shift over the computed one: the shift applied.
+            override = value(test_node, SHIFT_PROPERTIES[axis], user, source=USER_SOURCE)
+            graph.add((override, _PROV_DERIVED, computed))
     if search.front_index is not None:
         graph.add((test_node, _D["hasFrontIndex"], Literal(int(search.front_index), datatype=XSD.integer)))
     if activity is None:
@@ -569,10 +679,15 @@ def _int(graph: Graph, node: Any, prop: URIRef) -> int | None:
 
 
 def _qv(graph: Graph, node: Any, prop: URIRef) -> tuple[float | None, float | None, str | None]:
-    """``(value, uncertainty, dc:source)`` of the QV behind *prop*, or ``(None, None, None)``."""
+    """``(value, uncertainty, dc:source)`` of the one QV behind *prop*, or ``(None, None, None)``."""
     bnode = graph.value(node, prop)
     if bnode is None:
         return None, None, None
+    return _qv_node(graph, bnode)
+
+
+def _qv_node(graph: Graph, bnode: Any) -> tuple[float | None, float | None, str | None]:
+    """``(value, uncertainty, dc:source)`` of one QV node."""
     number = graph.value(bnode, URIRef("http://qudt.org/schema/qudt/numericValue"))
     unc = graph.value(bnode, URIRef("http://qudt.org/schema/qudt/standardUncertainty"))
     source = graph.value(bnode, _DC_SOURCE)
@@ -612,14 +727,37 @@ def is_legacy(graph: Graph, test_node: URIRef) -> bool:
     return node is not None and graph.value(node, _D["hasTransmittedShiftValue"]) is not None
 
 
+def _result_pair(graph: Graph, test_node: URIRef, prop: URIRef) -> tuple[float | None, str | None, float | None]:
+    """``(computed or lone value, its source, the operator's value over it)`` of one shift on the test.
+
+    Two values (since 2026-10-19): the ``"Computed"`` one and the
+    ``"User"`` one over it.  One value: itself with its source (none:
+    the operator's).
+    """
+    from dynamat.ontology.types import COMPUTED_SOURCE, USER_SOURCE
+
+    values = [found for found in (_qv_node(graph, bnode) for bnode in graph.objects(test_node, prop))
+              if found[0] is not None]
+    if not values:
+        return None, None, None
+    computed = next((v for v in values if v[2] == COMPUTED_SOURCE), None)
+    user = next((v for v in values if v[2] != COMPUTED_SOURCE), None)
+    if computed is not None and user is not None:
+        return computed[0], COMPUTED_SOURCE, user[0]
+    if computed is not None:
+        return computed[0], COMPUTED_SOURCE, None
+    return user[0], USER_SOURCE, None
+
+
 def read_box(graph: Graph, test_node: URIRef, *, is_elastic: bool) -> dict[str, Any]:
     """
     The requested box and its region, as alignment form data.
 
-    New schema: each corridor on ``dyn:AlignmentParams``; a shift with no
-    corridor whose result is ``"User"`` gets a box pinned to its value
-    (how the alignment form sets a shift by hand).  Legacy schema: the
-    stored search bounds (pinned for shifts set by hand).
+    New schema: each corridor on ``dyn:AlignmentParams``.  Legacy schema:
+    the stored search bounds.  A pinned box (lower = upper: a legacy
+    shift set by hand) is no search box: the shift is the operator's
+    (:func:`read_shift_search`), and a re-analysis searches an automatic
+    box for the computed one.
 
     Returns
     -------
@@ -629,8 +767,6 @@ def read_box(graph: Graph, test_node: URIRef, *, is_elastic: bool) -> dict[str, 
         ``dyn:hasShiftSearchRegion`` when stored; empty without an
         alignment.
     """
-    from dynamat.ontology.types import USER_SOURCE
-
     node = alignment_node(graph, test_node)
     if node is None:
         return {}
@@ -639,17 +775,12 @@ def read_box(graph: Graph, test_node: URIRef, *, is_elastic: bool) -> dict[str, 
     if is_legacy(graph, test_node):
         for axis in axes:
             lo, hi = (_int(graph, node, URIRef(DYN_NS + p)) for p in LEGACY_BOX_PROPERTIES[axis])
-            if lo is not None and hi is not None:
+            if lo is not None and hi is not None and lo < hi:
                 out[SHIFT_PROPERTIES[axis]] = box_dict(lo, hi)
         return out
     for axis in axes:
-        prop = URIRef(SHIFT_PROPERTIES[axis])
-        box = _box(graph, node, prop)
-        if box is None:
-            number, _, source = _qv(graph, test_node, prop)
-            if number is not None and source == USER_SOURCE:
-                box = (int(round(number)),) * 2
-        if box is not None:
+        box = _box(graph, node, URIRef(SHIFT_PROPERTIES[axis]))
+        if box is not None and box[0] < box[1]:
             out[SHIFT_PROPERTIES[axis]] = box_dict(*box)
     region = graph.value(node, _D["hasShiftSearchRegion"])
     if region is not None:
@@ -661,30 +792,35 @@ def read_shift_search(graph: Graph, test_node: URIRef, *, is_elastic: bool) -> S
     """
     The record's alignment results and search, in either schema; ``None`` when it has no shifts.
 
-    New schema: the result shifts and front index on the test, the
-    activity, its passes (by number) and chosen run.  Legacy schema: the
-    shifts, seed, one source and the front index on ``dyn:AlignmentParams``
-    (:attr:`ShiftSearch.legacy`, no passes).
+    New schema: the result shifts and front index on the test (per
+    shift the computed value and the operator's over it, or one value),
+    the activity, its passes (by number) and chosen run.  Legacy schema:
+    the shifts, seed, one source and the front index on
+    ``dyn:AlignmentParams`` (:attr:`ShiftSearch.legacy`, no passes); a
+    legacy pair with no ``dyn:hasShiftSource`` is the operator's.
     """
-    from dynamat.ontology.types import COMPUTED_SOURCE
+    from dynamat.ontology.types import COMPUTED_SOURCE, USER_SOURCE
 
     node = alignment_node(graph, test_node)
     if is_legacy(graph, test_node):
         shift_t = _int(graph, node, _D["hasTransmittedShiftValue"])
         shift_r = 0 if is_elastic else (_int(graph, node, _D["hasReflectedShiftValue"]) or 0)
-        source = str(graph.value(node, _D["hasShiftSource"]) or COMPUTED_SOURCE)
+        stored = graph.value(node, _D["hasShiftSource"])
+        source = COMPUTED_SOURCE if stored is not None and str(stored) == COMPUTED_SOURCE else USER_SOURCE
         front = _int(graph, node, _D["hasFrontIndex"])
         return ShiftSearch(shift_t, shift_r, source, source, front_index=front,
                            seed=_int(graph, node, _D["hasAlignmentSeed"]), legacy=True)
 
-    number_t, _, source_t = _qv(graph, test_node, _D["hasTransmittedShift"])
+    number_t, source_t, user_t = _result_pair(graph, test_node, _D["hasTransmittedShift"])
     if number_t is None:
         return None
-    number_r, _, source_r = (0.0, None, source_t) if is_elastic else _qv(graph, test_node,
-                                                                          _D["hasReflectedShift"])
+    number_r, source_r, user_r = ((0.0, source_t, None) if is_elastic
+                                  else _result_pair(graph, test_node, _D["hasReflectedShift"]))
     front = _int(graph, test_node, _D["hasFrontIndex"])
     base = dict(shift_t=int(round(number_t)), shift_r=int(round(number_r or 0.0)),
-                source_t=source_t or COMPUTED_SOURCE, source_r=source_r or COMPUTED_SOURCE, front_index=front)
+                source_t=source_t or COMPUTED_SOURCE, source_r=source_r or COMPUTED_SOURCE, front_index=front,
+                user_t=None if user_t is None else int(round(user_t)),
+                user_r=None if user_r is None else int(round(user_r)))
     activity = graph.value(test_node, _D["hasShiftSearch"])
     if activity is None:
         return ShiftSearch(**base)

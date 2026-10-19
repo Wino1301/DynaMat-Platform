@@ -407,7 +407,7 @@ def extract_metrics_inputs(state, ontology_manager) -> dict:
     # moves the trace left and zero-fills its end (TailTruncation).
     transmitted_end_idx = None
     if aligned_transmitted is not None and len(aligned_transmitted):
-        shift_t = search.shift_t if search is not None else None
+        shift_t = search.applied[0] if search is not None else None   # the operator's, else the computed
         fill = -int(shift_t) if shift_t is not None and int(shift_t) < 0 else 0
         transmitted_end_idx = max(0, len(aligned_transmitted) - 1 - fill)
 

@@ -88,9 +88,10 @@ Ontology Terms
 --------------
 None read or written here: inputs are plain numbers and arrays.  The
 values come from ``dyn:PulseDetectionParams`` / ``dyn:SegmentationParams``
-/ ``dyn:AlignmentParams`` (``dyn:hasWindowSource``, the weights), the
+/ ``dyn:AlignmentParams`` (the operator's windows, the weights), the
 alignment's results and search (``dc:source`` on ``dyn:hasTransmittedShift`` /
-``dyn:hasReflectedShift``; the last ``dyn:ShiftSearchPass`` box and the
+``dyn:hasReflectedShift``: the computed shifts and the operator's over
+them, the latter applied; the last ``dyn:ShiftSearchPass`` box and the
 chosen ``dyn:ShiftSearchRun``'s ``dyn:hasSeed``, or a legacy record's
 ``dyn:hasShiftSource`` / search bounds / ``dyn:hasAlignmentSeed``, as
 ``state.shift_search``), the bars' material ``dyn:hasWaveSpeed`` and the
@@ -273,14 +274,20 @@ class CheckInputs:
     segment_points, segment_threshold, sign_tolerance
         Segmentation parameters.
     shifts : tuple of (int, int)
-        The analysis's ``(shift_t, shift_r)``.
+        The analysis's applied ``(shift_t, shift_r)`` (the operator's
+        where set, else the computed ones).
+    computed_shifts : tuple of (int, int) or None
+        The search's (computed) pair, which check 1 replays; ``None``:
+        *shifts* are the computed pair, unless *shift_source* is
+        ``"User"`` (the operator's shifts alone, nothing to replay).
     bounds_t, bounds_r : tuple of (int, int)
         The box of the one seeded search that replays them (the chosen
         run's pass box; a shift set by hand pinned to its value).
     k_linear, weights, front_threshold
         Alignment parameters.
     window_source, shift_source : str
-        ``"User"`` (set by hand) or ``"Computed"``.
+        ``"User"`` (an operator's value is in effect: any pulse window;
+        every applied shift) or ``"Computed"``.
     seed : int or None
         The chosen run's seed: check 1 replays the search with it on the
         bounds.
@@ -340,6 +347,7 @@ class CheckInputs:
     front_threshold: float = DEFAULT_FRONT_THRESHOLD
     window_source: str = "Computed"
     shift_source: str = "Computed"
+    computed_shifts: tuple[int, int] | None = None
     seed: int | None = 1
     stored_windows: dict[str, tuple[int, int]] | None = None
     detection: dict[str, DetectionReplay] | None = None
@@ -551,7 +559,7 @@ def _check_replay(
 def _replay_windows(inputs: CheckInputs, signals: dict[str, np.ndarray]) -> tuple[str, float, str]:
     """``(status, worst sample gap, detail)`` of re-detecting the windows."""
     if inputs.window_source == _USER_SOURCE:
-        return "n/a", 0.0, "windows supplied by hand (dyn:hasWindowSource \"User\")"
+        return "n/a", 0.0, "the operator's windows are in effect (dc:source \"User\")"
     if not inputs.stored_windows or not inputs.detection:
         return "n/a", 0.0, "no stored windows to replay"
     worst = 0
@@ -582,8 +590,10 @@ def _replay_shifts(
     inputs: CheckInputs, segments: dict[str, Segment], aligner: PulseAligner, report: CheckReport,
 ) -> tuple[str, float, str]:
     """``(status, worst sample gap, detail)`` of one seeded search on the stored box and seed."""
-    if inputs.shift_source == _USER_SOURCE:
-        return "n/a", 0.0, "shifts set by hand (dc:source \"User\")"
+    computed = (inputs.computed_shifts if inputs.computed_shifts is not None
+                else None if inputs.shift_source == _USER_SOURCE else inputs.shifts)
+    if computed is None:
+        return "n/a", 0.0, "no computed shifts to replay (the operator's alone, dc:source \"User\")"
     if not inputs.run_search:
         return "n/a", 0.0, "shift replay skipped"
     pulses = _pulses(inputs)
@@ -594,11 +604,14 @@ def _replay_shifts(
     replay = aligner.align_ensemble(inc, trs, ref, np.arange(len(inc), dtype=float), inputs.bounds_t,
                                     inputs.bounds_r, seed=int(inputs.seed), n_pass1=1, n_pass2=0)
     report.facts["shift_replay"] = list(replay.shifts)
-    given = (int(inputs.shifts[0]), 0 if inputs.is_elastic else int(inputs.shifts[1]))
+    given = (int(computed[0]), 0 if inputs.is_elastic else int(computed[1]))
     gap = max(abs(replay.shift_t - given[0]), abs(replay.shift_r - given[1]))
+    applied = tuple(int(v) for v in inputs.shifts)
+    override = ("" if applied[:1 if inputs.is_elastic else 2] == given[:1 if inputs.is_elastic else 2]
+                else f"; the operator's {applied if not inputs.is_elastic else applied[:1]} is applied")
     return ("pass" if gap == 0 else "fail", float(gap),
             f"seed {inputs.seed} on the stored box gives {replay.shifts}"
-            + ("" if gap == 0 else f", stored {given}"))
+            + ("" if gap == 0 else f", computed {given}") + override)
 
 
 def _check_wave_speed(inputs: CheckInputs, arrivals: dict[str, dict]) -> CheckResult:
@@ -1108,8 +1121,7 @@ def check_inputs_from_state(
             upper_bound=_int_or_none(num(form, "hasDetectionUpperBound")),
             metric="peak" if "peak" in str(form.get(_DYN + "hasSelectionMetric", "")).lower() else "median",
         )
-    window_source = next((str(f.get(_DYN + "hasWindowSource")) for f in det.values()
-                          if f.get(_DYN + "hasWindowSource")), "Computed")
+    window_source = "User" if getattr(state, "user_windows", None) else "Computed"
 
     eq = getattr(state, "equipment_properties", None) or {}
 
@@ -1150,7 +1162,9 @@ def check_inputs_from_state(
         segment_points=int(num(seg, "hasSegmentPoints", None) or num(align, "hasCenteredSegmentPoints", 25000)),
         segment_threshold=float(num(seg, "hasSegmentThreshold", 0.01)),
         sign_tolerance=float(num(seg, "hasSegmentSignTolerance", 0.0) or 0.0),
-        shifts=record.shifts if record is not None else (0, 0),
+        shifts=record.applied if record is not None else (0, 0),
+        computed_shifts=(record.shifts if record is not None and "Computed" in (record.source_t, record.source_r)
+                         else None),
         bounds_t=replay_t,
         bounds_r=replay_r,
         k_linear=float(num(align, "hasKLinear", 0.35)),
