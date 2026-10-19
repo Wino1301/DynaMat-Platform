@@ -279,7 +279,9 @@ class SegmentationPage(BaseSHPBPage):
 
                 # Get detector parameters from detection form data
                 detect_form = self.state.detection_form_data.get(pulse_type, {})
-                pulse_points = detect_form.get(f"{DYN_NS}hasPulsePoints", 15000)
+                # a unitless measurement since 2026-10-19 (a QV dict in the form data)
+                points = form_number(detect_form, "hasPulsePoints")
+                pulse_points = int(round(float(points))) if points is not None else 15000
                 polarity = self._resolve_polarity(
                     detect_form.get(f"{DYN_NS}hasDetectionPolarity")
                 )

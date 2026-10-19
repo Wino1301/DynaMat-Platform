@@ -116,6 +116,35 @@ class TestSegmentPulsesCentringShift:
         assert expected != 0
         assert fresh_state.centering_shifts["incident"] == expected
 
+    def test_pulse_points_read_from_a_measurement_field(self, page, fresh_state, monkeypatch):
+        """``dyn:hasPulsePoints`` is a unitless measurement (a QV dict in the form data) since 2026-10-19."""
+        import numpy as np
+
+        from dynamat.gui.widgets.analysis.shpb.pages import segmentation_page as seg_mod
+
+        seen = []
+        real = seg_mod.PulseDetector
+
+        def detector(pulse_points, polarity):
+            seen.append(pulse_points)
+            return real(pulse_points, polarity=polarity)
+
+        sig = np.zeros(6000)
+        sig[2600:3000] = -1.0
+        fresh_state.get_raw_signal = lambda _key: sig
+        fresh_state.pulse_windows = {p: (2000, 2400) for p in ("incident", "transmitted", "reflected")}
+        fresh_state.segment_raw_starts = {}
+        fresh_state.detection_form_data = {p: {f"{DYN_NS}hasPulsePoints": {"value": 14200.0, "unit": "x"}}
+                                           for p in ("incident", "transmitted", "reflected")}
+        page._setup_ui()
+        form = {f"{DYN_NS}hasSegmentPoints": 2000, f"{DYN_NS}hasSegmentThreshold": 0.01}
+        monkeypatch.setattr(page.form_builder, "get_form_data", lambda _w: dict(form))
+        monkeypatch.setattr(page, "_resolve_polarity", lambda _u: "compressive")
+        monkeypatch.setattr(page, "show_error", lambda *a, **k: pytest.fail(f"{a}"))
+        monkeypatch.setattr(seg_mod, "PulseDetector", detector)
+        page._segment_pulses()
+        assert seen == [14200, 14200, 14200]
+
 
 # ============================================================================
 # Class contracts
