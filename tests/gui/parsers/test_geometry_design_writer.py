@@ -29,6 +29,11 @@ Validates that:
   regardless of phase-description state — those fields are only ever
   visual confirmation for the user, never written to disk on a
   LatticeDesign.
+- ``write_design_graph`` returns ``(None, gate)`` and writes nothing when
+  the gate blocks or on a dry run, and ``(path, gate)`` after a save that
+  bumped the disk-reload count; the ``write_*`` methods built on it still
+  raise ``ValueError`` on a blocked gate.  (A gated save that passes needs
+  a catalog material: ``tests/services/test_designs.py`` covers it.)
 """
 
 import pytest
@@ -219,3 +224,47 @@ class TestBuildLatticeDesignGraphFromFormData:
         for redundant in ("hasPhase1Material", "hasPhase2Material"):
             objs = list(graph.objects(subject, URIRef(DYN_NS + redundant)))
             assert objs == []
+
+
+# ============================================================================
+# Save tail
+# ============================================================================
+
+class TestWriteDesignGraph:
+    """Cover ``GeometryDesignWriter.write_design_graph`` (gate, dry run, save)."""
+
+    def _graph(self, writer):
+        # No provenance stamps: dyn:ProvenanceStampRequiredShape blocks it.
+        return writer.build_monolithic_design_graph(name="WDG_Test", material_uri=None)
+
+    def test_blocked_gate_writes_nothing(self, writer, tmp_path):
+        path, gate = writer.write_design_graph(
+            self._graph(writer), tmp_path / "WDG_Test.ttl", context="test",
+        )
+        assert path is None
+        assert gate.has_blocking_issues()
+        assert not (tmp_path / "WDG_Test.ttl").exists()
+
+    def test_dry_run_writes_nothing(self, writer, tmp_path):
+        path, gate = writer.write_design_graph(
+            self._graph(writer), tmp_path / "WDG_Test.ttl", context="test",
+            dry_run=True, skip_validation=True,
+        )
+        assert path is None and gate.conforms
+        assert not (tmp_path / "WDG_Test.ttl").exists()
+
+    def test_save_writes_and_bumps(self, writer, tmp_path):
+        before = writer.ontology.disk_reload_count
+        target = tmp_path / "sub" / "WDG_Test.ttl"
+        path, gate = writer.write_design_graph(
+            self._graph(writer), target, context="test", skip_validation=True,
+        )
+        assert path == target and target.exists()
+        assert writer.ontology.disk_reload_count == before + 1
+
+    def test_write_methods_still_raise_on_a_blocked_gate(self, writer, tmp_path):
+        with pytest.raises(ValueError, match="SHACL validation blocked"):
+            writer.write_monolithic_design(
+                name="WDG_Test", material_uri=f"{DYN_NS}NoSuchMaterial", output_dir=tmp_path,
+            )
+        assert not (tmp_path / "WDG_Test.ttl").exists()

@@ -28,6 +28,16 @@ Related Modules
 - :mod:`dynamat.gui.parsers.instance_writer` — pattern reference
   (this writer does the same workflow with a smaller surface)
 - :mod:`dynamat.gui.parsers.lattice_writer_helpers` — form-data builders
+- :mod:`dynamat.services.designs` — the headless design save; gates and
+  writes through :meth:`GeometryDesignWriter.write_design_graph`
+
+Notes
+-----
+Every write path ends in :meth:`GeometryDesignWriter.write_design_graph`
+(gate, then save and the disk-reload bump).  The ``write_*`` methods
+raise ``ValueError`` on a blocked gate, for the notebook flows; the
+headless service calls ``write_design_graph`` itself, for its dry run and
+its report.
 """
 from __future__ import annotations
 
@@ -46,6 +56,7 @@ from .lattice_writer_helpers import (
 
 if TYPE_CHECKING:
     from dynamat.lattice_generation.config.lattice import LatticeConfig
+    from dynamat.ontology.validation import ValidationResult
 
 logger = logging.getLogger(__name__)
 
@@ -372,28 +383,68 @@ class GeometryDesignWriter:
         """
         Shared tail of the two lattice-design write entry points.
 
-        Runs SHACL validation against the prepared graph and serialises
-        it to ``{output_dir}/{name}.ttl``. The caller is responsible
-        for adding every design triple to *graph* before invoking — the
-        config-driven path stamps an inline-minted PhaseDescription
-        reference, while the form-data path stamps a catalog-existing
-        PhaseDescription URI inside
+        Runs :meth:`write_design_graph` on the prepared graph, to
+        ``{output_dir}/{name}.ttl``, and raises on a blocked gate. The
+        caller is responsible for adding every design triple to *graph*
+        before invoking — the config-driven path stamps an inline-minted
+        PhaseDescription reference, while the form-data path stamps a
+        catalog-existing PhaseDescription URI inside
         :meth:`build_lattice_design_graph_from_form_data`.
         """
-        _raise_on_blocking(
-            rdf_core.validate_graph(
-                graph, self.ontology, skip_validation=skip_validation,
-            ),
-            context=f"LatticeDesign {name!r}",
+        context = f"LatticeDesign {name!r}"
+        output_path, gate = self.write_design_graph(
+            graph, Path(output_dir) / f"{name}.ttl", context=context,
+            skip_validation=skip_validation,
         )
+        _raise_on_blocking(gate, context=context)
+        return output_path
 
-        output_dir = Path(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        output_path = output_dir / f"{name}.ttl"
+    def write_design_graph(
+        self,
+        graph: Graph,
+        output_path: Path,
+        *,
+        context: str,
+        dry_run: bool = False,
+        skip_validation: bool = False,
+    ) -> tuple[Path | None, ValidationResult]:
+        """
+        Gate a built design graph and, unless it is blocked or a dry run, save it.
+
+        The one save tail of every design write: SHACL through
+        :func:`rdf_core.validate_graph` (the ``InputContract`` save gate),
+        then :func:`rdf_core.save_graph` to *output_path* (its folder
+        created) and :meth:`OntologyManager.bump_disk_reload_count`.
+
+        Parameters
+        ----------
+        graph : rdflib.Graph
+            The whole file's triples (a ``build_*`` result, plus anything
+            the caller keeps).
+        output_path : pathlib.Path
+            The design TTL, ``{design root}/{name}.ttl``.
+        context : str
+            What is saved, for the log (``"LatticeDesign 'Gyr_01'"``).
+        dry_run : bool, optional
+            Gate only; write nothing.
+        skip_validation : bool, optional
+            Bypass SHACL — debug only.
+
+        Returns
+        -------
+        tuple
+            ``(output_path, gate)`` after a save; ``(None, gate)`` when the
+            gate blocks or on a dry run.  Never raises on a blocked gate.
+        """
+        gate = rdf_core.validate_graph(graph, self.ontology, skip_validation=skip_validation)
+        if gate.has_blocking_issues() or dry_run:
+            return None, gate
+        output_path = Path(output_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
         rdf_core.save_graph(graph, output_path)
         self.ontology.bump_disk_reload_count()
-        logger.info("Wrote LatticeDesign to %s", output_path)
-        return output_path
+        logger.info("Wrote %s to %s", context, output_path)
+        return output_path, gate
 
     def write_monolithic_design(
         self,
@@ -435,20 +486,12 @@ class GeometryDesignWriter:
         graph = self.build_monolithic_design_graph(
             name=name, material_uri=material_uri, extra_metadata=extra_metadata,
         )
-
-        _raise_on_blocking(
-            rdf_core.validate_graph(
-                graph, self.ontology, skip_validation=skip_validation,
-            ),
-            context=f"MonolithicDesign {name!r}",
+        context = f"MonolithicDesign {name!r}"
+        output_path, gate = self.write_design_graph(
+            graph, Path(output_dir) / f"{name}.ttl", context=context,
+            skip_validation=skip_validation,
         )
-
-        output_dir = Path(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        output_path = output_dir / f"{name}.ttl"
-        rdf_core.save_graph(graph, output_path)
-        self.ontology.bump_disk_reload_count()
-        logger.info("Wrote MonolithicDesign to %s", output_path)
+        _raise_on_blocking(gate, context=context)
         return output_path
 
     def build_monolithic_design_graph(
