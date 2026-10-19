@@ -55,6 +55,7 @@ Precision (`precision` submodule, not re-exported; Qt-free):
 - `SIGNIFICANT_FIGURES` (6), `MAX_DECIMALS` (15) — the platform's one precision rule (decided 2026-10-12): a measured or derived number and its `qudt:standardUncertainty` are meaningful to 6 significant figures, on screen and on disk
 - `decimals_for(value, significant=6, max_decimals=15) -> int` — spinbox decimal count that shows a value to 6 significant figures (calculation targets in `DependencyManager`, `UncertaintySpinBox`)
 - `round_significant(value, significant=6) -> float` — the rounding `rdf_core` applies to a stored uncertainty and the save gate compares with
+- `round_calculated(value) -> float` — a calculated field's value held to `decimals_for` decimals: the form's `DependencyManager` and the headless `RuleEvaluator` both round with it, so a form and a headless service store the same derived number (GUI-parity audit D3, 2026-10-19: the SHPB pulse duration was 0.1846034 ms headless, 0.184603 ms from the equipment form)
 
 The three classes above are re-exported from `dynamat.ontology.core`.  Sub-section TypedDicts (`LoaderConfiguration`, `LoaderExecution`, `LoaderHealth`, `LoaderPerformance`, `LoadedFileEntry`, `FailedFileEntry`) are available via the `ontology_loader` submodule when callers need them for type annotations.
 

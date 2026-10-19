@@ -16,7 +16,12 @@ gate agree:
   ``qudt:standardUncertainty`` rounded by :func:`round_significant`,
   after normalising to the property's ``dyn:hasUnit``;
 - :mod:`dynamat.ontology.rule_conformance` compares a stored uncertainty
-  with the propagated one rounded the same way.
+  with the propagated one rounded the same way;
+- a calculated field's value is held to :func:`decimals_for` decimals
+  (:func:`round_calculated`): the form's ``DependencyManager`` and the
+  headless :class:`~dynamat.ontology.rules.RuleEvaluator` both round
+  with it, so a derived value written by a form and by a headless
+  service (e.g. the SHPB pulse characteristics) is the same number.
 
 Qt-free and dependency-free, so the ontology layer (the gate) and the
 GUI layer import the same functions.
@@ -35,6 +40,8 @@ Related Modules
 - :mod:`dynamat.gui.widgets.base.uncertainty_spinbox` — the uncertainty
   spinbox both point-value widgets use.
 - :mod:`dynamat.gui.parsers.rdf_core` — the writer.
+- :mod:`dynamat.ontology.rules.rule_evaluator` — the headless rule
+  pass rounds a calculated value with :func:`round_calculated`.
 - :mod:`dynamat.ontology.rule_conformance` — the gate.
 """
 
@@ -114,3 +121,43 @@ def round_significant(value: float, significant: int = SIGNIFICANT_FIGURES) -> f
     if value == 0 or not math.isfinite(value):
         return value
     return round(value, significant - 1 - math.floor(math.log10(abs(value))))
+
+
+def round_calculated(value: float) -> float:
+    """
+    Round a calculated field's value as the form's spinbox holds it.
+
+    The value keeps :func:`decimals_for` decimals: at least
+    :data:`SIGNIFICANT_FIGURES` decimals, more where a small value needs
+    them to keep :data:`SIGNIFICANT_FIGURES` significant figures.  The
+    form (``DependencyManager``, which also sizes the target spinbox with
+    :func:`decimals_for`) and the headless rule pass
+    (:class:`~dynamat.ontology.rules.RuleEvaluator`) both round a derived
+    value with it, so the GUI and the headless services store the same
+    number (GUI-parity audit D3, 2026-10-16: the SHPB pulse duration
+    0.1846034 ms headless vs 0.184603 ms from the form).
+
+    Parameters
+    ----------
+    value : float
+        The calculated value, in the unit it is shown and stored in
+        (the form's display unit; the storage unit headless).
+
+    Returns
+    -------
+    float
+        The rounded value; zero and non-finite values are returned
+        unchanged.
+
+    Examples
+    --------
+    >>> round_calculated(0.18460339)
+    0.184603
+    >>> round_calculated(0.0019047834)
+    0.00190478
+    >>> round_calculated(4953.3213456)
+    4953.321346
+    """
+    if value == 0 or not math.isfinite(value):
+        return value
+    return round(value, decimals_for(value))

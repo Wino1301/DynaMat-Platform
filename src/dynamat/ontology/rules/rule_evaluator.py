@@ -142,7 +142,9 @@ material lookup in ``_action_generate``
 (:meth:`GenerationEngine.template_pattern`); and the widget factory's
 ``resolve_widget_type`` (:func:`widget_kind`).  The display-side
 helpers (``_derive_compositional_target_unit``, ``precision.decimals_for``)
-stay in the form: the gate compares in the canonical storage unit,
+stay in the form (the value's rounding does not: a calculated value is
+rounded with :func:`~dynamat.ontology.core.precision.round_calculated`
+here as on the form, GUI-parity audit D3): the gate compares in the canonical storage unit,
 so a display unit only matters through the rounding it leaves behind
 (see :mod:`dynamat.ontology.rule_conformance`).  Already shared
 (2026-10-09): :func:`rule_trigger_values` (the trigger read with
@@ -165,6 +167,7 @@ from rdflib import Literal as RDFLiteral
 from rdflib.namespace import RDF, RDFS
 
 from dynamat.ontology import NamespaceManager
+from dynamat.ontology.core.precision import round_calculated
 from dynamat.ontology.query.quantity_helpers import (
     BOUNDS_PATTERN,
     QUANTITY_VALUE_PATTERN,
@@ -1283,7 +1286,9 @@ class RuleEvaluator:
         )
         if si_result is None:
             return CalculationOutcome(rule, "failed", unit=unit)
-        value = self._from_si(si_result, unit)
+        # The form holds a calculated value to decimals_for decimals; so does
+        # the headless pass (GUI-parity audit D3).
+        value = round_calculated(self._from_si(si_result, unit))
         uncertainty = self._from_si(si_uncertainty, unit) if si_uncertainty else 0.0
         return CalculationOutcome(rule, "computed", value=value,
                                   uncertainty=uncertainty, unit=unit)

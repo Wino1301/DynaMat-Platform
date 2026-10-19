@@ -22,7 +22,8 @@ Validates that:
   length; no shape hides every dimension (``gui:specimen_c011``); a
   single-direction rule's inverse hides its fields.
 - Calculation: the cross-section and its propagated uncertainty come
-  out in the target's ``dyn:hasUnit``; a missing input yields
+  out in the target's ``dyn:hasUnit``, the value held to the form
+  spinbox's decimals (``round_calculated``, GUI-parity audit D3); a missing input yields
   ``inputs_missing``; nested inputs follow bar -> material links and
   carry their uncertainties into the pulse formulas.
 - Population copies a batch's values (read-only) and re-runs the rules
@@ -64,6 +65,7 @@ from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
 from dynamat.config import Config
+from dynamat.ontology.core.precision import round_calculated
 from dynamat.ontology.rules.constraint_manager import ConstraintManager
 from dynamat.ontology.rules.rule_evaluator import (
     RuleEvaluator,
@@ -290,7 +292,7 @@ class TestCalculation:
         area = math.pi * (6.35 / 2) ** 2
         assert calc.status == "computed"
         assert calc.unit == str(UNIT.MilliM2)
-        assert calc.value == pytest.approx(area, rel=1e-9)
+        assert calc.value == round_calculated(area)                # 31.669217, as the form holds it
         assert calc.uncertainty == pytest.approx(area * 2 * 0.01 / 6.35, rel=1e-9)
 
     def test_input_in_other_unit_converts_through_si(self, evaluator):
@@ -298,7 +300,7 @@ class TestCalculation:
         outcome = evaluator.evaluate(SPECIMEN, _cylinder(0.25, None, **{
             DYN.hasOriginalDiameter: _qv(0.25, "IN")}))
         calc = outcome.calculations[str(DYN.hasOriginalCrossSection)]
-        assert calc.value == pytest.approx(math.pi * (6.35 / 2) ** 2, rel=1e-9)
+        assert calc.value == round_calculated(math.pi * (6.35 / 2) ** 2)
         assert calc.uncertainty == 0.0
 
     def test_missing_input_is_inputs_missing(self, evaluator):
@@ -447,7 +449,7 @@ class TestCalculationSettlement:
         calc = outcome.calculations[str(DYN.hasFinalCrossSection)]
         assert calc.status == "computed"
         assert calc.constraint.uri == str(GUI.test_round_area)
-        assert calc.value == pytest.approx(math.pi * 25.0, rel=1e-9)
+        assert calc.value == round_calculated(math.pi * 25.0)
         assert outcome.form_values[str(DYN.hasFinalCrossSection)]["value"] == calc.value
 
     def test_hidden_input_does_not_resolve(self, overlay_manager, shared_target_rules_dir):

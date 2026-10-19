@@ -103,7 +103,7 @@ from rdflib import URIRef
 from rdflib.namespace import RDFS
 
 from ...ontology import NamespaceManager, OntologyManager
-from ...ontology.core.precision import decimals_for
+from ...ontology.core.precision import decimals_for, round_calculated
 from ...ontology.types import COMPUTED_SOURCE
 from ...ontology.rules import condition_evaluator
 from ...ontology.rules._kwarg_helpers import _extract_kwarg
@@ -1272,7 +1272,10 @@ class DependencyManager:
         property's display unit before writing. The target widget's
         decimal count is set from the display value's magnitude
         (:func:`~dynamat.ontology.core.precision.decimals_for`) so it keeps at least 6 significant
-        figures regardless of unit.  A point-value target is then
+        figures regardless of unit.  The value itself is rounded to those decimals
+        (:func:`~dynamat.ontology.core.precision.round_calculated`), the
+        rounding :class:`~dynamat.ontology.rules.RuleEvaluator` applies
+        headless, so a form and a headless service store the same number.  A point-value target is then
         marked ``dc:source "Computed"``
         (:func:`widget_values.set_widget_source`); the widget drops the
         mark again if the user edits the value by hand.
@@ -1353,8 +1356,10 @@ class DependencyManager:
                     constraint.calculation_target, decimals_for(display_result)
                 )
 
-                # Set result in target field
-                self._set_widget_value(constraint.calculation_target, display_result)
+                # Set result in target field, held as the spinbox holds it
+                # (round_calculated: the headless RuleEvaluator's rounding).
+                self._set_widget_value(constraint.calculation_target,
+                                       round_calculated(display_result))
 
                 # Propagate uncertainty to target widget (same unit conversion)
                 if abs_uncertainty is not None and abs_uncertainty > 0:

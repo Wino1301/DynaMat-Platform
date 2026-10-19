@@ -212,6 +212,12 @@ class TestSetup:
         assert duration["value"] == pytest.approx(0.184603, rel=1e-5)
         strain = result.values[DYN + "hasPulseStrainAmplitude"]   # carries the velocity's uncertainty
         assert strain["source"] == "Computed" and strain["uncertainty"] > 0
+        # Held as the form's spinbox holds them (round_calculated; audit D3).
+        from dynamat.ontology.core.precision import round_calculated
+        for prop in ("hasPulseDuration", "hasPulseLength", "hasPulseSpeed", "hasPulseStrainAmplitude",
+                     "hasPulseStressAmplitude"):
+            value = result.values[DYN + prop]["value"]
+            assert value == round_calculated(value), prop
         assert result.values[DYN + "hasBarrelOffset"]["unit"].endswith("IN")
 
     def test_apply_writes_links_and_is_incomplete(self, om, folder):

@@ -7,6 +7,9 @@ Validates that:
   behaviour ``DependencyManager`` had as ``_decimals_for``).
 - ``round_significant`` rounds to 6 significant figures at any
   magnitude and leaves zero / non-finite values alone.
+- ``round_calculated`` holds a calculated value to ``decimals_for``
+  decimals (the form spinbox's value, the headless rule pass's since
+  GUI-parity audit D3).
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from dynamat.ontology.core.precision import (
     MAX_DECIMALS,
     SIGNIFICANT_FIGURES,
     decimals_for,
+    round_calculated,
     round_significant,
 )
 
@@ -54,3 +58,19 @@ class TestRoundSignificant:
 
     def test_other_precision(self):
         assert round_significant(0.0123456, 3) == pytest.approx(0.0123)
+
+
+class TestRoundCalculated:
+
+    @pytest.mark.parametrize(("value", "expected"), [
+        (0.18460339, 0.184603), (0.0019047834, 0.00190478), (4953.3213456, 4953.321346),
+        (914.4, 914.4), (-0.0123456789, -0.0123457),
+    ])
+    def test_spinbox_decimals(self, value, expected):
+        """Six decimals, more for a small value (six significant figures)."""
+        assert round_calculated(value) == expected
+        assert round_calculated(value) == round(value, decimals_for(value))
+
+    @pytest.mark.parametrize("value", [0.0, math.inf])
+    def test_zero_and_non_finite_unchanged(self, value):
+        assert round_calculated(value) == value
