@@ -48,6 +48,13 @@ dyn:PulseDetectionParams rdf:type owl:Class ;
                          rdfs:comment "Configuration parameters for PulseDetector including pulse duration, detection thresholds, polarity, search bounds, and detected window boundaries. Enables reproducible pulse detection and stores the resulting window indices."@en .
 
 
+###  https://dynamat.utep.edu/ontology#PulseWindow
+dyn:PulseWindow rdf:type owl:Class ;
+                rdfs:subClassOf prov:Entity ;
+                rdfs:label "Pulse Window"@en ;
+                rdfs:comment "The sample range of one pulse in the raw signal (dyn:hasStartIndex, dyn:hasEndIndex, dyn:hasWindowLength), linked from its dyn:PulseDetectionParams by dyn:hasPulseWindow. dc:source \"Computed\": found by PulseDetector from the parameters on that detection node (prov:wasGeneratedBy the test); dc:source \"User\": set by the operator over the computed one (prov:wasDerivedFrom the computed window it overrides). A detection node carries one computed window and at most one user window; when both are present the user window is the one the analysis used (an operator-set value outweighs a computed one, decided 2026-10-19). Since 2026-10-19; records written before then carry their window as dyn:hasStartIndex / dyn:hasEndIndex / dyn:hasWindowSource on the detection node itself, which readers still read (no source, or \"User\": the operator's)."@en .
+
+
 ###  https://dynamat.utep.edu/ontology#AlignmentParams
 dyn:AlignmentParams rdf:type owl:Class ;
                     rdfs:label "Alignment Parameters"@en ;
@@ -159,11 +166,12 @@ dyn:hasShiftValue rdf:type owl:DatatypeProperty ,
 #################################################################
 
 ###  https://dynamat.utep.edu/ontology#hasPulsePoints
-dyn:hasPulsePoints rdf:type owl:DatatypeProperty ,
-                            owl:FunctionalProperty ;
+dyn:hasPulsePoints rdf:type owl:ObjectProperty ;
                    rdfs:domain dyn:PulseDetectionParams ;
-                   rdfs:range xsd:integer ;
-                   rdfs:comment "Expected pulse duration in samples (Np) calculated from striker length and bar wave speed"@en ;
+                   rdfs:range qudt:QuantityValue ;
+                   qudt:hasQuantityKind qkdv:Dimensionless ;
+                   dyn:hasUnit "unit:UNITLESS" ;
+                   rdfs:comment "Expected pulse duration in samples (Np), the window length PulseDetector looks for. A unitless qudt:QuantityValue (an integer sample count held in xsd:double), stored as an operator value pair since 2026-10-19: one dc:source \"Computed\" value, the striker's 2L/C at the sampling interval (prov:wasGeneratedBy the test), and, when the operator detected with another count, one dc:source \"User\" value (prov:wasDerivedFrom the computed one), the count the windows were detected with. Not functional: at most one value per source (dyn:PulseDetectionParamsShape). Records written before then store one plain xsd:integer, read as the operator's value (computed when it equals 2L/C)."@en ;
                    rdfs:label "Pulse Points"@en ;
                    gui:hasDisplayName "Pulse Points (samples)" ;
                    gui:hasFormGroup "DetectionConfig" ;
@@ -259,37 +267,49 @@ dyn:hasSelectionMetric rdf:type owl:ObjectProperty ,
 ###  https://dynamat.utep.edu/ontology#hasStartIndex
 dyn:hasStartIndex rdf:type owl:DatatypeProperty ,
                            owl:FunctionalProperty ;
-                  rdfs:domain dyn:PulseDetectionParams ;
+                  rdfs:domain [ rdf:type owl:Class ;
+                                owl:unionOf ( dyn:PulseWindow dyn:PulseDetectionParams ) ] ;
                   rdfs:range xsd:integer ;
-                  rdfs:comment "Starting sample index of detected pulse window (output property, not shown in forms)"@en ;
+                  rdfs:comment "Starting sample index of the pulse window, on a dyn:PulseWindow (since 2026-10-19). Records written before then carry it on the dyn:PulseDetectionParams node itself; readers still read it there. Output property, not shown in forms."@en ;
                   rdfs:label "Start Index"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#hasEndIndex
 dyn:hasEndIndex rdf:type owl:DatatypeProperty ,
                          owl:FunctionalProperty ;
-                rdfs:domain dyn:PulseDetectionParams ;
+                rdfs:domain [ rdf:type owl:Class ;
+                              owl:unionOf ( dyn:PulseWindow dyn:PulseDetectionParams ) ] ;
                 rdfs:range xsd:integer ;
-                rdfs:comment "Ending sample index of detected pulse window (output property, not shown in forms)"@en ;
+                rdfs:comment "Ending sample index of the pulse window (exclusive), on a dyn:PulseWindow (since 2026-10-19). Records written before then carry it on the dyn:PulseDetectionParams node itself; readers still read it there. Output property, not shown in forms."@en ;
                 rdfs:label "End Index"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#hasWindowLength
 dyn:hasWindowLength rdf:type owl:DatatypeProperty ,
                              owl:FunctionalProperty ;
-                    rdfs:domain dyn:PulseDetectionParams ;
+                    rdfs:domain [ rdf:type owl:Class ;
+                                  owl:unionOf ( dyn:PulseWindow dyn:PulseDetectionParams ) ] ;
                     rdfs:range xsd:integer ;
-                    rdfs:comment "Length of pulse window in samples (end_idx - start_idx) (output property, not shown in forms)"@en ;
+                    rdfs:comment "Length of the pulse window in samples (end - start), on a dyn:PulseWindow (since 2026-10-19). Records written before then carry it on the dyn:PulseDetectionParams node itself; readers still read it there. Output property, not shown in forms."@en ;
                     rdfs:label "Window Length"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#hasWindowSource
 dyn:hasWindowSource rdf:type owl:DatatypeProperty ,
                              owl:FunctionalProperty ;
+                    owl:deprecated true ;
                     rdfs:domain dyn:PulseDetectionParams ;
                     rdfs:range xsd:string ;
-                    rdfs:comment "Who chose this pulse window (dyn:hasStartIndex / dyn:hasEndIndex): \"User\" when a person (or a caller acting for one) supplied the indices, \"Computed\" when PulseDetector found them from the parameters on this node. Same two words as the dc:source vocabulary on computed quantity values (finding H9), so one query separates hand-set from detected values across the platform. Output property, not shown in forms."@en ;
+                    rdfs:comment "Who chose this pulse window (dyn:hasStartIndex / dyn:hasEndIndex): \"User\" when a person (or a caller acting for one) supplied the indices, \"Computed\" when PulseDetector found them from the parameters on this node. Same two words as the dc:source vocabulary on computed quantity values (finding H9), so one query separates hand-set from detected values across the platform. Output property, not shown in forms. Deprecated 2026-10-19: replaced by dc:source on each dyn:PulseWindow (dyn:hasPulseWindow), so a detection node can carry the computed window and the operator's beside it. Writers no longer write it; readers still read it (\"Computed\": the detected window; \"User\" or absent: the operator's)."@en ;
                     rdfs:label "Window Source"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasPulseWindow
+dyn:hasPulseWindow rdf:type owl:ObjectProperty ;
+                   rdfs:domain dyn:PulseDetectionParams ;
+                   rdfs:range dyn:PulseWindow ;
+                   rdfs:comment "The pulse's window in the raw signal: one dc:source \"Computed\" dyn:PulseWindow (what PulseDetector found from this node's parameters) and, when the operator set another window, one dc:source \"User\" window derived from it, the one the analysis used. Not functional: at most one window per source (dyn:PulseDetectionParamsShape). Since 2026-10-19 (before: dyn:hasStartIndex / dyn:hasEndIndex / dyn:hasWindowSource on this node). Output property, not shown in forms."@en ;
+                   rdfs:label "Pulse Window"@en .
 
 
 #################################################################
@@ -487,7 +507,7 @@ dyn:hasCenteredSegmentPoints rdf:type owl:DatatypeProperty ,
                                       owl:FunctionalProperty ;
                              rdfs:domain dyn:AlignmentParams ;
                              rdfs:range xsd:integer ;
-                             rdfs:comment "Number of points used for centered pulse segments (n_pts parameter)"@en ;
+                             rdfs:comment "Number of points used for centered pulse segments (n_points parameter): a plain copy of the segment length the analysis used (dyn:hasSegmentPoints on dyn:SegmentationParams keeps its computed / operator pair). Older records carry only this one."@en ;
                              rdfs:label "Centered Segment Points"@en ;
                              gui:hasDisplayName "Segment Points" ;
                              gui:hasFormGroup "AlignmentConfig" ;
@@ -497,11 +517,12 @@ dyn:hasCenteredSegmentPoints rdf:type owl:DatatypeProperty ,
 
 
 ###  https://dynamat.utep.edu/ontology#hasFrontThreshold
-dyn:hasFrontThreshold rdf:type owl:DatatypeProperty ,
-                               owl:FunctionalProperty ;
+dyn:hasFrontThreshold rdf:type owl:ObjectProperty ;
                       rdfs:domain dyn:AlignmentParams ;
-                      rdfs:range xsd:double ;
-                      rdfs:comment "Fraction of max |incident| amplitude used to locate the pulse front for t=0 centering. The first sample exceeding this fraction of the peak becomes t=0, so raising it moves t=0 later up the rising edge and lowering it moves t=0 earlier, closer to the noise floor. Typical range: 0.02-0.15, default 0.08"@en ;
+                      rdfs:range qudt:QuantityValue ;
+                      qudt:hasQuantityKind qkdv:Dimensionless ;
+                      dyn:hasUnit "unit:UNITLESS" ;
+                      rdfs:comment "Fraction of max |incident| amplitude used to locate the pulse front for t=0 centering. The first sample exceeding this fraction of the peak becomes t=0, so raising it moves t=0 later up the rising edge and lowering it moves t=0 earlier, closer to the noise floor. Typical range: 0.02-0.15, default 0.08. A unitless qudt:QuantityValue stored as an operator value pair since 2026-10-19: one dc:source \"Computed\" value, the method's (today the default, gui:hasDefaultValue; prov:wasGeneratedBy the test), and, when the operator set another threshold, one dc:source \"User\" value (prov:wasDerivedFrom the computed one), the threshold the analysis used. Not functional: at most one value per source (dyn:AlignmentParamsShape). Records written before then store one plain xsd:double, read as the operator's value (computed when it equals the method's)."@en ;
                       rdfs:label "Front Threshold"@en ;
                       gui:hasDisplayName "Front Threshold" ;
                       gui:hasFormGroup "AlignmentConfig" ;
@@ -556,8 +577,7 @@ dyn:hasShiftSource rdf:type owl:DatatypeProperty ,
 # form, and the alignment page builds its box widgets itself.
 
 ###  https://dynamat.utep.edu/ontology#hasTransmittedShift
-dyn:hasTransmittedShift rdf:type owl:ObjectProperty ,
-                                 owl:FunctionalProperty ;
+dyn:hasTransmittedShift rdf:type owl:ObjectProperty ;
                         rdfs:domain [ rdf:type owl:Class ;
                                       owl:unionOf ( dyn:AlignmentParams dyn:ShiftSearchPass
                                                     dyn:ShiftSearchRun dyn:SHPBCompression ) ] ;
@@ -565,13 +585,12 @@ dyn:hasTransmittedShift rdf:type owl:ObjectProperty ,
                                      owl:unionOf ( qudt:QuantityValue dyn:BoundsQuantityValue ) ] ;
                         qudt:hasQuantityKind qkdv:Dimensionless ;
                         dyn:hasUnit "unit:UNITLESS" ;
-                        rdfs:comment "Shift of the transmitted pulse against the incident, in samples (positive = later). On dyn:SHPBCompression the shift the analysis applied, a qudt:QuantityValue with dc:source \"Computed\" (prov:wasGeneratedBy the dyn:ShiftSearchActivity, or the test itself for a stored shift re-applied without a search, a record written before 2026-10-16; qudt:standardUncertainty the last pass's standard deviation when an ensemble chose it) or \"User\" (set by hand: no search evidence). On dyn:AlignmentParams the requested pass-1 search box and on dyn:ShiftSearchPass the box that pass searched, both dyn:BoundsQuantityValue corridors (qudt:lowerBound / qudt:upperBound); a shift set by hand has no box (a corridor has lower < upper). On dyn:ShiftSearchRun the chosen run's shift. Replaces dyn:hasTransmittedShiftValue and dyn:hasTransmittedSearchMin / Max."@en ;
+                        rdfs:comment "Shift of the transmitted pulse against the incident, in samples (positive = later). On dyn:SHPBCompression the shift the analysis applied, a qudt:QuantityValue with dc:source \"Computed\" (prov:wasGeneratedBy the dyn:ShiftSearchActivity, or the test itself for a stored shift re-applied without a search, a record written before 2026-10-16; qudt:standardUncertainty the last pass's standard deviation when an ensemble chose it) or \"User\" (set by hand: no search evidence). On dyn:AlignmentParams the requested pass-1 search box and on dyn:ShiftSearchPass the box that pass searched, both dyn:BoundsQuantityValue corridors (qudt:lowerBound / qudt:upperBound); a shift set by hand has no box (a corridor has lower < upper). On dyn:ShiftSearchRun the chosen run's shift. Replaces dyn:hasTransmittedShiftValue and dyn:hasTransmittedSearchMin / Max. On the test it is an operator value pair since 2026-10-19: the \"Computed\" shift is always recorded, and a \"User\" shift the operator set over it carries prov:wasDerivedFrom that computed value and is the one the analysis applied; equal values are stored once, as computed. Not functional for that reason: at most one value per source on the test (dyn:SHPBCompressionShape), one value everywhere else (the class shapes)."@en ;
                         rdfs:label "Transmitted Shift"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#hasReflectedShift
-dyn:hasReflectedShift rdf:type owl:ObjectProperty ,
-                               owl:FunctionalProperty ;
+dyn:hasReflectedShift rdf:type owl:ObjectProperty ;
                       rdfs:domain [ rdf:type owl:Class ;
                                     owl:unionOf ( dyn:AlignmentParams dyn:ShiftSearchPass
                                                   dyn:ShiftSearchRun dyn:SHPBCompression ) ] ;
@@ -579,7 +598,7 @@ dyn:hasReflectedShift rdf:type owl:ObjectProperty ,
                                    owl:unionOf ( qudt:QuantityValue dyn:BoundsQuantityValue ) ] ;
                       qudt:hasQuantityKind qkdv:Dimensionless ;
                       dyn:hasUnit "unit:UNITLESS" ;
-                      rdfs:comment "Shift of the reflected pulse against the incident, in samples, in the same four places and shapes as dyn:hasTransmittedShift. Absent on an elastic bar-on-bar test (no reflected pulse). Replaces dyn:hasReflectedShiftValue and dyn:hasReflectedSearchMin / Max."@en ;
+                      rdfs:comment "Shift of the reflected pulse against the incident, in samples, in the same four places and shapes as dyn:hasTransmittedShift (on the test, the same computed / operator pair). Absent on an elastic bar-on-bar test (no reflected pulse). Replaces dyn:hasReflectedShiftValue and dyn:hasReflectedSearchMin / Max."@en ;
                       rdfs:label "Reflected Shift"@en .
 
 
@@ -757,11 +776,12 @@ dyn:hasSegmentationParams rdf:type owl:ObjectProperty ;
 #################################################################
 
 ###  https://dynamat.utep.edu/ontology#hasSegmentPoints
-dyn:hasSegmentPoints rdf:type owl:DatatypeProperty ,
-                              owl:FunctionalProperty ;
+dyn:hasSegmentPoints rdf:type owl:ObjectProperty ;
                      rdfs:domain dyn:SegmentationParams ;
-                     rdfs:range xsd:integer ;
-                     rdfs:comment "Number of points for each centered pulse segment (n_points parameter)"@en ;
+                     rdfs:range qudt:QuantityValue ;
+                     qudt:hasQuantityKind qkdv:Dimensionless ;
+                     dyn:hasUnit "unit:UNITLESS" ;
+                     rdfs:comment "Number of points for each centered pulse segment (n_points parameter), the segment length every pulse is cut to. A unitless qudt:QuantityValue (an integer sample count held in xsd:double), stored as an operator value pair since 2026-10-19: one dc:source \"Computed\" value, the method's (today the default, gui:hasDefaultValue; prov:wasGeneratedBy the test), and, when the operator set another length, one dc:source \"User\" value (prov:wasDerivedFrom the computed one), the length the analysis used. Not functional: at most one value per source (dyn:SegmentationParamsShape). dyn:hasCenteredSegmentPoints on dyn:AlignmentParams is a plain copy of the length used. Records written before then store one plain xsd:integer, read as the operator's value (computed when it equals the method's)."@en ;
                      rdfs:label "Segment Points"@en ;
                      gui:hasDisplayName "Segment Length (n_points)" ;
                      gui:hasFormGroup "SegmentationConfig" ;

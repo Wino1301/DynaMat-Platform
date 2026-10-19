@@ -18,6 +18,10 @@
 #
 # SHPB-specific validation shapes split from mechanical_testing_shapes.ttl.
 # Covers:
+# 0. Operator value pairs (since 2026-10-19): the computed value of an
+#    analysis choice is always recorded; an operator value set over it is
+#    a second value of the same property, dc:source "User", derived from
+#    the computed one (dyn:OperatorValueShape, dyn:OperatorOverrideSiblingConstraint)
 # 1. SHPBCompression (equipment, test conditions, processing links, and the
 #    computed-value stamp on the seven wizard-computed pulse values via
 #    dyn:ComputedQuantityValueShape in qudt_shapes.ttl)
@@ -30,6 +34,89 @@
 # 5. SegmentationParams (segment extraction parameters)
 # 6. Business rules (pulse shaper, lubrication, dimensions)
 # =============================================================================
+
+
+#################################################################
+#    Operator value pairs (an operator value outweighs a computed one)
+#################################################################
+#
+# The analysis choices an operator may set over the method's value -- the
+# shifts on the test (dyn:hasTransmittedShift / dyn:hasReflectedShift),
+# each pulse's window (dyn:hasPulseWindow) and pulse points
+# (dyn:hasPulsePoints), the t = 0 threshold (dyn:hasFrontThreshold) and the
+# segment length (dyn:hasSegmentPoints) -- keep the method's value as
+# dc:source "Computed" (stamped: prov:wasGeneratedBy) and, only when the
+# operator's differs, the operator's as a second value of the same
+# property, dc:source "User", prov:wasDerivedFrom the computed value it
+# overrides; that one is the value the analysis used.  Decided 2026-10-19.
+# Records written before then keep one unsourced (or dyn:hasWindowSource /
+# dyn:hasShiftSource) value, which the shapes below still accept.
+
+dyn:ComputedSourceShape a sh:NodeShape ;
+    rdfs:comment "A value whose dc:source is \"Computed\" (the method's). Untargeted; the qualified-count half of the operator value pair constraints." ;
+    sh:property [ sh:path dc:source ; sh:hasValue "Computed"^^xsd:string ] .
+
+dyn:UserSourceShape a sh:NodeShape ;
+    rdfs:comment "A value whose dc:source is \"User\" (the operator's). Untargeted; the qualified-count half of the operator value pair constraints." ;
+    sh:property [ sh:path dc:source ; sh:hasValue "User"^^xsd:string ] .
+
+dyn:OperatorValueShape a sh:NodeShape ;
+    rdfs:comment "One value of an operator value pair: dc:source \"Computed\" with the computed-value stamp (prov:wasGeneratedBy an activity IRI: the test, or the dyn:ShiftSearchActivity for a shift), or dc:source \"User\" derived from at most one computed value (prov:wasDerivedFrom). Untargeted; applied via sh:node." ;
+    sh:property [
+        sh:path dc:source ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "User"^^xsd:string "Computed"^^xsd:string ) ;
+        sh:message "An analysis value says who chose it: dc:source \"Computed\" (the method) or \"User\" (the operator)" ;
+        sh:severity sh:Violation ;
+    ] ;
+    sh:or (
+        [ sh:property [ sh:path dc:source ; sh:hasValue "User"^^xsd:string ] ]
+        dyn:ComputedQuantityValueShape
+    ) ;
+    sh:property [
+        sh:path prov:wasDerivedFrom ;
+        sh:maxCount 1 ;
+        sh:node dyn:ComputedSourceShape ;
+        sh:message "An operator value derives from the one computed value it overrides (prov:wasDerivedFrom a dc:source \"Computed\" value)" ;
+        sh:severity sh:Violation ;
+    ] ;
+    sh:message "A computed analysis value names what generated it (prov:wasGeneratedBy, an IRI)" .
+
+# The operator value should sit beside the computed value it overrides
+# (same subject, same property).  A Warning, not a Violation: the
+# operator's value is the one the analysis used and is valid on its own;
+# a missing computed sibling means the method found nothing (e.g. no
+# window detected) and the next re-analysis adds it.  Records written
+# before 2026-10-19 carry no sourced values, so the constraint does not
+# touch them.
+dyn:OperatorOverrideSiblingConstraint a sh:NodeShape ;
+    sh:targetClass dyn:SHPBCompression , dyn:PulseDetectionParams , dyn:AlignmentParams , dyn:SegmentationParams ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "An operator value (dc:source \"User\") of {?path} has no computed value of the same property it derives from (prov:wasDerivedFrom); re-analyse the test to record the method's value" ;
+        sh:severity sh:Warning ;
+        sh:prefixes [
+            sh:declare [ sh:prefix "dyn" ; sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ] ,
+                       [ sh:prefix "dc" ; sh:namespace "http://purl.org/dc/terms/"^^xsd:anyURI ] ,
+                       [ sh:prefix "prov" ; sh:namespace "http://www.w3.org/ns/prov#"^^xsd:anyURI ]
+        ] ;
+        sh:select """
+            SELECT $this ?path ?value WHERE {
+                $this ?path ?value .
+                FILTER (?path IN (dyn:hasTransmittedShift, dyn:hasReflectedShift, dyn:hasPulseWindow,
+                                  dyn:hasPulsePoints, dyn:hasFrontThreshold, dyn:hasSegmentPoints))
+                ?value dc:source ?source .
+                FILTER (str(?source) = "User")
+                FILTER NOT EXISTS {
+                    ?value prov:wasDerivedFrom ?computed .
+                    $this ?path ?computed .
+                    ?computed dc:source ?computedSource .
+                    FILTER (str(?computedSource) = "Computed")
+                }
+            }
+        """ ;
+    ] .
 
 
 #################################################################
@@ -220,10 +307,24 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     # unitless QV, computed (stamped, prov:wasGeneratedBy the search) or
     # set by hand; dyn:hasFrontIndex is in the analysis metadata below.
     sh:property [ sh:path dyn:hasShiftSearch ; sh:maxCount 1 ; sh:class dyn:ShiftSearchActivity ] ;
-    sh:property [ sh:path dyn:hasTransmittedShift ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ;
+    # An operator value pair since 2026-10-19: the computed shift and,
+    # when the operator set another, the operator's beside it.
+    sh:property [ sh:path dyn:hasTransmittedShift ; sh:maxCount 2 ; sh:node dyn:QuantityValueShape ;
         sh:node dyn:ShiftResultShape ] ;
-    sh:property [ sh:path dyn:hasReflectedShift ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ;
+    sh:property [ sh:path dyn:hasReflectedShift ; sh:maxCount 2 ; sh:node dyn:QuantityValueShape ;
         sh:node dyn:ShiftResultShape ] ;
+    sh:property [ sh:path dyn:hasTransmittedShift ;
+        sh:qualifiedValueShape dyn:ComputedSourceShape ; sh:qualifiedMaxCount 1 ;
+        sh:message "At most one computed transmitted shift (dc:source \"Computed\")" ] ;
+    sh:property [ sh:path dyn:hasTransmittedShift ;
+        sh:qualifiedValueShape dyn:UserSourceShape ; sh:qualifiedMaxCount 1 ;
+        sh:message "At most one operator transmitted shift (dc:source \"User\")" ] ;
+    sh:property [ sh:path dyn:hasReflectedShift ;
+        sh:qualifiedValueShape dyn:ComputedSourceShape ; sh:qualifiedMaxCount 1 ;
+        sh:message "At most one computed reflected shift (dc:source \"Computed\")" ] ;
+    sh:property [ sh:path dyn:hasReflectedShift ;
+        sh:qualifiedValueShape dyn:UserSourceShape ; sh:qualifiedMaxCount 1 ;
+        sh:message "At most one operator reflected shift (dc:source \"User\")" ] ;
 
     # Output links (writer-emitted; class-targeted shapes validate the linked instances)
     sh:property [ sh:path dyn:hasCalibrationCertificate ; sh:maxCount 1 ; sh:class dyn:GaugeCalibrationCertificate ] ;
@@ -371,39 +472,55 @@ dyn:PulseDetectionParamsShape a sh:NodeShape ;
         sh:severity sh:Violation ;
     ] ;
 
+    # Pulse points: an operator value pair of unitless QVs since
+    # 2026-10-19; one plain positive integer on records written before.
     sh:property [
         sh:path dyn:hasPulsePoints ;
-        sh:minCount 1 ; sh:maxCount 1 ;
-        sh:datatype xsd:integer ;
-        sh:minExclusive 0 ;
-        sh:message "Pulse points (expected pulse duration in samples) is required" ;
+        sh:minCount 1 ; sh:maxCount 2 ;
+        sh:or (
+            [ sh:datatype xsd:integer ; sh:minExclusive 0 ]
+            [ sh:node dyn:QuantityValueShape ; sh:node dyn:OperatorValueShape ;
+              sh:property [ sh:path qudt:numericValue ; sh:minExclusive 0 ] ]
+        ) ;
+        sh:message "Pulse points (expected pulse duration in samples) is required: a positive count, the computed one and at most one operator value" ;
         sh:severity sh:Violation ;
     ] ;
+    sh:property [ sh:path dyn:hasPulsePoints ;
+        sh:qualifiedValueShape dyn:ComputedSourceShape ; sh:qualifiedMaxCount 1 ;
+        sh:message "At most one computed pulse points value (dc:source \"Computed\")" ] ;
+    sh:property [ sh:path dyn:hasPulsePoints ;
+        sh:qualifiedValueShape dyn:UserSourceShape ; sh:qualifiedMaxCount 1 ;
+        sh:message "At most one operator pulse points value (dc:source \"User\")" ] ;
+
+    # The window: dyn:PulseWindow nodes since 2026-10-19 (the computed one
+    # and at most one operator window); the three fields on this node on
+    # records written before.  One of the two is required.
+    sh:or (
+        [ sh:property [ sh:path dyn:hasPulseWindow ; sh:minCount 1 ] ]
+        [ sh:property [ sh:path dyn:hasStartIndex ; sh:minCount 1 ] ;
+          sh:property [ sh:path dyn:hasEndIndex ; sh:minCount 1 ] ;
+          sh:property [ sh:path dyn:hasWindowLength ; sh:minCount 1 ] ]
+    ) ;
+    sh:message "The pulse window is required (dyn:hasPulseWindow; dyn:hasStartIndex / dyn:hasEndIndex / dyn:hasWindowLength on records written before 2026-10-19)" ;
 
     sh:property [
-        sh:path dyn:hasStartIndex ;
-        sh:minCount 1 ; sh:maxCount 1 ;
-        sh:datatype xsd:integer ;
-        sh:message "Start index of detected window is required" ;
+        sh:path dyn:hasPulseWindow ;
+        sh:maxCount 2 ;
+        sh:class dyn:PulseWindow ;
+        sh:node dyn:OperatorValueShape ;
+        sh:message "A pulse window is a dyn:PulseWindow: the computed window (dc:source \"Computed\", prov:wasGeneratedBy the test) or the operator's (dc:source \"User\", prov:wasDerivedFrom the computed one)" ;
         sh:severity sh:Violation ;
     ] ;
+    sh:property [ sh:path dyn:hasPulseWindow ;
+        sh:qualifiedValueShape dyn:ComputedSourceShape ; sh:qualifiedMaxCount 1 ;
+        sh:message "At most one computed pulse window (dc:source \"Computed\")" ] ;
+    sh:property [ sh:path dyn:hasPulseWindow ;
+        sh:qualifiedValueShape dyn:UserSourceShape ; sh:qualifiedMaxCount 1 ;
+        sh:message "At most one operator pulse window (dc:source \"User\")" ] ;
 
-    sh:property [
-        sh:path dyn:hasEndIndex ;
-        sh:minCount 1 ; sh:maxCount 1 ;
-        sh:datatype xsd:integer ;
-        sh:message "End index of detected window is required" ;
-        sh:severity sh:Violation ;
-    ] ;
-
-    sh:property [
-        sh:path dyn:hasWindowLength ;
-        sh:minCount 1 ; sh:maxCount 1 ;
-        sh:datatype xsd:integer ;
-        sh:minExclusive 0 ;
-        sh:message "Window length is required" ;
-        sh:severity sh:Violation ;
-    ] ;
+    sh:property [ sh:path dyn:hasStartIndex ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
+    sh:property [ sh:path dyn:hasEndIndex ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
+    sh:property [ sh:path dyn:hasWindowLength ; sh:maxCount 1 ; sh:datatype xsd:integer ; sh:minExclusive 0 ] ;
 
     # =========================================================================
     # WARNINGS (Important configuration — should be present)
@@ -447,12 +564,46 @@ dyn:PulseDetectionParamsShape a sh:NodeShape ;
 
     sh:property [ sh:path dyn:hasDetectionLowerBound ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     sh:property [ sh:path dyn:hasDetectionUpperBound ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
-    # Optional (tests detected before 2026-10-13 do not record it).
+    # Deprecated 2026-10-19 (dc:source on the dyn:PulseWindow); optional on
+    # the records written before (tests detected before 2026-10-13 lack it).
     sh:property [
         sh:path dyn:hasWindowSource ;
         sh:maxCount 1 ;
         sh:in ( "User"^^xsd:string "Computed"^^xsd:string ) ;
         sh:message "Window source must be 'User' (indices supplied) or 'Computed' (detected)" ;
+        sh:severity sh:Violation ;
+    ] .
+
+
+#################################################################
+#    PulseWindow Shape (one pulse's window, computed or the operator's)
+#################################################################
+
+dyn:PulseWindowShape a sh:NodeShape ;
+    sh:targetClass dyn:PulseWindow ;
+    rdfs:comment "A pulse window: its sample range (start < end, the length end - start) and who chose it (dyn:OperatorValueShape, applied from dyn:PulseDetectionParamsShape)" ;
+    sh:property [
+        sh:path dyn:hasStartIndex ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 0 ;
+        sh:lessThan dyn:hasEndIndex ;
+        sh:message "A pulse window has one start index, below its end index" ;
+        sh:severity sh:Violation ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasEndIndex ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:datatype xsd:integer ;
+        sh:message "A pulse window has one end index" ;
+        sh:severity sh:Violation ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasWindowLength ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:datatype xsd:integer ;
+        sh:minExclusive 0 ;
+        sh:message "A pulse window has one positive length" ;
         sh:severity sh:Violation ;
     ] .
 
@@ -480,15 +631,25 @@ dyn:AlignmentParamsShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasTimingWeight ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
     # Bounded like the other fraction-of-peak parameters now that it is a
     # user-editable input rather than a read-only record of a constant.
+    # An operator value pair of unitless QVs since 2026-10-19; one plain
+    # xsd:double on records written before.
     sh:property [
         sh:path dyn:hasFrontThreshold ;
-        sh:maxCount 1 ;
-        sh:datatype xsd:double ;
-        sh:minExclusive 0.0 ;
-        sh:maxExclusive 1.0 ;
-        sh:message "Front threshold must be between 0 and 1 (exclusive)" ;
+        sh:maxCount 2 ;
+        sh:or (
+            [ sh:datatype xsd:double ; sh:minExclusive 0.0 ; sh:maxExclusive 1.0 ]
+            [ sh:node dyn:QuantityValueShape ; sh:node dyn:OperatorValueShape ;
+              sh:property [ sh:path qudt:numericValue ; sh:minExclusive 0.0 ; sh:maxExclusive 1.0 ] ]
+        ) ;
+        sh:message "Front threshold must be between 0 and 1 (exclusive): the computed one and at most one operator value" ;
         sh:severity sh:Violation ;
     ] ;
+    sh:property [ sh:path dyn:hasFrontThreshold ;
+        sh:qualifiedValueShape dyn:ComputedSourceShape ; sh:qualifiedMaxCount 1 ;
+        sh:message "At most one computed front threshold (dc:source \"Computed\")" ] ;
+    sh:property [ sh:path dyn:hasFrontThreshold ;
+        sh:qualifiedValueShape dyn:UserSourceShape ; sh:qualifiedMaxCount 1 ;
+        sh:message "At most one operator front threshold (dc:source \"User\")" ] ;
     sh:property [ sh:path dyn:hasCenteredSegmentPoints ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     # The requested pass-1 search box (since 2026-10-16): a corridor per
     # searched shift (a shift set by hand has none; an elastic test no
@@ -537,13 +698,20 @@ dyn:AlignmentParamsShape a sh:NodeShape ;
 # file, so they carry no stamps of their own.
 
 dyn:ShiftResultShape a sh:NodeShape ;
-    rdfs:comment "A shift the analysis applied (dyn:hasTransmittedShift / dyn:hasReflectedShift on the test): unitless (generated storage-unit shapes), dc:source \"User\" (set by hand) or \"Computed\" with the computed-value stamp (prov:wasGeneratedBy the dyn:ShiftSearchActivity). Untargeted; applied via sh:node." ;
+    rdfs:comment "A shift on the test (dyn:hasTransmittedShift / dyn:hasReflectedShift): unitless (generated storage-unit shapes), dc:source \"Computed\" with the computed-value stamp (prov:wasGeneratedBy the dyn:ShiftSearchActivity) or \"User\" (the operator's; since 2026-10-19 prov:wasDerivedFrom the computed shift it overrides, dyn:OperatorValueShape). Untargeted; applied via sh:node." ;
     sh:property [
         sh:path dc:source ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
         sh:in ( "User"^^xsd:string "Computed"^^xsd:string ) ;
         sh:message "A shift says who chose it: dc:source \"User\" (set by hand) or \"Computed\" (searched)" ;
+        sh:severity sh:Violation ;
+    ] ;
+    sh:property [
+        sh:path prov:wasDerivedFrom ;
+        sh:maxCount 1 ;
+        sh:node dyn:ComputedSourceShape ;
+        sh:message "An operator shift derives from the one computed shift it overrides (prov:wasDerivedFrom a dc:source \"Computed\" value)" ;
         sh:severity sh:Violation ;
     ] ;
     sh:or (
@@ -600,14 +768,25 @@ dyn:ShiftSearchRunShape a sh:NodeShape ;
 dyn:SegmentationParamsShape a sh:NodeShape ;
     sh:targetClass dyn:SegmentationParams ;
     rdfs:comment "Validation rules for segmentation parameter instances" ;
+    # An operator value pair of unitless QVs since 2026-10-19; one plain
+    # positive integer on records written before.
     sh:property [
         sh:path dyn:hasSegmentPoints ;
-        sh:minCount 1 ; sh:maxCount 1 ;
-        sh:datatype xsd:integer ;
-        sh:minExclusive 0 ;
-        sh:message "Segment points must be specified and positive" ;
+        sh:minCount 1 ; sh:maxCount 2 ;
+        sh:or (
+            [ sh:datatype xsd:integer ; sh:minExclusive 0 ]
+            [ sh:node dyn:QuantityValueShape ; sh:node dyn:OperatorValueShape ;
+              sh:property [ sh:path qudt:numericValue ; sh:minExclusive 0 ] ]
+        ) ;
+        sh:message "Segment points must be specified and positive: the computed length and at most one operator value" ;
         sh:severity sh:Violation ;
     ] ;
+    sh:property [ sh:path dyn:hasSegmentPoints ;
+        sh:qualifiedValueShape dyn:ComputedSourceShape ; sh:qualifiedMaxCount 1 ;
+        sh:message "At most one computed segment length (dc:source \"Computed\")" ] ;
+    sh:property [ sh:path dyn:hasSegmentPoints ;
+        sh:qualifiedValueShape dyn:UserSourceShape ; sh:qualifiedMaxCount 1 ;
+        sh:message "At most one operator segment length (dc:source \"User\")" ] ;
     sh:property [
         sh:path dyn:hasSegmentThreshold ;
         sh:minCount 1 ; sh:maxCount 1 ;
