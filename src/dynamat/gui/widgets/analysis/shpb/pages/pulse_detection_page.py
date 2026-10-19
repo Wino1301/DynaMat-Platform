@@ -14,12 +14,14 @@ Ontology Terms
 --------------
 - ``dyn:PulseDetectionParams`` — class targeted by the per-pulse
   forms (incident / transmitted / reflected)
-- ``dyn:hasPulsePoints`` / ``dyn:hasStartIndex`` /
-  ``dyn:hasEndIndex`` / ``dyn:hasWindowLength`` — outputs of the
-  detector, written to the form
-- ``dyn:hasWindowSource`` — ``"Computed"`` for a window this page
-  detects; ``"User"`` kept for a loaded record's hand-set window (the
-  headless ``--windows``) until the operator re-detects that pulse
+- ``dyn:hasPulsePoints`` — the count the detector looks for: an
+  operator value pair (the striker's 2L/C computed, the form's value the
+  operator's when it differs; ``state.operator_settings``)
+- ``dyn:hasPulseWindow`` (``dyn:PulseWindow``: ``dyn:hasStartIndex`` /
+  ``dyn:hasEndIndex`` / ``dyn:hasWindowLength``) — the detector's
+  window (``state.computed_windows``, ``dc:source "Computed"``) and a
+  loaded record's operator window (``state.user_windows``, ``"User"``),
+  kept in effect until the operator re-detects that pulse
 - ``dyn:hasDetectionPolarity`` / ``dyn:hasKTrials`` /
   ``dyn:hasMinSeparation`` — user-tuned detection parameters
 - ``dyn:hasSelectionMetric`` — drives metric selection (median /
@@ -77,14 +79,18 @@ from .....builders.customizable_form_builder import CustomizableFormBuilder
 
 logger = logging.getLogger(__name__)
 
-from ..constants import COMPUTED_SOURCE, DYN_NS, USER_SOURCE
+from ..constants import DYN_NS
 from dynamat.ontology.query.form_defaults import class_defaults, link_defaults
 from dynamat.mechanical.shpb.io.record_writer import detection_graph
+from dynamat.mechanical.shpb.io import operator_values as OV
 from dynamat.mechanical.shpb.pipeline import (
     check_windows,
+    computed_settings,
     derived_pulse_points,
-    user_windows,
-    window_fields,
+    detect_windows,
+    form_number,
+    note_operator_setting,
+    settle_windows,
 )
 
 _DETECTION_CLASS_URI = f"{DYN_NS}PulseDetectionParams"
@@ -135,6 +141,8 @@ class PulseDetectionPage(BaseSHPBPage):
         self.form_builder = CustomizableFormBuilder(ontology_manager)
         self._pulse_forms: Dict[str, QWidget] = {}  # pulse_type -> form widget
         self._form_fields: Dict[str, Dict[str, Any]] = {}  # pulse_type -> {uri -> FormField}
+        # The loaded record whose computed windows this page recomputed (once per load).
+        self._recomputed_for: Any = None
 
     @property
     def _active_pulse_types(self) -> list:
@@ -204,8 +212,9 @@ class PulseDetectionPage(BaseSHPBPage):
         # defaults) and the equipment-computed pulse points
         self._apply_pulse_type_defaults()
 
-        # A loaded record's hand-set windows are kept, not re-detected
-        self._restore_user_windows()
+        # A loaded record: the computed windows recomputed, its operator
+        # windows kept in effect
+        self._restore_windows()
 
         # Update plot with raw signals
         self._update_plot()
@@ -273,17 +282,19 @@ class PulseDetectionPage(BaseSHPBPage):
         SHPB service uses.
 
         It also fills ``dyn:hasPulsePoints`` with the equipment-computed
-        ``pulse_points`` (the striker's ``2L/C``).  Neither replaces a
-        chosen value: a field ``state.detection_form_data`` carries for
-        the pulse (a loaded record's stored detection, or what this page
-        saved on an earlier visit) is kept, as the headless service keeps
-        the stored detection on a re-analysis
+        ``pulse_points`` (the striker's ``2L/C``, the computed value)
+        unless the operator set a count for the pulse
+        (``state.operator_settings``: a loaded record's operator value, or
+        one this page saved on an earlier visit), as the headless service
+        keeps a stored operator value on a re-analysis
         (:func:`~dynamat.mechanical.shpb.pipeline.derived_pulse_points`
-        is the shared pulse-points rule).  A changed striker is a newer
-        choice: the equipment page then drops the stored pulse points
+        is the shared pulse-points rule); a stored computed count is
+        recomputed.  A changed striker is a newer choice: the equipment
+        page then drops the operator's pulse points
         (:meth:`EquipmentPage._store_pulse_characteristics`), and the
-        derived value applies.  A per-link override also replaces a field
-        only while the form still holds the class default.
+        derived value applies.  A per-link override replaces a field only
+        while the form still holds the class default and
+        ``state.detection_form_data`` carries none.
         """
         overrides: Dict[str, Dict[str, Any]] = {}
 
@@ -305,10 +316,9 @@ class PulseDetectionPage(BaseSHPBPage):
 
         # --- Pulse points from equipment characteristics, where none was chosen ---
         for pulse_type in self._active_pulse_types:
-            points = derived_pulse_points(
-                self.state.pulse_characteristics,
-                self.state.detection_form_data.get(pulse_type) or {},
-            )
+            chosen = ({OV.PULSE_POINTS}
+                      if OV.slot(OV.PULSE_POINTS, pulse_type) in self.state.operator_settings else set())
+            points = derived_pulse_points(self.state.pulse_characteristics, chosen)
             if points is not None:
                 overrides.setdefault(pulse_type, {})[f"{DYN_NS}hasPulsePoints"] = points
 
@@ -445,60 +455,56 @@ class PulseDetectionPage(BaseSHPBPage):
                 form_widget = self._pulse_forms[pulse_type]
                 self.form_builder.set_form_data(form_widget, form_data)
 
-    def _restore_user_windows(self) -> None:
-        """Keep a loaded record's hand-set windows instead of re-detecting them.
+    def _restore_windows(self) -> None:
+        """A loaded record: recompute the computed windows, keep the operator's in effect.
 
-        A window stored with ``dyn:hasWindowSource "User"`` (the headless
-        ``windows=`` / ``--windows``) is the operator's choice, not a
-        detection output: :func:`~dynamat.mechanical.shpb.pipeline.user_windows`
-        reads it from ``state.detection_form_data`` (where
-        :class:`~dynamat.mechanical.shpb.io.TestTTLLoader` put the stored
-        detection) and, once
-        :func:`~dynamat.mechanical.shpb.pipeline.check_windows` (the
-        headless rule) finds it inside the raw signal, it goes to
-        ``state.pulse_windows``, where the segmentation page reads it.
-        "Detect Current" / "Detect All" replace it with a detected,
-        ``"Computed"`` window.  A pulse that already has a window in the
-        state (detected on an earlier visit) is left alone, and a
-        detected (``"Computed"``) stored window is re-detected from the
-        stored parameters, as before.  Until 2026-10-16 every stored
-        window was dropped: re-opening a record re-saved with
-        ``--windows`` (+200 samples) re-detected and stamped
-        ``"Computed"`` (A356-0024: T 2589 -> 2584).
+        The re-analysis rule both routes share (2026-10-19): the computed
+        windows are recomputed with the shared detector
+        (:func:`~dynamat.mechanical.shpb.pipeline.detect_windows`, the
+        parameters on the forms: the record's detection, the operator's
+        pulse points, else the striker's 2L/C), and a stored operator
+        window (``state.user_windows``, from
+        :class:`~dynamat.mechanical.shpb.io.TestTTLLoader`; the headless
+        ``--windows``, or a legacy record's unsourced window) stays in
+        effect once :func:`~dynamat.mechanical.shpb.pipeline.check_windows`
+        finds it inside the raw signal
+        (:func:`~dynamat.mechanical.shpb.pipeline.settle_windows`).  Runs
+        once per loaded record; "Detect Current" / "Detect All" then
+        replace a pulse's window with a detected one (the operator accepts
+        the method's window: its operator window is dropped).  Until
+        2026-10-16 every stored window was dropped (A356-0024 re-saved with
+        ``--windows`` +200 re-opened detected: T 2589 -> 2584); until
+        2026-10-19 the stored computed windows were re-detected only on a
+        click.
         """
-        stored = {
-            pulse: window
-            for pulse, window in user_windows(self.state, self._active_pulse_types).items()
-            if pulse not in self.state.pulse_windows
-        }
-        if not stored:
+        loaded = self.state.loaded_test_ttl
+        if not self.state._loaded_from_previous or loaded is None or self._recomputed_for == loaded:
             return
+        self._recomputed_for = loaded
+        pulses = self._active_pulse_types
         n_samples = len(self.state.raw_df) if self.state.raw_df is not None else 0
+        kept = {}
+        for pulse, window in self.state.user_windows.items():
+            if pulse not in pulses:
+                continue
+            try:
+                kept.update(check_windows({pulse: window}, [pulse], n_samples))
+            except ValueError as e:
+                self.logger.warning(f"Operator window not kept: {e}")
+        self.state.user_windows = kept
+        self._read_forms()
         try:
-            windows = check_windows(stored, list(stored), n_samples)
-        except ValueError as e:
-            self.logger.warning(f"Hand-set windows not restored: {e}")
-            return
-        self.state.pulse_windows.update(windows)
+            self.state.computed_windows = detect_windows(self.state, pulses, missing_ok=True)
+        except (ValueError, RuntimeError) as e:
+            self.logger.warning(f"Computed windows not recomputed: {e}")
+            self.state.computed_windows = {}
+        settle_windows(self.state, pulses)
         self._update_results_display()
+        users = sorted(self.state.user_windows)
         self.set_status(
-            f"Hand-set windows kept (User): {', '.join(windows)}; "
-            "Detect replaces them"
+            "Windows re-detected" + (f"; the operator's kept (User): {', '.join(users)}, "
+                                     "Detect replaces them" if users else "")
         )
-
-    def _window_source(self, pulse_type: str, window) -> str:
-        """``"User"`` for a kept hand-set window, else ``"Computed"``.
-
-        A window detected on this visit (``self.detectors``) is computed;
-        otherwise the window is the stored hand-set one when it equals it
-        (:func:`~dynamat.mechanical.shpb.pipeline.user_windows`).
-        """
-        if pulse_type in self.detectors:
-            return COMPUTED_SOURCE
-        stored = user_windows(self.state, [pulse_type]).get(pulse_type)
-        if stored is not None and tuple(int(v) for v in window) == stored:
-            return USER_SOURCE
-        return COMPUTED_SOURCE
 
     def _save_params(self) -> None:
         """Save parameters from all forms to state as form-data dicts.
@@ -506,27 +512,38 @@ class PulseDetectionPage(BaseSHPBPage):
         Uses ``ignore_visibility=True`` to read all tabs regardless of
         which one is currently active in the QTabWidget.
 
-        Injects the window outputs (indices, length, and
-        ``dyn:hasWindowSource``: ``"Computed"``, or ``"User"`` for a kept
-        hand-set window, :meth:`_window_source`) into the form data
-        (:func:`~dynamat.mechanical.shpb.pipeline.window_fields`, as the
-        headless service writes them). ``dyn:hasPulsePoints`` is the form's: the value the windows
-        were detected with (:meth:`_apply_pulse_type_defaults` filled it
-        from the striker unless one was chosen), not the striker's ``2L/C``
-        over it.  Reflected detection is applied to the incident bar
-        signal (same bar).
+        ``dyn:hasPulsePoints`` is the form's: the value the windows were
+        detected with (:meth:`_apply_pulse_type_defaults` filled it from
+        the striker unless the operator set one); when it differs from the
+        computed one (the striker's 2L/C,
+        :func:`~dynamat.mechanical.shpb.pipeline.computed_settings`) it is
+        the operator's (``state.operator_settings``), else it is computed
+        (typing 2L/C back drops the operator's).  The windows stay out of
+        the form data: the writer records ``state.computed_windows`` and
+        ``state.pulse_windows`` (the operator's where kept); a kept
+        operator window whose computed window is missing gets one detected
+        here.  Reflected detection is applied to the incident bar signal
+        (same bar).
         """
+        self._read_forms()
+        pulses = self._active_pulse_types
+        computed = computed_settings(self.state, self.ontology_manager, pulses)
+        for pulse_type in pulses:
+            note_operator_setting(self.state, OV.PULSE_POINTS,
+                                  self.state.detection_form_data[pulse_type].get(OV.PULSE_POINTS),
+                                  computed, pulse_type)
+        missing = [p for p in self.state.user_windows if p in pulses and p not in self.state.computed_windows]
+        if missing:
+            self.state.computed_windows.update(detect_windows(self.state, missing, missing_ok=True))
+        settle_windows(self.state, pulses)
+
+    def _read_forms(self) -> None:
+        """Read every pulse's form into ``state.detection_form_data`` (with its applied series)."""
         for pulse_type in self._active_pulse_types:
             form_widget = self._pulse_forms[pulse_type]
             form_data = self.form_builder.get_form_data(
                 form_widget, ignore_visibility=True
             )
-
-            # Inject the window outputs: detected ("Computed") or a kept
-            # hand-set window ("User").
-            window = self.state.pulse_windows.get(pulse_type)
-            if window:
-                form_data.update(window_fields(window, self._window_source(pulse_type, window)))
 
             # Inject appliedToSeries link using the URI stored by raw_data_page
             # Reflected detection is applied to the incident bar signal
@@ -560,8 +577,9 @@ class PulseDetectionPage(BaseSHPBPage):
         )
 
         # Map ontology properties to PulseDetector kwargs
+        points = form_number(form_data, "hasPulsePoints")
         params = {
-            'pulse_points': form_data.get(f"{DYN_NS}hasPulsePoints", 15000),
+            'pulse_points': int(round(float(points))) if points is not None else 15000,
             'k_trials': self._parse_k_trials(
                 form_data.get(f"{DYN_NS}hasKTrials", "6000,4000,2000")
             ),
@@ -648,7 +666,11 @@ class PulseDetectionPage(BaseSHPBPage):
                 debug=True
             )
 
-            # Store results
+            # Store results: the computed window, now in effect (detecting
+            # accepts the method's window: an operator window is dropped)
+            window = (int(window[0]), int(window[1]))
+            self.state.computed_windows[pulse_type] = window
+            self.state.user_windows.pop(pulse_type, None)
             self.state.pulse_windows[pulse_type] = window
             self.detectors[pulse_type] = detector
 
@@ -700,7 +722,13 @@ class PulseDetectionPage(BaseSHPBPage):
             label.setText(f"Error: {error}")
             label.setStyleSheet("color: red;")
         elif window:
-            label.setText(f"[{window[0]:,} - {window[1]:,}] ({window[1]-window[0]:,} pts)")
+            text = f"[{window[0]:,} - {window[1]:,}] ({window[1]-window[0]:,} pts)"
+            computed = self.state.computed_windows.get(pulse_type)
+            if pulse_type in self.state.user_windows:
+                # the operator's window, with the method's beside it
+                text += (f"  User; computed [{computed[0]:,} - {computed[1]:,}]" if computed
+                         else "  User; none detected")
+            label.setText(text)
             label.setStyleSheet("color: green;")
         else:
             label.setText("Not detected")

@@ -272,6 +272,19 @@ class TestCreateWidget:
         qtbot.addWidget(defaulted)
         assert defaulted.value() == 0 and is_value_set(defaulted)
 
+    def test_a_measurement_default_fills_the_value(self, factory, qtbot):
+        """A QV field's ``gui:hasDefaultValue`` opens the widget on it (the SHPB analysis settings, 2026-10-19)."""
+        prop = _make_property(name="hasFrontThreshold", data_type="object", default_unit="unit:UNITLESS",
+                              compatible_units=[_unit_info("-", "unit:UNITLESS")],
+                              is_measurement_property=True)
+        bare = factory.create_widget(prop)
+        qtbot.addWidget(bare)
+        assert bare.getValue() == 0
+        prop.default_value = 0.08
+        defaulted = factory.create_widget(prop)
+        qtbot.addWidget(defaulted)
+        assert defaulted.getValue() == pytest.approx(0.08)
+
     def test_creates_qcheckbox_for_boolean(self, factory, qtbot):
         from PyQt6.QtWidgets import QCheckBox
         widget = factory.create_widget(_make_property(data_type="boolean"))

@@ -87,6 +87,12 @@ def fresh_state():
         raw_series_uris={},
         test_id=None,
         specimen_id=None,
+        computed_windows={},
+        user_windows={},
+        operator_settings={},
+        _loaded_from_previous=False,
+        loaded_test_ttl=None,
+        raw_df=None,
     )
     s._detected_flag = False
     s.has_detected_pulses = lambda: s._detected_flag
@@ -228,22 +234,37 @@ class TestApplyPulseTypeDefaults:
 
 
 class TestLoadedRecordKeepsStoredDetection:
-    """A loaded record re-detects with its stored detection, as the headless service does.
+    """A loaded record re-detects with its operator's pulse points, as the headless service does.
 
     Until 2026-10-16 the page wrote the striker's 2L/C over every pulse's
     ``dyn:hasPulsePoints`` on entry and again on save, so re-opening
     DYNML-SS316-0030 (stored 14200) detected and stored 14768 and moved its
-    windows.  The derived value fills only a pulse whose
-    ``state.detection_form_data`` chose none
-    (``pipeline.derived_pulse_points``); a per-link default replaces no
-    stored field either.
+    windows.  Since 2026-10-19 the stored count is an operator value
+    (``state.operator_settings``, set by the loader) or a computed one
+    (recomputed: the striker's 2L/C, ``pipeline.derived_pulse_points``);
+    on save a form value that differs from 2L/C is the operator's, an
+    equal one is computed.  A per-link default replaces no stored field.
     """
 
     _PP = f"{DYN_NS}hasPulsePoints"
     _POLARITY = f"{DYN_NS}hasDetectionPolarity"
 
     def _form(self, page, pulse_type):
-        return page.form_builder.get_form_data(page._pulse_forms[pulse_type], ignore_visibility=True)
+        data = page.form_builder.get_form_data(page._pulse_forms[pulse_type], ignore_visibility=True)
+        value = data.get(self._PP)
+        if isinstance(value, dict):          # a unitless measurement field since 2026-10-19
+            data = {**data, self._PP: int(round(value["value"]))}
+        return data
+
+    @staticmethod
+    def _slot(pulse):
+        from dynamat.mechanical.shpb.io import operator_values as OV
+
+        return OV.slot(OV.PULSE_POINTS, pulse)
+
+    def _stored(self, state, pulse):
+        value = state.detection_form_data[pulse][self._PP]
+        return int(round(value["value"] if isinstance(value, dict) else value))
 
     def _enter(self, page):
         """What ``initializePage`` does to the forms."""
@@ -255,14 +276,24 @@ class TestLoadedRecordKeepsStoredDetection:
         fresh_state.pulse_characteristics = {"pulse_points": 14768}
         fresh_state.detection_form_data = {
             pulse: {self._PP: 14200} for pulse in ("incident", "transmitted", "reflected")}
+        fresh_state.operator_settings = {self._slot(p): 14200 for p in ("incident", "transmitted", "reflected")}
         self._enter(page)
         for pulse in ("incident", "transmitted", "reflected"):
             assert self._form(page, pulse)[self._PP] == 14200, pulse
         assert page._get_current_params("incident")["pulse_points"] == 14200
-        fresh_state.pulse_windows = {"incident": (33240, 47440)}
+        fresh_state.computed_windows = {"incident": (33240, 47440)}
         page._save_params()
         for pulse in ("incident", "transmitted", "reflected"):
-            assert fresh_state.detection_form_data[pulse][self._PP] == 14200, pulse
+            assert self._stored(fresh_state, pulse) == 14200, pulse
+            assert fresh_state.operator_settings[self._slot(pulse)] == 14200     # still the operator's
+
+    def test_a_stored_computed_count_is_recomputed(self, page, fresh_state):
+        """A loaded computed count (no operator value) gives way to today's 2L/C."""
+        page._setup_ui()
+        fresh_state.pulse_characteristics = {"pulse_points": 14768}
+        fresh_state.detection_form_data = {"incident": {self._PP: 15000}}
+        self._enter(page)
+        assert self._form(page, "incident")[self._PP] == 14768
 
     def test_new_analysis_gets_the_derived_pulse_points(self, page, fresh_state):
         page._setup_ui()
@@ -271,7 +302,8 @@ class TestLoadedRecordKeepsStoredDetection:
         for pulse in ("incident", "transmitted", "reflected"):
             assert self._form(page, pulse)[self._PP] == 14768, pulse
         page._save_params()
-        assert fresh_state.detection_form_data["transmitted"][self._PP] == 14768
+        assert self._stored(fresh_state, "transmitted") == 14768
+        assert fresh_state.operator_settings == {}                    # the computed value only
 
     def test_only_a_pulse_without_stored_points_takes_the_derived_value(self, page, fresh_state):
         """A pulse whose stored record lacks the field (or whose striker changed) is filled."""
@@ -279,6 +311,7 @@ class TestLoadedRecordKeepsStoredDetection:
         fresh_state.pulse_characteristics = {"pulse_points": 14768}
         fresh_state.detection_form_data = {"incident": {self._PP: 14200},
                                            "transmitted": {f"{DYN_NS}hasKTrials": "6000,4000,2000"}}
+        fresh_state.operator_settings = {self._slot("incident"): 14200}
         self._enter(page)
         assert self._form(page, "incident")[self._PP] == 14200
         assert self._form(page, "transmitted")[self._PP] == 14768
@@ -291,8 +324,19 @@ class TestLoadedRecordKeepsStoredDetection:
         self._enter(page)
         page.form_builder.set_form_data(page._pulse_forms["incident"], {self._PP: 13000})
         page._save_params()
-        assert fresh_state.detection_form_data["incident"][self._PP] == 13000
-        assert fresh_state.detection_form_data["reflected"][self._PP] == 14768
+        assert self._stored(fresh_state, "incident") == 13000
+        assert self._stored(fresh_state, "reflected") == 14768
+        assert fresh_state.operator_settings == {self._slot("incident"): 13000}
+
+    def test_typing_the_computed_value_back_drops_the_operator_value(self, page, fresh_state):
+        page._setup_ui()
+        fresh_state.pulse_characteristics = {"pulse_points": 14768}
+        fresh_state.detection_form_data = {"incident": {self._PP: 14200}}
+        fresh_state.operator_settings = {self._slot("incident"): 14200}
+        self._enter(page)
+        page.form_builder.set_form_data(page._pulse_forms["incident"], {self._PP: 14768})
+        page._save_params()
+        assert fresh_state.operator_settings == {}
 
     def test_stored_reflected_polarity_is_not_replaced_by_the_link_default(self, page, fresh_state):
         """A stored compressive reflected detection stays compressive (the link default is tensile)."""
@@ -303,88 +347,102 @@ class TestLoadedRecordKeepsStoredDetection:
         assert self._form(page, "reflected")[self._POLARITY] == compressive
 
 
-class TestSaveParamsWindowSource:
-    """A detected window is stored with ``dyn:hasWindowSource "Computed"``."""
+class TestSaveParamsWindows:
+    """The windows stay out of the form data: the writer records the computed and the operator's."""
 
-    def test_detected_window_is_computed(self, page, fresh_state):
+    def test_the_windows_are_settled_not_written_to_the_form(self, page, fresh_state):
         page._setup_ui()
-        fresh_state.pulse_windows = {"incident": (100, 900)}
+        fresh_state.computed_windows = {"incident": (100, 900), "transmitted": (1000, 1800)}
+        fresh_state.user_windows = {"incident": (120, 920), "transmitted": (1000, 1800)}
         page._save_params()
         data = fresh_state.detection_form_data["incident"]
-        assert data[f"{DYN_NS}hasStartIndex"] == 100
-        assert data[f"{DYN_NS}hasWindowSource"] == "Computed"
-        assert f"{DYN_NS}hasWindowSource" not in fresh_state.detection_form_data["transmitted"]
+        assert f"{DYN_NS}hasStartIndex" not in data and f"{DYN_NS}hasWindowSource" not in data
+        assert fresh_state.user_windows == {"incident": (120, 920)}         # T equals the computed one
+        assert fresh_state.pulse_windows == {"incident": (120, 920), "transmitted": (1000, 1800)}
 
 
 class TestLoadedRecordKeepsHandSetWindows:
-    """A loaded record's "User" windows are kept, not re-detected (audit D7).
+    """A loaded record: the computed windows recomputed, the operator's kept (D7; 2026-10-19).
 
     Until 2026-10-16 the page dropped every stored window: re-opening a
     record re-saved with ``--windows`` re-detected on "Detect All" and
     stamped ``"Computed"`` (A356-0024, windows +200: T 2589 -> 2584).
+    Since 2026-10-19 the entry recomputes every computed window with the
+    shared detector (stubbed here) and keeps a stored operator window
+    (``state.user_windows``, from the loader) in effect; one equal to the
+    recomputed window is dropped (stored once, as computed); "Detect"
+    accepts the method's window.
     """
 
     _STORED = {"incident": (33051, 47819), "transmitted": (68522, 83290),
                "reflected": (71064, 85832)}
+    _DETECTED = {"incident": (32851, 47619), "transmitted": (68522, 83290),
+                 "reflected": (70864, 85632)}
 
     @pytest.fixture
-    def loaded(self, page, fresh_state):
+    def loaded(self, page, fresh_state, monkeypatch, tmp_path):
         import pandas as pd
-        from dynamat.mechanical.shpb.pipeline import window_fields
+        from dynamat.gui.widgets.analysis.shpb.pages import pulse_detection_page as mod
 
+        self.calls = []
+
+        def detect(state, pulses, *, missing_ok=False):
+            self.calls.append(tuple(pulses))
+            return {p: self._DETECTED[p] for p in pulses}
+
+        monkeypatch.setattr(mod, "detect_windows", detect)
         fresh_state.raw_df = pd.DataFrame({"time": range(160004)})
         fresh_state.get_raw_signal = lambda _key: None
         fresh_state.has_detected_pulses = lambda: {"incident", "transmitted", "reflected"} <= set(
             fresh_state.pulse_windows)
-        fresh_state.detection_form_data = {
-            pulse: {f"{DYN_NS}hasPulsePoints": 14768, **window_fields(window, "User")}
-            for pulse, window in self._STORED.items()}
+        fresh_state.detection_form_data = {pulse: {f"{DYN_NS}hasPulsePoints": 14768} for pulse in self._STORED}
+        fresh_state.user_windows = dict(self._STORED)
+        fresh_state._loaded_from_previous = True
+        fresh_state.loaded_test_ttl = tmp_path / "loaded.ttl"
         page._setup_ui()
         return page
 
-    def test_entry_keeps_the_hand_set_windows(self, loaded, fresh_state):
+    def test_entry_recomputes_and_keeps_the_operators_windows(self, loaded, fresh_state):
         loaded.initializePage()
+        assert self.calls == [("incident", "transmitted", "reflected")]
+        assert fresh_state.computed_windows == self._DETECTED
         assert fresh_state.pulse_windows == self._STORED
-        loaded._save_params()
-        for pulse, (start, end) in self._STORED.items():
-            data = fresh_state.detection_form_data[pulse]
-            assert (data[f"{DYN_NS}hasStartIndex"], data[f"{DYN_NS}hasEndIndex"]) == (start, end)
-            assert data[f"{DYN_NS}hasWindowLength"] == end - start
-            assert data[f"{DYN_NS}hasWindowSource"] == "User", pulse
+        # transmitted equals the recomputed window: computed only
+        assert set(fresh_state.user_windows) == {"incident", "reflected"}
+        assert "User; computed" in loaded.result_labels["incident"].text()
 
-    def test_a_redetected_pulse_is_computed(self, loaded, fresh_state):
+    def test_the_recompute_runs_once_per_loaded_record(self, loaded, fresh_state):
         loaded.initializePage()
-        # What _detect_pulse leaves behind for the pulse it detects.
-        loaded.detectors["incident"] = object()
-        fresh_state.pulse_windows["incident"] = (32851, 47619)
-        loaded._save_params()
-        assert fresh_state.detection_form_data["incident"][f"{DYN_NS}hasWindowSource"] == "Computed"
-        assert fresh_state.detection_form_data["incident"][f"{DYN_NS}hasStartIndex"] == 32851
-        assert fresh_state.detection_form_data["reflected"][f"{DYN_NS}hasWindowSource"] == "User"
+        loaded.initializePage()   # Back, then Next
+        assert len(self.calls) == 1
 
-    def test_a_redetected_pulse_stays_computed_on_reentry(self, loaded, fresh_state):
+    def test_detect_accepts_the_methods_window(self, loaded, fresh_state, monkeypatch):
+        from dynamat.gui.widgets.analysis.shpb.pages import pulse_detection_page as mod
+
         loaded.initializePage()
-        fresh_state.pulse_windows["incident"] = (32851, 47619)
-        loaded.detectors["incident"] = object()
-        loaded.initializePage()   # Back without saving, then Next: detectors cleared
-        assert fresh_state.pulse_windows["incident"] == (32851, 47619)
-        loaded._save_params()
-        assert fresh_state.detection_form_data["incident"][f"{DYN_NS}hasWindowSource"] == "Computed"
 
-    def test_detected_stored_windows_are_not_restored(self, loaded, fresh_state):
-        from dynamat.mechanical.shpb.pipeline import window_fields
+        class _Detector:
+            def __init__(self, **_kwargs):
+                pass
 
-        for pulse, window in self._STORED.items():
-            fresh_state.detection_form_data[pulse].update(window_fields(window, "Computed"))
-        loaded.initializePage()
-        assert fresh_state.pulse_windows == {}
+            def find_window(self, *_args, **_kwargs):
+                return (32000, 46768)
 
-    def test_a_window_outside_the_signal_is_not_restored(self, loaded, fresh_state):
+        monkeypatch.setattr(mod, "PulseDetector", _Detector)
+        fresh_state.get_raw_signal = lambda _key: [0.0]
+        loaded._detect_pulse("incident")
+        assert fresh_state.pulse_windows["incident"] == (32000, 46768)
+        assert fresh_state.computed_windows["incident"] == (32000, 46768)
+        assert "incident" not in fresh_state.user_windows
+        assert fresh_state.user_windows == {"reflected": self._STORED["reflected"]}
+
+    def test_a_window_outside_the_signal_is_not_kept(self, loaded, fresh_state):
         import pandas as pd
 
         fresh_state.raw_df = pd.DataFrame({"time": range(80000)})
         loaded.initializePage()
-        assert fresh_state.pulse_windows == {}
+        assert fresh_state.user_windows == {"incident": self._STORED["incident"]}
+        assert fresh_state.pulse_windows["reflected"] == self._DETECTED["reflected"]
 
 
 # ============================================================================

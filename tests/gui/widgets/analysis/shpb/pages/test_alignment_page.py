@@ -530,6 +530,7 @@ class TestRunAlignmentSeedAndSource:
         fresh_state.equipment_properties = {"incident_bar": {"wave_speed": 4953.3}}
         fresh_state.specimen_data = {f"{DYN_NS}hasOriginalHeight": 6.5}
         fresh_state.get_segmentation_param = lambda _name: 4000
+        fresh_state.segmentation_form_data = {f"{DYN_NS}hasSegmentPoints": 4000}
         fresh_state.get_alignment_param = lambda name: fresh_state.alignment_form_data.get(f"{DYN_NS}{name}")
 
     def _run(self, page, fresh_state, monkeypatch, form, box=((0, 20), (-20, 0)), asks=(), proposed=None):
@@ -592,12 +593,34 @@ class TestRunAlignmentSeedAndSource:
         assert calls["widen"] is False
         assert fresh_state.alignment_form_data[SS.SHIFT_SEARCH_REGION] == SS.REGION_INDIVIDUALS["given"]
 
-    def test_pinned_boxes_record_user_shifts_and_no_region(self, page, fresh_state, monkeypatch):
-        calls = self._run(page, fresh_state, monkeypatch, {}, box=((7, 7), (-4, -4)))
-        assert calls["seed"] == 1                   # DEFAULT_SEARCH_SEED
+    def test_a_pinned_box_is_refused(self, page, fresh_state, monkeypatch):
+        """Lower = upper no longer sets a shift (2026-10-19): the operator's shifts row does."""
+        errors = []
+        monkeypatch.setattr(page, "show_error", lambda title, text: errors.append(text))
+        self._pulses(fresh_state)
+        page._setup_ui()
+        page._show_box({SS.TRANSMITTED_SHIFT: SS.box_dict(7, 7), SS.REFLECTED_SHIFT: SS.box_dict(-4, -4)})
+        page._run_alignment()
+        assert errors and "operator's shifts" in errors[0]
+
+    def test_the_operators_shifts_are_applied_over_the_computed_ones(self, page, fresh_state, monkeypatch):
+        """The row, checked: the search still runs (computed 7 / -4), the operator's pair is applied."""
+        self._pulses(fresh_state)
+        page._setup_ui()
+        page._override_check.setChecked(True)
+        page._override_spins["transmitted"].setValue(9)
+        page._override_spins["reflected"].setValue(-4)            # equals the computed: no override
+        monkeypatch.setattr(page, "_setup_ui", lambda: None)      # keep the row as set
+        calls = self._run(page, fresh_state, monkeypatch, {})
+        assert calls["ensemble"] is True
         record = fresh_state.shift_search
-        assert (record.source_t, record.source_r) == ("User", "User") and record.method is None
-        assert SS.SHIFT_SEARCH_REGION not in fresh_state.alignment_form_data
+        assert record.shifts == (7, -4) and (record.user_t, record.user_r) == (9, None)
+        assert record.applied == (9, -4) and record.applied_sources == ("User", "Computed")
+        assert "Computed shifts:   T +7" in page.log_display.toPlainText()
+        assert page._computed_label.text() == "Computed: T +7, R -4"
+        # unchecking accepts the method's shifts
+        page._override_check.setChecked(False)
+        assert fresh_state.shift_search.applied == (7, -4) and not fresh_state.shift_search.overridden
 
     def test_criterion_weights_and_front_threshold_reach_the_search(self, page, fresh_state, monkeypatch):
         calls = self._run(page, fresh_state, monkeypatch, {
@@ -720,18 +743,21 @@ class TestReRunOfALoadedRecord:
         assert calls[0]["ensemble"] is False
         assert fresh_state.shift_search.shifts == stored.shifts
 
-    def test_pinned_boxes_replay_as_user(self, page, fresh_state, monkeypatch):
-        self._record(page, fresh_state, monkeypatch)
-        pinned = {SS.TRANSMITTED_SHIFT: SS.box_dict(7, 7), SS.REFLECTED_SHIFT: SS.box_dict(-4, -4)}
-        fresh_state.loaded_alignment_form_data.update(pinned)
-        fresh_state.loaded_alignment_form_data.pop(SS.SHIFT_SEARCH_REGION)
-        fresh_state.loaded_shift_search = SS.ShiftSearch(7, -4, "User", "User")
-        fresh_state.alignment_form_data = dict(fresh_state.loaded_alignment_form_data)
+    def test_a_loaded_records_operator_shifts_stay_over_the_replay(self, page, fresh_state, monkeypatch):
+        """Reopen an override record: the row opens checked, the replay keeps the operator's shifts."""
+        stored = self._record(page, fresh_state, monkeypatch)
+        operator = (stored.shift_t + 30, stored.shift_r)
+        fresh_state.loaded_shift_search = SS.with_overrides(stored, operator[0], None, is_elastic=False)
+        fresh_state.shift_search = fresh_state.loaded_shift_search
         page._restore_params()
+        page._show_operator_shifts()
+        assert page._override_check.isChecked()
+        assert page._override_spins["transmitted"].value() == operator[0]
         calls = self._rerun(page, monkeypatch)
-        assert calls[0]["ensemble"] is False and calls[0]["bounds_t"] == (7, 7)
+        assert calls[0]["ensemble"] is False                      # the replay
         record = fresh_state.shift_search
-        assert record.shifts == (7, -4) and (record.source_t, record.source_r) == ("User", "User")
+        assert record.shifts == stored.shifts and record.applied == operator
+        assert record.applied_sources == ("User", "Computed")
 
     def test_a_legacy_record_replays_with_its_own_fitness_and_box(self, page, fresh_state, monkeypatch):
         """No toe / timing weights and no seed on the record: the form shows the legacy 0, the default seed runs."""

@@ -271,9 +271,10 @@ class TestBuildPageGraph:
         fresh_state.segmentation_form_data = {}
         assert page._build_page_graph() is None
 
-    def test_delegates_to_build_graph_from_form_data(
-        self, page, fresh_state, monkeypatch,
-    ):
+    def test_delegates_to_the_headless_writer(self, page, fresh_state, monkeypatch):
+        """The page graph is ``record_writer.segmentation_graph`` (the segment length's operator value pair)."""
+        from dynamat.gui.widgets.analysis.shpb.pages import segmentation_page as seg_mod
+
         fresh_state.segmentation_form_data = {
             f"{DYN_NS}hasSegmentPoints": 25000,
             f"{DYN_NS}hasSegmentThreshold": 0.01,
@@ -281,22 +282,20 @@ class TestBuildPageGraph:
         calls: list[tuple] = []
         sentinel = Graph()
 
-        def _stub(form_data, class_uri, instance_label):
-            calls.append((form_data, class_uri, instance_label))
+        def _stub(state, *, writer, ontology_manager):
+            calls.append((state, writer, ontology_manager))
             return sentinel
 
-        monkeypatch.setattr(page, "_build_graph_from_form_data", _stub)
+        monkeypatch.setattr(seg_mod, "segmentation_graph", _stub)
         result = page._build_page_graph()
         assert result is sentinel
-        assert len(calls) == 1
-        # Documented args: form_data dict, SegmentationParams class URI,
-        # "_val_segmentation" label.
-        assert calls[0][1] == f"{DYN_NS}SegmentationParams"
-        assert calls[0][2] == "_val_segmentation"
+        assert calls == [(fresh_state, page._instance_writer, page.ontology_manager)]
 
     def test_returns_none_on_builder_error(
         self, page, fresh_state, monkeypatch,
     ):
+        from dynamat.gui.widgets.analysis.shpb.pages import segmentation_page as seg_mod
+
         fresh_state.segmentation_form_data = {
             f"{DYN_NS}hasSegmentPoints": 25000,
         }
@@ -304,7 +303,7 @@ class TestBuildPageGraph:
         def _raises(*_args, **_kwargs):
             raise RuntimeError("synthetic failure")
 
-        monkeypatch.setattr(page, "_build_graph_from_form_data", _raises)
+        monkeypatch.setattr(seg_mod, "segmentation_graph", _raises)
         # try/except contract returns None instead of bubbling the error.
         assert page._build_page_graph() is None
 

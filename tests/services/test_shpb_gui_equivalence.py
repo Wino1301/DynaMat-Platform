@@ -21,6 +21,9 @@ Workflow:
   3. Headless: the same state through ``write_test_bundle``.
   4. Compare the two TTLs without the creation / analysis / file
      timestamps; check the gate passed.
+  5. The same with operator values (2026-10-19): operator windows,
+     pulse points, threshold and a shift over the computed ones; both
+     routes write the same computed / operator pairs.
 
 Ontology Terms
 --------------
@@ -93,7 +96,7 @@ def replayed_state(om):
     state.equipment_properties = resolve_equipment(
         equipment_form_data=state.equipment_form_data, gauge_mapping=state.gauge_mapping,
         specimen_loader=SpecimenLoader(om))
-    state.pulse_windows = P.stored_windows(state)
+    state.pulse_windows = P.effective_windows(state)
     P.segment_pulses(state, P.SPECIMEN_PULSES)
     P.apply_stored_shifts(state)
     # The five pulse values as the equipment form's rules compute them over
@@ -257,6 +260,60 @@ def test_wizard_export_equals_the_writer_searched(om, specimen_folder, qtbot, mo
     assert (test, URIRef(DYN + "hasShiftSearch"), activity) in io_graph
     assert (activity, URIRef(DYN + "hasChosenShiftRun"), URIRef(DYN + f"{TEST_ID}_shift_search_run")) in io_graph
     assert len(set(io_graph.objects(activity, URIRef(DYN + "hasShiftSearchPass")))) == 2
+    _assert_isomorphic(gui_graph, io_graph)
+
+
+def test_wizard_export_equals_the_writer_with_operator_values(om, specimen_folder, qtbot, monkeypatch):
+    """An override record (2026-10-19): both routes write the same computed / operator pairs.
+
+    The operator's windows over the detector's, the incident pulse points
+    (14200 over the striker's 2L/C), the t = 0 threshold (0.1 over 0.08)
+    and the transmitted shift (1010 over the searched 1000): each stored
+    twice, the operator's ``prov:wasDerivedFrom`` the computed value.
+    """
+    from dynamat.mechanical.shpb.core.pulse_alignment import EnsembleAlignment, SearchPass
+    from dynamat.mechanical.shpb.io import operator_values as OV
+    from dynamat.mechanical.shpb.io import shift_search as SS
+    from dynamat.mechanical.shpb.io import write_test_bundle
+
+    _reset(specimen_folder)
+    headless = replayed_state(om)
+    p1 = SearchPass((800, 1200), (-3300, -2800), (1, 2, 3, 4, 5),
+                    ((1000, -3066), (1002, -3060), (998, -3070), (1001, -3066), (1000, -3065)))
+    p2 = SearchPass((900, 1100), (-3166, -2966), (6, 7, 8, 9, 10),
+                    ((1001, -3066), (1000, -3066), (999, -3067), (1000, -3065), (1002, -3066)))
+    search = SS.from_ensemble(EnsembleAlignment(1000, -3066, 7, (900, 1100), (-3166, -2966), (p1, p2)),
+                              ensemble=True, fitness=0.8, is_elastic=False,
+                              front_index=headless.shift_search.front_index)
+    headless.shift_search = SS.with_overrides(search, 1010, None, is_elastic=False)
+    headless.alignment_form_data.update({SS.TRANSMITTED_SHIFT: SS.box_dict(800, 1200),
+                                         SS.REFLECTED_SHIFT: SS.box_dict(-3300, -2800),
+                                         SS.SHIFT_SEARCH_REGION: SS.REGION_INDIVIDUALS["toe"],
+                                         OV.FRONT_THRESHOLD: 0.1})
+    headless.user_windows = dict(headless.pulse_windows)
+    headless.computed_windows = {p: (s - 10, e - 10) for p, (s, e) in headless.pulse_windows.items()}
+    headless.detection_form_data["incident"][OV.PULSE_POINTS] = 14200
+    gui = _as_wizard_state(headless)
+
+    _wizard_export(gui, om, qtbot, monkeypatch)
+    gui_graph = _without_volatile(specimen_folder / f"{TEST_ID}.ttl")
+    _reset(specimen_folder)
+    written = write_test_bundle(headless, ontology_manager=om, user=USER, is_new=True)
+    assert written.ok, [v.message for v in written.report.errors] if written.report else written.errors
+    io_graph = _without_volatile(written.ttl_path)
+    _reset(specimen_folder)
+
+    test = URIRef(DYN + TEST_ID)
+    derived = URIRef("http://www.w3.org/ns/prov#wasDerivedFrom")
+    assert len(list(io_graph.objects(test, URIRef(DYN + "hasTransmittedShift")))) == 2
+    assert len(list(io_graph.objects(test, URIRef(DYN + "hasReflectedShift")))) == 1
+    incident = io_graph.value(test, URIRef(DYN + "hasIncidentDetectionParams"))
+    pair = OV.read_setting(io_graph, incident, OV.PULSE_POINTS)
+    assert pair.user == 14200 and pair.computed == headless.pulse_characteristics["pulse_points"]
+    assert OV.read_window(io_graph, incident).user == headless.pulse_windows["incident"]
+    alignment = io_graph.value(test, URIRef(DYN + "hasAlignmentParams"))
+    assert OV.read_setting(io_graph, alignment, OV.FRONT_THRESHOLD).user == 0.1
+    assert len(list(io_graph.subject_objects(derived))) >= 1 + 3 + 1 + 1   # shift, windows, points, threshold
     _assert_isomorphic(gui_graph, io_graph)
 
 

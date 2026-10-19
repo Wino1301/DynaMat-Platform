@@ -985,6 +985,12 @@ class WidgetFactory:
             widget.setMinimum(prop.min_value)
         if prop.max_value is not None:
             widget.setMaximum(prop.max_value)
+        # gui:hasDefaultValue, in the default (storage) unit: the value the
+        # headless services start from (form_defaults.typed_default types it
+        # the same way).  Until 2026-10-19 no form-built measurement field
+        # carried a default (the SHPB analysis settings were plain spinboxes).
+        if prop.default_value is not None:
+            widget.setValue(float(prop.default_value))
 
         return widget
 

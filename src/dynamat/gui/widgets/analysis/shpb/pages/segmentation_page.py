@@ -16,7 +16,9 @@ Ontology Terms
 - ``dyn:SegmentationParams`` — class targeted by the form
 - ``dyn:hasSegmentPoints`` / ``dyn:hasSegmentThreshold`` /
   ``dyn:hasSegmentSignTolerance`` — user-tuned segmentation
-  parameters
+  parameters; the segment length is an operator value pair (the
+  ontology default computed, the form's value the operator's when it
+  differs; ``state.operator_settings``)
 
 Related Modules
 ---------------
@@ -55,6 +57,9 @@ from .....builders.customizable_form_builder import CustomizableFormBuilder
 logger = logging.getLogger(__name__)
 
 from ..constants import DYN_NS
+from dynamat.mechanical.shpb.io import operator_values as OV
+from dynamat.mechanical.shpb.io.record_writer import active_pulses, segmentation_graph
+from dynamat.mechanical.shpb.pipeline import computed_settings, form_number, note_operator_setting
 
 
 class SegmentationPage(BaseSHPBPage):
@@ -186,8 +191,12 @@ class SegmentationPage(BaseSHPBPage):
             )
             return False
 
-        # Save parameters
+        # Save parameters (the segment length: the operator's when it
+        # differs from the computed one)
         self._save_params()
+        note_operator_setting(
+            self.state, OV.SEGMENT_POINTS, (self.state.segmentation_form_data or {}).get(OV.SEGMENT_POINTS),
+            computed_settings(self.state, self.ontology_manager, active_pulses(self.state)))
 
         # Record the page's RDF contribution; SHACL validation runs at
         # write-time on the merged final graph (export page).
@@ -200,6 +209,10 @@ class SegmentationPage(BaseSHPBPage):
     def _build_page_graph(self) -> Optional[Graph]:
         """Build partial RDF graph for SHACL validation of segmentation data.
 
+        :func:`~dynamat.mechanical.shpb.io.record_writer.segmentation_graph`,
+        the headless writer's: the ``dyn:SegmentationParams`` instance with
+        the segment length as an operator value pair.
+
         Returns:
             RDF graph with SegmentationParams instance, or None on error.
         """
@@ -207,11 +220,8 @@ class SegmentationPage(BaseSHPBPage):
             return None
 
         try:
-            return self._build_graph_from_form_data(
-                self.state.segmentation_form_data,
-                f"{DYN_NS}SegmentationParams",
-                "_val_segmentation",
-            )
+            return segmentation_graph(self.state, writer=self._instance_writer,
+                                      ontology_manager=self.ontology_manager)
         except Exception as e:
             self.logger.error(f"Failed to build validation graph: {e}")
             return None
@@ -219,7 +229,8 @@ class SegmentationPage(BaseSHPBPage):
     def _get_n_points(self) -> int:
         """Get segment points from form data."""
         form_data = self.form_builder.get_form_data(self._form_widget)
-        return form_data.get(f"{DYN_NS}hasSegmentPoints", 25000)
+        points = form_number(form_data, "hasSegmentPoints")
+        return int(round(float(points))) if points is not None else 25000
 
     def _get_thresh_ratio(self) -> float:
         """Get threshold ratio from form data."""

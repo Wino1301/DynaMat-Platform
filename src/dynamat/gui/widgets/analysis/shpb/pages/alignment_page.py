@@ -17,8 +17,16 @@ aligned pulse arrays to :attr:`state.aligned_pulses` and the time
 vector to :attr:`state.time_vector`.
 
 The requested pass-1 box is two corridor widgets under the form (the
-catalog editor's :class:`BoundsQuantityValueWidget`, in samples; a
-shift is set by hand by pinning its box, lower = upper).  A new analysis
+catalog editor's :class:`BoundsQuantityValueWidget`, in samples, lower <
+upper).  Below it the operator's shifts (2026-10-19): a checkbox and one
+spinbox per shift.  Checked, they are applied over the search's
+(computed) shifts, which are still searched and recorded: each operator
+shift that differs is stored beside its computed one (``dc:source
+"User"``, ``prov:wasDerivedFrom`` it), one equal to it is stored once, as
+computed; the computed pair is shown beside them.  A loaded record's
+operator shifts open checked; unchecking (or typing the computed values)
+accepts the method's shifts.  A re-run keeps the operator's shifts (a
+reopened record must re-run, as its replay).  A new analysis
 opens on the headless service's automatic box
 (:func:`~dynamat.mechanical.shpb.pipeline.automatic_search_box`: around
 the v2 rules' shift pair, region ``toe``, else around the geometric
@@ -59,14 +67,15 @@ Ontology Terms
   0 (off) by default.  Read by
   :func:`dynamat.mechanical.shpb.pipeline.alignment_weights`
 - ``dyn:hasTransmittedShift`` / ``dyn:hasReflectedShift`` — the
-  requested box (corridors on ``dyn:AlignmentParams``) and the applied
-  shifts (on the test: ``dc:source "User"`` for a pinned box, else
-  ``"Computed"`` from the ``dyn:ShiftSearchActivity``)
+  requested box (corridors on ``dyn:AlignmentParams``) and the shifts on
+  the test: ``"Computed"`` from the ``dyn:ShiftSearchActivity``, and the
+  operator's (``"User"``) beside it when set and different
 - ``dyn:hasShiftSearchRegion`` — ``dyn:ToeSearchRegion`` /
   ``dyn:GivenSearchRegion`` (or the loaded record's)
 - ``dyn:hasFrontThreshold`` — user-tuned fraction of peak
   |incident| that defines t=0; read from the form by
-  :meth:`_get_front_threshold`
+  :meth:`_get_front_threshold`; an operator value pair (the ontology
+  default computed, the form's value the operator's when it differs)
 - ``dyn:hasFrontIndex`` — the resulting t=0 sample index
 - ``dyn:ShiftSearchActivity`` — the search, its passes and chosen run
   (the last pass's box and the run's seed replay the shifts)
@@ -93,7 +102,7 @@ from typing import Optional, Dict
 from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QGroupBox, QGridLayout, QTabWidget, QWidget,
-    QPlainTextEdit, QFormLayout,
+    QPlainTextEdit, QFormLayout, QCheckBox, QSpinBox,
 )
 
 from PyQt6.QtGui import QFont
@@ -108,8 +117,11 @@ from ......mechanical.shpb.core.pulse_alignment import (
 )
 from ......mechanical.shpb.io import shift_search as SS
 from ......mechanical.shpb.io.record_writer import alignment_graph
+from ......mechanical.shpb.io import operator_values as OV
+from ......mechanical.shpb.io.record_writer import active_pulses
 from ......mechanical.shpb.pipeline import (
-    absent_weights, alignment_weights, align_shifts, automatic_search_box, search_mode,
+    absent_weights, alignment_weights, align_shifts, apply_stored_shifts, automatic_search_box,
+    computed_settings, form_number, note_operator_setting, search_mode, segment_points,
 )
 from ......ontology.query import extract_numeric_value
 from .....builders.customizable_form_builder import CustomizableFormBuilder
@@ -182,6 +194,11 @@ class AlignmentPage(BaseSHPBPage):
         self._proposed_box: Optional[tuple] = None
         self._proposed_region: Optional[str] = None
         self._region_label: Optional[QLabel] = None
+        # The operator's shifts, applied over the search's (computed) ones.
+        self._override_check: Optional[QCheckBox] = None
+        self._override_spins: Dict[str, QSpinBox] = {}
+        self._override_labels: Dict[str, QLabel] = {}
+        self._computed_label: Optional[QLabel] = None
 
     def _setup_ui(self) -> None:
         """Setup page UI with ontology-driven form."""
@@ -210,8 +227,8 @@ class AlignmentPage(BaseSHPBPage):
             widget.setDecimals(0)
             widget.setSingleStep(10)
             widget.setToolTip(
-                f"Pass-1 search box of the {axis} shift (lower <= upper, samples); "
-                f"lower = upper sets the shift by hand"
+                f"Pass-1 search box of the {axis} shift (lower < upper, samples); "
+                f"to set the shift, use the operator's shifts below"
             )
             self._box_widgets[axis] = widget
             self._box_labels[axis] = QLabel(label)
@@ -220,6 +237,30 @@ class AlignmentPage(BaseSHPBPage):
         self._region_label.setStyleSheet("color: gray; font-size: 10px;")
         box_layout.addRow(self._region_label)
         params_layout.addWidget(box_group)
+
+        # The operator's shifts (an operator value outweighs a computed one):
+        # applied over the search's, which are still searched and recorded.
+        override_group = QGroupBox("Operator Shifts (samples)")
+        override_layout = QFormLayout(override_group)
+        self._override_check = QCheckBox("Apply these over the computed shifts")
+        self._override_check.setToolTip(
+            "Checked: the shifts below are the operator's, applied and recorded beside the "
+            "search's (computed) shifts.  Unchecked, or equal to the computed shifts: the "
+            "computed shifts alone.")
+        override_layout.addRow(self._override_check)
+        for axis, label in (("transmitted", "Transmitted"), ("reflected", "Reflected")):
+            spin = QSpinBox()
+            spin.setRange(-int(_BOX_LIMIT), int(_BOX_LIMIT))
+            spin.setEnabled(False)
+            self._override_spins[axis] = spin
+            self._override_labels[axis] = QLabel(label)
+            override_layout.addRow(self._override_labels[axis], spin)
+            spin.valueChanged.connect(self._apply_operator_shifts)
+        self._computed_label = QLabel("Computed: --")
+        self._computed_label.setStyleSheet("color: gray; font-size: 10px;")
+        override_layout.addRow(self._computed_label)
+        self._override_check.toggled.connect(self._on_override_toggled)
+        params_layout.addWidget(override_group)
 
         # "Linear Region" display label (not persisted, display-only)
         self.linear_label = QLabel("Linear Region: --")
@@ -267,6 +308,7 @@ class AlignmentPage(BaseSHPBPage):
         # silently revert to the ontology default.
         self._restore_params()
         self._propose_box()
+        self._show_operator_shifts()
         if self.state.has_aligned_pulses():
             self._update_results_display()
             self._restore_log_display()
@@ -293,8 +335,12 @@ class AlignmentPage(BaseSHPBPage):
             )
             return False
 
-        # Save parameters
+        # Save parameters (the t = 0 threshold: the operator's when it
+        # differs from the computed one)
         self._save_params()
+        note_operator_setting(
+            self.state, OV.FRONT_THRESHOLD, (self.state.alignment_form_data or {}).get(OV.FRONT_THRESHOLD),
+            computed_settings(self.state, self.ontology_manager, active_pulses(self.state)))
 
         # Record the page's RDF contribution; SHACL validation runs at
         # write-time on the merged final graph (export page).
@@ -358,6 +404,70 @@ class AlignmentPage(BaseSHPBPage):
                 if key not in form_data and value is not None:
                     form_data[key] = value
         self.state.alignment_form_data = form_data
+
+    def _show_operator_shifts(self) -> None:
+        """Fill the operator's shift row from ``state.shift_search`` (a loaded record's operator shifts open checked)."""
+        if self._override_check is None:
+            return
+        for axis in self._override_spins:
+            visible = axis in self._axes()
+            self._override_spins[axis].setVisible(visible)
+            self._override_labels[axis].setVisible(visible)
+        search = self.state.shift_search
+        user_t, user_r = SS.user_shifts(search, is_elastic=self.state.is_elastic)
+        with_user = user_t is not None or user_r is not None
+        for axis, value, computed in (("transmitted", user_t, search.shift_t if search else None),
+                                      ("reflected", user_r, search.shift_r if search else None)):
+            shown = value if value is not None else computed
+            if shown is not None:
+                self._override_spins[axis].blockSignals(True)
+                self._override_spins[axis].setValue(int(shown))
+                self._override_spins[axis].blockSignals(False)
+        self._override_check.blockSignals(True)
+        self._override_check.setChecked(with_user)
+        self._override_check.blockSignals(False)
+        for spin in self._override_spins.values():
+            spin.setEnabled(with_user)
+        self._show_computed()
+
+    def _show_computed(self) -> None:
+        """Show the search's (computed) pair beside the operator's."""
+        search = self.state.shift_search
+        if self._computed_label is None:
+            return
+        if search is None or "Computed" not in (search.source_t, search.source_r):
+            self._computed_label.setText("Computed: --")
+            return
+        self._computed_label.setText(
+            f"Computed: T {search.shift_t:+d}" + ("" if self.state.is_elastic else f", R {search.shift_r:+d}"))
+
+    def _operator_shifts(self) -> tuple:
+        """``(T, R)`` the operator's row holds (``(None, None)``: unchecked)."""
+        if self._override_check is None or not self._override_check.isChecked():
+            return None, None
+        t = int(self._override_spins["transmitted"].value())
+        r = None if self.state.is_elastic else int(self._override_spins["reflected"].value())
+        return t, r
+
+    def _on_override_toggled(self, checked: bool) -> None:
+        for spin in self._override_spins.values():
+            spin.setEnabled(checked)
+        self._apply_operator_shifts()
+
+    def _apply_operator_shifts(self) -> None:
+        """Set the operator's shifts over the computed ones and re-apply the pair (after a run)."""
+        search = self.state.shift_search
+        if search is None or not self.state.segmented_pulses:
+            return
+        user_t, user_r = self._operator_shifts()
+        self.state.shift_search = SS.with_overrides(search, user_t, user_r, is_elastic=self.state.is_elastic)
+        try:
+            apply_stored_shifts(self.state, (self.state.sampling_interval or 1.0) * 1e-3)
+        except (ValueError, KeyError) as exc:
+            self.logger.debug(f"Operator shifts not applied yet: {exc}")
+            return
+        self._update_results_display()
+        self._update_plots()
 
     def _append_log(self, message: str) -> None:
         """Append a line to the log display."""
@@ -430,10 +540,14 @@ class AlignmentPage(BaseSHPBPage):
         front_idx = search.front_index
         k_linear = d.get(f"{DYN_NS}hasKLinear", 0.35)
 
+        (shift_t, shift_r), (source_t, source_r) = search.applied, search.applied_sources
         lines = ["=== Previous Alignment Results ===",
-                 f"Transmitted shift: {search.shift_t:+d} samples ({search.source_t})"]
+                 f"Transmitted shift: {shift_t:+d} samples ({source_t})"]
         if not self.state.is_elastic:
-            lines.append(f"Reflected shift:   {search.shift_r:+d} samples ({search.source_r})")
+            lines.append(f"Reflected shift:   {shift_r:+d} samples ({source_r})")
+        if search.overridden:
+            lines.append(f"Computed shifts:   T {search.shift_t:+d}"
+                         + ("" if self.state.is_elastic else f", R {search.shift_r:+d}"))
         if search.method:
             lines.append(f"Search:            {search.method}, chosen seed {search.seed}")
 
@@ -463,7 +577,7 @@ class AlignmentPage(BaseSHPBPage):
         float
             Fraction of peak |incident| that defines t=0.
         """
-        value = form_data.get(f"{DYN_NS}hasFrontThreshold")
+        value = form_number(form_data, "hasFrontThreshold")
         return DEFAULT_FRONT_THRESHOLD if value is None else float(value)
 
     def _run_alignment(self) -> None:
@@ -489,8 +603,9 @@ class AlignmentPage(BaseSHPBPage):
             search_bounds_t = self._widget_box("transmitted")
             search_bounds_r = (0, 0) if self.state.is_elastic else self._widget_box("reflected")
             for axis, box in zip(self._axes(), (search_bounds_t, search_bounds_r)):
-                if box[0] > box[1]:
-                    raise ValueError(f"The {axis} search box has its lower bound above its upper bound")
+                if box[0] >= box[1]:
+                    raise ValueError(f"The {axis} search box needs its lower bound below its upper "
+                                     f"bound (to set the shift, use the operator's shifts)")
                 form_data[SS.SHIFT_PROPERTIES[axis]] = SS.box_dict(*box)
             loaded = self.state.loaded_alignment_form_data or {}
             loaded_box = (SS.box_of(loaded, "transmitted"),
@@ -505,9 +620,6 @@ class AlignmentPage(BaseSHPBPage):
             else:
                 region = "given"
                 form_data[SS.SHIFT_SEARCH_REGION] = SS.REGION_INDIVIDUALS["given"]
-            # A shift set by hand (pinned box) has no region to record.
-            if all(box[0] == box[1] for box in (search_bounds_t, search_bounds_r)[:len(self._axes())]):
-                form_data.pop(SS.SHIFT_SEARCH_REGION, None)
             # The search's first seed: the loaded search's, else the default.
             stored = self.state.loaded_shift_search
             stored_seed = stored.first_seed if stored is not None else None
@@ -604,8 +716,14 @@ class AlignmentPage(BaseSHPBPage):
                 )
             finally:
                 aligner_logger.removeHandler(log_handler)
+            # The operator's shifts (the row, checked) over the computed ones.
+            user_t, user_r = self._operator_shifts()
+            if user_t is not None or user_r is not None:
+                self.state.shift_search = SS.with_overrides(self.state.shift_search, user_t, user_r,
+                                                            is_elastic=self.state.is_elastic)
+                apply_stored_shifts(self.state, dt_ms)
             search = self.state.shift_search
-            shift_t, shift_r = search.shifts
+            shift_t, shift_r = search.applied
             for k, search_pass in enumerate(result.passes, start=1):
                 (t0, t1), (r0, r1) = search_pass.bounds_t, search_pass.bounds_r
                 med_t, med_r = search_pass.median
@@ -631,15 +749,20 @@ class AlignmentPage(BaseSHPBPage):
             # the search's evidence are on state.shift_search.
             form_data = dict(self.state.alignment_form_data)
             front_idx = search.front_index
-            form_data[f"{DYN_NS}hasCenteredSegmentPoints"] = self.state.get_segmentation_param('hasSegmentPoints')
+            form_data[f"{DYN_NS}hasCenteredSegmentPoints"] = segment_points(self.state)
             self.state.alignment_form_data = form_data
             self._show_box(form_data)
 
             # Show results summary in log
             self._append_log("\n=== Results ===")
-            self._append_log(f"Transmitted shift: {shift_t:+d} samples ({search.source_t})")
+            source_t, source_r = search.applied_sources
+            self._append_log(f"Transmitted shift: {shift_t:+d} samples ({source_t})")
             if not self.state.is_elastic:
-                self._append_log(f"Reflected shift:   {shift_r:+d} samples ({search.source_r})")
+                self._append_log(f"Reflected shift:   {shift_r:+d} samples ({source_r})")
+            if search.overridden:
+                self._append_log(f"Computed shifts:   T {search.shift_t:+d}"
+                                 + ("" if self.state.is_elastic else f", R {search.shift_r:+d}"))
+            self._show_operator_shifts_after_run()
             if search.method:
                 kept = replay and search.method != SS.SINGLE_METHOD
                 self._append_log(f"Recorded search:   {search.method}, chosen seed {search.seed}"
@@ -656,7 +779,7 @@ class AlignmentPage(BaseSHPBPage):
 
             if result.asks:
                 self.set_status("Alignment completed with a pass-1 median on a bound: "
-                                "widen the bounds or set the shifts", is_error=True)
+                                "widen the bounds or set the operator's shifts", is_error=True)
             elif replay:
                 self.set_status("Alignment replayed from the record's stored box and seed")
             else:
@@ -671,6 +794,16 @@ class AlignmentPage(BaseSHPBPage):
 
         finally:
             self.hide_progress()
+
+    def _show_operator_shifts_after_run(self) -> None:
+        """After a run: the computed pair shown; an unchecked row follows the computed shifts."""
+        search = self.state.shift_search
+        if self._override_check is not None and not self._override_check.isChecked() and search is not None:
+            for axis, value in (("transmitted", search.shift_t), ("reflected", search.shift_r)):
+                self._override_spins[axis].blockSignals(True)
+                self._override_spins[axis].setValue(int(value))
+                self._override_spins[axis].blockSignals(False)
+        self._show_computed()
 
     def _update_results_display(self) -> None:
         """Update the display-only label with the region the aligner scores."""

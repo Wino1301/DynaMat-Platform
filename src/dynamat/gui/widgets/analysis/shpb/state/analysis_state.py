@@ -162,7 +162,16 @@ class SHPBAnalysisState(AnalysisStateBase):
     # ==================== PULSE DETECTION (3x dyn:PulseDetectionParams forms) ====================
     detection_form_data: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     # {'incident': {prop_uri->val}, 'transmitted': {...}, 'reflected': {...}}
+    # The windows in use (pipeline.settle_windows): the operator's
+    # (user_windows) over the detector's (computed_windows), kept as an
+    # operator value pair on the record (io.operator_values, 2026-10-19).
     pulse_windows: Dict[str, Tuple[int, int]] = field(default_factory=dict)
+    computed_windows: Dict[str, Tuple[int, int]] = field(default_factory=dict)
+    user_windows: Dict[str, Tuple[int, int]] = field(default_factory=dict)
+    # The settings an operator set over the computed ones (io.operator_values.slot
+    # keys: each pulse's dyn:hasPulsePoints, dyn:hasFrontThreshold,
+    # dyn:hasSegmentPoints); the others are recomputed (pipeline.computed_settings).
+    operator_settings: Dict[str, Any] = field(default_factory=dict)
 
     # ==================== SEGMENTATION (dyn:SegmentationParams form) ====================
     segmentation_form_data: Optional[Dict[str, Any]] = None
@@ -461,18 +470,23 @@ class SHPBAnalysisState(AnalysisStateBase):
         if stage <= 5:
             self.detection_form_data = {}
             self.pulse_windows = {}
+            self.computed_windows = {}
+            self.user_windows = {}
+            self.operator_settings = {k: v for k, v in self.operator_settings.items() if "|" not in k}
 
         if stage <= 6:
             self.segmentation_form_data = None
             self.segmented_pulses = {}
             self.centering_shifts = {}
             self.segment_raw_starts = {}
+            self.operator_settings.pop(f"{DYN_NS}hasSegmentPoints", None)
 
         if stage <= 7:
             self.alignment_form_data = None
             self.aligned_pulses = {}
             self.time_vector = None
             self.shift_search = None
+            self.operator_settings.pop(f"{DYN_NS}hasFrontThreshold", None)
 
         if stage <= 9:
             self.enriched_results = None

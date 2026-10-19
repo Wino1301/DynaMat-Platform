@@ -585,7 +585,8 @@ class EquipmentPage(BaseSHPBPage):
         When the derived ``pulse_points`` differ from the ones this page
         stored before (the operator changed the striker, or the sampling
         interval), the stored ``dyn:hasPulsePoints`` is dropped from every
-        pulse's detection form data: the new striker is the newer choice.
+        pulse's detection form data, and the operator's pulse points from
+        ``state.operator_settings``: the new striker is the newer choice.
         The first computation after a load or a new analysis drops
         nothing, so a loaded record keeps its stored pulse points.
 
@@ -617,6 +618,10 @@ class EquipmentPage(BaseSHPBPage):
         if previous is not None and chars.get('pulse_points') != previous:
             for detection in self.state.detection_form_data.values():
                 detection.pop(f"{DYN_NS}hasPulsePoints", None)
+            self.state.operator_settings = {
+                key: value for key, value in (getattr(self.state, "operator_settings", None) or {}).items()
+                if not key.endswith(f"|{DYN_NS}hasPulsePoints")
+            }
         self.state.pulse_characteristics = chars
         applied = apply_pulse_uncertainties(form_data, chars)
         form_fields = self.form_widget.form_fields if self.form_widget else {}
