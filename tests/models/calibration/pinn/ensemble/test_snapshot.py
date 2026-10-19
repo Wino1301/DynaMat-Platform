@@ -535,18 +535,19 @@ class TestSetSeedExportSnapshot:
         assert [str(o) for _s, _p, o in only_after] == ["final"]
 
 
-class TestReadCreationStamps:
+class TestReadStoredCard:
     """``rewrite_seed_cards`` keeps a card's creation stamps (review finding H8).
 
     The retrofit rewrites each seed card from scratch; before H8 it
     wrote no stamps at all, erasing the card's creation provenance.
-    Now it reads them back with ``_read_creation_stamps`` and records
-    the retrofit user as modifier.
+    Now it reads them back with ``_read_stored_card`` (with the active
+    flag and the Fork lineage, 2026-10-19) and records the retrofit
+    user as modifier.
     """
 
     def test_reads_creator_and_date_in_prefixed_form(self, tmp_path):
         from dynamat.models.calibration.pinn.ensemble.snapshot import (
-            _read_creation_stamps,
+            _read_stored_card,
         )
 
         path = tmp_path / "parameter_card.ttl"
@@ -558,14 +559,38 @@ class TestReadCreationStamps:
             '    dyn:hasCreatedDate "2026-08-01T10:00:00"^^xsd:dateTime .\n',
             encoding="utf-8",
         )
-        assert _read_creation_stamps(path) == {
+        assert _read_stored_card(path) == {
             "created_by": "dyn:User_Test",
             "created_date": "2026-08-01T10:00:00",
         }
 
+    def test_reads_active_flag_lineage_and_mat224_links(self, tmp_path):
+        from dynamat.models.calibration.pinn.ensemble.snapshot import (
+            _read_stored_card,
+        )
+
+        path = tmp_path / "parameter_card.ttl"
+        path.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
+            "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n"
+            "dyn:X_CalibCard a dyn:JCParameterCard ;\n"
+            '    dyn:isActive "true"^^xsd:boolean ;\n'
+            "    prov:wasDerivedFrom dyn:P_CalibCard ;\n"
+            "    dyn:hasMAT224Table dyn:X_MAT224_1000s, dyn:X_MAT224_Table1 ;\n"
+            "    dyn:hasCreatedBy dyn:User_Test .\n",
+            encoding="utf-8",
+        )
+        assert _read_stored_card(path) == {
+            "created_by": "dyn:User_Test",
+            "is_active": True,
+            "parent_card_uri": "dyn:P_CalibCard",
+            "mat224_tables": ["dyn:X_MAT224_1000s", "dyn:X_MAT224_Table1"],
+        }
+
     def test_unstamped_or_unreadable_card_yields_empty(self, tmp_path):
         from dynamat.models.calibration.pinn.ensemble.snapshot import (
-            _read_creation_stamps,
+            _read_stored_card,
         )
 
         bare = tmp_path / "bare.ttl"
@@ -574,8 +599,122 @@ class TestReadCreationStamps:
             "dyn:X_CalibCard a dyn:JCParameterCard .\n",
             encoding="utf-8",
         )
-        assert _read_creation_stamps(bare) == {}
-        assert _read_creation_stamps(tmp_path / "missing.ttl") == {}
+        assert _read_stored_card(bare) == {}
+        assert _read_stored_card(tmp_path / "missing.ttl") == {}
+
+
+class TestRewriteSeedCardsKeepsStanding:
+    """A rewritten member card keeps what the snapshot does not change (2026-10-19).
+
+    A loaded ensemble's seed folders are its members' exported runs; the
+    rewrite used to write ``dyn:isActive false`` on each and drop its
+    lineage, uncertainty source and surface profile.  Now: the active
+    flag, the lineage and the creation stamps are kept; the uncertainty
+    source and the surface profile follow the snapshot; the MAT_224
+    links are dropped with a warning (they describe the old parameters).
+    """
+
+    def _member(self, tmp_path, writer):
+        seed_dir = tmp_path / "SS316_007"
+        seed_dir.mkdir()
+        writer.write_parameter_card({
+            "created_by": "dyn:User_Test",
+            "created_date": "2026-08-01T10:00:00",
+            "card_id": "SS316_007_CalibCard",
+            "material_uri": "dyn:SS316",
+            "activity_uri": "dyn:SS316_007_CalibActivity",
+            "seed": 7,
+            "is_active": True,
+            "parent_card_uri": "dyn:SS316_003_CalibCard",
+            "jc_params": {"A": 300.0, "B": 900.0, "n": 0.5, "C": 0.02, "m": 1.0},
+            "uncertainty_source": "hessian",
+            "surface_profile_uri": "dyn:JCSurfaceProfile_2026_08_14",
+            "mat224_tables": [{"uri": "SS316_007_MAT224_Table1",
+                               "path": "mat224/mat224_table1.csv"}],
+        }, seed_dir / "SS316_007_parameter_card.ttl")
+        return seed_dir
+
+    def test_member_card_keeps_its_standing(self, tmp_path, ontology_manager, caplog):
+        import logging
+        from types import SimpleNamespace
+
+        from rdflib import Graph, Literal, URIRef
+        from rdflib.namespace import PROV
+
+        from dynamat.models.calibration.io.ttl_writer import CalibrationTTLWriter
+        from dynamat.models.calibration.pinn.ensemble.snapshot import rewrite_seed_cards
+
+        dyn = "https://dynamat.utep.edu/ontology#"
+        seed_dir = self._member(tmp_path, CalibrationTTLWriter(ontology_manager))
+        snapshot = SimpleNamespace(
+            seed_dir=seed_dir, stage="final",
+            jc_params={"A": 310.0, "B": 880.0, "n": 0.48, "C": 0.021, "m": 1.0},
+            bundle=SimpleNamespace(
+                uncertainty={"standard_errors": {"A": 5.0},
+                             "uncertainty_basis": "cluster_robust"},
+                assessment={"summary": {"surface_profile": "JC",
+                                        "surface_profile_version": "2026-09-01"}},
+                sigmoid_values=None, epoch=500,
+            ),
+        )
+        with caplog.at_level(logging.WARNING):
+            written = rewrite_seed_cards(
+                SimpleNamespace(seeds=[snapshot]),
+                [{"card_id": "SS316_007_CalibCard",
+                  "activity_id": "SS316_007_CalibActivity", "seed": 7}],
+                SimpleNamespace(material_uri="dyn:SS316", edot_ref=1.0, model=None),
+                ontology_manager, [], lambda summary: [],
+                modified_by="dyn:User_Retrofit",
+            )
+        card_path = seed_dir / "SS316_007_parameter_card.ttl"
+        assert written == [card_path]
+        g = Graph().parse(card_path, format="turtle")
+        card = URIRef(dyn + "SS316_007_CalibCard")
+        assert g.value(card, URIRef(dyn + "isActive")) == Literal(True)
+        assert (card, PROV.wasDerivedFrom, URIRef(dyn + "SS316_003_CalibCard")) in g
+        assert (card, URIRef(dyn + "hasCreatedBy"), URIRef(dyn + "User_Test")) in g
+        assert (card, URIRef(dyn + "hasModifiedBy"), URIRef(dyn + "User_Retrofit")) in g
+        assert str(g.value(card, URIRef(dyn + "hasUncertaintySource"))) == "cluster_robust"
+        assert (card, URIRef(dyn + "usedSurfaceProfile"),
+                URIRef(dyn + "JCSurfaceProfile_2026_09_01")) in g
+        assert (card, URIRef(dyn + "hasMAT224Table"), None) not in g
+        assert any("MAT_224" in r.getMessage() and "SS316_007_MAT224_Table1" in r.getMessage()
+                   for r in caplog.records)
+
+    def test_fresh_seed_card_stays_inactive(self, tmp_path, ontology_manager):
+        from types import SimpleNamespace
+
+        from rdflib import Graph, Literal, URIRef
+
+        from dynamat.models.calibration.io.ttl_writer import CalibrationTTLWriter
+        from dynamat.models.calibration.pinn.ensemble.snapshot import rewrite_seed_cards
+
+        dyn = "https://dynamat.utep.edu/ontology#"
+        seed_dir = tmp_path / "seed_01"
+        seed_dir.mkdir()
+        CalibrationTTLWriter(ontology_manager).write_parameter_card({
+            "created_by": "dyn:User_Test", "card_id": "S_CalibCard",
+            "material_uri": "dyn:SS316", "activity_uri": "dyn:S_CalibActivity",
+            "is_active": False,
+            "jc_params": {"A": 300.0, "B": 900.0, "n": 0.5, "C": 0.02, "m": 1.0},
+        }, seed_dir / "parameter_card.ttl")
+        snapshot = SimpleNamespace(
+            seed_dir=seed_dir, stage="final",
+            jc_params={"A": 301.0, "B": 900.0, "n": 0.5, "C": 0.02, "m": 1.0},
+            bundle=SimpleNamespace(uncertainty={}, assessment={}, sigmoid_values=None,
+                                   epoch=1),
+        )
+        rewrite_seed_cards(
+            SimpleNamespace(seeds=[snapshot]),
+            [{"card_id": "S_CalibCard", "activity_id": "S_CalibActivity"}],
+            SimpleNamespace(material_uri="dyn:SS316", edot_ref=1.0, model=None),
+            ontology_manager, [], lambda summary: [], modified_by="dyn:User_Test",
+        )
+        g = Graph().parse(seed_dir / "parameter_card.ttl", format="turtle")
+        card = URIRef(dyn + "S_CalibCard")
+        assert g.value(card, URIRef(dyn + "isActive")) == Literal(False)
+        assert (card, URIRef(dyn + "hasUncertaintySource"), None) not in g
+        assert (card, URIRef(dyn + "usedSurfaceProfile"), None) not in g
 
 
 class TestEnsembleRunnerRequiresCreator:

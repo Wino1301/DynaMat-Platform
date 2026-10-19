@@ -617,35 +617,74 @@ def set_seed_export_snapshot(ttl_path: Path, stage: str) -> bool:
     return True
 
 
-def _read_creation_stamps(ttl_path: Path) -> dict[str, str]:
-    """Read the creation stamps of the card in ``ttl_path``.
+def _read_stored_card(ttl_path: Path) -> dict[str, Any]:
+    """
+    Read what a seed-card rewrite keeps from the card in ``ttl_path``.
 
-    Returns ``{"created_by": ..., "created_date": ...}`` holding only
-    the stamps found on the subject carrying ``dyn:hasCreatedBy`` (the
-    card: nothing else in a card file is stamped).  A file without a
-    creator, or an unreadable one, yields ``{}``.  ``created_by`` comes
-    back in ``dyn:`` prefixed form when it is a platform URI.
+    A snapshot re-derives a card's numbers (parameters, standard errors,
+    quality measurements and what they were judged against); the card's
+    standing is not the snapshot's to change:
+
+    - ``created_by`` / ``created_date`` -- the creation stamps;
+    - ``is_active`` -- ``dyn:isActive``: a merged ensemble's members are
+      exported single-seed runs, one of which may be its material's
+      active card;
+    - ``parent_card_uri`` -- ``prov:wasDerivedFrom``, a Fork's lineage.
+
+    Also ``mat224_tables``: the local names of the card's
+    ``dyn:hasMAT224Table`` links, which the rewrite reports and does not
+    carry (the tables were generated from the parameters it replaces).
+
+    Parameters
+    ----------
+    ttl_path : pathlib.Path
+        A parameter card TTL.
+
+    Returns
+    -------
+    dict of str to Any
+        The keys the card has, in the payload shape of
+        :meth:`CalibrationTTLWriter.write_parameter_card`; URIs in the
+        ``dyn:`` namespace come back prefixed.  The card is the subject
+        carrying ``dyn:isActive`` (every card writer emits it), else the
+        one carrying ``dyn:hasCreatedBy``.  ``{}`` for an unreadable
+        file or one without a card.
     """
     from rdflib import Graph, URIRef
+    from rdflib.namespace import PROV
 
     dyn = "https://dynamat.utep.edu/ontology#"
+
+    def short(node: Any) -> str:
+        text = str(node)
+        return "dyn:" + text[len(dyn):] if text.startswith(dyn) else text
+
     g = Graph()
     try:
         g.parse(str(ttl_path), format="turtle")
     except Exception:
-        logger.debug("Could not read creation stamps from %s", ttl_path, exc_info=True)
+        logger.debug("Could not read the stored card %s", ttl_path, exc_info=True)
         return {}
-    subject = next(g.subjects(URIRef(dyn + "hasCreatedBy"), None), None)
+    subject = (next(g.subjects(URIRef(dyn + "isActive"), None), None)
+               or next(g.subjects(URIRef(dyn + "hasCreatedBy"), None), None))
     if subject is None:
         return {}
-    out: dict[str, str] = {}
+    out: dict[str, Any] = {}
     creator = g.value(subject, URIRef(dyn + "hasCreatedBy"))
     if creator is not None:
-        text = str(creator)
-        out["created_by"] = "dyn:" + text[len(dyn):] if text.startswith(dyn) else text
+        out["created_by"] = short(creator)
     created = g.value(subject, URIRef(dyn + "hasCreatedDate"))
     if created is not None:
         out["created_date"] = str(created)
+    active = g.value(subject, URIRef(dyn + "isActive"))
+    if active is not None:
+        out["is_active"] = str(active).strip().lower() == "true"
+    parent = g.value(subject, PROV.wasDerivedFrom)
+    if parent is not None:
+        out["parent_card_uri"] = short(parent)
+    tables = sorted(short(t) for t in g.objects(subject, URIRef(dyn + "hasMAT224Table")))
+    if tables:
+        out["mat224_tables"] = tables
     return out
 
 
@@ -705,7 +744,7 @@ def rewrite_seed_cards(
     modified_by : str or None, optional
         ``dyn:User`` URI of the user running the retrofit, stamped as
         ``dyn:hasModifiedBy``.  Each card keeps the creation stamps it
-        carries on disk (:func:`_read_creation_stamps`); a card with no
+        carries on disk (:func:`_read_stored_card`); a card with no
         creator on disk is credited to ``modified_by``.  With neither,
         the writer refuses the card (it requires a creator), which the
         per-seed best-effort handling logs and skips.
@@ -722,11 +761,28 @@ def rewrite_seed_cards(
     rebuild, because a partially-retrofitted family is still an
     improvement over none and the export pre-flight will catch what is
     left.
+
+    **What a rewritten card keeps.**  A loaded ensemble's seed folders
+    are its members' own exported runs (``single_seed/``; a merged
+    ensemble points at them in place), so the rewrite must not change
+    what the snapshot does not: the card keeps its creation stamps, its
+    ``dyn:isActive`` flag and its ``prov:wasDerivedFrom`` lineage
+    (:func:`_read_stored_card`).  The ``dyn:hasUncertaintySource`` and
+    ``dyn:usedSurfaceProfile`` follow the snapshot, whose standard
+    errors and surface gate the card now publishes
+    (:func:`~dynamat.models.calibration.io.ttl_writer.uncertainty_source`,
+    :func:`~dynamat.models.calibration.pinn.assessment.surface_gate.profile_individual_uri`).
+    ``dyn:hasMAT224Table`` links are not carried: the tables were
+    generated from the parameters the rewrite replaces; the rewrite logs
+    them (regenerate from the Forward Predictions page).  Until
+    2026-10-19 the rewrite wrote ``dyn:isActive false`` on every card
+    and dropped all five of these links.
     """
     import json
 
     from ...io.json_writer import TrainingCardWriter
-    from ...io.ttl_writer import CalibrationTTLWriter
+    from ...io.ttl_writer import CalibrationTTLWriter, uncertainty_source
+    from ..assessment.surface_gate import profile_individual_uri
 
     if model is None:
         model = getattr(dataset, "model", None)
@@ -752,22 +808,40 @@ def rewrite_seed_cards(
         card_path = resolve_run_file(snapshot.seed_dir, "parameter_card.ttl")
         if card_path is not None:
             try:
-                stamps = _read_creation_stamps(card_path)
+                stored = _read_stored_card(card_path)
+                if stored.get("mat224_tables"):
+                    logger.warning(
+                        "%s: dropping its MAT_224 table links (%s); they were "
+                        "generated from the parameters the %r snapshot replaces. "
+                        "Regenerate them from the Forward Predictions page.",
+                        card_path.name, ", ".join(stored["mat224_tables"]),
+                        snapshot.stage,
+                    )
+                profile_name = summary.get("surface_profile")
+                profile_version = summary.get("surface_profile_version")
                 ttl_writer.write_parameter_card({
                     # Rewriting in place is a modification: keep the
                     # card's creation stamps, record who retrofitted it.
-                    "created_by": stamps.get("created_by") or modified_by,
-                    "created_date": stamps.get("created_date"),
+                    "created_by": stored.get("created_by") or modified_by,
+                    "created_date": stored.get("created_date"),
                     "modified_by": modified_by,
                     "modified_date": datetime.now().isoformat(),
                     "card_id": meta["card_id"],
                     "material_uri": dataset.material_uri,
                     "activity_uri": f"dyn:{meta['activity_id']}",
                     "seed": meta.get("seed"),
-                    "is_active": False,
+                    # The card's standing is not the snapshot's to change
+                    # (Notes); a fresh seed card is inactive.
+                    "is_active": stored.get("is_active", False),
+                    "parent_card_uri": stored.get("parent_card_uri"),
                     "model": model,
                     "jc_params": snapshot.jc_params,
                     "standard_errors": uncertainty.get("standard_errors") or {},
+                    "uncertainty_source": uncertainty_source(uncertainty),
+                    "surface_profile_uri": (
+                        profile_individual_uri(str(profile_name), str(profile_version))
+                        if profile_name and profile_version else ""
+                    ),
                     "edot_ref": dataset.edot_ref,
                     "applicability": applicability,
                     "dqv_metrics": dqv_metrics_fn(summary),
