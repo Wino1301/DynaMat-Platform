@@ -28,6 +28,12 @@ fast against a loaded application session:
    unattributable ones (catalog individuals) are dropped — the
    ``scope_subjects`` filter already removes most.
 
+**It fails closed.**  A file that does not parse, and every file when
+the validator itself crashes, gets a violation naming the error, so no
+caller exports a tree the gate did not check.  Until 2026-10-19 both
+were silent: an unparseable file was left out of the results and a
+crash returned all-conforming results.
+
 History: the per-file-with-closure helpers below
 (:func:`build_type_index` / :func:`augment_with_cross_refs`) are the
 Export page's earlier algorithm, kept for its tests and any
@@ -167,29 +173,45 @@ def validate_export_tree(
     -------
     dict[Path, ValidationResult]
         Per-file results, keyed by TTL path; violations are
-        attributed to the file owning their focus node.  Empty when
-        the tree holds no parseable TTL.  A crash inside pyshacl is
-        logged and yields all-conforming results — the long-standing
-        do-not-block-on-a-validator-bug behaviour.
+        attributed to the file owning their focus node.  A TTL that
+        does not parse gets one violation naming the parser error (the
+        rest of the tree is still validated); a crash inside the
+        validator gives every file one violation naming the error.
+        Empty only when the tree holds no TTL at all.
     """
     from dynamat.ontology.input_contract import (
         augment_with_external_types,
         get_cached_contract,
     )
     from dynamat.ontology import ValidationResult
+    from dynamat.ontology.validation import ValidationIssue, ValidationSeverity
+
+    def blocked(message: str) -> ValidationResult:
+        """A result carrying one violation: the gate could not check this file."""
+        return ValidationResult(
+            conforms=False,
+            violations=[ValidationIssue(severity=ValidationSeverity.VIOLATION,
+                                        message=message)],
+            warnings=[], infos=[],
+        )
 
     t_parse = time.perf_counter()
     per_file_subjects: dict[Path, set[URIRef]] = {}
     per_file_bnodes: dict[Path, set[str]] = {}
     merged = Graph()
     file_order: list[Path] = []
+    unparsed: dict[Path, ValidationResult] = {}
 
     for ttl in sorted(Path(destination).rglob("*.ttl")):
         try:
             g = Graph()
             g.parse(str(ttl), format="turtle")
-        except Exception as e:
+        except Exception as e:  # any parser failure: the file cannot be checked
             logger.warning("Could not parse %s: %s", ttl, e)
+            unparsed[ttl] = blocked(
+                f"{ttl.name} cannot be parsed, so the save gate cannot check it "
+                f"({type(e).__name__}: {e})"
+            )
             continue
         per_file_subjects[ttl] = {
             s for s in g.subjects() if isinstance(s, URIRef)
@@ -208,7 +230,7 @@ def validate_export_tree(
     )
 
     if not file_order:
-        return {}
+        return unparsed
 
     contract = get_cached_contract(ontology_manager)
     if on_progress is not None:
@@ -223,14 +245,16 @@ def validate_export_tree(
             merge_ontology=False,
             scope_subjects=scope_subjects,
         )
-    except Exception as e:
-        logger.warning("SHACL validation crashed on %s: %s", destination, e)
+    except Exception as e:  # a validator bug blocks the export, never waves it through
+        logger.error("SHACL validation crashed on %s: %s", destination, e, exc_info=True)
         results = {
-            p: ValidationResult(
-                conforms=True, violations=[], warnings=[], infos=[],
+            p: blocked(
+                f"SHACL validation could not run ({type(e).__name__}: {e}); "
+                f"the export stays blocked until the gate runs"
             )
             for p in file_order
         }
+        results.update(unparsed)
         if on_progress is not None:
             on_progress(len(file_order), len(file_order))
         return results
@@ -273,6 +297,7 @@ def validate_export_tree(
             getattr(results[owner], bucket).append(issue)
             if bucket == "violations":
                 results[owner].conforms = False
+    results.update(unparsed)
 
     if on_progress is not None:
         on_progress(len(file_order), len(file_order))
