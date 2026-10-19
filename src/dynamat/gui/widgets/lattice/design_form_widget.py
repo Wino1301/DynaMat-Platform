@@ -14,11 +14,16 @@ selection is delegated to the ontology form builder via the
 are populated read-only (so the saved PhaseDescription individual is
 never accidentally mutated through the lattice form).
 
-Save routes through :class:`GeometryDesignWriter`, which writes a TTL to
-``user_data/lattice_designs/{name}.ttl`` containing the design with its
-``dyn:hasPhaseDescription`` link to the selected catalog individual. The
-writer runs SHACL against the platform shapes before saving and raises
-on blocking violations.
+Save routes through the headless design service
+(:func:`dynamat.services.designs.save_design`), which checks the name
+(no ``/``; a name whose URI another design already has, ``A-1`` vs
+``A_1``, is refused), applies the form rules, routes the design by its
+materials' export-control flag, stamps the provenance (an edit keeps the
+creation stamps) and writes ``{design root}/{name}.ttl`` through the
+:class:`GeometryDesignWriter` save gate; the form keeps its prompts and
+dialogs, and pushes to the hub only after a save that wrote.  The CLI
+(``dynamat design``) writes the same record from the same values
+(``tests/services/test_design_gui_equivalence.py``).
 
 The widget composes a :class:`QTabWidget` with one tab per design class
 (Lattice / Monolithic) so the user picks the family by selecting the tab
@@ -40,7 +45,9 @@ Ontology Terms
 
 Related Modules
 ---------------
-- :mod:`dynamat.gui.parsers.geometry_design_writer` — backing writer
+- :mod:`dynamat.services.designs` — :func:`save_design`, the save
+- :mod:`dynamat.gui.parsers.geometry_design_writer` — the preview graphs
+  (and, through the service, the gated write)
 - :mod:`dynamat.gui.builders.ontology_form_builder` — form rendering
 - :mod:`dynamat.gui.widgets.lattice.manufacturing_form_widget` —
   downstream consumer (designs saved here are picked up by the
@@ -52,14 +59,13 @@ Related Modules
 
 Notes
 -----
-"Load Existing" is not yet wired — needs an :class:`InstanceQueryBuilder`
-index over ``user_data/lattice_designs/`` similar to the specimens
-index. Tracked as a follow-up in the lattice-ontology audit.
+"Load Existing" reads the shared :class:`InstanceQueryBuilder` index over
+both design roots (:meth:`OntologyManager.get_instance_index`); a loaded
+design saved under its own name is an update.
 """
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import Qt, pyqtSignal
@@ -85,6 +91,7 @@ from ....config import config as app_config
 from ....ontology import OntologyManager
 from ....ontology.core.namespace_manager import NamespaceManager
 from ....ontology.query import InstanceQueryBuilder
+from ....services.designs import save_design as save_design_record
 from ...builders import OntologyFormBuilder
 from ...parsers import GeometryDesignWriter
 from ...sync_ui import push_saved_paths
@@ -220,6 +227,10 @@ class _DesignSubForm(QWidget):
         """Return the URI of the design last loaded via :meth:`load_existing`, or ``None``."""
         return self._loaded_design_uri
 
+    def track_saved_design(self, design_uri: str) -> None:
+        """Track a just-saved design as loaded, so the next Save of the same name is an update."""
+        self._loaded_design_uri = str(design_uri)
+
     def _ensure_index(self) -> int:
         """
         Fetch the shared design index lazily.
@@ -342,16 +353,17 @@ class LatticeDesignFormWidget(QWidget):
     (Lattice / Monolithic). Each tab renders an
     :class:`OntologyFormBuilder` form for that class plus a one-line
     auxiliary panel for the design name. The toolbar's "Save" action
-    reads from the active tab and routes through
-    :class:`GeometryDesignWriter`.
+    reads from the active tab and saves through
+    :func:`dynamat.services.designs.save_design`.
 
     Parameters
     ----------
     ontology_manager : OntologyManager
         Loaded ontology singleton.
     main_window : QMainWindow, optional
-        Parent main window. Currently unused but kept for parity with
-        :class:`SpecimenFormWidget`.
+        Parent main window: supplies the active user
+        (``get_current_user``) and the hub push (``push_data_change``,
+        through :func:`push_saved_paths`).
 
     Signals
     -------
@@ -362,13 +374,8 @@ class LatticeDesignFormWidget(QWidget):
     See Also
     --------
     SpecimenFormWidget : pattern reference.
-    GeometryDesignWriter : backing writer.
-
-    Notes
-    -----
-    The "Load Existing" toolbar action is reserved for a follow-up —
-    needs an :class:`InstanceQueryBuilder` index over
-    ``user_data/lattice_designs/`` similar to the specimens index.
+    dynamat.services.designs.save_design : the save.
+    GeometryDesignWriter : the preview graphs.
     """
 
     design_saved = pyqtSignal(str)
@@ -680,17 +687,15 @@ class LatticeDesignFormWidget(QWidget):
                 self.status_label.setText(f"Preview failed: {exc}")
 
     def _build_creation_metadata_silent(self) -> dict[str, str] | None:
-        """Same shape as :meth:`_build_creation_metadata` but never prompts.
+        """The preview's ``hasCreatedBy / hasCreatedDate / hasAppVersion`` set; never prompts.
 
         Returns ``None`` when no user is selected so the preview path
-        can render the design without a popup; the save path still
-        guards on a real user via :meth:`_build_creation_metadata`.
+        can render the design without a popup; the save requires a user
+        (:meth:`_on_save`) and stamps through the service.
         """
         from datetime import datetime
 
-        current_user = None
-        if self.main_window is not None and hasattr(self.main_window, "get_current_user"):
-            current_user = self.main_window.get_current_user()
+        current_user = self._current_user()
         if not current_user:
             return None
         return {
@@ -699,8 +704,27 @@ class LatticeDesignFormWidget(QWidget):
             "dyn:hasAppVersion": app_config.VERSION,
         }
 
+    def _current_user(self) -> str | None:
+        """The main window's active ``dyn:User`` URI, or ``None`` (no window, or none selected)."""
+        if self.main_window is not None and hasattr(self.main_window, "get_current_user"):
+            user = self.main_window.get_current_user()
+            return str(user) if user else None
+        return None
+
     def _on_save(self) -> None:
-        """Validate inputs, then route through the GeometryDesignWriter."""
+        """
+        Save the active tab through :func:`dynamat.services.designs.save_design`.
+
+        The form keeps its prompts and dialogs; the service does the rest
+        (the name checks, the rules, export-control routing, the stamps,
+        the gate, the write).  A design loaded via Load Existing and saved
+        under the same name is an update: its creation stamps are kept and
+        the modification stamps added.  Any other save is a create; a name
+        already on disk asks "Overwrite Design?" first and then writes the
+        design fresh (``overwrite=True``).  After a save that wrote, the
+        tab tracks the saved design, so a second Save is an update, and the
+        file is pushed to the hub; nothing is pushed when the save stopped.
+        """
         try:
             sub = self._active_form()
             name = sub.get_design_name()
@@ -708,57 +732,29 @@ class LatticeDesignFormWidget(QWidget):
                 QMessageBox.warning(self, "Missing Name", "Please enter a design name.")
                 return
 
-            # Provenance — require a current user before any write. Mirrors
-            # the SpecimenFormWidget save guard: hasCreatedBy is mandatory
-            # for FAIR data, and blocking here keeps unattributed designs
-            # off disk.
-            metadata = self._build_creation_metadata()
-            if metadata is None:
-                return  # Helper already showed a warning popup.
+            # Provenance: a saved design names its creator, so a user is
+            # required before any write (the SpecimenFormWidget guard).
+            user = self._current_user()
+            if not user:
+                QMessageBox.warning(
+                    self, "No User Selected",
+                    "Please select a user in the action panel before saving a "
+                    "design. Designs are FAIR-tracked artefacts and require a "
+                    "creator (dyn:hasCreatedBy) on save.",
+                )
+                return
 
-            # Route by the design's material anchor: a monolithic
-            # design's hasDesignMaterial or a lattice design's
-            # hasPhaseDescription (whose phase materials are checked one
-            # hop away).  Controlled → restricted design root, never
-            # synced.
-            from dynamat.ontology.query import lattice_designs_root_for_materials
-            sub_data = sub.get_form_data()
-            routing_uris = [
-                sub_data.get("https://dynamat.utep.edu/ontology#hasPhaseDescription"),
-                sub_data.get("https://dynamat.utep.edu/ontology#hasDesignMaterial"),
-            ]
-            output_dir = lattice_designs_root_for_materials(
-                self.ontology_manager,
-                [str(u) if u else None for u in routing_uris],
-            )
-            output_dir.mkdir(parents=True, exist_ok=True)
-
-            # Two distinct save-time gates:
-            # 1. Loaded-design overwrite warning — when the form was
-            #    populated via Load Existing, surface the specific
-            #    "you are editing a saved design" prompt regardless of
-            #    whether the design name was changed (a name change is
-            #    effectively Save As but the user may not realise it).
-            # 2. Generic name-collision check — fires when a fresh design
-            #    happens to clash with an existing filename. Cheap
-            #    insurance against accidental clobber from typos.
-            # Loaded-design overwrite gate fires only when the name is
-            # unchanged from the loaded URI's local-name. If the user
-            # renamed (Save As), fall through to the generic name-
-            # collision check so the prompt matches what will actually
-            # happen on disk.
+            # A loaded design saved under its own name is an edit; a renamed
+            # one (Save As) is a create, checked for a name on disk below.
             loaded_uri = sub.loaded_design_uri()
-            is_overwrite_of_loaded = False
-            if loaded_uri is not None:
-                loaded_name = NamespaceManager.extract_local_name(loaded_uri)
-                is_overwrite_of_loaded = (name == loaded_name)
-
-            if is_overwrite_of_loaded:
+            is_edit = (loaded_uri is not None
+                       and NamespaceManager.extract_local_name(loaded_uri) == name)
+            overwrite = False
+            if is_edit:
                 reply = QMessageBox.question(
                     self, "Overwrite Loaded Design?",
-                    f"This form was populated from saved design "
-                    f"'{loaded_name}'.\n\nSaving now will modify the on-disk "
-                    f"ttl. Continue?",
+                    f"This form was populated from saved design '{name}'.\n\n"
+                    f"Saving now will modify the on-disk ttl. Continue?",
                     QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Yes,
                     QMessageBox.StandardButton.Cancel,
                 )
@@ -768,163 +764,75 @@ class LatticeDesignFormWidget(QWidget):
                             "Save cancelled — loaded design left untouched"
                         )
                     return
+            else:
+                existing = next(
+                    (
+                        root / f"{name}.ttl"
+                        for root in app_config.lattice_designs_roots()
+                        if (root / f"{name}.ttl").is_file()
+                    ),
+                    None,
+                )
+                if existing is not None:
+                    reply = QMessageBox.question(
+                        self, "Overwrite Design?",
+                        f"A design named '{name}.ttl' already exists at:\n\n"
+                        f"{existing}\n\nOverwrite it?",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No,
+                    )
+                    if reply != QMessageBox.StandardButton.Yes:
+                        if self.status_label is not None:
+                            self.status_label.setText(
+                                "Save cancelled — would overwrite existing design"
+                            )
+                        return
+                    overwrite = True
 
-            # Confirm overwrite of an existing design so an accidental
-            # name clash doesn't silently clobber prior work. Skipped
-            # when the loaded-design gate already fired above.  The
-            # clash check covers BOTH design roots — a name that exists
-            # in the other (restricted vs syncable) root would produce
-            # two same-named designs with different URIs in the union
-            # index.
-            target_path = output_dir / f"{name}.ttl"
-            clashing = next(
-                (
-                    root / f"{name}.ttl"
-                    for root in app_config.lattice_designs_roots()
-                    if (root / f"{name}.ttl").exists()
-                ),
-                None,
+            result = save_design_record(
+                sub.class_uri, {"name": name, **sub.get_form_data()}, user,
+                mode="update" if is_edit else "create", dry_run=False,
+                overwrite=overwrite, ontology_manager=self.ontology_manager,
             )
-            if clashing is not None and clashing != target_path and not is_overwrite_of_loaded:
+            for note in result.warnings:
+                self.logger.info("Save note: %s", note)
+            if result.errors:
                 QMessageBox.warning(
-                    self, "Name In Use",
-                    f"A design named '{name}.ttl' already exists in the "
-                    f"{'restricted' if 'restricted' in str(clashing.parent).lower() else 'shared'} "
-                    f"design tree:\n\n{clashing}\n\nPick a different name — "
-                    f"designs must be uniquely named across both trees.",
+                    self, "Cannot Save Design",
+                    "The design was not saved:\n\n"
+                    + "\n".join(f"- {error}" for error in result.errors),
                 )
                 if self.status_label is not None:
-                    self.status_label.setText("Save cancelled — name in use in the other design tree")
+                    self.status_label.setText("Save blocked")
                 return
-            if target_path.exists() and not is_overwrite_of_loaded:
-                reply = QMessageBox.question(
-                    self, "Overwrite Design?",
-                    f"A design named '{name}.ttl' already exists at:\n\n"
-                    f"{target_path}\n\nOverwrite it?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No,
+            if not result.written:
+                bullets = "\n".join(
+                    f"  - {issue.get_display_message()}" for issue in result.gate_violations
                 )
-                if reply != QMessageBox.StandardButton.Yes:
-                    if self.status_label is not None:
-                        self.status_label.setText("Save cancelled — would overwrite existing design")
-                    return
+                QMessageBox.critical(
+                    self, "Save Failed",
+                    f"SHACL validation blocked the save of '{name}': "
+                    f"{result.gate.get_summary()}\n{bullets}",
+                )
+                if self.status_label is not None:
+                    self.status_label.setText("SHACL validation failed")
+                return
 
-            if sub is self.lattice_form:
-                self._save_lattice(sub, name, output_dir, metadata)
-            else:
-                self._save_monolithic(sub, name, output_dir, metadata)
-
-            # Push the written design to the hub immediately (fail-soft,
-            # background). push_saved_paths drops it when it routed to the
-            # restricted design tree, which is never synced.
-            push_saved_paths(self.main_window, f"design: save {name}", [target_path])
+            sub.track_saved_design(result.design_uri)
+            if self.status_label is not None:
+                self.status_label.setText(f"Saved: {result.ttl_path.name}")
+            self.design_saved.emit(name)
+            family = "Lattice" if sub is self.lattice_form else "Monolithic"
+            QMessageBox.information(
+                self, "Saved", f"{family} design saved to:\n{result.ttl_path}",
+            )
+            # Push the written design to the hub (fail-soft, background).
+            # push_saved_paths drops it when it routed to the restricted
+            # design tree, which is never synced.
+            push_saved_paths(self.main_window, f"design: save {name}", [result.ttl_path])
 
         except Exception as exc:
             self.logger.error("Save failed: %s", exc, exc_info=True)
             QMessageBox.critical(self, "Save Failed", str(exc))
             if self.status_label is not None:
                 self.status_label.setText(f"Save failed: {exc}")
-
-    def _build_creation_metadata(self) -> dict[str, str] | None:
-        """
-        Build the ``hasCreatedBy / hasCreatedDate / hasAppVersion`` triple set.
-
-        Reads the active user via ``main_window.get_current_user()``
-        (same surface SpecimenFormWidget uses), and returns ``None``
-        plus a blocking warning popup if no user is selected — designs
-        are FAIR-tracked artefacts, an unattributed save should not hit
-        disk. ``Load Existing`` is not yet wired on this widget, so only
-        the creation-metadata branch is implemented; when Load Existing
-        lands, mirror the SpecimenFormWidget pattern and add a
-        modification-metadata branch that preserves the original
-        hasCreatedBy / hasCreatedDate.
-        """
-        from datetime import datetime
-
-        current_user = None
-        if self.main_window is not None and hasattr(self.main_window, "get_current_user"):
-            current_user = self.main_window.get_current_user()
-        if not current_user:
-            QMessageBox.warning(
-                self, "No User Selected",
-                "Please select a user in the action panel before saving a "
-                "design. Designs are FAIR-tracked artefacts and require a "
-                "creator (dyn:hasCreatedBy) on save.",
-            )
-            return None
-
-        return {
-            "dyn:hasCreatedBy": str(current_user),
-            "dyn:hasCreatedDate": datetime.now().isoformat(),
-            "dyn:hasAppVersion": app_config.VERSION,
-        }
-
-    def _save_lattice(
-        self, sub: _DesignSubForm, name: str, output_dir: Path,
-        metadata: dict[str, str],
-    ) -> None:
-        """Branch for lattice designs — pulls the selected PhaseDescription and form data."""
-        form_data = sub.get_form_data()
-        topo_uri_key = "https://dynamat.utep.edu/ontology#hasLatticeType"
-        if topo_uri_key not in form_data or not form_data[topo_uri_key]:
-            QMessageBox.warning(
-                self, "Missing Topology",
-                "Lattice designs require a topology type.",
-            )
-            return
-
-        pd_uri_key = "https://dynamat.utep.edu/ontology#hasPhaseDescription"
-        phase_description_uri = form_data.get(pd_uri_key)
-        if not phase_description_uri:
-            QMessageBox.warning(
-                self, "Missing Phase Description",
-                "Lattice designs require a PhaseDescription — pick one from the "
-                "dropdown. If none of the catalog entries match the material "
-                "combination you need, create a new PhaseDescription via the "
-                "Individuals editor first.",
-            )
-            return
-
-        # Inject creation metadata; the writer's form_data loop stamps each.
-        form_data.update(metadata)
-
-        path = self.writer.write_lattice_design_from_form_data(
-            form_data=form_data,
-            name=name,
-            phase_description_uri=str(phase_description_uri),
-            output_dir=output_dir,
-        )
-        if self.status_label is not None:
-            self.status_label.setText(f"Saved: {path.name}")
-        self.design_saved.emit(name)
-        QMessageBox.information(
-            self, "Saved", f"Lattice design saved to:\n{path}",
-        )
-
-    def _save_monolithic(
-        self, sub: _DesignSubForm, name: str, output_dir: Path,
-        metadata: dict[str, str],
-    ) -> None:
-        """Branch for monolithic designs — pulls the single material URI."""
-        form_data = sub.get_form_data()
-        material_key = "https://dynamat.utep.edu/ontology#hasDesignMaterial"
-        material_uri = form_data.get(material_key)
-        if not material_uri:
-            QMessageBox.warning(
-                self, "Missing Material",
-                "Monolithic designs require a design material.",
-            )
-            return
-
-        path = self.writer.write_monolithic_design(
-            name=name,
-            material_uri=str(material_uri),
-            output_dir=output_dir,
-            extra_metadata=metadata,
-        )
-        if self.status_label is not None:
-            self.status_label.setText(f"Saved: {path.name}")
-        self.design_saved.emit(name)
-        QMessageBox.information(
-            self, "Saved", f"Monolithic design saved to:\n{path}",
-        )

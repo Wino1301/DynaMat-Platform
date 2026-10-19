@@ -7,8 +7,9 @@ PyQt6 widgets that drive the lattice-generation pipeline through the
 GUI:
 
 - :class:`LatticeDesignFormWidget` — design management
-  (:class:`dyn:LatticeDesign` / :class:`dyn:MonolithicDesign`) backed
-  by :class:`OntologyFormBuilder` + :class:`GeometryDesignWriter`.
+  (:class:`dyn:LatticeDesign` / :class:`dyn:MonolithicDesign`): an
+  :class:`OntologyFormBuilder` form saved through
+  :func:`dynamat.services.designs.save_design`.
 - :class:`ManufacturingFormWidget` — batch-level manufacturing-model
   authoring (configure runtime params, pick a design, fire
   :class:`ManufacturingModelWriter`).  Hosted as Tab 1 of

@@ -43,7 +43,7 @@ Patterns:
 ## Public API
 
 Classes:
-- `LatticeDesignFormWidget` — top-level activity widget for managing `LatticeDesign` / `MonolithicDesign` TTLs; toolbar offers New / Load Existing (Ctrl+O) / Preview TTL (Ctrl+P) / Save (Ctrl+S). Tabs sit in a horizontal splitter with a collapsible right-side TTL preview pane. Load Existing opens an `EntitySelectorDialog` scoped to the active tab's class and replays the saved ttl through `OntologyFormBuilder.set_form_data`. Save prompts to confirm before overwriting a design loaded via this flow.
+- `LatticeDesignFormWidget` — top-level activity widget for managing `LatticeDesign` / `MonolithicDesign` TTLs; toolbar offers New / Load Existing (Ctrl+O) / Preview TTL (Ctrl+P) / Save (Ctrl+S). Tabs sit in a horizontal splitter with a collapsible right-side TTL preview pane. Load Existing opens an `EntitySelectorDialog` scoped to the active tab's class and replays the saved ttl through `OntologyFormBuilder.set_form_data`. Save goes through `dynamat.services.designs.save_design` (name checks, rules, routing, stamps, gate, write); the form keeps its prompts and pushes to the hub only after a save that wrote.
 - `ManufacturingFormWidget` — top-level activity widget for running manufacturing generations against a batch; saves write a Model bundle (`dyn:ModelGenerationActivity` + `dyn:LatticeManufacturingInstance` Model + per-file `dyn:ModelGenArtifact` AnalysisFile nodes) into `user_data/batches/{BatchID}/{BatchID}_ModelGen_{NNN}/`
 - `ModelDesignerWidget` — top-level activity widget housing the two model-authoring flows in tabs: Batch Manufacturing (`ManufacturingFormWidget`) and Specimen FEA Model (`SpecimenFEAModelWidget`).
 - `SpecimenFEAModelWidget` — Tab 2 of the Model Designer; two-step picker → config flow with chain-walk autofill (Specimen → Batch → Mfg Model → Design → Phases), staged Run + Save through `FEAModelWriter`. Replaces the legacy `FEAModelDialog` that used to fire from the Specimen form toolbar (removed 2026-05-26).
@@ -71,7 +71,8 @@ model_designer = ModelDesignerWidget(om)  # Batch Mfg + Specimen FEA tabs
   - `dynamat.config` — `USER_DATA_DIR` for design / batch folders
   - `dynamat.ontology` — loaded `OntologyManager` for namespaces + form metadata + queries
   - `dynamat.gui.builders.ontology_form_builder` — renders the design + instance forms from class metadata
-  - `dynamat.gui.parsers.geometry_design_writer` — `GeometryDesignWriter`
+  - `dynamat.gui.parsers.geometry_design_writer` — `GeometryDesignWriter` (the TTL preview graphs)
+  - `dynamat.services.designs` — `save_design`, the design form's save
   - `dynamat.gui.parsers.model_writer` — `ManufacturingModelWriter`, `FEAModelWriter`
   - `dynamat.gui.parsers.lattice_writer_helpers` — design loaders, model-number discovery
   - `dynamat.lattice_generation` — `LatticeConfig`, `ExportConfig`, `PorosityConfig`
@@ -86,7 +87,7 @@ model_designer = ModelDesignerWidget(om)  # Batch Mfg + Specimen FEA tabs
 - **Cross-file URI consistency**: minted model URIs must match the writer's `rdf_core.create_instance_uri` normalisation rule (hyphens → underscores). `SpecimenFEAModelWidget._model_uri_from_ttl` reads back from the saved bundle to recover the exact subject the writer minted.
 - **Manufacturing widget refresh**: design + batch combos rescan only on F5 (Refresh) or activity re-entry; creating a new design in the Designs activity does not automatically propagate.
 - **Design re-loader index**: each `_DesignSubForm` in `LatticeDesignFormWidget` carries its own lazy `InstanceQueryBuilder` index over `user_data/lattice_designs/` filtered by class URI; the index builds on the first Load Existing click. A new design saved through this widget is not visible to the re-loader until the index is rebuilt — currently triggered only by re-entering the activity.
-- **Save-after-load overwrite gate**: fires only when the design name in the input still matches the loaded design's local-name. If the user renamed (Save As), the gate skips and the generic name-collision check applies — so the prompt always matches what actually happens on disk.
+- **Save-after-load overwrite gate**: fires only when the design name in the input still matches the loaded design's local-name; that save is an update (`mode="update"`: the creation stamps kept, the modification stamps added). If the user renamed (Save As), the gate skips and the generic name-collision check applies ("Overwrite Design?": Yes writes the design fresh, `overwrite=True`) — so the prompt always matches what actually happens on disk. After a save that wrote, the tab tracks the saved design, so a second Save is an update too.  Until 2026-10-16 every save re-minted the creation stamps, a name that differed only by `-` / `_` wrote a second file of the same URI, a `/` in the name wrote into a subfolder, and the hub push ran even when a required field stopped the save.
 - **No GUI path for new batches yet**: batches must be created via `IndividualManagerWidget` against `dyn:SpecimenBatchID`. Tracked as B7 in the lattice-ontology audit.
 
 ## See Also
