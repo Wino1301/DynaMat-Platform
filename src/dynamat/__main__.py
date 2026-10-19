@@ -50,6 +50,7 @@ Related Modules
 - :mod:`dynamat.services.cli` — the ``dynamat specimen`` command
 - :mod:`dynamat.services.shpb_cli` — the ``dynamat shpb`` command
 - :mod:`dynamat.services.catalog_cli` — the ``dynamat catalog`` command
+- :mod:`dynamat.services.design_cli` — the ``dynamat design`` command
 """
 from __future__ import annotations
 
@@ -936,6 +937,10 @@ Examples:
         from dynamat.services.catalog_cli import main as catalog_main
 
         return catalog_main(sys.argv[2:])
+    if sys.argv[1:2] == ["design"]:
+        from dynamat.services.design_cli import main as design_main
+
+        return design_main(sys.argv[2:])
 
     args = parser.parse_args()
 

@@ -12,11 +12,13 @@ An agent, a CLI or a script can enter records without the desktop application an
 - **ID lifecycle**: `dynamat.sync.specimen_ids` (allocate, claim at the hub, renumber a contested ID), shared with the specimen form.
 - **Write + gate**: `dynamat.gui.parsers.InstanceWriter` through `rdf_core.validate_graph` (the `InputContract` engine: SHACL, storage-unit shapes, form rules).
 
-Since 2026-10-13 the specimen form itself saves through `save_specimen`; `tests/services/test_gui_equivalence.py` pins that the form and the service write isomorphic graphs.  Since 2026-10-14 the catalog editor (`IndividualManagerWidget`) saves through `save_individual` the same way (`tests/services/test_catalog_gui_equivalence.py`).
+Since 2026-10-13 the specimen form itself saves through `save_specimen`; `tests/services/test_gui_equivalence.py` pins that the form and the service write isomorphic graphs.  Since 2026-10-14 the catalog editor (`IndividualManagerWidget`) saves through `save_individual` the same way (`tests/services/test_catalog_gui_equivalence.py`), and since 2026-10-16 the design form (`LatticeDesignFormWidget`) through `save_design` (`tests/services/test_design_gui_equivalence.py`).
 
-Scope today: the **specimen** form, the **SHPB compression test** (specimen tests and, since 2026-10-14, elastic bar-on-bar calibration tests; `shpb_tests.py`, a setup stage from the lab log and an analysis stage on the raw signal) and the **catalog** (`catalog.py`: every class marked `gui:allowsUserCreation true` -- Material and its five subclasses, Bar and its three, StrainGauge, PulseShaper, SpecimenBatchID, PhaseDescription, JCParameterBounds, ZAParameterBounds, User, Laboratory, and the HeatTreatment / ManufacturingMethod / SurfaceFinish / PolishingCompound vocabularies).  Other forms follow the same pattern.  The services normalise and derive their values through `_form_values.FormValues` (the catalog in its catalog mode: measurement provenance, bounds corridors), so they accept the same value shapes and refuse the same things.
+Scope today: the **specimen** form, the **SHPB compression test** (specimen tests and, since 2026-10-14, elastic bar-on-bar calibration tests; `shpb_tests.py`, a setup stage from the lab log and an analysis stage on the raw signal) and the **catalog** (`catalog.py`: every class marked `gui:allowsUserCreation true` -- Material and its five subclasses, Bar and its three, StrainGauge, PulseShaper, SpecimenBatchID, PhaseDescription, JCParameterBounds, ZAParameterBounds, User, Laboratory, and the HeatTreatment / ManufacturingMethod / SurfaceFinish / PolishingCompound vocabularies) and, since 2026-10-16, **geometry designs** (`designs.py`: `dyn:LatticeDesign` and `dyn:MonolithicDesign`, the Model Designer's design form).  Other forms follow the same pattern.  The services normalise and derive their values through `_form_values.FormValues` (the catalog in its catalog mode: measurement provenance, bounds corridors), so they accept the same value shapes and refuse the same things.
 
 For the catalog the service composes the editor's Qt-free rules in `dynamat.ontology.catalog` (identity URI, export-control routing and the stored-entry lookup, the one-bounds-card-per-material guard, the provenance strip and source check, the label / comment triples, the stamps) with `dynamat.gui.parsers.IndividualWriter` (build, gate, append / update / move).
+
+For geometry designs the service composes `dynamat.gui.parsers.GeometryDesignWriter` (the graph builders the form's save and preview use, and `write_design_graph`, the gated save) with `dynamat.ontology.query.export_control.lattice_designs_root_for_materials` (the design root) and the shared provenance stamps.
 
 For SHPB tests the service composes the wizard's own Qt-free halves: `dynamat.mechanical.shpb.pipeline` (the analysis stages on an `AnalysisState`), `dynamat.mechanical.shpb.io.record_writer.write_test_bundle` (the writer the wizard's export page calls: files, stamps, gate, promote, specimen link, consensus), `dynamat.mechanical.shpb.io.record_setup` (test ID, pulse characteristics) and `dynamat.mechanical.shpb.checks` (acceptance checks and their diagnostics).  `tests/services/test_shpb_gui_equivalence.py` pins that the wizard's export and the writer write isomorphic records.
 
@@ -38,6 +40,7 @@ For SHPB tests the service composes the wizard's own Qt-free halves: `dynamat.me
 - `gui:requiresProvenance` — catalog measurements that must name a `dc:source`; `dc:bibliographicCitation` / `dc:contributor` / `dc:created` — their provenance (the last two stamped by the service)
 - `prov:wasDerivedFrom` — the tests behind a `"Consensus"` catalog value, kept verbatim on an update
 - `dyn:hasTargetMaterial` — one bounds card (`dyn:JCParameterBounds` / `dyn:ZAParameterBounds`) per material and model
+- `dyn:LatticeDesign` / `dyn:MonolithicDesign` — the design classes `save_design` takes; `dyn:hasLatticeType` (drives the topology rules), `dyn:hasPhaseDescription` (a lattice design's catalog phase pair; populates the phase fields, which are not stored), `dyn:hasDesignMaterial` (a monolithic design's material)
 - `dyn:hasWindowSource` / `dyn:hasShiftSource` — `"User"` (given) or `"Computed"` (detected / searched); `dyn:hasAlignmentSeed` — the chosen ensemble member's seed (with the stored bounds, one seeded search replays the shifts)
 - `dyn:SHPBCompressionSetupShape` — the setup-stage gate (names the specimen unless the test is a `dyn:ElasticTest`)
 - `dyn:ElasticTest` / `dyn:hasTestDate` — an elastic bar-on-bar test, its ID (`ELASTIC_SHPB_<YYYYMMDD>_<NNNN>`) dated by the test date
@@ -62,6 +65,12 @@ From `dynamat.services` (defined in `catalog.py`):
 - `individual_values(individual_uri, *, ontology_manager=None) -> dict` — a stored entry as `save_individual` input (derived fields and measurement stamps left out)
 - `CatalogSaveResult` — frozen: `individual_uri`, `class_uri`, `rdf_type`, `mode`, `dry_run`, `written`, `ttl_path`, `moved_from`, `restricted`, `values`, `derived`, `graph` (the entry as gated / written), `gate`, `errors`, `warnings`; `ok`, `gate_violations`, `turtle`
 
+From `dynamat.services` (defined in `designs.py`):
+- `save_design(class_uri, values, user, mode="create"|"update", dry_run=True, *, overwrite=False, ontology_manager=None) -> DesignSaveResult` — `class_uri` `dyn:LatticeDesign` / `dyn:MonolithicDesign` (`None`: the values' `rdf:type`, or the stored design's on update); `values["name"]` names the design
+- `design_values(name, *, ontology_manager=None) -> dict` — a stored design as `save_design` input (`name`, `rdf:type`, the fields; populated phase fields left out)
+- `DesignSaveResult` — frozen: `name`, `design_uri`, `class_uri`, `mode`, `dry_run`, `written`, `ttl_path`, `restricted`, `values`, `derived`, `graph`, `gate`, `errors`, `warnings`; `ok`, `gate_violations`, `turtle`
+- Also: `DESIGN_NAME_PATTERN` (`^[A-Za-z0-9][A-Za-z0-9_-]*$`), `DESIGN_CLASSES`
+
 CLI (`services/cli.py`, dispatched by `dynamat specimen ...`):
 - `dynamat specimen create --from FILE --user URI [--apply] [--renumber]`
 - `dynamat specimen update --from FILE --user URI [--apply]`
@@ -76,6 +85,12 @@ CLI (`services/catalog_cli.py`, dispatched by `dynamat catalog ...`):
 - `dynamat catalog update --from FILE [--class CLASS] --user URI [--apply] [--ttl]`
 - `dynamat catalog export URI [--out FILE]` — the stored entry as JSON, the start of an update
 - `dynamat catalog fields [CLASS]` — the catalog classes, or one class's fields (kind, storage unit, source required, derived, read-only)
+
+CLI (`services/design_cli.py`, dispatched by `dynamat design ...`):
+- `dynamat design create --from FILE [--class CLASS] --user URI [--apply] [--ttl]` — a `name` column, one column per field (the `dynamat specimen` file format); never overwrites an existing name
+- `dynamat design update --from FILE [--class CLASS] --user URI [--apply] [--ttl]`
+- `dynamat design export NAME [--out FILE]` — the stored design as JSON, the start of an update
+- `dynamat design fields [CLASS]` — the two design classes, or one class's fields (kind, storage unit, populated by the rules)
 
 ## Usage
 
@@ -147,6 +162,30 @@ values["dyn:hasYieldStrength"] = {"value": 655, "unit": "unit:MegaPA", "source":
 save_individual(None, values, "dyn:User_ErwinCazares", mode="update", dry_run=False)
 ```
 
+```python
+from dynamat.services import design_values, save_design
+
+values = {
+    "name": "SS316_A356_Gyroid_01",                    # the file stem; the URI is dyn:SS316_A356_Gyroid_01
+    "hasLatticeType": "dyn:GyroidLattice",
+    "hasPhaseDescription": "dyn:PhaseDescription_SS316_33_A356_66",   # populates the phase fields
+    "hasCellLengthA": 1.0, "hasCellLengthB": 1.0, "hasCellLengthC": 1.0,   # mm (dyn:hasUnit)
+    "hasTPMSIsoOffset": 0.5,
+}
+result = save_design("dyn:LatticeDesign", values, "dyn:User_ErwinCazares")   # dry run
+print(result.design_uri, result.ttl_path, result.ok, result.errors)
+values = design_values("GyrTest_001")                  # export -> edit -> update
+values["dyn:hasTPMSIsoOffset"] = 0.4
+save_design(None, values, "dyn:User_ErwinCazares", mode="update", dry_run=False)
+```
+
+```bash
+dynamat design fields dyn:LatticeDesign
+dynamat design create --from designs.csv --class dyn:LatticeDesign --user dyn:User_ErwinCazares --ttl   # dry run
+dynamat design export GyrTest_001 --out gyr.json
+dynamat design update --from gyr.json --user dyn:User_ErwinCazares --apply
+```
+
 ```bash
 dynamat catalog fields dyn:StrainGauge
 dynamat catalog create --from gauges.csv --class dyn:StrainGauge --user dyn:User_ErwinCazares --ttl   # dry run
@@ -159,7 +198,8 @@ dynamat catalog update --from st4140.json --user dyn:User_ErwinCazares --apply
 - **Upstream**: `dynamat.ontology.rules` (`RuleEvaluator`, `record_values`, `widget_kind`), `dynamat.ontology.rule_conformance` (`check_record`), `dynamat.ontology.provenance`, `dynamat.ontology.query` (`strip_batch_owned_for_export`, `specimens_root_for_material`), `dynamat.ontology.input_contract` (`get_cached_contract`: the gate's evaluator is reused), `dynamat.sync.specimen_ids`, `dynamat.gui.parsers` (`InstanceWriter`, `rdf_core`; Qt-free modules, imported inside functions), `dynamat.config`
 - **Upstream (SHPB)**: `dynamat.mechanical.shpb.pipeline`, `dynamat.mechanical.shpb.io` (`record_writer`, `record_setup`, `resolve_equipment`, `SpecimenLoader`), `dynamat.mechanical.shpb.checks`, `dynamat.ontology.query.form_defaults` (`class_defaults`, `sub_record_defaults`), `dynamat.ontology.rules.rule_evaluator.record_values` (the stored conditions of an edit); all imported inside functions
 - **Upstream (catalog)**: `dynamat.ontology.catalog` (identity, placement, guards, stamps), `dynamat.ontology.provenance` (`read_creation_stamps`), `dynamat.gui.parsers.IndividualWriter` (Qt-free, imported inside the function)
-- **Downstream**: `dynamat.gui.widgets.forms.specimen_form` and `dynamat.gui.widgets.forms.individual_manager` (the two forms' saves), `dynamat.__main__` (the `specimen`, `shpb` and `catalog` subcommands), the `enter-specimens`, `run-shpb-analysis` and `enter-catalog` agent skills (`.claude/skills/`, local)
+- **Upstream (designs)**: `dynamat.gui.parsers.GeometryDesignWriter` and `rdf_core` (`create_instance_uri`, `remove_bnode_tree`; Qt-free, imported inside functions), `dynamat.ontology.query.export_control.lattice_designs_root_for_materials`, `dynamat.ontology.provenance`
+- **Downstream**: `dynamat.gui.widgets.forms.specimen_form`, `dynamat.gui.widgets.forms.individual_manager` and `dynamat.gui.widgets.lattice.design_form_widget` (the three forms' saves), `dynamat.__main__` (the `specimen`, `shpb`, `catalog` and `design` subcommands), the `enter-specimens`, `run-shpb-analysis`, `enter-catalog` and `enter-designs` agent skills (`.claude/skills/`, local)
 
 ## Notes / Gotchas
 
@@ -185,6 +225,9 @@ dynamat catalog update --from st4140.json --user dyn:User_ErwinCazares --apply
 - **Catalog placement.**  `dyn:isExportControlled true`, or a link to a controlled material (a batch, a phase description), routes the entry to the restricted individuals file (never synced).  An update rewrites the entry in the file that holds it (searched in both roots, the class's file first, then any other `*.ttl`: the lab's `dyn:DynamatLab` sits in `user_individuals.ttl`); a flag flip moves it (`moved_from`).  An entry shipped with the package (`class_individuals/`) is not updated.
 - **Catalog update.**  The values are the editor's whole state: a field left out is cleared.  Kept from the file: non-form predicates, read-only links other tools write (a batch's `dyn:hasModel`; a different supplied value is an error), Consensus values, the creation stamps, and for a bootstrap save without a user (`dyn:User` / `dyn:Laboratory`) every stamp.  An unchecked `dyn:isExportControlled` is not saved (an explicit `false` on disk is dropped), as on the editor.
 - **Catalog: not reproduced from the editor**: an untouched date widget's default of today (an unsupplied date stays unset), the success / error dialogs, the reload after a save and the hub push (the editor does both after the service returns; `dynamat catalog --apply` reloads between rows and never pushes).  Delete stays in the editor.
+- **Design names.**  The name is the file stem and, with `-` written `_` (`rdf_core.create_instance_uri`), the URI's local name, so it must match `DESIGN_NAME_PATTERN` (no `/`, spaces or dots).  Refused: a name whose URI another design file already gives (`A-1.ttl` / `A_1.ttl` are both `dyn:A_1`; a name differing only by letter case is one file on Windows), a URI that is already a catalog or ontology term, and on create an existing name (the form's "Overwrite Design?" prompt passes `overwrite=True`; the CLI never does).  Until 2026-10-16 the form checked file names only, so `A-1` and `A_1` were two files of one URI, and a `/` in a name wrote into a subfolder.
+- **Design routing and edits.**  The root follows the materials' export-control flag (a lattice design's PhaseDescription, a monolithic design's material); a stored design that would now route to the other tree is an error, as on the form.  An update keeps the creation stamps and adds the modification stamps (the form re-minted the creation stamps until 2026-10-16) and keeps the stored triples the form does not govern, other subjects in the file included.  An overwrite (a create with `overwrite=True`) is written fresh.  The lattice fixups stay the writer's (`GeometryDesignWriter._prepare_lattice_form_data`: orientation / origin-offset zeros, a strut topology's node radius, the populated phase fields not stored), so `values` reports what the design node holds.
+- **Designs: no push, no hub claim.**  The service never pushes (the form pushes after a save that wrote); a design name is chosen, not allocated, so the checks see the local trees only.  Deferred until designs are created on more than one workstation.
 - **One process-wide `OntologyManager`** is loaded on the first call without `ontology_manager`; pass one explicitly in long-lived code and tests.
 
 ## See Also
@@ -193,5 +236,6 @@ dynamat catalog update --from st4140.json --user dyn:User_ErwinCazares --apply
 - `src/dynamat/ontology/README.md` — the save gate (`InputContract`, rule conformance, provenance)
 - `src/dynamat/sync/README.md` — the ID allocator, the hub claim and the renumber path
 - `src/dynamat/gui/widgets/forms/README.md` — the specimen form and the catalog editor, which save through these services
+- `src/dynamat/gui/widgets/lattice/README.md` — the design form, which saves through `save_design`
 - `src/dynamat/ontology/catalog.py` — the catalog editor's Qt-free save rules
 - `tests/services/` — service, CLI and GUI-equivalence tests on an isolated data tree

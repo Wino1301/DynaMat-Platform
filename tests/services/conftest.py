@@ -15,7 +15,9 @@ Ontology Terms
 - ``dyn:Material`` / ``dyn:hasMaterialCode`` / ``dyn:isExportControlled``
   -- ``dyn:SvcAlloy`` (``SVCA``, open), ``dyn:SvcControlled`` (``SVCX``)
 - ``dyn:SpecimenBatchID`` -- ``dyn:SvcBatch``, populates the material
-- ``dyn:PhaseDescription`` -- ``dyn:SvcPhases``
+- ``dyn:PhaseDescription`` -- ``dyn:SvcPhases`` (``SvcAlloy`` / ``SS316``,
+  open) and ``dyn:SvcControlledPhases`` (``SvcAlloy`` / ``SvcControlled``:
+  routes a lattice design to the restricted tree)
 - SHPB equipment with the URIs the frozen ``tests/fixtures/DYNML-SS316-0040``
   test names (synthetic values, the lab's geometry): ``dyn:C350_Maraging``,
   ``dyn:SS316``, the SC350 striker / incident / transmission bars,
@@ -88,6 +90,20 @@ dyn:SvcBatch a owl:NamedIndividual, dyn:SpecimenBatchID ;
     dyn:hasMaterial dyn:SvcAlloy ;
     dyn:hasManufacturingMethod dyn:Machining ;
     dyn:hasManufacturedDate "2026-02-03"^^xsd:date .
+
+dyn:SvcPhases a owl:NamedIndividual, dyn:PhaseDescription ;
+    rdfs:label "Service Alloy (40%) / SS316 (60%)" ;
+    dyn:hasPhase1Material dyn:SvcAlloy ;
+    dyn:hasPhase1VolumeFraction "0.4"^^xsd:double ;
+    dyn:hasPhase2Material dyn:SS316 ;
+    dyn:hasPhase2VolumeFraction "0.6"^^xsd:double .
+
+dyn:SvcControlledPhases a owl:NamedIndividual, dyn:PhaseDescription ;
+    rdfs:label "Service Alloy (50%) / Service Controlled Alloy (50%)" ;
+    dyn:hasPhase1Material dyn:SvcAlloy ;
+    dyn:hasPhase1VolumeFraction "0.5"^^xsd:double ;
+    dyn:hasPhase2Material dyn:SvcControlled ;
+    dyn:hasPhase2VolumeFraction "0.5"^^xsd:double .
 """
 
 _QV = "a qudt:QuantityValue ; qudt:numericValue \"{v}\"^^xsd:double ; qudt:unit unit:{u}"
