@@ -985,43 +985,6 @@ def _resolve_method_label(state: "CalibrationState") -> str:
     return "PINN"
 
 
-#: ``UncertaintyResult["uncertainty_basis"]`` -> the ``dyn:hasUncertaintySource``
-#: vocabulary.  The estimator module names its own bases and knows nothing of
-#: the ontology; this writer is the layer that owns the translation.
-_BASIS_TO_SOURCE: dict[str, str] = {
-    "cluster_robust": "cluster_robust",
-    "iid_curvature": "hessian",
-}
-
-
-def _uncertainty_source(unc: dict[str, Any]) -> str:
-    """Resolve ``dyn:hasUncertaintySource`` for the published SEs.
-
-    The Fit path sets ``uncertainty_source`` outright (its ensemble
-    runner picks between the analytic form and the cluster bootstrap).
-    The PINN path instead reports which basis
-    :class:`~dynamat.models.calibration.pinn.assessment.uncertainty.HessianUncertainty`
-    fell back to, so map that.  ``""`` when neither is present — the
-    writers omit the triple rather than guess, and a reader treats
-    absence as "jacobian" on a fit card and "hessian" on a PINN card.
-
-    Parameters
-    ----------
-    unc : dict
-        ``state.uncertainty`` — a Fit uncertainty dict or a PINN
-        ``UncertaintyResult``.
-
-    Returns
-    -------
-    str
-        One of the ``dyn:hasUncertaintySource`` values, or ``""``.
-    """
-    explicit = unc.get("uncertainty_source")
-    if explicit:
-        return str(explicit)
-    return _BASIS_TO_SOURCE.get(unc.get("uncertainty_basis", ""), "")
-
-
 def _build_activity_data(
     state: "CalibrationState",
     activity_id: str,
@@ -1102,6 +1065,8 @@ def _build_card_data(
     the global-singleton invariant whenever the user re-exported
     after a parameter rework.
     """
+    from dynamat.models.calibration.io.ttl_writer import uncertainty_source
+
     jc_params = state.get_params() or {}
     se = state.get_standard_errors() or {}
     unc = state.uncertainty or {}
@@ -1154,7 +1119,7 @@ def _build_card_data(
         # curvature form.  Absent on runs predating the selector -> the
         # writer omits the triple, and a reader treats absence as
         # "jacobian" for a fit card and "hessian" for a PINN card.
-        "uncertainty_source": _uncertainty_source(unc),
+        "uncertainty_source": uncertainty_source(unc),
         "mat224_tables": _build_mat224_tables(state, card_id),
     }
     # Parent card URI for prov:wasDerivedFrom — populated by the
@@ -1212,6 +1177,8 @@ def _build_json_data(
     timestamp: str,
 ) -> dict[str, Any]:
     """Assemble the dict ``TrainingCardWriter.write`` consumes."""
+    from dynamat.models.calibration.io.ttl_writer import uncertainty_source
+
     import numpy as np  # local import — JSON writer needs numpy values intact
 
     dataset = state.dataset
@@ -1289,7 +1256,7 @@ def _build_json_data(
         # curvature form.  Absent on runs predating the selector -> the
         # writer omits the triple, and a reader treats absence as
         # "jacobian" for a fit card and "hessian" for a PINN card.
-        "uncertainty_source": _uncertainty_source(unc),
+        "uncertainty_source": uncertainty_source(unc),
         "seed": _resolve_seed(state),
         "timestamp": timestamp,
         # Stage the head / SE / assessment above describe after an

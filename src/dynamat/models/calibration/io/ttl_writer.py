@@ -103,6 +103,10 @@ Related Modules
 Public API
 ----------
 - :class:`CalibrationTTLWriter`
+- :func:`uncertainty_source`, :data:`BASIS_TO_SOURCE` — the
+  ``dyn:hasUncertaintySource`` value of a card's standard errors
+  (moved here from the wizard's ``calibration_writer`` on 2026-10-19,
+  when the ensemble snapshot retrofit became its second caller)
 
 Notes
 -----
@@ -201,6 +205,48 @@ _SCHEMA_SPECS: dict[str, _HyperparameterSchemaSpec] = {
         domain_free_fields=("hasFixedParameters",),
     ),
 }
+
+
+#: ``UncertaintyResult["uncertainty_basis"]`` -> the ``dyn:hasUncertaintySource``
+#: vocabulary.  The estimator module names its own bases and knows nothing of
+#: the ontology; the card writer is the layer that owns the translation.
+BASIS_TO_SOURCE: dict[str, str] = {
+    "cluster_robust": "cluster_robust",
+    "iid_curvature": "hessian",
+}
+
+
+def uncertainty_source(unc: dict[str, Any]) -> str:
+    """
+    Resolve ``dyn:hasUncertaintySource`` for a card's published standard errors.
+
+    The Fit path sets ``uncertainty_source`` outright (its ensemble
+    runner picks between the analytic form and the cluster bootstrap).
+    The PINN path instead reports which basis
+    :class:`~dynamat.models.calibration.pinn.assessment.uncertainty.HessianUncertainty`
+    fell back to, so map that.  ``""`` when neither is present — the
+    writers omit the triple rather than guess, and a reader treats
+    absence as "jacobian" on a fit card and "hessian" on a PINN card.
+
+    Two callers build card payloads from an uncertainty dict: the
+    wizard's export (``calibration_writer._build_card_data``) and the
+    ensemble snapshot retrofit
+    (:func:`dynamat.models.calibration.pinn.ensemble.snapshot.rewrite_seed_cards`).
+
+    Parameters
+    ----------
+    unc : dict
+        A Fit uncertainty dict or a PINN ``UncertaintyResult``.
+
+    Returns
+    -------
+    str
+        One of the ``dyn:hasUncertaintySource`` values, or ``""``.
+    """
+    explicit = unc.get("uncertainty_source")
+    if explicit:
+        return str(explicit)
+    return BASIS_TO_SOURCE.get(unc.get("uncertainty_basis", ""), "")
 
 
 class CalibrationTTLWriter:

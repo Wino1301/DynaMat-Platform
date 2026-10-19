@@ -50,7 +50,7 @@ EMITTED_VALUES = {
     "jacobian": "fit/io/writer.py -- analytic least-squares form",
     "bootstrap": "fit/ensemble/runner.py -- cluster bootstrap",
     "hessian": "PINN Gauss-Newton curvature (pre-2026-08-25 cards)",
-    "cluster_robust": "calibration_writer._BASIS_TO_SOURCE -- the sandwich",
+    "cluster_robust": "io/ttl_writer.BASIS_TO_SOURCE -- the sandwich",
     "ensemble_iqr": "ensemble_writer.SOURCE_ENSEMBLE_IQR -- across-seed IQR",
 }
 

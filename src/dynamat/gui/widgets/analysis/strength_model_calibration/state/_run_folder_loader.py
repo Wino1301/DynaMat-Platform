@@ -1769,7 +1769,7 @@ def _reconstruct_uncertainty(json_data):
     # Which estimator the SEs above came from.  Restored so a reopened
     # run re-exports under its own basis instead of silently dropping
     # ``dyn:hasUncertaintySource`` -- the writer reads exactly these two
-    # keys (``calibration_writer._uncertainty_source``), so leaving them
+    # keys (``models.calibration.io.ttl_writer.uncertainty_source``), so leaving them
     # out relabels a cluster-robust card as the i.i.d. one it supersedes.
     for key in ("uncertainty_source", "uncertainty_basis", "n_clusters"):
         if json_data.get(key) is not None:

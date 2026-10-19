@@ -1007,7 +1007,7 @@ class TestRunFolderModelAwareness:
 class TestReconstructUncertaintyBasis:
     """Reopening a run must not silently relabel its error bars.
 
-    ``calibration_writer._uncertainty_source`` reads exactly
+    ``models.calibration.io.ttl_writer.uncertainty_source`` reads exactly
     ``uncertainty_source`` / ``uncertainty_basis``.  If the loader drops
     them, a reopened cluster-robust run re-exports with no
     ``dyn:hasUncertaintySource`` triple -- which reads as the i.i.d.
@@ -1037,14 +1037,13 @@ class TestReconstructUncertaintyBasis:
 
     def test_reexport_stamp_survives_the_round_trip(self):
         """End to end: JSON on disk -> state -> the writer's stamp."""
-        from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
-            calibration_writer as writer,
-        )
+        from dynamat.models.calibration.io.ttl_writer import uncertainty_source
+
         out = self._reconstruct({
             "standard_errors": {"A": 26.8},
             "uncertainty_basis": "cluster_robust",
         })
-        assert writer._uncertainty_source(out) == "cluster_robust"
+        assert uncertainty_source(out) == "cluster_robust"
 
     def test_robust_correlation_matrix_becomes_an_array(self):
         out = self._reconstruct({

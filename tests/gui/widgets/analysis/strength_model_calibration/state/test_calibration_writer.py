@@ -1753,8 +1753,15 @@ class TestExportFailures:
 # dyn:hasUncertaintySource resolution
 # ============================================================================
 
+from dynamat.models.calibration.io.ttl_writer import uncertainty_source  # noqa: E402
+
+
 class TestUncertaintySource:
     """Which estimator stamp rides on the published standard errors.
+
+    The resolver lives in ``dynamat.models.calibration.io.ttl_writer``
+    (``uncertainty_source``) since 2026-10-19; the card-data case below
+    pins that this writer still stamps it.
 
     The Fit path names its own estimator; the PINN path instead reports
     the basis ``HessianUncertainty`` fell back to, so the writer owns the
@@ -1765,27 +1772,27 @@ class TestUncertaintySource:
     """
 
     def test_cluster_robust_basis_maps_to_the_card_vocabulary(self):
-        assert cw._uncertainty_source(
+        assert uncertainty_source(
             {"uncertainty_basis": "cluster_robust"},
         ) == "cluster_robust"
 
     def test_iid_curvature_basis_maps_to_hessian(self):
         """``iid_curvature`` is the estimator the ontology calls "hessian"."""
-        assert cw._uncertainty_source(
+        assert uncertainty_source(
             {"uncertainty_basis": "iid_curvature"},
         ) == "hessian"
 
     def test_explicit_source_wins_over_basis(self):
         """The Fit ensemble sets the source outright; never second-guess it."""
-        assert cw._uncertainty_source({
+        assert uncertainty_source({
             "uncertainty_source": "bootstrap",
             "uncertainty_basis": "iid_curvature",
         }) == "bootstrap"
 
     def test_absent_on_both_yields_empty_not_a_guess(self):
         """Writers omit the triple rather than assert an estimator."""
-        assert cw._uncertainty_source({}) == ""
-        assert cw._uncertainty_source({"standard_errors": {"A": 1.0}}) == ""
+        assert uncertainty_source({}) == ""
+        assert uncertainty_source({"standard_errors": {"A": 1.0}}) == ""
 
     def test_card_data_carries_the_stamp_for_a_pinn_run(self):
         state = CalibrationState(
