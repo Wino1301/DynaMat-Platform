@@ -45,8 +45,8 @@ floors), :data:`STRIKER_VELOCITY_TOLERANCE`, :data:`E_REFERENCE_TOLERANCE`
 and the toe strain limit of check 11
 (:data:`~dynamat.mechanical.shpb.checks.TOE_STRAIN_FLAG`).  Every flag
 carries a tier (:data:`FLAG_TIERS`): ``action`` (the run failed or asked,
-a window is cut), ``review`` (a judgement call: a shift on its bound, a
-loose or split ensemble, off the session, the toe, a failed check),
+a window is cut), ``review`` (a judgement call: a searched shift on its
+bound, a loose or split ensemble, off the session, the toe, a failed check),
 ``info`` (E against the reference, default detection parameters; shown,
 never counted) and ``known`` (a failed check a :data:`KNOWN_ISSUES` rule
 explains by the test's strain gauges).
@@ -97,6 +97,15 @@ notes are kept in the browser's ``localStorage`` (every access in
 try/catch; without storage they last while the page is open), keyed by
 the directory's title and creation time; *Copy verdicts CSV* gives
 ``test, verdict, T, R, source, flags, note``.
+
+**The bound flag judges the search, not the operator.**  A record can
+apply the operator's shift beside the search's computed one (2026-10-19);
+the box bounds the search, so the distance to a bound is the computed
+shift's (``computed_shifts`` in the row, else the applied pair).  Until
+2026-10-20 it was the applied shift's, which flagged every operator shift
+outside the box (82 false flags on the 95-record migration).  The page
+shows the computed pair beside an operator's and draws the box track on
+it; the session deviation stays on the applied pair.
 
 **Row versions**: :data:`ROW_VERSION` 2 (2026-10-16) adds the gauges to
 the summary and the checks' unit and limits, and drops the thumbnail;
@@ -280,7 +289,8 @@ CSV_COLUMNS: tuple[str, ...] = (
     "checks",
     "run_at", "mode", "code_sha", "rules_version", "test_date", "incident_bar", "transmission_bar",
     "striker_bar", "incident_gauge", "transmission_gauge", "window_source", "search_region",
-    "stored_shift_t", "stored_shift_r", "e_ref_gpa", "flow_stress_mpa", "diagnostic_png", "errors",
+    "stored_shift_t", "stored_shift_r", "computed_shift_t", "computed_shift_r",
+    "e_ref_gpa", "flow_stress_mpa", "diagnostic_png", "errors",
     "flags",
 )
 
@@ -393,9 +403,13 @@ class Alignment(TypedDict):
     (``n/a (User)`` / ``n/a (replay)`` / ``n/a (asked)``);
     ``session_dev`` / ``session_dev_mad`` are T and R minus the session
     median, in samples and scaled MADs (``None``: not judged).
+    ``shifts`` is the applied pair (the operator's where set);
+    ``computed_shifts`` the search's pair beside it (``None``: no
+    search result), the shift the box and the bound flag judge.
     """
 
     shifts: list[int] | None
+    computed_shifts: list[int] | None
     bounds: list[list[int]]
     stored_shifts: list[int] | None
     source: str
@@ -1041,6 +1055,8 @@ def _record(row: Mapping[str, Any], key: str) -> dict[str, Any]:
     s = row.get("summary") or {}
     windows = row.get("windows") or {}
     shifts = row.get("shifts") or [None, None]
+    # The search's own pair is what its box bounds; an operator shift beside it is judged by its source
+    searched = row.get("computed_shifts") or shifts
     bounds = row.get("search_bounds") or []
     stored = row.get("stored_shifts") or [None, None]
     elastic = bool(row.get("is_elastic"))
@@ -1062,8 +1078,8 @@ def _record(row: Mapping[str, Any], key: str) -> dict[str, Any]:
         "shift_t": shifts[0], "shift_r": "n/a" if elastic else shifts[1],
         "bounds_t": _box(bounds[0]) if len(bounds) > 0 else "",
         "bounds_r": "n/a" if elastic else (_box(bounds[1]) if len(bounds) > 1 else ""),
-        "bound_dist_t_pct": _bound_distance(shifts[0], bounds[0] if bounds else None),
-        "bound_dist_r_pct": "n/a" if elastic else _bound_distance(shifts[1], bounds[1] if len(bounds) > 1 else None),
+        "bound_dist_t_pct": _bound_distance(searched[0], bounds[0] if bounds else None),
+        "bound_dist_r_pct": "n/a" if elastic else _bound_distance(searched[1], bounds[1] if len(bounds) > 1 else None),
         "ensemble_std_t": note if note else spread[0],
         "ensemble_std_r": "n/a" if elastic else (note if note else spread[1]),
         "member_agreement": note if note else (f"{agreement[0]}/{agreement[1]}" if agreement else ""),
@@ -1081,7 +1097,10 @@ def _record(row: Mapping[str, Any], key: str) -> dict[str, Any]:
         "striker_bar": s.get("striker_bar") or "", "incident_gauge": s.get("incident_gauge") or "",
         "transmission_gauge": s.get("transmission_gauge") or "", "window_source": row.get("window_source") or "",
         "search_region": row.get("search_region") or "", "stored_shift_t": stored[0],
-        "stored_shift_r": None if elastic else stored[1], "e_ref_gpa": e_ref,
+        "stored_shift_r": None if elastic else stored[1],
+        "computed_shift_t": (row.get("computed_shifts") or [None])[0],
+        "computed_shift_r": "n/a" if elastic else (row.get("computed_shifts") or [None, None])[1],
+        "e_ref_gpa": e_ref,
         "flow_stress_mpa": s.get("flow_stress_mpa"), "diagnostic_png": row.get("diagnostic_png") or "",
         "errors": " | ".join(row.get("errors") or []),
     }
@@ -1290,7 +1309,8 @@ def _test_entry(record: Mapping[str, Any], row: Mapping[str, Any], session: str,
         "detection": {"windows": row.get("windows"), "source": row.get("detection_source"),
                       "window_source": row.get("window_source"), "front_threshold": record["front_threshold"],
                       "amp_t_over_i": record["amp_t_over_i"], "amp_r_over_i": record["amp_r_over_i"]},
-        "alignment": {"shifts": row.get("shifts"), "bounds": row.get("search_bounds") or [],
+        "alignment": {"shifts": row.get("shifts"), "computed_shifts": row.get("computed_shifts"),
+                      "bounds": row.get("search_bounds") or [],
                       "stored_shifts": row.get("stored_shifts"), "source": record["shift_source"],
                       "search_region": row.get("search_region"), "seed": record["seed"],
                       "ensemble_note": row.get("ensemble_note"), "ensemble_std": row.get("ensemble_spread"),

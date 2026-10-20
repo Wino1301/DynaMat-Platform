@@ -244,6 +244,25 @@ class TestFlagThresholds:
         rec = _records(_result(shifts=(shift, -3000), search_bounds=((1000, 1200), (-3100, -2900))))[0]
         assert ("bound_dist_t_pct" in rec["flags"]) is flagged
 
+    def test_an_operator_shift_outside_the_box_is_not_on_a_bound(self):
+        # the operator's T 1500 lies outside the box; the search's own 1100 sits mid-box
+        rec = _records(_result(shifts=(1500, -3000), computed_shifts=(1100, -3000), shift_source="User",
+                               search_bounds=((1000, 1200), (-3100, -2900))))[0]
+        assert rec["bound_dist_t_pct"] == pytest.approx(100.0)
+        assert "bound_dist_t_pct" not in rec["flags"]
+        assert (rec["shift_t"], rec["computed_shift_t"]) == (1500, 1100)
+
+    def test_the_computed_shift_on_a_bound_still_flags_beside_an_operator_shift(self):
+        rec = _records(_result(shifts=(1100, -3000), computed_shifts=(1009, -3000), shift_source="User",
+                               search_bounds=((1000, 1200), (-3100, -2900))))[0]
+        assert "bound_dist_t_pct" in rec["flags"]
+
+    def test_the_page_carries_the_computed_pair(self):
+        rows = [R.build_row(_result(shifts=(1500, -3000), computed_shifts=(1100, -3000), shift_source="User"))]
+        entry = R.dashboard_data(rows, title="t")["tests"][0]
+        assert entry["alignment"]["computed_shifts"] == [1100, -3000]
+        assert entry["alignment"]["shifts"] == [1500, -3000]
+
     @pytest.mark.parametrize("std, flagged", [(50.0, False), (50.5, True)])
     def test_pass_two_std(self, std, flagged):
         rec = _records(_result(ensemble_spread=(3.0, std)))[0]

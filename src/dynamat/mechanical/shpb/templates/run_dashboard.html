@@ -342,7 +342,10 @@ function testRow(t) {
     const hit = t.flags.find(x => keys.includes(x.key) && (x.tier === "action" || x.tier === "review"));
     return `<td class="${cls}${hit ? (hit.tier === "action" ? " flagcell" : " warncell") : ""}"${hit ? ` title="${esc(hit.text)}"` : ""}>${html}</td>`;
   };
-  const shiftCell = (i, keys) => a.shifts && (i === 0 || !t.elastic) ? cell(keys, `<span class="shift">${f(a.shifts[i])}${boundTrack(a.shifts[i], (a.bounds || [])[i])}</span>`) : `<td class="num">n/a</td>`;
+  // The track shows where the search's own shift sits in its box; an operator's shift shows the computed one beneath it
+  const searched = i => (a.computed_shifts || a.shifts)[i];
+  const computedNote = i => a.computed_shifts && a.computed_shifts[i] !== a.shifts[i] ? `<small class="muted" title="the search's shift">computed ${f(a.computed_shifts[i])}</small>` : "";
+  const shiftCell = (i, keys) => a.shifts && (i === 0 || !t.elastic) ? cell(keys, `<span class="shift">${f(a.shifts[i])}${computedNote(i)}${boundTrack(searched(i), (a.bounds || [])[i])}</span>`) : `<td class="num">n/a</td>`;
   const chips = t.flags.filter(x => x.tier !== "info").sort((p, q) => TIER_ORDER.indexOf(p.tier) - TIER_ORDER.indexOf(q.tier))
     .map(x => `<span class="chip t-${x.tier}" title="${esc(x.text)}">${esc(x.label)}</span>`);
   const uniq = [...new Map(chips.map(c => [c, c])).values()];
@@ -381,7 +384,7 @@ function drawer(t) {
     <div class="dr-stack"><div class="kv">
       ${kv("Specimen", [["specimen", esc(t.specimen)], ["shaper", esc(human(t.pulse_shaper))], ["incident gauge", esc(local(t.gauges.incident) || "–")], ["transmission gauge", esc(local(t.gauges.transmission) || "–")], ["run time", f(t.elapsed_s, 1) + " s"]])}
       ${kv("Detection", [["I window", w.incident ? w.incident.join(" … ") : "–"], ["T window", w.transmitted ? w.transmitted.join(" … ") : "–"], ["R window", w.reflected ? w.reflected.join(" … ") : "n/a"], ["parameters", esc(Object.values(d.source || {})[0] || "–")], ["t = 0 threshold", f(d.front_threshold, 3)], ["T/I · R/I", `${f(d.amp_t_over_i, 2)} · ${f(d.amp_r_over_i, 2)}`]])}
-      ${kv("Alignment", [["shifts T / R", `${f(a.shifts?.[0])} / ${f(a.shifts?.[1])}`], ["box T", box(0)], ["box R", box(1)], ["stored", stored], ["seed", f(a.seed)], ["ensemble", esc(ens)], ["vs session", isNum(a.session_dev_mad?.[0]) ? `${f(a.session_dev_mad[0], 1)} / ${f(a.session_dev_mad[1], 1)} MAD` : "not judged"]])}
+      ${kv("Alignment", [["shifts T / R", `${f(a.shifts?.[0])} / ${f(a.shifts?.[1])}`], ["computed T / R", a.computed_shifts ? `${f(a.computed_shifts[0])} / ${f(a.computed_shifts[1])}` : "–"], ["box T", box(0)], ["box R", box(1)], ["stored", stored], ["seed", f(a.seed)], ["ensemble", esc(ens)], ["vs session", isNum(a.session_dev_mad?.[0]) ? `${f(a.session_dev_mad[0], 1)} / ${f(a.session_dev_mad[1], 1)} MAD` : "not judged"]])}
       ${kv("Results", [["E (10–40 % peak)", f(r.e_gpa, 1) + " GPa"], ["reference E", r.e_ref_gpa ? f(r.e_ref_gpa) + " GPa" : "–"], ["timing RMS", f(e.timing_rms, 1) + " samples"], ["1w–3w RMS", f(e.rms_1w_3w_pct, 1) + " %"]])}
     </div>
     <div><h4>Acceptance checks</h4><table class="checks"><tbody>${t.checks.map(c => {
@@ -418,7 +421,7 @@ function methodBlock() {
   return `<footer class="method"><div><h3>Alignment method</h3><p class="muted" style="margin:4px 0 0">Two-pass seeded ensemble, ${en.pass1_runs ?? "–"} + ${en.pass2_runs ?? "–"} runs, population ${en.popsize ?? "–"}; members agree within ${en.agreement_samples ?? "–"} samples.</p>
       <div class="weights">${wts.map(([k, v]) => `<div><span>${esc(k)}</span><span class="bar" style="width:${(v / max * 100).toFixed(1)}%"></span><span style="text-align:right">${f(v, 3)}</span></div>`).join("")}</div></div>
     <div><h3>Flag rules</h3><ul>
-      <li>Shift within ${f(th.bound_near_fraction * 100)} % of the half-width from its search-box edge (review)</li>
+      <li>Searched (computed) shift within ${f(th.bound_near_fraction * 100)} % of the half-width from its search-box edge (review); an operator's shift is not judged against the box</li>
       <li>Pass-2 spread above ${f(th.ensemble_std_max)} samples, or fewer than ${th.min_agreeing_members} members agreeing (review)</li>
       <li>Shift, FBC, timing or 1w–3w RMS more than ${f(th.session_mad_limit)} MAD off its session (sessions of ${th.session_min_tests}+; review)</li>
       <li>Striker velocity more than ${f(th.striker_velocity_tolerance * 100)} % off the session median (review)</li>

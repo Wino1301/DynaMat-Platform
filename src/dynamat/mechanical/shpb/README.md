@@ -47,7 +47,7 @@ Each flag has a **tier** (`FLAG_TIERS`, `FLAG_LABELS`):
 | Tier | Flags |
 |---|---|
 | action | the run failed or asked for bounds (`status`); a window at the record edge or a segment cutting a lobe (check 5) |
-| review | a searched shift within 10 % of the half-width from a bound (`BOUND_NEAR_FRACTION`); pass-2 std > 50 samples (`ENSEMBLE_STD_MAX`); fewer than 4 of 5 members agreeing (`MIN_AGREEING_MEMBERS`); a shift, FBC, timing RMS (check 8) or 1w-3w RMS more than 3 scaled MADs from the session median (`SESSION_MAD_LIMIT`, sessions of 3+, MAD floors); striker velocity > 10 % off the session median (`STRIKER_VELOCITY_TOLERANCE`); toe > 1.5 % (`checks.TOE_STRAIN_FLAG`); a failed acceptance check (`CHECK_FLAG_TIER`) |
+| review | a searched (computed) shift within 10 % of the half-width from a bound (`BOUND_NEAR_FRACTION`; an operator shift beside it is not judged against the box); pass-2 std > 50 samples (`ENSEMBLE_STD_MAX`); fewer than 4 of 5 members agreeing (`MIN_AGREEING_MEMBERS`); a shift, FBC, timing RMS (check 8) or 1w-3w RMS more than 3 scaled MADs from the session median (`SESSION_MAD_LIMIT`, sessions of 3+, MAD floors); striker velocity > 10 % off the session median (`STRIKER_VELOCITY_TOLERANCE`); toe > 1.5 % (`checks.TOE_STRAIN_FLAG`); a failed acceptance check (`CHECK_FLAG_TIER`) |
 | info | E outside +/- 30 % of the material's `dyn:hasElasticModulus` (`E_REFERENCE_TOLERANCE`; SHPB moduli are typically far below the static one); default detection parameters |
 | known | a failed check a `KNOWN_ISSUES` rule explains: `KnownIssue(check, gauge_role, gauge, text)`; today check 3 on a test whose transmission gauge is `StrainGauge_SHPB_002` (legacy gauge position) |
 
