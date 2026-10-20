@@ -211,7 +211,10 @@ def extract_metrics_inputs(state, ontology_manager) -> dict:
         ``equipment_properties``, ``specimen_data``,
         ``calculation_results_si``, ``raw_df``, ``time_vector``,
         ``sampling_interval``, ``alignment_form_data``,
-        ``pulse_characteristics``, ``equipment_form_data``,
+        ``pulse_characteristics`` / ``detection_form_data`` (the incident
+        pulse points in effect end the pulse:
+        :func:`~dynamat.mechanical.shpb.pipeline.effective_pulse_points`),
+        ``equipment_form_data``,
         ``daq_config`` (optional).
     ontology_manager : OntologyManager
         Required (raises :class:`ValueError` if ``None``).  Used for
@@ -388,14 +391,16 @@ def extract_metrics_inputs(state, ontology_manager) -> dict:
         if 'reflected' not in raw_signals and 'incident' in raw_signals:
             raw_signals['reflected'] = raw_signals['incident']
 
-    # Pulse boundaries: front index (t=0) + pulse duration from equipment
+    # Pulse boundaries: front index (t=0) + the incident pulse points in
+    # effect (the operator's when set, else the computed 2L/C; 2026-10-19).
+    from ..pipeline import effective_pulse_points
+
     pulse_start_idx = 0
     pulse_end_idx = len(stress_1w) if stress_1w is not None else 0
 
     search = getattr(state, 'shift_search', None)
     front_idx = search.front_index if search is not None else None
-    pulse_chars = getattr(state, 'pulse_characteristics', None) or {}
-    pulse_points = pulse_chars.get('pulse_points')
+    pulse_points = effective_pulse_points(state, 'incident')
 
     if front_idx is not None and pulse_points is not None:
         pulse_start_idx = int(front_idx)

@@ -506,6 +506,35 @@ def computed_settings(
     return out
 
 
+def effective_pulse_points(state: Any, pulse: str = "incident") -> int | None:
+    """The pulse points in effect for *pulse*: the operator's value when set, else the computed 2L/C.
+
+    The count the detection ran with (``state.detection_form_data[pulse]``
+    holds the operator's count where one is set and the computed one
+    otherwise, on the wizard, the headless service and a loaded record),
+    falling back to the striker's 2L/C (``state.pulse_characteristics``)
+    when the detection data carries none.  The metrics bridge ends the
+    trust card's pulse at the front index plus the incident's (user
+    decision 2026-10-19: the metrics follow the value in effect).
+
+    Parameters
+    ----------
+    state : object
+        An analysis state (headless or the wizard's).
+    pulse : str, optional
+        The pulse.
+
+    Returns
+    -------
+    int or None
+    """
+    detection = (getattr(state, "detection_form_data", None) or {}).get(pulse) or {}
+    points = form_number(detection, "hasPulsePoints")
+    if points is None:
+        points = (getattr(state, "pulse_characteristics", None) or {}).get("pulse_points")
+    return None if points is None else int(round(float(points)))
+
+
 def _default_k_trials(ontology_manager: OntologyManager | None, pulse: str) -> str:
     """A pulse's computed k-trials: the ontology default with the pulse's per-link override."""
     from .io import operator_values as OV

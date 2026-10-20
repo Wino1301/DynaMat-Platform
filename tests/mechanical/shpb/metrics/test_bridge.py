@@ -97,6 +97,7 @@ class _StubState:
         self.alignment_form_data = kwargs.get('alignment_form_data', {})
         self.shift_search = kwargs.get('shift_search')
         self.pulse_characteristics = kwargs.get('pulse_characteristics', {})
+        self.detection_form_data = kwargs.get('detection_form_data', {})
         self.equipment_form_data = kwargs.get('equipment_form_data', {})
         self.daq_config = kwargs.get('daq_config', {})
 
@@ -316,6 +317,28 @@ class TestExtractMetricsInputs:
         out = extract_metrics_inputs(state, _StubOM())
         assert out['pulse_start_idx'] == 250
         assert out['pulse_end_idx'] == 750
+
+    def test_an_operator_pulse_points_record_ends_the_pulse_at_its_value(self):
+        """The pulse ends at front + the incident pulse points in effect (the operator's 420, not 2L/C 500).
+
+        User decision 2026-10-19: the metrics follow the value in effect
+        (``pipeline.effective_pulse_points``) on every route.
+        """
+        from dynamat.mechanical.shpb.io.shift_search import ShiftSearch
+
+        state = _StubState(
+            equipment_properties={
+                'incident_bar': {'material_uri': 'dyn:SS316'},
+                'striker_bar': {'length': 0.3},
+                'incident_gauge': {'distance_from_specimen': 1.0},
+            },
+            specimen_data={f'{_DYN}hasMaterial': 'dyn:SS316'},
+            calculation_results_si={'stress_1w': np.zeros(1000)},
+            shift_search=ShiftSearch(0, 0, "Computed", "Computed", front_index=250),
+            pulse_characteristics={'pulse_points': 500},
+            detection_form_data={'incident': {f'{_DYN}hasPulsePoints': {'value': 420.0}}},
+        )
+        assert extract_metrics_inputs(state, _StubOM())['pulse_end_idx'] == 250 + 420
 
     @pytest.mark.parametrize("shift, expected", [(-40, 59), (35, 99), (None, 99)])
     def test_transmitted_end_skips_a_negative_shift_fill(self, shift, expected):
