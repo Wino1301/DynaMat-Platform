@@ -22,16 +22,17 @@ The choices kept this way, per record:
   (:func:`add_window`, :func:`read_window`);
 - each pulse's ``dyn:hasPulsePoints``, the alignment's
   ``dyn:hasFrontThreshold`` and the segmentation's ``dyn:hasSegmentPoints``:
-  unitless ``qudt:QuantityValue`` per source (:func:`add_setting`,
-  :func:`read_setting`);
+  unitless ``qudt:QuantityValue`` per source; each pulse's
+  ``dyn:hasKTrials``: a ``dyn:KTrialsValue`` per source (``rdf:value``,
+  the list; :func:`add_setting`, :func:`read_setting`);
 - the shifts on the test: written and read by
   :mod:`~dynamat.mechanical.shpb.io.shift_search` (the computed shift is
   the search's, ``prov:wasGeneratedBy`` the ``dyn:ShiftSearchActivity``),
   with :func:`operator_value` deciding whether the operator's is stored.
 
 "Computed" is what the method decides today: the striker's 2L/C for the
-pulse points, the ontology default for the threshold and the segment
-length (:func:`~dynamat.mechanical.shpb.pipeline.computed_settings`), the
+pulse points, the ontology default for the k-trials (per pulse), the
+threshold and the segment length (:func:`~dynamat.mechanical.shpb.pipeline.computed_settings`), the
 detector's window from the effective detection parameters, the shift
 search's choice.  A re-analysis recomputes the computed values and keeps
 a stored operator value in effect (the readers hand back only the
@@ -56,6 +57,8 @@ Ontology Terms
 - ``dyn:hasWindowSource`` -- deprecated, read only
 - ``dyn:hasPulsePoints`` / ``dyn:hasFrontThreshold`` /
   ``dyn:hasSegmentPoints`` -- unitless QV pairs (plain literals, legacy)
+- ``dyn:hasKTrials`` / ``dyn:KTrialsValue`` / ``rdf:value`` -- the
+  k-trials pair (a plain string, legacy)
 - ``dc:source`` -- ``"Computed"`` / ``"User"``
 - ``prov:wasGeneratedBy`` -- a computed value's activity (the test)
 - ``prov:wasDerivedFrom`` -- an operator value's computed value
@@ -92,12 +95,18 @@ _QUDT_VALUE = URIRef("http://qudt.org/schema/qudt/numericValue")
 COMPUTED = "Computed"
 USER = "User"
 
-#: The settings kept as operator value pairs (property URIs; unitless QVs).
+#: The settings kept as operator value pairs (property URIs).
 PULSE_POINTS = f"{DYN_NS}hasPulsePoints"
+K_TRIALS = f"{DYN_NS}hasKTrials"
 FRONT_THRESHOLD = f"{DYN_NS}hasFrontThreshold"
 SEGMENT_POINTS = f"{DYN_NS}hasSegmentPoints"
-#: Setting -> whether its values are integer sample counts.
-SETTINGS: dict[str, bool] = {PULSE_POINTS: True, FRONT_THRESHOLD: False, SEGMENT_POINTS: True}
+#: Setting -> the kind of its values: ``"count"`` (an integer sample count in a
+#: unitless QV), ``"real"`` (a unitless QV), ``"list"`` (a comma-separated list of
+#: numbers in a ``dyn:KTrialsValue``, ``rdf:value``).
+SETTINGS: dict[str, str] = {PULSE_POINTS: "count", K_TRIALS: "list", FRONT_THRESHOLD: "real",
+                            SEGMENT_POINTS: "count"}
+#: The per-pulse settings (on each dyn:PulseDetectionParams).
+PULSE_SETTINGS = (PULSE_POINTS, K_TRIALS)
 
 #: A pulse's window: the link and the window node's fields.
 PULSE_WINDOW = f"{DYN_NS}hasPulseWindow"
@@ -161,10 +170,38 @@ class StoredPair:
         return COMPUTED if self.computed is not None else None
 
 
+def k_list(value: Any) -> tuple[float, ...]:
+    """The numbers of a k-trials list (``"6000,4000,2000"``; ``;`` also separates)."""
+    if isinstance(value, (list, tuple)):
+        return tuple(float(v) for v in value)
+    return tuple(float(part) for part in str(value).replace(";", ",").split(",") if part.strip())
+
+
+def normalise(prop: str, value: Any) -> Any:
+    """*value* as its setting's kind stores it: an ``int`` count, a ``float``, or a list string."""
+    if value is None:
+        return None
+    kind = SETTINGS[prop]
+    if kind == "list":
+        return value.strip() if isinstance(value, str) else ",".join(f"{v:g}" for v in k_list(value))
+    if kind == "count":
+        return int(round(float(value)))
+    return float(value)
+
+
 def same(a: Any, b: Any) -> bool:
-    """Whether two values of one choice are equal (windows and counts exactly, reals to :data:`_REL_TOL`)."""
+    """Whether two values of one choice are equal.
+
+    Windows and counts exactly, reals to :data:`_REL_TOL`, k-trials lists
+    by their numbers (``"6000,4000,2000"`` equals ``"6000.0,4000.0,2000.0"``).
+    """
     if a is None or b is None:
         return a is None and b is None
+    if isinstance(a, str) or isinstance(b, str):
+        try:
+            return k_list(a) == k_list(b)
+        except ValueError:
+            return str(a).strip() == str(b).strip()
     if isinstance(a, (tuple, list)) or isinstance(b, (tuple, list)):
         return tuple(int(v) for v in a) == tuple(int(v) for v in b)
     return math.isclose(float(a), float(b), rel_tol=_REL_TOL, abs_tol=0.0)
@@ -213,12 +250,23 @@ def _qv(
                                           ns_manager=ns_manager)
 
 
+def _list_node(graph: Graph, value: str, source: str) -> BNode:
+    bnode = BNode()
+    graph.add((bnode, RDF.type, URIRef(f"{DYN_NS}KTrialsValue")))
+    graph.add((bnode, RDF.value, Literal(str(value), datatype=XSD.string)))
+    graph.add((bnode, _DC_SOURCE, Literal(source, datatype=XSD.string)))
+    return bnode
+
+
 def add_setting(
-    graph: Graph, node: URIRef, prop: str, *, computed: float | None, effective: float | None,
+    graph: Graph, node: URIRef, prop: str, *, computed: Any | None, effective: Any | None,
     generated_by: URIRef, ontology_graph: Graph | None = None, ns_manager: Any = None,
 ) -> None:
     """
-    Write one setting's pair on *node*: the computed QV, and the operator's when it differs.
+    Write one setting's pair on *node*: the computed value, and the operator's when it differs.
+
+    A unitless QV per value; a ``dyn:KTrialsValue`` (``rdf:value``) for
+    ``dyn:hasKTrials``.
 
     Parameters
     ----------
@@ -228,30 +276,32 @@ def add_setting(
         The detection / alignment / segmentation node.
     prop : str
         One of :data:`SETTINGS`.
-    computed : float or None
+    computed : float or str or None
         The method's value (``None``: none known; the effective value is
         then written alone, as the operator's).
-    effective : float or None
+    effective : float or str or None
         The value the analysis used (``None``: nothing to write).
     generated_by : rdflib.URIRef
         The computed value's activity (the test).
     ontology_graph, ns_manager : optional
         Passed to :func:`~dynamat.gui.parsers.rdf_core.create_quantity_value`.
     """
-    integer = SETTINGS[prop]
-
-    def number(value: float) -> float:
-        return float(int(round(float(value)))) if integer else float(value)
+    def value_node(value: Any, source: str, activity: URIRef | None) -> BNode:
+        if SETTINGS[prop] == "list":
+            bnode = _list_node(graph, normalise(prop, value), source)
+            if activity is not None:
+                graph.add((bnode, _PROV_GENERATED, activity))
+            return bnode
+        return _qv(graph, prop, float(normalise(prop, value)), source=source, activity=activity,
+                   ontology_graph=ontology_graph, ns_manager=ns_manager)
 
     computed_node = None
     if computed is not None:
-        computed_node = _qv(graph, prop, number(computed), source=COMPUTED, activity=generated_by,
-                            ontology_graph=ontology_graph, ns_manager=ns_manager)
+        computed_node = value_node(computed, COMPUTED, generated_by)
         graph.add((node, URIRef(prop), computed_node))
     user = operator_value(effective, computed)
     if user is not None:
-        user_node = _qv(graph, prop, number(user), source=USER, activity=None,
-                        ontology_graph=ontology_graph, ns_manager=ns_manager)
+        user_node = value_node(user, USER, None)
         graph.add((node, URIRef(prop), user_node))
         if computed_node is not None:
             graph.add((user_node, _PROV_DERIVED, computed_node))
@@ -316,8 +366,9 @@ def read_setting(graph: Graph, node: Any, prop: str) -> StoredPair:
     """
     The stored pair of one setting on *node*, in either schema.
 
-    Unitless QVs by ``dc:source`` (a QV without one, legacy: the
-    operator's); a plain literal (legacy): the operator's.
+    Unitless QVs (``dyn:KTrialsValue`` nodes for ``dyn:hasKTrials``) by
+    ``dc:source`` (one without, legacy: the operator's); a plain literal
+    (legacy): the operator's.
 
     Parameters
     ----------
@@ -331,12 +382,11 @@ def read_setting(graph: Graph, node: Any, prop: str) -> StoredPair:
     Returns
     -------
     StoredPair
-        Integer counts as ``int``, the threshold as ``float``.
+        Integer counts as ``int``, the threshold as ``float``, k-trials
+        as the stored string.
     """
-    integer = SETTINGS[prop]
-
-    def number(value: Any) -> int | float:
-        return int(round(float(value))) if integer else float(value)
+    def number(value: Any) -> Any:
+        return normalise(prop, value)
 
     computed = user = None
     legacy = False
@@ -344,7 +394,7 @@ def read_setting(graph: Graph, node: Any, prop: str) -> StoredPair:
         if isinstance(value, Literal):
             user, legacy = number(value.toPython()), True
             continue
-        raw = graph.value(value, _QUDT_VALUE)
+        raw = graph.value(value, RDF.value if SETTINGS[prop] == "list" else _QUDT_VALUE)
         if raw is None:
             continue
         source = _source(graph, value)
@@ -396,8 +446,15 @@ def read_window(graph: Graph, node: Any) -> StoredPair:
     return StoredPair(user=flat, legacy=True)
 
 
-def setting_from_form(value: Any) -> float | None:
-    """A setting's number from a form-data value (a plain number or a QV dict)."""
+def setting_from_form(value: Any) -> Any | None:
+    """A setting's value from a form-data value: a number (a plain number or a QV dict), or a k-trials string."""
     if isinstance(value, dict):
         value = value.get("value")
-    return None if value is None else float(value)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return value.strip()          # a k-trials list
+    return float(value)

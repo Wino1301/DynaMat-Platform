@@ -18,6 +18,8 @@ Validates that:
   legacy single-value schema: a plain literal, the flat window fields
   with no source or ``"User"`` -> the operator's (``legacy``), with
   ``"Computed"`` -> the computed one;
+- ``dyn:hasKTrials``: a ``dyn:KTrialsValue`` per source, lists equal
+  by their numbers, a legacy string read as the operator's;
 - the save gate: a written pair conforms; two computed values, an
   operator value derived from another operator value, a window with
   start >= end are violations; an operator value with no computed
@@ -103,6 +105,36 @@ class TestSettingPair:
         assert OV.read_setting(graph, DET, OV.PULSE_POINTS) == OV.StoredPair(user=14200, legacy=True)
 
 
+class TestKTrialsPair:
+    """``dyn:hasKTrials``: a ``dyn:KTrialsValue`` per source; lists compare by their numbers (2026-10-19)."""
+
+    def test_the_same_numbers_are_computed_only(self):
+        graph = Graph()
+        OV.add_setting(graph, DET, OV.K_TRIALS, computed="6000,4000,2000", effective="6000.0,4000.0,2000.0",
+                       generated_by=TEST)
+        values = _values(graph, DET, OV.K_TRIALS)
+        assert set(values) == {"Computed"}
+        node = values["Computed"]
+        assert (node, RDF.type, URIRef(DYN + "KTrialsValue")) in graph
+        assert str(graph.value(node, RDF.value)) == "6000,4000,2000" and graph.value(node, PROV_GEN) == TEST
+        assert OV.read_setting(graph, DET, OV.K_TRIALS) == OV.StoredPair(computed="6000,4000,2000")
+
+    def test_a_different_list_is_the_operators(self):
+        graph = Graph()
+        OV.add_setting(graph, DET, OV.K_TRIALS, computed="6000,4000,2000", effective="1500.0,1000.0,800.0",
+                       generated_by=TEST)
+        values = _values(graph, DET, OV.K_TRIALS)
+        assert graph.value(values["User"], PROV_DER) == values["Computed"]
+        pair = OV.read_setting(graph, DET, OV.K_TRIALS)
+        assert (pair.computed, pair.effective) == ("6000,4000,2000", "1500.0,1000.0,800.0")
+
+    def test_a_legacy_string_is_the_operators(self):
+        graph = Graph()
+        graph.add((DET, URIRef(OV.K_TRIALS), Literal("750.0", datatype=XSD.string)))
+        assert OV.read_setting(graph, DET, OV.K_TRIALS) == OV.StoredPair(user="750.0", legacy=True)
+        assert OV.operator_value("6000.0,4000.0,2000.0", "6000,4000,2000") is None
+
+
 class TestWindowPair:
     def test_equal_is_computed_only(self):
         graph = Graph()
@@ -160,7 +192,11 @@ class TestGate:
         graph = self._graph()
         OV.add_setting(graph, DET, OV.PULSE_POINTS, computed=14768, effective=14200, generated_by=TEST)
         OV.add_window(graph, DET, computed=(100, 900), effective=(300, 1100), generated_by=TEST)
+        OV.add_setting(graph, DET, OV.K_TRIALS, computed="6000,4000,2000", effective="1500,1000,800",
+                       generated_by=TEST)
         report = self._report(ontology_manager, graph)
+        assert not self._about(report.violations, "k-trials") and not self._about(report.violations, "K trials")
+        assert not self._about(report.warnings, "K trials")
         assert not self._about(report.violations, "Pulse points")
         assert not self._about(report.violations, "PulsePoints")
         assert not self._about(report.violations, "PulseWindow")
@@ -199,3 +235,8 @@ class TestGate:
         OV.add_setting(graph, DET, OV.PULSE_POINTS, computed=14768, effective=14768, generated_by=TEST)
         OV.add_window(graph, DET, computed=(900, 100), effective=(900, 100), generated_by=TEST)
         assert self._about(self._report(ontology_manager, graph).violations, "start index")
+
+    def test_a_k_trials_value_holds_numbers(self, ontology_manager):
+        graph = self._graph()
+        OV.add_setting(graph, DET, OV.K_TRIALS, computed="6000,4000,2000", effective="lots", generated_by=TEST)
+        assert self._about(self._report(ontology_manager, graph).violations, "list of numbers")

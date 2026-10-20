@@ -338,6 +338,21 @@ class TestLoadedRecordKeepsStoredDetection:
         page._save_params()
         assert fresh_state.operator_settings == {}
 
+    def test_k_trials_other_than_the_default_are_the_operators(self, page, fresh_state):
+        """``dyn:hasKTrials``: the ontology default is computed; another list is the operator's (2026-10-19)."""
+        from dynamat.mechanical.shpb.io import operator_values as OV
+
+        page._setup_ui()
+        fresh_state.pulse_characteristics = {"pulse_points": 14768}
+        self._enter(page)
+        k_trials = f"{DYN_NS}hasKTrials"
+        page.form_builder.set_form_data(page._pulse_forms["reflected"], {k_trials: "1500,1000,500"})
+        page._save_params()
+        assert fresh_state.operator_settings == {OV.slot(OV.K_TRIALS, "reflected"): "1500,1000,500"}
+        page.form_builder.set_form_data(page._pulse_forms["reflected"], {k_trials: "6000.0,4000.0,2000.0"})
+        page._save_params()                     # the default's numbers typed back: computed again
+        assert fresh_state.operator_settings == {}
+
     def test_stored_reflected_polarity_is_not_replaced_by_the_link_default(self, page, fresh_state):
         """A stored compressive reflected detection stays compressive (the link default is tensile)."""
         page._setup_ui()

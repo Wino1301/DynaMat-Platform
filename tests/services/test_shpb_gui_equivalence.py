@@ -293,6 +293,7 @@ def test_wizard_export_equals_the_writer_with_operator_values(om, specimen_folde
     headless.user_windows = dict(headless.pulse_windows)
     headless.computed_windows = {p: (s - 10, e - 10) for p, (s, e) in headless.pulse_windows.items()}
     headless.detection_form_data["incident"][OV.PULSE_POINTS] = 14200
+    headless.detection_form_data["reflected"][OV.K_TRIALS] = "1500,1000,500"
     gui = _as_wizard_state(headless)
 
     _wizard_export(gui, om, qtbot, monkeypatch)
@@ -311,6 +312,8 @@ def test_wizard_export_equals_the_writer_with_operator_values(om, specimen_folde
     pair = OV.read_setting(io_graph, incident, OV.PULSE_POINTS)
     assert pair.user == 14200 and pair.computed == headless.pulse_characteristics["pulse_points"]
     assert OV.read_window(io_graph, incident).user == headless.pulse_windows["incident"]
+    reflected = io_graph.value(test, URIRef(DYN + "hasReflectedDetectionParams"))
+    assert OV.read_setting(io_graph, reflected, OV.K_TRIALS).user == "1500,1000,500"
     alignment = io_graph.value(test, URIRef(DYN + "hasAlignmentParams"))
     assert OV.read_setting(io_graph, alignment, OV.FRONT_THRESHOLD).user == 0.1
     assert len(list(io_graph.subject_objects(derived))) >= 1 + 3 + 1 + 1   # shift, windows, points, threshold

@@ -90,17 +90,19 @@ runs the consensus trigger (never on a dry run).
 computed one).  For each pulse's window and pulse points, the t = 0
 threshold, the segment length and the shifts the record keeps the
 method's (computed) value and, when the operator's differs, the
-operator's beside it (``dc:source "User"``, ``prov:wasDerivedFrom`` the
+operator's beside it (each pulse's k-trials too) (``dc:source "User"``, ``prov:wasDerivedFrom`` the
 computed one; :mod:`dynamat.mechanical.shpb.io.operator_values`).  The
 operator's values come from the caller (``windows=``, ``shifts=``,
 ``analysis=`` ``hasPulsePoints`` / ``hasFrontThreshold`` /
 ``hasSegmentPoints``) or, on an edit, from the stored record; a given
 value equal to the computed one is stored once, as computed.  "Computed"
 is today's method: the detector's windows (with the parameters in
-effect), the striker's 2L/C, the ontology defaults of the threshold and
-the segment length, the seeded search's shifts.  ``k-trials`` stays one
-plain choice (the wizard and this service compute different k-trials for
-a new analysis: the session lending is the service's only).
+effect), the striker's 2L/C, the ontology defaults of the k-trials (per
+pulse), the threshold and the segment length, the seeded search's
+shifts.  The session's modal k-trials lent to a new analysis (below) are
+therefore an operator value (user decision 2026-10-19), recorded beside
+the computed default; an analysed record keeps its own detection (the
+session lends to a new analysis only).
 
 Ontology Terms
 --------------
@@ -278,7 +280,8 @@ _OUTPUT_FIELDS = frozenset(DYN + p for p in (
     "hasCenteredSegmentPoints",
 ))
 #: The settings kept as operator value pairs: read with io.operator_values, never as plain fields.
-_PAIR_SETTINGS = frozenset(DYN + p for p in ("hasPulsePoints", "hasFrontThreshold", "hasSegmentPoints"))
+_PAIR_SETTINGS = frozenset(DYN + p for p in ("hasPulsePoints", "hasKTrials", "hasFrontThreshold",
+                                              "hasSegmentPoints"))
 #: Deprecated alignment inputs a caller may still name: the error points to the replacement.
 _LEGACY_BOX_KEYS = frozenset(DYN + p for p in (
     "hasTransmittedSearchMin", "hasTransmittedSearchMax", "hasReflectedSearchMin", "hasReflectedSearchMax",
@@ -1024,12 +1027,16 @@ class _SHPBSave:
         for pulse, link in DETECTION_LINKS.items():
             stored = self._stored_sub_record(link, detection_form)
             if keep:
-                stored.update(self._stored_operator_settings(link, (OV.PULSE_POINTS,)))
+                stored.update(self._stored_operator_settings(link, OV.PULSE_SETTINGS))
                 window = self._stored_pair(link, None).user
                 if window is not None:
                     out["stored_windows"][pulse] = window
             given = {**common, **detection_form.normalise(analysis.get(pulse) or {})}
-            modal = _session_detection(session or [], link, detection_form)
+            # The session lends its modal values to a new analysis only: an
+            # analysed record keeps its own detection (its computed k-trials
+            # are the default, its operator's are in the stored layer).
+            modal = ({} if self._has_sub_record(link)
+                     else _session_detection(session or [], link, detection_form))
             out[pulse] = {**sub_record_defaults(self.om, _DETECTION_CLASS, link), **modal, **stored, **given}
             out[f"{pulse}_chosen"] = set(stored) | set(given)
             sources[pulse] = ("given" if set(given) & _SESSION_DETECTION else "stored" if stored
@@ -1518,7 +1525,7 @@ def analysis_choices(ttl: Path | str) -> dict[str, Any]:
         points = OV.read_setting(graph, node, OV.PULSE_POINTS).effective
         if points is not None:
             pulse_choices["hasPulsePoints"] = int(points)
-        k_trials = graph.value(node, URIRef(DYN + "hasKTrials"))
+        k_trials = OV.read_setting(graph, node, OV.K_TRIALS).effective
         if k_trials is not None:
             pulse_choices["hasKTrials"] = str(k_trials)
         if pulse_choices:
@@ -1546,15 +1553,27 @@ def analysis_choices(ttl: Path | str) -> dict[str, Any]:
 
 
 def _session_detection(session: list[tuple[Graph, URIRef]], link: str, form: FormValues) -> dict[str, Any]:
-    """The modal :data:`_SESSION_DETECTION` values of the session records' sub-record behind *link*."""
+    """The modal :data:`_SESSION_DETECTION` values of the session records' sub-record behind *link*.
+
+    A neighbour's k-trials are the list its detection ran with (its
+    operator value, else its computed one; either schema).  Lent to a new
+    analysis they are an operator value: the computed k-trials are the
+    ontology default (2026-10-19).
+    """
     from collections import Counter
+
+    from dynamat.mechanical.shpb.io import operator_values as OV
 
     votes: dict[str, Counter] = {}
     for graph, test in session:
         node = graph.value(test, URIRef(link))
         if node is None:
             continue
-        for prop, value in record_values(graph, node).items():
+        values = {prop: value for prop, value in record_values(graph, node).items() if prop != OV.K_TRIALS}
+        k_trials = OV.read_setting(graph, node, OV.K_TRIALS).effective
+        if k_trials is not None:
+            values[OV.K_TRIALS] = ",".join(f"{v:g}" for v in OV.k_list(k_trials))
+        for prop, value in values.items():
             if prop in _SESSION_DETECTION and value is not None:
                 votes.setdefault(prop, Counter())[str(value)] += 1
     modal = {prop: counts.most_common(1)[0][0] for prop, counts in votes.items()}

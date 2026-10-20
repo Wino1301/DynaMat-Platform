@@ -15,6 +15,8 @@ Validates that:
   value, ``dyn:hasMeasuredWaveSpeed``), an elastic test type on a
   specimen, no user, an unknown specimen, an existing record on create;
 - a setup edit keeps the creation stamps;
+- k-trials are an operator value pair too: the session-lent and a
+  stored legacy list are the operator's, beside the computed default;
 - the analysis stage with the operator's windows and shifts (2026-10-19)
   still detects and searches: the record keeps the computed windows and
   shifts and the operator's beside them (``dc:source "User"``,
@@ -452,7 +454,8 @@ class TestAnalysis:
             assert result.detection_source == {p: "session (1)" for p in ("incident", "transmitted", "reflected")}
             graph, test = result.record.graph, URIRef(DYN + TEST_ID)
             reflected = graph.value(test, URIRef(DYN + "hasReflectedDetectionParams"))
-            assert str(graph.value(reflected, URIRef(DYN + "hasKTrials"))) == "1500.0,1000.0,500.0"
+            # the session-lent list is an operator value beside the computed default (2026-10-19)
+            assert _pair(graph, reflected, "hasKTrials") == ("6000,4000,2000", "1500,1000,500")
             for pulse, (start, _) in result.windows.items():
                 assert abs(start - STORED_WINDOWS[pulse][0]) < 4000, (pulse, result.windows)
             other = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
@@ -563,7 +566,8 @@ class TestAnalysis:
         incident = graph.value(test, URIRef(DYN + "hasIncidentDetectionParams"))
         # the stored 15383 is the operator's; the computed 2L/C is recorded beside it
         assert _pair(graph, incident, "hasPulsePoints") == (14768, 15383)
-        assert str(graph.value(incident, URIRef(DYN + "hasKTrials"))) == "5000.0,2000.0,1000.0"
+        # the stored (legacy) list is the operator's, beside the computed default
+        assert _pair(graph, incident, "hasKTrials") == ("6000,4000,2000", "5000.0,2000.0,1000.0")
         alignment = graph.value(test, URIRef(DYN + "hasAlignmentParams"))
         # the stored 0.08 equals the computed threshold: stored once, as computed
         assert _pair(graph, alignment, "hasFrontThreshold") == (pytest.approx(0.08), None)

@@ -80,6 +80,10 @@ from .metadata import ClassMetadata, PropertyMetadata, UnitInfo
 
 logger = logging.getLogger(__name__)
 
+#: dyn:hasWidgetType values that make a property a string form field, whatever
+#: its range (the form edits the value as text; dyn:hasKTrials since 2026-10-19).
+_TEXT_WIDGET_TYPES = frozenset({"line_edit", "text_area"})
+
 
 class MissingGroupOrderError(ValueError):
     """
@@ -657,7 +661,16 @@ class GUISchemaBuilder:
         return spaced.title()
         
     def _determine_data_type_from_results(self, result: Dict[str, Any]) -> str:
-        """Resolve the primitive data type of a property from its SPARQL row."""
+        """Resolve the primitive data type of a property from its SPARQL row.
+
+        A property whose ``dyn:hasWidgetType`` names a text widget
+        (:data:`_TEXT_WIDGET_TYPES`) is a string field whatever its range:
+        the form edits its value as text and the writer builds the stored
+        node (``dyn:hasKTrials``: a ``dyn:KTrialsValue`` per source since
+        2026-10-19).
+        """
+        if str(result.get('widgetType') or '') in _TEXT_WIDGET_TYPES:
+            return 'string'
          
         # Measurement properties have defaultUnit or quantityKind
         if result.get('defaultUnit') or result.get('quantityKind'):

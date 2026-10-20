@@ -52,7 +52,7 @@ window and pulse points, the t = 0 threshold, the segment length and the
 shifts, and the operator's beside it when it differs
 (:mod:`~dynamat.mechanical.shpb.io.operator_values`).  The form data
 holds the value in effect; :func:`computed_settings` is the method's
-value of the three settings, today's rule on both routes (the striker's
+value of the four settings, today's rule on both routes (the striker's
 2L/C, the ontology defaults), and ``state.operator_settings`` names the
 settings an operator set (the computed value is recomputed for the
 others).
@@ -72,7 +72,7 @@ Ontology Terms
   ``dyn:hasDetectionUpperBound`` / ``dyn:hasSelectionMetric`` /
   ``dyn:hasPulseWindow`` (``dyn:PulseWindow``: ``dyn:hasStartIndex`` /
   ``dyn:hasEndIndex``, computed and the operator's)
-- ``dyn:hasPulsePoints`` / ``dyn:hasFrontThreshold`` /
+- ``dyn:hasPulsePoints`` / ``dyn:hasKTrials`` / ``dyn:hasFrontThreshold`` /
   ``dyn:hasSegmentPoints`` -- operator value pairs
   (:func:`computed_settings`)
 - ``dyn:SegmentationParams`` -- ``dyn:hasSegmentPoints`` /
@@ -457,8 +457,11 @@ def computed_settings(
 
     ``dyn:hasPulsePoints`` per pulse: the striker's 2L/C at the sampling
     interval (``state.pulse_characteristics['pulse_points']``), else the
-    ontology default; ``dyn:hasFrontThreshold`` and
-    ``dyn:hasSegmentPoints``: the ontology defaults
+    ontology default; ``dyn:hasKTrials`` per pulse: the ontology default
+    with the pulse's per-link override (user decision 2026-10-19: the
+    headless service's session lending is an operator value);
+    ``dyn:hasFrontThreshold`` and ``dyn:hasSegmentPoints``: the ontology
+    defaults
     (``gui:hasDefaultValue``), the values the wizard's forms open on and
     the headless service starts from.  No new decision rule is wired
     here (``decision_rules.pick_front_threshold`` /
@@ -478,7 +481,7 @@ def computed_settings(
     -------
     dict
         :func:`~dynamat.mechanical.shpb.io.operator_values.slot` keys
-        (``"incident|<hasPulsePoints>"`` ..., the threshold and segment
+        (``"incident|<hasPulsePoints>"``, ``"incident|<hasKTrials>"`` ..., the threshold and segment
         property URIs) -> the computed value.
     """
     from .core.pulse_alignment import DEFAULT_FRONT_THRESHOLD
@@ -496,9 +499,26 @@ def computed_settings(
     pulse_points = (int(points) if points else
                     int(default("PulseDetectionParams", OV.PULSE_POINTS, _DEFAULT_PULSE_POINTS)))
     out: dict[str, Any] = {OV.slot(OV.PULSE_POINTS, pulse): pulse_points for pulse in pulses}
+    for pulse in pulses:
+        out[OV.slot(OV.K_TRIALS, pulse)] = _default_k_trials(ontology_manager, pulse)
     out[OV.FRONT_THRESHOLD] = float(default("AlignmentParams", OV.FRONT_THRESHOLD, DEFAULT_FRONT_THRESHOLD))
     out[OV.SEGMENT_POINTS] = int(default("SegmentationParams", OV.SEGMENT_POINTS, _DEFAULT_SEGMENT_POINTS))
     return out
+
+
+def _default_k_trials(ontology_manager: OntologyManager | None, pulse: str) -> str:
+    """A pulse's computed k-trials: the ontology default with the pulse's per-link override."""
+    from .io import operator_values as OV
+
+    if ontology_manager is None:
+        return _DEFAULT_K_TRIALS
+    from dynamat.ontology.query.form_defaults import sub_record_defaults
+
+    from .io.record_writer import DETECTION_LINKS
+
+    value = sub_record_defaults(ontology_manager, f"{DYN_NS}PulseDetectionParams",
+                                DETECTION_LINKS[pulse]).get(OV.K_TRIALS)
+    return str(value) if value else _DEFAULT_K_TRIALS
 
 
 def note_operator_setting(
@@ -539,7 +559,7 @@ def note_operator_setting(
     if user is None:
         settings.pop(key, None)
     else:
-        settings[key] = int(round(float(user))) if OV.SETTINGS[prop] else float(user)
+        settings[key] = OV.normalise(prop, user)
     state.operator_settings = settings
     return settings.get(key)
 

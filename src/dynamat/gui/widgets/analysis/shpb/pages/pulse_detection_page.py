@@ -17,6 +17,8 @@ Ontology Terms
 - ``dyn:hasPulsePoints`` — the count the detector looks for: an
   operator value pair (the striker's 2L/C computed, the form's value the
   operator's when it differs; ``state.operator_settings``)
+- ``dyn:hasKTrials`` — an operator value pair too (the ontology default
+  computed, per pulse; a typed list is the operator's when it differs)
 - ``dyn:hasPulseWindow`` (``dyn:PulseWindow``: ``dyn:hasStartIndex`` /
   ``dyn:hasEndIndex`` / ``dyn:hasWindowLength``) — the detector's
   window (``state.computed_windows``, ``dc:source "Computed"``) and a
@@ -518,7 +520,8 @@ class PulseDetectionPage(BaseSHPBPage):
         computed one (the striker's 2L/C,
         :func:`~dynamat.mechanical.shpb.pipeline.computed_settings`) it is
         the operator's (``state.operator_settings``), else it is computed
-        (typing 2L/C back drops the operator's).  The windows stay out of
+        (typing 2L/C back drops the operator's); ``dyn:hasKTrials`` alike
+        against the ontology default.  The windows stay out of
         the form data: the writer records ``state.computed_windows`` and
         ``state.pulse_windows`` (the operator's where kept); a kept
         operator window whose computed window is missing gets one detected
@@ -529,9 +532,9 @@ class PulseDetectionPage(BaseSHPBPage):
         pulses = self._active_pulse_types
         computed = computed_settings(self.state, self.ontology_manager, pulses)
         for pulse_type in pulses:
-            note_operator_setting(self.state, OV.PULSE_POINTS,
-                                  self.state.detection_form_data[pulse_type].get(OV.PULSE_POINTS),
-                                  computed, pulse_type)
+            for prop in OV.PULSE_SETTINGS:      # pulse points, k-trials
+                note_operator_setting(self.state, prop, self.state.detection_form_data[pulse_type].get(prop),
+                                      computed, pulse_type)
         missing = [p for p in self.state.user_windows if p in pulses and p not in self.state.computed_windows]
         if missing:
             self.state.computed_windows.update(detect_windows(self.state, missing, missing_ok=True))

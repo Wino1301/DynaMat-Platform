@@ -45,7 +45,7 @@ Ontology Terms
   ``dyn:hasTransmittedShiftValue`` / ``dyn:hasTransmittedSearchMin`` /
   ``dyn:hasAlignmentSeed`` / ``dyn:hasShiftSource`` of a record written
   before 2026-10-16 included)
-- ``dyn:hasPulseWindow`` / ``dyn:hasPulsePoints`` / ``dyn:hasFrontThreshold``
+- ``dyn:hasPulseWindow`` / ``dyn:hasPulsePoints`` / ``dyn:hasKTrials`` / ``dyn:hasFrontThreshold``
   / ``dyn:hasSegmentPoints`` — operator value pairs, read by
   :mod:`dynamat.mechanical.shpb.io.operator_values` (the legacy flat
   window fields and plain literals included): the form data gets the
@@ -497,9 +497,9 @@ class TestTTLLoader:
 
         The operator value pairs
         (:mod:`~dynamat.mechanical.shpb.io.operator_values`): the form
-        data's ``dyn:hasPulsePoints`` is the count the record detected
-        with (the operator's, else the computed one), an operator count
-        also lands in ``state.operator_settings``; the windows never
+        data's ``dyn:hasPulsePoints`` and ``dyn:hasKTrials`` are the ones
+        the record detected with (the operator's, else the computed one),
+        an operator value also lands in ``state.operator_settings``; the windows never
         reach the form data: the computed one goes to
         ``state.computed_windows``, the operator's to
         ``state.user_windows``, the one applied to ``state.pulse_windows``.
@@ -520,13 +520,14 @@ class TestTTLLoader:
                     "parameters will fall back to defaults", det_uri,
                 )
                 continue
-            for prop in OV.WINDOW_PROPERTIES | {OV.PULSE_POINTS}:
+            for prop in OV.WINDOW_PROPERTIES | set(OV.PULSE_SETTINGS):
                 props.pop(prop, None)
-            points = OV.read_setting(self._graph, det_uri, OV.PULSE_POINTS)
-            if points.effective is not None:
-                props[OV.PULSE_POINTS] = points.effective
-            if points.user is not None:
-                settings[OV.slot(OV.PULSE_POINTS, key)] = points.user
+            for prop in OV.PULSE_SETTINGS:
+                pair = OV.read_setting(self._graph, det_uri, prop)
+                if pair.effective is not None:
+                    props[prop] = pair.effective
+                if pair.user is not None:
+                    settings[OV.slot(prop, key)] = pair.user
             windows = OV.read_window(self._graph, det_uri)
             if windows.computed is not None:
                 state.computed_windows[key] = windows.computed

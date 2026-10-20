@@ -34,7 +34,7 @@ Properties (DynaMat — `dyn:`):
 - `dyn:isRequired` — field required at save time
 - `dyn:hasMinValue` / `dyn:hasMaxValue` — numeric bounds
 - `dyn:hasUnit` — canonical storage unit; the unit combo opens on it (other compatible units are display-only)
-- `dyn:hasWidgetType` — explicit widget override (bypasses type-based inference)
+- `dyn:hasWidgetType` — explicit widget override (bypasses type-based inference); a text widget (`line_edit` / `text_area`) also makes the property a string field whatever its range (`dyn:hasKTrials`, stored as a `dyn:KTrialsValue` node per source since 2026-10-19, is edited as text)
 
 Properties (QUDT):
 - `qudt:hasQuantityKind` — drives compatible-unit expansion via `QUDTManager`

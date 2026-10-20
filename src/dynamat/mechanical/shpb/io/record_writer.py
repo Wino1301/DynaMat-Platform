@@ -54,7 +54,7 @@ Ontology Terms
   series and files (``dyn:hasFilePath`` relative to the bundle)
 - ``dyn:hasPulseRiseTime`` / ``dyn:hasMeasuredWaveSpeed`` --
   ``dc:source "Computed"`` + ``prov:wasGeneratedBy`` the test
-- ``dyn:hasPulseWindow`` / ``dyn:hasPulsePoints`` / ``dyn:hasFrontThreshold``
+- ``dyn:hasPulseWindow`` / ``dyn:hasPulsePoints`` / ``dyn:hasKTrials`` / ``dyn:hasFrontThreshold``
   / ``dyn:hasSegmentPoints`` / the shifts -- operator value pairs
   (:mod:`~dynamat.mechanical.shpb.io.operator_values`: the computed value,
   and the operator's beside it when it differs)
@@ -317,10 +317,10 @@ def detection_graph(state: Any, *, writer: InstanceWriter) -> Graph:
 
     A form without ``dyn:appliedToSeries`` gets the raw series its pulse
     was detected on (the reflected pulse: the incident bar's), as the
-    detection page injects it.  Each pulse's ``dyn:hasPulsePoints`` and
-    window are operator value pairs
+    detection page injects it.  Each pulse's ``dyn:hasPulsePoints``,
+    ``dyn:hasKTrials`` and window are operator value pairs
     (:mod:`~dynamat.mechanical.shpb.io.operator_values`): the computed
-    pulse points (:func:`~dynamat.mechanical.shpb.pipeline.computed_settings`)
+    pulse points and k-trials (:func:`~dynamat.mechanical.shpb.pipeline.computed_settings`)
     and the form's when they differ; the computed window
     (``state.computed_windows``) and the one used (``state.pulse_windows``)
     when it differs.  Window fields left in the form data (a legacy
@@ -346,7 +346,7 @@ def detection_graph(state: Any, *, writer: InstanceWriter) -> Graph:
         form_data = dict(state.detection_form_data.get(pulse) or {})
         if not form_data:
             continue
-        points = OV.setting_from_form(form_data.pop(OV.PULSE_POINTS, None))
+        effective = {prop: OV.setting_from_form(form_data.pop(prop, None)) for prop in OV.PULSE_SETTINGS}
         for prop in OV.WINDOW_PROPERTIES:
             form_data.pop(prop, None)
         applied = f"{DYN_NS}appliedToSeries"
@@ -357,9 +357,10 @@ def detection_graph(state: Any, *, writer: InstanceWriter) -> Graph:
                 form_data[applied] = uri
         node = writer.create_single_instance(graph, form_data, f"{DYN_NS}PulseDetectionParams",
                                              detection_placeholder(pulse))
-        OV.add_setting(graph, node, OV.PULSE_POINTS, computed=computed[OV.slot(OV.PULSE_POINTS, pulse)],
-                       effective=points, generated_by=test_node,
-                       ontology_graph=getattr(ontology, "graph", None), ns_manager=writer.ns_manager)
+        for prop in OV.PULSE_SETTINGS:
+            OV.add_setting(graph, node, prop, computed=computed[OV.slot(prop, pulse)],
+                           effective=effective[prop], generated_by=test_node,
+                           ontology_graph=getattr(ontology, "graph", None), ns_manager=writer.ns_manager)
         OV.add_window(graph, node, computed=computed_windows.get(pulse),
                       effective=(getattr(state, "pulse_windows", None) or {}).get(pulse), generated_by=test_node)
         for name, range_class in range_types.items():

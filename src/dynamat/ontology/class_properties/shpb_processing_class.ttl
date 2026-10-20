@@ -55,6 +55,13 @@ dyn:PulseWindow rdf:type owl:Class ;
                 rdfs:comment "The sample range of one pulse in the raw signal (dyn:hasStartIndex, dyn:hasEndIndex, dyn:hasWindowLength), linked from its dyn:PulseDetectionParams by dyn:hasPulseWindow. dc:source \"Computed\": found by PulseDetector from the parameters on that detection node (prov:wasGeneratedBy the test); dc:source \"User\": set by the operator over the computed one (prov:wasDerivedFrom the computed window it overrides). A detection node carries one computed window and at most one user window; when both are present the user window is the one the analysis used (an operator-set value outweighs a computed one, decided 2026-10-19). Since 2026-10-19; records written before then carry their window as dyn:hasStartIndex / dyn:hasEndIndex / dyn:hasWindowSource on the detection node itself, which readers still read (no source, or \"User\": the operator's)."@en .
 
 
+###  https://dynamat.utep.edu/ontology#KTrialsValue
+dyn:KTrialsValue rdf:type owl:Class ;
+                 rdfs:subClassOf prov:Entity ;
+                 rdfs:label "K Trials Value"@en ;
+                 rdfs:comment "One pulse's k-trials list (rdf:value, a comma-separated xsd:string of sigma multipliers), the value of dyn:hasKTrials: dc:source \"Computed\" (the ontology default; prov:wasGeneratedBy the test) or \"User\" (the list the detection ran with when it differs; prov:wasDerivedFrom the computed one). A structured value rather than a quantity: a list of numbers has no unit to carry. Since 2026-10-19."@en .
+
+
 ###  https://dynamat.utep.edu/ontology#AlignmentParams
 dyn:AlignmentParams rdf:type owl:Class ;
                     rdfs:label "Alignment Parameters"@en ;
@@ -181,11 +188,11 @@ dyn:hasPulsePoints rdf:type owl:ObjectProperty ;
 
 
 ###  https://dynamat.utep.edu/ontology#hasKTrials
-dyn:hasKTrials rdf:type owl:DatatypeProperty ,
-                        owl:FunctionalProperty ;
+dyn:hasKTrials rdf:type owl:ObjectProperty ;
                rdfs:domain dyn:PulseDetectionParams ;
-               rdfs:range xsd:string ;
-               rdfs:comment "Comma-separated detection threshold values (sigma multipliers) to try, e.g., '5000,2000,1000'"@en ;
+               rdfs:range dyn:KTrialsValue ;
+               dyn:hasWidgetType "line_edit" ;
+               rdfs:comment "Comma-separated detection threshold values (sigma multipliers) PulseDetector tries in turn, e.g. '5000,2000,1000'. An operator value pair since 2026-10-19 (user decision: the computed k-trials are the ontology default, per pulse, on both routes): one dyn:KTrialsValue with dc:source \"Computed\", the default (gui:hasDefaultValue, with the pulse's per-link default; prov:wasGeneratedBy the test), and, when the detection ran with another list (typed in the wizard, lent from the session by the headless service, or stored on an older record), one with dc:source \"User\" (prov:wasDerivedFrom the computed one), the list the analysis used. Lists compare by their numbers ('6000,4000,2000' equals '6000.0,4000.0,2000.0'). Not functional: at most one value per source (dyn:PulseDetectionParamsShape). The form shows the list as text (dyn:hasWidgetType). Records written before then store one plain xsd:string, read as the operator's value (computed when it equals the default)."@en ;
                rdfs:label "K Trials"@en ;
                gui:hasDisplayName "K Trials (thresholds)" ;
                gui:hasFormGroup "DetectionConfig" ;

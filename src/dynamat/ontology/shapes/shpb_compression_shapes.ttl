@@ -42,9 +42,10 @@
 #
 # The analysis choices an operator may set over the method's value -- the
 # shifts on the test (dyn:hasTransmittedShift / dyn:hasReflectedShift),
-# each pulse's window (dyn:hasPulseWindow) and pulse points
-# (dyn:hasPulsePoints), the t = 0 threshold (dyn:hasFrontThreshold) and the
-# segment length (dyn:hasSegmentPoints) -- keep the method's value as
+# each pulse's window (dyn:hasPulseWindow), pulse points
+# (dyn:hasPulsePoints) and k-trials (dyn:hasKTrials), the t = 0 threshold
+# (dyn:hasFrontThreshold) and the segment length (dyn:hasSegmentPoints) --
+# keep the method's value as
 # dc:source "Computed" (stamped: prov:wasGeneratedBy) and, only when the
 # operator's differs, the operator's as a second value of the same
 # property, dc:source "User", prov:wasDerivedFrom the computed value it
@@ -105,7 +106,8 @@ dyn:OperatorOverrideSiblingConstraint a sh:NodeShape ;
             SELECT $this ?path ?value WHERE {
                 $this ?path ?value .
                 FILTER (?path IN (dyn:hasTransmittedShift, dyn:hasReflectedShift, dyn:hasPulseWindow,
-                                  dyn:hasPulsePoints, dyn:hasFrontThreshold, dyn:hasSegmentPoints))
+                                  dyn:hasPulsePoints, dyn:hasKTrials, dyn:hasFrontThreshold,
+                                  dyn:hasSegmentPoints))
                 ?value dc:source ?source .
                 FILTER (str(?source) = "User")
                 FILTER NOT EXISTS {
@@ -536,11 +538,29 @@ dyn:PulseDetectionParamsShape a sh:NodeShape ;
 
     sh:property [
         sh:path dyn:hasKTrials ;
-        sh:minCount 1 ; sh:maxCount 1 ;
-        sh:datatype xsd:string ;
+        sh:minCount 1 ;
         sh:message "K trials thresholds should be specified for reproducibility" ;
         sh:severity sh:Warning ;
     ] ;
+    # An operator value pair of dyn:KTrialsValue nodes since 2026-10-19 (the
+    # computed default and at most one operator list); one plain string on
+    # records written before.
+    sh:property [
+        sh:path dyn:hasKTrials ;
+        sh:maxCount 2 ;
+        sh:or (
+            [ sh:datatype xsd:string ]
+            [ sh:class dyn:KTrialsValue ; sh:node dyn:OperatorValueShape ]
+        ) ;
+        sh:message "K trials: a dyn:KTrialsValue (the computed default, at most one operator list beside it), or one plain string on an older record" ;
+        sh:severity sh:Violation ;
+    ] ;
+    sh:property [ sh:path dyn:hasKTrials ;
+        sh:qualifiedValueShape dyn:ComputedSourceShape ; sh:qualifiedMaxCount 1 ;
+        sh:message "At most one computed k-trials list (dc:source \"Computed\")" ] ;
+    sh:property [ sh:path dyn:hasKTrials ;
+        sh:qualifiedValueShape dyn:UserSourceShape ; sh:qualifiedMaxCount 1 ;
+        sh:message "At most one operator k-trials list (dc:source \"User\")" ] ;
 
     sh:property [
         sh:path dyn:hasMinSeparation ;
@@ -571,6 +591,23 @@ dyn:PulseDetectionParamsShape a sh:NodeShape ;
         sh:maxCount 1 ;
         sh:in ( "User"^^xsd:string "Computed"^^xsd:string ) ;
         sh:message "Window source must be 'User' (indices supplied) or 'Computed' (detected)" ;
+        sh:severity sh:Violation ;
+    ] .
+
+
+#################################################################
+#    KTrialsValue Shape (one pulse's k-trials list, computed or the operator's)
+#################################################################
+
+dyn:KTrialsValueShape a sh:NodeShape ;
+    sh:targetClass dyn:KTrialsValue ;
+    rdfs:comment "A k-trials list: one rdf:value, comma-separated numbers (who chose it: dyn:OperatorValueShape, applied from dyn:PulseDetectionParamsShape)" ;
+    sh:property [
+        sh:path rdf:value ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:datatype xsd:string ;
+        sh:pattern "^\\s*[-+0-9.eE]+(\\s*[,;]\\s*[-+0-9.eE]+)*\\s*$" ;
+        sh:message "A k-trials value holds one list of numbers (rdf:value, comma-separated)" ;
         sh:severity sh:Violation ;
     ] .
 
