@@ -47,8 +47,9 @@ and the toe strain limit of check 11
 carries a tier (:data:`FLAG_TIERS`): ``action`` (the run failed or asked,
 a window is cut), ``review`` (a judgement call: a searched shift on its
 bound, a loose or split ensemble, off the session, the toe, a failed check),
-``info`` (E against the reference, default detection parameters; shown,
-never counted) and ``known`` (a failed check a :data:`KNOWN_ISSUES` rule
+``info`` (E against the reference, default detection parameters, the
+striker velocity off the session's: the lab's velocity readings are not
+that precise (ruled 2026-10-23); shown, never counted) and ``known`` (a failed check a :data:`KNOWN_ISSUES` rule
 explains by the test's strain gauges).
 
 Ontology Terms
@@ -212,11 +213,11 @@ Tier = Literal["action", "review", "known", "info"]
 FLAG_TIERS: dict[str, Tier] = {
     "status": "action", "start_incident": "action", "start_transmitted": "action",
     "start_reflected": "action",
-    "striker_velocity_m_s": "review", "bound_dist_t_pct": "review", "bound_dist_r_pct": "review",
+    "bound_dist_t_pct": "review", "bound_dist_r_pct": "review",
     "ensemble_std_t": "review", "ensemble_std_r": "review", "member_agreement": "review",
     "session_dev_t_mad": "review", "session_dev_r_mad": "review", "fbc": "review",
     "timing_rms": "review", "rms_1w_3w_pct": "review", "toe_strain_pct": "review",
-    "e_over_ref": "info", "detection_source": "info",
+    "e_over_ref": "info", "detection_source": "info", "striker_velocity_m_s": "info",
 }
 #: The tier of a failed acceptance check no known-issue rule explains.
 CHECK_FLAG_TIER: Tier = "review"

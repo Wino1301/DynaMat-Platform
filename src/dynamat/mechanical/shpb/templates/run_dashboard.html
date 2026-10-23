@@ -424,7 +424,7 @@ function methodBlock() {
       <li>Searched (computed) shift within ${f(th.bound_near_fraction * 100)} % of the half-width from its search-box edge (review); an operator's shift is not judged against the box</li>
       <li>Pass-2 spread above ${f(th.ensemble_std_max)} samples, or fewer than ${th.min_agreeing_members} members agreeing (review)</li>
       <li>Shift, FBC, timing or 1w–3w RMS more than ${f(th.session_mad_limit)} MAD off its session (sessions of ${th.session_min_tests}+; review)</li>
-      <li>Striker velocity more than ${f(th.striker_velocity_tolerance * 100)} % off the session median (review)</li>
+      <li>Striker velocity more than ${f(th.striker_velocity_tolerance * 100)} % off the session median (info: the velocity readings are not that precise)</li>
       <li>Toe strain above ${f(th.toe_strain_flag * 100, 1)} % (review); a failed acceptance check (review, or known issue)</li>
       <li>A run that failed or asked for bounds, a window cut at the record edge (action)</li>
       <li>E outside ±${f(th.e_reference_tolerance * 100)} % of the reference, default detection parameters (info)</li></ul></div>

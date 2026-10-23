@@ -28,8 +28,8 @@ Validates that:
   block, sessions ``S1`` ... in date order with their tests, the test
   entry's keys, the thinned curves, and every flag tier: action (a
   failed run, a cut window), review (bound, ensemble, agreement, session,
-  equilibrium, striker, toe, a failed check), info (E vs reference,
-  default detection) and known (check 3 on a ``StrainGauge_SHPB_002``
+  equilibrium, toe, a failed check), info (E vs reference, default
+  detection, striker velocity) and known (check 3 on a ``StrainGauge_SHPB_002``
   transmission gauge; another gauge, or that gauge as incident, stays
   review);
 - ``analysis_summary`` takes the gauges from the state's gauge mapping,
@@ -544,8 +544,9 @@ class TestDashboardData:
         tests.append(_result("DYNML-SS316-0005", shifts=(1100, -3000), search_bounds=((800, 1300), (-3100, -2900)),
                              summary=_summary(fbc=0.60, striker_velocity_m_s=25.0)))
         tiers = _tiers(_data(*tests)["tests"][-1])
-        keys = ("session_dev_t_mad", "fbc", "striker_velocity_m_s")
+        keys = ("session_dev_t_mad", "fbc")
         assert {k: tiers[k] for k in keys} == dict.fromkeys(keys, "review")
+        assert tiers["striker_velocity_m_s"] == "info"   # the velocity readings are not that precise
 
     def test_info_tier(self):
         test = _data(_result(summary=_summary(e_gpa=60.0),
