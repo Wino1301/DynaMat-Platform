@@ -193,11 +193,12 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
         sh:severity sh:Warning ;
     ] ;
 
+    # Required by test type: see dyn:StrikerVelocityRequiredConstraint.
     sh:property [
         sh:path dyn:hasStrikerVelocity ;
-        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:maxCount 1 ;
         sh:node dyn:QuantityValueShape ;
-        sh:message "Striker velocity is required (needed for strain rate characterization)" ;
+        sh:message "Striker velocity is one quantity value" ;
         sh:severity sh:Violation ;
     ] ;
 
@@ -1007,6 +1008,60 @@ dyn:ReflectedDetectionRequiredConstraint a sh:NodeShape ;
                 ?this a dyn:SHPBCompression .
                 FILTER NOT EXISTS { ?this dyn:hasTestType dyn:ElasticTest }
                 FILTER NOT EXISTS { ?this dyn:hasReflectedDetectionParams ?p }
+            }
+        """ ;
+    ] .
+
+
+# -----------------------------------------------------------------------------
+# Striker Velocity Required Constraint (Required for non-elastic SHPB tests)
+# -----------------------------------------------------------------------------
+# A specimen test needs the striker velocity for its strain-rate
+# characterization.  An elastic bar-on-bar test (dyn:ElasticTest) measures
+# the bar wave speed from the arrival times and the gauge distances, so a
+# shot whose velocity was not recorded is still a valid record: a warning,
+# and the pulse strain / stress amplitudes are not derived (ruled
+# 2026-10-23, ELASTIC_SHPB 2026-10-06 shot 122).  Applies at both stages.
+# sh:sparql for the reason given on dyn:ReflectedDetectionRequiredConstraint;
+# two shapes because the severity is the shape's.
+dyn:StrikerVelocityRequiredConstraint a sh:NodeShape ;
+    sh:targetClass dyn:SHPBCompression ;
+    sh:severity sh:Violation ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "Striker velocity is required (needed for strain rate characterization)" ;
+        sh:prefixes [
+            sh:declare [
+                sh:prefix "dyn" ;
+                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
+            ]
+        ] ;
+        sh:select """
+            SELECT ?this WHERE {
+                ?this a dyn:SHPBCompression .
+                FILTER NOT EXISTS { ?this dyn:hasTestType dyn:ElasticTest }
+                FILTER NOT EXISTS { ?this dyn:hasStrikerVelocity ?v }
+            }
+        """ ;
+    ] .
+
+dyn:ElasticStrikerVelocityConstraint a sh:NodeShape ;
+    sh:targetClass dyn:SHPBCompression ;
+    sh:severity sh:Warning ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "Striker velocity not recorded: the elastic test's wave speed does not need it, but its pulse amplitudes are not derived" ;
+        sh:prefixes [
+            sh:declare [
+                sh:prefix "dyn" ;
+                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
+            ]
+        ] ;
+        sh:select """
+            SELECT ?this WHERE {
+                ?this a dyn:SHPBCompression ;
+                      dyn:hasTestType dyn:ElasticTest .
+                FILTER NOT EXISTS { ?this dyn:hasStrikerVelocity ?v }
             }
         """ ;
     ] .

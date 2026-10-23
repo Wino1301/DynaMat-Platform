@@ -15,6 +15,9 @@ Ontology Terms
   forbidden on a setup record
 - ``dyn:ElasticTest`` -- an elastic bar-on-bar setup record names no
   specimen
+- ``dyn:StrikerVelocityRequiredConstraint`` /
+  ``dyn:ElasticStrikerVelocityConstraint`` -- the striker velocity is
+  required of a specimen test, a warning on an elastic one
 """
 
 from __future__ import annotations
@@ -39,6 +42,9 @@ _INCIDENT_MSG = "Incident pulse detection parameters required"
 _REFLECTED_MSG = "Reflected pulse detection parameters required for non-elastic SHPB tests"
 _SETUP_OUTPUT_MSG = "A setup record carries no analysis output (alignment); the analysis stage writes it"
 _SETUP_SPECIMEN_MSG = "A setup record names the specimen the test is performed on"
+_VELOCITY_MSG = "Striker velocity is required (needed for strain rate characterization)"
+_ELASTIC_VELOCITY_MSG = ("Striker velocity not recorded: the elastic test's wave speed does not need it, "
+                         "but its pulse amplitudes are not derived")
 
 
 def _setup_record(*, specimen: bool = True, elastic: bool = False) -> Graph:
@@ -53,13 +59,16 @@ def _setup_record(*, specimen: bool = True, elastic: bool = False) -> Graph:
     return g
 
 
-def _messages(contract: InputContract, ontology_manager, graph: Graph, **kw) -> set[str]:
+def _report(contract: InputContract, ontology_manager, graph: Graph, **kw):
     scope = {str(s) for s in graph.subjects()}
-    report = contract.validate_graph(
+    return contract.validate_graph(
         augment_with_external_types(graph, ontology_manager.graph),
         merge_ontology=False, scope_subjects=scope, **kw,
     )
-    return {v.message for v in report.violations}
+
+
+def _messages(contract: InputContract, ontology_manager, graph: Graph, **kw) -> set[str]:
+    return {v.message for v in _report(contract, ontology_manager, graph, **kw).violations}
 
 
 @pytest.fixture(scope="module")
@@ -131,6 +140,19 @@ class TestGate:
         messages = _messages(contract, ontology_manager, _setup_record(specimen=False, elastic=True),
                              stage_shapes=[str(SHPB_SETUP_SHAPE)])
         assert not any(m.startswith("A setup record") for m in messages), messages
+
+    def test_specimen_setup_requires_the_striker_velocity(self, contract, ontology_manager):
+        messages = _messages(contract, ontology_manager, _setup_record(),
+                             stage_shapes=[str(SHPB_SETUP_SHAPE)])
+        assert _VELOCITY_MSG in messages
+
+    def test_elastic_setup_without_a_velocity_is_a_warning(self, contract, ontology_manager):
+        # A bar-on-bar shot's wave speed needs no striker velocity (shot 122 of 2026-10-06 has none).
+        report = _report(contract, ontology_manager, _setup_record(specimen=False, elastic=True),
+                         stage_shapes=[str(SHPB_SETUP_SHAPE)])
+        assert _VELOCITY_MSG not in {v.message for v in report.violations}
+        assert _ELASTIC_VELOCITY_MSG in {v.message for v in report.warnings}
+        assert _ELASTIC_VELOCITY_MSG not in {v.message for v in report.errors}
 
     def test_variant_is_cached_per_stage_set(self, contract):
         first = contract._get_shapes_graph([str(SHPB_SETUP_SHAPE)])
