@@ -438,3 +438,18 @@ class TestRecordSetup:
         assert "pulse_points" not in without
         assert {k: v for k, v in with_dt.items() if k != "pulse_points"} == without
         assert without["pulse_strain_amplitude_unc"] > 0
+
+    def test_pulse_characteristics_without_a_striker_velocity(self, ontology_manager):
+        """An elastic shot with no recorded velocity (2026-10-06 shot 122): all but the amplitudes."""
+        from dynamat.mechanical.shpb.io.record_setup import compute_pulse_characteristics
+
+        equipment = {"striker_bar": {"length": 457.2, "length_unc": 0.5},
+                     "incident_bar": {"wave_speed": 4953.3, "density": 8.0825}}
+        form = {f"{DYN_NS}hasStrikerVelocity": {"value": 20.0, "uncertainty": 0.1}}
+        full = compute_pulse_characteristics(equipment, form, 0.0125, ontology_manager)
+        bare = compute_pulse_characteristics(equipment, {}, 0.0125, ontology_manager)
+        amplitudes = {"pulse_strain_amplitude", "pulse_stress_amplitude",
+                      "pulse_strain_amplitude_unc", "pulse_stress_amplitude_unc"}
+        assert not amplitudes & set(bare)
+        assert bare == {k: v for k, v in full.items() if k not in amplitudes}
+        assert bare["pulse_points"] > 0

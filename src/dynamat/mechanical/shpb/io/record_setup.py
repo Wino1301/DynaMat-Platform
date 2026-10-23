@@ -17,7 +17,9 @@ headless SHPB service computes them identically:
   bar's wave speed and density, the striker velocity and the sampling
   interval, with the uncertainties the form rules cannot propagate
   through nested equipment inputs.  Its ``pulse_points`` (``2L/C`` in
-  samples) seeds every pulse's ``dyn:hasPulsePoints``.
+  samples) seeds every pulse's ``dyn:hasPulsePoints``.  The striker
+  velocity sets only the two amplitudes: a test without one (an elastic
+  shot whose velocity was not recorded) gets the rest.
 - **The computed stamp** on the five rule-computed pulse values
   (:func:`stamp_computed_pulse_values`, finding H9): ``dc:source
   "Computed"`` and ``prov:wasGeneratedBy`` the test.
@@ -178,8 +180,10 @@ def compute_pulse_characteristics(
         ``pulse_duration`` / ``pulse_length`` / ``pulse_speed`` /
         ``pulse_strain_amplitude`` / ``pulse_stress_amplitude`` (storage
         units), each with ``*_unc`` when known, and ``pulse_points``
-        (with a sampling interval); ``None`` when an equipment input or
-        the striker velocity is missing.
+        (with a sampling interval); ``None`` when an equipment input is
+        missing.  Without a striker velocity the two amplitudes (and
+        their uncertainties) are left out: an elastic shot whose velocity
+        was not recorded still gets its ``2L/C`` pulse points.
     """
     from dynamat.mechanical.shpb.core.pulse_characteristics import PulseCharacteristics
     from dynamat.ontology.qudt import QUDTConverter
@@ -194,7 +198,7 @@ def compute_pulse_characteristics(
     bar_density = extract_numeric_value(inc_bar.get('density'))
     velocity_qv = form_data.get(f"{_DYN}hasStrikerVelocity")
     striker_velocity = extract_numeric_value(velocity_qv)
-    if not all((striker_length, bar_wave_speed, bar_density, striker_velocity)):
+    if not all((striker_length, bar_wave_speed, bar_density)):
         logger.warning("Missing inputs for pulse characteristics")
         return None
 
@@ -216,8 +220,11 @@ def compute_pulse_characteristics(
     # Only pulse_points depends on the sampling interval; without one any
     # positive value computes the rest, and pulse_points is dropped below.
     interval_us = float(sampling_interval_us) if sampling_interval_us else 1.0
+    # Likewise only the amplitudes depend on the velocity; without one a
+    # unit velocity computes the rest, and the amplitudes are dropped below.
+    velocity_si = to_si(float(striker_velocity), 'dyn:hasStrikerVelocity') if striker_velocity else 1.0
     result = calc.calculate(
-        striker_velocity=to_si(float(striker_velocity), 'dyn:hasStrikerVelocity'),
+        striker_velocity=velocity_si,
         sampling_interval=converter.to_si(interval_us, 'unit:MicroSEC'),
         striker_velocity_unc=_unc_si(extract_uncertainty_value(velocity_qv), 'dyn:hasStrikerVelocity'),
     )
@@ -239,6 +246,10 @@ def compute_pulse_characteristics(
         chars['pulse_strain_amplitude_unc'] = result.pulse_strain_amplitude_unc
     if not sampling_interval_us:
         del chars['pulse_points']
+    if not striker_velocity:
+        for key in ('pulse_strain_amplitude', 'pulse_stress_amplitude'):
+            chars.pop(key)
+            chars.pop(f"{key}_unc", None)
     return chars
 
 
