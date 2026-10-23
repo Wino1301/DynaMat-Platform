@@ -282,13 +282,14 @@ class TestMeasuredPulseProperties:
 
         import dynamat.mechanical.shpb.core.pulse_characteristics as pc
 
-        monkeypatch.setattr(pc, "calculate_measured_wave_speed", lambda **_kw: (4950.0, 12.0))
+        monkeypatch.setattr(pc, "calculate_measured_wave_speed", lambda *_a, **_kw: (4950.0, 12.0))
         return _state(
             is_elastic=True, sampling_interval=0.1, has_metrics=lambda: True,
             get_metric=lambda name: SimpleNamespace(skipped=False, context={"rise_time_s": 12.5e-6}),
             equipment_properties={"incident_gauge": {"distance_from_specimen": 900.0},
                                   "transmission_gauge": {"distance_from_specimen": 900.0}},
-            get_raw_signal=lambda key: np.zeros(64),
+            segmented_pulses={"incident": np.zeros(64), "transmitted": np.zeros(64)},
+            segment_raw_starts={"incident": 0, "transmitted": 100},
         )
 
     def test_stamped(self, writer, ontology_manager, monkeypatch):

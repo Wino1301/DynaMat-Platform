@@ -19,8 +19,8 @@ Top-level modules beside the subpackages: `pipeline.py` (the Qt-free analysis st
 | # | Check | Pass when |
 |---|---|---|
 | 1 | Replay | re-detection with the stored parameters gives the stored windows (`n/a` while the operator's windows are in effect); one seeded search on the stored box and seed gives the computed shifts (`n/a` when the record has none, the operator's shifts alone; an operator shift applied over them is named; with the search checks) |
-| 2 | Bar wave speed | `2 d_inc / (t_ref - t_inc)` from the raw arrivals in 4750-5100 m/s |
-| 3 | Transmitted lag | raw transmitted arrival within 1500 samples of the catalog geometry |
+| 2 | Bar wave speed | `2 d_inc / (t_ref - t_inc)` from the arrivals in 4750-5100 m/s; an arrival is the pulse's segment peak walked back to 10 % (`core.pulse_characteristics.segment_arrival`); elastic: `(d_inc + d_trs) / (t_trs - t_inc)`, the stored `dyn:hasMeasuredWaveSpeed` (`calculate_measured_wave_speed`) |
+| 3 | Transmitted lag | transmitted arrival (as in check 2) within 1500 samples of the catalog geometry |
 | 4 | Pulse duration | incident 50 % width / `2L/C` in 0.85-1.05 |
 | 5 | Segment containment | main lobe >= 500 samples from both segment edges; centring drops < 0.5 % of the energy |
 | 6 | Scoring region | >= 200 samples |

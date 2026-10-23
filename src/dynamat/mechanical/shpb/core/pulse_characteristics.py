@@ -11,10 +11,16 @@ results into the wizard's pulse-detection page (``pulse_points`` →
 characteristic becomes a ``qudt:QuantityValue`` triple on the
 ``SHPBCompression`` instance).
 
-Also provides :func:`calculate_measured_wave_speed`, a small free
-function that recovers the bar wave speed from raw signal arrival
-times — used during gauge-calibration runs to verify the catalog
-material's nominal value against the actual gauge geometry.
+Also provides :func:`segment_arrival`, a pulse's arrival measured on
+its segment (the peak, walked back to 10 % of it), and
+:func:`calculate_measured_wave_speed`, the bar wave speed from the
+incident and transmitted segments' arrivals -- used on elastic
+bar-on-bar runs to verify the catalog material's nominal value against
+the actual gauge geometry.  Arrivals are read on the **segment**, not
+on the window or the whole trace: a detected window can sit mid-pulse
+(a pulse-shaper ramp ahead of it), and the whole trace holds later
+waves (the transmitted bar's far-end reflection) that can carry its
+peak (ruled 2026-10-23).
 
 All inputs and outputs are in SI base units.  Callers are
 responsible for converting to/from display units (e.g. via
@@ -66,6 +72,7 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 
@@ -335,74 +342,105 @@ class PulseCharacteristics:
 # ── Experimental wave speed measurement ──────────────────────────────────────
 
 
-def _find_threshold_crossing(
-    signal: np.ndarray,
-    time: np.ndarray,
-    threshold_pct: float,
-) -> float:
-    """Find time at which |signal| first crosses threshold_pct of its peak.
+class SegmentArrival(NamedTuple):
+    """A pulse's arrival on its segment, as raw-trace sample indices.
+
+    Attributes
+    ----------
+    front : int
+        First sample at or above :data:`ARRIVAL_FRONT_FRACTION` of the
+        peak, walking back from the peak.
+    peak : int
+        The segment's largest magnitude.
+    width : int
+        Samples between the :data:`ARRIVAL_WIDTH_FRACTION` crossings
+        either side of the peak.
+    """
+
+    front: int
+    peak: int
+    width: int
+
+
+#: Fraction of the segment's peak that marks a pulse's front.
+ARRIVAL_FRONT_FRACTION: float = 0.10
+#: Fraction of the segment's peak at which a pulse's width is taken.
+ARRIVAL_WIDTH_FRACTION: float = 0.50
+
+
+def segment_arrival(
+    data: np.ndarray,
+    raw_start: int,
+    front_fraction: float = ARRIVAL_FRONT_FRACTION,
+    width_fraction: float = ARRIVAL_WIDTH_FRACTION,
+) -> SegmentArrival | None:
+    """A pulse's front, peak and width, measured on its segment.
+
+    The peak is the largest magnitude in the segment; the front walks
+    back from it to the last sample below ``front_fraction`` of it.
+    Indices are mapped to the raw trace through *raw_start*
+    (:attr:`~dynamat.mechanical.shpb.core.pulse_windows.Segment.raw_start`),
+    so two pulses' fronts subtract into a travel time.
 
     Parameters
     ----------
-    signal : np.ndarray
-        Raw pulse signal (1D).
-    time : np.ndarray
-        Corresponding time array (same length, seconds).
-    threshold_pct : float
-        Fraction of peak amplitude (e.g., 0.10 for 10%).
+    data : np.ndarray
+        The segment (:attr:`Segment.data`: centred, noise- and
+        sign-masked, zero outside the widened window).
+    raw_start : int
+        Raw-trace index of ``data[0]``.
+    front_fraction : float, optional
+        Fraction of the peak marking the front (default 0.10).
+    width_fraction : float, optional
+        Fraction of the peak at which the width is taken (default 0.50).
 
     Returns
     -------
-    float
-        Time value at threshold crossing (same units as *time*).
-
-    Raises
-    ------
-    ValueError
-        If the signal never crosses the threshold.
+    SegmentArrival or None
+        ``None`` for an empty or all-zero segment.
     """
-    abs_signal = np.abs(signal)
-    peak = np.max(abs_signal)
-    if peak <= 0:
-        raise ValueError("Signal has zero amplitude")
+    x = np.abs(np.asarray(data, dtype=float))
+    if x.size == 0 or not np.any(x > 0):
+        return None
+    peak = int(np.argmax(x))
 
-    threshold = threshold_pct * peak
-    idx = np.argmax(abs_signal >= threshold)
+    def before(frac: float) -> int:
+        below = np.flatnonzero(x[:peak + 1] < frac * x[peak])
+        return int(below[-1]) + 1 if below.size else 0
 
-    if abs_signal[idx] < threshold:
-        raise ValueError(
-            f"Signal does not cross {threshold_pct*100:.0f}% threshold"
-        )
-
-    return float(time[idx])
+    after = np.flatnonzero(x[peak:] < width_fraction * x[peak])
+    half_back = peak + int(after[0]) if after.size else len(x)
+    return SegmentArrival(front=int(raw_start) + before(front_fraction), peak=int(raw_start) + peak,
+                          width=int(half_back - before(width_fraction)))
 
 
 def calculate_measured_wave_speed(
-    raw_incident: np.ndarray,
-    raw_transmitted: np.ndarray,
-    time: np.ndarray,
+    incident: np.ndarray,
+    incident_raw_start: int,
+    transmitted: np.ndarray,
+    transmitted_raw_start: int,
     d_incident: float,
     d_transmitted: float,
     sampling_interval: float,
     d_incident_unc: float = 0.0,
     d_transmitted_unc: float = 0.0,
-    threshold_pct: float = 0.10,
 ) -> tuple[float, float]:
-    """Measure bar wave speed from raw signal arrival times.
+    """Measure the bar wave speed from the segmented pulses' arrivals.
 
-    Uses the 10% peak-amplitude threshold crossing on each raw pulse
-    to determine the pulse travel time between gauges.  Must be called
-    on the **raw** (unwindowed, unaligned) signals to preserve the
-    original spatial-temporal reference.
+    ``(d_incident + d_transmitted) / (t_transmitted - t_incident)``, the
+    arrivals from :func:`segment_arrival` on each pulse's segment (the
+    peak walked back to 10 %), mapped to the raw trace by the segments'
+    raw starts.  The one measurement of an elastic test: the stored
+    ``dyn:hasMeasuredWaveSpeed`` and acceptance check 2.
 
     Parameters
     ----------
-    raw_incident : np.ndarray
-        Raw incident pulse signal.
-    raw_transmitted : np.ndarray
-        Raw transmitted pulse signal.
-    time : np.ndarray
-        Time array corresponding to the raw signals (seconds).
+    incident, transmitted : np.ndarray
+        The incident and transmitted segments
+        (:attr:`~dynamat.mechanical.shpb.core.pulse_windows.Segment.data`).
+    incident_raw_start, transmitted_raw_start : int
+        Raw-trace index of each segment's first sample
+        (:attr:`Segment.raw_start`).
     d_incident : float
         Distance from incident gauge to bar-bar interface (metres).
     d_transmitted : float
@@ -413,8 +451,6 @@ def calculate_measured_wave_speed(
         Standard uncertainty of incident gauge distance (metres).
     d_transmitted_unc : float, optional
         Standard uncertainty of transmitted gauge distance (metres).
-    threshold_pct : float, optional
-        Fraction of peak for threshold crossing (default 0.10).
 
     Returns
     -------
@@ -424,11 +460,15 @@ def calculate_measured_wave_speed(
     Raises
     ------
     ValueError
-        If threshold crossing cannot be determined on either signal,
-        or if the computed travel time is non-positive.
+        If a segment is empty, or if the computed travel time is
+        non-positive.
     """
-    t1 = _find_threshold_crossing(raw_incident, time, threshold_pct)
-    t2 = _find_threshold_crossing(raw_transmitted, time, threshold_pct)
+    arrival_i = segment_arrival(incident, incident_raw_start)
+    arrival_t = segment_arrival(transmitted, transmitted_raw_start)
+    if arrival_i is None or arrival_t is None:
+        raise ValueError("An empty segment has no arrival")
+    t1 = arrival_i.front * sampling_interval
+    t2 = arrival_t.front * sampling_interval
 
     dt = t2 - t1
     if dt <= 0:

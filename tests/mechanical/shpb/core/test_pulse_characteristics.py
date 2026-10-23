@@ -30,13 +30,13 @@ Validates that:
   - ``u(speed) = u_C`` (linear)
   - ``u(ε)/ε = sqrt((u_V/V)² + (u_C/C)²)``
   - ``u(σ)/σ = sqrt((u_ρ/ρ)² + (u_C/C)² + (u_V/V)²)``
-- ``_find_threshold_crossing`` returns the first time at which
-  ``|signal|`` crosses ``threshold_pct * peak``; raises
-  ``ValueError`` on zero-amplitude or never-crossing signals.
+- ``segment_arrival`` reads the front (the segment's peak walked back
+  to 10 %), the peak and the 50 % width on a segment, in raw-trace
+  indices through the segment's raw start; ``None`` on an empty one.
 - ``calculate_measured_wave_speed`` computes ``c = (d₁+d₂) / (t₂-t₁)``
-  from 10%-threshold crossings; propagates distance + time-
+  from the two segments' fronts; propagates distance + time-
   quantisation uncertainties as documented; raises ``ValueError``
-  on non-positive travel time.
+  on non-positive travel time or an empty segment.
 """
 
 from __future__ import annotations
@@ -49,8 +49,8 @@ import pytest
 from dynamat.mechanical.shpb.core.pulse_characteristics import (
     PulseCharacteristics,
     PulseCharacteristicsResult,
-    _find_threshold_crossing,
     calculate_measured_wave_speed,
+    segment_arrival,
 )
 
 
@@ -342,38 +342,46 @@ class TestRepr:
 
 
 # ============================================================================
-# _find_threshold_crossing
+# segment_arrival
 # ============================================================================
 
-class TestFindThresholdCrossing:
+def _ramp_pulse(n=200, front=50, rise=20, top=60, amplitude=-1.0):
+    """A segment: zeros, a linear rise over *rise* samples from *front*, a plateau, then zeros."""
+    x = np.zeros(n)
+    x[front:front + rise] = amplitude * (np.arange(1, rise + 1) / rise)
+    x[front + rise:front + rise + top] = amplitude
+    return x
 
-    def test_returns_first_crossing_above_threshold(self):
-        # Ramp from 0 to 1 over 10 samples; 50% threshold at index 5
-        signal = np.linspace(0.0, 1.0, 11)
-        time = np.linspace(0.0, 1.0, 11)
-        t = _find_threshold_crossing(signal, time, threshold_pct=0.5)
-        assert t == pytest.approx(time[5])
 
-    def test_uses_absolute_value(self):
-        # Negative pulse — abs() is used internally
-        signal = -np.linspace(0.0, 1.0, 11)
-        time = np.linspace(0.0, 1.0, 11)
-        t = _find_threshold_crossing(signal, time, threshold_pct=0.5)
-        assert t == pytest.approx(time[5])
+class TestSegmentArrival:
 
-    def test_zero_amplitude_raises(self):
-        signal = np.zeros(10)
-        time = np.linspace(0.0, 1.0, 10)
-        with pytest.raises(ValueError, match="zero amplitude"):
-            _find_threshold_crossing(signal, time, threshold_pct=0.5)
+    def test_front_walks_back_from_the_peak_to_ten_percent(self):
+        # Rise 1/20 .. 20/20 from index 50: 10 % is reached at 50 + 1 (2/20).
+        arrival = segment_arrival(_ramp_pulse(), raw_start=0)
+        assert arrival.front == 51
+        assert arrival.peak == 69   # first sample at full amplitude
 
-    def test_ten_percent_threshold(self):
-        # Classic 10% threshold on a clear ramp
-        signal = np.linspace(0.0, 100.0, 101)
-        time = np.linspace(0.0, 1.0, 101)
-        t = _find_threshold_crossing(signal, time, threshold_pct=0.10)
-        # First index where signal >= 10.0 (== peak * 0.1) → index 10
-        assert t == pytest.approx(time[10])
+    def test_indices_map_to_the_raw_trace(self):
+        local = segment_arrival(_ramp_pulse(), raw_start=0)
+        mapped = segment_arrival(_ramp_pulse(), raw_start=31_000)
+        assert mapped.front - local.front == 31_000 and mapped.peak - local.peak == 31_000
+        assert mapped.width == local.width
+
+    def test_width_at_half_the_peak(self):
+        # Half amplitude at rise sample 10 (index 59); back below half after the plateau (index 130).
+        assert segment_arrival(_ramp_pulse(), raw_start=0).width == 130 - 59
+
+    def test_a_slow_ramp_ahead_of_the_body_is_part_of_the_front(self):
+        """A pulse-shaper ramp the detected window can miss: the front is the ramp's, not the body's."""
+        x = np.zeros(200)
+        x[40:100] = np.linspace(-0.02, -0.3, 60)    # slow shoulder up to 30 % of the peak
+        x[100:120] = np.linspace(-0.3, -1.0, 20)    # then the body's rise
+        x[120:180] = -1.0
+        # 10 % is crossed on the shoulder (0.02 + 0.28 * k / 59 >= 0.1 at k = 17).
+        assert segment_arrival(x, raw_start=0).front == 57
+
+    def test_empty_segment_has_no_arrival(self):
+        assert segment_arrival(np.zeros(50), raw_start=10) is None
 
 
 # ============================================================================
@@ -382,75 +390,43 @@ class TestFindThresholdCrossing:
 
 class TestCalculateMeasuredWaveSpeed:
 
-    def _make_signals(self, t1_samples=100, t2_samples=300, n=1000, dt=1e-7):
-        """Synthetic pulses with peaks at given sample indices.
+    @staticmethod
+    def _segments(inc_start=0, trs_start=200):
+        """Identical segments placed *trs_start - inc_start* samples apart in the raw trace."""
+        return _ramp_pulse(), inc_start, _ramp_pulse(), trs_start
 
-        Uses ``np.arange`` so the spacing is exactly ``dt`` —
-        ``np.linspace(0, n*dt, n)`` yields spacing ``n*dt/(n-1)``
-        which differs from ``dt`` by ~0.1% and silently shifts the
-        computed wave speed.
-        """
-        time = np.arange(n) * dt
-        inc = np.zeros(n)
-        trs = np.zeros(n)
-        # Incident pulse: ramp 1/20 .. 20/20 starting 10 samples before peak
-        for i in range(20):
-            inc[t1_samples - 10 + i] = (i + 1) / 20.0
-        for i in range(20):
-            trs[t2_samples - 10 + i] = (i + 1) / 20.0
-        return inc, trs, time
-
-    def test_computes_wave_speed_from_threshold_crossings(self):
-        inc, trs, time = self._make_signals(t1_samples=100, t2_samples=300)
+    def test_computes_wave_speed_from_the_segment_fronts(self):
         c, c_unc = calculate_measured_wave_speed(
-            inc, trs, time,
-            d_incident=1.0, d_transmitted=1.0,
-            sampling_interval=1e-7,
-        )
-        # 2 m total / (sample-200 × 1e-7 dt) = 2 / 2e-5 = 100000 m/s
-        # Threshold-crossing depends on ramp shape but for our synthetic
-        # signals both pulses cross 10% at the same offset, so dt is
-        # exactly 200 samples × 1e-7 s = 2e-5 s.
+            *self._segments(), d_incident=1.0, d_transmitted=1.0, sampling_interval=1e-7)
+        # Same front offset in both segments: the travel time is 200 samples.
         assert c == pytest.approx(2.0 / (200 * 1e-7))
-        # No input uncertainties → c_unc reflects the time-quantisation
-        # error only.
+        # No input uncertainties: c_unc is the time quantisation alone.
         assert c_unc > 0
 
     def test_non_positive_dt_raises(self):
-        # Reverse the pulses so the "transmitted" peak is BEFORE incident
-        inc, trs, time = self._make_signals(t1_samples=300, t2_samples=100)
+        inc, _, trs, _ = self._segments()
         with pytest.raises(ValueError, match="Non-positive travel time"):
-            calculate_measured_wave_speed(
-                inc, trs, time,
-                d_incident=1.0, d_transmitted=1.0, sampling_interval=1e-7,
-            )
+            calculate_measured_wave_speed(inc, 300, trs, 100, d_incident=1.0, d_transmitted=1.0,
+                                          sampling_interval=1e-7)
+
+    def test_empty_segment_raises(self):
+        with pytest.raises(ValueError, match="empty segment"):
+            calculate_measured_wave_speed(np.zeros(50), 0, _ramp_pulse(), 200, d_incident=1.0,
+                                          d_transmitted=1.0, sampling_interval=1e-7)
 
     def test_distance_uncertainty_propagates(self):
-        inc, trs, time = self._make_signals()
-        # No distance uncertainty
         _, c_unc_no = calculate_measured_wave_speed(
-            inc, trs, time,
-            d_incident=1.0, d_transmitted=1.0, sampling_interval=1e-7,
-        )
-        # With distance uncertainty
+            *self._segments(), d_incident=1.0, d_transmitted=1.0, sampling_interval=1e-7)
         _, c_unc_with = calculate_measured_wave_speed(
-            inc, trs, time,
-            d_incident=1.0, d_transmitted=1.0,
-            sampling_interval=1e-7,
-            d_incident_unc=0.01, d_transmitted_unc=0.01,
-        )
-        # Adding distance uncertainty increases the combined uncertainty
+            *self._segments(), d_incident=1.0, d_transmitted=1.0, sampling_interval=1e-7,
+            d_incident_unc=0.01, d_transmitted_unc=0.01)
         assert c_unc_with > c_unc_no
 
     def test_time_uncertainty_via_sampling_interval(self):
-        # Coarser sampling → larger time uncertainty → larger c_unc
-        inc, trs, time = self._make_signals()
-        _, c_unc_fine = calculate_measured_wave_speed(
-            inc, trs, time, d_incident=1.0, d_transmitted=1.0,
-            sampling_interval=1e-7,
-        )
-        _, c_unc_coarse = calculate_measured_wave_speed(
-            inc, trs, time, d_incident=1.0, d_transmitted=1.0,
-            sampling_interval=1e-5,  # 100× coarser
-        )
-        assert c_unc_coarse > c_unc_fine
+        # The same 200-sample travel time: the relative time uncertainty is 1 / 200 either way.
+        c_fine, u_fine = calculate_measured_wave_speed(
+            *self._segments(), d_incident=1.0, d_transmitted=1.0, sampling_interval=1e-7)
+        c_coarse, u_coarse = calculate_measured_wave_speed(
+            *self._segments(), d_incident=1.0, d_transmitted=1.0, sampling_interval=1e-5)
+        assert u_coarse / c_coarse == pytest.approx(u_fine / c_fine)
+        assert u_coarse < u_fine   # the speed itself is 100x lower

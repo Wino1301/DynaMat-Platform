@@ -15,8 +15,12 @@ accept or flag an analysis the same way every time:
    seeded search on the stored box and seed gives the stored shifts
    (``n/a`` for shifts set by hand; skipped with the search checks).
 2. **Bar wave speed** -- ``2 d_inc / (t_reflected - t_incident)`` from
-   the raw arrivals lies in 4750-5100 m/s.
-3. **Transmitted lag** -- the raw transmitted arrival lies within 1500
+   the arrivals lies in 4750-5100 m/s.  An arrival is read on the
+   pulse's segment (:func:`~dynamat.mechanical.shpb.core.pulse_characteristics.segment_arrival`:
+   the peak walked back to 10 %, mapped to the raw trace), never on the
+   detected window alone (it can sit mid-pulse) nor on the whole trace
+   (a later wave can carry its peak); ruled 2026-10-23.
+3. **Transmitted lag** -- the transmitted arrival lies within 1500
    samples of the geometric expectation (catalog wave speeds).
 4. **Pulse duration** -- the incident's 50 % width over ``2L/C``
    (striker length, catalog striker wave speed) lies in 0.85-1.05.
@@ -59,8 +63,9 @@ when the caller passes them); the shift replay moved into check 1.
 no specimen, no reflected wave) run the same numbers with these
 substitutions: check 2 measures the bar wave speed from the incident ->
 transmitted arrivals, ``(d_inc + d_trs) / (t_transmitted - t_incident)``
-(the quantity the record stores as ``dyn:hasMeasuredWaveSpeed``), in
-the same band; checks 7 and 8 are ``n/a`` (the v2 estimators are
+(:func:`~dynamat.mechanical.shpb.core.pulse_characteristics.calculate_measured_wave_speed`,
+the function that computes the record's ``dyn:hasMeasuredWaveSpeed``, so
+the check shows the stored value), in the same band; checks 7 and 8 are ``n/a`` (the v2 estimators are
 three-pulse rules); check 9 judges the transmission coefficient ``TC``
 (the calibration certificate's value) with the trust card's own band
 (:func:`~dynamat.mechanical.shpb.metrics.thresholds.assess_tc`), a
@@ -132,6 +137,7 @@ from .core.pulse_alignment import (
     geometric_shifts,
 )
 from .core import decision_rules as D
+from .core.pulse_characteristics import calculate_measured_wave_speed, segment_arrival
 from .core.pulse_windows import PulseDetector, Segment
 from .core.stress_strain import _integrate_from_origin
 from .metrics import thresholds as T
@@ -214,15 +220,8 @@ TOE_STRESS_FRACTION: float = 0.3
 #: would flag 51 of 95, 0.005 20, 0.02 5.
 TOE_STRAIN_FLAG: float = 0.015
 
-# Arrival detection on a raw trace: fraction of the pulse peak defining
-# the front (walking back from the peak) and the 50 % width.
-_FRONT_FRAC: float = 0.10
-_WIDTH_FRAC: float = 0.50
 # Main lobe of a segmented pulse: samples above this fraction of its peak.
 _LOBE_FRAC: float = 0.05
-# The raw arrival is searched in the window widened by this fraction of
-# its length on each side (a front can precede the detected window).
-_ARRIVAL_MARGIN_FRAC: float = 0.2
 
 # Score map: points per axis, and the half-span around the chosen point
 # when the bounds are narrower.  An elastic test's map is one curve over T.
@@ -472,11 +471,11 @@ def run_checks(inputs: CheckInputs) -> CheckReport:
             thresh_ratio=inputs.segment_threshold, sign_tolerance=inputs.sign_tolerance,
         )
     ctx["segments"] = segments
-    arrivals = {
-        pulse: _raw_arrival(signals[pulse], inputs.windows[pulse],
-                            inputs.polarity.get(pulse, "compressive"))
-        for pulse in _PULSES if pulse in inputs.windows
-    }
+    arrivals = {}
+    for pulse, seg in segments.items():
+        arrival = segment_arrival(seg.data, seg.raw_start)
+        if arrival is not None:
+            arrivals[pulse] = arrival._asdict()
     ctx["arrivals"] = arrivals
     report.facts["arrivals"] = {p: a for p, a in arrivals.items()}
     geometry = _geometry(inputs, segments, arrivals)
@@ -507,7 +506,7 @@ def run_checks(inputs: CheckInputs) -> CheckReport:
 
     report.results = [
         _check_replay(inputs, signals, segments, aligner, report),
-        _check_wave_speed(inputs, arrivals),
+        _check_wave_speed(inputs, arrivals, segments),
         _check_transmitted_lag(inputs, geometry),
         _check_duration(inputs, arrivals),
         _check_containment(inputs, signals, segments),
@@ -614,9 +613,9 @@ def _replay_shifts(
             + ("" if gap == 0 else f", computed {given}") + override)
 
 
-def _check_wave_speed(inputs: CheckInputs, arrivals: dict[str, dict]) -> CheckResult:
+def _check_wave_speed(inputs: CheckInputs, arrivals: dict[str, dict], segments: dict[str, Segment]) -> CheckResult:
     if inputs.is_elastic:
-        return _check_elastic_wave_speed(inputs, arrivals)
+        return _check_elastic_wave_speed(inputs, arrivals, segments)
     title = "Incident -> reflected bar wave speed"
     limits = f"{WAVE_SPEED_MIN:.0f}-{WAVE_SPEED_MAX:.0f} m/s"
     if not inputs.incident_gauge_distance or "reflected" not in arrivals or "incident" not in arrivals:
@@ -632,7 +631,9 @@ def _check_wave_speed(inputs: CheckInputs, arrivals: dict[str, dict]) -> CheckRe
                        f"2 x {inputs.incident_gauge_distance * 1e3:.1f} mm over {lag} samples")
 
 
-def _check_elastic_wave_speed(inputs: CheckInputs, arrivals: dict[str, dict]) -> CheckResult:
+def _check_elastic_wave_speed(
+    inputs: CheckInputs, arrivals: dict[str, dict], segments: dict[str, Segment],
+) -> CheckResult:
     """Check 2 of an elastic test: the wave crosses both gauges' distances to the bar interface."""
     title = "Incident -> transmitted bar wave speed (bar-on-bar)"
     limits = f"{WAVE_SPEED_MIN:.0f}-{WAVE_SPEED_MAX:.0f} m/s"
@@ -641,10 +642,15 @@ def _check_elastic_wave_speed(inputs: CheckInputs, arrivals: dict[str, dict]) ->
         return CheckResult(2, "wave_speed", title, "n/a", limits=limits,
                            detail="needs both gauge distances and both arrivals")
     lag = arrivals["transmitted"]["front"] - arrivals["incident"]["front"]
-    if lag <= 0:
+    try:
+        speed, _ = calculate_measured_wave_speed(
+            segments["incident"].data, segments["incident"].raw_start,
+            segments["transmitted"].data, segments["transmitted"].raw_start,
+            d_incident=d_i, d_transmitted=d_t, sampling_interval=inputs.sampling_interval,
+        )
+    except ValueError:
         return CheckResult(2, "wave_speed", title, "fail", None, "m/s", limits,
                            "transmitted front does not follow the incident front")
-    speed = (d_i + d_t) / (lag * inputs.sampling_interval)
     status: Status = "pass" if WAVE_SPEED_MIN <= speed <= WAVE_SPEED_MAX else "fail"
     return CheckResult(2, "wave_speed", title, status, round(speed, 1), "m/s", limits,
                        f"({d_i * 1e3:.1f} + {d_t * 1e3:.1f}) mm over {lag} samples")
@@ -922,26 +928,6 @@ def _check_anchored_windows(
 # ============================================================================
 # Measurement helpers
 # ============================================================================
-
-def _raw_arrival(signal: np.ndarray, window: tuple[int, int], polarity: str) -> dict[str, int]:
-    """Front (10 % of peak, walking back) and 50 % width of the pulse near *window*."""
-    signal = np.asarray(signal, dtype=float)
-    start, end = int(window[0]), int(window[1])
-    margin = int(_ARRIVAL_MARGIN_FRAC * max(end - start, 1))
-    lo, hi = max(0, start - margin), min(len(signal), end + margin)
-    baseline = float(np.median(signal[:max(1, lo)])) if lo > 0 else 0.0
-    x = signal[lo:hi] - baseline
-    x = -x if polarity == "compressive" else x
-    x = np.clip(x, 0.0, None)
-    if x.size == 0 or not np.any(x > 0):
-        return {"front": start, "peak": start, "width": 0}
-    peak = int(np.argmax(x))
-    front = _crossing_before(x, peak, _FRONT_FRAC)
-    half_front = _crossing_before(x, peak, _WIDTH_FRAC)
-    after = np.flatnonzero(x[peak:] < _WIDTH_FRAC * x[peak])
-    half_back = peak + int(after[0]) if after.size else len(x)
-    return {"front": lo + front, "peak": lo + peak, "width": int(half_back - half_front)}
-
 
 def _crossing_before(x: np.ndarray, peak: int, frac: float) -> int:
     below = np.flatnonzero(x[:peak + 1] < frac * x[peak])

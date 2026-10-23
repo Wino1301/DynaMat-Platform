@@ -733,7 +733,9 @@ def add_measured_pulse_properties(
 
     The rise time is the DSI metric's ``rise_time_s`` (incident 10-85 %),
     with the sampling interval as its uncertainty; the wave speed comes
-    from the raw incident / transmitted arrivals and the gauge distances.
+    from the incident / transmitted arrivals read on their segments
+    (``state.segmented_pulses`` / ``state.segment_raw_starts``; the
+    measurement acceptance check 2 shows) and the gauge distances.
     Both QVs carry ``dc:source "Computed"`` and ``prov:wasGeneratedBy``
     the test.  A wave-speed failure is logged and skipped.
     """
@@ -759,20 +761,22 @@ def add_measured_pulse_properties(
     if not state.is_elastic:
         return
     try:
-        import numpy as np
-
         from dynamat.mechanical.shpb.core.pulse_characteristics import calculate_measured_wave_speed
 
         equipment = state.equipment_properties or {}
         inc_props = equipment.get('incident_gauge', {})
         trs_props = equipment.get('transmission_gauge', {})
         d_inc_mm, d_trs_mm = inc_props.get('distance_from_specimen'), trs_props.get('distance_from_specimen')
-        raw_inc, raw_trs = state.get_raw_signal('incident'), state.get_raw_signal('transmitted')
+        # The arrivals are read on the segments (ruled 2026-10-23): the same
+        # measurement acceptance check 2 shows.
+        segments, starts = state.segmented_pulses or {}, state.segment_raw_starts or {}
+        seg_inc, seg_trs = segments.get('incident'), segments.get('transmitted')
         dt_us = state.sampling_interval
-        if d_inc_mm and d_trs_mm and raw_inc is not None and raw_trs is not None and dt_us:
+        if (d_inc_mm and d_trs_mm and seg_inc is not None and seg_trs is not None and dt_us
+                and 'incident' in starts and 'transmitted' in starts):
             dt_s = dt_us * 1e-6
             c, c_unc = calculate_measured_wave_speed(
-                raw_incident=raw_inc, raw_transmitted=raw_trs, time=np.arange(len(raw_inc)) * dt_s,
+                seg_inc, starts['incident'], seg_trs, starts['transmitted'],
                 d_incident=d_inc_mm * 1e-3, d_transmitted=d_trs_mm * 1e-3, sampling_interval=dt_s,
                 d_incident_unc=inc_props.get('uncertainties', {}).get('distance_unc', _DEFAULT_GAUGE_DISTANCE_UNC_M),
                 d_transmitted_unc=trs_props.get('uncertainties', {}).get('distance_unc', _DEFAULT_GAUGE_DISTANCE_UNC_M),
