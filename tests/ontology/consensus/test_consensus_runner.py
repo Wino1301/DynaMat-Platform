@@ -22,6 +22,9 @@ Validates that:
   and consults the ontology graph when the test file omits the
   ``hasMaterial`` triple.
 - Rise-time matching follows the direct ``test -> hasPulseShaper`` link.
+- An elastic test whose incident or transmitted gauge distance has a
+  derived ``dc:source`` (``"Experimental"`` / ``"Computed"``) is left out
+  of the wave-speed consensus; it still counts for the rise time.
 - Wave-speed scans only ``ELASTIC_DIR``; rise-time scans both
   ``ELASTIC_DIR`` and ``SPECIMENS_DIR``.
 - The value lands in the user-individuals file that holds the entry
@@ -606,6 +609,51 @@ class TestWaveSpeedMatching:
             )
         runner = ConsensusRunner(env["om"])
         assert runner.count_tests(str(MATERIAL), "hasWaveSpeed") == 0
+
+
+class TestWaveSpeedGaugeProvenance:
+    """An elastic test measures the wave speed only on independently measured gauges (2026-10-26)."""
+
+    @staticmethod
+    def _gauge(graph: Graph, gauge: URIRef, source: str) -> None:
+        _add_qv_bnode(graph, gauge, DYN.hasDistanceFromSpecimen, 1165.9, 5.0,
+                      UNIT.MilliM, QKDV.Length, source=source)
+
+    def _tests_on(self, env, inc_source: str, trs_source: str) -> ConsensusRunner:
+        _make_three_wavespeed_tests(env, [4950.0, 4960.0, 4940.0], [10.0, 10.0, 10.0])
+        inc, trs = URIRef(DYN.SG_INC), URIRef(DYN.SG_TRS)
+        for i in range(3):
+            path = env["elastic"] / f"E{i}" / "test.ttl"
+            g = read_graph(path)
+            g.add((URIRef(DYN[f"Test{i}"]), DYN.hasIncidentStrainGauge, inc))
+            g.add((URIRef(DYN[f"Test{i}"]), DYN.hasTransmissionStrainGauge, trs))
+            g.serialize(path, format="turtle")
+        catalog = Graph()                       # the catalog entries live in the ontology graph
+        self._gauge(catalog, inc, inc_source)
+        self._gauge(catalog, trs, trs_source)
+        return ConsensusRunner(StubOM(catalog))
+
+    def test_measured_distances_count(self, env):
+        assert self._tests_on(env, "User", "User").count_tests(str(MATERIAL), "hasWaveSpeed") == 3
+
+    @pytest.mark.parametrize("inc, trs", [("Experimental", "User"), ("User", "Experimental"), ("User", "Computed")])
+    def test_a_derived_distance_leaves_the_test_out(self, env, inc, trs):
+        """A distance recovered from test timing at an assumed speed would return that speed."""
+        runner = self._tests_on(env, inc, trs)
+        assert runner.count_tests(str(MATERIAL), "hasWaveSpeed") == 0
+        assert runner.run(str(MATERIAL), "hasWaveSpeed") is False
+
+    def test_the_rise_time_still_counts(self, env):
+        """No gauge distance enters the rise time: a test on derived gauges still informs the shaper."""
+        _make_three_risetime_tests(env, [15.0, 15.5, 14.5], [0.5, 0.5, 0.5])
+        catalog = Graph()
+        self._gauge(catalog, URIRef(DYN.SG_INC), "Experimental")
+        for i in range(3):
+            path = env["elastic"] / f"R{i}" / "test.ttl"
+            g = read_graph(path)
+            g.add((URIRef(DYN[f"RiseTest{i}"]), DYN.hasIncidentStrainGauge, URIRef(DYN.SG_INC)))
+            g.serialize(path, format="turtle")
+        assert ConsensusRunner(StubOM(catalog)).count_tests(str(SHAPER), "hasRiseTime") == 3
 
 
 class TestRiseTimeMatching:

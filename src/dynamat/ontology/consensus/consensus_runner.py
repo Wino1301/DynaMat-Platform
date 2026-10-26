@@ -26,6 +26,17 @@ changes in the file (see :meth:`ConsensusRunner._write_consensus`).
 Specimen scanning covers both specimen roots so tests on restricted
 specimens contribute to their material's (restricted) consensus.
 
+**An elastic test measures the bar wave speed only on independently
+measured gauges.**  Its speed is ``(d_inc + d_trs) / lag``; when either
+gauge's ``dyn:hasDistanceFromSpecimen`` was itself derived from test
+timing at an assumed speed (``dc:source`` in
+:data:`DERIVED_DISTANCE_SOURCES`: ``"Experimental"``, ``"Computed"``),
+the measured speed is that assumption returned, so the test is left out
+of the wave-speed consensus (it still counts for the pulse-shaper rise
+time, which no gauge distance enters).  Ruled 2026-10-26, for the
+June 2026 sessions whose distances were recovered from the ST1018
+reflected lags and the elastic lags.
+
 Ontology Terms
 --------------
 - ``dyn:SHPBCompression`` — test class scanned as the source of measured values
@@ -37,6 +48,10 @@ Ontology Terms
   name the canonical user file the consensus is written to
 - ``dyn:hasIncidentBar`` — traversed to resolve a test's bar for material matching
 - ``dyn:hasMaterial`` — links bar to material; lives in the ontology graph, not the test file
+- ``dyn:hasIncidentStrainGauge`` / ``dyn:hasTransmissionStrainGauge`` and
+  ``dyn:hasDistanceFromSpecimen`` — an elastic test's gauges and their
+  distances, whose ``dc:source`` decides whether the test measures the
+  wave speed (catalog entries; the ontology graph)
 - ``dyn:hasPulseShaper`` — links test to pulse shaper for rise-time matching
 - ``qudt:QuantityValue`` — BNode pattern for the consensus value written back
 - ``qudt:numericValue`` — numeric payload of the consensus BNode
@@ -90,6 +105,11 @@ QKDV = Namespace("http://qudt.org/vocab/quantitykind/")
 UNIT = Namespace("http://qudt.org/vocab/unit/")
 PROV = Namespace("http://www.w3.org/ns/prov#")
 DC = Namespace("http://purl.org/dc/terms/")
+
+#: ``dc:source`` values of a gauge distance derived from test data (an
+#: elastic shot's timing at an assumed wave speed).  An elastic test on such
+#: a gauge does not count toward the wave-speed consensus.
+DERIVED_DISTANCE_SOURCES = frozenset({"Experimental", "Computed"})
 
 # rdflib's layout: a statement's predicates at 4 spaces, the lines of a
 # ``[ ... ]`` object under them at 12.  Used only when the file has no
@@ -473,7 +493,14 @@ class ConsensusRunner:
             if bar_material is None and self.om:
                 bar_material = self.om.graph.value(inc_bar, DYN.hasMaterial)
 
-            return bar_material is not None and bar_material == target
+            if bar_material is None or bar_material != target:
+                return False
+            derived = self._derived_gauge_distance(g, test_subj)
+            if derived is not None:
+                logger.info("%s left out of the wave-speed consensus: %s's distance is derived (%s)",
+                            test_subj, *derived)
+                return False
+            return True
 
         elif property_name == "hasRiseTime":
             # Test -> hasPulseShaper -> target shaper
@@ -481,6 +508,25 @@ class ConsensusRunner:
             return shaper is not None and shaper == target
 
         return False
+
+    def _derived_gauge_distance(self, g: Graph, test_subj: URIRef) -> tuple[str, str] | None:
+        """``(gauge, source)`` of the first of the test's gauges whose distance is derived, else ``None``.
+
+        The gauge's ``dyn:hasDistanceFromSpecimen`` is read from the
+        ontology graph (the catalog entry), else from the test file.
+        """
+        for prop in (DYN.hasIncidentStrainGauge, DYN.hasTransmissionStrainGauge):
+            gauge = g.value(test_subj, prop)
+            if gauge is None:
+                continue
+            for graph in ((self.om.graph, g) if self.om else (g,)):
+                distance = graph.value(gauge, DYN.hasDistanceFromSpecimen)
+                if distance is not None:
+                    source = graph.value(distance, DC.source)
+                    if source is not None and str(source) in DERIVED_DISTANCE_SOURCES:
+                        return str(gauge), str(source)
+                    break
+        return None
 
     def _write_consensus(
         self,

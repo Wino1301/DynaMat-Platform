@@ -96,7 +96,7 @@ dyn:hasDistanceFromSpecimen rdf:type owl:ObjectProperty, owl:FunctionalProperty 
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 3 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Distance from strain gauge to specimen interface on the bar"@en .
+    rdfs:comment "Distance from strain gauge to specimen interface on the bar. Its dc:source says how it was obtained: \"User\" for a direct measurement (tape, laser, read from the specimen end), \"Experimental\" for a distance derived from test data (the reflected-pulse lag of specimen tests or the incident-to-transmitted lag of an elastic shot, at an assumed bar wave speed; the citation names the method and the speed). An elastic test on a gauge with a derived distance does not count toward the bar wave-speed consensus: its measured speed would return the assumed one (ConsensusRunner, 2026-10-26)."@en .
 
 
 ###  https://dynamat.utep.edu/ontology#hasInstallationDate
