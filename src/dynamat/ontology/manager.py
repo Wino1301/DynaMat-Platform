@@ -593,6 +593,12 @@ class OntologyManager:
         Individual Manager, for example) silently present.  Using
         :meth:`OntologyLoader.reload_ontology` guarantees a fresh
         graph instance every time.
+
+        A reload that raises (a TTL file that does not parse) leaves the
+        previous graph in place, still wired to every component, and
+        :attr:`reload_count` unmoved: the loader restores its last good
+        graph before the error propagates.  Only the caches are lost,
+        and they refill from that graph.
         """
         logger.info("Reloading ontology...")
 

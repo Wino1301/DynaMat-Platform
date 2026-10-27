@@ -19,7 +19,9 @@ Validates that:
   ``self.graph`` so callers can still inspect it.
 - ``user_data/individuals/*.ttl`` is appended when ``config.USER_INDIVIDUALS_DIR``
   is set; ``.gitkeep`` entries are skipped.
-- ``reload_ontology`` zeroes every counter before re-running.
+- ``reload_ontology`` zeroes every counter before re-running, and a
+  reload that raises restores the previous graph and counters (all or
+  nothing), unlike the first load's inspectable partial graph.
 - ``get_statistics`` returns the full ``LoaderStatistics`` TypedDict
   shape; success rate is computed correctly with and without failures.
 """
@@ -408,6 +410,21 @@ class TestReload:
             minimal_tree["root"] / "class_properties" / "broken.ttl", "fixed",
         )
         loader.reload_ontology()
+        assert loader._failed_files == []
+
+    def test_failed_reload_keeps_the_previous_graph(self, minimal_tree):
+        loader = OntologyLoader(minimal_tree["root"])
+        good = loader.load_ontology_files()
+        n_triples, n_files = len(good), loader._files_loaded
+        write_invalid_ttl(minimal_tree["root"] / "class_properties" / "broken.ttl")
+
+        with pytest.raises(ValueError, match="broken.ttl"):
+            loader.reload_ontology()
+
+        # The last good load, not the partial one, and its counters with it.
+        assert loader.graph is good
+        assert len(loader.graph) == n_triples
+        assert loader._files_loaded == n_files
         assert loader._failed_files == []
 
 

@@ -270,18 +270,43 @@ class OntologyLoader:
         ``_loaded_files``, ``_failed_files``, and ``_total_load_time``
         — so :meth:`get_statistics` reports the new load in isolation.
 
+        All or nothing: when the load raises (a file that does not parse,
+        an emptied tree), the previous graph and counters are restored
+        before the error propagates, so :attr:`graph` never holds a
+        partial load that the components wired to the previous graph
+        disagree with.  Unlike the first :meth:`load_ontology_files`,
+        whose partial graph stays inspectable, a failed reload keeps
+        serving the last good one.
+
         Returns
         -------
         rdflib.Graph
             The reloaded graph.
+
+        Raises
+        ------
+        FileNotFoundError, ValueError
+            As :meth:`load_ontology_files`; the previous state is restored first.
         """
         logger.info("Reloading ontology files...")
+        previous = (
+            self.graph, self._files_loaded, self._loaded_files,
+            self._failed_files, self._total_load_time,
+        )
         self.graph = Graph()
         self._files_loaded = 0
         self._loaded_files = []
         self._failed_files = []
         self._total_load_time = 0.0
-        return self.load_ontology_files()
+        try:
+            return self.load_ontology_files()
+        except Exception:
+            (
+                self.graph, self._files_loaded, self._loaded_files,
+                self._failed_files, self._total_load_time,
+            ) = previous
+            logger.error("Reload failed; keeping the previously loaded graph")
+            raise
 
     def get_graph(self) -> Graph:
         """Return the current RDF graph."""

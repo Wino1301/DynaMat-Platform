@@ -400,7 +400,7 @@ The steps:
 3. Add GUI annotations — at minimum `gui:hasDisplayName`, `gui:hasFormGroup`, `gui:hasDisplayOrder`, `gui:hasGroupOrder`. Optional extras: `gui:isReadOnly`, `gui:hasDefaultValue`, `gui:hasWidgetType`.
 4. Add `rdfs:label` and `rdfs:comment` — both flow into the widget label / help text.
 5. If validation is needed, add an `sh:property` block in the matching `shapes/<class>_shapes.ttl`.
-6. Reload: `OntologyManager().reload_ontology()` picks up changes without restarting the app.
+6. Reload: `OntologyManager().reload_ontology()` picks up changes without restarting the app (in the GUI, the toolbar's Refresh Catalog).  All or nothing: a reload that raises, most often on a TTL file that does not parse, keeps the previous graph wired to every component and leaves `reload_count` unmoved.
 
 Non-functional object properties (no `owl:FunctionalProperty`) automatically render as multi-select widgets.
 
