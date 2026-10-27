@@ -238,6 +238,131 @@ def resolve_widget_type(prop: PropertyMetadata) -> tuple[str, str]:
 
 
 # ============================================================================
+# CATALOG DROPDOWNS (object_combo / object_multi_select)
+# ============================================================================
+
+def _add_object_combo_items(
+    widget: QComboBox, prop: PropertyMetadata, instances: list[InstanceResult],
+) -> None:
+    """Add the ``"(Select...)"`` entry (optional fields) and one item per instance, URI as data."""
+    if not prop.is_required:
+        widget.addItem("(Select...)", "")
+    for instance in instances:
+        widget.addItem(instance['name'], instance['uri'])
+
+
+def _add_object_list_items(widget: QListWidget, instances: list[InstanceResult]) -> None:
+    """Add one list item per instance, URI under ``Qt.ItemDataRole.UserRole``."""
+    for instance in instances:
+        item = QListWidgetItem(instance['name'])
+        item.setData(Qt.ItemDataRole.UserRole, instance['uri'])
+        widget.addItem(item)
+
+
+def _refill_object_combo(
+    widget: QComboBox, prop: PropertyMetadata, instances: list[InstanceResult],
+) -> None:
+    """Refill *widget* from *instances*; keep its selection, or signal the change when it is gone."""
+    selected = widget.currentData()
+    widget.blockSignals(True)
+    try:
+        widget.clear()
+        _add_object_combo_items(widget, prop, instances)
+        index = widget.findData(selected) if selected is not None else 0
+        # Restored silently; a selection whose individual is gone is set
+        # after unblocking, so the form's rules see the field change.
+        widget.setCurrentIndex(index)
+    finally:
+        widget.blockSignals(False)
+    if index < 0 and widget.count():
+        widget.setCurrentIndex(0)
+
+
+def _refill_object_list(widget: QListWidget, instances: list[InstanceResult]) -> None:
+    """Refill *widget* from *instances*; keep the selected URIs still present."""
+    role = Qt.ItemDataRole.UserRole
+    selected = {item.data(role) for item in widget.selectedItems()}
+    kept = set()
+    widget.blockSignals(True)
+    try:
+        widget.clear()
+        _add_object_list_items(widget, instances)
+        for i in range(widget.count()):
+            item = widget.item(i)
+            if item.data(role) in selected:
+                item.setSelected(True)
+                kept.add(item.data(role))
+    finally:
+        widget.blockSignals(False)
+    if kept != selected:
+        widget.itemSelectionChanged.emit()
+
+
+def refresh_catalog_fields(root: QWidget, ontology_manager: OntologyManager) -> int:
+    """
+    Refill every catalog dropdown on the forms under *root* from the current graph.
+
+    For a catalog change made mid-session (a Catalog Editor save or
+    delete, after :meth:`OntologyManager.reload_ontology`): the forms
+    fill their ``object_combo`` / ``object_multi_select`` widgets once,
+    at construction, so a new individual would otherwise not be
+    offered.  Everything else on the form is left as typed.  A form is
+    any widget under *root* (or *root* itself) carrying the
+    ``form_fields`` contract attribute; a catalog field is one whose
+    property is an object property with a ``range_class``, rendered as
+    a :class:`QComboBox` or :class:`QListWidget` (the
+    :func:`resolve_widget_type` rule).  Each range class is queried once.
+
+    A selection still in the graph is restored with signals blocked, so
+    no rule fires; one whose individual is gone falls back to the first
+    entry (the ``"(Select...)"`` placeholder on an optional field) with
+    signals on, so the rules see it.  The refill lists the full range:
+    a dependency-rule filter (``gui:filterByClass`` /
+    ``gui:excludeClass``) is re-applied afterwards by
+    :func:`~dynamat.gui.dependencies.dependency_manager.reapply_filters_on_open_forms`.
+
+    Parameters
+    ----------
+    root : QWidget
+        Page (or any widget) whose forms are refilled.
+    ontology_manager : OntologyManager
+        Supplies the individuals through
+        :meth:`DomainQueries.get_instances_of_class`.
+
+    Returns
+    -------
+    int
+        Number of widgets refilled.
+    """
+    instances_by_class: dict[str, list[InstanceResult]] = {}
+    refilled = 0
+    for form in (root, *root.findChildren(QWidget)):
+        form_fields = getattr(form, "form_fields", None)
+        if not isinstance(form_fields, dict):
+            continue
+        for field in form_fields.values():
+            prop = field.property_metadata
+            widget = field.widget
+            if prop.data_type != 'object' or not prop.range_class:
+                continue
+            if not isinstance(widget, (QComboBox, QListWidget)):
+                continue
+            if prop.range_class not in instances_by_class:
+                instances_by_class[prop.range_class] = (
+                    ontology_manager.domain_queries.get_instances_of_class(
+                        prop.range_class, include_subclasses=True,
+                    )
+                )
+            instances = instances_by_class[prop.range_class]
+            if isinstance(widget, QComboBox):
+                _refill_object_combo(widget, prop, instances)
+            else:
+                _refill_object_list(widget, instances)
+            refilled += 1
+    return refilled
+
+
+# ============================================================================
 # FACTORY
 # ============================================================================
 
@@ -732,17 +857,19 @@ class WidgetFactory:
         if prop.description:
             widget.setToolTip(prop.description)
 
-        if not prop.is_required:
-            widget.addItem("(Select...)", "")
-
+        instances: list[InstanceResult] = []
+        failed = False
         try:
             if prop.range_class:
                 logger.debug(f"Creating object combo for {prop.name}, range_class={prop.range_class}")
-                for instance in self._fetch_range_instances(prop):
-                    widget.addItem(instance['name'], instance['uri'])
-                logger.debug(f"Loaded {widget.count() - 1} items for {prop.name}")
+                instances = self._fetch_range_instances(prop)
         except Exception:
+            failed = True
+        _add_object_combo_items(widget, prop, instances)
+        if failed:
             widget.addItem("(Error loading data)", "")
+        else:
+            logger.debug(f"Loaded {len(instances)} items for {prop.name}")
 
         # Apply default value — exact URI match first, then local-name match.
         if prop.default_value is not None:
@@ -806,10 +933,7 @@ class WidgetFactory:
         try:
             if prop.range_class:
                 logger.debug(f"Creating multi-select list for {prop.name}, range_class={prop.range_class}")
-                for instance in self._fetch_range_instances(prop):
-                    item = QListWidgetItem(instance['name'])
-                    item.setData(Qt.ItemDataRole.UserRole, instance['uri'])
-                    widget.addItem(item)
+                _add_object_list_items(widget, self._fetch_range_instances(prop))
                 logger.debug(f"Loaded {widget.count()} items for {prop.name}")
         except Exception:
             error_item = QListWidgetItem("(Error loading data)")

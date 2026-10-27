@@ -89,6 +89,7 @@ Functions:
 - `is_rule_hidden(widget) -> bool` (module-level in `data_handler`, not re-exported) — whether a form rule explicitly hid a field widget (the explicit hidden state, not on-screen visibility)
 - `coerce_qdate(value) -> QDate | None` (module-level in `data_handler`, not re-exported) — the form layer's one date coercion
 - `resolve_widget_type(prop) -> tuple[str, str]` — pure helper exposing `WidgetFactory`'s widget-type decision as `(widget_type, decision_path)`; exported so the schema layer can mirror the logic when it needs to know the target widget ahead of construction
+- `refresh_catalog_fields(root, ontology_manager) -> int` (module-level in `widget_factory`, not re-exported) — refills every catalog dropdown (`object_combo` / `object_multi_select`: an object property with a `range_class`) on the forms under `root` from the current graph, one query per range class; a selection still present is restored with signals blocked (no rule fires), one whose individual is gone falls back to the first entry with signals on.  Fills with the full range: filters are re-applied by `reapply_filters_on_open_forms` (`gui.dependencies.dependency_manager`).  Caller: `MainWindow._on_ontology_reloaded` (Catalog Editor save / delete)
 
 Constants:
 - `FORM_WIDGET_CONTRACT` — `tuple[str, ...]` of the nine form-widget attributes: `form_fields`, `class_uri`, `class_metadata`, `form_style`, `widgets_created`, `widgets_added`, `groups_created`, `build_report`, `creation_timestamp`

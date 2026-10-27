@@ -94,10 +94,12 @@ Rule semantics decided 2026-10-09, identical in :class:`RuleEvaluator`:
 from __future__ import annotations
 
 import logging
+import weakref
 from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from PyQt6 import sip
 from PyQt6.QtWidgets import QComboBox, QGroupBox, QScrollArea, QWidget
 from rdflib import URIRef
 from rdflib.namespace import RDFS
@@ -178,6 +180,27 @@ _POWER_COMPOSITIONS: dict[tuple[str, str], int] = {
     (_LENGTH_QUANTITY_KIND_URI, _VOLUME_QUANTITY_KIND_URI): 3,
 }
 
+# Every DependencyManager constructed in the session, held weakly, so a
+# catalog change made on one page can re-apply the filter rules of the
+# forms open on every other (reapply_filters_on_open_forms).  Pages own
+# their managers in several shapes (a form builder's, a page's own), so
+# a registry beats walking each page for them.
+_LIVE_MANAGERS: weakref.WeakSet[DependencyManager] = weakref.WeakSet()
+
+
+def reapply_filters_on_open_forms() -> None:
+    """
+    Re-apply the dropdown filter rules on every open form.
+
+    The second half of a mid-session catalog refresh:
+    :func:`~dynamat.gui.core.widget_factory.refresh_catalog_fields`
+    refills each catalog dropdown with its full range, and this narrows
+    the filtered ones again (:meth:`DependencyManager.reapply_filters`).
+    """
+    for manager in list(_LIVE_MANAGERS):
+        manager.reapply_filters()
+
+
 class DependencyManager:
     """
     Manage form-widget dependencies declared as TTL constraints.
@@ -228,6 +251,7 @@ class DependencyManager:
                  constraint_dir: Path | None = None):
         self.ontology_manager = ontology_manager
         self.logger = logging.getLogger(__name__)
+        _LIVE_MANAGERS.add(self)
 
         # Unit conversion is delegated to ontology_manager.domain_queries
         # (lazy PropertyUnitResolver lives there now — single instantiation
@@ -741,6 +765,34 @@ class DependencyManager:
         if self.active_form is None:
             return
         self._evaluate_all_constraints()
+
+    def reapply_filters(self) -> None:
+        """
+        Re-run only the active form's filter rules against its current trigger values.
+
+        After a catalog refresh refilled the form's dropdowns with their
+        full range (see :func:`reapply_filters_on_open_forms`): a filter
+        whose condition holds narrows its fields again
+        (:meth:`_action_filter`), one whose condition fails restores
+        them unfiltered (:meth:`_action_clear_filter`), as
+        :meth:`_evaluate_constraint` would.  The rule's other operations
+        are not run: a full pass (:meth:`run_full_pass`) would also
+        regenerate IDs and re-populate fields the user may have edited.
+        No-op without a form, or once that form's widget is deleted.
+        """
+        if self.active_form is None or sip.isdeleted(self.active_form):
+            return
+        # Set with active_form by setup_dependencies, unless setup failed midway.
+        for constraint in getattr(self, "_active_constraints", []):
+            if not constraint.has_filter_op():
+                continue
+            trigger_values = self._get_trigger_values(constraint)
+            if self._evaluate_condition(
+                trigger_values, constraint.when_values, constraint.trigger_logic,
+            ):
+                self._action_filter(constraint, trigger_values)
+            else:
+                self._action_clear_filter(constraint)
 
     def _evaluate_all_constraints(self) -> None:
         """Evaluate every constraint once, then settle every calculated field.

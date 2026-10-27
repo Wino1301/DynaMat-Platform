@@ -688,3 +688,136 @@ class TestGetStatistics:
     def test_health_combo_rate_bounded_zero_to_one(self, factory):
         stats = factory.get_statistics()
         assert 0.0 <= stats["health"]["combo_success_rate"] <= 1.0
+
+
+# ============================================================================
+# refresh_catalog_fields — mid-session catalog refill
+# ============================================================================
+
+class TestRefreshCatalogFields:
+    """Refill of object_combo / object_multi_select widgets, selections kept."""
+
+    _BRASS = {"uri": f"{_DYN}Brass", "name": "Brass", "label": ""}
+
+    @pytest.fixture
+    def factory(self, ontology_manager):
+        return WidgetFactory(ontology_manager)
+
+    @pytest.fixture
+    def rows(self, factory, monkeypatch):
+        """The catalog the query returns; mutate it to simulate a save or delete."""
+        current = list(_STUB_MATERIALS)
+        monkeypatch.setattr(
+            factory.ontology_manager.domain_queries, "get_instances_of_class",
+            lambda *args, **kwargs: list(current),
+        )
+        return current
+
+    def _form(self, factory, qtbot, *props):
+        """A bare widget carrying the ``form_fields`` contract over factory-built fields."""
+        from PyQt6.QtWidgets import QWidget
+        from dynamat.gui.core.form_field import FormField
+
+        form = QWidget()
+        qtbot.addWidget(form)
+        form.form_fields = {}
+        for prop in props:
+            widget = factory.create_widget(prop)
+            widget.setParent(form)
+            form.form_fields[prop.uri] = FormField(
+                widget=widget, property_uri=prop.uri,
+                property_metadata=prop, group_name="Material",
+            )
+        return form
+
+    def _items(self, widget):
+        return [widget.itemText(i) for i in range(widget.count())]
+
+    def _combo_prop(self, **kw):
+        return _make_property(name="hasMaterial", data_type="object",
+                              range_class=_MATERIAL_CLASS, **kw)
+
+    def test_new_entry_offered_and_selection_kept(self, factory, rows, qtbot):
+        from dynamat.gui.core.widget_factory import refresh_catalog_fields
+        form = self._form(factory, qtbot, self._combo_prop())
+        combo = form.form_fields[f"{_DYN}hasMaterial"].widget
+        combo.setCurrentIndex(combo.findData(f"{_DYN}SS316"))
+        changes = []
+        combo.currentIndexChanged.connect(changes.append)
+        rows.insert(0, self._BRASS)
+
+        assert refresh_catalog_fields(form, factory.ontology_manager) == 1
+
+        assert self._items(combo) == ["(Select...)", "Brass", "Al6061-T6", "SS316"]
+        assert combo.currentData() == f"{_DYN}SS316"
+        assert changes == []  # restored silently: no rule fires
+
+    def test_required_field_has_no_placeholder(self, factory, rows, qtbot):
+        from dynamat.gui.core.widget_factory import refresh_catalog_fields
+        form = self._form(factory, qtbot, self._combo_prop(is_required=True))
+        combo = form.form_fields[f"{_DYN}hasMaterial"].widget
+        rows.append(self._BRASS)
+        refresh_catalog_fields(form, factory.ontology_manager)
+        assert self._items(combo) == ["Al6061-T6", "SS316", "Brass"]
+
+    def test_deleted_selection_falls_back_and_signals(self, factory, rows, qtbot):
+        from dynamat.gui.core.widget_factory import refresh_catalog_fields
+        form = self._form(factory, qtbot, self._combo_prop())
+        combo = form.form_fields[f"{_DYN}hasMaterial"].widget
+        combo.setCurrentIndex(combo.findData(f"{_DYN}SS316"))
+        changes = []
+        combo.currentIndexChanged.connect(changes.append)
+        rows.pop()  # SS316 deleted
+
+        refresh_catalog_fields(form, factory.ontology_manager)
+
+        assert combo.currentText() == "(Select...)"
+        assert changes == [0]  # the rules see the field change
+
+    def test_multi_select_keeps_selected_uris(self, factory, rows, qtbot):
+        from PyQt6.QtCore import Qt
+        from dynamat.gui.core.widget_factory import refresh_catalog_fields
+        prop = _make_property(name="hasPhase", data_type="object",
+                              range_class=_MATERIAL_CLASS, is_functional=False)
+        form = self._form(factory, qtbot, prop)
+        lst = form.form_fields[prop.uri].widget
+        lst.item(1).setSelected(True)  # SS316
+        rows.append(self._BRASS)
+
+        refresh_catalog_fields(form, factory.ontology_manager)
+
+        assert [lst.item(i).text() for i in range(lst.count())] == ["Al6061-T6", "SS316", "Brass"]
+        assert [i.data(Qt.ItemDataRole.UserRole) for i in lst.selectedItems()] == [f"{_DYN}SS316"]
+
+    def test_non_catalog_fields_untouched(self, factory, rows, qtbot):
+        from dynamat.gui.core.widget_factory import refresh_catalog_fields
+        choice = _make_property(name="hasShape", data_type="string",
+                                valid_values=["Cylindrical", "Cuboid"], widget_type="combo")
+        text = _make_property(name="hasNote", data_type="string")
+        form = self._form(factory, qtbot, choice, text)
+        form.form_fields[text.uri].widget.setText("typed")
+
+        assert refresh_catalog_fields(form, factory.ontology_manager) == 0
+        assert self._items(form.form_fields[choice.uri].widget) == ["Cylindrical", "Cuboid"]
+        assert form.form_fields[text.uri].widget.text() == "typed"
+
+    def test_finds_forms_nested_in_a_page(self, factory, rows, qtbot):
+        from PyQt6.QtWidgets import QWidget
+        from dynamat.gui.core.widget_factory import refresh_catalog_fields
+        page = QWidget()
+        qtbot.addWidget(page)
+        form = self._form(factory, qtbot, self._combo_prop())
+        form.setParent(page)
+        rows.append(self._BRASS)
+
+        assert refresh_catalog_fields(page, factory.ontology_manager) == 1
+        assert "Brass" in self._items(form.form_fields[f"{_DYN}hasMaterial"].widget)
+
+    def test_failed_query_keeps_placeholder_then_error_item(self, factory, monkeypatch, qtbot):
+        def _boom(*args, **kwargs):
+            raise RuntimeError("query failed")
+
+        monkeypatch.setattr(factory.ontology_manager.domain_queries, "get_instances_of_class", _boom)
+        combo = factory.create_widget(self._combo_prop())
+        qtbot.addWidget(combo)
+        assert self._items(combo) == ["(Select...)", "(Error loading data)"]

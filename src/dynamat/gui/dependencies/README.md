@@ -42,7 +42,10 @@ Patterns / sentinels:
 ## Public API
 
 Classes:
-- `DependencyManager` — main orchestrator; sole entry point for the form-builder layer
+- `DependencyManager` — main orchestrator; sole entry point for the form-builder layer.  `reapply_filters()` re-runs only the active form's filter rules (filter where the condition holds, clear where it fails), after a catalog refill; no-op once the form is deleted
+
+Functions (module-level in `dependency_manager`, not re-exported):
+- `reapply_filters_on_open_forms() -> None` — `reapply_filters()` on every live manager.  Every `DependencyManager` joins a weak module-level registry at construction (pages hold their managers in several shapes, so no page walk).  Caller: `MainWindow._on_ontology_reloaded`, after `gui.core.widget_factory.refresh_catalog_fields`
 - Re-exported from `dynamat.ontology.rules` (defined there): `ConstraintManager`, `Constraint`, `TriggerLogic`, `CalculationEngine`, `GenerationEngine`, `RuleEvaluator`, `RuleOutcome`
 
 All eight are re-exported from `dynamat.gui.dependencies`, lazily (PEP 562): only `DependencyManager` imports PyQt6, so `from dynamat.gui.dependencies import ConstraintManager` loads no Qt.

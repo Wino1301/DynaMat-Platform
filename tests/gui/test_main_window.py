@@ -53,6 +53,10 @@ Validates that:
   message and leaves the pages alone.
 - The user combo refill keeps a still-present selection and falls back
   to the placeholder when the selected user is gone.
+- ``_on_ontology_reloaded`` (the Catalog Editor's save / delete signal)
+  refills the catalog fields of every cached page in place, rebuilds
+  none, re-applies the dropdown filters, refills the user selector,
+  and logs (never raises) a page whose refill fails.
 - ``closeEvent`` hides cached widgets and accepts the event.
 - ``closeEvent`` latches ``_closing`` so the launch pull queued in
   ``__init__`` cannot start a worker on a window already torn down.
@@ -732,6 +736,66 @@ class TestRefreshCatalog:
         assert [t for t, _ in warnings] == ["Refresh Failed"]
         # The loader's message (which names the bad file) reaches the user.
         assert "No TTL files" in warnings[0][1]
+
+
+class TestOnOntologyReloaded:
+    """A Catalog Editor save or delete refills the open forms in place."""
+
+    @pytest.fixture
+    def spies(self, window, monkeypatch):
+        refilled: list[QWidget] = []
+        filters: list[int] = []
+
+        def _refill(root, om):
+            refilled.append(root)
+            return 2
+
+        monkeypatch.setattr(mw_mod, "refresh_catalog_fields", _refill)
+        monkeypatch.setattr(mw_mod, "reapply_filters_on_open_forms", lambda: filters.append(1))
+        return refilled, filters
+
+    def test_every_cached_page_refilled_none_rebuilt(self, window, spies):
+        refilled, filters = spies
+        window._switch_activity("individual")
+        pages = dict(window.activity_widgets)
+
+        window._on_ontology_reloaded()
+
+        assert refilled == list(pages.values())
+        assert filters == [1]
+        assert window.activity_widgets == pages  # same instances: nothing typed is lost
+
+    def test_failing_page_is_skipped_not_raised(self, window, monkeypatch, caplog):
+        window._switch_activity("individual")
+        refilled = []
+
+        def _refill(root, om):
+            if root is window.activity_widgets["specimen"]:
+                raise RuntimeError("synthetic refill failure")
+            refilled.append(root)
+            return 1
+
+        monkeypatch.setattr(mw_mod, "refresh_catalog_fields", _refill)
+        monkeypatch.setattr(mw_mod, "reapply_filters_on_open_forms", lambda: None)
+
+        window._on_ontology_reloaded()  # an escaping exception would abort Qt
+
+        assert refilled == [window.activity_widgets["individual"]]
+        assert "synthetic refill failure" in caplog.text
+
+    def test_user_selector_refilled(self, window, spies, monkeypatch):
+        monkeypatch.setattr(
+            window.ontology_manager.domain_queries, "get_instances_of_class",
+            lambda class_uri: [{"uri": "dyn:User_New", "label": "New"}],
+        )
+        window._on_ontology_reloaded()
+        assert window.user_selector.findData("dyn:User_New") > 0
+
+    def test_editor_signal_is_wired(self, window, spies):
+        refilled, _filters = spies
+        window._switch_activity("individual")
+        window.activity_widgets["individual"].ontology_reloaded.emit()
+        assert refilled  # the editor's signal reaches the handler
 
 
 class TestPopulateUserCombo:

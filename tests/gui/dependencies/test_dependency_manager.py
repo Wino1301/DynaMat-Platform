@@ -26,6 +26,10 @@ Validates that:
 - The setup loop evaluates every constraint at least once (initial
   state settle).
 - ``reload_constraints`` re-loads + re-wires without raising.
+- ``reapply_filters`` re-runs only the filter rules: a held condition
+  filters, a failed one clears; other rules and a deleted or absent
+  form are left alone.  Every manager joins the live registry that
+  ``reapply_filters_on_open_forms`` walks.
 - ``get_statistics`` returns the five documented top-level sections
   with populated counters.
 - A bounds corridor as a rule target: a population rule fills the
@@ -1674,3 +1678,73 @@ class TestGeneratedIdFollowsItsInput:
         builder.set_form_data(form, {_SPECIMEN_ID: "DYNML-KEEP-0007"})
 
         assert form.form_fields[_SPECIMEN_ID].widget.getData() == "DYNML-KEEP-0007"
+
+
+# ============================================================================
+# reapply_filters — after a mid-session catalog refill
+# ============================================================================
+
+class TestReapplyFilters:
+
+    @pytest.fixture
+    def spied(self, dm, qtbot, monkeypatch):
+        """*dm* on a bare form, with the filter actions and condition stubbed."""
+        from PyQt6.QtWidgets import QWidget
+
+        form = QWidget()
+        qtbot.addWidget(form)
+        dm.active_form = form
+        calls: list[tuple[str, str]] = []
+        monkeypatch.setattr(dm, "_get_trigger_values", lambda c: {})
+        monkeypatch.setattr(dm, "_action_filter", lambda c, tv: calls.append(("filter", c.uri)))
+        monkeypatch.setattr(dm, "_action_clear_filter", lambda c: calls.append(("clear", c.uri)))
+        return dm, form, calls
+
+    def _filter_rule(self, uri):
+        return _stub_constraint(uri=uri, apply_to_fields=["dyn:hasStructure"],
+                                exclude_classes=["dyn:MonolithicStructure"])
+
+    def test_held_condition_filters_failed_one_clears(self, spied, monkeypatch):
+        dm, _form, calls = spied
+        dm._active_constraints = [self._filter_rule("gui:held"), self._filter_rule("gui:failed")]
+        monkeypatch.setattr(dm, "_evaluate_condition",
+                            lambda tv, when, logic: when == ["held"])
+        dm._active_constraints[0].when_values = ["held"]
+
+        dm.reapply_filters()
+
+        assert calls == [("filter", "gui:held"), ("clear", "gui:failed")]
+
+    def test_other_rules_are_not_run(self, spied, monkeypatch):
+        dm, _form, calls = spied
+        dm._active_constraints = [_stub_constraint(uri="gui:visibility", show_fields=["dyn:hasA"])]
+        monkeypatch.setattr(dm, "_evaluate_condition", lambda *a: True)
+        dm.reapply_filters()
+        assert calls == []
+
+    def test_no_form_is_a_no_op(self, dm):
+        assert dm.active_form is None
+        dm.reapply_filters()  # nothing to touch, no raise
+
+    def test_deleted_form_is_a_no_op(self, spied, monkeypatch):
+        from PyQt6 import sip
+        from PyQt6.QtWidgets import QWidget
+
+        dm, _form, calls = spied
+        dm._active_constraints = [self._filter_rule("gui:held")]
+        monkeypatch.setattr(dm, "_evaluate_condition", lambda *a: True)
+        # A page rebuilt by Refresh Catalog: its manager outlives the form.
+        # Not handed to qtbot, which would try to close the deleted widget.
+        gone = QWidget()
+        dm.active_form = gone
+        sip.delete(gone)
+        dm.reapply_filters()
+        assert calls == []
+
+    def test_every_manager_is_registered(self, dm, monkeypatch):
+        from dynamat.gui.dependencies import dependency_manager as dm_mod
+
+        seen = []
+        monkeypatch.setattr(DependencyManager, "reapply_filters", lambda self: seen.append(self))
+        dm_mod.reapply_filters_on_open_forms()
+        assert any(m is dm for m in seen)

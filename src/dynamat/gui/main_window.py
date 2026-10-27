@@ -69,6 +69,8 @@ from ..config import Config, config
 from ..ontology import OntologyManager
 from ..ontology.core.namespace_manager import NamespaceManager
 from . import view_settings
+from .core.widget_factory import refresh_catalog_fields
+from .dependencies.dependency_manager import reapply_filters_on_open_forms
 from .sync_ui import SyncStatusIndicator, start_background_sync
 from .widgets.analysis.shpb import SHPBAnalysisWizard
 from .widgets.forms.individual_manager import IndividualManagerWidget
@@ -1306,17 +1308,34 @@ class MainWindow(QMainWindow):
         return combo.currentData()
 
     def _on_ontology_reloaded(self) -> None:
-        """Refresh dependent forms after the ontology graph is reloaded."""
-        logger.info("Ontology reloaded - refreshing forms")
+        """
+        Offer a Catalog Editor save or delete on every open form, keeping what is typed.
 
-        # Refresh specimen form if it exists (to update dropdowns with new individuals)
-        if "specimen" in self.activity_widgets:
-            specimen_widget = self.activity_widgets["specimen"]
-            # The form will automatically show new individuals on next use
-            # since form dropdowns query the ontology directly
-            logger.debug("Specimen widget will show new individuals on next interaction")
-
-        self.log_message("New individuals are now available in forms")
+        Connected to :attr:`IndividualManagerWidget.ontology_reloaded`,
+        emitted after the editor reloaded the graph.  The forms fill their
+        catalog dropdowns once, at construction, so each open page's are
+        refilled in place (:func:`refresh_catalog_fields`, selections
+        kept) and the dropdown filter rules re-applied
+        (:func:`reapply_filters_on_open_forms`); the user selector is
+        refilled too.  Unlike :meth:`_refresh_catalog` no page is
+        rebuilt, so nothing typed is lost; dropdowns a page builds in its
+        own code (outside the ontology forms) still need Refresh Catalog.
+        A page whose refill raises is logged and skipped: an exception
+        escaping a Qt slot aborts the process.
+        """
+        refilled = 0
+        for activity_id, widget in self.activity_widgets.items():
+            try:
+                refilled += refresh_catalog_fields(widget, self.ontology_manager)
+            except Exception as e:
+                logger.error("Could not refill the catalog fields of %s: %s",
+                             activity_id, e, exc_info=True)
+        try:
+            reapply_filters_on_open_forms()
+        except Exception as e:
+            logger.error("Could not re-apply the dropdown filters: %s", e, exc_info=True)
+        self._populate_user_combo(self.user_selector)
+        logger.info("Catalog change offered on open forms (%d dropdowns refilled)", refilled)
 
     def _refresh_catalog(self) -> None:
         """
