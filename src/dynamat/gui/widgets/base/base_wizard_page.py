@@ -93,8 +93,8 @@ from rdflib import Graph
 # contract in ``dynamat/gui/widgets/plotting/__init__.py``.
 
 if TYPE_CHECKING:
-    from ...ontology import OntologyManager
-    from ...ontology.qudt import QUDTManager
+    from ....ontology import OntologyManager
+    from ....ontology.qudt import QUDTManager
     from ...parsers import InstanceWriter
 
 DYN_NS = "https://dynamat.utep.edu/ontology#"

@@ -107,8 +107,8 @@ from ..widgets.calibration_browse_panel import (
 )
 
 if TYPE_CHECKING:
-    from .....ontology import OntologyManager
-    from .....ontology.qudt import QUDTManager
+    from ......ontology import OntologyManager
+    from ......ontology.qudt import QUDTManager
 
 logger = logging.getLogger(__name__)
 

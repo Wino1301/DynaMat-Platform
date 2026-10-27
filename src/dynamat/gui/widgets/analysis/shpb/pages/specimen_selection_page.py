@@ -610,7 +610,7 @@ class SpecimenSelectionPage(SpecimenSelectionPageBase):
 
     def _do_delete(self, artifacts, specimen_ttl, link_pred, test_uri) -> None:
         """Delete *artifacts*, strip the specimen back-link, refresh state."""
-        from ....parsers import rdf_core
+        from .....parsers import rdf_core
 
         try:
             for path in artifacts:
