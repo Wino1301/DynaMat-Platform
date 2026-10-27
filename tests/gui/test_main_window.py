@@ -45,6 +45,14 @@ Validates that:
   level.
 - Construction failure inside an activity widget yields an error
   QLabel in the cache (graceful fallback, no raise).
+- ``Refresh Catalog`` sits between the hub indicator and the user
+  selector; Cancel reloads nothing; Yes reloads the ontology, rebuilds
+  the current page at once and drops the other cached pages, but keeps
+  (and names) a page whose worker thread is running, held either as an
+  attribute or as a Qt child; a reload that raises shows the loader's
+  message and leaves the pages alone.
+- The user combo refill keeps a still-present selection and falls back
+  to the placeholder when the selected user is gone.
 - ``closeEvent`` hides cached widgets and accepts the event.
 - ``closeEvent`` latches ``_closing`` so the launch pull queued in
   ``__init__`` cannot start a worker on a window already torn down.
@@ -52,8 +60,10 @@ Validates that:
 
 from __future__ import annotations
 
+import threading
+
 import pytest
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtWidgets import QComboBox, QLabel, QMainWindow, QWidget
 
 from dynamat.gui import main_window as mw_mod
@@ -534,6 +544,227 @@ class TestConstructionFailureFallback:
         # Cached widget is an error QLabel, not the failed class
         assert isinstance(w.activity_widgets["individual"], QLabel)
         assert "synthetic init failure" in w.activity_widgets["individual"].text()
+
+
+# ============================================================================
+# Refresh Catalog
+# ============================================================================
+
+class _BlockingThread(QThread):
+    """A worker that runs until released, so a test can hold it mid-run."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.release = threading.Event()
+
+    def run(self):
+        self.release.wait(10)
+
+
+@pytest.fixture
+def running_thread():
+    """Factory for started :class:`_BlockingThread` s, released and joined at teardown.
+
+    Teardown runs after pytest-qt has deleted the ``qtbot`` widgets, so a
+    thread parented to one of them must be joined inside the test.
+    """
+    threads: list[_BlockingThread] = []
+
+    def _start(parent=None) -> _BlockingThread:
+        thread = _BlockingThread(parent)
+        thread.start()
+        threads.append(thread)
+        return thread
+
+    yield _start
+    for thread in threads:
+        thread.release.set()
+        try:
+            thread.wait(5000)
+        except RuntimeError:
+            continue  # deleted with its (already joined) parent widget
+
+
+@pytest.fixture
+def answer(monkeypatch):
+    """Answer the refresh confirm with *button*; record every warning raised."""
+    warnings: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        mw_mod.QMessageBox, "warning",
+        lambda parent, title, text, *a: warnings.append((title, text)),
+    )
+
+    def _set(button):
+        monkeypatch.setattr(mw_mod.QMessageBox, "question", lambda *a, **k: button)
+        return warnings
+
+    return _set
+
+
+@pytest.fixture
+def reload_spy(window, monkeypatch):
+    """Replace the (slow, session-shared) ontology reload with a call counter."""
+    calls: list[int] = []
+    monkeypatch.setattr(
+        window.ontology_manager, "reload_ontology", lambda: calls.append(1),
+    )
+    return calls
+
+
+class TestHasRunningThread:
+
+    def test_plain_widget_has_none(self, qtbot):
+        w = QWidget()
+        qtbot.addWidget(w)
+        assert mw_mod._has_running_thread(w) is False
+
+    def test_worker_held_as_attribute(self, qtbot, running_thread):
+        # The FEA / lattice shape: self._worker = Worker(...) with no parent.
+        w = QWidget()
+        qtbot.addWidget(w)
+        w._worker = running_thread()
+        assert mw_mod._has_running_thread(w) is True
+
+    def test_worker_parented_to_a_nested_page(self, qtbot, running_thread):
+        # The calibration shape: Worker(..., parent=page), page inside a wizard.
+        w = QWidget()
+        qtbot.addWidget(w)
+        page = QWidget(w)
+        thread = running_thread(parent=page)
+        assert mw_mod._has_running_thread(w) is True
+        # Join before qtbot deletes the page: pytest-qt destroys its widgets
+        # ahead of fixture teardown, and destroying a running QThread child
+        # aborts the process (the very case the refresh guard exists for).
+        thread.release.set()
+        assert thread.wait(5000)
+
+    def test_finished_worker_does_not_count(self, qtbot, running_thread):
+        w = QWidget()
+        qtbot.addWidget(w)
+        w._worker = running_thread()
+        w._worker.release.set()
+        assert w._worker.wait(5000)
+        assert mw_mod._has_running_thread(w) is False
+
+
+class TestRefreshCatalog:
+
+    def _index_of(self, toolbar, widget):
+        actions = toolbar.actions()
+        return next(i for i, a in enumerate(actions) if toolbar.widgetForAction(a) is widget)
+
+    def test_action_sits_before_the_user_selector(self, window):
+        actions = window.activity_toolbar.actions()
+        refresh = actions.index(window.refresh_catalog_action)
+        assert refresh < self._index_of(window.activity_toolbar, window.user_selector)
+
+    def test_action_sits_after_the_hub_indicator(
+        self, qtbot, patch_activity_widgets, ontology_manager,
+    ):
+        report = SyncReport(action="pull", ok=True, message="Up to date.")
+        w = MainWindow(ontology_manager, sync_manager=_FakeSyncManager(report=report, status=_READY))
+        qtbot.addWidget(w)
+        toolbar = w.activity_toolbar
+        refresh = toolbar.actions().index(w.refresh_catalog_action)
+        assert self._index_of(toolbar, w.sync_indicator) < refresh
+        assert refresh < self._index_of(toolbar, w.user_selector)
+
+    def test_cancel_reloads_nothing(self, window, answer, reload_spy):
+        answer(mw_mod.QMessageBox.StandardButton.Cancel)
+        specimen = window.activity_widgets["specimen"]
+        window._refresh_catalog()
+        assert reload_spy == []
+        assert window.activity_widgets["specimen"] is specimen
+
+    def test_rebuilds_current_page_and_drops_the_others(self, window, answer, reload_spy):
+        answer(mw_mod.QMessageBox.StandardButton.Yes)
+        window._switch_activity("individual")
+        window._switch_activity("specimen")
+        old_specimen = window.activity_widgets["specimen"]
+
+        window._refresh_catalog()
+
+        assert reload_spy == [1]
+        assert window.current_activity == "specimen"
+        # The current page is a fresh instance, shown at once ...
+        assert window.activity_widgets["specimen"] is not old_specimen
+        assert window.content_widget is window.activity_widgets["specimen"]
+        # ... the others are rebuilt on their next visit.
+        assert "individual" not in window.activity_widgets
+
+    def test_page_with_running_worker_is_kept(
+        self, window, answer, reload_spy, running_thread, qtbot,
+    ):
+        answer(mw_mod.QMessageBox.StandardButton.Yes)
+        window._switch_activity("individual")
+        busy = window.activity_widgets["individual"]
+        busy._worker = running_thread()
+        window._switch_activity("specimen")
+        messages: list[str] = []
+        window.status_message.connect(messages.append)
+
+        window._refresh_catalog()
+
+        assert window.activity_widgets["individual"] is busy
+        assert messages == ["Catalog refreshed; kept with a job running: Individual Manager"]
+
+    def test_busy_current_page_stays_on_screen(
+        self, window, answer, reload_spy, running_thread,
+    ):
+        answer(mw_mod.QMessageBox.StandardButton.Yes)
+        busy = window.activity_widgets["specimen"]
+        busy._worker = running_thread()
+        window._refresh_catalog()
+        assert window.content_widget is busy
+
+    def test_reload_failure_warns_and_keeps_pages(self, window, answer, monkeypatch):
+        warnings = answer(mw_mod.QMessageBox.StandardButton.Yes)
+
+        def _boom():
+            raise ValueError("No TTL files found in ontology directory")
+
+        monkeypatch.setattr(window.ontology_manager, "reload_ontology", _boom)
+        specimen = window.activity_widgets["specimen"]
+
+        window._refresh_catalog()
+
+        assert window.activity_widgets["specimen"] is specimen
+        assert [t for t, _ in warnings] == ["Refresh Failed"]
+        # The loader's message (which names the bad file) reaches the user.
+        assert "No TTL files" in warnings[0][1]
+
+
+class TestPopulateUserCombo:
+
+    @pytest.fixture
+    def users(self, window, monkeypatch):
+        """The dyn:User individuals the combo sees; mutate to simulate a reload."""
+        current = [{"uri": "dyn:User_A", "label": "A"}, {"uri": "dyn:User_B", "label": "B"}]
+        monkeypatch.setattr(
+            window.ontology_manager.domain_queries, "get_instances_of_class",
+            lambda class_uri: list(current),
+        )
+        window._populate_user_combo(window.user_selector)
+        return current
+
+    def test_selection_survives_a_refill(self, window, users):
+        combo = window.user_selector
+        combo.setCurrentIndex(combo.findData("dyn:User_B"))
+        users.append({"uri": "dyn:User_C", "label": "C"})
+
+        window._populate_user_combo(combo)
+
+        assert [combo.itemText(i) for i in range(combo.count())] == ["Select User...", "A", "B", "C"]
+        assert window.get_current_user() == "dyn:User_B"
+
+    def test_removed_user_falls_back_to_placeholder(self, window, users):
+        combo = window.user_selector
+        combo.setCurrentIndex(combo.findData("dyn:User_B"))
+        users.pop()
+
+        window._populate_user_combo(combo)
+
+        assert window.get_current_user() is None
 
 
 # ============================================================================

@@ -11,6 +11,12 @@ lazily and cached by id so re-selecting an activity preserves in-progress
 state. The window owns the singleton :class:`OntologyManager` and forwards
 it to every activity widget.
 
+The toolbar's ``Refresh Catalog`` action (between the hub read-out and the
+user selector) picks up records a headless writer saved mid-session: it
+reloads the ontology graph and the specimen / test indices from disk and
+rebuilds the cached activity pages, sparing any page with a worker thread
+still running.
+
 The ``View`` menu carries the window-mode toggles (maximized, full
 screen) and the UI scale presets; both are persisted by
 :mod:`dynamat.gui.view_settings` and restored on the next launch.
@@ -42,9 +48,10 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
-from PyQt6.QtCore import QEvent, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QThread, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QActionGroup, QFont, QGuiApplication
 from PyQt6.QtWidgets import (
+    QApplication,
     QComboBox,
     QFrame,
     QLabel,
@@ -91,6 +98,28 @@ _USER_CLASS_URI = f"{_DYN_NS}User"
 _SYNC_NETWORK_TIMEOUT = 600
 
 
+def _has_running_thread(widget: QWidget) -> bool:
+    """
+    Return ``True`` when *widget*, or a widget inside it, owns a running QThread.
+
+    Activity pages hold their workers in two shapes: as Qt children
+    (``Worker(..., parent=self)``) and as plain attributes with no Qt
+    parent (``self._worker = Worker(...)``, the FEA and lattice
+    generation runners).  Both are checked.  A thread whose C++ side is
+    already deleted has finished and counts as not running.
+    """
+    threads = list(widget.findChildren(QThread))
+    for obj in (widget, *widget.findChildren(QWidget)):
+        threads.extend(v for v in vars(obj).values() if isinstance(v, QThread))
+    for thread in threads:
+        try:
+            if thread.isRunning():
+                return True
+        except RuntimeError:
+            continue  # already finished and deleted
+    return False
+
+
 class MainWindow(QMainWindow):
     """
     Main application window for the DynaMat platform.
@@ -100,7 +129,8 @@ class MainWindow(QMainWindow):
     activity, the central activity content frame, and a status bar.
     Activities are constructed on first selection and cached in
     :attr:`activity_widgets` so reselecting an activity restores its
-    state.
+    state; :meth:`_refresh_catalog` discards that cache so the pages
+    rebuild against records reloaded from disk.
 
     Parameters
     ----------
@@ -601,6 +631,19 @@ class MainWindow(QMainWindow):
             self.activity_toolbar.addWidget(self.sync_indicator)
             self.activity_toolbar.addSeparator()
 
+        # ----- Catalog refresh (between the hub read-out and the user) -----
+        # Picks up records saved outside this process (the headless
+        # ``dynamat catalog|specimen|shpb|design`` CLIs, an agent), which
+        # never reach this window's OntologyManager.
+        self.refresh_catalog_action = QAction("Refresh Catalog", self)
+        self.refresh_catalog_action.setToolTip(
+            "Reload catalog, specimen and test records from disk and "
+            "rebuild the open pages"
+        )
+        self.refresh_catalog_action.triggered.connect(self._refresh_catalog)
+        self.activity_toolbar.addAction(self.refresh_catalog_action)
+        self.activity_toolbar.addSeparator()
+
         # ----- User selector (left-aligned) -----
         self.activity_toolbar.addWidget(QLabel("User:"))
         self.user_selector = self._build_user_combo()
@@ -689,6 +732,20 @@ class MainWindow(QMainWindow):
         combo = QComboBox()
         combo.setMinimumWidth(180)
         combo.setToolTip("Select the current user for metadata tracking")
+        self._populate_user_combo(combo)
+        return combo
+
+    def _populate_user_combo(self, combo: QComboBox) -> None:
+        """
+        Fill *combo* with the placeholder and every ``dyn:User``; keep the selection.
+
+        Called at construction and again by :meth:`_refresh_catalog`.  A
+        selected user that is still in the graph stays selected; one that
+        is gone falls back to the placeholder.
+        """
+        selected = combo.currentData() if combo.currentIndex() > 0 else None
+        combo.clear()
+        combo.setEnabled(True)
         combo.addItem("Select User...")
 
         try:
@@ -712,7 +769,10 @@ class MainWindow(QMainWindow):
             combo.addItem("Error loading users")
             combo.setEnabled(False)
 
-        return combo
+        if selected is not None:
+            index = combo.findData(selected)
+            if index > 0:
+                combo.setCurrentIndex(index)
     
     def _create_central_widget(self) -> None:
         """
@@ -871,8 +931,9 @@ class MainWindow(QMainWindow):
             self.content_layout.addWidget(self.content_widget)
             logger.info("Specimen form widget restored from cache")
         else:
-            # This shouldn't happen since we initialize in __init__, but handle gracefully
-            logger.warning("Specimen widget not cached, creating new one")
+            # First display at launch, and again after _refresh_catalog
+            # discarded the cached page.
+            logger.info("Specimen widget not cached, creating new one")
             self._initialize_specimen_activity()
             if "specimen" in self.activity_widgets:
                 self.content_widget = self.activity_widgets["specimen"]
@@ -1206,8 +1267,9 @@ class MainWindow(QMainWindow):
         self.content_widget.show()
         self.content_layout.addWidget(self.content_widget)
 
-    def _update_activity_status(self, activity_id: str) -> None:
-        """Update the activity indicator in the status bar."""
+    @staticmethod
+    def _activity_name(activity_id: str) -> str:
+        """Return the human-readable name of *activity_id* (title case if unlisted)."""
         activity_names = {
             "specimen": "Specimen",
             "individual": "Individual Manager",
@@ -1218,8 +1280,11 @@ class MainWindow(QMainWindow):
             "visualize": "Visualize",
             "inspect": "Inspect",
         }
-        name = activity_names.get(activity_id, activity_id.title())
-        self.activity_status.setText(f"Activity: {name}")
+        return activity_names.get(activity_id, activity_id.title())
+
+    def _update_activity_status(self, activity_id: str) -> None:
+        """Update the activity indicator in the status bar."""
+        self.activity_status.setText(f"Activity: {self._activity_name(activity_id)}")
 
     def get_current_user(self) -> Optional[str]:
         """
@@ -1252,6 +1317,95 @@ class MainWindow(QMainWindow):
             logger.debug("Specimen widget will show new individuals on next interaction")
 
         self.log_message("New individuals are now available in forms")
+
+    def _refresh_catalog(self) -> None:
+        """
+        Reload catalog, specimen and test records from disk; rebuild the pages.
+
+        For records saved outside this process while the app is open (the
+        headless ``dynamat catalog|specimen|shpb|design`` CLIs, an agent),
+        which never reach this window's :class:`OntologyManager`.  After a
+        confirm, re-reads every ontology and catalog TTL
+        (:meth:`OntologyManager.reload_ontology`, which also drops the
+        specimen / test indices so they rescan), refills the user
+        selector keeping its selection, and rebuilds the activity pages
+        (:meth:`_rebuild_activity_pages`): the pages fill their dropdowns
+        once, at construction, so a reloaded graph alone would not show.
+
+        A reload that raises (most often a TTL file that does not parse,
+        e.g. one an agent wrote by hand) is reported with the loader's
+        message, which names the file; the app keeps serving the graph it
+        had (see :meth:`OntologyLoader.reload_ontology`) and the pages are
+        left untouched.  The error is caught here because an exception
+        escaping a Qt slot aborts the process.
+        """
+        reply = QMessageBox.question(
+            self,
+            "Refresh Catalog",
+            "Reload catalog, specimen and test records from disk and "
+            "rebuild the open pages?\n\n"
+            "Unsaved entries on those pages will be lost.  Pages with a "
+            "job still running are kept as they are.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            self.ontology_manager.reload_ontology()
+            self._prefetch_specimen_index()
+            self._populate_user_combo(self.user_selector)
+            kept = self._rebuild_activity_pages()
+        except Exception as e:
+            QApplication.restoreOverrideCursor()
+            logger.error("Catalog refresh failed: %s", e, exc_info=True)
+            QMessageBox.warning(
+                self, "Refresh Failed",
+                f"The catalog could not be reloaded:\n\n{e}\n\n"
+                "The app keeps the records it had.  Fix the file named "
+                "above, then refresh again.",
+            )
+            return
+        QApplication.restoreOverrideCursor()
+
+        message = "Catalog refreshed"
+        if kept:
+            names = ", ".join(self._activity_name(a) for a in kept)
+            message += f"; kept with a job running: {names}"
+        self.status_message.emit(message)
+        logger.info(message)
+
+    def _rebuild_activity_pages(self) -> list[str]:
+        """
+        Discard every cached activity page with no running worker; re-show the current one.
+
+        Each discarded page is rebuilt from scratch on its next visit, the
+        current one at once.  A page with a running worker thread is kept:
+        destroying it would abort the process, and its run with it.
+
+        Returns
+        -------
+        list of str
+            Ids of the pages kept because a worker thread is running.
+        """
+        current = self.current_activity
+        kept: list[str] = []
+        for activity_id, widget in list(self.activity_widgets.items()):
+            if _has_running_thread(widget):
+                kept.append(activity_id)
+                continue
+            if widget is self.content_widget:
+                self.content_layout.removeWidget(widget)
+                self.content_widget = None
+            del self.activity_widgets[activity_id]
+            widget.hide()
+            widget.deleteLater()
+        if self.content_widget is None and current is not None:
+            self.current_activity = None  # let _switch_activity re-enter it
+            self._switch_activity(current)
+        return kept
 
     def log_message(self, message: str, level: str = "info") -> None:
         """
