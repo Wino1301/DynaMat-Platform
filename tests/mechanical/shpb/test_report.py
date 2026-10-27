@@ -162,6 +162,24 @@ class TestCurveResults:
     def test_no_curve_gives_blanks(self):
         assert set(R.curve_results(None, None, None, None, None).values()) == {None}
 
+    def test_a_strain_flat_over_the_fitted_branch_gives_no_modulus_but_the_rest(self):
+        """The 1-wave strain still zero while the stress passes 10-40 % of its peak (Al6061 #23,
+        2026-10-27): the fit used to raise LinAlgError and the whole summary was lost."""
+        strain, stress, rate = self._curve()
+        strain = np.where(stress < 0.5 * stress.max(), 0.0, strain)
+        out = R.curve_results(strain, stress, rate, None, (5000, 15000))
+        assert out["e_gpa"] is None and out["yield_mpa"] is None
+        assert out["peak_stress_mpa"] == pytest.approx(796.0, rel=1e-6)
+        assert out["flow_stress_mpa"] is not None and out["plateau_strain_rate"] == pytest.approx(1000.0)
+
+    def test_a_non_finite_strain_over_the_fitted_branch_gives_no_modulus(self):
+        strain, stress, rate = self._curve()
+        strain = strain.copy()
+        strain[100] = np.nan               # inside the 10-40 % branch (samples 40-159)
+        out = R.curve_results(strain, stress, rate, None, (5000, 15000))
+        assert out["e_gpa"] is None
+        assert out["peak_stress_mpa"] == pytest.approx(796.0, rel=1e-6)
+
 
 # ============================================================================
 # The row

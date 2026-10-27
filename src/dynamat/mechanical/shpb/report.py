@@ -82,7 +82,9 @@ Notes
 -----
 **Results** are computed here from the 1-wave curve, for review only:
 E is the least-squares slope of the loading branch between
-:data:`_E_FIT_LOW` and :data:`_E_FIT_HIGH` of the peak stress; the 0.2 %
+:data:`_E_FIT_LOW` and :data:`_E_FIT_HIGH` of the peak stress (none when
+the 1-wave strain does not move over that branch, e.g. it starts only
+after the stress has risen: check 11's toe); the 0.2 %
 offset yield is the first stress after that branch below the offset line;
 the plateau strain rate and the flow stress are medians over the trust
 card's science window (else where the strain rate exceeds half its
@@ -625,7 +627,8 @@ def curve_results(
     dict
         ``e_gpa``, ``yield_mpa``, ``peak_stress_mpa``, ``max_strain``,
         ``plateau_strain_rate``, ``flow_stress_mpa``, ``rms_1w_3w_pct``;
-        ``None`` for what the curve cannot give.
+        ``None`` for what the curve cannot give: E and the yield when the
+        strain does not vary (or is not finite) over the fitted branch.
     """
     keys = ("e_gpa", "yield_mpa", "peak_stress_mpa", "max_strain", "plateau_strain_rate",
             "flow_stress_mpa", "rms_1w_3w_pct")
@@ -644,7 +647,13 @@ def curve_results(
     low = _first_at_or_above(load_s, _E_FIT_LOW * peak)
     high = _first_at_or_above(load_s, _E_FIT_HIGH * peak)
     if low is not None and high is not None and high - low >= _E_FIT_MIN_POINTS:
-        slope, intercept = np.polyfit(load_e[low:high + 1], load_s[low:high + 1], 1)
+        fit_e, fit_s = load_e[low:high + 1], load_s[low:high + 1]
+    else:
+        fit_e = fit_s = None
+    # a strain that does not move over the branch (the 1-wave strain not started yet, check 11's
+    # toe) or a non-finite sample has no slope: no E, rather than a least-squares failure
+    if fit_e is not None and np.isfinite(fit_e).all() and np.isfinite(fit_s).all() and np.ptp(fit_e) > 0:
+        slope, intercept = np.polyfit(fit_e, fit_s, 1)
         if slope > 0:
             out["e_gpa"] = float(slope) / 1e9
             # offset line: sigma = E * (eps - eps0 - offset), eps0 where the fit crosses zero
