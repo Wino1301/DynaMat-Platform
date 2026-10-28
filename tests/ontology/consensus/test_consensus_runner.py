@@ -417,9 +417,9 @@ class TestRunWaveSpeed:
         assert nv.datatype == XSD.double
         # Three equal-σ measurements → mean = arithmetic mean
         assert float(nv) == pytest.approx(4950.0)
-        # Combined σ = σ/√n = 10/√3
-        import math
-        assert float(unc) == pytest.approx(10.0 / math.sqrt(3))
+        # The tests' spread: sample sd of [4950, 4960, 4940] = 10
+        # (not the standard error 10/√3; ruled 2026-10-28)
+        assert float(unc) == pytest.approx(10.0)
 
     def test_consensus_has_one_derivedfrom_per_contributing_test(self, env):
         _make_three_wavespeed_tests(env, [4950.0, 4960.0, 4940.0],
@@ -881,7 +881,7 @@ OLD_BLOCK_START = """[ a qudt:QuantityValue ;
 OLD_BLOCK_END = "prov:wasDerivedFrom dyn:OldTest ]"
 
 RESULT = ConsensusResult(
-    value=15.25, uncertainty=0.125, n_tests=2,
+    value=15.25, uncertainty=0.125, standard_error=0.0884, n_tests=2,
     test_uris=[str(DYN.RiseTestB), str(DYN.RiseTestA)],
 )
 

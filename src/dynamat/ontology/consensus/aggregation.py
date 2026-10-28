@@ -1,6 +1,14 @@
 """
 Inverse-variance weighted mean aggregation for consensus values.
 
+The consensus value is the inverse-variance weighted mean; its
+uncertainty is the sample standard deviation of the contributing tests,
+the spread one test shows about the mean (ruled 2026-10-28).  The
+standard error of the weighted mean (``1 / sqrt(sum of weights)``) is
+kept beside it: it assumes the tests are independent and their reported
+uncertainties complete, and on the C350 elastics it came out about 30
+times smaller than their observed spread (0.54 vs 15.5 m/s).
+
 Role
 ----
 Pure-math helper of the consensus pipeline.  Kept free of ontology and
@@ -22,6 +30,7 @@ Related Modules
 from __future__ import annotations
 
 import math
+import statistics
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
@@ -40,7 +49,11 @@ class ConsensusResult:
     value : float
         Weighted mean of the measurements.
     uncertainty : float
-        Combined standard uncertainty (``1 / sqrt(sum of weights)``).
+        Sample standard deviation of the measurements about their plain
+        mean, never below :attr:`standard_error` (the reported
+        uncertainty itself when only one remains).
+    standard_error : float
+        Standard error of the weighted mean, ``1 / sqrt(sum of weights)``.
     n_tests : int
         Number of contributing measurements.
     test_uris : list of str
@@ -55,6 +68,7 @@ class ConsensusResult:
 
     value: float
     uncertainty: float
+    standard_error: float
     n_tests: int
     test_uris: List[str] = field(default_factory=list)
 
@@ -85,8 +99,10 @@ def inverse_variance_weighted_mean(
     Returns
     -------
     ConsensusResult or None
-        The weighted-mean result, or ``None`` if fewer than *min_tests*
-        valid measurements remain after filtering.
+        The weighted mean with the tests' sample standard deviation as
+        its uncertainty (and the standard error beside it), or ``None``
+        if fewer than *min_tests* valid measurements remain after
+        filtering.
     """
     valid = [(v, u, uri) for v, u, uri in measurements if u > 0]
 
@@ -97,11 +113,16 @@ def inverse_variance_weighted_mean(
     total_weight = sum(weights)
 
     weighted_mean = sum(w * v for w, (v, _, _) in zip(weights, valid)) / total_weight
-    combined_unc = 1.0 / math.sqrt(total_weight)
+    standard_error = 1.0 / math.sqrt(total_weight)
+    values = [v for v, _, _ in valid]
+    # Never below the standard error: tests that agree exactly would
+    # otherwise claim a zero uncertainty, which readers take as none.
+    spread = max(statistics.stdev(values), standard_error) if len(values) > 1 else valid[0][1]
 
     return ConsensusResult(
         value=weighted_mean,
-        uncertainty=combined_unc,
+        uncertainty=spread,
+        standard_error=standard_error,
         n_tests=len(valid),
         test_uris=[uri for _, _, uri in valid],
     )

@@ -55,7 +55,7 @@ Ontology Terms
 - ``dyn:hasPulseShaper`` — links test to pulse shaper for rise-time matching
 - ``qudt:QuantityValue`` — BNode pattern for the consensus value written back
 - ``qudt:numericValue`` — numeric payload of the consensus BNode
-- ``qudt:standardUncertainty`` — combined uncertainty from inverse-variance weighting
+- ``qudt:standardUncertainty`` — the contributing tests' sample standard deviation (the standard error of the weighted mean is only logged)
 - ``qudt:unit`` — ``unit:M-PER-SEC`` (wave speed) or ``unit:MicroSEC`` (rise time)
 - ``qudt:hasQuantityKind`` — ``qkdv:Velocity`` or ``qkdv:Time``
 - ``dc:source`` — provenance marker; only ``"Consensus"`` BNodes are replaced
@@ -277,7 +277,8 @@ class ConsensusRunner:
             f"Consensus written: {property_name} on "
             f"{individual_uri.split('#')[-1]} = "
             f"{result.value:.4f} +/- {result.uncertainty:.4f} "
-            f"(N={result.n_tests})"
+            f"(N={result.n_tests}; standard error of the mean "
+            f"{result.standard_error:.4f})"
         )
         return True
 
