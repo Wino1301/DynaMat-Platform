@@ -303,6 +303,51 @@ class TestMeasuredPulseProperties:
             assert list(final.objects(nodes[0], _PROV.wasGeneratedBy)) == [test]
             assert list(final.objects(nodes[0], _DCT.source)) == [_COMPUTED]
 
+    @staticmethod
+    def _gauge_state(monkeypatch, inc_unc, trs_unc, seen):
+        import numpy as np
+
+        import dynamat.mechanical.shpb.core.pulse_characteristics as pc
+
+        def fake(*_a, **kw):
+            seen.update(kw)
+            return 4950.0, 12.0
+
+        monkeypatch.setattr(pc, "calculate_measured_wave_speed", fake)
+        unc = lambda u: {} if u is None else {"distance_unc": u}
+        return _state(
+            is_elastic=True, sampling_interval=0.1, has_metrics=lambda: False,
+            equipment_properties={
+                "incident_gauge": {"distance_from_specimen": 1165.0, "uncertainties": unc(inc_unc)},
+                "transmission_gauge": {"distance_from_specimen": 813.0, "uncertainties": unc(trs_unc)}},
+            segmented_pulses={"incident": np.zeros(64), "transmitted": np.zeros(64)},
+            segment_raw_starts={"incident": 0, "transmitted": 100},
+        )
+
+    def test_distance_uncertainties_from_the_gauges(self, writer, ontology_manager, monkeypatch):
+        """Each gauge's catalog distance uncertainty (mm) reaches the
+        measurement in metres, and the speed keeps its uncertainty."""
+        seen = {}
+        final = Graph()
+        tr.add_measured_pulse_properties(final, DYN.T_0001, self._gauge_state(monkeypatch, 3.175, 2.54, seen),
+                                         ontology_manager=ontology_manager, ns_manager=writer.ns_manager)
+        assert seen["d_incident_unc"] == pytest.approx(3.175e-3)
+        assert seen["d_transmitted_unc"] == pytest.approx(2.54e-3)
+        node = next(final.objects(DYN.T_0001, DYN.hasMeasuredWaveSpeed))
+        assert float(final.value(node, URIRef("http://qudt.org/schema/qudt/standardUncertainty"))) == 12.0
+
+    @pytest.mark.parametrize("inc_unc, trs_unc", [(None, 2.54), (3.175, None)], ids=["incident", "transmitted"])
+    def test_a_gauge_without_one_leaves_the_speed_unquantified(self, writer, ontology_manager, monkeypatch,
+                                                                inc_unc, trs_unc):
+        """No fallback (ruled 2026-10-28): the speed is stored without an
+        uncertainty, which keeps the test out of the wave-speed consensus."""
+        final = Graph()
+        tr.add_measured_pulse_properties(final, DYN.T_0001, self._gauge_state(monkeypatch, inc_unc, trs_unc, {}),
+                                         ontology_manager=ontology_manager, ns_manager=writer.ns_manager)
+        node = next(final.objects(DYN.T_0001, DYN.hasMeasuredWaveSpeed))
+        assert float(final.value(node, URIRef("http://qudt.org/schema/qudt/numericValue"))) == 4950.0
+        assert final.value(node, URIRef("http://qudt.org/schema/qudt/standardUncertainty")) is None
+
     def test_replaces_a_prior_value(self, writer, ontology_manager, monkeypatch):
         test = DYN.T_0001
         final = Graph()

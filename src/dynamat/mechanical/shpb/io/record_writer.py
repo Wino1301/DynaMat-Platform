@@ -141,10 +141,6 @@ EQUIPMENT_EXCLUDED_PROPERTIES = frozenset({
 # Parquet twin of the processed CSV.
 _PARQUET_ROW_GROUP = 10000
 
-# Default distance uncertainty (m) of a strain gauge without one, for the
-# elastic wave-speed measurement (as the export page always used).
-_DEFAULT_GAUGE_DISTANCE_UNC_M = 0.5e-3
-
 
 def detection_placeholder(pulse: str) -> str:
     """Placeholder ID of one pulse's ``dyn:PulseDetectionParams``."""
@@ -775,15 +771,26 @@ def add_measured_pulse_properties(
         if (d_inc_mm and d_trs_mm and seg_inc is not None and seg_trs is not None and dt_us
                 and 'incident' in starts and 'transmitted' in starts):
             dt_s = dt_us * 1e-6
+            # Each gauge's catalog distance uncertainty (mm, the resolver's
+            # `distance_unc`).  No fallback (ruled 2026-10-28): a gauge whose
+            # entry has none leaves the speed without an uncertainty, which
+            # keeps the test out of the wave-speed consensus.
+            u_inc_mm = inc_props.get('uncertainties', {}).get('distance_unc')
+            u_trs_mm = trs_props.get('uncertainties', {}).get('distance_unc')
             c, c_unc = calculate_measured_wave_speed(
                 seg_inc, starts['incident'], seg_trs, starts['transmitted'],
                 d_incident=d_inc_mm * 1e-3, d_transmitted=d_trs_mm * 1e-3, sampling_interval=dt_s,
-                d_incident_unc=inc_props.get('uncertainties', {}).get('distance_unc', _DEFAULT_GAUGE_DISTANCE_UNC_M),
-                d_transmitted_unc=trs_props.get('uncertainties', {}).get('distance_unc', _DEFAULT_GAUGE_DISTANCE_UNC_M),
+                d_incident_unc=(u_inc_mm or 0.0) * 1e-3, d_transmitted_unc=(u_trs_mm or 0.0) * 1e-3,
             )
+            qv = {'value': c, 'unit': 'unit:M-PER-SEC', 'quantity_kind': 'qkdv:Velocity',
+                  'source': COMPUTED_SOURCE, 'activity': activity}
+            if u_inc_mm and u_trs_mm:
+                qv['uncertainty'] = c_unc
+            else:
+                logger.info("Measured wave speed stored without an uncertainty: a gauge has no "
+                            "distance uncertainty, so the test stays out of the consensus")
             node = rdf_core.create_quantity_value(
-                final, {'value': c, 'unit': 'unit:M-PER-SEC', 'quantity_kind': 'qkdv:Velocity',
-                        'uncertainty': c_unc, 'source': COMPUTED_SOURCE, 'activity': activity},
+                final, qv,
                 property_uri=f"{DYN_NS}hasMeasuredWaveSpeed",
                 ontology_graph=ontology_manager.graph, ns_manager=ns_manager)
             final.remove((test_node, _DYN.hasMeasuredWaveSpeed, None))

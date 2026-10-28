@@ -109,6 +109,7 @@ def loader():
             ("uri:incident", "hasOriginalCrossSection"): 0.5,
             ("uri:steel", "hasWaveSpeed"): 12.0,
             ("uri:gauge_a", "hasGaugeFactor"): 0.01,
+            ("uri:gauge_a", "hasDistanceFromSpecimen"): 3.175,
         },
     )
 
@@ -283,6 +284,17 @@ class TestGaugeResolution:
         gauge = eq["incident_gauge"]
         assert gauge["uncertainties"]["gauge_factor_unc"] == pytest.approx(0.01)
         assert "gauge_factor_unc" not in gauge
+
+    def test_distance_uncertainty_reaches_the_gauge(self, loader):
+        """The elastic wave-speed measurement reads it as ``distance_unc``
+        (mm); until 2026-10-28 the resolver never read it and every elastic
+        fell back to 0.5 mm."""
+        eq = resolve_equipment(
+            equipment_form_data=_bar_form(),
+            gauge_mapping={"incident": "uri:gauge_a"},
+            specimen_loader=loader,
+        )
+        assert eq["incident_gauge"]["uncertainties"]["distance_unc"] == pytest.approx(3.175)
 
     def test_unquantified_gauge_uncertainties_are_omitted(self, loader):
         eq = resolve_equipment(

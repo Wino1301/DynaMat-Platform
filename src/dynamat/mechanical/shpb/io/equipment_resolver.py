@@ -111,6 +111,8 @@ _GAUGE_UNC = {
     'hasGaugeResistance': 'gauge_resistance_unc',
     'hasCalibrationVoltage': 'cal_voltage_unc',
     'hasCalibrationResistance': 'cal_resistance_unc',
+    # the elastic wave-speed measurement's distance term (storage unit, mm)
+    'hasDistanceFromSpecimen': 'distance_unc',
 }
 
 
