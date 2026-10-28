@@ -19,7 +19,8 @@ Validates that:
   individuals: a point ``qudt:QuantityValue`` BNode to the
   ``'quantity_value'`` dict, a ``dyn:BoundsQuantityValue`` corridor
   BNode (with or without ``qudt:unit``) to the ``'bounds'`` dict, a
-  literal to a string, and an absent property to an absent key.
+  literal to a string, and an absent property to an absent key; several
+  point values (Literature beside Consensus) to the preferred one's dict.
 """
 
 import pytest
@@ -509,3 +510,31 @@ class TestGetIndividualPropertyValues:
         )
         assert values[label] == "Metal JC Bounds"
         assert missing not in values
+
+    def test_several_point_values_read_the_preferred_one(self, ontology_manager, monkeypatch):
+        """A Literature value beside a Consensus one used to come back as a
+        list of numbers, which the SHPB pulse rules cannot read (2026-10-28)."""
+        from rdflib import BNode, Literal, URIRef
+        from rdflib.namespace import RDF, XSD
+        from dynamat.config import config
+        monkeypatch.setattr(config, "PREFER_CONSENSUS_VALUES", True)
+        qudt = "http://qudt.org/schema/qudt/"
+        subject, prop = URIRef(_DYN + "_TestTwoWaveSpeeds"), URIRef(_DYN + "hasWaveSpeed")
+        g = ontology_manager.graph
+        added = []
+        for value, unc, source in ((4953.321, 49.53321, "Literature"), (4941.5, 15.5, "Consensus")):
+            b = BNode()
+            added += [(subject, prop, b), (b, RDF.type, URIRef(qudt + "QuantityValue")),
+                      (b, URIRef(qudt + "numericValue"), Literal(value, datatype=XSD.double)),
+                      (b, URIRef(qudt + "standardUncertainty"), Literal(unc, datatype=XSD.double)),
+                      (b, URIRef("http://purl.org/dc/terms/source"), Literal(source, datatype=XSD.string))]
+        for triple in added:
+            g.add(triple)
+        try:
+            value = ontology_manager.get_individual_property_values(str(subject), [str(prop)])[str(prop)]
+        finally:
+            for triple in added:
+                g.remove(triple)
+        assert value["pattern"] == "quantity_value"
+        assert value["value"] == pytest.approx(4941.5)
+        assert value["uncertainty"] == pytest.approx(15.5)

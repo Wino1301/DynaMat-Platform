@@ -71,7 +71,9 @@ from rdflib import Graph, Literal, URIRef
 from .core import NamespaceManager, OntologyLoader
 from .query import DomainQueries, SHPBDomainQueries, SPARQLExecutor
 from .query.binding_helpers import bind_literal, finalize
-from .query.quantity_helpers import extract_measurement_dict, is_quantity_value_bnode
+from .query.quantity_helpers import (
+    extract_measurement_dict, is_quantity_value_bnode, preferred_measurement,
+)
 from .cache import MetadataCache
 from .schema import (
     ClassMetadata,
@@ -532,8 +534,13 @@ class OntologyManager:
               ``upper_bound`` (float), plus ``unit`` /
               ``quantity_kind`` only when the BNode carries them
               (absent on a dimensionless corridor).
-            - Multi-valued property: list of strings (a point-value
-              BNode contributes its numeric value).
+            - Several point values (a Literature value beside the
+              Consensus one): the measurement dict of the one
+              :func:`~dynamat.ontology.query.quantity_helpers.preferred_measurement`
+              takes, by ``dc:source`` (Consensus first while
+              ``config.PREFER_CONSENSUS_VALUES`` is on).
+            - Any other multi-valued property: list of strings (a
+              point-value BNode contributes its numeric value).
             - Property with no triple on the individual: key absent.
 
         Notes
@@ -559,6 +566,12 @@ class OntologyManager:
                 property_values[prop_uri] = (
                     measurement if measurement is not None
                     else _scalar_string(graph, objects[0])
+                )
+            elif (preferred := preferred_measurement(graph, objects)) is not None:
+                # Several point values (a Literature value beside the
+                # Consensus one): the one every reader takes.
+                property_values[prop_uri] = extract_measurement_dict(
+                    graph, preferred, include_provenance=False,
                 )
             else:
                 values = [_scalar_string(graph, obj) for obj in objects]

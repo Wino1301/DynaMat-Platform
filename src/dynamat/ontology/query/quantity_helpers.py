@@ -91,6 +91,8 @@ from typing import Any
 from rdflib import BNode, Graph, Literal, Namespace
 from rdflib.namespace import RDF
 
+from dynamat.config import config
+
 from ..types import QuantityValueDict
 
 logger = logging.getLogger(__name__)
@@ -108,6 +110,39 @@ _DYN = Namespace("https://dynamat.utep.edu/ontology#")
 QUANTITY_VALUE_PATTERN = "quantity_value"
 # ``pattern`` tag on a corridor dict (``dyn:BoundsQuantityValue`` BNode).
 BOUNDS_PATTERN = "bounds"
+
+# The order a property's values are read in when it holds several, by
+# ``dc:source``; unsourced values and other sources follow.  With
+# ``config.PREFER_CONSENSUS_VALUES`` off, "Consensus" moves behind them all.
+SOURCE_PRECEDENCE: tuple[str, ...] = ("Consensus", "User", "Experimental", "Literature")
+
+
+def source_rank(source: Any) -> int:
+    """
+    Rank of a ``dc:source`` among a property's values; the lowest is read.
+
+    The one precedence rule for a catalog property holding several
+    provenanced values (a Literature value beside the Consensus one
+    :class:`~dynamat.ontology.consensus.ConsensusRunner` writes), shared
+    by :func:`preferred_measurement` and
+    :class:`~dynamat.ontology.query.shpb_domain_queries.SHPBDomainQueries`.
+
+    Parameters
+    ----------
+    source : Any
+        The value's ``dc:source`` (a literal, a string) or ``None``.
+
+    Returns
+    -------
+    int
+        Index in :data:`SOURCE_PRECEDENCE` (``"Consensus"`` last when
+        ``config.PREFER_CONSENSUS_VALUES`` is off); unsourced and
+        unlisted sources rank after every listed one.
+    """
+    order = (SOURCE_PRECEDENCE if config.PREFER_CONSENSUS_VALUES
+             else (*SOURCE_PRECEDENCE[1:], SOURCE_PRECEDENCE[0]))
+    name = str(source) if source is not None else None
+    return order.index(name) if name in order else len(order)
 
 
 def extract_numeric_value(value: Any) -> float | None:
@@ -505,3 +540,32 @@ def extract_measurement_dict(
             graph, node, include_provenance=include_provenance,
         )
     return None
+
+
+def preferred_measurement(graph: Graph, objects: list[Any]) -> Any | None:
+    """
+    The point value a reader takes from a property holding several.
+
+    A catalog property may carry more than one ``qudt:QuantityValue``
+    (a Literature value beside the Consensus one); the readers take one,
+    by :func:`source_rank`, then by numeric value so the pick is
+    deterministic.
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Graph holding the objects' triples.
+    objects : list of Any
+        The objects of one (subject, property) pair.
+
+    Returns
+    -------
+    Any or None
+        The chosen BNode, or ``None`` unless every object is a point
+        ``qudt:QuantityValue`` (other multi-valued properties -- several
+        object links, several literals -- keep their list shape).
+    """
+    if not objects or not all(is_quantity_value_bnode(graph, o) for o in objects):
+        return None
+    return min(objects, key=lambda o: (source_rank(graph.value(o, _DC.source)),
+                                       str(graph.value(o, _QUDT.numericValue))))

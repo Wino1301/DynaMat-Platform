@@ -59,6 +59,8 @@ from dynamat.ontology.query.quantity_helpers import (
     extract_uncertainty_value,
     is_bounds_bnode,
     is_quantity_value_bnode,
+    preferred_measurement,
+    source_rank,
 )
 
 
@@ -656,3 +658,61 @@ class TestExtractMeasurementDict:
     def test_other_nodes_return_none(self, node):
         g, _ = _qv_graph()
         assert extract_measurement_dict(g, node) is None
+
+
+# ============================================================================
+# source_rank / preferred_measurement — several values on one property
+# ============================================================================
+
+_QUDT_NS = Namespace("http://qudt.org/schema/qudt/")
+_DCT = Namespace("http://purl.org/dc/terms/")
+
+
+def _sourced_qv(g: Graph, value: float, source: str | None) -> BNode:
+    b = BNode()
+    g.add((b, RDF.type, _QUDT_NS.QuantityValue))
+    g.add((b, _QUDT_NS.numericValue, Literal(value, datatype=XSD.double)))
+    if source is not None:
+        g.add((b, _DCT.source, Literal(source, datatype=XSD.string)))
+    return b
+
+
+class TestSourceRank:
+
+    def test_consensus_first_when_preferred(self, monkeypatch):
+        from dynamat.config import config
+        monkeypatch.setattr(config, "PREFER_CONSENSUS_VALUES", True)
+        ranks = [source_rank(s) for s in ("Consensus", "User", "Experimental", "Literature", None, "Other")]
+        assert ranks == sorted(ranks) and ranks[0] < ranks[1] and ranks[-1] == ranks[-2]
+
+    def test_consensus_last_listed_when_not_preferred(self, monkeypatch):
+        from dynamat.config import config
+        monkeypatch.setattr(config, "PREFER_CONSENSUS_VALUES", False)
+        assert source_rank("Literature") < source_rank("Consensus") < source_rank(None)
+
+    def test_reads_rdflib_literals(self):
+        assert source_rank(Literal("User", datatype=XSD.string)) == source_rank("User")
+
+
+class TestPreferredMeasurement:
+
+    def test_consensus_over_literature(self, monkeypatch):
+        from dynamat.config import config
+        monkeypatch.setattr(config, "PREFER_CONSENSUS_VALUES", True)
+        g = Graph()
+        lit = _sourced_qv(g, 4953.321, "Literature")
+        con = _sourced_qv(g, 4941.5, "Consensus")
+        assert preferred_measurement(g, [lit, con]) == con
+        assert preferred_measurement(g, [con, lit]) == con
+
+    def test_ties_break_by_value(self):
+        g = Graph()
+        a, b = _sourced_qv(g, 2.0, None), _sourced_qv(g, 1.0, None)
+        assert preferred_measurement(g, [a, b]) == b
+
+    def test_other_multivalued_shapes_are_not_claimed(self):
+        g = Graph()
+        qv = _sourced_qv(g, 1.0, "User")
+        assert preferred_measurement(g, [qv, URIRef("http://example.org/x")]) is None
+        assert preferred_measurement(g, [Literal("a"), Literal("b")]) is None
+        assert preferred_measurement(g, []) is None

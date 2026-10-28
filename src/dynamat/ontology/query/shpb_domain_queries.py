@@ -46,6 +46,9 @@ Properties:
   test → equipment / specimen links
 - ``qudt:numericValue``, ``qudt:standardUncertainty`` — QV BNode
   values unwrapped via SPARQL ``COALESCE``
+- ``dc:source`` — ranks a property's values when it holds several
+  (``"Consensus"`` / ``"User"`` / ``"Experimental"`` / ``"Literature"``);
+  the value, its uncertainty and its metadata come from the same node
 
 SPARQL Bindings
 ---------------
@@ -87,7 +90,7 @@ import logging
 from typing import Any, TYPE_CHECKING
 
 from .binding_helpers import bind_uri, finalize
-from .quantity_helpers import extract_numeric_value, extract_uncertainty_value
+from .quantity_helpers import extract_numeric_value, extract_uncertainty_value, source_rank
 from .sparql_executor import SPARQLExecutor
 from ..core import NamespaceManager
 from ..qudt import QUDTManager
@@ -96,6 +99,18 @@ if TYPE_CHECKING:
     from ..manager import OntologyManager
 
 logger = logging.getLogger(__name__)
+
+
+def _preferred_row(rows: list[dict]) -> dict | None:
+    """The row of the value a reader takes: best ``source`` first, then by value.
+
+    :func:`~dynamat.ontology.query.quantity_helpers.source_rank` for the
+    value, its uncertainty and its metadata alike, so the three readers
+    always describe the same ``qudt:QuantityValue`` node.
+    """
+    if not rows:
+        return None
+    return min(rows, key=lambda row: (source_rank(row.get("source")), str(row.get("value"))))
 
 
 class SHPBDomainQueries:
@@ -205,7 +220,12 @@ class SHPBDomainQueries:
         """Extract a scalar property value from *individual_uri*.
 
         Handles ``qudt:QuantityValue`` BNodes via SPARQL ``COALESCE``.
-        Returns ``None`` when the property is absent.
+        Returns ``None`` when the property is absent.  A property with
+        several values (a catalog entry's Literature value beside its
+        Consensus one) yields the value of the best ``dc:source``
+        (:func:`~dynamat.ontology.query.quantity_helpers.source_rank`);
+        :meth:`get_property_uncertainty` and
+        :meth:`get_property_with_metadata` pick the same node.
 
         Parameters
         ----------
@@ -235,18 +255,19 @@ class SHPBDomainQueries:
 
         query = f"""
         PREFIX qudt: <http://qudt.org/schema/qudt/>
-        SELECT ?value WHERE {{
+        PREFIX dc: <http://purl.org/dc/terms/>
+        SELECT ?value ?source WHERE {{
             {ind_ref} {prop_ref} ?raw .
             OPTIONAL {{ ?raw qudt:numericValue ?qvValue }}
+            OPTIONAL {{ ?raw dc:source ?source }}
             BIND(COALESCE(?qvValue, ?raw) AS ?value)
         }}
-        LIMIT 1
         """
-        results = self.sparql.execute_query(query, bindings=finalize(bindings))
-        if not results:
+        row = _preferred_row(self.sparql.execute_query(query, bindings=finalize(bindings)))
+        if row is None:
             return None
 
-        raw = results[0].get("value")
+        raw = row.get("value")
         if raw is None:
             return None
 
@@ -305,24 +326,24 @@ class SHPBDomainQueries:
 
         query = f"""
         PREFIX qudt: <http://qudt.org/schema/qudt/>
-        SELECT ?value ?unit ?quantityKind WHERE {{
+        PREFIX dc: <http://purl.org/dc/terms/>
+        SELECT ?value ?unit ?quantityKind ?source WHERE {{
             {ind_ref} {prop_ref} ?raw .
             OPTIONAL {{ ?raw qudt:numericValue ?qvValue }}
             OPTIONAL {{ ?raw qudt:unit ?qvUnit }}
             OPTIONAL {{ ?raw qudt:hasQuantityKind ?qvQK }}
+            OPTIONAL {{ ?raw dc:source ?source }}
             BIND(COALESCE(?qvValue, ?raw) AS ?value)
             OPTIONAL {{ {prop_ref} <{self.ns.DYN}hasUnit> ?annotUnit }}
             OPTIONAL {{ {prop_ref} qudt:hasQuantityKind ?annotQK }}
             BIND(COALESCE(?qvUnit, ?annotUnit) AS ?unit)
             BIND(COALESCE(?qvQK, ?annotQK) AS ?quantityKind)
         }}
-        LIMIT 1
         """
-        results = self.sparql.execute_query(query, bindings=finalize(bindings))
-        if not results:
+        row = _preferred_row(self.sparql.execute_query(query, bindings=finalize(bindings)))
+        if row is None:
             return None
 
-        row = results[0]
         raw = row.get("value")
         if raw is None:
             return None
@@ -348,7 +369,10 @@ class SHPBDomainQueries:
 
         Returns positive values only — zero / negative / missing
         all yield ``None`` so callers can treat any non-positive
-        uncertainty as absent.
+        uncertainty as absent.  Read off the node
+        :meth:`get_property_value` takes, never off another value of
+        the property (a Literature value never carries a Consensus
+        uncertainty).
 
         Parameters
         ----------
@@ -378,16 +402,19 @@ class SHPBDomainQueries:
 
         query = f"""
         PREFIX qudt: <http://qudt.org/schema/qudt/>
-        SELECT ?unc WHERE {{
-            {ind_ref} {prop_ref} ?qv .
-            ?qv qudt:standardUncertainty ?unc .
+        PREFIX dc: <http://purl.org/dc/terms/>
+        SELECT ?value ?unc ?source WHERE {{
+            {ind_ref} {prop_ref} ?raw .
+            OPTIONAL {{ ?raw qudt:numericValue ?qvValue }}
+            OPTIONAL {{ ?raw qudt:standardUncertainty ?unc }}
+            OPTIONAL {{ ?raw dc:source ?source }}
+            BIND(COALESCE(?qvValue, ?raw) AS ?value)
         }}
-        LIMIT 1
         """
-        results = self.sparql.execute_query(query, bindings=finalize(bindings))
-        if not results:
+        row = _preferred_row(self.sparql.execute_query(query, bindings=finalize(bindings)))
+        if row is None or row.get("unc") is None:
             return None
-        return extract_uncertainty_value(results[0].get("unc"))
+        return extract_uncertainty_value(row.get("unc"))
 
     def get_multiple_properties(
         self, individual_uri: str, property_names: tuple[str, ...] | list[str]

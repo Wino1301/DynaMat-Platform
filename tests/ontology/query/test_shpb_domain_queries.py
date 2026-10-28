@@ -326,6 +326,63 @@ class TestGetPropertyUncertainty:
 
 
 # ============================================================================
+# Several values on one property: the dc:source rule (2026-10-28)
+# ============================================================================
+
+DCT = Namespace("http://purl.org/dc/terms/")
+
+
+def add_sourced_qv(g: Graph, subj: URIRef, pred: URIRef, value: float,
+                   uncertainty: float, source: str) -> BNode:
+    bn = add_qv(g, subj, pred, value, uncertainty=uncertainty,
+                unit_uri=UNIT["M-PER-SEC"], qkdv_uri=QKDV.Velocity)
+    g.add((bn, DCT.source, Literal(source, datatype=XSD.string)))
+    return bn
+
+
+class TestSeveralValuesBySource:
+    """A catalog entry with a Literature value beside its Consensus one:
+    the value, its uncertainty and its metadata come from one node, the
+    Consensus one while ``config.PREFER_CONSENSUS_VALUES`` is on."""
+
+    @pytest.fixture
+    def two_values(self, graph):
+        add_sourced_qv(graph, BAR_MATERIAL, DYN.hasWaveSpeed, 4953.321, 49.53321, "Literature")
+        add_sourced_qv(graph, BAR_MATERIAL, DYN.hasWaveSpeed, 4941.5, 15.5, "Consensus")
+
+    def test_consensus_value_and_its_own_uncertainty(self, two_values, shpb, monkeypatch):
+        from dynamat.config import config
+        monkeypatch.setattr(config, "PREFER_CONSENSUS_VALUES", True)
+        assert shpb.get_property_value(str(BAR_MATERIAL), "hasWaveSpeed") == pytest.approx(4941.5)
+        assert shpb.get_property_uncertainty(str(BAR_MATERIAL), "hasWaveSpeed") == pytest.approx(15.5)
+        meta = shpb.get_property_with_metadata(str(BAR_MATERIAL), "hasWaveSpeed")
+        assert meta["value"] == pytest.approx(4941.5)
+
+    def test_flag_off_reads_the_literature_pair(self, two_values, shpb, monkeypatch):
+        from dynamat.config import config
+        monkeypatch.setattr(config, "PREFER_CONSENSUS_VALUES", False)
+        assert shpb.get_property_value(str(BAR_MATERIAL), "hasWaveSpeed") == pytest.approx(4953.321)
+        assert shpb.get_property_uncertainty(str(BAR_MATERIAL), "hasWaveSpeed") == pytest.approx(49.53321)
+
+    def test_uncertainty_never_borrowed_from_another_value(self, graph, shpb, monkeypatch):
+        """The chosen (Consensus) node has no uncertainty: None, not the
+        Literature node's (each used to be its own LIMIT 1 query)."""
+        from dynamat.config import config
+        monkeypatch.setattr(config, "PREFER_CONSENSUS_VALUES", True)
+        add_sourced_qv(graph, BAR_MATERIAL, DYN.hasWaveSpeed, 4953.321, 49.53321, "Literature")
+        bn = add_qv(graph, BAR_MATERIAL, DYN.hasWaveSpeed, 4941.5)
+        graph.add((bn, DCT.source, Literal("Consensus")))
+        assert shpb.get_property_value(str(BAR_MATERIAL), "hasWaveSpeed") == pytest.approx(4941.5)
+        assert shpb.get_property_uncertainty(str(BAR_MATERIAL), "hasWaveSpeed") is None
+
+    def test_user_value_beats_literature(self, graph, shpb):
+        add_sourced_qv(graph, GAUGE, DYN.hasDistanceFromSpecimen, 1219.2, 1.0, "Literature")
+        add_sourced_qv(graph, GAUGE, DYN.hasDistanceFromSpecimen, 1165.225, 3.175, "User")
+        assert shpb.get_property_value(str(GAUGE), "hasDistanceFromSpecimen") == pytest.approx(1165.225)
+        assert shpb.get_property_uncertainty(str(GAUGE), "hasDistanceFromSpecimen") == pytest.approx(3.175)
+
+
+# ============================================================================
 # get_multiple_properties (N+1 batch)
 # ============================================================================
 

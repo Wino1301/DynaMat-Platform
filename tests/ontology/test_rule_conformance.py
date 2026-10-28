@@ -30,7 +30,8 @@ Validates that:
 - A ``gui:`` calculation rule added in a temporary rules directory is
   enforced with no code change (the check is generated from the rules).
 - The frozen SS316-0040 fixture records (and, when the user data tree is
-  present, a live specimen + SHPB test) pass.
+  present, a live specimen + SHPB test) pass, read with the Literature
+  wave speed they were derived from (``PREFER_CONSENSUS_VALUES`` off).
 - The gate (``InputContract`` + evaluator) imports and validates with
   PyQt6 blocked.
 """
@@ -322,7 +323,13 @@ def test_a_new_calculation_rule_is_enforced_without_code_change(tmp_path, overla
 # ============================================================================
 
 def test_frozen_fixture_records_pass(ontology_manager, ss316_0040_specimen_ttl,
-                                     ss316_0040_test_ttl):
+                                     ss316_0040_test_ttl, monkeypatch):
+    """The fixture's pulse values were derived from the C350 Literature wave
+    speed; once a Consensus value exists (the user catalog's, since
+    2026-10-27) the rules read it instead (``PREFER_CONSENSUS_VALUES``) and
+    every pre-switch record differs by ~0.24 %.  The fixture is checked
+    against the reading it was saved under."""
+    monkeypatch.setattr(Config, "PREFER_CONSENSUS_VALUES", False)
     evaluator = RuleEvaluator(ontology_manager)
     for path in (ss316_0040_specimen_ttl, ss316_0040_test_ttl):
         g = Graph()
@@ -334,9 +341,12 @@ _LIVE = Config.SPECIMENS_DIR / "DYNML-A356-0001"
 
 
 @pytest.mark.skipif(not _LIVE.exists(), reason="user data tree not present")
-def test_live_specimen_and_shpb_test_pass(ontology_manager):
+def test_live_specimen_and_shpb_test_pass(ontology_manager, monkeypatch):
     """A batch-linked cylinder and its SHPB test (pulse values with nested
-    uncertainties), read-only from the data tree."""
+    uncertainties), read-only from the data tree.  Saved before the
+    Consensus wave speed was preferred, so checked against the Literature
+    reading (see ``test_frozen_fixture_records_pass``)."""
+    monkeypatch.setattr(Config, "PREFER_CONSENSUS_VALUES", False)
     evaluator = RuleEvaluator(ontology_manager)
     for path in sorted(_LIVE.glob("*.ttl")):
         g = Graph()

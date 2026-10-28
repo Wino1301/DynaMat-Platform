@@ -269,6 +269,13 @@ class Config:
     CONSENSUS_TRIGGER_INTERVAL : int
         Recompute consensus every Nth saved test (consumed by the
         SHPB wizard export page).
+    PREFER_CONSENSUS_VALUES : bool
+        When a catalog property holds several provenanced values, the
+        SHPB property reader takes the ``"Consensus"`` one first (else
+        it ranks behind ``"User"`` / ``"Experimental"`` /
+        ``"Literature"``); see
+        :class:`~dynamat.ontology.query.shpb_domain_queries.SHPBDomainQueries`.
+        On since 2026-10-28.
     PLOT_BACKEND : str
         Default plotting backend; ``"matplotlib"`` or ``"plotly"``. Read at
         widget construction time by
@@ -353,6 +360,7 @@ class Config:
     # Consensus aggregator settings
     MIN_CONSENSUS_TESTS: int = 3
     CONSENSUS_TRIGGER_INTERVAL: int = 5
+    PREFER_CONSENSUS_VALUES: bool = True
 
     # Plotting backend
     PLOT_BACKEND: str = "matplotlib"
