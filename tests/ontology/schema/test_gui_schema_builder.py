@@ -565,9 +565,11 @@ class TestResolvedGroupOrderTies:
         # dyn:EnsembleAggregationActivity, so ZA sorts the same way.
         ("EnsembleCalibrationActivity", "Method", "EnsembleConfig"),
         ("ZAEnsembleCalibrationActivity", "Method", "EnsembleConfig"),
-        # The catalog editor names a pulse shaper from its material and
-        # geometry; the consensus-sourced rise time follows the material.
-        ("PulseShaper", "MaterialProperties", "Performance"),
+        # The catalog editor names a pulse-shaper disc from its material
+        # and geometry, a stack from its layers; the consensus-sourced
+        # rise time follows either.
+        ("PulseShaperDisc", "MaterialProperties", "Performance"),
+        ("PulseShaperStack", "StackLayers", "Performance"),
     ])
     def test_group_precedes(self, ontology_manager, class_name, before, after):
         metadata = ontology_manager.get_class_metadata_for_form(

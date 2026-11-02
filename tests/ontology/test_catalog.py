@@ -77,13 +77,26 @@ class TestGenerateIndividualUri:
         assert catalog.generate_individual_uri(
             om, "dyn:Material", {"dyn:hasMaterialCode": "Ti 64"}) == "dyn:Ti_64"
 
-    def test_pulse_shaper_from_code_and_dimensions(self, om):
-        uri = catalog.generate_individual_uri(om, "dyn:PulseShaper", {
+    def test_pulse_shaper_disc_from_code_and_dimensions(self, om):
+        uri = catalog.generate_individual_uri(om, "dyn:PulseShaperDisc", {
             DYN + "hasMaterial": DYN + "CatSteel",
             DYN + "hasOriginalDiameter": _qv(3.0),
             DYN + "hasThickness": _qv(0.381),
         })
         assert uri == "dyn:PulseShaper_CST_3mm_381um"
+
+    def test_pulse_shaper_stack_from_its_layers_striker_side_first(self, om):
+        uri = catalog.generate_individual_uri(om, "dyn:PulseShaperStack", {
+            DYN + "hasStrikerSideLayer": DYN + "PulseShaper_CU101_3mm_381um",
+            "dyn:hasBarSideLayer": "dyn:PulseShaper_ST4140_6mm_3175um",
+        })
+        assert uri == "dyn:PulseShaperStack_CU101_3mm_381um__ST4140_6mm_3175um"
+
+    def test_pulse_shaper_stack_with_one_layer_falls_through_to_the_label(self, om):
+        uri = catalog.generate_individual_uri(
+            om, "dyn:PulseShaperStack",
+            {"dyn:hasStrikerSideLayer": "dyn:PulseShaper_CU101_3mm_381um"}, label="Half stack")
+        assert uri == "dyn:PulseShaperStack_Half_stack"
 
     @pytest.mark.parametrize("length_mm, segment", [
         (304.8, "12in"), (457.2, "18in"), (1828.8, "6ft"), (2438.4, "8ft")])
@@ -126,6 +139,13 @@ class TestGenerateIndividualUri:
             om, DYN + "JCParameterBounds",
             {DYN + "hasMaterialClass": DYN + "Metal"}) == "dyn:MetalJCBounds"
 
+    def test_bounds_card_from_a_curie_target(self, om):
+        # Found 2026-11-02 with the stack URI rule: the local-name helper
+        # kept the ``dyn:`` of a CURIE (``dyn:dyn:SS316_JCBounds``).
+        assert catalog.generate_individual_uri(
+            om, "dyn:JCParameterBounds",
+            {"dyn:hasTargetMaterial": "dyn:Al6061_T6"}) == "dyn:Al6061_T6_JCBounds"
+
     def test_za_bounds_follow_the_jc_convention(self, om):
         assert catalog.generate_individual_uri(
             om, DYN + "ZAParameterBounds",
@@ -158,6 +178,9 @@ class TestPlacement:
         (DYN + "SpecimenBatchID", "specimen_batch_id_individuals.ttl"),
         ("dyn:JCParameterBounds", "jc_parameter_bounds_individuals.ttl"),
         ("DAQChannelConfig", "daq_channel_config_individuals.ttl"),
+        # The two pulse-shaper forms share the file of their parent class.
+        ("dyn:PulseShaperDisc", "pulse_shaper_individuals.ttl"),
+        (DYN + "PulseShaperStack", "pulse_shaper_individuals.ttl"),
     ])
     def test_filename(self, cls, name):
         assert catalog.individuals_filename(cls) == name

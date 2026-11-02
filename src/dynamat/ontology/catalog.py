@@ -10,8 +10,9 @@ user, ...), lifted out of the widget so the headless catalog service
 
 - **Identity**: :func:`generate_individual_uri` composes the canonical
   URI from the class's identity fields (User: first + last name;
-  Material: ``dyn:hasMaterialCode``; PhaseDescription, PulseShaper and
-  the three bars: composed from material codes and dimensions;
+  Material: ``dyn:hasMaterialCode``; PhaseDescription, PulseShaperDisc
+  and the three bars: composed from material codes and dimensions;
+  PulseShaperStack: composed from its two layers' URIs;
   JCParameterBounds / ZAParameterBounds: the target material's local
   name), then falls back
   to the ``rdfs:label``, ``dyn:hasName``, the first string field and a
@@ -38,7 +39,11 @@ Ontology Terms
 - ``dyn:hasMaterialCode`` -- URI segment of materials, shapers, bars, phases
 - ``dyn:hasFirstName`` / ``dyn:hasLastName`` -- the User URI
 - ``dyn:hasMaterial`` / ``dyn:hasOriginalDiameter`` / ``dyn:hasThickness``
-  / ``dyn:hasOriginalLength`` -- the PulseShaper and Bar URIs
+  / ``dyn:hasOriginalLength`` -- the PulseShaperDisc and Bar URIs
+- ``dyn:hasStrikerSideLayer`` / ``dyn:hasBarSideLayer`` -- the
+  PulseShaperStack URI
+- ``dyn:PulseShaperDisc`` / ``dyn:PulseShaperStack`` -- filed together in
+  ``pulse_shaper_individuals.ttl`` (:data:`SHARED_FILE_CLASSES`)
 - ``dyn:hasPhase1Material`` / ``dyn:hasPhase2Material`` /
   ``dyn:hasPhase1VolumeFraction`` / ``dyn:hasPhase2VolumeFraction`` --
   the PhaseDescription URI
@@ -91,6 +96,7 @@ from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import RDF, RDFS
 
 from dynamat.config import config
+from dynamat.ontology.core.namespace_manager import NamespaceManager
 from dynamat.ontology.provenance import apply_provenance_stamps
 
 if TYPE_CHECKING:
@@ -110,6 +116,11 @@ NO_CLASS_PREFIX_CLASSES = frozenset({
     "Material", "SpecimenBatchID", "JCParameterBounds", "ZAParameterBounds",
 })
 
+#: Class name -> the prefix its label-driven URIs use instead of its own
+#: name: a disc keeps the ``dyn:PulseShaper_`` prefix its composed URI
+#: (and every disc stored before the disc / stack split) carries.
+CLASS_URI_PREFIXES = {"PulseShaperDisc": "PulseShaper"}
+
 #: Bounds-card class -> URI suffix: ``dyn:SS316_JCBounds`` (target
 #: material) or ``dyn:MetalJCBounds`` (material class only).
 BOUNDS_CARD_SUFFIXES = {"JCParameterBounds": "JCBounds", "ZAParameterBounds": "ZABounds"}
@@ -126,6 +137,16 @@ SOURCE_CATEGORIES = ("Literature", "User", "Experimental")
 
 #: Source of a value ``ConsensusRunner`` aggregated from tests; read-only.
 CONSENSUS_SOURCE = "Consensus"
+
+#: Catalog class -> the class whose individuals file it shares.  The two
+#: pulse-shaper forms (a disc, a stack of discs) file into one
+#: ``pulse_shaper_individuals.ttl``, the file the shapers lived in before
+#: the split, so a lab's shapers stay in one place.
+SHARED_FILE_CLASSES = {"PulseShaperDisc": "PulseShaper", "PulseShaperStack": "PulseShaper"}
+
+#: Local-name prefix of a disc URI, dropped from the layers' names in a
+#: stack URI (``PulseShaperStack_CU101_3mm_381um__ST4140_6mm_3175um``).
+_DISC_URI_PREFIX = "PulseShaper_"
 
 #: The concrete bar classes; a ``dyn:Bar`` URI names one of them.
 BAR_CLASSES = ("IncidentBar", "StrikerBar", "TransmissionBar")
@@ -157,7 +178,8 @@ def _field(form_data: Mapping[str, Any], local: str) -> Any:
 
 
 def _uri_local_name(uri: str) -> str:
-    return str(uri).split("#")[-1].split("/")[-1]
+    """The local name of a full URI or a ``dyn:`` CURIE (form data carries both)."""
+    return NamespaceManager.extract_local_name(str(uri))
 
 
 def qv_value_in_unit(
@@ -264,7 +286,9 @@ def generate_individual_uri(
     2. **Class-specific identity**, tried first because the composed URI
        is the canonical identity other records reference:
        User ``dyn:User_{First}{Last}``; Material ``dyn:{code}``;
-       PulseShaper ``dyn:PulseShaper_{code}_{d}mm_{t}um``;
+       PulseShaperDisc ``dyn:PulseShaper_{code}_{d}mm_{t}um``;
+       PulseShaperStack ``dyn:PulseShaperStack_{striker}__{bar}`` (each
+       layer's local name without ``PulseShaper_``, striker side first);
        IncidentBar / StrikerBar / TransmissionBar
        ``dyn:{Class}_{code}_{length}_{diameter}`` (length in ft when a
        whole number of feet of at least 2 ft, else in; diameter as
@@ -282,7 +306,8 @@ def generate_individual_uri(
     5. A timestamp.
 
     Classes in :data:`NO_CLASS_PREFIX_CLASSES` drop the ``{Class}_``
-    prefix in strategies 0-5.
+    prefix in strategies 0-5; :data:`CLASS_URI_PREFIXES` renames it
+    (a disc: ``PulseShaper_``).
 
     Parameters
     ----------
@@ -308,7 +333,8 @@ def generate_individual_uri(
         A ``dyn:`` CURIE.
     """
     class_name = class_local_name(class_uri)
-    prefix = "" if class_name in NO_CLASS_PREFIX_CLASSES else f"{class_name}_"
+    prefix = ("" if class_name in NO_CLASS_PREFIX_CLASSES
+              else f"{CLASS_URI_PREFIXES.get(class_name, class_name)}_")
 
     composed = _class_specific_uri(om, class_name, form_data, actual_class_uri)
     if composed is not None:
@@ -362,7 +388,17 @@ def _class_specific_uri(
                 return f"dyn:{str(form_data[key]).replace(' ', '_')}"
         return None
 
-    if class_name == "PulseShaper":
+    if class_name == "PulseShaperStack":
+        striker = _field(form_data, "hasStrikerSideLayer")
+        bar = _field(form_data, "hasBarSideLayer")
+        if striker and bar:
+            layers = [_uri_local_name(str(layer)) for layer in (striker, bar)]
+            if all(layers):
+                parts = [name.removeprefix(_DISC_URI_PREFIX) for name in layers]
+                return f"dyn:PulseShaperStack_{parts[0]}__{parts[1]}"
+        return None
+
+    if class_name == "PulseShaperDisc":
         material = _field(form_data, "hasMaterial")
         diameter = qv_value_in_unit(om, _field(form_data, "hasOriginalDiameter"), _MM)
         thickness = qv_value_in_unit(om, _field(form_data, "hasThickness"), _MM)
@@ -671,9 +707,17 @@ def missing_source_fields(
 # ============================================================================
 
 def individuals_filename(class_uri: str) -> str:
-    """``dyn:StrainGauge`` -> ``strain_gauge_individuals.ttl`` (acronym runs kept)."""
+    """
+    ``dyn:StrainGauge`` -> ``strain_gauge_individuals.ttl`` (acronym runs kept).
+
+    A class in :data:`SHARED_FILE_CLASSES` takes its partner's file:
+    ``dyn:PulseShaperDisc`` and ``dyn:PulseShaperStack`` ->
+    ``pulse_shaper_individuals.ttl``.
+    """
+    name = class_local_name(class_uri)
+    name = SHARED_FILE_CLASSES.get(name, name)
     # Two passes so acronym runs survive: DAQChannelConfig -> daq_channel_config.
-    step = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", class_local_name(class_uri))
+    step = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", name)
     snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", step).lower()
     return f"{snake}_individuals.ttl"
 

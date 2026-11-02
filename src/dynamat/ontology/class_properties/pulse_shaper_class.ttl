@@ -15,20 +15,22 @@
 # =============================================================================
 # Pulse Shaper Properties
 #
-# Properties specific to dyn:PulseShaper individuals. The class itself is
-# defined in DynaMat_core.ttl; this file adds measurement properties.
+# Properties of the dyn:PulseShaper family.  The classes are defined in
+# DynaMat_core.ttl: dyn:PulseShaper (the rise time, shared), its two
+# catalog subclasses dyn:PulseShaperDisc (thickness here; material and
+# diameter in specimen_class.ttl) and dyn:PulseShaperStack (the two
+# layers here).
 #
-# NOTE: dyn:PulseShaper class is defined in DynaMat_core.ttl —
-# do not redeclare here.
+# NOTE: the classes are defined in DynaMat_core.ttl — do not redeclare here.
 # =============================================================================
 
 #################################################################
-#    Pulse Shaper Measurement Properties
+#    Pulse Shaper Disc Measurement Properties
 #################################################################
 
 ###  https://dynamat.utep.edu/ontology#hasThickness
 dyn:hasThickness rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:PulseShaper ;
+    rdfs:domain dyn:PulseShaperDisc ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Length ;
     rdfs:label "Thickness"@en ;
@@ -53,3 +55,29 @@ dyn:hasRiseTime rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MicroSEC" ;
     rdfs:comment "Typical pulse rise time (10%-85%) for this shaper, aggregated from experimental measurements via inverse-variance consensus.  Consensus-sourced values are produced by ConsensusRunner and locked read-only by the ProvenancedQuantityValueWidget."@en .
+
+#################################################################
+#    Pulse Shaper Stack Layers
+#################################################################
+
+###  https://dynamat.utep.edu/ontology#hasStrikerSideLayer
+dyn:hasStrikerSideLayer rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PulseShaperStack ;
+    rdfs:range dyn:PulseShaperDisc ;
+    rdfs:label "Striker-Side Layer"@en ;
+    gui:hasDisplayName "Striker-Side Layer" ;
+    gui:hasFormGroup "StackLayers" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:comment "The disc of the stack that the striker hits."@en .
+
+###  https://dynamat.utep.edu/ontology#hasBarSideLayer
+dyn:hasBarSideLayer rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PulseShaperStack ;
+    rdfs:range dyn:PulseShaperDisc ;
+    rdfs:label "Bar-Side Layer"@en ;
+    gui:hasDisplayName "Bar-Side Layer" ;
+    gui:hasFormGroup "StackLayers" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 2 ;
+    rdfs:comment "The disc of the stack that touches the incident bar."@en .

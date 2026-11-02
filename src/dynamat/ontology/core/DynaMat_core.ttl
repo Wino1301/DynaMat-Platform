@@ -517,8 +517,24 @@ dyn:ProcessedData rdf:type owl:Class ;
 dyn:PulseShaper rdf:type owl:Class ;
                 rdfs:subClassOf dyn:Equipment ;
                 rdfs:label "Pulse Shaper"@en ;
-                rdfs:comment "Pulse shaper used in dynamic mechanical testing"@en ;
-                gui:allowsUserCreation true .
+                rdfs:comment "Pulse shaper used in dynamic mechanical testing: what dyn:hasPulseShaper names on a test.  Carries the consensus rise time (dyn:hasRiseTime) and is never typed directly: an entry is a single disc (dyn:PulseShaperDisc) or a stack of two discs (dyn:PulseShaperStack)."@en .
+
+
+###  https://dynamat.utep.edu/ontology#PulseShaperDisc
+dyn:PulseShaperDisc rdf:type owl:Class ;
+                    rdfs:subClassOf dyn:PulseShaper ;
+                    rdfs:label "Pulse Shaper Disc"@en ;
+                    rdfs:comment "A single pulse-shaper disc: one material, one diameter, one thickness.  Used on its own or as a layer of a dyn:PulseShaperStack."@en ;
+                    gui:allowsUserCreation true .
+
+
+###  https://dynamat.utep.edu/ontology#PulseShaperStack
+dyn:PulseShaperStack rdf:type owl:Class ;
+                     rdfs:subClassOf dyn:PulseShaper ;
+                     owl:disjointWith dyn:PulseShaperDisc ;
+                     rdfs:label "Pulse Shaper Stack"@en ;
+                     rdfs:comment "Two pulse-shaper discs stacked between the striker and the incident bar, named in order (dyn:hasStrikerSideLayer, dyn:hasBarSideLayer).  A stack is a shaper of its own: its rise time is the consensus of the tests that used this arrangement, not a combination of its layers'."@en ;
+                     gui:allowsUserCreation true .
 
 
 ###  https://dynamat.utep.edu/ontology#QuasistaticTest

@@ -170,7 +170,7 @@ dyn:StrainGauge_SHPB_002 a owl:NamedIndividual, dyn:StrainGauge ;
     dyn:hasCalibrationResistance [ """ + _QV.format(v="59950.0", u="OHM") + """ ] ;
     dyn:hasDistanceFromSpecimen [ """ + _QV.format(v="914.4", u="MilliM") + """ ] .
 
-dyn:PulseShaper_CU101_3mm_381um a owl:NamedIndividual, dyn:PulseShaper ;
+dyn:PulseShaper_CU101_3mm_381um a owl:NamedIndividual, dyn:PulseShaperDisc ;
     rdfs:label "CU101 3 mm x 381 um" .
 """
 

@@ -1,0 +1,102 @@
+# SPDX-FileCopyrightText: 2026 University of Texas at El Paso
+# SPDX-License-Identifier: CC-BY-4.0
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+# =============================================================================
+# DynaMat Platform - Pulse Shaper SHACL Shapes
+# =============================================================================
+#
+# A pulse shaper entry is a disc (dyn:PulseShaperDisc) or a stack of two
+# discs (dyn:PulseShaperStack); dyn:PulseShaper itself is never typed
+# directly.  The measurement properties (thickness, diameter, rise time)
+# are covered by the generated storage-unit shapes (generated_shapes.py).
+# =============================================================================
+
+dyn:PulseShaperTypedShape a sh:NodeShape ;
+    sh:targetClass dyn:PulseShaper ;
+    rdfs:comment "A pulse shaper is typed as a disc or a stack." ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:severity sh:Violation ;
+        sh:message "A pulse shaper is typed dyn:PulseShaperDisc or dyn:PulseShaperStack, not dyn:PulseShaper alone (entries stored before 2026-11-02: tools/migrations/migrate_pulse_shaper_disc_type.py)" ;
+        sh:prefixes [
+            sh:declare [
+                sh:prefix "dyn" ;
+                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
+            ]
+        ] ;
+        sh:select """
+            SELECT $this WHERE {
+                $this a dyn:PulseShaper .
+                FILTER NOT EXISTS { $this a dyn:PulseShaperDisc }
+                FILTER NOT EXISTS { $this a dyn:PulseShaperStack }
+            }
+        """ ;
+    ] .
+
+dyn:PulseShaperStackShape a sh:NodeShape ;
+    sh:targetClass dyn:PulseShaperStack ;
+    rdfs:comment "A stack names its two discs, striker side and bar side, and carries no disc geometry of its own." ;
+
+    sh:property [
+        sh:path dyn:hasStrikerSideLayer ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI ;
+        sh:name "Striker-Side Layer" ;
+        sh:message "A pulse shaper stack names exactly one striker-side layer" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasBarSideLayer ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI ;
+        sh:name "Bar-Side Layer" ;
+        sh:message "A pulse shaper stack names exactly one bar-side layer" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasThickness ;
+        sh:maxCount 0 ;
+        sh:message "A pulse shaper stack has no thickness of its own: its layers carry the geometry" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasOriginalDiameter ;
+        sh:maxCount 0 ;
+        sh:message "A pulse shaper stack has no diameter of its own: its layers carry the geometry" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasMaterial ;
+        sh:maxCount 0 ;
+        sh:message "A pulse shaper stack has no material of its own: its layers carry the materials" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:severity sh:Violation ;
+        sh:message "A stack layer is a pulse shaper disc, not a stack" ;
+        sh:prefixes [
+            sh:declare [
+                sh:prefix "dyn" ;
+                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
+            ]
+        ] ;
+        sh:select """
+            SELECT $this ?value WHERE {
+                { $this dyn:hasStrikerSideLayer ?value } UNION { $this dyn:hasBarSideLayer ?value }
+                ?value a dyn:PulseShaperStack .
+            }
+        """ ;
+    ] .

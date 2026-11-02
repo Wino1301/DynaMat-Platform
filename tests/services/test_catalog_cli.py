@@ -125,7 +125,7 @@ class TestExportUpdate:
     def test_round_trip(self, tmp_path, service_om):
         source = tmp_path / "pg.json"
         source.write_text(json.dumps({
-            "rdf:type": "dyn:PulseShaper", "rdfs:label": "CLI shaper",
+            "rdf:type": "dyn:PulseShaperDisc", "rdfs:label": "CLI shaper",
             "hasMaterial": "dyn:SS316",
             "hasOriginalDiameter": {"value": 3, "unit": "unit:MilliM", "source": "Literature"},
             "hasThickness": {"value": 0.508, "unit": "unit:MilliM", "source": "Literature"},

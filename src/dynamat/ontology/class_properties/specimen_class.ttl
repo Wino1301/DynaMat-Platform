@@ -65,7 +65,7 @@ dyn:hasSpecimenRole rdf:type owl:ObjectProperty;
 dyn:hasMaterial rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Specimen ;
     rdfs:domain dyn:SpecimenBatchID ;
-    rdfs:domain dyn:PulseShaper ;
+    rdfs:domain dyn:PulseShaperDisc ;
     rdfs:domain dyn:Bar ;
     rdfs:range dyn:Material ;
     rdfs:label "Material"@en ;
@@ -174,7 +174,7 @@ dyn:hasOriginalThickness rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Initial thickness of specimen before testing"@en .
 
 dyn:hasOriginalDiameter rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain [ owl:unionOf ( dyn:Specimen dyn:PulseShaper dyn:Bar ) ] ;
+    rdfs:domain [ owl:unionOf ( dyn:Specimen dyn:PulseShaperDisc dyn:Bar ) ] ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Length ;
     rdfs:label "Original Diameter"@en ;
@@ -185,7 +185,7 @@ dyn:hasOriginalDiameter rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasSelectorRole "detail" ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Initial diameter for cylindrical specimens.  Shared via union domain with dyn:PulseShaper (disc diameter) and dyn:Bar (rod diameter)."@en .
+    rdfs:comment "Initial diameter for cylindrical specimens.  Shared via union domain with dyn:PulseShaperDisc (disc diameter) and dyn:Bar (rod diameter)."@en .
 
 dyn:hasOriginalCrossSection rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ owl:unionOf ( dyn:Specimen dyn:Bar ) ] ;

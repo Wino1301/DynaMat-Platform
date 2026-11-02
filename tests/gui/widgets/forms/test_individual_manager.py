@@ -25,7 +25,7 @@ exercise:
 - URI Strategy 2C (PhaseDescription): composes
   ``dyn:PhaseDescription_{P1code}_{p1%}_{P2code}_{p2%}`` from the
   two phase materials' ``hasMaterialCode`` + volume fractions.
-- URI Strategy 2 (PulseShaper): composes
+- URI Strategy 2 (PulseShaperDisc): composes
   ``dyn:PulseShaper_{MaterialCode}_{int(diameter_mm)}mm_{int(thickness_mm*1000)}um``
   from ``hasMaterial`` -> ``hasMaterialCode`` + diameter + thickness
   QV dicts.  Mixed-unit naming keeps both segments integer-clean.
@@ -335,7 +335,7 @@ class TestUriStrategyPhaseDescription:
 
 
 # ============================================================================
-# _generate_individual_uri — strategy 2: PulseShaper compose
+# _generate_individual_uri — strategy 2: PulseShaperDisc compose
 # ============================================================================
 
 class TestUriStrategyPulseShaper:
@@ -361,7 +361,7 @@ class TestUriStrategyPulseShaper:
 
     def test_compose_from_prefixed_keys(self, widget, _diameter_qv):
         out = widget._generate_individual_uri(
-            _DYN + "PulseShaper",
+            _DYN + "PulseShaperDisc",
             {
                 "dyn:hasMaterial": _DYN + "CU101",
                 "dyn:hasOriginalDiameter": _diameter_qv,
@@ -377,7 +377,7 @@ class TestUriStrategyPulseShaper:
 
     def test_compose_from_full_uri_keys(self, widget, _diameter_qv):
         out = widget._generate_individual_uri(
-            _DYN + "PulseShaper",
+            _DYN + "PulseShaperDisc",
             {
                 _DYN + "hasMaterial": _DYN + "CU101",
                 _DYN + "hasOriginalDiameter": _diameter_qv,
@@ -394,7 +394,7 @@ class TestUriStrategyPulseShaper:
     def test_thickness_micrometre_rounding(self, widget, _diameter_qv):
         # 0.635 mm -> 635 um exact.
         out = widget._generate_individual_uri(
-            _DYN + "PulseShaper",
+            _DYN + "PulseShaperDisc",
             {
                 "dyn:hasMaterial": _DYN + "CU101",
                 "dyn:hasOriginalDiameter": _diameter_qv,
@@ -412,7 +412,7 @@ class TestUriStrategyPulseShaper:
         # Form-data dicts produced by programmatic callers may bypass
         # the QV dict shape and supply bare floats.  Accept both.
         out = widget._generate_individual_uri(
-            _DYN + "PulseShaper",
+            _DYN + "PulseShaperDisc",
             {
                 "dyn:hasMaterial": _DYN + "CU101",
                 "dyn:hasOriginalDiameter": 3.0,
@@ -425,7 +425,7 @@ class TestUriStrategyPulseShaper:
         # No thickness → cannot compose; falls through to Strategy 4
         # (first non-empty string field), which picks the material URI.
         out = widget._generate_individual_uri(
-            _DYN + "PulseShaper",
+            _DYN + "PulseShaperDisc",
             {
                 "dyn:hasMaterial": _DYN + "CU101",
                 "dyn:hasOriginalDiameter": _diameter_qv,
@@ -436,7 +436,7 @@ class TestUriStrategyPulseShaper:
 
     def test_missing_material_falls_through(self, widget, _diameter_qv):
         out = widget._generate_individual_uri(
-            _DYN + "PulseShaper",
+            _DYN + "PulseShaperDisc",
             {
                 "dyn:hasOriginalDiameter": _diameter_qv,
                 "dyn:hasThickness": 0.381,
@@ -447,7 +447,7 @@ class TestUriStrategyPulseShaper:
 
     def test_non_numeric_diameter_falls_through(self, widget):
         out = widget._generate_individual_uri(
-            _DYN + "PulseShaper",
+            _DYN + "PulseShaperDisc",
             {
                 "dyn:hasMaterial": _DYN + "CU101",
                 "dyn:hasOriginalDiameter": "not-a-number",
@@ -465,7 +465,7 @@ class TestUriStrategyPulseShaper:
         # so the URI still composes (no save abort).
         fake_uri = _DYN + "ExoticAlloy_42"
         out = widget._generate_individual_uri(
-            _DYN + "PulseShaper",
+            _DYN + "PulseShaperDisc",
             {
                 "dyn:hasMaterial": fake_uri,
                 "dyn:hasOriginalDiameter": _diameter_qv,
@@ -487,7 +487,7 @@ class TestUriStrategyPulseShaper:
         qtbot.addWidget(widget.label_edit)
         widget.label_edit.setText("testing pulse shaper indv manager")
         out = widget._generate_individual_uri(
-            _DYN + "PulseShaper",
+            _DYN + "PulseShaperDisc",
             {
                 "dyn:hasMaterial": _DYN + "CU101",
                 "dyn:hasOriginalDiameter": _diameter_qv,
@@ -508,7 +508,7 @@ class TestUriStrategyPulseShaper:
         qtbot.addWidget(widget.label_edit)
         widget.label_edit.setText("Prototype Shaper")
         out = widget._generate_individual_uri(
-            _DYN + "PulseShaper",
+            _DYN + "PulseShaperDisc",
             {
                 "dyn:hasMaterial": _DYN + "CU101",
                 "dyn:hasOriginalDiameter": _diameter_qv,
