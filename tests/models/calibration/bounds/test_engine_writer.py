@@ -15,7 +15,9 @@ Validates that:
 - corridor proposal applies ``center +/- k*sigma``, clips at the
   physical floor, honours carry-over, and refuses a zero-sigma
   parameter without one;
-- the cluster bootstrap needs >= 3 tests and zeroes fixed params;
+- zero-weight (off-window) rows are dropped without changing the fit;
+- the cluster bootstrap needs >= 3 tests, zeroes fixed params, and gives
+  the same sigma whether its refits run serially or in parallel;
 - every corridor on the card (5 parameters + 3 derivation spans) is a
   ``dyn:BoundsQuantityValue`` BNode, never ``qudt:QuantityValue``;
 - slot allocation counts per family and never reuses an occupied slot;
@@ -120,6 +122,36 @@ class TestUnboundedFit:
         with pytest.raises(ValueError, match="no tests"):
             run_unbounded_fit(replace(_dataset(), tests=[]))
 
+    def test_zero_weight_rows_do_not_change_the_fit(self):
+        """Off-window rows are dropped before evaluation, exactly.
+
+        Pads every test with zero-weight junk (wild stress, the record
+        tails the loader masks out) and expects the identical fit —
+        params, sigma, rms, and the point count the dof is taken from.
+        """
+        from dataclasses import replace
+        ds = _dataset()
+        padded = []
+        for t in ds.tests:
+            k = 300
+            padded.append(replace(
+                t,
+                time=np.concatenate([t.time, np.linspace(2e-4, 3e-4, k)]),
+                stress=np.concatenate([t.stress, np.full(k, 1e5)]),
+                strain=np.concatenate([t.strain, np.full(k, 0.5)]),
+                strain_rate=np.concatenate([t.strain_rate, np.full(k, 9e3)]),
+                T_star=np.concatenate([t.T_star, np.full(k, 0.3)]),
+                w_point=np.concatenate([t.w_point, np.zeros(k)]),
+            ))
+        a = run_unbounded_fit(ds, fixed_params={"m": 1.0})
+        b = run_unbounded_fit(replace(ds, tests=padded),
+                              fixed_params={"m": 1.0})
+        assert b.n_effective == a.n_effective == 6 * 200
+        for name in a.params:
+            assert b.params[name] == pytest.approx(a.params[name], rel=1e-9)
+            assert b.sigma[name] == pytest.approx(a.sigma[name], rel=1e-6)
+        assert b.rms_residual == pytest.approx(a.rms_residual, rel=1e-9)
+
 
 class TestProposal:
 
@@ -167,6 +199,22 @@ class TestBootstrap:
     def test_needs_three_tests(self):
         with pytest.raises(ValueError, match=">= 3 tests"):
             cluster_bootstrap_sigma(_dataset(n_tests=2), n_replicates=5)
+
+    def test_parallel_matches_serial(self):
+        """Resamples are drawn up front, so scheduling can't move sigma."""
+        kw = dict(fixed_params={"m": 1.0}, n_replicates=10, seed=3)
+        serial = cluster_bootstrap_sigma(_dataset(), n_workers=1, **kw)
+        parallel = cluster_bootstrap_sigma(_dataset(), n_workers=3, **kw)
+        assert parallel == pytest.approx(serial, rel=1e-12)
+
+    def test_progress_reaches_every_replicate(self):
+        seen = []
+        cluster_bootstrap_sigma(
+            _dataset(), fixed_params={"m": 1.0}, n_replicates=10, seed=0,
+            n_workers=2, progress_cb=lambda i, n: seen.append((i, n)),
+        )
+        assert [i for i, _ in seen] == list(range(10))
+        assert {n for _, n in seen} == {10}
 
 
 class TestSlotAllocation:
