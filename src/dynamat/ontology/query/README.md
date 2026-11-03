@@ -54,12 +54,13 @@ Classes:
 - `ReferenceIndex` — mtime-refreshed reverse-reference index over TTL roots (`refresh()` → `RefreshSummary`, `referrers(predicate, targets)` → `list[Referrer]`); obtain the shared one with `OntologyManager.get_reference_index`
 
 Dataclasses (returned by `CalibrationExperimentLoader.load`):
-- `CalibrationDataset` — top-level payload (material props, tests, manifest, JC bounds, `edot_ref` from the bounds card's `dyn:hasReferenceStrainRate` annotation when present, normalisation ranges)
+- `CalibrationDataset` — top-level payload (material props, tests, manifest, JC bounds, `edot_ref` from the bounds card's `dyn:hasReferenceStrainRate` annotation when present, `surface_tstar_ref` from its informational `dyn:hasSurfaceTstarRef`, normalisation ranges)
 - `TestData` — per-test array bundle
 - `TestManifestEntry` — per-test audit record (included + excluded)
 - `ParameterBounds` (re-exported from `dynamat.models.constitutive`) — the model-agnostic `(lower, upper)` corridor; dict-backed, keyed by the resolved model's `param_names`. Resolved via `load(model="johnson_cook" | "zerilli_armstrong")`; a selector-driven family (ZA) picks its FCC/BCC variant from the material's `dyn:hasCrystalStructure`.
 
 Functions:
+- `resolve_surface_tstar_ref(calibration_config, dataset)` — the constant `T*` a calibration run's OOD surface CSVs are sliced at: the run's pinned `dyn:hasSurfaceTstarRef`, else the bounds card's, else `max(T*) / 2`, else 0.15
 - `discover_elastic_tests(elastic_dir)` — standalone filesystem walker for elastic bar-to-bar tests, independent of the ontology graph
 - `extract_numeric_value(value)` — coerce QV dict / rdflib value / scalar to `float`
 - `extract_uncertainty_value(value)` — extract positive standard uncertainty from a QV dict
@@ -71,7 +72,7 @@ Functions:
 
 Constants: `QUANTITY_VALUE_PATTERN` (`"quantity_value"`) and `BOUNDS_PATTERN` (`"bounds"`), the two `pattern` tags.
 
-All 20 names are re-exported from `dynamat.ontology.query`.
+All 21 names are re-exported from `dynamat.ontology.query`.
 
 ## Usage
 
@@ -183,6 +184,7 @@ elastic = discover_elastic_tests(config.ELASTIC_DIR)
 - **`InstanceQueryBuilder` has its own graph.** The index lives in a separate `rdflib.Graph` instance, *not* the main ontology graph.  Queries against the index go directly to that graph — they do **not** flow through `SPARQLExecutor`.  This is deliberate: the index is session-scoped and rebuildable, not an ontology extension.
 - **`CalibrationExperimentLoader._load_specimen_files` side-effects the main ontology graph.** It parses specimen TTL files directly into `om.loader.graph` so subsequent SPARQL queries see the data.  A guard set prevents re-parsing within a session.  See the `Notes` block on `load()`.
 - **SPARQL f-string interpolation.** Most queries in this package build SPARQL via f-strings with URIs / literal values interpolated directly.  This is a latent injection vector when callers ever pass untrusted input.  Tracked in `memory/project_sparql_fstring_hardening.md`; the canonical fix is `rdflib.plugins.sparql.prepareQuery(...)` + `initBindings` (already the correct pattern in `SPARQLExecutor.execute_query`).  Deferred from the documentation passes.
+- **One rule for the surface `T*` slice.** Every calibration-wizard consumer (training-time surface CSVs, OOD Surfaces page spinner, Export and Residual Overlay snapshot rebuilds, ensemble merge, `EnsembleRunner`) goes through `resolve_surface_tstar_ref`, so the `dyn:hasSurfaceTstarRef` a run records and the slice its CSVs were generated at cannot diverge.  Until 2026-11-03 six copies of the rule existed and none read the bounds card's value, so the card's "recommended slice" was never used.  The card value is read by `_extract_surface_tstar_ref` (folder cards from the discovery cache, graph cards by SPARQL) and refreshed by `rebind_model`.  Pinned by `tests/ontology/query/test_calibration_experiment_loader.py::TestResolveSurfaceTstarRef` / `TestExtractSurfaceTstarRef`.
 - **DQV gating short-circuits when no criteria are supplied.** `CalibrationExperimentLoader._apply_quality_gate` returns `(True, None, {}, set())` when both criteria dicts are empty — the DQV SPARQL is only fired when the caller actually asks for gating.
 - **`_to_float` was consolidated** into `extract_numeric_value` in `quantity_helpers`; the latter now handles `decimal.Decimal` and rdflib `toPython()` in addition to QV dicts and scalars.  One canonical coercion function platform-wide.
 - **One measurement reader, in the ontology layer.** `extract_quantity_value_dict` / `extract_bounds_dict` are the inverses of `gui.parsers.rdf_core.create_quantity_value` / `create_bounds_quantity_value`; they live here, not in `gui/parsers`, so the ontology-side readers and the GUI / SHPB readers share them without the ontology layer importing `dynamat.gui`.  A dimensionless corridor has no `qudt:unit` triple and its dict has no `unit` key (never `unit:UNITLESS`).  Point values are detected by `rdf:type qudt:QuantityValue`, corridors by `rdf:type dyn:BoundsQuantityValue` (a sibling class, not a subclass, so the point-value SHACL shape never targets a corridor); the dispatcher tests the corridor first.

@@ -55,6 +55,7 @@ from dynamat.ontology.query.calibration_experiment_loader import (
     CalibrationExperimentLoader,
     TestData as SHPBTestData,
     TestManifestEntry as SHPBTestManifestEntry,
+    resolve_surface_tstar_ref,
 )
 
 
@@ -306,6 +307,11 @@ class TestCalibrationDataset:
         ``dyn:hasReferenceStrainRate`` annotation overrides it."""
         ds = self._make_minimal()
         assert ds.edot_ref == 1.0
+
+    def test_surface_tstar_ref_defaults_none(self):
+        """No card recommendation unless the card declares
+        ``dyn:hasSurfaceTstarRef``."""
+        assert self._make_minimal().surface_tstar_ref is None
 
     def test_elastic_modulus_optional(self):
         ds = self._make_minimal()
@@ -957,6 +963,111 @@ class TestExtractReferenceStrainRate:
     def test_empty_uri_returns_none(self, loader):
         # Guard path — no SPARQL call, works on the stub loader.
         assert loader._extract_reference_strain_rate("") is None
+
+
+_TS_DYN = "https://dynamat.utep.edu/ontology#"
+_TSTAR_KEY = _TS_DYN + "hasSurfaceTstarRef"
+
+
+class TestResolveSurfaceTstarRef:
+    """The one precedence rule for a run's OOD surface slice: run pin,
+    bounds card, dataset mid-envelope, generator 0.15.
+
+    Every wizard consumer (training-time CSVs, OOD page spinner, Export
+    and Residual Overlay rebuilds, ensemble merge, EnsembleRunner) calls
+    it, so the ``dyn:hasSurfaceTstarRef`` a run records and the slice its
+    CSVs describe cannot diverge -- the re-merged SS316 Ensemble_001
+    once said 0.04 on the TTL beside CSVs sliced at the member's 0.08.
+    Before 2026-11-03 the card tier did not exist anywhere.
+    """
+
+    @staticmethod
+    def _dataset(ts_hi=0.08, card=None):
+        from types import SimpleNamespace
+        return SimpleNamespace(T_star_range=(0.0, ts_hi), surface_tstar_ref=card)
+
+    def test_pin_wins_over_card(self):
+        got = resolve_surface_tstar_ref(
+            {_TSTAR_KEY: 0.08}, self._dataset(card=0.05))
+        assert got == pytest.approx(0.08)
+
+    def test_card_wins_over_mid_envelope(self):
+        got = resolve_surface_tstar_ref({}, self._dataset(ts_hi=0.08, card=0.05))
+        assert got == pytest.approx(0.05)
+
+    def test_no_config_reads_the_card(self):
+        # Training time: no CalibrationConfig payload exists yet.
+        got = resolve_surface_tstar_ref(None, self._dataset(card=0.05))
+        assert got == pytest.approx(0.05)
+
+    def test_unparseable_pin_falls_to_card(self):
+        got = resolve_surface_tstar_ref(
+            {_TSTAR_KEY: "not-a-number"}, self._dataset(card=0.05))
+        assert got == pytest.approx(0.05)
+
+    def test_no_card_falls_back_to_mid_envelope(self):
+        got = resolve_surface_tstar_ref({}, self._dataset(ts_hi=0.08))
+        assert got == pytest.approx(0.04)
+
+    def test_no_dataset_falls_back_to_generator_default(self):
+        assert resolve_surface_tstar_ref(None, None) == pytest.approx(0.15)
+        assert resolve_surface_tstar_ref({}, object()) == pytest.approx(0.15)
+
+
+class TestExtractSurfaceTstarRef:
+    """Card ``dyn:hasSurfaceTstarRef`` reaches the dataset the way
+    ``edot_ref`` does: folder cards from the discovery cache, graph cards
+    by SPARQL, refreshed on a family rebind."""
+
+    _CARD = _TS_DYN + "_TestBoundsCard"
+
+    @pytest.fixture
+    def graph_loader(self):
+        from rdflib import Literal
+        from rdflib.namespace import XSD
+        from dynamat.ontology.query.sparql_executor import SPARQLExecutor
+
+        om = StubOM()
+        om.graph.add((URIRef(self._CARD), URIRef(_TSTAR_KEY),
+                      Literal(0.07, datatype=XSD.double)))
+        om.sparql_executor = SPARQLExecutor(om.graph, om.namespace_manager)
+        return CalibrationExperimentLoader(om)
+
+    def test_empty_uri_returns_none(self, loader):
+        assert loader._extract_surface_tstar_ref("") is None
+
+    def test_folder_card_served_from_cache(self, loader):
+        from types import SimpleNamespace
+        loader._folder_cards[self._CARD] = SimpleNamespace(surface_tstar_ref=0.06)
+        assert loader._extract_surface_tstar_ref(self._CARD) == pytest.approx(0.06)
+
+    def test_graph_card_read_by_sparql(self, graph_loader):
+        assert graph_loader._extract_surface_tstar_ref(
+            self._CARD) == pytest.approx(0.07)
+
+    def test_graph_card_without_value_returns_none(self, graph_loader):
+        assert graph_loader._extract_surface_tstar_ref(
+            _TS_DYN + "_OtherCard") is None
+
+    def test_rebind_refreshes_the_card_value(self, loader, monkeypatch):
+        """A family switch resolves another card; its T* ref must follow,
+        or the run would slice at the previous family's recommendation."""
+        from types import SimpleNamespace
+        new_card = _TS_DYN + "_NewFamilyCard"
+        loader._folder_cards[new_card] = SimpleNamespace(
+            surface_tstar_ref=0.06, edot_ref=None)
+        monkeypatch.setattr(
+            loader, "_resolve_model",
+            lambda family, uri: SimpleNamespace(key="zerilli_armstrong_fcc"),
+        )
+        monkeypatch.setattr(
+            loader, "_resolve_bounds",
+            lambda *a, **k: ParameterBounds(bounds={}, source_uri=new_card),
+        )
+        ds = SimpleNamespace(material_uri=_TS_DYN + "SS316", material_name="SS316",
+                             surface_tstar_ref=0.10)
+        loader.rebind_model(ds, "zerilli_armstrong")
+        assert ds.surface_tstar_ref == pytest.approx(0.06)
 
 
 class TestApplyQualityGateReturnShape:

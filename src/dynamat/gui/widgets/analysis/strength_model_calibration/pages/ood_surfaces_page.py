@@ -469,31 +469,27 @@ class OODSurfacesPage(BaseWizardPage):
         ] = self._tstar_ref()
 
     def _default_tstar_ref(self) -> float:
-        """Data mid-envelope T*, or the generator's 0.15 without a dataset."""
-        ranges = self._data_envelope()
-        if ranges is None:
-            return 0.15
-        _eps, _rate, (_ts_lo, ts_hi) = ranges
-        return round(ts_hi / 2.0, 3)
+        """Unpinned T*: the bounds card's value, else mid-envelope, else 0.15."""
+        from dynamat.ontology.query import resolve_surface_tstar_ref
+
+        return resolve_surface_tstar_ref(None, self.state.dataset)
 
     def _sync_tstar_default(self) -> None:
         """Seed the T*_ref spin once, without clobbering a user choice.
 
-        Priority: the run's pinned ``dyn:hasSurfaceTstarRef`` (present
-        on reloaded runs whose surfaces were recomputed/rebuilt), then
-        the dataset's mid-envelope, then the generator's 0.15.
+        Priority (:func:`~dynamat.ontology.query.resolve_surface_tstar_ref`):
+        the run's pinned ``dyn:hasSurfaceTstarRef`` (present on reloaded
+        runs whose surfaces were recomputed/rebuilt), then the bounds
+        card's recommendation, then the dataset's mid-envelope, then the
+        generator's 0.15.
         """
         if self._tstar_spin is None or self._tstar_user_set:
             return
-        pinned = (self.state.calibration_config_form_data or {}).get(
-            f"{DYN_NS}hasSurfaceTstarRef"
+        from dynamat.ontology.query import resolve_surface_tstar_ref
+
+        value = resolve_surface_tstar_ref(
+            self.state.calibration_config_form_data, self.state.dataset,
         )
-        try:
-            value = float(pinned) if pinned is not None else None
-        except (TypeError, ValueError):
-            value = None
-        if value is None:
-            value = self._default_tstar_ref()
         self._tstar_spin.blockSignals(True)
         self._tstar_spin.setValue(value)
         self._tstar_spin.blockSignals(False)

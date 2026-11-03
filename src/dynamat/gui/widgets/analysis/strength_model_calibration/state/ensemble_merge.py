@@ -489,8 +489,10 @@ def merge_runs_into_ensemble(
     # the config field unset let the runner fall back to its own
     # mid-envelope rule while the CSVs honoured the member's pin — a
     # TTL that disagreed with the artefact it described.
-    surface_tstar_ref = _resolve_surface_tstar_ref(
-        base_state.calibration_config_form_data or {}, dataset,
+    from dynamat.ontology.query import resolve_surface_tstar_ref
+
+    surface_tstar_ref = resolve_surface_tstar_ref(
+        base_state.calibration_config_form_data, dataset,
     )
 
     # The runner is used purely as an aggregation + writing engine: no
@@ -540,33 +542,6 @@ def merge_runs_into_ensemble(
     return destination, merged_state
 
 
-def _resolve_surface_tstar_ref(
-    calibration_config: dict, dataset: Any,
-) -> float:
-    """Constant T* the ensemble surfaces are sliced at.
-
-    The base member's pinned ``dyn:hasSurfaceTstarRef`` wins (a
-    deliberate choice made on that run's OOD page); otherwise the
-    dataset's mid-envelope, then the generator's dataset-blind 0.15 —
-    the same precedence :meth:`EnsembleRunner._surface_tstar_ref`
-    applies, so the value stamped on the activity TTL and the value
-    the CSVs were generated at cannot diverge.
-    """
-    from ..constants import DYN_NS
-
-    pinned = calibration_config.get(f"{DYN_NS}hasSurfaceTstarRef")
-    try:
-        if pinned is not None:
-            return float(pinned)
-    except (TypeError, ValueError):
-        pass
-    try:
-        ts_hi = max(float(v) for v in dataset.T_star_range)
-        return round(ts_hi / 2.0, 3)
-    except (AttributeError, TypeError, ValueError):
-        return 0.15
-
-
 def _write_ensemble_surfaces(
     destination: Path,
     seed_results: Sequence[Any],
@@ -588,7 +563,7 @@ def _write_ensemble_surfaces(
 
     The grid mirrors the page's own recompute defaults (the dataset
     envelope); *tstar_ref* comes from the caller's single
-    :func:`_resolve_surface_tstar_ref` resolution — the same value the
+    :func:`~dynamat.ontology.query.resolve_surface_tstar_ref` resolution — the same value the
     runner stamps as ``dyn:hasSurfaceTstarRef`` on the activity TTL.
 
     Failure is non-fatal — the merge's TTL/CSV artefacts matter more

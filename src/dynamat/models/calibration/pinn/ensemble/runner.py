@@ -389,9 +389,10 @@ class EnsembleConfig:
         :data:`..assessment.snapshot.SNAPSHOT_STAGES` at construction.
     surface_tstar_ref : float or None, default None
         Constant homologous temperature the four OOD surface CSVs are
-        sliced at.  ``None`` uses the dataset's mid-envelope T* (the
-        same rule the single-seed Export page applies), never the
-        generator's dataset-blind 0.15.
+        sliced at.  ``None`` resolves it through
+        :func:`~dynamat.ontology.query.resolve_surface_tstar_ref` (run
+        pin, bounds card, dataset mid-envelope), the rule the wizard's
+        pages apply.
     """
 
     n_seeds: int = 5
@@ -1566,20 +1567,18 @@ class EnsembleRunner:
     def _surface_tstar_ref(self) -> float:
         """Constant T* the regenerated surface CSVs are sliced at.
 
-        Explicit config wins; otherwise the dataset's mid-envelope
-        (``max(T*) / 2``) — the same rule the single-seed Export page
-        applies in ``ExportPage._resolve_surface_tstar_ref``, so an
-        ensemble seed and a single-seed run of the same material slice
-        their surfaces at the same reference.  Never the generator's
-        dataset-blind 0.15.
+        An explicit :attr:`EnsembleConfig.surface_tstar_ref` wins;
+        otherwise :func:`~dynamat.ontology.query.resolve_surface_tstar_ref`
+        over the run's calibration config and dataset (run pin, bounds
+        card, mid-envelope, 0.15) -- the rule every page of the wizard
+        applies, so an ensemble seed and a single-seed run of the same
+        material slice their surfaces at the same reference.
         """
         if self.config.surface_tstar_ref is not None:
             return float(self.config.surface_tstar_ref)
-        try:
-            ts_hi = max(float(v) for v in self.dataset.T_star_range)
-            return round(ts_hi / 2.0, 3)
-        except (AttributeError, TypeError, ValueError):
-            return 0.15
+        from dynamat.ontology.query import resolve_surface_tstar_ref
+
+        return resolve_surface_tstar_ref(self.calibration_config, self.dataset)
 
     def _config_with_snapshot(self, stage: str) -> dict[str, Any]:
         """Calibration-config form dict plus the snapshot provenance keys.

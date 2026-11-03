@@ -660,6 +660,30 @@ class TestTstarRefControl:
         fresh_state.dataset = self._dataset()
         assert page._default_tstar_ref() == pytest.approx(0.040, abs=1e-9)
 
+    def test_default_prefers_bounds_card_value(self, page, fresh_state):
+        """The consumed card's dyn:hasSurfaceTstarRef seeds the spinner."""
+        ds = self._dataset()
+        ds.surface_tstar_ref = 0.055
+        fresh_state.dataset = ds
+        assert page._default_tstar_ref() == pytest.approx(0.055)
+        spin = self._seed_spin(page)
+        page._sync_tstar_default()
+        assert spin.value() == pytest.approx(0.055)
+
+    def test_pin_wins_over_bounds_card_value(self, page, fresh_state):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+            DYN_NS,
+        )
+        spin = self._seed_spin(page)
+        ds = self._dataset()
+        ds.surface_tstar_ref = 0.055
+        fresh_state.dataset = ds
+        fresh_state.calibration_config_form_data = {
+            f"{DYN_NS}hasSurfaceTstarRef": 0.062,
+        }
+        page._sync_tstar_default()
+        assert spin.value() == pytest.approx(0.062)
+
     def test_default_without_dataset_matches_generator(self, page, fresh_state):
         assert fresh_state.dataset is None
         assert page._default_tstar_ref() == 0.15

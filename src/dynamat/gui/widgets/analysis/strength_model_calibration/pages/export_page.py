@@ -405,8 +405,8 @@ class ExportPage(BaseWizardPage):
         self._rebuild_worker: Any | None = None
         self._reexport_btn: QPushButton | None = None
         self._derived_stage: str = "final"
-        # T*_ref captured at Rebuild launch (pinned OOD value or the
-        # dataset mid-envelope); folded into form data on success so
+        # T*_ref captured at Rebuild launch (resolve_surface_tstar_ref:
+        # pin, card, mid-envelope); folded into form data on success so
         # dyn:hasSurfaceTstarRef describes the regenerated CSVs.
         self._pending_tstar_ref: float | None = None
         # True while an in-place re-export (loaded run) is in flight;
@@ -1142,31 +1142,6 @@ class ExportPage(BaseWizardPage):
         # re-enable once the worker slot clears.
         self._sync_renumber_controls()
 
-    def _resolve_surface_tstar_ref(self) -> float:
-        """T*_ref for the rebuilt surface CSVs.
-
-        Priority: the value the OOD page pinned
-        (``dyn:hasSurfaceTstarRef``, also what a loaded run restored),
-        else the dataset's mid-envelope T*.  Never the generator's
-        dataset-blind 0.15 — a rebuild is exactly the moment to leave
-        that behind.
-        """
-        pinned = (self.state.calibration_config_form_data or {}).get(
-            f"{DYN_NS}hasSurfaceTstarRef"
-        )
-        if pinned is not None:
-            try:
-                return float(pinned)
-            except (TypeError, ValueError):
-                pass
-        try:
-            ts_hi = max(
-                float(v) for v in self.state.dataset.T_star_range
-            )
-            return round(ts_hi / 2.0, 3)
-        except (AttributeError, TypeError, ValueError):
-            return 0.15
-
     def _on_rebuild_snapshot(self) -> bool:
         """Launch the background snapshot rebuild for the selected stage.
 
@@ -1212,11 +1187,15 @@ class ExportPage(BaseWizardPage):
         if self._rebuild_btn is not None:
             self._rebuild_btn.setEnabled(False)
         # Slice the regenerated surface CSVs at the T*_ref the OOD page
-        # pinned (dyn:hasSurfaceTstarRef); fall back to the dataset's
-        # mid-envelope so a rebuild never re-bakes the generator's
-        # dataset-blind 0.15.  Captured here so the recorded value and
-        # the artefacts cannot drift.
-        self._pending_tstar_ref = self._resolve_surface_tstar_ref()
+        # pinned (dyn:hasSurfaceTstarRef), else the bounds card's, else
+        # the dataset's mid-envelope, so a rebuild never re-bakes the
+        # generator's dataset-blind 0.15.  Captured here so the recorded
+        # value and the artefacts cannot drift.
+        from dynamat.ontology.query import resolve_surface_tstar_ref
+
+        self._pending_tstar_ref = resolve_surface_tstar_ref(
+            self.state.calibration_config_form_data, self.state.dataset,
+        )
         scope = f" across {len(seed_dirs)} seeds" if seed_dirs else ""
         self.set_status(
             f"Rebuilding artefacts from '{stage}'{scope} "

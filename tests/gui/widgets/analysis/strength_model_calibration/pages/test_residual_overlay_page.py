@@ -1079,23 +1079,33 @@ class TestSnapshotGroup:
         assert page._rebuild_worker is None
         assert page._rebuild_btn.isEnabled()
 
-    def test_tstar_ref_prefers_the_pinned_value(self, page):
-        page.state.calibration_config_form_data = {
-            f"{DYN_NS}hasSurfaceTstarRef": 0.04,
-        }
-        assert page._surface_tstar_ref() == pytest.approx(0.04)
+    def test_rebuild_slices_at_the_resolved_tstar_ref(
+        self, page, fresh_state, tmp_path, monkeypatch,
+    ):
+        """The rebuild launches at resolve_surface_tstar_ref's value.
 
-    def test_tstar_ref_falls_back_to_mid_envelope(self, page, fresh_state):
-        """Never the generator's dataset-blind 0.15 when data is available.
-
-        The adiabatic T* of an SHPB campaign tops out near 0.08, so
-        slicing at 0.15 reports a temperature the network never saw.
+        Unpinned, that is the bounds card's recommendation (0.05), not
+        the dataset's 0.04 mid-envelope.  The full precedence is pinned
+        in ``test_calibration_experiment_loader.TestResolveSurfaceTstarRef``.
         """
-        fresh_state.dataset = SimpleNamespace(T_star_range=(0.0, 0.08))
-        assert page._surface_tstar_ref() == pytest.approx(0.04)
+        from dynamat.gui.widgets.analysis.strength_model_calibration.pages import (
+            _snapshot_rebuild,
+        )
+        self._with_stages(page, tmp_path)
+        page._populate_snapshot_group()
+        page._stage_combo.setCurrentIndex(page._stage_combo.findData("best_clean"))
+        fresh_state.dataset = SimpleNamespace(
+            T_star_range=(0.0, 0.08), surface_tstar_ref=0.05)
+        launched = {}
 
-    def test_tstar_ref_last_resort(self, page):
-        assert page._surface_tstar_ref() == pytest.approx(0.15)
+        def _fake_launch(_page, stage, tstar_ref, seed_dirs):
+            launched["tstar_ref"] = tstar_ref
+            return None
+
+        monkeypatch.setattr(_snapshot_rebuild, "launch_rebuild", _fake_launch)
+        page._on_rebuild_clicked()
+        assert launched["tstar_ref"] == pytest.approx(0.05)
+        assert page._pending_tstar_ref == pytest.approx(0.05)
 
 
 # ============================================================================

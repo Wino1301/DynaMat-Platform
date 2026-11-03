@@ -19,7 +19,7 @@ Properties:
 - `dyn:BoundsQuantityValue` — class of every corridor BNode on the card (one per `model.bounds_props` entry, plus the three derivation spans)
 - `qudt:lowerBound` / `qudt:upperBound` — corridor endpoints on those BNodes
 - `dyn:hasProposalSigmaMultiplier` — the `k` in `center ± k·sigma`
-- `dyn:hasSurfaceTstarRef` — informational reference `T*` on the card
+- `dyn:hasSurfaceTstarRef` — informational reference `T*` on the card (not read by the fit; a consuming run's default surface slice, via `dynamat.ontology.query.resolve_surface_tstar_ref`)
 - `dyn:hasCorridorProvenanceFlag` — marks corridors carried over from another card
 - `dyn:hasTargetMaterial` — card → material
 - `dyn:supersededBy` — predecessor chaining
