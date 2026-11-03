@@ -18,7 +18,7 @@ Classes:
 Properties:
 - `dyn:hasReferenceStrainRate` — the rate the authored card anchors at
 - `dyn:hasProposalSigmaMultiplier` — the `k` in `center ± k·σ`
-- `dyn:hasSurfaceTstarRef` — informational reference `T*` carried onto the card
+- `dyn:hasSurfaceTstarRef` — informational reference `T*` carried onto the card; a calibration run consuming the card slices its OOD surfaces there unless the run pins its own (`dynamat.ontology.query.resolve_surface_tstar_ref`)
 - `dyn:supersededBy` — written onto the predecessor card when the export page's opt-out checkbox is left checked
 
 ## Public API

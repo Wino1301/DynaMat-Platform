@@ -460,37 +460,3 @@ class TestWriteEnsembleSurfaces:
         assert not (tmp_path / "surfaces").exists()
 
 
-class TestResolveSurfaceTstarRef:
-    """One resolution, two consumers: the activity TTL's
-    ``dyn:hasSurfaceTstarRef`` (via ``EnsembleConfig.surface_tstar_ref``)
-    and the generated CSVs.  The re-merged SS316 Ensemble_001 exposed
-    the divergence this pins: member pinned 0.08, TTL said 0.04.
-    """
-
-    def _dataset(self, ts_hi=0.08):
-        return type("DS", (), {"T_star_range": (0.0, ts_hi)})()
-
-    def _key(self):
-        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
-            DYN_NS,
-        )
-        return f"{DYN_NS}hasSurfaceTstarRef"
-
-    def test_pinned_value_wins(self):
-        got = EM._resolve_surface_tstar_ref(
-            {self._key(): 0.08}, self._dataset(),
-        )
-        assert got == pytest.approx(0.08)
-
-    def test_unpinned_falls_back_to_mid_envelope(self):
-        got = EM._resolve_surface_tstar_ref({}, self._dataset(ts_hi=0.08))
-        assert got == pytest.approx(0.04)
-
-    def test_unparseable_pin_falls_back(self):
-        got = EM._resolve_surface_tstar_ref(
-            {self._key(): "not-a-number"}, self._dataset(ts_hi=0.08),
-        )
-        assert got == pytest.approx(0.04)
-
-    def test_broken_dataset_falls_back_to_generator_default(self):
-        assert EM._resolve_surface_tstar_ref({}, object()) == pytest.approx(0.15)

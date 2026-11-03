@@ -45,6 +45,7 @@ Properties:
   ``dyn:hasZAYieldStrength``, ``dyn:hasZA_C2`` … ``dyn:hasZA_C6``,
   ``dyn:hasZAHardeningExponent``
 - ``dyn:hasReferenceStrainRate``
+- ``dyn:hasSurfaceTstarRef`` (informational, card and run config)
 - ``qudt:numericValue``, ``qudt:lowerBound``, ``qudt:upperBound``
 - ``dqv:hasQualityMeasurement``, ``dqv:isMeasurementOf``, ``dqv:value``,
   ``dqv:hasQualityAnnotation``
@@ -115,6 +116,15 @@ _MIN_EQUILIBRIUM_GATED_POINTS = 500
 # training card records *who* excluded a test, not just that it was
 # excluded.  Paired with ``TestManifestEntry.excluded_by_user``.
 _MANUAL_EXCLUSION_REASON = "excluded by user"
+
+# Calibration-config key the OOD Surfaces page pins the run's surface
+# slice under (dyn:hasSurfaceTstarRef); the same property on a bounds
+# card is the card's recommended slice.
+_SURFACE_TSTAR_REF_KEY = "https://dynamat.utep.edu/ontology#hasSurfaceTstarRef"
+
+# Dataset-blind last resort: the midpoint of SurfaceGenerator's (0, 0.3)
+# default T* box.  Only reached without a pin, a card value or a dataset.
+_GENERATOR_TSTAR_REF = 0.15
 
 
 # ---------------------------------------------------------------------------
@@ -389,6 +399,13 @@ class CalibrationDataset:
         C bounds and ``edot_ref`` are inseparable — a C corridor is
         meaningless without its reference rate — so the card-declared
         value always wins over the caller argument.
+    surface_tstar_ref : float or None, default None
+        The resolved bounds card's ``dyn:hasSurfaceTstarRef``: the
+        homologous temperature the card recommends slicing OOD surfaces
+        at.  Informational: no fit term reads it.
+        :func:`resolve_surface_tstar_ref` ranks it below a run's own
+        pin and above the dataset's mid-envelope.  ``None`` when the
+        card carries no value.
     elastic_modulus : float or None
         Elastic modulus in MPa when available from the ontology.
     strain_range, strain_rate_range, T_star_range : (float, float)
@@ -428,6 +445,10 @@ class CalibrationDataset:
     # Reference strain rate (/s) — from the bounds card's
     # dyn:hasReferenceStrainRate when present, else the load() argument
     edot_ref: float = 1.0
+
+    # Recommended surface slice T* — from the bounds card's
+    # dyn:hasSurfaceTstarRef when present (informational)
+    surface_tstar_ref: Optional[float] = None
 
     # Elastic modulus (MPa, from ontology material card)
     elastic_modulus: Optional[float] = None
@@ -662,6 +683,54 @@ class CalibrationDataset:
 # ---------------------------------------------------------------------------
 # Loader
 # ---------------------------------------------------------------------------
+
+def resolve_surface_tstar_ref(
+    calibration_config: Optional[Dict[str, Any]], dataset: Any,
+) -> float:
+    """Constant T* a run's OOD surface CSVs are sliced at.
+
+    The one precedence rule every writer and page of the calibration
+    wizard applies, so the value stamped as ``dyn:hasSurfaceTstarRef``
+    on the run and the value its CSVs were generated at cannot diverge:
+
+    1. the run's pin (``dyn:hasSurfaceTstarRef`` in
+       *calibration_config*, set by the OOD Surfaces page or restored
+       from a loaded run);
+    2. the bounds card's recommendation
+       (:attr:`CalibrationDataset.surface_tstar_ref`);
+    3. the dataset's mid-envelope, ``max(T*) / 2``;
+    4. the generator's dataset-blind 0.15.
+
+    Parameters
+    ----------
+    calibration_config : dict or None
+        Property-URI → value payload of the run's
+        ``dyn:CalibrationConfig`` (``None`` when there is none yet, as
+        at training time).
+    dataset : CalibrationDataset or None
+        Read for ``surface_tstar_ref`` and ``T_star_range``; duck-typed,
+        so a dataset lacking either attribute drops to the next tier.
+
+    Returns
+    -------
+    float
+        The reference homologous temperature.
+    """
+    pinned = (calibration_config or {}).get(_SURFACE_TSTAR_REF_KEY)
+    if pinned is not None:
+        try:
+            return float(pinned)
+        except (TypeError, ValueError):
+            logger.debug("Unreadable pinned surface T*_ref %r", pinned)
+    card = getattr(dataset, "surface_tstar_ref", None)
+    if card is not None:
+        return float(card)
+    try:
+        ts_hi = max(float(v) for v in dataset.T_star_range)
+        return round(ts_hi / 2.0, 3)
+    except (AttributeError, TypeError, ValueError):
+        return _GENERATOR_TSTAR_REF
+
 
 class CalibrationExperimentLoader:
     """
@@ -934,6 +1003,8 @@ class CalibrationExperimentLoader:
                 "(bounds card %s has no dyn:hasReferenceStrainRate; "
                 "using fallback)", edot_ref, jc_bounds.source_uri,
             )
+        surface_tstar_ref = self._extract_surface_tstar_ref(
+            jc_bounds.source_uri)
 
         # 5. Process each test
         tests: List[TestData] = []
@@ -1107,6 +1178,7 @@ class CalibrationExperimentLoader:
             jc_bounds=jc_bounds,
             model=resolved_model,
             edot_ref=edot_ref,
+            surface_tstar_ref=surface_tstar_ref,
             strain_range=strain_range,
             strain_rate_range=strain_rate_range,
             T_star_range=T_star_range,
@@ -1163,7 +1235,8 @@ class CalibrationExperimentLoader:
         -------
         CalibrationDataset
             The same ``dataset`` instance, with ``model``, ``jc_bounds`` and
-            ``edot_ref`` updated to the new family.
+            ``edot_ref`` / ``surface_tstar_ref`` updated to the new
+            family's card.
 
         Raises
         ------
@@ -1199,6 +1272,8 @@ class CalibrationExperimentLoader:
         dataset.model = resolved_model
         dataset.jc_bounds = bounds
         dataset.edot_ref = edot_ref
+        dataset.surface_tstar_ref = self._extract_surface_tstar_ref(
+            bounds.source_uri)
         return dataset
 
     # ------------------------------------------------------------------
@@ -2373,3 +2448,44 @@ class CalibrationExperimentLoader:
         if not results:
             return None
         return extract_numeric_value(results[0]["edotRef"])
+
+    def _extract_surface_tstar_ref(self, bounds_uri: str) -> Optional[float]:
+        """Read the informational ``dyn:hasSurfaceTstarRef`` from a bounds card.
+
+        Folder cards are served from the discovery cache (they are not
+        in the session graph), the same as
+        :meth:`_extract_reference_strain_rate`; a graph card (legacy or
+        pinned) is queried.
+
+        Parameters
+        ----------
+        bounds_uri : str
+            Full URI of the resolved bounds card.
+
+        Returns
+        -------
+        float or None
+            The card's recommended surface T*, or ``None`` when it
+            declares none.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``bounds_uri`` → ``URIRef`` in subject position.
+        """
+        if not bounds_uri:
+            return None
+        folder_card = self._folder_cards.get(bounds_uri)
+        if folder_card is not None:
+            return folder_card.surface_tstar_ref
+        bindings: dict = {}
+        bounds_ref = bind_uri(bindings, bounds_uri)
+        query = f"""
+        SELECT ?tstar WHERE {{
+            {bounds_ref} dyn:hasSurfaceTstarRef ?tstar .
+        }} LIMIT 1
+        """
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
+        if not results:
+            return None
+        return extract_numeric_value(results[0]["tstar"])

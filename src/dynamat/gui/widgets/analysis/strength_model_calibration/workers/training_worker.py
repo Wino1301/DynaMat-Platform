@@ -256,14 +256,17 @@ def _generate_surfaces(
         sg.generate_all()
         return
 
+    from dynamat.ontology.query import resolve_surface_tstar_ref
+
     ts_hi = max(ts)
     sg.generate_all(
         eps_range=(min(eps), max(eps)),
         edot_range=(min(rate), max(rate)),
         Tstar_range=(0.0, ts_hi),
-        # Mid-envelope, matching OODSurfacesPage._default_tstar_ref so
-        # the as-written CSVs and a recompute agree by default.
-        Tstar_ref=round(ts_hi / 2.0, 3),
+        # No run pin exists yet: the bounds card's value, else the
+        # mid-envelope -- the default the OOD page seeds from, so the
+        # as-written CSVs and an unpinned recompute agree.
+        Tstar_ref=resolve_surface_tstar_ref(None, dataset),
     )
     logger.info(
         "Surfaces written from stage=%s (epoch %s)", stage or "in-memory", epoch,

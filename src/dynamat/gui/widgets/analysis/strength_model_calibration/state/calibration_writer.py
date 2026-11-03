@@ -1265,8 +1265,10 @@ def _build_json_data(
         "export_snapshot": (state.calibration_config_form_data or {}).get(
             DYN_NAMESPACE_URI + "hasExportSnapshot"
         ),
-        # T* the surface CSVs are sliced at; None = the generator's
-        # 0.15 default.  TTL twin: dyn:hasSurfaceTstarRef.
+        # T* the surface CSVs are sliced at, when pinned (OOD page or a
+        # rebuild); None = unpinned, the CSVs follow
+        # resolve_surface_tstar_ref's card / mid-envelope default.
+        # TTL twin: dyn:hasSurfaceTstarRef.
         "surface_tstar_ref": (state.calibration_config_form_data or {}).get(
             DYN_NAMESPACE_URI + "hasSurfaceTstarRef"
         ),

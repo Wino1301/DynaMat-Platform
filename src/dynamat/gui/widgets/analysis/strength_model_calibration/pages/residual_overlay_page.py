@@ -126,7 +126,6 @@ from ....base.base_wizard_page import BaseWizardPage
 # facade to resolve immediately.  See the lazy-import contract in
 # ``dynamat/gui/widgets/plotting/__init__.py``.
 from . import _snapshot_rebuild
-from ..constants import DYN_NS
 from ._metric_table import (
     TABLE_METRICS, metric_cell_item, metrics_at, tag_row_index,
 )
@@ -352,7 +351,11 @@ class ResidualOverlayPage(BaseWizardPage):
         if self._rebuild_btn is not None:
             self._rebuild_btn.setEnabled(False)
 
-        self._pending_tstar_ref = self._surface_tstar_ref()
+        from dynamat.ontology.query import resolve_surface_tstar_ref
+
+        self._pending_tstar_ref = resolve_surface_tstar_ref(
+            self.state.calibration_config_form_data, self.state.dataset,
+        )
         worker = _snapshot_rebuild.launch_rebuild(
             self, stage, self._pending_tstar_ref, self._seed_dirs(),
         )
@@ -383,28 +386,6 @@ class ResidualOverlayPage(BaseWizardPage):
         logger.error("Snapshot rebuild failed:\n%s", traceback_str)
         self._on_stage_changed()
         self.set_status("Snapshot rebuild failed — see log.", is_error=True)
-
-    def _surface_tstar_ref(self) -> float:
-        """T*_ref for the regenerated σ slices — pinned value, else mid-envelope.
-
-        Mirrors ``ExportPage._resolve_surface_tstar_ref`` so a rebuild
-        launched from either page bakes the same reference temperature
-        into ``surfaces/``.
-        """
-        pinned = (self.state.calibration_config_form_data or {}).get(
-            f"{DYN_NS}hasSurfaceTstarRef"
-        )
-        try:
-            if pinned is not None:
-                return float(pinned)
-        except (TypeError, ValueError):
-            pass
-        try:
-            ts_hi = max(float(v) for v in self.state.dataset.T_star_range)
-            return round(ts_hi / 2.0, 3)
-        except (AttributeError, TypeError, ValueError):
-            # The generator's own dataset-blind default.
-            return 0.15
 
     def _seed_dirs(self) -> list[Path]:
         """Per-seed run folders for an ensemble rebuild, empty otherwise."""

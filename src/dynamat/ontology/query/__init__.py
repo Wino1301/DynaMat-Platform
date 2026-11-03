@@ -54,6 +54,7 @@ from .calibration_experiment_loader import (
     CalibrationExperimentLoader,
     TestData,
     TestManifestEntry,
+    resolve_surface_tstar_ref,
 )
 from .domain_queries import DomainQueries, discover_elastic_tests
 from .export_control import (
@@ -116,6 +117,7 @@ __all__ = [
     "TestData",
     "TestManifestEntry",
     "ParameterBounds",
+    "resolve_surface_tstar_ref",
     # Calibration browse / discovery
     "CalibrationBrowseQueries",
     # Specimen -> SpecimenBatchID inheritance
