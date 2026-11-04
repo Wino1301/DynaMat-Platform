@@ -93,7 +93,9 @@ it can never disagree on what "clean" means.
 
 The probe mesh mirrors the trainer's construction: strains linspaced
 from the probe floor to the windowed maximum, rates geomspaced across
-the windowed ``|rate|`` range, and T* read off the pooled
+the campaign's sustained-rate envelope (``_sustained_rate_box`` — the
+slowest test's median in-window rate up to the pooled maximum, the
+trainer's own rate box), and T* read off the pooled
 (strain, T*) trajectory — on SHPB data T* is over 99% explained by
 strain alone (campaign §4.5).  The elastic cap is deliberately **not**
 applied: the gate certifies the same surface the latch probed, and the
@@ -205,6 +207,7 @@ from ..core.training import (
     _CLEAN_MIN_SPREAD,
     _CLEAN_PROBE_STRAIN_FLOOR,
     _CLEAN_SPREAD_STRAIN,
+    _sustained_rate_box,
 )
 from .run_battery import (
     band_monotonicity,
@@ -229,8 +232,8 @@ logger = logging.getLogger(__name__)
 #: inversions cluster in; one no_grad forward either way.
 _GATE_STRAINS = 48
 
-#: Rate levels of the gate mesh (geomspaced across the windowed data
-#: range).  12 levels resolves ordering defects the trainer's 8-level
+#: Rate levels of the gate mesh (geomspaced across the sustained-rate
+#: envelope).  12 levels resolves ordering defects the trainer's 8-level
 #: probe can step over.
 _GATE_RATES = 12
 
@@ -948,7 +951,7 @@ def evaluate_surface_gate(
     """
     profile = profile or JC_SURFACE_PROFILE
     network.eval()
-    eps_all, rate_all, ts_all = _pooled_window(dataset)
+    eps_all, _, ts_all = _pooled_window(dataset)
 
     order = np.argsort(eps_all)
     strains = np.linspace(
@@ -956,8 +959,20 @@ def evaluate_surface_gate(
         float(eps_all.max()), _GATE_STRAINS,
     )
     tstars = np.interp(strains, eps_all[order], ts_all[order])
+    # Rates span the sustained-rate envelope — the trainer's own rate box
+    # (``_input_box``) — not the pooled in-window minimum.  Every test
+    # ramps up through low rate inside its loading window, so the pooled
+    # minimum sits below any condition a test sustained and below every
+    # point a loss term supervises (98/s against 602/s on the Al7075-T6
+    # campaign at min strain 0.002).  Sweeping there scored 48 rate
+    # inversions on networks monotone across the whole supervised band,
+    # and fed the same unsupervised tail to the branch sweep below.
+    # Tests with an empty window are skipped, as _pooled_window does —
+    # their median would be NaN.
+    windowed = [t for t in dataset.tests if np.any(np.asarray(t.w_point) > 0)]
+    rate_lo, rate_hi = _sustained_rate_box(windowed)
     rates = np.geomspace(
-        max(float(rate_all.min()), 1.0), float(rate_all.max()), _GATE_RATES,
+        max(rate_lo, 1.0), max(rate_hi, rate_lo * (1.0 + 1e-6)), _GATE_RATES,
     )
 
     dev = torch.device(device)
