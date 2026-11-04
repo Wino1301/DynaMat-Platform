@@ -9,7 +9,8 @@ live rate response; the train loop latches the lowest data loss among
 clean phase-3 metrics epochs into ``checkpoint_best_clean.pt``.
 
 Validates that:
-- The probe mesh spans the loading-window data envelope.
+- The probe mesh spans the loading-window data envelope, with its rate
+  sweep on the run's sustained-rate box rather than the ramp-up tail.
 - The probe accepts an ordered surface with real spread, and rejects
   both an inverted surface and a rate-flat degenerate one (the run
   025/035 trap).
@@ -24,6 +25,7 @@ Validates that:
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -145,6 +147,33 @@ class TestProbeMesh:
         np.testing.assert_allclose(
             trainer._probe_tstar.cpu().numpy(), 0.25 * eps, atol=1e-4,
         )
+
+    def test_rate_sweep_uses_sustained_floor_not_ramp(self, tmp_path):
+        """The probe sweeps the run's rate box, not the ramp-up tail.
+
+        Each test ramps from 50/s up to its sustained rate inside the
+        loading window.  The pooled in-window minimum is then 50/s, but
+        no test sustains it and no loss term supervises it; the probe
+        must start at the sustained floor (the slowest test's median
+        rate), the same edge ``_input_box`` gives the network.
+        """
+        tests = []
+        for i, rate in enumerate([500.0, 1000.0, 3000.0]):
+            t = _make_test(rate, seed=i)
+            ramp = np.full(len(t.strain_rate), rate)
+            ramp[:5] = np.linspace(50.0, rate, 5)
+            t.strain_rate = ramp
+            tests.append(t)
+        trainer = PINNTrainer(
+            replace(_make_dataset(), tests=tests), _make_config(),
+            output_dir=tmp_path,
+        )
+        edot = trainer._probe_edot.cpu().numpy()
+        (_, (lo, hi), _) = trainer._input_box()
+        assert lo == pytest.approx(500.0, rel=1e-5)
+        assert edot.min() == pytest.approx(lo, rel=1e-5)
+        assert edot.max() == pytest.approx(hi, rel=1e-5)
+        assert edot.min() > 50.0 * 5
 
     def test_spread_row_is_nearest_reference_strain(self, tmp_path):
         trainer = _make_trainer(tmp_path)

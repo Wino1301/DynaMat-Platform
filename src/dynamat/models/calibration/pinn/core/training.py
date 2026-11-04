@@ -1361,7 +1361,8 @@ class PINNTrainer:
         ``_CLEAN_PROBE_STRAINS x _CLEAN_PROBE_RATES`` points spanning the
         loading-window data envelope: strains linspaced from
         :data:`_CLEAN_PROBE_STRAIN_FLOOR` to the windowed maximum, rates
-        geomspaced across the windowed ``|rate|`` range, and T* read off
+        geomspaced across the run's rate box (:meth:`_input_box` — the
+        sustained-rate floor, not the pooled in-window minimum), and T* read off
         the pooled (strain, T*) trajectory — on this data T* is over 99%
         explained by strain alone (campaign §4.5), so each strain level
         carries one trajectory-faithful T* shared across its rate sweep.
@@ -1370,18 +1371,16 @@ class PINNTrainer:
         tensors).  The mesh is fixed for the whole run so every probe
         compares the same points.
         """
-        eps_l, rate_l, ts_l = [], [], []
+        eps_l, ts_l = [], []
         for td in self._test_tensors:
             mask = td["w_point"] > 0
             eps_l.append(td["strain"][mask])
-            rate_l.append(td["strain_rate"][mask].abs())
             ts_l.append(td["T_star"][mask])
         eps_all = torch.cat(eps_l) if eps_l else torch.empty(0)
         if eps_all.numel() == 0:
             # No windowed data (degenerate dataset) — probe disabled.
             self._probe_eps = None
             return
-        rate_all = torch.cat(rate_l)
         ts_all = torch.cat(ts_l)
 
         eps_np = eps_all.cpu().numpy()
@@ -1392,9 +1391,22 @@ class PINNTrainer:
             float(eps_np.max()), _CLEAN_PROBE_STRAINS,
         )
         tstars = np.interp(strains, eps_np[order], ts_np[order])
+        # Rate sweep over the run's own rate box — the span the network's
+        # f_rate axis is scaled over and the off-trajectory physics
+        # supervises — not the pooled in-window minimum.  Every test ramps
+        # up through low rate inside its loading window, so the pooled
+        # minimum sits far below any sustained condition (98/s against a
+        # 601/s sustained floor on the Al7075-T6 campaign, min strain
+        # 0.002).  Probing there judges monotonicity in a regime no loss
+        # term constrains: every seed of that campaign was monotone from
+        # 809/s up yet inverted by 13-150 MPa below 477/s, so the latch
+        # could never fire.  Sharing _input_box also keeps an explicit
+        # rate_box_min override (which extends physics supervision below
+        # the slowest test) inside the probe, as it should be.
+        _, (rate_lo, rate_hi), _ = self._input_box()
         rates = np.geomspace(
-            max(float(rate_all.min().item()), 1.0),
-            float(rate_all.max().item()), _CLEAN_PROBE_RATES,
+            max(rate_lo, 1.0), max(rate_hi, rate_lo * (1.0 + 1e-6)),
+            _CLEAN_PROBE_RATES,
         )
 
         def _t(values):
