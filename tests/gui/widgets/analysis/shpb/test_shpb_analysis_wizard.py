@@ -157,9 +157,18 @@ class TestConstruction:
         assert wizard.windowTitle() == "SHPB Analysis Wizard"
         assert wizard.wizardStyle() == QWizard.WizardStyle.ModernStyle
 
-    def test_minimum_size(self, wizard):
-        assert wizard.minimumWidth() >= 900
-        assert wizard.minimumHeight() >= 700
+    def test_no_fixed_minimum_size(self, wizard):
+        """The wizard imposes no hard minimum of its own.
+
+        It is embedded in the main window, which fits itself to the
+        screen; a fixed logical-px minimum here outgrew a 1280x720
+        logical screen (1920x1080 at UI scale 1.5) and pushed the
+        Back / Next row off the bottom edge.  Pages scroll instead, so
+        whatever minimum QWizard derives from its own chrome must leave
+        room on a small (1024x600 logical) screen.
+        """
+        assert wizard.minimumWidth() < 1024
+        assert wizard.minimumHeight() < 600
 
     def test_state_is_shpb_analysis_state(self, wizard):
         assert isinstance(wizard.state, SHPBAnalysisState)
