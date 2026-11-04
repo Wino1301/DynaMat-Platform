@@ -156,9 +156,12 @@ class SHPBAnalysisWizard(QWizard):
         self.setWindowTitle("SHPB Analysis Wizard")
         self.setWizardStyle(QWizard.WizardStyle.ModernStyle)
 
-        # Set minimum size for comfortable viewing
-        self.setMinimumSize(900, 700)
-        self.resize(1000, 750)
+        # No fixed minimum / initial size: the wizard is embedded in the
+        # main window's content area, which already caps itself to the
+        # screen.  A hard minimum here is in *logical* px, so at a UI scale
+        # of 1.5 on a 1920x1080 display (1280x720 logical) it alone
+        # outgrew the screen once the main window's chrome sat on top of
+        # it, and the Back / Next row was pushed off the bottom edge.
 
         # Configure buttons
         self.setOption(QWizard.WizardOption.NoBackButtonOnStartPage, True)

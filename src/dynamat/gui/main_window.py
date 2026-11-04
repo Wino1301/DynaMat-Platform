@@ -258,16 +258,15 @@ class MainWindow(QMainWindow):
         a minimum size larger than the display, and the window opens with
         its lower edge — status bar and all — off screen and unreachable.
 
-        Any geometry saved by a previous session is applied last and wins,
-        including its maximized / full-screen state.
+        Any geometry saved by a previous session is applied last, then
+        clamped to the current screen by :meth:`_fit_to_screen` — a
+        geometry saved on a larger display (e.g. a 1080p remote session)
+        must not restore past the edges of a smaller workstation panel.
+        Its maximized / full-screen state is kept as saved.
         """
         self.setWindowTitle("DynaMat Platform - Dynamic Materials Testing")
 
         max_w, max_h = self._available_screen_size()
-        self.setMinimumSize(
-            min(self.PREFERRED_MIN_SIZE[0], max_w),
-            min(self.PREFERRED_MIN_SIZE[1], max_h),
-        )
         self.resize(
             min(self.PREFERRED_SIZE[0], max_w),
             min(self.PREFERRED_SIZE[1], max_h),
@@ -275,6 +274,80 @@ class MainWindow(QMainWindow):
         self.move(100, 100)
 
         self._restore_geometry()
+        self._fit_to_screen()
+        # The window's screen is only final once it is shown; showEvent
+        # re-fits then and follows later screen / resolution changes.
+        self._screen_tracking = False
+
+    def _fit_to_screen(self) -> None:
+        """Fit the window's minimum, size and position to its current screen.
+
+        Reads the available geometry (resolution minus panels, in logical
+        pixels, so the UI scale is already folded in) of the screen the
+        window is on now.  The minimum is re-capped at
+        :attr:`_SCREEN_FRACTION` of it; a normal (not maximized or full
+        screen) window larger than the screen is shrunk to fit and moved
+        back inside it.  Safe to call repeatedly — a window that already
+        fits is left exactly where the user put it.
+        """
+        max_w, max_h = self._available_screen_size()
+        self.setMinimumSize(
+            min(self.PREFERRED_MIN_SIZE[0], max_w),
+            min(self.PREFERRED_MIN_SIZE[1], max_h),
+        )
+        if self.isMaximized() or self.isFullScreen():
+            return
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        frame = self.frameGeometry()
+        # Frame decorations (title bar, borders) sit outside geometry().
+        deco_w = max(frame.width() - self.width(), 0)
+        deco_h = max(frame.height() - self.height(), 0)
+        w = min(self.width(), avail.width() - deco_w)
+        h = min(self.height(), avail.height() - deco_h)
+        if (w, h) != (self.width(), self.height()):
+            self.resize(w, h)
+            frame = self.frameGeometry()
+        x = min(max(frame.x(), avail.left()), avail.right() - frame.width() + 1)
+        y = min(max(frame.y(), avail.top()), avail.bottom() - frame.height() + 1)
+        if (x, y) != (frame.x(), frame.y()):
+            self.move(x, y)
+
+    def showEvent(self, event) -> None:
+        """Fit to the real screen on first show, then track screen changes."""
+        super().showEvent(event)
+        if self._screen_tracking:
+            return
+        handle = self.windowHandle()
+        if handle is None:
+            return
+        self._screen_tracking = True
+        handle.screenChanged.connect(self._on_screen_changed)
+        self._on_screen_changed(handle.screen())
+
+    def _on_screen_changed(self, screen) -> None:
+        """Re-fit when the window moves screens or its screen changes size.
+
+        Also re-subscribes to the new screen's ``availableGeometryChanged``
+        so a resolution change (or a panel appearing) on the same screen
+        re-fits too.
+        """
+        old = getattr(self, "_tracked_screen", None)
+        if old is not None and old is not screen:
+            try:
+                old.availableGeometryChanged.disconnect(self._on_screen_resized)
+            except (TypeError, RuntimeError):
+                pass
+        if screen is not None and old is not screen:
+            screen.availableGeometryChanged.connect(self._on_screen_resized)
+        self._tracked_screen = screen
+        self._fit_to_screen()
+
+    def _on_screen_resized(self, _geometry) -> None:
+        """The current screen's usable area changed — re-fit to it."""
+        self._fit_to_screen()
 
     def _available_screen_size(self) -> tuple[int, int]:
         """

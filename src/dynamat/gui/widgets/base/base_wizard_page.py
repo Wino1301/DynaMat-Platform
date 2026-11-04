@@ -62,6 +62,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QSplitter,
     QTextEdit,
@@ -305,10 +306,33 @@ class BaseWizardPage(QWizardPage):
     def _create_base_layout(self) -> QVBoxLayout:
         """Create the base page layout with status area.
 
+        The returned layout lives on a content widget inside a frameless,
+        resizable :class:`QScrollArea` that fills the page.  While the
+        page has room, the content stretches to the viewport exactly as a
+        plain layout would (splitters, plots and stretch factors behave
+        unchanged); when the page gets less height or width than its
+        content needs, it scrolls instead of imposing that minimum on the
+        wizard.  Without this, a page's minimum propagated through the
+        wizard to the main window, and on a small screen or at a UI scale
+        above 1.0 the window outgrew the display and the Back / Next row
+        fell off its bottom edge.
+
         Returns:
             Main vertical layout for page content
         """
-        self._main_layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+        self._scroll_area = scroll
+
+        self._main_layout = QVBoxLayout(content)
         self._main_layout.setContentsMargins(10, 10, 10, 10)
         self._main_layout.setSpacing(10)
 
