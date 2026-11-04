@@ -876,6 +876,40 @@ class TestOntologyProfileSync:
         assert result["backbone_strain_share"] >= 1.0
         assert result["gate_passed"] == 1.0
 
+    def test_rate_mesh_spans_sustained_floor_not_ramp_tail(self, monkeypatch):
+        """The mesh's rates start at the slowest sustained rate.
+
+        Each trace ramps in from 50/s inside its loading window.  The
+        pooled minimum is then 50/s — a rate no test held and no loss
+        term supervises; the gate must sweep from the sustained floor
+        (the slowest test's median, 1000/s here), the trainer's own rate
+        box.  A test with an empty window must not poison the floor.
+        """
+        import dynamat.models.calibration.pinn.assessment.surface_gate as sg
+
+        def ramped(rate):
+            t = _test_stub(rate)
+            t.strain_rate = np.full(len(t.strain), rate)
+            t.strain_rate[:4] = np.linspace(50.0, rate, 4)
+            return t
+
+        seen = {}
+        real = sg.branch_profiles
+
+        def spy(network, strains, rates, tstars):
+            seen["rates"] = np.asarray(rates)
+            return real(network, strains, rates, tstars)
+
+        monkeypatch.setattr(sg, "branch_profiles", spy)
+        result = evaluate_surface_gate(
+            _network(),
+            _dataset(ramped(1000.0), ramped(4000.0),
+                     _test_stub(10.0, windowed=False)),
+        )
+        assert seen["rates"].min() == pytest.approx(1000.0, rel=1e-6)
+        assert seen["rates"].max() == pytest.approx(4000.0, rel=1e-6)
+        assert result["gate_passed"] == 1.0
+
     def test_no_windowed_data_raises(self):
         with pytest.raises(ValueError, match="windowed"):
             evaluate_surface_gate(
