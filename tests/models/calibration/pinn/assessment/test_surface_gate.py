@@ -250,6 +250,7 @@ def _network(
     f_rate=(1.0, 0.5),
     f_temp=(1.0, -0.2),
     coupling=None,
+    rate_box=RATE_RANGE,
 ) -> SeparableNetwork:
     """A network whose components are exact analytic functions.
 
@@ -267,7 +268,7 @@ def _network(
     net = SeparableNetwork(
         branch_dims=(2,), coupling_dims=None, activation="tanh",
     )
-    net.set_normalization(EPS_RANGE, RATE_RANGE, TSTAR_RANGE)
+    net.set_normalization(EPS_RANGE, rate_box, TSTAR_RANGE)
     net.branch_eps = _branch(f_eps)
     net.branch_edot = _branch(f_rate)
     net.branch_Tstar = _branch(f_temp)
@@ -420,14 +421,15 @@ class TestFailureModes:
         inversion: JC must reject it on the count, ZA must accept it
         because the depth stays under its ceiling.
 
-        The wiggle amplitude is tuned so the branch just folds: below
-        0.026 there is no inversion at all (the fold needs
-        ``amp * freq > slope``), and by 0.030 the fold is deep enough to
-        trip ``f_rate_fall`` instead, which would mask the criterion
-        under test.  At 0.028 the only failing criterion is the one this
-        test is about.
+        The wiggle amplitude is tuned so the branch just folds.  The gate
+        sweeps the network's whole trained rate box (here the full
+        normalised axis), so at 0.029 there is no inversion at all and
+        from 0.031 the fold is deep enough for ZA to reject it as well.
+        At 0.030 (13 inversions, 0.0012 MPa deep, ``f_rate_fall``
+        0.0007) the only failing criterion is the one this test is about.
+        Retune here if the gate's rate span changes again.
         """
-        net = _network(f_rate=_Wiggly(1.0, 0.5, 0.028, 20.0))
+        net = _network(f_rate=_Wiggly(1.0, 0.5, 0.030, 20.0))
         jc = evaluate_surface_gate(net, _dataset(),
                                    profile=JC_SURFACE_PROFILE)
         za = evaluate_surface_gate(net, _dataset(),
@@ -860,8 +862,11 @@ class TestOntologyProfileSync:
         physically fine, and the reason the criterion is one-sided.
         SS316 runs 002 and 007 both read ~1.05 on the rate axis.
         """
+        # Negative and growing in magnitude with rate: delta opposes the
+        # backbone's rise while |delta| still orders with rate, so the
+        # rate-ordering guard stays at zero and only attribution moves.
         result = evaluate_surface_gate(
-            _network(coupling=_RateCoupling(0.3, -0.05)), _dataset(),
+            _network(coupling=_RateCoupling(-0.3, -0.05)), _dataset(),
         )
         assert result["backbone_rate_share"] > 1.0
         assert result["gate_passed"] == 1.0
@@ -876,14 +881,14 @@ class TestOntologyProfileSync:
         assert result["backbone_strain_share"] >= 1.0
         assert result["gate_passed"] == 1.0
 
-    def test_rate_mesh_spans_sustained_floor_not_ramp_tail(self, monkeypatch):
-        """The mesh's rates start at the slowest sustained rate.
+    @staticmethod
+    def _rates_swept(monkeypatch, rate_box):
+        """Rates the gate's branch sweep receives for a given trained box.
 
-        Each trace ramps in from 50/s inside its loading window.  The
-        pooled minimum is then 50/s — a rate no test held and no loss
-        term supervises; the gate must sweep from the sustained floor
-        (the slowest test's median, 1000/s here), the trainer's own rate
-        box.  A test with an empty window must not poison the floor.
+        Each trace ramps in from 50/s inside its loading window, so the
+        pooled in-window minimum is 50/s while the sustained floor (the
+        slowest test's median) is 1000/s.  A test with an empty window
+        rides along and must not poison the floor.
         """
         import dynamat.models.calibration.pinn.assessment.surface_gate as sg
 
@@ -901,14 +906,36 @@ class TestOntologyProfileSync:
             return real(network, strains, rates, tstars)
 
         monkeypatch.setattr(sg, "branch_profiles", spy)
+        net = _network(rate_box=rate_box)
         result = evaluate_surface_gate(
-            _network(),
+            net,
             _dataset(ramped(1000.0), ramped(4000.0),
                      _test_stub(10.0, windowed=False)),
         )
-        assert seen["rates"].min() == pytest.approx(1000.0, rel=1e-6)
-        assert seen["rates"].max() == pytest.approx(4000.0, rel=1e-6)
+        return seen["rates"], result
+
+    def test_rate_mesh_spans_sustained_floor_not_ramp_tail(self, monkeypatch):
+        """A default-box run is judged from the sustained floor, not 50/s."""
+        rates, result = self._rates_swept(monkeypatch, (1000.0, 4000.0))
+        assert rates.min() == pytest.approx(1000.0, rel=1e-6)
+        assert rates.max() == pytest.approx(4000.0, rel=1e-6)
         assert result["gate_passed"] == 1.0
+
+    def test_widened_box_is_judged_over_its_full_span(self, monkeypatch):
+        """An operator-widened rate box is certified down to its own floor.
+
+        The run trained (and the latch probed) over 200-4000/s; a gate
+        starting at the 1000/s sustained floor would miss a branch that
+        folds between 200 and 1000/s — the Al7075-T6 campaign's defect.
+        """
+        rates, _ = self._rates_swept(monkeypatch, (200.0, 4000.0))
+        assert rates.min() == pytest.approx(200.0, rel=1e-6)
+        assert rates.max() == pytest.approx(4000.0, rel=1e-6)
+
+    def test_legacy_clamped_box_falls_back_to_sustained(self, monkeypatch):
+        """A pre-2026-08-06 box clamped at 1/s is a ramp artefact, not a choice."""
+        rates, _ = self._rates_swept(monkeypatch, (1.0, 4000.0))
+        assert rates.min() == pytest.approx(1000.0, rel=1e-6)
 
     def test_no_windowed_data_raises(self):
         with pytest.raises(ValueError, match="windowed"):
