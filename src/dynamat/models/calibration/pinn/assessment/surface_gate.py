@@ -93,9 +93,11 @@ it can never disagree on what "clean" means.
 
 The probe mesh mirrors the trainer's construction: strains linspaced
 from the probe floor to the windowed maximum, rates geomspaced across
-the campaign's sustained-rate envelope (``_sustained_rate_box`` — the
-slowest test's median in-window rate up to the pooled maximum, the
-trainer's own rate box), and T* read off the pooled
+the run's own trained rate box as stored in the checkpoint (by default
+the sustained-rate envelope — the slowest test's median in-window rate
+up to the pooled maximum — or lower when the operator widened the Input
+Domain; pre-2026-08-06 checkpoints clamped at 1 /s fall back to the
+sustained envelope), and T* read off the pooled
 (strain, T*) trajectory — on SHPB data T* is over 99% explained by
 strain alone (campaign §4.5).  The elastic cap is deliberately **not**
 applied: the gate certifies the same surface the latch probed, and the
@@ -912,6 +914,40 @@ def _pooled_window(dataset: "CalibrationDataset"):
     return np.concatenate(eps_l), np.concatenate(rate_l), np.concatenate(ts_l)
 
 
+#: Rate floor :func:`_compute_norm_buffers` clamps a network's box to.
+#: A checkpoint whose stored floor sits here predates the 2026-08-06
+#: box fix (``0edd3c70``): its edge came from the ramp-through tail,
+#: not from any operator decision, so the gate does not sweep it.
+_LEGACY_RATE_BOX_FLOOR = 1.0
+
+
+def _gate_rate_box(network, windowed) -> tuple[float, float]:
+    """Rate span the gate judges: the run's own trained box.
+
+    The box a network was trained over is stored in its checkpoint
+    (``get_normalization``) and is what the probe swept when the latch
+    fired.  By default it equals the sustained-rate envelope, but the
+    operator may widen it (Training Config -> Input Domain) to anchor
+    the branches below the slowest sustained rate with off-trajectory
+    physics.  A widened run is certified over everything it was trained
+    over: on the Al7075-T6 campaign (2026-11-05) 99/100 rate branches
+    dipped and rebounded between 98 and ~600 /s, invisible to a gate
+    that started at the 601 /s sustained floor.
+
+    Falls back to the dataset's sustained-rate envelope when the network
+    exposes no box (test stubs) or its floor is the legacy 1 /s clamp.
+    """
+    sustained = _sustained_rate_box(windowed)
+    get_box = getattr(network, "get_normalization", None)
+    if get_box is None:
+        return sustained
+    _, (lo, hi), _ = get_box()
+    lo, hi = float(lo), float(hi)
+    if lo <= _LEGACY_RATE_BOX_FLOOR or not np.isfinite(lo) or hi <= lo:
+        return sustained
+    return lo, hi
+
+
 def evaluate_surface_gate(
     network: "SeparableNetwork",
     dataset: "CalibrationDataset",
@@ -959,8 +995,10 @@ def evaluate_surface_gate(
         float(eps_all.max()), _GATE_STRAINS,
     )
     tstars = np.interp(strains, eps_all[order], ts_all[order])
-    # Rates span the sustained-rate envelope — the trainer's own rate box
-    # (``_input_box``) — not the pooled in-window minimum.  Every test
+    # Rates span the run's own trained rate box (``_input_box``, stored
+    # in the checkpoint) — by default the sustained-rate envelope, lower
+    # when the operator widened it — not the pooled in-window minimum.
+    # See _gate_rate_box.  Every test
     # ramps up through low rate inside its loading window, so the pooled
     # minimum sits below any condition a test sustained and below every
     # point a loss term supervises (98/s against 602/s on the Al7075-T6
@@ -970,7 +1008,7 @@ def evaluate_surface_gate(
     # Tests with an empty window are skipped, as _pooled_window does —
     # their median would be NaN.
     windowed = [t for t in dataset.tests if np.any(np.asarray(t.w_point) > 0)]
-    rate_lo, rate_hi = _sustained_rate_box(windowed)
+    rate_lo, rate_hi = _gate_rate_box(network, windowed)
     rates = np.geomspace(
         max(rate_lo, 1.0), max(rate_hi, rate_lo * (1.0 + 1e-6)), _GATE_RATES,
     )
