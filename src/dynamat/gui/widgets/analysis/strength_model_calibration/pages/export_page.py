@@ -330,6 +330,7 @@ class ExportPage(BaseWizardPage):
         ("Delta rate-order", "surface_delta_rate_order"),
         ("Delta reversal",   "surface_delta_strain_reversal"),
         ("Delta crossings",  "surface_delta_band_crossings"),
+        ("Delta knee",       "surface_delta_knee_share"),
         ("Backbone rate",    "surface_backbone_rate_share"),
         ("Backbone strain",  "surface_backbone_strain_share"),
         ("RMSE",             "RMSE_median"),

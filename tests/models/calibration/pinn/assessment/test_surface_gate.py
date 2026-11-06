@@ -74,7 +74,7 @@ _GATE_KEYS = (
     "f_eps_monotone", "f_rate_fall", "f_temp_ratio", "f_temp_rebound",
     "delta_swing_mpa",
     "delta_dominance", "delta_nonlinearity", "delta_rate_order",
-    "delta_strain_reversal", "delta_band_crossings",
+    "delta_strain_reversal", "delta_band_crossings", "delta_knee_share",
     "backbone_rate_share", "backbone_strain_share",
     "gate_passed",
 )
@@ -124,6 +124,25 @@ class _StrainCoupling(nn.Module):
 
     def forward(self, x):
         return self.intercept + self.slope * x[..., 0:1]
+
+
+class _KneeCoupling(nn.Module):
+    """``-> -amp * exp(-eps / scale)`` — a coupling that patches the knee.
+
+    The Al7075-T6 shape (runs 063/016): a large correction at the
+    window's first strains that has decayed to nothing by the gate
+    mesh's 0.02 floor, so every mesh-based delta criterion reads a
+    near-zero coupling.  ``eps`` is recovered from the normalised input
+    over :data:`EPS_RANGE`.
+    """
+
+    def __init__(self, amp: float, scale: float = 0.002):
+        super().__init__()
+        self.amp, self.scale = float(amp), float(scale)
+
+    def forward(self, x):
+        eps = EPS_RANGE[0] + x[..., 0:1] * (EPS_RANGE[1] - EPS_RANGE[0])
+        return -self.amp * torch.exp(-eps / self.scale)
 
 
 class _CurvedCoupling(nn.Module):
@@ -514,6 +533,105 @@ class TestFailureModes:
 # ----------------------------------------------------------------------
 # Ontology <-> code profile sync
 # ----------------------------------------------------------------------
+
+class TestDeltaKneeShare:
+    """δ that lives in the elastic-plastic knee fails; δ across the plastic range passes.
+
+    The stub traces sweep strain 0.005-0.4, so the knee band
+    (0.005-0.01) is 1.3% of the window: an evenly travelling δ reads
+    ~0.013.
+    """
+
+    def test_separable_network_scores_zero(self):
+        result = evaluate_surface_gate(_network(), _dataset())
+        assert result["delta_knee_share"] == 0.0
+
+    def test_linear_strain_correction_passes(self):
+        result = evaluate_surface_gate(
+            _network(coupling=_StrainCoupling(0.0, 0.5)), _dataset(),
+        )
+        assert result["delta_knee_share"] == pytest.approx(0.0127, abs=0.003)
+        assert result["gate_passed"] == 1.0
+
+    def test_knee_patch_fails_on_this_criterion_alone(self):
+        """The 063/016 shape: invisible to the 0.02-floored mesh."""
+        result = evaluate_surface_gate(
+            _network(coupling=_KneeCoupling(1.0)), _dataset(),
+        )
+        assert result["delta_knee_share"] > 0.9
+        assert result["delta_dominance"] < 0.01, "mesh must not see the patch"
+        assert result["gate_passed"] == 0.0
+        # every other gated criterion passes
+        clean = evaluate_surface_gate(_network(), _dataset())
+        for key in ("rate_inversions", "f_rate_fall", "delta_strain_reversal",
+                    "delta_band_crossings", "delta_rate_order"):
+            assert result[key] == pytest.approx(clean[key], abs=1e-3), key
+
+    def test_negligible_coupling_is_not_judged(self):
+        """A knee-shaped δ below 1% of median stress has no shape to judge."""
+        result = evaluate_surface_gate(
+            _network(coupling=_KneeCoupling(1e-4)), _dataset(),
+        )
+        assert result["delta_knee_share"] == 0.0
+
+    def test_window_starting_above_the_knee_scores_zero(self):
+        def late(rate):
+            t = _test_stub(rate)
+            t.strain = np.linspace(0.02, 0.4, len(t.strain))
+            return t
+        result = evaluate_surface_gate(
+            _network(coupling=_KneeCoupling(1.0)),
+            _dataset(late(1000.0), late(4000.0)),
+        )
+        assert result["delta_knee_share"] == 0.0
+
+
+class TestNegligibilityFloors:
+    """Shape criteria normalised by a near-zero quantity must not judge noise."""
+
+    def test_negligible_delta_is_not_judged_for_reversal(self):
+        """The arch that fails Guard F, scaled below 1% of stress.
+
+        Al7075-T6 elastic-cap seed 63 failed strain reversal at 0.347 on
+        a ~2 MPa coupling (0.3% of stress): the reversal is normalised by
+        delta's own peak, so a numerically flat coupling's noise read as
+        a turning point.
+        """
+        big = evaluate_surface_gate(
+            _network(coupling=_ArchCoupling(0.5, 0.4)), _dataset(),
+        )
+        tiny = evaluate_surface_gate(
+            _network(coupling=_ArchCoupling(0.5e-4, 0.4)), _dataset(),
+        )
+        assert big["delta_strain_reversal"] > 0.05
+        assert tiny["delta_strain_reversal"] == 0.0
+        assert tiny["delta_band_crossings"] == 0.0
+        assert tiny["gate_passed"] == 1.0
+
+    def test_flat_flow_curve_does_not_gate_strain_share(self):
+        """No hardening, nothing to attribute: Al7075-T6's flat flow.
+
+        A near-flat ``f_eps`` with a small strain coupling: sigma's net
+        strain rise is ~1% of stress (Al7075-T6: -7.5..+7.7%), so the
+        backbone-over-sigma ratio is two small numbers and comes out
+        far from [0, 1].  The share is still reported but not gated.
+        """
+        result = evaluate_surface_gate(
+            _network(f_eps=(3.0, 0.02), coupling=_StrainCoupling(0.0, 0.1)),
+            _dataset(),
+        )
+        assert result["backbone_strain_share"] < 0.5, "old rule would fail it"
+        assert result["gate_passed"] == 1.0
+
+    def test_real_hardening_is_still_gated(self):
+        """Guard E's run-005 shape still fails: its rise is far above the floor."""
+        result = evaluate_surface_gate(
+            _network(f_eps=(3.0, 0.1), coupling=_StrainCoupling(0.0, 4.0)),
+            _dataset(),
+        )
+        assert result["backbone_strain_share"] < 0.5
+        assert result["gate_passed"] == 0.0
+
 
 class TestOntologyProfileSync:
     """The ontology individuals mirror the in-code profiles exactly.
@@ -1025,6 +1143,7 @@ _SURFACE_URIS = (
     "dyn:SurfaceDeltaRateOrderMetric",
     "dyn:SurfaceDeltaStrainReversalMetric",
     "dyn:SurfaceDeltaBandCrossingMetric",
+    "dyn:SurfaceDeltaKneeShareMetric",
     "dyn:SurfaceBackboneRateShareMetric",
     "dyn:SurfaceBackboneStrainShareMetric",
     "dyn:SurfaceGateMetric",
@@ -1051,6 +1170,7 @@ class TestDqvThreading:
             "surface_delta_rate_order": 0.0005,
             "surface_delta_strain_reversal": 0.002,
             "surface_delta_band_crossings": 0.0,
+            "surface_delta_knee_share": 0.02,
             "surface_backbone_rate_share": 0.91,
             "surface_backbone_strain_share": 0.90,
             "surface_gate_passed": 1.0,
