@@ -68,6 +68,13 @@ computed at assessment time on the checkpoint being exported:
   criterion reads the same defect one adjacent step at a time and on
   ``|δ|``; a pair that separates, crosses and re-crosses without any
   single step falling far is invisible to it;
+- **δ is not a knee patch** — at most 10% of δ's travel along strain
+  may happen below ε = 0.01, swept from the loading window's own start
+  rather than the 0.02 mesh floor.  Where the elastic line meets the
+  flow stress inside the window (ε ≈ 0.009 on Al7075-T6), the knee is
+  too sharp for the separable branches and δ takes the shape of a
+  stress-strain curve instead of a near-linear correction.  Added
+  2026-11-06 from the Al7075-T6 review (runs 063/016/010/071);
 - **the backbone carries the rate response** — at least half of σ's
   rise across the rate sweep must come from the separable backbone
   rather than from δ.  Nothing above asks this: the rate-spread
@@ -76,7 +83,9 @@ computed at assessment time on the checkpoint being exported:
 - **the backbone carries the hardening** — the strain-axis companion,
   and what ``f_eps`` monotonicity cannot say.  A monotone ``f_eps``
   asserts the branch rises, not that it rises *enough* to be the
-  hardening;
+  hardening.  Not gated on a flat flow curve (no rate level rising more
+  than 20% of median stress along strain), where there is no hardening
+  to attribute;
 - **coupling swing** (report-only) — the δ table's worst ``max - min``
   across rates, where run 013's inversions hid.  Magnitude only; the
   gates above judge δ's *role*, *shape* and *ordering*, and the two
@@ -105,7 +114,7 @@ latch runs uncapped.
 
 Ontology Terms
 --------------
-The result maps onto the sixteen ``dqv:Metric`` individuals of
+The result maps onto the seventeen ``dqv:Metric`` individuals of
 ``dyn:SurfacePhysicalityDimension`` (``jc_calibration_individuals.ttl``):
 
 - ``dyn:SurfaceRateInversionMetric`` — ``rate_inversions``
@@ -121,6 +130,7 @@ The result maps onto the sixteen ``dqv:Metric`` individuals of
 - ``dyn:SurfaceDeltaRateOrderMetric`` — ``delta_rate_order``
 - ``dyn:SurfaceDeltaStrainReversalMetric`` — ``delta_strain_reversal``
 - ``dyn:SurfaceDeltaBandCrossingMetric`` — ``delta_band_crossings``
+- ``dyn:SurfaceDeltaKneeShareMetric`` — ``delta_knee_share``
 - ``dyn:SurfaceBackboneRateShareMetric`` — ``backbone_rate_share``
 - ``dyn:SurfaceBackboneStrainShareMetric`` — ``backbone_strain_share``
 - ``dyn:SurfaceGateMetric`` — ``gate_passed``
@@ -302,6 +312,44 @@ _DELTA_RATE_ORDER_MAX = 0.015
 #: so on real runs the floor never binds.
 _DELTA_NEGLIGIBLE_FRAC = 0.01
 
+#: Strain below which the coupling term is judged to be patching the
+#: elastic-plastic knee rather than correcting the plastic surface.
+#: Where the elastic line E*eps meets the flow stress: ~0.009 on
+#: Al7075-T6 (E 71.7 GPa, flow ~650 MPa), ~0.002-0.004 on SS316
+#: (E ~193 GPa), so one fixed value sits at or above the knee of both.
+_DELTA_KNEE_STRAIN = 0.01
+
+#: Strain levels of the knee sweep, linspaced from the loading window's
+#: OWN start (not the probe floor) to its maximum, plus the knee strain
+#: itself.  The main mesh starts at ``_CLEAN_PROBE_STRAIN_FLOOR`` (0.02)
+#: and so cannot see the knee at all.
+_GATE_KNEE_STRAINS = 96
+
+#: Ceiling on the share of delta's travel along the strain axis that
+#: happens below :data:`_DELTA_KNEE_STRAIN`.  The operator's reading
+#: (2026-11-06): on SS316 the per-rate delta-vs-strain curves are
+#: near-linear corrections that grow steadily with strain; on the
+#: Al7075-T6 campaign they have "the shape of a stress-strain curve" —
+#: a steep rise through the knee, then a plateau — because a knee
+#: inside the window (E*eps crosses the flow stress at ~0.009) is too
+#: sharp for the separable branches and the coupling term absorbs it.
+#: Runs 063/016 take it to the limit: delta is a -100..-170 MPa spike
+#: at eps = 0.002 and a flat 0.5-0.7 MPa above eps = 0.01, which the
+#: 0.02-floored mesh read as a near-ideal separable network (dominance
+#: 0.001) and passed.
+#:
+#: Calibrated 2026-11-06.  A delta that travels evenly along strain
+#: spends ~(0.01 - 0.002) / 0.30 = 2.7% of its travel below the knee,
+#: and every SS316 run reviewed sits there: 0.004-0.034 across 27 JC
+#: and 27 ZA runs, accepted and rejected alike, so the criterion
+#: changes no SS316 verdict.  The operator-rejected Al7075-T6 runs read
+#: 0.81-1.00 (010, 071, 063, 016).  The 100-run Al7075 campaign fills
+#: the space between continuously (median 0.04, 28 above 0.25), so
+#: there is no population gap to split; the ceiling is set at 3.7x the
+#: even-travel share and 3x the SS316 maximum, and should be revisited
+#: once intermediate Al7075 runs (0.05-0.4) have been reviewed.
+_DELTA_KNEE_SHARE_MAX = 0.10
+
 #: Floor on the fraction of sigma's rise — across the rate sweep and
 #: along the strain axis — carried by the separable BACKBONE rather
 #: than by the coupling term.  Every other criterion reads sigma, which
@@ -318,6 +366,20 @@ _DELTA_NEGLIGIBLE_FRAC = 0.01
 #: surface spread) and run 005 (0.367 on strain); the tightest accepted
 #: margin is run 002's 0.582.
 _BACKBONE_SHARE_MIN = 0.5
+
+#: Net stress rise along the strain axis, as a fraction of median
+#: stress, below which a rate column has no hardening to attribute and
+#: is dropped from the strain-share median.  When every column is
+#: dropped the strain-share criterion does not gate (the value is still
+#: reported, but it is a ratio of two small numbers and swings in
+#: sign).  Added 2026-11-06: Al7075-T6 flows almost flat at SHPB rates
+#: — hardening cancelled by adiabatic softening — and reads a net rise
+#: of -7.5% to +7.7% of median stress across its 100-run campaign and
+#: the elastic-cap test runs, with strain shares from -38 to +34
+#: (elastic-cap seed 71 failed on -1.33 alone).  Every SS316 run
+#: measured rises 54-71%, so the floor sits between the populations
+#: and changes no SS316 verdict.
+_HARDENING_NEGLIGIBLE_FRAC = 0.20
 
 #: Stress rise (MPa) below which a mesh row/column is treated as flat
 #: and dropped from the attribution medians — there is nothing to
@@ -466,6 +528,8 @@ class SurfaceProfile:
         is only comparable against others carrying the same version —
         the 2026-08-11 shape criteria and the 2026-08-14 T*-resolution
         change both silently altered what earlier verdicts meant.
+        2026-11-06 added the shared ``delta_knee_share`` criterion and
+        took the rate mesh from the run's own trained box.
     f_temp_rebound_max : float
         Ceiling on the thermal branch's worst rise above its own running
         minimum.  Shared across models.
@@ -494,7 +558,7 @@ class SurfaceProfile:
 
 #: Johnson-Cook: every criterion gated, at the thresholds calibrated on
 #: the JC campaigns.
-JC_SURFACE_PROFILE = SurfaceProfile(name="JC", version="2026-08-14")
+JC_SURFACE_PROFILE = SurfaceProfile(name="JC", version="2026-11-06")
 
 #: Zerilli-Armstrong: ``delta_rate_order`` reported but not gated, and
 #: rate inversions judged on depth.  With these two changes the gate
@@ -502,7 +566,7 @@ JC_SURFACE_PROFILE = SurfaceProfile(name="JC", version="2026-08-14")
 #: members, and no run the operator rejected.
 ZA_SURFACE_PROFILE = SurfaceProfile(
     name="ZA",
-    version="2026-08-14",
+    version="2026-11-06",
     gate_delta_rate_order=False,
     max_inversion_depth_frac=_ZA_INVERSION_DEPTH_FRAC,
 )
@@ -650,6 +714,7 @@ class SurfaceGateResult(TypedDict):
     delta_rate_order: float
     delta_strain_reversal: float
     delta_band_crossings: float
+    delta_knee_share: float
     backbone_rate_share: float
     backbone_strain_share: float
     gate_passed: float
@@ -704,7 +769,9 @@ def _branch_rebound(values: np.ndarray) -> float:
     return float(np.max(values - np.minimum.accumulate(values)) / span)
 
 
-def _delta_ordering(delta: np.ndarray) -> tuple[float, float]:
+def _delta_ordering(
+    delta: np.ndarray, sigma_median: float = 0.0,
+) -> tuple[float, float]:
     """Coupling-term reversal along strain, and per-rate band crossings.
 
     Parameters
@@ -736,10 +803,16 @@ def _delta_ordering(delta: np.ndarray) -> tuple[float, float]:
           here and nowhere else.
 
         A pure-separable network (``delta`` identically zero) returns
-        ``(0.0, 0.0)``.
+        ``(0.0, 0.0)``, and so does a coupling whose peak is below
+        :data:`_DELTA_NEGLIGIBLE_FRAC` of ``sigma_median``.  Both
+        readings are normalised by delta's own peak, so without that
+        floor a numerically flat coupling has its noise judged as shape:
+        Al7075-T6 elastic-cap seed 63 (2026-11-06) failed strain
+        reversal at 0.347 on a delta of ~2 MPa, 0.3% of its stress.
+        Every SS316 run's coupling peaks at 7.9% of stress or more.
     """
     scale = float(np.max(np.abs(delta)))
-    if scale <= 0.0:
+    if scale <= max(_DELTA_NEGLIGIBLE_FRAC * sigma_median, 0.0):
         return 0.0, 0.0
 
     diffs = np.diff(delta, axis=0)
@@ -761,7 +834,7 @@ def _delta_ordering(delta: np.ndarray) -> tuple[float, float]:
 
 def _backbone_shares(
     backbone: np.ndarray, sigma: np.ndarray,
-) -> tuple[float, float]:
+) -> tuple[float, float, bool]:
     """Fraction of sigma's rise the separable backbone carries.
 
     Parameters
@@ -779,6 +852,14 @@ def _backbone_shares(
         single reference row so one anomalous slice cannot decide the
         verdict.
 
+        The third element says whether the strain share is
+        *applicable*: rate columns whose net rise along strain is below
+        :data:`_HARDENING_NEGLIGIBLE_FRAC` of median stress are dropped,
+        and when none remains the surface carries no hardening to
+        attribute (a near-perfectly-plastic flow curve) — the share is
+        then reported unfiltered and ``False`` tells the gate not to
+        judge it.
+
         Rows whose ``|Δsigma|`` is below :data:`_RISE_EPS` are dropped
         — there is no rise to attribute.  When *every* row is flat the
         share is ``0.0``, which fails the gate: a surface with no rate
@@ -795,10 +876,15 @@ def _backbone_shares(
     rate_share = _share(
         backbone[:, -1] - backbone[:, 0], sigma[:, -1] - sigma[:, 0],
     )
-    strain_share = _share(
-        backbone[-1, :] - backbone[0, :], sigma[-1, :] - sigma[0, :],
-    )
-    return rate_share, strain_share
+    rise_b = backbone[-1, :] - backbone[0, :]
+    rise_s = sigma[-1, :] - sigma[0, :]
+    hardening = np.abs(rise_s) > _HARDENING_NEGLIGIBLE_FRAC * abs(
+        float(np.median(sigma)))
+    if hardening.any():
+        return rate_share, _share(rise_b[hardening], rise_s[hardening]), True
+    # A flat flow curve: nothing to attribute.  Report the unfiltered
+    # ratio as a diagnostic; the caller does not gate on it.
+    return rate_share, _share(rise_b, rise_s), False
 
 
 def _delta_shape(
@@ -948,6 +1034,61 @@ def _gate_rate_box(network, windowed) -> tuple[float, float]:
     return lo, hi
 
 
+def _delta_knee_share(
+    network,
+    eps_all: np.ndarray,
+    ts_all: np.ndarray,
+    rates: np.ndarray,
+    sigma_median: float,
+) -> float:
+    """Share of delta's strain-axis travel spent below the knee strain.
+
+    For each gate rate, sweep delta along strain from the window's start
+    to its end (T* read off the pooled trajectory, as everywhere else in
+    the gate) and take its total variation below
+    :data:`_DELTA_KNEE_STRAIN` over its total variation.  Total
+    variation rather than net rise: bounded in [0, 1], and a delta that
+    spikes in the knee and returns does not read as small because its
+    net change is.
+
+    The verdict is the median over rate columns, as for the backbone
+    shares.  Columns whose total travel is below
+    ``_DELTA_NEGLIGIBLE_FRAC`` of median stress are dropped — a
+    numerically flat coupling has no shape to judge — and when every
+    column is dropped, or the window starts above the knee, the share is
+    0.0.  A pure separable network therefore scores 0.
+
+    Returns
+    -------
+    float
+        0.0 (delta's travel all in the plastic range) to 1.0 (all of it
+        inside the knee).
+    """
+    lo, hi = float(eps_all.min()), float(eps_all.max())
+    if lo >= _DELTA_KNEE_STRAIN or hi <= lo:
+        return 0.0
+    order = np.argsort(eps_all)
+    strains = np.union1d(
+        np.linspace(lo, hi, _GATE_KNEE_STRAINS),
+        [min(_DELTA_KNEE_STRAIN, hi)],
+    )
+    tstars = np.interp(strains, eps_all[order], ts_all[order])
+    delta = np.asarray(
+        evaluate_components(
+            network, strains[:, None], rates[None, :], tstars[:, None],
+        )["delta"],
+        dtype=np.float64,
+    ).reshape(strains.size, rates.size)
+    steps = np.abs(np.diff(delta, axis=0))
+    in_knee = strains[1:] <= _DELTA_KNEE_STRAIN
+    total = steps.sum(axis=0)
+    knee = steps[in_knee].sum(axis=0)
+    usable = total > _DELTA_NEGLIGIBLE_FRAC * max(sigma_median, 0.0)
+    if not usable.any():
+        return 0.0
+    return float(np.median(knee[usable] / total[usable]))
+
+
 def evaluate_surface_gate(
     network: "SeparableNetwork",
     dataset: "CalibrationDataset",
@@ -1086,8 +1227,15 @@ def evaluate_surface_gate(
     dominance, nonlinearity, rate_order = _delta_shape(
         delta_grid, backbone_grid, sigma_grid, np.log(rates), strains,
     )
-    rate_share, strain_share = _backbone_shares(backbone_grid, sigma_grid)
-    strain_reversal, band_crossings = _delta_ordering(delta_grid)
+    rate_share, strain_share, strain_share_applies = _backbone_shares(
+        backbone_grid, sigma_grid,
+    )
+    strain_reversal, band_crossings = _delta_ordering(
+        delta_grid, float(np.median(sigma_grid)),
+    )
+    knee_share = _delta_knee_share(
+        network, eps_all, ts_all, rates, float(np.median(sigma_grid)),
+    )
 
     # Rate monotonicity: count, or depth against median stress when the
     # profile says so.  ZA accepts shallow inversions the count cannot
@@ -1114,8 +1262,10 @@ def evaluate_surface_gate(
              or not profile.gate_delta_rate_order)
         and strain_reversal <= _DELTA_STRAIN_REVERSAL_MAX
         and band_crossings == 0
+        and knee_share <= _DELTA_KNEE_SHARE_MAX
         and rate_share >= _BACKBONE_SHARE_MIN
-        and strain_share >= _BACKBONE_SHARE_MIN
+        and (strain_share >= _BACKBONE_SHARE_MIN
+             or not strain_share_applies)
     )
     return {
         "rate_inversions": float(inversions),
@@ -1131,6 +1281,7 @@ def evaluate_surface_gate(
         "delta_rate_order": float(rate_order),
         "delta_strain_reversal": float(strain_reversal),
         "delta_band_crossings": float(band_crossings),
+        "delta_knee_share": float(knee_share),
         "backbone_rate_share": float(rate_share),
         "backbone_strain_share": float(strain_share),
         "gate_passed": 1.0 if passed else 0.0,

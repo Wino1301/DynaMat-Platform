@@ -142,6 +142,7 @@ _BROWSE_METRIC_MAP: dict[str, str] = {
     "SurfaceDeltaRateOrderMetric": "surface_delta_rate_order",
     "SurfaceDeltaStrainReversalMetric": "surface_delta_strain_reversal",
     "SurfaceDeltaBandCrossingMetric":   "surface_delta_band_crossings",
+    "SurfaceDeltaKneeShareMetric":      "surface_delta_knee_share",
     "SurfaceBackboneRateShareMetric":   "surface_backbone_rate_share",
     "SurfaceBackboneStrainShareMetric": "surface_backbone_strain_share",
     "SurfaceGateMetric":           "surface_gate",
