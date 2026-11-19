@@ -225,6 +225,8 @@ _PER_SEED_DQV_METRIC_MAP: tuple[tuple[str, str], ...] = (
     ("surface_delta_knee_share",        "dyn:SurfaceDeltaKneeShareMetric"),
     ("surface_backbone_rate_share",     "dyn:SurfaceBackboneRateShareMetric"),
     ("surface_backbone_strain_share",   "dyn:SurfaceBackboneStrainShareMetric"),
+    ("surface_forward_bias_share",      "dyn:SurfaceForwardBiasShareMetric"),
+    ("surface_forward_bias_mpa",        "dyn:SurfaceForwardBiasMetric"),
     ("surface_gate_passed",             "dyn:SurfaceGateMetric"),
 )
 
