@@ -145,6 +145,8 @@ _BROWSE_METRIC_MAP: dict[str, str] = {
     "SurfaceDeltaKneeShareMetric":      "surface_delta_knee_share",
     "SurfaceBackboneRateShareMetric":   "surface_backbone_rate_share",
     "SurfaceBackboneStrainShareMetric": "surface_backbone_strain_share",
+    "SurfaceForwardBiasShareMetric":    "surface_forward_bias_share",
+    "SurfaceForwardBiasMetric":         "surface_forward_bias_mpa",
     "SurfaceGateMetric":           "surface_gate",
 }
 

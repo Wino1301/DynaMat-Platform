@@ -86,6 +86,16 @@ computed at assessment time on the checkpoint being exported:
   hardening.  Not gated on a flat flow curve (no rate level rising more
   than 20% of median stress along strain), where there is no hardening
   to attribute;
+- **the head reproduces the data** — the analytic head's median offset
+  from the data may exceed 10% of the median observed stress in at
+  most half the tests.  The one criterion that reads the card instead
+  of the NN surface, and the only one a network collapsed onto its
+  head cannot pass by construction: a JC head is separable and
+  monotone, so every shape criterion above clears it wherever it sits.
+  Added 2026-11-12 from the Al7075-T6 elastic-cap campaign, where 35
+  of 100 gate-passing heads sat in a corridor corner 73-193 MPa off
+  the data, so the forward problem missed at almost every rate.  The
+  signed median offset is reported alongside;
 - **coupling swing** (report-only) — the δ table's worst ``max - min``
   across rates, where run 013's inversions hid.  Magnitude only; the
   gates above judge δ's *role*, *shape* and *ordering*, and the two
@@ -114,7 +124,7 @@ latch runs uncapped.
 
 Ontology Terms
 --------------
-The result maps onto the seventeen ``dqv:Metric`` individuals of
+The result maps onto the nineteen ``dqv:Metric`` individuals of
 ``dyn:SurfacePhysicalityDimension`` (``jc_calibration_individuals.ttl``):
 
 - ``dyn:SurfaceRateInversionMetric`` — ``rate_inversions``
@@ -133,6 +143,8 @@ The result maps onto the seventeen ``dqv:Metric`` individuals of
 - ``dyn:SurfaceDeltaKneeShareMetric`` — ``delta_knee_share``
 - ``dyn:SurfaceBackboneRateShareMetric`` — ``backbone_rate_share``
 - ``dyn:SurfaceBackboneStrainShareMetric`` — ``backbone_strain_share``
+- ``dyn:SurfaceForwardBiasShareMetric`` — ``forward_bias_share``
+- ``dyn:SurfaceForwardBiasMetric`` — ``forward_bias_mpa``
 - ``dyn:SurfaceGateMetric`` — ``gate_passed``
 
 The URI mapping itself is owned by the DQV assembly sites
@@ -350,6 +362,38 @@ _GATE_KNEE_STRAINS = 96
 #: once intermediate Al7075 runs (0.05-0.4) have been reviewed.
 _DELTA_KNEE_SHARE_MAX = 0.10
 
+#: Tolerance on the analytic head's systematic offset from the data in
+#: one test, as a fraction of the median observed stress (68 MPa on
+#: Al7075-T6, where the median is 683 MPa).  Per test, the offset is
+#: the median of ``sigma_head - sigma_obs`` over its in-window points
+#: on the gate mesh's strain span.
+#:
+#: Every other criterion reads the NN surface's SHAPE, and a JC head is
+#: separable and monotone by construction.  A network that collapses
+#: onto its head therefore passes them all, wherever the head sits.  On
+#: the Al7075-T6 elastic-cap campaign (2026-11-12) 35 of the 100
+#: gate-passing runs had done exactly that: the head sat pressed into a
+#: corner of the parameter corridor (typically A 558, B 148, n 0.705,
+#: C 0.131 below the data; A at its upper wall above it), 73-193 MPa
+#: off the data in the median test, and the NN followed it in phase 2.
+#: The forward problem runs on the head, so those cards miss at almost
+#: every rate.  The operator's reading: the coupling correction should
+#: stay around 20-50 MPa, and over 100 MPa the forward problem
+#: under-predicts.  On the 141 runs that fit the data (NN RMSE < 80
+#: MPa) the median test's offset is at most 58 MPa; 10% fails none of
+#: them and 102 of the 109 that do not.
+_FORWARD_BIAS_FRAC = 0.10
+
+#: Ceiling on the share of tests whose head offset exceeds
+#: :data:`_FORWARD_BIAS_FRAC`.  "Under-predicts at almost every rate"
+#: is a statement about the campaign, not about one trace: a head may
+#: miss a single test (a scattered specimen, the edge of the rate box)
+#: and still be the right card.  A majority bound fails a systematic
+#: offset and tolerates scatter.  On the campaign the share is bimodal:
+#: at most 0.185 on the good fits, 0.96-1.00 on 84 of the 102 runs it
+#: fails.
+_FORWARD_BIAS_SHARE_MAX = 0.5
+
 #: Floor on the fraction of sigma's rise — across the rate sweep and
 #: along the strain axis — carried by the separable BACKBONE rather
 #: than by the coupling term.  Every other criterion reads sigma, which
@@ -558,7 +602,7 @@ class SurfaceProfile:
 
 #: Johnson-Cook: every criterion gated, at the thresholds calibrated on
 #: the JC campaigns.
-JC_SURFACE_PROFILE = SurfaceProfile(name="JC", version="2026-11-06")
+JC_SURFACE_PROFILE = SurfaceProfile(name="JC", version="2026-11-12")
 
 #: Zerilli-Armstrong: ``delta_rate_order`` reported but not gated, and
 #: rate inversions judged on depth.  With these two changes the gate
@@ -566,7 +610,7 @@ JC_SURFACE_PROFILE = SurfaceProfile(name="JC", version="2026-11-06")
 #: members, and no run the operator rejected.
 ZA_SURFACE_PROFILE = SurfaceProfile(
     name="ZA",
-    version="2026-11-06",
+    version="2026-11-12",
     gate_delta_rate_order=False,
     max_inversion_depth_frac=_ZA_INVERSION_DEPTH_FRAC,
 )
@@ -717,6 +761,8 @@ class SurfaceGateResult(TypedDict):
     delta_knee_share: float
     backbone_rate_share: float
     backbone_strain_share: float
+    forward_bias_share: float
+    forward_bias_mpa: float
     gate_passed: float
 
 
@@ -1089,11 +1135,66 @@ def _delta_knee_share(
     return float(np.median(knee[usable] / total[usable]))
 
 
+def _forward_bias(
+    parameter_layer,
+    tests,
+    strain_floor: float,
+    device: torch.device,
+) -> tuple[float, float]:
+    """How systematically the analytic head misses the data.
+
+    Per test, the median of ``sigma_head - sigma_obs`` over its
+    in-window points at or above ``strain_floor``, with the head
+    evaluated on the measured (strain, rate, T*) trajectory, as
+    :class:`.model_assessor.ModelAssessor` evaluates it.  The median
+    rather than the mean keeps a trace's ragged end from deciding.  No
+    elastic cap: from the 0.02 floor E*eps exceeds every flow stress
+    (1434 MPa on Al7075-T6), so the cap would not bind anyway.
+
+    Returns
+    -------
+    tuple[float, float]
+        ``(share, median_mpa)``.  ``share`` is the fraction of tests
+        whose offset exceeds :data:`_FORWARD_BIAS_FRAC` of the median
+        observed stress.  ``median_mpa`` is the signed median offset
+        over tests, negative when the head under-predicts.  Both are
+        0.0 when no test has a point on the span.
+    """
+    offsets, observed = [], []
+    for test in tests:
+        strain = np.asarray(test.strain, dtype=np.float64)
+        mask = (np.asarray(test.w_point) > 0) & (strain >= strain_floor)
+        if not mask.any():
+            continue
+
+        def _t(values) -> torch.Tensor:
+            return torch.tensor(
+                np.asarray(values, dtype=np.float64)[mask],
+                dtype=torch.float32, device=device,
+            )
+
+        with torch.no_grad():
+            head = parameter_layer(
+                _t(test.strain), _t(test.strain_rate), _t(test.T_star),
+            )
+        head = head.detach().cpu().numpy().astype(np.float64).reshape(-1)
+        obs = np.asarray(test.stress, dtype=np.float64)[mask]
+        offsets.append(float(np.median(head - obs)))
+        observed.append(obs)
+    if not offsets:
+        return 0.0, 0.0
+    offsets_arr = np.asarray(offsets)
+    tolerance = _FORWARD_BIAS_FRAC * float(np.median(np.concatenate(observed)))
+    share = float(np.mean(np.abs(offsets_arr) > tolerance))
+    return share, float(np.median(offsets_arr))
+
+
 def evaluate_surface_gate(
     network: "SeparableNetwork",
     dataset: "CalibrationDataset",
     device: str = "cpu",
     profile: SurfaceProfile | None = None,
+    parameter_layer=None,
 ) -> SurfaceGateResult:
     """Evaluate the physics acceptance gate on a trained network.
 
@@ -1115,6 +1216,15 @@ def evaluate_surface_gate(
         for Zerilli-Armstrong, whose surfaces the JC thresholds reject
         wholesale.  Every measured value is independent of the profile;
         only ``gate_passed`` depends on it.
+    parameter_layer : callable, optional
+        The run's analytic head, ``(eps, rate, T*) -> sigma`` on
+        tensors, as :class:`.model_assessor.ModelAssessor` holds it.
+        It drives the forward-bias criterion, the one criterion that
+        reads the card rather than the NN surface, and it needs each
+        test's observed ``stress``.  When omitted, both forward-bias
+        values are NaN and the criterion does not gate.  Every
+        assessment passes it; only shape-only callers (tests, notebook
+        stubs) leave it out.
 
     Returns
     -------
@@ -1236,6 +1346,14 @@ def evaluate_surface_gate(
     knee_share = _delta_knee_share(
         network, eps_all, ts_all, rates, float(np.median(sigma_grid)),
     )
+    if parameter_layer is None:
+        forward_share = forward_mpa = float("nan")
+        forward_ok = True
+    else:
+        forward_share, forward_mpa = _forward_bias(
+            parameter_layer, windowed, float(strains[0]), dev,
+        )
+        forward_ok = forward_share <= _FORWARD_BIAS_SHARE_MAX
 
     # Rate monotonicity: count, or depth against median stress when the
     # profile says so.  ZA accepts shallow inversions the count cannot
@@ -1266,6 +1384,7 @@ def evaluate_surface_gate(
         and rate_share >= _BACKBONE_SHARE_MIN
         and (strain_share >= _BACKBONE_SHARE_MIN
              or not strain_share_applies)
+        and forward_ok
     )
     return {
         "rate_inversions": float(inversions),
@@ -1284,5 +1403,7 @@ def evaluate_surface_gate(
         "delta_knee_share": float(knee_share),
         "backbone_rate_share": float(rate_share),
         "backbone_strain_share": float(strain_share),
+        "forward_bias_share": float(forward_share),
+        "forward_bias_mpa": float(forward_mpa),
         "gate_passed": 1.0 if passed else 0.0,
     }

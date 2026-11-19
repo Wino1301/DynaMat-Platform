@@ -350,8 +350,10 @@ class TestSurfaceGateProfile:
 
         seen = {}
 
-        def _fake_gate(network, dataset, device="cpu", profile=None):
+        def _fake_gate(network, dataset, device="cpu", profile=None,
+                       parameter_layer=None):
             seen["profile"] = profile
+            seen["parameter_layer"] = parameter_layer
             return {"gate_passed": 1.0}
 
         monkeypatch.setattr(ma, "evaluate_surface_gate", _fake_gate)
@@ -364,6 +366,9 @@ class TestSurfaceGateProfile:
         # The stub's verdict must reach the summary under the surface_
         # prefix the DQV writer reads.
         assert result["summary"]["surface_gate_passed"] == 1.0
+        # The forward-bias criterion reads the head: the assessor must
+        # hand over its own parameter layer, not leave the gate blind.
+        assert seen["parameter_layer"] is layer
         return seen["profile"]
 
     def test_zerilli_armstrong_run_is_scored_with_the_za_profile(
@@ -418,8 +423,8 @@ class TestSurfaceGateProfile:
 
         monkeypatch.setattr(
             ma, "evaluate_surface_gate",
-            lambda network, dataset, device="cpu", profile=None:
-                {"gate_passed": 1.0},
+            lambda network, dataset, device="cpu", profile=None,
+                   parameter_layer=None: {"gate_passed": 1.0},
         )
         layer = _RecordingModel(offset=25.0)
         layer.model = ZERILLI_ARMSTRONG_FCC

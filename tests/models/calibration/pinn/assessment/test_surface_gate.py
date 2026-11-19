@@ -68,7 +68,7 @@ EPS_RANGE = (0.0, 0.5)
 RATE_RANGE = (100.0, 4000.0)
 TSTAR_RANGE = (0.0, 1.0)
 
-#: The sixteen keys every gate result carries.
+#: The nineteen keys every gate result carries.
 _GATE_KEYS = (
     "rate_inversions", "max_inversion_depth_mpa", "rate_spread_frac",
     "f_eps_monotone", "f_rate_fall", "f_temp_ratio", "f_temp_rebound",
@@ -76,6 +76,7 @@ _GATE_KEYS = (
     "delta_dominance", "delta_nonlinearity", "delta_rate_order",
     "delta_strain_reversal", "delta_band_crossings", "delta_knee_share",
     "backbone_rate_share", "backbone_strain_share",
+    "forward_bias_share", "forward_bias_mpa",
     "gate_passed",
 )
 
@@ -633,6 +634,134 @@ class TestNegligibilityFloors:
         assert result["gate_passed"] == 0.0
 
 
+class _Head(nn.Module):
+    """Analytic head stub: the stub traces' data law plus an offset.
+
+    ``offset`` maps a test's rate to MPa added to the data law; rates
+    not listed sit on the data.  ``below`` restricts the offset to
+    strains under that value, ``tail`` to the last fraction of the
+    trace's strain span.
+    """
+
+    def __init__(self, offset=None, below=None, tail=None):
+        super().__init__()
+        self.offset = dict(offset or {})
+        self.below = below
+        self.tail = tail
+
+    def forward(self, eps, edot, tstar):
+        out = _data_law(eps)
+        for rate, mpa in self.offset.items():
+            hit = torch.isclose(edot, torch.tensor(rate, dtype=edot.dtype))
+            if self.below is not None:
+                hit = hit & (eps < self.below)
+            if self.tail is not None:
+                hit = hit & (eps > 0.4 - self.tail * (0.4 - 0.005))
+            out = out + mpa * hit.to(out.dtype)
+        return out
+
+
+def _data_law(eps):
+    """Observed stress of the forward-bias stub traces, 500-700 MPa."""
+    return 500.0 + 500.0 * eps
+
+
+def _observed(rate: float):
+    """A stub trace carrying observed stress, for the forward-bias criterion."""
+    t = _test_stub(rate)
+    t.stress = _data_law(torch.tensor(t.strain)).numpy()
+    return t
+
+
+def _observed_dataset(*rates):
+    return _dataset(*(_observed(r) for r in (rates or (1000.0, 4000.0))))
+
+
+class TestForwardBias:
+    """A head off the data at most rates fails; a head on it, or off at one, passes.
+
+    The stub data runs 502-700 MPa over strain 0.005-0.4, so on the
+    0.02-floored span the median observed stress is ~605 MPa and the
+    10% tolerance ~60 MPa.
+    """
+
+    def test_without_a_head_the_criterion_is_not_measured(self):
+        result = evaluate_surface_gate(_network(), _observed_dataset())
+        assert np.isnan(result["forward_bias_share"])
+        assert np.isnan(result["forward_bias_mpa"])
+        assert result["gate_passed"] == 1.0
+
+    def test_head_on_the_data_passes(self):
+        result = evaluate_surface_gate(
+            _network(), _observed_dataset(), parameter_layer=_Head(),
+        )
+        assert result["forward_bias_share"] == 0.0
+        assert result["forward_bias_mpa"] == pytest.approx(0.0, abs=1e-3)
+        assert result["gate_passed"] == 1.0
+
+    def test_head_under_the_data_everywhere_fails_on_this_criterion_alone(self):
+        """The corner collapse: shape clean, head ~100 MPa low at every rate."""
+        rates = (1000.0, 2000.0, 4000.0)
+        result = evaluate_surface_gate(
+            _network(), _observed_dataset(*rates),
+            parameter_layer=_Head({r: -100.0 for r in rates}),
+        )
+        assert result["forward_bias_share"] == 1.0
+        assert result["forward_bias_mpa"] == pytest.approx(-100.0, abs=1e-3)
+        assert result["gate_passed"] == 0.0
+        clean = evaluate_surface_gate(_network(), _observed_dataset(*rates))
+        for key in _GATE_KEYS:
+            if key.startswith("forward_bias") or key == "gate_passed":
+                continue
+            assert result[key] == pytest.approx(clean[key], abs=1e-9), key
+
+    def test_over_prediction_fails_too(self):
+        rates = (1000.0, 2000.0, 4000.0)
+        result = evaluate_surface_gate(
+            _network(), _observed_dataset(*rates),
+            parameter_layer=_Head({r: 100.0 for r in rates}),
+        )
+        assert result["forward_bias_share"] == 1.0
+        assert result["gate_passed"] == 0.0
+
+    def test_one_test_off_is_scatter_not_a_bias(self):
+        result = evaluate_surface_gate(
+            _network(), _observed_dataset(1000.0, 2000.0, 4000.0),
+            parameter_layer=_Head({4000.0: -150.0}),
+        )
+        assert result["forward_bias_share"] == pytest.approx(1 / 3)
+        assert result["gate_passed"] == 1.0
+
+    def test_offset_within_tolerance_passes(self):
+        """A 40 MPa offset is a correction the coupling term can carry."""
+        rates = (1000.0, 2000.0, 4000.0)
+        result = evaluate_surface_gate(
+            _network(), _observed_dataset(*rates),
+            parameter_layer=_Head({r: -40.0 for r in rates}),
+        )
+        assert result["forward_bias_share"] == 0.0
+        assert result["forward_bias_mpa"] == pytest.approx(-40.0, abs=1e-3)
+        assert result["gate_passed"] == 1.0
+
+    def test_points_below_the_mesh_floor_are_not_read(self):
+        """The toe (below 0.02) is the gate mesh's blind band; so is the head's."""
+        rates = (1000.0, 4000.0)
+        result = evaluate_surface_gate(
+            _network(), _observed_dataset(*rates),
+            parameter_layer=_Head({r: -300.0 for r in rates}, below=0.02),
+        )
+        assert result["forward_bias_share"] == 0.0
+
+    def test_a_ragged_trace_end_does_not_decide(self):
+        """Per-test median: the last 20% of a trace far off moves nothing."""
+        rates = (1000.0, 4000.0)
+        result = evaluate_surface_gate(
+            _network(), _observed_dataset(*rates),
+            parameter_layer=_Head({r: -300.0 for r in rates}, tail=0.2),
+        )
+        assert result["forward_bias_share"] == 0.0
+
+
 class TestOntologyProfileSync:
     """The ontology individuals mirror the in-code profiles exactly.
 
@@ -1072,19 +1201,35 @@ class TestOntologyProfileSync:
 
 class TestAssessorFolding:
 
-    def _calib_test(self, rate: float, test_id: str):
+    def _calib_test(self, rate: float, test_id: str, head=None):
+        """One trace.  With ``head``, the observed stress is what it predicts.
+
+        :class:`ModelAssessor` hands its parameter layer to the gate, and
+        these tests pass the network as its own head, so a trace the
+        forward-bias criterion should accept must sit on the network.
+        """
         from dynamat.ontology.query.calibration_experiment_loader import (
             TestData,
         )
         n = 30
+        strain = np.linspace(0.005, 0.4, n)
+        T_star = np.linspace(0.0, 0.08, n)
+        stress = np.linspace(100.0, 600.0, n)
+        if head is not None:
+            with torch.no_grad():
+                stress = head(
+                    torch.tensor(strain, dtype=torch.float32),
+                    torch.full((n,), rate, dtype=torch.float32),
+                    torch.tensor(T_star, dtype=torch.float32),
+                ).numpy().astype(np.float64).reshape(-1)
         return TestData(
             test_uri=f"u/{test_id}", specimen_uri=f"u/s/{test_id}",
             test_id=test_id, specimen_id=f"S-{test_id}",
             time=np.linspace(0.0, 1e-4, n),
-            stress=np.linspace(100.0, 600.0, n),
-            strain=np.linspace(0.005, 0.4, n),
+            stress=stress,
+            strain=strain,
             strain_rate=np.full(n, rate),
-            T_star=np.linspace(0.0, 0.08, n),
+            T_star=T_star,
             w_point=np.ones(n),
             loading_start=0, loading_end=n,
             assessment_start=0, assessment_end=n,
@@ -1096,15 +1241,32 @@ class TestAssessorFolding:
         net = _network()
         dataset = type("_DS", (), {
             "tests": [
-                self._calib_test(1000.0, "T1"),
-                self._calib_test(4000.0, "T2"),
+                self._calib_test(1000.0, "T1", head=net),
+                self._calib_test(4000.0, "T2", head=net),
             ],
             "elastic_modulus": None,
         })()
         result = ModelAssessor(net, net, dataset, tmp_path).assess()
         for key in _GATE_KEYS:
             assert f"surface_{key}" in result["summary"], key
+        assert result["summary"]["surface_forward_bias_share"] == 0.0
         assert result["summary"]["surface_gate_passed"] == 1.0
+
+    def test_assessor_hands_its_head_to_the_gate(self, tmp_path):
+        """A head off the data fails the gate through the assessor."""
+        from dynamat.models.calibration.pinn.assessment import ModelAssessor
+        net = _network()
+        dataset = type("_DS", (), {
+            "tests": [
+                self._calib_test(1000.0, "T1", head=_Head()),
+                self._calib_test(4000.0, "T2", head=_Head()),
+            ],
+            "elastic_modulus": None,
+        })()
+        head = _Head({1000.0: -150.0, 4000.0: -150.0})
+        summary = ModelAssessor(net, head, dataset, tmp_path).assess()["summary"]
+        assert summary["surface_forward_bias_share"] == 1.0
+        assert summary["surface_gate_passed"] == 0.0
 
     def test_undecomposable_network_omits_keys_without_raising(self, tmp_path):
         """A surrogate the gate cannot decompose = gate unknown, not failed."""
@@ -1146,6 +1308,8 @@ _SURFACE_URIS = (
     "dyn:SurfaceDeltaKneeShareMetric",
     "dyn:SurfaceBackboneRateShareMetric",
     "dyn:SurfaceBackboneStrainShareMetric",
+    "dyn:SurfaceForwardBiasShareMetric",
+    "dyn:SurfaceForwardBiasMetric",
     "dyn:SurfaceGateMetric",
 )
 
@@ -1173,6 +1337,8 @@ class TestDqvThreading:
             "surface_delta_knee_share": 0.02,
             "surface_backbone_rate_share": 0.91,
             "surface_backbone_strain_share": 0.90,
+            "surface_forward_bias_share": 0.0,
+            "surface_forward_bias_mpa": 12.0,
             "surface_gate_passed": 1.0,
         }
         uris = {m["metric_uri"] for m in _derive_dqv_metrics(summary)}

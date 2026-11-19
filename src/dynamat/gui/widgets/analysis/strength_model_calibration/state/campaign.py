@@ -94,6 +94,8 @@ _SUMMARY_KEYS: tuple[str, ...] = (
     "surface_delta_knee_share",
     "surface_backbone_rate_share",
     "surface_backbone_strain_share",
+    "surface_forward_bias_share",
+    "surface_forward_bias_mpa",
     "RMSE_median",
     "CCC_median",
 )
