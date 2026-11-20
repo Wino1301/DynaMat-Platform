@@ -52,6 +52,30 @@ dyn:InvalidTest a owl:NamedIndividual,
     dyn:hasDescription "Test does not meet validity criteria and should not be used for analysis"@en ;
     dyn:hasName "Test Invalid"@en .
 
+dyn:Lubrication_BetweenBars a owl:NamedIndividual,
+        dyn:LubricationCondition ;
+    rdfs:label "Between-Bars"@en ;
+    dyn:hasDescription "Grease between the bars only: the specimen faces on a specimen test, the incident / transmission bar contact on an elastic bar-on-bar test"@en ;
+    dyn:hasName "Between-Bars Lubrication"@en .
+
+dyn:Lubrication_Both a owl:NamedIndividual,
+        dyn:LubricationCondition ;
+    rdfs:label "Both"@en ;
+    dyn:hasDescription "Grease on the striker / incident bar impact face and between the bars"@en ;
+    dyn:hasName "Striker-Side and Between-Bars Lubrication"@en .
+
+dyn:Lubrication_None a owl:NamedIndividual,
+        dyn:LubricationCondition ;
+    rdfs:label "None"@en ;
+    dyn:hasDescription "No grease on any interface"@en ;
+    dyn:hasName "No Lubrication"@en .
+
+dyn:Lubrication_StrikerSide a owl:NamedIndividual,
+        dyn:LubricationCondition ;
+    rdfs:label "Striker-Side"@en ;
+    dyn:hasDescription "Grease on the striker / incident bar impact face only"@en ;
+    dyn:hasName "Striker-Side Lubrication"@en .
+
 dyn:MomentumTrap_Full a owl:NamedIndividual,
         dyn:MomentumTrap ;
     rdfs:label "Full Momentum Trap"@en ;

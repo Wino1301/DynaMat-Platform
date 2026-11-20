@@ -25,6 +25,17 @@ gui:shpb_c001 a gui:Constraint ;
     gui:showFields (dyn:hasMomentumTrapTailoredDistance) ;
     gui:priority 1 .
 
+gui:shpb_c003 a gui:Constraint ;
+    rdfs:label "Show deformed pulse shaper dimensions when a pulse shaper is used" ;
+    rdfs:comment "Displays the pulse shaper's post-shot (deformed) diameter and thickness only when a pulse shaper is selected. Both stay optional." ;
+    dc:created "2026-11-20"^^xsd:date ;
+    gui:forClass dyn:SHPBCompression ;
+    gui:triggers dyn:hasPulseShaper ;
+    gui:triggerLogic gui:ALL ;
+    gui:whenValue gui:anyValue ;
+    gui:showFields (dyn:hasPulseShaperFinalDiameter dyn:hasPulseShaperFinalThickness) ;
+    gui:priority 1 .
+
 #================================================================
 # 2.0 Bar Material Property Population
 # Note: Only striker bar shows material properties. Incident and transmission

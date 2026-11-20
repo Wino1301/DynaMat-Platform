@@ -603,6 +603,15 @@ class TestGetRawSeriesForClass:
         assert len(raw) == len(via_general)
 
 
+class TestGetOptionalRawSeriesForClass:
+    def test_shpb_lists_the_laser_gate_channel_only(self, ontology_manager):
+        optional = ontology_manager.domain_queries.get_optional_raw_series_for_class("dyn:SHPBCompression")
+        assert [s["default_column_name"] for s in optional] == ["laser"]
+        assert optional[0]["series_type_uri"].endswith("#LaserGateSignal")
+        required = ontology_manager.domain_queries.get_raw_series_for_class("dyn:SHPBCompression")
+        assert "laser" not in {s["default_column_name"] for s in required}
+
+
 # ============================================================================
 # Individual property queries
 # ============================================================================

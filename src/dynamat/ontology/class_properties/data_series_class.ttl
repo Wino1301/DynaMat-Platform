@@ -173,6 +173,14 @@ dyn:hasRawSeries rdf:type owl:ObjectProperty ;
     rdfs:label "Raw Series"@en .
 
 
+###  https://dynamat.utep.edu/ontology#hasOptionalRawSeries
+dyn:hasOptionalRawSeries rdf:type owl:ObjectProperty ;
+    rdfs:domain dyn:MechanicalTest ;
+    rdfs:range dyn:SeriesType ;
+    rdfs:comment "SeriesType individuals a test class may carry as raw input data but does not need (e.g. the laser gate channel of an SHPB test). A raw file without the column is still complete; when the column is mapped it is stored and described like a required series."@en ;
+    rdfs:label "Optional Raw Series"@en .
+
+
 ###  https://dynamat.utep.edu/ontology#hasProcessedSeries
 dyn:hasProcessedSeries rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:MechanicalTest ;

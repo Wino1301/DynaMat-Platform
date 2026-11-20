@@ -71,6 +71,18 @@ dyn:TransmittedPulse rdf:type owl:NamedIndividual, dyn:SeriesType ;
     dyn:requiresStrainGauge true .
 
 
+###  https://dynamat.utep.edu/ontology#LaserGateSignal
+dyn:LaserGateSignal rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "Laser Gate Signal"@en ;
+    rdfs:comment "Photodetector voltage of the laser gate between the barrel and the incident bar: the signal drops while the striker blocks the beam. Optional raw input of an SHPB test (dyn:hasOptionalRawSeries); with dyn:hasLaserGateDistance it times the striker."@en ;
+    dyn:hasDefaultColumnName "laser" ;
+    qudt:hasQuantityKind qkdv:Voltage ;
+    dyn:hasUnit unit:V ;
+    dyn:hasLegendTemplate "Laser Gate" ;
+    dyn:hasDefaultSeriesClass dyn:RawSignal ;
+    dyn:requiresStrainGauge false .
+
+
 ###  https://dynamat.utep.edu/ontology#ReflectedPulse
 dyn:ReflectedPulse rdf:type owl:NamedIndividual, dyn:SeriesType ;
     rdfs:label "Reflected Pulse"@en ;

@@ -40,7 +40,11 @@ Ontology Terms
 - ``dyn:hasMomentumTrap`` / ``dyn:hasMomentumTrapTailoredDistance`` /
   ``dyn:hasPulseShaper`` — optional sub-equipment
 - ``dyn:hasStrikerVelocity`` / ``dyn:hasStrikerLaunchPressure`` /
-  ``dyn:hasBarrelOffset`` / ``dyn:hasLubrication`` — test conditions
+  ``dyn:hasBarrelOffset`` / ``dyn:hasLubricationCondition`` /
+  ``dyn:hasPulseShaperFinalDiameter`` / ``dyn:hasPulseShaperFinalThickness`` /
+  ``dyn:hasLaserGateDistance`` / ``dyn:hasStopperDistance`` — test
+  conditions (``dyn:hasLubrication``, the deprecated boolean, stays on
+  the form until the stored records are migrated)
 - ``dyn:hasPulseDuration`` / ``dyn:hasPulseLength`` /
   ``dyn:hasPulseStrainAmplitude`` / ``dyn:hasPulseStressAmplitude`` /
   ``dyn:hasPulseSpeed`` — computed by :class:`PulseCharacteristics`
@@ -154,6 +158,11 @@ class EquipmentPage(BaseSHPBPage):
         "dyn:hasStrikerLaunchPressure",
         "dyn:hasBarrelOffset",
         "dyn:hasLubrication",
+        "dyn:hasLubricationCondition",
+        "dyn:hasPulseShaperFinalDiameter",
+        "dyn:hasPulseShaperFinalThickness",
+        "dyn:hasLaserGateDistance",
+        "dyn:hasStopperDistance",
         # PulseCharacteristics
         "dyn:hasPulseDuration",
         "dyn:hasPulseLength",

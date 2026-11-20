@@ -210,14 +210,88 @@ dyn:hasMomentumTrapTailoredDistance rdf:type owl:ObjectProperty ,
 ###  https://dynamat.utep.edu/ontology#hasLubrication
 dyn:hasLubrication rdf:type owl:DatatypeProperty ,
                             owl:FunctionalProperty ;
+                   owl:deprecated true ;
                    rdfs:domain dyn:SHPBCompression ;
                    rdfs:range xsd:boolean ;
-                   rdfs:comment "Whether lubrication/grease was used on specimen interfaces"@en ;
-                   rdfs:label "Lubrication Applied"@en ;
-                   gui:hasDisplayName "Lubrication Applied" ;
+                   rdfs:comment "Whether lubrication/grease was used on specimen interfaces. Deprecated 2026-11-20: replaced by dyn:hasLubricationCondition, which names the greased interfaces (striker side, between the bars, both, none). Kept on the form until the stored records are migrated, because an edit keeps only form fields: taking it off the form would drop the stored value on the next re-analysis."@en ;
+                   rdfs:label "Lubrication Applied (legacy)"@en ;
+                   gui:hasDisplayName "Lubrication Applied (legacy)" ;
                    gui:hasFormGroup "TestConditions" ;
                    gui:hasGroupOrder 5 ;
                    gui:hasDisplayOrder 7 .
+
+
+###  https://dynamat.utep.edu/ontology#hasLubricationCondition
+dyn:hasLubricationCondition rdf:type owl:ObjectProperty ,
+                                     owl:FunctionalProperty ;
+                            rdfs:domain dyn:SHPBCompression ;
+                            rdfs:range dyn:LubricationCondition ;
+                            rdfs:comment "Which interfaces were greased: the striker / incident bar impact face, the interfaces between the bars (the specimen faces on a specimen test, the incident / transmission bar contact on an elastic bar-on-bar test), both, or none. Replaces the boolean dyn:hasLubrication (2026-11-20)."@en ;
+                            rdfs:label "Lubrication"@en ;
+                            gui:hasDisplayName "Lubrication" ;
+                            gui:hasFormGroup "TestConditions" ;
+                            gui:hasGroupOrder 5 ;
+                            gui:hasDisplayOrder 8 .
+
+
+###  https://dynamat.utep.edu/ontology#hasPulseShaperFinalDiameter
+dyn:hasPulseShaperFinalDiameter rdf:type owl:ObjectProperty ,
+                                         owl:FunctionalProperty ;
+                                rdfs:domain dyn:SHPBCompression ;
+                                rdfs:range qudt:QuantityValue ;
+                                qudt:hasQuantityKind qkdv:Length ;
+                                rdfs:comment "Diameter of the pulse shaper measured after the shot (the deformed disc). Optional; the shaper's original dimensions live on its catalog individual (dyn:hasPulseShaper)."@en ;
+                                rdfs:label "Pulse Shaper Final Diameter"@en ;
+                                dyn:hasUnit "unit:MilliM" ;
+                                gui:hasDisplayName "Shaper Final Diameter" ;
+                                gui:hasFormGroup "TestConditions" ;
+                                gui:hasGroupOrder 5 ;
+                                gui:hasDisplayOrder 9 .
+
+
+###  https://dynamat.utep.edu/ontology#hasPulseShaperFinalThickness
+dyn:hasPulseShaperFinalThickness rdf:type owl:ObjectProperty ,
+                                          owl:FunctionalProperty ;
+                                 rdfs:domain dyn:SHPBCompression ;
+                                 rdfs:range qudt:QuantityValue ;
+                                 qudt:hasQuantityKind qkdv:Length ;
+                                 rdfs:comment "Thickness of the pulse shaper measured after the shot (the deformed disc). Optional; the shaper's original dimensions live on its catalog individual (dyn:hasPulseShaper)."@en ;
+                                 rdfs:label "Pulse Shaper Final Thickness"@en ;
+                                 dyn:hasUnit "unit:MilliM" ;
+                                 gui:hasDisplayName "Shaper Final Thickness" ;
+                                 gui:hasFormGroup "TestConditions" ;
+                                 gui:hasGroupOrder 5 ;
+                                 gui:hasDisplayOrder 10 .
+
+
+###  https://dynamat.utep.edu/ontology#hasLaserGateDistance
+dyn:hasLaserGateDistance rdf:type owl:ObjectProperty ,
+                                  owl:FunctionalProperty ;
+                         rdfs:domain dyn:SHPBCompression ;
+                         rdfs:range qudt:QuantityValue ;
+                         qudt:hasQuantityKind qkdv:Length ;
+                         rdfs:comment "Distance from the centre of the laser gate beam to the incident bar's impact face (where the striker hits), as measured in the lab. It does not include a pulse shaper: with a shaper on the impact face the beam-to-contact distance is this value minus the shaper's thickness. The laser channel (dyn:LaserGateSignal) records when the striker crosses the beam."@en ;
+                         rdfs:label "Laser Gate Distance"@en ;
+                         dyn:hasUnit "unit:MilliM" ;
+                         gui:hasDisplayName "Laser Gate Distance" ;
+                         gui:hasFormGroup "TestConditions" ;
+                         gui:hasGroupOrder 5 ;
+                         gui:hasDisplayOrder 11 .
+
+
+###  https://dynamat.utep.edu/ontology#hasStopperDistance
+dyn:hasStopperDistance rdf:type owl:ObjectProperty ,
+                                owl:FunctionalProperty ;
+                       rdfs:domain dyn:SHPBCompression ;
+                       rdfs:range qudt:QuantityValue ;
+                       qudt:hasQuantityKind qkdv:Length ;
+                       rdfs:comment "Gap between the transmission bar's free (back) end and the stopper. The stopper limits how far the bars travel after the shot, protecting the strain-gauge leads."@en ;
+                       rdfs:label "Stopper Distance"@en ;
+                       dyn:hasUnit "unit:MilliM" ;
+                       gui:hasDisplayName "Stopper Distance" ;
+                       gui:hasFormGroup "TestConditions" ;
+                       gui:hasGroupOrder 5 ;
+                       gui:hasDisplayOrder 12 .
 
 
 #################################################################
@@ -493,6 +567,9 @@ dyn:hasAnalysisTimestamp rdf:type owl:DatatypeProperty ,
 dyn:SHPBCompression dyn:hasRawSeries dyn:Time ,
                                      dyn:IncidentPulse ,
                                      dyn:TransmittedPulse .
+
+# Optional raw input series (mapped when the DAQ recorded them)
+dyn:SHPBCompression dyn:hasOptionalRawSeries dyn:LaserGateSignal .
 
 # Processed output series (what the analysis pipeline produces)
 dyn:SHPBCompression dyn:hasProcessedSeries dyn:WindowedTime ,

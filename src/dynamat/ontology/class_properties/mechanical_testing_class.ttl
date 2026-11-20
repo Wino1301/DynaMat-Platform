@@ -316,6 +316,12 @@ dyn:TestType rdf:type owl:Class ;
              rdfs:comment "Category of mechanical test (specimen, calibration, or elastic)"@en .
 
 
+###  https://dynamat.utep.edu/ontology#LubricationCondition
+dyn:LubricationCondition rdf:type owl:Class ;
+                         rdfs:label "Lubrication Condition"@en ;
+                         rdfs:comment "Which interfaces of a bar test were greased (striker side, between the bars, both, or none)"@en .
+
+
 ###  https://dynamat.utep.edu/ontology#TestValidity
 dyn:TestValidity rdf:type owl:Class ;
                  rdfs:label "Test Validity"@en ;

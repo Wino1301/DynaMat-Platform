@@ -182,17 +182,24 @@ dyn:ProcessedDataShape a sh:NodeShape ;
 
 dyn:RawSignalShape a sh:NodeShape ;
     sh:targetClass dyn:RawSignal ;
-    
-    # Must have sensor information
+
+    # Sensor information: what collected the data
     sh:property [
         sh:path dyn:measuredBy ;
         sh:class dyn:MeasurementEquipment ;
-        sh:minCount 1 ;
         sh:name "Measured By" ;
         sh:description "Which sensor/equipment collected this data" ;
         sh:group "DataProvenance" ;
         sh:order 1 ;
     ] ;
+
+    # Required on every raw signal except the laser gate channel, whose
+    # photodetector has no catalog entry (ruled 2026-11-20: the laser gate
+    # signal is stored without an instrument link).
+    sh:or (
+        [ sh:path dyn:measuredBy ; sh:minCount 1 ]
+        [ sh:path dyn:hasSeriesType ; sh:hasValue dyn:LaserGateSignal ]
+    ) ;
     
     # Sampling interval is required for raw signals
     sh:property [

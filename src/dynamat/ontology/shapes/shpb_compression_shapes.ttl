@@ -235,8 +235,15 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     # hasPulseShaperDiameter, hasPulseShaperThickness) were removed.
     sh:property [ sh:path dyn:hasBarrelOffset ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
     sh:property [ sh:path dyn:hasStrikerLaunchPressure ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
+    # dyn:hasLubrication is deprecated (2026-11-20) for dyn:hasLubricationCondition;
+    # its shape stays until the stored records are migrated.
     sh:property [ sh:path dyn:hasLubrication ; sh:maxCount 1 ; sh:datatype xsd:boolean ] ;
+    sh:property [ sh:path dyn:hasLubricationCondition ; sh:maxCount 1 ; sh:class dyn:LubricationCondition ] ;
     sh:property [ sh:path dyn:hasMomentumTrapTailoredDistance ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
+    sh:property [ sh:path dyn:hasPulseShaperFinalDiameter ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
+    sh:property [ sh:path dyn:hasPulseShaperFinalThickness ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
+    sh:property [ sh:path dyn:hasLaserGateDistance ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
+    sh:property [ sh:path dyn:hasStopperDistance ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
 
     # Pulse characteristics (calculated from equipment — Warning severity)
     sh:property [

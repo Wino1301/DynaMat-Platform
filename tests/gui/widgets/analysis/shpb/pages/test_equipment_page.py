@@ -143,9 +143,11 @@ class TestClassContracts:
         }
 
     def test_provides_count(self):
-        # Documented: 22 outputs, one per rendered field except
-        # dyn:performedOn (see TestBuiltFormAgreement).
-        assert len(EquipmentPage.PROVIDES) == 22
+        # Documented: 27 outputs, one per rendered field except
+        # dyn:performedOn (see TestBuiltFormAgreement).  22 until
+        # 2026-11-20, then + lubrication condition, shaper final diameter /
+        # thickness, laser gate distance, stopper distance.
+        assert len(EquipmentPage.PROVIDES) == 27
 
     def test_provides_has_no_duplicates(self):
         assert len(set(EquipmentPage.PROVIDES)) == len(EquipmentPage.PROVIDES)
@@ -188,7 +190,12 @@ class TestClassContracts:
             "dyn:hasStrikerVelocity",
             "dyn:hasStrikerLaunchPressure",
             "dyn:hasBarrelOffset",
-            "dyn:hasLubrication",
+            "dyn:hasLubrication",          # deprecated; on the form until migrated
+            "dyn:hasLubricationCondition",
+            "dyn:hasPulseShaperFinalDiameter",
+            "dyn:hasPulseShaperFinalThickness",
+            "dyn:hasLaserGateDistance",
+            "dyn:hasStopperDistance",
         ):
             assert uri in EquipmentPage.PROVIDES
 

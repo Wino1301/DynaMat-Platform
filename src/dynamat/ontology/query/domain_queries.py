@@ -1187,6 +1187,15 @@ class DomainQueries:
         """Return raw input series required by *class_uri* via ``dyn:hasRawSeries``."""
         return self.get_series_for_class(class_uri, "dyn:hasRawSeries")
 
+    def get_optional_raw_series_for_class(self, class_uri: str) -> List[Dict[str, Any]]:
+        """Return raw input series *class_uri* may carry via ``dyn:hasOptionalRawSeries``.
+
+        Same dict shape as :meth:`get_raw_series_for_class`.  A raw file
+        without these columns is still complete (e.g. the laser gate
+        channel of ``dyn:SHPBCompression``).
+        """
+        return self.get_series_for_class(class_uri, "dyn:hasOptionalRawSeries")
+
     def get_windowed_series_metadata(self) -> Dict[str, Dict[str, Any]]:
         """
         Return metadata for ``_windowed`` series types with raw-source mapping.
