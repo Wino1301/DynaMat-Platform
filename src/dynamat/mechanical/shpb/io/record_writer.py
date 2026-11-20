@@ -979,7 +979,8 @@ def trigger_consensus(state: Any, ontology_manager: OntologyManager) -> list[str
     Bar wave speed for an elastic test, pulse-shaper rise time when the
     test names a shaper; each runs when the count of contributing tests
     reaches ``MIN_CONSENSUS_TESTS`` and is a multiple of
-    ``CONSENSUS_TRIGGER_INTERVAL``.
+    ``CONSENSUS_TRIGGER_INTERVAL``.  The rise time is kept per bar
+    system: counted and updated for the test's incident bar only.
 
     Returns
     -------
@@ -995,13 +996,15 @@ def trigger_consensus(state: Any, ontology_manager: OntologyManager) -> list[str
         runner = ConsensusRunner(ontology_manager)
         bar_material = (state.equipment_properties or {}).get('incident_bar', {}).get('material_uri')
         shaper = (state.equipment_form_data or {}).get(f"{DYN_NS}hasPulseShaper")
-        for subject, prop, applies in ((bar_material, "hasWaveSpeed", state.is_elastic),
-                                       (shaper, "hasRiseTime", True)):
+        incident_bar = (state.equipment_form_data or {}).get(f"{DYN_NS}hasIncidentBar")
+        for subject, prop, applies, bar_system in (
+                (bar_material, "hasWaveSpeed", state.is_elastic, None),
+                (shaper, "hasRiseTime", True, incident_bar)):
             if not (subject and applies):
                 continue
-            n = runner.count_tests(subject, prop)
+            n = runner.count_tests(subject, prop, bar_system)
             if n >= config.MIN_CONSENSUS_TESTS and n % config.CONSENSUS_TRIGGER_INTERVAL == 0:
-                runner.run(subject, property_name=prop)
+                runner.run(subject, property_name=prop, bar_system=bar_system)
                 ran.append(prop)
                 logger.info("%s consensus updated (N=%d)", prop, n)
     except Exception as exc:  # consensus never blocks a saved test

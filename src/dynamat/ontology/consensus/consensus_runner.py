@@ -26,6 +26,14 @@ changes in the file (see :meth:`ConsensusRunner._write_consensus`).
 Specimen scanning covers both specimen roots so tests on restricted
 specimens contribute to their material's (restricted) consensus.
 
+**A pulse shaper's rise time is kept per bar system** (since
+2026-11-20): the rise time depends on the bars the shaper is used on, so
+the tests are grouped by their ``dyn:hasIncidentBar`` and each group
+gets its own Consensus value, tagged ``dyn:forIncidentBar <bar>``.
+Tests that name no incident bar pool into one untagged value (the
+pre-2026-11-20 shape).  When every contributing test names a bar, the
+first tagged write replaces a stored untagged (pooled) value.
+
 **An elastic test measures the bar wave speed only on independently
 measured gauges.**  Its speed is ``(d_inc + d_trs) / lag``; when either
 gauge's ``dyn:hasDistanceFromSpecimen`` was itself derived from test
@@ -53,6 +61,8 @@ Ontology Terms
   distances, whose ``dc:source`` decides whether the test measures the
   wave speed (catalog entries; the ontology graph)
 - ``dyn:hasPulseShaper`` — links test to pulse shaper for rise-time matching
+- ``dyn:forIncidentBar`` — tags each per-bar-system rise-time Consensus
+  value with the incident bar its tests used (``dyn:hasIncidentBar``)
 - ``qudt:QuantityValue`` — BNode pattern for the consensus value written back
 - ``qudt:numericValue`` — numeric payload of the consensus BNode
 - ``qudt:standardUncertainty`` — the contributing tests' sample standard deviation (the standard error of the weighted mean is only logged)
@@ -128,14 +138,23 @@ _PROPERTY_CONFIG = {
         "unit": UNIT["M-PER-SEC"],
         "quantity_kind": QKDV.Velocity,
         "catalog_class": str(DYN.Material),
+        "per_bar_system": False,
     },
     "hasRiseTime": {
         "measured_prop": DYN.hasPulseRiseTime,
         "unit": UNIT.MicroSEC,
         "quantity_kind": QKDV.Time,
         "catalog_class": str(DYN.PulseShaper),
+        # One Consensus value per incident bar, tagged dyn:forIncidentBar.
+        "per_bar_system": True,
     },
 }
+
+#: Tags a per-bar-system Consensus value with its incident bar.
+BAR_SYSTEM_TAG = DYN.forIncidentBar
+
+#: One aggregable measurement: (value, uncertainty, test URI, incident bar URI or None).
+_Measurement = Tuple[float, float, str, "str | None"]
 
 
 class ConsensusRunner:
@@ -172,7 +191,7 @@ class ConsensusRunner:
         self.om = ontology_manager
 
     def count_tests(
-        self, individual_uri: str, property_name: str,
+        self, individual_uri: str, property_name: str, bar_system: str | None = None,
     ) -> int:
         """
         Count tests contributing aggregable measurements for a property.
@@ -191,6 +210,9 @@ class ConsensusRunner:
             Full URI of the target individual (material or pulse shaper).
         property_name : str
             Consensus property name (``"hasWaveSpeed"`` or ``"hasRiseTime"``).
+        bar_system : str or None, optional
+            Incident bar URI: count only the tests on that bar (the
+            per-bar-system rise time); ``None`` counts every test.
 
         Returns
         -------
@@ -202,11 +224,10 @@ class ConsensusRunner:
             :meth:`_collect_measurements` so the count matches what the
             aggregator would actually consume.
         """
-        measurements = self._collect_measurements(individual_uri, property_name)
-        return len(measurements)
+        return len(self._collect_measurements(individual_uri, property_name, bar_system))
 
     def run(
-        self, individual_uri: str, property_name: str,
+        self, individual_uri: str, property_name: str, bar_system: str | None = None,
     ) -> bool:
         """
         Run consensus aggregation for one property and write the result.
@@ -226,11 +247,17 @@ class ConsensusRunner:
         property_name : str
             Consensus property name; must be a key of ``_PROPERTY_CONFIG``
             (``"hasWaveSpeed"`` or ``"hasRiseTime"``).
+        bar_system : str or None, optional
+            For a per-bar-system property (the rise time): the incident
+            bar whose Consensus value to update; ``None`` updates every
+            bar system with enough tests (and the untagged value of the
+            tests that name no bar).  Ignored for the wave speed.
 
         Returns
         -------
         bool
-            ``True`` if a consensus BNode was written; ``False`` if the
+            ``True`` if a consensus BNode was written (any bar system);
+            ``False`` if the
             property is unknown, fewer than ``config.MIN_CONSENSUS_TESTS``
             valid measurements were found, or no user-individuals file
             can take the value (see :meth:`_resolve_target_file`).
@@ -240,47 +267,66 @@ class ConsensusRunner:
             logger.warning(f"Unknown consensus property: {property_name}")
             return False
 
-        measurements = self._collect_measurements(individual_uri, property_name)
+        scanned = self._scan(individual_uri, property_name)
+        if cfg["per_bar_system"]:
+            groups: dict[str | None, list[Tuple[float, float, str]]] = {}
+            for value, unc, test, bar in scanned:
+                groups.setdefault(bar, []).append((value, unc, test))
+            if bar_system is not None:
+                groups = {bar_system: groups.get(bar_system, [])}
+            # A stored untagged (pooled) value is superseded once every
+            # test names its bar: the first tagged write replaces it.
+            replace_untagged = not any(bar is None for *_, bar in scanned)
+        else:
+            groups = {None: [m[:3] for m in scanned]}
+            replace_untagged = False
 
-        result = inverse_variance_weighted_mean(
-            measurements,
-            min_tests=config.MIN_CONSENSUS_TESTS,
-        )
+        target_file = None
+        written = False
+        for bar, measurements in sorted(groups.items(), key=lambda item: item[0] or ""):
+            result = inverse_variance_weighted_mean(
+                measurements,
+                min_tests=config.MIN_CONSENSUS_TESTS,
+            )
+            where = f" for bar system {bar.split('#')[-1]}" if bar else ""
+            if result is None:
+                logger.info(
+                    f"Consensus skipped for {property_name} on "
+                    f"{individual_uri}{where} — {len(measurements)} measurements "
+                    f"(need {config.MIN_CONSENSUS_TESTS})"
+                )
+                continue
 
-        if result is None:
+            if target_file is None:
+                target_file = self._resolve_target_file(individual_uri, cfg["catalog_class"])
+                if target_file is None:
+                    logger.warning(
+                        f"Consensus not written for {property_name} on "
+                        f"{individual_uri}: the individual is neither stored in "
+                        f"the user individuals tree nor known to the ontology"
+                    )
+                    return False
+
+            self._write_consensus(
+                individual_uri=individual_uri,
+                property_name=property_name,
+                result=result,
+                unit_uri=cfg["unit"],
+                qkdv_uri=cfg["quantity_kind"],
+                target_file=target_file,
+                bar_system=bar,
+                replace_untagged=replace_untagged,
+            )
+            written = True
+
             logger.info(
-                f"Consensus skipped for {property_name} on "
-                f"{individual_uri} — {len(measurements)} measurements "
-                f"(need {config.MIN_CONSENSUS_TESTS})"
+                f"Consensus written: {property_name} on "
+                f"{individual_uri.split('#')[-1]}{where} = "
+                f"{result.value:.4f} +/- {result.uncertainty:.4f} "
+                f"(N={result.n_tests}; standard error of the mean "
+                f"{result.standard_error:.4f})"
             )
-            return False
-
-        target_file = self._resolve_target_file(individual_uri, cfg["catalog_class"])
-        if target_file is None:
-            logger.warning(
-                f"Consensus not written for {property_name} on "
-                f"{individual_uri}: the individual is neither stored in "
-                f"the user individuals tree nor known to the ontology"
-            )
-            return False
-
-        self._write_consensus(
-            individual_uri=individual_uri,
-            property_name=property_name,
-            result=result,
-            unit_uri=cfg["unit"],
-            qkdv_uri=cfg["quantity_kind"],
-            target_file=target_file,
-        )
-
-        logger.info(
-            f"Consensus written: {property_name} on "
-            f"{individual_uri.split('#')[-1]} = "
-            f"{result.value:.4f} +/- {result.uncertainty:.4f} "
-            f"(N={result.n_tests}; standard error of the mean "
-            f"{result.standard_error:.4f})"
-        )
-        return True
+        return written
 
     # ── Private helpers ──────────────────────────────────────────────────
 
@@ -379,8 +425,17 @@ class ConsensusRunner:
         return fields
 
     def _collect_measurements(
-        self, individual_uri: str, property_name: str,
+        self, individual_uri: str, property_name: str, bar_system: str | None = None,
     ) -> List[Tuple[float, float, str]]:
+        """Aggregable ``(value, uncertainty, test URI)`` measurements, of one bar system when given.
+
+        *bar_system* (an incident bar URI) keeps the tests on that bar
+        only; ``None`` keeps every test.  See :meth:`_scan`.
+        """
+        return [(value, unc, test) for value, unc, test, bar in self._scan(individual_uri, property_name)
+                if bar_system is None or bar == bar_system]
+
+    def _scan(self, individual_uri: str, property_name: str) -> List[_Measurement]:
         """Scan test TTL files and return aggregable measured QV values.
 
         ``_extract_from_file`` extracts every QV BNode tied to the target
@@ -391,7 +446,8 @@ class ConsensusRunner:
         :meth:`run` share — guarantees that ``count_tests`` matches the
         aggregable count, not the raw extracted count.
 
-        Returns list of (value, uncertainty, test_uri) tuples.
+        Returns list of (value, uncertainty, test_uri, incident bar URI
+        or ``None``) tuples.
         """
         cfg = _PROPERTY_CONFIG.get(property_name)
         if cfg is None:
@@ -408,7 +464,7 @@ class ConsensusRunner:
             # write side routes their consensus to the restricted file).
             scan_dirs = [config.ELASTIC_DIR, *config.specimen_roots()]
 
-        measurements: List[Tuple[float, float, str]] = []
+        measurements: List[_Measurement] = []
 
         for scan_dir in scan_dirs:
             if not scan_dir.exists():
@@ -436,9 +492,9 @@ class ConsensusRunner:
         individual_uri: str,
         property_name: str,
         measured_prop: URIRef,
-    ) -> List[Tuple[float, float, str]]:
-        """Parse a single test TTL and extract relevant measurements."""
-        results: List[Tuple[float, float, str]] = []
+    ) -> List[_Measurement]:
+        """Parse a single test TTL and extract relevant measurements (with each test's incident bar)."""
+        results: List[_Measurement] = []
 
         try:
             g = Graph()
@@ -465,7 +521,8 @@ class ConsensusRunner:
                 val_f = float(value.toPython())
                 unc_f = float(unc.toPython()) if unc is not None else 0.0
 
-                results.append((val_f, unc_f, str(test_subj)))
+                bar = g.value(test_subj, DYN.hasIncidentBar)
+                results.append((val_f, unc_f, str(test_subj), str(bar) if bar is not None else None))
 
         except Exception as e:
             logger.debug(f"Skipping {ttl_file}: {e}")
@@ -537,9 +594,17 @@ class ConsensusRunner:
         unit_uri: URIRef,
         qkdv_uri: URIRef,
         target_file: Path,
+        bar_system: str | None = None,
+        replace_untagged: bool = False,
     ) -> None:
         """
         Write the consensus QV BNode into *target_file*, editing only its block.
+
+        *bar_system* tags the value ``dyn:forIncidentBar <bar>`` (the
+        per-bar-system rise time); the Consensus value replaced is the one
+        with the same tag (untagged for ``None``), plus an untagged
+        (pooled) one when *replace_untagged*.  Other bar systems' values
+        stay.
 
         The graph change is the same as ever: every BNode on the
         property whose ``dc:source`` is ``"Consensus"`` is removed (with
@@ -573,11 +638,14 @@ class ConsensusRunner:
             (DC.source, Literal("Consensus", datatype=XSD.string)),
             *((PROV.wasDerivedFrom, URIRef(test_uri)) for test_uri in result.test_uris),
         ]
+        if bar_system is not None:
+            qv.append((BAR_SYSTEM_TAG, URIRef(bar_system)))
+        replaces = _Replaces(bar_system, replace_untagged)
 
         g = Graph()
         if not target_file.exists():
             target_file.parent.mkdir(parents=True, exist_ok=True)
-            self._full_write(g, individual_ref, property_ref, qv, target_file)
+            self._full_write(g, individual_ref, property_ref, qv, target_file, replaces)
             return
 
         raw = target_file.read_bytes()
@@ -591,9 +659,9 @@ class ConsensusRunner:
             expected = Graph()
             for triple in g:
                 expected.add(triple)
-            self._replace_consensus(expected, individual_ref, property_ref, qv)
+            self._replace_consensus(expected, individual_ref, property_ref, qv, replaces)
             new_text = _splice_consensus(
-                text, g, expected, individual_ref, property_ref, qv,
+                text, g, expected, individual_ref, property_ref, qv, replaces,
             )
         if new_text is None:
             logger.warning(
@@ -601,29 +669,29 @@ class ConsensusRunner:
                 f"could not be placed in {target_file} as text; re-serializing "
                 f"the whole file"
             )
-            self._full_write(g, individual_ref, property_ref, qv, target_file)
+            self._full_write(g, individual_ref, property_ref, qv, target_file, replaces)
             return
         target_file.write_bytes(new_text.encode("utf-8"))
 
     def _full_write(
         self, g: Graph, individual_ref: URIRef, property_ref: URIRef,
-        qv: list[tuple[URIRef, Node]], target_file: Path,
+        qv: list[tuple[URIRef, Node]], target_file: Path, replaces: _Replaces,
     ) -> None:
         """Apply the consensus change to *g* and serialize all of it to *target_file* (the fallback)."""
         # Canonical prefixes (dc -> dcterms, ...): without them rdflib
         # writes dc:source under an auto-bound ``dct:`` prefix.
         self.om.namespace_manager.setup_graph_namespaces(g)
-        self._replace_consensus(g, individual_ref, property_ref, qv)
+        self._replace_consensus(g, individual_ref, property_ref, qv, replaces)
         g.serialize(target_file, format="turtle")
 
     @classmethod
     def _replace_consensus(
         cls, g: Graph, individual_ref: URIRef, property_ref: URIRef,
-        qv: list[tuple[URIRef, Node]],
+        qv: list[tuple[URIRef, Node]], replaces: _Replaces,
     ) -> None:
-        """Drop every Consensus BNode on the property from *g* and add one built from *qv*."""
+        """Drop the Consensus BNodes on the property *replaces* names from *g* and add one built from *qv*."""
         for qv_bnode in list(g.objects(individual_ref, property_ref)):
-            if isinstance(qv_bnode, BNode) and _is_consensus(g, qv_bnode):
+            if isinstance(qv_bnode, BNode) and _is_consensus(g, qv_bnode) and replaces.covers(g, qv_bnode):
                 cls._remove_bnode_tree(g, qv_bnode)
                 g.remove((individual_ref, property_ref, qv_bnode))
         bnode = BNode()
@@ -647,11 +715,26 @@ def _is_consensus(g: Graph, node: Node) -> bool:
     return any(str(source) == "Consensus" for source in g.objects(node, DC.source))
 
 
+class _Replaces:
+    """Which stored Consensus values a write replaces: the same bar-system tag, and the untagged one if asked."""
+
+    def __init__(self, bar_system: str | None, replace_untagged: bool) -> None:
+        self.bar_system = bar_system
+        self.replace_untagged = replace_untagged
+
+    def covers(self, g: Graph, node: Node) -> bool:
+        tag = g.value(node, BAR_SYSTEM_TAG)
+        if tag is None:
+            return self.bar_system is None or self.replace_untagged
+        return str(tag) == self.bar_system
+
+
 def _block_is_consensus(
     block: str, prefixes: dict[str, str], subject: URIRef, prop: URIRef,
+    replaces: _Replaces | None = None,
 ) -> bool:
     """
-    Whether one ``[ ... ]`` block of the file is a Consensus value.
+    Whether one ``[ ... ]`` block of the file is a Consensus value (that *replaces* covers, when given).
 
     Parsed on its own, with the file's prefixes, as the object of
     ``subject prop``.
@@ -667,7 +750,8 @@ def _block_is_consensus(
         g.parse(data=f"{head}<{subject}> <{prop}> {block} .", format="turtle")
     except Exception as exc:  # rdflib raises a variety of parser errors
         raise ValueError(f"block does not parse alone: {exc}") from exc
-    return any(_is_consensus(g, node) for node in g.objects(subject, prop))
+    return any(_is_consensus(g, node) and (replaces is None or replaces.covers(g, node))
+               for node in g.objects(subject, prop))
 
 
 def _block_indent(text: str, block: turtle_text.Frame) -> str | None:
@@ -708,6 +792,7 @@ def _render_qv(
 def _splice_consensus(
     text: str, before: Graph, expected: Graph,
     subject: URIRef, prop: URIRef, qv: list[tuple[URIRef, Node]],
+    replaces: _Replaces | None = None,
 ) -> str | None:
     """
     *text* with the Consensus block of ``subject prop`` replaced or inserted.
@@ -715,9 +800,12 @@ def _splice_consensus(
     Located with :mod:`dynamat.ontology.turtle_text`:
 
     - **Replace**: the one ``[ ... ]`` block under ``subject prop`` that
-      is a Consensus value is swapped for the new block, at its own
-      indent and line ending; the punctuation around it stays.
-    - **Insert** (no Consensus block yet): a ``prop [ ... ]`` line goes
+      is a Consensus value *replaces* covers (by default any; with a
+      bar-system tag, the block with the same tag, or an untagged one
+      when asked) is swapped for the new block, at its own indent and
+      line ending; the punctuation around it stays.
+    - **Insert** (no such Consensus block yet, e.g. a new bar system
+      beside another one's value): a ``prop [ ... ]`` line goes
       into the subject's statement (the one already holding ``prop``,
       else the first) in rdflib's predicate order, at the indent of a
       sibling block or the statement's predicate indent plus
@@ -734,7 +822,7 @@ def _splice_consensus(
         *expected*; ``None`` when the layout is not handled (the
         caller re-serializes): a tokenizer failure, a ``prop`` value
         written as a labelled ``_:b`` node (text blocks do not match the
-        graph's blank nodes), more than one Consensus block, a block
+        graph's blank nodes), more than one Consensus block to replace, a block
         that does not parse alone, or a failed isomorphism check.
     """
     try:
@@ -761,7 +849,7 @@ def _splice_consensus(
     try:
         consensus = [
             (frame, block) for frame, block in blocks
-            if _block_is_consensus(text[block.start:block.end], prefixes, subject, prop)
+            if _block_is_consensus(text[block.start:block.end], prefixes, subject, prop, replaces)
         ]
     except ValueError as exc:
         logger.debug(f"Consensus splice: {exc}")

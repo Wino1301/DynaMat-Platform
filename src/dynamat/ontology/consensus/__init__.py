@@ -16,7 +16,7 @@ Ontology Terms
 - ``qudt:QuantityValue`` — BNode pattern written back to catalog individuals
 - ``dc:source`` — provenance marker; only ``"Consensus"`` BNodes are replaced
 - ``dyn:hasWaveSpeed`` — consensus target on material individuals
-- ``dyn:hasRiseTime`` — consensus target on pulse-shaper individuals
+- ``dyn:hasRiseTime`` — consensus target on pulse-shaper individuals, one value per bar system (``dyn:forIncidentBar``)
 
 Related Modules
 ---------------

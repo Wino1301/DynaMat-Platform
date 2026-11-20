@@ -1096,3 +1096,78 @@ class TestSurgicalWrite:
         values = [float(g.value(bn, QUDT.numericValue)) for bn in g.objects(SHAPER, DYN.hasRiseTime)]
         assert values == [15.25]
         assert isomorphic(g, _full_rewrite_graph(runner, original, env["ontology"], monkeypatch))
+
+
+# ============================================================================
+# Rise time per bar system (2026-11-20)
+# ============================================================================
+
+DCS_BAR = URIRef(DYN["IncidentBar_DCS"])
+
+
+def _rise_tests_on(env, bar, values, start=0, unc=1.0):
+    """Rise-time tests on *bar* (``None``: no incident bar) for SHAPER."""
+    for i, v in enumerate(values, start):
+        folder = env["elastic"] / f"B{i}"
+        folder.mkdir()
+        write_rise_time_test(folder / "test.ttl", URIRef(DYN[f"BarRise{i}"]), SHAPER, v, unc)
+        if bar is not None:
+            g = read_graph(folder / "test.ttl")
+            g.add((URIRef(DYN[f"BarRise{i}"]), DYN.hasIncidentBar, bar))
+            g.serialize(folder / "test.ttl", format="turtle")
+
+
+def _rise_values(path):
+    """Consensus rise-time values on SHAPER: {tag or None: value}."""
+    g = read_graph(path)
+    out = {}
+    for node in g.objects(SHAPER, DYN.hasRiseTime):
+        if str(g.value(node, DC.source)) == "Consensus":
+            tag = g.value(node, DYN.forIncidentBar)
+            out[tag] = float(g.value(node, QUDT.numericValue))
+    return out
+
+
+class TestRiseTimePerBarSystem:
+
+    def test_each_bar_system_gets_its_own_tagged_value(self, env):
+        write_catalog(env["shaper_ttl"], SHAPER, DYN.PulseShaper)
+        _rise_tests_on(env, BAR, [20.0, 20.0, 20.0])
+        _rise_tests_on(env, DCS_BAR, [30.0, 30.0, 30.0], start=3)
+        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime") is True
+        assert _rise_values(env["shaper_ttl"]) == {BAR: pytest.approx(20.0), DCS_BAR: pytest.approx(30.0)}
+
+    def test_counts_are_scoped_to_the_bar_system(self, env):
+        _rise_tests_on(env, BAR, [20.0, 21.0])
+        _rise_tests_on(env, DCS_BAR, [30.0], start=2)
+        runner = ConsensusRunner(env["om"])
+        assert runner.count_tests(str(SHAPER), "hasRiseTime") == 3
+        assert runner.count_tests(str(SHAPER), "hasRiseTime", str(BAR)) == 2
+        assert runner.count_tests(str(SHAPER), "hasRiseTime", str(DCS_BAR)) == 1
+
+    def test_a_bar_system_run_leaves_the_others_and_replaces_the_pooled_value(self, env):
+        write_catalog(env["shaper_ttl"], SHAPER, DYN.PulseShaper)
+        _rise_tests_on(env, None, [10.0, 10.0, 10.0])
+        runner = ConsensusRunner(env["om"])
+        assert runner.run(str(SHAPER), "hasRiseTime") is True          # the legacy pooled value
+        assert _rise_values(env["shaper_ttl"]) == {None: pytest.approx(10.0)}
+        for child in env["elastic"].iterdir():                        # the same shots, now with bars
+            for f in child.iterdir():
+                f.unlink()
+            child.rmdir()
+        _rise_tests_on(env, BAR, [20.0, 20.0, 20.0])
+        _rise_tests_on(env, DCS_BAR, [30.0, 30.0, 30.0], start=3)
+        assert runner.run(str(SHAPER), "hasRiseTime", bar_system=str(DCS_BAR)) is True
+        assert _rise_values(env["shaper_ttl"]) == {DCS_BAR: pytest.approx(30.0)}
+        assert runner.run(str(SHAPER), "hasRiseTime", bar_system=str(BAR)) is True
+        assert _rise_values(env["shaper_ttl"]) == {BAR: pytest.approx(20.0), DCS_BAR: pytest.approx(30.0)}
+        _rise_tests_on(env, DCS_BAR, [36.0, 36.0, 36.0], start=6)
+        assert runner.run(str(SHAPER), "hasRiseTime", bar_system=str(DCS_BAR)) is True
+        assert _rise_values(env["shaper_ttl"]) == {BAR: pytest.approx(20.0), DCS_BAR: pytest.approx(33.0)}
+
+    def test_tests_without_a_bar_keep_the_untagged_value(self, env):
+        write_catalog(env["shaper_ttl"], SHAPER, DYN.PulseShaper)
+        _rise_tests_on(env, None, [10.0, 10.0, 10.0])
+        _rise_tests_on(env, BAR, [20.0, 20.0, 20.0], start=3)
+        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime") is True
+        assert _rise_values(env["shaper_ttl"]) == {None: pytest.approx(10.0), BAR: pytest.approx(20.0)}

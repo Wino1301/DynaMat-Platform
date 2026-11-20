@@ -43,7 +43,7 @@ dyn:hasThickness rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Disc thickness of the pulse shaper. URI naming convention uses micrometres; storage and form display default to millimetres."@en .
 
 ###  https://dynamat.utep.edu/ontology#hasRiseTime
-dyn:hasRiseTime rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+dyn:hasRiseTime rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:PulseShaper ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Time ;
@@ -54,7 +54,15 @@ dyn:hasRiseTime rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 1 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MicroSEC" ;
-    rdfs:comment "Typical pulse rise time (10%-85%) for this shaper, aggregated from experimental measurements via inverse-variance consensus.  Consensus-sourced values are produced by ConsensusRunner and locked read-only by the ProvenancedQuantityValueWidget."@en .
+    rdfs:comment "Typical pulse rise time (10%-85%) for this shaper, aggregated from experimental measurements via inverse-variance consensus.  Consensus-sourced values are produced by ConsensusRunner and locked read-only by the ProvenancedQuantityValueWidget.  The rise time depends on the bars the shaper is used on, so the consensus is kept per bar system (since 2026-11-20): one Consensus value per incident bar, tagged dyn:forIncidentBar, from the tests on that bar; tests that name no incident bar pool into one untagged value.  Not functional for that reason."@en .
+
+
+###  https://dynamat.utep.edu/ontology#forIncidentBar
+dyn:forIncidentBar rdf:type owl:ObjectProperty ;
+    rdfs:domain qudt:QuantityValue ;
+    rdfs:range dyn:IncidentBar ;
+    rdfs:label "For Incident Bar"@en ;
+    rdfs:comment "The incident bar of the bar system a consensus value characterises: tags each per-bar-system Consensus value of a pulse shaper's dyn:hasRiseTime, written by ConsensusRunner."@en .
 
 #################################################################
 #    Pulse Shaper Stack Layers
