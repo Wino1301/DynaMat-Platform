@@ -197,7 +197,7 @@ Examples:
     analyze.add_argument("--gauges", metavar="INC,TRS",
                          help="incident and transmission strain gauges (default: the record's)")
     analyze.add_argument("--columns", metavar="KEY=COL,...",
-                         help="time=...,incident=...,transmitted=... (default: canonical names)")
+                         help="time=...,incident=...,transmitted=...[,laser=...] (default: canonical names; laser is optional, stored when named or found)")
     analyze.add_argument("--units", metavar="KEY=UNIT,...",
                          help="unit each column was recorded in, e.g. time=unit:MicroSEC")
     analyze.add_argument("--choices", metavar="FILE",

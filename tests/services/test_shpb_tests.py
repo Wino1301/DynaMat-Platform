@@ -994,3 +994,126 @@ class TestElasticAnalysis:
         assert graph.value(test, URIRef(DYN + "hasCreatedDate")) == created
         assert (test, URIRef(DYN + "hasCalibrationCertificate"), None) in graph
         assert len(calls) == 1 and calls[0].is_elastic
+
+
+# ============================================================================
+# Test conditions added 2026-11-20 and the optional laser gate channel
+# ============================================================================
+
+DCS_CONDITIONS = {
+    **ELASTIC_CONDITIONS,
+    "hasLubricationCondition": "Lubrication_StrikerSide",
+    "hasPulseShaper": "PulseShaper_CU101_3mm_381um",
+    "hasPulseShaperFinalDiameter": {"value": 0.141, "unit": "unit:IN"},
+    "hasPulseShaperFinalThickness": {"value": 0.011, "unit": "unit:IN"},
+    "hasLaserGateDistance": {"value": 0.25, "unit": "unit:IN"},
+    "hasStopperDistance": {"value": 3.0, "unit": "unit:MilliM"},
+}
+NEW_CONDITION_MM = {"hasPulseShaperFinalDiameter": 3.5814, "hasPulseShaperFinalThickness": 0.2794,
+                    "hasLaserGateDistance": 6.35, "hasStopperDistance": 3.0}
+
+
+@pytest.fixture(scope="module")
+def laser_csv(elastic_csv, tmp_path_factory) -> Path:
+    """The bar-on-bar shot plus a laser gate column (beam blocked before the incident pulse)."""
+    import numpy as np
+    import pandas as pd
+
+    frame = pd.read_csv(elastic_csv)
+    laser = np.full(len(frame), 2.2)
+    laser[20000:28000] = 0.0
+    frame["laser_pd"] = laser
+    path = tmp_path_factory.mktemp("laser-raw") / "bar_on_bar_laser.csv"
+    frame.to_csv(path, index=False)
+    return path
+
+
+def _condition_mm(graph, test, local):
+    from rdflib.namespace import Namespace
+
+    qudt = Namespace("http://qudt.org/schema/qudt/")
+    node = graph.value(test, URIRef(DYN + local))
+    assert graph.value(node, qudt.unit) == URIRef("http://qudt.org/vocab/unit/MilliM")
+    return float(graph.value(node, qudt.numericValue))
+
+
+class TestNewConditionsAndLaserChannel:
+    def test_conditions_are_written_in_mm_and_kept_on_reanalysis(self, om, elastic_dir, elastic_csv):
+        setup = _save(om, DCS_CONDITIONS, dry_run=False)
+        assert setup.ok, _messages(setup)
+        test = URIRef(DYN + setup.test_id)
+        graph = Graph().parse(setup.ttl_path, format="turtle")
+        assert graph.value(test, URIRef(DYN + "hasLubricationCondition")) == URIRef(DYN + "Lubrication_StrikerSide")
+        for local, mm in NEW_CONDITION_MM.items():
+            assert _condition_mm(graph, test, local) == pytest.approx(mm)
+        analysed = _save(om, {"hasTestID": setup.test_id}, stage="analysis", mode="edit",
+                         raw=_elastic_raw(elastic_csv), dry_run=False, run_search_checks=False)
+        assert analysed.ok, _messages(analysed)
+        graph = Graph().parse(analysed.ttl_path, format="turtle")
+        assert graph.value(test, URIRef(DYN + "hasLubricationCondition")) == URIRef(DYN + "Lubrication_StrikerSide")
+        for local, mm in NEW_CONDITION_MM.items():
+            assert _condition_mm(graph, test, local) == pytest.approx(mm)
+
+    def test_laser_channel_is_stored_described_and_reloaded(self, om, elastic_setup, laser_csv, monkeypatch):
+        import pandas as pd
+        from dynamat.mechanical.shpb.io import record_writer
+        from dynamat.mechanical.shpb.io.ttl_loader import TestTTLLoader
+        from dynamat.services.shpb_tests import RawInput
+
+        monkeypatch.setattr(record_writer, "trigger_consensus", lambda *a, **k: [])
+        raw = RawInput(csv=laser_csv, columns={"laser": "laser_pd"},
+                       gauges={"incident": "dyn:StrainGauge_SHPB_001",
+                               "transmitted": "dyn:StrainGauge_SHPB_002"})
+        result = _save(om, {"hasTestID": ELASTIC_ID}, stage="analysis", mode="edit", raw=raw,
+                       dry_run=False, run_search_checks=False)
+        assert result.ok, _messages(result)                     # the gate passes without measuredBy
+        stored = pd.read_csv(elastic_setup / "raw" / f"{ELASTIC_ID}_raw.csv")
+        assert list(stored.columns) == ["time", "incident", "transmitted", "laser"]
+        assert stored["laser"].min() == 0.0 and stored["laser"].max() == pytest.approx(2.2)
+        graph = Graph().parse(result.ttl_path, format="turtle")
+        laser = [s for s in graph.subjects(URIRef(DYN + "hasSeriesType"), URIRef(DYN + "LaserGateSignal"))]
+        assert len(laser) == 1
+        assert (laser[0], URIRef(DYN + "measuredBy"), None) not in graph
+        assert str(graph.value(laser[0], URIRef(DYN + "hasColumnName"))) == "laser_pd"
+
+        class _State:
+            pass
+
+        state = _State()
+        TestTTLLoader(om.qudt_manager).load(result.ttl_path, state)
+        assert state.column_mapping.get("laser") == "laser_pd"
+
+    def test_a_three_column_file_stores_no_laser_signal(self, om, elastic_setup, elastic_csv, monkeypatch):
+        from dynamat.mechanical.shpb.io import record_writer
+
+        monkeypatch.setattr(record_writer, "trigger_consensus", lambda *a, **k: [])
+        result = _save(om, {"hasTestID": ELASTIC_ID}, stage="analysis", mode="edit",
+                       raw=_elastic_raw(elastic_csv), dry_run=False, run_search_checks=False)
+        assert result.ok, _messages(result)
+        graph = Graph().parse(result.ttl_path, format="turtle")
+        assert (None, URIRef(DYN + "hasSeriesType"), URIRef(DYN + "LaserGateSignal")) not in graph
+
+
+class TestRawSignalInstrumentRule:
+    """``dyn:RawSignalShape``: every raw signal names its instrument, except the laser gate channel."""
+
+    def _conforms(self, series_type: str, measured_by: bool) -> bool:
+        from dynamat.ontology.validation import SHACLValidator
+
+        g = Graph()
+        sig = URIRef(DYN + "SigX")
+        rdf_type = URIRef("http://www.w3.org/1999/02/22-rdf-syntax-ns#type")
+        g.add((sig, rdf_type, URIRef(DYN + "RawSignal")))
+        g.add((sig, URIRef(DYN + "hasSeriesType"), URIRef(DYN + series_type)))
+        if measured_by:
+            gauge = URIRef(DYN + "GaugeX")
+            g.add((gauge, rdf_type, URIRef(DYN + "MeasurementEquipment")))
+            g.add((sig, URIRef(DYN + "measuredBy"), gauge))
+        report = SHACLValidator().validate(g)
+        # hasSamplingInterval is left out on purpose; only the instrument rule (sh:or) is read
+        return not any("must conform to one or more shapes" in v.message for v in report.violations)
+
+    def test_rule(self):
+        assert self._conforms("IncidentPulse", measured_by=True)
+        assert not self._conforms("IncidentPulse", measured_by=False)
+        assert self._conforms("LaserGateSignal", measured_by=False)

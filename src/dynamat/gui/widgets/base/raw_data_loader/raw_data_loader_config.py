@@ -5,12 +5,14 @@ Role
 ----
 Holds the parameters that drive the raw-data loader's behaviour:
 which ontology class supplies the required series list (via
-``dyn:hasRawSeries``), file-dialog filters, default directory, and
-preview row count. Supports both ontology-driven and manual modes.
+``dyn:hasRawSeries``) and the optional one (``dyn:hasOptionalRawSeries``),
+file-dialog filters, default directory, and preview row count. Supports
+both ontology-driven and manual modes.
 
 Ontology Terms
 --------------
 - ``dyn:hasRawSeries`` — followed when ``test_class_uri`` is set
+- ``dyn:hasOptionalRawSeries`` — followed when ``test_class_uri`` is set
 - ``dyn:SHPBCompression`` — typical ``test_class_uri`` value
 
 Related Modules

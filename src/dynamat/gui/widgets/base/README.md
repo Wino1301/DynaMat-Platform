@@ -22,7 +22,7 @@ Properties:
 - `dc:source` / `dc:bibliographicCitation` / `dc:contributor` / `dc:created` — the provenance row of `ProvenancedQuantityValueWidget`
 - `gui:hasSelectorRole` — drives the column / filter / detail split in `EntitySelectorWidget`
 - `gui:hasDisplayName` / `gui:hasDisplayOrder` — drives label / row order in `PropertyDisplayWidget` and `RawDataLoaderWidget` separator combo
-- `dyn:hasRawSeries` — drives the required-series list in `RawDataLoaderWidget`
+- `dyn:hasRawSeries` / `dyn:hasOptionalRawSeries` — drive the required-series list and the optional rows in `RawDataLoaderWidget`
 - `dyn:hasDefaultColumnName` — drives auto-mapping by column name
 - `dyn:hasDelimiterCharacter` — supplies the actual separator string
 - `dyn:hasMaterial` — typical follow-link key for `PropertyDisplayWidget`

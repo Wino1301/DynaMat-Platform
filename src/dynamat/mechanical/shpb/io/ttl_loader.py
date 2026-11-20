@@ -143,6 +143,7 @@ _SERIES_TYPE_TO_KEY = {
     "Time": "time",
     "IncidentPulse": "incident",
     "TransmittedPulse": "transmitted",
+    "LaserGateSignal": "laser",   # optional raw series (dyn:hasOptionalRawSeries)
 }
 
 # PulseDetectionParams URI suffix → detection_form_data key.  The exporter

@@ -305,10 +305,13 @@ class RawInput:
     Attributes
     ----------
     csv : pathlib.Path
-        Raw CSV (header row; one time and two gauge columns).
+        Raw CSV (header row; one time and two gauge columns, optionally
+        a laser gate column).
     columns : mapping of str to str
-        ``time`` / ``incident`` / ``transmitted`` -> column name; a
-        channel left out is found by its canonical name (case ignored).
+        ``time`` / ``incident`` / ``transmitted`` (and the optional
+        ``laser``) -> column name; a channel left out is found by its
+        canonical name (case ignored), an optional one neither named nor
+        found is not stored.
     units : mapping of str to str
         Channel -> unit the column was recorded in (``unit:MicroSEC``,
         ``unit:MilliV``, ...); default: the raw series unit (ms, V).

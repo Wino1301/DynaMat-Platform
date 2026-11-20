@@ -99,6 +99,9 @@ Ontology Terms
   of :func:`expected_shifts`
 - ``dyn:hasSeriesUnit`` -- the raw series units :func:`load_raw_csv`
   converts to
+- ``dyn:hasRawSeries`` / ``dyn:hasOptionalRawSeries`` -- the required
+  (:data:`RAW_CHANNELS`) and optional (:data:`OPTIONAL_RAW_CHANNELS`,
+  ``dyn:LaserGateSignal``) raw channels :func:`load_raw_csv` maps
 
 Related Modules
 ---------------
@@ -338,10 +341,11 @@ def resolve_raw_column(
 
     Resolution order — **canonical name first**:
 
-    1. The canonical name itself (``time`` / ``incident`` / ``transmitted``).
-       ``export_page`` renames the imported frame to these before writing
-       ``raw/``, and ``CSVDataHandler.validate_structure`` rejects anything
-       else, so every stored raw CSV uses them.
+    1. The canonical name itself (``time`` / ``incident`` / ``transmitted``,
+       and the optional ``laser``).  The export renames the mapped columns
+       of the imported frame to these before writing ``raw/``, and
+       ``CSVDataHandler.validate_structure`` requires the three, so every
+       stored raw CSV uses them.
     2. A case-insensitive match, for hand-edited files.
     3. ``dyn:hasColumnName`` from the TTL, as a last resort.
 
@@ -357,7 +361,8 @@ def resolve_raw_column(
     raw_df : pandas.DataFrame
         The stored ``raw/`` frame. ``None`` is tolerated and yields ``None``.
     channel : str
-        Canonical channel name — ``'time'``, ``'incident'`` or ``'transmitted'``.
+        Canonical channel name — ``'time'``, ``'incident'``, ``'transmitted'``
+        or the optional ``'laser'``.
     column_mapping : dict of str to str
         Canonical name → the operator's original DAQ column name. Provenance
         about the source export, consulted only as the last resort above.
@@ -732,6 +737,11 @@ def resolve_dt_ms(state: AnalysisState) -> float:
 #: ``dyn:SHPBCompression``, by their default column names).
 RAW_CHANNELS: tuple[str, ...] = ('time', 'incident', 'transmitted')
 
+#: Raw channels a test may carry but does not need (the ontology's
+#: ``dyn:hasOptionalRawSeries`` of ``dyn:SHPBCompression``): mapped when
+#: named or found by canonical name, skipped otherwise.
+OPTIONAL_RAW_CHANNELS: tuple[str, ...] = ('laser',)
+
 
 def load_specimen_data(specimen_uri: str, ontology_manager: OntologyManager) -> dict[str, Any] | None:
     """Specimen properties, flat-keyed by full ``dyn:`` URI.
@@ -788,9 +798,11 @@ def load_raw_csv(
     ontology_manager : OntologyManager
         Raw series units, unit conversion.
     column_mapping : dict or None, optional
-        ``time`` / ``incident`` / ``transmitted`` -> column name in the
+        ``time`` / ``incident`` / ``transmitted`` (and the optional
+        ``laser``, :data:`OPTIONAL_RAW_CHANNELS`) -> column name in the
         CSV; a channel left out is found by its canonical name (case
-        ignored).
+        ignored).  An optional channel neither named nor found is
+        skipped.
     unit_mapping : dict or None, optional
         Channel -> unit the column was recorded in (URI or ``unit:``
         CURIE); a channel left out is taken to be in its series unit.
@@ -798,7 +810,8 @@ def load_raw_csv(
     Raises
     ------
     ValueError
-        A channel has no column, or a unit does not convert.
+        A required channel has no column, a named optional column is
+        missing, or a unit does not convert.
     """
     from dynamat.ontology.core.namespace_manager import NamespaceManager
     from dynamat.ontology.qudt import QUDTConverter
@@ -815,10 +828,21 @@ def load_raw_csv(
             raise ValueError(f"no {channel!r} column in {path.name} "
                              f"(columns: {list(frame.columns)})")
         columns[channel] = column
+    for channel in OPTIONAL_RAW_CHANNELS:
+        name = given.get(channel)
+        column = name if name in frame.columns else resolve_raw_column(frame, channel, {})
+        if column is None:
+            if name:
+                raise ValueError(f"no {name!r} column for {channel!r} in {path.name} "
+                                 f"(columns: {list(frame.columns)})")
+            continue
+        columns[channel] = column
 
+    queries = ontology_manager.domain_queries
     series_units = {
         s.get('default_column_name'): s.get('unit')
-        for s in ontology_manager.domain_queries.get_raw_series_for_class(f"{DYN_NS}SHPBCompression")
+        for s in (*queries.get_raw_series_for_class(f"{DYN_NS}SHPBCompression"),
+                  *queries.get_optional_raw_series_for_class(f"{DYN_NS}SHPBCompression"))
     }
     converter = QUDTConverter(ontology_manager.qudt_manager)
     units: dict[str, dict[str, str]] = {}

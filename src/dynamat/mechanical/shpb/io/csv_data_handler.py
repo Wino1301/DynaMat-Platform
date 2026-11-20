@@ -64,6 +64,9 @@ class CSVDataHandler:
     REQUIRED_COLUMNS : list of str
         ``['time', 'incident', 'transmitted']`` — the three columns
         the SHPB analysis pipeline consumes from raw CSVs.
+    OPTIONAL_COLUMNS : list of str
+        ``['laser']`` — optional raw channels (``dyn:hasOptionalRawSeries``),
+        checked like the required ones when present.
     MIN_DATA_POINTS : int
         ``10`` — minimum row count below which
         :meth:`validate_structure` raises.
@@ -83,6 +86,7 @@ class CSVDataHandler:
     """
 
     REQUIRED_COLUMNS = ['time', 'incident', 'transmitted']
+    OPTIONAL_COLUMNS = ['laser']
     MIN_DATA_POINTS = 10
 
     def __init__(self, data: pd.DataFrame):
@@ -97,12 +101,13 @@ class CSVDataHandler:
 
         1. The three :attr:`REQUIRED_COLUMNS` are present.
         2. Row count is at least :attr:`MIN_DATA_POINTS`.
-        3. Each required column has a numeric dtype.
-        4. No NaN or Inf values in the required columns.
+        3. Each required column (and each :attr:`OPTIONAL_COLUMNS`
+           column present) has a numeric dtype.
+        4. No NaN or Inf values in those columns.
         5. The ``time`` column is strictly monotonically increasing.
 
-        Extra columns trigger a warning but do not fail validation —
-        the writer ignores them on save.
+        Other columns trigger a warning but do not fail validation;
+        :meth:`save_to_csv` writes them unchecked.
 
         Raises
         ------
@@ -121,9 +126,10 @@ class CSVDataHandler:
             )
 
         # Check for extra columns (warn but don't fail)
-        extra_cols = set(self.data.columns) - set(self.REQUIRED_COLUMNS)
+        extra_cols = set(self.data.columns) - set(self.REQUIRED_COLUMNS) - set(self.OPTIONAL_COLUMNS)
         if extra_cols:
-            logger.warning(f"DataFrame contains extra columns (will be ignored): {extra_cols}")
+            logger.warning(f"DataFrame contains extra columns (saved, not validated): {extra_cols}")
+        checked = self.REQUIRED_COLUMNS + [c for c in self.OPTIONAL_COLUMNS if c in self.data.columns]
 
         # Check minimum data points
         if len(self.data) < self.MIN_DATA_POINTS:
@@ -133,7 +139,7 @@ class CSVDataHandler:
             )
 
         # Check data types are numeric
-        for col in self.REQUIRED_COLUMNS:
+        for col in checked:
             if not pd.api.types.is_numeric_dtype(self.data[col]):
                 raise ValueError(
                     f"Column '{col}' must be numeric, "
@@ -141,7 +147,7 @@ class CSVDataHandler:
                 )
 
         # Check for NaN values
-        for col in self.REQUIRED_COLUMNS:
+        for col in checked:
             nan_count = self.data[col].isna().sum()
             if nan_count > 0:
                 raise ValueError(
@@ -150,7 +156,7 @@ class CSVDataHandler:
                 )
 
         # Check for Inf values
-        for col in self.REQUIRED_COLUMNS:
+        for col in checked:
             inf_count = np.isinf(self.data[col]).sum()
             if inf_count > 0:
                 raise ValueError(

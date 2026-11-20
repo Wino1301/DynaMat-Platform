@@ -4,12 +4,13 @@ Ontology-driven CSV / TSV / Excel ingestion with column-to-series mapping.
 
 ## Role in the Platform
 
-The platform's reusable file-load widget for any wizard that ingests raw tabular data. Reads required `dyn:DataSeries` types from the ontology via `dyn:hasRawSeries`, builds one column-mapping row per series with a QUDT unit dropdown, auto-maps columns by name (`dyn:hasDefaultColumnName`) and falls back to position. The lower-level `DataFileWidget` handles file selection, separator, and header-skip on its own and is reusable in non-mapping contexts.
+The platform's reusable file-load widget for any wizard that ingests raw tabular data. Reads required `dyn:DataSeries` types from the ontology via `dyn:hasRawSeries`, builds one column-mapping row per series with a QUDT unit dropdown, auto-maps columns by name (`dyn:hasDefaultColumnName`) and falls back to position. Optional series (`dyn:hasOptionalRawSeries`, e.g. the SHPB laser gate channel) get a row marked "(optional)" after the required ones: mapped by name or by hand, never by position, and not needed for a complete mapping. The lower-level `DataFileWidget` handles file selection, separator, and header-skip on its own and is reusable in non-mapping contexts.
 
 ## Ontology Terms Used
 
 Properties:
 - `dyn:hasRawSeries` — drives the required-series list (consumed via `domain_queries.get_raw_series_for_class`)
+- `dyn:hasOptionalRawSeries` — drives the optional rows (consumed via `domain_queries.get_optional_raw_series_for_class`)
 - `dyn:hasDefaultColumnName` — drives auto-mapping by column name
 - `dyn:hasDelimiterCharacter` — supplies the actual separator character
 - `qudt:hasQuantityKind` — drives the per-row unit dropdown contents

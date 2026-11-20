@@ -5,15 +5,20 @@ Role
 ----
 Composes :class:`DataFileWidget` (file load + parser settings) with a
 column-mapping section (one row per ``dyn:DataSeries`` required by the
-target test class) and a preview table. Auto-maps columns by
-``dyn:hasDefaultColumnName`` and falls back to position when no name
-matches. Each row gets a QUDT unit dropdown driven by the series'
-``qudt:hasQuantityKind``.
+target test class, then one per optional series) and a preview table.
+Auto-maps columns by ``dyn:hasDefaultColumnName`` and falls back to
+position when no name matches (required rows only: an optional row is
+mapped by name or by hand, never by position). Each row gets a QUDT
+unit dropdown driven by the series' ``qudt:hasQuantityKind``. The
+mapping is complete when every required row has a column; an optional
+row left empty is not mapped.
 
 Ontology Terms
 --------------
 - ``dyn:hasRawSeries`` — drives the required-series list (via
   :meth:`OntologyManager.domain_queries.get_raw_series_for_class`)
+- ``dyn:hasOptionalRawSeries`` — drives the optional rows (via
+  :meth:`OntologyManager.domain_queries.get_optional_raw_series_for_class`)
 - ``dyn:hasDefaultColumnName`` — drives the auto-mapping pass
 - ``qudt:hasQuantityKind`` — supplies the per-row unit dropdown
 
@@ -24,7 +29,8 @@ Related Modules
 - :mod:`dynamat.ontology.qudt` — supplies the
   :class:`QUDTManager` consumed for unit lists
 - :mod:`dynamat.ontology.query.domain_queries` — supplies
-  :meth:`get_raw_series_for_class`
+  :meth:`get_raw_series_for_class` and
+  :meth:`get_optional_raw_series_for_class`
 """
 
 import logging
@@ -80,6 +86,9 @@ class _SeriesMapping:
         QUDT quantity kind that scopes the per-row unit dropdown.
     default_unit : str or None
         QUDT unit URI selected by default.
+    optional : bool
+        ``True`` for a ``dyn:hasOptionalRawSeries`` row: not needed for
+        a complete mapping, never auto-mapped by position.
     column_combo : QComboBox, optional
         Live combo for column choice; populated on file load.
     unit_combo : QComboBox, optional
@@ -91,6 +100,7 @@ class _SeriesMapping:
     series_type_uri: str
     quantity_kind: str | None
     default_unit: str | None
+    optional: bool = False
     column_combo: QComboBox | None = field(default=None, repr=False)
     unit_combo: QComboBox | None = field(default=None, repr=False)
 
@@ -184,20 +194,22 @@ class RawDataLoaderWidget(QWidget):
             self._build_from_manual()
 
     def _build_from_ontology(self) -> None:
-        """Query ontology for required raw series."""
+        """Query ontology for the required raw series, then the optional ones."""
+        queries = self._ontology_manager.domain_queries
         try:
-            series_list = self._ontology_manager.domain_queries.get_raw_series_for_class(
-                self._config.test_class_uri
-            )
+            required = queries.get_raw_series_for_class(self._config.test_class_uri)
+            optional = queries.get_optional_raw_series_for_class(self._config.test_class_uri)
 
-            for s in series_list:
-                self._series_mappings.append(_SeriesMapping(
-                    key=s.get('default_column_name', ''),
-                    label=s.get('label', ''),
-                    series_type_uri=s.get('series_type_uri', ''),
-                    quantity_kind=s.get('quantity_kind'),
-                    default_unit=s.get('unit'),
-                ))
+            for series_list, is_optional in ((required, False), (optional, True)):
+                for s in series_list:
+                    self._series_mappings.append(_SeriesMapping(
+                        key=s.get('default_column_name', ''),
+                        label=s.get('label', ''),
+                        series_type_uri=s.get('series_type_uri', ''),
+                        quantity_kind=s.get('quantity_kind'),
+                        default_unit=s.get('unit'),
+                        optional=is_optional,
+                    ))
 
             logger.info(
                 f"Built {len(self._series_mappings)} series definitions "
@@ -270,7 +282,7 @@ class RawDataLoaderWidget(QWidget):
         for i, sm in enumerate(self._series_mappings):
             row = i + 1
 
-            label = QLabel(f"{sm.label}:")
+            label = QLabel(f"{sm.label} (optional):" if sm.optional else f"{sm.label}:")
             mapping_layout.addWidget(label, row, 0)
 
             column_combo = QComboBox()
@@ -453,7 +465,8 @@ class RawDataLoaderWidget(QWidget):
 
         Strategy:
         1. Name match: If any column name matches dyn:hasDefaultColumnName (case-insensitive)
-        2. Order fallback: Assign next unmapped column by position
+        2. Order fallback: Assign next unmapped column by position (required
+           series only; an optional series is mapped by name or by hand)
         """
         columns_lower = [c.lower() for c in columns]
         used_indices = set()
@@ -472,8 +485,8 @@ class RawDataLoaderWidget(QWidget):
         # Pass 2: order fallback for unmatched series
         next_available = 0
         for sm in self._series_mappings:
-            if sm.column_combo.currentData() is not None:
-                continue  # Already matched
+            if sm.optional or sm.column_combo.currentData() is not None:
+                continue  # Optional, or already matched
 
             while next_available < len(columns) and next_available in used_indices:
                 next_available += 1
@@ -606,6 +619,8 @@ class RawDataLoaderWidget(QWidget):
         """Get current unit mapping: {series_key: {unit: uri, symbol: text}}."""
         mapping = {}
         for sm in self._series_mappings:
+            if sm.optional and not (sm.column_combo and sm.column_combo.currentData()):
+                continue  # an unmapped optional series has no unit to report
             if sm.unit_combo:
                 uri = sm.unit_combo.currentData() or ""
                 symbol = sm.unit_combo.currentText() or ""
@@ -633,8 +648,10 @@ class RawDataLoaderWidget(QWidget):
         return None
 
     def is_mapping_complete(self) -> bool:
-        """Check if all required series have a mapped column."""
+        """Check if all required series have a mapped column (optional rows may stay empty)."""
         for sm in self._series_mappings:
+            if sm.optional:
+                continue
             if sm.column_combo is None or sm.column_combo.currentData() is None:
                 return False
         return True

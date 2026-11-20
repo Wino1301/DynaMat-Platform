@@ -200,6 +200,44 @@ class TestConstructionOntology:
         qtbot.addWidget(w)
         assert w._series_mappings == []
 
+    def test_optional_laser_row_follows_the_required_rows(self, qtbot, ontology_manager, qudt_manager):
+        cfg = RawDataLoaderConfig(test_class_uri=_DYN + "SHPBCompression")
+        w = RawDataLoaderWidget(config=cfg, ontology_manager=ontology_manager, qudt_manager=qudt_manager)
+        qtbot.addWidget(w)
+        rows = [(sm.key, sm.optional) for sm in w._series_mappings]
+        assert rows[-1] == ("laser", True)
+        assert all(not optional for key, optional in rows[:-1])
+
+
+class TestOptionalSeries:
+    """dyn:hasOptionalRawSeries rows: mapped by name only, not needed for a complete mapping."""
+
+    @pytest.fixture
+    def shpb_widget(self, qtbot, ontology_manager, qudt_manager):
+        cfg = RawDataLoaderConfig(test_class_uri=_DYN + "SHPBCompression")
+        w = RawDataLoaderWidget(config=cfg, ontology_manager=ontology_manager, qudt_manager=qudt_manager)
+        qtbot.addWidget(w)
+        return w
+
+    def test_three_columns_complete_and_laser_unmapped(self, shpb_widget, csv_file):
+        shpb_widget.load_file(csv_file)
+        assert shpb_widget.is_mapping_complete()
+        assert "laser" not in shpb_widget.get_column_mapping()
+        assert "laser" not in shpb_widget.get_unit_mapping()
+
+    def test_laser_column_maps_by_name(self, shpb_widget, tmp_path):
+        p = tmp_path / "laser.csv"
+        p.write_text("time,incident,transmitted,laser\n0.0,0,0,2.2\n0.001,1,1,0.0\n", encoding="utf-8")
+        shpb_widget.load_file(p)
+        assert shpb_widget.get_column_mapping()["laser"] == "laser"
+        assert shpb_widget.is_mapping_complete()
+
+    def test_an_extra_column_is_not_mapped_to_laser_by_position(self, shpb_widget, tmp_path):
+        p = tmp_path / "extra.csv"
+        p.write_text("time,incident,transmitted,Channel C\n0.0,0,0,2.2\n0.001,1,1,0.0\n", encoding="utf-8")
+        shpb_widget.load_file(p)
+        assert "laser" not in shpb_widget.get_column_mapping()
+
 
 # ============================================================================
 # Unit combo population without QUDT
