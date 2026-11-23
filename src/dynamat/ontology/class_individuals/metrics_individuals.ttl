@@ -187,7 +187,7 @@ dyn:Metric_TC a dqv:Metric ;
     dqv:inDimension dyn:DIM_SignalQuality ;
     gui:hasFormGroup "Pre-Conditions" ;
     gui:hasGroupOrder 2 ;
-    rdfs:comment "Peak transmitted / peak incident strain ratio for elastic bar-to-bar tests. TC ~1.0 for identical bars in perfect contact; below 1.0 indicates energy loss at the bar interface."@en .
+    rdfs:comment "Plateau transmitted / plateau incident strain ratio for elastic bar-to-bar tests: the mean of each aligned pulse over the central half of the incident's span above 50 % of its peak (a peak ratio before 2026-11-23, which read an unshaped pulse's ringing as loss). TC ~1.0 for identical bars in perfect contact; below 1.0 indicates energy loss at the bar interface."@en .
 
 
 #################################################################

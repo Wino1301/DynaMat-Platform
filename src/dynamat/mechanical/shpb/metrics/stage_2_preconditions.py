@@ -44,6 +44,11 @@ import numpy as np
 from .dataclasses import MetricValue
 from . import thresholds as T
 
+# TC plateau: the incident's span above this fraction of its peak ...
+_TC_SPAN_LEVEL = 0.5
+# ... trimmed by this fraction at each end (the central half), clear of the rise and the unload.
+_TC_SPAN_TRIM = 0.25
+
 
 def calculate_geometry_deviation(
     specimen_length: float,
@@ -343,12 +348,20 @@ def calculate_transmission_coefficient(
 ) -> MetricValue:
     """Compute Transmission Coefficient (TC) for elastic bar-to-bar tests.
 
-        TC = peak(|transmitted|) / peak(|incident|)
+        TC = mean(|transmitted|) / mean(|incident|)  over the plateau
 
+    The plateau is the central half of the incident's span above 50 %
+    of its peak, taken at the same samples on both aligned pulses.
     For identical bars in perfect contact TC ≈ 1.0.  Values below 1.0
     indicate energy loss at the interface (misalignment, surface
     finish, impedance mismatch); values above 1.0 suggest measurement
     error or gauge gain mismatch.
+
+    A plateau ratio, not a peak ratio (since 2026-11-23): an unshaped
+    incident pulse rings on its plateau (peak / plateau up to 1.15 on
+    the 0.25 in DCS bars at 12-14 m/s) while the transmitted pulse
+    arrives smooth, so the peak ratio read 0.85-0.94 on shots whose
+    plateaus transmit 0.96-0.97 (``ELASTIC_SHPB_20261120_*``).
 
     Parameters
     ----------
@@ -362,7 +375,8 @@ def calculate_transmission_coefficient(
     MetricValue
         ``TC`` — dimensionless.  Tier from ``T.assess_tc``: ``0.95–1.05``
         Pass; ``0.90–1.10`` Acceptable; outside Failed.  ``context``
-        carries the per-pulse peak amplitudes.
+        carries the plateau means, the plateau's sample range and the
+        per-pulse peak amplitudes.
     """
     if aligned_incident is None or len(aligned_incident) < 10:
         return MetricValue(
@@ -378,8 +392,10 @@ def calculate_transmission_coefficient(
             tier="Skipped", skipped=True, skip_reason="Insufficient transmitted data",
         )
 
-    peak_inc = float(np.max(np.abs(aligned_incident)))
-    peak_trs = float(np.max(np.abs(aligned_transmitted)))
+    abs_inc = np.abs(np.asarray(aligned_incident, dtype=float))
+    abs_trs = np.abs(np.asarray(aligned_transmitted, dtype=float))
+    peak_inc = float(np.max(abs_inc))
+    peak_trs = float(np.max(abs_trs))
 
     if peak_inc <= 0:
         return MetricValue(
@@ -388,12 +404,23 @@ def calculate_transmission_coefficient(
             tier="Skipped", skipped=True, skip_reason="Zero incident amplitude",
         )
 
-    tc = peak_trs / peak_inc
+    above = np.flatnonzero(abs_inc >= _TC_SPAN_LEVEL * peak_inc)
+    span = int(above[-1] - above[0])
+    start = int(above[0]) + int(_TC_SPAN_TRIM * span)
+    end = min(int(above[-1]) - int(_TC_SPAN_TRIM * span) + 1, len(abs_trs))
+    plateau_inc = float(np.mean(abs_inc[start:end]))
+    plateau_trs = float(np.mean(abs_trs[start:end]))
+
+    tc = plateau_trs / plateau_inc
 
     assessment, tier = T.assess_tc(tc)
     return MetricValue(
         name="TC", value=tc, unit=None,
         assessment=assessment, stage=2, category="SetupValidation",
         tier=tier,
-        context={"peak_incident": peak_inc, "peak_transmitted": peak_trs},
+        context={
+            "plateau_incident": plateau_inc, "plateau_transmitted": plateau_trs,
+            "plateau_start_idx": start, "plateau_end_idx": end,
+            "peak_incident": peak_inc, "peak_transmitted": peak_trs,
+        },
     )

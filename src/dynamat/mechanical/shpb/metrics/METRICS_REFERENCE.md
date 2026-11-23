@@ -303,8 +303,12 @@ constant across a single-apparatus campaign.
 **Variable** `tc`, dimensionless. **Dimension** Signal Quality.
 **Coverage** elastic bar-to-bar tests only — never present on specimen tests.
 
-`TC = peak(|eps_transmitted|) / peak(|eps_incident|)`. Near 1.0 for identical
-bars in perfect contact.
+`TC = mean(|eps_transmitted|) / mean(|eps_incident|)` over the plateau: the
+central half of the incident's span above 50 % of its peak, the same samples
+on both aligned pulses. Near 1.0 for identical bars in perfect contact. A
+plateau ratio since 2026-11-23: the peak ratio read the ringing of an unshaped
+incident pulse as transmission loss (0.85-0.94 on DCS shots whose plateaus
+transmit 0.96-0.97).
 
 | Band | Range |
 |---|---|

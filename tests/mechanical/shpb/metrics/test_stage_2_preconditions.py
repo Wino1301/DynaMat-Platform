@@ -12,8 +12,10 @@ Validates that:
   invalid striker length skip.
 - DSI: d_bar / λ_dominant where λ = c · t_rise (10%–85% of peak);
   zero rise time / peak / pulse skip.
-- TC: peak_transmitted / peak_incident; banded via assess_tc; short
-  pulses / zero incident skip.
+- TC: plateau mean transmitted / plateau mean incident (central half
+  of the incident's span above 50 % of its peak); banded via
+  assess_tc; short pulses / zero incident skip; a ringing incident
+  peak does not lower it.
 """
 
 import math
@@ -258,12 +260,31 @@ class TestTransmissionCoefficient:
         assert result.tier == "Failed"
         assert result.value == pytest.approx(1.3)
 
-    def test_context_has_peaks(self):
+    def test_context_has_plateaus_and_peaks(self):
         inc = np.sin(np.linspace(0, np.pi, 100))
         trs = 0.9 * np.sin(np.linspace(0, np.pi, 100))
         result = calculate_transmission_coefficient(inc, trs)
-        assert result.context["peak_incident"] == pytest.approx(1.0, rel=1e-3)
-        assert result.context["peak_transmitted"] == pytest.approx(0.9, rel=1e-3)
+        ctx = result.context
+        assert ctx["peak_incident"] == pytest.approx(1.0, rel=1e-3)
+        assert ctx["peak_transmitted"] == pytest.approx(0.9, rel=1e-3)
+        assert ctx["plateau_transmitted"] / ctx["plateau_incident"] == pytest.approx(0.9)
+        # The central half of the span above 50 % of the peak (samples 17-82 of a half sine).
+        assert 30 <= ctx["plateau_start_idx"] < ctx["plateau_end_idx"] <= 70
+
+    def test_ringing_incident_peak_does_not_lower_tc(self):
+        # An unshaped incident pulse rings on its plateau (peak 15 % over it)
+        # while the transmitted pulse arrives smooth: the plateaus transmit
+        # 0.96, the peak ratio would read 0.83 (ELASTIC_SHPB_20261120_*).
+        n = 1000
+        inc = np.zeros(n)
+        inc[100:900] = 1.0
+        inc[720:900] += 0.15 * np.sin(np.linspace(0, 4 * np.pi, 180)) ** 2  # late in the pulse, as recorded
+        trs = np.zeros(n)
+        trs[100:900] = 0.96
+        result = calculate_transmission_coefficient(inc, trs)
+        assert result.context["peak_transmitted"] / result.context["peak_incident"] == pytest.approx(0.835, abs=0.01)
+        assert result.value == pytest.approx(0.96, abs=0.01)
+        assert result.tier == "Pass"
 
     def test_short_incident_skipped(self):
         result = calculate_transmission_coefficient(
