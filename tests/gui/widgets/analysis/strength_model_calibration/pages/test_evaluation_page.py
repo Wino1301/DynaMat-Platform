@@ -680,16 +680,27 @@ class TestLeftColumnLayout:
     read as four scrollbars instead of four tables.
     """
 
+    @staticmethod
+    def _own_scrolls(page):
+        """Scroll areas the page builds itself.
+
+        Excludes the page-level scroll area every :class:`BaseWizardPage`
+        wraps its content in (``page._scroll_area``), which keeps a page
+        from outgrowing a small screen and is not part of this layout.
+        """
+        return [s for s in page.findChildren(QScrollArea)
+                if s is not getattr(page, "_scroll_area", None)]
+
     def test_left_pane_is_scrollable(self, page):
         page._setup_ui()
-        scrolls = page.findChildren(QScrollArea)
+        scrolls = self._own_scrolls(page)
         assert len(scrolls) == 1, "expected exactly one scrolled pane (the left column)"
         assert scrolls[0].widgetResizable()
 
     def test_left_pane_never_scrolls_horizontally(self, page):
         """Wide tables scroll inside themselves, not by sliding the column."""
         page._setup_ui()
-        scroll = page.findChildren(QScrollArea)[0]
+        scroll = self._own_scrolls(page)[0]
         assert (
             scroll.horizontalScrollBarPolicy()
             == Qt.ScrollBarPolicy.ScrollBarAlwaysOff

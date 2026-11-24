@@ -111,7 +111,12 @@ class BoundsDerivationWizard(QWizard):
 
         self.setWindowTitle("Bounds Derivation")
         self.setWizardStyle(QWizard.WizardStyle.ModernStyle)
-        self.setMinimumSize(1000, 700)
+        # No fixed minimum / initial size: the wizard is embedded in the
+        # main window's content area, which already caps itself to the
+        # screen.  A hard minimum here is in *logical* px, so at a UI scale
+        # of 1.5 on a 1920x1080 display (1280x720 logical) it alone
+        # outgrew the screen once the main window's chrome sat on top of
+        # it, and the Back / Next row was pushed off the bottom edge.
         self.setOption(QWizard.WizardOption.NoBackButtonOnStartPage, True)
         self.setOption(QWizard.WizardOption.HaveHelpButton, False)
         self.setButtonText(QWizard.WizardButton.NextButton, "Next >")

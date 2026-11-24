@@ -41,8 +41,12 @@ from __future__ import annotations
 
 import logging
 import math
+import multiprocessing as mp
+import os
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from collections.abc import Callable, Mapping
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -174,7 +178,19 @@ def run_unbounded_fit(
         np.full(len(t.stress), t.w_test) for t in dataset.tests
     ])
     weight = np.sqrt(w_point) * np.sqrt(w_test)
-    n_effective = int(np.count_nonzero(weight))
+
+    # Evaluate only the points the objective can see.  A zero-weight
+    # point's residual is identically 0 — it adds nothing to the cost,
+    # the Jacobian, or the dof — yet LM's finite-difference Jacobian paid
+    # a full model evaluation for it (n_free + 1) times per iteration.
+    # Off-window rows are most of each record (82% on the 27-test
+    # Al7075-T6 campaign), so dropping them is the PINN trainer's same
+    # exact cut (see pinn.core.training) and leaves the fit unchanged.
+    keep = weight > 0.0
+    eps, edot, tstar, stress, weight = (
+        eps[keep], edot[keep], tstar[keep], stress[keep], weight[keep],
+    )
+    n_effective = int(weight.size)
 
     # Heuristic start: JC-magnitude defaults where the name matches,
     # else 1.0.  Only the free subset enters the optimiser.
@@ -231,6 +247,49 @@ def run_unbounded_fit(
     )
 
 
+def _default_workers() -> int:
+    """Bootstrap process count: the CPUs this process may use, capped.
+
+    Capped at 8 — past that the per-worker spawn import (the GUI's entry
+    module re-imports under ``spawn``) outweighs the remaining refits on
+    the 50-replicate default, and the desktop stays responsive.
+    """
+    try:
+        n = len(os.sched_getaffinity(0))
+    except AttributeError:  # not on Linux
+        n = os.cpu_count() or 1
+    return max(1, min(n, 8))
+
+
+#: Per-process bootstrap context, set once by :func:`_boot_init` so the
+#: tests are pickled to each worker once, not once per replicate.
+_BOOT_STATE: dict = {}
+
+
+def _boot_init(tests, ctx_attrs, model, fixed) -> None:
+    """Pool initializer: stash the windowed tests + fit configuration."""
+    _BOOT_STATE.update(tests=tests, ctx_attrs=ctx_attrs, model=model,
+                       fixed=fixed)
+
+
+def _boot_fit(pick) -> tuple:
+    """One bootstrap replicate: refit on the resampled tests.
+
+    Returns ``(params_list, None)`` or ``(None, error_message)`` —
+    failures come back as values so one bad replicate is logged and
+    dropped (in the parent) rather than tearing down the pool.
+    """
+    st = _BOOT_STATE
+    ds = SimpleNamespace(tests=[st["tests"][j] for j in pick],
+                         **st["ctx_attrs"])
+    try:
+        r = run_unbounded_fit(ds, model=st["model"],
+                              fixed_params=st["fixed"] or None)
+    except Exception as exc:  # noqa: BLE001 — reported per replicate
+        return None, str(exc)
+    return [r.params[k] for k in st["model"].param_names], None
+
+
 def cluster_bootstrap_sigma(
     dataset: "CalibrationDataset",
     model: ConstitutiveModel = JOHNSON_COOK,
@@ -238,6 +297,7 @@ def cluster_bootstrap_sigma(
     n_replicates: int = 200,
     seed: int = 0,
     progress_cb: Callable[[int, int], None] | None = None,
+    n_workers: int | None = None,
 ) -> dict:
     """Per-parameter corridor sigma via cluster (whole-test) bootstrap.
 
@@ -263,7 +323,14 @@ def cluster_bootstrap_sigma(
     progress_cb : callable, optional
         ``progress_cb(i, n_replicates)`` invoked before replicate ``i``
         (0-based) — lets a GUI worker mirror the seconds-per-replicate
-        pace to a status line.  Exceptions from the callback propagate.
+        pace to a status line.  With parallel workers ``i`` counts
+        replicates *completed* so far, so it rises monotonically but not
+        in replicate order.  Exceptions from the callback propagate.
+    n_workers : int, optional
+        Refit processes.  ``None`` (default) picks
+        :func:`_default_workers`; ``1`` runs serially in-process.  The
+        result does not depend on it: the resamples are drawn up front
+        from ``seed`` and each replicate's fit is deterministic.
 
     Returns
     -------
@@ -279,18 +346,65 @@ def cluster_bootstrap_sigma(
             f"cluster bootstrap needs >= 3 tests, got {n} — the resample "
             "space is degenerate below that"
         )
+    # Draw every resample up front, in replicate order, so the picks —
+    # and hence sigma — are identical however the refits are scheduled.
+    picks = [rng.integers(0, n, size=n) for _ in range(n_replicates)]
+
+    # Ship each test's window only (zero-weight rows are inert, see
+    # run_unbounded_fit) plus the context fields the fit reads, as plain
+    # namespaces: cheap to pickle, and context_from_dataset reads them
+    # defensively.
+    window_tests = []
+    for t in tests:
+        keep = (np.sqrt(t.w_point) * np.sqrt(t.w_test)) > 0.0
+        window_tests.append(SimpleNamespace(
+            strain=t.strain[keep], strain_rate=t.strain_rate[keep],
+            T_star=t.T_star[keep], stress=t.stress[keep],
+            w_point=t.w_point[keep], w_test=t.w_test,
+        ))
+    ctx_attrs = {k: getattr(dataset, k, None)
+                 for k in ("edot_ref", "T_room", "melting_point")}
+    state = (window_tests, ctx_attrs, model, dict(fixed_params or {}))
+
+    workers = n_workers if n_workers is not None else _default_workers()
+    workers = max(1, min(int(workers), n_replicates))
+
+    results: list = [None] * n_replicates
+    if progress_cb is not None:
+        progress_cb(0, n_replicates)
+    if workers == 1:
+        _boot_init(*state)
+        for i, pick in enumerate(picks):
+            if i and progress_cb is not None:
+                progress_cb(i, n_replicates)
+            results[i] = _boot_fit(pick)
+    else:
+        # Processes, not threads: LM's residual callback holds the GIL,
+        # so a thread pool plateaus near 1.7x.  spawn (not fork) because
+        # this runs under a Qt event loop on a worker QThread, and a
+        # forked child would inherit that half-held state.
+        ctx = mp.get_context("spawn")
+        with ProcessPoolExecutor(
+            max_workers=workers, mp_context=ctx,
+            initializer=_boot_init, initargs=state,
+        ) as ex:
+            futs = {ex.submit(_boot_fit, pick): i
+                    for i, pick in enumerate(picks)}
+            try:
+                for done, fut in enumerate(as_completed(futs), start=1):
+                    results[futs[fut]] = fut.result()
+                    if progress_cb is not None and done < n_replicates:
+                        progress_cb(done, n_replicates)
+            except BaseException:
+                ex.shutdown(wait=False, cancel_futures=True)
+                raise
+
     replicates: list = []
-    from dataclasses import replace as _dc_replace
-    for i in range(n_replicates):
-        if progress_cb is not None:
-            progress_cb(i, n_replicates)
-        pick = [tests[j] for j in rng.integers(0, n, size=n)]
-        ds_i = _dc_replace(dataset, tests=pick)
-        try:
-            r = run_unbounded_fit(ds_i, model=model, fixed_params=fixed_params)
-            replicates.append([r.params[k] for k in model.param_names])
-        except Exception as exc:
-            logger.warning("bootstrap replicate %d failed: %s", i, exc)
+    for i, (params, err) in enumerate(results):
+        if err is not None:
+            logger.warning("bootstrap replicate %d failed: %s", i, err)
+        else:
+            replicates.append(params)
     if len(replicates) < max(10, n_replicates // 4):
         raise ValueError(
             f"only {len(replicates)}/{n_replicates} bootstrap replicates "

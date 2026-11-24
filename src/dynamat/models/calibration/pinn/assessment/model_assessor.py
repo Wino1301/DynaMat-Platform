@@ -489,7 +489,7 @@ class ModelAssessor:
             )
             gate = evaluate_surface_gate(
                 self.network, self.dataset, device=str(self.device),
-                profile=profile,
+                profile=profile, parameter_layer=self.parameter_layer,
             )
         except Exception:  # noqa: BLE001 — a diagnostic must never sink
             # the assessment: the gate decomposes SeparableNetwork

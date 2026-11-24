@@ -68,6 +68,13 @@ computed at assessment time on the checkpoint being exported:
   criterion reads the same defect one adjacent step at a time and on
   ``|δ|``; a pair that separates, crosses and re-crosses without any
   single step falling far is invisible to it;
+- **δ is not a knee patch** — at most 10% of δ's travel along strain
+  may happen below ε = 0.01, swept from the loading window's own start
+  rather than the 0.02 mesh floor.  Where the elastic line meets the
+  flow stress inside the window (ε ≈ 0.009 on Al7075-T6), the knee is
+  too sharp for the separable branches and δ takes the shape of a
+  stress-strain curve instead of a near-linear correction.  Added
+  2026-11-06 from the Al7075-T6 review (runs 063/016/010/071);
 - **the backbone carries the rate response** — at least half of σ's
   rise across the rate sweep must come from the separable backbone
   rather than from δ.  Nothing above asks this: the rate-spread
@@ -76,7 +83,19 @@ computed at assessment time on the checkpoint being exported:
 - **the backbone carries the hardening** — the strain-axis companion,
   and what ``f_eps`` monotonicity cannot say.  A monotone ``f_eps``
   asserts the branch rises, not that it rises *enough* to be the
-  hardening;
+  hardening.  Not gated on a flat flow curve (no rate level rising more
+  than 20% of median stress along strain), where there is no hardening
+  to attribute;
+- **the head reproduces the data** — the analytic head's median offset
+  from the data may exceed 10% of the median observed stress in at
+  most half the tests.  The one criterion that reads the card instead
+  of the NN surface, and the only one a network collapsed onto its
+  head cannot pass by construction: a JC head is separable and
+  monotone, so every shape criterion above clears it wherever it sits.
+  Added 2026-11-12 from the Al7075-T6 elastic-cap campaign, where 35
+  of 100 gate-passing heads sat in a corridor corner 73-193 MPa off
+  the data, so the forward problem missed at almost every rate.  The
+  signed median offset is reported alongside;
 - **coupling swing** (report-only) — the δ table's worst ``max - min``
   across rates, where run 013's inversions hid.  Magnitude only; the
   gates above judge δ's *role*, *shape* and *ordering*, and the two
@@ -93,7 +112,11 @@ it can never disagree on what "clean" means.
 
 The probe mesh mirrors the trainer's construction: strains linspaced
 from the probe floor to the windowed maximum, rates geomspaced across
-the windowed ``|rate|`` range, and T* read off the pooled
+the run's own trained rate box as stored in the checkpoint (by default
+the sustained-rate envelope — the slowest test's median in-window rate
+up to the pooled maximum — or lower when the operator widened the Input
+Domain; pre-2026-08-06 checkpoints clamped at 1 /s fall back to the
+sustained envelope), and T* read off the pooled
 (strain, T*) trajectory — on SHPB data T* is over 99% explained by
 strain alone (campaign §4.5).  The elastic cap is deliberately **not**
 applied: the gate certifies the same surface the latch probed, and the
@@ -101,7 +124,7 @@ latch runs uncapped.
 
 Ontology Terms
 --------------
-The result maps onto the sixteen ``dqv:Metric`` individuals of
+The result maps onto the nineteen ``dqv:Metric`` individuals of
 ``dyn:SurfacePhysicalityDimension`` (``jc_calibration_individuals.ttl``):
 
 - ``dyn:SurfaceRateInversionMetric`` — ``rate_inversions``
@@ -117,8 +140,11 @@ The result maps onto the sixteen ``dqv:Metric`` individuals of
 - ``dyn:SurfaceDeltaRateOrderMetric`` — ``delta_rate_order``
 - ``dyn:SurfaceDeltaStrainReversalMetric`` — ``delta_strain_reversal``
 - ``dyn:SurfaceDeltaBandCrossingMetric`` — ``delta_band_crossings``
+- ``dyn:SurfaceDeltaKneeShareMetric`` — ``delta_knee_share``
 - ``dyn:SurfaceBackboneRateShareMetric`` — ``backbone_rate_share``
 - ``dyn:SurfaceBackboneStrainShareMetric`` — ``backbone_strain_share``
+- ``dyn:SurfaceForwardBiasShareMetric`` — ``forward_bias_share``
+- ``dyn:SurfaceForwardBiasMetric`` — ``forward_bias_mpa``
 - ``dyn:SurfaceGateMetric`` — ``gate_passed``
 
 The URI mapping itself is owned by the DQV assembly sites
@@ -205,6 +231,7 @@ from ..core.training import (
     _CLEAN_MIN_SPREAD,
     _CLEAN_PROBE_STRAIN_FLOOR,
     _CLEAN_SPREAD_STRAIN,
+    _sustained_rate_box,
 )
 from .run_battery import (
     band_monotonicity,
@@ -229,8 +256,8 @@ logger = logging.getLogger(__name__)
 #: inversions cluster in; one no_grad forward either way.
 _GATE_STRAINS = 48
 
-#: Rate levels of the gate mesh (geomspaced across the windowed data
-#: range).  12 levels resolves ordering defects the trainer's 8-level
+#: Rate levels of the gate mesh (geomspaced across the sustained-rate
+#: envelope).  12 levels resolves ordering defects the trainer's 8-level
 #: probe can step over.
 _GATE_RATES = 12
 
@@ -297,6 +324,76 @@ _DELTA_RATE_ORDER_MAX = 0.015
 #: so on real runs the floor never binds.
 _DELTA_NEGLIGIBLE_FRAC = 0.01
 
+#: Strain below which the coupling term is judged to be patching the
+#: elastic-plastic knee rather than correcting the plastic surface.
+#: Where the elastic line E*eps meets the flow stress: ~0.009 on
+#: Al7075-T6 (E 71.7 GPa, flow ~650 MPa), ~0.002-0.004 on SS316
+#: (E ~193 GPa), so one fixed value sits at or above the knee of both.
+_DELTA_KNEE_STRAIN = 0.01
+
+#: Strain levels of the knee sweep, linspaced from the loading window's
+#: OWN start (not the probe floor) to its maximum, plus the knee strain
+#: itself.  The main mesh starts at ``_CLEAN_PROBE_STRAIN_FLOOR`` (0.02)
+#: and so cannot see the knee at all.
+_GATE_KNEE_STRAINS = 96
+
+#: Ceiling on the share of delta's travel along the strain axis that
+#: happens below :data:`_DELTA_KNEE_STRAIN`.  The operator's reading
+#: (2026-11-06): on SS316 the per-rate delta-vs-strain curves are
+#: near-linear corrections that grow steadily with strain; on the
+#: Al7075-T6 campaign they have "the shape of a stress-strain curve" —
+#: a steep rise through the knee, then a plateau — because a knee
+#: inside the window (E*eps crosses the flow stress at ~0.009) is too
+#: sharp for the separable branches and the coupling term absorbs it.
+#: Runs 063/016 take it to the limit: delta is a -100..-170 MPa spike
+#: at eps = 0.002 and a flat 0.5-0.7 MPa above eps = 0.01, which the
+#: 0.02-floored mesh read as a near-ideal separable network (dominance
+#: 0.001) and passed.
+#:
+#: Calibrated 2026-11-06.  A delta that travels evenly along strain
+#: spends ~(0.01 - 0.002) / 0.30 = 2.7% of its travel below the knee,
+#: and every SS316 run reviewed sits there: 0.004-0.034 across 27 JC
+#: and 27 ZA runs, accepted and rejected alike, so the criterion
+#: changes no SS316 verdict.  The operator-rejected Al7075-T6 runs read
+#: 0.81-1.00 (010, 071, 063, 016).  The 100-run Al7075 campaign fills
+#: the space between continuously (median 0.04, 28 above 0.25), so
+#: there is no population gap to split; the ceiling is set at 3.7x the
+#: even-travel share and 3x the SS316 maximum, and should be revisited
+#: once intermediate Al7075 runs (0.05-0.4) have been reviewed.
+_DELTA_KNEE_SHARE_MAX = 0.10
+
+#: Tolerance on the analytic head's systematic offset from the data in
+#: one test, as a fraction of the median observed stress (68 MPa on
+#: Al7075-T6, where the median is 683 MPa).  Per test, the offset is
+#: the median of ``sigma_head - sigma_obs`` over its in-window points
+#: on the gate mesh's strain span.
+#:
+#: Every other criterion reads the NN surface's SHAPE, and a JC head is
+#: separable and monotone by construction.  A network that collapses
+#: onto its head therefore passes them all, wherever the head sits.  On
+#: the Al7075-T6 elastic-cap campaign (2026-11-12) 35 of the 100
+#: gate-passing runs had done exactly that: the head sat pressed into a
+#: corner of the parameter corridor (typically A 558, B 148, n 0.705,
+#: C 0.131 below the data; A at its upper wall above it), 73-193 MPa
+#: off the data in the median test, and the NN followed it in phase 2.
+#: The forward problem runs on the head, so those cards miss at almost
+#: every rate.  The operator's reading: the coupling correction should
+#: stay around 20-50 MPa, and over 100 MPa the forward problem
+#: under-predicts.  On the 141 runs that fit the data (NN RMSE < 80
+#: MPa) the median test's offset is at most 58 MPa; 10% fails none of
+#: them and 102 of the 109 that do not.
+_FORWARD_BIAS_FRAC = 0.10
+
+#: Ceiling on the share of tests whose head offset exceeds
+#: :data:`_FORWARD_BIAS_FRAC`.  "Under-predicts at almost every rate"
+#: is a statement about the campaign, not about one trace: a head may
+#: miss a single test (a scattered specimen, the edge of the rate box)
+#: and still be the right card.  A majority bound fails a systematic
+#: offset and tolerates scatter.  On the campaign the share is bimodal:
+#: at most 0.185 on the good fits, 0.96-1.00 on 84 of the 102 runs it
+#: fails.
+_FORWARD_BIAS_SHARE_MAX = 0.5
+
 #: Floor on the fraction of sigma's rise — across the rate sweep and
 #: along the strain axis — carried by the separable BACKBONE rather
 #: than by the coupling term.  Every other criterion reads sigma, which
@@ -313,6 +410,20 @@ _DELTA_NEGLIGIBLE_FRAC = 0.01
 #: surface spread) and run 005 (0.367 on strain); the tightest accepted
 #: margin is run 002's 0.582.
 _BACKBONE_SHARE_MIN = 0.5
+
+#: Net stress rise along the strain axis, as a fraction of median
+#: stress, below which a rate column has no hardening to attribute and
+#: is dropped from the strain-share median.  When every column is
+#: dropped the strain-share criterion does not gate (the value is still
+#: reported, but it is a ratio of two small numbers and swings in
+#: sign).  Added 2026-11-06: Al7075-T6 flows almost flat at SHPB rates
+#: — hardening cancelled by adiabatic softening — and reads a net rise
+#: of -7.5% to +7.7% of median stress across its 100-run campaign and
+#: the elastic-cap test runs, with strain shares from -38 to +34
+#: (elastic-cap seed 71 failed on -1.33 alone).  Every SS316 run
+#: measured rises 54-71%, so the floor sits between the populations
+#: and changes no SS316 verdict.
+_HARDENING_NEGLIGIBLE_FRAC = 0.20
 
 #: Stress rise (MPa) below which a mesh row/column is treated as flat
 #: and dropped from the attribution medians — there is nothing to
@@ -461,6 +572,8 @@ class SurfaceProfile:
         is only comparable against others carrying the same version —
         the 2026-08-11 shape criteria and the 2026-08-14 T*-resolution
         change both silently altered what earlier verdicts meant.
+        2026-11-06 added the shared ``delta_knee_share`` criterion and
+        took the rate mesh from the run's own trained box.
     f_temp_rebound_max : float
         Ceiling on the thermal branch's worst rise above its own running
         minimum.  Shared across models.
@@ -489,7 +602,7 @@ class SurfaceProfile:
 
 #: Johnson-Cook: every criterion gated, at the thresholds calibrated on
 #: the JC campaigns.
-JC_SURFACE_PROFILE = SurfaceProfile(name="JC", version="2026-08-14")
+JC_SURFACE_PROFILE = SurfaceProfile(name="JC", version="2026-11-12")
 
 #: Zerilli-Armstrong: ``delta_rate_order`` reported but not gated, and
 #: rate inversions judged on depth.  With these two changes the gate
@@ -497,7 +610,7 @@ JC_SURFACE_PROFILE = SurfaceProfile(name="JC", version="2026-08-14")
 #: members, and no run the operator rejected.
 ZA_SURFACE_PROFILE = SurfaceProfile(
     name="ZA",
-    version="2026-08-14",
+    version="2026-11-12",
     gate_delta_rate_order=False,
     max_inversion_depth_frac=_ZA_INVERSION_DEPTH_FRAC,
 )
@@ -645,8 +758,11 @@ class SurfaceGateResult(TypedDict):
     delta_rate_order: float
     delta_strain_reversal: float
     delta_band_crossings: float
+    delta_knee_share: float
     backbone_rate_share: float
     backbone_strain_share: float
+    forward_bias_share: float
+    forward_bias_mpa: float
     gate_passed: float
 
 
@@ -699,7 +815,9 @@ def _branch_rebound(values: np.ndarray) -> float:
     return float(np.max(values - np.minimum.accumulate(values)) / span)
 
 
-def _delta_ordering(delta: np.ndarray) -> tuple[float, float]:
+def _delta_ordering(
+    delta: np.ndarray, sigma_median: float = 0.0,
+) -> tuple[float, float]:
     """Coupling-term reversal along strain, and per-rate band crossings.
 
     Parameters
@@ -731,10 +849,16 @@ def _delta_ordering(delta: np.ndarray) -> tuple[float, float]:
           here and nowhere else.
 
         A pure-separable network (``delta`` identically zero) returns
-        ``(0.0, 0.0)``.
+        ``(0.0, 0.0)``, and so does a coupling whose peak is below
+        :data:`_DELTA_NEGLIGIBLE_FRAC` of ``sigma_median``.  Both
+        readings are normalised by delta's own peak, so without that
+        floor a numerically flat coupling has its noise judged as shape:
+        Al7075-T6 elastic-cap seed 63 (2026-11-06) failed strain
+        reversal at 0.347 on a delta of ~2 MPa, 0.3% of its stress.
+        Every SS316 run's coupling peaks at 7.9% of stress or more.
     """
     scale = float(np.max(np.abs(delta)))
-    if scale <= 0.0:
+    if scale <= max(_DELTA_NEGLIGIBLE_FRAC * sigma_median, 0.0):
         return 0.0, 0.0
 
     diffs = np.diff(delta, axis=0)
@@ -756,7 +880,7 @@ def _delta_ordering(delta: np.ndarray) -> tuple[float, float]:
 
 def _backbone_shares(
     backbone: np.ndarray, sigma: np.ndarray,
-) -> tuple[float, float]:
+) -> tuple[float, float, bool]:
     """Fraction of sigma's rise the separable backbone carries.
 
     Parameters
@@ -774,6 +898,14 @@ def _backbone_shares(
         single reference row so one anomalous slice cannot decide the
         verdict.
 
+        The third element says whether the strain share is
+        *applicable*: rate columns whose net rise along strain is below
+        :data:`_HARDENING_NEGLIGIBLE_FRAC` of median stress are dropped,
+        and when none remains the surface carries no hardening to
+        attribute (a near-perfectly-plastic flow curve) — the share is
+        then reported unfiltered and ``False`` tells the gate not to
+        judge it.
+
         Rows whose ``|Δsigma|`` is below :data:`_RISE_EPS` are dropped
         — there is no rise to attribute.  When *every* row is flat the
         share is ``0.0``, which fails the gate: a surface with no rate
@@ -790,10 +922,15 @@ def _backbone_shares(
     rate_share = _share(
         backbone[:, -1] - backbone[:, 0], sigma[:, -1] - sigma[:, 0],
     )
-    strain_share = _share(
-        backbone[-1, :] - backbone[0, :], sigma[-1, :] - sigma[0, :],
-    )
-    return rate_share, strain_share
+    rise_b = backbone[-1, :] - backbone[0, :]
+    rise_s = sigma[-1, :] - sigma[0, :]
+    hardening = np.abs(rise_s) > _HARDENING_NEGLIGIBLE_FRAC * abs(
+        float(np.median(sigma)))
+    if hardening.any():
+        return rate_share, _share(rise_b[hardening], rise_s[hardening]), True
+    # A flat flow curve: nothing to attribute.  Report the unfiltered
+    # ratio as a diagnostic; the caller does not gate on it.
+    return rate_share, _share(rise_b, rise_s), False
 
 
 def _delta_shape(
@@ -909,11 +1046,155 @@ def _pooled_window(dataset: "CalibrationDataset"):
     return np.concatenate(eps_l), np.concatenate(rate_l), np.concatenate(ts_l)
 
 
+#: Rate floor :func:`_compute_norm_buffers` clamps a network's box to.
+#: A checkpoint whose stored floor sits here predates the 2026-08-06
+#: box fix (``0edd3c70``): its edge came from the ramp-through tail,
+#: not from any operator decision, so the gate does not sweep it.
+_LEGACY_RATE_BOX_FLOOR = 1.0
+
+
+def _gate_rate_box(network, windowed) -> tuple[float, float]:
+    """Rate span the gate judges: the run's own trained box.
+
+    The box a network was trained over is stored in its checkpoint
+    (``get_normalization``) and is what the probe swept when the latch
+    fired.  By default it equals the sustained-rate envelope, but the
+    operator may widen it (Training Config -> Input Domain) to anchor
+    the branches below the slowest sustained rate with off-trajectory
+    physics.  A widened run is certified over everything it was trained
+    over: on the Al7075-T6 campaign (2026-11-05) 99/100 rate branches
+    dipped and rebounded between 98 and ~600 /s, invisible to a gate
+    that started at the 601 /s sustained floor.
+
+    Falls back to the dataset's sustained-rate envelope when the network
+    exposes no box (test stubs) or its floor is the legacy 1 /s clamp.
+    """
+    sustained = _sustained_rate_box(windowed)
+    get_box = getattr(network, "get_normalization", None)
+    if get_box is None:
+        return sustained
+    _, (lo, hi), _ = get_box()
+    lo, hi = float(lo), float(hi)
+    if lo <= _LEGACY_RATE_BOX_FLOOR or not np.isfinite(lo) or hi <= lo:
+        return sustained
+    return lo, hi
+
+
+def _delta_knee_share(
+    network,
+    eps_all: np.ndarray,
+    ts_all: np.ndarray,
+    rates: np.ndarray,
+    sigma_median: float,
+) -> float:
+    """Share of delta's strain-axis travel spent below the knee strain.
+
+    For each gate rate, sweep delta along strain from the window's start
+    to its end (T* read off the pooled trajectory, as everywhere else in
+    the gate) and take its total variation below
+    :data:`_DELTA_KNEE_STRAIN` over its total variation.  Total
+    variation rather than net rise: bounded in [0, 1], and a delta that
+    spikes in the knee and returns does not read as small because its
+    net change is.
+
+    The verdict is the median over rate columns, as for the backbone
+    shares.  Columns whose total travel is below
+    ``_DELTA_NEGLIGIBLE_FRAC`` of median stress are dropped — a
+    numerically flat coupling has no shape to judge — and when every
+    column is dropped, or the window starts above the knee, the share is
+    0.0.  A pure separable network therefore scores 0.
+
+    Returns
+    -------
+    float
+        0.0 (delta's travel all in the plastic range) to 1.0 (all of it
+        inside the knee).
+    """
+    lo, hi = float(eps_all.min()), float(eps_all.max())
+    if lo >= _DELTA_KNEE_STRAIN or hi <= lo:
+        return 0.0
+    order = np.argsort(eps_all)
+    strains = np.union1d(
+        np.linspace(lo, hi, _GATE_KNEE_STRAINS),
+        [min(_DELTA_KNEE_STRAIN, hi)],
+    )
+    tstars = np.interp(strains, eps_all[order], ts_all[order])
+    delta = np.asarray(
+        evaluate_components(
+            network, strains[:, None], rates[None, :], tstars[:, None],
+        )["delta"],
+        dtype=np.float64,
+    ).reshape(strains.size, rates.size)
+    steps = np.abs(np.diff(delta, axis=0))
+    in_knee = strains[1:] <= _DELTA_KNEE_STRAIN
+    total = steps.sum(axis=0)
+    knee = steps[in_knee].sum(axis=0)
+    usable = total > _DELTA_NEGLIGIBLE_FRAC * max(sigma_median, 0.0)
+    if not usable.any():
+        return 0.0
+    return float(np.median(knee[usable] / total[usable]))
+
+
+def _forward_bias(
+    parameter_layer,
+    tests,
+    strain_floor: float,
+    device: torch.device,
+) -> tuple[float, float]:
+    """How systematically the analytic head misses the data.
+
+    Per test, the median of ``sigma_head - sigma_obs`` over its
+    in-window points at or above ``strain_floor``, with the head
+    evaluated on the measured (strain, rate, T*) trajectory, as
+    :class:`.model_assessor.ModelAssessor` evaluates it.  The median
+    rather than the mean keeps a trace's ragged end from deciding.  No
+    elastic cap: from the 0.02 floor E*eps exceeds every flow stress
+    (1434 MPa on Al7075-T6), so the cap would not bind anyway.
+
+    Returns
+    -------
+    tuple[float, float]
+        ``(share, median_mpa)``.  ``share`` is the fraction of tests
+        whose offset exceeds :data:`_FORWARD_BIAS_FRAC` of the median
+        observed stress.  ``median_mpa`` is the signed median offset
+        over tests, negative when the head under-predicts.  Both are
+        0.0 when no test has a point on the span.
+    """
+    offsets, observed = [], []
+    for test in tests:
+        strain = np.asarray(test.strain, dtype=np.float64)
+        mask = (np.asarray(test.w_point) > 0) & (strain >= strain_floor)
+        if not mask.any():
+            continue
+
+        def _t(values) -> torch.Tensor:
+            return torch.tensor(
+                np.asarray(values, dtype=np.float64)[mask],
+                dtype=torch.float32, device=device,
+            )
+
+        with torch.no_grad():
+            head = parameter_layer(
+                _t(test.strain), _t(test.strain_rate), _t(test.T_star),
+            )
+        head = head.detach().cpu().numpy().astype(np.float64).reshape(-1)
+        obs = np.asarray(test.stress, dtype=np.float64)[mask]
+        offsets.append(float(np.median(head - obs)))
+        observed.append(obs)
+    if not offsets:
+        return 0.0, 0.0
+    offsets_arr = np.asarray(offsets)
+    tolerance = _FORWARD_BIAS_FRAC * float(np.median(np.concatenate(observed)))
+    share = float(np.mean(np.abs(offsets_arr) > tolerance))
+    return share, float(np.median(offsets_arr))
+
+
 def evaluate_surface_gate(
     network: "SeparableNetwork",
     dataset: "CalibrationDataset",
     device: str = "cpu",
     profile: SurfaceProfile | None = None,
+    parameter_layer=None,
 ) -> SurfaceGateResult:
     """Evaluate the physics acceptance gate on a trained network.
 
@@ -935,6 +1216,15 @@ def evaluate_surface_gate(
         for Zerilli-Armstrong, whose surfaces the JC thresholds reject
         wholesale.  Every measured value is independent of the profile;
         only ``gate_passed`` depends on it.
+    parameter_layer : callable, optional
+        The run's analytic head, ``(eps, rate, T*) -> sigma`` on
+        tensors, as :class:`.model_assessor.ModelAssessor` holds it.
+        It drives the forward-bias criterion, the one criterion that
+        reads the card rather than the NN surface, and it needs each
+        test's observed ``stress``.  When omitted, both forward-bias
+        values are NaN and the criterion does not gate.  Every
+        assessment passes it; only shape-only callers (tests, notebook
+        stubs) leave it out.
 
     Returns
     -------
@@ -948,7 +1238,7 @@ def evaluate_surface_gate(
     """
     profile = profile or JC_SURFACE_PROFILE
     network.eval()
-    eps_all, rate_all, ts_all = _pooled_window(dataset)
+    eps_all, _, ts_all = _pooled_window(dataset)
 
     order = np.argsort(eps_all)
     strains = np.linspace(
@@ -956,8 +1246,22 @@ def evaluate_surface_gate(
         float(eps_all.max()), _GATE_STRAINS,
     )
     tstars = np.interp(strains, eps_all[order], ts_all[order])
+    # Rates span the run's own trained rate box (``_input_box``, stored
+    # in the checkpoint) — by default the sustained-rate envelope, lower
+    # when the operator widened it — not the pooled in-window minimum.
+    # See _gate_rate_box.  Every test
+    # ramps up through low rate inside its loading window, so the pooled
+    # minimum sits below any condition a test sustained and below every
+    # point a loss term supervises (98/s against 602/s on the Al7075-T6
+    # campaign at min strain 0.002).  Sweeping there scored 48 rate
+    # inversions on networks monotone across the whole supervised band,
+    # and fed the same unsupervised tail to the branch sweep below.
+    # Tests with an empty window are skipped, as _pooled_window does —
+    # their median would be NaN.
+    windowed = [t for t in dataset.tests if np.any(np.asarray(t.w_point) > 0)]
+    rate_lo, rate_hi = _gate_rate_box(network, windowed)
     rates = np.geomspace(
-        max(float(rate_all.min()), 1.0), float(rate_all.max()), _GATE_RATES,
+        max(rate_lo, 1.0), max(rate_hi, rate_lo * (1.0 + 1e-6)), _GATE_RATES,
     )
 
     dev = torch.device(device)
@@ -1033,8 +1337,23 @@ def evaluate_surface_gate(
     dominance, nonlinearity, rate_order = _delta_shape(
         delta_grid, backbone_grid, sigma_grid, np.log(rates), strains,
     )
-    rate_share, strain_share = _backbone_shares(backbone_grid, sigma_grid)
-    strain_reversal, band_crossings = _delta_ordering(delta_grid)
+    rate_share, strain_share, strain_share_applies = _backbone_shares(
+        backbone_grid, sigma_grid,
+    )
+    strain_reversal, band_crossings = _delta_ordering(
+        delta_grid, float(np.median(sigma_grid)),
+    )
+    knee_share = _delta_knee_share(
+        network, eps_all, ts_all, rates, float(np.median(sigma_grid)),
+    )
+    if parameter_layer is None:
+        forward_share = forward_mpa = float("nan")
+        forward_ok = True
+    else:
+        forward_share, forward_mpa = _forward_bias(
+            parameter_layer, windowed, float(strains[0]), dev,
+        )
+        forward_ok = forward_share <= _FORWARD_BIAS_SHARE_MAX
 
     # Rate monotonicity: count, or depth against median stress when the
     # profile says so.  ZA accepts shallow inversions the count cannot
@@ -1061,8 +1380,11 @@ def evaluate_surface_gate(
              or not profile.gate_delta_rate_order)
         and strain_reversal <= _DELTA_STRAIN_REVERSAL_MAX
         and band_crossings == 0
+        and knee_share <= _DELTA_KNEE_SHARE_MAX
         and rate_share >= _BACKBONE_SHARE_MIN
-        and strain_share >= _BACKBONE_SHARE_MIN
+        and (strain_share >= _BACKBONE_SHARE_MIN
+             or not strain_share_applies)
+        and forward_ok
     )
     return {
         "rate_inversions": float(inversions),
@@ -1078,7 +1400,10 @@ def evaluate_surface_gate(
         "delta_rate_order": float(rate_order),
         "delta_strain_reversal": float(strain_reversal),
         "delta_band_crossings": float(band_crossings),
+        "delta_knee_share": float(knee_share),
         "backbone_rate_share": float(rate_share),
         "backbone_strain_share": float(strain_share),
+        "forward_bias_share": float(forward_share),
+        "forward_bias_mpa": float(forward_mpa),
         "gate_passed": 1.0 if passed else 0.0,
     }
