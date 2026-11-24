@@ -15,7 +15,12 @@ accept or flag an analysis the same way every time:
    seeded search on the stored box and seed gives the stored shifts
    (``n/a`` for shifts set by hand; skipped with the search checks).
 2. **Bar wave speed** -- ``2 d_inc / (t_reflected - t_incident)`` from
-   the arrivals lies in 4750-5100 m/s.  An arrival is read on the
+   the arrivals lies within -4.0 % / +3.1 % of the incident bar
+   material's wave speed (``dyn:hasWaveSpeed``, its consensus when it has
+   one; since 2026-11-23, before which the band was the C350 corpus's
+   4750-5100 m/s for every bar, failing the ST4140 DCS bars' 5075-5124
+   m/s).  On C350 (4947.2 m/s) the fractions give the old band.  A bar
+   with no wave speed is judged on the old band.  An arrival is read on the
    pulse's segment (:func:`~dynamat.mechanical.shpb.core.pulse_characteristics.segment_arrival`:
    the peak walked back to 10 %, mapped to the raw trace), never on the
    detected window alone (it can sit mid-pulse) nor on the whole trace
@@ -65,7 +70,8 @@ substitutions: check 2 measures the bar wave speed from the incident ->
 transmitted arrivals, ``(d_inc + d_trs) / (t_transmitted - t_incident)``
 (:func:`~dynamat.mechanical.shpb.core.pulse_characteristics.calculate_measured_wave_speed`,
 the function that computes the record's ``dyn:hasMeasuredWaveSpeed``, so
-the check shows the stored value), in the same band; checks 7 and 8 are ``n/a`` (the v2 estimators are
+the check shows the stored value), in the same band (around the incident
+bar material's wave speed); checks 7 and 8 are ``n/a`` (the v2 estimators are
 three-pulse rules); check 9 judges the transmission coefficient ``TC``
 (the calibration certificate's value) with the trust card's own band
 (:func:`~dynamat.mechanical.shpb.metrics.thresholds.assess_tc`), a
@@ -153,7 +159,13 @@ _DYN = "https://dynamat.utep.edu/ontology#"
 _USER_SOURCE = "User"   # dyn:hasWindowSource / dc:source on a result shift, set by hand
 
 # --- 2. Bar wave speed (m/s) from the incident -> reflected arrivals ---
-# Corpus: 4534-5058 m/s (5th-95th pct), median 4883; 16 of 143 outside.
+# Corpus (C350): 4534-5058 m/s (5th-95th pct), median 4883; 16 of 143 outside
+# 4750-5100, which is -4.0 % / +3.1 % of the C350 consensus 4947.2 m/s.  The
+# band is those fractions of the incident bar material's wave speed, so each
+# bar material is judged against its own (ST4140 5078.7: 4876-5236 m/s).
+WAVE_SPEED_LOW_FRAC: float = 0.040
+WAVE_SPEED_HIGH_FRAC: float = 0.031
+# The band when the incident bar has no wave speed (the C350 corpus band).
 WAVE_SPEED_MIN: float = 4750.0
 WAVE_SPEED_MAX: float = 5100.0
 
@@ -298,7 +310,8 @@ class CheckInputs:
     incident_gauge_distance, transmitted_gauge_distance : float or None
         Gauge-to-specimen distances (m).
     incident_wave_speed, transmitted_wave_speed, striker_wave_speed : float or None
-        Catalog bar wave speeds (m/s), never measured ones.
+        Catalog bar wave speeds (m/s), never measured ones; the incident
+        bar's is check 2's reference.
     striker_length : float or None
         Striker length (m).
     specimen_height : float or None
@@ -613,11 +626,35 @@ def _replay_shifts(
             + ("" if gap == 0 else f", computed {given}") + override)
 
 
+def _wave_speed_band(bar_wave_speed: float | None) -> tuple[float, float, str]:
+    """
+    Check 2's band around a bar material's wave speed.
+
+    Parameters
+    ----------
+    bar_wave_speed : float or None
+        The incident bar material's ``dyn:hasWaveSpeed`` (m/s).
+
+    Returns
+    -------
+    tuple of (float, float, str)
+        Lower and upper limits (m/s) and the limits label: the fractions
+        ``WAVE_SPEED_LOW_FRAC`` / ``WAVE_SPEED_HIGH_FRAC`` of the bar's
+        speed, or ``WAVE_SPEED_MIN`` / ``WAVE_SPEED_MAX`` without one.
+    """
+    if not bar_wave_speed:
+        return WAVE_SPEED_MIN, WAVE_SPEED_MAX, f"{WAVE_SPEED_MIN:.0f}-{WAVE_SPEED_MAX:.0f} m/s (no bar wave speed)"
+    low = bar_wave_speed * (1.0 - WAVE_SPEED_LOW_FRAC)
+    high = bar_wave_speed * (1.0 + WAVE_SPEED_HIGH_FRAC)
+    return low, high, (f"{low:.0f}-{high:.0f} m/s (bar {bar_wave_speed:.0f} m/s "
+                       f"-{WAVE_SPEED_LOW_FRAC:.1%} / +{WAVE_SPEED_HIGH_FRAC:.1%})")
+
+
 def _check_wave_speed(inputs: CheckInputs, arrivals: dict[str, dict], segments: dict[str, Segment]) -> CheckResult:
     if inputs.is_elastic:
         return _check_elastic_wave_speed(inputs, arrivals, segments)
     title = "Incident -> reflected bar wave speed"
-    limits = f"{WAVE_SPEED_MIN:.0f}-{WAVE_SPEED_MAX:.0f} m/s"
+    low, high, limits = _wave_speed_band(inputs.incident_wave_speed)
     if not inputs.incident_gauge_distance or "reflected" not in arrivals or "incident" not in arrivals:
         return CheckResult(2, "wave_speed", title, "n/a", limits=limits,
                            detail="needs the incident gauge distance and both arrivals")
@@ -626,7 +663,7 @@ def _check_wave_speed(inputs: CheckInputs, arrivals: dict[str, dict], segments: 
         return CheckResult(2, "wave_speed", title, "fail", None, "m/s", limits,
                            "reflected front does not follow the incident front")
     speed = 2.0 * inputs.incident_gauge_distance / (lag * inputs.sampling_interval)
-    status: Status = "pass" if WAVE_SPEED_MIN <= speed <= WAVE_SPEED_MAX else "fail"
+    status: Status = "pass" if low <= speed <= high else "fail"
     return CheckResult(2, "wave_speed", title, status, round(speed, 1), "m/s", limits,
                        f"2 x {inputs.incident_gauge_distance * 1e3:.1f} mm over {lag} samples")
 
@@ -636,7 +673,7 @@ def _check_elastic_wave_speed(
 ) -> CheckResult:
     """Check 2 of an elastic test: the wave crosses both gauges' distances to the bar interface."""
     title = "Incident -> transmitted bar wave speed (bar-on-bar)"
-    limits = f"{WAVE_SPEED_MIN:.0f}-{WAVE_SPEED_MAX:.0f} m/s"
+    low, high, limits = _wave_speed_band(inputs.incident_wave_speed)
     d_i, d_t = inputs.incident_gauge_distance, inputs.transmitted_gauge_distance
     if not d_i or not d_t or "transmitted" not in arrivals or "incident" not in arrivals:
         return CheckResult(2, "wave_speed", title, "n/a", limits=limits,
@@ -651,7 +688,7 @@ def _check_elastic_wave_speed(
     except ValueError:
         return CheckResult(2, "wave_speed", title, "fail", None, "m/s", limits,
                            "transmitted front does not follow the incident front")
-    status: Status = "pass" if WAVE_SPEED_MIN <= speed <= WAVE_SPEED_MAX else "fail"
+    status: Status = "pass" if low <= speed <= high else "fail"
     return CheckResult(2, "wave_speed", title, status, round(speed, 1), "m/s", limits,
                        f"({d_i * 1e3:.1f} + {d_t * 1e3:.1f}) mm over {lag} samples")
 
@@ -1456,7 +1493,8 @@ def write_batch_report(
 
 _CHECK_TITLES = {
     1: "Replay: stored inputs give the stored windows and shifts",
-    2: f"Incident -> reflected bar wave speed {WAVE_SPEED_MIN:.0f}-{WAVE_SPEED_MAX:.0f} m/s",
+    2: (f"Incident -> reflected bar wave speed within -{WAVE_SPEED_LOW_FRAC:.1%} / +{WAVE_SPEED_HIGH_FRAC:.1%} "
+        "of the bar material's"),
     3: f"Incident -> transmitted lag within +/-{LAG_TOLERANCE_SAMPLES} samples of geometry",
     4: f"Incident 50 % width / (2L/C) in {DURATION_RATIO_MIN}-{DURATION_RATIO_MAX}",
     5: f"Lobe margin >= {LOBE_MARGIN_MIN} samples, dropped energy < {DROPPED_ENERGY_MAX:.1%}",

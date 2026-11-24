@@ -26,7 +26,11 @@ Validates that:
   incident -> transmitted (check 2), replays its one shift (1), leaves 7
   and 8 ``n/a`` (three-pulse rules) and judges the transmission
   coefficient band (9, which can fail); a wrong gauge distance fails 2
-  and 3; its diagnostics plot draws the 1-D score curve.
+  and 3; its diagnostics plot draws the 1-D score curve;
+- check 2's band is -4.0 % / +3.1 % of the incident bar material's wave
+  speed (the fixed C350 band 4750-5100 m/s without one): a measured speed
+  above 5100 m/s passes on a faster bar material (ST4140, 5079 m/s) and
+  fails on C350.
 """
 
 from __future__ import annotations
@@ -178,6 +182,15 @@ class TestInjectedDefects:
         result = next(r for r in report.results if r.number == 2)
         assert result.status == "fail"
         assert result.value < 4750
+
+    def test_the_wave_speed_band_follows_the_bar_material(self):
+        by = {r.number: r for r in run_checks(_inputs(incident_wave_speed=5300.0)).results}
+        assert by[2].status == "fail"                  # ~4953 m/s measured, below 5300 x 0.96
+        assert by[2].limits.startswith("5088-5464 m/s")
+
+    def test_without_a_bar_wave_speed_the_corpus_band_applies(self):
+        by = {r.number: r for r in run_checks(_inputs(incident_wave_speed=None)).results}
+        assert by[2].status == "pass" and by[2].limits.startswith("4750-5100 m/s")
 
     def test_wrong_striker_label_fails_the_duration(self):
         report = run_checks(_inputs(striker_length=0.3048))
@@ -372,6 +385,15 @@ class TestElastic:
     def test_wrong_gauge_distance_fails_the_speed_and_the_lag(self):
         status = _status(run_checks(_elastic_inputs(transmitted_gauge_distance=0.5)))
         assert status[2] == "fail" and status[3] == "fail"
+
+    @pytest.mark.parametrize("bar_wave_speed, expected", [(4947.2, "fail"), (5078.7, "pass")])
+    def test_a_fast_bar_material_is_judged_against_its_own_wave_speed(self, bar_wave_speed, expected):
+        # gauge distances 4 % long: the measured speed reads ~5150 m/s, the DCS grease-both case
+        result = next(r for r in run_checks(_elastic_inputs(
+            incident_gauge_distance=D_INC * 1.04, transmitted_gauge_distance=D_TRS * 1.04,
+            incident_wave_speed=bar_wave_speed)).results if r.number == 2)
+        assert result.value == pytest.approx(C * 1.04, rel=0.01)
+        assert result.status == expected
 
     @pytest.mark.parametrize("tc, expected", [(0.98, "pass"), (1.07, "warn"), (0.8, "fail")])
     def test_transmission_coefficient_band(self, tc, expected):
