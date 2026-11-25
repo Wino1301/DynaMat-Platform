@@ -17,11 +17,11 @@
 # DynaMat Platform - JC Calibration Individual Instances
 # For ontology/class_individuals/jc_calibration_individuals.ttl
 #
-# 49 individuals:
+# 50 individuals:
 #   - 2 CalibrationMethod individuals (PINN, SimplifiedFit)
 #   - 5 DQV Dimensions (quality assessment categories)
 #   - 31 DQV Metrics (28 single-run + 3 ensemble)
-#   - 3 SurfacePhysicalityProfiles (JC 2026-08-14 and 2026-11-06 superseded, 2026-11-12; the ZA profile lives in
+#   - 4 SurfacePhysicalityProfiles (JC 2026-08-14, 2026-11-06 and 2026-11-12 superseded, 2026-11-25; the ZA profile lives in
 #     za_calibration_individuals.ttl)
 #   - 7 SeriesType individuals (PINN output series)
 #   - 1 JCParameterBounds instance (Level 1 fallback only — Level 2
@@ -205,7 +205,7 @@ dyn:SurfaceDeltaDominanceMetric rdf:type owl:NamedIndividual, dqv:Metric ;
 
 dyn:SurfaceDeltaRateOrderMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     rdfs:label "Coupling Delta Rate Ordering"@en ;
-    rdfs:comment "Worst drop in the correction MAGNITUDE |δ| across the rate sweep at fixed strain, as a fraction of max|δ| itself.  The invariant is that a higher strain rate should correct MORE: δ's own sign is a per-run convention (runs carry all-positive or mixed-sign coupling), so the ordering is judged on |δ| rather than on δ.  When it breaks, the per-rate δ curves cross one another — the operator-visible symptom — while σ stays monotone because the separable backbone carries the rate response, which is why no earlier criterion sees it.  Normalised by δ's OWN peak rather than by stress so the metric reads δ's SHAPE independently of δ's size: a small coupling term whose ordering is thoroughly broken (SS316 run 007, 12% of its own peak) scores worse than a large well-ordered one, which the stress-normalised form got backwards.  A floor of 1% of the median stress guards the ratio on near-separable networks whose δ is numerically negligible.  Gate requires <= 0.015.  Added 2026-08-11 from SS316 runs 007/008; re-normalised 2026-08-11 after the audit showed the stress-normalised form separating passers from failures by only 3.3x against 18x for this one."@en ;
+    rdfs:comment "Worst drop in the correction MAGNITUDE |δ| across the rate sweep at fixed strain, as a fraction of max|δ| itself.  The invariant is that a higher strain rate should correct MORE: δ's own sign is a per-run convention (runs carry all-positive or mixed-sign coupling), so the ordering is judged on |δ| rather than on δ.  When it breaks, the per-rate δ curves cross one another — the operator-visible symptom — while σ stays monotone because the separable backbone carries the rate response, which is why no earlier criterion sees it.  Normalised by δ's OWN peak rather than by stress so the metric reads δ's SHAPE independently of δ's size: a small coupling term whose ordering is thoroughly broken (SS316 run 007, 12% of its own peak) scores worse than a large well-ordered one, which the stress-normalised form got backwards.  Reads 0 — not judged — on a coupling whose peak is at most 1% of the median stress, as strain reversal and band crossings do: a numerically negligible δ has no ordering to read (until JC profile 2026-11-25 that line floored the denominator instead, so such a δ was still judged against 1% of stress).  Gate requires <= 0.015 under the JC profile.  Added 2026-08-11 from SS316 runs 007/008; re-normalised 2026-08-11 after the audit showed the stress-normalised form separating passers from failures by only 3.3x against 18x for this one."@en ;
     dqv:inDimension dyn:SurfacePhysicalityDimension .
 
 dyn:SurfaceBackboneRateShareMetric rdf:type owl:NamedIndividual, dqv:Metric ;
@@ -262,11 +262,11 @@ dyn:SurfaceForwardBiasMetric rdf:type owl:NamedIndividual, dqv:Metric ;
 
 dyn:SurfaceGateMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     rdfs:label "Surface Gate"@en ;
-    rdfs:comment "1.0 when every gated Surface Physicality criterion passes, else 0.0.  Since 2026-08-14 the thresholds — and WHICH criteria gate — come from the per-model dyn:SurfacePhysicalityProfile the card records via dyn:usedSurfaceProfile (before that, all runs were judged under the Johnson-Cook thresholds at 16 T* levels; those verdicts are not comparable).  Shared criteria at the profiles' common version: spread >= 0.02, f_eps monotone, f_rate fall <= 0.01, f_temp ratio <= 1.0, delta dominance <= 1.0, delta nonlinearity <= 0.03, delta strain reversal <= 0.05, delta band crossings = 0, delta knee share <= 0.10 (from 2026-11-06), backbone rate share >= 0.5, backbone strain share >= 0.5 (from 2026-11-06 not gated on a flat flow curve), head forward-bias share <= 0.5 at 10% of the median observed stress (from 2026-11-12; reads the analytic head against the data, not the surface); delta reversal and crossings read 0 on a coupling below 1% of stress (from 2026-11-06); inversion handling, the f_temp rebound ceiling and delta rate-order gating are per-profile.  The ensemble-merge acceptance flag: members with 0.0 are degenerate seeds and are blocked from merging by default."@en ;
+    rdfs:comment "1.0 when every gated Surface Physicality criterion passes, else 0.0.  Since 2026-08-14 the thresholds — and WHICH criteria gate — come from the per-model dyn:SurfacePhysicalityProfile the card records via dyn:usedSurfaceProfile (before that, all runs were judged under the Johnson-Cook thresholds at 16 T* levels; those verdicts are not comparable).  Shared criteria at the current profiles (JC 2026-11-25, ZA 2026-11-12): spread >= 0.02, f_eps monotone, f_rate fall <= 0.01, f_temp ratio <= 1.0, delta dominance <= 1.0, delta nonlinearity <= 0.03, delta strain reversal <= 0.05, delta band crossings = 0, delta knee share <= 0.10 (from 2026-11-06), backbone rate share >= 0.5, backbone strain share >= 0.5 (from 2026-11-06 not gated on a flat flow curve), head forward-bias share <= 0.5 at 10% of the median observed stress (from 2026-11-12; reads the analytic head against the data, not the surface); delta reversal and crossings read 0 on a coupling below 1% of stress (from 2026-11-06), and so does delta rate order (from JC 2026-11-25); inversion handling, the f_temp rebound ceiling and delta rate-order gating are per-profile.  The ensemble-merge acceptance flag: members with 0.0 are degenerate seeds and are blocked from merging by default."@en ;
     dqv:inDimension dyn:SurfacePhysicalityDimension .
 
 #################################################################
-#    Surface Physicality Profiles (3) — Johnson-Cook
+#    Surface Physicality Profiles (4) — Johnson-Cook
 #
 #    Executable source of truth: JC_SURFACE_PROFILE in
 #    models/calibration/pinn/assessment/surface_gate.py — a pytest
@@ -300,6 +300,16 @@ dyn:JCSurfaceProfile_2026_11_12 rdf:type owl:NamedIndividual, dyn:SurfacePhysica
     rdfs:comment "Johnson-Cook Surface Physicality thresholds; supersedes dyn:JCSurfaceProfile_2026_11_06 with identical per-profile values.  The version moves for one shared change: the head forward-bias criterion (dyn:SurfaceForwardBiasShareMetric, <= 0.5 of tests offset by more than 10% of the median observed stress) is gated, from the Al7075-T6 elastic-cap campaign, where it fails 35 of the 100 runs that passed under 2026-11-06, every one of them a head collapsed 73-193 MPa off the data in the median test.  It is the first gated criterion that reads the analytic head instead of the NN surface, so assessment now hands the gate the run's parameter layer.  Every SS316 JC run reviewed reads 0, so no SS316 verdict changes."@en ;
     dyn:appliesToConstitutiveModel dyn:JohnsonCook ;
     dyn:hasProfileVersion "2026-11-12" ;
+    dyn:hasFTempReboundMax "0.0165"^^xsd:double ;
+    dyn:hasDeltaRateOrderMax "0.015"^^xsd:double ;
+    dyn:gatesDeltaRateOrder true ;
+    dyn:supersededBy dyn:JCSurfaceProfile_2026_11_25 .
+
+dyn:JCSurfaceProfile_2026_11_25 rdf:type owl:NamedIndividual, dyn:SurfacePhysicalityProfile ;
+    rdfs:label "JC Surface Profile 2026-11-25"@en ;
+    rdfs:comment "Johnson-Cook Surface Physicality thresholds; supersedes dyn:JCSurfaceProfile_2026_11_12 with identical per-profile values.  The version moves because delta rate order (dyn:SurfaceDeltaRateOrderMetric) now reads 0 on a coupling whose peak is at most 1% of the median stress — the same negligibility skip strain reversal, band crossings and knee share have applied since 2026-11-06.  Until now that line floored the ratio's denominator instead, so a negligible coupling was still judged, against 1% of stress.  On the Al7075-T6 cap-off campaign (250 runs, 2026-11-20) that failed 14 near-separable runs whose couplings peak below 1% of stress, which the operator accepted on review; under this profile 57 of the 250 pass instead of 43.  Every SS316 coupling peaks at 5% of stress or more (4.95% the smallest of the 36 JC runs re-evaluated); none of their verdicts or rate-order readings changes, nor any A356 one.  The ZA profile stays at dyn:ZASurfaceProfile_2026_11_12: it reports delta rate order without gating it, so no ZA verdict can change."@en ;
+    dyn:appliesToConstitutiveModel dyn:JohnsonCook ;
+    dyn:hasProfileVersion "2026-11-25" ;
     dyn:hasFTempReboundMax "0.0165"^^xsd:double ;
     dyn:hasDeltaRateOrderMax "0.015"^^xsd:double ;
     dyn:gatesDeltaRateOrder true .

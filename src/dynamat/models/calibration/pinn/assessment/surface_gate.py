@@ -55,7 +55,9 @@ computed at assessment time on the checkpoint being exported:
   carries the rate response, so no other criterion sees it.  Judged on
   ``|δ|`` because the coupling's sign is a per-run convention, and
   normalised by δ's *own* peak because the question is about δ's
-  shape, not its size.  Added 2026-08-11 from SS316 runs 007/008;
+  shape, not its size.  Added 2026-08-11 from SS316 runs 007/008.
+  Like reversal and crossings below, not judged on a coupling peaking
+  at or below 1% of median stress (JC profile 2026-11-25);
 - **δ does not turn around against strain** — δ retraces at most 5% of
   ``max|δ|`` along the strain axis, measured as total variation minus
   net change.  Zero for any monotone curve however strongly it bends,
@@ -315,13 +317,26 @@ _DELTA_DOMINANCE_MAX = 1.0
 #: sits with ~4.2x margin on each side.
 _DELTA_RATE_ORDER_MAX = 0.015
 
-#: Floor on the ``max|delta|`` denominator of the rate-ordering ratio,
-#: as a fraction of median stress.  A near-separable network's delta is
-#: numerically negligible and its ordering is meaningless; without a
-#: floor the ratio would divide a rounding-scale fall by a
+#: Coupling size, as a fraction of median stress, at or below which
+#: delta's SHAPE is not judged: rate ordering, strain reversal and band
+#: crossings read 0 on a coupling peaking at or below it, and knee
+#: share drops the rate columns whose delta travels less than it.
+#: Each is normalised by delta's own size, so on a numerically flat
+#: coupling they would divide a rounding-scale defect by a
 #: rounding-scale peak and manufacture a violation.  1% of stress is
-#: ~10 MPa on SS316, two orders below every run's actual coupling peak,
-#: so on real runs the floor never binds.
+#: ~10 MPa on SS316, where every run's coupling peaks at 5% of stress
+#: or more (4.95% the smallest across the 72 JC and ZA runs on disk,
+#: 2026-11-25), so no SS316 verdict depends on it.
+#:
+#: Rate ordering used this line as a FLOOR on its denominator until JC
+#: profile 2026-11-25, so a negligible delta was still judged, against
+#: 1% of stress.  On the Al7075-T6 cap-off campaign (2026-11-20, 250
+#: runs) that failed 14 near-separable runs whose couplings peaked
+#: below 1% of stress -- runs the operator accepted on review, judging
+#: a correction that small too small for its shape to matter -- while
+#: reversal and crossings already skipped the same couplings.  As a
+#: skip, 57 of the 250 pass instead of 43; no SS316 JC or ZA verdict
+#: changes.
 _DELTA_NEGLIGIBLE_FRAC = 0.01
 
 #: Strain below which the coupling term is judged to be patching the
@@ -573,7 +588,10 @@ class SurfaceProfile:
         the 2026-08-11 shape criteria and the 2026-08-14 T*-resolution
         change both silently altered what earlier verdicts meant.
         2026-11-06 added the shared ``delta_knee_share`` criterion and
-        took the rate mesh from the run's own trained box.
+        took the rate mesh from the run's own trained box.  JC
+        2026-11-25 stopped judging ``delta_rate_order`` on a negligible
+        coupling; ZA stays at 2026-11-12 because it does not gate that
+        criterion, so none of its verdicts can move.
     f_temp_rebound_max : float
         Ceiling on the thermal branch's worst rise above its own running
         minimum.  Shared across models.
@@ -602,12 +620,16 @@ class SurfaceProfile:
 
 #: Johnson-Cook: every criterion gated, at the thresholds calibrated on
 #: the JC campaigns.
-JC_SURFACE_PROFILE = SurfaceProfile(name="JC", version="2026-11-12")
+JC_SURFACE_PROFILE = SurfaceProfile(name="JC", version="2026-11-25")
 
 #: Zerilli-Armstrong: ``delta_rate_order`` reported but not gated, and
 #: rate inversions judged on depth.  With these two changes the gate
 #: passes all nine operator-accepted pinned runs and all seven ensemble
 #: members, and no run the operator rejected.
+#:
+#: Still 2026-11-12 after JC moved to 2026-11-25: that change only stops
+#: ``delta_rate_order`` judging a negligible coupling, a criterion ZA
+#: reports without gating, so no ZA verdict can differ between the two.
 ZA_SURFACE_PROFILE = SurfaceProfile(
     name="ZA",
     version="2026-11-12",
@@ -969,12 +991,16 @@ def _delta_shape(
           difference between a coin-flip verdict and a clear one).
         - **rate_order** — worst drop in the correction *magnitude*
           ``|delta|`` across the rate sweep at fixed strain, as a
-          fraction of ``max|delta|`` (floored at
-          :data:`_DELTA_NEGLIGIBLE_FRAC` of median stress).  Encodes
-          "a higher rate should correct more"; ``|delta|`` rather than
-          signed delta because the coupling's sign is a per-run
-          convention, and delta's own peak rather than stress because
-          the question is about delta's shape, not its size.
+          fraction of ``max|delta|``.  Encodes "a higher rate should
+          correct more"; ``|delta|`` rather than signed delta because
+          the coupling's sign is a per-run convention, and delta's own
+          peak rather than stress because the question is about
+          delta's shape, not its size.  ``0`` when ``max|delta|`` is at
+          most :data:`_DELTA_NEGLIGIBLE_FRAC` of median stress — a
+          negligible coupling's ordering is not judged, exactly as
+          :func:`_delta_ordering` skips its reversal and crossings
+          (JC profile 2026-11-25; before that the line floored the
+          denominator instead, see :data:`_DELTA_NEGLIGIBLE_FRAC`).
 
         A pure-separable network (delta identically zero) returns
         zeros throughout: no coupling means the backbone carries
@@ -1005,22 +1031,17 @@ def _delta_shape(
     worst = max(worst, _worst_residual(strains, delta))
 
     # Rate ordering on the correction magnitude: the deepest step in
-    # which |delta| FALLS as the rate rises.  Zero when the correction
-    # grows monotonically with rate (including the all-zero
-    # pure-separable case).
+    # which |delta| FALLS as the rate rises, against delta's own peak so
+    # the ratio measures SHAPE.  Zero when the correction grows
+    # monotonically with rate, and zero -- not judged -- when the
+    # coupling is negligible: the same skip, at the same line, as
+    # _delta_ordering's reversal and crossings.
+    peak = float(np.max(np.abs(delta)))
+    if peak <= _DELTA_NEGLIGIBLE_FRAC * sigma_med:
+        return dominance, worst / sigma_med, 0.0
     magnitude_steps = np.diff(np.abs(delta), axis=1)
     worst_fall = float(max(0.0, -float(magnitude_steps.min())))
-
-    # Scale against delta's own peak so the ratio measures SHAPE, with
-    # a stress-relative floor for near-separable networks whose peak is
-    # numerically negligible (there the ordering carries no meaning and
-    # an unfloored ratio would manufacture a violation out of noise).
-    delta_scale = max(
-        float(np.max(np.abs(delta))), _DELTA_NEGLIGIBLE_FRAC * sigma_med,
-    )
-    rate_order = worst_fall / delta_scale if delta_scale > 0.0 else 0.0
-
-    return dominance, worst / sigma_med, rate_order
+    return dominance, worst / sigma_med, worst_fall / peak
 
 
 def _pooled_window(dataset: "CalibrationDataset"):

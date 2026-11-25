@@ -609,6 +609,56 @@ class TestNegligibilityFloors:
         assert tiny["delta_band_crossings"] == 0.0
         assert tiny["gate_passed"] == 1.0
 
+    def test_negligible_delta_is_not_judged_for_rate_order(self):
+        """Guard C's falling coupling, shrunk below 1% of stress, passes.
+
+        JC profile 2026-11-25.  Until then 1% of stress only floored
+        the ratio's denominator, so this coupling (peak 0.7% of
+        stress) still failed, reading 0.064 against the 0.015
+        ceiling.  On the Al7075-T6
+        cap-off campaign the same reading failed 14 near-separable runs
+        whose couplings peaked below 1% of stress, while reversal and
+        crossings already skipped them.
+        """
+        big = evaluate_surface_gate(
+            _network(coupling=_RateCoupling(0.8, -0.5)), _dataset(),
+        )
+        tiny = evaluate_surface_gate(
+            _network(coupling=_RateCoupling(0.02, -0.02)), _dataset(),
+        )
+        assert big["delta_rate_order"] > 0.015
+        assert big["gate_passed"] == 0.0
+        assert tiny["delta_dominance"] < 0.01, "coupling must be negligible"
+        assert tiny["delta_rate_order"] == 0.0
+        assert tiny["gate_passed"] == 1.0
+
+    def test_rate_order_skip_sits_at_the_shared_line(self):
+        """Not judged at or below 1% of median stress; judged on delta's own peak above it.
+
+        Read off :func:`_delta_shape` directly so the line is exact: a
+        flat 100 MPa surface, and a coupling whose |delta| falls one
+        tenth of its peak per rate step.
+        """
+        from dynamat.models.calibration.pinn.assessment.surface_gate import (
+            _DELTA_NEGLIGIBLE_FRAC,
+            _delta_shape,
+        )
+        assert _DELTA_NEGLIGIBLE_FRAC == 0.01
+        strains = np.linspace(0.02, 0.3, 4)
+        log_rates = np.log(np.geomspace(100.0, 4000.0, 5))
+        sigma = np.full((4, 5), 100.0)
+        falling = np.tile(1.0 - 0.1 * np.arange(5), (4, 1))   # peak 1, steps -0.1
+
+        def rate_order(peak_mpa):
+            return _delta_shape(
+                peak_mpa * falling, sigma, sigma, log_rates, strains,
+            )[2]
+
+        assert rate_order(0.5) == 0.0      # was 0.05 / 1.0 = 0.05 under the floor
+        assert rate_order(1.0) == 0.0      # at the line: not judged
+        assert rate_order(1.2) == pytest.approx(0.1)   # own peak, not the floor
+        assert rate_order(50.0) == pytest.approx(0.1)  # size-invariant above it
+
     def test_flat_flow_curve_does_not_gate_strain_share(self):
         """No hardening, nothing to attribute: Al7075-T6's flat flow.
 
