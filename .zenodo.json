@@ -1,0 +1,33 @@
+{
+  "upload_type": "software",
+  "title": "DynaMat Platform: physics-informed strength-model calibration code",
+  "version": "0.1.0",
+  "creators": [
+    {
+      "name": "Cazares, Erwin",
+      "affiliation": "The University of Texas at El Paso",
+      "orcid": "0000-0001-6717-0715"
+    }
+  ],
+  "license": "MIT",
+  "language": "eng",
+  "keywords": [
+    "physics-informed machine learning",
+    "physics-informed neural network",
+    "constitutive model calibration",
+    "Johnson-Cook",
+    "Zerilli-Armstrong",
+    "split Hopkinson pressure bar",
+    "SHPB",
+    "uncertainty quantification",
+    "LS-DYNA",
+    "FAIR data"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "10.5281/zenodo.24204009",
+      "relation": "references",
+      "resource_type": "dataset"
+    }
+  ]
+}
