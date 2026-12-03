@@ -17,6 +17,14 @@ comfortably on Windows and too small on Linux.  Because Qt samples the
 variable once, when ``QApplication`` is constructed, a scale change only
 takes effect on the next launch (see :func:`apply_ui_scale_env`).
 
+The factor multiplies the system's own display scaling rather than
+replacing it, which is what the presets below 1.0 are for: a laptop
+panel at 150 % Windows scaling leaves Qt about 1280x750 logical px, too
+little for the analysis wizards, and 75 % here (1.125 overall) gives
+DynaMat back about 1700x1000 without changing Windows for every other
+application.  The scale is one value for every screen, so a docked
+external monitor gets the same factor.
+
 An explicit ``QT_SCALE_FACTOR`` already present in the environment always
 wins — a user who scales the whole desktop session from their shell
 profile should not have the app second-guess them.
@@ -64,8 +72,9 @@ _SCALE_KEY = "view/ui_scale"
 _SETTINGS_PATH_ENV = "DYNAMAT_SETTINGS_PATH"
 _SCALE_ENV = "QT_SCALE_FACTOR"
 
-#: Scale factors offered in the View ▸ UI Scale submenu.
-UI_SCALE_CHOICES = (1.0, 1.25, 1.5, 1.75, 2.0, 2.5)
+#: Scale factors offered in the View ▸ UI Scale submenu.  Those below 1.0
+#: shrink the app under a high system scaling (a laptop panel at 150 %).
+UI_SCALE_CHOICES = (0.75, 0.85, 0.9, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5)
 DEFAULT_UI_SCALE = 1.0
 
 # Below ~0.75 the fixed pixel paddings in ``resources/styles.qss`` start

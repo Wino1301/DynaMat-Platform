@@ -19,8 +19,8 @@ Validates that:
   ``show*`` call, round-trip out of full screen into the previous mode,
   and stay in step with the window state.
 - The View ▸ UI Scale submenu offers every documented preset, persists
-  a chosen scale, and steps between presets without running off either
-  end.
+  a chosen scale, steps between presets (below 100 % included) without
+  running off either end.
 - The single activity toolbar is added and carries the user
   selector at the leading position.
 - Initial activity is ``"specimen"`` (eagerly constructed in
@@ -344,6 +344,22 @@ class TestViewMenu:
         window._set_ui_scale(largest)
         window._step_ui_scale(1)
         assert view_settings.load_ui_scale() == largest
+        smallest = min(view_settings.UI_SCALE_CHOICES)
+        window._set_ui_scale(smallest)
+        window._step_ui_scale(-1)
+        assert view_settings.load_ui_scale() == smallest
+
+    def test_step_ui_scale_goes_below_100_percent(self, window, monkeypatch):
+        # The sub-1.0 presets shrink the app under a 150 % Windows scaling.
+        monkeypatch.setattr(window, "_prompt_scale_restart", lambda scale: None)
+        window._set_ui_scale(1.0)
+        window._step_ui_scale(-1)
+        assert view_settings.load_ui_scale() == 0.9
+        window._step_ui_scale(-1)
+        window._step_ui_scale(-1)
+        assert view_settings.load_ui_scale() == 0.75
+        assert window._ui_scale_actions[0.75].isChecked()
+        assert not window._ui_scale_actions[1.0].isChecked()
 
 
 # ============================================================================

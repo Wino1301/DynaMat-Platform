@@ -15,8 +15,8 @@ Validates that:
 - ``load_ui_scale`` round-trips a saved value, falls back to the default
   when nothing is stored, and survives a corrupt entry.
 - ``apply_ui_scale_env`` exports ``QT_SCALE_FACTOR`` only when the saved
-  scale is non-default, and never overrides one already in the
-  environment.
+  scale is non-default (below 1.0 included), and never overrides one
+  already in the environment.
 - ``child_environment`` strips a scale this process exported but keeps a
   user-supplied one.
 - Geometry blobs round-trip through save / load.
@@ -118,6 +118,13 @@ class TestApplyUiScaleEnv:
         env = {}
         assert view_settings.apply_ui_scale_env(env) == 1.5
         assert env["QT_SCALE_FACTOR"] == "1.5"
+
+    def test_exports_scale_below_default(self):
+        # A sub-1.0 preset shrinks the app under a high system scaling.
+        view_settings.save_ui_scale(0.75)
+        env = {}
+        assert view_settings.apply_ui_scale_env(env) == 0.75
+        assert env["QT_SCALE_FACTOR"] == "0.75"
 
     def test_respects_existing_environment_override(self):
         view_settings.save_ui_scale(1.5)

@@ -490,8 +490,9 @@ class MainWindow(QMainWindow):
             action.setCheckable(True)
             action.setChecked(abs(scale - current) < 1e-6)
             action.setToolTip(
-                "Scales fonts, spacing and controls together, the way "
-                "Windows applies its display-scaling setting.",
+                "Scales fonts, spacing and controls together, on top of "
+                "the system's display scaling: below 100% gives DynaMat "
+                "more room on a laptop screen scaled to 150%.",
             )
             action.triggered.connect(
                 lambda _checked, value=scale: self._set_ui_scale(value)
