@@ -407,12 +407,14 @@ dyn:hasChemicalComposition rdf:type owl:DatatypeProperty, owl:FunctionalProperty
 # calibration variant (FCC vs BCC branch).  It is a property of the
 # material, NOT a fitted parameter — once a material is annotated FCC or
 # BCC, choosing the ZA model auto-selects the matching equation branch.
-# Individuals (dyn:FCC, dyn:BCC) ship in
+# HCP has no ZA branch: the calibration loader refuses ZA for an HCP
+# material (Johnson-Cook does not read the descriptor).
+# Individuals (dyn:FCC, dyn:BCC, dyn:HCP) ship in
 # class_individuals/constitutive_model_individuals.ttl.
 
 dyn:CrystalStructure rdf:type owl:Class ;
     rdfs:label "Crystal Structure"@en ;
-    rdfs:comment "Crystallographic lattice type of a material's primary phase. Categorical descriptor that selects the Zerilli-Armstrong variant (FCC vs BCC branch) during calibration. Individuals: dyn:FCC, dyn:BCC."@en .
+    rdfs:comment "Crystallographic lattice type of a material's primary phase. Categorical descriptor that selects the Zerilli-Armstrong variant (FCC vs BCC branch) during calibration; HCP has no Zerilli-Armstrong branch. Individuals: dyn:FCC, dyn:BCC, dyn:HCP."@en .
 
 dyn:hasCrystalStructure rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
@@ -423,7 +425,7 @@ dyn:hasCrystalStructure rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Composition" ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 4 ;
-    rdfs:comment "Crystallographic lattice type of the material's primary phase (FCC/BCC). Material descriptor that resolves the Zerilli-Armstrong calibration variant; not a fitted parameter."@en .
+    rdfs:comment "Crystallographic lattice type of the material's primary phase (FCC/BCC/HCP). Material descriptor that resolves the Zerilli-Armstrong calibration variant; not a fitted parameter."@en .
 
 # Industrial-QA / supply-chain metadata removed:
 #   dyn:hasCertificationLevel, dyn:hasCertificateNumber, dyn:hasReceiptDate

@@ -920,8 +920,9 @@ class CalibrationExperimentLoader:
         ValueError
             If the material properties cannot be resolved, the *model*
             family is unknown, a selector-driven family cannot resolve
-            its variant (material lacks ``dyn:hasCrystalStructure``), or
-            no bounds card can be found for the material.
+            its variant (material lacks ``dyn:hasCrystalStructure``, or has
+            one the family does not cover), or no bounds card can be found
+            for the material.
 
         Notes
         -----
@@ -1242,8 +1243,9 @@ class CalibrationExperimentLoader:
         ------
         ValueError
             If the family is unknown or a selector-driven family cannot
-            resolve its variant (material lacks ``dyn:hasCrystalStructure``)
-            or no bounds card can be found — same contract as :meth:`load`.
+            resolve its variant (material lacks ``dyn:hasCrystalStructure``,
+            or has one the family does not cover) or no bounds card can be
+            found — same contract as :meth:`load`.
         """
         material_full = self._resolve_uri(dataset.material_uri)
         resolved_model = self._resolve_model(model, material_full)
@@ -1945,7 +1947,8 @@ class CalibrationExperimentLoader:
         ValueError
             If the family is unknown, declares more than one selector,
             or a selector-driven family's material carries no
-            ``dyn:hasCrystalStructure``.
+            ``dyn:hasCrystalStructure`` or one the family has no variant
+            for (``dyn:HCP`` with Zerilli-Armstrong).
         """
         variants = models_for_family(family)
         if not variants:
@@ -1976,7 +1979,14 @@ class CalibrationExperimentLoader:
                 f"Material {material_uri} has no dyn:hasCrystalStructure; "
                 f"required to resolve a {family!r} variant"
             )
-        return get_model(f"{family}_{descriptor.lower()}")
+        key = f"{family}_{descriptor.lower()}"
+        if key not in {v.key for v in variants}:
+            raise ValueError(
+                f"Material {material_uri} is dyn:{descriptor}; {family!r} has "
+                f"no {descriptor} variant (available: "
+                f"{', '.join(v.key for v in variants)})"
+            )
+        return get_model(key)
 
     def _query_crystal_structure(self, material_uri: str) -> Optional[str]:
         """Return the material's ``dyn:hasCrystalStructure`` local name (e.g. ``"FCC"``).
@@ -1989,8 +1999,8 @@ class CalibrationExperimentLoader:
         Returns
         -------
         str or None
-            Crystal-structure individual local name (``"FCC"`` / ``"BCC"``),
-            or ``None`` when the material declares none.
+            Crystal-structure individual local name (``"FCC"`` / ``"BCC"`` /
+            ``"HCP"``), or ``None`` when the material declares none.
 
         SPARQL Bindings
         ---------------

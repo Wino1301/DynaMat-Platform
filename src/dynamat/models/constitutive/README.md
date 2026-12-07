@@ -92,7 +92,9 @@ needs, so the loader never hard-codes a model's predicates:
 - `selector` — the material descriptor that resolves a multi-variant
   family. `None` for Johnson-Cook (single variant); `"crystal_structure"`
   for Zerilli-Armstrong, which resolves the FCC vs BCC entry from the
-  material's `dyn:hasCrystalStructure`.
+  material's `dyn:hasCrystalStructure`. A `dyn:HCP` material has no
+  Zerilli-Armstrong entry: the loader raises a `ValueError` naming the
+  available variants.
 
 `ParameterBounds` is keyed by `param_names` (item access — `bounds["A"]`).
 A transition shim (`__getattr__`) bridges legacy attribute access

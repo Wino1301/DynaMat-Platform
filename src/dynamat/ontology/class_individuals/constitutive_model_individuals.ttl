@@ -13,7 +13,8 @@
 # (dynamat.models.constitutive).  Two vocabularies:
 #   - dyn:ConstitutiveModel individuals: the flow-stress model families.
 #   - dyn:CrystalStructure individuals: the material descriptor that
-#     resolves the Zerilli-Armstrong calibration variant (FCC vs BCC).
+#     resolves the Zerilli-Armstrong calibration variant (FCC vs BCC; HCP
+#     has none).
 # =============================================================================
 
 #################################################################
@@ -39,3 +40,7 @@ dyn:FCC rdf:type owl:NamedIndividual, dyn:CrystalStructure ;
 dyn:BCC rdf:type owl:NamedIndividual, dyn:CrystalStructure ;
     rdfs:label "BCC"@en ;
     rdfs:comment "Body-centred cubic. Selects the Zerilli-Armstrong BCC branch (athermal hardening kept separate from the thermal-activation term; strain exponent n, MAT_065 N > 0)."@en .
+
+dyn:HCP rdf:type owl:NamedIndividual, dyn:CrystalStructure ;
+    rdfs:label "HCP"@en ;
+    rdfs:comment "Hexagonal close-packed. Has no Zerilli-Armstrong branch in the platform (MAT_065 defines FCC and BCC only), so Zerilli-Armstrong calibration is refused for an HCP material; Johnson-Cook is unaffected. The alpha phase of titanium alloys is HCP."@en .

@@ -620,6 +620,16 @@ dyn:TestConfiguration rdf:type owl:Class ;
                       rdfs:label "Test Configuration"@en .
 
 
+###  https://dynamat.utep.edu/ontology#TitaniumAlloy
+dyn:TitaniumAlloy rdf:type owl:Class ;
+                  rdfs:subClassOf dyn:Metal ;
+                  owl:disjointWith dyn:AluminiumAlloy ,
+                                   dyn:Polymer ,
+                                   dyn:SteelAlloy ;
+                  rdfs:comment "Titanium-based alloy materials"@en ;
+                  rdfs:label "Titanium Alloy"@en .
+
+
 ###  https://dynamat.utep.edu/ontology#User
 dyn:User rdf:type owl:Class ;
          rdfs:subClassOf dyn:Entity , prov:Agent ;

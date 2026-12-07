@@ -48,6 +48,7 @@ dyn:ZAParameterBoundsShape a sh:NodeShape ;
     sh:property [
         sh:path dyn:hasCrystalStructure ;
         sh:nodeKind sh:IRI ;
+        sh:in ( dyn:FCC dyn:BCC ) ;  # dyn:HCP has no MAT_065 branch
         sh:maxCount 1 ;
         sh:name "Crystal Structure" ;
         sh:description "FCC or BCC — selects the MAT_065 branch a Level-1 fallback corridor is authored for. Derivable from the target material on Level-2 cards." ;

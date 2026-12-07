@@ -1173,6 +1173,14 @@ class TestResolveModel:
         with pytest.raises(ValueError, match="hasCrystalStructure"):
             real_loader._resolve_model("zerilli_armstrong", _DYN + "Specimen")
 
+    def test_za_on_hcp_material_raises(self, real_loader, monkeypatch):
+        # MAT_065 has FCC and BCC branches only: an HCP material (Ti alloys)
+        # gets the documented ValueError, not the registry's KeyError.
+        monkeypatch.setattr(real_loader, "_query_crystal_structure", lambda uri: "HCP")
+        with pytest.raises(ValueError, match="no HCP variant.*zerilli_armstrong_fcc"):
+            real_loader._resolve_model("zerilli_armstrong", _DYN + "TestTi")
+        assert real_loader._resolve_model("johnson_cook", _DYN + "TestTi").key == "johnson_cook"
+
 
 class TestExtractZABoundsFromFCCCard:
     """``_extract_bounds`` reads the shipped FCC fallback card with the ZA-FCC

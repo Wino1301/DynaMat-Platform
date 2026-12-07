@@ -120,6 +120,14 @@ class TestCreate:
         assert result.ok, result.errors
         assert (result.class_uri, result.rdf_type) == (DYN + "Material", DYN + "SteelAlloy")
 
+    def test_hcp_titanium_alloy(self, om):
+        result = _save(om, "dyn:Material", _steel(
+            "SVCTI", **{"rdf:type": "dyn:TitaniumAlloy", "hasCrystalStructure": "dyn:HCP"}))
+        assert result.ok, (result.errors, result.gate_violations)
+        node = URIRef(DYN + "SVCTI")
+        assert (node, RDF.type, URIRef(DYN + "TitaniumAlloy")) in result.graph
+        assert (node, URIRef(DYN + "hasCrystalStructure"), URIRef(DYN + "HCP")) in result.graph
+
     def test_material_needs_a_subclass(self, om):
         values = _steel()
         del values["rdf:type"]
@@ -273,6 +281,15 @@ class TestRulesAndClasses:
                                                  "rdfs:label": "SVC ZA bounds"})
         assert not za.errors, za.errors                      # the JC card is not a ZA card
         assert za.individual_uri == DYN + "SvcAlloy_ZABounds"
+
+        def crystal_violations(structure):
+            card = _save(om, "dyn:ZAParameterBounds", {
+                "hasTargetMaterial": "dyn:SvcAlloy", "rdfs:label": "SVC ZA bounds",
+                "hasCrystalStructure": structure})
+            return [v for v in card.gate_violations if "CrystalStructure" in str(v)
+                    or "Crystal Structure" in str(v)]
+        assert crystal_violations("dyn:HCP")                 # no MAT_065 branch for HCP
+        assert not crystal_violations("dyn:FCC")
 
         bad = _save(om, "dyn:JCParameterBounds", {
             "hasTargetMaterial": "dyn:SvcControlled",
