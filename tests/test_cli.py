@@ -1,6 +1,6 @@
-"""Tests for ``dynamat.__main__`` CLI entry point.
+"""Tests for ``dynamat.cli``, the command line behind ``dynamat.__main__``.
 
-``__main__`` owns argument parsing and the non-GUI side commands
+``cli`` owns argument parsing and the non-GUI side commands
 (``--check-ontology``, ``--validate``, ``--info``, ``--nogui``) for the
 ``python -m dynamat``
 / ``dynamat`` console script.  The GUI bootstrap lives in
@@ -44,6 +44,8 @@ Validates that:
   write the machine-local ``paths.json`` (with ``"default"`` reverting
   to the platformdirs location) and short-circuit before
   ``ensure_directories``.
+- ``--set-update`` writes ``auto_update`` next to the other settings and
+  ``--show-paths`` reports it (on unless the machine chose off).
 """
 
 from __future__ import annotations
@@ -56,13 +58,14 @@ from pathlib import Path
 
 import pytest
 
-from dynamat import __main__ as cli_mod
+from dynamat import cli as cli_mod
 from dynamat import config as config_mod
-from dynamat.__main__ import (
+from dynamat.cli import (
     main,
     set_data_path,
     set_solver_settings_cli,
     set_sync_cli,
+    set_update_cli,
     setup_logging,
     show_data_paths,
     show_system_info,
@@ -775,8 +778,34 @@ class TestSyncOptIn:
         assert sync_off_notice(explicit_off=False) is None
 
 
+class TestUpdateSetting:
+
+    def test_set_update_on_off_default(self, capsys, isolated_pointer):
+        Config.set_sync_enabled(True)
+        assert Config.auto_update_setting() is None
+        set_update_cli("off")
+        assert Config.auto_update_setting() is False
+        set_update_cli("on")
+        assert Config.auto_update_setting() is True
+        set_update_cli("default")
+        assert Config.auto_update_setting() is None
+        assert Config.sync_setting() is True  # sibling keys survive
+
+    def test_main_set_update_then_show_paths(self, capsys, isolated_pointer, monkeypatch):
+        show_data_paths()
+        assert "auto_update = on" in capsys.readouterr().out
+        monkeypatch.setattr(sys, "argv", ["dynamat", "--set-update", "off"])
+        assert main() == 0
+        show_data_paths()
+        assert "auto_update = false" in capsys.readouterr().out
+
+    def test_no_update_is_accepted(self, isolated_log_dir, monkeypatch):
+        monkeypatch.setattr(sys, "argv", ["dynamat", "--no-update", "--nogui"])
+        assert main() == 0
+
+
 class TestPackratCacheHardening:
-    """``dynamat.__main__`` claims pyparsing's packrat cache unbounded.
+    """``dynamat.cli`` claims pyparsing's packrat cache unbounded.
 
     ``matplotlib._mathtext`` calls ``ParserElement.enablePackrat()`` at
     import time, installing a process-global size-128 ``_FifoCache``.
@@ -788,7 +817,7 @@ class TestPackratCacheHardening:
     ``RuntimeError: dictionary changed size during iteration`` and kill
     the export.
 
-    Importing ``dynamat.__main__`` must therefore win the race for the
+    Importing ``dynamat.cli`` must therefore win the race for the
     cache with ``enable_packrat(None)``, whose ``_UnboundedCache.set_``
     is a bare item assignment with no eviction scan.
     """

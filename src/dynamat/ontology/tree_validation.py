@@ -71,7 +71,7 @@ holding one is also labelled with its stage
 (:attr:`FileValidationResult.stage`), so a setup-only record reads as
 "analysis pending" rather than as a broken writer.
 
-Logic lives here; printing lives in :mod:`dynamat.__main__`.
+Logic lives here; printing lives in :mod:`dynamat.cli`.
 
 Ontology Terms
 --------------
@@ -99,7 +99,7 @@ Related Modules
 - :mod:`dynamat.config` — the record-collection folder names
   (``Config.SPECIMENS_DIR`` and siblings) that define chunks and the
   per-material grouping
-- :mod:`dynamat.__main__` — ``--validate`` resolves the default roots
+- :mod:`dynamat.cli` — ``--validate`` resolves the default roots
   (``Config.USER_DATA_DIR`` plus ``Config.RESTRICTED_DATA_DIR``) and
   prints :func:`format_report`
 - :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.state._export_validation`

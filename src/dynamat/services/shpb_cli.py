@@ -82,7 +82,7 @@ Related Modules
 - :mod:`dynamat.services.cli` -- ``dynamat specimen``; its input-file
   reader (:func:`~dynamat.services.cli.read_records`) and value
   formatting are shared
-- :mod:`dynamat.__main__` -- dispatches ``dynamat shpb ...`` here
+- :mod:`dynamat.cli` -- dispatches ``dynamat shpb ...`` here
 
 Notes
 -----

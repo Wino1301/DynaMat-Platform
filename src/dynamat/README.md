@@ -7,12 +7,12 @@ The DynaMat Platform package — ontology-driven dynamic-materials testing data 
 The umbrella Python package. For the platform vision, architecture, and module
 map, see the repository-root `README.md` — this file documents
 only the package-level surface that lives directly under `src/dynamat/`:
-the central configuration (`config`) and the command-line entry point
-(`__main__`). Everything else is a subpackage with its own README (ontology,
+the central configuration (`config`), the entry point (`__main__`), the
+launch-time code update (`updater`) and the command line (`cli`). Everything else is a subpackage with its own README (ontology,
 gui, mechanical, models, services, sync, analysis, lattice_generation, …). `Config` is
 the single source of truth for filesystem locations and runtime toggles that
-every subpackage reads; `__main__` is the `python -m dynamat` entry point that
-bootstraps logging, ensures the user-data tree exists, and dispatches to the
+every subpackage reads; `__main__` is the `python -m dynamat` entry point, which
+updates the checkout on a GUI launch and hands over to `cli`, which bootstraps logging, ensures the user-data tree exists, and dispatches to the
 GUI or the non-GUI side commands.
 
 ## Ontology Terms Used
@@ -35,11 +35,13 @@ and invoked as `python -m dynamat`):
 - `Config.set_path_overrides(...)` — write the machine-local `paths.json` relocation pointer
 - `Config.lsdyna_exe()` / `sim_ncpu()` / `sim_memory_gb()` / `set_solver_settings(...)` — machine-local LS-DYNA solver settings
 - `Config.sync_setting()` / `set_sync_enabled(...)` / `hub_remote_configured()` — machine-local hub-sync opt-in (off by default)
+- `Config.auto_update_setting()` / `set_auto_update(...)` — machine-local code-update choice (on by default)
 - `Config.ensure_directories()` — create the user-data tree on first launch
 
 CLI (`python -m dynamat`):
 - launch the GUI (default), `--nogui`, `--debug`
 - `--set-sync on|off|default` (persist the hub-sync opt-in), `--sync` / `--no-sync` (one session)
+- `--set-update on|off|default` (persist whether GUI launches update the code), `--no-update` (one launch)
 - `--check-ontology` (the ontology loads and the `dyn:Specimen` form resolves; no record is checked), `--validate [PATH ...]` (the SHACL shapes over the data tree or the given files / folders, results per file, exit 1 on a violation; see `dynamat.ontology.tree_validation`), `--info` (system diagnostics)
 - `--show-paths`, `--set-data-dir`, `--set-restricted-dir` (data-tree relocation)
 - `--set-lsdyna-exe`, `--set-sim-ncpu`, `--set-sim-memory` (solver settings)
@@ -67,7 +69,7 @@ python -m dynamat --validate                       # SHACL-validate the whole da
 ## Dependencies
 
 - **Upstream**: `platformdirs` (OS-appropriate user-data location); the standard library.
-- **Downstream**: effectively every subpackage reads `Config` for paths/toggles. `__main__` imports `dynamat.gui.app` (GUI bootstrap) and the ontology validator lazily so the non-GUI commands don't require PyQt6.
+- **Downstream**: effectively every subpackage reads `Config` for paths/toggles. `cli` imports `dynamat.gui.app` (GUI bootstrap) and the ontology validator lazily so the non-GUI commands don't require PyQt6.
 
 ## Notes / Gotchas
 
@@ -75,6 +77,10 @@ python -m dynamat --validate                       # SHACL-validate the whole da
 - **Data paths relocate via a machine-local pointer.** `paths.json` (in the OS config dir, never in the data tree or repo) overrides `USER_DATA_DIR` / `RESTRICTED_DATA_DIR`. The relocation travels with the machine, not the project — see `config.py`'s "Relocation" section.
 - **Export-controlled tree is a sibling, never nested.** `RESTRICTED_DATA_DIR` defaults to the internal disk even when the data tree is relocated, and the app refuses to start if the two trees overlap.
 - **Solver settings are machine-local too.** `lsdyna_exe` / `sim_ncpu` / `sim_memory_gb` live in the same pointer file — they configure *this* machine's LS-DYNA, never the shared data.
+- **Pushing to `main` publishes to every user.** A GUI launch from a clone on `main` fast-forwards to `origin/main` before the app is imported (`updater.update_checkout`). Never force-push `main`: every clone would count as diverged and stop updating.
+- **The updater only fast-forwards.** Local commits, edits to incoming files, another branch, a package the environment lacks (requirements newly added to `pyproject.toml`), or another running session leave the checkout as it was; the reason is shown in the status bar, plus a message box when the user has to act. Side commands (`specimen`, `shpb`, `--info`, ...) never update.
+- **`__main__` and `updater` import nothing else of the platform at module level.** That lets the next launch repair an update that broke the app. The launch that installs an update runs the old `__main__` against the new `dynamat.cli.main` and `dynamat.updater.launch_notice`, so keep those two names.
+- **Sessions are marked by an OS lock** on `logs/session-<pid>.lock`, so the code is not replaced under a running campaign. Notebooks and scripts that import `dynamat` directly are not marked.
 
 ## See Also
 

@@ -63,7 +63,20 @@ For CUDA-enabled PyTorch under venv: `pip install torch --index-url https://down
 
 Units come from a curated QUDT 2.1 unit dictionary shipped with the package (`src/dynamat/ontology/qudt/qudt_units.ttl`), so nothing is downloaded at startup and the units behind every calculation are fixed by the release. A lab can add units in `<data tree>/individuals/qudt_units_extension.ttl` (`dynamat --info` prints the path); see `src/dynamat/ontology/qudt/README.md`.
 
-A default install makes no network access. Your data is written as plain TTL / CSV files to a per-user folder (`dynamat --show-paths` prints it) and stays there.
+Your data is written as plain TTL / CSV files to a per-user folder (`dynamat --show-paths` prints it) and stays there. The only network access of a default install is the update check below; it sends nothing about you or your data.
+
+### Updates
+
+Installed from a clone as above, the app keeps itself up to date: each time the GUI starts it asks GitHub for a newer `main`, installs it, and opens with the new version. No git knowledge or GitHub account is needed, and an offline start just opens the installed version.
+
+It never touches your own changes. If the program files were edited, the clone has commits of its own, or a new version needs a package you do not have, nothing is installed and the app says why. A clone on another branch or on a release tag stays where it is, as does a wheel or Zenodo install.
+
+```bash
+dynamat --no-update        # start once without updating
+dynamat --set-update off   # stop updating on this computer (on = resume)
+```
+
+A clone made before this feature (December 2026) needs one last `git pull`.
 
 ### Optional: multi-machine data sync
 
@@ -130,7 +143,9 @@ DynaMat-Platform/
 │   ├── models/                   # Constitutive models (JC, ZA) + calibration (PINN, fit, I/O)
 │   ├── lattice_generation/       # Voxel-based lattice structures
 │   ├── config.py                 # Paths, cache toggles, plot backend
-│   └── __main__.py               # CLI entry point
+│   ├── cli.py                    # Command line + GUI dispatch
+│   ├── updater.py                # Code update at GUI launch
+│   └── __main__.py               # Entry point: update, then cli
 ├── docs/                         # Standards + reference notes
 ├── guides/                       # Tutorial notebooks
 ├── notebooks/                    # Analysis + figure notebooks (JC-PINN, lattice, SHPB); rendered figures are not tracked, run the notebook

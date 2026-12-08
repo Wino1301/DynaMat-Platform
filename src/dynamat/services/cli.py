@@ -27,7 +27,7 @@ Ontology Terms
 Related Modules
 ---------------
 - :mod:`dynamat.services.specimens` -- the save service
-- :mod:`dynamat.__main__` -- dispatches ``dynamat specimen ...`` here
+- :mod:`dynamat.cli` -- dispatches ``dynamat specimen ...`` here
 
 Notes
 -----

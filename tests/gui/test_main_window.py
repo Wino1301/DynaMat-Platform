@@ -68,7 +68,7 @@ import threading
 
 import pytest
 from PyQt6.QtCore import QThread, pyqtSignal
-from PyQt6.QtWidgets import QComboBox, QLabel, QMainWindow, QWidget
+from PyQt6.QtWidgets import QComboBox, QLabel, QMainWindow, QMessageBox, QWidget
 
 from dynamat.gui import main_window as mw_mod
 from dynamat.gui import view_settings
@@ -76,6 +76,7 @@ from dynamat.config import Config
 from dynamat.gui.main_window import MainWindow
 from dynamat.gui.sync_ui import SyncStatusIndicator
 from dynamat.sync import SyncReport, SyncStatus
+from dynamat.updater import Notice
 
 
 # ============================================================================
@@ -515,6 +516,27 @@ class TestGetCurrentUser:
         combo.addItem("Erwin", "dyn:User_Erwin")
         combo.setCurrentIndex(combo.count() - 1)
         assert window.get_current_user() == "dyn:User_Erwin"
+
+
+# ============================================================================
+# Code-update notice
+# ============================================================================
+
+class TestUpdateNotice:
+
+    def test_summary_stays_in_the_status_bar(self, window):
+        window.show_update_notice(Notice("DynaMat was updated (2 changes)"))
+        window.status_message.emit("something else")
+        assert window.update_status.text() == "DynaMat was updated (2 changes)"
+        assert window.update_status.parent() is window.status_bar
+        assert window.findChildren(QMessageBox) == []
+
+    def test_a_notice_to_act_on_opens_a_box_that_does_not_block(self, window):
+        window.show_update_notice(Notice("Not installed", "Do this."))
+        (box,) = window.findChildren(QMessageBox)
+        assert box.informativeText() == "Do this."
+        assert box.isVisible() and not box.isModal()
+        box.close()
 
 
 # ============================================================================

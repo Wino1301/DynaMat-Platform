@@ -13,6 +13,7 @@ Preparation of the first public release.
 - `CITATION.cff` with abstract, keywords and licence metadata; a "Citation" section in the README.
 - REUSE-compliant licensing: `REUSE.toml`, `LICENSES/`, and an SPDX header on every ontology file.
 - Continuous integration: the full test suite and a wheel install smoke test run on every push and pull request.
+- Automatic updates: a GUI launch from a git clone on `main` fast-forwards to the newest published version before the app loads, and says why when it cannot. On by default; `dynamat --set-update off` or `--no-update` to opt out.
 - `dynamat --set-sync on|off|default` and `dynamat --sync` to opt in to multi-machine data sync.
 - `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, issue and pull request templates.
 - A documentation import lint (`tools/check_readme_imports.py`) in CI, and a `tools/README.md` index.
@@ -20,7 +21,7 @@ Preparation of the first public release.
 ### Changed
 
 - Licensing is now split by artefact type: source code under MIT, ontology files under CC BY 4.0.
-- Data sync is opt-in and off by default. A default install never runs git or touches the network beyond the one-time QUDT download, and shows no hub indicator.
+- Data sync is opt-in and off by default. A default install never syncs its data tree and shows no hub indicator; its only network access is the update check.
 - The QUDT vocabulary cache moved out of the installed package into the per-user cache directory, so it works with a read-only install and survives upgrades.
 - Rendered notebook figures are no longer tracked; run the notebook to regenerate them.
 

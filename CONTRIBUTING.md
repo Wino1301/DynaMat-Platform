@@ -61,6 +61,7 @@ The other scripts under `tools/` are indexed in [`tools/README.md`](tools/README
 ## Code conventions
 
 - **Docstrings**: NumPy style, following [`docs/DOCUMENTATION_STANDARDS.md`](docs/DOCUMENTATION_STANDARDS.md). Each subpackage carries a `README.md` to the same standard.
+- **`main` is what users run**: every clone on `main` updates itself at the next GUI launch, so merge only what is ready to use, and never force-push `main` (clones would stop updating).
 - **Docs move with code**: a change to behaviour, a public signature or a return shape updates the docstring and the module README in the same pull request.
 - **Type hints**: PEP 604 (`X | None`), with `from __future__ import annotations` at the top of each module.
 - **Logging, not print**: module code uses `logging.getLogger(__name__)`. No bare `except:` and no silent `except Exception: pass`.

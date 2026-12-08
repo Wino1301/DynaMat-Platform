@@ -200,7 +200,7 @@ dynamat catalog update --from st4140.json --user dyn:User_ErwinCazares --apply
 - **Upstream (SHPB)**: `dynamat.mechanical.shpb.pipeline`, `dynamat.mechanical.shpb.io` (`record_writer`, `record_setup`, `resolve_equipment`, `SpecimenLoader`), `dynamat.mechanical.shpb.checks`, `dynamat.ontology.query.form_defaults` (`class_defaults`, `sub_record_defaults`), `dynamat.ontology.rules.rule_evaluator.record_values` (the stored conditions of an edit); all imported inside functions
 - **Upstream (catalog)**: `dynamat.ontology.catalog` (identity, placement, guards, stamps), `dynamat.ontology.provenance` (`read_creation_stamps`), `dynamat.gui.parsers.IndividualWriter` (Qt-free, imported inside the function)
 - **Upstream (designs)**: `dynamat.gui.parsers.GeometryDesignWriter` and `rdf_core` (`create_instance_uri`, `remove_bnode_tree`; Qt-free, imported inside functions), `dynamat.ontology.query.export_control.lattice_designs_root_for_materials`, `dynamat.ontology.provenance`
-- **Downstream**: `dynamat.gui.widgets.forms.specimen_form`, `dynamat.gui.widgets.forms.individual_manager` and `dynamat.gui.widgets.lattice.design_form_widget` (the three forms' saves), `dynamat.__main__` (the `specimen`, `shpb`, `catalog` and `design` subcommands), the `enter-specimens`, `run-shpb-analysis`, `enter-catalog` and `enter-designs` agent skills (`.claude/skills/`, local)
+- **Downstream**: `dynamat.gui.widgets.forms.specimen_form`, `dynamat.gui.widgets.forms.individual_manager` and `dynamat.gui.widgets.lattice.design_form_widget` (the three forms' saves), `dynamat.cli` (the `specimen`, `shpb`, `catalog` and `design` subcommands), the `enter-specimens`, `run-shpb-analysis`, `enter-catalog` and `enter-designs` agent skills (`.claude/skills/`, local)
 
 ## Notes / Gotchas
 

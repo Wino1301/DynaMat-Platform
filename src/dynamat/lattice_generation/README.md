@@ -116,7 +116,7 @@ print(result.summary())
 - **Downstream**:
   - `notebooks/lattice/Lattice_Pipeline_Run.ipynb` — canonical pipeline notebook.
   - `tools/bench_mesh_decimation.py` — external benchmark consumer (uses `VoxelGridBuilder` + `MeshExporter` directly).
-  - `dynamat/__main__.py` — does NOT depend on this module; the GUI launch path doesn't invoke lattice generation today.
+  - `dynamat/cli.py` — does NOT depend on this module; the GUI launch path doesn't invoke lattice generation today.
 
 ## Notes / Gotchas
 

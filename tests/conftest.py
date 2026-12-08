@@ -20,6 +20,10 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 # against the production data repository.  Set before dynamat imports.
 os.environ.setdefault("DYNAMAT_NO_SYNC", "1")
 
+# Same for the launch-time code update: a test that goes through
+# ``dynamat.__main__.main`` must never pull into the checkout under test.
+os.environ.setdefault("DYNAMAT_NO_UPDATE", "1")
+
 # Render every Qt test headless.  Without this the suite maps real windows
 # on the developer's desktop: a dozen GUI tests call ``show()`` (see
 # ``_close_leftover_windows`` below), so a run flashes windows open and shut
