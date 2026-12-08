@@ -58,6 +58,16 @@ accept or flag an analysis the same way every time:
     per-test choice: nothing applies a candidate, and the alignment does
     not depend on it.  A stress already above zero at t = 0 is the pulse
     start, never flagged.
+12. **Loading slope vs E** (key ``"elastic_slope"``, added 2026-11-30)
+    -- the 1-wave loading slope (the 10-40 %-of-peak fit of
+    :func:`~dynamat.mechanical.shpb.report.curve_results`) over the
+    specimen material's ``dyn:hasElasticModulus``: ``warn`` above
+    ``1 +`` :data:`E_REFERENCE_TOLERANCE` (stiffer than the material,
+    which the T / R timing or t = 0 explains, never the material), a slope
+    as far below is noted only; the 0.2 % offset yield is reported beside
+    it, since the shifts that move the slope move the yield too.  The
+    wizard's results page shows the same numbers
+    (:func:`elastic_slope`).
 
 Checks 7 to 10 were reworked on 2026-10-15: the search-region and
 seed-agreement checks (old 7 / 8) judged the old search, and the
@@ -107,7 +117,8 @@ chosen ``dyn:ShiftSearchRun``'s ``dyn:hasSeed``, or a legacy record's
 ``dyn:hasShiftSource`` / search bounds / ``dyn:hasAlignmentSeed``, as
 ``state.shift_search``), the bars' material ``dyn:hasWaveSpeed`` and the
 gauges' ``dyn:hasDistanceFromSpecimen``, through
-:func:`check_inputs_from_state`.
+:func:`check_inputs_from_state`; the specimen's ``dyn:hasMaterial`` and
+its ``dyn:hasElasticModulus`` (check 12), through :func:`elastic_slope`.
 
 Related Modules
 ---------------
@@ -232,6 +243,18 @@ TOE_STRESS_FRACTION: float = 0.3
 #: would flag 51 of 95, 0.005 20, 0.02 5.
 TOE_STRAIN_FLAG: float = 0.015
 
+# --- 12. Loading slope vs the material's elastic modulus ---
+#: The 1-wave loading slope (E: the least-squares slope between 10 % and 40 %
+#: of the peak stress, :func:`~dynamat.mechanical.shpb.report.curve_results`)
+#: more than this fraction above the material's ``dyn:hasElasticModulus``
+#: warns: a curve stiffer than the material is not physical (the T / R timing
+#: or t = 0 is off).  As far below is noted, never flagged: an SHPB loading
+#: branch usually sits under the static modulus (SS316 median 0.68 x).
+#: Al7075-T6 (2026-11-25): median 2.94 x as stored, 0.93-1.10 after the
+#: T + R re-timing of 2026-11-30.  The dashboard's ``e_over_ref`` flag reads
+#: the same constant.
+E_REFERENCE_TOLERANCE: float = 0.30
+
 # Main lobe of a segmented pulse: samples above this fraction of its peak.
 _LOBE_FRAC: float = 0.05
 
@@ -244,7 +267,7 @@ _MAP_MIN_HALF_SPAN: int = 600
 _PULSES = ("incident", "transmitted", "reflected")
 _ELASTIC_PULSES = ("incident", "transmitted")
 _STATUS_RANK = {"fail": 0, "warn": 1, "pass": 2, "n/a": 3}
-_CHECK_NUMBERS = range(1, 12)
+_CHECK_NUMBERS = range(1, 13)
 
 
 # ============================================================================
@@ -340,6 +363,10 @@ class CheckInputs:
     is_elastic : bool
         An elastic bar-on-bar test (incident and transmitted pulses
         only); see the module docstring for the checks it changes.
+    loading_modulus_gpa, reference_modulus_gpa, yield_mpa : float or None
+        Check 12: the 1-wave loading slope (GPa), the specimen material's
+        ``dyn:hasElasticModulus`` (GPa) and the 0.2 % offset yield (MPa,
+        reported beside them), from :func:`elastic_slope`.
     """
 
     test_id: str
@@ -377,6 +404,9 @@ class CheckInputs:
     strain_factors: tuple[float, float] | None = None
     search: Mapping[str, Any] | None = None
     is_elastic: bool = False
+    loading_modulus_gpa: float | None = None
+    reference_modulus_gpa: float | None = None
+    yield_mpa: float | None = None
 
 
 def _pulses(inputs: CheckInputs) -> tuple[str, ...]:
@@ -407,7 +437,7 @@ class CheckReport:
     ----------
     test_id : str
     results : list of CheckResult
-        Checks 1-11, in order.
+        Checks 1-12, in order.
     facts : dict
         JSON-ready measured quantities (arrivals, geometric shifts,
         scoring region, proposed front threshold, ...).
@@ -452,7 +482,7 @@ class CheckReport:
 
 def run_checks(inputs: CheckInputs) -> CheckReport:
     """
-    Run checks 1-11 on one analysis.
+    Run checks 1-12 on one analysis.
 
     Parameters
     ----------
@@ -529,6 +559,7 @@ def run_checks(inputs: CheckInputs) -> CheckReport:
         _check_equilibrium(inputs),
         _check_anchored_windows(inputs, signals, report),
         _check_front_threshold(inputs, segments, report),
+        _check_elastic_slope(inputs),
     ]
     return report
 
@@ -928,6 +959,121 @@ def _one_wave_start(incident, transmitted, reflected, front_threshold, bar_wave_
     return strain[front:front + peak + 1], stress[:peak + 1] / stress[peak]
 
 
+@dataclass(frozen=True)
+class ElasticSlope:
+    """The 1-wave loading slope against the material's elastic modulus (check 12).
+
+    Attributes
+    ----------
+    e_gpa : float or None
+        The loading slope (GPa): the least-squares slope of the 1-wave
+        curve between 10 % and 40 % of its peak stress.
+    e_ref_gpa : float or None
+        The specimen material's ``dyn:hasElasticModulus`` (GPa).
+    yield_mpa : float or None
+        The 0.2 % offset yield on that slope (MPa).
+    ratio : float or None
+        ``e_gpa / e_ref_gpa``.
+    status : str
+        ``"pass"`` / ``"warn"`` / ``"n/a"`` (:func:`elastic_slope_verdict`).
+    note : str
+        Why: within tolerance, stiffer, softer, or what is missing.
+    """
+
+    e_gpa: float | None
+    e_ref_gpa: float | None
+    yield_mpa: float | None
+    ratio: float | None
+    status: Status
+    note: str
+
+
+def elastic_slope_verdict(e_gpa: float | None, e_ref_gpa: float | None) -> tuple[Status, float | None, str]:
+    """
+    Check 12's rule: the loading slope against the reference modulus.
+
+    Parameters
+    ----------
+    e_gpa : float or None
+        The 1-wave loading slope (GPa).
+    e_ref_gpa : float or None
+        The material's ``dyn:hasElasticModulus`` (GPa).
+
+    Returns
+    -------
+    tuple of (str, float or None, str)
+        ``(status, ratio, note)``: ``warn`` when the slope is more than
+        :data:`E_REFERENCE_TOLERANCE` above the reference (stiffer than
+        the material), ``pass`` otherwise (a slope that far below is
+        noted only), ``n/a`` without a slope or a reference.
+    """
+    if e_gpa is None:
+        return "n/a", None, "no loading slope (the strain does not move over 10-40 % of the peak stress)"
+    if not e_ref_gpa:
+        return "n/a", None, "the material has no dyn:hasElasticModulus"
+    ratio = float(e_gpa) / float(e_ref_gpa)
+    if ratio > 1.0 + E_REFERENCE_TOLERANCE:
+        return "warn", ratio, "stiffer than the material"
+    if ratio < 1.0 - E_REFERENCE_TOLERANCE:
+        return "pass", ratio, "softer than the material (usual on an SHPB loading branch)"
+    return "pass", ratio, "agrees with the material"
+
+
+def elastic_slope(state: Any, ontology_manager: OntologyManager) -> ElasticSlope:
+    """
+    The loading slope of an analysed specimen test against its material's modulus.
+
+    The one computation behind check 12, the wizard's results page and
+    the dashboard: the 1-wave curve of ``state.calculation_results_si``
+    through :func:`~dynamat.mechanical.shpb.report.curve_results`, the
+    reference from ``state.specimen_data``'s ``dyn:hasMaterial``
+    (:func:`~dynamat.mechanical.shpb.report.reference_modulus_gpa`).
+
+    Parameters
+    ----------
+    state : object
+        The analysis state, after the calculation (``calculation_results_si``,
+        ``specimen_data``, ``is_elastic``).
+    ontology_manager : OntologyManager
+        For the material lookup and unit conversion.
+
+    Returns
+    -------
+    ElasticSlope
+        ``n/a`` on an elastic test or before the calculation.
+    """
+    from dynamat.mechanical.shpb.report import curve_results, reference_modulus_gpa  # lazy: report imports checks
+
+    if getattr(state, "is_elastic", False):
+        return ElasticSlope(None, None, None, None, "n/a", "no specimen")
+    results = getattr(state, "calculation_results_si", None) or {}
+    strain, stress = results.get("strain_1w"), results.get("stress_1w")
+    if strain is None or stress is None:
+        return ElasticSlope(None, None, None, None, "n/a", "no 1-wave curve")
+    curve = curve_results(np.asarray(strain, dtype=float), np.asarray(stress, dtype=float), None, None, None)
+    material = (getattr(state, "specimen_data", None) or {}).get(_DYN + "hasMaterial")
+    e_ref = reference_modulus_gpa(str(material), ontology_manager) if material else None
+    status, ratio, note = elastic_slope_verdict(curve["e_gpa"], e_ref)
+    return ElasticSlope(curve["e_gpa"], e_ref, curve["yield_mpa"], ratio, status, note)
+
+
+def _check_elastic_slope(inputs: CheckInputs) -> CheckResult:
+    """Check 12: the 1-wave loading slope against the material's elastic modulus."""
+    title = "Loading slope vs the material's elastic modulus"
+    limits = (f"<= {1 + E_REFERENCE_TOLERANCE:.2f} x dyn:hasElasticModulus (warn above; "
+              f"below {1 - E_REFERENCE_TOLERANCE:.2f} x noted, never flagged)")
+    if inputs.is_elastic:
+        return CheckResult(12, "elastic_slope", title, "n/a", limits=limits, detail="no specimen")
+    status, ratio, note = elastic_slope_verdict(inputs.loading_modulus_gpa, inputs.reference_modulus_gpa)
+    if ratio is None:
+        return CheckResult(12, "elastic_slope", title, status, limits=limits, detail=note)
+    detail = (f"E {inputs.loading_modulus_gpa:.1f} GPa vs {inputs.reference_modulus_gpa:.1f} GPa "
+              f"({ratio:.2f} x): {note}")
+    if inputs.yield_mpa is not None:
+        detail += f"; 0.2 % offset yield {inputs.yield_mpa:.0f} MPa"
+    return CheckResult(12, "elastic_slope", title, status, round(ratio, 4), "x E_ref", limits, detail)
+
+
 def _check_anchored_windows(
     inputs: CheckInputs, signals: dict[str, np.ndarray], report: CheckReport,
 ) -> CheckResult:
@@ -1082,8 +1228,9 @@ def check_inputs_from_state(
     ``alignment_form_data`` (property-URI keyed), ``equipment_properties``
     (stored units: mm, m/s), ``metrics_result`` (optional), ``is_elastic``
     (an elastic test: the incident and transmitted pulses only, check 9
-    on ``TC``).  Lengths and speeds are converted to SI through the
-    ontology's ``dyn:hasUnit``.
+    on ``TC``), ``calculation_results_si`` and ``specimen_data`` (check
+    12, :func:`elastic_slope`).  Lengths and speeds are converted to SI
+    through the ontology's ``dyn:hasUnit``.
 
     Parameters
     ----------
@@ -1174,6 +1321,7 @@ def check_inputs_from_state(
     dsi = metrics.metrics.get("DSI") if metrics is not None else None
     if dsi is not None and dsi.context:
         rise = dsi.context.get("rise_time_s")
+    slope = elastic_slope(state, ontology_manager)
 
     return CheckInputs(
         test_id=test_id or getattr(state, "test_id", None) or "test",
@@ -1213,6 +1361,9 @@ def check_inputs_from_state(
         strain_factors=strain_factors(eq),
         search=search,
         is_elastic=is_elastic,
+        loading_modulus_gpa=slope.e_gpa,
+        reference_modulus_gpa=slope.e_ref_gpa,
+        yield_mpa=slope.yield_mpa,
     )
 
 

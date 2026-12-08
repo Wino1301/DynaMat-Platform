@@ -50,6 +50,10 @@ Validates that:
 - ``_build_calculator`` is a thin pass-through to
   ``mechanical.shpb.io.build_calculator`` with the documented
   state kwargs.
+- The characteristics box carries check 12's three rows (loading
+  slope, E / reference, 0.2 % yield): an agreeing slope reads plain, a
+  stiffer-than-the-material one bold orange with the rule in its
+  tooltip, no curve dashes.
 """
 
 from __future__ import annotations
@@ -476,3 +480,52 @@ class TestBuildCalculator:
         )
         page._build_calculator()
         assert captured["is_elastic"] is True
+
+
+# ============================================================================
+# Loading slope vs E (check 12's numbers in the characteristics box)
+# ============================================================================
+
+
+class TestElasticSlopeRows:
+    """The three rows show ``checks.elastic_slope``: slope, ratio to the reference, 0.2 % yield."""
+
+    @staticmethod
+    def _curve(fresh_state, e_pa):
+        import numpy as np
+        strain = np.linspace(0.0, 0.05, 5000)
+        stress = np.where(strain < 0.007, e_pa * strain, e_pa * 0.007 + 2e9 * (strain - 0.007))
+        fresh_state.calculation_results_si = {"strain_1w": strain, "stress_1w": stress}
+        fresh_state.specimen_data = {"https://dynamat.utep.edu/ontology#hasMaterial":
+                                     "https://dynamat.utep.edu/ontology#Al7075_T6"}
+
+    @pytest.fixture
+    def reference(self, monkeypatch):
+        monkeypatch.setattr("dynamat.mechanical.shpb.report.reference_modulus_gpa", lambda m, om: 71.7)
+
+    @pytest.fixture
+    def page(self, page):
+        page._setup_ui()      # built on the first page entry in the wizard
+        return page
+
+    def test_rows_exist(self, page):
+        assert {"loading_modulus", "e_over_ref", "yield_offset"} <= set(page.char_labels)
+
+    def test_agreeing_slope(self, page, fresh_state, reference):
+        self._curve(fresh_state, 70e9)
+        page._update_elastic_slope()
+        assert page.char_labels["loading_modulus"].text() == "70.0 GPa"
+        assert page.char_labels["e_over_ref"].text().startswith("0.98 x")
+        assert "MPa" in page.char_labels["yield_offset"].text()
+        assert "bold" not in page.char_labels["e_over_ref"].styleSheet()
+
+    def test_stiff_slope_is_highlighted(self, page, fresh_state, reference):
+        self._curve(fresh_state, 210e9)
+        page._update_elastic_slope()
+        assert page.char_labels["e_over_ref"].text().startswith("2.93 x")
+        assert "bold" in page.char_labels["e_over_ref"].styleSheet()
+        assert "stiffer" in page.char_labels["e_over_ref"].toolTip()
+
+    def test_no_curve_shows_dashes(self, page, fresh_state, reference):
+        page._update_elastic_slope()
+        assert page.char_labels["e_over_ref"].text() == "--"

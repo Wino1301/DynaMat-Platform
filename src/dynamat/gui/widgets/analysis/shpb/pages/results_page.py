@@ -14,6 +14,14 @@ card of a specimen test, the reduced card of an elastic bar-on-bar
 test; the headless service runs the same function). Stage where
 re-analysis from a loaded TTL is wired in.
 
+The "Calculated Characteristics" box of a specimen test also shows the
+1-wave loading slope, its ratio to the material's
+``dyn:hasElasticModulus`` and the 0.2 % offset yield (2026-11-30):
+the numbers of acceptance check 12, from the same function
+(:func:`dynamat.mechanical.shpb.checks.elastic_slope`), so an operator
+editing the shifts or the t = 0 threshold sees the slope the headless
+check will judge.
+
 Phase 5e will split this page: small reusable methods stay here;
 genuinely cross-pathway pieces (stress-strain plot panel, trust-card
 view) extract to ``analysis/shared/components/`` for reuse by the
@@ -33,6 +41,8 @@ Ontology Terms
 - ``qudt:QuantityValue`` — every numeric field is a QV BNode
 - ``qudt:relativeStandardUncertainty`` — propagated from specimen
   cross-section uncertainty into the derived series
+- ``dyn:hasMaterial`` / ``dyn:hasElasticModulus`` — read (through
+  ``checks.elastic_slope``) for the loading slope's reference
 
 Related Modules
 ---------------
@@ -42,6 +52,8 @@ Related Modules
   enrichment metadata for every derived series
 - :mod:`dynamat.mechanical.shpb.pipeline` — ``evaluate_metrics``, the
   trust card (both pathways)
+- :mod:`dynamat.mechanical.shpb.checks` — ``elastic_slope``, check
+  12's loading slope vs E shown in the characteristics box
 - :mod:`dynamat.ontology.query` — supplies
   :func:`extract_numeric_value` / :func:`extract_uncertainty_value`
 - :mod:`dynamat.ontology.qudt` — supplies :class:`QUDTConverter`
@@ -70,6 +82,7 @@ from ...shared.components import (
     multi_signal_specs,
     render_trust_card,
 )
+from ......mechanical.shpb.checks import E_REFERENCE_TOLERANCE, elastic_slope
 from ......mechanical.shpb.core.stress_strain import StressStrainCalculator
 from ......mechanical.shpb.io import build_calculator, build_series_graph
 from ......mechanical.shpb.io.series_config import (
@@ -173,6 +186,10 @@ class ResultsPage(BaseSHPBPage):
             ("Peak Strain (1-wave):", "peak_strain_1w"),
             ("Max Strain Rate:", "max_strain_rate"),
             ("Flow Stress:", "flow_stress"),
+            # check 12's numbers (checks.elastic_slope): the reference point for shift edits
+            ("Loading Modulus (1-wave):", "loading_modulus"),
+            ("E / Reference:", "e_over_ref"),
+            ("Yield (0.2 % offset):", "yield_offset"),
         ]
         # Elastic-test labels
         self._elastic_char_defs = [
@@ -575,6 +592,38 @@ class ResultsPage(BaseSHPBPage):
             mid_end = 3 * len(stress_1w) // 4
             flow = np.mean(np.abs(stress_1w[mid_start:mid_end]))
             self.char_labels['flow_stress'].setText(f"{flow:.1f} MPa")
+
+        self._update_elastic_slope()
+
+    def _update_elastic_slope(self) -> None:
+        """Loading slope, E / reference and 0.2 % yield: check 12's numbers (``checks.elastic_slope``).
+
+        A slope stiffer than the material (check 12's warning) shows in orange;
+        one far below it in grey (noted, never flagged).  The tooltip carries
+        the reference modulus and the rule.
+        """
+        slope = elastic_slope(self.state, self.ontology_manager)
+        modulus, ratio_label, yield_label = (
+            self.char_labels['loading_modulus'], self.char_labels['e_over_ref'],
+            self.char_labels['yield_offset'])
+        modulus.setText(f"{slope.e_gpa:.1f} GPa" if slope.e_gpa is not None else "--")
+        yield_label.setText(f"{slope.yield_mpa:.0f} MPa" if slope.yield_mpa is not None else "--")
+        if slope.ratio is None:
+            ratio_label.setText("--")
+            ratio_label.setStyleSheet("")
+        else:
+            ratio_label.setText(f"{slope.ratio:.2f} x  (ref {slope.e_ref_gpa:.1f} GPa)")
+            if slope.status == "warn":
+                ratio_label.setStyleSheet("color: #c06000; font-weight: bold;")
+            elif slope.ratio < 1.0 - E_REFERENCE_TOLERANCE:
+                ratio_label.setStyleSheet("color: gray;")
+            else:
+                ratio_label.setStyleSheet("color: #207020;")
+        rule = (f"Check 12: warn above {1 + E_REFERENCE_TOLERANCE:.2f} x the material's "
+                f"dyn:hasElasticModulus; below {1 - E_REFERENCE_TOLERANCE:.2f} x is noted only. "
+                f"Slope fitted between 10 % and 40 % of the peak 1-wave stress.")
+        for label in (modulus, ratio_label, yield_label):
+            label.setToolTip(f"{slope.note}\n{rule}")
 
     def _update_elastic_characteristics(self, results: Dict) -> None:
         """Update characteristic labels for elastic bar-to-bar tests."""

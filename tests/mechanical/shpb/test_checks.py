@@ -11,7 +11,7 @@ that does not replay.  Diagnostics: JSON + PNG per test, batch HTML
 with failures first.
 
 Validates that:
-- the clean record passes every check (1-10; the shift replay of check 1
+- the clean record passes every check (1-12; the shift replay of check 1
   runs with the search checks);
 - each injected defect fails its own check, with the value that shows
   it (the implied gauge distance, the wave speed, the width ratio, a
@@ -30,7 +30,12 @@ Validates that:
 - check 2's band is -4.0 % / +3.1 % of the incident bar material's wave
   speed (the fixed C350 band 4750-5100 m/s without one): a measured speed
   above 5100 m/s passes on a faster bar material (ST4140, 5079 m/s) and
-  fails on C350.
+  fails on C350;
+- check 12 warns on a loading slope stiffer than the material's
+  ``dyn:hasElasticModulus`` by more than ``E_REFERENCE_TOLERANCE``, notes a
+  far softer one without flagging it, is ``n/a`` without a slope or a
+  reference; ``elastic_slope`` reads the slope off the state's 1-wave curve
+  (the 10-40 % fit) and the reference through the material.
 """
 
 from __future__ import annotations
@@ -41,11 +46,14 @@ import numpy as np
 import pytest
 
 from dynamat.mechanical.shpb.checks import (
+    E_REFERENCE_TOLERANCE,
     FRONT_THRESHOLD_CANDIDATES,
     TOE_STRAIN_FLAG,
     TOE_STRESS_FRACTION,
     CheckInputs,
     DetectionReplay,
+    elastic_slope,
+    elastic_slope_verdict,
     run_checks,
     toe_strain,
     write_batch_report,
@@ -127,6 +135,7 @@ def _inputs(**overrides) -> CheckInputs:
         incident_wave_speed=C, transmitted_wave_speed=C, striker_length=STRIKER, striker_wave_speed=C,
         equilibrium={"FBC_Plateau": 0.95, "CCC": 0.97, "NRMSE": 0.08, "SRCV": 0.1},
         run_search=False,
+        loading_modulus_gpa=70.0, reference_modulus_gpa=71.7, yield_mpa=520.0,
     )
     return replace(base, **overrides)
 
@@ -143,7 +152,7 @@ def clean_report():
 class TestCleanRecord:
     def test_every_check_passes(self, clean_report):
         status = _status(clean_report)
-        assert status == {n: "pass" for n in range(1, 12)}, \
+        assert status == {n: "pass" for n in range(1, 13)}, \
             {r.number: (r.status, r.detail) for r in clean_report.results if r.status != "pass"}
         by = {r.number: r for r in clean_report.results}
         assert by[7].key == "S" and by[8].key == "E"         # searched shifts: the v2 estimators agree
@@ -377,7 +386,7 @@ class TestElastic:
         assert {n: status[n] for n in (2, 3, 4, 5, 6, 9, 10)} == {
             2: "pass", 3: "pass", 4: "pass", 5: "pass", 6: "pass", 9: "pass", 10: "pass"}
         assert status[1] == "n/a"                          # no stored windows; replay skipped
-        assert status[7] == status[8] == status[11] == "n/a"   # three-pulse rules; no specimen
+        assert status[7] == status[8] == status[11] == status[12] == "n/a"   # three-pulse rules; no specimen
         by = {r.number: r for r in elastic_report.results}
         assert "transmitted" in by[2].title and by[2].value == pytest.approx(C, rel=0.02)
         assert by[9].key == "transmission_coefficient" and by[9].value == pytest.approx(0.98)
@@ -408,3 +417,63 @@ class TestElastic:
         assert "r" not in report.context["score_map"]      # one curve over T
         paths = write_diagnostics(report, tmp_path)
         assert paths["png"].stat().st_size > 10_000
+
+
+E_REF = 71.7   # Al7075-T6's catalog modulus (GPa)
+_DYN = "https://dynamat.utep.edu/ontology#"
+
+
+class TestElasticSlope:
+    @pytest.mark.parametrize("ratio, status, note", [
+        (1.10, "pass", "agrees"),
+        (1.0 + E_REFERENCE_TOLERANCE + 0.05, "warn", "stiffer"),
+        (2.94, "warn", "stiffer"),                    # the Al7075-T6 median as stored (2026-11-25)
+        (0.68, "pass", "softer"),                     # the SS316 median: noted, never flagged
+    ])
+    def test_verdict(self, ratio, status, note):
+        got_status, got_ratio, got_note = elastic_slope_verdict(ratio * E_REF, E_REF)
+        assert (got_status, round(got_ratio, 6)) == (status, round(ratio, 6))
+        assert note in got_note
+
+    @pytest.mark.parametrize("e, ref", [(None, E_REF), (70.0, None), (70.0, 0.0)])
+    def test_verdict_needs_a_slope_and_a_reference(self, e, ref):
+        assert elastic_slope_verdict(e, ref)[:2] == ("n/a", None)
+
+    def test_check_12_reports_the_ratio_and_the_yield(self):
+        report = run_checks(_inputs(loading_modulus_gpa=3 * E_REF, reference_modulus_gpa=E_REF, yield_mpa=640.0))
+        result = next(r for r in report.results if r.number == 12)
+        assert (result.key, result.status) == ("elastic_slope", "warn")
+        assert result.value == pytest.approx(3.0)
+        assert "640 MPa" in result.detail
+
+    def test_check_12_without_a_reference_is_not_applicable(self):
+        assert _status(run_checks(_inputs(reference_modulus_gpa=None)))[12] == "n/a"
+
+    @staticmethod
+    def _state(e_pa=70e9, is_elastic=False):
+        from types import SimpleNamespace
+        strain = np.linspace(0.0, 0.05, 5000)
+        stress = np.where(strain < 0.007, e_pa * strain, e_pa * 0.007 + 2e9 * (strain - 0.007))
+        return SimpleNamespace(is_elastic=is_elastic, specimen_data={_DYN + "hasMaterial": _DYN + "Al7075_T6"},
+                               calculation_results_si={"strain_1w": strain, "stress_1w": stress})
+
+    @staticmethod
+    def _om(modulus_gpa=E_REF):
+        from types import SimpleNamespace
+        return SimpleNamespace(
+            shpb_queries=SimpleNamespace(
+                get_specimen_material_properties=lambda material: {"hasElasticModulus": modulus_gpa}),
+            domain_queries=SimpleNamespace(convert_property_to_si=lambda value, prop: float(value) * 1e9))
+
+    def test_elastic_slope_reads_the_curve_and_the_material(self):
+        slope = elastic_slope(self._state(), self._om())
+        assert slope.e_gpa == pytest.approx(70.0, rel=1e-3)
+        assert slope.e_ref_gpa == pytest.approx(E_REF)
+        assert slope.ratio == pytest.approx(70.0 / E_REF, rel=1e-3) and slope.status == "pass"
+        assert slope.yield_mpa is not None
+
+    def test_elastic_slope_of_a_stiff_curve_warns(self):
+        assert elastic_slope(self._state(e_pa=210e9), self._om()).status == "warn"
+
+    def test_elastic_slope_is_not_applicable_on_an_elastic_test(self):
+        assert elastic_slope(self._state(is_elastic=True), self._om()).status == "n/a"

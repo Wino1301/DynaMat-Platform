@@ -41,9 +41,10 @@ Flags
 Each flag rule is a module constant: :data:`BOUND_NEAR_FRACTION`,
 :data:`ENSEMBLE_STD_MAX`, :data:`MIN_AGREEING_MEMBERS`,
 :data:`SESSION_MAD_LIMIT` (with :data:`SESSION_MIN_TESTS` and the MAD
-floors), :data:`STRIKER_VELOCITY_TOLERANCE`, :data:`E_REFERENCE_TOLERANCE`
-and the toe strain limit of check 11
-(:data:`~dynamat.mechanical.shpb.checks.TOE_STRAIN_FLAG`).  Every flag
+floors), :data:`STRIKER_VELOCITY_TOLERANCE`, and two limits that live with
+the checks: the toe strain of check 11
+(:data:`~dynamat.mechanical.shpb.checks.TOE_STRAIN_FLAG`) and the E tolerance
+of check 12 (:data:`~dynamat.mechanical.shpb.checks.E_REFERENCE_TOLERANCE`).  Every flag
 carries a tier (:data:`FLAG_TIERS`): ``action`` (the run failed or asked,
 a window is cut), ``review`` (a judgement call: a searched shift on its
 bound, a loose or split ensemble, off the session, the toe, a failed check),
@@ -89,9 +90,9 @@ offset yield is the first stress after that branch below the offset line;
 the plateau strain rate and the flow stress are medians over the trust
 card's science window (else where the strain rate exceeds half its
 peak); the 1w-3w RMS is the RMS of the two stress curves' difference
-over the same window, in % of the 1-wave peak.  SHPB moduli are
-typically far below the material's static modulus, so E/ref is an
-``info`` flag, judged at :data:`E_REFERENCE_TOLERANCE`.
+over the same window, in % of the 1-wave peak.  E/ref is an ``info``
+flag either way (+/- the check-12 tolerance); a slope stiffer than the
+material is check 12's warning, so it also counts through the checks.
 
 **The page** is one local file plus the diagnostic PNGs beside it:
 inline CSS and JavaScript, the fonts from Google Fonts when online
@@ -134,7 +135,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 import numpy as np
 
-from .checks import TOE_STRAIN_FLAG
+from .checks import E_REFERENCE_TOLERANCE, TOE_STRAIN_FLAG
 
 if TYPE_CHECKING:
     from dynamat.ontology.manager import OntologyManager
@@ -204,8 +205,6 @@ _FBC_MAD_FLOOR = 0.02
 _RMS13_MAD_FLOOR = 1.0
 #: A striker velocity further than this fraction from the session median is another shot setup.
 STRIKER_VELOCITY_TOLERANCE = 0.10
-#: E further than this fraction from the material's reference modulus is flagged.
-E_REFERENCE_TOLERANCE = 0.30
 
 # --- Flag tiers ---
 Tier = Literal["action", "review", "known", "info"]
@@ -245,7 +244,7 @@ class KnownIssue:
     Attributes
     ----------
     check : int
-        The check number (1-11).
+        The check number (1-12).
     gauge_role : {"incident", "transmission"}
         Which of the test's gauges the rule reads.
     gauge : str
@@ -599,7 +598,7 @@ def analysis_summary(state: Any, ontology_manager: OntologyManager) -> dict[str,
         out.update(curve_results(_array(results.get("strain_1w")), _array(results.get("stress_1w")),
                                  _array(results.get("strain_rate_1w")), _array(results.get("stress_3w")),
                                  window))
-    out["e_ref_gpa"] = _reference_modulus_gpa(material, ontology_manager) if material else None
+    out["e_ref_gpa"] = reference_modulus_gpa(material, ontology_manager) if material else None
     out["curves"] = _curves(results, state.is_elastic)
     return out
 
@@ -688,8 +687,8 @@ def _first_at_or_above(values: np.ndarray, level: float) -> int | None:
     return int(hits[0]) if hits.size else None
 
 
-def _reference_modulus_gpa(material: str, ontology_manager: OntologyManager) -> float | None:
-    """The material's ``dyn:hasElasticModulus`` in GPa, or ``None``."""
+def reference_modulus_gpa(material: str, ontology_manager: OntologyManager) -> float | None:
+    """The material's ``dyn:hasElasticModulus`` in GPa, or ``None`` (check 12's and the flag's reference)."""
     try:
         props = ontology_manager.shpb_queries.get_specimen_material_properties(material)
         value = props.get("hasElasticModulus")
