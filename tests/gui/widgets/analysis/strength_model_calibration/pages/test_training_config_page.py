@@ -732,6 +732,24 @@ class TestBuildPinnTrainingConfig:
         assert cfg.lr_initial == pytest.approx(5e-4)
         assert cfg.log_interval == 50
 
+    def test_collocation_point_counts_are_threaded(self, page, fresh_state):
+        """Both point counts reach the TrainingConfig as ints."""
+        _seed_method_combo(page, METHOD_PINN)
+        fresh_state.pinn_form_data = {
+            f"{DYN_NS}hasOnTrajectoryNPoints": "120000",
+            f"{DYN_NS}hasOffTrajectoryNPoints": "25000",
+        }
+        cfg = page._build_pinn_training_config()
+        assert cfg.on_trajectory_n_points == 120_000
+        assert cfg.off_trajectory_n_points == 25_000
+
+    def test_point_count_default_matches_the_config(self, page, fresh_state):
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
+        _seed_method_combo(page, METHOD_PINN)
+        fresh_state.pinn_form_data = {}
+        cfg = page._build_pinn_training_config()
+        assert cfg.on_trajectory_n_points == TrainingConfig().on_trajectory_n_points
+
     def test_collocation_resample_intervals_are_threaded(
         self, page, fresh_state,
     ):

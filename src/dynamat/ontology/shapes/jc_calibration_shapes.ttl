@@ -1037,11 +1037,11 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
 
     # Collocation
     sh:property [
-        sh:path dyn:hasCollocationRatio ;
-        sh:datatype xsd:double ;
+        sh:path dyn:hasOnTrajectoryNPoints ;
+        sh:datatype xsd:integer ;
         sh:maxCount 1 ;
-        sh:minExclusive 0 ;
-        sh:name "Collocation Ratio" ;
+        sh:minInclusive 1 ;
+        sh:name "On-Trajectory N Points" ;
     ] ;
 
     sh:property [
@@ -1066,7 +1066,7 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
         sh:path dyn:hasOffTrajectoryNPoints ;
         sh:datatype xsd:integer ;
         sh:maxCount 1 ;
-        sh:minInclusive 0 ;
+        sh:minInclusive 1 ;
         sh:name "Off-Trajectory N Points" ;
     ] ;
 

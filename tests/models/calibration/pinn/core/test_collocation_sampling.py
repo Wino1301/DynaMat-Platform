@@ -19,7 +19,8 @@ Validates that:
   across its whole window, with no mass concentrated on the final state;
 - a long test (peak strain > ``collocation_early_strain``) keeps the early-dense
   split at roughly ``collocation_early_frac``;
-- the total point count still follows ``collocation_ratio``.
+- ``on_trajectory_n_points`` is the campaign's total, split evenly across its
+  tests whatever their number or record length.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ N_POINTS = 200
 
 def _make_test(
     peak_strain: float, seed: int = 0, gate_below: float | None = None,
+    n_points: int = N_POINTS,
 ) -> CalibTestData:
     """Synthetic test whose strain ramps linearly from 0 to ``peak_strain``.
 
@@ -49,9 +51,9 @@ def _make_test(
     strain are zeroed in ``w_point`` while ``loading_start`` / ``loading_end``
     still span the whole record, exactly as the loader leaves them.
     """
-    time = np.linspace(0.0, 1e-4, N_POINTS)
-    strain = np.linspace(0.0, peak_strain, N_POINTS)
-    w_point = np.ones(N_POINTS)
+    time = np.linspace(0.0, 1e-4, n_points)
+    strain = np.linspace(0.0, peak_strain, n_points)
+    w_point = np.ones(n_points)
     if gate_below is not None:
         w_point[strain < gate_below] = 0.0
     return CalibTestData(
@@ -62,13 +64,13 @@ def _make_test(
         time=time,
         stress=300.0 + 400.0 * strain ** 0.3,
         strain=strain,
-        strain_rate=np.full(N_POINTS, 3000.0),
-        T_star=np.zeros(N_POINTS),
+        strain_rate=np.full(n_points, 3000.0),
+        T_star=np.zeros(n_points),
         w_point=w_point,
         loading_start=0,
-        loading_end=N_POINTS - 1,
+        loading_end=n_points - 1,
         assessment_start=0,
-        assessment_end=N_POINTS - 1,
+        assessment_end=n_points - 1,
         w_test=1.0,
     )
 
@@ -92,8 +94,13 @@ def _dataset(*tests: CalibTestData) -> CalibrationDataset:
     )
 
 
-def _collocation_strains(dataset: CalibrationDataset, tmp_path) -> np.ndarray:
-    cfg = TrainingConfig()
+def _collocation_strains(
+    dataset: CalibrationDataset, tmp_path, n_total: int | None = None, **overrides,
+) -> np.ndarray:
+    """Drawn strains, test after test; ``N_POINTS`` per test unless given a total."""
+    cfg = TrainingConfig(
+        on_trajectory_n_points=n_total or N_POINTS * len(dataset.tests), **overrides,
+    )
     trainer = PINNTrainer(dataset, cfg, output_dir=tmp_path, device="cpu", seed=0)
     trainer._prepare_data()
     return trainer._col_eps.cpu().numpy()
@@ -251,26 +258,57 @@ class TestAmplitudeGatesAreRespected:
         ),
     )
     def test_fully_masked_test_is_skipped_not_crashed(self, tmp_path):
-        # A test gated out entirely contributes no collocation points, and
-        # must not take the whole campaign down with an empty-slice error.
+        # A test gated out entirely contributes no collocation points (the
+        # others share the total), and must not take the whole campaign down
+        # with an empty-slice error.
         dataset = _dataset(
             _make_test(0.30, seed=0, gate_below=1.0),   # every point masked
             _make_test(0.30, seed=1),
         )
-        col = _collocation_strains(dataset, tmp_path)
-        cfg = TrainingConfig()
-        assert col.size == max(1, int(cfg.collocation_ratio * N_POINTS))
+        col = _collocation_strains(dataset, tmp_path, n_total=500)
+        assert col.size == 500
 
 
 class TestCollocationCount:
-    """``collocation_ratio`` still sets the per-test budget."""
+    """``on_trajectory_n_points`` is the campaign's total, split evenly."""
 
-    def test_total_points_follow_the_ratio(self, tmp_path):
-        cfg = TrainingConfig()
-        dataset = _dataset(_make_test(0.10, seed=0), _make_test(0.30, seed=1))
-        col = _collocation_strains(dataset, tmp_path)
-        expected = 2 * max(1, int(cfg.collocation_ratio * N_POINTS))
-        assert col.size == expected
+    @pytest.mark.parametrize("n_tests", [1, 3, 7])
+    def test_total_does_not_grow_with_the_number_of_tests(self, tmp_path, n_tests):
+        dataset = _dataset(*(_make_test(0.30, seed=i) for i in range(n_tests)))
+        assert _collocation_strains(dataset, tmp_path, n_total=1000).size == 1000
+
+    def test_record_length_buys_no_points(self, tmp_path):
+        # 10x the samples in the first test; both still get 300 points.
+        dataset = _dataset(
+            _make_test(0.05, seed=0, n_points=10 * N_POINTS), _make_test(0.15, seed=1),
+        )
+        col = _collocation_strains(dataset, tmp_path, n_total=600)
+        assert col[:300].max() <= 0.05 + 1e-9
+        assert (col[300:] > 0.05).mean() == pytest.approx(2 / 3, abs=0.1)
+
+    def test_remainder_goes_one_each_to_the_first_tests(self, tmp_path):
+        # 11 over 3 tests: 4 + 4 + 3.
+        peaks = (0.001, 0.05, 0.15)
+        dataset = _dataset(*(_make_test(p, seed=i) for i, p in enumerate(peaks)))
+        col = _collocation_strains(dataset, tmp_path, n_total=11)
+        assert col.size == 11
+        blocks = np.split(col, [4, 8])
+        assert all(b.max() <= p + 1e-9 for b, p in zip(blocks, peaks))
+
+    @pytest.mark.parametrize("early_frac", [0.0, 0.5, 1.0])
+    @pytest.mark.parametrize("n_total", [1, 2, 37])
+    def test_split_draws_exactly_the_share(self, tmp_path, early_frac, n_total):
+        # Each region used to get at least one point on top of the share.
+        col = _collocation_strains(
+            _dataset(_make_test(0.30)), tmp_path, n_total=n_total,
+            collocation_early_frac=early_frac,
+        )
+        assert col.size == n_total
+
+    def test_fewer_points_than_tests_is_refused(self, tmp_path):
+        dataset = _dataset(*(_make_test(0.30, seed=i) for i in range(3)))
+        with pytest.raises(ValueError, match="each of its 3 tests"):
+            _collocation_strains(dataset, tmp_path, n_total=2)
 
     def test_mixed_campaign_keeps_both_tests_intact(self, tmp_path):
         """The uniform branch must not disturb the split branch's draw."""

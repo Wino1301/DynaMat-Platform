@@ -121,6 +121,26 @@ class TestLearningRateValidation:
 
 
 # ============================================================================
+# Collocation point counts
+# ============================================================================
+
+class TestCollocationPointCounts:
+    """Both counts are whole numbers of at least one.
+
+    The physics loss is a mean over the points, so an empty set is NaN.
+    """
+
+    @pytest.mark.parametrize("name", ["on_trajectory_n_points", "off_trajectory_n_points"])
+    @pytest.mark.parametrize("value", [0, -5, 0.8, 1000.0, True])
+    def test_not_a_positive_int_raises(self, name, value):
+        with pytest.raises(ValueError, match=name):
+            TrainingConfig(**{name: value})
+
+    def test_default_gives_the_ss316_baselines_25000_per_test(self):
+        assert TrainingConfig().on_trajectory_n_points == 22 * 25_000
+
+
+# ============================================================================
 # EMA alpha range
 # ============================================================================
 

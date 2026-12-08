@@ -1298,6 +1298,23 @@ class TestMetricsIntervalSerialization:
         assert len(vals) == 1 and int(vals[0]) == 20
 
 
+class TestOnTrajectoryPoints:
+    """The on-trajectory budget is written as a count, next to the off-trajectory one."""
+
+    def test_both_counts_are_written_as_integers(self, writer):
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        cfg = TrainingConfig(on_trajectory_n_points=120_000, off_trajectory_n_points=25_000)
+        writer._write_hyperparameter_config(g, activity, cfg, method="PINN")
+        bnode = next(g.objects(activity, DYN.hasHyperparameterConfig))
+        for prop, value in ((DYN.hasOnTrajectoryNPoints, 120_000), (DYN.hasOffTrajectoryNPoints, 25_000)):
+            assert list(g.objects(bnode, prop)) == [Literal(value, datatype=XSD.integer)]
+        assert not list(g.objects(bnode, DYN.hasCollocationRatio))
+
+
 # ============================================================================
 # Provenance stamps + operator (review finding H8)
 # ============================================================================

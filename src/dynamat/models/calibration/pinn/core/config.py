@@ -156,14 +156,15 @@ class TrainingConfig:
         Serialized to TTL as the semicolon-separated string
         ``"A=575.0;m=1.0"`` (see :func:`format_fixed_params` /
         :func:`parse_fixed_params`).
-    collocation_ratio : float
-        On-trajectory collocation points per test, as a fraction of the
-        test's *full record* length — not the loading window, though the
-        points themselves are drawn inside that window (see
-        :meth:`PINNTrainer._sample_on_trajectory`, which counts against
-        ``td["strain"].shape[0]``).  ``1.0`` = one collocation point per
-        record sample, which realises ~1.9 points per in-window sample
-        on the SS316 campaign.
+    on_trajectory_n_points : int
+        Number of on-trajectory collocation points for the whole
+        campaign, split evenly across its tests and drawn inside each
+        test's loading window (see
+        :meth:`PINNTrainer._sample_on_trajectory`).  A total, like
+        ``off_trajectory_n_points``: adding tests thins each test's share
+        instead of growing the physics-loss cost, and a test's record
+        length never buys it more points.  The default gives each of the
+        22 SS316 baseline tests 25,000.
     collocation_early_strain : float
         Upper bound of the "early dense-sampling" region in strain
         space.  On-trajectory collocation samples uniformly in time
@@ -283,7 +284,7 @@ class TrainingConfig:
     fixed_params: dict[str, float] | None = None  # {name: value} held fixed (excluded from training); None = all trainable
 
     # On-trajectory collocation — sampling within the loading window
-    collocation_ratio: float = 1.0   # Points per test relative to test length
+    on_trajectory_n_points: int = 550_000    # Campaign total, split evenly across the tests
     collocation_early_strain: float = 0.20   # Upper bound of early dense-sampling region
     collocation_early_frac: float = 0.50     # Fraction of points in early region
     on_trajectory_resample_interval: int = 0  # 0 = fixed at init; N > 0 = resample every N epochs
@@ -381,7 +382,7 @@ class TrainingConfig:
         ordering (which would silently collide phase-boundary
         checkpoints in ``PINNTrainer._save_checkpoint``), inverted
         LR ranges, out-of-band ``ema_alpha``, empty ``branch_dims``,
-        and out-of-band collocation fractions.  Runs once at
+        empty collocation sets and out-of-band collocation fractions.  Runs once at
         construction; the dataclass itself remains immutable in
         spirit (no validation on subsequent field assignment).
         """
@@ -449,6 +450,13 @@ class TrainingConfig:
                     raise ValueError(
                         f"fixed_params[{name!r}]={fv} must be finite"
                     )
+        # Zero points is rejected, not read as "term off": the physics loss
+        # is a mean over the points, so an empty set makes it NaN.  A
+        # lambda of 0 is what turns a term off.
+        for _name in ("on_trajectory_n_points", "off_trajectory_n_points"):
+            _v = getattr(self, _name)
+            if not isinstance(_v, int) or isinstance(_v, bool) or _v < 1:
+                raise ValueError(f"{_name} must be an int >= 1; got {_v!r}")
         if not (0.0 <= self.collocation_early_frac <= 1.0):
             raise ValueError(
                 f"collocation_early_frac must be in [0, 1]; "

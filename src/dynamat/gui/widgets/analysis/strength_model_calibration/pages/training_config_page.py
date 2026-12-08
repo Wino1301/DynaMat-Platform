@@ -1008,7 +1008,7 @@ class TrainingConfigPage(BaseWizardPage):
             rate_box_max=_get_opt("hasRateBoxMaximum"),
             tstar_box_min=_get_opt("hasHomologousTemperatureBoxMinimum"),
             tstar_box_max=_get_opt("hasHomologousTemperatureBoxMaximum"),
-            collocation_ratio=_get("hasCollocationRatio", 1.0),
+            on_trajectory_n_points=_get("hasOnTrajectoryNPoints", 550_000, int),
             collocation_early_strain=_get("hasCollocationEarlyStrain", 0.20),
             collocation_early_frac=_get("hasCollocationEarlyFraction", 0.50),
             off_trajectory_n_points=_get("hasOffTrajectoryNPoints", 5000, int),

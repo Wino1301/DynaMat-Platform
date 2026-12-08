@@ -115,7 +115,7 @@ def _make_config() -> TrainingConfig:
         constitutive_optimizer="sgd", constitutive_lr=1e-2,
         constitutive_lr_final=1e-4, constitutive_momentum=0.0,
         constitutive_grad_clip=10.0,
-        collocation_ratio=0.5, collocation_early_strain=0.05,
+        on_trajectory_n_points=60, collocation_early_strain=0.05,
         collocation_early_frac=0.5, on_trajectory_resample_interval=0,
         off_trajectory_n_points=50, off_trajectory_resample_interval=0,
         log_interval=200, convergence_check_interval=200, seed=123,

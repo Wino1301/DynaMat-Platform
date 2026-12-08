@@ -1100,6 +1100,11 @@ class PINNTrainer:
         skewed early sampling (uniform in early region, normal-centered later).
         Tensors are assigned to self._col_eps/edot/Tstar.
 
+        ``cfg.on_trajectory_n_points`` is the campaign's total.  Every test
+        with a usable window gets an equal share, the first tests taking one
+        extra point each when the total does not divide evenly, so the tensors
+        hold exactly that many points.
+
         A test whose later region is too thin to carry its share of the budget
         is drawn uniformly across its whole window instead of being split.  The
         guard is on the later region's *duration* — it must be at least
@@ -1122,36 +1127,47 @@ class PINNTrainer:
 
         Args:
             log: If True, emit an INFO log line (used at init only).
+
+        Raises:
+            ValueError: If the total gives a test less than one point.
         """
         all_col_eps, all_col_edot, all_col_Tstar = [], [], []
         early_strain = self.cfg.collocation_early_strain
         early_frac = self.cfg.collocation_early_frac
         n_whole_window = 0  # tests whose window never reaches early_strain
 
-        for i, td in enumerate(self._test_tensors):
-            test = self.dataset.tests[i]
-            n_col = max(1, int(self.cfg.collocation_ratio * td["strain"].shape[0]))
+        # Draw from the mask the losses actually use, not the raw
+        # loading window.  The loader's amplitude gates
+        # (min_stress_threshold / min_strain_threshold) zero the
+        # sub-yield head of the window in w_point but leave
+        # loading_start / loading_end untouched, so sampling from the
+        # raw bounds places collocation points in a band where L_data
+        # supplies no supervision — the network is unconstrained
+        # there and the JC head would be pulled toward it by L_phys.
+        # With the gates disabled the two are identical.
+        windows = []
+        for td in self._test_tensors:
+            in_window = np.flatnonzero(td["w_point"].cpu().numpy() > 0)
+            if len(in_window) >= 3:
+                windows.append((td, int(in_window[0]), int(in_window[-1])))
+
+        n_total = self.cfg.on_trajectory_n_points
+        if n_total < len(windows):
+            raise ValueError(
+                f"on_trajectory_n_points ({n_total}) is the total for the "
+                f"campaign and must give each of its {len(windows)} tests at "
+                "least one point"
+            )
+        share, n_extra = divmod(n_total, len(windows))
+
+        for k, (td, i_start, i_end) in enumerate(windows):
+            n_col = share + (k < n_extra)
 
             strain_np = td["strain"].cpu().numpy()
             time_np = td["time"].cpu().numpy()
             edot_np = td["strain_rate"].cpu().numpy()
             Tstar_np = td["T_star"].cpu().numpy()
 
-            # Draw from the mask the losses actually use, not the raw
-            # loading window.  The loader's amplitude gates
-            # (min_stress_threshold / min_strain_threshold) zero the
-            # sub-yield head of the window in w_point but leave
-            # loading_start / loading_end untouched, so sampling from the
-            # raw bounds places collocation points in a band where L_data
-            # supplies no supervision — the network is unconstrained
-            # there and the JC head would be pulled toward it by L_phys.
-            # With the gates disabled the two are identical.
-            w_np = td["w_point"].cpu().numpy()
-            in_window = np.flatnonzero(w_np > 0)
-            if len(in_window) < 3:
-                continue
-            i_start = int(in_window[0])
-            i_end = int(in_window[-1])
             t_start = time_np[i_start]
             t_end = time_np[i_end]
 
@@ -1176,8 +1192,9 @@ class PINNTrainer:
                 n_whole_window += 1
                 t_samples = np.random.uniform(t_start, t_end, n_col)
             else:
-                n_early = max(1, int(early_frac * n_col))
-                n_later = max(1, n_col - n_early)
+                # At least one point in each region, never more than n_col.
+                n_early = min(max(1, int(early_frac * n_col)), n_col - 1)
+                n_later = n_col - n_early
                 t_early_samples = np.random.uniform(t_start, t_early, n_early)
 
                 t_mid = (t_early + t_end) / 2
@@ -1212,7 +1229,7 @@ class PINNTrainer:
                 f"On-trajectory collocation: {len(self._col_eps)} points, "
                 f"gated learning window (w_point > 0), "
                 f"early [0–{early_strain}] {early_frac:.0%}, "
-                f"{len(self._test_tensors)} tests, mode={mode}{whole}"
+                f"~{share} for each of {len(windows)} tests, mode={mode}{whole}"
             )
 
     def _sample_off_trajectory(self, log: bool = False):

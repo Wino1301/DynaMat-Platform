@@ -540,17 +540,17 @@ dyn:hasHomologousTemperatureBoxMaximum rdf:type owl:DatatypeProperty, owl:Functi
 #    PINNHyperparameterConfig — Collocation (groupOrder 8)
 #################################################################
 
-dyn:hasCollocationRatio rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+dyn:hasOnTrajectoryNPoints rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
-    rdfs:range xsd:double ;
-    gui:hasFieldName "collocation_ratio" ;
-    rdfs:label "Collocation Ratio"@en ;
-    gui:hasDisplayName "Collocation Ratio" ;
+    rdfs:range xsd:integer ;
+    gui:hasFieldName "on_trajectory_n_points" ;
+    rdfs:label "On-Trajectory N Points"@en ;
+    gui:hasDisplayName "On-Trajectory Points" ;
     gui:hasFormGroup "Collocation" ;
     gui:hasGroupOrder 8 ;
     gui:hasDisplayOrder 1 ;
-    gui:hasDefaultValue 1.0 ;
-    rdfs:comment "On-trajectory collocation points per test relative to test length."@en .
+    gui:hasDefaultValue 550000 ;
+    rdfs:comment "Total number of on-trajectory collocation points, split evenly across the calibration's tests and drawn inside each test's loading window. The total does not grow with the number of tests: more tests means fewer points for each. The default gives 25,000 points to each of 22 tests."@en .
 
 dyn:hasCollocationEarlyStrain rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;

@@ -154,7 +154,7 @@ The training objective is a weighted sum of five terms. Each one has a **distinc
 | Loss term | Symbol | Active in | Gradient flows to | What it enforces |
 |---|---|---|---|---|
 | **Data loss** | `L_data` | Phase 1+ | NN weights φ only | NN must reproduce observed stress on the experimental trajectories. The only weighted term: points outside the loading window are masked to zero, and each test is normalized by its own in-window count so tests of unequal length carry equal say. |
-| **Physics loss (on-trajectory)** | `L_phys` | Phase 2+ | NN φ **and** JC δ | `σ̂(ε, ε̇, T*) ≈ σ_JC(ε, ε̇, T*; θ)` along the experimental curves. |
+| **Physics loss (on-trajectory)** | `L_phys` | Phase 2+ | JC δ only (NN detached) | `σ_JC(ε, ε̇, T*; θ) ≈ σ̂(ε, ε̇, T*)` along the experimental curves. |
 | **JC-direct loss** | `L_jc_direct` | Phase 2+ | JC δ only | `σ_JC` directly fits observed stress on the experimental curves — the classical NLS objective. |
 | **Physics loss (off-trajectory)** | `L_phys_off` | Phase 2+ | NN φ only (JC detached) | NN must agree with `σ_JC` at random `(ε, ε̇, T*)` collocation points *outside* the experimental trajectories. |
 | **Bound penalty** | `L_bound` | Phase 2+ | JC δ only | Soft wall keeping `σ(δ)` inside the sigmoid corridor — discourages parameter pinning. |
@@ -170,8 +170,8 @@ A sixth, **opt-in** term exists for datasets whose T* is reconstructed adiabatic
 They look redundant — both ask JC to fit the data — but the gradient routing makes them complementary:
 
 - **`L_jc_direct`** is a fast, direct teacher for the JC parameters. It treats the NN as if it didn't exist and minimises `||σ_JC − σ_obs||²` over the experimental points. This is *the* signal that pulls `δ` toward the right neighbourhood.
-- **`L_phys`** lets gradients flow into *both* `φ` and `δ`, so the NN learns to *agree with the JC form it's been given* and the JC parameters drift toward values that the NN can match. Without `L_phys`, the NN would happily learn a perfectly-fit surface that disagrees with JC; with it, the two predictions are tied.
-- **`L_phys_off`** is what gives the PINN its extrapolation power. Random `(ε, ε̇, T*)` collocation points (default 80% sampled from on-trajectory ranges, 20% from a wider corridor) force the NN to stay JC-shaped *even where it has no data*. Because JC is detached here, only the NN gets the gradient — the JC parameters aren't blamed for the NN's extrapolation choices.
+- **`L_phys`** is the indirect teacher. The NN is detached, so only `δ` gets the gradient: the JC parameters are pulled toward the surface the NN learned from the data, which has already smoothed the noise of the individual curves. The NN stays data-driven along the trajectories.
+- **`L_phys_off`** is what gives the PINN its extrapolation power. Random `(ε, ε̇, T*)` collocation points inside the run's input box (§6.2) force the NN to stay JC-shaped *even where it has no data*. Because JC is detached here, only the NN gets the gradient — the JC parameters aren't blamed for the NN's extrapolation choices.
 
 ### 3.2 The bound penalty
 
@@ -284,15 +284,17 @@ On the SS316 campaign, phase 3 is a *monotonization-by-collapse* trajectory: the
 
 ### 6.1 On-trajectory collocation
 
-Sampled from the union of points that appear in *any* experimental SHPB curve. `collocation_ratio` (default `1.0`) controls how many — `1.0` means "sample as many collocation points as data points". These feed `L_phys` (full gradient flow into both φ and δ).
+Drawn along the experimental SHPB curves, inside each test's loading window. `on_trajectory_n_points` (default `550000`) is the total for the whole calibration, split evenly across its tests: adding tests gives each one fewer points and leaves the cost of the physics loss unchanged, and a test with a longer record gets no more points than the others. These feed `L_phys` (gradient to the JC δ only — the NN is detached).
 
-There's a small bias toward early strains: `collocation_early_strain=0.05`, `collocation_early_fraction=0.3` means 30% of on-trajectory collocation points are drawn from strains below 5%, where the elastic-plastic transition is sharpest and the fit is hardest. Without this bias the optimiser tends to over-fit the post-yield plateau and under-fit the knee.
+The loss is the *mean* over the points, so the count sets the cost and the coverage, not the weight of the term; `lambda_phys` sets the weight. Until 2026-12-08 the count was a ratio of each test's record length (`collocation_ratio`); saved runs were brought forward by `tools/migrations/migrate_collocation_ratio_to_count.py`.
+
+There's a bias toward early strains: the defaults `collocation_early_strain=0.20`, `collocation_early_frac=0.50` mean 50% of a test's points are drawn from strains below 0.20, where the elastic-plastic transition is sharpest and the fit is hardest. Without this bias the optimiser tends to over-fit the post-yield plateau and under-fit the knee.
 
 ### 6.2 Off-trajectory collocation
 
-Sampled from a slightly *wider* `(ε, ε̇, T*)` corridor than the data covers — typically the convex hull of experimental ranges extended by 10–20%. Default `off_trajectory_n_points=512` per epoch. These feed `L_phys_off` (NN-only gradient flow — JC is detached).
+Drawn independently per axis (uniform in ε and T*, log-uniform in ε̇) inside the run's input box. Each edge of the box comes from the in-window data unless the Input Domain settings override it, so by default the points fill the gaps between the tests and do not reach past them. `off_trajectory_n_points` (default `5000`) is the total. These feed `L_phys_off` (NN-only gradient flow — JC is detached).
 
-This is the term that buys you **extrapolation safety**. Without it, the NN's behaviour outside the data corridor is unconstrained and the JC fit could be "fooled" into a parameter set that's locally optimal on-trajectory but predicts nonsense at, say, 5000 s⁻¹ if your tests only span 800–3000 s⁻¹.
+This is the term that keeps the NN surface JC-shaped **between the tests**. Without it, the NN is unconstrained wherever no curve passes. To cover a range the tests did not reach, say 5000 s⁻¹ when they span 800–3000 s⁻¹, raise the box edge: that extends the JC shape there, not the evidence.
 
 ---
 
@@ -414,8 +416,8 @@ Everything else (assessment, forward solver, ensemble, TTL writers) is "what hap
 | `lambda_phys_off` | 0.3 | Off-trajectory physics. Higher → stronger extrapolation safety; lower → NN free to deviate from JC off-data. |
 | `lambda_bound` | 0.1 | Soft-wall strength. Increase if parameters keep pinning to bounds. |
 | `sigmoid_corridor` | `(0.10, 0.90)` | Trust band on `σ(δ)`. Widen to `(0.05, 0.95)` to let parameters approach physical bounds. |
-| `collocation_ratio` | 1.0 | On-trajectory collocation density. `0.5` halves the physics loss compute cost. |
-| `off_trajectory_n_points` | 512 | Off-trajectory collocation count per epoch. |
+| `on_trajectory_n_points` | 550000 | On-trajectory collocation points, total over all tests. Halving it halves the cost of `L_phys`. |
+| `off_trajectory_n_points` | 5000 | Off-trajectory collocation points, total. |
 | `random_jc_init` | `False` | Per-seed random init within bounds. Turn on for ensembles; leave off for single-seed reproducibility checks. |
 | `seed` | `42` | Torch RNG seed. Controls both NN init and (when `random_jc_init=True`) JC init. |
 

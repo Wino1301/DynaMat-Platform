@@ -165,6 +165,17 @@ class TestTBoxSpellingDualRead:
         assert getattr(cfg, field) == value
 
 
+class TestCollocationPointCounts:
+    """Both point counts restore onto the config they were written from."""
+
+    def test_counts_restore(self):
+        cfg = _reconstruct({
+            "hasOnTrajectoryNPoints": 475_000, "hasOffTrajectoryNPoints": 25_000,
+        })
+        assert cfg.on_trajectory_n_points == 475_000
+        assert cfg.off_trajectory_n_points == 25_000
+
+
 class TestRetiredProperties:
     """Retired knobs on old cards are skipped, not errors.
 

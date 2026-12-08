@@ -1377,7 +1377,9 @@ _PINN_PROPERTY_TO_FIELD = {
     "hasRateBoxMaximum": "rate_box_max",
     "hasHomologousTemperatureBoxMinimum": "tstar_box_min",
     "hasHomologousTemperatureBoxMaximum": "tstar_box_max",
-    "hasCollocationRatio": "collocation_ratio",
+    # Runs saved before 2026-12-08 stored a ratio; their files were brought
+    # forward by tools/migrations/migrate_collocation_ratio_to_count.py.
+    "hasOnTrajectoryNPoints": "on_trajectory_n_points",
     "hasCollocationEarlyStrain": "collocation_early_strain",
     "hasCollocationEarlyFrac": "collocation_early_frac",
     "hasCollocationEarlyFraction": "collocation_early_frac",  # T-Box spelling
