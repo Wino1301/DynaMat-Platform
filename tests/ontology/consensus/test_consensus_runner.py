@@ -698,7 +698,7 @@ class TestRobustness:
         bad = env["elastic"] / "broken"; bad.mkdir()
         (bad / "test.ttl").write_text("this is not turtle")
         runner = ConsensusRunner(env["om"])
-        # _extract_from_file logs+continues on parse error
+        # MeasuredTestIndex logs a file it cannot parse and keeps it as empty
         assert runner.count_tests(str(MATERIAL), "hasWaveSpeed") == 3
 
     def test_test_without_measured_qv_silently_skipped(self, env):
@@ -720,7 +720,7 @@ class TestRobustness:
 
     def test_missing_uncertainty_filtered_at_collection(self, env):
         """A test QV without standardUncertainty → extracted as
-        ``(value, 0.0, uri)``, then dropped by ``_collect_measurements``'
+        ``(value, 0.0, uri)``, then dropped by ``_scan``'s
         ``u > 0`` filter before either ``count_tests`` or ``run`` sees it.
 
         **Significance:** ``count_tests`` is what ``export_page.py`` uses
@@ -743,7 +743,7 @@ class TestRobustness:
         folder = env["elastic"] / "no_unc"; folder.mkdir()
         g.serialize(folder / "t.ttl", format="turtle")
         runner = ConsensusRunner(env["om"])
-        # Filter applied at _collect_measurements → count is 3, not 4
+        # Filter applied at _scan → count is 3, not 4
         assert runner.count_tests(str(MATERIAL), "hasWaveSpeed") == 3
         # run() agrees — only the 3 valid ones are derived from
         write_catalog(env["material_ttl"], MATERIAL)

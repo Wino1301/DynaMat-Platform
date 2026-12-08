@@ -11,8 +11,8 @@ in isolation; this test exercises the actual on-disk workflow:
 write N elastic test TTLs with measured ``dyn:hasMeasuredWaveSpeed``
 QuantityValues, populate the material catalog with the target
 individual, run :meth:`ConsensusRunner.run`, re-parse the catalog,
-and verify the consensus QV BNode matches the closed-form IVW
-formula against the synthetic measurements.
+and verify the consensus QV BNode matches the closed-form weighted
+mean and spread of the synthetic measurements.
 
 Workflow steps:
   1. Set up isolated tmp ELASTIC_DIR + the open / restricted
@@ -33,8 +33,10 @@ Workflow steps:
      hangs off the material via ``dyn:hasWaveSpeed``, carries
      ``dc:source "Consensus"``, and has ``prov:wasDerivedFrom``
      links to every contributing test.
-  7. Verify the closed-form IVW math: numericValue == Σ(vᵢ/σᵢ²) /
-     Σ(1/σᵢ²) and standardUncertainty == 1 / √Σ(1/σᵢ²).
+  7. Verify the closed-form math: numericValue == Σ(vᵢ/σᵢ²) / Σ(1/σᵢ²)
+     and standardUncertainty == √(Σ(vᵢ − v̄)² / (N − 1)), the tests'
+     spread about their plain mean (ruled 2026-10-28), not the standard
+     error 1 / √Σ(1/σᵢ²).
   8. Below-threshold case: with only 2 tests (< MIN_CONSENSUS_TESTS
      default 3), ``run`` returns False and no Consensus BNode is
      written.
@@ -50,8 +52,7 @@ Fixtures used:
 Validates that:
 - The runner discovers test files under ``config.ELASTIC_DIR``,
   resolves the bar→material→target chain via ``_test_matches``,
-  and extracts every QV BNode tied to the target via
-  ``_extract_from_file``.
+  and extracts every QV BNode tied to the target via ``_extract``.
 - :func:`inverse_variance_weighted_mean` produces the documented
   closed-form result for known inputs (value + uncertainty +
   test count match analytical formulas).
@@ -204,21 +205,22 @@ dyn:{test_id} a owl:NamedIndividual, dyn:SHPBCompression ;
 
 
 # ============================================================================
-# IVW closed-form reference
+# Closed-form reference
 # ============================================================================
 
-def _ivw_expected(measurements: list[tuple[float, float]]) -> tuple[float, float]:
-    """Closed-form IVW formula for the synthetic dataset.
+def _expected_consensus(measurements: list[tuple[float, float]]) -> tuple[float, float]:
+    """Weighted mean and sample standard deviation of the synthetic dataset.
 
     Used to derive the analytical expected consensus value /
     uncertainty so the assertions don't depend on running the
     aggregator twice (which would tautologically pass).
     """
     weights = [1.0 / (u ** 2) for _, u in measurements]
-    total_w = sum(weights)
-    mean = sum(w * v for w, (v, _) in zip(weights, measurements)) / total_w
-    unc = 1.0 / math.sqrt(total_w)
-    return mean, unc
+    weighted_mean = sum(w * v for w, (v, _) in zip(weights, measurements)) / sum(weights)
+    values = [v for v, _ in measurements]
+    plain_mean = sum(values) / len(values)
+    spread = math.sqrt(sum((v - plain_mean) ** 2 for v in values) / (len(values) - 1))
+    return weighted_mean, spread
 
 
 # ============================================================================
@@ -233,7 +235,9 @@ class TestHappyPath:
 
         Distinct uncertainties so the IVW weighting differs from a
         plain arithmetic mean — a regression that drops the weighting
-        step would fail here.
+        step would fail here.  The spread (5.10) is above the standard
+        error (4.83), so the two cannot be confused and the floor at the
+        standard error does not apply.
         """
         return [
             (4953.3, 5.0),   # tightest uncertainty — pulls hardest
@@ -301,21 +305,13 @@ class TestHappyPath:
             f"  expected={sorted(expected_derived)}"
         )
 
-    def test_step_7_ivw_math_matches_closed_form(
+    def test_step_7_value_and_spread_match_closed_form(
         self, ontology_manager, populated, measurements,
     ):
-        """Compare the written consensus value + uncertainty to the
-        closed-form IVW formula.
+        """The catalog holds the weighted mean and the tests' spread.
 
-        Tolerance note: rdflib's default turtle serializer normalises
-        ``xsd:double`` literals to scientific notation with **5
-        significant digits** (e.g. ``4953.17016`` → ``4.95317e+03``).
-        That precision limit is below typical wave-speed measurement
-        uncertainty (5–50 m/s on a ~5000 m/s mean) so not a platform
-        bug, but it bounds this test's match tolerance to ~1e-5
-        relative.  The consensus runner calls ``g.serialize`` directly
-        (not ``rdf_core.save_graph``), so production writes pick up
-        the same precision limit.
+        At full precision: the runner writes its block into the file's
+        text itself, so rdflib's serializer does not round the doubles.
         """
         runner = ConsensusRunner(ontology_manager)
         runner.run(TARGET_MATERIAL_URI, "hasWaveSpeed")
@@ -329,13 +325,12 @@ class TestHappyPath:
         actual_value = float(next(g.objects(bnode, QUDT_NUMERIC_VALUE)))
         actual_unc = float(next(g.objects(bnode, QUDT_STD_UNCERTAINTY)))
 
-        expected_value, expected_unc = _ivw_expected(measurements)
-        # rel=1e-5 matches rdflib's 5-significant-digit serialisation.
-        assert actual_value == pytest.approx(expected_value, rel=1e-5), (
+        expected_value, expected_unc = _expected_consensus(measurements)
+        assert actual_value == pytest.approx(expected_value, rel=1e-12), (
             f"Consensus value {actual_value} ≠ closed-form IVW "
             f"{expected_value}"
         )
-        assert actual_unc == pytest.approx(expected_unc, rel=1e-5), (
+        assert actual_unc == pytest.approx(expected_unc, rel=1e-9), (
             f"Consensus uncertainty {actual_unc} ≠ closed-form "
             f"{expected_unc}"
         )
