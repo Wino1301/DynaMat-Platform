@@ -139,9 +139,12 @@ class StrikerPulse:
     """Trapezoidal incident pulse with cosine rise/fall transitions.
 
     Models the incident strain pulse from a striker bar impact.  The
-    envelope is flat-topped (duration ``T_pulse = 2 L / c``) with
-    smooth cosine transitions whose widths are set by ``rise_time``
-    and ``fall_time``.
+    pulse is ``T_pulse = 2 L / c`` wide at half height, with smooth
+    cosine transitions whose widths are set by ``rise_time`` and
+    ``fall_time``.  A pulse shaper or dispersion stretches the edges
+    without changing the striker's momentum, so the transitions are
+    centred on the edges of the ``2 L / c`` rectangle: the area under the
+    pulse does not depend on them.
 
     **Time convention**: ``t = 0`` corresponds to the moment the
     pulse reaches ``rise_threshold * eps_max`` (default 0.08% of
@@ -160,8 +163,9 @@ class StrikerPulse:
     bar_wave_speed : float
         Elastic wave speed in bar material, m/s.
     rise_time : float, default 30e-6
-        Rise-time of the cosine transition, s.  Set to 0 for a
-        rectangular pulse (no shaper).
+        Rise-time of the whole cosine transition (0 to 100 %), s.  Set
+        to 0 for a rectangular pulse.  ``dyn:hasPulseRiseTime`` is the
+        10-85 % time, about 0.54 of this one.
     fall_time : float or None
         Fall-time of the cosine transition, s.  Defaults to
         ``rise_time`` (symmetric transitions).
@@ -173,15 +177,21 @@ class StrikerPulse:
     eps_max : float
         Peak compressive strain ``v_striker / (2 c_bar)``.
     T_pulse : float
-        Total pulse duration ``2 L / c``.
+        Width at half height ``2 L / c``.
     T_plateau : float
-        Flat-top duration ``T_pulse − rise_time − fall_time``.
+        Flat-top duration ``T_pulse − (rise_time + fall_time) / 2``.
 
     Notes
     -----
-    If ``rise_time + fall_time > T_pulse`` (incompatible with
-    ``2L/c``), both transitions are scaled down proportionally to
-    fit; the plateau then collapses toward zero.
+    If the transitions leave no plateau (their mean exceeds
+    ``T_pulse``), both are scaled down proportionally to fit; the pulse
+    then just reaches ``eps_max``.
+
+    Up to v0.1.0 both transitions were cut out of ``2 L / c``, which lost
+    impulse.  Against 359 recorded pulses of two bar systems, each solved
+    on one Johnson-Cook specimen at the recorded plateau, rise and fall,
+    this shape gives the peak strain 1 % high (median; 90 % of the pulses
+    within 7 %).
 
     The instance is callable: ``pulse(t)`` returns ε_i(t) (positive
     for compression).  Outside the pulse window returns 0.
@@ -205,28 +215,25 @@ class StrikerPulse:
         self.T_pulse = 2.0 * self.L_striker / self.bar_wave_speed
         if self.fall_time is None:
             self.fall_time = self.rise_time
-        # Clamp so rise + fall cannot exceed total pulse duration.
-        # When the requested transitions exceed the geometric pulse
-        # duration ``2 L / c`` they get scaled down proportionally
-        # and the plateau collapses toward zero — log a warning so the
-        # condition surfaces in test runs (otherwise a degenerate
-        # plateau looks like a tuning issue rather than a config
-        # mistake).
-        total_transition = self.rise_time + self.fall_time
-        if total_transition > self.T_pulse:
-            scale = self.T_pulse / total_transition
+        # Clamp so the plateau cannot go negative: the transitions are
+        # scaled down proportionally — log a warning so the condition
+        # surfaces in test runs (otherwise a degenerate plateau looks
+        # like a tuning issue rather than a config mistake).
+        mean_transition = (self.rise_time + self.fall_time) / 2.0
+        if mean_transition > self.T_pulse:
+            scale = self.T_pulse / mean_transition
             orig_rise, orig_fall = self.rise_time, self.fall_time
             self.rise_time *= scale
             self.fall_time *= scale
             logger.warning(
-                "StrikerPulse: rise+fall (%.1f µs) > T_pulse (%.1f µs); "
+                "StrikerPulse: mean transition (%.1f µs) > T_pulse (%.1f µs); "
                 "scaling transitions by %.3f (rise %.1f→%.1f µs, "
                 "fall %.1f→%.1f µs).  Plateau collapses toward zero.",
-                total_transition * 1e6, self.T_pulse * 1e6, scale,
+                mean_transition * 1e6, self.T_pulse * 1e6, scale,
                 orig_rise * 1e6, self.rise_time * 1e6,
                 orig_fall * 1e6, self.fall_time * 1e6,
             )
-        self.T_plateau = self.T_pulse - self.rise_time - self.fall_time
+        self.T_plateau = self.T_pulse - (self.rise_time + self.fall_time) / 2.0
 
         # Time offset: shift so t=0 is where the cosine rise reaches
         # rise_threshold * eps_max.  Solve: 0.5*(1 - cos(pi*t/rise)) = frac
@@ -245,7 +252,7 @@ class StrikerPulse:
         """
         # Map caller time to internal pulse time (rise starts at 0)
         t_int = t + self._t_offset
-        if t_int < 0.0 or t_int > self.T_pulse:
+        if t_int < 0.0 or t_int > self._t_total:
             return 0.0
         # Cosine rise: 0 → eps_max
         if t_int < self.rise_time:
@@ -261,7 +268,12 @@ class StrikerPulse:
     @property
     def duration(self) -> float:
         """Total pulse duration from ``t=0`` to end of fall, seconds."""
-        return self.T_pulse - self._t_offset
+        return self._t_total - self._t_offset
+
+    @property
+    def _t_total(self) -> float:
+        """Start of the rise to the end of the fall, seconds."""
+        return self.rise_time + self.T_plateau + self.fall_time
 
 
 @dataclass

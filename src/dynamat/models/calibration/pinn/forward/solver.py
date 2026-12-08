@@ -35,7 +35,7 @@ about sign convention.
 **Strain measure.**  Both levels integrate and report **true** strain and
 **true** strain rate, the basis every calibration is trained on.  Level 2
 gets there from the bar relations through the current specimen length and
-area (:func:`_equilibrium_decompose`).
+area (:func:`_solve_equilibrium`).
 
 Ontology Terms
 --------------
@@ -96,7 +96,7 @@ which conflated this loop with the RHS).  See :func:`_query_nn_batch`.
 Within a *single* solve the right-hand sides remain single-point and
 genuinely sequential — adaptive stepping needs each result to choose
 the next step — as does :func:`shpb_predict`'s reconstruction loop,
-whose ``edot_recon`` feeds the following iteration.
+where every state needs its own equilibrium solve.
 
 Across solves, though, the Level-1 RHS batches:
 :func:`constitutive_predict_multi` integrates a whole rate sweep as
@@ -122,6 +122,12 @@ the engineering rate ``2c/L0 (eps_i - eps_t)`` and passed the result to
 the surface as if it were true strain.  Peak true strain came out low: by
 15 % (median, 24 SS316 tests, measured pulse) against 7 % now.  The tag
 ``v0.1.0`` keeps the earlier solver for reproducing results made with it.
+
+**Stress and rate together (after v0.1.0).**  Level 2 used to read the
+stress at the rate of the step before and to stop loading for good the
+first time the rate reached zero.  The lag is unstable at low rates, so a
+slow rise or a noisy foot could end a solve at yield.  The two are now
+solved together, and a dip in the pulse only pauses the specimen.
 """
 
 import logging
@@ -146,6 +152,17 @@ if TYPE_CHECKING:
     from dynamat.ontology.qudt import QUDTConverter
 
 logger = logging.getLogger(__name__)
+
+#: Lowest strain rate the flow stress is read at, 1/s.
+_RATE_FLOOR = 1.0
+#: Below this multiple of the floor the search goes to the floor itself.
+_FLOOR_MARGIN = 1.1
+#: Relative tolerance of the strain rate in the equilibrium solve.
+_RATE_RTOL = 1e-5
+#: Bound on the stress queries of one equilibrium solve (2-3 are typical).
+_MAX_RATE_ITERATIONS = 60
+#: Fewest steps of a Level 2 solve, so that no pulse feature is stepped over.
+_MIN_STEPS = 500
 
 # Module-cached MPa→Pa factor, lazy-initialised via the platform's QUDT
 # pipeline on first call to ``_resolve_mpa_to_pa`` when no converter is
@@ -271,7 +288,8 @@ class SHPBPredictionResult:
     t_end : float
         Final integration time (seconds).
     pulse_duration : float
-        Total incident pulse duration ``2 L / c``, seconds.
+        Incident pulse duration, seconds: ``2 L / c`` for a planned
+        pulse, the span of the samples for a measured one.
     solve_status : int
         scipy ``solve_ivp`` status code.
     n_evaluations : int
@@ -426,67 +444,90 @@ def _as_stress_source(network, device) -> StressSource:
     return NetworkStress(network, torch.device(device))
 
 
-def _equilibrium_decompose(
-    sigma_MPa: float,
+def _solve_equilibrium(
+    source: StressSource,
     eps: float,
+    Tstar: float,
     eps_i: float,
-    MPa_to_Pa: float,
-    bar: BarConfig,
-    specimen: SpecimenGeometry,
+    guess: float,
+    E_mpa: float | None,
+    closing: float,
+    compliance: float,
 ) -> tuple[float, float, float]:
-    """Decompose specimen stress + incident strain into ``(eps_t, eps_r, edot)``.
+    """Stress, transmitted strain and true strain rate at one instant.
 
-    Uses the stress-equilibrium assumption (front-face force ≈
-    back-face force; valid for short specimens with many wave
-    transits — the standard SHPB compression regime):
+    The bars close on the specimen at the rate its stress leaves them,
+    and the stress depends on that rate::
 
-    .. math::
+        edot  = closing · (ε_i − ε_t),   ε_t = compliance · σ(ε, edot, T*)
 
-        \\varepsilon_t  &= \\sigma_{Pa} \\cdot A_s' / (E_{bar} \\cdot A_{bar}) \\\\
-        \\varepsilon_r  &= \\varepsilon_t - \\varepsilon_i             \\\\
-        \\dot\\varepsilon &= (2 c_{bar} / L_s') (\\varepsilon_i - \\varepsilon_t)
+    ``closing = 2 c / L`` and ``compliance = A / (E_bar A_bar)`` are taken
+    at the **current** specimen length ``L = L_s exp(−ε)`` and area
+    ``A = A_s exp(ε)`` (constant volume), which makes ``edot`` the true
+    strain rate; over the original length it would be the engineering one.
 
-    The bars close on the specimen at ``2 c (ε_i − ε_t)``.  Over the
-    **current** length ``L_s' = L_s exp(-ε)`` that is the true strain
-    rate; over the original length it would be the engineering one.  The
-    area follows at constant volume, ``A_s' = A_s exp(ε)``.
-
-    Pure-math; no NN query.  Used by both the ODE RHS and the
-    dense-output reconstruction in :func:`shpb_predict`, ensuring
-    the two code paths apply identical equilibrium math.
+    The left side rises with ``edot`` and the right side falls, so there
+    is one root; a bracketed secant from *guess* finds it, in two or three
+    stress queries when the guess is the rate of the step before.
 
     Parameters
     ----------
-    sigma_MPa : float
-        Specimen stress in MPa.
-    eps : float
-        Current true strain of the specimen, positive in compression.
+    source : StressSource
+        Flow stress of the specimen.
+    eps, Tstar : float
+        True strain (positive in compression) and homologous temperature.
     eps_i : float
-        Incident strain at this time step.
-    MPa_to_Pa : float
-        Pre-resolved conversion factor (typically from
-        :func:`_resolve_mpa_to_pa`).
-    bar : BarConfig
-        SHPB bar configuration (provides ``wave_speed``,
-        ``elastic_modulus`` in Pa, ``area``).
-    specimen : SpecimenGeometry
-        Original specimen geometry (provides ``height``, ``area``).
+        Incident strain at this instant.
+    guess : float
+        Starting strain rate, 1/s.
+    E_mpa : float or None
+        Elastic modulus for the elastic cap, MPa.
+    closing : float
+        ``2 c / L``, 1/s per unit strain.
+    compliance : float
+        Transmitted strain per MPa of specimen stress.
 
     Returns
     -------
     tuple[float, float, float]
-        ``(eps_t, eps_r, edot_val)`` — transmitted strain, reflected
-        strain, true strain rate of the specimen.
+        ``(sigma_MPa, eps_t, edot)``.  ``edot`` is negative only for a
+        specimen that is still elastic.  One that has yielded and cannot
+        flow at this incident strain holds: ``edot = 0``, and the two bars
+        carry the same strain.
     """
-    sigma_Pa = sigma_MPa * MPa_to_Pa
-    stretch = math.exp(eps)  # A_s'/A_s, and L_s/L_s' at constant volume
-    A_current = specimen.area * stretch
-    eps_t = sigma_Pa * A_current / (bar.elastic_modulus * bar.area)
-    eps_r = eps_t - eps_i
-    edot_val = (
-        2.0 * bar.wave_speed * stretch / specimen.height * (eps_i - eps_t)
-    )
-    return eps_t, eps_r, edot_val
+    eps_query = max(eps, 1e-10)
+
+    def at_rate(rate: float) -> tuple[float, float]:
+        """Stress at *rate*, and the rate that stress leaves."""
+        sigma = elastic_cap(source.at_point(eps_query, rate, Tstar), eps, E_mpa)
+        return sigma, closing * (eps_i - compliance * sigma)
+
+    low, high = _RATE_FLOOR, math.inf
+    rate, previous = max(guess, _RATE_FLOOR), None
+    for _ in range(_MAX_RATE_ITERATIONS):
+        sigma, left = at_rate(rate)
+        if abs(left - rate) <= _RATE_RTOL * rate:
+            break
+        if left > rate:
+            low = rate
+        elif rate > _RATE_FLOOR:
+            high = rate
+        else:
+            # Nothing flows even at the lowest rate.
+            if E_mpa is not None and sigma >= E_mpa * eps:
+                return sigma, compliance * sigma, left
+            return eps_i / compliance, eps_i, 0.0
+        slope = 0.0
+        if previous is not None and previous[0] != rate:
+            slope = min((left - previous[1]) / (rate - previous[0]), 0.0)
+        previous = (rate, left)
+        rate = (left - slope * rate) / (1.0 - slope)
+        if not low < rate < high:
+            # Outside the bracket: halve it in log space, down to the floor.
+            rate = math.sqrt(low * high) if high < math.inf else 2.0 * low
+            if rate < _RATE_FLOOR * _FLOOR_MARGIN:
+                rate = _RATE_FLOOR
+    return sigma, compliance * sigma, left
 
 
 def _build_pulse_interpolator(measured: MeasuredPulse) -> Callable[[float], float]:
@@ -929,10 +970,11 @@ def shpb_predict(
         dε/dt   = edot
         dT*/dt  = β · σ̂ · edot / (ρ · C_p · ΔT_melt)
 
-    Loading is declared finished when ``edot ≤ 0`` after meaningful
-    loading (``ε > 1e-4``) — the solver short-circuits the RHS to
-    zero from that point so it strides quickly to ``t_end`` without
-    chattering at the ``edot = 0`` boundary.
+    ``σ̂`` and ``edot`` are solved together at every instant
+    (:func:`_solve_equilibrium`).  A yielded specimen that the incident
+    strain can no longer drive holds its strain, with ``edot = 0`` and
+    ``ε_t = ε_i``: the stress then falls with the pulse, and loading
+    resumes if the pulse rises again.
 
     Parameters
     ----------
@@ -954,7 +996,7 @@ def shpb_predict(
         Optional ``(t_start, t_end)``.  Overrides auto-computation
         from the pulse source.
     pulse_duration : float or None, default None
-        Pulse duration in seconds (``2 L / c``).  When ``t_span``
+        Integration end in seconds.  When ``t_span``
         is None, integration runs ``(0, pulse_duration)``.  Defaults
         to ``StrikerPulse.duration`` for planning mode.  For measured
         mode, pass the known ``2 L / c`` from the test to avoid
@@ -1029,143 +1071,63 @@ def shpb_predict(
         )
 
     # ---- Bar / specimen constants ----
-    c_bar = bar.wave_speed
-    L_s = specimen.height
-    DT_melt = material.melting_point - material.T_room
-    rho_specimen = material.density
+    closing_0 = 2.0 * bar.wave_speed / specimen.height
+    compliance_0 = (
+        MPa_to_Pa * specimen.area / (bar.elastic_modulus * bar.area)
+    )
+    heating = material.beta * MPa_to_Pa / (
+        material.density * material.specific_heat
+        * (material.melting_point - material.T_room)
+    )
     E_mpa = material.elastic_modulus     # MPa or None
 
-    # Bootstrap strain rate estimate (positive-compressive)
-    edot_prev = [2.0 * c_bar * eps_peak / L_s]
+    def equilibrium(t, eps, Tstar, guess):
+        """The balance at time *t*, shared by the ODE and the dense output."""
+        stretch = math.exp(eps)  # A/A_s, and L_s/L at constant volume
+        return _solve_equilibrium(
+            source, eps, Tstar, _pulse_fn(t), guess, E_mpa,
+            closing_0 * stretch, compliance_0 * stretch,
+        )
+
+    last_rate = [closing_0 * eps_peak]   # warm start, 1/s
     n_evals_counter = [0]
-    peak_strain = [0.0]
-    loading_done = [False]
 
     # State: y = [eps, T*]   (positive-compressive convention)
-    y0 = [0.0, 0.0]
-
     def rhs(t, y):
-        eps, Tstar = y[0], y[1]
-
-        # Hard stop: once loading ends, return zeros so solver strides
-        # to t_end without further NN queries.
-        if loading_done[0]:
-            return [0.0, 0.0]
-
-        Tstar = max(min(Tstar, 1.0 - 1e-7), 0.0)
-        eps_i = _pulse_fn(t)  # incident pulse, positive-compressive
-
-        # Previous edot for the stress query (explicit-step semantics)
-        edot_for_query = abs(edot_prev[0]) if abs(edot_prev[0]) > 1.0 else 1.0
-
-        # Single stress query + scalar elastic cap (was: two queries on
-        # the post-yield path — see elastic_cap docstring).
-        sigma_model = source.at_point(max(eps, 1e-10), edot_for_query, Tstar)
-        sigma_MPa = elastic_cap(sigma_model, eps, E_mpa)
-
-        # Stress-equilibrium decomposition (shared with the
-        # dense-output reconstruction below).
-        _eps_t, _eps_r, edot_val = _equilibrium_decompose(
-            sigma_MPa, eps, eps_i, MPa_to_Pa, bar, specimen,
-        )
-
-        # Track peak strain; once edot reverses after meaningful loading,
-        # declare loading finished — eliminates chattering at the
-        # edot=0 boundary that causes solver slowdown.
-        peak_strain[0] = max(peak_strain[0], eps)
-        if edot_val <= 0.0 and peak_strain[0] > 1e-4:
-            loading_done[0] = True
-            logger.debug("Loading ended at t=%.1f µs, eps=%.4f", t * 1e6, eps)
-            return [0.0, 0.0]
-
-        edot_prev[0] = edot_val
-
-        # Temperature rise
-        sigma_Pa = sigma_MPa * MPa_to_Pa
-        dTstar_dt = (
-            material.beta * sigma_Pa * edot_val
-            / (rho_specimen * material.specific_heat * DT_melt)
-        )
-
         n_evals_counter[0] += 1
-        return [edot_val, dTstar_dt]
+        Tstar = max(min(y[1], 1.0 - 1e-7), 0.0)
+        sigma_MPa, _, edot = equilibrium(t, y[0], Tstar, last_rate[0])
+        if edot > 0.0:
+            last_rate[0] = edot
+        return [edot, heating * sigma_MPa * edot]
 
-    dt_max = (t_span[1] - t_span[0]) / 1000.0
     sol = solve_ivp(
-        rhs, t_span, y0,
+        rhs, t_span, [0.0, 0.0],
         method="RK45",
         rtol=1e-6, atol=1e-8,
         dense_output=True,
-        max_step=dt_max,
+        max_step=(t_span[1] - t_span[0]) / _MIN_STEPS,
     )
 
-    # ---- Dense output ----
+    # ---- Dense output, and the bar signals at each evaluation point ----
     t_eval = np.linspace(t_span[0], t_span[1], n_eval)
-    y_eval = sol.sol(t_eval)
-    eps_eval = y_eval[0]
-    Tstar_eval = np.clip(y_eval[1], 0.0, 1.0 - 1e-7)
-
-    # ---- Reconstruct bar signals at each evaluation point ----
+    eps_eval, Tstar_eval = sol.sol(t_eval)
+    Tstar_eval = np.clip(Tstar_eval, 0.0, 1.0 - 1e-7)
+    incident_eval = np.array([_pulse_fn(t) for t in t_eval])
     stress_eval = np.empty(n_eval)
-    edot_eval = np.empty(n_eval)
-    incident_eval = np.empty(n_eval)
-    reflected_eval = np.empty(n_eval)
     transmitted_eval = np.empty(n_eval)
-    impedance_eval = np.empty(n_eval)
-
-    edot_recon = 2.0 * c_bar * eps_peak / L_s  # bootstrap
-    recon_done = False
-    last_good = {}  # frozen values after loading ends
-
-    for i in range(n_eval):
-        t = t_eval[i]
-        eps = eps_eval[i]
-        Tstar = float(Tstar_eval[i])
-
-        eps_i = _pulse_fn(t)
-
-        if recon_done:
-            # Fill with frozen final-loading values; pulse continues decaying
-            stress_eval[i] = last_good['stress']
-            edot_eval[i] = 0.0
-            incident_eval[i] = eps_i
-            reflected_eval[i] = last_good['eps_t'] - eps_i
-            transmitted_eval[i] = last_good['eps_t']
-            impedance_eval[i] = last_good['eps_t'] / eps_i if abs(eps_i) > 1e-15 else 0.0
-            continue
-
-        # Single stress query + scalar elastic cap (matches RHS).
-        edot_query = max(abs(edot_recon), 1.0)
-        sigma_model = source.at_point(max(eps, 1e-10), edot_query, Tstar)
-        sigma_MPa = elastic_cap(sigma_model, eps, E_mpa)
-
-        # Equilibrium reconstruction — shared with the ODE RHS via
-        # the _equilibrium_decompose helper, so both code paths apply
-        # identical math.
-        eps_t, eps_r, edot_val = _equilibrium_decompose(
-            sigma_MPa, eps, eps_i, MPa_to_Pa, bar, specimen,
+    edot_eval = np.empty(n_eval)
+    guess = closing_0 * eps_peak
+    for i, (t, eps, Tstar) in enumerate(zip(t_eval, eps_eval, Tstar_eval)):
+        stress_eval[i], transmitted_eval[i], edot_eval[i] = equilibrium(
+            t, float(eps), float(Tstar), guess,
         )
-
-        # Detect loading end (mirrors ODE logic)
-        if edot_val <= 0.0 and eps > 1e-4:
-            recon_done = True
-            last_good = {'stress': sigma_MPa, 'eps_t': eps_t}
-            stress_eval[i] = sigma_MPa
-            edot_eval[i] = 0.0
-            incident_eval[i] = eps_i
-            reflected_eval[i] = eps_r
-            transmitted_eval[i] = eps_t
-            impedance_eval[i] = eps_t / eps_i if abs(eps_i) > 1e-15 else 0.0
-            continue
-
-        edot_recon = edot_val
-
-        stress_eval[i] = sigma_MPa
-        edot_eval[i] = edot_val
-        incident_eval[i] = eps_i
-        reflected_eval[i] = eps_r
-        transmitted_eval[i] = eps_t
-        impedance_eval[i] = eps_t / eps_i if abs(eps_i) > 1e-15 else 0.0
+        guess = max(edot_eval[i], _RATE_FLOOR)
+    reflected_eval = transmitted_eval - incident_eval
+    impedance_eval = np.divide(
+        transmitted_eval, incident_eval,
+        out=np.zeros(n_eval), where=np.abs(incident_eval) > 1e-15,
+    )
 
     return SHPBPredictionResult(
         time=t_eval,

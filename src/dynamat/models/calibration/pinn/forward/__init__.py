@@ -28,14 +28,10 @@ material response at arbitrary ``(ε, ε̇, T*)`` conditions:
   :class:`ConstitutivePredictionResult` /
   :class:`SHPBPredictionResult` dataclasses.
 
-The solver shares two pure-math helpers between its Level 1 and
-Level 2 paths — :func:`elastic_cap` (scalar elastic-limit
-``σ = min(E·ε, σ_model)`` applied after a single NN query per step)
-and :func:`_equilibrium_decompose` (SHPB stress-equilibrium
-decomposition into transmitted / reflected strains + strain rate).
-Both helpers replace previously-inlined logic that queried the NN
-twice on the post-yield path; the consolidation reduces NN-query
-cost ~2× when an ``elastic_modulus`` is provided.
+Both levels cap the stress at the elastic line through
+:func:`elastic_cap`.  Level 2 solves the stress and the strain rate
+together at every instant (:func:`_solve_equilibrium`), in the ODE and in
+the dense output alike.
 
 MPa↔Pa conversion is resolved through the platform's
 :class:`QUDTConverter` (lazy-cached at module scope when no
@@ -102,12 +98,8 @@ inside scipy's adaptive-step ODE RHS issues ~10k+ NN queries per
 :func:`shpb_predict` integration.  Acceptable for current SHPB
 workloads (<10s per integration on CPU); flagged in
 :mod:`.solver`'s module Notes as a known optimisation opportunity.
-The :func:`elastic_cap` + :func:`_equilibrium_decompose`
-helper extraction in this pass halves the per-step NN-query cost on
-the post-yield path (2→1 query per step) by routing the four
-call sites through a single elastic-cap helper, and sets up a
-single-site fix for the deferred E refactor when its pickup signal
-fires (``shpb_predict`` slowness blocks a workflow).
+Pickup signal: ``shpb_predict`` slowness blocks a workflow.  A
+closed-form source has no such cost (0.2 s per solve).
 """
 
 from .checkpoint import load_constitutive_model, material_from_dataset

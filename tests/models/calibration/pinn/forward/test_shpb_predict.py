@@ -21,7 +21,7 @@ from dynamat.models.calibration.pinn.forward.inputs import (
     BarConfig, MaterialProperties, MeasuredPulse, SpecimenGeometry, StrikerPulse,
 )
 from dynamat.models.calibration.pinn.forward.solver import (
-    NetworkStress, shpb_predict,
+    NetworkStress, _solve_equilibrium, shpb_predict,
 )
 from dynamat.models.constitutive import JOHNSON_COOK, FlowLaw, ModelContext
 
@@ -112,6 +112,77 @@ class TestForceBalance:
         expected = MATERIAL.beta * work / (
             MATERIAL.density * MATERIAL.specific_heat * dT)
         assert res.T_star[-1] == pytest.approx(expected, rel=0.01)
+
+
+RATE_SENSITIVE = FlowLaw(
+    JOHNSON_COOK, {"A": 574.0, "B": 1579.0, "n": 0.71, "C": 0.0685, "m": 1.0},
+    ModelContext(edot_ref=1700.0),
+)
+
+
+class TestEquilibriumSolve:
+    """The stress sets the strain rate and depends on it."""
+
+    CLOSING, COMPLIANCE, E = 1.6e6, 2.1e-6, 193000.0
+
+    def _solve(self, eps, eps_i, guess=2000.0, E=E):
+        return _solve_equilibrium(RATE_SENSITIVE, eps, 0.05, eps_i, guess, E,
+                                  self.CLOSING, self.COMPLIANCE)
+
+    @pytest.mark.parametrize("guess", [1.0, 50.0, 2000.0, 1e5])
+    @pytest.mark.parametrize("eps_i", [0.8e-3, 1.0e-3, 2.5e-3])
+    def test_flowing_state_satisfies_both_relations(self, eps_i, guess):
+        sigma, eps_t, edot = self._solve(0.05, eps_i, guess)
+        assert edot > 0.0
+        assert sigma == pytest.approx(
+            RATE_SENSITIVE.at_point(0.05, edot, 0.05), rel=1e-4)
+        assert edot == pytest.approx(self.CLOSING * (eps_i - eps_t), rel=1e-4)
+
+    def test_elastic_state_is_reversible(self):
+        sigma, eps_t, edot = self._solve(1e-3, 1e-4)
+        assert sigma == pytest.approx(self.E * 1e-3)
+        assert edot == pytest.approx(self.CLOSING * (1e-4 - eps_t))
+        assert edot < 0.0
+
+    def test_yielded_specimen_holds_and_unloads_with_the_bars(self):
+        sigma, eps_t, edot = self._solve(0.1, 2e-4)
+        assert (eps_t, edot) == (2e-4, 0.0)
+        assert sigma == pytest.approx(2e-4 / self.COMPLIANCE)
+
+
+class TestRecordedPulses:
+    """A slow rise, a noisy foot and a dip must not end the solve."""
+
+    T = np.linspace(0.0, 200e-6, 4001)
+    RAMP = np.clip(np.minimum(T / 80e-6, (200e-6 - T) / 40e-6), 0.0, 1.0)
+
+    def _peak(self, strain, t=None):
+        t = self.T if t is None else t
+        return shpb_predict(
+            RATE_SENSITIVE, BAR, SPECIMEN, MATERIAL,
+            measured_pulse=MeasuredPulse(t, strain),
+            t_span=(0.0, float(t[-1])), n_eval=200,
+        ).strain.max()
+
+    def test_noise_does_not_stall_the_specimen_at_yield(self):
+        clean = 2e-3 * self.RAMP
+        noise = np.random.default_rng(0).choice([-1.5e-5, 0.0, 1.5e-5],
+                                                size=self.T.size)
+        noisy = np.clip(clean + noise, 0.0, None)
+        assert self._peak(noisy) == pytest.approx(self._peak(clean), rel=0.02)
+
+    def test_independent_of_the_quiet_time_before_the_pulse(self):
+        lead = np.linspace(0.0, 50e-6, 1001)[:-1]
+        t = np.concatenate([lead, self.T + 50e-6])
+        eps = 2e-3 * np.concatenate([np.zeros_like(lead), self.RAMP])
+        assert self._peak(eps, t) == pytest.approx(
+            self._peak(2e-3 * self.RAMP), rel=1e-3)
+
+    def test_loading_resumes_after_a_dip(self):
+        dip = 2e-3 * self.RAMP * np.where(
+            (self.T > 70e-6) & (self.T < 80e-6), 0.0, 1.0)
+        before = 2e-3 * self.RAMP * (self.T <= 70e-6)
+        assert self._peak(dip) > 1.5 * self._peak(before)
 
 
 class TestStressSources:
