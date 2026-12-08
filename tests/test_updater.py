@@ -348,10 +348,13 @@ class TestLaunch:
     def test_the_updating_launch_runs_the_new_code(self, app):
         publisher, launch = app
         assert "app old None" in launch().stdout
-        publish(publisher, {"src/dynamat/__version__.py": "__version__ = 'new'\n"})
+        # Not the length of 'old': Python reuses the compiled file of a source
+        # with the same size and modification second, and these launches can
+        # fall within one second.  Real updates are never that close.
+        publish(publisher, {"src/dynamat/__version__.py": "__version__ = 'newer'\n"})
         assert "app old None" in launch("--no-update").stdout
         out = launch().stdout
-        assert "app new" in out
+        assert "app newer" in out
         assert "DynaMat was updated (1 change)" in out
 
     def test_a_broken_update_is_repaired_by_the_next_launch(self, app):

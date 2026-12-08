@@ -331,6 +331,67 @@ def catalog_test_users(ontology_manager):
         graph.remove(triple)
 
 
+# A material with a code and the bars made of it.  Lengths are 12 in, 18 in
+# and 8 ft in mm; the names collide with no catalog entry.
+_SAMPLE_CATALOG_TTL = """
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
+
+dyn:SampleAlloy a owl:NamedIndividual, dyn:Material ;
+    rdfs:label "Sample Alloy" ;
+    dyn:hasMaterialName "Sample Alloy" ;
+    dyn:hasMaterialCode "SMPL" ;
+    dyn:hasWaveSpeed [ a qudt:QuantityValue ; qudt:numericValue "5000.0"^^xsd:double ; qudt:unit unit:M-PER-SEC ] ;
+    dyn:hasDensity [ a qudt:QuantityValue ; qudt:numericValue "8.0"^^xsd:double ; qudt:unit unit:GM-PER-CentiM3 ] .
+
+dyn:SampleStriker_12in a owl:NamedIndividual, dyn:StrikerBar ;
+    rdfs:label "Sample Striker 12 in" ;
+    dyn:hasMaterial dyn:SampleAlloy ;
+    dyn:hasOriginalLength [ a qudt:QuantityValue ; qudt:numericValue "304.8"^^xsd:double ; qudt:unit unit:MilliM ] .
+
+dyn:SampleStriker_18in a owl:NamedIndividual, dyn:StrikerBar ;
+    rdfs:label "Sample Striker 18 in" ;
+    dyn:hasMaterial dyn:SampleAlloy ;
+    dyn:hasOriginalLength [ a qudt:QuantityValue ; qudt:numericValue "457.2"^^xsd:double ; qudt:unit unit:MilliM ] .
+
+dyn:SampleIncident_8ft a owl:NamedIndividual, dyn:IncidentBar ;
+    rdfs:label "Sample Incident Bar 8 ft" ;
+    dyn:hasMaterial dyn:SampleAlloy ;
+    dyn:hasOriginalLength [ a qudt:QuantityValue ; qudt:numericValue "2438.4"^^xsd:double ; qudt:unit unit:MilliM ] .
+"""
+
+
+@pytest.fixture
+def sample_catalog(ontology_manager):
+    """Add a sample material and its SHPB bars to the session ontology graph.
+
+    Materials and bars are user-contributed individuals, absent on CI.  A
+    test that needs *some* material or bar, not a particular catalog entry,
+    requests this fixture and so runs everywhere;
+    ``require_user_materials`` (skip) is for tests that assert on the
+    concrete catalog.
+
+    Removes exactly the triples it added on teardown.  The caches are
+    cleared on both sides: the dropdown rows are memoised per class, so a
+    class another test listed first would miss the samples, and a class
+    listed here would keep them.
+    """
+    sample = Graph().parse(data=_SAMPLE_CATALOG_TTL, format="turtle")
+    graph = ontology_manager.graph
+    added = [triple for triple in sample if triple not in graph]
+    for triple in added:
+        graph.add(triple)
+    ontology_manager.clear_caches()
+    yield
+    for triple in added:
+        graph.remove(triple)
+    ontology_manager.clear_caches()
+
+
 @pytest.fixture(scope="session")
 def fixtures_dir() -> Path:
     """Root of the frozen fixture tree (`tests/fixtures/`)."""

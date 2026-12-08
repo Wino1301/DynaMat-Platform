@@ -690,20 +690,20 @@ class TestCalibrationCampaignToggle:
 
 
 _SHPB = _DYN + "SHPBCompression"
-_STRIKER_12IN = _DYN + "StrikerBar_SC350_12in_0375in"
-_STRIKER_18IN = _DYN + "StrikerBar_SC350_18in_0375in"
-_INCIDENT_8FT = _DYN + "IncidentBar_SC350_8ft_0375in"
+_STRIKER_12IN = _DYN + "SampleStriker_12in"
+_STRIKER_18IN = _DYN + "SampleStriker_18in"
+_INCIDENT_8FT = _DYN + "SampleIncident_8ft"
 
 
 class TestShpbPulseRecalculatesOnBarChange:
     """Pulse characteristics follow the bars, not only the velocity.
 
-    Uses the shipped SC350 bar individuals: 12 in and 18 in strikers and
-    one 8 ft incident bar.
+    Uses the bars of the ``sample_catalog`` fixture (12 in and 18 in
+    strikers, one 8 ft incident bar): real bars are lab data, not shipped.
     """
 
     @pytest.fixture
-    def shpb(self, dm, ontology_manager, qtbot):
+    def shpb(self, dm, ontology_manager, sample_catalog, qtbot):
         from dynamat.gui.core.form_manager import FormManager
         form = FormManager(ontology_manager).create_form(_SHPB)
         qtbot.addWidget(form)
