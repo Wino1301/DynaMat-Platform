@@ -4,13 +4,14 @@ Split Hopkinson Pressure Bar analysis — pulse detection, stress-strain computa
 
 ## Role in the Platform
 
-`dynamat.mechanical.shpb` packages the platform's high-strain-rate compression analysis pipeline.  Three subpackages divide responsibility along the I/O ↔ analysis ↔ assessment seams:
+`dynamat.mechanical.shpb` packages the platform's high-strain-rate compression analysis pipeline.  Three subpackages divide responsibility along the I/O ↔ analysis ↔ assessment seams, and a fourth plans the next shot:
 
 | Subpackage | README | Purpose |
 |---|---|---|
 | `core/` | [`core/README.md`](core/README.md) | Pure-Python signal processing — pulse detection (`PulseDetector`), multi-criteria alignment (`PulseAligner`), 1-wave + 3-wave stress-strain computation with uncertainty propagation (`StressStrainCalculator`), Tukey tapering (`TukeyWindow`), pulse-characteristic theory (`PulseCharacteristics`).  No RDF or Qt coupling. |
 | `io/` | [`io/README.md`](io/README.md) | Bridges between raw CSV / RDF and the `core` pipeline.  `SpecimenLoader` queries specimens + equipment; `build_calculator` assembles a configured `StressStrainCalculator` with unit-aware SI conversion; `build_series_graph` writes the windowed + processed `dyn:DataSeries` graph; `CSVDataHandler` validates raw signal CSVs. |
 | `metrics/` | [`metrics/README.md`](metrics/README.md) | Multi-stage DQV trust-card scoring built on `core` calculator output.  `evaluate_all` produces a `MetricsResult` carrying 40 of the 41 `dqv:Metric` individuals across nine stages (critical pre-check → signal quality → preconditions → equilibrium → science window → conservation → sanity → posttest → annotations; counts in `ontology/class_individuals/metrics_individuals.ttl`).  `evaluate_elastic` covers the bar-on-bar calibration path. |
+| `planning/` | [`planning/README.md`](planning/README.md) | Before the test: from a pressure, a velocity, a stress or a strain to the whole shot and its predicted response.  Learns pressure to velocity from the recorded shots (`fit_launch`) and solves with any flow-stress source (`plan_shot`). |
 
 The package is **dual-mode**: notebooks consume `core` directly with plain numpy inputs (no ontology required), and the SHPB wizard drives the full `io → core → metrics` round-trip via the ontology-backed assembly helpers.
 
@@ -63,6 +64,7 @@ None at the package facade level.  Each subpackage declares its own URI inventor
 - **`core/`** — none directly; all calculator inputs/outputs are plain numpy arrays + Python floats.  Detection / alignment / segmentation parameter URIs and `dyn:SeriesType` mappings are owned by the wizard pages and `io.series_config` respectively.
 - **`io/`** — reads specimen / equipment / material / gauge individuals via `SHPBDomainQueries`; writes `dyn:DataSeries` + `dyn:AnalysisFile` instances with full provenance triples (`dyn:derivedFrom`, `qudt:relativeStandardUncertainty`).
 - **`metrics/`** — materialises `dyn:Metric_*` measurement BNodes, `dyn:hasScienceWindow*` scalars, and `dqv:hasQualityMeasurement` / `dqv:hasQualityAnnotation` BNode lists through `metrics.bridge` at form-data assembly time.
+- **`planning/`** — reads the launch conditions of every `dyn:SHPBCompression` and the bars', strikers' and materials' catalog values; writes nothing.
 
 ## Public API
 
@@ -134,7 +136,7 @@ metrics_result = evaluate_all(**inputs)
 form_data = metrics_result_to_form_data(metrics_result, ontology_manager=om)
 ```
 
-See the three subpackage READMEs for the full per-symbol API reference.
+See the subpackage READMEs for the full per-symbol API reference.
 
 ## Dependencies
 
@@ -165,6 +167,7 @@ See the three subpackage READMEs for the full per-symbol API reference.
 - [`core/README.md`](core/README.md) — signal-processing API reference + per-formula notes.
 - [`io/README.md`](io/README.md) — ontology bridge + SI round-trip pattern.
 - [`metrics/README.md`](metrics/README.md) — DQV trust-card scoring + per-stage metric inventory.
+- [`planning/README.md`](planning/README.md) — shot planning: launch curve, pulse shape, response.
 - `src/dynamat/gui/widgets/analysis/shpb/` — SHPB wizard pages (production driver).
 - `src/dynamat/ontology/query/shpb_domain_queries.py` — SHPB-specific batch ontology queries.
 - `notebooks/shpb/SHPB_Analysis.ipynb` — interactive walk-through of the standalone pipeline.
