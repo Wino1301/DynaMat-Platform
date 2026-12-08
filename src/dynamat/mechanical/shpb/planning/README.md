@@ -16,7 +16,8 @@ It joins three things the platform already has: the recorded shots (pressure to 
 test records ── LaunchHistory ── fit_launch ─────── LaunchCurve ─┐
                               └─ typical_ramps ──── PulseRamps ──┤
 catalog ─────── read_bar, read_material ─────────────────────────┼─ ShotSetup ── plan_shot ── Shot
-calibration run ── card_law ── FlowLaw (any StressSource) ───────┘
+calibration run ── card_law ── FlowLaw ──┐                       │
+catalog ────────── power_law ─ PowerLaw ─┴─ any StressSource ────┘
 ```
 
 ## Three Stresses
@@ -43,6 +44,7 @@ Properties read from the catalog (converted from each property's `dyn:hasUnit`):
 - `dyn:hasMaterial`, `dyn:hasOriginalLength`, `dyn:hasOriginalDiameter`, `dyn:hasOriginalCrossSection`
 - `dyn:hasDensity`, `dyn:hasWaveSpeed`, `dyn:hasElasticModulus`, `dyn:hasYieldStrength`
 - `dyn:hasSpecificHeat`, `dyn:hasMeltingPoint`, `dyn:hasTaylorQuinneyCoefficient`
+- `dyn:hasHardeningConstant`, `dyn:hasHardeningExponent` — with the yield strength, the power law of a material without a card
 
 ## Public API
 
@@ -60,6 +62,7 @@ Recorded shots:
 Catalog:
 - `read_bar`, `read_material`, `read_yield_strength`, `material_of`, `read_si` — raise `MissingCatalogValue` naming what is absent
 - `card_law(run, material) -> FlowLaw` — a calibration run's card, any registry model
+- `power_law(om, material_uri) -> PowerLaw` — `sigma_y + K * eps**n` from the catalog, for a material without a card; pair it with `read_material(..., heating=False)`, which needs no thermal values
 
 ## Usage
 
@@ -112,6 +115,7 @@ print(shot.velocity, om.domain_queries.convert_si_to_unit(shot.pressure, "unit:P
 - **The launch curve follows the gun.** `P0` comes from the whole family, the scale from the striker's last 20 shots. To compare a recorded test with its prediction, pass `on=<test date>` and leave the test out of `family`: SS316 tests from 2025 predicted with today's gun read 6 % slow and 16 % low in peak strain, with the gun of their date 0.4 % and 2 %.
 - **Accuracy on SS316** (25 tests, each predicted from its pressure alone with itself left out, medians): velocity -0.4 %, peak true strain -1.7 % (typical error 7 %), peak true stress +2.0 % (typical error 4 %) with the JC ensemble card; the ZA card is the same within 1 %. Measured 2026-12-08. The card was calibrated on these tests, so this checks the launch curve, the pulse and the solver, not the card.
 - **A card needs its reference strain rate.** `card_law` refuses one without; a guess of 1 /s reads the SS316 JC card 50 % high.
+- **The power law has no rate or temperature effect.** With quasi-static values it predicts too little stress and too much strain at SHPB rates. Use a card where one exists.
 - **Cost.** The first `family` call of a session reads every test record and its signal (5 to 20 s on 390 tests), later ones 0.2 s. A plan takes 0.3 s, a strain target 1.5 s, with a card; a network as the source is about 30 times slower.
 
 ## See Also

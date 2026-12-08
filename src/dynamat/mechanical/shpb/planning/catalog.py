@@ -13,6 +13,8 @@ Ontology Terms
 - ``dyn:hasDensity``, ``dyn:hasWaveSpeed``, ``dyn:hasElasticModulus``,
   ``dyn:hasYieldStrength``, ``dyn:hasSpecificHeat``, ``dyn:hasMeltingPoint``,
   ``dyn:hasTaylorQuinneyCoefficient`` — material values
+- ``dyn:hasYieldStrength``, ``dyn:hasHardeningConstant``,
+  ``dyn:hasHardeningExponent`` — the power law of a material without a card
 - ``dyn:hasOriginalLength``, ``dyn:hasOriginalDiameter``,
   ``dyn:hasOriginalCrossSection`` — bar and striker geometry
 - ``dyn:hasReferenceStrainRate`` — read by the run listing, required here
@@ -32,7 +34,9 @@ from typing import TYPE_CHECKING
 from dynamat.models.calibration.pinn.forward.inputs import (
     BarConfig, MaterialProperties,
 )
-from dynamat.models.constitutive import FlowLaw, ModelContext, get_model
+from dynamat.models.constitutive import (
+    FlowLaw, ModelContext, PowerLaw, get_model,
+)
 
 if TYPE_CHECKING:
     from dynamat.gui.widgets.analysis.strength_model_calibration.widgets.calibration_browse_panel import (
@@ -129,30 +133,77 @@ def read_yield_strength(om: "OntologyManager", material_uri: str) -> float | Non
     return read_si(om, material_uri, "hasYieldStrength")["hasYieldStrength"]
 
 
-def read_material(om: "OntologyManager", material_uri: str) -> MaterialProperties:
+def _modulus(om: "OntologyManager", material_uri: str) -> float | None:
+    """Elastic modulus in MPa, the solver's unit for the specimen."""
+    modulus = read_si(om, material_uri, "hasElasticModulus")["hasElasticModulus"]
+    return None if modulus is None else _to_mpa(om, modulus)
+
+
+def _to_mpa(om: "OntologyManager", pascals: float) -> float:
+    return om.domain_queries.convert_si_to_unit(pascals, "unit:MegaPA")
+
+
+def read_material(
+    om: "OntologyManager", material_uri: str, heating: bool = True,
+) -> MaterialProperties:
     """Return a specimen material's solver inputs.
 
     The Taylor-Quinney coefficient falls back to the solver's default; the
     elastic modulus may be absent, which drops the elastic part.
 
+    Parameters
+    ----------
+    om : OntologyManager
+        Loaded ontology and catalog.
+    material_uri : str
+        Specimen material.
+    heating : bool, default True
+        ``False`` for a flow stress without temperature
+        (:func:`power_law`): the specimen stays at room temperature and no
+        thermal value is needed.
+
     Raises
     ------
     MissingCatalogValue
-        If the density, specific heat or melting point is absent.
+        With *heating*, if the density, specific heat or melting point is
+        absent.
     """
+    if not heating:
+        return MaterialProperties.unheated(_modulus(om, material_uri))
     thermal = _require(
         om, material_uri, "hasDensity", "hasSpecificHeat", "hasMeltingPoint")
-    optional = read_si(
-        om, material_uri, "hasElasticModulus", "hasTaylorQuinneyCoefficient")
-    modulus = optional["hasElasticModulus"]
-    beta = optional["hasTaylorQuinneyCoefficient"]
+    beta = read_si(
+        om, material_uri, "hasTaylorQuinneyCoefficient",
+    )["hasTaylorQuinneyCoefficient"]
     return MaterialProperties(
         density=thermal["hasDensity"],
         specific_heat=thermal["hasSpecificHeat"],
         melting_point=thermal["hasMeltingPoint"],
-        elastic_modulus=None if modulus is None
-        else om.domain_queries.convert_si_to_unit(modulus, "unit:MegaPA"),
+        elastic_modulus=_modulus(om, material_uri),
         **({} if beta is None else {"beta": beta}),
+    )
+
+
+def power_law(om: "OntologyManager", material_uri: str) -> PowerLaw:
+    """Return a material's catalog hardening values as a stress source.
+
+    For a material without a calibration card.  Read the module notes of
+    :mod:`dynamat.models.constitutive.power_law` on which values fit.
+
+    Raises
+    ------
+    MissingCatalogValue
+        If the yield strength, hardening constant or exponent is absent.
+    ValueError
+        If a value is out of the law's range.
+    """
+    values = _require(
+        om, material_uri,
+        "hasYieldStrength", "hasHardeningConstant", "hasHardeningExponent")
+    return PowerLaw(
+        yield_strength=_to_mpa(om, values["hasYieldStrength"]),
+        hardening_constant=_to_mpa(om, values["hasHardeningConstant"]),
+        hardening_exponent=values["hasHardeningExponent"],
     )
 
 

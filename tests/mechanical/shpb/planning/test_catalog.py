@@ -6,13 +6,14 @@ takes SI.
 
 from __future__ import annotations
 
+from dataclasses import astuple
 from types import SimpleNamespace
 
 import pytest
 
 from dynamat.mechanical.shpb.planning import (
-    MissingCatalogValue, card_law, material_of, read_bar, read_material,
-    read_yield_strength,
+    MissingCatalogValue, card_law, material_of, power_law, read_bar,
+    read_material, read_yield_strength,
 )
 
 STEEL = "https://dynamat.utep.edu/ontology#PT_Steel"
@@ -55,6 +56,23 @@ class TestMaterial:
     def test_missing_thermal_values_are_named(self, planner_catalog):
         with pytest.raises(MissingCatalogValue, match="hasSpecificHeat, hasMeltingPoint"):
             read_material(planner_catalog, STEEL)
+
+
+    def test_without_heating_no_thermal_value_is_needed(self, planner_catalog):
+        material = read_material(planner_catalog, "dyn:PT_NoCard", heating=False)
+        assert material.elastic_modulus == pytest.approx(70000.0)
+
+
+class TestPowerLaw:
+    def test_reads_the_three_values(self, planner_catalog):
+        law = power_law(planner_catalog, "dyn:PT_NoCard")
+        assert astuple(law) == pytest.approx((300.0, 1000.0, 0.5))
+
+    def test_names_what_is_missing(self, planner_catalog):
+        """A yield strength alone is what six catalog materials have today."""
+        with pytest.raises(MissingCatalogValue) as caught:
+            power_law(planner_catalog, STEEL)
+        assert caught.value.properties == ("hasHardeningConstant", "hasHardeningExponent")
 
 
 class TestCardLaw:

@@ -26,7 +26,7 @@ Public API
 - :class:`LaunchHistory`, :func:`fit_launch`, :func:`typical_ramps`
 - :class:`LaunchShot`, :class:`LaunchCurve`, :class:`PulseRamps`
 - :func:`read_bar`, :func:`read_material`, :func:`read_yield_strength`,
-  :func:`read_si`, :func:`material_of`, :func:`card_law`,
+  :func:`read_si`, :func:`material_of`, :func:`card_law`, :func:`power_law`,
   :class:`MissingCatalogValue`
 - :func:`measure_incident_pulse`, :class:`IncidentPulse`, :func:`trap_share`
 """
@@ -35,6 +35,7 @@ from .catalog import (
     MissingCatalogValue,
     card_law,
     material_of,
+    power_law,
     read_bar,
     read_material,
     read_si,
@@ -68,6 +69,7 @@ __all__ = [
     "read_si",
     "material_of",
     "card_law",
+    "power_law",
     "MissingCatalogValue",
     "measure_incident_pulse",
     "IncidentPulse",

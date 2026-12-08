@@ -9,7 +9,7 @@ trained network surface
 (:class:`~dynamat.models.calibration.pinn.forward.solver.NetworkStress`),
 or a closed-form law with known parameters (:class:`FlowLaw`, for a
 calibrated Johnson-Cook / Zerilli-Armstrong card or any later model in
-the registry).
+the registry; :class:`~.power_law.PowerLaw`, for a material without one).
 
 Ontology Terms
 --------------
@@ -20,6 +20,7 @@ Related Modules
 ---------------
 - :mod:`.base` — :class:`ConstitutiveModel` and :class:`ModelContext`,
   which a :class:`FlowLaw` binds to one parameter set.
+- :mod:`.power_law` — hardening from catalog values.
 - :mod:`dynamat.models.calibration.pinn.forward.solver` — the consumer,
   and the home of the network-backed source.
 

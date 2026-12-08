@@ -50,6 +50,8 @@ Public API
 - :class:`MeasuredPulse`
 """
 
+from __future__ import annotations
+
 import logging
 import math
 from dataclasses import dataclass, field
@@ -94,6 +96,17 @@ class MaterialProperties:
     T_room: float = 293.0   # K
     beta: float = 0.9       # Taylor-Quinney coefficient
     elastic_modulus: float | None = None  # MPa (for elastic regime)
+
+    @classmethod
+    def unheated(cls, elastic_modulus: float | None = None) -> MaterialProperties:
+        """Return a material that stays at room temperature.
+
+        For a flow stress without temperature, whose material may have no
+        thermal data.  The specific heat is infinite; the density and
+        melting point are placeholders that then have no effect.
+        """
+        return cls(density=1.0, specific_heat=math.inf, melting_point=1000.0,
+                   elastic_modulus=elastic_modulus)
 
 
 @dataclass

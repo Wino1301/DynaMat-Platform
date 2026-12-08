@@ -42,6 +42,12 @@ _CATALOG = _PREFIXES + f"""dyn:PT_Steel a dyn:Material ;
 
 dyn:PT_OtherSteel a dyn:Material .
 
+dyn:PT_NoCard a dyn:Material ;
+    dyn:hasElasticModulus {_qv(70000.0, "MegaPA")} ;
+    dyn:hasYieldStrength {_qv(300.0, "MegaPA")} ;
+    dyn:hasHardeningConstant {_qv(1000.0, "MegaPA")} ;
+    dyn:hasHardeningExponent {_qv(0.5, "UNITLESS")} .
+
 dyn:PT_Sample a dyn:Material ;
     dyn:hasDensity {_qv(7.944, "GM-PER-CentiM3")} ;
     dyn:hasSpecificHeat {_qv(500.0, "J-PER-KiloGM-K")} ;

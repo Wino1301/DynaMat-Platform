@@ -52,8 +52,8 @@ dyn:MaterialShape a sh:NodeShape ;
         sh:node dyn:QuantityValueShape ;
         sh:maxCount 1 ;
         sh:name "Yield Strength" ;
-        sh:description "Yield strength (Johnson-Cook A parameter)" ;
-        sh:group "JohnsonCookParameters" ;
+        sh:description "Yield strength; sigma_y of the power law sigma_y + K*eps^n" ;
+        sh:group "MechanicalProperties" ;
         sh:order 1 ;
     ] ;
 
@@ -62,8 +62,8 @@ dyn:MaterialShape a sh:NodeShape ;
         sh:node dyn:QuantityValueShape ;
         sh:maxCount 1 ;
         sh:name "Hardening Constant" ;
-        sh:description "Hardening constant (Johnson-Cook B parameter)" ;
-        sh:group "JohnsonCookParameters" ;
+        sh:description "Hardening constant; K of the power law sigma_y + K*eps^n (same role as Johnson-Cook B)" ;
+        sh:group "MechanicalProperties" ;
         sh:order 2 ;
     ] ;
 
@@ -72,8 +72,8 @@ dyn:MaterialShape a sh:NodeShape ;
         sh:node dyn:QuantityValueShape ;
         sh:maxCount 1 ;
         sh:name "Hardening Exponent" ;
-        sh:description "Hardening exponent (Johnson-Cook n parameter)" ;
-        sh:group "JohnsonCookParameters" ;
+        sh:description "Hardening exponent; n of the power law sigma_y + K*eps^n (same role as Johnson-Cook n)" ;
+        sh:group "MechanicalProperties" ;
         sh:order 3 ;
     ] ;
 
@@ -83,7 +83,7 @@ dyn:MaterialShape a sh:NodeShape ;
         sh:maxCount 1 ;
         sh:name "Strain Rate Coefficient" ;
         sh:description "Strain rate coefficient (Johnson-Cook C parameter)" ;
-        sh:group "JohnsonCookParameters" ;
+        sh:group "MechanicalProperties" ;
         sh:order 4 ;
     ] ;
 
@@ -93,7 +93,7 @@ dyn:MaterialShape a sh:NodeShape ;
         sh:maxCount 1 ;
         sh:name "Thermal Softening Coefficient" ;
         sh:description "Thermal softening coefficient (Johnson-Cook m parameter)" ;
-        sh:group "JohnsonCookParameters" ;
+        sh:group "MechanicalProperties" ;
         sh:order 5 ;
     ] ;
 

@@ -21,6 +21,7 @@ import itertools
 import subprocess
 import sys
 import textwrap
+from dataclasses import astuple
 from datetime import date
 from pathlib import Path
 
@@ -30,6 +31,7 @@ from rdflib.compare import isomorphic
 from rdflib.namespace import RDF, RDFS
 
 import dynamat.config as _cfg
+from dynamat.mechanical.shpb.planning import power_law
 from dynamat.ontology.provenance import (
     HAS_CREATED_BY,
     HAS_CREATED_DATE,
@@ -127,6 +129,15 @@ class TestCreate:
         node = URIRef(DYN + "SVCTI")
         assert (node, RDF.type, URIRef(DYN + "TitaniumAlloy")) in result.graph
         assert (node, URIRef(DYN + "hasCrystalStructure"), URIRef(DYN + "HCP")) in result.graph
+
+    def test_power_law_values_reach_the_shot_planner(self, om):
+        """Entered in any unit, stored in the property's, read back in MPa."""
+        _created(om, _steel(
+            "SVCPOW",
+            hasYieldStrength={"value": 0.3, "unit": "unit:GigaPA", "source": "Literature"},
+            hasHardeningConstant={"value": 1000, "unit": "unit:MegaPA", "source": "Literature"},
+            hasHardeningExponent={"value": 0.5, "unit": "unit:UNITLESS", "source": "Literature"}))
+        assert astuple(power_law(om, DYN + "SVCPOW")) == pytest.approx((300.0, 1000.0, 0.5))
 
     def test_material_needs_a_subclass(self, om):
         values = _steel()

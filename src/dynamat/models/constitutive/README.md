@@ -39,6 +39,7 @@ Properties:
 - `dyn:hasZAYieldStrength` and the ZA `C1..C6` / exponent paths — the ZA equivalents
 - `dyn:usedJCBounds` — activity → bounds card (`bounds_link_prop`)
 - `dyn:hasCrystalStructure` — resolves the FCC vs BCC variant (`selector="crystal_structure"`)
+- `dyn:hasYieldStrength`, `dyn:hasHardeningConstant`, `dyn:hasHardeningExponent` on a `dyn:Material` — `sigma_y`, `K` and `n` of the power law (`dyn:PowerLawHardening`)
 
 Patterns:
 - `qudt:QuantityValue` — every parameter is written as a QV BNode with the unit named in `param_map` (`unit:MegaPA` for stress-like terms, `unit:UNITLESS` otherwise)
@@ -51,6 +52,7 @@ Classes:
 - `ModelContext` — the fifth stress argument (`edot_ref`, `T_room`, `T_melt`, `mu_coeffs`)
 - `StressSource` — the interface a forward solver queries: flow stress (MPa) at true strain, true strain rate and `T*`, one state (`at_point`) or many (`at_points`)
 - `FlowLaw` — a `ConstitutiveModel` bound to one parameter set and context; the closed-form `StressSource`
+- `PowerLaw` — `sigma = sigma_y + K * eps**n` from three catalog values: the `StressSource` for a material without a card. Not a registry model, since it has no card, bounds or activity class; no rate or temperature effect
 
 Functions:
 - `context_from_dataset(dataset) -> ModelContext` — the one builder for a ZA-critical context
@@ -84,6 +86,7 @@ Constants:
 | `zerilli_armstrong.py` | `ZERILLI_ARMSTRONG_FCC` / `_BCC` descriptors — param sets (`{C1..C5,m}` / `{C1..C6,n}`), bounds predicates, `selector="crystal_structure"`, and the MAT_065 flow-stress backends `za_stress_{fcc,bcc}_{np,torch}`. |
 | `registry.py` | `register_model` / `get_model` / `available_models` / `models_for_family`. |
 | `stress_source.py` | `StressSource` interface + `FlowLaw` (a model bound to one parameter set) |
+| `power_law.py` | `PowerLaw`, the `StressSource` read from a material's catalog values |
 
 ## Bounds + variant resolution (loader side)
 

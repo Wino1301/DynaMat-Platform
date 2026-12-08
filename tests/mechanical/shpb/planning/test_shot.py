@@ -18,7 +18,9 @@ from dynamat.mechanical.shpb.planning import (
 from dynamat.models.calibration.pinn.forward.inputs import (
     BarConfig, MaterialProperties, SpecimenGeometry,
 )
-from dynamat.models.constitutive import JOHNSON_COOK, FlowLaw, ModelContext
+from dynamat.models.constitutive import (
+    JOHNSON_COOK, FlowLaw, ModelContext, PowerLaw,
+)
 
 JC = FlowLaw(JOHNSON_COOK, {"A": 300.0, "B": 1100.0, "n": 0.6, "C": 0.05, "m": 1.0},
              ModelContext(edot_ref=1000.0, T_room=293.0, T_melt=1648.0))
@@ -105,6 +107,25 @@ class TestWithoutALaunchRecord:
     def test_cannot_start_from_a_pressure(self):
         with pytest.raises(ValueError, match="no launch record"):
             plan_shot(self.SETUP, "pressure", 3e5)
+
+
+class TestPowerLaw:
+    """A material without a card: the same plan, at room temperature."""
+
+    SETUP = replace(SETUP, source=PowerLaw(300.0, 1100.0, 0.6),
+                    material=MaterialProperties.unheated(193000.0))
+
+    def test_plans_without_thermal_data(self):
+        shot = plan_shot(self.SETUP, "strain", 0.10)
+        assert shot.peak_strain == pytest.approx(0.10, abs=2e-4)
+        assert shot.peak_stress == pytest.approx(300.0 + 1100.0 * 0.10 ** 0.6, rel=2e-3)
+        assert np.all(shot.response.T_star == 0.0)
+
+    def test_matches_johnson_cook_without_rate_and_heat(self):
+        flat = replace(JC, theta={**JC.theta, "C": 0.0})
+        jc = plan_shot(replace(self.SETUP, source=flat), "velocity", 25.0)
+        power = plan_shot(self.SETUP, "velocity", 25.0)
+        assert power.peak_strain == pytest.approx(jc.peak_strain, rel=1e-4)
 
 
 class TestWarnings:

@@ -23,7 +23,11 @@ Validates that:
   ``gui:hasFormGroup "MechanicalProperties"``.
 - The 6 properties' ``gui:hasDisplayOrder`` values are unique.
 - ``"JohnsonCookParameters"`` is no longer a form group anywhere in
-  the file — regression guard for the rename.
+  the file — regression guard for the rename — nor in the shapes.
+- ``hasHardeningConstant`` is labelled for both of its uses: ``K`` of the
+  power law on a material, Johnson-Cook ``B`` on a card.
+- ``dyn:PowerLawHardening`` is a ``dyn:ConstitutiveModel`` and names the
+  three material properties it reads.
 """
 
 from __future__ import annotations
@@ -31,7 +35,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from rdflib import Graph, Literal, Namespace, URIRef
+from rdflib import RDF, RDFS, Graph, Literal, Namespace, URIRef
 
 DYN = Namespace("https://dynamat.utep.edu/ontology#")
 GUI = Namespace("https://dynamat.utep.edu/ontology/gui#")
@@ -133,3 +137,31 @@ class TestJohnsonCookGroupRetired:
             f"Found {len(offenders)} property(ies) still tagged with the "
             f"retired 'JohnsonCookParameters' form group: {offenders}"
         )
+
+
+# ============================================================================
+# Power-law hardening
+# ============================================================================
+
+_ONTOLOGY = Path(__file__).resolve().parents[3] / "src" / "dynamat" / "ontology"
+
+
+class TestPowerLawHardening:
+    """One hardening constant for the power law and Johnson-Cook."""
+
+    def test_hardening_constant_names_both_uses(self, material_class_graph):
+        name = str(material_class_graph.value(
+            DYN.hasHardeningConstant, GUI.hasDisplayName))
+        assert "K" in name and "JC: B" in name
+
+    def test_model_individual_names_its_properties(self):
+        g = Graph().parse(
+            _ONTOLOGY / "class_individuals" / "constitutive_model_individuals.ttl")
+        assert (DYN.PowerLawHardening, RDF.type, DYN.ConstitutiveModel) in g
+        comment = str(g.value(DYN.PowerLawHardening, RDFS.comment))
+        for prop in ("hasYieldStrength", "hasHardeningConstant", "hasHardeningExponent"):
+            assert f"dyn:{prop}" in comment
+
+    def test_shapes_do_not_use_the_retired_group(self):
+        text = (_ONTOLOGY / "shapes" / "material_shapes.ttl").read_text(encoding="utf-8")
+        assert "JohnsonCookParameters" not in text

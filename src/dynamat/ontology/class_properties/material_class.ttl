@@ -83,7 +83,7 @@ dyn:hasYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 2 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
-    rdfs:comment "Yield strength of a material. Abstract parent of model-specific calibrated values (Johnson-Cook A via dyn:hasJCYieldStrength); Zerilli-Armstrong's athermal C1 will add dyn:hasZAYieldStrength under the same parent, so consensus over a material's yield strength never pools values from different constitutive models."@en .
+    rdfs:comment "Yield strength of a material; sigma_y of the power law sigma = sigma_y + K*eps^n (dyn:PowerLawHardening). Abstract parent of model-specific calibrated values (Johnson-Cook A via dyn:hasJCYieldStrength); Zerilli-Armstrong's athermal C1 will add dyn:hasZAYieldStrength under the same parent, so consensus over a material's yield strength never pools values from different constitutive models."@en .
 
 dyn:hasJCYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:subPropertyOf dyn:hasYieldStrength ;
@@ -124,13 +124,13 @@ dyn:hasHardeningConstant rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
                  owl:unionOf ( qudt:QuantityValue dyn:BoundsQuantityValue ) ] ;
     qudt:hasQuantityKind qkdv:ForcePerArea ;
     rdfs:label "Hardening Constant"@en ;
-    gui:hasDisplayName "Hardening Constant (JC: B)" ;
+    gui:hasDisplayName "Hardening Constant (K, JC: B)" ;
     gui:hasFormGroup "MechanicalProperties" ;
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 3 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
-    rdfs:comment "Hardening constant (Johnson-Cook B parameter)"@en .
+    rdfs:comment "Stress factor of the strain-hardening term, in MPa. On a dyn:Material: K of the power law sigma = sigma_y + K*eps^n (dyn:PowerLawHardening), fitted together with the yield strength and exponent of the same entry; K of sigma = K*eps^n (no yield term) is a different value. On a JCParameterCard: the Johnson-Cook B parameter, which has the same role in (A + B*eps^n); on a JCParameterBounds: its corridor."@en .
 
 # Abstract material parent (gray-zone split — see the dyn:hasJC* child below).
 dyn:hasHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
@@ -144,7 +144,7 @@ dyn:hasHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 4 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Strain-hardening exponent of a material. Abstract parent of model-specific calibrated values (Johnson-Cook n via dyn:hasJCHardeningExponent); Zerilli-Armstrong's BCC n / FCC m strain exponent will add dyn:hasZAHardeningExponent under the same parent."@en .
+    rdfs:comment "Strain-hardening exponent of a material; n of the power law sigma = sigma_y + K*eps^n (dyn:PowerLawHardening). Abstract parent of model-specific calibrated values (Johnson-Cook n via dyn:hasJCHardeningExponent); Zerilli-Armstrong's BCC n / FCC m strain exponent will add dyn:hasZAHardeningExponent under the same parent."@en .
 
 dyn:hasJCHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:subPropertyOf dyn:hasHardeningExponent ;

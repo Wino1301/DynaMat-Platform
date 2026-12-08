@@ -1040,7 +1040,7 @@ def shpb_predict(
         _pulse_fn = striker_pulse
         T_pulse = striker_pulse.T_pulse
         eps_peak = striker_pulse.eps_max
-        logger.info(
+        logger.debug(
             "SHPB forward: planning pulse, v_striker=%.2f m/s, "
             "rise=%.0f µs, T_pulse=%.0f µs",
             striker_pulse.v_striker,
@@ -1051,7 +1051,7 @@ def shpb_predict(
         _pulse_fn = _build_pulse_interpolator(measured_pulse)
         T_pulse = float(measured_pulse.time[-1] - measured_pulse.time[0])
         eps_peak = float(np.max(np.abs(measured_pulse.strain)))
-        logger.info(
+        logger.debug(
             "SHPB forward: measured incident pulse (%d points)",
             len(measured_pulse.time),
         )
@@ -1065,7 +1065,7 @@ def shpb_predict(
             # Measured mode without explicit duration: use data span
             t_end = float(measured_pulse.time[-1])
         t_span = (0.0, t_end)
-        logger.info(
+        logger.debug(
             "SHPB forward: t_span = (0, %.1f) µs",
             t_span[1] * 1e6,
         )
