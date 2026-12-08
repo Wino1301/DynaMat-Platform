@@ -4,7 +4,8 @@ Role
 ----
 :class:`LaunchHistory` walks the elastic and specimen trees and returns one
 :class:`~.launch.LaunchShot` per test with a launch pressure and an
-analysed incident pulse.  Test records and processed signals are read once
+analysed incident pulse (:meth:`LaunchHistory.family`), or the tests of
+some specimens (:meth:`LaunchHistory.tests`).  Test records and processed signals are read once
 and again only when they changed.
 
 Ontology Terms
@@ -15,6 +16,7 @@ Ontology Terms
 - ``dyn:hasStrikerLaunchPressure`` — ``qudt:QuantityValue``, converted from
   its own ``qudt:unit``
 - ``dyn:hasTestDate`` — orders the shots
+- ``dyn:performedOn`` — the specimen of a test
 
 Related Modules
 ---------------
@@ -32,10 +34,12 @@ processed files were not regenerated after a sync) gives no shot.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import numpy as np
 import pandas as pd
 from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF
@@ -43,7 +47,7 @@ from rdflib.namespace import RDF
 from dynamat.ontology.consensus.measured_tests import MeasuredTestIndex
 from dynamat.ontology.core.namespace_manager import NamespaceManager
 
-from .catalog import MissingCatalogValue, material_of, read_bar, read_si
+from .catalog import Family, MissingCatalogValue, bar_family, read_bar, read_si
 from .launch import LaunchShot
 from .pulse import IncidentPulse, measure_incident_pulse, trap_share
 
@@ -58,6 +62,7 @@ QUDT = Namespace("http://qudt.org/schema/qudt/")
 _LAUNCH_PREDICATES = frozenset({
     DYN.hasStrikerBar, DYN.hasIncidentBar, DYN.hasPulseShaper,
     DYN.hasMomentumTrap, DYN.hasStrikerLaunchPressure, DYN.hasTestDate,
+    DYN.performedOn,
     QUDT.numericValue, QUDT.unit,
 })
 
@@ -65,8 +70,69 @@ _TIME_COLUMN, _INCIDENT_COLUMN = "time_windowed", "incident_windowed"
 #: Unit the record writer stores ``time_windowed`` in.
 _TIME_UNIT = "unit:MilliSEC"
 
-#: Striker material URI and diameter (mm, rounded): one launch law holds.
-Family = tuple[str, float]
+
+@dataclass(frozen=True)
+class RecordedTest:
+    """One analysed specimen test, as it was fired.
+
+    Attributes
+    ----------
+    test_id : str
+        Local name of the test.
+    date : str
+        ISO test date, ``""`` when the record has none.
+    specimen : str
+        Specimen URI.
+    bar, striker : str
+        Incident bar and striker URIs.
+    shaper, trap : str or None
+        Pulse shaper and momentum trap URIs.
+    pressure : float or None
+        Launch pressure, Pa.
+    processed : pathlib.Path
+        Its processed signals.
+    """
+
+    test_id: str
+    date: str
+    specimen: str
+    bar: str
+    striker: str
+    shaper: str | None
+    trap: str | None
+    pressure: float | None
+    processed: Path
+
+    def read_signals(
+        self, om: "OntologyManager", columns: Sequence[str] = (),
+    ) -> tuple[np.ndarray, np.ndarray, pd.DataFrame]:
+        """Return time in seconds, the incident strain, and *columns* as stored."""
+        return _read_signals(om, self.processed, columns)
+
+
+def _read_signals(
+    om: "OntologyManager", path: Path, columns: Sequence[str] = (),
+) -> tuple[np.ndarray, np.ndarray, pd.DataFrame]:
+    """Time in seconds, incident strain and *columns* of a processed file."""
+    wanted = [_TIME_COLUMN, _INCIDENT_COLUMN, *columns]
+    frame = (pd.read_parquet(path, columns=wanted) if path.suffix == ".parquet"
+             else pd.read_csv(path, usecols=wanted))
+    to_seconds = om.domain_queries.convert_value_to_si(1.0, _TIME_UNIT)
+    return (frame[_TIME_COLUMN].to_numpy() * to_seconds,
+            frame[_INCIDENT_COLUMN].to_numpy(), frame)
+
+
+def _processed_file(folder: Path, test_id: str) -> Path | None:
+    """A test's processed signals under its record *folder*, if on disk."""
+    for suffix in (".parquet", ".csv"):
+        path = folder / "processed" / f"{test_id}_processed{suffix}"
+        if path.is_file():
+            return path
+    return None
+
+
+def _uri_or_none(node) -> str | None:
+    return None if node is None else str(node)
 
 
 class LaunchHistory:
@@ -92,20 +158,37 @@ class LaunchHistory:
         self._tests = MeasuredTestIndex(_LAUNCH_PREDICATES)
         self._pulses: dict[Path, tuple[tuple[int, int], IncidentPulse | None]] = {}
 
-    def family_of(self, striker: str) -> Family:
-        """Return the material and diameter that group strikers.
+    def tests(self, specimens: Collection[str]) -> list[RecordedTest]:
+        """Return the analysed tests of some specimens, by date.
 
-        Raises
-        ------
-        MissingCatalogValue
-            If the striker's entry lacks either.
+        Parameters
+        ----------
+        specimens : Collection of str
+            Specimen URIs (:func:`.specimens.list_specimens`).
         """
-        diameter = read_si(
-            self._om, striker, "hasOriginalDiameter")["hasOriginalDiameter"]
-        if diameter is None:
-            raise MissingCatalogValue(striker, ("hasOriginalDiameter",))
-        return material_of(self._om, striker), round(
-            self._om.domain_queries.convert_si_to_unit(diameter, "unit:MilliM"), 2)
+        wanted = set(specimens)
+        found = []
+        for path, graph in self._tests.files(self._roots).items():
+            for test in graph.subjects(RDF.type, DYN.SHPBCompression):
+                specimen = graph.value(test, DYN.performedOn)
+                bar = graph.value(test, DYN.hasIncidentBar)
+                striker = graph.value(test, DYN.hasStrikerBar)
+                if str(specimen) not in wanted or bar is None or striker is None:
+                    continue
+                test_id = NamespaceManager.extract_local_name(str(test))
+                processed = _processed_file(path.parent, test_id)
+                if processed is None:
+                    continue
+                found.append(RecordedTest(
+                    test_id=test_id,
+                    date=str(graph.value(test, DYN.hasTestDate) or ""),
+                    specimen=str(specimen), bar=str(bar), striker=str(striker),
+                    shaper=_uri_or_none(graph.value(test, DYN.hasPulseShaper)),
+                    trap=_uri_or_none(graph.value(test, DYN.hasMomentumTrap)),
+                    pressure=self._pressure(graph, test) or None,
+                    processed=processed,
+                ))
+        return sorted(found, key=lambda t: (t.date, t.test_id))
 
     def family(self, striker: str) -> list[LaunchShot]:
         """Return the shots of every striker like *striker*, itself included.
@@ -116,7 +199,7 @@ class LaunchHistory:
             Striker bar URI, full or prefixed.
         """
         striker = str(self._om.namespace_manager.resolve_prefixed_uri(striker))
-        wanted = self.family_of(striker)
+        wanted = bar_family(self._om, striker)
         families: dict[str, Family | None] = {striker: wanted}
         lengths: dict[str, float | None] = {}
         speeds: dict[str, float | None] = {}
@@ -129,7 +212,8 @@ class LaunchHistory:
                     continue
                 used, bar = str(used), str(bar)
                 if used not in families:
-                    families[used] = self._or_none(self.family_of, used)
+                    families[used] = self._or_none(
+                        lambda uri: bar_family(self._om, uri), used)
                 if families[used] != wanted:
                     continue
                 if used not in lengths:
@@ -165,17 +249,16 @@ class LaunchHistory:
         if pressure is None or pressure <= 0.0:
             return None
         test_id = NamespaceManager.extract_local_name(str(test))
-        pulse = self._pulse(path.parent / "processed", test_id)
+        processed = _processed_file(path.parent, test_id)
+        pulse = None if processed is None else self._pulse(processed)
         if pulse is None:
             return None
-        shaper = graph.value(test, DYN.hasPulseShaper)
-        trap = graph.value(test, DYN.hasMomentumTrap)
-        share = trap_share(None if trap is None else str(trap))
+        share = trap_share(_uri_or_none(graph.value(test, DYN.hasMomentumTrap)))
         return LaunchShot(
             test_id=test_id,
             date=str(graph.value(test, DYN.hasTestDate) or ""),
             striker=striker,
-            shaper=None if shaper is None else str(shaper),
+            shaper=_uri_or_none(graph.value(test, DYN.hasPulseShaper)),
             pressure=pressure,
             striker_length=striker_length,
             velocity=2.0 * wave_speed * pulse.strain / share,
@@ -192,34 +275,21 @@ class LaunchHistory:
             return None
         return self._om.domain_queries.convert_value_to_si(float(value), str(unit))
 
-    def _pulse(self, folder: Path, test_id: str) -> IncidentPulse | None:
-        """The measured incident pulse of a test's processed file."""
-        for suffix, read in (
-            (".parquet", pd.read_parquet),
-            (".csv", lambda p, columns: pd.read_csv(p, usecols=columns)),
-        ):
-            path = folder / f"{test_id}_processed{suffix}"
-            try:
-                st = path.stat()
-            except OSError:
-                continue
-            stamp = (st.st_mtime_ns, st.st_size)
-            known = self._pulses.get(path)
-            if known is None or known[0] != stamp:
-                known = (stamp, self._measure(path, read))
-                self._pulses[path] = known
-            return known[1]
-        return None
+    def _pulse(self, path: Path) -> IncidentPulse | None:
+        """The incident pulse of a processed file, measured once per version."""
+        st = path.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+        known = self._pulses.get(path)
+        if known is None or known[0] != stamp:
+            known = (stamp, self._measure(path))
+            self._pulses[path] = known
+        return known[1]
 
-    def _measure(self, path: Path, read) -> IncidentPulse | None:
+    def _measure(self, path: Path) -> IncidentPulse | None:
         """Read and measure one processed file; ``None`` if it cannot be."""
         try:
-            frame = read(path, columns=[_TIME_COLUMN, _INCIDENT_COLUMN])
+            time, incident, _ = _read_signals(self._om, path)
         except Exception as exc:  # noqa: BLE001 - one bad file is one shot less
             logger.debug("LaunchHistory: cannot read %s: %s", path, exc)
             return None
-        to_seconds = self._om.domain_queries.convert_value_to_si(1.0, _TIME_UNIT)
-        return measure_incident_pulse(
-            frame[_TIME_COLUMN].to_numpy() * to_seconds,
-            frame[_INCIDENT_COLUMN].to_numpy(),
-        )
+        return measure_incident_pulse(time, incident)

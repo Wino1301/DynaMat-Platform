@@ -10,6 +10,8 @@ The rest of the toolkit analyses a test that was fired. This subpackage answers 
 - How hard must the striker be fired for 10 % strain in this material?
 - What response does this velocity give?
 
+and, for a test that was fired: how close would the answer have been?
+
 It joins three things the platform already has: the recorded shots (pressure to velocity, and the pulse shape each shaper gives), the catalog and calibration cards (bars, material, flow stress), and the SHPB forward solver. It has no Qt and writes nothing; the GUI's shot predictor is a view on it.
 
 ```
@@ -19,6 +21,19 @@ catalog ─────── read_bar, read_material ────────�
 calibration run ── card_law ── FlowLaw ──┐                       │
 catalog ────────── power_law ─ PowerLaw ─┴─ any StressSource ────┘
 ```
+
+`prepare_setup` does the middle column in one call.
+
+## Recorded Tests
+
+`compare_test` predicts a recorded test up to four ways. Each adds one thing that can be wrong:
+
+| Method | Given | Tests |
+|---|---|---|
+| `direct` | measured strain, strain rate and temperature | the material law |
+| `constant_rate` | mean strain rate, peak strain | the law, integrated without bars |
+| `measured_pulse` | the recorded incident pulse | + bars and equilibrium |
+| `from_pressure` | the launch pressure alone | + launch curve and pulse shape |
 
 ## Three Stresses
 
@@ -39,6 +54,10 @@ Classes and individuals:
 Properties read from test records:
 - `dyn:hasStrikerBar`, `dyn:hasIncidentBar`, `dyn:hasPulseShaper`, `dyn:hasMomentumTrap`, `dyn:hasTestDate`
 - `dyn:hasStrikerLaunchPressure` — `qudt:QuantityValue`, converted from its own unit
+- `dyn:performedOn` — the specimen
+
+Properties read from specimen records:
+- `dyn:hasMaterial`, `dyn:hasSpecimenID`, `dyn:hasOriginalHeight`, `dyn:hasOriginalCrossSection`, `dyn:hasOriginalDiameter`
 
 Properties read from the catalog (converted from each property's `dyn:hasUnit`):
 - `dyn:hasMaterial`, `dyn:hasOriginalLength`, `dyn:hasOriginalDiameter`, `dyn:hasOriginalCrossSection`
@@ -50,6 +69,7 @@ Properties read from the catalog (converted from each property's `dyn:hasUnit`):
 
 Plan:
 - `plan_shot(setup, target, value, n_eval=1000) -> Shot` — `target` is `"pressure"`, `"velocity"`, `"incident_stress"`, `"applied_stress"` or `"strain"` (true); SI units
+- `prepare_setup(om, history, *, bar, striker, specimen, material, source, shaper, trap, ramps, on, without) -> ShotSetup` — from catalog URIs and the recorded shots
 - `ShotSetup` — bars, striker, specimen, material, flow stress, ramps, launch curve
 - `Shot` — every quantity, the predicted response, and `warnings` as sentences
 
@@ -59,7 +79,15 @@ Recorded shots:
 - `typical_ramps(family, striker, shaper, on=None) -> PulseRamps | None`
 - `measure_incident_pulse(time, strain) -> IncidentPulse | None`, `trap_share(trap) -> float`
 
+Recorded tests:
+- `list_specimens(om, material) -> list[SpecimenRef]`, `read_specimen(om, uri) -> SpecimenGeometry`
+- `LaunchHistory.tests(specimens) -> list[RecordedTest]` — the analysed tests of those specimens
+- `compare_test(om, history, test, material, source, methods=METHODS) -> Comparison` — measurement, predictions, errors, and why a method was skipped
+- `comparison_table(om, comparisons) -> pandas.DataFrame` — one row per test, for a table or a CSV file
+
 Catalog:
+- `flow_stress(om, material_uri, run=None) -> (MaterialProperties, StressSource)` — a run's card, or the power law without one, with the material values it needs
+- `bar_family` — the material and diameter striker and bar must share
 - `read_bar`, `read_material`, `read_yield_strength`, `material_of`, `read_si` — raise `MissingCatalogValue` naming what is absent
 - `card_law(run, material) -> FlowLaw` — a calibration run's card, any registry model
 - `power_law(om, material_uri) -> PowerLaw` — `sigma_y + K * eps**n` from the catalog, for a material without a card; pair it with `read_material(..., heating=False)`, which needs no thermal values
@@ -70,32 +98,32 @@ Catalog:
 import math
 
 from dynamat.mechanical.shpb.planning import (
-    LaunchHistory, ShotSetup, card_law, fit_launch, plan_shot, read_bar,
-    read_material, read_si, typical_ramps,
+    LaunchHistory, compare_test, flow_stress, list_specimens, plan_shot,
+    prepare_setup,
 )
 from dynamat.models.calibration.pinn.forward.inputs import SpecimenGeometry
 from dynamat.ontology import OntologyManager
 from dynamat.ontology.query.calibration_browse_queries import CalibrationBrowseQueries
 
 om = OntologyManager()
-dyn = "https://dynamat.utep.edu/ontology#"
-striker = dyn + "StrikerBar_SC350_12in_0375in"
-length = read_si(om, striker, "hasOriginalLength")["hasOriginalLength"]
-family = LaunchHistory(om).family(striker)
-material = read_material(om, "dyn:SS316")
+history = LaunchHistory(om)
 run = CalibrationBrowseQueries(om).list_runs_for_material("dyn:SS316")[0]
+material, law = flow_stress(om, "dyn:SS316", run)
 
-setup = ShotSetup(
-    bar=read_bar(om, "dyn:IncidentBar_SC350_8ft_0375in"),
-    striker_length=length,
+setup = prepare_setup(
+    om, history,
+    bar="dyn:IncidentBar_SC350_8ft_0375in",
+    striker="dyn:StrikerBar_SC350_12in_0375in",
+    shaper="dyn:PulseShaper_CU101_3mm_381um",
     specimen=SpecimenGeometry(height=6.35e-3, area=math.pi * (6.35e-3 / 2) ** 2),
-    material=material,
-    source=card_law(run, material),
-    ramps=typical_ramps(family, striker, dyn + "PulseShaper_CU101_3mm_381um"),
-    launch=fit_launch(family, striker, length),
+    material=material, source=law,
 )
 shot = plan_shot(setup, "incident_stress", 500e6)
 print(shot.velocity, om.domain_queries.convert_si_to_unit(shot.pressure, "unit:PSI"))
+
+tests = history.tests([s.uri for s in list_specimens(om, "dyn:SS316")])
+result = compare_test(om, history, tests[-1], material, law)
+print(result.strain_error("from_pressure"), result.skipped)
 ```
 
 ## Dependencies
@@ -104,6 +132,7 @@ print(shot.velocity, om.domain_queries.convert_si_to_unit(shot.pressure, "unit:P
 - `dynamat.models.calibration.pinn.forward` — `shpb_predict` and its input dataclasses
 - `dynamat.models.constitutive` — `FlowLaw`, `StressSource`, the model registry
 - `dynamat.ontology.consensus.measured_tests` — `MeasuredTestIndex`, the record reader shared with the consensus
+- `dynamat.ontology.manager` — `get_instance_index`, the specimen index shared with the other tabs
 - `numpy`, `scipy.optimize`, `pandas`, `rdflib`
 
 **Downstream** (imported by): nothing yet; the Forward Solver tab is to be rebuilt on it.
@@ -115,7 +144,7 @@ print(shot.velocity, om.domain_queries.convert_si_to_unit(shot.pressure, "unit:P
 - **The launch curve follows the gun.** `P0` comes from the whole family, the scale from the striker's last 20 shots. To compare a recorded test with its prediction, pass `on=<test date>` and leave the test out of `family`: SS316 tests from 2025 predicted with today's gun read 6 % slow and 16 % low in peak strain, with the gun of their date 0.4 % and 2 %.
 - **Accuracy on SS316** (25 tests, each predicted from its pressure alone with itself left out, medians): velocity -0.4 %, peak true strain -1.7 % (typical error 7 %), peak true stress +2.0 % (typical error 4 %) with the JC ensemble card; the ZA card is the same within 1 %. Measured 2026-12-08. The card was calibrated on these tests, so this checks the launch curve, the pulse and the solver, not the card.
 - **A card needs its reference strain rate.** `card_law` refuses one without; a guess of 1 /s reads the SS316 JC card 50 % high.
-- **The power law has no rate or temperature effect.** With quasi-static values it predicts too little stress and too much strain at SHPB rates. Use a card where one exists.
+- **The power law has no rate or temperature effect.** With quasi-static values it predicts too little stress and too much strain at SHPB rates. Use a card where one exists, and otherwise compare it with the material's recorded tests before relying on a strain.
 - **Cost.** The first `family` call of a session reads every test record and its signal (5 to 20 s on 390 tests), later ones 0.2 s. A plan takes 0.3 s, a strain target 1.5 s, with a card; a network as the source is about 30 times slower.
 
 ## See Also

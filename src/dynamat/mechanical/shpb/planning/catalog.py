@@ -35,7 +35,7 @@ from dynamat.models.calibration.pinn.forward.inputs import (
     BarConfig, MaterialProperties,
 )
 from dynamat.models.constitutive import (
-    FlowLaw, ModelContext, PowerLaw, get_model,
+    FlowLaw, ModelContext, PowerLaw, StressSource, get_model,
 )
 
 if TYPE_CHECKING:
@@ -105,6 +105,28 @@ def material_of(om: "OntologyManager", uri: str) -> str:
     if not material:
         raise MissingCatalogValue(uri, ("hasMaterial",))
     return str(material)
+
+
+#: Material URI and diameter (mm, rounded) of a bar or striker.
+Family = tuple[str, float]
+
+
+def bar_family(om: "OntologyManager", uri: str) -> Family:
+    """Return the material and diameter that group bars and strikers.
+
+    Strikers of one family follow one launch law, and a striker's pulse is
+    known for bars of its own family.
+
+    Raises
+    ------
+    MissingCatalogValue
+        If the entry lacks either.
+    """
+    diameter = read_si(om, uri, "hasOriginalDiameter")["hasOriginalDiameter"]
+    if diameter is None:
+        raise MissingCatalogValue(uri, ("hasOriginalDiameter",))
+    return material_of(om, uri), round(
+        om.domain_queries.convert_si_to_unit(diameter, "unit:MilliM"), 2)
 
 
 def read_bar(om: "OntologyManager", bar_uri: str) -> BarConfig:
@@ -237,3 +259,29 @@ def card_law(run: "CalibrationRunSummary", material: MaterialProperties) -> Flow
             T_room=material.T_room, T_melt=material.melting_point,
         ),
     )
+
+def flow_stress(
+    om: "OntologyManager", material_uri: str,
+    run: "CalibrationRunSummary | None" = None,
+) -> tuple[MaterialProperties, StressSource]:
+    """Return a specimen material and its flow stress, as a matching pair.
+
+    Parameters
+    ----------
+    om : OntologyManager
+        Loaded ontology and catalog.
+    material_uri : str
+        Specimen material.
+    run : CalibrationRunSummary or None, optional
+        The run whose card to use.  Default: the catalog's power law, which
+        knows no temperature, so the material needs no thermal values.
+
+    Raises
+    ------
+    MissingCatalogValue, ValueError
+        As :func:`read_material`, :func:`card_law` and :func:`power_law`.
+    """
+    if run is None:
+        return read_material(om, material_uri, heating=False), power_law(om, material_uri)
+    material = read_material(om, material_uri)
+    return material, card_law(run, material)

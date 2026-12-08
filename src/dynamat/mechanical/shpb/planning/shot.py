@@ -66,6 +66,16 @@ _VELOCITY_XTOL = 0.01
 _FLOWING_SHARE = 0.1
 
 
+def flowing(strain_rate: np.ndarray) -> np.ndarray:
+    """Mask of the samples at which a specimen flows."""
+    return strain_rate >= _FLOWING_SHARE * strain_rate.max()
+
+
+def mean_flow_rate(strain_rate: np.ndarray) -> float:
+    """Mean of *strain_rate* while the specimen flows."""
+    return float(strain_rate[flowing(strain_rate)].mean())
+
+
 @dataclass(frozen=True)
 class ShotSetup:
     """Everything about a shot except how hard it is fired.
@@ -170,8 +180,7 @@ class Shot:
     @property
     def strain_rate(self) -> float:
         """Mean true strain rate while the specimen flows, 1/s."""
-        rate = self.response.strain_rate
-        return float(rate[rate >= _FLOWING_SHARE * rate.max()].mean())
+        return mean_flow_rate(self.response.strain_rate)
 
 
 def _velocity_for_strain(setup: ShotSetup, strain: float) -> float:
