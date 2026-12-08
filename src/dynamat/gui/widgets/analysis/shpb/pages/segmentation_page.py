@@ -143,8 +143,10 @@ class SegmentationPage(BaseSHPBPage):
         results_layout.addWidget(QLabel(""), 3, 0)  # Spacer
         results_layout.addWidget(QLabel("Centering Shifts:"), 4, 0, 1, 2)
 
+        # Every pulse, as the result labels: the UI is built once, and the
+        # test mode can change after Back.
         self.shift_labels = {}
-        for row, pulse_type in enumerate(self._active_pulse_types, start=5):
+        for row, pulse_type in enumerate(self.result_labels, start=5):
             results_layout.addWidget(QLabel(f"  {pulse_type.capitalize()}:"), row, 0)
             label = QLabel("--")
             self.shift_labels[pulse_type] = label
@@ -172,12 +174,11 @@ class SegmentationPage(BaseSHPBPage):
 
     def _clear_display(self) -> None:
         """Reset result labels, shift labels, and plot."""
-        for pulse_type in self._active_pulse_types:
-            if pulse_type in self.result_labels:
-                self.result_labels[pulse_type].setText("Not segmented")
-                self.result_labels[pulse_type].setStyleSheet("color: gray;")
-            if pulse_type in self.shift_labels:
-                self.shift_labels[pulse_type].setText("--")
+        for label in self.result_labels.values():
+            label.setText("Not segmented")
+            label.setStyleSheet("color: gray;")
+        for label in self.shift_labels.values():
+            label.setText("--")
         if self.plot_widget:
             self.plot_widget.clear()
             self.plot_widget.refresh()

@@ -66,6 +66,9 @@ Validates that:
   "Test type should be specified"), an elastic test ``dyn:ElasticTest``,
   both read-only and both ``record_setup.shpb_test_type``, the rule the
   headless service applies.
+- An elastic test entered after a specimen test on the same page carries no
+  ``dyn:performedOn`` (the specimen stayed in the form, and the elastic
+  record would have been written as performed on it).
 - ``_extract_equipment_properties`` early-return branches:
   - Returns False (with logger.error) when ``specimen_loader``
     is None.
@@ -667,6 +670,26 @@ class TestTestTypeFollowsThePathway:
         assert not widget.isEnabled()
         data = page.form_builder.get_form_data(page.form_widget, ignore_visibility=True)
         assert data[f"{DYN_NS}hasTestType"] == f"{DYN_NS}{expected}"
+
+    def test_elastic_after_a_specimen_drops_the_specimen(
+        self, page, fresh_state, monkeypatch, tmp_path,
+    ):
+        from dynamat.config import config as cfg
+
+        def performed_on():
+            data = page.form_builder.get_form_data(page.form_widget, ignore_visibility=True)
+            return data.get(f"{DYN_NS}performedOn")
+
+        monkeypatch.setattr(cfg, "ELASTIC_DIR", tmp_path / "elastic")
+        fresh_state.specimen_id = "DYNML-TST-0001"
+        fresh_state.specimen_uri = f"{DYN_NS}DYNML_TST_0001"
+        page.initializePage()
+        assert performed_on() == f"{DYN_NS}DYNML_TST_0001"
+
+        fresh_state.is_elastic = fresh_state._loaded_from_previous = True
+        fresh_state.specimen_id = fresh_state.specimen_uri = None
+        page.initializePage()
+        assert not performed_on()
 
 
 # ============================================================================

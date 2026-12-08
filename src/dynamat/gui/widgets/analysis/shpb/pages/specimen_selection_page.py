@@ -143,10 +143,14 @@ class SpecimenSelectionPage(SpecimenSelectionPageBase):
         self._forwarded_specimen_uri = None
 
     def _on_specimen_changed(self, new_specimen_uri: str) -> None:
-        """Wipe cached page graphs and downstream state on specimen change."""
-        self.state._loaded_from_previous = False
-        self.state.page_graphs = {}
-        self.state.reset_from_stage(2)
+        """Start a specimen test from a clean state, elastic mode included.
+
+        Stage 1, not 2: picking a specimen also leaves elastic mode.
+        ``initializePage`` does not run on Back, so after a new elastic
+        test (or a click on an elastic row) this is the only place
+        ``state.is_elastic`` is cleared.
+        """
+        self.state.reset_from_stage(1)
 
     # ------------------------------------------------------------------
     # Special-row handling: elastic tests in the table
@@ -262,7 +266,18 @@ class SpecimenSelectionPage(SpecimenSelectionPageBase):
     # ------------------------------------------------------------------
 
     def _start_elastic_test(self) -> None:
-        """Start elastic bar-to-bar calibration test (no specimen)."""
+        """Start elastic bar-to-bar calibration test (no specimen).
+
+        Whatever an earlier pick left (a loaded test's raw data, ID and
+        ``loaded_test_ttl``) is dropped; a new elastic test already under
+        way is resumed.  The table selection is cleared too: a row left
+        highlighted emits no selection change when clicked again, so it
+        could not be picked after Back.
+        """
+        if not self.state.is_elastic or self.state.specimen_uri is not None:
+            self.state.reset_from_stage(1)
+        if self._entity_selector:
+            self._entity_selector.clear_selection()
         self.state.is_elastic = True
         self.state.specimen_uri = None
         self.state.specimen_id = None
@@ -514,7 +529,9 @@ class SpecimenSelectionPage(SpecimenSelectionPageBase):
         # is a self-contained folder under ELASTIC_DIR.
         if self.state.is_elastic:
             test_id = data.get(f"{DYN_NS}hasTestID", "")
-            file_path_str = data.get("file_path")
+            # Only an elastic row's parent folder is the test's own: a
+            # specimen row's is the whole specimen.
+            file_path_str = data.get("file_path") if data.get("_is_elastic") else None
             if not file_path_str:
                 self.show_warning("No Test Selected", "Select an elastic test row to delete.")
                 return

@@ -151,7 +151,7 @@ class PulseDetectionPage(BaseSHPBPage):
         """Pulse types for the current test mode."""
         if self.state.is_elastic:
             return ['incident', 'transmitted']
-        return ['incident', 'transmitted', 'reflected']
+        return list(_DETECTION_LINKS)
 
     def _setup_ui(self) -> None:
         """Setup page UI with ontology-driven forms."""
@@ -161,11 +161,13 @@ class PulseDetectionPage(BaseSHPBPage):
         splitter, params_layout, plot_layout = self._create_splitter_layout(sizes=[400, 600])
         params_layout.setSpacing(6)
 
-        # Tab widget for each pulse type with ontology-generated forms
+        # Tab widget for each pulse type with ontology-generated forms.  All
+        # three are built whatever the test mode: the UI is built once, and
+        # the mode can change after Back (_configure_for_test_mode).
         self.pulse_tabs = QTabWidget()
 
         DYN_CLASS = f"{DYN_NS}PulseDetectionParams"
-        for pulse_type in self._active_pulse_types:
+        for pulse_type in _DETECTION_LINKS:
             form_widget = self.form_builder.build_form(DYN_CLASS, parent=self.pulse_tabs)
 
             self._pulse_forms[pulse_type] = form_widget
@@ -204,6 +206,8 @@ class PulseDetectionPage(BaseSHPBPage):
         """Initialize page when it becomes current."""
         super().initializePage()
 
+        self._configure_for_test_mode()
+
         # Clear stale visual state from any previous analysis run
         self._clear_display()
 
@@ -226,9 +230,14 @@ class PulseDetectionPage(BaseSHPBPage):
             self._update_results_display()
             self._update_plot()
 
+    def _configure_for_test_mode(self) -> None:
+        """Show the tabs of the current test mode's pulses (no reflected one on an elastic test)."""
+        for index, pulse_type in enumerate(_DETECTION_LINKS):
+            self.pulse_tabs.setTabVisible(index, pulse_type in self._active_pulse_types)
+
     def _clear_display(self) -> None:
         """Reset result labels and detectors to default state."""
-        for pulse_type in self._active_pulse_types:
+        for pulse_type in _DETECTION_LINKS:
             self._update_result_label(pulse_type, None)
         self.detectors.clear()
 

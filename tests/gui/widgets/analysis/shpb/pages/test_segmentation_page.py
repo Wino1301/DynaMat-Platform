@@ -204,6 +204,23 @@ class TestActivePulseTypes:
             "incident", "transmitted", "reflected",
         ]
 
+    def test_mode_change_on_the_built_page(self, page, fresh_state):
+        """The UI is built once; a page built elastic had no reflected shift label (KeyError)."""
+        import numpy as np
+
+        fresh_state.is_elastic = True
+        page._setup_ui()
+        fresh_state.is_elastic = False
+        fresh_state.segmented_pulses = {p: np.ones(4) for p in ("incident", "transmitted", "reflected")}
+        fresh_state.centering_shifts = {"incident": 1, "transmitted": 2, "reflected": 3}
+        page._update_results_display()
+        assert page.shift_labels["reflected"].text() == "+3 pts"
+
+        fresh_state.is_elastic = True
+        page._clear_display()
+        assert page.shift_labels["reflected"].text() == "--"
+        assert page.result_labels["reflected"].text() == "Not segmented"
+
 
 # ============================================================================
 # validatePage

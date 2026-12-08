@@ -427,8 +427,14 @@ class EquipmentPage(BaseSHPBPage):
                 widget.setEnabled(False)
                 self.logger.info(f"Set Test Type: {type_uri.split('#')[-1]} (read-only)")
 
-        # 3. Set Test Specimen reference (skip for elastic)
-        if not self.state.is_elastic:
+        # 3. Set Test Specimen reference.  An elastic test has none: one left
+        # by a specimen test on an earlier visit of the page is cleared, or
+        # the elastic record would be written as performed on that specimen.
+        if self.state.is_elastic:
+            field = form_fields.get(f"{DYN_NS}performedOn")
+            if field is not None and isinstance(field.widget, QComboBox):
+                field.widget.setCurrentIndex(field.widget.findData(""))
+        else:
             specimen_id = getattr(self.state, 'specimen_id', None)
             specimen_uri = getattr(self.state, 'specimen_uri', None)
             test_specimen_uri = f"{DYN_NS}performedOn"

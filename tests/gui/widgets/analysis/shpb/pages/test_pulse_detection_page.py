@@ -34,6 +34,9 @@ Validates that:
 - ``_active_pulse_types`` branches on ``state.is_elastic``: elastic
   → 2 entries; normal → 3 entries (the reflected-shape
   ``ReflectedDetectionRequiredConstraint`` lives in SHACL).
+- The test mode can change after the page was built (Back to the specimen
+  page): the tabs follow it, and a loaded specimen test restores its
+  reflected form on a page first built for an elastic test.
 - ``_parse_k_trials`` parses comma-separated floats; returns the
   documented ``(6000.0, 4000.0, 2000.0)`` default on parse failure;
   handles whitespace around values.
@@ -169,6 +172,27 @@ class TestActivePulseTypes:
         assert page._active_pulse_types == [
             "incident", "transmitted", "reflected",
         ]
+
+    def test_tabs_follow_a_mode_change_on_the_built_page(self, page, fresh_state):
+        """The UI is built once; a page built elastic had no reflected form (KeyError)."""
+        def shown():
+            tabs = page.pulse_tabs
+            return [tabs.tabText(i) for i in range(tabs.count()) if tabs.isTabVisible(i)]
+
+        fresh_state.is_elastic = True
+        fresh_state.get_raw_signal = lambda _key: None
+        page.initializePage()
+        assert shown() == ["Incident", "Transmitted"]
+
+        fresh_state.is_elastic = False
+        fresh_state.detection_form_data = {"reflected": {f"{DYN_NS}hasDetectionLowerBound": 1234}}
+        page.initializePage()
+        assert shown() == ["Incident", "Transmitted", "Reflected"]
+        assert page._get_current_params("reflected")["lower_bound"] == 1234
+
+        fresh_state.is_elastic = True
+        page.initializePage()
+        assert shown() == ["Incident", "Transmitted"]
 
 
 # ============================================================================
