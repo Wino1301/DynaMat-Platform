@@ -21,6 +21,7 @@ Ontology Terms
 Related Modules
 ---------------
 - :mod:`dynamat.ontology.consensus.consensus_runner` — workflow layer (TTL I/O).
+- :mod:`dynamat.ontology.consensus.measured_tests` — reads the test files, each once and again only when it changed.
 - :mod:`dynamat.ontology.consensus.aggregation` — pure-math aggregator.
 """
 

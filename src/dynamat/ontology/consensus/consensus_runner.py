@@ -74,6 +74,8 @@ Ontology Terms
 Related Modules
 ---------------
 - :mod:`dynamat.ontology.consensus.aggregation` — pure-math aggregator consumed here.
+- :mod:`dynamat.ontology.consensus.measured_tests` — reads the test files,
+  each once and again only when it changed.
 - :mod:`dynamat.config` — supplies ``ELASTIC_DIR``, ``specimen_roots()``,
   the user/restricted individuals dirs, and ``MIN_CONSENSUS_TESTS``.
 - :mod:`dynamat.ontology.catalog` — ``locate_individual_file`` (the
@@ -102,6 +104,7 @@ from ...config import config
 from .. import turtle_text
 from ..catalog import individual_output_path, locate_individual_file
 from .aggregation import ConsensusResult, inverse_variance_weighted_mean
+from .measured_tests import MeasuredTestIndex
 
 if TYPE_CHECKING:
     from ..manager import OntologyManager
@@ -152,6 +155,10 @@ _PROPERTY_CONFIG = {
 
 #: Tags a per-bar-system Consensus value with its incident bar.
 BAR_SYSTEM_TAG = DYN.forIncidentBar
+
+# What every runner reads of the test files.  Process-wide, not on a runner:
+# a new one is built after each saved test.
+_TESTS = MeasuredTestIndex()
 
 #: One aggregable measurement: (value, uncertainty, test URI, incident bar URI or None).
 _Measurement = Tuple[float, float, str, "str | None"]
@@ -436,9 +443,11 @@ class ConsensusRunner:
                 if bar_system is None or bar == bar_system]
 
     def _scan(self, individual_uri: str, property_name: str) -> List[_Measurement]:
-        """Scan test TTL files and return aggregable measured QV values.
+        """Return the aggregable measured QV values of the stored tests.
 
-        ``_extract_from_file`` extracts every QV BNode tied to the target
+        The tests come from the shared :class:`MeasuredTestIndex`, so a
+        scan re-reads only the files that changed since the last one.
+        ``_extract`` extracts every QV BNode tied to the target
         individual; this method then drops any measurement with
         non-positive uncertainty so the returned list is exactly what
         :func:`inverse_variance_weighted_mean` will keep. Filtering here
@@ -465,67 +474,49 @@ class ConsensusRunner:
             scan_dirs = [config.ELASTIC_DIR, *config.specimen_roots()]
 
         measurements: List[_Measurement] = []
-
-        for scan_dir in scan_dirs:
-            if not scan_dir.exists():
-                continue
-
-            for folder in sorted(scan_dir.iterdir()):
-                if not folder.is_dir():
-                    continue
-
-                for ttl_file in folder.glob("*.ttl"):
-                    results = self._extract_from_file(
-                        ttl_file, individual_uri, property_name,
-                        measured_prop,
-                    )
-                    measurements.extend(results)
+        for tests in _TESTS.tests(scan_dirs):
+            measurements.extend(self._extract(tests, individual_uri, property_name, measured_prop))
 
         # Drop non-aggregable measurements (uncertainty <= 0). Matches the
         # filter inside ``inverse_variance_weighted_mean``; pre-filtering
         # here lets ``count_tests`` report the count that ``run`` will act on.
         return [m for m in measurements if m[1] > 0]
 
-    def _extract_from_file(
+    def _extract(
         self,
-        ttl_file: Path,
+        g: Graph,
         individual_uri: str,
         property_name: str,
         measured_prop: URIRef,
     ) -> List[_Measurement]:
-        """Parse a single test TTL and extract relevant measurements (with each test's incident bar)."""
+        """The relevant measurements of one test file's graph (with each test's incident bar)."""
         results: List[_Measurement] = []
 
-        try:
-            g = Graph()
-            g.parse(ttl_file, format="turtle")
+        for test_subj in g.subjects(RDF.type, DYN.SHPBCompression):
+            # Check if this test references the target individual
+            if not self._test_matches(g, test_subj, individual_uri, property_name):
+                continue
 
-            for test_subj in g.subjects(RDF.type, DYN.SHPBCompression):
-                # Check if this test references the target individual
-                if not self._test_matches(
-                    g, test_subj, individual_uri, property_name
-                ):
-                    continue
+            # Extract the measured QV BNode
+            qv_bnode = g.value(test_subj, measured_prop)
+            if qv_bnode is None:
+                continue
 
-                # Extract the measured QV BNode
-                qv_bnode = g.value(test_subj, measured_prop)
-                if qv_bnode is None:
-                    continue
+            value = g.value(qv_bnode, QUDT.numericValue)
+            unc = g.value(qv_bnode, QUDT.standardUncertainty)
 
-                value = g.value(qv_bnode, QUDT.numericValue)
-                unc = g.value(qv_bnode, QUDT.standardUncertainty)
+            if value is None:
+                continue
 
-                if value is None:
-                    continue
-
+            try:
                 val_f = float(value.toPython())
                 unc_f = float(unc.toPython()) if unc is not None else 0.0
+            except (TypeError, ValueError) as e:
+                logger.debug(f"Skipping {test_subj}: {e}")
+                continue
 
-                bar = g.value(test_subj, DYN.hasIncidentBar)
-                results.append((val_f, unc_f, str(test_subj), str(bar) if bar is not None else None))
-
-        except Exception as e:
-            logger.debug(f"Skipping {ttl_file}: {e}")
+            bar = g.value(test_subj, DYN.hasIncidentBar)
+            results.append((val_f, unc_f, str(test_subj), str(bar) if bar is not None else None))
 
         return results
 
