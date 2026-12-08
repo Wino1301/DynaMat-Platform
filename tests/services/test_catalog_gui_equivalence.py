@@ -46,7 +46,7 @@ from typing import Any
 
 import pytest
 from PyQt6.QtWidgets import QMessageBox
-from rdflib import BNode, Graph, URIRef
+from rdflib import BNode, Graph, Literal, URIRef
 from rdflib.compare import graph_diff, isomorphic, to_isomorphic
 
 from dynamat.gui.widgets.forms.individual_manager import IndividualManagerWidget
@@ -280,4 +280,49 @@ def test_update_a_loaded_entry(editor, qtbot, om, pushed):
                              ontology_manager=om)
     assert result.written, (result.errors, result.gate_violations)
     _assert_isomorphic(gui, _entry(path, uri))
+    om.reload_ontology()
+
+
+def test_update_keeps_a_consensus_value_beside_the_entrys_own(editor, qtbot, om, pushed):
+    """The editor shows the entry's own wave speed; a save of another field keeps both.
+
+    The field used to load empty (it got a list), so the save deleted both.
+    """
+    speed, source = URIRef(DYN + "hasWaveSpeed"), URIRef("http://purl.org/dc/terms/source")
+    created = save_individual("dyn:Material", {
+        "rdf:type": "dyn:SteelAlloy", "rdfs:label": "Two speeds",
+        "hasMaterialName": "Two speeds", "hasMaterialCode": "GUITWO",
+        "hasWaveSpeed": _qv(5110.2, "M-PER-SEC", source="User")},
+        USER, dry_run=False, ontology_manager=om)
+    assert created.written, (created.errors, created.gate_violations)
+    uri, path = created.individual_uri, created.ttl_path
+    stored = Graph().parse(path, format="turtle")
+    own, consensus = stored.value(URIRef(uri), speed), BNode()
+    for p, o in list(stored.predicate_objects(own)):
+        if str(p) not in (str(source), "http://purl.org/dc/terms/contributor"):
+            stored.add((consensus, p, o))
+    stored.add((consensus, source, Literal("Consensus")))
+    stored.add((URIRef(uri), speed, consensus))
+    stored.serialize(path, format="turtle")
+    om.reload_ontology()
+
+    editor.current_class_uri = "dyn:Material"
+    editor._generate_form_for_class("dyn:Material")
+    loaded = editor.individual_writer.read_individual_data(uri)
+    editor.form_builder.set_form_data(
+        editor.current_form_widget,
+        {k: v for k, v in loaded.items() if k.startswith(DYN) and "Created" not in k
+         and "Modified" not in k and "AppVersion" not in k})
+    editor._populate_rdf_metadata(uri)
+    editor._populate_class_type(uri)
+    editor.current_individual_uri, editor.is_edit_mode = uri, True
+    assert editor.current_form_widget.form_fields[str(speed)].widget.getData()["source"] == "User"
+    editor.current_form_widget.form_fields[DYN + "hasMaterialName"].widget.setText("Edited")
+    qtbot.wait(50)
+    editor.save_individual()
+
+    entry = _entry(path, uri)
+    assert str(entry.value(URIRef(uri), URIRef(DYN + "hasMaterialName"))) == "Edited"
+    assert sorted(str(entry.value(v, source)) for v in entry.objects(URIRef(uri), speed)) == [
+        "Consensus", "User"]
     om.reload_ontology()

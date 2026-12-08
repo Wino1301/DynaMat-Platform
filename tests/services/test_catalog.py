@@ -92,6 +92,26 @@ def _created(om, values, cls="dyn:Material"):
     return result
 
 
+def _add_consensus_speed(om, path: Path, node: URIRef, *extra: tuple) -> None:
+    """A ``"Consensus"`` wave speed on a stored entry, as ConsensusRunner writes one."""
+    stored = Graph()
+    stored.parse(path, format="turtle")
+    consensus = BNode()
+    for p, o in ((RDF.type, URIRef(QUDT + "QuantityValue")),
+                 (URIRef(QUDT + "numericValue"), Literal(5000.0)),
+                 (URIRef(QUDT + "unit"), URIRef("http://qudt.org/vocab/unit/M-PER-SEC")),
+                 (URIRef(QUDT + "hasQuantityKind"),
+                  URIRef("http://qudt.org/vocab/quantitykind/Velocity")),
+                 (URIRef(DC + "source"), Literal("Consensus")),
+                 (URIRef(PROV + "wasDerivedFrom"), URIRef(DYN + "SVC_Test_1"))):
+        stored.add((consensus, p, o))
+    stored.add((node, URIRef(DYN + "hasWaveSpeed"), consensus))
+    for triple in extra:
+        stored.add(triple)
+    stored.serialize(path, format="turtle")
+    om.reload_ontology()
+
+
 # ============================================================================
 # Create
 # ============================================================================
@@ -366,21 +386,8 @@ class TestUpdate:
     def test_consensus_and_non_form_triples_are_kept(self, om):
         created = _created(om, _steel("SVCKEEP"))
         path, node = created.ttl_path, URIRef(DYN + "SVCKEEP")
-        stored = Graph()
-        stored.parse(path, format="turtle")
-        consensus = BNode()
-        for p, o in ((RDF.type, URIRef(QUDT + "QuantityValue")),
-                     (URIRef(QUDT + "numericValue"), Literal(5000.0)),
-                     (URIRef(QUDT + "unit"), URIRef("http://qudt.org/vocab/unit/M-PER-SEC")),
-                     (URIRef(QUDT + "hasQuantityKind"),
-                      URIRef("http://qudt.org/vocab/quantitykind/Velocity")),
-                     (URIRef(DC + "source"), Literal("Consensus")),
-                     (URIRef(PROV + "wasDerivedFrom"), URIRef(DYN + "SVC_Test_1"))):
-            stored.add((consensus, p, o))
-        stored.add((node, URIRef(DYN + "hasWaveSpeed"), consensus))
-        stored.add((node, URIRef(DYN + "hasName"), Literal("not a form field")))
-        stored.serialize(path, format="turtle")
-        om.reload_ontology()
+        _add_consensus_speed(om, path, node,
+                             (node, URIRef(DYN + "hasName"), Literal("not a form field")))
 
         values = individual_values("dyn:SVCKEEP", ontology_manager=om)
         assert values["dyn:hasWaveSpeed"]["source"] == "Consensus"
@@ -394,6 +401,50 @@ class TestUpdate:
         values["dyn:hasWaveSpeed"] = {"value": 4000, "unit": "unit:M-PER-SEC", "source": "User"}
         refused = _save(om, None, values, mode="update")
         assert any("owned by ConsensusRunner" in e for e in refused.errors)
+
+    @pytest.mark.parametrize("edit, own_after", [
+        (lambda speed: speed, 5110.2),
+        (lambda speed: speed[::-1], 5110.2),
+        (lambda speed: [s for s in speed if s["source"] == "Consensus"], 5110.2),
+        (lambda speed: next(s for s in speed if s["source"] == "Consensus"), 5110.2),
+        (lambda speed: {"value": 5200, "unit": "unit:M-PER-SEC", "source": "User"}, 5200.0),
+        (lambda speed: None, None),
+    ], ids=["as exported", "other order", "consensus alone, in a list", "consensus alone",
+            "own value edited", "left out"])
+    def test_consensus_beside_the_entrys_own_value(self, om, edit, own_after):
+        """ST4140's wave speed: one entered, one from the tests."""
+        code = f"SVCTWO{next(_CODES)}"
+        created = _created(om, _steel(code, hasWaveSpeed={
+            "value": 5110.2, "unit": "unit:M-PER-SEC", "source": "User", "citation": "sqrt(E/rho)"}))
+        node, speed = URIRef(DYN + code), URIRef(DYN + "hasWaveSpeed")
+        _add_consensus_speed(om, created.ttl_path, node)
+
+        values = individual_values(f"dyn:{code}", ontology_manager=om)
+        assert {v["source"] for v in values["dyn:hasWaveSpeed"]} == {"User", "Consensus"}
+        values["dyn:hasWaveSpeed"] = edit(values["dyn:hasWaveSpeed"])
+        result = _save(om, None, values, mode="update", dry_run=False)
+        assert result.written, (result.errors, result.gate_violations)
+
+        graph = _entry(result.ttl_path, str(node))
+        by_source = {str(graph.value(v, URIRef(DC + "source"))): v for v in graph.objects(node, speed)}
+        number = URIRef(QUDT + "numericValue")
+        assert float(graph.value(by_source["Consensus"], number)) == 5000.0
+        assert graph.value(by_source["Consensus"], URIRef(PROV + "wasDerivedFrom")) == URIRef(DYN + "SVC_Test_1")
+        assert (by_source["Consensus"], URIRef(DC + "contributor"), None) not in graph
+        if own_after is None:
+            assert set(by_source) == {"Consensus"}
+        else:
+            assert float(graph.value(by_source["User"], number)) == pytest.approx(own_after)
+        om.reload_ontology()
+
+    def test_two_own_values_beside_a_consensus_one_are_refused(self, om):
+        own = {"value": 5110.2, "unit": "unit:M-PER-SEC", "source": "User"}
+        created = _created(om, _steel("SVCTHREE", hasWaveSpeed=own))
+        _add_consensus_speed(om, created.ttl_path, URIRef(DYN + "SVCTHREE"))
+        values = individual_values("dyn:SVCTHREE", ontology_manager=om)
+        values["dyn:hasWaveSpeed"].append({**own, "source": "Literature"})
+        result = _save(om, None, values, mode="update")
+        assert any("takes one value beside" in e for e in result.errors), result.errors
 
     def test_edit_keeps_a_measurement_created_date(self, om):
         created = _created(om, _steel("SVCDATE"))
