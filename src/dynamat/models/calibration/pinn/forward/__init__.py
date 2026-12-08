@@ -21,7 +21,9 @@ material response at arbitrary ``(ε, ε̇, T*)`` conditions:
   integration at a prescribed strain-rate profile, no wave
   mechanics) and :func:`shpb_predict` (Level 2: equilibrium-based
   ODE that simulates an SHPB experiment with incident / reflected /
-  transmitted pulses).  Both use scipy ``solve_ivp`` over a
+  transmitted pulses).  Both take a trained network or any
+  :class:`~dynamat.models.constitutive.StressSource`, and integrate and
+  report true strain.  Both use scipy ``solve_ivp`` over a
   positive-compressive convention; results land in
   :class:`ConstitutivePredictionResult` /
   :class:`SHPBPredictionResult` dataclasses.
@@ -83,6 +85,7 @@ Dataclasses (eager — no torch dependency):
 - :class:`MeasuredPulse`
 - :class:`ConstitutivePredictionResult`
 - :class:`SHPBPredictionResult`
+- :class:`NetworkStress`
 
 Functions (lazy — torch + scipy required):
 
@@ -117,6 +120,7 @@ from .inputs import (
 )
 from .solver import (
     ConstitutivePredictionResult,
+    NetworkStress,
     SHPBPredictionResult,
     constitutive_predict,
     constitutive_predict_multi,
@@ -132,6 +136,7 @@ __all__ = [
     "MeasuredPulse",
     "ConstitutivePredictionResult",
     "SHPBPredictionResult",
+    "NetworkStress",
     # Functions
     "load_constitutive_model",
     "material_from_dataset",

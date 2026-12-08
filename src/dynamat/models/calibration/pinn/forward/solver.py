@@ -2,8 +2,11 @@
 
 Role
 ----
-Two-level forward predictor for a trained PINN
-:class:`SeparableNetwork`:
+Two-level forward predictor.  The material enters through one question,
+the flow stress at ``(true strain, true strain rate, T*)``, answered by a
+trained PINN :class:`SeparableNetwork` or by any
+:class:`~dynamat.models.constitutive.StressSource` (a calibrated
+Johnson-Cook / Zerilli-Armstrong card, a later registry model):
 
 - **Level 1** (:func:`constitutive_predict`) — ODE integration of the
   constitutive response at a prescribed strain-rate profile.  No wave
@@ -29,10 +32,15 @@ The ODE uses a positive-compressive convention internally; measured
 data is auto-normalized via ``np.abs`` so callers don't have to think
 about sign convention.
 
+**Strain measure.**  Both levels integrate and report **true** strain and
+**true** strain rate, the basis every calibration is trained on.  Level 2
+gets there from the bar relations through the current specimen length and
+area (:func:`_equilibrium_decompose`).
+
 Ontology Terms
 --------------
-None directly — the solver consumes plain dataclasses + a torch
-``Module`` and produces plain numpy arrays in its result dataclasses.
+None directly — the solver consumes plain dataclasses + a stress source
+and produces plain numpy arrays in its result dataclasses.
 Downstream consumers (notebooks, MAT_224 exporters,
 :class:`EnsemblePredictor`) write CSV artifacts that may be
 referenced as :class:`dyn:AnalysisFile` instances elsewhere.
@@ -42,6 +50,9 @@ Related Modules
 - :mod:`dynamat.models.calibration.pinn.core.network` — :class:`SeparableNetwork`
   is the trained network passed in; ``forward(eps, edot, Tstar)``
   invoked at every ODE RHS evaluation.
+- :mod:`dynamat.models.constitutive.stress_source` — the
+  :class:`StressSource` interface and :class:`FlowLaw`, the closed-form
+  alternative to a network.
 - :mod:`dynamat.models.calibration.pinn.forward.inputs` — every input
   dataclass.
 - :mod:`dynamat.models.calibration.pinn.forward.checkpoint` — produces the
@@ -59,6 +70,7 @@ Public API
 ----------
 - :class:`ConstitutivePredictionResult`
 - :class:`SHPBPredictionResult`
+- :class:`NetworkStress`
 - :func:`constitutive_predict`
 - :func:`constitutive_predict_multi`
 - :func:`shpb_predict`
@@ -104,9 +116,16 @@ overhead swamps the arithmetic at this network size.  Measured on the
 (16, 16) network: 71 us per query on CPU against 217 us on CUDA, and
 a full 8-rate sweep 4.0x faster on CPU.  Callers should pass
 ``device="cpu"`` regardless of where the network trained.
+
+**Change of kinematics (after v0.1.0).**  Up to v0.1.0 Level 2 integrated
+the engineering rate ``2c/L0 (eps_i - eps_t)`` and passed the result to
+the surface as if it were true strain.  Peak true strain came out low: by
+15 % (median, 24 SS316 tests, measured pulse) against 7 % now.  The tag
+``v0.1.0`` keeps the earlier solver for reproducing results made with it.
 """
 
 import logging
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -114,6 +133,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 from scipy.integrate import solve_ivp
 from scipy.interpolate import interp1d
+
+from dynamat.models.constitutive import StressSource
 
 from .._elastic import elastic_cap, elastic_cap_array
 from .inputs import (
@@ -197,11 +218,11 @@ class ConstitutivePredictionResult:
     time : np.ndarray
         Evaluation times, seconds, shape ``(n_eval,)``.
     strain : np.ndarray
-        Strain trajectory, shape ``(n_eval,)``.
+        True strain trajectory, shape ``(n_eval,)``.
     strain_rate : np.ndarray
-        Strain rate per second, shape ``(n_eval,)``.
+        True strain rate per second, shape ``(n_eval,)``.
     stress : np.ndarray
-        Stress in MPa, shape ``(n_eval,)``.
+        True stress in MPa, shape ``(n_eval,)``.
     T_star : np.ndarray
         Homologous temperature ``T*``, shape ``(n_eval,)``.
     t_end : float
@@ -255,6 +276,12 @@ class SHPBPredictionResult:
         scipy ``solve_ivp`` status code.
     n_evaluations : int
         Number of RHS evaluations during integration.
+
+    Notes
+    -----
+    ``strain`` / ``strain_rate`` / ``stress`` are true measures;
+    :attr:`engineering_strain` and :attr:`engineering_stress` derive the
+    engineering ones at constant volume.
     """
 
     time: np.ndarray
@@ -270,6 +297,20 @@ class SHPBPredictionResult:
     pulse_duration: float      # seconds
     solve_status: int
     n_evaluations: int
+
+    @property
+    def engineering_strain(self) -> np.ndarray:
+        """Engineering compressive strain ``1 - exp(-strain)``."""
+        return -np.expm1(-self.strain)
+
+    @property
+    def engineering_stress(self) -> np.ndarray:
+        """Engineering stress ``stress * exp(strain)`` in MPa.
+
+        Force over the original area: a compressed specimen carries it on
+        a larger one, so this is above the true stress.
+        """
+        return self.stress * np.exp(self.strain)
 
 
 # ------------------------------------------------------------------
@@ -348,6 +389,43 @@ def _query_nn_batch(
         return network(eps_t, edot_t, Ts_t).detach().cpu().numpy()
 
 
+class NetworkStress:
+    """
+    A trained network as a :class:`StressSource`.
+
+    Parameters
+    ----------
+    network : SeparableNetwork
+        Trained network in eval mode.
+    device : torch.device or str, default "cpu"
+        Where the network's parameters live.
+    """
+
+    def __init__(self, network, device="cpu") -> None:
+        self.network = network
+        self.device = device
+
+    def at_point(self, eps: float, edot: float, Tstar: float) -> float:
+        """See :meth:`StressSource.at_point`."""
+        return _query_nn_no_grad(self.network, eps, edot, Tstar, self.device)
+
+    def at_points(self, eps, edot, Tstar) -> np.ndarray:
+        """See :meth:`StressSource.at_points`."""
+        return _query_nn_batch(self.network, eps, edot, Tstar, self.device)
+
+
+def _as_stress_source(network, device) -> StressSource:
+    """Return *network* as a stress source, wrapping a bare torch module.
+
+    Only the wrapping needs torch, so a closed-form source solves on an
+    install without it.
+    """
+    if isinstance(network, StressSource):
+        return network
+    import torch
+    return NetworkStress(network, torch.device(device))
+
+
 def _equilibrium_decompose(
     sigma_MPa: float,
     eps: float,
@@ -366,12 +444,12 @@ def _equilibrium_decompose(
 
         \\varepsilon_t  &= \\sigma_{Pa} \\cdot A_s' / (E_{bar} \\cdot A_{bar}) \\\\
         \\varepsilon_r  &= \\varepsilon_t - \\varepsilon_i             \\\\
-        \\dot\\varepsilon &= (2 c_{bar} / L_s) (\\varepsilon_i - \\varepsilon_t)
+        \\dot\\varepsilon &= (2 c_{bar} / L_s') (\\varepsilon_i - \\varepsilon_t)
 
-    Volume-conservation correction on the specimen area:
-    ``A_s' = A_s / max(1 - ε, 1e-3)`` — the `1e-3` floor prevents
-    blow-up near full compression while remaining negligibly close
-    to 1 across the SHPB working range (ε ≲ 0.4).
+    The bars close on the specimen at ``2 c (ε_i − ε_t)``.  Over the
+    **current** length ``L_s' = L_s exp(-ε)`` that is the true strain
+    rate; over the original length it would be the engineering one.  The
+    area follows at constant volume, ``A_s' = A_s exp(ε)``.
 
     Pure-math; no NN query.  Used by both the ODE RHS and the
     dense-output reconstruction in :func:`shpb_predict`, ensuring
@@ -382,7 +460,7 @@ def _equilibrium_decompose(
     sigma_MPa : float
         Specimen stress in MPa.
     eps : float
-        Current specimen strain.
+        Current true strain of the specimen, positive in compression.
     eps_i : float
         Incident strain at this time step.
     MPa_to_Pa : float
@@ -392,19 +470,22 @@ def _equilibrium_decompose(
         SHPB bar configuration (provides ``wave_speed``,
         ``elastic_modulus`` in Pa, ``area``).
     specimen : SpecimenGeometry
-        Specimen geometry (provides ``height``, ``area``).
+        Original specimen geometry (provides ``height``, ``area``).
 
     Returns
     -------
     tuple[float, float, float]
         ``(eps_t, eps_r, edot_val)`` — transmitted strain, reflected
-        strain, specimen strain rate.
+        strain, true strain rate of the specimen.
     """
     sigma_Pa = sigma_MPa * MPa_to_Pa
-    A_current = specimen.area / max(1.0 - eps, 1e-3)
+    stretch = math.exp(eps)  # A_s'/A_s, and L_s/L_s' at constant volume
+    A_current = specimen.area * stretch
     eps_t = sigma_Pa * A_current / (bar.elastic_modulus * bar.area)
     eps_r = eps_t - eps_i
-    edot_val = (2.0 * bar.wave_speed / specimen.height) * (eps_i - eps_t)
+    edot_val = (
+        2.0 * bar.wave_speed * stretch / specimen.height * (eps_i - eps_t)
+    )
     return eps_t, eps_r, edot_val
 
 
@@ -451,10 +532,10 @@ def constitutive_predict(
 
     Parameters
     ----------
-    network : SeparableNetwork
-        Trained network in eval mode.
+    network : SeparableNetwork or StressSource
+        Trained network in eval mode, or any other stress source.
     strain_rate_profile : float or Callable[[float], float]
-        Strain rate per second.  Accepts a constant scalar (constant
+        True strain rate per second.  Accepts a constant scalar (constant
         rate prescribed) or a callable ``t → edot(t)``.
     material : MaterialProperties
         Specimen thermal/physical properties.
@@ -465,7 +546,7 @@ def constitutive_predict(
     n_eval : int, default 1000
         Number of dense-output evaluation points.
     device : str, default "cpu"
-        Torch device identifier.
+        Torch device identifier; read only for a bare network.
     converter : QUDTConverter or None, default None
         QUDT unit converter for the MPa→Pa factor.  When ``None``,
         :func:`_resolve_mpa_to_pa` lazy-initialises a module-cached
@@ -477,8 +558,7 @@ def constitutive_predict(
         Trajectory + scipy diagnostics; see the dataclass docstring
         for attribute breakdown.
     """
-    import torch
-    device = torch.device(device)
+    source = _as_stress_source(network, device)
 
     MPa_to_Pa = _resolve_mpa_to_pa(converter)
 
@@ -503,11 +583,9 @@ def constitutive_predict(
         Tstar = max(min(Tstar, 1.0 - 1e-7), 0.0)  # clamp
         edot_val = edot_fn(t)
 
-        # Single NN query per step, then scalar elastic cap via the
+        # Single stress query per step, then scalar elastic cap via the
         # shared helper (matches the shpb_predict pattern).
-        sigma_model = _query_nn_no_grad(
-            network, max(eps, 1e-10), abs(edot_val), Tstar, device,
-        )
+        sigma_model = source.at_point(max(eps, 1e-10), abs(edot_val), Tstar)
         sigma_MPa = elastic_cap(sigma_model, eps, E_mpa)
 
         sigma_Pa = sigma_MPa * MPa_to_Pa
@@ -540,10 +618,8 @@ def constitutive_predict(
     # ``sol.sol(t_eval)`` above — so this is one batched forward pass
     # rather than ``n_eval`` single-point ones.  Numerically identical
     # (same inputs, same network); it was ~12% of the solve as a loop.
-    sigma_model = _query_nn_batch(
-        network,
+    sigma_model = source.at_points(
         np.maximum(eps_eval, 1e-10), np.abs(edot_eval), Tstar_eval,
-        device,
     )
     stress_eval = elastic_cap_array(sigma_model, eps_eval, E_mpa)
 
@@ -616,8 +692,8 @@ def constitutive_predict_multi(
 
     Parameters
     ----------
-    network : SeparableNetwork
-        Trained network in eval mode.
+    network : SeparableNetwork or StressSource
+        Trained network in eval mode, or any other stress source.
     strain_rate_profiles : Sequence[float or Callable[[float], float]]
         One profile per rate, each a constant scalar or ``t -> edot(t)``
         in that rate's **own** time (the normalisation is internal;
@@ -660,8 +736,7 @@ def constitutive_predict_multi(
         If the two sequences differ in length, or any span is
         non-positive.
     """
-    import torch
-    device = torch.device(device)
+    source = _as_stress_source(network, device)
 
     n = len(strain_rate_profiles)
     if n != len(t_spans):
@@ -675,8 +750,8 @@ def constitutive_predict_multi(
     def _serial() -> list[ConstitutivePredictionResult]:
         return [
             constitutive_predict(
-                network, profile, material, tuple(span), T0=T0,
-                n_eval=n_eval, device=device, converter=converter,
+                source, profile, material, tuple(span), T0=T0,
+                n_eval=n_eval, converter=converter,
             )
             for profile, span in zip(strain_rate_profiles, t_spans)
         ]
@@ -741,8 +816,8 @@ def constitutive_predict_multi(
                 progress_cb(tau)
 
         # The one batched query this whole function exists for.
-        sigma_MPa = _query_nn_batch(
-            network, np.maximum(eps, 1e-10), np.abs(edot), Tstar, device,
+        sigma_MPa = source.at_points(
+            np.maximum(eps, 1e-10), np.abs(edot), Tstar,
         ).astype(np.float64, copy=False)
         sigma_MPa = elastic_cap_array(sigma_MPa, eps, E_mpa)
 
@@ -787,12 +862,10 @@ def constitutive_predict_multi(
     # Reconstruction batches across rates *and* samples in one pass —
     # every point is already known, so this is n * n_eval points for
     # the price of about one query.
-    sigma_flat = _query_nn_batch(
-        network,
+    sigma_flat = source.at_points(
         np.maximum(eps_eval, 1e-10).ravel(),
         np.abs(edot_eval).ravel(),
         Tstar_eval.ravel(),
-        device,
     ).reshape(n, n_eval)
     stress_eval = elastic_cap_array(sigma_flat, eps_eval, E_mpa)
 
@@ -849,10 +922,10 @@ def shpb_predict(
     Integrates::
 
         ε_i(t)  = incident pulse (StrikerPulse callable or interpolated)
-        σ̂      = NN(ε, edot, T*)
-        ε_t     = σ̂ · A_s / (E_bar · A_bar)            (output-bar force balance)
+        σ̂      = source(ε, edot, T*)
+        ε_t     = σ̂ · A_s exp(ε) / (E_bar · A_bar)     (output-bar force balance)
         ε_r     = ε_t − ε_i                             (equilibrium)
-        edot    = 2 c_bar / L_s · (ε_i − ε_t)           (1-wave strain rate)
+        edot    = 2 c_bar / (L_s exp(−ε)) · (ε_i − ε_t) (1-wave true strain rate)
         dε/dt   = edot
         dT*/dt  = β · σ̂ · edot / (ρ · C_p · ΔT_melt)
 
@@ -863,8 +936,8 @@ def shpb_predict(
 
     Parameters
     ----------
-    network : SeparableNetwork
-        Trained network in eval mode.
+    network : SeparableNetwork or StressSource
+        Trained network in eval mode, or any other stress source.
     bar : BarConfig
         SHPB bar configuration.
     specimen : SpecimenGeometry
@@ -889,7 +962,7 @@ def shpb_predict(
     n_eval : int, default 1000
         Number of dense-output evaluation points.
     device : str, default "cpu"
-        Torch device identifier.
+        Torch device identifier; read only for a bare network.
     converter : QUDTConverter or None, default None
         QUDT unit converter for the MPa→Pa factor.  When ``None``,
         :func:`_resolve_mpa_to_pa` lazy-initialises a module-cached
@@ -905,8 +978,6 @@ def shpb_predict(
     ValueError
         If neither or both pulse sources are provided.
     """
-    import torch
-
     if striker_pulse is None and measured_pulse is None:
         raise ValueError(
             "shpb_predict requires a pulse source — pass either "
@@ -919,7 +990,7 @@ def shpb_predict(
             "striker_pulse and measured_pulse.  Pass only one."
         )
 
-    device = torch.device(device)
+    source = _as_stress_source(network, device)
     MPa_to_Pa = _resolve_mpa_to_pa(converter)
 
     # ---- Pulse source setup ----
@@ -984,14 +1055,12 @@ def shpb_predict(
         Tstar = max(min(Tstar, 1.0 - 1e-7), 0.0)
         eps_i = _pulse_fn(t)  # incident pulse, positive-compressive
 
-        # Previous edot for the NN query (explicit-step semantics)
+        # Previous edot for the stress query (explicit-step semantics)
         edot_for_query = abs(edot_prev[0]) if abs(edot_prev[0]) > 1.0 else 1.0
 
-        # Single NN query + scalar elastic cap (was: two queries on
+        # Single stress query + scalar elastic cap (was: two queries on
         # the post-yield path — see elastic_cap docstring).
-        sigma_model = _query_nn_no_grad(
-            network, max(eps, 1e-10), edot_for_query, Tstar, device,
-        )
+        sigma_model = source.at_point(max(eps, 1e-10), edot_for_query, Tstar)
         sigma_MPa = elastic_cap(sigma_model, eps, E_mpa)
 
         # Stress-equilibrium decomposition (shared with the
@@ -1065,11 +1134,9 @@ def shpb_predict(
             impedance_eval[i] = last_good['eps_t'] / eps_i if abs(eps_i) > 1e-15 else 0.0
             continue
 
-        # Single NN query + scalar elastic cap (matches RHS).
+        # Single stress query + scalar elastic cap (matches RHS).
         edot_query = max(abs(edot_recon), 1.0)
-        sigma_model = _query_nn_no_grad(
-            network, max(eps, 1e-10), edot_query, Tstar, device,
-        )
+        sigma_model = source.at_point(max(eps, 1e-10), edot_query, Tstar)
         sigma_MPa = elastic_cap(sigma_model, eps, E_mpa)
 
         # Equilibrium reconstruction — shared with the ODE RHS via

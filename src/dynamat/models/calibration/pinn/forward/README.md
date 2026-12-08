@@ -1,18 +1,18 @@
 # PINN Forward
 
-Forward prediction for a trained PINN model — checkpoint loading, ODE-based constitutive + SHPB simulations.
+Forward prediction from a trained PINN surface or a closed-form card — checkpoint loading, ODE-based constitutive + SHPB simulations.
 
 ## Role in the Platform
 
-`models.calibration.pinn.forward` turns a trained PINN model into a predictor over arbitrary `(ε, ε̇, T*)` conditions.  Three modules with a clean separation of concerns:
+`models.calibration.pinn.forward` predicts the response of a material at untested conditions.  The material enters as a stress source, anything that returns the flow stress at `(ε, ε̇, T*)`: a trained network, or a `FlowLaw` (a Johnson-Cook / Zerilli-Armstrong card, a later registry model) from `models.constitutive`.  Three modules with a clean separation of concerns:
 
 1. **`inputs.py`** — five SI-unit dataclasses that describe the experimental setup: `MaterialProperties` (specimen thermal + physical properties, optional `elastic_modulus` in MPa), `BarConfig` (SHPB bar wave speed / elastic modulus in Pa / area / density), `SpecimenGeometry` (height + cross-section), `StrikerPulse` (trapezoidal-with-cosine-rise/fall incident pulse for planning mode), `MeasuredPulse` (interpolated experimental incident strain for post-test mode).  Pure-dataclass module — no torch, no scipy, no RDF coupling.  Importable on a torch-free Python install for inspection.
 
 2. **`checkpoint.py`** — `load_constitutive_model()` reconstructs both the `SeparableNetwork` and the `ParameterLayer` from a `.pt` checkpoint produced by `PINNTrainer._save_checkpoint`.  Architecture fields are resolved with a three-source precedence (checkpoint → caller-supplied config → notebook-canonical defaults `(16, 16)` / `(16, 16)` / `"silu"` / `"softplus"`) via the `_resolve_field` helper.  The dummy normalization + dummy bounds passed to the constructors are immediately overwritten by `load_state_dict`.  `material_from_dataset()` adapts a `CalibrationDataset` into a `MaterialProperties` for the solver — reads `density`, `specific_heat`, `melting_point`, `T_room` directly, defaults `elastic_modulus` to `None` if the dataset doesn't carry one.  Torch imported lazily so this module stays usable without a PyTorch install.
 
 3. **`solver.py`** — two ODE-based predictors:
-   - **Level 1: `constitutive_predict()`** — integrates `dε/dt = edot(t)` and `dT*/dt = β·σ̂·|edot| / (ρ·C_p·ΔT_melt)` with σ̂ from the network at a prescribed strain-rate profile (constant scalar or `t → edot(t)` callable).  Use cases: planning sweeps over rate / temperature, MAT_224 export tables, surface visualisation.  No wave mechanics.
-   - **Level 2: `shpb_predict()`** — simulates an SHPB compression experiment under the stress-equilibrium assumption (front-face force ≈ back-face force; valid for short specimens with many wave transits).  Decomposes specimen stress into transmitted strain (`ε_t = σ·A_s / (E_bar·A_bar)`) and reflected strain (`ε_r = ε_t − ε_i`); strain rate via `edot = 2c/L · (ε_i − ε_t)`.  Two pulse-source modes (mutually exclusive): planning (`StrikerPulse`) and post-test (`MeasuredPulse`).
+   - **Level 1: `constitutive_predict()`** — integrates `dε/dt = edot(t)` and `dT*/dt = β·σ̂·|edot| / (ρ·C_p·ΔT_melt)` with σ̂ from the stress source at a prescribed strain-rate profile (constant scalar or `t → edot(t)` callable).  Use cases: planning sweeps over rate / temperature, MAT_224 export tables, surface visualisation.  No wave mechanics.
+   - **Level 2: `shpb_predict()`** — simulates an SHPB compression experiment under the stress-equilibrium assumption (front-face force ≈ back-face force; valid for short specimens with many wave transits).  Decomposes specimen stress into transmitted strain (`ε_t = σ·A / (E_bar·A_bar)`) and reflected strain (`ε_r = ε_t − ε_i`); strain rate via `edot = 2c/L · (ε_i − ε_t)`.  `L = L_s·exp(−ε)` and `A = A_s·exp(ε)` are the **current** length and area, so `ε` and `edot` are true strain and true strain rate.  Two pulse-source modes (mutually exclusive): planning (`StrikerPulse`) and post-test (`MeasuredPulse`).
 
 The two ODE paths share two pure-math helpers that ensure RHS and dense-output reconstruction apply identical math:
 - `elastic_cap(sigma_model, eps, E_mpa)` — scalar `σ = min(E·ε, σ_model)` applied **after** a single NN query per step.  Closes a previous bug where the elastic-cap path queried the network twice per post-yield step.
@@ -42,16 +42,17 @@ Dataclasses (eager — no torch dependency):
 | `StrikerPulse` | Trapezoidal-with-cosine-transitions incident pulse for planning mode (callable: `pulse(t) → ε_i(t)`) |
 | `MeasuredPulse` | Sample `(time, strain)` arrays for post-test mode |
 | `ConstitutivePredictionResult` | Level 1 output: trajectory + scipy diagnostics |
-| `SHPBPredictionResult` | Level 2 output: trajectory + reconstructed bar pulses + scipy diagnostics |
+| `SHPBPredictionResult` | Level 2 output: true-strain trajectory + reconstructed bar pulses + scipy diagnostics; `engineering_strain` / `engineering_stress` derive the engineering measures |
 
-Functions (lazy — torch + scipy required):
+Classes and functions (lazy — scipy required; torch only to load or query a network):
 
 | Symbol | Purpose |
 |---|---|
 | `load_constitutive_model(path, config=None, device="cpu")` | Reconstructs `(SeparableNetwork, ParameterLayer)` from `.pt` |
 | `material_from_dataset(dataset)` | Adapts `CalibrationDataset` → `MaterialProperties` |
-| `constitutive_predict(network, edot_profile, material, t_span, ...)` | Level 1 ODE predict (no wave mechanics) |
-| `shpb_predict(network, bar, specimen, material, striker_pulse=..., measured_pulse=..., ...)` | Level 2 equilibrium-based SHPB ODE |
+| `NetworkStress(network, device="cpu")` | A trained network as a `StressSource`; the solvers wrap a bare network in it themselves |
+| `constitutive_predict(network, edot_profile, material, t_span, ...)` | Level 1 ODE predict (no wave mechanics); `network` is a trained network or any `StressSource` |
+| `shpb_predict(network, bar, specimen, material, striker_pulse=..., measured_pulse=..., ...)` | Level 2 equilibrium-based SHPB ODE; same choice of source |
 
 ## Usage
 
@@ -91,6 +92,16 @@ result = shpb_predict(
 )
 print(f"SHPB simulation: {result.n_evaluations} ODE RHS calls, "
       f"status={result.solve_status}")
+
+# 3c. The same solve from a calibrated card, no network and no torch
+from dynamat.models.constitutive import JOHNSON_COOK, FlowLaw, ModelContext
+
+card = FlowLaw(
+    JOHNSON_COOK,
+    {"A": 574.4, "B": 1578.7, "n": 0.710, "C": 0.0685, "m": 1.0},
+    ModelContext(edot_ref=1700.0),   # the card's dyn:hasReferenceStrainRate
+)
+result = shpb_predict(card, bar, specimen, material, striker_pulse=pulse)
 ```
 
 For multi-seed forward predictions see `ensemble.predictor.EnsemblePredictor`.
@@ -101,6 +112,7 @@ For multi-seed forward predictions see `ensemble.predictor.EnsemblePredictor`.
 - `torch` (lazy inside `checkpoint.py` + `solver.py`) — network reconstruction + forward queries.
 - `scipy.integrate.solve_ivp`, `scipy.interpolate.interp1d` — ODE integration + measured-pulse interpolation.
 - `numpy` — array operations + grid construction.
+- `dynamat.models.constitutive` — the `StressSource` interface the solvers query.
 - `dynamat.models.calibration.pinn.core.network.SeparableNetwork`,
   `dynamat.models.calibration.pinn.core.parameter_layer.ParameterLayer` — reconstructed by `load_constitutive_model`.
 - `dynamat.models.calibration.pinn.core.config.TrainingConfig` — type-only via `TYPE_CHECKING` (optional architecture-default source for `load_constitutive_model`).
@@ -114,10 +126,13 @@ For multi-seed forward predictions see `ensemble.predictor.EnsemblePredictor`.
 
 ## Notes / Gotchas
 
+- **Level 2 strain is true strain (changed after v0.1.0).**  Up to v0.1.0 `shpb_predict` integrated the engineering rate over the original length and read the surface with the result, although the surface is trained on true strain.  On 24 SS316 tests solved from their measured incident pulse, the median peak true strain error was −14.7 % then and is −6.9 % now.  Results made with the earlier solver, the PIML manuscript's forward RMSE table among them, reproduce from the `v0.1.0` tag and not from this version.  Level 1 was not affected: it prescribes the rate.
+- **A network spikes outside its trained rates, a card does not.**  The strain rate falls to zero at the end of loading, below the rates a surface was trained on.  Prefer a card for planning.  It is also faster (0.15 s against 2.8 s per Level 2 solve).
+
 - **Field-name unit collision: `MaterialProperties.elastic_modulus` is MPa, `BarConfig.elastic_modulus` is Pa.**  Documented in each class's Attributes block + here for visibility.  The collision exists because both classes carry their natural ontology unit — material elastic modulus is stored as `dyn:hasElasticModulus` with `unit:MegaPA`; bar elastic modulus is read from the SHPB bar configuration in Pa for direct use in the force-balance equilibrium math.  Renaming would break the Evaluation notebook + `EnsemblePredictor` + the GUI worker.  Deferred; flag-only.
 - **MPa↔Pa conversion goes through `QUDTConverter`.**  `_resolve_mpa_to_pa()` accepts a caller-supplied converter or lazy-initialises a module-cached singleton — no hardcoded conversion constants.  The fallback path imports `QUDTConverter` + `QUDTManager` at first call and caches the resolved factor for the lifetime of the process.
 - **Reported stress is always MPa.**  Both result dataclasses' `stress` field is in MPa.  Internal arithmetic mixes MPa (network output, elastic cap) and Pa (temperature ODE energy balance, force balance) with the QUDT-resolved factor applied at the boundary.
-- **`elastic_cap` + `_equilibrium_decompose` are shared between Level 1 / Level 2 paths.**  Both helpers are pure-math, no NN queries.  `elastic_cap` is called **after** a single NN query per step (previous double-query bug on the post-yield path is closed).  `_equilibrium_decompose` is the canonical stress-equilibrium decomposition; any future change to the equilibrium math (e.g., dropping the volume-conservation `A / (1 - ε)` correction) lands in this one helper and propagates to both the RHS and the dense-output reconstruction.
+- **`elastic_cap` + `_equilibrium_decompose` are shared between Level 1 / Level 2 paths.**  Both helpers are pure-math, no NN queries.  `elastic_cap` is called **after** a single NN query per step (previous double-query bug on the post-yield path is closed).  `_equilibrium_decompose` is the canonical stress-equilibrium decomposition; any future change to the equilibrium math (e.g., dropping the constant-volume `exp(ε)` area correction) lands in this one helper and propagates to both the RHS and the dense-output reconstruction.
 - **Pulse-source mutual exclusion at `shpb_predict`.**  Pass exactly one of `striker_pulse` or `measured_pulse`.  Distinct `ValueError` messages distinguish the two failure modes (both missing vs both set) so the user sees which mistake they made.
 - **`StrikerPulse` rise + fall clamp.**  When the caller-supplied `rise_time + fall_time` exceeds the geometric pulse duration `2 L / c`, both transitions are scaled down proportionally and the plateau collapses toward zero — a `logger.warning` fires so the degenerate configuration surfaces in test runs rather than masquerading as a tuning issue.
 - **`load_constitutive_model` last-resort defaults** match the canonical calibration-notebook architecture: `branch_dims=(16, 16)`, `coupling_dims=(16, 16)`, `activation="silu"`, `output_activation="softplus"`.  The three-source precedence (checkpoint → config → defaults) ensures checkpoints carrying their own arch metadata (which all post-2026-05-11 checkpoints do) are reconstructed correctly without a config arg.

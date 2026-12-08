@@ -49,6 +49,8 @@ Classes:
 - `ConstitutiveModel` — the frozen registry descriptor a method treats as data
 - `ParameterBounds` — dict-backed `(lower, upper)` corridor the optimizers consume
 - `ModelContext` — the fifth stress argument (`edot_ref`, `T_room`, `T_melt`, `mu_coeffs`)
+- `StressSource` — the interface a forward solver queries: flow stress (MPa) at true strain, true strain rate and `T*`, one state (`at_point`) or many (`at_points`)
+- `FlowLaw` — a `ConstitutiveModel` bound to one parameter set and context; the closed-form `StressSource`
 
 Functions:
 - `context_from_dataset(dataset) -> ModelContext` — the one builder for a ZA-critical context
@@ -71,6 +73,7 @@ Constants:
   - `dynamat.models.calibration.fit` — fits through `stress_np`
   - `dynamat.models.calibration.bounds` — reads `param_names` / `bounds_props` to derive corridors
   - `dynamat.mechanical.shpb.sim.material_cards` — maps model keys onto `*MAT_*` builders
+  - `dynamat.models.calibration.pinn.forward` — solves from any `StressSource`
 
 ## Layout
 
@@ -80,6 +83,7 @@ Constants:
 | `johnson_cook.py` | `jc_stress_np` + `jc_stress_torch` (the single-source equation, four numerical guards), `JC_PARAM_NAMES`, `JC_BOUNDS_PROPS`, and the `JOHNSON_COOK` instance. |
 | `zerilli_armstrong.py` | `ZERILLI_ARMSTRONG_FCC` / `_BCC` descriptors — param sets (`{C1..C5,m}` / `{C1..C6,n}`), bounds predicates, `selector="crystal_structure"`, and the MAT_065 flow-stress backends `za_stress_{fcc,bcc}_{np,torch}`. |
 | `registry.py` | `register_model` / `get_model` / `available_models` / `models_for_family`. |
+| `stress_source.py` | `StressSource` interface + `FlowLaw` (a model bound to one parameter set) |
 
 ## Bounds + variant resolution (loader side)
 
