@@ -133,6 +133,7 @@ class TestWarnings:
         ({"launch": replace(LAUNCH, basis="family")}, 25.0, "too few shots of its own"),
         ({}, 60.0, "outside the recorded range"),
         ({"bar_yield": 400e6}, 25.0, "above the bars' yield"),
+        ({"ramps": PulseRamps(150e-6, 150e-6)}, 25.0, "too long for this striker's pulse"),
         ({"specimen": SpecimenGeometry(6.35e-3, 6.9e-5)}, 30.0, "wider than the bars"),
         ({"source": replace(JC, theta={**JC.theta, "A": 5000.0})}, 10.0, "stays elastic"),
     ])

@@ -1,0 +1,266 @@
+"""Pick the specimen material and where its flow stress comes from.
+
+Role
+----
+:class:`MaterialBar` sits above both pages of the shot predictor.  For the
+chosen material it lists the calibration runs (Johnson-Cook, Zerilli-
+Armstrong, any later registry model) and the catalog's power law, and says
+what the choice means.  :class:`FlowChoice` is that choice as a value the
+worker thread can turn into the solver's inputs.
+
+Ontology Terms
+--------------
+- ``dyn:Material`` — the materials offered
+- ``dyn:hasYieldStrength``, ``dyn:hasHardeningConstant``,
+  ``dyn:hasHardeningExponent`` — the power law (read by
+  :mod:`dynamat.mechanical.shpb.planning.catalog`)
+
+Related Modules
+---------------
+- :mod:`dynamat.ontology.query.calibration_browse_queries` — the runs.
+- :mod:`dynamat.mechanical.shpb.planning.catalog` — ``flow_stress``.
+- :mod:`dynamat.models.calibration.pinn.forward.checkpoint` — a run's network.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtWidgets import (
+    QCheckBox, QComboBox, QGridLayout, QLabel, QSizePolicy, QWidget,
+)
+
+from dynamat.mechanical.shpb.planning import flow_stress, power_law
+from dynamat.ontology.query import CalibrationBrowseQueries
+
+from ..strength_model_calibration.state._run_folder_loader import (
+    resolve_run_artefact,
+)
+from .display import describe_error, fill_combo, instance_items
+from .tasks import TaskRunner
+
+if TYPE_CHECKING:
+    from dynamat.models.calibration.pinn.forward.inputs import MaterialProperties
+    from dynamat.models.constitutive import StressSource
+
+    from ..strength_model_calibration.widgets.calibration_browse_panel import (
+        CalibrationRunSummary,
+    )
+
+_POWER_LAW = "Catalog power law"
+#: The checkpoint a finished run's network is read from.
+_CHECKPOINT = "checkpoint_final.pt"
+
+
+@dataclass(frozen=True)
+class FlowChoice:
+    """A material and the source of its flow stress.
+
+    Attributes
+    ----------
+    material : str
+        Material URI.
+    run : CalibrationRunSummary or None
+        The calibration run; ``None`` for the catalog's power law.
+    checkpoint : pathlib.Path or None
+        The run's network, when that is to be used instead of its card.
+    """
+
+    material: str
+    run: "CalibrationRunSummary | None" = None
+    checkpoint: Path | None = None
+
+    @property
+    def name(self) -> str:
+        """What the choice is called in tables and files."""
+        if self.run is None:
+            return _POWER_LAW
+        return self.run.run_name + (" (network)" if self.checkpoint else "")
+
+    def resolve(self, om: Any) -> "tuple[MaterialProperties, StressSource]":
+        """Return the solver's material and flow stress.
+
+        Slow for a network.  Raises what
+        :func:`~dynamat.mechanical.shpb.planning.flow_stress` raises.
+        """
+        material, law = flow_stress(om, self.material, self.run)
+        if self.checkpoint is None:
+            return material, law
+        from dynamat.models.calibration.pinn.forward.checkpoint import (
+            load_constitutive_model,
+        )
+        from dynamat.models.calibration.pinn.forward.solver import NetworkStress
+        network, _ = load_constitutive_model(
+            self.checkpoint, model=law.model, ctx=law.ctx)
+        return material, NetworkStress(network)
+
+
+def _run_order(run: "CalibrationRunSummary") -> tuple:
+    """Active run first, then ensembles, newest first."""
+    return run.is_active, run.is_ensemble, run.timestamp
+
+
+def _run_text(run: "CalibrationRunSummary") -> str:
+    ccc = run.metrics.get("CCC")
+    parts = [run.model_label, f"{run.n_seeds} seeds" if run.is_ensemble else "",
+             "" if ccc is None else f"CCC {ccc:.3f}", "active" if run.is_active else ""]
+    return f"{run.run_name}  ({', '.join(p for p in parts if p)})"
+
+
+class MaterialBar(QWidget):
+    """Material and flow-stress selectors with a line saying what they mean.
+
+    Parameters
+    ----------
+    om : OntologyManager
+        Loaded ontology and catalog.
+    runner : TaskRunner
+        Lists the runs off the GUI thread (seconds for a large campaign).
+    parent : QWidget or None, optional
+        Qt parent.
+
+    Signals
+    -------
+    material_changed : pyqtSignal[str]
+        The new material's URI, ``""`` for none.
+    flow_changed : pyqtSignal
+        The flow stress changed, with or without the material.
+    """
+
+    material_changed = pyqtSignal(str)
+    flow_changed = pyqtSignal()
+
+    def __init__(self, om: Any, runner: TaskRunner, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._om = om
+        self._runner = runner
+        self._queries = CalibrationBrowseQueries(om)
+        self._runs: dict[str, list["CalibrationRunSummary"]] = {}
+        self._picked: dict[str, str] = {}       # last flow stress per material
+
+        self.material_combo = QComboBox()
+        self._fill_materials()
+        self.flow_combo = QComboBox()
+        self.flow_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.network_check = QCheckBox("Use its trained network (slow)")
+        self.network_check.setToolTip(
+            "Solve on the run's neural network surface instead of its parameter "
+            "card: about 30 times slower.  Single-seed PINN runs only.")
+        self.law_label = QLabel()
+        self.law_label.setWordWrap(True)
+
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.addWidget(QLabel("Material:"), 0, 0)
+        grid.addWidget(self.material_combo, 0, 1)
+        grid.addWidget(QLabel("Flow stress:"), 0, 2)
+        grid.addWidget(self.flow_combo, 0, 3)
+        grid.addWidget(self.network_check, 0, 4)
+        grid.addWidget(self.law_label, 1, 1, 1, 4)
+        grid.setColumnStretch(3, 1)
+
+        self.material_combo.currentIndexChanged.connect(self._on_material)
+        self.flow_combo.currentIndexChanged.connect(self._on_flow)
+        self.network_check.toggled.connect(lambda _on: self.flow_changed.emit())
+        self._fill_flow([])
+
+    # ------------------------------------------------------------------
+    # The choice
+    # ------------------------------------------------------------------
+
+    @property
+    def material(self) -> str:
+        """URI of the chosen material, ``""`` for none."""
+        return self.material_combo.currentData() or ""
+
+    def choice(self) -> FlowChoice | None:
+        """Return the current choice, ``None`` until one is made."""
+        if not self.material or self.flow_combo.count() == 0:
+            return None
+        run = self.flow_combo.currentData()
+        use_network = self.network_check.isEnabled() and self.network_check.isChecked()
+        return FlowChoice(self.material, run, self._checkpoint(run) if use_network else None)
+
+    @staticmethod
+    def _checkpoint(run: "CalibrationRunSummary | None") -> Path | None:
+        return None if run is None else resolve_run_artefact(run.run_dir, _CHECKPOINT)
+
+    # ------------------------------------------------------------------
+    # Changes
+    # ------------------------------------------------------------------
+
+    def reload(self) -> None:
+        """Read materials, runs and catalog values again; keep the choices."""
+        self._runs.clear()
+        self._fill_materials()
+        self._on_material()
+
+    def _fill_materials(self) -> None:
+        fill_combo(self.material_combo, [
+            ("Select a material", ""), *instance_items(self._om, "dyn:Material")])
+
+    def _on_material(self) -> None:
+        material = self.material
+        self.material_changed.emit(material)
+        if not material or material in self._runs:
+            self._fill_flow(self._runs.get(material, []))
+            return
+        self._fill_flow(None)
+        self._runner.run(
+            "runs", "Listing the calibration runs ...",
+            lambda _worker: self._queries.list_runs_for_material(material),
+            lambda runs: self._on_runs(material, runs))
+
+    def _on_runs(self, material: str, runs: list["CalibrationRunSummary"]) -> None:
+        self._runs[material] = sorted(runs, key=_run_order, reverse=True)
+        if material == self.material:
+            self._fill_flow(self._runs[material])
+
+    def _fill_flow(self, runs: list["CalibrationRunSummary"] | None) -> None:
+        """Offer *runs* and the power law; nothing while the runs are listed."""
+        self.flow_combo.blockSignals(True)
+        self.flow_combo.clear()
+        if self.material and runs is not None:
+            for run in runs:
+                self.flow_combo.addItem(_run_text(run), run)
+            self.flow_combo.addItem(_POWER_LAW, None)
+            names = [*(run.run_name for run in runs), _POWER_LAW]
+            picked = self._picked.get(self.material)
+            self.flow_combo.setCurrentIndex(names.index(picked) if picked in names else 0)
+        self.flow_combo.blockSignals(False)
+        self.flow_combo.setEnabled(self.flow_combo.count() > 0)
+        self._on_flow()
+
+    def _on_flow(self) -> None:
+        run = self.flow_combo.currentData()
+        if self.flow_combo.count():
+            self._picked[self.material] = _POWER_LAW if run is None else run.run_name
+        has_network = self._checkpoint(run) is not None
+        self.network_check.setEnabled(has_network)
+        if not has_network:
+            self.network_check.blockSignals(True)
+            self.network_check.setChecked(False)
+            self.network_check.blockSignals(False)
+        self.law_label.setText(self._describe(run))
+        self.flow_changed.emit()
+
+    def _describe(self, run: "CalibrationRunSummary | None") -> str:
+        if self.flow_combo.count() == 0:
+            return ""
+        if run is not None:
+            values = ", ".join(
+                f"{name} {value:.4g} {run.param_units.get(name, '')}".rstrip()
+                for name, value in run.jc_params.items())
+            rate = run.reference_strain_rate
+            return f"{values}; reference strain rate " + (
+                "missing: this card cannot be used" if rate is None else f"{rate:g} 1/s")
+        try:
+            law = power_law(self._om, self.material)
+        except ValueError as exc:
+            return describe_error(self._om, exc)
+        return (f"σ = {law.yield_strength:.4g} + {law.hardening_constant:.4g} "
+                f"ε^{law.hardening_exponent:.3g} MPa.  No strain-rate or temperature "
+                f"effect: compare it with recorded tests before relying on a strain.")

@@ -13,6 +13,9 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..',
 # to import ``tools`` even though it carries an __init__.py.
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
+# Same reason: helper modules shared by test packages (shpb_planner_fixtures).
+sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
+
 # Hard off-switch for in-app hub sync during tests.  MainWindow builds a
 # SyncManager on the real Config.USER_DATA_DIR (now a live git clone) and
 # wires pull-on-launch / push-on-exit; without this, any GUI test that

@@ -222,6 +222,11 @@ def _warnings(
                 "from strikers of the same material and diameter.")
         if not launch.covers(pressure):
             found.append("The pressure is outside the recorded range.")
+    duration = 2.0 * setup.striker_length / setup.bar.wave_speed
+    if setup.ramps.rise_time + setup.ramps.fall_time > 2.0 * duration:
+        found.append(
+            "The rise and fall times are too long for this striker's pulse: "
+            "they were shortened to fit it.")
     if setup.bar_yield is not None and incident_stress > setup.bar_yield:
         found.append("The incident stress is above the bars' yield strength.")
     strain = float(response.strain.max())

@@ -135,7 +135,8 @@ print(result.strain_error("from_pressure"), result.skipped)
 - `dynamat.ontology.manager` — `get_instance_index`, the specimen index shared with the other tabs
 - `numpy`, `scipy.optimize`, `pandas`, `rdflib`
 
-**Downstream** (imported by): nothing yet; the Forward Solver tab is to be rebuilt on it.
+**Downstream** (imported by):
+- `dynamat.gui.widgets.analysis.shot_predictor` — the Shot Predictor tab
 
 ## Notes / Gotchas
 
