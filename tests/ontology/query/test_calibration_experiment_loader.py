@@ -1402,3 +1402,48 @@ class TestSuggestedInputDomain:
         assert self._dataset().data_support() == {
             "eps": (0.0, 1.0), "rate": (1.0, 1.0), "tstar": (0.0, 1.0),
         }
+
+
+# ============================================================================
+# The response end (dyn:hasResponseEndIndex, 2026-12-10)
+# ============================================================================
+
+class TestResponseEnd:
+    """The loading and assessment windows end at the operator's response end at the latest."""
+
+    DYN = "https://dynamat.utep.edu/ontology#"
+
+    def _loader(self, end):
+        from rdflib import BNode, Literal
+        from rdflib.namespace import XSD
+
+        from dynamat.ontology.query.sparql_executor import SPARQLExecutor
+
+        om = StubOM()
+        test, align = URIRef(self.DYN + "T1"), BNode()
+        om.graph.add((test, URIRef(self.DYN + "hasAlignmentParams"), align))
+        if end is not None:
+            om.graph.add((align, URIRef(self.DYN + "hasResponseEndIndex"), Literal(end, datatype=XSD.integer)))
+        om.sparql_executor = SPARQLExecutor(om.graph, om.namespace_manager)
+        return CalibrationExperimentLoader(om)
+
+    def test_read_from_the_alignment_params(self):
+        assert self._loader(1500)._get_response_end(self.DYN + "T1") == 1500
+        assert self._loader(None)._get_response_end(self.DYN + "T1") is None
+        assert self._loader(0)._get_response_end(self.DYN + "T1") is None
+
+    def test_the_window_is_found_in_the_response(self):
+        # loading to a peak at 1500, unloading; past the cut a larger second peak
+        time = np.linspace(-1e-5, 1e-4, 3000)
+        stress = np.concatenate([np.linspace(0, 1000, 1500), np.linspace(1000, 900, 500),
+                                 np.linspace(900, 3000, 1000)])
+        full = CalibrationExperimentLoader._loading_window_in_response(stress, time, 0.8, None)
+        cut = CalibrationExperimentLoader._loading_window_in_response(stress, time, 0.8, 2000)
+        assert full[2] == 3000 and cut[2] == 2000
+        assert full[1] == 2999                      # no drop after the larger peak: the trace's end
+        assert cut[1] == 1999                       # the response's end (900 > 0.8 * 1000)
+        assert cut[0] == full[0]
+
+    def test_an_end_past_the_series_is_the_series(self):
+        stress, time = np.linspace(0, 1, 100), np.linspace(0, 1, 100)
+        assert CalibrationExperimentLoader._loading_window_in_response(stress, time, 0.8, 500)[2] == 100
