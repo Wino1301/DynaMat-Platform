@@ -106,7 +106,9 @@ dyn:hasZA_C2 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 6 ;
     gui:hasDisplayOrder 1 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Zerilli-Armstrong C2 (stress coefficient of the thermally-activated term, MAT_065). FCC: multiplies the strain prefactor inside the coupled exponential; BCC: multiplies the bare exponential. Stress-dimensioned."@en .
+    rdfs:comment "Zerilli-Armstrong C2 (stress coefficient of the thermally-activated term, MAT_065). FCC: multiplies the strain prefactor inside the coupled exponential; BCC: multiplies the bare exponential. Stress-dimensioned."@en ;
+    dyn:hasValueRole dyn:DeterminedValue ;
+    dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 dyn:hasZA_C3 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
@@ -121,7 +123,9 @@ dyn:hasZA_C3 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 6 ;
     gui:hasDisplayOrder 2 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Zerilli-Armstrong C3 (temperature coefficient in the exponent (-C3 + C4*ln edot*)*T, MAT_065). Per-kelvin. Identifiable only with C4 from multi-rate data (the two enter as one lumped factor at a single strain rate)."@en .
+    rdfs:comment "Zerilli-Armstrong C3 (temperature coefficient in the exponent (-C3 + C4*ln edot*)*T, MAT_065). Per-kelvin. Identifiable only with C4 from multi-rate data (the two enter as one lumped factor at a single strain rate)."@en ;
+    dyn:hasValueRole dyn:DeterminedValue ;
+    dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 dyn:hasZA_C4 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
@@ -136,7 +140,9 @@ dyn:hasZA_C4 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 6 ;
     gui:hasDisplayOrder 3 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Zerilli-Armstrong C4 (strain-rate / temperature coupling coefficient in the exponent, MAT_065). Per-kelvin. Pairs with C3 — see its identifiability note."@en .
+    rdfs:comment "Zerilli-Armstrong C4 (strain-rate / temperature coupling coefficient in the exponent, MAT_065). Per-kelvin. Pairs with C3 — see its identifiability note."@en ;
+    dyn:hasValueRole dyn:DeterminedValue ;
+    dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 dyn:hasZA_C5 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
@@ -151,7 +157,9 @@ dyn:hasZA_C5 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 6 ;
     gui:hasDisplayOrder 4 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Zerilli-Armstrong C5 (MAT_065). FCC: additive stress constant inside the mu-ratio braces; BCC: coefficient of the strain-hardening term C5*(eps^p)^n. Stress-dimensioned in both branches."@en .
+    rdfs:comment "Zerilli-Armstrong C5 (MAT_065). FCC: additive stress constant inside the mu-ratio braces; BCC: coefficient of the strain-hardening term C5*(eps^p)^n. Stress-dimensioned in both branches."@en ;
+    dyn:hasValueRole dyn:DeterminedValue ;
+    dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 dyn:hasZA_C6 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
@@ -166,4 +174,6 @@ dyn:hasZA_C6 rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 6 ;
     gui:hasDisplayOrder 5 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Zerilli-Armstrong C6 (additive constant in the BCC strain-hardening bracket [C5*(eps^p)^n + C6], MAT_065). BCC-only — omitted on FCC cards. Stress-dimensioned."@en .
+    rdfs:comment "Zerilli-Armstrong C6 (additive constant in the BCC strain-hardening bracket [C5*(eps^p)^n + C6], MAT_065). BCC-only — omitted on FCC cards. Stress-dimensioned."@en ;
+    dyn:hasValueRole dyn:DeterminedValue ;
+    dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:SpecifiedValue ) .

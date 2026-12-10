@@ -1,0 +1,72 @@
+@prefix dc: <http://purl.org/dc/terms/> .
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix emmo: <https://w3id.org/emmo#> .
+@prefix obo: <http://purl.obolibrary.org/obo/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix pmd: <https://w3id.org/pmd/co/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+# =============================================================================
+# DynaMat value roles -> PMD Core Ontology, IAO and EMMO
+# =============================================================================
+#
+# A separate graph: the platform does not load it (ontology_loader reads
+# core/, class_properties/, shapes/ and class_individuals/ only), so the
+# DynaMat ontology takes on no commitment of the ontologies it maps to.
+# The alignment is stated here and can be rewritten for each of their
+# releases while the classes, forms and records stay as they are.
+#
+# How the patterns correspond.  PMDco 3.x keeps three nodes where DynaMat
+# keeps one:
+#
+#   PMDco 3.x                                    DynaMat
+#   quality the datum is about (BFO quality)     the property, e.g. dyn:hasStrikerVelocity
+#   specification / measurement / calculation    the role class on the value node
+#     datum (information content entity)
+#   scalar value specification (number + unit)   the same value node:
+#                                                  qudt:numericValue + qudt:unit
+#   is about                                     implied by the property link
+#   planned process that output the datum        prov:wasGeneratedBy
+#
+# The matches are skos:closeMatch, not equivalence or subclassing: a
+# DynaMat value node folds the datum and its value specification into one
+# qudt:QuantityValue, so the classes describe the same thing in a
+# different shape.  EMMO puts the role on the link instead of the value
+# (emmo:hasMeasuredProperty / hasModelledProperty / hasConventionalProperty);
+# its property classes are listed as the closest counterparts.
+#
+# Sources, checked 2026-12-10: PMD Core Ontology 3.1.2 (released
+# 2026-10-21, https://materialdigital.github.io/core-ontology/); IAO via
+# Ontobee; EMMO metrology module 1.0.4
+# (https://w3id.org/emmo/disciplines/metrology).
+# =============================================================================
+
+<https://dynamat.utep.edu/ontology/alignment/value-roles> a owl:Ontology ;
+    rdfs:label "DynaMat value roles alignment"@en ;
+    rdfs:comment "skos mappings from the DynaMat value role classes (dyn:SpecifiedValue, dyn:MeasuredValue, dyn:DeterminedValue) to the PMD Core Ontology, the Information Artifact Ontology and EMMO. Kept apart from the ontology the platform loads."@en ;
+    dc:created "2026-12-10"^^xsd:date .
+
+dyn:SpecifiedValue
+    skos:closeMatch pmd:PMD_0060009 , emmo:EMMO_d8aa8e1f_b650_416d_88a0_5118de945456 ;
+    skos:narrowMatch obo:IAO_0000140 .
+
+dyn:MeasuredValue
+    skos:closeMatch obo:IAO_0000109 , emmo:EMMO_873b0ab3_88e6_4054_b901_5531e01f14a4 .
+
+dyn:DeterminedValue
+    skos:closeMatch pmd:PMD_0025035 , emmo:EMMO_d0200cf1_e4f4_45ae_873f_b9359daea3cd .
+
+# Labels of the mapped terms, as their sources publish them, so the file
+# reads without fetching them.
+
+pmd:PMD_0060009 rdfs:label "specification datum"@en .
+pmd:PMD_0025035 rdfs:label "calculation datum"@en .
+obo:IAO_0000109 rdfs:label "measurement datum"@en ;
+    rdfs:comment "A measurement datum is an information content entity that is a recording of the output of a measurement such as produced by a device."@en .
+obo:IAO_0000140 rdfs:label "setting datum"@en ;
+    rdfs:comment "A settings datum is a datum that denotes some configuration of an instrument. Narrower than dyn:SpecifiedValue: it covers the instrument settings (ADC full scale, trigger threshold, filter frequency) among the specified values."@en .
+emmo:EMMO_d8aa8e1f_b650_416d_88a0_5118de945456 rdfs:label "ConventionalProperty"@en .
+emmo:EMMO_873b0ab3_88e6_4054_b901_5531e01f14a4 rdfs:label "MeasuredProperty"@en .
+emmo:EMMO_d0200cf1_e4f4_45ae_873f_b9359daea3cd rdfs:label "ModelledProperty"@en .

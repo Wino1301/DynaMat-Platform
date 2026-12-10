@@ -137,6 +137,16 @@ dyn:hasUnit rdf:type owl:AnnotationProperty ;
             rdfs:label "Unit"@en ;
             rdfs:range xsd:string .
 
+###  https://dynamat.utep.edu/ontology#hasValueRole
+dyn:hasValueRole rdf:type owl:AnnotationProperty ;
+                 rdfs:comment "Role of a value entered for a measurement property (a form field, a CSV or JSON column): dyn:SpecifiedValue, dyn:MeasuredValue or dyn:DeterminedValue. rdf_core.create_quantity_value types every stored value with it unless the writer names another role, so the role travels with the value. A corridor (dyn:BoundsQuantityValue) is typed dyn:SpecifiedValue when the property allows that role. Every property whose range is a qudt:QuantityValue or a corridor carries exactly one."@en ;
+                 rdfs:label "Value Role"@en .
+
+###  https://dynamat.utep.edu/ontology#hasValueRoleOrder
+dyn:hasValueRoleOrder rdf:type owl:AnnotationProperty ;
+                      rdfs:comment "The roles a measurement property can hold, as an RDF list in the order readers take them when the property holds several values (the striker velocity: Determined, then Measured, then Specified). Absent: the property holds only its dyn:hasValueRole. The save gate allows one value per role on a property that is not functional (shapes generated from this list)."@en ;
+                      rdfs:label "Value Role Order"@en .
+
 ###  https://dynamat.utep.edu/ontology#hasWidgetType
 dyn:hasWidgetType rdf:type owl:AnnotationProperty ;
                   rdfs:comment "Explicit widget-type override for a property's form field, bypassing type-based inference (e.g., 'specimen_id'). Consumed by the GUI schema builder."@en ;

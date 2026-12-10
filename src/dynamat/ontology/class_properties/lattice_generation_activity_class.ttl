@@ -78,7 +78,8 @@ dyn:hasGenerationDuration rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 1 ;
     gui:isReadOnly true ;
     dyn:hasUnit "unit:SEC" ;
-    rdfs:comment "Wall-clock duration of the generation run, captured at write-time. Read-only; populated by the writer."@en .
+    rdfs:comment "Wall-clock duration of the generation run, captured at write-time. Read-only; populated by the writer."@en ;
+    dyn:hasValueRole dyn:MeasuredValue .
 
 dyn:hasMaxWorkers rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:ModelGenerationActivity ;
@@ -152,7 +153,8 @@ dyn:hasMeanElementSize rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     qudt:hasQuantityKind qkdv:Length ;
     rdfs:label "Mean Element Size"@en ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Mean characteristic edge length per element (mm).  For voxel-built hex meshes this is the voxel pitch (cubic elements).  For tet / shell meshes derived from surface extraction, an averaged edge length."@en .
+    rdfs:comment "Mean characteristic edge length per element (mm).  For voxel-built hex meshes this is the voxel pitch (cubic elements).  For tet / shell meshes derived from surface extraction, an averaged edge length."@en ;
+    dyn:hasValueRole dyn:DeterminedValue .
 
 dyn:hasElementType rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:FEAMeshDescriptor ;

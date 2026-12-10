@@ -205,7 +205,8 @@ dyn:hasApplicabilityCondition rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:JCParameterCard ;
     rdfs:range dyn:BoundsQuantityValue ;
     rdfs:label "Applicability Condition"@en ;
-    rdfs:comment "Applicability range for these parameters (e.g., strain rate or temperature bounds). A dyn:BoundsQuantityValue corridor carrying qudt:lowerBound/qudt:upperBound."@en .
+    rdfs:comment "Applicability range for these parameters (e.g., strain rate or temperature bounds). A dyn:BoundsQuantityValue corridor carrying qudt:lowerBound/qudt:upperBound."@en ;
+    dyn:hasValueRole dyn:DeterminedValue .
 
 dyn:supersedes rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:JCParameterCard ;
@@ -437,7 +438,8 @@ dyn:hasReferenceStrainRate rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "BoundsIdentification" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 2 ;
-    rdfs:comment "Johnson-Cook reference strain rate (epsilon-dot-zero, /s) that the C bounds / C value are expressed against. C is meaningless without its reference rate, so the two travel together: a bounds card declares the convention its C corridor was authored in, and the parameter card it produces records the same value for downstream consumers (LS-DYNA EPS0, forward solvers). Absent annotation means the quasi-static convention (1.0 /s) — the loader default."@en .
+    rdfs:comment "Johnson-Cook reference strain rate (epsilon-dot-zero, /s) that the C bounds / C value are expressed against. C is meaningless without its reference rate, so the two travel together: a bounds card declares the convention its C corridor was authored in, and the parameter card it produces records the same value for downstream consumers (LS-DYNA EPS0, forward solvers). Absent annotation means the quasi-static convention (1.0 /s) — the loader default."@en ;
+    dyn:hasValueRole dyn:SpecifiedValue .
 
 #################################################################
 #    Bounds derivation (versioned cards)
@@ -508,7 +510,8 @@ dyn:hasDerivationStrainRange rdf:type owl:ObjectProperty, owl:FunctionalProperty
                   owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds ) ] ;
     rdfs:range dyn:BoundsQuantityValue ;
     rdfs:label "Derivation Strain Range"@en ;
-    rdfs:comment "In-window true-strain envelope (qudt:lowerBound / qudt:upperBound, dimensionless) of the dataset this card was derived from."@en .
+    rdfs:comment "In-window true-strain envelope (qudt:lowerBound / qudt:upperBound, dimensionless) of the dataset this card was derived from."@en ;
+    dyn:hasValueRole dyn:DeterminedValue .
 
 dyn:hasDerivationStrainRateRange rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
@@ -517,14 +520,16 @@ dyn:hasDerivationStrainRateRange rdf:type owl:ObjectProperty, owl:FunctionalProp
     qudt:hasQuantityKind qkdv:StrainRate ;
     dyn:hasUnit "unit:PER-SEC" ;
     rdfs:label "Derivation Strain-Rate Range"@en ;
-    rdfs:comment "Sustained-rate envelope (/s; qudt:lowerBound = smallest per-test median in-window |rate|, qudt:upperBound = pooled max) of the dataset this card was derived from.  The C corridor's validity is a function of this lever arm together with dyn:hasReferenceStrainRate — a loader consuming this card on a dataset extending materially below the lower bound should warn that the corridor was not authored for that regime."@en .
+    rdfs:comment "Sustained-rate envelope (/s; qudt:lowerBound = smallest per-test median in-window |rate|, qudt:upperBound = pooled max) of the dataset this card was derived from.  The C corridor's validity is a function of this lever arm together with dyn:hasReferenceStrainRate — a loader consuming this card on a dataset extending materially below the lower bound should warn that the corridor was not authored for that regime."@en ;
+    dyn:hasValueRole dyn:DeterminedValue .
 
 dyn:hasDerivationTstarRange rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds ) ] ;
     rdfs:range dyn:BoundsQuantityValue ;
     rdfs:label "Derivation T* Range"@en ;
-    rdfs:comment "In-window homologous-temperature envelope (qudt:lowerBound / qudt:upperBound, dimensionless) of the dataset this card was derived from.  On an adiabatic room-temperature campaign the upper bound is the self-heating reach (~0.08 on SS316) — the span over which the thermal parameter (m / C3) is actually conditioned."@en .
+    rdfs:comment "In-window homologous-temperature envelope (qudt:lowerBound / qudt:upperBound, dimensionless) of the dataset this card was derived from.  On an adiabatic room-temperature campaign the upper bound is the self-heating reach (~0.08 on SS316) — the span over which the thermal parameter (m / C3) is actually conditioned."@en ;
+    dyn:hasValueRole dyn:DeterminedValue .
 
 dyn:hasCorridorProvenanceFlag rdf:type owl:DatatypeProperty ;
     rdfs:domain [ rdf:type owl:Class ;

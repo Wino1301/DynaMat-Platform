@@ -156,7 +156,8 @@ dyn:hasModelSizeX rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasSelectorRole "column" ;
     gui:hasSelectorOrder 4 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Bounding-box extent along X (mm). User-input on manufacturing instances; pulled from Specimen.hasOriginalLength on FEA instances."@en .
+    rdfs:comment "Bounding-box extent along X (mm). User-input on manufacturing instances; pulled from Specimen.hasOriginalLength on FEA instances."@en ;
+    dyn:hasValueRole dyn:SpecifiedValue .
 
 dyn:hasModelSizeY rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SpecimenModel ;
@@ -170,7 +171,8 @@ dyn:hasModelSizeY rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasSelectorRole "column" ;
     gui:hasSelectorOrder 5 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Bounding-box extent along Y (mm). User-input on manufacturing instances; pulled from Specimen.hasOriginalWidth on FEA instances."@en .
+    rdfs:comment "Bounding-box extent along Y (mm). User-input on manufacturing instances; pulled from Specimen.hasOriginalWidth on FEA instances."@en ;
+    dyn:hasValueRole dyn:SpecifiedValue .
 
 dyn:hasModelSizeZ rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SpecimenModel ;
@@ -184,7 +186,8 @@ dyn:hasModelSizeZ rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasSelectorRole "column" ;
     gui:hasSelectorOrder 6 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Bounding-box extent along Z (mm). User-input on manufacturing instances; pulled from Specimen.hasOriginalHeight on FEA instances."@en .
+    rdfs:comment "Bounding-box extent along Z (mm). User-input on manufacturing instances; pulled from Specimen.hasOriginalHeight on FEA instances."@en ;
+    dyn:hasValueRole dyn:SpecifiedValue .
 
 dyn:hasModelShape rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SpecimenModel ;
@@ -209,7 +212,8 @@ dyn:hasModelCylinderRadius rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 5 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Cylinder radius (mm). Required when hasModelShape = dyn:CylindricalShape; ignored otherwise."@en .
+    rdfs:comment "Cylinder radius (mm). Required when hasModelShape = dyn:CylindricalShape; ignored otherwise."@en ;
+    dyn:hasValueRole dyn:SpecifiedValue .
 
 # Voxel pitch: reuses promoted-domain-free dyn:hasVoxelSize. SHACL enforces
 # presence on every SpecimenModel subclass.
@@ -252,7 +256,8 @@ dyn:hasSpecimenTranslationX rdf:type owl:ObjectProperty, owl:FunctionalProperty 
     gui:hasGroupOrder 3 ;
     gui:hasDisplayOrder 1 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Per-specimen lattice origin shift along X (mm), modelling how this physical specimen was cut from the lattice stock.  Composed additively with the design's hasOriginOffsetFracX as (translation_mm / cell_length_x_mm) mod 1.  Default 0 = aligned with design intent."@en .
+    rdfs:comment "Per-specimen lattice origin shift along X (mm), modelling how this physical specimen was cut from the lattice stock.  Composed additively with the design's hasOriginOffsetFracX as (translation_mm / cell_length_x_mm) mod 1.  Default 0 = aligned with design intent."@en ;
+    dyn:hasValueRole dyn:SpecifiedValue .
 
 dyn:hasSpecimenTranslationY rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:ModelInstance ;
@@ -264,7 +269,8 @@ dyn:hasSpecimenTranslationY rdf:type owl:ObjectProperty, owl:FunctionalProperty 
     gui:hasGroupOrder 3 ;
     gui:hasDisplayOrder 2 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Per-specimen lattice origin shift along Y (mm).  See hasSpecimenTranslationX for the composition rule."@en .
+    rdfs:comment "Per-specimen lattice origin shift along Y (mm).  See hasSpecimenTranslationX for the composition rule."@en ;
+    dyn:hasValueRole dyn:SpecifiedValue .
 
 dyn:hasSpecimenTranslationZ rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:ModelInstance ;
@@ -276,7 +282,8 @@ dyn:hasSpecimenTranslationZ rdf:type owl:ObjectProperty, owl:FunctionalProperty 
     gui:hasGroupOrder 3 ;
     gui:hasDisplayOrder 3 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Per-specimen lattice origin shift along Z (mm).  See hasSpecimenTranslationX for the composition rule."@en .
+    rdfs:comment "Per-specimen lattice origin shift along Z (mm).  See hasSpecimenTranslationX for the composition rule."@en ;
+    dyn:hasValueRole dyn:SpecifiedValue .
 
 #################################################################
 #    Properties — SpecimenModel: export configuration (formats + decimation)
@@ -386,7 +393,8 @@ dyn:hasRingExtensionDepth rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 2 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Per-side Z-axis extension depth (mm). Non-zero value means the ring extension is enabled; zero means disabled. Clamps to one voxel if sub-pitch."@en .
+    rdfs:comment "Per-side Z-axis extension depth (mm). Non-zero value means the ring extension is enabled; zero means disabled. Clamps to one voxel if sub-pitch."@en ;
+    dyn:hasValueRole dyn:SpecifiedValue .
 
 #################################################################
 #    Properties — ModelInstance: porosity
@@ -422,7 +430,8 @@ dyn:hasInterfaceShellDepth rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 2 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Geometric depth of the per-phase interface shell at the Phase1/Phase2 boundary (mm). 0 disables the shell. Used by strut topologies — the 3-lattice trick re-voxelises at rod_thickness ± interface_depth_mm and returns the shell exactly this thick centred on the strut surface, which the porosity injector then carves voids in. TPMS topologies use hasInterfaceWidthFraction (field-distance percentile) instead. Moved from LatticeDesign to the instance side 2026-05-22 — porosity geometry varies by realisation."@en .
+    rdfs:comment "Geometric depth of the per-phase interface shell at the Phase1/Phase2 boundary (mm). 0 disables the shell. Used by strut topologies — the 3-lattice trick re-voxelises at rod_thickness ± interface_depth_mm and returns the shell exactly this thick centred on the strut surface, which the porosity injector then carves voids in. TPMS topologies use hasInterfaceWidthFraction (field-distance percentile) instead. Moved from LatticeDesign to the instance side 2026-05-22 — porosity geometry varies by realisation."@en ;
+    dyn:hasValueRole dyn:SpecifiedValue .
 
 dyn:hasInterfaceWidthFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:ModelInstance ;

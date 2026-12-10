@@ -1,4 +1,4 @@
-"""Generate SHACL shapes from T-Box annotations: the canonical storage unit.
+"""Generate SHACL shapes from T-Box annotations: storage unit and value roles.
 
 Role
 ----
@@ -12,9 +12,16 @@ two T-Box annotations into plain SHACL node shapes, one per annotated
 property, so the save gate enforces them with the rest of the shapes
 and any SHACL tool can apply them to an exported graph.
 
+The value-role annotations get the same treatment
+(:func:`build_value_role_shapes`): ``dyn:hasValueRole`` and
+``dyn:hasValueRoleOrder`` say which roles (``dyn:SpecifiedValue`` /
+``dyn:MeasuredValue`` / ``dyn:DeterminedValue``) a property's values can
+play, and the generated shapes refuse any other and, on a property that
+is not functional, a second value of one role.
+
 The shapes are generated, not written: the T-Box is the only copy of
-which unit a property stores, so a new measurement property is covered
-the moment it is annotated.  :class:`InputContract` merges them into
+which unit a property stores and which roles it holds, so a new
+measurement property is covered the moment it is annotated.  :class:`InputContract` merges them into
 its shapes graph once per contract (see
 :meth:`InputContract._get_shapes_graph`); they are never added to the
 ontology graph itself, where form-building code reads shapes.
@@ -28,6 +35,12 @@ Ontology Terms
   predicate each shape constrains
 - ``sh:targetObjectsOf`` / ``sh:or`` / ``sh:not`` / ``sh:class`` /
   ``sh:in`` — the SHACL Core terms the shapes use
+- ``dyn:hasValueRole`` / ``dyn:hasValueRoleOrder`` — a property's entry
+  role and the roles it holds
+- ``dyn:SpecifiedValue`` / ``dyn:MeasuredValue`` / ``dyn:DeterminedValue``
+  — the role classes the role shapes test with ``sh:class``
+- ``sh:targetSubjectsOf`` / ``sh:qualifiedValueShape`` /
+  ``sh:qualifiedMaxCount`` — one value per role
 - ``sh:Violation`` — severity of every generated shape
 
 Related Modules
@@ -39,6 +52,8 @@ Related Modules
   value it cannot normalise)
 - :mod:`dynamat.ontology.core.namespace_manager` — ``unit:`` /
   ``qkdv:`` expansion
+- :mod:`dynamat.ontology.value_roles` — the role vocabulary and
+  :func:`~dynamat.ontology.value_roles.role_order`
 
 Notes
 -----
@@ -54,6 +69,7 @@ every writer asserts.
 Public API
 ----------
 - :func:`build_unit_conformance_shapes`
+- :func:`build_value_role_shapes`
 - :func:`storage_unit_annotations`
 - :data:`GENERATED_SHAPES_NS`
 """
@@ -181,6 +197,105 @@ def build_unit_conformance_shapes(ontology_graph: Graph) -> Graph:
         alternatives = BNode()
         Collection(shapes, alternatives, [not_qv, conforming])
         shapes.add((shape, SH["or"], alternatives))
+    return shapes
+
+
+def build_value_role_shapes(ontology_graph: Graph) -> Graph:
+    """
+    Build the role shapes of every property annotated with a value role.
+
+    Two shapes per property, each only where it constrains something:
+
+    - ``gen:role_<local name>`` targets the property's objects and
+      refuses a value typed with a role the property does not hold
+      (``dyn:hasValueRoleOrder``, else the single ``dyn:hasValueRole``);
+    - ``gen:roles_<local name>``, for a property that holds several roles
+      and is not ``owl:FunctionalProperty``, targets its subjects and
+      allows one value per role (a functional property allows one value
+      in all, through its class shape).
+
+    An untyped value (written before roles) satisfies both.
+
+    Parameters
+    ----------
+    ontology_graph : rdflib.Graph
+        Graph holding the property definitions.
+
+    Returns
+    -------
+    rdflib.Graph
+        The generated shapes (empty when no property is annotated).
+
+    Examples
+    --------
+    For ``dyn:hasPulsePoints`` (roles Specified then Determined, not
+    functional)::
+
+        gen:role_hasPulsePoints a sh:NodeShape ;
+            sh:targetObjectsOf dyn:hasPulsePoints ;
+            sh:not [ sh:class dyn:MeasuredValue ] .
+        gen:roles_hasPulsePoints a sh:NodeShape ;
+            sh:targetSubjectsOf dyn:hasPulsePoints ;
+            sh:property [ sh:path dyn:hasPulsePoints ;
+                          sh:qualifiedValueShape [ sh:class dyn:SpecifiedValue ] ;
+                          sh:qualifiedMaxCount 1 ] ,
+                        [ sh:path dyn:hasPulsePoints ;
+                          sh:qualifiedValueShape [ sh:class dyn:DeterminedValue ] ;
+                          sh:qualifiedMaxCount 1 ] .
+    """
+    from dynamat.ontology.value_roles import ROLE_CLASSES, ROLES, role_order
+
+    shapes = Graph()
+    shapes.bind("sh", SH)
+    shapes.bind("gen", GENERATED_SHAPES_NS)
+    annotated = sorted(p for p in set(ontology_graph.subjects(_DYN.hasValueRole, None))
+                       if isinstance(p, URIRef))
+    for prop in annotated:
+        local = NamespaceManager.extract_local_name(str(prop))
+        allowed = role_order(ontology_graph, prop)
+        if not allowed:
+            logger.warning("dyn:%s has a dyn:hasValueRole that is not a role class; "
+                           "no role shape generated for it", local)
+            continue
+        refused = [r for r in ROLES if r not in allowed]
+        if refused:
+            shape = GENERATED_SHAPES_NS[f"role_{local}"]
+            shapes.add((shape, RDF.type, SH.NodeShape))
+            shapes.add((shape, SH.targetObjectsOf, prop))
+            shapes.add((shape, SH.severity, SH.Violation))
+            shapes.add((shape, RDFS.comment, Literal(
+                f"Generated from the dyn:hasValueRole / dyn:hasValueRoleOrder annotations "
+                f"of dyn:{local}; do not edit, annotate the property instead.")))
+            shapes.add((shape, SH.message, Literal(
+                f"A value on dyn:{local} plays one of its roles ({', '.join(allowed)}); "
+                f"it is typed {' or '.join(refused)}.")))
+            inner = BNode()
+            shapes.add((shape, SH["not"], inner))
+            if len(refused) == 1:
+                shapes.add((inner, SH["class"], ROLE_CLASSES[refused[0]]))
+            else:
+                members = []
+                for role in refused:
+                    member = BNode()
+                    shapes.add((member, SH["class"], ROLE_CLASSES[role]))
+                    members.append(member)
+                alternatives = BNode()
+                Collection(shapes, alternatives, members)
+                shapes.add((inner, SH["or"], alternatives))
+        if len(allowed) > 1 and (prop, RDF.type, OWL.FunctionalProperty) not in ontology_graph:
+            shape = GENERATED_SHAPES_NS[f"roles_{local}"]
+            shapes.add((shape, RDF.type, SH.NodeShape))
+            shapes.add((shape, SH.targetSubjectsOf, prop))
+            shapes.add((shape, SH.severity, SH.Violation))
+            for role in allowed:
+                constraint, qualified = BNode(), BNode()
+                shapes.add((shape, SH.property, constraint))
+                shapes.add((constraint, SH.path, prop))
+                shapes.add((constraint, SH.qualifiedValueShape, qualified))
+                shapes.add((qualified, SH["class"], ROLE_CLASSES[role]))
+                shapes.add((constraint, SH.qualifiedMaxCount, Literal(1)))
+                shapes.add((constraint, SH.message, Literal(
+                    f"dyn:{local} holds one {role.lower()} value at most.")))
     return shapes
 
 
