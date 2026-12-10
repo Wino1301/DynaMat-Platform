@@ -53,6 +53,7 @@ class TestTargets:
         ("incident_stress", lambda s: s.incident_stress),
         ("applied_stress", lambda s: s.applied_stress),
         ("strain", lambda s: s.peak_strain),
+        ("trap_gap", lambda s: s.travel.to_fall),
     ])
     def test_any_start_gives_the_same_shot(self, shot, target, read):
         again = plan_shot(SETUP, target, read(shot))
@@ -147,3 +148,23 @@ def test_imports_cold_without_qt():
     code = ("import sys, dynamat.mechanical.shpb.planning; "
             "sys.exit(any(m.startswith('PyQt6.QtWidgets') for m in sys.modules))")
     assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
+
+
+class TestTrapGap:
+    def test_bar_end_travel(self, shot):
+        assert shot.travel.whole == pytest.approx(25.0 * 0.3048 / 4924.0, rel=1e-3)
+        assert 0.8 * shot.travel.whole < shot.travel.to_fall < shot.travel.whole
+        assert shot.trap_gap is None
+
+    def test_the_gap_grows_with_the_velocity(self, shot):
+        assert SETUP.travel(50.0).to_fall == pytest.approx(2 * shot.travel.to_fall)
+
+    def test_started_from_a_gap(self):
+        planned = plan_shot(SETUP, "trap_gap", 1.5e-3)
+        assert planned.trap_gap == 1.5e-3
+        assert planned.travel.to_fall == pytest.approx(1.5e-3, rel=1e-6)
+
+    def test_a_closed_trap_moves_the_end_less(self, shot):
+        closed = plan_shot(replace(SETUP, pulse_share=trap_share("dyn:MomentumTrap_Full")),
+                           "velocity", 25.0)
+        assert closed.travel.whole == pytest.approx(2 / 3 * shot.travel.whole, rel=1e-6)

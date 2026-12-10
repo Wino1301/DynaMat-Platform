@@ -19,8 +19,8 @@ from shpb_planner_fixtures import (
 
 from dynamat.mechanical.shpb.planning import (
     METHODS, MissingCatalogValue, PulseRamps, compare_test, comparison_table,
-    flow_stress, list_specimens, prepare_setup, read_bar, read_recorded_shot,
-    read_specimen,
+    ShotSetup, flow_stress, list_specimens, prepare_setup, read_bar,
+    read_recorded_shot, read_specimen,
 )
 from dynamat.models.calibration.pinn.forward.inputs import SpecimenGeometry
 from dynamat.models.constitutive import PowerLaw
@@ -193,6 +193,29 @@ class TestRecordedShot:
         flat = read_recorded_shot(om, by_id["PT_Flat_SHPBTest"], [root])
         assert flat.velocity is flat.incident_stress is flat.applied_stress is None
         assert "no plateau" in flat.warnings[0]
+
+    def test_the_trap_gap_on_record_and_the_bar_end_travel(self, campaign):
+        """The gap in its own unit; the fired pulse moves the end as planned."""
+        om, history, root = campaign
+        source = root / "PT_S05" / "processed" / "PT_S05_SHPBTest_processed.parquet"
+        gap = "    dyn:hasMomentumTrapTailoredDistance " + quantity(1850.0, "MicroM") + " ;\n"
+        write_specimen(root / "PT_Gap", "PT_Gap")
+        write_test(root / "PT_Gap", "PT_Gap", 45.0 * PSI, None, extra=gap)
+        pd.read_parquet(source).to_parquet(
+            root / "PT_Gap" / "processed" / "PT_Gap_SHPBTest_processed.parquet")
+        om.bump_disk_reload_count()
+        by_id = {t.test_id: t for t in _tests(om, history, root)}
+        assert by_id["PT_S05_SHPBTest"].trap_gap is None
+        shot = read_recorded_shot(om, by_id["PT_Gap_SHPBTest"], [root])
+        assert shot.trap_gap == pytest.approx(1.85e-3)
+        material, law = flow_stress(om, "dyn:PT_NoCard")
+        planned = ShotSetup(
+            bar=read_bar(om, "dyn:PT_IncidentBar"), striker_length=LENGTH,
+            specimen=SpecimenGeometry(6.35e-3, math.pi * 3.175e-3 ** 2),
+            material=material, source=law, ramps=RAMPS,
+        ).travel(GUN.velocity(45.0 * PSI))
+        assert shot.travel.to_fall == pytest.approx(planned.to_fall, rel=0.01)
+        assert shot.travel.whole == pytest.approx(planned.whole, rel=0.01)
 
     def test_a_file_without_the_bar_pulses(self, campaign):
         om, history, root = campaign

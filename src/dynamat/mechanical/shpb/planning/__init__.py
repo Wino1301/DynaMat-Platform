@@ -13,7 +13,8 @@ See :mod:`.catalog` (catalog values) and :mod:`.history` (test records).
 
 Related Modules
 ---------------
-- :mod:`.pulse` — plateau, rise and fall of a recorded incident pulse.
+- :mod:`.pulse` — plateau, rise and fall of a recorded incident pulse;
+  how far a pulse moves the bar end (the momentum trap's gap).
 - :mod:`.history` — the recorded shots.
 - :mod:`.launch` — pressure to velocity, and typical ramps, from them.
 - :mod:`.catalog` — solver inputs from the catalog and calibration cards.
@@ -38,7 +39,8 @@ Public API
   :func:`flow_stress`, :func:`card_law`, :func:`power_law`,
   :func:`power_laws`, :class:`CatalogPowerLaw`,
   :class:`MissingCatalogValue`
-- :func:`measure_incident_pulse`, :class:`IncidentPulse`, :func:`trap_share`
+- :func:`measure_incident_pulse`, :class:`IncidentPulse`, :func:`trap_share`,
+  :func:`trap_closed`, :func:`bar_end_travel`, :class:`BarEndTravel`
 """
 
 from .catalog import (
@@ -63,7 +65,14 @@ from .launch import (
     fit_launch,
     typical_ramps,
 )
-from .pulse import IncidentPulse, measure_incident_pulse, trap_share
+from .pulse import (
+    BarEndTravel,
+    IncidentPulse,
+    bar_end_travel,
+    measure_incident_pulse,
+    trap_closed,
+    trap_share,
+)
 from .recorded import (
     METHODS,
     Comparison,
@@ -115,4 +124,7 @@ __all__ = [
     "measure_incident_pulse",
     "IncidentPulse",
     "trap_share",
+    "trap_closed",
+    "bar_end_travel",
+    "BarEndTravel",
 ]

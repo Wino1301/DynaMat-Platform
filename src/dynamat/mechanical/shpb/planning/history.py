@@ -13,8 +13,8 @@ Ontology Terms
 - ``dyn:SHPBCompression`` — the tests read
 - ``dyn:hasStrikerBar``, ``dyn:hasIncidentBar``, ``dyn:hasPulseShaper``,
   ``dyn:hasMomentumTrap`` — what the shot was fired with
-- ``dyn:hasStrikerLaunchPressure`` — ``qudt:QuantityValue``, converted from
-  its own ``qudt:unit``
+- ``dyn:hasStrikerLaunchPressure``, ``dyn:hasMomentumTrapTailoredDistance``
+  — ``qudt:QuantityValue``, converted from its own ``qudt:unit``
 - ``dyn:hasTestDate`` — orders the shots
 - ``dyn:performedOn`` — the specimen of a test
 
@@ -61,8 +61,8 @@ QUDT = Namespace("http://qudt.org/schema/qudt/")
 
 _LAUNCH_PREDICATES = frozenset({
     DYN.hasStrikerBar, DYN.hasIncidentBar, DYN.hasPulseShaper,
-    DYN.hasMomentumTrap, DYN.hasStrikerLaunchPressure, DYN.hasTestDate,
-    DYN.performedOn,
+    DYN.hasMomentumTrap, DYN.hasMomentumTrapTailoredDistance,
+    DYN.hasStrikerLaunchPressure, DYN.hasTestDate, DYN.performedOn,
     QUDT.numericValue, QUDT.unit,
 })
 
@@ -91,6 +91,8 @@ class RecordedTest:
         Launch pressure, Pa.
     processed : pathlib.Path
         Its processed signals.
+    trap_gap : float or None
+        Gap of a tailored momentum trap, m; ``None`` when not on record.
     """
 
     test_id: str
@@ -102,6 +104,7 @@ class RecordedTest:
     trap: str | None
     pressure: float | None
     processed: Path
+    trap_gap: float | None = None
 
     def read_signals(
         self, om: "OntologyManager", columns: Sequence[str] = (),
@@ -187,6 +190,8 @@ class LaunchHistory:
                     trap=_uri_or_none(graph.value(test, DYN.hasMomentumTrap)),
                     pressure=self._pressure(graph, test) or None,
                     processed=processed,
+                    trap_gap=self._quantity(
+                        graph, test, DYN.hasMomentumTrapTailoredDistance),
                 ))
         return sorted(found, key=lambda t: (t.date, t.test_id))
 
@@ -268,7 +273,11 @@ class LaunchHistory:
 
     def _pressure(self, graph: Graph, test: URIRef) -> float | None:
         """Launch pressure in Pa, from the value's own unit."""
-        node = graph.value(test, DYN.hasStrikerLaunchPressure)
+        return self._quantity(graph, test, DYN.hasStrikerLaunchPressure)
+
+    def _quantity(self, graph: Graph, test: URIRef, predicate: URIRef) -> float | None:
+        """A test's *predicate* value in SI, from its own unit; ``None`` without one."""
+        node = graph.value(test, predicate)
         value = node is not None and graph.value(node, QUDT.numericValue)
         unit = node is not None and graph.value(node, QUDT.unit)
         if not value or not unit:

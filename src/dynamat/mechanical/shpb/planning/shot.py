@@ -7,12 +7,19 @@ the bars, striker, specimen and material (:class:`ShotSetup`) and one
 target, and it returns the whole :class:`Shot`::
 
     pressure  <->  velocity  <->  incident stress  <->  applied stress
-    (launch curve)    \\
-                       solve -> strain, strain rate, specimen stress
+    (launch curve)    |    \\
+                      |     solve -> strain, strain rate, specimen stress
+                  trap gap
 
-Pressure, velocity and the two stresses convert in closed form.  A strain
-target is the solve run backwards: the velocity is searched until the
-predicted peak strain meets it.
+Pressure, velocity, the two stresses and the trap gap convert in closed
+form.  A strain target is the solve run backwards: the velocity is
+searched until the predicted peak strain meets it.
+
+The **trap gap** is how far the planned pulse moves the incident bar's
+impact end before it starts to fall (:func:`.pulse.bar_end_travel`): the
+gap of a tailored momentum trap that closes as the pulse starts to fall.
+The pulse's shape does not depend on the velocity, so the gap grows in
+proportion to it.
 
 Three stresses are kept apart:
 
@@ -52,10 +59,12 @@ from dynamat.models.calibration.pinn.forward.solver import (
 from dynamat.models.constitutive import StressSource
 
 from .launch import LaunchCurve, PulseRamps
+from .pulse import BarEndTravel, bar_end_travel
 
 #: What a plan can start from.  SI units; ``strain`` is true strain.
 Target = Literal[
     "pressure", "velocity", "incident_stress", "applied_stress", "strain",
+    "trap_gap",
 ]
 
 #: Highest striker velocity a strain target is searched to, m/s.
@@ -64,6 +73,8 @@ MAX_VELOCITY = 100.0
 _VELOCITY_XTOL = 0.01
 #: Share of the peak strain rate above which the specimen counts as flowing.
 _FLOWING_SHARE = 0.1
+#: Samples of a planned pulse its bar-end travel is integrated over.
+_TRAVEL_SAMPLES = 4001
 
 
 def flowing(strain_rate: np.ndarray) -> np.ndarray:
@@ -133,6 +144,16 @@ class ShotSetup:
             rise_time=self.ramps.rise_time, fall_time=self.ramps.fall_time,
         )
 
+    def travel(self, velocity: float) -> BarEndTravel:
+        """Return how far the planned pulse at *velocity* moves the bar end."""
+        pulse = self.pulse(velocity)
+        # From before the rise starts: t = 0 is a little way up it.
+        time = np.linspace(-pulse.rise_time, pulse.duration, _TRAVEL_SAMPLES)
+        travel = bar_end_travel(
+            time, np.array([pulse(t) for t in time]), self.bar.wave_speed)
+        assert travel is not None, "a planned pulse always has a plateau"
+        return travel
+
     def respond(self, velocity: float, n_eval: int = 1000) -> SHPBPredictionResult:
         """Return the predicted response at *velocity* (m/s)."""
         return shpb_predict(
@@ -156,8 +177,13 @@ class Shot:
     response : SHPBPredictionResult
         Predicted specimen response and bar pulses (its ``stress`` is in
         MPa).
+    travel : BarEndTravel
+        How far the pulse moves the incident bar's impact end, m.
     warnings : tuple[str, ...]
         What makes the plan doubtful, as sentences for the user.
+    trap_gap : float or None
+        The momentum trap gap the plan started from, m; ``None`` when it
+        started from another quantity.
     """
 
     velocity: float
@@ -165,7 +191,9 @@ class Shot:
     incident_stress: float
     applied_stress: float
     response: SHPBPredictionResult
+    travel: BarEndTravel
     warnings: tuple[str, ...] = ()
+    trap_gap: float | None = None
 
     @property
     def peak_strain(self) -> float:
@@ -250,7 +278,7 @@ def plan_shot(
     target : Target
         Which quantity *value* is.
     value : float
-        In SI units (Pa, m/s); ``"strain"`` is the peak true strain.
+        In SI units (Pa, m/s, m); ``"strain"`` is the peak true strain.
     n_eval : int, default 1000
         Samples of the returned response.
 
@@ -285,6 +313,8 @@ def plan_shot(
         velocity = value / setup.impedance
     elif target == "applied_stress":
         velocity = value / (setup.impedance * setup.area_ratio)
+    elif target == "trap_gap":
+        velocity = value / setup.travel(1.0).to_fall
     else:
         velocity = _velocity_for_strain(setup, value)
 
@@ -297,5 +327,7 @@ def plan_shot(
         incident_stress=incident_stress,
         applied_stress=incident_stress * setup.area_ratio,
         response=response,
+        travel=setup.travel(velocity),
         warnings=_warnings(setup, pressure, incident_stress, response),
+        trap_gap=value if target == "trap_gap" else None,
     )

@@ -20,7 +20,8 @@ the pulse shape is to blame, not the material law.  Nothing is written.
 
 :func:`read_recorded_shot` gives a recorded test in the terms of a planned
 :class:`.shot.Shot` (velocity, incident and applied stress, response, bar
-pulses), to set beside the plans.
+pulses, bar-end travel), to set beside the plans, with the momentum trap
+gap it was fired with.
 
 Ontology Terms
 --------------
@@ -42,8 +43,9 @@ by that test.
 **A recorded shot is measured as the launch history measures it**: the
 velocity is ``2 c eps / share`` from the plateau of the incident pulse
 (:func:`.pulse.measure_incident_pulse`), the incident stress
-``rho c^2 eps``, the same as a plan's ``share rho c V / 2``.  Its bar pulses
-are turned positive-compressive, the solver's sign.
+``rho c^2 eps``, the same as a plan's ``share rho c V / 2``, its bar-end
+travel integrated as a plan's (:func:`.pulse.bar_end_travel`).  Its bar
+pulses are turned positive-compressive, the solver's sign.
 """
 
 from __future__ import annotations
@@ -69,7 +71,7 @@ from dynamat.models.constitutive import StressSource
 
 from .catalog import read_bar
 from .history import LaunchHistory, RecordedTest
-from .pulse import measure_incident_pulse, trap_share
+from .pulse import BarEndTravel, bar_end_travel, measure_incident_pulse, trap_share
 from .setup import prepare_setup
 from .shot import Shot, flowing, mean_flow_rate, plan_shot
 from .specimens import read_specimen
@@ -184,6 +186,9 @@ class RecordedShot:
         pulse has no plateau.
     incident_stress, applied_stress : float or None
         Pa, as a plan's; ``None`` with the velocity.
+    travel : BarEndTravel or None
+        How far the recorded pulse moved the incident bar's impact end, m;
+        ``None`` with the velocity.
     warnings : tuple[str, ...]
         What the record lacks, as sentences for the user.
     """
@@ -195,12 +200,18 @@ class RecordedShot:
     velocity: float | None
     incident_stress: float | None
     applied_stress: float | None
+    travel: BarEndTravel | None
     warnings: tuple[str, ...] = ()
 
     @property
     def pressure(self) -> float | None:
         """Launch pressure on record, Pa."""
         return self.test.pressure
+
+    @property
+    def trap_gap(self) -> float | None:
+        """Momentum trap gap on record, m."""
+        return self.test.trap_gap
 
     @property
     def peak_strain(self) -> float:
@@ -290,15 +301,16 @@ def read_recorded_shot(
     specimen = read_specimen(om, test.specimen, specimen_roots)
     warnings = [] if test.pressure else ["The record has no launch pressure."]
     pulse = measure_incident_pulse(measured.time, measured.incident)
-    velocity = stress = applied = None
+    velocity = stress = applied = travel = None
     if pulse is None:
         warnings.append("The incident pulse has no plateau to read the velocity from.")
     else:
         velocity = 2.0 * bar.wave_speed * pulse.strain / trap_share(test.trap)
         stress = bar.density * bar.wave_speed ** 2 * pulse.strain
         applied = stress * bar.area / specimen.area
+        travel = bar_end_travel(measured.time, measured.incident, bar.wave_speed)
     return RecordedShot(test, measured, bar, specimen, velocity, stress, applied,
-                        tuple(warnings))
+                        travel, tuple(warnings))
 
 
 def read_direct(

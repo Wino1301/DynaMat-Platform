@@ -35,7 +35,18 @@ catalog ────────── power_law ─ PowerLaw ─┴─ any Stre
 | `measured_pulse` | the recorded incident pulse | + bars and equilibrium |
 | `from_pressure` | the launch pressure alone | + launch curve and pulse shape |
 
-`read_recorded_shot` gives a recorded test in a plan's terms instead, to set beside plans: velocity `2 c ε / share` from the incident plateau (as the launch history reads it), incident stress `ρ c² ε` (a plan's `share ρ c V / 2`), applied stress, peak strain and stress, mean strain rate, and the three bar pulses turned positive-compressive, the solver's sign.
+`read_recorded_shot` gives a recorded test in a plan's terms instead, to set beside plans: velocity `2 c ε / share` from the incident plateau (as the launch history reads it), incident stress `ρ c² ε` (a plan's `share ρ c V / 2`), applied stress, peak strain and stress, mean strain rate, bar-end travel, and the three bar pulses turned positive-compressive, the solver's sign; with the momentum trap gap on record.
+
+## The Momentum Trap Gap
+
+With a tailored gap the momentum trap closes once the incident bar's impact end has moved by the gap. The end moves at the particle velocity `c ε(t)`, so `bar_end_travel` integrates `u(t) = c ∫ ε dt` over a pulse, planned or recorded:
+
+| Distance | Definition | Planned pulse |
+|---|---|---|
+| `BarEndTravel.to_fall` | up to where the pulse starts to fall (last at 85 % of its plateau) | grows with the fall time |
+| `BarEndTravel.whole` | over the whole pulse: the widest gap that still closes | `share V L / c`, the striker's momentum over the bar's impedance, whatever the shaper |
+
+`to_fall` is the gap the lab sets: over the 235 recorded tests with a gap on record, the gap is 1.03 times the recorded `to_fall` (median, middle half 1.00 to 1.09) and 0.94 times `whole`. `plan_shot(setup, "trap_gap", gap)` gives the velocity whose `to_fall` is the gap; the pulse's shape does not depend on the velocity, so it is one division.
 
 ## Three Stresses
 
@@ -55,7 +66,7 @@ Classes and individuals:
 
 Properties read from test records:
 - `dyn:hasStrikerBar`, `dyn:hasIncidentBar`, `dyn:hasPulseShaper`, `dyn:hasMomentumTrap`, `dyn:hasTestDate`
-- `dyn:hasStrikerLaunchPressure` — `qudt:QuantityValue`, converted from its own unit
+- `dyn:hasStrikerLaunchPressure`, `dyn:hasMomentumTrapTailoredDistance` — `qudt:QuantityValue`, converted from its own unit
 - `dyn:performedOn` — the specimen
 
 Properties read from specimen records:
@@ -70,20 +81,21 @@ Properties read from the catalog (converted from each property's `dyn:hasUnit`):
 ## Public API
 
 Plan:
-- `plan_shot(setup, target, value, n_eval=1000) -> Shot` — `target` is `"pressure"`, `"velocity"`, `"incident_stress"`, `"applied_stress"` or `"strain"` (true); SI units
+- `plan_shot(setup, target, value, n_eval=1000) -> Shot` — `target` is `"pressure"`, `"velocity"`, `"incident_stress"`, `"applied_stress"`, `"strain"` (true) or `"trap_gap"`; SI units
 - `prepare_setup(om, history, *, bar, striker, specimen, material, source, shaper, trap, ramps, on, without) -> ShotSetup` — from catalog URIs and the recorded shots
-- `ShotSetup` — bars, striker, specimen, material, flow stress, ramps, launch curve
-- `Shot` — every quantity, the predicted response, and `warnings` as sentences
+- `ShotSetup` — bars, striker, specimen, material, flow stress, ramps, launch curve; `travel(velocity)`
+- `Shot` — every quantity, the predicted response, the bar-end `travel`, the `trap_gap` it started from, and `warnings` as sentences
 
 Recorded shots:
 - `LaunchHistory(om, roots=None).family(striker) -> list[LaunchShot]` — every shot with a striker of the same material and diameter
 - `fit_launch(family, striker, striker_length, on=None) -> LaunchCurve | None`
 - `typical_ramps(family, striker, shaper, on=None) -> PulseRamps | None`
-- `measure_incident_pulse(time, strain) -> IncidentPulse | None`, `trap_share(trap) -> float`
+- `measure_incident_pulse(time, strain) -> IncidentPulse | None`, `trap_share(trap) -> float`, `trap_closed(trap) -> bool`
+- `bar_end_travel(time, strain, wave_speed) -> BarEndTravel | None` — the momentum trap's gap
 
 Recorded tests:
 - `list_specimens(om, material) -> list[SpecimenRef]`, `read_specimen(om, uri) -> SpecimenGeometry`
-- `LaunchHistory.tests(specimens) -> list[RecordedTest]` — the analysed tests of those specimens
+- `LaunchHistory.tests(specimens) -> list[RecordedTest]` — the analysed tests of those specimens, each with the trap gap on record
 - `compare_test(om, history, test, material, source, methods=METHODS) -> Comparison` — measurement, predictions, errors, and why a method was skipped
 - `comparison_table(om, comparisons) -> pandas.DataFrame` — one row per test, for a table or a CSV file
 - `read_recorded_shot(om, test) -> RecordedShot` — the test as a plan describes a shot (same attribute names as `Shot`; `response` is the measurement with all three bar pulses)
@@ -146,6 +158,7 @@ print(result.strain_error("from_pressure"), result.skipped)
 
 - **Velocity comes from the pulse, not the laser.** `dyn:hasStrikerVelocity` depends on the gate's distance from the bar end, which early records do not hold. The plateau strain gives `V = 2 c * plateau`. `pulse.py` is the only place that says so.
 - **A closed momentum trap takes a third of the pulse.** The records show it (see `pulse.py`), and `LaunchHistory` corrects for it. A plan for a closed trap must set `ShotSetup.pulse_share = trap_share(trap)`; the default is a trap with a gap, or none.
+- **A recorded travel is not exact enough to tell whether a trap closed.** One in five recorded gaps is a little wider than the whole travel measured on its pulse (median 0.94 times it, 5 % of them above 1.05), within what gauge calibration, wave speed and the window's ends allow; so nothing warns about it. Six records hold gaps far from their pulse's travel: DYNML_A356_0006-0009 hold 0.15 mm (their neighbours 1.50; the pulses moved the bar end 1.7 mm), ELASTIC_SHPB_20260410_0002 holds 10 mm (2.4 mm moved) and DYNML_A356_0027 1.35 mm (0.82 mm moved). Measured 2026-12-10.
 - **The launch curve follows the gun.** `P0` comes from the whole family, the scale from the striker's last 20 shots. To compare a recorded test with its prediction, pass `on=<test date>` and leave the test out of `family`: SS316 tests from 2025 predicted with today's gun read 6 % slow and 16 % low in peak strain, with the gun of their date 0.4 % and 2 %.
 - **Accuracy on SS316** (25 tests, each predicted from its pressure alone with itself left out, medians): velocity -0.4 %, peak true strain -1.7 % (typical error 7 %), peak true stress +2.0 % (typical error 4 %) with the JC ensemble card; the ZA card is the same within 1 %. Measured 2026-12-08. The card was calibrated on most of these tests (not 0001, 0028, 0036, 0039-0041), so this mostly checks the launch curve, the pulse and the solver, not the card.
 - **Below a card's rates the plan asks for too little pressure.** Every SS316 calibration is trained on 965-3064 /s. The three gentle tests below that (0028, 0001, 0036: 450-760 /s, 7-14 % true strain) are 12-24 % stronger than the Ensemble 004 card along their own trajectory, and predicted from their pressure they strain 43-58 % more than they did. Its network, read inside its box, does little better (strain 42-55 % high). Measured 2026-12-10.
