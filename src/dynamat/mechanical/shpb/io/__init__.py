@@ -21,6 +21,10 @@ Six modules wire the SHPB analysis state to and from disk:
   unit-aware SI conversion of every numeric input.
 - :func:`build_series_graph` — assemble the windowed + processed
   ``dyn:DataSeries`` RDF graph from calculator outputs.
+- :mod:`response_end` — the one reader of the operator's end of the
+  response (``dyn:hasResponseEndIndex``): from a form, a record, or the
+  test TTL beside a processed file, and the cut of results and frames
+  (imported as a module, not re-exported).
 
 Ontology Terms
 --------------

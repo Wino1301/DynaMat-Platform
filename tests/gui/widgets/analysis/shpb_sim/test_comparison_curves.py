@@ -264,3 +264,24 @@ class TestAdaptiveLabels:
         _write_sim(sdir, 1, strain=[0.0, 0.05], stress=[0.0, 840.0])
         # no parquet -> nothing to compare against
         assert CC.load_comparison_curves("DYNML-SS316-0001") is None
+
+
+class TestExperimentResponseEnd:
+    """The experiment curve stops at the test's response end, as the sim's boundary curve does (2026-12-10)."""
+
+    def test_cut_at_the_end(self, patched_dir):
+        sdir = patched_dir / "DYNML-SS316-0001"
+        sdir.mkdir()
+        _write_exp(sdir, strain=[0.0, 0.02, 0.04, 0.06], stress=[0.0, 500.0, 900.0, 100.0])
+        (sdir / "DYNML-SS316-0001_SHPBTest.ttl").write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "dyn:DYNML_SS316_0001_SHPBTest dyn:hasAlignmentParams [ dyn:hasResponseEndIndex 3 ] .\n",
+            encoding="utf-8")
+        strain, stress = CC._load_experiment(sdir)
+        assert np.allclose(stress, [0.0, 500.0, 900.0]) and len(strain) == 3
+
+    def test_no_record_keeps_the_whole_curve(self, patched_dir):
+        sdir = patched_dir / "DYNML-SS316-0001"
+        sdir.mkdir()
+        _write_exp(sdir, strain=[0.0, 0.02, 0.04, 0.06], stress=[0.0, 500.0, 900.0, 100.0])
+        assert len(CC._load_experiment(sdir)[1]) == 4

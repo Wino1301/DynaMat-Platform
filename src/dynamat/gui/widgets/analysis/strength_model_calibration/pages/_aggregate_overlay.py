@@ -292,7 +292,7 @@ def render_aggregate(
                 s.runs, grid, x_col="strain", y_col="stress",
                 statistic=cfg.statistic, smoothing=cfg.smoothing,
                 std_smoothing=cfg.std_smoothing, ddof=cfg.ddof,
-                trim=cfg.trim, max_points=cfg.resolved_max_points(),
+                trim=cfg.trim,
             )
             mask = gating_mask(result, cfg.min_runs(len(s.runs)))
             drawn += plot_aggregate_band(

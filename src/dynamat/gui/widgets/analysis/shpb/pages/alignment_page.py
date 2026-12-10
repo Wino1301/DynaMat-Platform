@@ -55,6 +55,21 @@ shown at the value it was aligned with
 (:func:`~dynamat.mechanical.shpb.pipeline.absent_weights`), not the
 current default.
 
+**The response end** (2026-12-10): ``dyn:hasResponseEndIndex``, in the
+form's first group after Front Threshold, is the operator's end of the
+specimen response, an exclusive sample index on the incident segment
+(0, shown "full segment": none).  Set after a run, it shows as a line on
+both plots with its time after t = 0 under the form; the pages after this
+one show and evaluate the response up to it, while ``processed/`` keeps
+the whole segment.  It moves with the windows and shifts; a change of the
+shifts after it was set is flagged (log and status) for a second look, an
+alignment in another segment length clears it
+(:func:`~dynamat.mechanical.shpb.pipeline._finish_alignment`;
+``dyn:hasCenteredSegmentPoints``, the length of the last alignment and
+the frame the end belongs to, is kept on the state, not on the form).  Next refuses an end before t = 0 or past the
+segment (:func:`~dynamat.mechanical.shpb.pipeline.response_end_problem`).
+Hidden on an elastic bar-on-bar test.
+
 Ontology Terms
 --------------
 - ``dyn:AlignmentParams`` — class targeted by the form
@@ -77,6 +92,11 @@ Ontology Terms
   :meth:`_get_front_threshold`; an operator value pair (the ontology
   default computed, the form's value the operator's when it differs)
 - ``dyn:hasFrontIndex`` — the resulting t=0 sample index
+- ``dyn:hasResponseEndIndex`` — the operator's end of the response
+  (:mod:`~dynamat.mechanical.shpb.io.response_end`)
+- ``dyn:hasCenteredSegmentPoints`` — the segment length of the last
+  alignment (set by the pipeline, not a form field), the frame of the
+  response end
 - ``dyn:ShiftSearchActivity`` — the search, its passes and chosen run
   (the last pass's box and the run's seed replay the shifts)
 
@@ -118,10 +138,12 @@ from ......mechanical.shpb.core.pulse_alignment import (
 from ......mechanical.shpb.io import shift_search as SS
 from ......mechanical.shpb.io.record_writer import alignment_graph
 from ......mechanical.shpb.io import operator_values as OV
+from ......mechanical.shpb.io import response_end as RE
 from ......mechanical.shpb.io.record_writer import active_pulses
 from ......mechanical.shpb.pipeline import (
     absent_weights, alignment_weights, align_shifts, apply_stored_shifts, automatic_search_box,
-    computed_settings, form_number, note_operator_setting, search_mode, segment_points,
+    computed_settings, form_number, note_operator_setting, response_end, response_end_problem,
+    search_mode,
 )
 from ......ontology.query import extract_numeric_value
 from .....builders.customizable_form_builder import CustomizableFormBuilder
@@ -199,6 +221,11 @@ class AlignmentPage(BaseSHPBPage):
         self._override_spins: Dict[str, QSpinBox] = {}
         self._override_labels: Dict[str, QLabel] = {}
         self._computed_label: Optional[QLabel] = None
+        # The operator's response end: its field, the line under the form,
+        # and the applied shifts it was set (or loaded) with, to flag a change.
+        self._end_spin: Optional[QSpinBox] = None
+        self._end_label: Optional[QLabel] = None
+        self._end_shifts: Optional[tuple] = None
 
     def _setup_ui(self) -> None:
         """Setup page UI with ontology-driven form."""
@@ -213,6 +240,22 @@ class AlignmentPage(BaseSHPBPage):
             ALIGNMENT_CLASS, parent=None
         )
         params_layout.addWidget(self._form_widget)
+
+        # The response end (a form field): 0 reads "full segment"; under the
+        # form, where it falls in time.
+        end_field = self._form_widget.form_fields.get(RE.RESPONSE_END)
+        if end_field is not None and isinstance(end_field.widget, QSpinBox):
+            self._end_spin = end_field.widget
+            self._end_spin.setSpecialValueText("full segment")
+            self._end_spin.setSingleStep(100)
+            self._end_spin.setToolTip(
+                "Where the specimen response ends: a sample on the incident segment (the aligned "
+                "frame; exclusive). The pages after this one show and evaluate the response up to "
+                "it; the processed files keep the whole segment. 0: the whole segment.")
+            self._end_spin.valueChanged.connect(self._on_response_end_changed)
+        self._end_label = QLabel("Response end: full segment")
+        self._end_label.setStyleSheet("color: gray; font-size: 10px;")
+        params_layout.addWidget(self._end_label)
 
         # The requested pass-1 search box (dyn:hasTransmittedShift /
         # dyn:hasReflectedShift corridors), built here: the properties carry
@@ -309,6 +352,7 @@ class AlignmentPage(BaseSHPBPage):
         self._restore_params()
         self._propose_box()
         self._show_operator_shifts()
+        self._configure_response_end()
         if self.state.has_aligned_pulses():
             self._update_results_display()
             self._restore_log_display()
@@ -338,6 +382,11 @@ class AlignmentPage(BaseSHPBPage):
         # Save parameters (the t = 0 threshold: the operator's when it
         # differs from the computed one)
         self._save_params()
+        problem = response_end_problem(self.state)
+        if problem:
+            self.show_warning("Response End", f"{problem}. Set it after t = 0 and inside the segment, "
+                                              f"or to 0 (the whole segment).")
+            return False
         note_operator_setting(
             self.state, OV.FRONT_THRESHOLD, (self.state.alignment_form_data or {}).get(OV.FRONT_THRESHOLD),
             computed_settings(self.state, self.ontology_manager, active_pulses(self.state)))
@@ -387,7 +436,15 @@ class AlignmentPage(BaseSHPBPage):
         """
         data = self.state.alignment_form_data
         if data:
-            self.form_builder.set_form_data(self._form_widget, {**absent_weights(data), **data})
+            # A restore is not the operator's edit of the response end.
+            if self._end_spin is not None:
+                self._end_spin.blockSignals(True)
+            try:
+                self.form_builder.set_form_data(self._form_widget, {**absent_weights(data), **data})
+            finally:
+                if self._end_spin is not None:
+                    self._end_spin.blockSignals(False)
+        self._show_end(RE.response_end_of(data))
         self._show_box(data or {})
 
     def _save_params(self) -> None:
@@ -395,15 +452,139 @@ class AlignmentPage(BaseSHPBPage):
 
         Merges widget values with the values the form does not hold: the
         box and region the last run searched (set by :meth:`_run_alignment`,
-        so the record's box is the one its search used).
+        so the record's box is the one its search used).  The response end
+        is the field's alone (0, "full segment": none, never the state's
+        older value), the segment length the alignment's
+        (:meth:`_with_alignment_frame`).
         """
-        form_data = self.form_builder.get_form_data(self._form_widget)
+        form_data = self._with_alignment_frame(self.form_builder.get_form_data(self._form_widget))
         # Preserve computed values already in state that the form may not capture
         if self.state.alignment_form_data:
             for key, value in self.state.alignment_form_data.items():
-                if key not in form_data and value is not None:
+                if key not in form_data and key != RE.RESPONSE_END and value is not None:
                     form_data[key] = value
         self.state.alignment_form_data = form_data
+
+    def _with_alignment_frame(self, form_data: Dict) -> Dict:
+        """*form_data* with the field values the page owns: the response end (none at 0) and the frame.
+
+        ``dyn:hasCenteredSegmentPoints`` is the segment length of the last
+        alignment (``state.alignment_form_data``; the loaded record's
+        before a run; not a form field): it is the frame the response end
+        was set in, which an alignment in another length clears.
+        """
+        form_data = dict(form_data)
+        if RE.response_end_of(form_data) is None:
+            form_data.pop(RE.RESPONSE_END, None)
+        frame = (self.state.alignment_form_data or {}).get(RE.SEGMENT_POINTS_COPY)
+        if frame is None:
+            form_data.pop(RE.SEGMENT_POINTS_COPY, None)
+        else:
+            form_data[RE.SEGMENT_POINTS_COPY] = frame
+        return form_data
+
+    # ------------------------------------------------------------------ #
+    #  The response end                                                    #
+    # ------------------------------------------------------------------ #
+
+    def _configure_response_end(self) -> None:
+        """Hide the field on an elastic test; remember the shifts a loaded end was set with."""
+        field = self._form_widget.form_fields.get(RE.RESPONSE_END) if self._form_widget else None
+        if field is not None:
+            for widget in (field.widget, field.label_widget):
+                if widget is not None:
+                    widget.setVisible(not self.state.is_elastic)
+        if self._end_label is not None:
+            self._end_label.setVisible(not self.state.is_elastic)
+        # The shifts an end on the state was set with: the record's for a
+        # loaded end, kept across visits; none without an end.
+        if response_end(self.state) is None:
+            self._end_shifts = None
+        elif self._end_shifts is None:
+            search = self.state.loaded_shift_search or self.state.shift_search
+            self._end_shifts = tuple(search.applied) if search is not None else None
+
+    def _show_end(self, end: Optional[int]) -> None:
+        """Put *end* in the field (0: none) without counting it as the operator's edit."""
+        if self._end_spin is None:
+            return
+        self._end_spin.blockSignals(True)
+        self._end_spin.setValue(int(end or 0))
+        self._end_spin.blockSignals(False)
+        self._show_end_label()
+
+    def _field_end(self) -> Optional[int]:
+        """The end the field holds (``None``: the whole segment)."""
+        if self._end_spin is None:
+            return None
+        return RE.response_end_of({RE.RESPONSE_END: self._end_spin.value()})
+
+    def _on_response_end_changed(self, _value: int) -> None:
+        """The operator moved the end: into the state, the plots redrawn, the shifts it is set at kept.
+
+        An end typed here is set in the segment on screen, so its frame is
+        that segment's length, not a loaded record's stored
+        ``dyn:hasCenteredSegmentPoints`` (records exported before 2026-12-10
+        can store the form's stale 15000 beside a 25000-point segment: the
+        next run would clear the end as set in another length).
+        """
+        data = dict(self.state.alignment_form_data or {})
+        end = self._field_end()
+        if end is None:
+            data.pop(RE.RESPONSE_END, None)
+        else:
+            data[RE.RESPONSE_END] = end
+            incident = (self.state.segmented_pulses or {}).get("incident")
+            if incident is not None:
+                data[RE.SEGMENT_POINTS_COPY] = int(len(incident))
+        self.state.alignment_form_data = data
+        search = self.state.shift_search
+        self._end_shifts = tuple(search.applied) if search is not None and end is not None else None
+        self._show_end_label()
+        self._update_plots()
+
+    def _show_end_label(self) -> None:
+        """Under the form: where the end falls in time after t = 0, or why it cannot be used."""
+        if self._end_label is None:
+            return
+        end = self._field_end()
+        if end is None:
+            self._end_label.setText("Response end: full segment")
+            self._end_label.setStyleSheet("color: gray; font-size: 10px;")
+            return
+        time = self.state.time_vector
+        problem = response_end_problem(self.state) if self.state.has_aligned_pulses() else None
+        if problem:
+            self._end_label.setText(f"Response end: {problem}")
+            self._end_label.setStyleSheet("color: #c06000; font-size: 10px;")
+        elif time is not None and end < len(time):
+            self._end_label.setText(f"Response end: sample {end} of {len(time)}, "
+                                    f"t = {float(time[end]) * 1e3:.1f} us after t = 0")
+            self._end_label.setStyleSheet("color: #6a3d9a; font-size: 10px;")
+        else:
+            self._end_label.setText(f"Response end: sample {end}")
+            self._end_label.setStyleSheet("color: gray; font-size: 10px;")
+
+    def _after_alignment(self, end_before: Optional[int]) -> None:
+        """After an alignment: tell the operator when it cleared the end or moved the shifts under it."""
+        end_after = response_end(self.state)
+        if end_before is not None and end_after is None:
+            self._show_end(None)
+            self._end_shifts = None
+            message = (f"The response end ({end_before}) was set in another segment length and was "
+                       f"cleared: set it again on this segment")
+            self._append_log(f"\nNOTE: {message}")
+            self.set_status(message, is_error=True)
+            return
+        search = self.state.shift_search
+        if end_after is not None and search is not None and self._end_shifts is not None \
+                and tuple(search.applied) != self._end_shifts:
+            message = (f"The shifts changed since the response end was set (T, R "
+                       f"{self._end_shifts} -> {tuple(search.applied)}): check that sample {end_after} "
+                       f"still marks the end you want")
+            self._append_log(f"\nNOTE: {message}")
+            self.set_status(message, is_error=True)
+        self._show_end_label()
 
     def _show_operator_shifts(self) -> None:
         """Fill the operator's shift row from ``state.shift_search`` (a loaded record's operator shifts open checked)."""
@@ -461,11 +642,13 @@ class AlignmentPage(BaseSHPBPage):
             return
         user_t, user_r = self._operator_shifts()
         self.state.shift_search = SS.with_overrides(search, user_t, user_r, is_elastic=self.state.is_elastic)
+        end_before = response_end(self.state)
         try:
             apply_stored_shifts(self.state, (self.state.sampling_interval or 1.0) * 1e-3)
         except (ValueError, KeyError) as exc:
             self.logger.debug(f"Operator shifts not applied yet: {exc}")
             return
+        self._after_alignment(end_before)
         self._update_results_display()
         self._update_plots()
 
@@ -691,7 +874,11 @@ class AlignmentPage(BaseSHPBPage):
 
             # The search reads its inputs (weights, k-linear, front
             # threshold) from the alignment form data, as the headless
-            # service's does: one search, pipeline.search_shifts.
+            # service's does: one search, pipeline.search_shifts.  The
+            # response end and its frame go with them (the alignment clears
+            # an end set in another segment length).
+            form_data = self._with_alignment_frame(form_data)
+            end_before = RE.response_end_of(form_data)
             self.state.alignment_form_data = dict(form_data)
 
             # Attach a temporary log handler for the aligner's messages
@@ -745,13 +932,13 @@ class AlignmentPage(BaseSHPBPage):
             region_start, region_end = PulseAligner.scoring_region(aligned_inc_arr, k_linear)
 
             # The inputs the record stores: the form, the box and region the
-            # search used, the segment length.  The shifts, front index and
-            # the search's evidence are on state.shift_search.
+            # search used, the segment length (set by the alignment).  The
+            # shifts, front index and the search's evidence are on
+            # state.shift_search.
             form_data = dict(self.state.alignment_form_data)
             front_idx = search.front_index
-            form_data[f"{DYN_NS}hasCenteredSegmentPoints"] = segment_points(self.state)
-            self.state.alignment_form_data = form_data
             self._show_box(form_data)
+            self._after_alignment(end_before)
 
             # Show results summary in log
             self._append_log("\n=== Results ===")
@@ -806,7 +993,8 @@ class AlignmentPage(BaseSHPBPage):
         self._show_computed()
 
     def _update_results_display(self) -> None:
-        """Update the display-only label with the region the aligner scores."""
+        """Update the display-only label with the region the aligner scores, and the response end's line."""
+        self._show_end_label()
         k_linear = self.state.get_alignment_param('hasKLinear')
         if k_linear is not None:
             incident = self.state.aligned_pulses.get('incident')
@@ -858,6 +1046,7 @@ class AlignmentPage(BaseSHPBPage):
                 orientation='v', value=0.0,
                 color='k', linestyle='--', linewidth=1, alpha=0.5,
             )
+            self._add_end_line(self.aligned_plot, time)
             self.aligned_plot.refresh()
 
         except Exception as e:
@@ -893,7 +1082,18 @@ class AlignmentPage(BaseSHPBPage):
                 orientation='v', value=0.0,
                 color='k', linestyle='--', linewidth=1, alpha=0.5,
             )
+            self._add_end_line(self.equilibrium_plot, time)
             self.equilibrium_plot.refresh()
 
         except Exception as e:
             self.logger.error(f"Failed to update equilibrium plot: {e}")
+
+    def _add_end_line(self, plot, time) -> None:
+        """The response end as a line at its time (the plots show the whole segment)."""
+        end = response_end(self.state)
+        if end is None or time is None or end >= len(time):
+            return
+        plot.add_reference_line(
+            orientation='v', value=float(time[end]),
+            color='#6a3d9a', linestyle='-', linewidth=1.5, alpha=0.9,
+        )

@@ -15,6 +15,10 @@ in two modes:
   velocity to run a what-if before testing.
 - **Measured** (:class:`MeasuredPulse`) — the real incident pulse from
   the specimen's processed CSV, compared against the observed result.
+  The whole pulse is the input; the integration stops at ``2 L / c`` or
+  at the operator's response end (``dyn:hasResponseEndIndex``, read
+  from the test record beside the CSV; 2026-12-10), whichever comes
+  first, so the prediction covers the response the observed curve keeps.
 
 Unlike the calibration wizard's Level-1 forward pages (which read a live
 ``CalibrationState``), this tab is self-contained: it reconstructs a
@@ -36,7 +40,8 @@ Reads (per selected test, via :attr:`OntologyManager.shpb_queries`):
 / ``dyn:performedOn`` (equipment links), ``dyn:hasOriginalLength``,
 ``dyn:hasWaveSpeed`` / ``dyn:hasElasticModulus`` / ``dyn:hasDensity`` /
 ``dyn:hasOriginalCrossSection``, ``dyn:hasOriginalHeight`` /
-``dyn:hasOriginalDiameter``.  Writes nothing — the tab is plot-only.
+``dyn:hasOriginalDiameter``, ``dyn:hasResponseEndIndex`` (the measured
+mode's end).  Writes nothing — the tab is plot-only.
 
 Related Modules
 ---------------
@@ -171,6 +176,9 @@ class ShpbForwardSolverWidget(QWidget):
         self._tests: list[Any] = []
         self._prediction_cache: dict[str, dict] = {}
         self._measured_cache: dict[str, Any] = {}
+        # test_id -> the response end's time after t = 0 (s): the measured
+        # mode integrates no further.
+        self._measured_end_s: dict[str, float] = {}
         self._worker: Any = None
         self._active_test_id: str | None = None
 
@@ -505,6 +513,7 @@ class ShpbForwardSolverWidget(QWidget):
         self._state = state
         self._prediction_cache = {}
         self._measured_cache = {}
+        self._measured_end_s = {}
         self._clear_plots()
         self._populate_test_table()
         self._solver_controls.setEnabled(True)
@@ -654,11 +663,14 @@ class ShpbForwardSolverWidget(QWidget):
 
         Globs ``<SPECIMENS_DIR>/<specimen>/processed/*processed*.csv`` and
         reads the windowed incident strain + time (ms → s).  ``None`` when
-        no CSV / column is found.
+        no CSV / column is found.  The whole pulse is kept (it is the
+        loading); the time of the test's response end, when it records
+        one, goes to ``_measured_end_s`` (the integration's end).
         """
         try:
             import pandas as pd
             from dynamat.config import config as app_config
+            from dynamat.mechanical.shpb.io import response_end as RE
             from dynamat.models.calibration.pinn.forward.inputs import MeasuredPulse
         except Exception as exc:  # noqa: BLE001
             logger.debug("Measured-pulse deps unavailable: %s", exc)
@@ -685,10 +697,12 @@ class ShpbForwardSolverWidget(QWidget):
             logger.debug("CSV %s missing time/incident columns", candidates[0])
             return None
 
-        return MeasuredPulse(
-            time=df[time_col].to_numpy() / 1000.0,  # ms → s
-            strain=df[inc_col].to_numpy(),
-        )
+        time_s = df[time_col].to_numpy() / 1000.0  # ms → s
+        end = RE.response_end_for_processed(candidates[0])
+        self._measured_end_s.pop(test.test_id, None)
+        if end is not None and end < len(time_s):
+            self._measured_end_s[test.test_id] = float(time_s[end])
+        return MeasuredPulse(time=time_s, strain=df[inc_col].to_numpy())
 
     # ------------------------------------------------------------------
     # Compute
@@ -793,6 +807,10 @@ class ShpbForwardSolverWidget(QWidget):
             self._measured_cache.get(test.test_id) if want_measured else None
         )
         pulse_duration = 2.0 * L_striker_m / bar_ws if measured_pulse else None
+        end_s = self._measured_end_s.get(test.test_id)
+        if pulse_duration is not None and end_s is not None and end_s > 0.0:
+            # No prediction past the response the operator kept.
+            pulse_duration = min(pulse_duration, end_s)
 
         try:
             device_t = next(network.parameters()).device

@@ -278,6 +278,28 @@ class TestFrontThresholdDescriptor:
     def test_needs_the_specimen_height(self):
         assert _status(run_checks(_inputs(specimen_height=None)))[11] == "n/a"
 
+    def test_the_response_end_bounds_the_pulses_and_their_peak(self, clean_report):
+        """Check 11 reads the aligned pulses up to the operator's end (2026-12-10)."""
+        from dynamat.mechanical.shpb.core.pulse_alignment import PulseAligner
+
+        inputs = _inputs()
+        segments = clean_report.context["segments"]
+        inc, trs, ref = PulseAligner.apply_shifts(segments["incident"].data, segments["transmitted"].data,
+                                                  segments["reflected"].data, *inputs.shifts)
+        _, front = PulseAligner.compute_aligned_time(inc, 1.0, front_thresh=inputs.front_threshold)
+        end = int(front) + 900                     # inside the rising ramp: a lower peak
+        expected = toe_strain(inc[:end], trs[:end], ref[:end], front_threshold=inputs.front_threshold,
+                              bar_wave_speed=inputs.incident_wave_speed, specimen_height=inputs.specimen_height,
+                              sampling_interval=inputs.sampling_interval, strain_factors=inputs.strain_factors)
+        report = run_checks(replace(inputs, response_end=end))
+        cut = next(r for r in report.results if r.number == 11)
+        assert cut.value == pytest.approx(round(expected, 6))
+        assert report.facts["front_threshold"]["toe_strain"] != pytest.approx(
+            clean_report.facts["front_threshold"]["toe_strain"])
+        whole = run_checks(replace(inputs, response_end=len(inc)))
+        assert whole.facts["front_threshold"]["toe_strain"] == pytest.approx(
+            clean_report.facts["front_threshold"]["toe_strain"])
+
     def test_toe_strain_against_a_hand_count(self):
         # Constant reflected strain r from sample 1000 on, transmitted ramping from 1000 to 2000:
         # stress reaches TOE_STRESS_FRACTION of its peak after 1000 * fraction samples.
@@ -477,3 +499,15 @@ class TestElasticSlope:
 
     def test_elastic_slope_is_not_applicable_on_an_elastic_test(self):
         assert elastic_slope(self._state(is_elastic=True), self._om()).status == "n/a"
+
+    def test_elastic_slope_reads_up_to_the_response_end(self):
+        """A tail past the operator's end (here a 10x spike) does not reach check 12 (2026-12-10)."""
+        base = self._state()
+        spiky = self._state()
+        spiky.calculation_results_si["stress_1w"] = base.calculation_results_si["stress_1w"].copy()
+        spiky.calculation_results_si["stress_1w"][3000:] *= 10.0
+        spiky.alignment_form_data = {_DYN + "hasResponseEndIndex": 3000}
+        reference = self._state()
+        reference.calculation_results_si = {k: v[:3000] for k, v in base.calculation_results_si.items()}
+        cut, ref = elastic_slope(spiky, self._om()), elastic_slope(reference, self._om())
+        assert (cut.e_gpa, cut.yield_mpa) == (pytest.approx(ref.e_gpa), pytest.approx(ref.yield_mpa))

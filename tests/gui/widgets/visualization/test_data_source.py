@@ -229,3 +229,34 @@ class TestUncertaintyOf:
         )
         assert src.uncertainty_of("true_stress_1w") == 0.03
         assert src.uncertainty_of("strain_1w") is None
+
+
+class TestLoadSourceResponseEnd:
+    """A processed source is read up to the test's response end; raw never (2026-12-10)."""
+
+    _END_TTL = """@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+dyn:DYNML_SS316_0009_SHPBTest dyn:hasAlignmentParams [ dyn:hasResponseEndIndex 3 ] .
+"""
+
+    def _test(self, tmp_path, ttl_text):
+        spec = tmp_path / "DYNML-SS316-0009"
+        (spec / "processed").mkdir(parents=True)
+        (spec / "raw").mkdir()
+        rows = "true_strain_3w,true_stress_1w\n" + "".join(f"{i * 0.01},{i * 100}\n" for i in range(6))
+        processed = spec / "processed" / "DYNML_SS316_0009_SHPBTest_processed.csv"
+        processed.write_text(rows, encoding="utf-8")
+        raw = spec / "raw" / "DYNML_SS316_0009_SHPBTest_raw.csv"
+        raw.write_text("time,incident\n" + "".join(f"{i},{i}\n" for i in range(6)), encoding="utf-8")
+        if ttl_text is not None:
+            (spec / "DYNML_SS316_0009_SHPBTest.ttl").write_text(ttl_text, encoding="utf-8")
+        return ds.TestFiles(specimen_id="DYNML-SS316-0009", test_id="DYNML_SS316_0009_SHPBTest",
+                            raw_csv=raw, processed_csv=processed)
+
+    def test_processed_cut_raw_whole(self, tmp_path, ontology_manager):
+        test = self._test(tmp_path, self._END_TTL)
+        assert len(ds.load_source(test, "processed", ontology_manager).dataframe) == 3
+        assert len(ds.load_source(test, "raw", ontology_manager).dataframe) == 6
+
+    def test_no_end_or_no_record_keeps_every_row(self, tmp_path, ontology_manager):
+        test = self._test(tmp_path, None)
+        assert len(ds.load_source(test, "processed", ontology_manager).dataframe) == 6

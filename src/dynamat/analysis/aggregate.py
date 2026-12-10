@@ -94,7 +94,6 @@ def interp_runs_onto_grid(
     grid: np.ndarray,
     x_col: str = "true_strain",
     y_col: str = "true_stress",
-    max_points: int | None = None,
 ) -> np.ndarray:
     """
     Interpolate every run's ``y_col`` vs ``x_col`` curve onto a shared grid.
@@ -103,7 +102,10 @@ def interp_runs_onto_grid(
     (``interp1d`` rejects repeats) before linear interpolation.  Grid points
     outside a run's x-range are filled with NaN so the downstream reduction
     can measure coverage rather than extrapolate.  Runs with fewer than two
-    usable points contribute an all-NaN row.
+    usable points contribute an all-NaN row.  Every row of a run is used:
+    an unloading tail is cut by the caller before (an SHPB test's response
+    end, ``dyn:hasResponseEndIndex``, where its processed file is read; the
+    first-N ``max_points`` cap was removed 2026-12-10).
 
     Parameters
     ----------
@@ -115,11 +117,6 @@ def interp_runs_onto_grid(
         Column used as the interpolation abscissa.
     y_col : str, default ``"true_stress"``
         Column used as the interpolation ordinate.
-    max_points : int or None, default ``None``
-        If set, keep only the first ``max_points`` rows of each run before
-        interpolation — used to cut the unloading tail that would otherwise
-        fold a second branch onto the same strain range.  ``None`` uses
-        every row.
 
     Returns
     -------
@@ -128,8 +125,6 @@ def interp_runs_onto_grid(
     """
     matrix = np.full((len(runs), grid.size), np.nan)
     for i, df in enumerate(runs):
-        if max_points is not None:
-            df = df.iloc[:max_points]
         x = df[x_col].to_numpy()
         y = df[y_col].to_numpy()
         order = np.argsort(x)
@@ -153,7 +148,6 @@ def aggregate_by_interp(
     std_smoothing: float | None = None,
     ddof: int = _DEFAULT_DDOF,
     trim: float = _DEFAULT_TRIM,
-    max_points: int | None = None,
 ) -> AggregateResult:
     """
     Reduce a run population to a trimmed central curve and spread band.
@@ -186,8 +180,6 @@ def aggregate_by_interp(
     trim : float, default ``0.10``
         Per-tail fraction in ``[0, 0.5)`` of runs dropped at each grid point.
         ``0`` disables trimming.
-    max_points : int or None, default ``None``
-        Forwarded to :func:`interp_runs_onto_grid` — first-N row cap per run.
 
     Returns
     -------
@@ -203,9 +195,7 @@ def aggregate_by_interp(
     if not 0.0 <= trim < 0.5:
         raise ValueError(f"trim must be in [0, 0.5); got {trim!r}")
 
-    matrix = interp_runs_onto_grid(
-        runs, grid, x_col=x_col, y_col=y_col, max_points=max_points
-    )
+    matrix = interp_runs_onto_grid(runs, grid, x_col=x_col, y_col=y_col)
     if trim > 0.0:
         matrix = _trim_per_column(matrix, trim)
 

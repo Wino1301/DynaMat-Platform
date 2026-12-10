@@ -120,7 +120,8 @@ class TestStages:
         # a box around this record's optimum (~(24, -188)): the ensemble does not ask
         result = P.search_shifts(first, bounds_t=(-400, 400), bounds_r=(-400, 400), seed=3)
         record = first.shift_search
-        assert first.alignment_form_data == inputs                     # the inputs are not touched
+        # the inputs are not touched; the alignment records the segment length it ran on
+        assert first.alignment_form_data == {**inputs, P.RE.SEGMENT_POINTS_COPY: len(first.segmented_pulses["incident"])}
         assert record.shifts == result.shifts and record.source_t == record.source_r == "Computed"
         assert record.method == "SeededDEEnsemble" and record.seed == result.seed and 3 <= result.seed < 13
         assert len(record.passes) == 2 and not result.asks
@@ -621,3 +622,74 @@ class TestAutomaticSearchBox:
         assert bounds_t[0] < 1000 < bounds_t[1] and bounds_r[0] < -500 < bounds_r[1]
         monkeypatch.setattr(P, "expected_shifts", lambda state, om: None)
         assert P.automatic_search_box(segmented, ontology_manager) is None
+
+
+# ============================================================================
+# The response end (dyn:hasResponseEndIndex, 2026-12-10)
+# ============================================================================
+
+END = f"{DYN}hasResponseEndIndex"
+FRAME = f"{DYN}hasCenteredSegmentPoints"
+
+
+class TestResponseEnd:
+    """The operator's end of the response: kept with the shifts, cleared by a new length, cut views."""
+
+    @staticmethod
+    def _aligned(segmented, form):
+        import copy
+
+        from dynamat.mechanical.shpb.io.shift_search import ShiftSearch
+
+        state = copy.deepcopy(segmented)
+        state.alignment_form_data = {f"{DYN}hasFrontThreshold": 0.08, **form}
+        state.shift_search = ShiftSearch(1300, -1500, "Computed", "Computed")
+        P.apply_stored_shifts(state)
+        return state
+
+    def test_kept_in_its_frame_and_the_frame_recorded(self, segmented):
+        state = self._aligned(segmented, {END: 15000, FRAME: 25000})
+        assert P.response_end(state) == 15000
+        assert state.alignment_form_data[FRAME] == 25000
+
+    def test_a_caller_given_end_takes_this_frame(self, segmented):
+        state = self._aligned(segmented, {END: 15000})
+        assert P.response_end(state) == 15000 and state.alignment_form_data[FRAME] == 25000
+
+    def test_another_segment_length_clears_it(self, segmented, caplog):
+        given = {END: 15000, FRAME: 20000}
+        state = self._aligned(segmented, given)
+        assert P.response_end(state) is None and END not in state.alignment_form_data
+        assert state.alignment_form_data[FRAME] == 25000
+        assert "set in a 20000-point segment" in caplog.text
+        assert given[END] == 15000                       # the caller's dict is not touched
+
+    def test_clamped_to_the_segment_and_none_on_elastic(self, segmented):
+        state = self._aligned(segmented, {END: 99999})
+        assert P.response_end(state) == 25000
+        state.is_elastic = True
+        assert P.response_end(state) is None
+
+    def test_problems(self, segmented):
+        state = self._aligned(segmented, {END: 15000})
+        assert P.response_end_problem(state) is None
+        front = state.shift_search.front_index
+        state.alignment_form_data[END] = front
+        assert "before t = 0" in P.response_end_problem(state)
+        state.alignment_form_data[END] = 25001
+        assert "past the segment" in P.response_end_problem(state)
+        state.alignment_form_data[END] = 0
+        assert P.response_end_problem(state) is None      # 0: the whole segment
+        state.alignment_form_data[END] = 15000
+        state.is_elastic = True
+        assert "elastic" in P.response_end_problem(state)
+
+    def test_response_results_cut_both_unit_sets(self, segmented):
+        state = self._aligned(segmented, {END: 15000})
+        state.calculation_results = {"stress_1w": np.arange(25000.0), "tc": 0.9}
+        state.calculation_results_si = {"stress_1w": np.arange(25000.0) * 1e6}
+        assert len(P.response_results(state)["stress_1w"]) == 15000
+        assert P.response_results(state)["tc"] == 0.9
+        assert P.response_results(state, si=True)["stress_1w"][-1] == pytest.approx(14999e6)
+        state.alignment_form_data.pop(END)
+        assert len(P.response_results(state)["stress_1w"]) == 25000

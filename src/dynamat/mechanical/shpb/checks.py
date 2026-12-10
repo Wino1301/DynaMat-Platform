@@ -69,6 +69,15 @@ accept or flag an analysis the same way every time:
     wizard's results page shows the same numbers
     (:func:`elastic_slope`).
 
+**The response end** (2026-12-10).  The checks that read the specimen
+response read it up to the operator's ``dyn:hasResponseEndIndex``
+(:attr:`CheckInputs.response_end`): check 11's 1-wave start and its peak,
+check 12's slope (:func:`elastic_slope`, on
+:func:`~dynamat.mechanical.shpb.pipeline.response_results`), and check 9
+through the trust card, whose metrics are evaluated up to it.  The other
+checks judge the raw traces, the windows, the segments and the
+alignment, which the end does not change.  Panel 3 marks it.
+
 Checks 7 to 10 were reworked on 2026-10-15: the search-region and
 seed-agreement checks (old 7 / 8) judged the old search, and the
 two-pass seeded ensemble reports its own spreads (``facts["alignment_search"]``
@@ -367,6 +376,11 @@ class CheckInputs:
         Check 12: the 1-wave loading slope (GPa), the specimen material's
         ``dyn:hasElasticModulus`` (GPa) and the 0.2 % offset yield (MPa,
         reported beside them), from :func:`elastic_slope`.
+    response_end : int or None
+        The operator's end of the response (``dyn:hasResponseEndIndex``),
+        an exclusive index on the aligned segment: check 11 reads the
+        1-wave start up to it, panel 3 marks it.  ``None``: the whole
+        segment.
     """
 
     test_id: str
@@ -407,6 +421,7 @@ class CheckInputs:
     loading_modulus_gpa: float | None = None
     reference_modulus_gpa: float | None = None
     yield_mpa: float | None = None
+    response_end: int | None = None
 
 
 def _pulses(inputs: CheckInputs) -> tuple[str, ...]:
@@ -867,6 +882,8 @@ def _check_front_threshold(inputs: CheckInputs, segments: dict[str, Segment], re
                                   "and both gauges' volts-to-strain factors")
     aligned = PulseAligner.apply_shifts(segments["incident"].data, segments["transmitted"].data,
                                         segments["reflected"].data, *inputs.shifts)
+    if inputs.response_end is not None:   # the response the operator kept, its peak included
+        aligned = tuple(pulse[:inputs.response_end] for pulse in aligned)
     common = (inputs.incident_wave_speed, inputs.specimen_height, inputs.sampling_interval,
               inputs.strain_factors)
     chosen = toe_strain(*aligned, front_threshold=inputs.front_threshold,
@@ -1025,6 +1042,8 @@ def elastic_slope(state: Any, ontology_manager: OntologyManager) -> ElasticSlope
 
     The one computation behind check 12, the wizard's results page and
     the dashboard: the 1-wave curve of ``state.calculation_results_si``
+    up to the operator's response end
+    (:func:`~dynamat.mechanical.shpb.pipeline.response_results`)
     through :func:`~dynamat.mechanical.shpb.report.curve_results`, the
     reference from ``state.specimen_data``'s ``dyn:hasMaterial``
     (:func:`~dynamat.mechanical.shpb.report.reference_modulus_gpa`).
@@ -1042,11 +1061,12 @@ def elastic_slope(state: Any, ontology_manager: OntologyManager) -> ElasticSlope
     ElasticSlope
         ``n/a`` on an elastic test or before the calculation.
     """
+    from dynamat.mechanical.shpb.pipeline import response_results  # lazy: io chain
     from dynamat.mechanical.shpb.report import curve_results, reference_modulus_gpa  # lazy: report imports checks
 
     if getattr(state, "is_elastic", False):
         return ElasticSlope(None, None, None, None, "n/a", "no specimen")
-    results = getattr(state, "calculation_results_si", None) or {}
+    results = response_results(state, si=True) if getattr(state, "calculation_results_si", None) else {}
     strain, stress = results.get("strain_1w"), results.get("stress_1w")
     if strain is None or stress is None:
         return ElasticSlope(None, None, None, None, "n/a", "no 1-wave curve")
@@ -1256,7 +1276,7 @@ def check_inputs_from_state(
     from dynamat.mechanical.shpb.core.pulse_alignment import DEFAULT_SEARCH_SEED
     from dynamat.mechanical.shpb.io import shift_search
     from dynamat.mechanical.shpb.pipeline import (  # lazy: io chain
-        alignment_weights, resolve_raw_column, strain_factors,
+        alignment_weights, resolve_raw_column, response_end, strain_factors,
     )
     from dynamat.ontology.query import extract_numeric_value
 
@@ -1364,6 +1384,7 @@ def check_inputs_from_state(
         loading_modulus_gpa=slope.e_gpa,
         reference_modulus_gpa=slope.e_ref_gpa,
         yield_mpa=slope.yield_mpa,
+        response_end=response_end(state),
     )
 
 
@@ -1489,6 +1510,9 @@ def _plot(report: CheckReport, path: Path) -> None:
             s, e = inputs.science_window
             ax.axvspan((s - front) * dt_us, (e - front) * dt_us, alpha=0.08, color="green",
                        label="science window")
+        if inputs.response_end is not None:
+            ax.axvline((inputs.response_end - front) * dt_us, color="tab:purple", lw=1.0,
+                       label=f"response end ({inputs.response_end})")
         ax.axvline(0, color="k", lw=0.6, ls="--")
     if inputs.is_elastic and all(p in segments for p in _ELASTIC_PULSES):
         inc, trs, _ = PulseAligner.apply_shifts(

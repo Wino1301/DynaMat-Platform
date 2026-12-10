@@ -9,7 +9,8 @@ parameter bounds) and the PINN Python training pipeline.  Given a
 material URI, it discovers every SHPB compression test for that
 material via SPARQL, loads the processed CSV arrays (stress, strain,
 strain rate, pre-computed ATR for ``T*``), detects the plastic-flow
-loading window, applies DQV quality gates, and resolves JC parameter
+loading window (up to the operator's response end,
+``dyn:hasResponseEndIndex``, when the test records one), applies DQV quality gates, and resolves JC parameter
 bounds from the 2-level ontology hierarchy (target-material → class
 fallback).  Returns a :class:`CalibrationDataset` that the
 :class:`CalibrationExperimentLoader` caller feeds directly into
@@ -24,6 +25,9 @@ Classes:
   Level 2 bounds cards (RDF class chosen from the resolved
   ``model.bounds_class``)
 - ``dyn:ScienceTrustCard`` — DQV payload container
+- ``dyn:hasAlignmentParams`` / ``dyn:hasResponseEndIndex`` — the
+  operator's end of the response: the loading and assessment windows end
+  there at the latest (2026-12-10)
 - ``dyn:AnalysisFile`` — processed CSV path resolution
 - ``dyn:SpecimenBatchID`` — optional batch-level filter
 
@@ -866,7 +870,12 @@ class CalibrationExperimentLoader:
         stress_drop_fraction : float, optional
             Loading-window end threshold — window closes when stress
             drops below this fraction of peak stress.  Defaults to
-            :attr:`DEFAULT_STRESS_DROP_FRACTION` (``0.80``).
+            :attr:`DEFAULT_STRESS_DROP_FRACTION` (``0.80``).  A test that
+            records a response end (``dyn:hasResponseEndIndex``) is read
+            up to it first: the peak, the drop and the window are those
+            of the response the operator kept, and the assessment window
+            ends there at the latest.  The arrays stay whole (the masks
+            carry the window).
         min_stress_threshold : float, optional
             Points with ``|stress|`` below this are zeroed in
             ``w_point``.  ``0.0`` disables.
@@ -1077,9 +1086,10 @@ class CalibrationExperimentLoader:
                 else:
                     T_star = np.zeros_like(atr_K)
 
-                # Detect loading window: START=time≥0, END=stress drops to X%
-                i_start, i_end = self._detect_loading_window(
-                    stress, time_s, drop_frac,
+                # Detect loading window: START=time≥0, END=stress drops to X%,
+                # within the response the operator kept (its end, exclusive)
+                i_start, i_end, n_response = self._loading_window_in_response(
+                    stress, time_s, drop_frac, self._get_response_end(test_uri),
                 )
 
                 sw = self._get_science_window(test_uri)
@@ -1106,6 +1116,7 @@ class CalibrationExperimentLoader:
                     a_start, a_end = sw
                 else:
                     a_start, a_end = i_start, i_end
+                a_end = min(a_end, n_response - 1)
 
                 td = TestData(
                     test_uri=test_uri,
@@ -1737,6 +1748,41 @@ class CalibrationExperimentLoader:
 
         return (i_start, i_end)
 
+    @classmethod
+    def _loading_window_in_response(
+        cls,
+        stress: np.ndarray,
+        time_s: np.ndarray,
+        stress_drop_fraction: float,
+        response_end: Optional[int],
+    ) -> Tuple[int, int, int]:
+        """
+        :meth:`_detect_loading_window` on the response the operator kept.
+
+        Parameters
+        ----------
+        stress, time_s : array-like
+            The whole processed series (the aligned segment).
+        stress_drop_fraction : float
+            As :meth:`_detect_loading_window`.
+        response_end : int or None
+            ``dyn:hasResponseEndIndex`` (exclusive), ``None`` for the whole
+            segment.
+
+        Returns
+        -------
+        tuple of (int, int, int)
+            ``(i_start, i_end, n_response)``: the inclusive window, found
+            in the first ``n_response`` samples (the peak, the drop and
+            the fallback end all inside them).
+        """
+        stress = np.asarray(stress)
+        n_response = len(stress) if response_end is None else min(int(response_end), len(stress))
+        i_start, i_end = cls._detect_loading_window(
+            stress[:n_response], np.asarray(time_s)[:n_response], stress_drop_fraction,
+        )
+        return i_start, i_end, n_response
+
     @staticmethod
     def _equilibrium_gated_start(
         i_start: int,
@@ -1828,6 +1874,45 @@ class CalibrationExperimentLoader:
                 return (int(results[0]["sw_start"]), int(results[0]["sw_end"]))
             except (ValueError, KeyError):
                 pass
+        return None
+
+    def _get_response_end(self, test_uri: str) -> Optional[int]:
+        """
+        Read the operator's response end (``dyn:hasResponseEndIndex``).
+
+        Parameters
+        ----------
+        test_uri : str
+            Full test URI.
+
+        Returns
+        -------
+        int or None
+            The exclusive end index on the processed rows (the aligned
+            segment), or ``None`` when the test records none (the whole
+            segment).
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``test_uri`` → ``URIRef`` in subject position.
+        """
+        bindings: dict = {}
+        test_ref = bind_uri(bindings, test_uri)
+
+        query = f"""
+        SELECT ?end WHERE {{
+            {test_ref} dyn:hasAlignmentParams ?align .
+            ?align dyn:hasResponseEndIndex ?end .
+        }}
+        """
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
+        if results:
+            try:
+                end = int(results[0]["end"])
+            except (ValueError, KeyError, TypeError):
+                return None
+            return end if end > 0 else None
         return None
 
     def _resolve_csv_path(

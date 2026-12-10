@@ -762,6 +762,96 @@ class TestAnalysis:
         assert any("No test record to edit" in e for e in missing.errors)
 
 
+class TestResponseEnd:
+    """The operator's response end (``dyn:hasResponseEndIndex``, 2026-12-10) through the service.
+
+    Given, it is written with the segment length it was set in and the
+    summary reads up to it; a re-analysis carries it (``realign`` too),
+    ``drop_overrides`` drops it, ``0`` clears it; an alignment in another
+    segment length clears it with a warning, shifts other than the stored
+    ones warn, an end before t = 0 is an error; ``analysis_choices``
+    reports it.
+    """
+
+    END = DYN + "hasResponseEndIndex"
+
+    @staticmethod
+    def _stored(result):
+        from dynamat.mechanical.shpb.io import operator_values as OV
+
+        graph, test = result.record.graph, URIRef(DYN + TEST_ID)
+        align = graph.value(test, URIRef(DYN + "hasAlignmentParams"))
+        end = graph.value(align, URIRef(DYN + "hasResponseEndIndex"))
+        frame = graph.value(align, URIRef(DYN + "hasCenteredSegmentPoints"))
+        segmentation = graph.value(test, URIRef(DYN + "hasSegmentationParams"))
+        points = OV.read_setting(graph, segmentation, OV.SEGMENT_POINTS).effective
+        return (None if end is None else end.toPython()), frame.toPython(), int(points)
+
+    def _first(self, om, monkeypatch, end=15000):
+        from dynamat.mechanical.shpb import pipeline as P
+
+        monkeypatch.setattr(P, "search_shifts", _stub_search([], lambda state, *rest: rest))
+        first = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                      run_search_checks=False, dry_run=False,
+                      analysis={"alignment": {"hasResponseEndIndex": end}})
+        assert first.ok, _messages(first)
+        return first
+
+    def _again(self, om, **kwargs):
+        return _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                     run_search_checks=False, **kwargs)
+
+    def test_given_is_written_in_its_frame_and_read_up_to(self, om, analysed_record, monkeypatch):
+        first = self._first(om, monkeypatch)
+        assert first.response_end == 15000 and first.summary["response_end"] == 15000
+        end, frame, points = self._stored(first)
+        assert end == 15000 and frame == points
+        assert not any("response end" in w.lower() for w in first.warnings)
+
+    def test_carried_by_a_reanalysis_and_by_realign(self, om, analysed_record, monkeypatch):
+        self._first(om, monkeypatch)
+        again = self._again(om)
+        assert not again.errors, again.errors
+        assert again.response_end == 15000 and self._stored(again)[0] == 15000
+        assert not any("response end" in w.lower() or "shifts changed" in w for w in again.warnings)
+        assert self._again(om, realign=True).response_end == 15000
+
+    def test_dropped_by_drop_overrides_and_cleared_by_zero(self, om, analysed_record, monkeypatch):
+        self._first(om, monkeypatch)
+        dropped = self._again(om, drop_overrides=True)
+        assert not dropped.errors and dropped.response_end is None and self._stored(dropped)[0] is None
+        cleared = self._again(om, analysis={"alignment": {"hasResponseEndIndex": 0}})
+        assert not cleared.errors and cleared.response_end is None and self._stored(cleared)[0] is None
+
+    def test_another_segment_length_clears_it_with_a_warning(self, om, analysed_record, monkeypatch):
+        first = self._first(om, monkeypatch)
+        points = self._stored(first)[2]
+        again = self._again(om, analysis={"segmentation": {"hasSegmentPoints": points - 1000}})
+        assert not again.errors, again.errors
+        assert again.response_end is None
+        assert any("another segment" in w for w in again.warnings), again.warnings
+
+    def test_moved_shifts_warn(self, om, analysed_record, monkeypatch):
+        self._first(om, monkeypatch)
+        again = self._again(om, shifts=(1010, -3066))
+        assert again.response_end == 15000
+        assert any("shifts changed" in w for w in again.warnings), again.warnings
+
+    def test_an_end_before_t0_is_an_error(self, om, analysed_record, monkeypatch):
+        from dynamat.mechanical.shpb import pipeline as P
+
+        monkeypatch.setattr(P, "search_shifts", _stub_search([], lambda state, *rest: rest))
+        result = self._again(om, analysis={"alignment": {"hasResponseEndIndex": 10}})
+        assert any("before t = 0" in e for e in result.errors), result.errors
+
+    def test_analysis_choices_report_it(self, om, analysed_record, monkeypatch):
+        from dynamat.services.shpb_tests import analysis_choices
+
+        self._first(om, monkeypatch)
+        choices = analysis_choices(analysed_record / f"{TEST_ID}.ttl")
+        assert choices["alignment"]["hasResponseEndIndex"] == 15000
+
+
 class TestOntologyGraphUntouched:
     """A save reads its own specimen record, never the specimen tree, and writes nothing to ``om.graph``.
 
@@ -969,6 +1059,7 @@ class TestElasticAnalysis:
         ({"shifts": (5, 3)}, "one shift"),
         ({"windows": {"incident": (1, 2), "transmitted": (3, 4), "reflected": (5, 6)}}, "does not have"),
         ({"analysis": {"reflected": {"hasKTrials": "1000"}}}, "no reflected pulse"),
+        ({"analysis": {"alignment": {"hasResponseEndIndex": 5000}}}, "no specimen response"),
     ])
     def test_reflected_inputs_refused(self, om, elastic_setup, elastic_csv, kwargs, fragment):
         result = _save(om, {"hasTestID": ELASTIC_ID}, stage="analysis", mode="edit",
