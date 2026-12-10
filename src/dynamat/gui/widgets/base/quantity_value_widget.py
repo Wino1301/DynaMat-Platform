@@ -245,10 +245,18 @@ class QuantityValueWidget(MeasurementWidget):
         finally:
             self._programmatic_depth -= 1
 
+    # A hand edit clears the value role (the value typed is the entry
+    # role's); False where the role is the user's own choice in a control.
+    _HAND_EDIT_CLEARS_ROLE: ClassVar[bool] = True
+
     def _on_value_spinbox_changed(self, _value: float) -> None:
-        """Clear a ``"Computed"`` source when the user edits the value."""
-        if self._programmatic_depth == 0 and self.source() == COMPUTED_SOURCE:
+        """Clear a ``"Computed"`` source, and the value role, when the user edits the value."""
+        if self._programmatic_depth != 0:
+            return
+        if self.source() == COMPUTED_SOURCE:
             self.setSource(None)
+        if self._HAND_EDIT_CLEARS_ROLE:
+            self.setRole(None)
 
     # ------------------------------------------------------------------
     # Provenance source
@@ -304,8 +312,8 @@ class QuantityValueWidget(MeasurementWidget):
             ``"quantity_value"``),
             ``uncertainty`` (float or None — set
             only when uncertainty controls are visible AND the value is
-            non-zero), and ``source`` (str) only when :meth:`source` is
-            set.
+            non-zero), ``role`` (str) only when :meth:`role` is set, and
+            ``source`` (str) only when :meth:`source` is set.
         """
         data: dict[str, Any] = {
             "value": self.getValue(),
@@ -319,6 +327,9 @@ class QuantityValueWidget(MeasurementWidget):
             data["uncertainty"] = unc if unc > 0 else None
         else:
             data["uncertainty"] = None
+        role = self.role()
+        if role:
+            data["role"] = role
         source = self.source()
         if source:
             data["source"] = source
@@ -338,6 +349,8 @@ class QuantityValueWidget(MeasurementWidget):
             A non-empty ``source`` goes to :meth:`setSource`; without
             one, a ``"Computed"`` source is cleared (the value written
             is not the engine's) and any other source is kept.
+            ``role`` goes to :meth:`setRole`; without one the role is
+            cleared (the writer derives it).
 
         Raises
         ------
@@ -354,6 +367,7 @@ class QuantityValueWidget(MeasurementWidget):
                 self.unit_combobox.setCurrentIndex(unit_index)
             if "uncertainty" in data and data["uncertainty"] is not None:
                 self.uncertainty_spinbox.setValue(float(data["uncertainty"]))
+        self.setRole(data.get("role"))
         source = data.get("source")
         if source:
             self.setSource(str(source))
@@ -361,13 +375,14 @@ class QuantityValueWidget(MeasurementWidget):
             self.setSource(None)
 
     def clear(self) -> None:
-        """Reset both spinboxes to 0, select the first unit, clear the source."""
+        """Reset both spinboxes to 0, select the first unit, clear the source and role."""
         with self._programmatic_write():
             self.value_spinbox.setValue(0.0)
         self.uncertainty_spinbox.setValue(0.0)
         if self.unit_combobox.count() > 0:
             self.unit_combobox.setCurrentIndex(0)
         self.setSource(None)
+        self.setRole(None)
 
     # ------------------------------------------------------------------
     # Range / read-only / visibility

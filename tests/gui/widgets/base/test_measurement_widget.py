@@ -127,9 +127,14 @@ _SHARED_UNIT_PRIVATE = (
 )
 
 
+# The value-role slot: concrete on the base and shared by every member.
+_SHARED_ROLE_PUBLIC = ("role", "setRole")
+
+
 def _value_surface() -> list[str]:
     """Public methods every member must implement itself."""
-    return [m for m in _surface() if m not in _SHARED_UNIT_PUBLIC]
+    return [m for m in _surface()
+            if m not in _SHARED_UNIT_PUBLIC + _SHARED_ROLE_PUBLIC]
 
 
 # ============================================================================
@@ -143,6 +148,7 @@ class TestSurface:
         """Pin the declared surface so a removal is a visible change."""
         assert _surface() == sorted([
             "getUnit", "getUnitSymbol", "setUnit", "setUnitBySymbol",
+            "role", "setRole",
             "getData", "setData", "clear",
             "setMinimum", "setMaximum", "setRange", "setDecimals",
             "setSingleStep",
@@ -170,6 +176,19 @@ class TestSurface:
             f"{cls.__name__} redefines MeasurementWidget.{method}; the unit "
             "machinery has one copy, on the base"
         )
+
+    @pytest.mark.parametrize(
+        "cls", [c for c in _MEMBERS if c is not ProvenancedQuantityValueWidget],
+        ids=lambda c: c.__name__)
+    @pytest.mark.parametrize("method", _SHARED_ROLE_PUBLIC)
+    def test_member_inherits_the_role_slot(self, cls, method):
+        assert getattr(cls, method) is getattr(MeasurementWidget, method)
+
+    @pytest.mark.parametrize("method", _SHARED_ROLE_PUBLIC)
+    def test_provenanced_role_slot_is_its_combo(self, method):
+        """The one exception: the catalog widget's role is its role combo."""
+        assert (getattr(ProvenancedQuantityValueWidget, method)
+                is not getattr(MeasurementWidget, method))
 
     def test_shared_unit_methods_are_concrete_on_the_base(self):
         for method in _SHARED_UNIT_PUBLIC + _SHARED_UNIT_PRIVATE:
