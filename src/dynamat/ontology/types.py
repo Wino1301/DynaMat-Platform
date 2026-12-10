@@ -26,6 +26,9 @@ Ontology Terms
 - ``dyn:BoundsQuantityValue`` — class of the corridor BNode;
   ``qudt:lowerBound``, ``qudt:upperBound`` — its predicates behind the
   ``lower_bound`` / ``upper_bound`` fields.
+- ``dyn:SpecifiedValue`` / ``dyn:MeasuredValue`` /
+  ``dyn:DeterminedValue`` — the value-role class behind the ``role``
+  field.
 - ``dc:source``, ``prov:wasGeneratedBy``, ``dc:bibliographicCitation``,
   ``dc:contributor``, ``dc:created`` — provenance predicates behind the
   optional provenance fields.
@@ -110,6 +113,11 @@ class QuantityValueDict(TypedDict):
     - ``quantity_kind`` -- ``qudt:hasQuantityKind`` URI.
     - ``uncertainty`` -- point value only; ``qudt:standardUncertainty``,
       consumed by the consensus aggregator.
+    - ``role`` -- ``"Specified"``, ``"Measured"`` or ``"Determined"``
+      (:mod:`dynamat.ontology.value_roles`): the role class the node is
+      typed with.  The readers fill it for a value written before roles
+      too (from its ``source``, else the property's entry role) when
+      they know the property; the writer derives it when absent.
     - ``source`` -- ``dc:source`` text such as ``"Literature"``,
       ``"Consensus"`` or ``"Computed"`` (a value the SHPB wizard
       computes, never typed).
@@ -129,6 +137,7 @@ class QuantityValueDict(TypedDict):
     unit_symbol: NotRequired[str]
     quantity_kind: NotRequired[str]
     uncertainty: NotRequired[float]
+    role: NotRequired[str]
     source: NotRequired[str]
     activity: NotRequired[str]
     citation: NotRequired[str]

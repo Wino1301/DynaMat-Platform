@@ -86,7 +86,7 @@ from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.compare import isomorphic
 from rdflib.namespace import OWL, RDF, RDFS, XSD
 
-from ...ontology import turtle_text
+from ...ontology import turtle_text, value_roles
 from ...ontology.core.precision import round_significant
 from ...ontology.types import QuantityValueDict
 
@@ -367,6 +367,24 @@ def _lookup_property_annotation(
     return None
 
 
+def _write_role(
+    value_dict: QuantityValueDict | dict[str, Any],
+    property_uri: str | None,
+    ontology_graph: Graph | None,
+    ns_manager: NamespaceManager | None,
+    *,
+    corridor: bool = False,
+) -> str | None:
+    """The role a new value node is typed with (see :func:`value_roles.write_role`)."""
+    prop_ref = None
+    if property_uri and ontology_graph is not None:
+        try:
+            prop_ref = resolve_uri(property_uri, ns_manager)
+        except Exception as exc:
+            logger.debug(f"Role lookup: cannot resolve {property_uri}: {exc}")
+    return value_roles.write_role(value_dict, ontology_graph, prop_ref, corridor=corridor)
+
+
 def get_quantity_kind_for_property(
     property_uri: str,
     ontology_graph: Graph,
@@ -464,7 +482,7 @@ def create_quantity_value(
         Graph to add the BNode triples to.
     value_dict : QuantityValueDict or dict
         Must contain ``'value'`` and ``'unit'``; may contain
-        ``'quantity_kind'``, ``'uncertainty'``, ``'source'``,
+        ``'quantity_kind'``, ``'uncertainty'``, ``'role'``, ``'source'``,
         ``'activity'``.
     property_uri : str, optional
         Property the QV is attached to — enables unit normalisation and
@@ -489,6 +507,17 @@ def create_quantity_value(
         (unknown unit, different quantity kind).
     TypeError
         If ``'value'`` cannot be coerced to ``float``.
+
+    Notes
+    -----
+    The node is also typed with its value role (``dyn:SpecifiedValue`` /
+    ``dyn:MeasuredValue`` / ``dyn:DeterminedValue``), decided by
+    :func:`dynamat.ontology.value_roles.write_role`: the dict's
+    ``'role'`` when set (an unknown word raises ``ValueError``); else
+    ``"Determined"`` for a ``'source'`` of ``"Computed"`` or
+    ``"Consensus"``; else the property's ``dyn:hasValueRole`` (needs
+    *property_uri* and *ontology_graph*).  Nothing to decide from (no
+    role, no such source, no ontology) writes no role type.
     """
     stored_value = value_dict['value']
     stored_unit = value_dict.get('unit')
@@ -557,8 +586,12 @@ def create_quantity_value(
     dc = _ns('dc', ns_manager)
     prov = _ns('prov', ns_manager)
 
+    role = _write_role(value_dict, property_uri, ontology_graph, ns_manager)
+
     bnode = BNode()
     graph.add((bnode, RDF.type, qudt.QuantityValue))
+    if role:
+        graph.add((bnode, RDF.type, value_roles.role_class(role)))
     graph.add((bnode, qudt.numericValue,
                Literal(numeric_value, datatype=XSD.double)))
     graph.add((bnode, qudt.unit, resolve_uri(stored_unit, ns_manager)))
@@ -631,7 +664,13 @@ def create_bounds_quantity_value(
         Graph to add the BNode triples to.
     value_dict : dict
         Must contain ``'lower_bound'`` and ``'upper_bound'``; may
-        contain ``'unit'`` and ``'quantity_kind'``.
+        contain ``'unit'``, ``'quantity_kind'`` and ``'role'``.  The
+        corridor's role follows
+        :func:`dynamat.ontology.value_roles.write_role` with
+        ``corridor=True``: ``'role'`` when set, else ``"Specified"``
+        where the property allows it (a search box, a tolerance band),
+        else the property's entry role (a derivation range is
+        ``"Determined"``).
     property_uri : str, optional
         Property URI for quantity-kind fallback.
     ontology_graph : rdflib.Graph, optional
@@ -651,6 +690,7 @@ def create_bounds_quantity_value(
     """
     lower = float(value_dict['lower_bound'])
     upper = float(value_dict['upper_bound'])
+    role = _write_role(value_dict, property_uri, ontology_graph, ns_manager, corridor=True)
 
     if lower >= upper:
         raise ValueError(
@@ -670,6 +710,8 @@ def create_bounds_quantity_value(
 
     bnode = BNode()
     graph.add((bnode, RDF.type, dyn.BoundsQuantityValue))
+    if role:
+        graph.add((bnode, RDF.type, value_roles.role_class(role)))
     graph.add((bnode, qudt.lowerBound, Literal(lower, datatype=XSD.double)))
     graph.add((bnode, qudt.upperBound, Literal(upper, datatype=XSD.double)))
 

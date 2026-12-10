@@ -64,6 +64,7 @@ Ontology Terms
 - ``dyn:forIncidentBar`` — tags each per-bar-system rise-time Consensus
   value with the incident bar its tests used (``dyn:hasIncidentBar``)
 - ``qudt:QuantityValue`` — BNode pattern for the consensus value written back
+- ``dyn:DeterminedValue`` — value role of the consensus value written back
 - ``qudt:numericValue`` — numeric payload of the consensus BNode
 - ``qudt:standardUncertainty`` — the contributing tests' sample standard deviation (the standard error of the weighted mean is only logged)
 - ``qudt:unit`` — ``unit:M-PER-SEC`` (wave speed) or ``unit:MicroSEC`` (rise time)
@@ -622,6 +623,7 @@ class ConsensusRunner:
         property_ref = DYN[property_name]
         qv: list[tuple[URIRef, Node]] = [
             (RDF.type, QUDT.QuantityValue),
+            (RDF.type, DYN.DeterminedValue),
             (QUDT.numericValue, Literal(result.value, datatype=XSD.double)),
             (QUDT.unit, unit_uri),
             (QUDT.hasQuantityKind, qkdv_uri),

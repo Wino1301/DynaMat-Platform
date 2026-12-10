@@ -11,6 +11,7 @@ Workflow layer that bridges test data and catalog individuals.  Scans elastic an
 Classes:
 - `dyn:SHPBCompression` — test class scanned as the source of measured values
 - `qudt:QuantityValue` — BNode pattern for the consensus value written back
+- `dyn:DeterminedValue` — value role of the consensus value written back (2026-12-10)
 
 Properties:
 - `dyn:hasWaveSpeed` — consensus target property on material individuals

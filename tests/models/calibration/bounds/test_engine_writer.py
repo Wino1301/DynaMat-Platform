@@ -20,6 +20,8 @@ Validates that:
   the same sigma whether its refits run serially or in parallel;
 - every corridor on the card (5 parameters + 3 derivation spans) is a
   ``dyn:BoundsQuantityValue`` BNode, never ``qudt:QuantityValue``;
+- value roles: the parameter corridors and the reference strain rate
+  are specified, the derivation spans determined;
 - slot allocation counts per family and never reuses an occupied slot;
 - the writer rejects partial and inverted corridors before touching disk;
 - ``mark_superseded`` flips a folder card out of active selection.
@@ -300,6 +302,26 @@ class TestRoundTrip:
         assert not any(
             (node, RDF.type, qudt.QuantityValue) in g for node in corridors
         )
+
+    def test_value_roles(self, tmp_path):
+        # The search corridors and the reference strain rate specify the
+        # box later calibrations search in; the derivation spans are
+        # determined from the data.
+        from rdflib import Graph, Namespace
+        from rdflib.namespace import RDF
+
+        dyn = Namespace(DYN)
+        folder = self._write(tmp_path)
+        g = Graph()
+        g.parse(folder / "SS316_JCBounds_001_bounds_card.ttl", format="turtle")
+        spans = {node for prop in ("hasDerivationStrainRange", "hasDerivationStrainRateRange",
+                                   "hasDerivationTstarRange")
+                 for node in g.objects(None, dyn[prop])}
+        assert len(spans) == 3
+        assert spans == set(g.subjects(RDF.type, dyn.DeterminedValue))
+        specified = set(g.subjects(RDF.type, dyn.SpecifiedValue))
+        assert len(specified) == len(self.CORRIDORS) + 1
+        assert next(g.objects(None, dyn.hasReferenceStrainRate)) in specified
 
     def test_none_valued_axes_are_omitted_not_fatal(self, tmp_path):
         # The GUI export page assembles derivation_ranges with a key per

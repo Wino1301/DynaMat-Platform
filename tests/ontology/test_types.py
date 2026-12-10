@@ -72,6 +72,7 @@ class TestQuantityValueDictSchema:
             "unit_symbol",
             "quantity_kind",
             "uncertainty",
+            "role",
             "source",
             "activity",
             "citation",
@@ -83,7 +84,7 @@ class TestQuantityValueDictSchema:
     def test_total_key_count(self):
         all_keys = (QuantityValueDict.__required_keys__
                     | QuantityValueDict.__optional_keys__)
-        assert len(all_keys) == 13
+        assert len(all_keys) == 14
         # The removed read-side duplicate of ``unit`` must not come back.
         assert "reference_unit" not in all_keys
 

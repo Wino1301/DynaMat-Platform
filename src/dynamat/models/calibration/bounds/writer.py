@@ -34,6 +34,9 @@ Ontology Terms
   — the corridor BNodes emitted per entry in ``model.bounds_props`` and
   for the three derivation spans (``dyn:hasDerivationStrainRange`` /
   ``dyn:hasDerivationStrainRateRange`` / ``dyn:hasDerivationTstarRange``)
+- ``dyn:SpecifiedValue`` / ``dyn:DeterminedValue`` — value roles: the
+  parameter corridors and the reference strain rate are specified (the
+  box later calibrations search in), the derivation spans determined
 - ``dyn:hasProposalSigmaMultiplier`` — the ``k`` in ``center +/- k*sigma``
 - ``dyn:hasSurfaceTstarRef`` — informational reference ``T*`` on the card
 - ``dyn:hasCorridorProvenanceFlag`` — per-corridor provenance markers
@@ -139,10 +142,11 @@ def allocate_bounds_slot(
     return f"{prefix}_{material_slug}_{nnn:03d}", nnn
 
 
-def _corridor_bnode(g: Graph, lo: float, hi: float) -> BNode:
-    """Add a ``dyn:BoundsQuantityValue`` BNode carrying ``[lo, hi]`` to *g* and return it."""
+def _corridor_bnode(g: Graph, lo: float, hi: float, role: URIRef) -> BNode:
+    """Add a ``dyn:BoundsQuantityValue`` BNode carrying ``[lo, hi]``, typed *role*, to *g*."""
     node = BNode()
     g.add((node, RDF.type, DYN.BoundsQuantityValue))
+    g.add((node, RDF.type, role))
     g.add((node, QUDT.lowerBound, Literal(float(lo), datatype=XSD.double)))
     g.add((node, QUDT.upperBound, Literal(float(hi), datatype=XSD.double)))
     return node
@@ -284,10 +288,12 @@ def write_bounds_derivation(
     for name, prop in model.bounds_props.items():
         pred = URIRef(str(DYN) + prop.split(":", 1)[-1])
         lo, hi = corridors[name]
-        g.add((card_uri, pred, _corridor_bnode(g, lo, hi)))
+        # A search corridor specifies the box later calibrations search in.
+        g.add((card_uri, pred, _corridor_bnode(g, lo, hi, DYN.SpecifiedValue)))
     if edot_ref is not None:
         qv = BNode()
         g.add((qv, RDF.type, QUDT.QuantityValue))
+        g.add((qv, RDF.type, DYN.SpecifiedValue))
         g.add((qv, QUDT.hasQuantityKind, QKDV.StrainRate))
         g.add((qv, QUDT.numericValue,
                Literal(float(edot_ref), datatype=XSD.double)))
@@ -301,7 +307,9 @@ def write_bounds_derivation(
                        ("tstar", "hasDerivationTstarRange")):
         rng = (derivation_ranges or {}).get(axis)
         if rng is not None:
-            g.add((card_uri, DYN[prop], _corridor_bnode(g, rng[0], rng[1])))
+            # The span of the data the corridors were derived from.
+            g.add((card_uri, DYN[prop],
+                   _corridor_bnode(g, rng[0], rng[1], DYN.DeterminedValue)))
     for name in sorted(carried_over or {}):
         g.add((card_uri, DYN.hasCorridorProvenanceFlag,
                Literal(f"{name}=carried_over")))

@@ -929,7 +929,8 @@ class TestSurgicalWrite:
         assert new.startswith(prefix) and new.endswith(suffix)
         block = new[len(prefix):len(new) - len(suffix)].decode("utf-8")
         assert block == CRLF.join([
-            "[ a qudt:QuantityValue ;",
+            "[ a qudt:QuantityValue,",
+            "                dyn:DeterminedValue ;",
             '            dc:source "Consensus"^^xsd:string ;',
             "            qudt:hasQuantityKind qkdv:Time ;",
             '            qudt:numericValue "15.25"^^xsd:double ;',
@@ -974,7 +975,7 @@ class TestSurgicalWrite:
         common = next(i for i, (a, b) in enumerate(zip(original, new)) if a != b)
         assert new[common:].endswith(original[common:])
         inserted = new[common:len(new) - (len(original) - common)].decode("utf-8")
-        assert "dyn:hasRiseTime [ a qudt:QuantityValue ;" in inserted
+        assert "dyn:hasRiseTime [ a qudt:QuantityValue," in inserted
         assert inserted.count("\n") == inserted.count(CRLF)
         assert isomorphic(read_graph(path),
                           _full_rewrite_graph(runner, original, env["ontology"], monkeypatch))
@@ -999,7 +1000,8 @@ class TestSurgicalWrite:
             "@prefix dc: <http://purl.org/dc/terms/> .\r\n"
             "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\r\n"
             "@prefix prov: <http://www.w3.org/ns/prov#> .\r\n")
-        assert '    dyn:hasNote "n" ;\r\n    dyn:hasRiseTime [ a qudt:QuantityValue ;\r\n' in new
+        assert ('    dyn:hasNote "n" ;\r\n    dyn:hasRiseTime [ a qudt:QuantityValue,\r\n'
+                '                dyn:DeterminedValue ;\r\n') in new
         assert new.endswith("    dyn:hasThickness 1.0 .\r\n")
         assert isomorphic(read_graph(path),
                           _full_rewrite_graph(runner, original, env["ontology"], monkeypatch))
