@@ -48,7 +48,7 @@ from dynamat.ontology.query.export_control import is_material_export_controlled
 
 from .display import Units, describe_error, instance_items, number_item
 from .material_bar import FlowChoice
-from .plots import MEASURED, PALETTE, SPLIT, PlotTabs
+from .plots import MEASURED, PALETTE, TABLE_AND_PLOTS, PlotTabs
 from .tasks import TaskRunner
 
 
@@ -182,10 +182,14 @@ class TestsPage(QWidget):
         rows.setContentsMargins(0, 0, 0, 0)
         rows.addWidget(self.table, 1)
         rows.addWidget(self.summary_label)
-        split = QSplitter(Qt.Orientation.Vertical)
-        split.addWidget(self.plots)
+        # Table and plots side by side, as on "Plan a shot".
+        split = QSplitter(Qt.Orientation.Horizontal)
         split.addWidget(lower)
-        split.setSizes(SPLIT)
+        split.addWidget(self.plots)
+        split.setChildrenCollapsible(False)
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 1)
+        split.setSizes(list(TABLE_AND_PLOTS))
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addLayout(top)

@@ -19,7 +19,7 @@ Above both pages the user picks a **material** and its **flow stress**: a calibr
 
 Each prediction is a row of a session table, beside the plots; the selected rows are plotted over each other. Nothing is saved.
 
-**Recorded tests** lists the material's analysed tests and predicts them up to four ways (direct read, constant rate, full SHPB on the recorded pulse, full SHPB from the launch pressure alone). The table shows each method's error, the line under it the campaign's medians, and the table can be exported as CSV. The methods are described in `src/dynamat/mechanical/shpb/planning/README.md`.
+**Recorded tests** lists the material's analysed tests and predicts them up to four ways (direct read, constant rate, full SHPB on the recorded pulse, full SHPB from the launch pressure alone). The table, beside the plots, shows each method's error, the line under it the campaign's medians, and it can be exported as CSV. The methods are described in `src/dynamat/mechanical/shpb/planning/README.md`.
 
 ## Ontology Terms Used
 

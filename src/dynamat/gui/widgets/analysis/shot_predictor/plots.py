@@ -27,9 +27,10 @@ from dynamat.gui.widgets.plotting import TraceSpec, create_plot_widget
 PALETTE = ("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9")
 #: Colour of a measurement.
 MEASURED = "#222222"
-#: Relative heights of the plots and the table under them.
-SPLIT = [600, 400]
-#: Smallest height of a plot, px: the table gets the rest of a low window.
+#: Starting widths of a page's table and the plots beside it, px; the
+#: splitter scales them to the window.
+TABLE_AND_PLOTS = (700, 700)
+#: Smallest height of a plot, px.
 _MIN_HEIGHT = 220
 
 
