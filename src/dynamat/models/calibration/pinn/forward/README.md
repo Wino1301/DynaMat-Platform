@@ -50,7 +50,7 @@ Classes and functions (lazy — scipy required; torch only to load or query a ne
 |---|---|
 | `load_constitutive_model(path, config=None, device="cpu")` | Reconstructs `(SeparableNetwork, ParameterLayer)` from `.pt` |
 | `material_from_dataset(dataset)` | Adapts `CalibrationDataset` → `MaterialProperties` |
-| `NetworkStress(network, device="cpu")` | A trained network as a `StressSource`; the solvers wrap a bare network in it themselves |
+| `NetworkStress(network, device="cpu")` | A trained network as a `StressSource`, read inside its box (`get_normalization`); the solvers wrap a bare network in it themselves |
 | `constitutive_predict(network, edot_profile, material, t_span, ...)` | Level 1 ODE predict (no wave mechanics); `network` is a trained network or any `StressSource` |
 | `shpb_predict(network, bar, specimen, material, striker_pulse=..., measured_pulse=..., ...)` | Level 2 equilibrium-based SHPB ODE; same choice of source |
 
@@ -127,7 +127,7 @@ For multi-seed forward predictions see `ensemble.predictor.EnsemblePredictor`.
 ## Notes / Gotchas
 
 - **Level 2 strain is true strain (changed after v0.1.0).**  Up to v0.1.0 `shpb_predict` integrated the engineering rate over the original length and read the surface with the result, although the surface is trained on true strain.  On 24 SS316 tests solved from their measured incident pulse, the median peak true strain error was −14.7 % then and is −6.8 % now.  Results made with the earlier solver, the PIML manuscript's forward RMSE table among them, reproduce from the `v0.1.0` tag and not from this version.  Level 1 was not affected: it prescribes the rate.
-- **A network spikes outside its trained rates, a card does not.**  The strain rate falls to zero at the end of loading, below the rates a surface was trained on.  Prefer a card for planning.  It is also faster (0.2 s against about 7 s per Level 2 solve).
+- **A network is read inside its box (changed after v0.1.0).**  `NetworkStress` reads a query outside the network's input box at the nearest point of the box, so the flow stress is held at the box's edge.  Every shot crosses low rates at its rise and unloading, and outside the box the branches extrapolate freely: the median member of the SS316 JC Ensemble 004 gives 139 000 MPa at 1 /s, and solved from the measured pulses of tests 39-41 peaked at 12 000-43 000 MPa.  Inside the box it agrees with its card within a few percent.  A card is still about 30 times faster (0.2 s against about 7 s per Level 2 solve).
 
 - **Field-name unit collision: `MaterialProperties.elastic_modulus` is MPa, `BarConfig.elastic_modulus` is Pa.**  Documented in each class's Attributes block + here for visibility.  The collision exists because both classes carry their natural ontology unit — material elastic modulus is stored as `dyn:hasElasticModulus` with `unit:MegaPA`; bar elastic modulus is read from the SHPB bar configuration in Pa for direct use in the force-balance equilibrium math.  Renaming would break the Evaluation notebook + `EnsemblePredictor` + the GUI worker.  Deferred; flag-only.
 - **MPa↔Pa conversion goes through `QUDTConverter`.**  `_resolve_mpa_to_pa()` accepts a caller-supplied converter or lazy-initialises a module-cached singleton — no hardcoded conversion constants.  The fallback path imports `QUDTConverter` + `QUDTManager` at first call and caches the resolved factor for the lifetime of the process.

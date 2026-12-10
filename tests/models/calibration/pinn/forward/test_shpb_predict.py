@@ -199,6 +199,30 @@ class TestStressSources:
         np.testing.assert_array_equal(
             _solve(net).strain, _solve(NetworkStress(net)).strain)
 
+    def test_a_network_is_read_inside_its_box(self):
+        """Outside its box a network is read at the nearest point of the box."""
+        torch = pytest.importorskip("torch")
+        from dynamat.models.calibration.pinn.core.network import SeparableNetwork
+
+        torch.manual_seed(1234)
+        net = SeparableNetwork(branch_dims=(8, 8), coupling_dims=(8,),
+                               activation="silu", output_activation="softplus")
+        net.set_normalization(eps_range=(0.01, 0.5), edot_range=(100.0, 5000.0),
+                              Tstar_range=(0.0, 0.5))
+        net.eval()
+        source = NetworkStress(net)
+        assert source.box == net.get_normalization()
+
+        outside = np.array([[0.0, 1.0, -0.1], [2.0, 1e5, 0.9], [0.2, 1000.0, 0.1]])
+        edge = np.array([[0.01, 100.0, 0.0], [0.5, 5000.0, 0.5], [0.2, 1000.0, 0.1]])
+        np.testing.assert_allclose(
+            source.at_points(*outside.T), source.at_points(*edge.T), rtol=1e-6)
+        assert source.at_point(*outside[0]) == pytest.approx(source.at_point(*edge[0]))
+        # The edge values are the network's own there.
+        bare = net(*(torch.tensor(col, dtype=torch.float32) for col in edge.T))
+        np.testing.assert_allclose(
+            source.at_points(*edge.T), bare.detach().numpy(), rtol=1e-6)
+
     def test_a_stronger_card_strains_less(self):
         theta = {"A": 500.0, "B": 1000.0, "n": 0.6, "C": 0.05, "m": 1.0}
         ctx = ModelContext(edot_ref=1000.0)

@@ -128,6 +128,16 @@ stress at the rate of the step before and to stop loading for good the
 first time the rate reached zero.  The lag is unstable at low rates, so a
 slow rise or a noisy foot could end a solve at yield.  The two are now
 solved together, and a dip in the pulse only pauses the specimen.
+
+**A network is read inside its box (after v0.1.0).**  :class:`NetworkStress`
+holds every query inside the network's input box (its normalization): a
+point outside is read at the nearest point of the box.  Outside it the
+branches extrapolate with nothing in training to hold them, and members
+differ: the median member of the SS316 JC Ensemble 004 gives 139 000 MPa at
+1/s (520 MPa at 1000/s), run 032 gives 401 MPa.  A stress that falls as
+the rate rises also breaks the equilibrium solve, and every shot crosses
+low rates at its rise and unloading.  Up to v0.1.0 the network was read
+wherever the solve went.
 """
 
 import logging
@@ -409,27 +419,50 @@ def _query_nn_batch(
 
 class NetworkStress:
     """
-    A trained network as a :class:`StressSource`.
+    A trained network as a :class:`StressSource`, read inside its box.
+
+    A query outside the network's input box
+    (:meth:`~dynamat.models.calibration.pinn.core.network.SeparableNetwork.get_normalization`)
+    is read at the nearest point of the box: the flow stress is held at the
+    box's edge rather than extrapolated (see the module notes).
 
     Parameters
     ----------
     network : SeparableNetwork
-        Trained network in eval mode.
+        Trained network in eval mode, its normalization set.
     device : torch.device or str, default "cpu"
         Where the network's parameters live.
+
+    Attributes
+    ----------
+    box : tuple of (float, float)
+        ``(low, high)`` of the true strain, the strain rate (1/s) and the
+        homologous temperature.
+
+    Raises
+    ------
+    RuntimeError
+        If the network's normalization was never set.
     """
 
     def __init__(self, network, device="cpu") -> None:
         self.network = network
         self.device = device
+        self.box = network.get_normalization()
 
     def at_point(self, eps: float, edot: float, Tstar: float) -> float:
         """See :meth:`StressSource.at_point`."""
-        return _query_nn_no_grad(self.network, eps, edot, Tstar, self.device)
+        (e0, e1), (r0, r1), (t0, t1) = self.box
+        return _query_nn_no_grad(
+            self.network, min(max(eps, e0), e1), min(max(edot, r0), r1),
+            min(max(Tstar, t0), t1), self.device)
 
     def at_points(self, eps, edot, Tstar) -> np.ndarray:
         """See :meth:`StressSource.at_points`."""
-        return _query_nn_batch(self.network, eps, edot, Tstar, self.device)
+        eps_box, rate_box, tstar_box = self.box
+        return _query_nn_batch(
+            self.network, np.clip(eps, *eps_box), np.clip(edot, *rate_box),
+            np.clip(Tstar, *tstar_box), self.device)
 
 
 def _as_stress_source(network, device) -> StressSource:
