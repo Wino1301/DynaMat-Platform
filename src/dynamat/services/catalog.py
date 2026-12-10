@@ -74,7 +74,11 @@ the property's ``dyn:hasUnit`` or a dict), plus, on provenanced
 measurements, ``"source"`` and ``"citation"``
 (``{"value": 7.85, "unit": "unit:GM-PER-CentiM3", "uncertainty": 0.01,
 "source": "Literature", "citation": "ASM Handbook"}``), and, on a bounds
-card's corridors, ``{"lower_bound", "upper_bound", "unit"}``.  Four
+card's corridors, ``{"lower_bound", "upper_bound", "unit"}``.  Either
+takes ``"role"`` (``"Specified"`` / ``"Measured"`` / ``"Determined"``,
+one the property holds), as the editor's role combo: a spec-sheet
+rating is Specified, a handbook's measured property Measured; without
+it the property's ``dyn:hasValueRole``.  Four
 reserved keys: ``"uri"`` (the entry; required on update, on create it
 must equal the generated one), ``"rdf:type"`` (the concrete subclass:
 required on create for Material and Bar), ``"rdfs:label"`` /
@@ -292,9 +296,9 @@ def individual_values(
         (when set) and every editor field the entry stores except the
         ones the rules derive (a bar's cross-section), as JSON-ready
         values: an individual is a ``dyn:`` CURIE, a measurement
-        ``{"value", "unit", "uncertainty", "source", "citation"}`` (the
-        keys it has), a corridor ``{"lower_bound", "upper_bound",
-        "unit"}``.  The contributor / created stamps are left out (the
+        ``{"value", "unit", "uncertainty", "source", "citation", "role"}``
+        (the keys it has), a corridor ``{"lower_bound", "upper_bound",
+        "unit", "role"}``.  The contributor / created stamps are left out (the
         service stamps them).  Read from the user-catalog file that holds
         the entry (the triples an update rewrites); an entry shipped with
         the package is read from the loaded ontology.
@@ -759,9 +763,11 @@ def _json_value(value: Any) -> Any:
             out = {"lower_bound": value.get("lower_bound"), "upper_bound": value.get("upper_bound")}
             if value.get("unit"):
                 out["unit"] = _curie(value["unit"])
+            if value.get("role"):
+                out["role"] = value["role"]
             return out
         out = {"value": value.get("value"), "unit": _curie(value.get("unit") or "")}
-        for key in ("uncertainty", "source", "citation"):
+        for key in ("uncertainty", "source", "citation", "role"):
             if value.get(key):
                 out[key] = value[key]
         return out
