@@ -39,7 +39,7 @@ catalog ────────── power_law ─ PowerLaw ─┴─ any Stre
 
 ## The Momentum Trap Gap
 
-With a tailored gap the momentum trap closes once the incident bar's impact end has moved by the gap. The end moves at the particle velocity `c ε(t)`, so `bar_end_travel` integrates `u(t) = c ∫ ε dt` over a pulse, planned or recorded:
+With a tailored gap (`dyn:hasMomentumTrapTailoredDistance`, between the cap and the incident momentum trap) the trap closes once the incident bar's impact end has moved by the gap. The end moves at the particle velocity `c ε(t)`, so `bar_end_travel` integrates `u(t) = c ∫ ε dt` over a pulse, planned or recorded:
 
 | Distance | Definition | Planned pulse |
 |---|---|---|

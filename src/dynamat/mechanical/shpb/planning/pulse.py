@@ -23,8 +23,9 @@ to the edges.
 Ontology Terms
 --------------
 - ``dyn:MomentumTrap_Full`` — the trap state that takes part of the load
-- ``dyn:hasMomentumTrapTailoredDistance`` — the gap the travel is set
-  against (read by :mod:`.history`)
+- ``dyn:hasMomentumTrapTailoredDistance`` — the gap between the cap and
+  the incident momentum trap, set against the travel (read by
+  :mod:`.history`)
 
 Related Modules
 ---------------

@@ -198,7 +198,7 @@ dyn:hasMomentumTrapTailoredDistance rdf:type owl:ObjectProperty ,
                                     rdfs:domain dyn:SHPBCompression ;
                                     rdfs:range qudt:QuantityValue ;
                                     qudt:hasQuantityKind qkdv:Length ;
-                                    rdfs:comment "Distance from specimen to momentum trap (tailored for specific test configuration)"@en ;
+                                    rdfs:comment "Gap between the cap and the incident momentum trap, set before the shot when the trap is the tailored gap (dyn:MomentumTrap_TailoredGap). The gap closes once the incident bar's impact end has moved by it, and the trap then takes part of the load. It is set to that end's travel during the incident pulse: close to the striker velocity times the striker length over the bar wave speed (V L / c), a little less so that the trap closes as the pulse starts to fall."@en ;
                                     rdfs:label "Momentum Trap Tailored Distance"@en ;
                                     dyn:hasUnit "unit:MilliM" ;
                                     gui:hasDisplayName "Momentum Trap Distance" ;
