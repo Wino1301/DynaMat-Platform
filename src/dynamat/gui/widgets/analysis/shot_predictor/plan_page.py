@@ -4,8 +4,8 @@ Role
 ----
 :class:`PlanPage` collects bars, striker, pulse shaper, momentum trap and
 specimen size, takes one quantity the user knows (launch pressure, striker
-velocity, incident stress, applied specimen stress or strain) and shows the
-others with the predicted response.  Each prediction is a row of a session
+velocity, incident stress, applied specimen stress, strain or momentum trap
+gap) and shows the others with the predicted response.  Each prediction is a row of a session
 table, so configurations can be compared; nothing is saved.  "Load recorded
 test" adds a specimen's analysed test as a row too, measured the way a plan
 is described, so a plan can be set beside the shot that was fired.
@@ -31,6 +31,12 @@ striker or the shaper changes, and may be overwritten.
 **A recorded row joins the selection**, so the plan in view stays beside
 it; a new plan replaces the selection.  Recorded curves are drawn wide and
 pale under the plans' lines, in the colour of their row.
+
+**The momentum trap gap** of every row is how far its pulse moves the
+incident bar's impact end before the pulse starts to fall
+(:func:`~dynamat.mechanical.shpb.planning.bar_end_travel`), beside the
+travel over the whole pulse and the gap the plan started from or the test
+was fired with.  A trap closed at impact has no gap to start from.
 """
 
 from __future__ import annotations
@@ -52,7 +58,8 @@ from dynamat.gui.widgets.plotting import TraceSpec
 from dynamat.mechanical.shpb.planning import (
     LaunchCurve, LaunchHistory, MissingCatalogValue, PulseRamps, RecordedShot,
     RecordedTest, Shot, SpecimenRef, Target, bar_family, fit_launch, plan_shot,
-    prepare_setup, read_recorded_shot, read_si, read_specimen, typical_ramps,
+    prepare_setup, read_recorded_shot, read_si, read_specimen, trap_closed,
+    typical_ramps,
 )
 from dynamat.models.calibration.pinn.forward.inputs import SpecimenGeometry
 
@@ -75,6 +82,8 @@ class _Start:
     default: float
     maximum: float
     engineering: bool = False
+    decimals: int = 1
+    step: float = 1.0
 
     def to_si(self, value: float, units: Units) -> float:
         """Return the planner's *value*: SI, strains true."""
@@ -93,6 +102,8 @@ _STARTS = (
            " MPa", 1000.0, 50000.0),
     _Start("Peak engineering strain", "strain", None, " %", 10.0, 95.0, engineering=True),
     _Start("Peak true strain", "strain", None, " %", 10.0, 300.0),
+    _Start("Momentum trap gap", "trap_gap", "unit:MilliM", " mm", 1.85, 50.0,
+           decimals=2, step=0.05),
 )
 
 _COLUMNS = (
@@ -106,6 +117,11 @@ _COLUMNS = (
     ("Eng. strain (%)", "Predicted peak"),
     ("Specimen stress (MPa)", "Predicted peak true stress of the specimen"),
     ("Strain rate (1/s)", "Mean true strain rate while the specimen flows"),
+    ("Trap gap (mm)", "Momentum trap gap that closes as the pulse starts to fall: how "
+                      "far the incident bar's impact end moves until then"),
+    ("Bar end travel (mm)", "How far the impact end moves over the whole pulse, "
+                            "V L / c: the widest gap that still closes"),
+    ("Gap set (mm)", "The gap the plan started from, or the one on the test's record"),
     ("Striker", ""),
     ("Pulse shaper", ""),
     ("Specimen (mm)", "Height x diameter"),
@@ -458,6 +474,8 @@ class PlanPage(QWidget):
 
     def _on_start(self) -> None:
         start: _Start = self.start_combo.currentData()
+        self.value_spin.setDecimals(start.decimals)
+        self.value_spin.setSingleStep(start.step)
         self.value_spin.setMaximum(start.maximum)
         self.value_spin.setSuffix(start.suffix)
         self.value_spin.setValue(start.default)
@@ -474,6 +492,9 @@ class PlanPage(QWidget):
             return "Enter the rise and fall times of the pulse."
         if not self.value_spin.value():
             return "Enter the value to start from."
+        if (self.start_combo.currentData().target == "trap_gap"
+                and trap_closed(self.trap_combo.currentData())):
+            return "This momentum trap is closed at impact: it has no gap to start from."
         return ""
 
     def predict(self) -> None:
@@ -579,6 +600,7 @@ class PlanPage(QWidget):
         """
         shot, show = plan.shot, self._units.show
         material, striker, shaper, size = plan.labels
+        travel = shot.travel
         cells = (
             number_item(plan.number),
             QTableWidgetItem(material),
@@ -590,6 +612,9 @@ class PlanPage(QWidget):
             number_item(-100.0 * math.expm1(-shot.peak_strain), 1),
             number_item(shot.peak_stress),
             number_item(shot.strain_rate),
+            number_item(show(travel and travel.to_fall, "unit:MilliM"), 2),
+            number_item(show(travel and travel.whole, "unit:MilliM"), 2),
+            number_item(show(shot.trap_gap, "unit:MilliM"), 2),
             QTableWidgetItem(striker), QTableWidgetItem(shaper), QTableWidgetItem(size),
             QTableWidgetItem(plan.source),
             QTableWidgetItem(" ".join(shot.warnings)),

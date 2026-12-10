@@ -283,9 +283,11 @@ class TestPlanPage:
         assert _cell(page.table, 1, "Flow stress", titles) == "Measured, PT_S05"
         assert _cell(page.table, 1, "Pulse shaper", titles) == "None"
         assert _cell(page.table, 1, "Specimen (mm)", titles) == "6.35 x 6.35"
+        assert _cell(page.table, 1, "Gap set (mm)", titles) == "—"     # not on record
         # The gun and the law are the campaign's, so the plan is the shot.
         for title in ("Pressure (psi)", "Velocity (m/s)", "Incident (MPa)",
-                      "True strain (%)", "Specimen stress (MPa)"):
+                      "True strain (%)", "Specimen stress (MPa)", "Trap gap (mm)",
+                      "Bar end travel (mm)"):
             assert _planned(tab, title, 1) == pytest.approx(
                 _planned(tab, title, 0), rel=0.02), title
         curves, pulses, rates = (plot._traces for plot in page.plots.plots)
@@ -294,6 +296,25 @@ class TestPlanPage:
         page.recorded_button.click()                        # already there
         finish(tab.runner)
         assert page.table.rowCount() == 2
+
+    def test_start_from_a_trap_gap(self, tab, finish):
+        page = tab.plan_page
+        _predict(tab, finish, "Momentum trap gap", 1.85)
+        assert page.value_spin.decimals() == 2
+        assert _planned(tab, "Trap gap (mm)") == _planned(tab, "Gap set (mm)") == 1.85
+        assert _planned(tab, "Bar end travel (mm)") > 1.85
+        _predict(tab, finish, "Striker velocity", 20.0)
+        titles = [c[0] for c in _COLUMNS]
+        row = page.table.currentRow()
+        assert _cell(page.table, row, "Gap set (mm)", titles) == "—"
+        assert float(_cell(page.table, row, "Trap gap (mm)", titles)) > 0.0
+
+    def test_a_closed_trap_has_no_gap_to_start_from(self, tab, finish):
+        page = tab.plan_page
+        choose(page.trap_combo, "MomentumTrap_Full")
+        _predict(tab, finish, "Momentum trap gap", 1.85)
+        assert "no gap to start from" in tab.problem_label.text()
+        assert page.table.rowCount() == 0
 
     def test_a_recorded_test_that_cannot_be_read_says_why(self, tab, finish):
         page = tab.plan_page
