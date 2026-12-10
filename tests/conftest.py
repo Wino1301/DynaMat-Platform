@@ -183,7 +183,8 @@ def _close_leftover_windows():
     except ImportError:  # pragma: no cover - headless / no PyQt6
         return
     app = QApplication.instance()
-    if app is None:
+    # A bare QCoreApplication (signal-only tests make one) has no windows.
+    if not isinstance(app, QApplication):
         return
 
     widgets = app.topLevelWidgets()
