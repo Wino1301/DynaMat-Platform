@@ -36,17 +36,20 @@ Public API
 - :func:`read_bar`, :func:`read_material`, :func:`read_yield_strength`,
   :func:`read_si`, :func:`material_of`, :func:`bar_family`,
   :func:`flow_stress`, :func:`card_law`, :func:`power_law`,
+  :func:`power_laws`, :class:`CatalogPowerLaw`,
   :class:`MissingCatalogValue`
 - :func:`measure_incident_pulse`, :class:`IncidentPulse`, :func:`trap_share`
 """
 
 from .catalog import (
+    CatalogPowerLaw,
     MissingCatalogValue,
     bar_family,
     card_law,
     flow_stress,
     material_of,
     power_law,
+    power_laws,
     read_bar,
     read_material,
     read_si,
@@ -106,6 +109,8 @@ __all__ = [
     "flow_stress",
     "card_law",
     "power_law",
+    "power_laws",
+    "CatalogPowerLaw",
     "MissingCatalogValue",
     "measure_incident_pulse",
     "IncidentPulse",

@@ -15,6 +15,8 @@ Ontology Terms
   ``dyn:hasTaylorQuinneyCoefficient`` — material values
 - ``dyn:hasYieldStrength``, ``dyn:hasHardeningConstant``,
   ``dyn:hasHardeningExponent`` — the power law of a material without a card
+- ``dc:source``, ``dc:bibliographicCitation`` — which values of these make
+  one power law
 - ``dyn:hasOriginalLength``, ``dyn:hasOriginalDiameter``,
   ``dyn:hasOriginalCrossSection`` — bar and striker geometry
 - ``dyn:hasReferenceStrainRate`` — read by the run listing, required here
@@ -25,11 +27,25 @@ Related Modules
 - :mod:`dynamat.ontology.query.calibration_browse_queries` — lists the
   calibration runs (:class:`CalibrationRunSummary`) a card comes from.
 - :mod:`.shot` — consumes what this module builds.
+
+Notes
+-----
+**A power law is one reference's values** (:func:`power_laws`).  The other
+readers here take each property's best-ranked value on its own, which may
+pair a hardening constant of one paper with an exponent of another.  The
+power law groups its values by citation instead (the source, without
+one); text after a semicolon is a note on one value, such as its range,
+and not part of the reference.  K and n must come from one reference; a
+reference without its own yield strength takes the material's best-ranked
+one, and says so.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
+from rdflib import Namespace, URIRef
 
 from dynamat.models.calibration.pinn.forward.inputs import (
     BarConfig, MaterialProperties,
@@ -37,6 +53,8 @@ from dynamat.models.calibration.pinn.forward.inputs import (
 from dynamat.models.constitutive import (
     FlowLaw, ModelContext, PowerLaw, StressSource, get_model,
 )
+from dynamat.ontology.query import extract_quantity_value_dict, is_quantity_value_bnode
+from dynamat.ontology.query.quantity_helpers import source_rank
 
 if TYPE_CHECKING:
     from dynamat.gui.widgets.analysis.strength_model_calibration.widgets.calibration_browse_panel import (
@@ -206,27 +224,148 @@ def read_material(
     )
 
 
-def power_law(om: "OntologyManager", material_uri: str) -> PowerLaw:
-    """Return a material's catalog hardening values as a stress source.
+_DYN = Namespace("https://dynamat.utep.edu/ontology#")
+_POWER_LAW_VALUES = ("hasYieldStrength", "hasHardeningConstant", "hasHardeningExponent")
 
-    For a material without a calibration card.  Read the module notes of
-    :mod:`dynamat.models.constitutive.power_law` on which values fit.
+
+@dataclass(frozen=True)
+class CatalogPowerLaw:
+    """One reference's hardening values on a material, as a flow stress.
+
+    Attributes
+    ----------
+    reference : str
+        Citation of the hardening constant and exponent, or their source
+        when they have none.
+    law : PowerLaw
+        MPa.
+    yield_reference : str or None
+        Reference of the yield strength when it is another one: the
+        material's best-ranked, taken because *reference* gives none.
+    """
+
+    reference: str
+    law: PowerLaw
+    yield_reference: str | None = None
+
+
+@dataclass(frozen=True)
+class _Value:
+    reference: str
+    order: tuple[int, str]      # as the other readers rank a property's values
+    si: float
+
+
+def _reference(value: dict) -> str:
+    """The reference a catalog value belongs to (see the module notes)."""
+    citation = value.get("citation", "").split(";")[0].strip()
+    return citation or value.get("source") or "no source"
+
+
+def _catalog_values(om: "OntologyManager", uri: str, prop: str) -> list[_Value]:
+    """Every value of *prop* on *uri*, in SI from its own unit, best first.
+
+    Ranked as :meth:`SHPBDomainQueries.get_property_value` ranks them, so
+    the first is the value every other reader takes.
+    """
+    subject = URIRef(str(om.namespace_manager.resolve_prefixed_uri(uri)))
+    found = []
+    for node in om.graph.objects(subject, _DYN[prop]):
+        if not is_quantity_value_bnode(om.graph, node):
+            continue
+        value = extract_quantity_value_dict(om.graph, node)
+        if "value" not in value:
+            continue
+        si = (om.domain_queries.convert_value_to_si(value["value"], value["unit"])
+              if value.get("unit")
+              else om.domain_queries.convert_property_to_si(value["value"], prop))
+        order = (source_rank(value.get("source")), str(value["value"]))
+        found.append(_Value(_reference(value), order, si))
+    return sorted(found, key=lambda v: v.order)
+
+
+def power_laws(om: "OntologyManager", material_uri: str) -> list[CatalogPowerLaw]:
+    """Return a material's power laws, one per reference that gives K and n.
+
+    In the order of their hardening constants: best-ranked source first
+    (:data:`~dynamat.ontology.query.quantity_helpers.SOURCE_PRECEDENCE`).
 
     Raises
     ------
     MissingCatalogValue
-        If the yield strength, hardening constant or exponent is absent.
+        If the material lacks a yield strength, hardening constant or
+        exponent altogether.
     ValueError
-        If a value is out of the law's range.
+        If no reference gives both the constant and the exponent, or a
+        value is out of the law's range.
     """
-    values = _require(
-        om, material_uri,
-        "hasYieldStrength", "hasHardeningConstant", "hasHardeningExponent")
-    return PowerLaw(
-        yield_strength=_to_mpa(om, values["hasYieldStrength"]),
-        hardening_constant=_to_mpa(om, values["hasHardeningConstant"]),
-        hardening_exponent=values["hasHardeningExponent"],
-    )
+    yields, constants, exponents = (
+        _catalog_values(om, material_uri, prop) for prop in _POWER_LAW_VALUES)
+    missing = tuple(prop for prop, found in zip(
+        _POWER_LAW_VALUES, (yields, constants, exponents)) if not found)
+    if missing:
+        raise MissingCatalogValue(material_uri, missing)
+
+    def own(values: list[_Value], reference: str) -> _Value | None:
+        return next((v for v in values if v.reference == reference), None)
+
+    laws = []
+    for constant in constants:
+        if any(law.reference == constant.reference for law in laws):
+            continue                    # a second constant of one reference
+        exponent = own(exponents, constant.reference)
+        if exponent is None:
+            continue
+        strength = own(yields, constant.reference)
+        borrowed = strength is None
+        strength = strength or yields[0]
+        laws.append(CatalogPowerLaw(
+            reference=constant.reference,
+            law=PowerLaw(
+                yield_strength=_to_mpa(om, strength.si),
+                hardening_constant=_to_mpa(om, constant.si),
+                hardening_exponent=exponent.si,
+            ),
+            yield_reference=strength.reference if borrowed else None,
+        ))
+    if not laws:
+        name = om.namespace_manager.extract_local_name(str(material_uri))
+        raise ValueError(
+            f"the hardening constant and exponent of {name} come from different "
+            f"references: enter both from one")
+    return laws
+
+
+def power_law(
+    om: "OntologyManager", material_uri: str, reference: str | None = None,
+) -> PowerLaw:
+    """Return one of a material's power laws as a stress source.
+
+    For a material without a calibration card.  Read the module notes of
+    :mod:`dynamat.models.constitutive.power_law` on which values fit.
+
+    Parameters
+    ----------
+    om : OntologyManager
+        Loaded ontology and catalog.
+    material_uri : str
+        Specimen material.
+    reference : str or None, optional
+        Which one (:attr:`CatalogPowerLaw.reference`).  Default: the first
+        of :func:`power_laws`.
+
+    Raises
+    ------
+    MissingCatalogValue, ValueError
+        As :func:`power_laws`; ``ValueError`` too if no law has *reference*.
+    """
+    laws = power_laws(om, material_uri)
+    if reference is None:
+        return laws[0].law
+    for law in laws:
+        if law.reference == reference:
+            return law.law
+    raise ValueError(f"the catalog holds no power law of {reference}")
 
 
 def card_law(run: "CalibrationRunSummary", material: MaterialProperties) -> FlowLaw:
@@ -262,7 +401,7 @@ def card_law(run: "CalibrationRunSummary", material: MaterialProperties) -> Flow
 
 def flow_stress(
     om: "OntologyManager", material_uri: str,
-    run: "CalibrationRunSummary | None" = None,
+    run: "CalibrationRunSummary | None" = None, reference: str | None = None,
 ) -> tuple[MaterialProperties, StressSource]:
     """Return a specimen material and its flow stress, as a matching pair.
 
@@ -275,6 +414,8 @@ def flow_stress(
     run : CalibrationRunSummary or None, optional
         The run whose card to use.  Default: the catalog's power law, which
         knows no temperature, so the material needs no thermal values.
+    reference : str or None, optional
+        Without a run: which power law (:func:`power_law`).
 
     Raises
     ------
@@ -282,6 +423,7 @@ def flow_stress(
         As :func:`read_material`, :func:`card_law` and :func:`power_law`.
     """
     if run is None:
-        return read_material(om, material_uri, heating=False), power_law(om, material_uri)
+        return (read_material(om, material_uri, heating=False),
+                power_law(om, material_uri, reference))
     material = read_material(om, material_uri)
     return material, card_law(run, material)

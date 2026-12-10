@@ -10,13 +10,44 @@ from dataclasses import astuple
 from types import SimpleNamespace
 
 import pytest
+from rdflib import Graph
 
 from dynamat.mechanical.shpb.planning import (
-    MissingCatalogValue, card_law, material_of, power_law, read_bar,
+    MissingCatalogValue, card_law, material_of, power_law, power_laws, read_bar,
     read_material, read_yield_strength,
 )
 
 STEEL = "https://dynamat.utep.edu/ontology#PT_Steel"
+REFERENCED = "https://dynamat.utep.edu/ontology#PT_Referenced"
+
+
+def _value(value: float, unit: str, source: str, citation: str = "") -> str:
+    cited = f' ; dc:bibliographicCitation "{citation}"' if citation else ""
+    return (f'[ a qudt:QuantityValue ; dc:source "{source}"{cited} ; '
+            f'qudt:numericValue "{value}"^^xsd:double ; qudt:unit unit:{unit} ]')
+
+
+@pytest.fixture
+def referenced(planner_catalog):
+    """Add ``dyn:PT_Referenced`` with the given values; remove it after."""
+    added = Graph()
+
+    def add(*values: tuple[str, str]) -> str:
+        body = " ;\n    ".join(f"dyn:{prop} {value}" for prop, value in values)
+        added.parse(data=(
+            "@prefix dc: <http://purl.org/dc/terms/> .\n"
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix qudt: <http://qudt.org/schema/qudt/> .\n"
+            "@prefix unit: <http://qudt.org/vocab/unit/> .\n"
+            "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n"
+            f"dyn:PT_Referenced a dyn:Material ;\n    {body} .\n"), format="turtle")
+        for triple in added:
+            planner_catalog.graph.add(triple)
+        return REFERENCED
+
+    yield add
+    for triple in added:
+        planner_catalog.graph.remove(triple)
 
 
 class TestBar:
@@ -73,6 +104,44 @@ class TestPowerLaw:
         with pytest.raises(MissingCatalogValue) as caught:
             power_law(planner_catalog, STEEL)
         assert caught.value.properties == ("hasHardeningConstant", "hasHardeningExponent")
+
+    def test_one_law_per_reference(self, planner_catalog, referenced):
+        """A lab's K and n beside a paper's set: two laws, never a mix."""
+        uri = referenced(
+            ("hasYieldStrength", _value(300.0, "MegaPA", "Literature", "Paper (2001)")),
+            ("hasHardeningConstant", _value(1000.0, "MegaPA", "Literature", "Paper (2001)")),
+            ("hasHardeningExponent", _value(0.5, "UNITLESS", "Literature", "Paper (2001)")),
+            ("hasHardeningConstant", _value(1.2, "GigaPA", "Experimental", "Lab fit")),
+            ("hasHardeningExponent", _value(0.3, "UNITLESS", "Experimental", "Lab fit")),
+        )
+        lab, paper = power_laws(planner_catalog, uri)     # the better source first
+        assert (lab.reference, lab.yield_reference) == ("Lab fit", "Paper (2001)")
+        assert astuple(lab.law) == pytest.approx((300.0, 1200.0, 0.3))
+        assert (paper.reference, paper.yield_reference) == ("Paper (2001)", None)
+        assert astuple(paper.law) == pytest.approx((300.0, 1000.0, 0.5))
+        assert power_law(planner_catalog, uri) == lab.law
+        assert power_law(planner_catalog, uri, "Paper (2001)") == paper.law
+        with pytest.raises(ValueError, match="no power law of Other"):
+            power_law(planner_catalog, uri, "Other")
+
+    def test_a_note_after_a_semicolon_is_not_the_reference(self, planner_catalog, referenced):
+        uri = referenced(
+            ("hasYieldStrength", _value(280.0, "MegaPA", "Literature", "Web search")),
+            ("hasHardeningConstant", _value(185.0, "MegaPA", "Literature", "CDA; range 170-200")),
+            ("hasHardeningExponent", _value(0.335, "UNITLESS", "Literature",
+                                            "CDA; range 0.30-0.37")),
+        )
+        law, = power_laws(planner_catalog, uri)
+        assert (law.reference, law.yield_reference) == ("CDA", "Web search")
+
+    def test_k_and_n_of_different_references_are_refused(self, planner_catalog, referenced):
+        uri = referenced(
+            ("hasYieldStrength", _value(280.0, "MegaPA", "Literature")),
+            ("hasHardeningConstant", _value(185.0, "MegaPA", "Literature", "Paper A")),
+            ("hasHardeningExponent", _value(0.3, "UNITLESS", "Literature", "Paper B")),
+        )
+        with pytest.raises(ValueError, match="different references"):
+            power_laws(planner_catalog, uri)
 
 
 class TestCardLaw:

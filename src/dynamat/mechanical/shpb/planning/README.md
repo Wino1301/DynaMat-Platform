@@ -89,11 +89,12 @@ Recorded tests:
 - `read_recorded_shot(om, test) -> RecordedShot` — the test as a plan describes a shot (same attribute names as `Shot`; `response` is the measurement with all three bar pulses)
 
 Catalog:
-- `flow_stress(om, material_uri, run=None) -> (MaterialProperties, StressSource)` — a run's card, or the power law without one, with the material values it needs
+- `flow_stress(om, material_uri, run=None, reference=None) -> (MaterialProperties, StressSource)` — a run's card, or without one the power law of `reference`, with the material values it needs
 - `bar_family` — the material and diameter striker and bar must share
 - `read_bar`, `read_material`, `read_yield_strength`, `material_of`, `read_si` — raise `MissingCatalogValue` naming what is absent
 - `card_law(run, material) -> FlowLaw` — a calibration run's card, any registry model
-- `power_law(om, material_uri) -> PowerLaw` — `sigma_y + K * eps**n` from the catalog, for a material without a card; pair it with `read_material(..., heating=False)`, which needs no thermal values
+- `power_laws(om, material_uri) -> list[CatalogPowerLaw]` — `sigma_y + K * eps**n` from the catalog, one per reference that gives K and n, best source first; each says where its yield strength came from
+- `power_law(om, material_uri, reference=None) -> PowerLaw` — one of them (default: the first), for a material without a card; pair it with `read_material(..., heating=False)`, which needs no thermal values
 
 ## Usage
 
@@ -149,7 +150,8 @@ print(result.strain_error("from_pressure"), result.skipped)
 - **Accuracy on SS316** (25 tests, each predicted from its pressure alone with itself left out, medians): velocity -0.4 %, peak true strain -1.7 % (typical error 7 %), peak true stress +2.0 % (typical error 4 %) with the JC ensemble card; the ZA card is the same within 1 %. Measured 2026-12-08. The card was calibrated on most of these tests (not 0001, 0028, 0036, 0039-0041), so this mostly checks the launch curve, the pulse and the solver, not the card.
 - **Below a card's rates the plan asks for too little pressure.** Every SS316 calibration is trained on 965-3064 /s. The three gentle tests below that (0028, 0001, 0036: 450-760 /s, 7-14 % true strain) are 12-24 % stronger than the Ensemble 004 card along their own trajectory, and predicted from their pressure they strain 43-58 % more than they did. Its network, read inside its box, does little better (strain 42-55 % high). Measured 2026-12-10.
 - **A card needs its reference strain rate.** `card_law` refuses one without; a guess of 1 /s reads the SS316 JC card 50 % high.
-- **The power law has no rate or temperature effect.** With quasi-static values it predicts too little stress and too much strain at SHPB rates. Use a card where one exists, and otherwise compare it with the material's recorded tests before relying on a strain.
+- **The power law has no rate or temperature effect.** With quasi-static values it predicts too little stress and too much strain at SHPB rates. Use a card where one exists, and otherwise compare it with the material's recorded tests before relying on a strain. Ti-6Al-4V (Meyer & Kleponis K and n, catalog yield strength 828 MPa) reads 30 % low against its 28 tests (median while flowing; with their own A 28 %, with their rate term too 22 %): this lot flows at 1400-1500 MPa. Measured 2026-12-10.
+- **A power law is one reference's values.** The other readers take each property's best-ranked value on its own, which could pair one paper's K with another's n. `power_laws` groups the three by `dc:bibliographicCitation` (the `dc:source` without one; text after a semicolon is a note on one value, such as its range); K and n must share a reference, and a reference without a yield strength takes the material's best-ranked one and says so. On 2026-12-10 the nine catalog materials hold one set each; six take their yield strength from another reference.
 - **Cost.** The first `family` call of a session reads every test record and its signal (5 to 20 s on 390 tests), later ones 0.2 s. A plan takes 0.3 s, a strain target 1.5 s, with a card; a network as the source is about 30 times slower.
 
 ## See Also
