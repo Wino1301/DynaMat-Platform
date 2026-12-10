@@ -20,12 +20,13 @@ Related Modules
 - :mod:`dynamat.ontology.query.calibration_browse_queries` — the runs.
 - :mod:`dynamat.mechanical.shpb.planning.catalog` — ``flow_stress``.
 - :mod:`dynamat.models.calibration.pinn.forward.checkpoint` — a run's network.
+- :func:`...strength_model_calibration.state._run_folder_loader.network_checkpoint`
+  — which network: the run's own, or an ensemble's median member's.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from PyQt6.QtCore import pyqtSignal
@@ -37,7 +38,7 @@ from dynamat.mechanical.shpb.planning import flow_stress, power_law
 from dynamat.ontology.query import CalibrationBrowseQueries
 
 from ..strength_model_calibration.state._run_folder_loader import (
-    resolve_run_artefact,
+    network_checkpoint,
 )
 from .display import describe_error, fill_combo, instance_items
 from .tasks import TaskRunner
@@ -51,8 +52,6 @@ if TYPE_CHECKING:
     )
 
 _POWER_LAW = "Catalog power law"
-#: The checkpoint a finished run's network is read from.
-_CHECKPOINT = "checkpoint_final.pt"
 
 
 @dataclass(frozen=True)
@@ -65,36 +64,38 @@ class FlowChoice:
         Material URI.
     run : CalibrationRunSummary or None
         The calibration run; ``None`` for the catalog's power law.
-    checkpoint : pathlib.Path or None
-        The run's network, when that is to be used instead of its card.
+    network : bool
+        Solve on the network behind the run's card instead of the card: the
+        run's own, or for an ensemble its median member's.
     """
 
     material: str
     run: "CalibrationRunSummary | None" = None
-    checkpoint: Path | None = None
+    network: bool = False
 
     @property
     def name(self) -> str:
         """What the choice is called in tables and files."""
         if self.run is None:
             return _POWER_LAW
-        return self.run.run_name + (" (network)" if self.checkpoint else "")
+        return self.run.run_name + (" (network)" if self.network else "")
 
     def resolve(self, om: Any) -> "tuple[MaterialProperties, StressSource]":
         """Return the solver's material and flow stress.
 
         Slow for a network.  Raises what
-        :func:`~dynamat.mechanical.shpb.planning.flow_stress` raises.
+        :func:`~dynamat.mechanical.shpb.planning.flow_stress` and
+        :func:`network_checkpoint` raise.
         """
         material, law = flow_stress(om, self.material, self.run)
-        if self.checkpoint is None:
+        if not self.network:
             return material, law
         from dynamat.models.calibration.pinn.forward.checkpoint import (
             load_constitutive_model,
         )
         from dynamat.models.calibration.pinn.forward.solver import NetworkStress
-        network, _ = load_constitutive_model(
-            self.checkpoint, model=law.model, ctx=law.ctx)
+        checkpoint = network_checkpoint(self.run.run_dir, is_ensemble=self.run.is_ensemble)
+        network, _ = load_constitutive_model(checkpoint, model=law.model, ctx=law.ctx)
         return material, NetworkStress(network)
 
 
@@ -147,8 +148,9 @@ class MaterialBar(QWidget):
         self.flow_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.network_check = QCheckBox("Use its trained network (slow)")
         self.network_check.setToolTip(
-            "Solve on the run's neural network surface instead of its parameter "
-            "card: about 30 times slower.  Single-seed PINN runs only.")
+            "Solve on the trained network instead of the parameter card: about "
+            "30 times slower.  An ensemble's network is its median member's.  "
+            "Least-squares fits have none.")
         self.law_label = QLabel()
         self.law_label.setWordWrap(True)
 
@@ -164,7 +166,7 @@ class MaterialBar(QWidget):
 
         self.material_combo.currentIndexChanged.connect(self._on_material)
         self.flow_combo.currentIndexChanged.connect(self._on_flow)
-        self.network_check.toggled.connect(lambda _on: self.flow_changed.emit())
+        self.network_check.toggled.connect(lambda _on: self._on_network())
         self._fill_flow([])
 
     # ------------------------------------------------------------------
@@ -181,12 +183,23 @@ class MaterialBar(QWidget):
         if not self.material or self.flow_combo.count() == 0:
             return None
         run = self.flow_combo.currentData()
-        use_network = self.network_check.isEnabled() and self.network_check.isChecked()
-        return FlowChoice(self.material, run, self._checkpoint(run) if use_network else None)
+        return FlowChoice(self.material, run,
+                          self.network_check.isEnabled() and self.network_check.isChecked())
 
     @staticmethod
-    def _checkpoint(run: "CalibrationRunSummary | None") -> Path | None:
-        return None if run is None else resolve_run_artefact(run.run_dir, _CHECKPOINT)
+    def _offers_network(run: "CalibrationRunSummary | None") -> bool:
+        """Whether *run* has a network: every ensemble does (they are all
+        PINN; their median member is found on the worker thread), a
+        single-seed run when its checkpoint is on disk."""
+        if run is None:
+            return False
+        if run.is_ensemble:
+            return True
+        try:
+            network_checkpoint(run.run_dir, is_ensemble=False)
+        except ValueError:
+            return False
+        return True
 
     # ------------------------------------------------------------------
     # Changes
@@ -238,13 +251,16 @@ class MaterialBar(QWidget):
         run = self.flow_combo.currentData()
         if self.flow_combo.count():
             self._picked[self.material] = _POWER_LAW if run is None else run.run_name
-        has_network = self._checkpoint(run) is not None
+        has_network = self._offers_network(run)
         self.network_check.setEnabled(has_network)
         if not has_network:
             self.network_check.blockSignals(True)
             self.network_check.setChecked(False)
             self.network_check.blockSignals(False)
-        self.law_label.setText(self._describe(run))
+        self._on_network()
+
+    def _on_network(self) -> None:
+        self.law_label.setText(self._describe(self.flow_combo.currentData()))
         self.flow_changed.emit()
 
     def _describe(self, run: "CalibrationRunSummary | None") -> str:
@@ -255,8 +271,13 @@ class MaterialBar(QWidget):
                 f"{name} {value:.4g} {run.param_units.get(name, '')}".rstrip()
                 for name, value in run.jc_params.items())
             rate = run.reference_strain_rate
-            return f"{values}; reference strain rate " + (
+            text = f"{values}; reference strain rate " + (
                 "missing: this card cannot be used" if rate is None else f"{rate:g} 1/s")
+            if self.network_check.isEnabled() and self.network_check.isChecked():
+                text += (".  Solved on the network of the median member, not on these "
+                         "values" if run.is_ensemble else ".  Solved on the network the "
+                         "card was exported from, not on these values")
+            return text
         try:
             law = power_law(self._om, self.material)
         except ValueError as exc:

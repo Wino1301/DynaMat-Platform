@@ -100,9 +100,7 @@ class TestMaterialBar:
                 run("mean", is_ensemble=True, n_seeds=8), run("chosen", is_active=True)]
         bar = tab.material_bar
         monkeypatch.setattr(bar._queries, "list_runs_for_material", lambda _m: runs)
-        monkeypatch.setattr(
-            bar_module, "resolve_run_artefact",
-            lambda run_dir, _name: "net.pt" if run_dir == "new" else None)
+        monkeypatch.setattr(bar_module, "network_checkpoint", _only_new_has_a_network)
         choose(bar.material_combo, "PT_Sample")
         finish(tab.runner)
         names = [getattr(bar.flow_combo.itemData(i), "run_name", None)
@@ -111,15 +109,54 @@ class TestMaterialBar:
         assert bar.choice().run.run_name == "chosen"
         assert not bar.network_check.isEnabled()
 
-        bar.flow_combo.setCurrentIndex(2)
+        # Every ensemble offers one: its median member's, found when solving.
+        bar.flow_combo.setCurrentIndex(1)
+        assert bar.network_check.isEnabled()
         bar.network_check.setChecked(True)
-        assert bar.choice().checkpoint == "net.pt"
-        assert bar.choice().name == "new (network)"
+        assert bar.choice().network and bar.choice().name == "mean (network)"
+        assert "median member" in bar.law_label.text()
 
+        bar.flow_combo.setCurrentIndex(2)
+        assert bar.choice().network and bar.choice().name == "new (network)"
+        bar.flow_combo.setCurrentIndex(3)
+        assert not bar.network_check.isEnabled() and not bar.choice().network
+
+        bar.flow_combo.setCurrentIndex(2)
         choose(bar.material_combo, "PT_NoCard")
         choose(bar.material_combo, "PT_Sample")
         finish(tab.runner)
         assert bar.choice().run.run_name == "new"
+
+    def test_the_network_is_the_one_the_run_names(self, monkeypatch):
+        """``resolve`` loads the checkpoint :func:`network_checkpoint` names,
+        with the card's model and context, and reads it inside its box."""
+        from dynamat.models.calibration.pinn.forward import checkpoint as checkpoint_module
+        from dynamat.models.calibration.pinn.forward.solver import NetworkStress
+
+        law = SimpleNamespace(model="JC", ctx="context")
+        box = ((0.0, 0.5), (10.0, 5000.0), (0.0, 0.5))
+        network = SimpleNamespace(get_normalization=lambda: box)
+        loaded = []
+        monkeypatch.setattr(bar_module, "flow_stress", lambda _om, _m, _run: ("steel", law))
+        monkeypatch.setattr(bar_module, "network_checkpoint", _only_new_has_a_network)
+        monkeypatch.setattr(
+            checkpoint_module, "load_constitutive_model",
+            lambda path, **kwargs: loaded.append((path, kwargs)) or (network, None))
+        run = SimpleNamespace(run_name="new", run_dir="new", is_ensemble=False)
+
+        assert bar_module.FlowChoice("dyn:X", run).resolve(None) == ("steel", law)
+        assert not loaded
+        material, source = bar_module.FlowChoice("dyn:X", run, network=True).resolve(None)
+        assert material == "steel" and isinstance(source, NetworkStress)
+        assert source.box == box
+        assert loaded == [("new.pt", {"model": "JC", "ctx": "context"})]
+
+
+def _only_new_has_a_network(run_dir, *, is_ensemble):
+    """Stand-in for ``network_checkpoint``: run "new" has one."""
+    if run_dir == "new":
+        return "new.pt"
+    raise ValueError(f"{run_dir} has no trained network.")
 
 
 class TestPlanPage:

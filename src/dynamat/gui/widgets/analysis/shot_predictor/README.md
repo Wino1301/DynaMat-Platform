@@ -6,7 +6,7 @@ Ribbon activity for planning SHPB shots and for checking how well recorded ones 
 
 A view of `dynamat.mechanical.shpb.planning`: the pages collect choices, run the planner on a worker thread and show what comes back. It replaces the Forward Solver tab, which needed a trained network, typed bar values and a known velocity.
 
-Above both pages the user picks a **material** and its **flow stress**: a calibration run's card (Johnson-Cook, Zerilli-Armstrong, any later registry model; the active run first), the run's trained network, or the catalog's power law `σ = σy + K εⁿ` for a material without a run.
+Above both pages the user picks a **material** and its **flow stress**: a calibration run's card (Johnson-Cook, Zerilli-Armstrong, any later registry model; the active run first), the trained network behind the card (an ensemble's median member), or the catalog's power law `σ = σy + K εⁿ` for a material without a run.
 
 **Plan a shot** starts from any one quantity and returns the others:
 
@@ -17,7 +17,7 @@ Above both pages the user picks a **material** and its **flow stress**: a calibr
 | Applied specimen stress | The same on the specimen: incident stress × bar area / specimen area |
 | Engineering or true strain | What does 10 % strain take? |
 
-Each prediction is a row of a session table; the selected rows are plotted over each other. Nothing is saved.
+Each prediction is a row of a session table, beside the plots; the selected rows are plotted over each other. Nothing is saved.
 
 **Recorded tests** lists the material's analysed tests and predicts them up to four ways (direct read, constant rate, full SHPB on the recorded pulse, full SHPB from the launch pressure alone). The table shows each method's error, the line under it the campaign's medians, and the table can be exported as CSV. The methods are described in `src/dynamat/mechanical/shpb/planning/README.md`.
 
@@ -55,7 +55,7 @@ widget.show()
   - `dynamat.mechanical.shpb.planning` — all of the physics
   - `dynamat.ontology.query` — `CalibrationBrowseQueries` (runs), `export_control`
   - `dynamat.gui.widgets.plotting` — the plots
-  - `..strength_model_calibration` — `NumericTableItem`, `resolve_run_artefact`
+  - `..strength_model_calibration` — `NumericTableItem`, `network_checkpoint` (which network a run's card came from)
 - **Downstream**: `dynamat.gui.main_window`
 
 ## Notes / Gotchas
@@ -66,7 +66,7 @@ widget.show()
 - **Rise and fall times** are refilled from the recorded shots when the striker or the shaper changes, and overwrite typed ones then. A shaper without a recorded shot leaves them at 0 for the user to enter.
 - **The tab catches up when it is shown**: if another tab saved a catalog entry or a record meanwhile, lists and values are read again and the choices kept. Files changed outside the app (a sync, the command line) are seen at the next such save or restart, except the recorded shots, which are checked by file date at every read.
 - **The power law has no strain-rate or temperature effect.** Compare it with recorded tests before relying on a strain.
-- **The trained network is about 30 times slower than the card** and exists for single-seed PINN runs only.
+- **The trained network is about 30 times slower than the card.** It is the checkpoint the card was exported from (`export_snapshot`); an ensemble has none of its own and stands for its median member's. Least-squares fits have none. It is read inside its training box (`NetworkStress`), where it agrees with the card within a few percent, so it does not help where the card has no data: see "Below a card's rates" in the planner's README.
 
 ## See Also
 

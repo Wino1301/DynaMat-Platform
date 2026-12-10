@@ -54,7 +54,7 @@ from .display import (
     Units, describe_error, fill_combo, instance_items, number_item,
 )
 from .material_bar import FlowChoice
-from .plots import SPLIT, PlotTabs, shot_color
+from .plots import PlotTabs, shot_color
 from .tasks import TaskRunner
 
 
@@ -88,6 +88,10 @@ _STARTS = (
     _Start("Peak engineering strain", "strain", None, " %", 10.0, 95.0, engineering=True),
     _Start("Peak true strain", "strain", None, " %", 10.0, 300.0),
 )
+
+#: Starting widths of the table and the plots, px; the splitter scales them
+#: to the window.
+_TABLE_AND_PLOTS = (700, 700)
 
 _COLUMNS = (
     ("#", "Number of the prediction, also in the plots"),
@@ -264,14 +268,15 @@ class PlanPage(QWidget):
         line.addWidget(self.notes_label, 1)
         line.addWidget(self.remove_button)
         rows.addLayout(line)
-        right = QSplitter(Qt.Orientation.Vertical)
-        right.addWidget(self.plots)
-        right.addWidget(lower)
-        right.setSizes(SPLIT)
+        # Form, table and plots side by side: the table keeps its rows in view
+        # while the plots use the whole height.
         split = QSplitter(Qt.Orientation.Horizontal)
-        split.addWidget(scroll)
-        split.addWidget(right)
+        for pane in (scroll, lower, self.plots):
+            split.addWidget(pane)
+        split.setChildrenCollapsible(False)
         split.setStretchFactor(1, 1)
+        split.setStretchFactor(2, 1)
+        split.setSizes([scroll.minimumWidth(), *_TABLE_AND_PLOTS])
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(split)
