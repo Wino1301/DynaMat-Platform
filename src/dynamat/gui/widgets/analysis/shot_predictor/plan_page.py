@@ -6,7 +6,9 @@ Role
 specimen size, takes one quantity the user knows (launch pressure, striker
 velocity, incident stress, applied specimen stress or strain) and shows the
 others with the predicted response.  Each prediction is a row of a session
-table, so configurations can be compared; nothing is saved.
+table, so configurations can be compared; nothing is saved.  "Load recorded
+test" adds a specimen's analysed test as a row too, measured the way a plan
+is described, so a plan can be set beside the shot that was fired.
 
 Ontology Terms
 --------------
@@ -25,17 +27,21 @@ are offered, since the planned pulse holds for a matching pair.
 
 **Rise and fall times** are filled from the recorded shots whenever the
 striker or the shaper changes, and may be overwritten.
+
+**A recorded row joins the selection**, so the plan in view stays beside
+it; a new plan replaces the selection.  Recorded curves are drawn wide and
+pale under the plans' lines, in the colour of their row.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QItemSelectionModel, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QAbstractItemView, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox,
     QHBoxLayout, QHeaderView, QLabel, QPushButton, QScrollArea, QSplitter,
@@ -44,9 +50,9 @@ from PyQt6.QtWidgets import (
 
 from dynamat.gui.widgets.plotting import TraceSpec
 from dynamat.mechanical.shpb.planning import (
-    LaunchCurve, LaunchHistory, MissingCatalogValue, PulseRamps, Shot,
-    SpecimenRef, Target, bar_family, fit_launch, plan_shot, prepare_setup,
-    read_si, read_specimen, typical_ramps,
+    LaunchCurve, LaunchHistory, MissingCatalogValue, PulseRamps, RecordedShot,
+    RecordedTest, Shot, SpecimenRef, Target, bar_family, fit_launch, plan_shot,
+    prepare_setup, read_recorded_shot, read_si, read_specimen, typical_ramps,
 )
 from dynamat.models.calibration.pinn.forward.inputs import SpecimenGeometry
 
@@ -103,19 +109,29 @@ _COLUMNS = (
     ("Striker", ""),
     ("Pulse shaper", ""),
     ("Specimen (mm)", "Height x diameter"),
-    ("Flow stress", "Calibration run or catalog power law"),
+    ("Flow stress", "Calibration run or catalog power law; 'Measured' for a "
+                    "recorded test"),
     ("Notes", "What makes the prediction doubtful"),
 )
 
 
+#: Width and opacity of a recorded curve, drawn under the plans' lines.
+_RECORDED_STYLE = {"linewidth": 4.0, "alpha": 0.45}
+
+
 @dataclass(frozen=True)
 class Plan:
-    """A row of the session table."""
+    """A row of the session table: a planned shot or a recorded one."""
 
     number: int
-    choice: FlowChoice
     labels: tuple[str, str, str, str]   # material, striker, shaper, size
-    shot: Shot
+    shot: Shot | RecordedShot
+    source: str                         # flow stress, or the recorded test
+
+    @property
+    def recorded(self) -> bool:
+        """Whether the row is a recorded test."""
+        return isinstance(self.shot, RecordedShot)
 
 
 def _spin(suffix: str, maximum: float, decimals: int, step: float) -> QDoubleSpinBox:
@@ -168,6 +184,7 @@ class PlanPage(QWidget):
         self._shots: list = []
         self._shots_of = ""             # striker the shots belong to
         self._strikers: list[tuple[str, str, tuple[str, float] | None]] = []
+        self._tests: dict[str, list[RecordedTest]] = {}     # by specimen URI
         self._build()
         self._on_start()
         self.reload()
@@ -186,6 +203,11 @@ class PlanPage(QWidget):
 
         self.specimen_combo = QComboBox()
         self.specimen_combo.setToolTip("Fills the size from a recorded specimen")
+        self.recorded_button = QPushButton("Load recorded test")
+        self.recorded_button.setToolTip(
+            "Adds the specimen's analysed test to the table, measured as a plan\n"
+            "is described, to set beside the plans.  Only a specimen with an\n"
+            "analysed test has one.")
         self.height_spin = _spin(" mm", 1000.0, 3, 0.1)
         self.diameter_spin = _spin(" mm", 1000.0, 3, 0.1)
         self.height_spin.setValue(6.35)
@@ -209,6 +231,7 @@ class PlanPage(QWidget):
                        ("Fall time:", self.fall_spin),
                        ("", self.ramps_label))),
             ("Specimen", (("Size from:", self.specimen_combo),
+                          ("", self.recorded_button),
                           ("Height:", self.height_spin),
                           ("Diameter:", self.diameter_spin))),
             ("Shot", (("Start from:", self.start_combo),
@@ -282,6 +305,7 @@ class PlanPage(QWidget):
         self.striker_combo.currentIndexChanged.connect(lambda _i: self._read_shots())
         self.shaper_combo.currentIndexChanged.connect(self._fill_ramps)
         self.specimen_combo.currentIndexChanged.connect(self._on_specimen)
+        self.recorded_button.clicked.connect(self.load_recorded)
         self.start_combo.currentIndexChanged.connect(self._on_start)
         self.predict_button.clicked.connect(self.predict)
         self.remove_button.clicked.connect(self._remove_selected)
@@ -390,13 +414,27 @@ class PlanPage(QWidget):
     # Specimen
     # ------------------------------------------------------------------
 
-    def set_specimens(self, specimens: list[SpecimenRef]) -> None:
-        """Offer the recorded specimens of the chosen material."""
+    def set_specimens(
+        self, specimens: list[SpecimenRef], tests: Sequence[RecordedTest] = (),
+    ) -> None:
+        """Offer the recorded specimens of the chosen material.
+
+        *tests* are their analysed tests, which "Load recorded test" adds.
+        """
+        self._tests = {}
+        for test in tests:
+            self._tests.setdefault(test.specimen, []).append(test)
         fill_combo(self.specimen_combo, [
             ("Typed values", None), *((ref.specimen_id, ref.uri) for ref in specimens)])
+        self._offer_recorded()
+
+    def _offer_recorded(self) -> None:
+        self.recorded_button.setEnabled(
+            bool(self._tests.get(self.specimen_combo.currentData())))
 
     def _on_specimen(self) -> None:
         """Fill the size from a recorded specimen."""
+        self._offer_recorded()
         uri = self.specimen_combo.currentData()
         if uri is None:
             return
@@ -472,9 +510,75 @@ class PlanPage(QWidget):
 
     def _add(self, choice: FlowChoice, labels: tuple[str, str, str, str], shot: Shot) -> None:
         self._count += 1
-        plan = Plan(self._count, choice, labels, shot)
-        show = self._units.show
-        material, striker, shaper, size = labels
+        self._add_row(Plan(self._count, labels, shot, choice.name))
+
+    # ------------------------------------------------------------------
+    # Recorded tests
+    # ------------------------------------------------------------------
+
+    def load_recorded(self) -> None:
+        """Add the analysed tests of the chosen specimen to the table.
+
+        A test already in the table is selected instead.
+        """
+        tests = [test for test in self._tests.get(self.specimen_combo.currentData(), [])
+                 if not self._select_recorded(test)]
+        if not tests:
+            return
+        choice = self._flow()
+        material = ("" if choice is None
+                    else self._om.namespace_manager.extract_local_name(choice.material))
+        names = {uri: label for cls in ("dyn:StrikerBar", "dyn:PulseShaper")
+                 for label, uri in instance_items(self._om, cls)}
+
+        def name(uri: str | None) -> str:
+            if uri is None:
+                return "None"
+            return names.get(uri) or self._om.namespace_manager.extract_local_name(uri)
+
+        def read(_worker) -> list[RecordedShot]:
+            return [read_recorded_shot(self._om, test) for test in tests]
+
+        def add(shots: list[RecordedShot]) -> None:
+            for shot in shots:
+                if self._select_recorded(shot.test):
+                    continue                # loaded twice meanwhile
+                self._count += 1
+                labels = (material, name(shot.test.striker), name(shot.test.shaper),
+                          self._size_label(shot))
+                self._add_row(Plan(self._count, labels, shot,
+                                   f"Measured, {_short(shot.test.test_id)}"),
+                              keep_selection=True)
+
+        self._runner.run("recorded", "Reading the recorded test ...", read, add)
+
+    def _select_recorded(self, test: RecordedTest) -> bool:
+        """Add the row of *test* to the selection; whether it has one."""
+        for row in range(self.table.rowCount()):
+            plan = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+            if plan.recorded and plan.shot.test.test_id == test.test_id:
+                self._select(row, keep_selection=True)
+                return True
+        return False
+
+    def _size_label(self, shot: RecordedShot) -> str:
+        height = self._units.show(shot.specimen.height, "unit:MilliM")
+        diameter = self._units.show(
+            2.0 * math.sqrt(shot.specimen.area / math.pi), "unit:MilliM")
+        return f"{height:.3g} x {diameter:.3g}"
+
+    # ------------------------------------------------------------------
+    # Rows
+    # ------------------------------------------------------------------
+
+    def _add_row(self, plan: Plan, keep_selection: bool = False) -> None:
+        """Add *plan* to the table and select it.
+
+        *keep_selection* adds it to the rows selected; otherwise it
+        replaces them.
+        """
+        shot, show = plan.shot, self._units.show
+        material, striker, shaper, size = plan.labels
         cells = (
             number_item(plan.number),
             QTableWidgetItem(material),
@@ -487,7 +591,7 @@ class PlanPage(QWidget):
             number_item(shot.peak_stress),
             number_item(shot.strain_rate),
             QTableWidgetItem(striker), QTableWidgetItem(shaper), QTableWidgetItem(size),
-            QTableWidgetItem(choice.name),
+            QTableWidgetItem(plan.source),
             QTableWidgetItem(" ".join(shot.warnings)),
         )
         # The plan travels with its row: sorting moves rows, not a list.
@@ -498,8 +602,17 @@ class PlanPage(QWidget):
         for column, cell in enumerate(cells):
             self.table.setItem(row, column, cell)
         self.table.setSortingEnabled(True)
-        self.table.selectRow(cells[0].row())
+        self._select(cells[0].row(), keep_selection)
         self.table.scrollToItem(cells[0])
+
+    def _select(self, row: int, keep_selection: bool) -> None:
+        if keep_selection:
+            self.table.selectionModel().select(
+                self.table.model().index(row, 0),
+                QItemSelectionModel.SelectionFlag.Select
+                | QItemSelectionModel.SelectionFlag.Rows)
+        else:
+            self.table.selectRow(row)
 
     # ------------------------------------------------------------------
     # Table and plots
@@ -517,28 +630,41 @@ class PlanPage(QWidget):
         self._draw()
 
     def _draw(self) -> None:
-        """Plot the selected predictions over each other."""
+        """Plot the selected rows over each other."""
         plans = self.selected_plans()
         self.notes_label.setText("\n".join(
             f"#{p.number}: {' '.join(p.shot.warnings)}" for p in plans if p.shot.warnings))
+        to_us = self._units.show(1.0, "unit:MicroSEC")
+        to_mpa = self._units.show(1.0, "unit:MegaPA")
         curves, pulses, rates = [], [], []
         for plan in plans:
-            response = plan.shot.response
-            name = f"#{plan.number} {plan.labels[0]}, {plan.shot.velocity:.1f} m/s"
-            color = {"color": shot_color(plan.number)}
-            curves.append(TraceSpec(response.strain, response.stress, label=name, style=color))
+            shot, response = plan.shot, plan.shot.response
+            style = {"color": shot_color(plan.number)}
+            if plan.recorded:
+                name = f"#{plan.number} {_short(shot.test.test_id)}, recorded"
+                style.update(_RECORDED_STYLE)
+                kind_of = " (recorded)"
+                in_mpa = to_mpa * shot.bar_stress(1.0)
+            else:
+                name = f"#{plan.number} {plan.labels[0]}, {shot.velocity:.1f} m/s"
+                kind_of = ""
+                # Strain pulses to bar stress: the plateau is the incident stress.
+                in_mpa = to_mpa * shot.incident_stress / float(np.max(response.incident))
+            curves.append(TraceSpec(response.strain, response.stress, label=name, style=style))
             rates.append(TraceSpec(
-                response.strain, response.strain_rate, label=name, style=color))
-            time = self._units.show(1.0, "unit:MicroSEC") * response.time
-            # Strain pulses to bar stress: the plateau is the incident stress.
-            scale = (self._units.show(plan.shot.incident_stress, "unit:MegaPA")
-                     / float(np.max(response.incident)))
+                response.strain, response.strain_rate, label=name, style=style))
             for pulse, kind, line in (
                 (response.incident, "incident", "-"),
                 (response.reflected, "reflected", ":"),
                 (response.transmitted, "transmitted", "--"),
             ):
                 pulses.append(TraceSpec(
-                    time, scale * pulse, label=f"#{plan.number} {kind}",
-                    style={**color, "linestyle": line}))
+                    to_us * response.time, in_mpa * pulse,
+                    label=f"#{plan.number} {kind}{kind_of}",
+                    style={**style, "linestyle": line}))
         self.plots.draw(curves, pulses, rates)
+
+
+def _short(test_id: str) -> str:
+    """A test's name as the user knows it."""
+    return test_id.removesuffix("_SHPBTest")

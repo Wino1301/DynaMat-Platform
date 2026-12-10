@@ -19,6 +19,8 @@ Above both pages the user picks a **material** and its **flow stress**: a calibr
 
 Each prediction is a row of a session table, beside the plots; the selected rows are plotted over each other. Nothing is saved.
 
+**Load recorded test** (under the specimen) adds the chosen specimen's analysed test to the same table, measured the way a plan is described: launch pressure, velocity from the incident pulse, incident and applied stress, peak strain and stress, strain rate. Its curves are drawn wide and pale under the plans' lines, so a plan can be checked against the shot that was fired. The button is enabled only for a specimen with an analysed test.
+
 **Recorded tests** lists the material's analysed tests and predicts them up to four ways (direct read, constant rate, full SHPB on the recorded pulse, full SHPB from the launch pressure alone). The table, beside the plots, shows each method's error, the line under it the campaign's medians, and it can be exported as CSV. The methods are described in `src/dynamat/mechanical/shpb/planning/README.md`.
 
 ## Ontology Terms Used
@@ -62,6 +64,7 @@ widget.show()
 
 - **One task at a time.** `TaskRunner` queues the reads and solves; a waiting task is replaced by a newer one of the same name. The first read of the recorded shots takes some seconds, later ones only read what changed.
 - **Table rows carry their own data** (`UserRole` of the first cell). Sorting moves rows, so never index a list by row number.
+- **A recorded row joins the selection; a new plan replaces it.** Loading a test keeps the plan in view beside it; loading it again selects its row instead of adding one. Plans and recorded tests share the row numbers, and so the colours.
 - **Results belong to one flow stress.** "Recorded tests" drops them when the material, the run or the network option changes.
 - **Rise and fall times** are refilled from the recorded shots when the striker or the shaper changes, and overwrite typed ones then. A shaper without a recorded shot leaves them at 0 for the user to enter.
 - **The tab catches up when it is shown**: if another tab saved a catalog entry or a record meanwhile, lists and values are read again and the choices kept. Files changed outside the app (a sync, the command line) are seen at the next such save or restart, except the recorded shots, which are checked by file date at every read.

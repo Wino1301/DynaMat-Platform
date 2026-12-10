@@ -230,6 +230,43 @@ class TestPlanPage:
         choose(page.specimen_combo, "PT_S03")
         assert (page.height_spin.value(), page.diameter_spin.value()) == (6.35, 6.35)
 
+    def test_a_recorded_test_beside_its_plan(self, tab, finish):
+        page = tab.plan_page
+        assert not page.recorded_button.isEnabled()         # typed values
+        _predict(tab, finish, "Launch pressure", 45.0)
+        choose(page.specimen_combo, "PT_S05")
+        assert page.recorded_button.isEnabled()
+        page.recorded_button.click()
+        finish(tab.runner)
+        assert page.table.rowCount() == 2
+        plan, recorded = page.selected_plans()              # joined the selection
+        assert not plan.recorded and recorded.recorded and recorded.number == 2
+        titles = [c[0] for c in _COLUMNS]
+        assert _cell(page.table, 1, "Flow stress", titles) == "Measured, PT_S05"
+        assert _cell(page.table, 1, "Pulse shaper", titles) == "None"
+        assert _cell(page.table, 1, "Specimen (mm)", titles) == "6.35 x 6.35"
+        # The gun and the law are the campaign's, so the plan is the shot.
+        for title in ("Pressure (psi)", "Velocity (m/s)", "Incident (MPa)",
+                      "True strain (%)", "Specimen stress (MPa)"):
+            assert _planned(tab, title, 1) == pytest.approx(
+                _planned(tab, title, 0), rel=0.02), title
+        curves, pulses, rates = (plot._traces for plot in page.plots.plots)
+        assert (len(curves), len(pulses), len(rates)) == (2, 6, 2)
+
+        page.recorded_button.click()                        # already there
+        finish(tab.runner)
+        assert page.table.rowCount() == 2
+
+    def test_a_recorded_test_that_cannot_be_read_says_why(self, tab, finish):
+        page = tab.plan_page
+        choose(page.specimen_combo, "PT_S02")
+        test, = page._tests[DYN + "PT_S02"]
+        pd.DataFrame({"time": [0.0]}).to_parquet(test.processed)
+        page.recorded_button.click()
+        finish(tab.runner)
+        assert "analyse the test again" in tab.problem_label.text()
+        assert page.table.rowCount() == 0
+
 
 class TestTestsPage:
     def test_compare_all(self, tab, finish):

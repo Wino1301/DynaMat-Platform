@@ -108,7 +108,7 @@ class ShotPredictorWidget(QWidget):
 
         def show(found: tuple[list, list]) -> None:
             if material == self.material_bar.material:
-                self.plan_page.set_specimens(found[0])
+                self.plan_page.set_specimens(*found)
                 self.tests_page.set_tests(found[1])
 
         self.runner.run("records", "Reading the recorded tests ...", read, show)
