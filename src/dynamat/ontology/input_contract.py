@@ -634,7 +634,7 @@ class InputContract:
         ``qudt:QuantityValue`` to the property's ``dyn:hasUnit`` and
         ``qudt:hasQuantityKind``, and the role shapes of
         :func:`~dynamat.ontology.generated_shapes.build_value_role_shapes`
-        (the roles a property's values may play, one value per role).
+        (the roles a property's values may play).
         A graph with no such annotations (a
         test fixture) is used as is, uncopied.  The copy is built once
         per contract (about 0.15 s for the shipped ontology) and never

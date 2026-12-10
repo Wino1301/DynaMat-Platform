@@ -16,8 +16,7 @@ The value-role annotations get the same treatment
 (:func:`build_value_role_shapes`): ``dyn:hasValueRole`` and
 ``dyn:hasValueRoleOrder`` say which roles (``dyn:SpecifiedValue`` /
 ``dyn:MeasuredValue`` / ``dyn:DeterminedValue``) a property's values can
-play, and the generated shapes refuse any other and, on a property that
-is not functional, a second value of one role.
+play, and the generated shapes refuse any other.
 
 The shapes are generated, not written: the T-Box is the only copy of
 which unit a property stores and which roles it holds, so a new
@@ -39,8 +38,6 @@ Ontology Terms
   role and the roles it holds
 - ``dyn:SpecifiedValue`` / ``dyn:MeasuredValue`` / ``dyn:DeterminedValue``
   — the role classes the role shapes test with ``sh:class``
-- ``sh:targetSubjectsOf`` / ``sh:qualifiedValueShape`` /
-  ``sh:qualifiedMaxCount`` — one value per role
 - ``sh:Violation`` — severity of every generated shape
 
 Related Modules
@@ -202,19 +199,19 @@ def build_unit_conformance_shapes(ontology_graph: Graph) -> Graph:
 
 def build_value_role_shapes(ontology_graph: Graph) -> Graph:
     """
-    Build the role shapes of every property annotated with a value role.
+    Build the role shape of every property annotated with a value role.
 
-    Two shapes per property, each only where it constrains something:
+    ``gen:role_<local name>`` targets the property's objects and refuses
+    a value typed with a role the property does not hold
+    (``dyn:hasValueRoleOrder``, else the single ``dyn:hasValueRole``).
+    A property that holds all three roles gets none.  An untyped value
+    (written before roles) passes.
 
-    - ``gen:role_<local name>`` targets the property's objects and
-      refuses a value typed with a role the property does not hold
-      (``dyn:hasValueRoleOrder``, else the single ``dyn:hasValueRole``);
-    - ``gen:roles_<local name>``, for a property that holds several roles
-      and is not ``owl:FunctionalProperty``, targets its subjects and
-      allows one value per role (a functional property allows one value
-      in all, through its class shape).
-
-    An untyped value (written before roles) satisfies both.
+    How many values a property holds is not a role matter and is left to
+    the property's own definition: ``owl:FunctionalProperty`` (one in
+    all), ``dyn:OperatorValueShape`` (one per source for an SHPB
+    analysis choice), the consensus runner (one Consensus rise time per
+    bar system, so one shaper can hold several determined values).
 
     Parameters
     ----------
@@ -228,20 +225,11 @@ def build_value_role_shapes(ontology_graph: Graph) -> Graph:
 
     Examples
     --------
-    For ``dyn:hasPulsePoints`` (roles Specified then Determined, not
-    functional)::
+    For ``dyn:hasPulsePoints`` (roles Specified then Determined)::
 
         gen:role_hasPulsePoints a sh:NodeShape ;
             sh:targetObjectsOf dyn:hasPulsePoints ;
             sh:not [ sh:class dyn:MeasuredValue ] .
-        gen:roles_hasPulsePoints a sh:NodeShape ;
-            sh:targetSubjectsOf dyn:hasPulsePoints ;
-            sh:property [ sh:path dyn:hasPulsePoints ;
-                          sh:qualifiedValueShape [ sh:class dyn:SpecifiedValue ] ;
-                          sh:qualifiedMaxCount 1 ] ,
-                        [ sh:path dyn:hasPulsePoints ;
-                          sh:qualifiedValueShape [ sh:class dyn:DeterminedValue ] ;
-                          sh:qualifiedMaxCount 1 ] .
     """
     from dynamat.ontology.value_roles import ROLE_CLASSES, ROLES, role_order
 
@@ -282,20 +270,6 @@ def build_value_role_shapes(ontology_graph: Graph) -> Graph:
                 alternatives = BNode()
                 Collection(shapes, alternatives, members)
                 shapes.add((inner, SH["or"], alternatives))
-        if len(allowed) > 1 and (prop, RDF.type, OWL.FunctionalProperty) not in ontology_graph:
-            shape = GENERATED_SHAPES_NS[f"roles_{local}"]
-            shapes.add((shape, RDF.type, SH.NodeShape))
-            shapes.add((shape, SH.targetSubjectsOf, prop))
-            shapes.add((shape, SH.severity, SH.Violation))
-            for role in allowed:
-                constraint, qualified = BNode(), BNode()
-                shapes.add((shape, SH.property, constraint))
-                shapes.add((constraint, SH.path, prop))
-                shapes.add((constraint, SH.qualifiedValueShape, qualified))
-                shapes.add((qualified, SH["class"], ROLE_CLASSES[role]))
-                shapes.add((constraint, SH.qualifiedMaxCount, Literal(1)))
-                shapes.add((constraint, SH.message, Literal(
-                    f"dyn:{local} holds one {role.lower()} value at most.")))
     return shapes
 
 

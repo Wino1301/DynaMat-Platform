@@ -144,7 +144,7 @@ dyn:hasValueRole rdf:type owl:AnnotationProperty ;
 
 ###  https://dynamat.utep.edu/ontology#hasValueRoleOrder
 dyn:hasValueRoleOrder rdf:type owl:AnnotationProperty ;
-                      rdfs:comment "The roles a measurement property can hold, as an RDF list in the order readers take them when the property holds several values (the striker velocity: Determined, then Measured, then Specified). Absent: the property holds only its dyn:hasValueRole. The save gate allows one value per role on a property that is not functional (shapes generated from this list)."@en ;
+                      rdfs:comment "The roles a measurement property can hold, as an RDF list in the order readers take them when the property holds several values (the striker velocity: Determined, then Measured, then Specified). Absent: the property holds only its dyn:hasValueRole. The save gate refuses a value typed with any other role (shapes generated from this list); how many values the property holds is its own definition's matter (owl:FunctionalProperty, its class shapes)."@en ;
                       rdfs:label "Value Role Order"@en .
 
 ###  https://dynamat.utep.edu/ontology#hasWidgetType

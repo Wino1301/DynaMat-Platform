@@ -239,8 +239,7 @@ dyn:BoundsQuantityValueShape a sh:NodeShape ;
 # dyn:DeterminedValue (DynaMat_core.ttl, after the PMDco split of what was
 # intended, observed and worked out).  The classes are declared disjoint
 # in OWL; this shape enforces it under the save gate's inference='none'.
-# Which roles a property allows, and one value per role on a property that
-# holds several, are generated from the property annotations
+# Which roles a property allows is generated from the property annotations
 # (dyn:hasValueRole / dyn:hasValueRoleOrder, generated_shapes.py).
 # =============================================================================
 

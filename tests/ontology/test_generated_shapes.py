@@ -18,9 +18,9 @@ Validates that:
 - At the gate (``InputContract.from_ontology_manager``): a specimen
   diameter stored in inches is rejected, the same diameter in mm passes.
 - ``build_value_role_shapes``: a shape refusing the roles a property
-  does not hold (none when it holds all three), and a one-value-per-role
-  shape on a multi-role property that is not functional; an untyped
-  value passes both.
+  does not hold (none when it holds all three); an untyped value passes;
+  values of several roles, and several values of one role, pass (how
+  many values a property holds is not a role matter).
 - At the gate: a measured specimen height passes, a determined one is
   rejected by its generated role shape, a value typed with two roles by
   ``dyn:ValueRoleShape``.
@@ -202,15 +202,13 @@ def _valued(prop, *role_classes) -> Graph:
 
 
 class TestValueRoleShapes:
-    """``build_value_role_shapes``: allowed roles, one value per role."""
+    """``build_value_role_shapes``: the roles a property's values may play."""
 
     def test_shapes_only_where_they_constrain(self, role_shapes):
         names = sorted(str(s).removeprefix(str(GENERATED_SHAPES_NS))
                        for s in role_shapes.subjects(RDF.type, SH.NodeShape))
-        # hasAll allows every role (no role_ shape); the functional pair
-        # is held to one value by its class shape (no roles_ shape).
-        assert names == ["role_hasFunctionalPair", "role_hasOne", "role_hasPair",
-                         "roles_hasAll", "roles_hasPair"]
+        # hasAll allows every role: no shape.
+        assert names == ["role_hasFunctionalPair", "role_hasOne", "role_hasPair"]
 
     def test_allowed_role_passes(self, role_shapes):
         assert _violations(_valued(DYN.hasOne, DYN.MeasuredValue), role_shapes) == []
@@ -223,18 +221,15 @@ class TestValueRoleShapes:
         assert _violations(_valued(DYN.hasOne, cls), role_shapes) == [
             (str(GENERATED_SHAPES_NS["role_hasOne"]), str(SH.Violation))]
 
-    def test_one_value_per_role(self, role_shapes):
+    def test_values_of_several_roles_pass(self, role_shapes):
         both = _valued(DYN.hasPair, DYN.SpecifiedValue, DYN.DeterminedValue)
         assert _violations(both, role_shapes) == []
-        twice = _valued(DYN.hasPair, DYN.SpecifiedValue, DYN.SpecifiedValue)
-        _, results, _ = validate(twice, shacl_graph=role_shapes, inference="none")
-        sources = [results.value(r, SH.sourceShape)
-                   for r in results.subjects(RDF.type, SH.ValidationResult)]
-        # pyshacl reports the property shape (a blank node) of roles_hasPair.
-        assert len(sources) == 1
-        assert (GENERATED_SHAPES_NS["roles_hasPair"], SH.property, sources[0]) in role_shapes
-        assert "holds one specified value at most" in str(
-            next(results.objects(None, SH.resultMessage)))
+
+    def test_several_values_of_one_role_pass(self, role_shapes):
+        # How many values a property holds is not a role matter: a pulse
+        # shaper holds one Consensus (determined) rise time per bar system.
+        twice = _valued(DYN.hasPair, DYN.DeterminedValue, DYN.DeterminedValue)
+        assert _violations(twice, role_shapes) == []
 
 
 class TestValueRolesAtTheGate:

@@ -87,7 +87,7 @@ dyn:BoundsQuantityValue rdf:type owl:Class ;
 # was worked out: a set point, target, tolerance, nominal rating or
 # operator choice is Specified; an instrument or hand reading is
 # Measured; a value computed from other data by a stated method is
-# Determined.  One property can hold one value per role (the striker
+# Determined.  One property can hold values of several roles (the striker
 # velocity read at the laser gate beside the one the incident pulse
 # gives), all about the same quantity.  The property's dyn:hasValueRole
 # names the role of a value entered for it; dyn:hasValueRoleOrder lists

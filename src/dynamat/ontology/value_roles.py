@@ -14,8 +14,8 @@ what was observed and what was worked out:
   method.
 
 The role lives on the value, not on the property: one property (the
-quantity) can hold one value per role, such as the striker velocity read
-at the laser gate beside the one the incident pulse gives.  Two T-Box
+quantity) can hold values of several roles, such as the striker velocity
+read at the laser gate beside the one the incident pulse gives.  Two T-Box
 annotations drive it: ``dyn:hasValueRole`` names the role of a value
 entered for a property, and ``dyn:hasValueRoleOrder`` lists the roles
 the property can hold in the order readers take them.  This module
