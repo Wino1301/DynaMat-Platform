@@ -57,6 +57,7 @@ widget = ShpbForwardSolverWidget(ontology_manager=om)
 
 - **Self-contained, not wizard-coupled.** The tab rebuilds a `CalibrationState` from an on-disk run folder; it does not share the calibration wizard's live state. This is what lets it run against any completed calibration without opening the wizard.
 - **One Compute runs two solves.** Planning (`StrikerPulse`, synthetic trapezoidal incident pulse) and measured (`MeasuredPulse`, the real incident pulse from the processed CSV) run sequentially in the worker. Each issues ~10k NN queries inside scipy's adaptive-step RHS, so a Compute takes 10-20 s on CPU — hence the thread.
+- **The measured solve ends at the test's response end (2026-12-10).**  The measured incident pulse is read whole (it is the loading); when the test records `dyn:hasResponseEndIndex`, the integration stops at that sample's time (`min(2L/c, t_end)`), so the comparison never extends past the response the operator kept.  The planning solve is unchanged.
 - **No mid-solve cancellation.** `scipy.integrate.solve_ivp` runs an uninterruptible C loop; the worker can't be cancelled mid-solve. Two sequential solves don't justify a thread pool — the only goal is keeping them off the GUI thread.
 
 ## See Also
