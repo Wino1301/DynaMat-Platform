@@ -22,9 +22,11 @@ Validates that:
   and consults the ontology graph when the test file omits the
   ``hasMaterial`` triple.
 - Rise-time matching follows the direct ``test -> hasPulseShaper`` link.
-- An elastic test whose incident or transmitted gauge distance has a
-  derived ``dc:source`` (``"Experimental"`` / ``"Computed"``) is left out
-  of the wave-speed consensus; it still counts for the rise time.
+- An elastic test whose incident or transmitted gauge distance is typed
+  ``dyn:DeterminedValue`` (written before roles: a derived ``dc:source``,
+  ``"Experimental"`` / ``"Computed"``) is left out of the wave-speed
+  consensus; it still counts for the rise time.  Of a gauge holding a
+  measured and a determined distance, the measured one is read.
 - Wave-speed scans only ``ELASTIC_DIR``; rise-time scans both
   ``ELASTIC_DIR`` and ``SPECIMENS_DIR``.
 - The value lands in the user-individuals file that holds the entry
@@ -46,6 +48,7 @@ from typing import Optional
 
 import pytest
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
+from rdflib.collection import Collection
 from rdflib.compare import isomorphic
 from rdflib.namespace import RDF, XSD
 
@@ -615,11 +618,15 @@ class TestWaveSpeedGaugeProvenance:
     """An elastic test measures the wave speed only on independently measured gauges (2026-10-26)."""
 
     @staticmethod
-    def _gauge(graph: Graph, gauge: URIRef, source: str) -> None:
-        _add_qv_bnode(graph, gauge, DYN.hasDistanceFromSpecimen, 1165.9, 5.0,
-                      UNIT.MilliM, QKDV.Length, source=source)
+    def _gauge(graph: Graph, gauge: URIRef, source: str | None, role: URIRef | None = None) -> None:
+        node = _add_qv_bnode(graph, gauge, DYN.hasDistanceFromSpecimen, 1165.9, 5.0,
+                             UNIT.MilliM, QKDV.Length, source=source)
+        if role is not None:
+            graph.add((node, RDF.type, role))
 
-    def _tests_on(self, env, inc_source: str, trs_source: str) -> ConsensusRunner:
+    def _tests_on(self, env, inc_source: str, trs_source: str,
+                  inc_role: URIRef | None = None,
+                  catalog: Graph | None = None) -> ConsensusRunner:
         _make_three_wavespeed_tests(env, [4950.0, 4960.0, 4940.0], [10.0, 10.0, 10.0])
         inc, trs = URIRef(DYN.SG_INC), URIRef(DYN.SG_TRS)
         for i in range(3):
@@ -628,8 +635,8 @@ class TestWaveSpeedGaugeProvenance:
             g.add((URIRef(DYN[f"Test{i}"]), DYN.hasIncidentStrainGauge, inc))
             g.add((URIRef(DYN[f"Test{i}"]), DYN.hasTransmissionStrainGauge, trs))
             g.serialize(path, format="turtle")
-        catalog = Graph()                       # the catalog entries live in the ontology graph
-        self._gauge(catalog, inc, inc_source)
+        catalog = Graph() if catalog is None else catalog   # the catalog entries live in the ontology graph
+        self._gauge(catalog, inc, inc_source, inc_role)
         self._gauge(catalog, trs, trs_source)
         return ConsensusRunner(StubOM(catalog))
 
@@ -642,6 +649,24 @@ class TestWaveSpeedGaugeProvenance:
         runner = self._tests_on(env, inc, trs)
         assert runner.count_tests(str(MATERIAL), "hasWaveSpeed") == 0
         assert runner.run(str(MATERIAL), "hasWaveSpeed") is False
+
+    def test_a_determined_distance_leaves_the_test_out(self, env):
+        """Typed with its role, the source word does not matter."""
+        runner = self._tests_on(env, "User", "User", inc_role=DYN.DeterminedValue)
+        assert runner.count_tests(str(MATERIAL), "hasWaveSpeed") == 0
+
+    def test_a_measured_distance_is_read_before_a_determined_one(self, env):
+        """A gauge holding both: the readers take the measured distance
+        (dyn:hasValueRoleOrder), so the test counts."""
+        catalog = Graph()
+        prop = DYN.hasDistanceFromSpecimen
+        catalog.add((prop, DYN.hasValueRole, DYN.MeasuredValue))
+        order = BNode()
+        Collection(catalog, order, [DYN.MeasuredValue, DYN.DeterminedValue])
+        catalog.add((prop, DYN.hasValueRoleOrder, order))
+        self._gauge(catalog, URIRef(DYN.SG_INC), None, DYN.DeterminedValue)
+        runner = self._tests_on(env, None, "User", inc_role=DYN.MeasuredValue, catalog=catalog)
+        assert runner.count_tests(str(MATERIAL), "hasWaveSpeed") == 3
 
     def test_the_rise_time_still_counts(self, env):
         """No gauge distance enters the rise time: a test on derived gauges still informs the shaper."""

@@ -115,6 +115,54 @@ def role_class(role: str) -> URIRef:
         raise ValueError(f"Unknown value role {role!r}; expected one of {', '.join(ROLES)}") from None
 
 
+def role_of_class(cls: Any) -> str | None:
+    """
+    Return the role word of a role class, or ``None`` for any other term.
+
+    Parameters
+    ----------
+    cls : Any
+        A class IRI (an rdflib term or its string), e.g. a SPARQL row's
+        ``rdf:type`` binding.
+
+    Returns
+    -------
+    str or None
+        ``"Specified"``, ``"Measured"`` or ``"Determined"``; ``None``
+        when *cls* is ``None`` or not a role class.
+    """
+    if cls is None:
+        return None
+    return _ROLE_OF_CLASS.get(URIRef(str(cls)))
+
+
+def role_from(role: str | None, source: Any, entry: str | None) -> str | None:
+    """
+    Return the role of a stored value from what was read of it.
+
+    Parameters
+    ----------
+    role : str or None
+        The role of the node's role class (:func:`role_of_node`,
+        :func:`role_of_class`), ``None`` for a value written before roles.
+    source : Any
+        The value's ``dc:source`` (a literal, a string) or ``None``.
+    entry : str or None
+        The entry role of the property the value is stored on.
+
+    Returns
+    -------
+    str or None
+        *role*; else the role *source* fixes (:data:`SOURCE_ROLES`);
+        else *entry*.
+    """
+    if role is not None:
+        return role
+    if source is not None and str(source) in SOURCE_ROLES:
+        return SOURCE_ROLES[str(source)]
+    return entry
+
+
 def role_of_node(graph: Graph, node: Any) -> str | None:
     """
     Return the role a stored value is typed with, or ``None``.
@@ -203,13 +251,7 @@ def stored_role(graph: Graph, node: Any, entry: str | None) -> str | None:
         The node's role class; else the role its ``dc:source`` fixes
         (:data:`SOURCE_ROLES`); else *entry*.
     """
-    typed = role_of_node(graph, node)
-    if typed is not None:
-        return typed
-    source = graph.value(node, _DC.source)
-    if source is not None and str(source) in SOURCE_ROLES:
-        return SOURCE_ROLES[str(source)]
-    return entry
+    return role_from(role_of_node(graph, node), graph.value(node, _DC.source), entry)
 
 
 def role_rank(role: str | None, order: tuple[str, ...]) -> int:
@@ -301,6 +343,6 @@ def _prop_ref(graph: Graph, prop: Any) -> URIRef:
 
 __all__ = [
     "DETERMINED", "MEASURED", "ROLES", "ROLE_CLASSES", "SOURCE_ROLES", "SPECIFIED",
-    "entry_role", "role_class", "role_of_node", "role_order", "role_rank",
-    "stored_role", "write_role",
+    "entry_role", "role_class", "role_from", "role_of_class", "role_of_node", "role_order",
+    "role_rank", "stored_role", "write_role",
 ]

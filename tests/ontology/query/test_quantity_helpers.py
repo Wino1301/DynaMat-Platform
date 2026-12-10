@@ -39,6 +39,12 @@ Validates that:
 - ``extract_measurement_dict`` dispatches bounds first, then point
   value, and returns ``None`` for anything else; an untyped legacy
   corridor reads identically to a typed one.
+- Value roles: a typed point value or corridor reads its ``role``; an
+  untyped one has no ``role`` key; ``include_provenance=False`` drops
+  it.  ``preferred_measurement`` with the property ranks by its role
+  order before ``dc:source`` (the pulse's striker velocity before the
+  gate's "User" one; a typed role over the source's), and a Consensus
+  value still goes last while ``config.PREFER_CONSENSUS_VALUES`` is off.
 """
 
 from __future__ import annotations
@@ -716,3 +722,84 @@ class TestPreferredMeasurement:
         assert preferred_measurement(g, [qv, URIRef("http://example.org/x")]) is None
         assert preferred_measurement(g, [Literal("a"), Literal("b")]) is None
         assert preferred_measurement(g, []) is None
+
+
+# ============================================================================
+# Value roles: read with the value, ranked by the property's read order
+# ============================================================================
+
+_ROLE_DYN = Namespace("https://dynamat.utep.edu/ontology#")
+
+_ROLE_TBOX = """
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+dyn:hasStrikerVelocity dyn:hasValueRole dyn:MeasuredValue ;
+    dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:MeasuredValue dyn:SpecifiedValue ) .
+dyn:hasWaveSpeed dyn:hasValueRole dyn:MeasuredValue ;
+    dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:MeasuredValue dyn:SpecifiedValue ) .
+"""
+
+
+def _role_graph() -> Graph:
+    g = Graph()
+    g.parse(data=_ROLE_TBOX, format="turtle")
+    return g
+
+
+class TestRoleRead:
+
+    def test_typed_point_value(self):
+        g = Graph()
+        b = _sourced_qv(g, 13.8, None)
+        g.add((b, RDF.type, _ROLE_DYN.DeterminedValue))
+        assert extract_quantity_value_dict(g, b)["role"] == "Determined"
+
+    def test_untyped_value_has_no_role_key(self):
+        g = Graph()
+        assert "role" not in extract_quantity_value_dict(g, _sourced_qv(g, 1.0, "Computed"))
+
+    def test_role_dropped_with_provenance(self):
+        g = Graph()
+        b = _sourced_qv(g, 13.8, None)
+        g.add((b, RDF.type, _ROLE_DYN.MeasuredValue))
+        assert "role" not in extract_quantity_value_dict(g, b, include_provenance=False)
+
+    def test_corridor(self):
+        g = Graph()
+        b = BNode()
+        g.add((b, RDF.type, _ROLE_DYN.BoundsQuantityValue))
+        g.add((b, RDF.type, _ROLE_DYN.SpecifiedValue))
+        g.add((b, _QUDT_NS.lowerBound, Literal(1.0)))
+        g.add((b, _QUDT_NS.upperBound, Literal(2.0)))
+        assert extract_bounds_dict(g, b)["role"] == "Specified"
+        assert "role" not in extract_measurement_dict(g, b, include_provenance=False)
+
+
+class TestPreferredMeasurementByRole:
+
+    def test_role_order_before_source(self):
+        """The pulse's striker velocity is read before the laser gate's,
+        although "User" outranks "Computed" by source."""
+        g = _role_graph()
+        gate = _sourced_qv(g, 12.0, "User")          # written before roles: Measured
+        pulse = _sourced_qv(g, 13.8, "Computed")     # Determined by its source
+        prop = _ROLE_DYN.hasStrikerVelocity
+        assert preferred_measurement(g, [gate, pulse], prop) == pulse
+        assert preferred_measurement(g, [gate, pulse]) == gate   # no property: by source
+
+    def test_typed_role_wins_over_source(self):
+        g = _role_graph()
+        gate = _sourced_qv(g, 12.0, "User")
+        typed = _sourced_qv(g, 13.8, "User")
+        g.add((typed, RDF.type, _ROLE_DYN.DeterminedValue))
+        assert preferred_measurement(g, [gate, typed], _ROLE_DYN.hasStrikerVelocity) == typed
+
+    def test_consensus_demoted_when_not_preferred(self, monkeypatch):
+        from dynamat.config import config
+        g = _role_graph()
+        lit = _sourced_qv(g, 4953.321, "Literature")
+        con = _sourced_qv(g, 4941.5, "Consensus")
+        prop = _ROLE_DYN.hasWaveSpeed
+        monkeypatch.setattr(config, "PREFER_CONSENSUS_VALUES", True)
+        assert preferred_measurement(g, [lit, con], prop) == con
+        monkeypatch.setattr(config, "PREFER_CONSENSUS_VALUES", False)
+        assert preferred_measurement(g, [lit, con], prop) == lit

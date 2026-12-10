@@ -20,6 +20,10 @@ Validates that:
   material and merges its elastic properties.
 - ``get_test_equipment_uris`` always returns the six expected keys,
   even when none of the OPTIONAL links match.
+- A property holding several values is read by its role order before
+  its source (a determined striker velocity over the laser gate's; a
+  legacy "Computed" value counts as determined), value, uncertainty
+  and metadata from one node.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from typing import Optional
 
 import pytest
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
+from rdflib.collection import Collection
 from rdflib.namespace import RDF, XSD
 
 from dynamat.ontology.core import NamespaceManager
@@ -380,6 +385,37 @@ class TestSeveralValuesBySource:
         add_sourced_qv(graph, GAUGE, DYN.hasDistanceFromSpecimen, 1165.225, 3.175, "User")
         assert shpb.get_property_value(str(GAUGE), "hasDistanceFromSpecimen") == pytest.approx(1165.225)
         assert shpb.get_property_uncertainty(str(GAUGE), "hasDistanceFromSpecimen") == pytest.approx(3.175)
+
+
+class TestSeveralValuesByRole:
+    """Several values of a property with a role order: the role decides
+    before the source, the same node as ``preferred_measurement``."""
+
+    STRIKER = URIRef(DYN.Striker_Test)
+
+    @pytest.fixture
+    def velocities(self, graph):
+        prop = DYN.hasStrikerVelocity
+        graph.add((prop, DYN.hasValueRole, DYN.MeasuredValue))
+        order = BNode()
+        Collection(graph, order, [DYN.DeterminedValue, DYN.MeasuredValue, DYN.SpecifiedValue])
+        graph.add((prop, DYN.hasValueRoleOrder, order))
+        gate = add_sourced_qv(graph, self.STRIKER, prop, 12.0, 0.1, "User")
+        pulse = add_sourced_qv(graph, self.STRIKER, prop, 13.8, 0.2, "User")
+        graph.add((pulse, RDF.type, DYN.DeterminedValue))
+        return gate, pulse
+
+    def test_determined_before_measured(self, velocities, shpb):
+        assert shpb.get_property_value(str(self.STRIKER), "hasStrikerVelocity") == pytest.approx(13.8)
+        assert shpb.get_property_uncertainty(str(self.STRIKER), "hasStrikerVelocity") == pytest.approx(0.2)
+        meta = shpb.get_property_with_metadata(str(self.STRIKER), "hasStrikerVelocity")
+        assert meta["value"] == pytest.approx(13.8)
+
+    def test_legacy_computed_is_determined(self, graph, velocities, shpb):
+        gate, pulse = velocities
+        graph.remove((pulse, RDF.type, DYN.DeterminedValue))
+        graph.set((pulse, DCT.source, Literal("Computed", datatype=XSD.string)))
+        assert shpb.get_property_value(str(self.STRIKER), "hasStrikerVelocity") == pytest.approx(13.8)
 
 
 # ============================================================================
