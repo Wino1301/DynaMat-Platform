@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QComboBox
-from rdflib import Literal, URIRef
+from rdflib import Graph, Literal, URIRef
 from shpb_planner_fixtures import GUN, PSI, choose, write_specimen, write_test
 
 import dynamat.config as config_mod
@@ -77,9 +77,46 @@ class TestDisplay:
 class TestMaterialBar:
     def test_power_law_without_a_run(self, tab):
         choice = tab.material_bar.choice()
-        assert choice.run is None and choice.name == "Catalog power law"
+        assert choice.run is None and choice.name == "Catalog power law (Literature)"
         assert "300 + 1000" in tab.material_bar.law_label.text()
+        assert "all three from Literature" in tab.material_bar.law_label.text()
         assert not tab.material_bar.network_check.isEnabled()
+
+    def test_one_entry_per_power_law(self, tab, finish):
+        """A lab's K and n beside the catalog's: both offered, each solved as named."""
+        om, bar = tab._om, tab.material_bar
+        lab = Graph().parse(format="turtle", data=(
+            "@prefix dc: <http://purl.org/dc/terms/> .\n"
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix qudt: <http://qudt.org/schema/qudt/> .\n"
+            "@prefix unit: <http://qudt.org/vocab/unit/> .\n"
+            "dyn:PT_NoCard dyn:hasHardeningConstant [ a qudt:QuantityValue ; "
+            'dc:source "Experimental" ; dc:bibliographicCitation "Lab fit" ; '
+            "qudt:numericValue 800.0 ; qudt:unit unit:MegaPA ] ;\n"
+            "    dyn:hasHardeningExponent [ a qudt:QuantityValue ; "
+            'dc:source "Experimental" ; dc:bibliographicCitation "Lab fit" ; '
+            "qudt:numericValue 0.4 ; qudt:unit unit:UNITLESS ] .\n"))
+        for triple in lab:
+            om.graph.add(triple)
+        try:
+            bar.reload()
+            finish(tab.runner)
+            texts = [bar.flow_combo.itemText(i) for i in range(bar.flow_combo.count())]
+            assert texts == ["Catalog power law: Lab fit", "Catalog power law: Literature"]
+            assert bar.choice().name == "Catalog power law (Literature)"   # kept
+            bar.flow_combo.setCurrentIndex(0)
+            assert ("K and n from Lab fit; yield strength from Literature"
+                    in bar.law_label.text())
+            choice = bar.choice()
+            assert choice.name == "Catalog power law (Lab fit)"
+            law = choice.resolve(om)[1]
+            assert (law.yield_strength, law.hardening_constant) == pytest.approx((300.0, 800.0))
+            bar.reload()
+            finish(tab.runner)
+            assert bar.choice() == choice
+        finally:
+            for triple in lab:
+                om.graph.remove(triple)
 
     def test_missing_values_are_named(self, tab, finish):
         choose(tab.material_bar.material_combo, "PT_Steel")
@@ -137,7 +174,8 @@ class TestMaterialBar:
         box = ((0.0, 0.5), (10.0, 5000.0), (0.0, 0.5))
         network = SimpleNamespace(get_normalization=lambda: box)
         loaded = []
-        monkeypatch.setattr(bar_module, "flow_stress", lambda _om, _m, _run: ("steel", law))
+        monkeypatch.setattr(bar_module, "flow_stress",
+                            lambda _om, _m, _run, _reference: ("steel", law))
         monkeypatch.setattr(bar_module, "network_checkpoint", _only_new_has_a_network)
         monkeypatch.setattr(
             checkpoint_module, "load_constitutive_model",
@@ -338,7 +376,7 @@ class TestTestsPage:
         table = pd.read_csv(tmp_path / "out.csv")
         assert list(table.test) == ["PT_S00_SHPBTest", "PT_S01_SHPBTest"]
         assert set(table.material) == {"PT_NoCard"}
-        assert set(table.flow_stress) == {"Catalog power law"}
+        assert set(table.flow_stress) == {"Catalog power law (Literature)"}
 
     def test_export_controlled_stays_out_of_the_synced_tree(
         self, tab, finish, tmp_path, monkeypatch,

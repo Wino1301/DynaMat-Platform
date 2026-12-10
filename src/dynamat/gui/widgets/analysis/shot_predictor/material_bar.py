@@ -4,15 +4,16 @@ Role
 ----
 :class:`MaterialBar` sits above both pages of the shot predictor.  For the
 chosen material it lists the calibration runs (Johnson-Cook, Zerilli-
-Armstrong, any later registry model) and the catalog's power law, and says
-what the choice means.  :class:`FlowChoice` is that choice as a value the
-worker thread can turn into the solver's inputs.
+Armstrong, any later registry model) and the catalog's power laws, one per
+reference, and says what the choice means.  :class:`FlowChoice` is that
+choice as a value the worker thread can turn into the solver's inputs.
 
 Ontology Terms
 --------------
 - ``dyn:Material`` — the materials offered
 - ``dyn:hasYieldStrength``, ``dyn:hasHardeningConstant``,
-  ``dyn:hasHardeningExponent`` — the power law (read by
+  ``dyn:hasHardeningExponent`` — the power laws, grouped by
+  ``dc:bibliographicCitation`` (read by
   :mod:`dynamat.mechanical.shpb.planning.catalog`)
 
 Related Modules
@@ -34,7 +35,7 @@ from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QGridLayout, QLabel, QSizePolicy, QWidget,
 )
 
-from dynamat.mechanical.shpb.planning import flow_stress, power_law
+from dynamat.mechanical.shpb.planning import CatalogPowerLaw, flow_stress, power_laws
 from dynamat.ontology.query import CalibrationBrowseQueries
 
 from ..strength_model_calibration.state._run_folder_loader import (
@@ -52,6 +53,8 @@ if TYPE_CHECKING:
     )
 
 _POWER_LAW = "Catalog power law"
+#: Longest reference shown in the flow-stress list; the line below has it whole.
+_SHORT_REFERENCE = 60
 
 
 @dataclass(frozen=True)
@@ -63,21 +66,26 @@ class FlowChoice:
     material : str
         Material URI.
     run : CalibrationRunSummary or None
-        The calibration run; ``None`` for the catalog's power law.
+        The calibration run; ``None`` for a catalog power law.
     network : bool
         Solve on the network behind the run's card instead of the card: the
         run's own, or for an ensemble its median member's.
+    reference : str or None
+        Without a run: which power law
+        (:attr:`~dynamat.mechanical.shpb.planning.CatalogPowerLaw.reference`);
+        ``None`` when the catalog has none to offer.
     """
 
     material: str
     run: "CalibrationRunSummary | None" = None
     network: bool = False
+    reference: str | None = None
 
     @property
     def name(self) -> str:
         """What the choice is called in tables and files."""
         if self.run is None:
-            return _POWER_LAW
+            return _POWER_LAW + ("" if self.reference is None else f" ({self.reference})")
         return self.run.run_name + (" (network)" if self.network else "")
 
     def resolve(self, om: Any) -> "tuple[MaterialProperties, StressSource]":
@@ -87,7 +95,7 @@ class FlowChoice:
         :func:`~dynamat.mechanical.shpb.planning.flow_stress` and
         :func:`network_checkpoint` raise.
         """
-        material, law = flow_stress(om, self.material, self.run)
+        material, law = flow_stress(om, self.material, self.run, self.reference)
         if not self.network:
             return material, law
         from dynamat.models.calibration.pinn.forward.checkpoint import (
@@ -109,6 +117,20 @@ def _run_text(run: "CalibrationRunSummary") -> str:
     parts = [run.model_label, f"{run.n_seeds} seeds" if run.is_ensemble else "",
              "" if ccc is None else f"CCC {ccc:.3f}", "active" if run.is_active else ""]
     return f"{run.run_name}  ({', '.join(p for p in parts if p)})"
+
+
+def _key(data: "CalibrationRunSummary | CatalogPowerLaw | None") -> str:
+    """What remembers an entry of the flow-stress list across refills."""
+    if isinstance(data, CatalogPowerLaw):
+        return FlowChoice("", reference=data.reference).name
+    return _POWER_LAW if data is None else data.run_name
+
+
+def _law_text(law: CatalogPowerLaw) -> str:
+    reference = law.reference
+    if len(reference) > _SHORT_REFERENCE:
+        reference = reference[:_SHORT_REFERENCE - 1].rstrip() + "…"
+    return f"{_POWER_LAW}: {reference}"
 
 
 class MaterialBar(QWidget):
@@ -141,6 +163,7 @@ class MaterialBar(QWidget):
         self._queries = CalibrationBrowseQueries(om)
         self._runs: dict[str, list["CalibrationRunSummary"]] = {}
         self._picked: dict[str, str] = {}       # last flow stress per material
+        self._law_error = ""                     # why the power law cannot be read
 
         self.material_combo = QComboBox()
         self._fill_materials()
@@ -182,16 +205,21 @@ class MaterialBar(QWidget):
         """Return the current choice, ``None`` until one is made."""
         if not self.material or self.flow_combo.count() == 0:
             return None
-        run = self.flow_combo.currentData()
-        return FlowChoice(self.material, run,
+        return self._choice_of(self.flow_combo.currentData())
+
+    def _choice_of(self, data: "CalibrationRunSummary | CatalogPowerLaw | None") -> FlowChoice:
+        """The choice an entry of the flow-stress list stands for."""
+        if isinstance(data, CatalogPowerLaw):
+            return FlowChoice(self.material, reference=data.reference)
+        return FlowChoice(self.material, data,
                           self.network_check.isEnabled() and self.network_check.isChecked())
 
     @staticmethod
-    def _offers_network(run: "CalibrationRunSummary | None") -> bool:
+    def _offers_network(run: "CalibrationRunSummary | CatalogPowerLaw | None") -> bool:
         """Whether *run* has a network: every ensemble does (they are all
         PINN; their median member is found on the worker thread), a
         single-seed run when its checkpoint is on disk."""
-        if run is None:
+        if run is None or isinstance(run, CatalogPowerLaw):
             return False
         if run.is_ensemble:
             return True
@@ -233,14 +261,25 @@ class MaterialBar(QWidget):
             self._fill_flow(self._runs[material])
 
     def _fill_flow(self, runs: list["CalibrationRunSummary"] | None) -> None:
-        """Offer *runs* and the power law; nothing while the runs are listed."""
+        """Offer *runs* and the power laws; nothing while the runs are listed.
+
+        A material whose power law cannot be read still gets one entry,
+        whose line says why.
+        """
         self.flow_combo.blockSignals(True)
         self.flow_combo.clear()
+        self._law_error = ""
         if self.material and runs is not None:
             for run in runs:
                 self.flow_combo.addItem(_run_text(run), run)
-            self.flow_combo.addItem(_POWER_LAW, None)
-            names = [*(run.run_name for run in runs), _POWER_LAW]
+            try:
+                for law in power_laws(self._om, self.material):
+                    self.flow_combo.addItem(_law_text(law), law)
+            except ValueError as exc:
+                self._law_error = describe_error(self._om, exc)
+                self.flow_combo.addItem(_POWER_LAW, None)
+            names = [_key(self.flow_combo.itemData(i))
+                     for i in range(self.flow_combo.count())]
             picked = self._picked.get(self.material)
             self.flow_combo.setCurrentIndex(names.index(picked) if picked in names else 0)
         self.flow_combo.blockSignals(False)
@@ -250,7 +289,7 @@ class MaterialBar(QWidget):
     def _on_flow(self) -> None:
         run = self.flow_combo.currentData()
         if self.flow_combo.count():
-            self._picked[self.material] = _POWER_LAW if run is None else run.run_name
+            self._picked[self.material] = _key(run)
         has_network = self._offers_network(run)
         self.network_check.setEnabled(has_network)
         if not has_network:
@@ -263,25 +302,32 @@ class MaterialBar(QWidget):
         self.law_label.setText(self._describe(self.flow_combo.currentData()))
         self.flow_changed.emit()
 
-    def _describe(self, run: "CalibrationRunSummary | None") -> str:
+    def _describe(self, run: "CalibrationRunSummary | CatalogPowerLaw | None") -> str:
         if self.flow_combo.count() == 0:
             return ""
-        if run is not None:
-            values = ", ".join(
-                f"{name} {value:.4g} {run.param_units.get(name, '')}".rstrip()
-                for name, value in run.jc_params.items())
-            rate = run.reference_strain_rate
-            text = f"{values}; reference strain rate " + (
-                "missing: this card cannot be used" if rate is None else f"{rate:g} 1/s")
-            if self.network_check.isEnabled() and self.network_check.isChecked():
-                text += (".  Solved on the network of the median member, not on these "
-                         "values" if run.is_ensemble else ".  Solved on the network the "
-                         "card was exported from, not on these values")
-            return text
-        try:
-            law = power_law(self._om, self.material)
-        except ValueError as exc:
-            return describe_error(self._om, exc)
+        if run is None:
+            return self._law_error
+        if isinstance(run, CatalogPowerLaw):
+            return self._describe_law(run)
+        values = ", ".join(
+            f"{name} {value:.4g} {run.param_units.get(name, '')}".rstrip()
+            for name, value in run.jc_params.items())
+        rate = run.reference_strain_rate
+        text = f"{values}; reference strain rate " + (
+            "missing: this card cannot be used" if rate is None else f"{rate:g} 1/s")
+        if self.network_check.isEnabled() and self.network_check.isChecked():
+            text += (".  Solved on the network of the median member, not on these "
+                     "values" if run.is_ensemble else ".  Solved on the network the "
+                     "card was exported from, not on these values")
+        return text
+
+    @staticmethod
+    def _describe_law(power: CatalogPowerLaw) -> str:
+        law = power.law
+        whose = (f"K and n from {power.reference}; yield strength from "
+                 f"{power.yield_reference}" if power.yield_reference
+                 else f"all three from {power.reference}")
         return (f"σ = {law.yield_strength:.4g} + {law.hardening_constant:.4g} "
-                f"ε^{law.hardening_exponent:.3g} MPa.  No strain-rate or temperature "
-                f"effect: compare it with recorded tests before relying on a strain.")
+                f"ε^{law.hardening_exponent:.3g} MPa ({whose}).  No strain-rate or "
+                f"temperature effect: compare it with recorded tests before relying on "
+                f"a strain.")

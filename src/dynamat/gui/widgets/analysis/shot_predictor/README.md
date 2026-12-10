@@ -6,7 +6,7 @@ Ribbon activity for planning SHPB shots and for checking how well recorded ones 
 
 A view of `dynamat.mechanical.shpb.planning`: the pages collect choices, run the planner on a worker thread and show what comes back. It replaces the Forward Solver tab, which needed a trained network, typed bar values and a known velocity.
 
-Above both pages the user picks a **material** and its **flow stress**: a calibration run's card (Johnson-Cook, Zerilli-Armstrong, any later registry model; the active run first), the trained network behind the card (an ensemble's median member), or the catalog's power law `σ = σy + K εⁿ` for a material without a run.
+Above both pages the user picks a **material** and its **flow stress**: a calibration run's card (Johnson-Cook, Zerilli-Armstrong, any later registry model; the active run first), the trained network behind the card (an ensemble's median member), or a catalog power law `σ = σy + K εⁿ`, one entry per reference that gives K and n (the line below names where each value came from).
 
 **Plan a shot** starts from any one quantity and returns the others:
 
