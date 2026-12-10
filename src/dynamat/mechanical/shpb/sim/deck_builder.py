@@ -71,7 +71,10 @@ def build_deck(
     material_specs : sequence of MaterialCardSpec
         One spec per ``mid`` in the mesh (monolithic: one; lattice: two).
     incident_velocity : IncidentVelocity
-        The loading-face velocity curve (``*DEFINE_CURVE``).
+        The loading-face velocity curve (``*DEFINE_CURVE``).  Cut at the
+        test's response end (:attr:`IncidentVelocity.end_time`), it also
+        ends the run: ``*CONTROL_TERMINATION`` ``endtim`` is the earlier
+        of ``config.end_time_ms`` and the curve's last time.
     config : SimDeckConfig, optional
         Run-invariant settings; defaults to :class:`SimDeckConfig`.
     title : str, optional
@@ -105,7 +108,10 @@ def build_deck(
 
     # Control.
     termination = kwd.ControlTermination()
-    termination.endtim = cfg.end_time_ms
+    # A curve cut at the response end ends the run there (LS-DYNA would
+    # extrapolate the curve past its last point).
+    end_time = incident_velocity.end_time
+    termination.endtim = cfg.end_time_ms if end_time is None else min(cfg.end_time_ms, end_time)
     termination.endeng = cfg.end_energy
     termination.endmas = cfg.end_mass
     keywords.append(termination)

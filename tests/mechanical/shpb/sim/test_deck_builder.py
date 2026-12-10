@@ -126,6 +126,20 @@ class TestBuildDeck:
         assert motion.sf == -1.0
         assert motion.lcid == 1
 
+    def test_the_run_ends_at_a_cut_curve(self, material_free_mesh, ss316_spec, incident_velocity):
+        """A curve cut at the response end ends the run there (2026-12-10); else the config's end."""
+        pytest.importorskip("ansys.dyna.core")
+        from dynamat.mechanical.shpb.sim import SimDeckConfig, build_deck
+
+        def endtim(ic):
+            deck = build_deck(mesh_filename="mesh.k", material_specs=[ss316_spec], incident_velocity=ic)
+            return next(kw for kw in deck.keywords if type(kw).__name__ == "ControlTermination").endtim
+
+        assert endtim(incident_velocity) == pytest.approx(SimDeckConfig().end_time_ms)
+        cut = IncidentVelocity(time=incident_velocity.time[:20], velocity=incident_velocity.velocity[:20],
+                               source="(synthetic)", response_end=20)
+        assert endtim(cut) == pytest.approx(float(incident_velocity.time[19]))
+
     def test_material_card_in_deck_units(
         self, material_free_mesh, ss316_spec, incident_velocity,
     ):

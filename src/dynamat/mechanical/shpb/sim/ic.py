@@ -25,12 +25,26 @@ No re-derivation is needed — the SHPB processing already produced the
 column. NaN-padded rows (the window may extend past the recorded pulse)
 are dropped so the load curve is monotone-clean.
 
+**The response end** (2026-12-10). When the test record beside the
+parquet holds the operator's ``dyn:hasResponseEndIndex``, the curve stops
+there (the rows before the exclusive index): the experiment's response
+ends there, so the boundary condition does too, and
+:func:`~dynamat.mechanical.shpb.sim.deck_builder.build_deck` ends the run
+at the curve's last time (LS-DYNA would extrapolate a curve past its last
+point). :attr:`IncidentVelocity.response_end` records the index applied.
+
+Ontology Terms
+--------------
+- ``dyn:hasResponseEndIndex`` — read from the test TTL beside the
+  parquet (:func:`~dynamat.mechanical.shpb.io.response_end.response_end_for_processed`)
+
 Related Modules
 ---------------
 - :mod:`dynamat.mechanical.shpb.core.stress_strain` — produced the
   ``input_face_velocity`` / ``time_windowed`` columns
 - :mod:`dynamat.mechanical.shpb.sim.deck_builder` — builds the
   ``*DEFINE_CURVE`` from this IC
+- :mod:`dynamat.mechanical.shpb.io.response_end` — the response end
 """
 from __future__ import annotations
 
@@ -64,11 +78,23 @@ class IncidentVelocity:
         prescribed-motion ``sf`` handles the compression sign.
     source : pathlib.Path
         The processed parquet the curve was read from (provenance).
+    response_end : int or None
+        The operator's response end the curve was cut at (an exclusive
+        row index of the parquet), ``None`` when the test records none
+        (the whole segment).
     """
 
     time: np.ndarray
     velocity: np.ndarray
     source: Path
+    response_end: int | None = None
+
+    @property
+    def end_time(self) -> float | None:
+        """The curve's last time (ms) when it was cut at a response end, else ``None``."""
+        if self.response_end is None or not len(self.time):
+            return None
+        return float(self.time[-1])
 
     def __len__(self) -> int:
         return int(len(self.time))
@@ -87,7 +113,7 @@ def read_incident_velocity(processed_parquet: str | Path) -> IncidentVelocity:
     -------
     IncidentVelocity
         The ``(time_windowed, deformation_velocity)`` curve with NaN rows
-        dropped.
+        dropped, up to the test's response end when its record holds one.
 
     Raises
     ------
@@ -101,6 +127,8 @@ def read_incident_velocity(processed_parquet: str | Path) -> IncidentVelocity:
     """
     import pandas as pd
 
+    from dynamat.mechanical.shpb.io import response_end as RE
+
     path = Path(processed_parquet)
     if not path.exists():
         raise FileNotFoundError(f"Processed parquet not found: {path}")
@@ -113,6 +141,8 @@ def read_incident_velocity(processed_parquet: str | Path) -> IncidentVelocity:
                 f"re-process the test to produce the face-velocity series."
             )
 
+    end = RE.response_end_for_processed(path)
+    df = RE.cut_frame(df, end)
     time = df[_TIME_COLUMN].to_numpy(dtype=np.float64)
     velocity = df[_VELOCITY_COLUMN].to_numpy(dtype=np.float64)
     finite = np.isfinite(time) & np.isfinite(velocity)
@@ -122,5 +152,5 @@ def read_incident_velocity(processed_parquet: str | Path) -> IncidentVelocity:
             f"({_TIME_COLUMN}, {_VELOCITY_COLUMN}) samples."
         )
     return IncidentVelocity(
-        time=time[finite], velocity=velocity[finite], source=path,
+        time=time[finite], velocity=velocity[finite], source=path, response_end=end,
     )

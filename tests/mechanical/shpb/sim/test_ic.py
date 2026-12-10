@@ -73,3 +73,33 @@ class TestReadIncidentVelocity:
         )
         ic = read_incident_velocity(p)
         assert len(ic) == 2
+
+
+class TestResponseEnd:
+    """The curve stops at the test's response end (dyn:hasResponseEndIndex, 2026-12-10)."""
+
+    TEST_ID = "DYNML_SS316_0040_SHPBTest"
+
+    def _tree(self, tmp_path, end):
+        from rdflib import BNode, Graph, Literal, URIRef
+        from rdflib.namespace import XSD
+
+        dyn = "https://dynamat.utep.edu/ontology#"
+        (tmp_path / "processed").mkdir()
+        graph = Graph()
+        align = BNode()
+        graph.add((URIRef(dyn + self.TEST_ID), URIRef(dyn + "hasAlignmentParams"), align))
+        if end is not None:
+            graph.add((align, URIRef(dyn + "hasResponseEndIndex"), Literal(end, datatype=XSD.integer)))
+        graph.serialize(tmp_path / f"{self.TEST_ID}.ttl", format="turtle")
+        return _write_parquet(tmp_path / "processed" / f"{self.TEST_ID}_processed.parquet",
+                              time=np.arange(10.0) * 0.01, velocity=np.arange(10.0))
+
+    def test_cut_at_the_end(self, tmp_path):
+        ic = read_incident_velocity(self._tree(tmp_path, 6))
+        assert np.allclose(ic.time, np.arange(6.0) * 0.01) and len(ic) == 6
+        assert ic.response_end == 6 and ic.end_time == pytest.approx(0.05)
+
+    def test_no_end_keeps_the_whole_curve(self, tmp_path):
+        ic = read_incident_velocity(self._tree(tmp_path, None))
+        assert len(ic) == 10 and ic.response_end is None and ic.end_time is None
