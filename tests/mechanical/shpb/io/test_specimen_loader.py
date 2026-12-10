@@ -30,12 +30,25 @@ golden ``DYNML-SS316-0040`` specimen:
 Validates that:
 - File loading is per-subfolder, glob ``*.ttl``, malformed files
   warn instead of raising.
-- ``specimens_dir`` argument overrides the config default.
+- ``specimens_dir`` argument overrides the config default; without
+  it both specimen roots are walked (open and restricted).
 - Missing directory returns 0 and warns.
 - ``find_specimens`` filter dispatch (URI vs plain name).
 - ``get_specimen_data`` categorises properties into the right
   buckets and unwraps QV BNodes.
 - Delegators preserve return values from shpb_queries.
+
+Isolation: :meth:`load_specimen_files` parses into its manager's
+``loader.graph`` (by design, for notebooks), so the loading tests bind
+the loader to a throwaway graph (``private_loader``), never the session
+``ontology_manager``.  Until 2026-12-10 they parsed the golden
+SS316-0040 record into the session graph; a later test on the same
+xdist worker then saw it, and on a machine without the lab catalog
+``test_cross_individual_referential_integrity`` failed five times
+(``DYNML_SS316_0040 -> SS316``, the three SC350 bars,
+``User_ErwinCazares``: GitHub CI at f47871be).  The default-root test
+redirected only ``SPECIMENS_DIR``, so on a lab machine it also walked
+the restricted tree into the session graph (and failed, 20 == 0).
 """
 
 from datetime import date
@@ -60,12 +73,32 @@ UNIT = Namespace("http://qudt.org/vocab/unit/")
 
 @pytest.fixture
 def fresh_loader(ontology_manager):
-    """SpecimenLoader bound to the session OntologyManager.
+    """SpecimenLoader bound to the session OntologyManager (read-only use).
 
-    The session manager already has user_data specimens loaded; the
-    loader's load_specimen_files is therefore tested separately with
-    a tmp_path override."""
+    For the query methods; the session manager holds no specimen records
+    (the platform never parses the tree into it).  File loading writes
+    into the manager's graph: use :func:`private_loader`."""
     return SpecimenLoader(ontology_manager)
+
+
+@pytest.fixture
+def private_loader(ontology_manager):
+    """SpecimenLoader whose manager parses into a throwaway graph.
+
+    :meth:`SpecimenLoader.load_specimen_files` parses into
+    ``ontology_manager.loader.graph``; with the session manager every
+    parsed record would stay in the graph every later test on the
+    worker reads.  The stand-in keeps the session manager's SPARQL
+    executor and namespaces (the constructor reads them) and its own
+    ``loader.graph``."""
+    graph = Graph()
+    stand_in = SimpleNamespace(
+        loader=SimpleNamespace(graph=graph),
+        graph=graph,
+        sparql_executor=ontology_manager.sparql_executor,
+        namespace_manager=ontology_manager.namespace_manager,
+    )
+    return SpecimenLoader(stand_in)
 
 
 @pytest.fixture
@@ -81,6 +114,33 @@ def specimens_in_tmp(ss316_0040_dir, tmp_path):
     for ttl in ss316_0040_dir.glob("*.ttl"):
         shutil.copy(ttl, specimen_dir / ttl.name)
     return target_dir
+
+
+@pytest.fixture
+def loader_with_specimen(ontology_manager, specimens_in_tmp):
+    """SpecimenLoader over the session graph with the golden record in it, for one test.
+
+    The queries need the catalog (materials, bars) in the graph the
+    record is in, so the record joins the session graph: the triples it
+    lacks are added and exactly those removed on teardown, caches cleared
+    on both sides (the ``sample_catalog`` pattern, tests/conftest.py).
+    Until 2026-12-10 the record was parsed in and left there: a later
+    test on the worker saw ``DYNML_SS316_0040`` (on CI, without the lab
+    catalog, five dangling-reference failures in
+    ``test_cross_individual_referential_integrity``).
+    """
+    record = Graph()
+    for ttl in (specimens_in_tmp / "DYNML-SS316-0040").glob("*.ttl"):
+        record.parse(ttl, format="turtle")
+    graph = ontology_manager.graph
+    added = [triple for triple in record if triple not in graph]
+    for triple in added:
+        graph.add(triple)
+    ontology_manager.clear_caches()
+    yield SpecimenLoader(ontology_manager)
+    for triple in added:
+        graph.remove(triple)
+    ontology_manager.clear_caches()
 
 
 # ============================================================================
@@ -106,37 +166,42 @@ class TestConstruction:
 # ============================================================================
 
 class TestLoadSpecimenFiles:
+    """Every test here loads through ``private_loader``: nothing reaches the session graph."""
 
     def test_returns_zero_for_missing_directory(
-        self, fresh_loader, tmp_path, caplog
+        self, private_loader, tmp_path, caplog
     ):
         missing = tmp_path / "does_not_exist"
         with caplog.at_level('WARNING'):
-            count = fresh_loader.load_specimen_files(missing)
+            count = private_loader.load_specimen_files(missing)
         assert count == 0
         assert any('not found' in r.message for r in caplog.records)
 
     def test_loads_ttl_files_from_subfolders(
-        self, fresh_loader, specimens_in_tmp
+        self, private_loader, specimens_in_tmp, ontology_manager
     ):
-        count = fresh_loader.load_specimen_files(specimens_in_tmp)
+        session_size = len(ontology_manager.graph)
+        count = private_loader.load_specimen_files(specimens_in_tmp)
         # Golden has 2 TTL files (specimen + test)
         assert count >= 2
+        # into the loader's own graph, the session graph untouched
+        assert (DYN.DYNML_SS316_0040, None, None) in private_loader.ontology_manager.loader.graph
+        assert len(ontology_manager.graph) == session_size
 
     def test_skips_non_directory_entries_at_top_level(
-        self, fresh_loader, specimens_in_tmp
+        self, private_loader, specimens_in_tmp
     ):
         # Drop a stray TTL at the top level (no enclosing folder).  It
         # must be ignored — loader only walks first-level subfolders.
         (specimens_in_tmp / "stray.ttl").write_text(
             "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n", encoding="utf-8"
         )
-        count = fresh_loader.load_specimen_files(specimens_in_tmp)
+        count = private_loader.load_specimen_files(specimens_in_tmp)
         # 2 from the SS316 folder; the stray is skipped
         assert count == 2
 
     def test_malformed_ttl_logged_not_raised(
-        self, fresh_loader, tmp_path, caplog
+        self, private_loader, tmp_path, caplog
     ):
         target = tmp_path / "specimens"
         target.mkdir()
@@ -146,21 +211,35 @@ class TestLoadSpecimenFiles:
             "this is not turtle ::: <<<", encoding="utf-8"
         )
         with caplog.at_level('ERROR'):
-            count = fresh_loader.load_specimen_files(target)
+            count = private_loader.load_specimen_files(target)
         assert count == 0
         assert any('Error loading' in r.message for r in caplog.records)
 
-    def test_uses_config_default_when_specimens_dir_none(
-        self, fresh_loader, tmp_path, monkeypatch
-    ):
-        # Point config.SPECIMENS_DIR at empty tmp; ensure the no-arg
-        # call uses it (returns 0 because tmp dir is empty).
+    @staticmethod
+    def _roots(tmp_path, monkeypatch):
+        """Both specimen roots (``config.specimen_roots()``) at empty temp folders."""
         from dynamat import config as _cfg
-        target = tmp_path / "no_specimens"
-        target.mkdir()
-        monkeypatch.setattr(_cfg.config, "SPECIMENS_DIR", target)
-        count = fresh_loader.load_specimen_files()
-        assert count == 0
+        roots = []
+        for attr in ("SPECIMENS_DIR", "RESTRICTED_SPECIMENS_DIR"):
+            root = tmp_path / attr.lower()
+            root.mkdir()
+            monkeypatch.setattr(_cfg.config, attr, root)
+            roots.append(root)
+        return roots
+
+    def test_uses_config_default_when_specimens_dir_none(
+        self, private_loader, tmp_path, monkeypatch
+    ):
+        # The no-arg call walks the config's roots: empty, nothing loaded.
+        self._roots(tmp_path, monkeypatch)
+        assert private_loader.load_specimen_files() == 0
+
+    def test_the_default_walks_the_restricted_root_too(
+        self, private_loader, specimens_in_tmp, tmp_path, monkeypatch
+    ):
+        _open, restricted = self._roots(tmp_path, monkeypatch)
+        shutil.copytree(specimens_in_tmp / "DYNML-SS316-0040", restricted / "DYNML-SS316-0040")
+        assert private_loader.load_specimen_files() == 2
 
 
 # ============================================================================
@@ -168,17 +247,18 @@ class TestLoadSpecimenFiles:
 # ============================================================================
 
 class TestFindSpecimens:
-    """Filter dispatch coverage against the session manager's loaded
-    user_data tree (which holds production specimens during dev runs)."""
+    """Filter dispatch over the session graph (which holds no specimen
+    records: the platform never parses the tree into it); the result shape
+    against the golden record (``loader_with_specimen``)."""
 
     def test_no_filters_returns_list(self, fresh_loader):
         results = fresh_loader.find_specimens()
         assert isinstance(results, list)
 
-    def test_results_carry_documented_keys(self, fresh_loader):
-        results = fresh_loader.find_specimens()
-        if not results:
-            pytest.skip("No specimens loaded in session manager")
+    def test_results_carry_documented_keys(self, loader_with_specimen):
+        # Skipped until 2026-12-10 unless a leaked record was in the graph.
+        results = loader_with_specimen.find_specimens()
+        assert results
         expected_keys = {
             'uri', 'id', 'material_name', 'material_uri',
             'shape', 'structure', 'batch_id', 'manufactured_date',
@@ -222,23 +302,11 @@ class TestFindSpecimens:
 # ============================================================================
 # get_specimen_data
 # ============================================================================
-# The session ontology_manager has user_data loaded; we test against
-# the SS316_0040 specimen which exists in user_data when present.
+# Against the golden record, in the session graph for one test
+# (``loader_with_specimen``).
 
 class TestGetSpecimenData:
     """Bucket categorisation against the golden specimen."""
-
-    @pytest.fixture
-    def loader_with_specimen(self, ontology_manager, specimens_in_tmp):
-        """SpecimenLoader with the golden specimen loaded into its graph."""
-        # Load the fixture into the manager graph (a separate fresh
-        # manager would re-parse everything; reuse the session one).
-        ttl_files = list(
-            (specimens_in_tmp / "DYNML-SS316-0040").glob("*.ttl")
-        )
-        for ttl in ttl_files:
-            ontology_manager.loader.graph.parse(ttl, format="turtle")
-        return SpecimenLoader(ontology_manager)
 
     @pytest.fixture
     def specimen_uri(self):

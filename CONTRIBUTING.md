@@ -44,6 +44,7 @@ Notes:
 - `pytest.ini` defaults to 12 parallel workers and a 120 s per-test timeout, tuned for a workstation. On a laptop use `-n auto`, or `-n0` to debug.
 - Qt tests run headless; `tests/conftest.py` selects the offscreen platform, so no display is needed.
 - Tests that need the lab's private data tree skip automatically when it is absent (the `require_user_materials` fixture). A fresh clone is expected to show skips, not failures. A test that needs some material or bar, not a particular lab entry, uses the `sample_catalog` fixture instead and runs everywhere.
+- The session `ontology_manager` is shared by every test on a pytest-xdist worker. A test that adds triples to its graph (a record parsed in, `load_specimen_files`) removes exactly those on teardown, as `sample_catalog` does, or works on a graph of its own. A record left in it fails a later test only on some workers and only on some machines (the referential-integrity test on CI, 2026-12-10).
 - Binary fixtures under `tests/fixtures/` are stored with Git LFS. Run `git lfs pull` if a fixture test reports a pointer file.
 - CI runs the full suite plus a wheel install smoke test on every push and pull request. Both must be green before merge.
 
