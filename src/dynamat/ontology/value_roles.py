@@ -47,7 +47,12 @@ A value written before roles carries no role type.  Its role is then
 read from its ``dc:source`` when that word fixes it (``"Computed"`` and
 ``"Consensus"`` are determined by definition) and otherwise taken to be
 the property's entry role.  That fallback holds until the stored tree
-is backfilled with role types.
+is backfilled with role types
+(``tools/migrations/backfill_value_roles.py``).  The backfill corrects
+values whose source word misleads the fallback (a gauge distance worked
+out from pulse lags, a measured calibration step entered as "User", a
+spec-sheet value entered as "Literature"), so after it has run a value
+can read differently than it did before.
 
 The correspondences to PMDco, IAO and EMMO are ``skos`` mappings in
 ``ontology/alignment/value_roles_alignment.ttl``, a separate graph the
