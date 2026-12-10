@@ -57,6 +57,7 @@ band = (result.lower[mask], result.upper[mask])
 
 - **Pure numpy/scipy by design.** No Qt, no ontology, no I/O — the reduction is a math kernel. Resist adding platform imports here; that is what would force the GUI dependency the package exists to avoid.
 - **Smoothing tapers the selection-bias step.** Coverage thins where the population's strain limit is reached; both curves are gaussian-smoothed so that thinning tapers instead of jumping. Use `gating_mask` to drop the under-sampled tail entirely when a hard cutoff is wanted.
+- **No row cap.**  `interp_runs_onto_grid` / `aggregate_by_interp` use every row of a run; the first-N `max_points` cap was removed 2026-12-10.  A caller cuts an unloading tail before (the SHPB response end, `dyn:hasResponseEndIndex`, where the processed file is read).
 - **`n_eff` is per grid point.** It counts surviving runs after the per-point trim, not the input run count — it is the honest measure of how well-sampled each abscissa value is.
 
 ## See Also

@@ -1,12 +1,13 @@
 """Unit tests for dynamat.gui.widgets.visualization.aggregate_dialog.
 
-Covers the AggregateConfig helpers (grid construction, max_points/None
-mapping, gate threshold) and the dialog's load -> edit -> read roundtrip.
+Covers the AggregateConfig helpers (grid construction, gate threshold) and
+the dialog's load -> edit -> read roundtrip.
 The dialog needs a QApplication; a session-scoped fixture provides one.
 
 Validates that:
 - ``make_grid`` spans ``[x_min, x_max]`` with ``grid_size`` points.
-- ``resolved_max_points`` maps 0 -> None and passes positive values through.
+- There is no per-run row cap (removed 2026-12-10: the response end cuts
+  each test where its file is read).
 - ``min_runs`` scales the gate fraction by the run count.
 - The dialog reflects the seed config and ``config()`` reads edits back.
 """
@@ -43,11 +44,9 @@ class TestAggregateConfig:
         assert grid[0] == pytest.approx(0.0)
         assert grid[-1] == pytest.approx(0.8)
 
-    def test_resolved_max_points_zero_is_none(self):
-        assert AggregateConfig(max_points=0).resolved_max_points() is None
-
-    def test_resolved_max_points_positive_passes_through(self):
-        assert AggregateConfig(max_points=16500).resolved_max_points() == 16500
+    def test_no_row_cap(self):
+        assert not hasattr(AggregateConfig(), "max_points")
+        assert not hasattr(AggregateConfig, "resolved_max_points")
 
     def test_min_runs_scales_with_count(self):
         cfg = AggregateConfig(gate_fraction=0.6)
@@ -89,8 +88,5 @@ class TestAggregateSettingsDialog:
         assert out.show_runs is True
         assert out.show_band is False
 
-    def test_max_points_special_value_is_zero(self, qapp):
-        # The 0 -> "all" special value still reads back as 0 (None at call time).
-        dlg = AggregateSettingsDialog(AggregateConfig(max_points=0))
-        assert dlg.config().max_points == 0
-        assert dlg.config().resolved_max_points() is None
+    def test_dialog_has_no_row_cap_field(self, qapp):
+        assert not hasattr(AggregateSettingsDialog(AggregateConfig()), "max_points")

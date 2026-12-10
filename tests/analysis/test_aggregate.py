@@ -6,8 +6,8 @@ reduction used by the Visualize tab's aggregate overlay.
 
 Validates that:
 - ``interp_runs_onto_grid`` linearly interpolates each run, fills NaN
-  outside a run's x-range, de-duplicates repeated x, and honours
-  ``max_points``.
+  outside a run's x-range, de-duplicates repeated x, and uses every row
+  of a run (no row cap: the caller cuts a tail before).
 - ``aggregate_by_interp`` returns the four AggregateResult arrays aligned
   to ``grid``; median/mean of identical lines recover the line with zero
   spread; ``smoothing=0`` leaves an exact reduction.
@@ -41,7 +41,7 @@ def _line(slope: float, *, x0: float = 0.0, x1: float = 1.0, n: int = 50) -> pd.
 # ============================================================================
 
 class TestInterpRunsOntoGrid:
-    """Per-run interpolation, coverage NaN, dedup, and max_points."""
+    """Per-run interpolation, coverage NaN, dedup, every row used."""
 
     def test_shape_is_runs_by_grid(self):
         runs = [_line(1.0), _line(2.0), _line(3.0)]
@@ -71,13 +71,16 @@ class TestInterpRunsOntoGrid:
         matrix = interp_runs_onto_grid([df], grid)
         np.testing.assert_allclose(matrix[0], 10.0 * grid)
 
-    def test_max_points_caps_rows_before_interp(self):
-        # Keep only the first 2 rows (x in {0, ...}); grid past them is NaN.
+    def test_every_row_is_used(self):
+        # No row cap (max_points removed 2026-12-10): the run's whole span is covered.
         df = _line(1.0, n=50)
         grid = np.linspace(0, 1, 11)
-        matrix = interp_runs_onto_grid([df], grid, max_points=2)
-        # First two samples span [0, ~0.0204]; everything past is uncovered.
-        assert np.isnan(matrix[0, -1])
+        matrix = interp_runs_onto_grid([df], grid)
+        assert not np.isnan(matrix[0]).any()
+
+    def test_row_cap_parameter_is_gone(self):
+        with pytest.raises(TypeError):
+            interp_runs_onto_grid([_line(1.0)], np.linspace(0, 1, 3), max_points=2)
 
     def test_run_with_single_point_is_all_nan(self):
         df = pd.DataFrame({"true_strain": [0.5], "true_stress": [1.0]})
