@@ -13,9 +13,9 @@ Validates that:
   determined), else the property's entry role.
 - The read order is the annotated list, else the entry role alone, and
   ranks a role outside it last.
-- The write rule: an explicit role wins, then a source word that fixes
-  the role, then the entry role; a corridor is specified when the
-  property allows it.
+- The write rule: a source word that fixes the role ("Computed" /
+  "Consensus": determined) wins, then an explicit role, then the entry
+  role; a corridor is specified when the property allows it.
 - The shipped ontology: every property whose range is a QuantityValue
   or a corridor (unions included) carries exactly one entry role, inside
   its read order; the rulings of 2026-12-10 hold (striker velocity read
@@ -148,12 +148,19 @@ class TestOrder:
 
 class TestWriteRole:
 
-    def test_explicit_role_wins(self, tbox):
-        assert write_role({'role': SPECIFIED, 'source': "Computed"}, tbox, DYN.hasMany) == SPECIFIED
+    def test_explicit_role_wins_over_the_entry_role(self, tbox):
+        assert write_role({'role': SPECIFIED, 'source': "User"}, tbox, DYN.hasMany) == SPECIFIED
+
+    @pytest.mark.parametrize("source", ["Computed", "Consensus"])
+    def test_source_that_fixes_the_role_wins_over_an_explicit_one(self, tbox, source):
+        """A widget's role from a loaded value outlives the engine's refill."""
+        assert write_role({'role': MEASURED, 'source': source}, tbox, DYN.hasMany) == DETERMINED
 
     def test_explicit_role_is_validated(self, tbox):
         with pytest.raises(ValueError):
             write_role({'role': "Set"}, tbox, DYN.hasMany)
+        with pytest.raises(ValueError):
+            write_role({'role': "Set", 'source': "Computed"}, tbox, DYN.hasMany)
 
     @pytest.mark.parametrize("source", ["Computed", "Consensus"])
     def test_source_that_fixes_the_role(self, tbox, source):

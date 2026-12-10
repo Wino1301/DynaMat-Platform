@@ -18,8 +18,8 @@ Validates that:
   dyn:hasUnit when the ontology graph is supplied (also from a
   project-defined ``dyn:`` unit); raises on missing
   unit; carries uncertainty / source / activity provenance; is typed
-  with its value role (explicit, else "Computed" -> Determined, else the
-  property's entry role; a corridor Specified where allowed).  The
+  with its value role ("Computed" -> Determined, else explicit, else
+  the property's entry role; a corridor Specified where allowed).  The
   uncertainty is stored to 6 significant figures (also a tiny one, and
   after the storage-unit rescale); the value is not rounded.
 - Bounds QV creation types the node ``dyn:BoundsQuantityValue`` (never

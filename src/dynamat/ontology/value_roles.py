@@ -286,9 +286,10 @@ def write_role(
     Parameters
     ----------
     value_dict : Mapping
-        The value being written.  Its ``'role'`` key, when set, wins;
-        its ``'source'`` key decides next when it is a word that fixes
-        the role (:data:`SOURCE_ROLES`).
+        The value being written.  Its ``'source'`` key decides first
+        when it is a word that fixes the role (:data:`SOURCE_ROLES`: a
+        ``"Computed"`` or ``"Consensus"`` value is Determined whatever
+        else the dict says); its ``'role'`` key, when set, decides next.
     ontology_graph : rdflib.Graph or None
         Graph holding the property definitions; ``None`` leaves only the
         value's own keys to decide.
@@ -315,10 +316,13 @@ def write_role(
     explicit = value_dict.get('role')
     if explicit:
         role_class(explicit)  # validates
-        return explicit
     source = value_dict.get('source')
     if source is not None and str(source) in SOURCE_ROLES:
+        # A role carried over from before the engine (or the consensus
+        # runner) filled the value describes the old value, not this one.
         return SOURCE_ROLES[str(source)]
+    if explicit:
+        return explicit
     if ontology_graph is None or prop is None:
         return None
     if corridor and SPECIFIED in role_order(ontology_graph, prop):

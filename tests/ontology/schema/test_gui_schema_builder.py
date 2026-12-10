@@ -27,7 +27,7 @@ Validates that:
 import logging
 
 import pytest
-from rdflib import OWL, RDF, URIRef
+from rdflib import OWL, RDF, Graph, URIRef
 
 from dynamat.ontology import ClassMetadata, PropertyMetadata
 from dynamat.ontology.schema import gui_schema_builder as gsb
@@ -434,6 +434,9 @@ def _row(name: str, *, group: str | None = "Main", order: int | None = 1) -> dic
 class _FakeExecutor:
     def __init__(self, rows: list[dict]):
         self.rows = rows
+        # The builder reads the value-role annotations (an RDF list) from
+        # the executor's graph; the fake rows carry none.
+        self.graph = Graph()
 
     def execute_query(self, query, bindings=None):
         return list(self.rows)

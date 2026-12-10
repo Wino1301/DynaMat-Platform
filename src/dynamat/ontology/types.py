@@ -115,9 +115,12 @@ class QuantityValueDict(TypedDict):
       consumed by the consensus aggregator.
     - ``role`` -- ``"Specified"``, ``"Measured"`` or ``"Determined"``
       (:mod:`dynamat.ontology.value_roles`): the role class the node is
-      typed with.  The readers fill it for a value written before roles
-      too (from its ``source``, else the property's entry role) when
-      they know the property; the writer derives it when absent.
+      typed with.  The readers set it only for a typed node (a value
+      written before roles has none) and only with the provenance; the
+      writer derives it when absent (the property's entry role), and
+      the widgets carry it through a form load and save.  A
+      ``"Computed"`` or ``"Consensus"`` ``source`` makes the value
+      Determined whatever ``role`` says.
     - ``source`` -- ``dc:source`` text such as ``"Literature"``,
       ``"Consensus"`` or ``"Computed"`` (a value the SHPB wizard
       computes, never typed).

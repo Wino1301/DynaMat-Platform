@@ -512,10 +512,10 @@ def create_quantity_value(
     -----
     The node is also typed with its value role (``dyn:SpecifiedValue`` /
     ``dyn:MeasuredValue`` / ``dyn:DeterminedValue``), decided by
-    :func:`dynamat.ontology.value_roles.write_role`: the dict's
-    ``'role'`` when set (an unknown word raises ``ValueError``); else
-    ``"Determined"`` for a ``'source'`` of ``"Computed"`` or
-    ``"Consensus"``; else the property's ``dyn:hasValueRole`` (needs
+    :func:`dynamat.ontology.value_roles.write_role`: ``"Determined"``
+    for a ``'source'`` of ``"Computed"`` or ``"Consensus"``; else the
+    dict's ``'role'`` when set (an unknown word raises ``ValueError``
+    either way); else the property's ``dyn:hasValueRole`` (needs
     *property_uri* and *ontology_graph*).  Nothing to decide from (no
     role, no such source, no ontology) writes no role type.
     """
