@@ -11,6 +11,13 @@ and the machine-local path / solver / sync / update settings. The actual GUI
 bootstrap lives in :func:`dynamat.gui.app.main`; this module owns argument
 parsing and the non-GUI side commands.
 
+Only the GUI launch imports Qt (:mod:`dynamat.gui.app` is imported there,
+not at module level), so every side command works on a machine whose PyQt6
+does not load.  A GUI launch on such a machine prints the import error and
+the README's troubleshooting section, and exits 1; ``--info`` reports PyQt6
+as not loadable.  The known Windows cause, conda's ICU shadowing Windows'
+own, is handled before any of that (:mod:`dynamat._windows_icu`).
+
 ``--validate [PATH ...]`` runs the ontology's SHACL shapes over the data
 tree (default roots: ``Config.USER_DATA_DIR``, plus
 ``Config.RESTRICTED_DATA_DIR`` when it exists) or over the given files and
@@ -93,8 +100,8 @@ from pyparsing import ParserElement
 ParserElement.enable_packrat(None, force=True)
 
 from dynamat import updater  # noqa: E402
+from dynamat._windows_icu import prefer_system_icu  # noqa: E402
 from dynamat.config import Config, config  # noqa: E402
-from dynamat.gui.app import main as gui_main  # noqa: E402
 from dynamat.ontology import OntologyManager  # noqa: E402
 from dynamat.ontology.tree_validation import (  # noqa: E402
     format_report,
@@ -103,10 +110,24 @@ from dynamat.ontology.tree_validation import (  # noqa: E402
 
 PROJECT_ROOT: Path = Path(__file__).parent.parent.parent
 
+# Before this module's own PyQt6 imports (the GUI probe, ``--info``): in a
+# conda env on Windows, Qt would otherwise load conda's ICU and fail.
+prefer_system_icu()
+
 
 #: Dead sessions' logs to keep when pruning.  A live session's log is
 #: never a pruning candidate regardless of this number.
 _LOG_RETENTION = 10
+
+#: Printed when PyQt6 does not import at GUI launch, even after
+#: :func:`prefer_system_icu` (the known conda-on-Windows cause) has run.
+_QT_LOAD_HELP = (
+    "The DynaMat window cannot open: PyQt6 failed to load.\n"
+    "  {error}\n\n"
+    "See \"If the window does not open\" in README.md. Commands that\n"
+    "need no window (--check-ontology, --set-data-dir, --info, ...)\n"
+    "still work."
+)
 
 # Windows process-probe constants (see _pid_is_live_windows).
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000  # weakest OpenProcess right; cannot terminate
@@ -595,18 +616,23 @@ def show_system_info() -> None:
     """
     Print Python, platform, PyQt6, and project-path diagnostics to stdout.
 
-    Used by the ``--info`` CLI flag. Loads :mod:`PyQt6` lazily so callers
-    without Qt installed can still inspect Python + path state without an
-    ImportError.
+    Used by the ``--info`` CLI flag. Imports :mod:`PyQt6` here, inside a
+    guard, so a machine whose Qt does not load still gets the Python and
+    path state, with the import error in place of the Qt version.
     """
     import platform
-    from PyQt6.QtCore import QT_VERSION_STR
+
+    try:
+        from PyQt6.QtCore import QT_VERSION_STR
+        qt_line = QT_VERSION_STR
+    except ImportError as exc:
+        qt_line = f"not loadable ({exc})"
 
     print("DynaMat Platform - System Information")
     print("=====================================")
     print(f"Python version: {sys.version}")
     print(f"Platform: {platform.platform()}")
-    print(f"PyQt6 version: {QT_VERSION_STR}")
+    print(f"PyQt6 version: {qt_line}")
     print(f"Project root: {PROJECT_ROOT}")
     print(f"Ontology directory: {config.ONTOLOGY_DIR}")
     print(f"QUDT unit extension: {config.QUDT_UNITS_EXTENSION}")
@@ -1049,23 +1075,21 @@ Examples:
         if args.validate is not None:
             return run_validate(args.validate)
 
-        if not args.nogui:
-            try:
-                import PyQt6.QtWidgets  # noqa: F401 — import-only availability probe
-                gui_available = True
-            except Exception as e:
-                logger.warning(f"GUI not available: {e}")
-                gui_available = False
-                args.nogui = True
-        else:
-            gui_available = False
-
-        if args.nogui or not gui_available:
+        if args.nogui:
             logger.info("Running in command-line mode")
             print("DynaMat Platform - Command Line Mode")
-            print("GUI mode not available or disabled.")
+            print("GUI disabled (--nogui).")
             print("Use --help for available options.")
             return 0
+
+        try:
+            import PyQt6.QtWidgets  # noqa: F401 — probe: Qt loads at all
+        except ImportError as e:
+            logger.error("GUI not available: %s", e)
+            print(_QT_LOAD_HELP.format(error=e), file=sys.stderr)
+            return 1
+        # Imported only on this branch, so no side command above loads Qt.
+        from dynamat.gui.app import main as gui_main
 
         notice = sync_off_notice(explicit_off=args.no_sync)
         if notice:

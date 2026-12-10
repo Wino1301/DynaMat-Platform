@@ -37,6 +37,11 @@ Validates that:
   width on a cylinder (``gui:specimen_c005``) and a mass stored off its
   ``dyn:hasUnit`` each exit 1, reported under their file.
 - ``main(["--nogui"])`` returns 0 with the documented CLI banner.
+- Without a loadable PyQt6: importing ``dynamat.cli`` loads no Qt and no
+  ``dynamat.gui`` module (fresh interpreter, PyQt6 blocked), so every side
+  command still runs; a GUI launch exits 1 with the error and a pointer to
+  the README's troubleshooting section on stderr; ``show_system_info``
+  prints ``not loadable (...)`` in place of the Qt version.
 - ``main()`` catches KeyboardInterrupt and returns 0.
 - ``main()`` catches generic exceptions, logs them, and returns 1.
 - ``--show-paths`` prints the resolved data locations and any active
@@ -317,6 +322,14 @@ class TestShowSystemInfo:
         assert "Ontology directory" in out
         assert "Virtual environment" in out
 
+    def test_reports_qt_that_does_not_load(self, capsys, monkeypatch):
+        """A broken PyQt6 is reported in place of the version, not raised."""
+        monkeypatch.setitem(sys.modules, "PyQt6.QtCore", None)
+        show_system_info()
+        out = capsys.readouterr().out
+        assert "PyQt6 version: not loadable (" in out
+        assert "Project root" in out
+
 
 # ============================================================================
 # main() dispatch
@@ -390,6 +403,41 @@ class TestMainDispatch:
         out = capsys.readouterr().out
         assert "Error" in out
         assert "synthetic" in out
+
+    def test_gui_launch_without_qt_exits_one_with_help(
+        self, capsys, isolated_log_dir, monkeypatch,
+    ):
+        # A PyQt6 that does not load ("DLL load failed while importing
+        # QtGui" in a conda env on Windows, 2026-12-10): the launch must say
+        # so and fail, not fall back to a silent command-line banner (exit 0).
+        monkeypatch.setitem(sys.modules, "PyQt6.QtWidgets", None)
+        monkeypatch.setattr(sys, "argv", ["dynamat"])
+        result = main()
+        assert result == 1
+        err = capsys.readouterr().err
+        assert "PyQt6 failed to load" in err
+        assert "If the window does not open" in err
+
+
+class TestSideCommandsWithoutQt:
+    """Every side command must run on a machine whose PyQt6 does not load."""
+
+    def test_importing_cli_loads_no_qt(self):
+        """``import dynamat.cli`` succeeds with PyQt6 blocked and loads no GUI module."""
+        code = (
+            "import sys\n"
+            "sys.modules['PyQt6'] = None\n"
+            "import dynamat.cli\n"
+            "gui = sorted(m for m in sys.modules if m.startswith('dynamat.gui'))\n"
+            "assert not gui, gui\n"
+            "print('ok')\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True, text=True, timeout=180,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().endswith("ok")
 
 
 # ============================================================================

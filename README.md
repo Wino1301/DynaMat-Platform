@@ -29,7 +29,7 @@ Requires Python 3.11+ and a working PyQt6 install (with a system-level Qt 6 if y
 
 ### Option A — conda (recommended for GPU / PyTorch users)
 
-`environment.yml` provisions Python 3.11, the Qt 6 + PyQt6 stack, PyTorch + CUDA 12.1 (Linux/Windows), and the heavy numeric stack in one shot. macOS gets CPU PyTorch automatically.
+`environment.yml` provisions Python 3.11, PyTorch + CUDA 12.1 (Linux/Windows) and the heavy numeric stack from conda, and PyQt6 from pip, in one shot. macOS gets CPU PyTorch automatically. Qt comes from pip only: conda's PyQt6 lacks the WebEngine module the app needs, and pip's wheels carry their own Qt.
 
 ```bash
 git clone --depth 1 https://github.com/Wino1301/DynaMat-Platform.git   # drop --depth 1 if you want full history
@@ -88,6 +88,25 @@ A lab that shares one data tree across workstations can keep it in a git reposit
 dynamat --info            # Python / PyQt / paths
 dynamat --check-ontology  # confirm the ontology loads + dyn:Specimen form resolves
 dynamat                   # launch the GUI
+```
+
+### If the window does not open
+
+`DLL load failed while importing QtCore` (or `QtGui`, `QtWidgets`) in a conda environment on Windows: pip's PyQt6 (Qt 6.12 and later) uses the ICU library that ships with Windows, and the environment's own ICU copy gets loaded in its place. DynaMat loads Windows' copy first from the December 2026 version on, so the fix is to update:
+
+```bash
+git pull
+dynamat
+```
+
+If it persists, `dynamat --info` prints the PyQt6 error (`PyQt6 version: not loadable (...)`); commands that need no window work either way. An environment rebuilt from the current `environment.yml` is the configuration the project tests:
+
+```bash
+conda deactivate
+conda env remove -n pinn311
+conda env create -f environment.yml
+conda activate pinn311
+pip install -e .
 ```
 
 ## Quick Start

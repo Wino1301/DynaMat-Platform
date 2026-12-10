@@ -30,6 +30,8 @@ Preparation of the first public release.
 - A non-editable `pip install` shipped no ontology files and a stray top-level package; the wheel now contains every ontology and stylesheet file, and CI checks it against git.
 - The test suite no longer assumes the lab data tree or a notebook environment is present; tests that need lab data skip on a fresh clone.
 - Module READMEs referred to functions that had been renamed (`fit_parameters`, `aggregate_params`, `get_params`, `rebuild_cache`) and to files outside the repository.
+- A conda install on Windows could not open the window ("DLL load failed while importing QtCore" / "QtGui"): pip's PyQt6 from Qt 6.12 on uses Windows' ICU library, and the conda environment's own ICU was loaded in its place. DynaMat now loads Windows' ICU before Qt, so existing environments work after an update. `environment.yml` also takes Qt from pip only (conda's PyQt6, which lacks WebEngine, was replaced by pip's anyway) and uses `matplotlib-base`, which pulls in no PySide6.
+- A Qt that did not load stopped every command, `--check-ontology` and `--set-data-dir` included, because the command line imported the GUI at startup. Only the window launch imports Qt now; it says what failed and exits 1, and `--info` reports PyQt6 as not loadable.
 
 ### Removed
 
