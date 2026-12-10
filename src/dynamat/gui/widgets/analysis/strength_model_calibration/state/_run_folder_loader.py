@@ -59,6 +59,9 @@ Related Modules
 Public API
 ----------
 - :func:`load_run_folder`
+- :func:`resolve_run_artefact`
+- :func:`ensemble_member_dirs`, :func:`network_checkpoint` — the network
+  behind a run's card, without loading the run (the Shot Predictor's)
 """
 
 from __future__ import annotations
@@ -1828,6 +1831,102 @@ def resolve_run_artefact(run_dir: Path, basename: str) -> Path | None:
         return bare
     matches = sorted(run_dir.glob(f"*{basename}"))
     return matches[0] if matches else None
+
+
+def ensemble_member_dirs(run_dir: Path) -> list[Path]:
+    """Return the run folders of an ensemble's members.
+
+    The members are the cards the ensemble's parameter card names with
+    ``prov:hadMember``, found back in the sibling ``single_seed/`` folder;
+    one that is not on disk is left out with a warning.  The Shot
+    Predictor reads its median member's network through
+    :func:`network_checkpoint`.
+
+    Parameters
+    ----------
+    run_dir : pathlib.Path
+        The ensemble's run folder.
+
+    Returns
+    -------
+    list of pathlib.Path
+        In no particular order: a member is told by its seed, not its place.
+
+    Raises
+    ------
+    FileNotFoundError
+        If *run_dir* holds no parameter card.
+    ValueError
+        If the card is not an ensemble card.
+    """
+    card_path = _locate_parameter_card(run_dir, is_ensemble=True)
+    card_graph = Graph()
+    card_graph.parse(str(card_path), format="turtle")
+    card_uri = _find_parameter_card_subject(
+        card_graph, ttl_path=card_path, is_ensemble=True,
+    )
+    return _resolve_seed_run_dirs(run_dir, _read_seed_card_uris(card_graph, card_uri))
+
+
+def network_checkpoint(run_dir: Path, *, is_ensemble: bool) -> Path:
+    """Return the checkpoint of the network a run's parameter card describes.
+
+    A single-seed run's card was exported from the checkpoint its training
+    card names with ``export_snapshot``.  An ensemble trains no network of
+    its own: its median member stands for it, as on the wizard's ensemble
+    pages, at the snapshot that member contributed to the ensemble.  The
+    training card names that member by ``median_seed_index`` into
+    ``per_seed``, and the member is matched by its seed.
+
+    Parameters
+    ----------
+    run_dir : pathlib.Path
+        The run folder.
+    is_ensemble : bool
+        Whether the run is an ensemble.
+
+    Returns
+    -------
+    pathlib.Path
+        The checkpoint file.
+
+    Raises
+    ------
+    ValueError
+        If the run has no such network on disk (a least-squares fit, an
+        ensemble whose training card names no median member, a member or
+        checkpoint that is missing), said as a sentence for the user.
+    """
+    card = _training_card(run_dir)
+    stage = card.get("export_snapshot")
+    if is_ensemble:
+        try:
+            median = card["per_seed"][card["median_seed_index"]]
+        except (KeyError, IndexError, TypeError):
+            raise ValueError(
+                f"The training card of {run_dir.name} does not name its median member.",
+            ) from None
+        member = next(
+            (d for d in ensemble_member_dirs(run_dir)
+             if _training_card(d).get("seed") == median.get("seed")), None)
+        if member is None:
+            raise ValueError(
+                f"The median member of {run_dir.name} (seed {median.get('seed')}) "
+                f"is not on disk.",
+            )
+        run_dir, stage = member, median.get("export_snapshot")
+    # Runs older than the snapshot choice were exported from their last checkpoint.
+    name = f"checkpoint_{stage or 'final'}.pt"
+    checkpoint = resolve_run_artefact(run_dir, name)
+    if checkpoint is None:
+        raise ValueError(f"{run_dir.name} has no trained network ({name}).")
+    return checkpoint
+
+
+def _training_card(run_dir: Path) -> dict:
+    """The run's training card, ``{}`` when it has none."""
+    path = _locate_training_card_json(run_dir)
+    return {} if path is None else _read_json(path)
 
 
 def _read_json(path):
