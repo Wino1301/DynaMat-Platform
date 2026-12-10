@@ -29,6 +29,7 @@ Public API
   :class:`Shot`, :data:`Target`
 - :func:`compare_test`, :func:`comparison_table`, :class:`Comparison`,
   :class:`RecordedTest`, :data:`Method`, :data:`METHODS`
+- :func:`read_recorded_shot`, :class:`RecordedShot`
 - :func:`list_specimens`, :func:`read_specimen`, :class:`SpecimenRef`
 - :class:`LaunchHistory`, :func:`fit_launch`, :func:`typical_ramps`
 - :class:`LaunchShot`, :class:`LaunchCurve`, :class:`PulseRamps`
@@ -60,7 +61,15 @@ from .launch import (
     typical_ramps,
 )
 from .pulse import IncidentPulse, measure_incident_pulse, trap_share
-from .recorded import METHODS, Comparison, Method, compare_test, comparison_table
+from .recorded import (
+    METHODS,
+    Comparison,
+    Method,
+    RecordedShot,
+    compare_test,
+    comparison_table,
+    read_recorded_shot,
+)
 from .setup import prepare_setup
 from .shot import Shot, ShotSetup, Target, plan_shot
 from .specimens import SpecimenRef, list_specimens, read_specimen
@@ -77,6 +86,8 @@ __all__ = [
     "RecordedTest",
     "Method",
     "METHODS",
+    "read_recorded_shot",
+    "RecordedShot",
     "list_specimens",
     "read_specimen",
     "SpecimenRef",

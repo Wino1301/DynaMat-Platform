@@ -116,6 +116,8 @@ def write_test(folder, name, pressure, response, *, striker="PT_Striker18", extr
         pd.DataFrame({
             "time_windowed": response.time * 1e3,
             "incident_windowed": -response.incident,
+            "reflected_windowed": -response.reflected,
+            "transmitted_windowed": -response.transmitted,
             "true_strain_3w": response.strain,
             "true_strain_rate_3w": response.strain_rate,
             "true_stress_1w": response.stress,

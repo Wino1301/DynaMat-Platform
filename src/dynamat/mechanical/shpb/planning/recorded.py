@@ -18,6 +18,10 @@ each next to the measurement:
 Where the last one is off and the one before is not, the launch curve or
 the pulse shape is to blame, not the material law.  Nothing is written.
 
+:func:`read_recorded_shot` gives a recorded test in the terms of a planned
+:class:`.shot.Shot` (velocity, incident and applied stress, response, bar
+pulses), to set beside the plans.
+
 Ontology Terms
 --------------
 See :mod:`.history` (test records) and :mod:`.specimens`.
@@ -34,6 +38,12 @@ All strains, rates and stresses are true ones: ``true_strain_3w``,
 ``true_strain_rate_3w`` and ``true_stress_1w`` of the processed file, the
 basis of every calibration.  A card calibrated on a test cannot be judged
 by that test.
+
+**A recorded shot is measured as the launch history measures it**: the
+velocity is ``2 c eps / share`` from the plateau of the incident pulse
+(:func:`.pulse.measure_incident_pulse`), the incident stress
+``rho c^2 eps``, the same as a plan's ``share rho c V / 2``.  Its bar pulses
+are turned positive-compressive, the solver's sign.
 """
 
 from __future__ import annotations
@@ -50,7 +60,7 @@ from scipy.integrate import cumulative_trapezoid
 
 from dynamat.models.calibration.pinn._elastic import elastic_cap_array
 from dynamat.models.calibration.pinn.forward.inputs import (
-    MaterialProperties, MeasuredPulse,
+    BarConfig, MaterialProperties, MeasuredPulse, SpecimenGeometry,
 )
 from dynamat.models.calibration.pinn.forward.solver import (
     constitutive_predict, shpb_predict,
@@ -59,6 +69,7 @@ from dynamat.models.constitutive import StressSource
 
 from .catalog import read_bar
 from .history import LaunchHistory, RecordedTest
+from .pulse import measure_incident_pulse, trap_share
 from .setup import prepare_setup
 from .shot import Shot, flowing, mean_flow_rate, plan_shot
 from .specimens import read_specimen
@@ -76,6 +87,7 @@ METHODS: tuple[Method, ...] = get_args(Method)
 STRAIN_GIVEN: frozenset[Method] = frozenset({"direct", "constant_rate"})
 
 _STRAIN, _RATE, _STRESS = "true_strain_3w", "true_strain_rate_3w", "true_stress_1w"
+_REFLECTED, _TRANSMITTED = "reflected_windowed", "transmitted_windowed"
 #: Lowest strain and strain rate (1/s) a flow stress is read at.
 _STRAIN_FLOOR, _RATE_FLOOR = 1e-10, 1.0
 
@@ -93,7 +105,9 @@ class Response(Protocol):
 class Trajectory:
     """A specimen's history: seconds, true strain, 1/s, MPa.
 
-    ``incident`` is the incident strain pulse, positive, or ``None``.
+    ``incident``, ``reflected`` and ``transmitted`` are the strain pulses on
+    the bars, positive-compressive as the solver's (the incident one
+    positive), or ``None`` when not read.
     """
 
     time: np.ndarray
@@ -101,6 +115,8 @@ class Trajectory:
     strain_rate: np.ndarray
     stress: np.ndarray
     incident: np.ndarray | None = None
+    reflected: np.ndarray | None = None
+    transmitted: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -148,15 +164,84 @@ class Comparison:
                      / getattr(self.measured, quantity).max() - 1.0)
 
 
-def read_measured(om: "OntologyManager", test: RecordedTest) -> Trajectory:
+@dataclass(frozen=True)
+class RecordedShot:
+    """A recorded test in the terms of a planned :class:`.shot.Shot`, SI units.
+
+    Attributes
+    ----------
+    test : RecordedTest
+        The test; its ``pressure`` is the launch pressure.
+    response : Trajectory
+        What was measured from the start of loading, with all three bar
+        pulses (its ``stress`` is in MPa).
+    bar : BarConfig
+        The bars it was fired on.
+    specimen : SpecimenGeometry
+        The specimen's original size.
+    velocity : float or None
+        Striker velocity from the incident pulse, m/s; ``None`` when the
+        pulse has no plateau.
+    incident_stress, applied_stress : float or None
+        Pa, as a plan's; ``None`` with the velocity.
+    warnings : tuple[str, ...]
+        What the record lacks, as sentences for the user.
+    """
+
+    test: RecordedTest
+    response: Trajectory
+    bar: BarConfig
+    specimen: SpecimenGeometry
+    velocity: float | None
+    incident_stress: float | None
+    applied_stress: float | None
+    warnings: tuple[str, ...] = ()
+
+    @property
+    def pressure(self) -> float | None:
+        """Launch pressure on record, Pa."""
+        return self.test.pressure
+
+    @property
+    def peak_strain(self) -> float:
+        """Measured peak true strain."""
+        return float(self.response.strain.max())
+
+    @property
+    def peak_stress(self) -> float:
+        """Measured peak true stress of the specimen, MPa."""
+        return float(self.response.stress.max())
+
+    @property
+    def strain_rate(self) -> float:
+        """Mean true strain rate while the specimen flows, 1/s."""
+        return mean_flow_rate(self.response.strain_rate)
+
+    def bar_stress(self, strain: np.ndarray) -> np.ndarray:
+        """Return the bar stress of a pulse's *strain*, Pa: ``rho c^2 strain``."""
+        return self.bar.density * self.bar.wave_speed ** 2 * strain
+
+
+def read_measured(
+    om: "OntologyManager", test: RecordedTest, pulses: bool = False,
+) -> Trajectory:
     """Return what *test* measured, from the start of loading on.
+
+    Parameters
+    ----------
+    om : OntologyManager
+        Loaded ontology (units).
+    test : RecordedTest
+        One of :meth:`LaunchHistory.tests`.
+    pulses : bool, default False
+        Also read the reflected and transmitted pulses.
 
     Raises
     ------
     ValueError
         If the processed file cannot be read or holds no response.
     """
-    columns = [_STRAIN, _RATE, _STRESS]
+    columns = [_STRAIN, _RATE, _STRESS, *((_REFLECTED, _TRANSMITTED) if pulses else ())]
     try:
         time, incident, frame = test.read_signals(om, columns)
     except Exception as exc:
@@ -166,10 +251,54 @@ def read_measured(om: "OntologyManager", test: RecordedTest) -> Trajectory:
             "analyse the test again.") from exc
     loaded = time >= 0.0
     strain, rate, stress = (
-        np.abs(frame[name].to_numpy()[loaded]) for name in columns)
+        np.abs(frame[name].to_numpy()[loaded]) for name in (_STRAIN, _RATE, _STRESS))
     if not (strain.size and strain.max() > 0.0 and stress.max() > 0.0):
         raise ValueError("The processed file holds no specimen response.")
-    return Trajectory(time[loaded], strain, rate, stress, np.abs(incident[loaded]))
+    incident = incident[loaded]
+    others = {}
+    if pulses:
+        # The incident pulse is compressive whatever sign the file gives it.
+        sign = -1.0 if incident[np.argmax(np.abs(incident))] < 0.0 else 1.0
+        others = {"reflected": sign * frame[_REFLECTED].to_numpy()[loaded],
+                  "transmitted": sign * frame[_TRANSMITTED].to_numpy()[loaded]}
+    return Trajectory(time[loaded], strain, rate, stress, np.abs(incident), **others)
+
+
+def read_recorded_shot(
+    om: "OntologyManager", test: RecordedTest,
+    specimen_roots: Sequence[Path] | None = None,
+) -> RecordedShot:
+    """Return *test* as the planner would describe it, to set beside plans.
+
+    Parameters
+    ----------
+    om : OntologyManager
+        Loaded ontology and catalog.
+    test : RecordedTest
+        One of :meth:`LaunchHistory.tests`.
+    specimen_roots : Sequence of pathlib.Path or None, optional
+        Specimen trees.  Default: the configured ones.
+
+    Raises
+    ------
+    ValueError
+        If the processed file cannot be read, or the bar or the specimen
+        lacks a value (:class:`.catalog.MissingCatalogValue`).
+    """
+    measured = read_measured(om, test, pulses=True)
+    bar = read_bar(om, test.bar)
+    specimen = read_specimen(om, test.specimen, specimen_roots)
+    warnings = [] if test.pressure else ["The record has no launch pressure."]
+    pulse = measure_incident_pulse(measured.time, measured.incident)
+    velocity = stress = applied = None
+    if pulse is None:
+        warnings.append("The incident pulse has no plateau to read the velocity from.")
+    else:
+        velocity = 2.0 * bar.wave_speed * pulse.strain / trap_share(test.trap)
+        stress = bar.density * bar.wave_speed ** 2 * pulse.strain
+        applied = stress * bar.area / specimen.area
+    return RecordedShot(test, measured, bar, specimen, velocity, stress, applied,
+                        tuple(warnings))
 
 
 def read_direct(

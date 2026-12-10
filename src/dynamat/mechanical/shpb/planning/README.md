@@ -35,6 +35,8 @@ catalog ────────── power_law ─ PowerLaw ─┴─ any Stre
 | `measured_pulse` | the recorded incident pulse | + bars and equilibrium |
 | `from_pressure` | the launch pressure alone | + launch curve and pulse shape |
 
+`read_recorded_shot` gives a recorded test in a plan's terms instead, to set beside plans: velocity `2 c ε / share` from the incident plateau (as the launch history reads it), incident stress `ρ c² ε` (a plan's `share ρ c V / 2`), applied stress, peak strain and stress, mean strain rate, and the three bar pulses turned positive-compressive, the solver's sign.
+
 ## Three Stresses
 
 | Name | Definition | Where |
@@ -84,6 +86,7 @@ Recorded tests:
 - `LaunchHistory.tests(specimens) -> list[RecordedTest]` — the analysed tests of those specimens
 - `compare_test(om, history, test, material, source, methods=METHODS) -> Comparison` — measurement, predictions, errors, and why a method was skipped
 - `comparison_table(om, comparisons) -> pandas.DataFrame` — one row per test, for a table or a CSV file
+- `read_recorded_shot(om, test) -> RecordedShot` — the test as a plan describes a shot (same attribute names as `Shot`; `response` is the measurement with all three bar pulses)
 
 Catalog:
 - `flow_stress(om, material_uri, run=None) -> (MaterialProperties, StressSource)` — a run's card, or the power law without one, with the material values it needs

@@ -19,7 +19,8 @@ from shpb_planner_fixtures import (
 
 from dynamat.mechanical.shpb.planning import (
     METHODS, MissingCatalogValue, PulseRamps, compare_test, comparison_table,
-    flow_stress, list_specimens, prepare_setup, read_specimen,
+    flow_stress, list_specimens, prepare_setup, read_bar, read_recorded_shot,
+    read_specimen,
 )
 from dynamat.models.calibration.pinn.forward.inputs import SpecimenGeometry
 from dynamat.models.constitutive import PowerLaw
@@ -148,6 +149,58 @@ class TestCompare:
         assert abs(table.measured_pulse_strain_error_pct[0]) < 1.0
         assert np.isnan(table.measured_pulse_strain_error_pct[1])
         assert "direct_strain_error_pct" not in table
+
+
+class TestRecordedShot:
+    def test_a_fired_shot_reads_as_its_plan(self, campaign):
+        om, history, root = campaign
+        test = _tests(om, history, root)[5]
+        shot = read_recorded_shot(om, test, [root])
+        velocity = GUN.velocity(test.pressure)
+        bar = read_bar(om, test.bar)
+        assert shot.pressure == test.pressure and not shot.warnings
+        assert shot.velocity == pytest.approx(velocity, rel=0.01)
+        # As a plan's: share rho c V / 2, and the same force on the specimen.
+        assert shot.incident_stress == pytest.approx(
+            0.5 * bar.density * bar.wave_speed * velocity, rel=0.01)
+        assert shot.applied_stress / shot.incident_stress == pytest.approx(
+            71.25 / (math.pi * 3.175 ** 2), rel=1e-3)
+        stored = pd.read_parquet(test.processed)
+        assert shot.peak_strain == pytest.approx(stored.true_strain_3w.max())
+        assert shot.peak_stress == pytest.approx(stored.true_stress_1w.max())
+        # Positive-compressive, the solver's sign, whatever the file's.
+        response = shot.response
+        assert response.incident.max() > 0.0 and response.transmitted.max() > 0.0
+        assert response.reflected.min() < 0.0 < -response.reflected.min()
+        assert shot.bar_stress(response.incident).max() == pytest.approx(
+            shot.incident_stress, rel=0.01)
+
+    def test_without_a_pressure_or_a_pulse(self, campaign):
+        om, history, root = campaign
+        source = root / "PT_S00" / "processed" / "PT_S00_SHPBTest_processed.parquet"
+        for name, pressure, frame in (
+            ("PT_NoPsi", None, pd.read_parquet(source)),
+            ("PT_Flat", 2e5, pd.read_parquet(source).assign(incident_windowed=0.0)),
+        ):
+            write_specimen(root / name, name)
+            write_test(root / name, name, pressure, None)
+            frame.to_parquet(root / name / "processed" / f"{name}_SHPBTest_processed.parquet")
+        om.bump_disk_reload_count()
+        by_id = {t.test_id: t for t in _tests(om, history, root)}
+        no_psi = read_recorded_shot(om, by_id["PT_NoPsi_SHPBTest"], [root])
+        assert no_psi.pressure is None and no_psi.velocity > 0.0
+        assert no_psi.warnings == ("The record has no launch pressure.",)
+        flat = read_recorded_shot(om, by_id["PT_Flat_SHPBTest"], [root])
+        assert flat.velocity is flat.incident_stress is flat.applied_stress is None
+        assert "no plateau" in flat.warnings[0]
+
+    def test_a_file_without_the_bar_pulses(self, campaign):
+        om, history, root = campaign
+        test = _tests(om, history, root)[0]
+        pd.read_parquet(test.processed).drop(columns="reflected_windowed").to_parquet(
+            test.processed)
+        with pytest.raises(ValueError, match="analyse the test again"):
+            read_recorded_shot(om, test, [root])
 
 
 class TestPrepareSetup:
