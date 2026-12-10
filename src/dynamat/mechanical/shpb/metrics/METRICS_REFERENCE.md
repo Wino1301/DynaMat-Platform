@@ -427,6 +427,11 @@ its window as a `window` annotation on the measurement BNode.
 Note this window is not the calibration loader's learning window; the two are
 computed independently and serve different purposes.
 
+When the test records a response end (`dyn:hasResponseEndIndex`, 2026-12-10),
+the window keeps its fractions of the whole pulse and ends at the response end
+if that comes first; every metric on this card reads the aligned arrays cut
+there, except `TailTruncation`, which reads the whole transmitted trace.
+
 ### `dyn:Metric_FBC_Plateau` — Plateau Force Balance Coefficient
 
 **Variable** `fbc`, dimensionless, clamped to [0, 1]. **Dimension** Structural

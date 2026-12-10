@@ -533,7 +533,8 @@ class TestRunAlignmentSeedAndSource:
         fresh_state.segmentation_form_data = {f"{DYN_NS}hasSegmentPoints": 4000}
         fresh_state.get_alignment_param = lambda name: fresh_state.alignment_form_data.get(f"{DYN_NS}{name}")
 
-    def _run(self, page, fresh_state, monkeypatch, form, box=((0, 20), (-20, 0)), asks=(), proposed=None):
+    def _run(self, page, fresh_state, monkeypatch, form, box=((0, 20), (-20, 0)), asks=(), proposed=None,
+             typed_end=None):
         from dynamat.mechanical.shpb import pipeline
         from dynamat.mechanical.shpb.core.pulse_alignment import EnsembleAlignment, SearchPass
 
@@ -547,7 +548,10 @@ class TestRunAlignmentSeedAndSource:
             box_t, box_r = (bounds_t, bounds_r) if pinned else (self.REPLAY_T, self.REPLAY_R)
             chosen = seed if pinned else self.CHOSEN_SEED
             shifts = (bounds_t[0], bounds_r[0]) if pinned else (7, -4)
-            state.aligned_pulses = dict(state.segmented_pulses)
+            # every real alignment ends here: the aligned pulses, the segment
+            # length aligned and the response-end guard
+            seg = state.segmented_pulses
+            pipeline._finish_alignment(state, seg["incident"], seg["transmitted"], seg["reflected"], 1e-3)
             first = SearchPass(tuple(bounds_t), tuple(bounds_r), (seed,), (shifts,))
             last = SearchPass(tuple(box_t), tuple(box_r), (chosen,), (shifts,))
             result = EnsembleAlignment(*shifts, chosen, tuple(box_t), tuple(box_r),
@@ -561,6 +565,8 @@ class TestRunAlignmentSeedAndSource:
         if proposed is not None:
             page._proposed_box, page._proposed_region = proposed
         page._show_box({SS.TRANSMITTED_SHIFT: SS.box_dict(*box[0]), SS.REFLECTED_SHIFT: SS.box_dict(*box[1])})
+        if typed_end is not None:                       # the operator types the end before the run
+            page._end_spin.setValue(typed_end)
         monkeypatch.setattr(page.form_builder, "get_form_data", lambda _w: dict(form))
         monkeypatch.setattr(page, "show_error", lambda *a, **k: None)
         page._run_alignment()
@@ -580,6 +586,46 @@ class TestRunAlignmentSeedAndSource:
         assert record.passes[-1].bounds_t == self.REPLAY_T and record.method == "SeededDEEnsemble"
         assert not any(k.endswith(("ShiftValue", "SearchMin", "SearchMax", "AlignmentSeed", "ShiftSource"))
                        for k in stored)
+
+    def test_a_stale_segment_length_never_overrides_the_aligned_one(self, page, fresh_state, monkeypatch):
+        """The Ti defect (2026-12-10): a form value of dyn:hasCenteredSegmentPoints is not stored."""
+        self._run(page, fresh_state, monkeypatch, {f"{DYN_NS}hasCenteredSegmentPoints": 25000})
+        assert fresh_state.alignment_form_data[f"{DYN_NS}hasCenteredSegmentPoints"] == 4000
+        page._save_params()
+        assert fresh_state.alignment_form_data[f"{DYN_NS}hasCenteredSegmentPoints"] == 4000
+
+    def test_an_end_set_in_another_segment_length_is_cleared_and_told(self, page, fresh_state, monkeypatch):
+        statuses = []
+        monkeypatch.setattr(page, "set_status", lambda text, is_error=False: statuses.append(text))
+        fresh_state.alignment_form_data = {f"{DYN_NS}hasCenteredSegmentPoints": 25000}
+        self._run(page, fresh_state, monkeypatch, {f"{DYN_NS}hasResponseEndIndex": 3000})
+        assert f"{DYN_NS}hasResponseEndIndex" not in fresh_state.alignment_form_data
+        assert page._end_spin.value() == 0
+        assert any("another segment length" in s for s in statuses)
+
+    def test_an_end_typed_on_a_loaded_record_with_a_stale_length_is_kept(self, page, fresh_state, monkeypatch):
+        """Ti Grade 5 0015-0026 store 15000 beside a 25000-point segment: an end typed now is set in this segment."""
+        fresh_state.alignment_form_data = {f"{DYN_NS}hasCenteredSegmentPoints": 25000}   # stale, not this length
+        self._run(page, fresh_state, monkeypatch, {f"{DYN_NS}hasResponseEndIndex": 3000}, typed_end=3000)
+        assert fresh_state.alignment_form_data[f"{DYN_NS}hasResponseEndIndex"] == 3000
+        assert page._end_spin.value() == 3000
+
+    def test_shifts_moved_under_an_end_are_flagged(self, page, fresh_state, monkeypatch):
+        statuses = []
+        monkeypatch.setattr(page, "set_status", lambda text, is_error=False: statuses.append(text))
+        fresh_state.alignment_form_data = {f"{DYN_NS}hasCenteredSegmentPoints": 4000}
+        page._end_shifts = (1, 1)                         # the shifts the end was set with
+        self._run(page, fresh_state, monkeypatch, {f"{DYN_NS}hasResponseEndIndex": 3000})
+        assert fresh_state.alignment_form_data[f"{DYN_NS}hasResponseEndIndex"] == 3000
+        assert any("shifts changed" in s for s in statuses)
+
+    def test_next_refuses_an_end_before_t0(self, page, fresh_state, monkeypatch):
+        warnings = []
+        self._run(page, fresh_state, monkeypatch, {f"{DYN_NS}hasResponseEndIndex": 500})
+        monkeypatch.setattr(page, "show_warning", lambda title, text: warnings.append(text))
+        fresh_state._aligned_flag = True
+        assert page.validatePage() is False
+        assert "before t = 0" in warnings[0]
 
     def test_the_automatic_box_untouched_widens_and_records_its_region(self, page, fresh_state, monkeypatch):
         calls = self._run(page, fresh_state, monkeypatch, {}, box=((-500, 500), (-900, 100)),
@@ -891,3 +937,42 @@ class TestFrontThresholdFormContract:
         monkeypatch.setattr(page, "_restore_params", lambda: called.append(True))
         page._on_page_ready()
         assert called == [True]
+
+
+# ============================================================================
+# The response end field (dyn:hasResponseEndIndex, 2026-12-10)
+# ============================================================================
+
+class TestResponseEndField:
+    END = f"{DYN_NS}hasResponseEndIndex"
+
+    def test_the_field_reads_full_segment_at_zero(self, page):
+        page._setup_ui()
+        assert page._end_spin is not None and page._end_spin.specialValueText() == "full segment"
+        assert page._field_end() is None
+
+    def test_an_edit_goes_to_the_state(self, page, fresh_state):
+        page._setup_ui()
+        page._end_spin.setValue(3000)
+        assert fresh_state.alignment_form_data[self.END] == 3000
+        page._end_spin.setValue(0)
+        assert self.END not in fresh_state.alignment_form_data
+
+    def test_a_zero_end_is_not_stored(self, page):
+        page._setup_ui()
+        assert self.END not in page._with_alignment_frame({self.END: 0})
+        assert page._with_alignment_frame({self.END: 2500})[self.END] == 2500
+
+    def test_hidden_on_an_elastic_test(self, page, fresh_state):
+        fresh_state.is_elastic = True
+        page._setup_ui()
+        page._configure_response_end()
+        field = page._form_widget.form_fields[self.END]
+        assert field.widget.isHidden() and page._end_label.isHidden()
+
+    def test_in_the_config_group_after_the_threshold(self, ontology_manager):
+        md = ontology_manager.get_class_metadata_for_form("dyn:AlignmentParams")
+        prop = next(p for p in md.properties if p.uri.endswith("hasResponseEndIndex"))
+        assert (prop.form_group, prop.group_order, prop.display_order) == ("AlignmentConfig", 1, 2)
+        assert not prop.is_read_only
+        assert not any(p.uri.endswith("hasCenteredSegmentPoints") for p in md.properties)

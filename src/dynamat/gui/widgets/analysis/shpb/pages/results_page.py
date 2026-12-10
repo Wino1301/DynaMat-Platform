@@ -22,6 +22,12 @@ the numbers of acceptance check 12, from the same function
 editing the shifts or the t = 0 threshold sees the slope the headless
 check will judge.
 
+The plots, the characteristics and the trust card read the response up
+to the operator's response end (``dyn:hasResponseEndIndex``, set on the
+alignment page; 2026-12-10) through
+:func:`dynamat.mechanical.shpb.pipeline.response_results`; the
+calculation and the processed series it writes keep the whole segment.
+
 Phase 5e will split this page: small reusable methods stay here;
 genuinely cross-pathway pieces (stress-strain plot panel, trust-card
 view) extract to ``analysis/shared/components/`` for reuse by the
@@ -51,7 +57,8 @@ Related Modules
 - :mod:`dynamat.mechanical.shpb.io.series_config` — supplies the
   enrichment metadata for every derived series
 - :mod:`dynamat.mechanical.shpb.pipeline` — ``evaluate_metrics``, the
-  trust card (both pathways)
+  trust card (both pathways); ``response_results``, the response up to
+  the operator's end
 - :mod:`dynamat.mechanical.shpb.checks` — ``elastic_slope``, check
   12's loading slope vs E shown in the characteristics box
 - :mod:`dynamat.ontology.query` — supplies
@@ -88,6 +95,7 @@ from ......mechanical.shpb.io import build_calculator, build_series_graph
 from ......mechanical.shpb.io.series_config import (
     get_series_metadata, get_windowed_series_metadata,
 )
+from ......mechanical.shpb.pipeline import response_results
 from ..constants import DYN_NS
 
 logger = logging.getLogger(__name__)
@@ -561,10 +569,10 @@ class ResultsPage(BaseSHPBPage):
         self._update_characteristics()
 
     def _update_characteristics(self) -> None:
-        """Update calculated characteristics labels."""
-        results = self.state.calculation_results
-        if not results:
+        """Update calculated characteristics labels (the response up to the operator's end)."""
+        if not self.state.calculation_results:
             return
+        results = response_results(self.state)
 
         if self.state.is_elastic:
             self._update_elastic_characteristics(results)
@@ -650,10 +658,10 @@ class ResultsPage(BaseSHPBPage):
             self.char_labels['peak_displacement_1w'].setText(f"{peak_mm:.4f} mm")
 
     def _update_plots(self) -> None:
-        """Update plots with results."""
-        results = self.state.calculation_results
-        if not results:
+        """Update plots with results (the response up to the operator's end)."""
+        if not self.state.calculation_results:
             return
+        results = response_results(self.state)
 
         # Bar-level plots (always available)
         self._update_particle_velocity_plot(results)

@@ -696,6 +696,18 @@ dyn:AlignmentParamsShape a sh:NodeShape ;
         sh:qualifiedValueShape dyn:UserSourceShape ; sh:qualifiedMaxCount 1 ;
         sh:message "At most one operator front threshold (dc:source \"User\")" ] ;
     sh:property [ sh:path dyn:hasCenteredSegmentPoints ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
+    # The operator's end of the response (since 2026-12-10): an exclusive
+    # sample index on the incident segment, after t = 0; absent = the whole
+    # segment.  Whether it lies inside the segment is checked where the
+    # segment is known (the alignment page, the headless service).
+    sh:property [
+        sh:path dyn:hasResponseEndIndex ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 1 ;
+        sh:message "Response end index must be one positive integer (a sample index on the incident segment)" ;
+        sh:severity sh:Violation ;
+    ] ;
     # The requested pass-1 search box (since 2026-10-16): a corridor per
     # searched shift (a shift set by hand has none; an elastic test no
     # reflected one), and where it came from.

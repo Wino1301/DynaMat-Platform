@@ -67,6 +67,7 @@ from dynamat.gui.widgets.visualization import VisualizationWidget
 - **Independent data-kind checkboxes.** Raw / Processed / Simulation are not mutually exclusive — checking Processed + Simulation is how experiment-vs-sim overlay works (one trace per source x checked-Y; sim dashed).
 - **Simulation uses base series-type names.** Sim curves key on the ontology's *base* column names (`true_stress`), not the SHPB-specific suffixed ones (`true_stress_1w`), so a sim and an experiment column line up on one axis.
 - **Single-source load, list-of-sources state.** `load_source` deliberately loads one file per call; the widget keeps a `list[PlotDataSource]` so multi-file overlay is purely additive — load more, iterate the same list.
+- **Processed sources stop at the response end (2026-12-10).**  `load_source(test, "processed", ...)` keeps the rows before the test's `dyn:hasResponseEndIndex` (read from the test TTL with `mechanical.shpb.io.response_end`); raw sources are never cut.  That per-test end replaced the aggregate dialog's global "Max rows / run" (`AggregateConfig.max_points`), one count for every test, which cut the unloading tail badly when the tests differ in length.
 - **`aggregate_dialog` is shared.** `AggregateConfig` / `AggregateSettingsDialog` are reused by the calibration wizard's overlay pages, not just this tab — change their shape with that consumer in mind.
 
 ## See Also

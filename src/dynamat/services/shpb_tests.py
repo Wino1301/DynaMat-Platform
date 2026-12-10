@@ -390,6 +390,13 @@ class SHPBSaveResult:
         pair).
     search_centre : tuple of (int, int) or None
         The v2 pair the ``"toe"`` box is centred on.
+    response_end : int or None
+        The operator's end of the response in effect
+        (``dyn:hasResponseEndIndex``, an exclusive index on the aligned
+        segment; ``None``: the whole segment): given
+        (``analysis["alignment"]``) or carried from the stored record.
+        The trust card, the checks, the summary and the curves read the
+        response up to it; the processed series keep the whole segment.
     detection_source : dict of str to str
         Per pulse, where the detection parameters came from: ``"given"``,
         ``"stored"``, ``"session (N)"`` (the modal values of N analysed
@@ -463,6 +470,7 @@ class SHPBSaveResult:
     seed: int | None = None
     search_region: str | None = None
     search_centre: tuple[int, int] | None = None
+    response_end: int | None = None
     detection_source: dict[str, str] = field(default_factory=dict)
     alignment_search: dict[str, Any] | None = None
     ensemble_spread: tuple[float, float] | None = None
@@ -1014,8 +1022,17 @@ class _SHPBSave:
         ``"stored_windows"`` / ``"stored_shifts"`` are the stored
         operator windows and shifts.  *drop_overrides* leaves all of them
         out; *realign* keeps them.
+
+        The response end (``dyn:hasResponseEndIndex``) is an operator
+        value too: the stored one is carried (*realign* too, since it moves
+        with the shifts), with the segment length it was set in
+        (``"response_end_frame"``, the stored ``dyn:hasCenteredSegmentPoints``:
+        an alignment in another length clears it); *drop_overrides* drops
+        it; the caller's (``0``: none) replaces it.  An elastic test takes
+        none.
         """
         from dynamat.mechanical.shpb.io import operator_values as OV
+        from dynamat.mechanical.shpb.io import response_end as RE
         from dynamat.mechanical.shpb.io import shift_search as SS
         from dynamat.mechanical.shpb.io.record_writer import DETECTION_LINKS
         from dynamat.mechanical.shpb.pipeline import absent_weights
@@ -1073,6 +1090,26 @@ class _SHPBSave:
             if keep:
                 stored.update(self._stored_operator_settings(DYN + "hasAlignmentParams", (OV.FRONT_THRESHOLD,)))
                 out["stored_shifts"] = SS.user_shifts(self._stored_search(), is_elastic=self.is_elastic)
+        # The response end: the stored one with the length it was set in
+        # (realign keeps it, drop_overrides drops it), the caller's over it.
+        stored.pop(RE.RESPONSE_END, None)
+        out["response_end_frame"] = None
+        if keep and not self.is_elastic and self._stored is not None:
+            graph, test = self._stored
+            stored_end = RE.read_response_end(graph, test)
+            if stored_end is not None:
+                stored[RE.RESPONSE_END] = stored_end
+                align = graph.value(test, URIRef(DYN + "hasAlignmentParams"))
+                frame = graph.value(align, URIRef(RE.SEGMENT_POINTS_COPY)) if align is not None else None
+                out["response_end_frame"] = None if frame is None else int(frame.toPython())
+        if RE.RESPONSE_END in given:
+            out["response_end_frame"] = None   # set on the segment this analysis aligns
+            if self.is_elastic and RE.response_end_of(given) is not None:
+                self.errors.append("An elastic test has no specimen response to end "
+                                   "(dyn:hasResponseEndIndex)")
+            if RE.response_end_of(given) is None:
+                given.pop(RE.RESPONSE_END)
+                stored.pop(RE.RESPONSE_END, None)
         out["alignment"] = {**class_defaults(self.om, _ALIGNMENT_CLASS), **stored, **given}
         out["alignment_search"] = stored_search
         out["alignment_record"] = stored
@@ -1325,10 +1362,15 @@ class _SHPBSave:
         """
         from dynamat.mechanical.shpb import pipeline as P
         from dynamat.mechanical.shpb.core.pulse_alignment import DEFAULT_SEARCH_SEED
+        from dynamat.mechanical.shpb.io import response_end as RE
         from dynamat.mechanical.shpb.io import shift_search as SS
 
         form = dict(choices["alignment"])
-        form[DYN + "hasCenteredSegmentPoints"] = P.segment_points(state)
+        # The frame of a carried response end is the length it was set in
+        # (an alignment in another length clears it); else this one.
+        frame = choices.get("response_end_frame")
+        form[RE.SEGMENT_POINTS_COPY] = frame if frame is not None else P.segment_points(state)
+        end_before = RE.response_end_of(form)
         stored_search: ShiftSearch | None = choices.get("alignment_search")
         stored_seed = stored_search.first_seed if stored_search is not None else None
         seed = int(seed if seed is not None else stored_seed if stored_seed is not None else DEFAULT_SEARCH_SEED)
@@ -1402,6 +1444,37 @@ class _SHPBSave:
         computed = search.shifts if COMPUTED_SOURCE in (search.source_t, search.source_r) else None
         self.out.update(shifts=search.applied, shift_source=search.source(self.is_elastic), search_bounds=bounds,
                         computed_shifts=computed, shift_search=search.to_dict())
+        self._check_response_end(state, end_before, carried=RE.RESPONSE_END in choices["alignment_stored"]
+                                 and RE.RESPONSE_END not in choices["alignment_caller"],
+                                 stored_search=stored_search)
+
+    def _check_response_end(self, state: AnalysisState, end_before: int | None, *, carried: bool,
+                            stored_search: ShiftSearch | None) -> None:
+        """The response end after the alignment: cleared by a new length, moved shifts, or out of range.
+
+        A carried end the alignment cleared (set in another segment length)
+        and a carried end under shifts other than the stored ones are
+        warnings (a second look); an end before t = 0 or past the segment
+        is an error
+        (:func:`~dynamat.mechanical.shpb.pipeline.response_end_problem`).
+        """
+        from dynamat.mechanical.shpb import pipeline as P
+
+        end = P.response_end(state)
+        self.out["response_end"] = end
+        if end_before is not None and end is None and not self.is_elastic:
+            self.warnings.append(f"The stored response end ({end_before}) was set in another segment "
+                                 f"length and was cleared: give it again on this segment "
+                                 f"(analysis alignment hasResponseEndIndex)")
+            return
+        if carried and end is not None and stored_search is not None \
+                and tuple(state.shift_search.applied) != tuple(stored_search.applied):
+            self.warnings.append(f"The shifts changed since the response end was set (T, R "
+                                 f"{tuple(stored_search.applied)} -> {tuple(state.shift_search.applied)}): "
+                                 f"check that sample {end} still marks the end of the response")
+        problem = P.response_end_problem(state)
+        if problem:
+            self.errors.append(f"Response end: {problem}")
 
     def _given_shifts(self, shifts: tuple[int, ...]) -> tuple[int, int]:
         """``(T, R)`` from ``shifts=``: two values, or one (or ``(T, 0)``) on an elastic test."""
@@ -1479,7 +1552,8 @@ def analysis_choices(ttl: Path | str) -> dict[str, Any]:
     written (:mod:`~dynamat.mechanical.shpb.io.operator_values`,
     :mod:`~dynamat.mechanical.shpb.io.shift_search`; legacy literals and
     flat window fields included): each pulse's window, ``dyn:hasPulsePoints``
-    and ``dyn:hasKTrials``, the shifts, ``dyn:hasFrontThreshold`` and
+    and ``dyn:hasKTrials``, the shifts, ``dyn:hasFrontThreshold``,
+    ``dyn:hasResponseEndIndex`` (the operator's alone) and
     ``dyn:hasSegmentPoints``.  Given back to
     :func:`save_shpb_test` (``dynamat shpb analyze ... --choices``) they
     are the operator's values: each one equal to the method's computed
@@ -1498,7 +1572,8 @@ def analysis_choices(ttl: Path | str) -> dict[str, Any]:
         JSON-ready: ``"windows"`` (pulse -> ``[start, end]``), ``"shifts"``
         (``[T, R]``; ``[T]`` on an elastic test), one object per pulse
         (``hasPulsePoints``, ``hasKTrials``), ``"alignment"``
-        (``hasFrontThreshold``), ``"segmentation"`` (``hasSegmentPoints``);
+        (``hasFrontThreshold``, ``hasResponseEndIndex``), ``"segmentation"``
+        (``hasSegmentPoints``);
         a value the record lacks is left out.
 
     Raises
@@ -1507,6 +1582,7 @@ def analysis_choices(ttl: Path | str) -> dict[str, Any]:
         The file holds no ``dyn:SHPBCompression``.
     """
     from dynamat.mechanical.shpb.io import operator_values as OV
+    from dynamat.mechanical.shpb.io import response_end as RE
     from dynamat.mechanical.shpb.io import shift_search as SS
     from dynamat.mechanical.shpb.io.record_writer import DETECTION_LINKS
 
@@ -1544,6 +1620,9 @@ def analysis_choices(ttl: Path | str) -> dict[str, Any]:
         threshold = OV.read_setting(graph, align, OV.FRONT_THRESHOLD).effective
         if threshold is not None:
             out["alignment"] = {"hasFrontThreshold": float(threshold)}
+        end = RE.read_response_end(graph, test)
+        if end is not None:
+            out.setdefault("alignment", {})["hasResponseEndIndex"] = int(end)
     segmentation = graph.value(test, URIRef(DYN + "hasSegmentationParams"))
     points = (OV.read_setting(graph, segmentation, OV.SEGMENT_POINTS).effective
               if segmentation is not None else None)

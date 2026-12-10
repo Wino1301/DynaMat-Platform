@@ -704,3 +704,36 @@ class TestCodeSha:
         (tmp_path / ".git").mkdir()
         (tmp_path / ".git" / "HEAD").write_text(self.SHA + "\n", encoding="utf-8")
         assert R.code_sha(tmp_path) == self.SHA[:12]
+
+
+# ============================================================================
+# The response end (dyn:hasResponseEndIndex, 2026-12-10)
+# ============================================================================
+
+class TestResponseEnd:
+    """The summary reads the response up to the operator's end; the row, CSV and page carry it."""
+
+    @staticmethod
+    def _state(end):
+        dyn = "https://dynamat.utep.edu/ontology#"
+        strain = np.linspace(0.0, 0.3, 3000)
+        stress = np.where(strain < 0.005, 200e9 * strain, 1e9 + 1e9 * strain)
+        form = {} if end is None else {dyn + "hasResponseEndIndex": end}
+        return SimpleNamespace(equipment_form_data={}, alignment_form_data=form, equipment_properties={},
+                               specimen_data={}, gauge_mapping={}, raw_df=None, is_elastic=False,
+                               metrics_result=None, aligned_pulses={"incident": np.zeros(3000)},
+                               calculation_results_si={"strain_1w": strain, "stress_1w": stress})
+
+    def test_the_summary_reads_up_to_the_end(self):
+        full, cut = R.analysis_summary(self._state(None), None), R.analysis_summary(self._state(1500), None)
+        assert full["response_end"] is None and cut["response_end"] == 1500
+        assert full["max_strain"] == pytest.approx(0.3)
+        assert cut["max_strain"] == pytest.approx(0.3 * 1499 / 2999)
+
+    def test_row_csv_and_page_carry_it(self):
+        data = _data(_result(summary=_summary(response_end=12000)), _result("DYNML-SS316-0002"))
+        ends = {t["id"]: t["detection"]["response_end"] for t in data["tests"]}
+        assert ends == {"DYNML_SS316_0001_SHPBTest": 12000, "DYNML_SS316_0002_SHPBTest": None}
+        assert "response_end" in R.CSV_COLUMNS
+        records = R.table_records([R.build_row(_result(summary=_summary(response_end=12000)))])
+        assert records[0]["response_end"] == 12000

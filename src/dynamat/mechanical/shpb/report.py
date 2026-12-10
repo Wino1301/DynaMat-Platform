@@ -283,7 +283,8 @@ CSV_COLUMNS: tuple[str, ...] = (
     "start_incident", "start_transmitted", "start_reflected", "detection_source", "amp_t_over_i",
     "amp_r_over_i",
     "shift_t", "shift_r", "bounds_t", "bounds_r", "bound_dist_t_pct", "bound_dist_r_pct",
-    "ensemble_std_t", "ensemble_std_r", "member_agreement", "seed", "front_threshold", "shift_source",
+    "ensemble_std_t", "ensemble_std_r", "member_agreement", "seed", "front_threshold", "response_end",
+    "shift_source",
     "session_dev_t", "session_dev_t_mad", "session_dev_r", "session_dev_r_mad",
     "fbc", "timing_rms", "rms_1w_3w_pct",
     "e_gpa", "e_over_ref", "yield_mpa", "peak_stress_mpa", "max_strain_pct", "plateau_strain_rate",
@@ -386,12 +387,17 @@ class Gauges(TypedDict):
 
 
 class Detection(TypedDict):
-    """Windows (pulse -> [start, end]), parameter source per pulse, t = 0 threshold, peak ratios."""
+    """Windows (pulse -> [start, end]), parameter source per pulse, t = 0 threshold, response end, peak ratios.
+
+    ``response_end`` is the operator's ``dyn:hasResponseEndIndex`` (an
+    exclusive index on the aligned segment; ``None``: the whole segment).
+    """
 
     windows: dict[str, list[int]] | None
     source: dict[str, str] | None
     window_source: str | None
     front_threshold: float | None
+    response_end: int | None
     amp_t_over_i: float | None
     amp_r_over_i: float | str | None
 
@@ -549,14 +555,16 @@ def analysis_summary(state: Any, ontology_manager: OntologyManager) -> dict[str,
         ``dyn:hasTransmissionStrainGauge``), ``striker_length_mm``,
         ``striker_velocity_m_s``, ``material``, ``n_samples``,
         ``amp_t_over_i`` / ``amp_r_over_i``, ``weights``, ``k_linear``,
-        ``front_threshold``, the results (``e_gpa``, ``e_ref_gpa``,
+        ``front_threshold``, ``response_end`` (the operator's end of the
+        response; the peak ratios, the results and the curves are read
+        up to it), the results (``e_gpa``, ``e_ref_gpa``,
         ``yield_mpa``, ``peak_stress_mpa``, ``max_strain``,
         ``plateau_strain_rate``, ``flow_stress_mpa``, ``rms_1w_3w_pct``,
         ``fbc``) and ``curves`` (the stress-strain curves downsampled to
         :data:`_CURVE_POINTS`).  Missing inputs give ``None`` values,
         never an error.
     """
-    from dynamat.mechanical.shpb.pipeline import alignment_weights, form_number
+    from dynamat.mechanical.shpb.pipeline import alignment_weights, form_number, response_end, response_results
     from dynamat.ontology.query import extract_numeric_value
 
     conditions = state.equipment_form_data or {}
@@ -581,8 +589,9 @@ def analysis_summary(state: Any, ontology_manager: OntologyManager) -> dict[str,
         "weights": alignment_weights(align),
         "k_linear": form_number(align, "hasKLinear"),
         "front_threshold": form_number(align, "hasFrontThreshold"),
+        "response_end": response_end(state),
     }
-    results = state.calculation_results_si or {}
+    results = response_results(state, si=True) if state.calculation_results_si else {}
     pulses = {p: _array(results.get(f"{p}_windowed")) for p in ("incident", "transmitted", "reflected")}
     peak_i = _peak(pulses["incident"])
     out["amp_t_over_i"] = _ratio(_peak(pulses["transmitted"]), peak_i)
@@ -1093,6 +1102,7 @@ def _record(row: Mapping[str, Any], key: str) -> dict[str, Any]:
         "ensemble_std_r": "n/a" if elastic else (note if note else spread[1]),
         "member_agreement": note if note else (f"{agreement[0]}/{agreement[1]}" if agreement else ""),
         "seed": row.get("seed"), "front_threshold": s.get("front_threshold"),
+        "response_end": s.get("response_end"),
         "shift_source": row.get("shift_source") or "",
         "fbc": s.get("fbc"), "timing_rms": row.get("timing_rms"), "rms_1w_3w_pct": s.get("rms_1w_3w_pct"),
         "e_gpa": e, "e_over_ref": e / e_ref if e is not None and e_ref else None,
@@ -1317,6 +1327,7 @@ def _test_entry(record: Mapping[str, Any], row: Mapping[str, Any], session: str,
         "gauges": gauges,
         "detection": {"windows": row.get("windows"), "source": row.get("detection_source"),
                       "window_source": row.get("window_source"), "front_threshold": record["front_threshold"],
+                      "response_end": record["response_end"],
                       "amp_t_over_i": record["amp_t_over_i"], "amp_r_over_i": record["amp_r_over_i"]},
         "alignment": {"shifts": row.get("shifts"), "computed_shifts": row.get("computed_shifts"),
                       "bounds": row.get("search_bounds") or [],

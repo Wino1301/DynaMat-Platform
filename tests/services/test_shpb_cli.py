@@ -190,6 +190,34 @@ class TestAnalyze:
         _run("analyze", SPECIMEN, "--raw", str(RAW_CSV), "--user", USER, "--drop-overrides")
         assert seen["drop_overrides"] is True
 
+    def test_response_end_reaches_the_service_as_an_alignment_choice(self, folder, monkeypatch, tmp_path):
+        """``--response-end N`` is ``analysis["alignment"]["hasResponseEndIndex"]`` (0 clears; 2026-12-10)."""
+        from dynamat.services import shpb_tests
+
+        seen = {}
+
+        def save(conditions, user, **kwargs):
+            seen.update(kwargs)
+            return shpb_tests.SHPBSaveResult(test_id=TEST_ID, specimen_id=SPECIMEN, stage="analysis",
+                                             mode=kwargs["mode"], dry_run=True, shifts=(1000, -3066),
+                                             response_end=15000)
+
+        monkeypatch.setattr(shpb_tests, "save_shpb_test", save)
+        code, text = _run("analyze", SPECIMEN, "--raw", str(RAW_CSV), "--user", USER, "--response-end", "15000")
+        assert seen["analysis"] == {"alignment": {"hasResponseEndIndex": 15000}}
+        assert "response end          sample 15000" in text
+        choices = tmp_path / "choices.json"
+        choices.write_text(json.dumps({"alignment": {"hasFrontThreshold": 0.1}}), encoding="utf-8")
+        _run("analyze", SPECIMEN, "--raw", str(RAW_CSV), "--user", USER, "--choices", str(choices),
+             "--response-end", "0")
+        assert seen["analysis"] == {"alignment": {"hasFrontThreshold": 0.1, "hasResponseEndIndex": 0}}
+        choices.write_text(json.dumps({"alignment": {"hasResponseEndIndex": 9000}}), encoding="utf-8")
+        code, text = _run("analyze", SPECIMEN, "--raw", str(RAW_CSV), "--user", USER, "--choices", str(choices),
+                          "--response-end", "100")
+        assert code == 2 and "both given" in text
+        code, text = _run("analyze", SPECIMEN, "--raw", str(RAW_CSV), "--user", USER, "--response-end", "-1")
+        assert code == 2 and ">= 0" in text
+
     def test_the_choices_file_carries_the_operators_windows_and_shifts(self, folder, monkeypatch, tmp_path):
         """``"windows"`` / ``"shifts"`` in the choices file are ``--windows`` / ``--shifts`` (2026-10-19)."""
         from dynamat.services import shpb_tests

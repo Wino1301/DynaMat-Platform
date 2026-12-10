@@ -17,6 +17,7 @@ Preparation of the first public release.
 - `dynamat --set-sync on|off|default` and `dynamat --sync` to opt in to multi-machine data sync.
 - `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, issue and pull request templates.
 - A documentation import lint (`tools/check_readme_imports.py`) in CI, and a `tools/README.md` index.
+- SHPB response end (`dyn:hasResponseEndIndex`): the operator marks where the specimen response ends, as a sample on the incident segment, on the alignment page or with `dynamat shpb analyze --response-end N`. The stored series keep the whole segment; the results page, the trust card, the acceptance checks, the run report, the Visualize tab, the PINN calibration loader, the forward solver, the LS-DYNA boundary curve and run end, and the sim-vs-experiment overlay read the response up to it.
 
 ### Changed
 
@@ -24,6 +25,8 @@ Preparation of the first public release.
 - Data sync is opt-in and off by default. A default install never syncs its data tree and shows no hub indicator; its only network access is the update check.
 - The QUDT vocabulary cache moved out of the installed package into the per-user cache directory, so it works with a read-only install and survives upgrades.
 - Rendered notebook figures are no longer tracked; run the notebook to regenerate them.
+- The aggregate dialog's "Max rows / run" setting is gone: every row of a run is used, and an SHPB test is read up to its own response end.
+- The SHPB alignment form no longer shows the segment length (`dyn:hasCenteredSegmentPoints`); every alignment records the length it used. The editable field could store a value other than the length aligned (twelve Ti Grade 5 records store 15000 beside a 25000-point segment).
 
 ### Fixed
 

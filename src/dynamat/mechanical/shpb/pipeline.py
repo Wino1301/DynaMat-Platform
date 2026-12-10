@@ -36,6 +36,16 @@ and the test-record writer read):
    specimen test, the reduced card of an elastic bar-on-bar test); the
    wizard's results page calls it too.
 
+**The response end** (2026-12-10): the operator's
+``dyn:hasResponseEndIndex`` on the alignment form data, an exclusive index
+on the incident segment (:mod:`~dynamat.mechanical.shpb.io.response_end`).
+The calculation runs on the whole segment (``processed/`` keeps it); what
+reads the response reads it up to the end: :func:`response_end`, checked
+by :func:`response_end_problem`, and :func:`response_results`, the cut
+view of the results; the trust card (:func:`evaluate_metrics`, through
+the bridge).  An alignment in another segment length than the one the end
+was set in clears it (:func:`_finish_alignment`).
+
 Inputs: :func:`load_raw_csv` reads a raw CSV as the raw-data page
 does (column map, units converted to the raw series units, sampling
 interval off the whole time column), :func:`load_specimen_data` the
@@ -99,6 +109,9 @@ Ontology Terms
   of :func:`expected_shifts`
 - ``dyn:hasSeriesUnit`` -- the raw series units :func:`load_raw_csv`
   converts to
+- ``dyn:hasResponseEndIndex`` / ``dyn:hasCenteredSegmentPoints`` -- the
+  operator's end of the response and the segment length it was set in
+  (:func:`response_end`, :func:`_finish_alignment`)
 - ``dyn:hasRawSeries`` / ``dyn:hasOptionalRawSeries`` -- the required
   (:data:`RAW_CHANNELS`) and optional (:data:`OPTIONAL_RAW_CHANNELS`,
   ``dyn:LaserGateSignal``) raw channels :func:`load_raw_csv` maps
@@ -124,6 +137,7 @@ import pandas as pd
 from .core import PulseAligner, PulseDetector
 from .core.pulse_alignment import EnsembleAlignment
 from .io import build_calculator
+from .io import response_end as RE
 from .io import shift_search as SS
 from .io.sampling import measure_sampling_interval
 
@@ -1054,10 +1068,31 @@ def segment_pulses(state: AnalysisState, pulses) -> None:
 
 
 def _finish_alignment(state: AnalysisState, inc, trs, ref, dt_ms: float) -> int:
-    """Store the aligned pulses and the t = 0 time axis; return the front index."""
+    """Store the aligned pulses and the t = 0 time axis; return the front index.
+
+    Every alignment ends here (a search, a replay, stored or operator
+    shifts applied), so here the alignment form data's segment-length copy
+    (``dyn:hasCenteredSegmentPoints``) is set to the length aligned, and an
+    operator's response end set in another length is cleared: its index
+    would point at another sample of the new segment (a warning is logged;
+    the caller compares :func:`response_end` before and after to tell the
+    operator).  An end is kept when the windows or shifts change: it moves
+    with them, an index on the segment.
+    """
     state.aligned_pulses = {'incident': inc, 'transmitted': trs}
     if not state.is_elastic:
         state.aligned_pulses['reflected'] = ref
+    if state.alignment_form_data is not None:
+        form = dict(state.alignment_form_data)   # a new dict: the caller's stays as given
+        frame = form_number(form, "hasCenteredSegmentPoints")
+        end = RE.response_end_of(form)
+        if end is not None and frame is not None and int(round(float(frame))) != len(inc):
+            logger.warning("Response end %d was set in a %d-point segment; the alignment is on %d "
+                           "points: the end is cleared", end, int(round(float(frame))), len(inc))
+            form.pop(RE.RESPONSE_END, None)
+            form.pop("hasResponseEndIndex", None)
+        form[RE.SEGMENT_POINTS_COPY] = int(len(inc))
+        state.alignment_form_data = form
     align_form = state.alignment_form_data or {}
     front_thresh = form_number(align_form, "hasFrontThreshold")
     kwargs = {} if front_thresh is None else {'front_thresh': float(front_thresh)}
@@ -1652,6 +1687,86 @@ def calculate(state: AnalysisState, ontology_manager: OntologyManager) -> dict[s
     state.calculation_results = results
     state.calculation_results_si = results_si_named
     return results
+
+
+def response_end(state: Any) -> int | None:
+    """The operator's end of the response, an exclusive index on the aligned segment; ``None``: the whole segment.
+
+    ``dyn:hasResponseEndIndex`` from ``state.alignment_form_data``
+    (:func:`~dynamat.mechanical.shpb.io.response_end.response_end_of`),
+    never past the aligned segment.  An elastic bar-on-bar test has no
+    specimen response: always ``None``.
+
+    Parameters
+    ----------
+    state : AnalysisState or SHPBAnalysisState
+        Any analysis state.
+
+    Returns
+    -------
+    int or None
+    """
+    if getattr(state, "is_elastic", False):
+        return None
+    end = RE.response_end_of(getattr(state, "alignment_form_data", None))
+    incident = (getattr(state, "aligned_pulses", None) or {}).get('incident')
+    if end is not None and incident is not None:
+        end = min(end, len(incident))
+    return end
+
+
+def response_end_problem(state: Any) -> str | None:
+    """Why the response end cannot be used, or ``None`` (none set, or a usable one).
+
+    The rule the alignment page and the headless service apply before an
+    analysis is accepted: the end lies after t = 0 (the front index) and
+    inside the segment, and only on a specimen test.
+
+    Parameters
+    ----------
+    state : AnalysisState or SHPBAnalysisState
+        After the alignment (``aligned_pulses``, ``shift_search``).
+
+    Returns
+    -------
+    str or None
+        The message to show.
+    """
+    end = RE.response_end_of(getattr(state, "alignment_form_data", None))
+    if end is None:
+        return None
+    if getattr(state, "is_elastic", False):
+        return "An elastic bar-on-bar test has no specimen response to end (dyn:hasResponseEndIndex)"
+    incident = (getattr(state, "aligned_pulses", None) or {}).get('incident')
+    if incident is not None and end > len(incident):
+        return f"The response end {end} lies past the segment ({len(incident)} samples)"
+    search = getattr(state, "shift_search", None)
+    front = search.front_index if search is not None else None
+    if front is not None and end <= int(front):
+        return f"The response end {end} lies before t = 0 (sample {int(front)})"
+    return None
+
+
+def response_results(state: Any, *, si: bool = False) -> dict[str, Any]:
+    """The results up to the response end: what the results page shows and the summaries read.
+
+    Parameters
+    ----------
+    state : AnalysisState or SHPBAnalysisState
+        After :func:`calculate`.
+    si : bool, optional
+        ``state.calculation_results_si`` instead of the display-unit
+        ``state.calculation_results``.
+
+    Returns
+    -------
+    dict
+        Every series cut at :func:`response_end`
+        (:func:`~dynamat.mechanical.shpb.io.response_end.cut_results`);
+        the whole segment without an end.
+    """
+    results = state.calculation_results_si if si else state.calculation_results
+    return RE.cut_results(results, response_end(state))
 
 
 def evaluate_metrics(state: Any, ontology_manager: OntologyManager) -> Any:

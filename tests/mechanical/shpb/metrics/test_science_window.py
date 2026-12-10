@@ -148,3 +148,23 @@ class TestPulseIndexClamping:
         # 15% = 45 → start_idx=45; 85% = 255 → end_idx=255
         assert result.start_idx == 45
         assert result.end_idx == 255
+
+
+# ============================================================================
+# The response end caps the window (end_cap, 2026-12-10)
+# ============================================================================
+
+class TestEndCap:
+    def test_a_cap_inside_the_window_ends_it_there(self):
+        stress = np.zeros(1000)
+        result = compute_science_window(stress, 200, 800, end_cap=600)
+        # the fractions stay those of the whole pulse: start 200 + 0.15 * 600 = 290
+        assert (result.start_idx, result.end_idx) == (290, 600)
+
+    def test_a_cap_past_the_window_changes_nothing(self):
+        stress = np.zeros(1000)
+        assert compute_science_window(stress, 200, 800, end_cap=900).end_idx == 710
+        assert compute_science_window(stress, 200, 800, end_cap=None).end_idx == 710
+
+    def test_a_cap_before_the_window_gives_none(self):
+        assert compute_science_window(np.zeros(1000), 200, 800, end_cap=250) is None
