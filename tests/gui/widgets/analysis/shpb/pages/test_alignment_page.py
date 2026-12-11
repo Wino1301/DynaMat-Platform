@@ -56,6 +56,11 @@ Validates that:
   or log_display None; emits each shift with its source, the recorded
   search, and the front-index + scoring-region lines when the incident
   pulse is present.
+- The response end (``dyn:hasResponseEndIndex``): the field reads "full
+  segment" at 0 and is not stored then; an edit goes to the state; hidden
+  on an elastic test; a run in another segment length clears it, moved
+  shifts flag it, Next refuses an unusable one; each plot carries one end
+  line (and one t = 0 line) however often the end moves.
 """
 
 from __future__ import annotations
@@ -962,6 +967,28 @@ class TestResponseEndField:
         page._setup_ui()
         assert self.END not in page._with_alignment_frame({self.END: 0})
         assert page._with_alignment_frame({self.END: 2500})[self.END] == 2500
+
+    def test_one_end_line_however_often_the_end_moves(self, page, fresh_state):
+        """Each step of the spin box redraws both plots: one end line and one t = 0 line, not one per step.
+
+        ``plot_traces`` clears the traces only; the page clears the plot
+        (reference lines too) before each redraw.
+        """
+        inc = _ramp_incident()
+        fresh_state.aligned_pulses = {"incident": inc, "transmitted": 0.5 * inc, "reflected": -0.5 * inc}
+        fresh_state.time_vector = (np.arange(len(inc)) - 1000) * 1e-3
+        fresh_state._aligned_flag = True
+        page._setup_ui()
+        for end in (2000, 2100, 2200, 2300):
+            page._end_spin.setValue(end)
+        for plot in (page.aligned_plot, page.equilibrium_plot):
+            lines = plot.get_axes().lines
+            ends = [line for line in lines if line.get_color() == "#6a3d9a"]
+            assert len(ends) == 1
+            assert ends[0].get_xdata()[0] == pytest.approx(fresh_state.time_vector[2300])
+            assert sum(1 for line in lines if line.get_color() == "k") == 1     # t = 0
+        page._end_spin.setValue(0)                                              # cleared: no end line
+        assert not [line for line in page.aligned_plot.get_axes().lines if line.get_color() == "#6a3d9a"]
 
     def test_hidden_on_an_elastic_test(self, page, fresh_state):
         fresh_state.is_elastic = True

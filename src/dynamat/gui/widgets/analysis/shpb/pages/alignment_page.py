@@ -1017,6 +1017,10 @@ class AlignmentPage(BaseSHPBPage):
             return
 
         try:
+            # clear(), not plot_traces' own clear_traces: that one keeps the
+            # reference lines, so every redraw (each step of the response
+            # end's spin box) would add another t = 0 and end line.
+            self.aligned_plot.clear()
             time = self.state.time_vector
             if time is None:
                 self.aligned_plot.plot_traces([])
@@ -1040,8 +1044,8 @@ class AlignmentPage(BaseSHPBPage):
                 signals, default_x=time, x_series_uri='dyn:Time',
             ))
             self._voltage_ylabel(self.aligned_plot)
-            # Reference line at t = 0 (added after plot_traces; the
-            # latter doesn't manage reference lines).
+            # Reference line at t = 0 (added after plot_traces, which
+            # draws traces only).
             self.aligned_plot.add_reference_line(
                 orientation='v', value=0.0,
                 color='k', linestyle='--', linewidth=1, alpha=0.5,
@@ -1058,6 +1062,7 @@ class AlignmentPage(BaseSHPBPage):
             return
 
         try:
+            self.equilibrium_plot.clear()   # the reference lines too (see the aligned plot)
             incident = self.state.aligned_pulses.get('incident')
             transmitted = self.state.aligned_pulses.get('transmitted')
             reflected = self.state.aligned_pulses.get('reflected')
