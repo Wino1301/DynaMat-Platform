@@ -24,7 +24,8 @@ an agent or a CLI can curate the catalog without hand-writing TTL:
    saving user (``dc:contributor``) and a creation date (``dc:created``,
    kept from the stored value on an edit); a ``"Consensus"`` value is
    ``ConsensusRunner``'s and is kept verbatim (with its
-   ``prov:wasDerivedFrom`` tests).  The record gets the creation /
+   ``prov:wasDerivedFrom`` tests), also beside the entry's own value of
+   the same field.  The record gets the creation /
    modification stamps (:mod:`dynamat.ontology.provenance`).
 4. **Identity and placement** (:mod:`dynamat.ontology.catalog`): the URI
    from the class's identity fields, a duplicate refused, one bounds card
@@ -104,7 +105,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from rdflib import BNode, Graph, URIRef
 from rdflib import Literal as RDFLiteral
-from rdflib.namespace import RDF, RDFS
+from rdflib.namespace import DCTERMS, RDF, RDFS
 
 from dynamat.config import config
 from dynamat.ontology import catalog
@@ -293,7 +294,8 @@ def individual_values(
         ones the rules derive (a bar's cross-section), as JSON-ready
         values: an individual is a ``dyn:`` CURIE, a measurement
         ``{"value", "unit", "uncertainty", "source", "citation"}`` (the
-        keys it has), a corridor ``{"lower_bound", "upper_bound",
+        keys it has; a list of them where a ``"Consensus"`` value stands
+        beside the entry's own), a corridor ``{"lower_bound", "upper_bound",
         "unit"}``.  The contributor / created stamps are left out (the
         service stamps them).  Read from the user-catalog file that holds
         the entry (the triples an update rewrites); an entry shipped with
@@ -558,35 +560,62 @@ class _CatalogSave:
                 continue
             if user:
                 entry["contributor"] = user
-            previous = stored.get(prop)
+            previous = next(iter(catalog.own_values(stored.get(prop))), None)
             created = previous.get("created") if isinstance(previous, dict) else None
             entry["created"] = created or date.today()
 
     def _take_consensus(self, form: FormValues, values: dict[str, Any],
-                        stored: dict[str, Any]) -> set[str]:
+                        stored: dict[str, Any]) -> dict[str, bool]:
         """
-        Fields holding a stored ``"Consensus"`` value, taken out of *values*.
+        Fields holding a stored ``"Consensus"`` value, which is taken out of *values*.
 
         ``ConsensusRunner`` owns them: an update keeps the stored value
         verbatim (its ``prov:wasDerivedFrom`` tests too).  Supplying it
-        back as exported (``"source": "Consensus"``) is fine; any other
-        value is an error.
+        back as exported (``"source": "Consensus"``) is fine.  Where it is
+        the field's only value, any other one is an error.
+
+        A field may also hold the entry's own value (a steel's Literature
+        wave speed beside the consensus one).  That one is the user's: it
+        stays in *values* when supplied, alone or in the exported list,
+        and is cleared when the field is left out.  Supplying only the
+        Consensus value changes neither.
+
+        Returns
+        -------
+        dict of str to bool
+            Field to whether every stored value is kept (``True``) or the
+            Consensus one alone.
         """
-        held = {prop for prop, value in stored.items() if _is_consensus(value)}
+        own = {}
+        for prop, value in stored.items():
+            values_of = value if isinstance(value, list) else [value]
+            if len(others := catalog.own_values(values_of)) < len(values_of):
+                own[prop] = others
+        keep_all = {prop: not others for prop, others in own.items()}
         for key in list(values):
             prop = form.uri(str(key).strip())
-            if prop not in held:
+            if prop not in own:
                 continue
             raw = values.pop(key)
-            if raw not in (None, "") and not _is_consensus(raw):
+            if raw in (None, "", []):
+                continue
+            given = catalog.own_values(raw)
+            if not given:
+                keep_all[prop] = True
+            elif not own[prop]:
                 self.errors.append(
                     f"{_curie(prop)} holds a \"Consensus\" value, owned by ConsensusRunner; "
                     f"an update keeps it (re-run the consensus to change it)")
-        return held
+            elif len(given) > 1:
+                self.errors.append(f"{_curie(prop)} takes one value beside the "
+                                   f"\"Consensus\" one, not {len(given)}")
+            else:
+                values[key] = given[0]
+        return keep_all
 
     def _kept_triples(self, final: dict[str, Any], supplied: dict[str, Any],
                       stored: dict[str, Any], stored_graph: Graph | None,
-                      user: str | None, consensus: set[str]) -> list[tuple]:
+                      user: str | None, consensus: dict[str, bool]) -> list[tuple]:
         """
         Stored triples an update keeps, with their blank-node trees.
 
@@ -608,7 +637,7 @@ class _CatalogSave:
         governed = set(fields) | {str(RDFS.label), str(RDFS.comment), str(RDF.type)}
         if user:
             governed |= set(STAMP_PREDICATES)
-        keep_props: set[str] = set(consensus)
+        keep_props = {prop for prop, every in consensus.items() if every}
         for prop in self._linked_fields():
             if prop in supplied and not _same_links(supplied[prop], stored.get(prop)):
                 self.errors.append(
@@ -619,7 +648,11 @@ class _CatalogSave:
             final.pop(prop, None)
         triples: list[tuple] = []
         for predicate, obj in stored_graph.predicate_objects(node):
-            if str(predicate) in governed and str(predicate) not in keep_props:
+            prop = str(predicate)
+            kept = prop in keep_props or (
+                prop in consensus
+                and str(stored_graph.value(obj, DCTERMS.source)) == catalog.CONSENSUS_SOURCE)
+            if prop in governed and not kept:
                 continue
             triples.append((node, predicate, _copy_tree(stored_graph, obj, triples)))
         return triples
@@ -731,13 +764,6 @@ def _stored_type(om: OntologyManager, node: URIRef | None) -> str | None:
                    in om.graph for other in catalog_types):
             return candidate
     return catalog_types[0]
-
-
-def _is_consensus(value: Any) -> bool:
-    """A measurement (or a list of them) whose source is ``"Consensus"``."""
-    items = value if isinstance(value, list) else [value]
-    return bool(items) and all(isinstance(v, Mapping) and v.get("source") ==
-                               catalog.CONSENSUS_SOURCE for v in items)
 
 
 def _copy_tree(graph: Graph, obj: Any, out: list[tuple]) -> Any:

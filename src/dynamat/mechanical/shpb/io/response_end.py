@@ -20,8 +20,8 @@ with the helpers here, so none of them reads the index its own way:
   data, through :func:`dynamat.mechanical.shpb.pipeline.response_end`, and
   :func:`cut_results` on the calculation results;
 - off a saved record (the Visualize tab, the LS-DYNA boundary curve, the
-  simulation overlay, the forward solver's measured pulse, the calibration
-  loader): :func:`read_response_end` on the test graph, or
+  simulation overlay, the calibration loader, the shot predictor's
+  recorded tests): :func:`read_response_end` on the test graph, or
   :func:`response_end_for_processed` next to a processed file.
 
 Ontology Terms

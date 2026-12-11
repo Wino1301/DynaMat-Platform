@@ -85,6 +85,7 @@ from rdflib.namespace import RDF, OWL
 
 from . import rdf_core
 from ...ontology import OntologyManager
+from ...ontology.catalog import own_values
 from ...ontology.query.quantity_helpers import extract_measurement_dict
 
 logger = logging.getLogger(__name__)
@@ -265,7 +266,10 @@ class IndividualWriter:
             arity-1 predicates are unwrapped to scalars to preserve
             the historical shape consumed by form widgets.  The
             writer's :func:`rdf_core.add_value_to_graph` accepts both
-            shapes.  Other blank-node shapes are skipped.
+            shapes.  Other blank-node shapes are skipped.  A measurement
+            held beside a ``"Consensus"`` one reads as itself alone
+            (:func:`~dynamat.ontology.catalog.own_values`): a field edits
+            one value, and the save keeps the Consensus one.
         """
         individual_ref = rdf_core.resolve_uri(individual_uri, self.ns_manager)
         graph = self.ontology_manager.graph
@@ -283,9 +287,10 @@ class IndividualWriter:
                 raw[pred_str].append(measurement)
             # Other BNode shapes not yet emitted by catalog writers.
 
+        editable = {pred: own_values(values) or values for pred, values in raw.items()}
         return {
             pred: values[0] if len(values) == 1 else values
-            for pred, values in raw.items()
+            for pred, values in editable.items()
         }
 
     # ── Workflow methods ──────────────────────────────────────

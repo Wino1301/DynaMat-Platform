@@ -4,7 +4,7 @@ GUI activity for assembling and solving SHPB LS-DYNA simulations across specimen
 
 ## Role in the Platform
 
-The top-level ribbon activity (sibling of Calibration, SHPB Forward Solver,
+The top-level ribbon activity (sibling of Calibration, Shot Predictor,
 Visualize, and Inspect) that turns a calibrated material model into LS-DYNA
 SHPB simulations. It picks specimens — every one on disk, or the members of a
 manufacturing batch — verdicts each one's sim-readiness (mesh boundary sets,
@@ -79,5 +79,5 @@ from dynamat.gui.widgets.analysis.shpb_sim import FEABatchRunnerWidget
 ## See Also
 
 - `src/dynamat/mechanical/shpb/sim/README.md` — the simulation backend (resolver, runner, postprocess)
-- `src/dynamat/gui/widgets/analysis/shpb_forward/README.md` — sibling Level-2 forward-solver activity
+- `src/dynamat/gui/widgets/analysis/shot_predictor/README.md` — sibling activity: shots planned and compared without a mesh
 - `src/dynamat/gui/parsers/README.md` — `SimRun` bundle writer/reader
