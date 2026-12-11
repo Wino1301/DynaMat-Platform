@@ -205,6 +205,21 @@ class TestElasticCapTraining:
         assert _reconstruct({}).elastic_cap_training is False
 
 
+class TestOffTrajectoryPhysicsForm:
+    """The dropdown URI restores its torch name; absent is the value form."""
+
+    @pytest.mark.parametrize("local, form", [
+        ("OffTrajectoryForm_Scaling", "scaling"),
+        ("OffTrajectoryForm_Value", "value"),
+    ])
+    def test_individual_uri_restores_the_form(self, local, form):
+        cfg = _reconstruct({"hasOffTrajectoryPhysicsForm": f"{DYN_NS}{local}"})
+        assert cfg.off_trajectory_form == form
+
+    def test_absent_keeps_the_value_form(self):
+        assert _reconstruct({}).off_trajectory_form == "value"
+
+
 class TestFixedParameters:
     """``hasFixedParameters`` string → ``fixed_params`` dict restore."""
 

@@ -519,6 +519,23 @@ dyn:Optimizer_Adam rdf:type owl:NamedIndividual, dyn:Optimizer ;
     dyn:hasTorchName "adam" .
 
 #################################################################
+#    OffTrajectoryPhysicsForm Individuals (2) — off-trajectory loss form
+#################################################################
+#
+# dyn:hasTorchName is the TrainingConfig.off_trajectory_form string the
+# trainer dispatches on (training.py, the off-trajectory block).
+
+dyn:OffTrajectoryForm_Value rdf:type owl:NamedIndividual, dyn:OffTrajectoryPhysicsForm ;
+    rdfs:label "Model Shape Matching"@en ;
+    rdfs:comment "The network's stress must equal the constitutive model's at every off-trajectory point.  The default, and the only form before 2026-12-10."@en ;
+    dyn:hasTorchName "value" .
+
+dyn:OffTrajectoryForm_Scaling rdf:type owl:NamedIndividual, dyn:OffTrajectoryPhysicsForm ;
+    rdfs:label "Model Rate Matching (w Temperature Scaling)"@en ;
+    rdfs:comment "Off-trajectory points come in pairs at one strain; the network's log-stress difference across each pair must equal the model's.  The model sets how stress scales with strain rate and temperature, the data set its level and strain shape.  A pair whose strain lies outside the data's strain range is anchored at that range's nearest edge, so the model's strain shape continues the network's curve."@en ;
+    dyn:hasTorchName "scaling" .
+
+#################################################################
 #    OptimizerMethod Individuals (2) — SimplifiedFit scipy methods
 #################################################################
 #

@@ -110,6 +110,7 @@ from .network import SeparableNetwork
 from .parameter_layer import ParameterLayer
 from .losses import (
     build_window_weights, compute_data_loss, compute_physics_loss,
+    compute_scaling_loss,
     compute_model_direct_loss, compute_bound_penalty,
 )
 from .ema_normalizer import EMANormalizer
@@ -691,7 +692,13 @@ class PINNTrainer:
             # --- Off-trajectory NN→JC regularization (Phase 2 ramp onward) ---
             # Grads flow to NN only (JC detached) — NN learns to match JC
             # where data doesn't constrain it, improving surface predictions.
+            # The "value" form matches the model's stress; the "scaling"
+            # form matches how it scales across paired points and leaves
+            # the stress level to the data.  Either way RMSE_PHYS_OFF logs
+            # the NN-to-model stress gap in MPa, so campaigns stay
+            # comparable across forms.
             L_phys_off = torch.tensor(0.0, device=self.device)
+            off_gap_sq = None
             if lambdas["phys_off"] > 0:
                 sigma_nn_off = self.network(
                     self._off_eps, self._off_edot, self._off_Tstar,
@@ -699,7 +706,13 @@ class PINNTrainer:
                 sigma_model_off = self.parameter_layer(
                     self._off_eps, self._off_edot, self._off_Tstar,
                 )
-                L_phys_off = compute_physics_loss(sigma_nn_off, sigma_model_off.detach())
+                if self.cfg.off_trajectory_form == "scaling":
+                    L_phys_off = compute_scaling_loss(sigma_nn_off, sigma_model_off.detach())
+                    off_gap_sq = torch.mean(
+                        (sigma_nn_off.detach() - sigma_model_off.detach()) ** 2
+                    )
+                else:
+                    L_phys_off = compute_physics_loss(sigma_nn_off, sigma_model_off.detach())
 
             # --- Soft-wall bound penalty (Phase 2+) ---
             L_bound = torch.tensor(0.0, device=self.device)
@@ -799,7 +812,9 @@ class PINNTrainer:
                 rmse_nn = math.sqrt(max(dl, 0.0))
                 rmse_phys = math.sqrt(max(pl, 0.0))
                 rmse_jc = math.sqrt(max(L_jc_direct.item(), 0.0))
-                rmse_phys_off = math.sqrt(max(L_phys_off.item(), 0.0))
+                rmse_phys_off = math.sqrt(max(
+                    (L_phys_off if off_gap_sq is None else off_gap_sq).item(), 0.0,
+                ))
 
                 metrics = {
                     "epoch": epoch,
@@ -1087,6 +1102,12 @@ class PINNTrainer:
         eps_box, rate_box, tstar_box = self._input_box()
         self._off_eps_range = eps_box
         self._off_Tstar_range = tstar_box
+        # The data's own strain range (pooled in-window strains), before
+        # an Input Domain override widens the box.  The scaling form
+        # pairs an off-trajectory strain outside it with its nearest edge.
+        eps_data = np.concatenate(
+            [t.strain[t.w_point > 0] for t in self.dataset.tests])
+        self._data_eps_range = (float(eps_data.min()), float(eps_data.max()))
         self._off_log_edot_range = (
             float(np.log(rate_box[0])),
             float(np.log(rate_box[1])),
@@ -1238,6 +1259,9 @@ class PINNTrainer:
 
         Uses the bounding box stored during prepare() — uniform in ε and T*,
         log-uniform in ε̇. Tensors are assigned to self._off_eps/edot/Tstar.
+        Under ``off_trajectory_form == "scaling"`` the points come in
+        pairs instead (:meth:`_draw_scaling_pairs`); the ``"value"`` draw
+        is unchanged, so its runs reproduce draw for draw.
 
         Args:
             log: If True, emit an INFO log line (used at init only).
@@ -1247,9 +1271,13 @@ class PINNTrainer:
         log_lo, log_hi = self._off_log_edot_range
         T_lo, T_hi = self._off_Tstar_range
 
-        eps_off = np.random.uniform(eps_lo, eps_hi, n_off)
-        edot_off = np.exp(np.random.uniform(log_lo, log_hi, n_off))
-        Ts_off = np.random.uniform(T_lo, T_hi, n_off)
+        n_edge = 0
+        if self.cfg.off_trajectory_form == "scaling":
+            eps_off, edot_off, Ts_off, n_edge = self._draw_scaling_pairs(n_off // 2)
+        else:
+            eps_off = np.random.uniform(eps_lo, eps_hi, n_off)
+            edot_off = np.exp(np.random.uniform(log_lo, log_hi, n_off))
+            Ts_off = np.random.uniform(T_lo, T_hi, n_off)
 
         self._off_eps = torch.tensor(eps_off, dtype=torch.float32, device=self.device)
         self._off_edot = torch.tensor(edot_off, dtype=torch.float32, device=self.device)
@@ -1258,12 +1286,57 @@ class PINNTrainer:
         if log:
             interval = self.cfg.off_trajectory_resample_interval
             mode = f"resample every {interval} epochs" if interval > 0 else "fixed"
+            form = self.cfg.off_trajectory_form
+            if form == "scaling":
+                form += (f", {len(eps_off) // 2} pairs, {n_edge} at the data's "
+                         f"strain edge ε∈[{self._data_eps_range[0]:.4f},"
+                         f"{self._data_eps_range[1]:.4f}]")
             logger.info(
-                f"Off-trajectory collocation: {n_off} points, "
+                f"Off-trajectory collocation: {len(eps_off)} points, "
                 f"ε∈[{eps_lo:.4f},{eps_hi:.4f}], "
                 f"ε̇∈[{np.exp(log_lo):.0f},{np.exp(log_hi):.0f}], "
-                f"mode={mode}"
+                f"mode={mode}, form={form}"
             )
+
+    def _draw_scaling_pairs(
+        self, n_pairs: int,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+        """Paired off-trajectory draws for the scaling form.
+
+        Member ``a`` of each pair is drawn like a value-form point
+        (uniform ε and T*, log-uniform ε̇ in the box).  Member ``b``:
+
+        - **cross pair** — ``a``'s strain, its own rate and T*, so the
+          pair compares how stress scales with rate and temperature;
+        - **edge pair** — when ``a``'s strain lies outside the data's
+          strain range, the nearest edge of that range with ``a``'s rate
+          and T*, so the pair carries the model's strain shape from the
+          edge outward.
+
+        Returns ``(eps, edot, T*, n_edge)``: the arrays hold the ``a``
+        members, then the ``b`` members in the same order (the layout
+        :func:`~.losses.compute_scaling_loss` expects); ``n_edge`` counts
+        edge pairs.
+        """
+        eps_lo, eps_hi = self._off_eps_range
+        log_lo, log_hi = self._off_log_edot_range
+        T_lo, T_hi = self._off_Tstar_range
+        d_lo, d_hi = self._data_eps_range
+
+        eps_a = np.random.uniform(eps_lo, eps_hi, n_pairs)
+        edot_a = np.exp(np.random.uniform(log_lo, log_hi, n_pairs))
+        Ts_a = np.random.uniform(T_lo, T_hi, n_pairs)
+        edot_b = np.exp(np.random.uniform(log_lo, log_hi, n_pairs))
+        Ts_b = np.random.uniform(T_lo, T_hi, n_pairs)
+
+        eps_b = np.clip(eps_a, d_lo, d_hi)
+        edge = eps_b != eps_a
+        edot_b[edge] = edot_a[edge]
+        Ts_b[edge] = Ts_a[edge]
+        return (np.concatenate([eps_a, eps_b]),
+                np.concatenate([edot_a, edot_b]),
+                np.concatenate([Ts_a, Ts_b]),
+                int(edge.sum()))
 
     def _input_box(
         self,

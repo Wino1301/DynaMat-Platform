@@ -1593,6 +1593,9 @@ _PINN_PROPERTY_TO_FIELD = {
     "hasOnTrajectoryResampleInterval": "on_trajectory_resample_interval",
     "hasOffTrajectoryNPoints": "off_trajectory_n_points",
     "hasOffTrajectoryResampleInterval": "off_trajectory_resample_interval",
+    # Absent on runs written before 2026-12-10, which reconstruct at the
+    # dataclass default "value" — the only form those runs had.
+    "hasOffTrajectoryPhysicsForm": "off_trajectory_form",
     "hasLogInterval": "log_interval",
     "hasMetricsInterval": "metrics_interval",
     "hasConvergenceCheckInterval": "convergence_check_interval",
@@ -1684,7 +1687,8 @@ def _reconstruct_pinn_training_config(form_data, json_data):
                 )
             if (
                 field_name in (
-                    "activation", "output_activation", "constitutive_optimizer"
+                    "activation", "output_activation", "constitutive_optimizer",
+                    "off_trajectory_form",
                 )
                 and isinstance(value, str)
                 and ("#" in value or "/" in value)

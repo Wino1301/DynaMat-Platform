@@ -21,6 +21,8 @@ Validates that:
   - empty ``coupling_dims`` tuple (must be either non-empty or None).
   - ``collocation_early_frac`` outside ``[0, 1]``.
   - ``constitutive_optimizer`` not in ``{"sgd", "adam"}``.
+  - ``off_trajectory_form`` not in ``{"value", "scaling"}``, or the
+    scaling form with fewer than 2 off-trajectory points (no pair).
   - ``sigmoid_corridor`` not a 2-tuple.
   - ``sigmoid_corridor`` violates ``0 < low < high < 1``.
 - ``coupling_dims=None`` is accepted (documented "disable coupling"
@@ -138,6 +140,27 @@ class TestCollocationPointCounts:
 
     def test_default_gives_the_ss316_baselines_25000_per_test(self):
         assert TrainingConfig().on_trajectory_n_points == 22 * 25_000
+
+
+class TestOffTrajectoryForm:
+    """Value matching is the default; the scaling form needs whole pairs."""
+
+    def test_default_is_value(self):
+        assert TrainingConfig().off_trajectory_form == "value"
+
+    def test_scaling_accepted(self):
+        TrainingConfig(off_trajectory_form="scaling")
+
+    def test_unknown_raises(self):
+        with pytest.raises(ValueError, match="off_trajectory_form"):
+            TrainingConfig(off_trajectory_form="shape")
+
+    def test_scaling_with_one_point_raises(self):
+        with pytest.raises(ValueError, match="pairs"):
+            TrainingConfig(off_trajectory_form="scaling", off_trajectory_n_points=1)
+
+    def test_value_with_one_point_still_accepted(self):
+        TrainingConfig(off_trajectory_form="value", off_trajectory_n_points=1)
 
 
 # ============================================================================

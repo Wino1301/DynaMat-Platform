@@ -1040,6 +1040,14 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
     ] ;
 
     sh:property [
+        sh:path dyn:hasOffTrajectoryPhysicsForm ;
+        sh:class dyn:OffTrajectoryPhysicsForm ;
+        sh:nodeKind sh:IRI ;
+        sh:maxCount 1 ;
+        sh:name "Off-Trajectory Physics Form" ;
+    ] ;
+
+    sh:property [
         sh:path dyn:hasLambdaBound ;
         sh:datatype xsd:double ;
         sh:maxCount 1 ;

@@ -29,6 +29,12 @@ Validates that:
 - ``compute_bound_penalty`` defaults match
   ``TrainingConfig.sigmoid_corridor`` (``inner_low=0.10`` /
   ``inner_high=0.90``) so direct callers get the canonical band.
+- ``compute_scaling_loss`` compares log-stress differences across the
+  pairs the trainer lays out as (first half, second half): zero for any
+  NN of the form g(eps) x the model's rate/T* factors, blind to a
+  common rescale of the NN, ``ln(2)**2`` for a pair whose NN ratio is
+  twice the model's, finite at zero stress (floor clamp), and refuses
+  inputs that do not hold whole pairs.
 - Gradient flow: ``compute_data_loss`` produces a gradient on
   ``sigma_nn`` (NN-only); ``compute_physics_loss`` propagates to
   both predictions; ``compute_model_direct_loss`` propagates to
@@ -49,6 +55,7 @@ from dynamat.models.calibration.pinn.core.losses import (  # noqa: E402
     compute_data_loss,
     compute_model_direct_loss,
     compute_physics_loss,
+    compute_scaling_loss,
 )
 
 
@@ -223,6 +230,80 @@ class TestPhysicsLoss:
         loss.backward()
         assert a.grad is not None
         assert b.grad is not None
+
+
+# ============================================================================
+# compute_scaling_loss
+# ============================================================================
+
+def _jc(eps, rate, ts, A=600.0, B=300.0, n=0.4, C=0.07, m=1.0, ref=1275.0):
+    return (A + B * eps ** n) * (1 + C * torch.log(rate / ref)) * (1 - ts ** m)
+
+
+def _pairs(n_pairs=64, seed=0):
+    """Pairs sharing a strain, laid out (a members, b members)."""
+    g = torch.Generator().manual_seed(seed)
+    eps = torch.rand(n_pairs, generator=g) * 0.3 + 0.002
+    rate = torch.exp(torch.rand(2 * n_pairs, generator=g) * math.log(40.0)) * 100.0
+    ts = torch.rand(2 * n_pairs, generator=g) * 0.15
+    return torch.cat([eps, eps]), rate, ts
+
+
+class TestScalingLoss:
+
+    def test_zero_for_any_strain_shape_times_model_factors(self):
+        eps, rate, ts = _pairs()
+        model = _jc(eps, rate, ts)
+        # A strain shape JC cannot make (saturating), same rate/T* factors.
+        g = 550.0 + 200.0 * (1 - torch.exp(-eps / 0.02))
+        nn_ = g * (1 + 0.07 * torch.log(rate / 1275.0)) * (1 - ts)
+        assert compute_scaling_loss(nn_, model).item() == pytest.approx(0.0, abs=1e-10)
+
+    def test_blind_to_a_common_rescale_of_the_nn(self):
+        eps, rate, ts = _pairs()
+        model = _jc(eps, rate, ts)
+        nn_ = _jc(eps, rate, ts, C=0.03)
+        base = compute_scaling_loss(nn_, model).item()
+        assert compute_scaling_loss(1.7 * nn_, model).item() == pytest.approx(base, rel=1e-5)
+
+    def test_positive_when_the_rate_response_differs(self):
+        eps, rate, ts = _pairs()
+        model = _jc(eps, rate, ts, C=0.07)
+        assert compute_scaling_loss(_jc(eps, rate, ts, C=0.02), model).item() > 1e-5
+
+    def test_positive_when_the_thermal_response_differs(self):
+        eps, rate, ts = _pairs()
+        model = _jc(eps, rate, ts, m=1.0)
+        assert compute_scaling_loss(_jc(eps, rate, ts, m=0.5), model).item() > 1e-5
+
+    def test_closed_form_for_one_pair(self):
+        # NN ratio 2, model ratio 1: r = ln 2.
+        nn_ = torch.tensor([200.0, 100.0])
+        model = torch.tensor([300.0, 300.0])
+        assert compute_scaling_loss(nn_, model).item() == pytest.approx(math.log(2.0) ** 2, rel=1e-6)
+
+    def test_zero_stress_is_clamped_not_infinite(self):
+        nn_ = torch.tensor([0.0, 100.0])
+        model = torch.tensor([100.0, 100.0])
+        out = compute_scaling_loss(nn_, model).item()
+        assert math.isfinite(out)
+        assert out == pytest.approx(math.log(100.0) ** 2, rel=1e-6)
+
+    @pytest.mark.parametrize("n", [0, 3])
+    def test_refuses_lengths_that_are_not_whole_pairs(self, n):
+        x = torch.ones(n)
+        with pytest.raises(ValueError, match="whole pairs"):
+            compute_scaling_loss(x, x)
+
+    def test_refuses_mismatched_lengths(self):
+        with pytest.raises(ValueError, match="same length"):
+            compute_scaling_loss(torch.ones(4), torch.ones(6))
+
+    def test_gradient_reaches_the_nn(self):
+        nn_ = torch.tensor([200.0, 100.0], requires_grad=True)
+        model = torch.tensor([300.0, 300.0])
+        compute_scaling_loss(nn_, model).backward()
+        assert nn_.grad is not None and torch.any(nn_.grad != 0)
 
 
 # ============================================================================

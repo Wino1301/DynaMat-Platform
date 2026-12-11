@@ -19,8 +19,11 @@ bound (penalty)   JC params δ only       Phase 2+ (constant lambda)
 The "off-trajectory physics" variant of the physics loss is applied by
 the trainer with the JC tensor detached, giving NN-only gradient flow
 — see :mod:`dynamat.models.calibration.pinn.core.training` for that wiring.
-The four functions exposed here are gradient-flow-agnostic; the
-trainer chooses what to detach.
+Under ``TrainingConfig.off_trajectory_form == "scaling"`` the trainer
+uses :func:`compute_scaling_loss` there instead: the NN must scale
+between paired points the way the model does, but its stress level is
+left to the data.  The functions exposed here are
+gradient-flow-agnostic; the trainer chooses what to detach.
 
 Ontology Terms
 --------------
@@ -40,6 +43,7 @@ Public API
 - :func:`build_window_weights`
 - :func:`compute_data_loss`
 - :func:`compute_physics_loss`
+- :func:`compute_scaling_loss`
 - :func:`compute_model_direct_loss`
 - :func:`compute_bound_penalty`
 """
@@ -198,6 +202,79 @@ def compute_physics_loss(
         Scalar mean-squared error.
     """
     return torch.mean((sigma_nn_col - sigma_model_col) ** 2)
+
+
+#: Floor (MPa) under both stresses before the logarithm in
+#: :func:`compute_scaling_loss`.  The network's softplus output is
+#: positive but can sit near zero early in training, where ``ln`` would
+#: send an unbounded gradient into the weights.
+_SCALING_STRESS_FLOOR = 1.0
+
+
+def compute_scaling_loss(
+    sigma_nn: torch.Tensor,
+    sigma_model: torch.Tensor,
+    stress_floor: float = _SCALING_STRESS_FLOOR,
+) -> torch.Tensor:
+    """Mismatch in how stress scales across paired collocation points.
+
+    The points come in pairs: element ``i`` of the first half pairs with
+    element ``i`` of the second half.  The trainer's sampler draws both
+    members of a pair at one strain with their own rate and T*, or, for
+    a strain outside the data's strain range, puts the second member at
+    the nearest edge of that range with the same rate and T*.  Per pair
+    the NN's log-stress difference is compared with the model's::
+
+        r = [ln σ_NN(a) − ln σ_NN(b)] − [ln σ_model(a) − ln σ_model(b)]
+
+    Only ratios enter, so the NN's stress *level* and its strain shape
+    inside the data's strain range stay with the data.  For
+    Johnson-Cook at a shared strain the strain factor cancels and only
+    C and m set the target; a non-separable model (Zerilli-Armstrong)
+    imposes its own coupled rate-temperature scaling through the same
+    call.
+
+    Gradient flow is the caller's choice, as for
+    :func:`compute_physics_loss`; the trainer detaches
+    ``sigma_model`` so only the NN learns from this term.
+
+    Parameters
+    ----------
+    sigma_nn : torch.Tensor
+        NN stress at the paired points, shape ``(2P,)``.
+    sigma_model : torch.Tensor
+        Model stress at the same points, shape ``(2P,)``.
+    stress_floor : float, default 1.0
+        Both stresses are clamped at this value (MPa) before the
+        logarithm.
+
+    Returns
+    -------
+    torch.Tensor
+        Scalar mean of ``r²`` (dimensionless; ``100·sqrt`` of it is the
+        RMS scaling error in percent).
+
+    Raises
+    ------
+    ValueError
+        If the inputs differ in length, or are empty or odd in length,
+        so they cannot hold whole pairs.
+    """
+    n = sigma_nn.shape[0]
+    if sigma_model.shape[0] != n:
+        raise ValueError(
+            f"sigma_nn and sigma_model must have the same length; "
+            f"got {n} and {sigma_model.shape[0]}"
+        )
+    if n == 0 or n % 2:
+        raise ValueError(
+            f"scaling loss needs whole pairs (an even, non-zero length); got {n}"
+        )
+    half = n // 2
+    ln_nn = torch.log(sigma_nn.clamp_min(stress_floor))
+    ln_model = torch.log(sigma_model.clamp_min(stress_floor))
+    r = (ln_nn[:half] - ln_nn[half:]) - (ln_model[:half] - ln_model[half:])
+    return torch.mean(r ** 2)
 
 
 def compute_model_direct_loss(

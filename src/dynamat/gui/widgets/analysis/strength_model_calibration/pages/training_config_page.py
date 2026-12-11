@@ -1084,6 +1084,7 @@ class TrainingConfigPage(BaseWizardPage):
             off_trajectory_resample_interval=_get(
                 "hasOffTrajectoryResampleInterval", 0, int,
             ),
+            off_trajectory_form=_resolve_choice("hasOffTrajectoryPhysicsForm", "value"),
             convergence_check_interval=_get("hasConvergenceCheckInterval", 100, int),
             data_loss_rel_tol=_get("hasDataLossRelTol", 0.01),
             phys_loss_rel_tol=_get("hasPhysicsLossRelTol", 0.01),

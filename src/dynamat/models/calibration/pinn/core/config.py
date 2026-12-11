@@ -62,6 +62,10 @@ import math
 import re
 from dataclasses import dataclass
 
+#: Accepted ``TrainingConfig.off_trajectory_form`` values: ``"value"``
+#: matches the model's stress, ``"scaling"`` its rate/T* scaling.
+_OFF_TRAJECTORY_FORMS = ("value", "scaling")
+
 
 @dataclass
 class TrainingConfig:
@@ -183,6 +187,21 @@ class TrainingConfig:
         log-uniformly in ε̇ within the data bounding box.
     off_trajectory_resample_interval : int
         ``0`` = fixed; ``N > 0`` = resample every N epochs.
+    off_trajectory_form : str
+        What the off-trajectory loss asks of the NN (GUI: *Off-Trajectory
+        Physics Form*).  ``"value"`` (default; *Model Shape Matching*):
+        the NN's stress must equal the model's at every off-trajectory
+        point, the behaviour of every run before this field existed.
+        ``"scaling"`` (*Model Rate Matching (w Temperature Scaling)*):
+        the points are drawn in ``off_trajectory_n_points // 2`` pairs
+        that share a strain, and the NN's log-stress difference across
+        each pair must equal the model's, so the model sets how stress
+        scales with rate and T* while the data set its level and strain
+        shape.  A pair whose strain falls outside the data's strain
+        range has its second member at that range's nearest edge, with
+        the same rate and T*, so the model's strain shape continues the
+        NN's curve from the edge.  See
+        :func:`~dynamat.models.calibration.pinn.core.losses.compute_scaling_loss`.
     log_interval : int
         Epoch interval for gradient norms, health rows, and CSV
         flushes.  Convergence checks reuse this cadence.
@@ -320,6 +339,7 @@ class TrainingConfig:
     # Off-trajectory collocation — independent (ε, ε̇, T*) draws for NN surface
     off_trajectory_n_points: int = 5000  # Number of off-trajectory collocation points
     off_trajectory_resample_interval: int = 0  # 0 = fixed at init; N > 0 = resample every N epochs
+    off_trajectory_form: str = "value"  # "value" (match model stress) | "scaling" (match model rate/T* scaling)
 
     # Logging interval — gradient norms, health rows, and CSV flush every N epochs
     log_interval: int = 100
@@ -457,6 +477,17 @@ class TrainingConfig:
             _v = getattr(self, _name)
             if not isinstance(_v, int) or isinstance(_v, bool) or _v < 1:
                 raise ValueError(f"{_name} must be an int >= 1; got {_v!r}")
+        if self.off_trajectory_form not in _OFF_TRAJECTORY_FORMS:
+            raise ValueError(
+                f"off_trajectory_form must be one of {_OFF_TRAJECTORY_FORMS}; "
+                f"got {self.off_trajectory_form!r}"
+            )
+        # The scaling form compares points in pairs; one point is no pair.
+        if self.off_trajectory_form == "scaling" and self.off_trajectory_n_points < 2:
+            raise ValueError(
+                "off_trajectory_n_points must be >= 2 under the scaling form "
+                f"(its points come in pairs); got {self.off_trajectory_n_points}"
+            )
         if not (0.0 <= self.collocation_early_frac <= 1.0):
             raise ValueError(
                 f"collocation_early_frac must be in [0, 1]; "

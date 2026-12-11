@@ -317,3 +317,83 @@ class TestCollocationCount:
         short, long_ = col[:N_POINTS], col[N_POINTS:]
         assert short.max() <= 0.10 + 1e-9
         assert long_.max() > 0.20
+
+
+# ============================================================================
+# Off-trajectory pairs for the scaling form (PINNTrainer._draw_scaling_pairs)
+# ============================================================================
+
+#: In-window strain of the synthetic test below: 0.01 (amplitude gate) to 0.2.
+_DATA_EPS = (0.01, 0.2)
+#: The box is widened past the data on both sides, so both edges get pairs.
+_BOX = dict(eps_box_min=0.002, eps_box_max=0.25, rate_box_min=100.0,
+            rate_box_max=4000.0, tstar_box_min=0.0, tstar_box_max=0.1)
+
+
+def _off_draw(tmp_path, form="scaling", n_off=4000, box=True):
+    """Off-trajectory (eps, rate, T*) arrays plus the trainer's data strain range."""
+    dataset = _dataset(_make_test(_DATA_EPS[1], seed=1, gate_below=_DATA_EPS[0]))
+    cfg = TrainingConfig(
+        on_trajectory_n_points=N_POINTS, off_trajectory_n_points=n_off,
+        off_trajectory_form=form, **(_BOX if box else {}),
+    )
+    trainer = PINNTrainer(dataset, cfg, output_dir=tmp_path, device="cpu", seed=0)
+    trainer._prepare_data()
+    return (trainer._off_eps.cpu().numpy(), trainer._off_edot.cpu().numpy(),
+            trainer._off_Tstar.cpu().numpy(), trainer._data_eps_range)
+
+
+def _halves(*arrays):
+    half = len(arrays[0]) // 2
+    return [(a[:half], a[half:]) for a in arrays]
+
+
+class TestScalingPairs:
+    """Pairs share a strain, or anchor at the data's strain edge."""
+
+    @pytest.mark.parametrize("n_off", [4000, 4001])
+    def test_points_come_in_whole_pairs(self, tmp_path, n_off):
+        eps, _, _, _ = _off_draw(tmp_path, n_off=n_off)
+        assert len(eps) == 2 * (n_off // 2)
+
+    def test_data_strain_range_is_the_in_window_span(self, tmp_path):
+        _, _, _, (lo, hi) = _off_draw(tmp_path)
+        assert lo == pytest.approx(_DATA_EPS[0], abs=2e-3)
+        assert hi == pytest.approx(_DATA_EPS[1])
+
+    def test_cross_pairs_share_strain_and_draw_their_own_rate_and_temperature(self, tmp_path):
+        eps, rate, ts, (lo, hi) = _off_draw(tmp_path)
+        (ea, eb), (ra, rb), (ta, tb) = _halves(eps, rate, ts)
+        inside = (ea >= np.float32(lo)) & (ea <= np.float32(hi))
+        assert inside.sum() > 1000
+        np.testing.assert_array_equal(ea[inside], eb[inside])
+        assert np.mean(ra[inside] != rb[inside]) > 0.99
+        assert np.mean(ta[inside] != tb[inside]) > 0.99
+
+    def test_edge_pairs_sit_at_the_nearest_data_edge_with_the_same_rate_and_temperature(self, tmp_path):
+        eps, rate, ts, (lo, hi) = _off_draw(tmp_path)
+        (ea, eb), (ra, rb), (ta, tb) = _halves(eps, rate, ts)
+        below, above = ea < np.float32(lo), ea > np.float32(hi)
+        assert below.sum() > 0 and above.sum() > 0
+        np.testing.assert_allclose(eb[below], lo, rtol=1e-6)
+        np.testing.assert_allclose(eb[above], hi, rtol=1e-6)
+        edge = below | above
+        np.testing.assert_array_equal(ra[edge], rb[edge])
+        np.testing.assert_array_equal(ta[edge], tb[edge])
+
+    def test_edge_share_matches_the_box_outside_the_data(self, tmp_path):
+        eps, _, _, (lo, hi) = _off_draw(tmp_path)
+        (ea, eb), = _halves(eps)
+        expected = ((lo - 0.002) + (0.25 - hi)) / (0.25 - 0.002)
+        assert np.mean(ea != eb) == pytest.approx(expected, abs=0.03)
+
+    def test_no_edge_pairs_when_the_box_is_the_data(self, tmp_path):
+        eps, _, _, _ = _off_draw(tmp_path, box=False)
+        (ea, eb), = _halves(eps)
+        np.testing.assert_array_equal(ea, eb)
+
+    def test_value_form_stays_unpaired(self, tmp_path):
+        eps, _, _, _ = _off_draw(tmp_path, form="value")
+        assert len(eps) == 4000
+        (ea, eb), = _halves(eps)
+        assert np.mean(ea == eb) < 0.01
