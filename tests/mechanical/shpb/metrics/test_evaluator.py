@@ -389,3 +389,47 @@ class TestMetricCounts:
         full = evaluate_all(**_make_full_inputs(final_dims=True))
         elastic = evaluate_elastic(**_elastic_inputs())
         assert set(full.metrics) | set(elastic.metrics) == _declared_metric_names()
+
+
+# ============================================================================
+# The response end (response_end_idx, dyn:hasResponseEndIndex, 2026-12-10)
+# ============================================================================
+
+class TestResponseEnd:
+    """Every aligned-frame metric reads up to the response end; TailTruncation the whole trace."""
+
+    def test_science_window_keeps_its_fractions_and_ends_at_the_cut(self):
+        inputs = _make_full_inputs()
+        result = evaluate_all(**inputs, response_end_idx=650)
+        assert (result.science_window.start_idx, result.science_window.end_idx) == (290, 650)
+
+    def test_the_curves_are_read_up_to_the_cut(self):
+        inputs = _make_full_inputs()
+        strain = np.linspace(0.0, 0.2, len(inputs["strain_1w"]))
+        inputs["strain_1w"] = strain
+        full = evaluate_all(**inputs)
+        cut = evaluate_all(**inputs, response_end_idx=500)
+        # SVC compares the curve's last strain with the post-test one
+        assert full.metrics["SVC"].value != pytest.approx(cut.metrics["SVC"].value)
+        reference = evaluate_all(**{**inputs, **{k: inputs[k][:500] for k in (
+            "time", "aligned_incident", "aligned_reflected", "aligned_transmitted", "stress_1w",
+            "stress_3w", "strain_1w", "strain_3w", "strain_rate_1w", "strain_rate_3w",
+            "bar_force_1w", "bar_force_3w")}, "pulse_end_idx": 500},
+            transmitted_end_idx=len(inputs["aligned_transmitted"]) - 1)
+        assert cut.metrics["SVC"].value == pytest.approx(reference.metrics["SVC"].value)
+
+    def test_tail_truncation_reads_the_whole_trace(self):
+        inputs = _make_full_inputs()
+        trs = np.zeros_like(inputs["aligned_transmitted"])
+        trs[100:900] = -1.0                       # loaded at the cut, unloaded where the trace ends
+        inputs["aligned_transmitted"] = trs
+        assert evaluate_all(**inputs, response_end_idx=500).metrics["TailTruncation"].value \
+            == pytest.approx(0.0)
+        trs[100:] = -1.0                          # the segment itself cut the pulse
+        assert evaluate_all(**inputs, response_end_idx=500).metrics["TailTruncation"].tier == "Failed"
+
+    def test_none_is_the_whole_segment(self):
+        inputs = _make_full_inputs()
+        a, b = evaluate_all(**inputs), evaluate_all(**inputs, response_end_idx=None)
+        assert a.science_window.end_idx == b.science_window.end_idx
+        assert a.metrics["SVC"].value == pytest.approx(b.metrics["SVC"].value)

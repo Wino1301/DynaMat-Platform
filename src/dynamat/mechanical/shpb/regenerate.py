@@ -87,7 +87,7 @@ Related Modules
 - :mod:`dynamat.mechanical.shpb.pipeline` — the state and the stages
 - :mod:`dynamat.mechanical.shpb.core.pulse_alignment` — ``apply_shifts``
 - :mod:`dynamat.mechanical.shpb.reprocess` — the uncertainty reprocessor
-- :mod:`dynamat.__main__` — exposes this via ``dynamat --regenerate``
+- :mod:`dynamat.cli` — exposes this via ``dynamat --regenerate``
 """
 from __future__ import annotations
 

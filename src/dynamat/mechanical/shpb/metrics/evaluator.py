@@ -42,6 +42,18 @@ Public API
 
 Notes
 -----
+**The response end** (2026-12-10).  ``response_end_idx`` is the
+operator's end of the specimen response (``dyn:hasResponseEndIndex``, an
+exclusive index on the aligned segment).  :func:`evaluate_all` cuts every
+array of the aligned frame there before any stage reads it (the pulses,
+the time vector, the curves and every derived series; the pulse window's
+end too), so each metric judges the response the operator kept.  Two
+exceptions, by design: ``TailTruncation`` reads the whole transmitted
+trace (it asks whether the *segment* cut the pulse), and the science
+window keeps its fractions of the whole pulse, ending at the response end
+when that comes first (``compute_science_window(end_cap=...)``).  The raw
+signals of Stages 0-1 are the recording, never cut.
+
 ``MetricsResult.evaluation_stages_completed`` reaches 8 unconditionally
 because Stage 7 (always-runnable) sets it inside an unconditional
 block.  On the critical-failure path Stages 1 / 3 / 4 / 5 / 6 are
@@ -166,6 +178,8 @@ def evaluate_all(
     striker_velocity_unc: float | None = None,
     # Last aligned-transmitted sample that holds signal (TailTruncation)
     transmitted_end_idx: int | None = None,
+    # The operator's end of the response (exclusive, aligned frame)
+    response_end_idx: int | None = None,
 ) -> MetricsResult:
     """Evaluate the full SHPB contextual-validity pipeline, Stages 0-8.
 
@@ -242,6 +256,13 @@ def evaluate_all(
         signal rather than the zero fill of its alignment shift (a
         negative shift pads the end).  ``TailTruncation`` reads the
         residual there.  ``None``: the array's last sample.
+    response_end_idx : int or None, optional
+        The operator's end of the response (``dyn:hasResponseEndIndex``):
+        an exclusive index on the aligned segment.  Every aligned-frame
+        array is cut there and ``pulse_end_idx`` with it; the whole
+        transmitted trace still feeds ``TailTruncation``, and the science
+        window keeps its fractions of the uncut pulse, its end capped
+        here (see the module Notes).  ``None``: the whole segment.
 
     Returns
     -------
@@ -262,6 +283,30 @@ def evaluate_all(
                 metrics[item.name] = item
         else:
             metrics[m.name] = m
+
+    # The response the operator kept: the whole transmitted trace stays for
+    # TailTruncation, the uncut pulse and stress for the science window's
+    # fractions; every other read of the aligned frame stops at the end.
+    tail_trace = aligned_transmitted
+    window_stress, window_pulse_end = stress_1w, pulse_end_idx
+    if response_end_idx is not None:
+        end = int(response_end_idx)
+
+        def _cut(values):
+            return values[:end] if values is not None else None
+
+        aligned_incident, aligned_reflected, aligned_transmitted = (
+            _cut(aligned_incident), _cut(aligned_reflected), _cut(aligned_transmitted))
+        stress_1w, stress_3w, strain_1w, strain_3w = (
+            _cut(stress_1w), _cut(stress_3w), _cut(strain_1w), _cut(strain_3w))
+        strain_rate_1w, strain_rate_3w, bar_force_1w, bar_force_3w = (
+            _cut(strain_rate_1w), _cut(strain_rate_3w), _cut(bar_force_1w), _cut(bar_force_3w))
+        sed_1w, sed_3w, power_density_1w, power_density_3w = (
+            _cut(sed_1w), _cut(sed_3w), _cut(power_density_1w), _cut(power_density_3w))
+        whr_1w, whr_3w = _cut(whr_1w), _cut(whr_3w)
+        output_face_velocity, deformation_velocity = _cut(output_face_velocity), _cut(deformation_velocity)
+        time = _cut(time)
+        pulse_end_idx = min(int(pulse_end_idx), end)
 
     # =========================================================================
     # Stage 0 — Critical Pre-Check
@@ -341,7 +386,7 @@ def evaluate_all(
     if not critical_failure:
         logger.debug("Stage 4: Science window metrics")
         science_window = compute_science_window(
-            stress_1w, pulse_start_idx, pulse_end_idx,
+            window_stress, pulse_start_idx, window_pulse_end, end_cap=response_end_idx,
         )
 
         add(calculate_plateau_fbc(stress_1w, stress_3w, science_window))
@@ -432,11 +477,12 @@ def evaluate_all(
         # every time integral stops; not at front + 2L/C, which ends the
         # nominal pulse while a shaped pulse is still loading (that frame
         # failed 145 of the 145 aligned tests of the 2026-10-13 corpus).
+        # The whole trace, never the response end: the metric judges the segment.
         tail_end = (
-            len(aligned_transmitted) - 1 if transmitted_end_idx is None
+            len(tail_trace) - 1 if transmitted_end_idx is None
             else transmitted_end_idx
         )
-        add(check_tail_truncation(aligned_transmitted, tail_end))
+        add(check_tail_truncation(tail_trace, tail_end))
         add(calculate_adiabatic_temperature_rise(
             stress_1w[pulse_start_idx:pulse_end_idx] if stress_1w is not None else None,
             strain_1w[pulse_start_idx:pulse_end_idx] if strain_1w is not None else None,

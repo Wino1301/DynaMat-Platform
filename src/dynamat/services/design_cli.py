@@ -32,7 +32,7 @@ Related Modules
 - :mod:`dynamat.services.designs` -- the save service
 - :mod:`dynamat.services.cli` -- the ``dynamat specimen`` command, whose
   file reader and printers this one shares
-- :mod:`dynamat.__main__` -- dispatches ``dynamat design ...`` here
+- :mod:`dynamat.cli` -- dispatches ``dynamat design ...`` here
 
 Notes
 -----

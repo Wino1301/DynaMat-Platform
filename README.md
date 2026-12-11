@@ -29,7 +29,7 @@ Requires Python 3.11+ and a working PyQt6 install (with a system-level Qt 6 if y
 
 ### Option A — conda (recommended for GPU / PyTorch users)
 
-`environment.yml` provisions Python 3.11, the Qt 6 + PyQt6 stack, PyTorch + CUDA 12.1 (Linux/Windows), and the heavy numeric stack in one shot. macOS gets CPU PyTorch automatically.
+`environment.yml` provisions Python 3.11, PyTorch + CUDA 12.1 (Linux/Windows) and the heavy numeric stack from conda, and PyQt6 from pip, in one shot. macOS gets CPU PyTorch automatically. Qt comes from pip only: conda's PyQt6 lacks the WebEngine module the app needs, and pip's wheels carry their own Qt.
 
 ```bash
 git clone --depth 1 https://github.com/Wino1301/DynaMat-Platform.git   # drop --depth 1 if you want full history
@@ -63,7 +63,20 @@ For CUDA-enabled PyTorch under venv: `pip install torch --index-url https://down
 
 Units come from a curated QUDT 2.1 unit dictionary shipped with the package (`src/dynamat/ontology/qudt/qudt_units.ttl`), so nothing is downloaded at startup and the units behind every calculation are fixed by the release. A lab can add units in `<data tree>/individuals/qudt_units_extension.ttl` (`dynamat --info` prints the path); see `src/dynamat/ontology/qudt/README.md`.
 
-A default install makes no network access. Your data is written as plain TTL / CSV files to a per-user folder (`dynamat --show-paths` prints it) and stays there.
+Your data is written as plain TTL / CSV files to a per-user folder (`dynamat --show-paths` prints it) and stays there. The only network access of a default install is the update check below; it sends nothing about you or your data.
+
+### Updates
+
+Installed from a clone as above, the app keeps itself up to date: each time the GUI starts it asks GitHub for a newer `main`, installs it, and opens with the new version. No git knowledge or GitHub account is needed, and an offline start just opens the installed version.
+
+It never touches your own changes. If the program files were edited, the clone has commits of its own, or a new version needs a package you do not have, nothing is installed and the app says why. A clone on another branch or on a release tag stays where it is, as does a wheel or Zenodo install.
+
+```bash
+dynamat --no-update        # start once without updating
+dynamat --set-update off   # stop updating on this computer (on = resume)
+```
+
+A clone made before this feature (December 2026) needs one last `git pull`.
 
 ### Optional: multi-machine data sync
 
@@ -75,6 +88,25 @@ A lab that shares one data tree across workstations can keep it in a git reposit
 dynamat --info            # Python / PyQt / paths
 dynamat --check-ontology  # confirm the ontology loads + dyn:Specimen form resolves
 dynamat                   # launch the GUI
+```
+
+### If the window does not open
+
+`DLL load failed while importing QtCore` (or `QtGui`, `QtWidgets`) in a conda environment on Windows: pip's PyQt6 (Qt 6.12 and later) uses the ICU library that ships with Windows, and the environment's own ICU copy gets loaded in its place. DynaMat loads Windows' copy first from the December 2026 version on, so the fix is to update:
+
+```bash
+git pull
+dynamat
+```
+
+If it persists, `dynamat --info` prints the PyQt6 error (`PyQt6 version: not loadable (...)`); commands that need no window work either way. An environment rebuilt from the current `environment.yml` is the configuration the project tests:
+
+```bash
+conda deactivate
+conda env remove -n pinn311
+conda env create -f environment.yml
+conda activate pinn311
+pip install -e .
 ```
 
 ## Quick Start
@@ -130,7 +162,9 @@ DynaMat-Platform/
 │   ├── models/                   # Constitutive models (JC, ZA) + calibration (PINN, fit, I/O)
 │   ├── lattice_generation/       # Voxel-based lattice structures
 │   ├── config.py                 # Paths, cache toggles, plot backend
-│   └── __main__.py               # CLI entry point
+│   ├── cli.py                    # Command line + GUI dispatch
+│   ├── updater.py                # Code update at GUI launch
+│   └── __main__.py               # Entry point: update, then cli
 ├── docs/                         # Standards + reference notes
 ├── guides/                       # Tutorial notebooks
 ├── notebooks/                    # Analysis + figure notebooks (JC-PINN, lattice, SHPB); rendered figures are not tracked, run the notebook

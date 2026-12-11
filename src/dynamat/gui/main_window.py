@@ -83,6 +83,7 @@ if TYPE_CHECKING:
     # Hub sync is opt-in; the sync package is imported at runtime only on
     # the paths that actually have a manager.
     from ..sync import SyncManager, SyncReport
+    from ..updater import Notice
 
 logger = logging.getLogger(__name__)
 
@@ -893,6 +894,34 @@ class MainWindow(QMainWindow):
         # Add permanent widgets
         self.activity_status = QLabel("Activity: Specimen")
         self.status_bar.addPermanentWidget(self.activity_status)
+
+    def show_update_notice(self, notice: Notice) -> None:
+        """
+        Show what the launch-time code update did, or why it did nothing.
+
+        The summary stays in the status bar for the session.  A notice that
+        needs the user to act also opens a message box, which does not block
+        the window behind it.
+
+        Parameters
+        ----------
+        notice : dynamat.updater.Notice
+            The launch's notice.
+        """
+        self.update_status = QLabel(notice.summary)
+        self.status_bar.addPermanentWidget(self.update_status)
+        if notice.detail:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Information)
+            box.setWindowTitle("DynaMat Update")
+            box.setText(notice.summary)
+            box.setInformativeText(notice.detail)
+            box.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+            )
+            box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            box.setModal(False)
+            box.show()
     
     def _connect_signals(self) -> None:
         """Wire status / activity signals to handlers."""

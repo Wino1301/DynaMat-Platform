@@ -13,7 +13,9 @@ Curve sources
 -------------
 - Experiment: ``processed/*_SHPBTest_processed.parquet`` columns
   ``true_strain_3w`` (x) + ``true_stress_1w`` (y) — the canonical SHPB
-  pairing used elsewhere in the platform.
+  pairing used elsewhere in the platform — up to the operator's response
+  end (``dyn:hasResponseEndIndex`` in the test TTL beside the parquet;
+  2026-12-10), as far as the simulation's boundary curve goes.
 - Simulation: **every** completed ``{id}_SimRun_NNN/processed/
   *_stress_strain.csv`` (a CSV exists only for a Completed run) columns
   ``true_strain`` (x) + ``true_stress`` (y).
@@ -150,13 +152,15 @@ def _finite_xy(x, y) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _load_experiment(specimen_dir) -> tuple[np.ndarray, np.ndarray] | None:
-    """Read the experimental true stress-strain from the processed parquet."""
+    """Read the experimental true stress-strain from the processed parquet, up to the response end."""
     parquet = next(specimen_dir.glob("processed/*_SHPBTest_processed.parquet"), None)
     if parquet is None:
         return None
     try:
         import pandas as pd
-        df = pd.read_parquet(parquet)
+
+        from dynamat.mechanical.shpb.io import response_end as RE
+        df = RE.cut_frame(pd.read_parquet(parquet), RE.response_end_for_processed(parquet))
     except Exception as exc:
         logger.warning("Could not read experiment parquet %s: %s", parquet, exc)
         return None

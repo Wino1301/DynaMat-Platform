@@ -304,6 +304,10 @@ tree is relocated. The app refuses to start if the two trees overlap.
 
 ## How sync behaves once set up
 
+The **code** checkout updates itself first: a GUI launch fast-forwards it to the
+published `main` before the data pull, so new data does not meet old code (see
+"Updates" in the repository-root `README.md`).
+
 On launch the app pulls (`git pull --ff-only`) and shows a toolbar indicator
 (`Hub: up to date` / `offline` / `reconcile needed`). It pushes on three
 triggers: **on launch**, if an earlier push failed against an unreachable hub;
@@ -340,7 +344,7 @@ surfaces as a conflict for a human. Details: `src/dynamat/sync/README.md`.
 - **Data-repo `.gitignore` / `.gitattributes`**: `data-repo/.gitignore.template`,
   `data-repo/.gitattributes.template` (drop the `.template` suffix on copy)
 - **Path / relocation config + CLI**: `src/dynamat/config.py`,
-  `src/dynamat/__main__.py` (`--set-data-dir`, `--set-restricted-dir`,
+  `src/dynamat/cli.py` (`--set-data-dir`, `--set-restricted-dir`,
   `--show-paths`, `--set-sync`, `--sync`, `--no-sync`)
 - **In-app sync**: `src/dynamat/sync/` (`SyncManager`); Qt adapter in
   `src/dynamat/gui/sync_ui.py`

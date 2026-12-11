@@ -80,7 +80,8 @@ _UNSET = object()
 #       "sim_ncpu": 24,
 #       "sim_memory_gb": 80,
 #       "sim_cpu_affinity": "8-23",
-#       "sync_enabled": true
+#       "sync_enabled": true,
+#       "auto_update": false
 #     }
 _CONFIG_DIR: Path = Path(platformdirs.user_config_dir(appname="dynamat", appauthor=""))
 _PATHS_FILE: Path = _CONFIG_DIR / "paths.json"
@@ -160,6 +161,24 @@ def _load_solver_settings() -> dict:
     return out
 
 
+def _read_bool_setting(key: str) -> bool | None:
+    """Read a yes/no choice from the pointer file; ``None`` when never made."""
+    value = _read_pointer_file().get(key)
+    return value if isinstance(value, bool) else None
+
+
+def _write_bool_setting(key: str, value: bool | None) -> Path:
+    """Write a yes/no choice to the pointer file (``None`` removes it), keeping the other keys."""
+    data = _read_pointer_file()
+    if value is None:
+        data.pop(key, None)
+    else:
+        data[key] = bool(value)
+    _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    _PATHS_FILE.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return _PATHS_FILE
+
+
 def _load_sync_setting() -> bool | None:
     """
     Read the ``sync_enabled`` choice from the pointer file.
@@ -168,8 +187,7 @@ def _load_sync_setting() -> bool | None:
     callers can tell "this machine never chose" (hub sync stays at its
     off default) from an explicit ``false``.
     """
-    value = _read_pointer_file().get("sync_enabled")
-    return value if isinstance(value, bool) else None
+    return _read_bool_setting("sync_enabled")
 
 
 def parse_cpu_list(spec: str) -> set[int]:
@@ -373,8 +391,8 @@ class Config:
     # window (pull on launch, commit+push on save/exit).  Opt-in: off
     # unless this machine's ``paths.json`` carries ``"sync_enabled": true``
     # (``dynamat --set-sync on``) or the session is started with
-    # ``dynamat --sync``.  A fresh install therefore never touches git or
-    # the network, and no hub is needed to use the app.  The GUI
+    # ``dynamat --sync``.  A fresh install therefore never syncs its data,
+    # and no hub is needed to use the app.  The GUI
     # additionally treats a non-empty ``DYNAMAT_NO_SYNC`` environment
     # variable as a hard off-switch (set by the test-suite conftest) that
     # wins over every opt-in.  When off, the toolbar shows no hub
@@ -398,7 +416,7 @@ class Config:
         Create every on-disk directory referenced by this class if missing.
 
         Idempotent. Called at application start by
-        :mod:`dynamat.__main__` so first-run installations land the user-data
+        :mod:`dynamat.cli` so first-run installations land the user-data
         tree before any writer hits it. ``USER_DATA_ROOT`` itself is created
         by :mod:`platformdirs` at class-import time via the ``ensure_exists``
         flag, so this only needs to create the four
@@ -619,16 +637,39 @@ class Config:
         Path
             The pointer file that was written.
         """
-        data = _read_pointer_file()
-        if enabled is None:
-            data.pop("sync_enabled", None)
-        else:
-            data["sync_enabled"] = bool(enabled)
-        _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        _PATHS_FILE.write_text(
-            json.dumps(data, indent=2) + "\n", encoding="utf-8"
-        )
-        return _PATHS_FILE
+        return _write_bool_setting("sync_enabled", enabled)
+
+    @classmethod
+    def auto_update_setting(cls) -> bool | None:
+        """
+        This machine's persisted code-update choice, freshly read.
+
+        Returns
+        -------
+        bool or None
+            The ``auto_update`` value in ``paths.json``; ``None`` when the
+            machine never chose, in which case updates are on (see
+            :mod:`dynamat.updater`).
+        """
+        return _read_bool_setting("auto_update")
+
+    @classmethod
+    def set_auto_update(cls, enabled: bool | None) -> Path:
+        """
+        Persist whether GUI launches update the code checkout.
+
+        Parameters
+        ----------
+        enabled : bool or None
+            ``False`` to stop updating this machine, ``True`` or ``None``
+            (remove the key) to update at every GUI launch.
+
+        Returns
+        -------
+        Path
+            The pointer file that was written.
+        """
+        return _write_bool_setting("auto_update", enabled)
 
     @classmethod
     def hub_remote_configured(cls) -> bool:

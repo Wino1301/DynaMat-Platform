@@ -26,7 +26,7 @@ Ontology Terms
 - ``gui:instance_c001`` .. ``gui:instance_c015`` -- ``dyn:SpecimenModel``
   and its subclasses ``dyn:LatticeManufacturingInstance`` /
   ``dyn:ModelInstance``.
-- ``gui:shpb_c001``, ``gui:shpb_c002``, ``gui:shpb_calc_001`` ..
+- ``gui:shpb_c001`` .. ``gui:shpb_c003``, ``gui:shpb_calc_001`` ..
   ``gui:shpb_calc_005`` -- ``dyn:SHPBCompression``.
 - ``gui:specimen_batch_c001`` .. ``gui:specimen_batch_c006`` (no
   ``c004``, removed 2026-10-09) -- ``dyn:SpecimenBatchID``.
@@ -34,8 +34,8 @@ Ontology Terms
   ``dyn:PINNHyperparameterConfig``.
 - ``gui:bar_c001`` -- ``dyn:Bar``.
 - ``dyn:Material``, ``dyn:Composite``, ``dyn:StrikerBar``,
-  ``dyn:IncidentBar``, ``dyn:SpecimenBatchID``, ``dyn:PhaseDescription``
-  -- synthetic catalog individuals (``dyn:Scn*``).
+  ``dyn:IncidentBar``, ``dyn:PulseShaperDisc``, ``dyn:SpecimenBatchID``,
+  ``dyn:PhaseDescription`` -- synthetic catalog individuals (``dyn:Scn*``).
 
 Related Modules
 ---------------
@@ -106,6 +106,10 @@ dyn:ScnIncident a owl:NamedIndividual, dyn:IncidentBar ;
     rdfs:label "Scenario Incident Bar" ;
     dyn:hasMaterial dyn:ScnAlloy ;
     dyn:hasOriginalLength [ a qudt:QuantityValue ; qudt:numericValue "2400.0"^^xsd:double ; qudt:unit unit:MilliM ] .
+
+dyn:ScnShaper a owl:NamedIndividual, dyn:PulseShaperDisc ;
+    rdfs:label "Scenario Pulse Shaper" ;
+    dyn:hasMaterial dyn:ScnAlloy .
 
 dyn:ScnBatch_AM a owl:NamedIndividual, dyn:SpecimenBatchID ;
     rdfs:label "SCN-BATCH-AM" ;
@@ -1454,7 +1458,7 @@ _SHPB: list[Scenario] = [
     {
         "id": "shpb_fresh_form",
         "form": "dyn:SHPBCompression",
-        "covers": ["gui:shpb_c001", "gui:shpb_c002"] + _PULSE_RULES,
+        "covers": ["gui:shpb_c001", "gui:shpb_c002", "gui:shpb_c003"] + _PULSE_RULES,
         "actions": [],
         "expected": {
             "visible_only": [],
@@ -1476,6 +1480,25 @@ _SHPB: list[Scenario] = [
         "actions": [
             set_("dyn:hasMomentumTrap", "dyn:MomentumTrap_TailoredGap"),
             set_("dyn:hasMomentumTrap", "dyn:MomentumTrap_Full"),
+        ],
+        "expected": {"visible_only": []},
+    },
+    {
+        "id": "shpb_pulse_shaper_selected",
+        "form": "dyn:SHPBCompression",
+        "covers": ["gui:shpb_c003"],
+        "actions": [set_("dyn:hasPulseShaper", "dyn:ScnShaper")],
+        "expected": {
+            "visible_only": ["dyn:hasPulseShaperFinalDiameter", "dyn:hasPulseShaperFinalThickness"],
+        },
+    },
+    {
+        "id": "shpb_pulse_shaper_cleared",
+        "form": "dyn:SHPBCompression",
+        "covers": ["gui:shpb_c003"],
+        "actions": [
+            set_("dyn:hasPulseShaper", "dyn:ScnShaper"),
+            clear("dyn:hasPulseShaper"),
         ],
         "expected": {"visible_only": []},
     },

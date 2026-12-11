@@ -15,7 +15,7 @@ The command-line face of :func:`dynamat.services.shpb_tests.save_shpb_test`:
   ``hasTestType=ElasticTest`` itself.
 - ``dynamat shpb analyze ID --raw CSV --user URI [--gauges INC,TRS]
   [--columns ...] [--units ...] [--choices FILE] [--windows ...]
-  [--shifts T,R] [--seed N] [--realign] [--drop-overrides] [--report-dir DIR
+  [--shifts T,R] [--seed N] [--response-end N] [--realign] [--drop-overrides] [--report-dir DIR
   [--report-title TEXT] [--report-subtitle TEXT]] [--no-search-checks]
   [--apply]`` -- analyse one test (a specimen ID or its test ID, or an
   elastic test's ``ELASTIC_SHPB_...`` ID): an existing record is edited
@@ -46,6 +46,16 @@ effect (``--realign`` too: it recomputes the computed values only);
 ``--drop-overrides`` discards them, so the computed values alone are
 used and recorded.
 
+**The response end** (2026-12-10).  ``--response-end N`` (or the choices
+file's ``"alignment": {"hasResponseEndIndex": N}``) is the operator's end
+of the specimen response: an exclusive sample index on the incident
+segment, which the alignment frame shares.  The trust card, the checks,
+the summary and the dashboard read the response up to it; the processed
+files keep the whole segment.  A re-analysis keeps the stored one
+(``--realign`` too; an alignment in another segment length clears it,
+with a warning); ``--response-end 0`` clears it, ``--drop-overrides``
+drops it.  ``dynamat shpb choices`` reports it.  Not on an elastic test.
+
 As with ``dynamat specimen``, a run is a **dry run by default**: it
 prints what would be written (derived pulse values, windows, shifts and
 their sources, the acceptance checks, the gate's findings) and writes
@@ -72,6 +82,8 @@ Ontology Terms
   ``dyn:hasPulsePoints`` / ``dyn:hasFrontThreshold`` /
   ``dyn:hasSegmentPoints`` -- ``"Computed"`` (always) and ``"User"``
   (the operator's value, when it differs)
+- ``dyn:hasResponseEndIndex`` -- ``--response-end`` (the operator's end
+  of the response, a plain integer: no computed sibling)
 - ``dyn:ShiftSearchActivity`` -- the search the record keeps (printed:
   its method, chosen seed and fitness; a replay that reproduces it keeps
   it)
@@ -82,7 +94,7 @@ Related Modules
 - :mod:`dynamat.services.cli` -- ``dynamat specimen``; its input-file
   reader (:func:`~dynamat.services.cli.read_records`) and value
   formatting are shared
-- :mod:`dynamat.__main__` -- dispatches ``dynamat shpb ...`` here
+- :mod:`dynamat.cli` -- dispatches ``dynamat shpb ...`` here
 
 Notes
 -----
@@ -209,6 +221,9 @@ Examples:
                          help="transmitted, reflected shifts set by hand (an elastic test: T)")
     analyze.add_argument("--seed", type=int,
                          help="the search's first seed (default: the stored search's, else 1)")
+    analyze.add_argument("--response-end", type=int, metavar="N",
+                         help="the operator's end of the specimen response: a sample index on the "
+                              "incident segment (exclusive); 0 clears a stored one")
     analyze.add_argument("--realign", action="store_true",
                          help="an analysed record: align with the current method, not its stored "
                               "alignment inputs (its detection and operator values are kept)")
@@ -289,6 +304,8 @@ def _analyze(args: argparse.Namespace, out: TextIO) -> int:
         shifts = (_ints(args.shifts, 1 if elastic_id else 2, "--shifts") if args.shifts else None)
         if choices is not None:
             choices, windows, shifts = _operator_outputs(choices, windows, shifts, pulses)
+        if args.response_end is not None:
+            choices = _with_response_end(choices, args.response_end)
         if (args.report_title is not None or args.report_subtitle is not None) and not args.report_dir:
             raise ValueError("--report-title / --report-subtitle need --report-dir")
     except (OSError, ValueError) as exc:
@@ -438,6 +455,19 @@ def _operator_outputs(
     return choices, windows, shifts
 
 
+def _with_response_end(choices: dict[str, Any] | None, end: int) -> dict[str, Any]:
+    """The choices with ``--response-end`` as the alignment's ``hasResponseEndIndex`` (0: clear)."""
+    if end < 0:
+        raise ValueError(f"--response-end takes a sample index >= 0 (0 clears), not {end}")
+    choices = dict(choices or {})
+    alignment = dict(choices.get("alignment") or {})
+    if any(str(k).strip().endswith("hasResponseEndIndex") for k in alignment):
+        raise ValueError("--response-end and the choices file's \"hasResponseEndIndex\" both given")
+    alignment["hasResponseEndIndex"] = int(end)
+    choices["alignment"] = alignment
+    return choices
+
+
 def _print_header(prefix: str, result: Any, out: TextIO) -> None:
     status = "OK" if result.ok else "ERROR"
     action = ("wrote" if result.written else "would write") if result.ok else "not written"
@@ -492,6 +522,10 @@ def _print_analysis(result: Any, out: TextIO) -> None:
               + ("" if elastic else f"  R {r:9d} ({sources[1]})")
               + (f"  computed T {computed[0]}" + ("" if elastic else f", R {computed[1]}")
                  if computed is not None and tuple(computed) != tuple(result.shifts) else ""), file=out)
+    if not elastic and result.shifts is not None:
+        end = getattr(result, "response_end", None)
+        print("    response end          " + ("full segment" if end is None else
+                                             f"sample {end} (the response is read up to it)"), file=out)
     if record and record.get("method"):
         fitness = record.get("fitness")
         print(f"    recorded search       {record['method']}, {len(record.get('passes') or [])} pass(es), "

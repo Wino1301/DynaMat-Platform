@@ -11,6 +11,13 @@ from the selected data's X range so the grid bounds default sensibly, and
 returns a validated config the visualization widget feeds to the reducer and
 the band renderer.
 
+There is no per-run row cap (the "Max rows / run" field, removed
+2026-12-10): one count for every test cut the unloading tail badly when
+the tests differ in length.  Each test's own response end
+(``dyn:hasResponseEndIndex``, set on the SHPB alignment page) now cuts it
+where the processed file is read
+(:func:`dynamat.gui.widgets.visualization.data_source.load_source`).
+
 Ontology Terms
 --------------
 None — operates on plain numeric settings.
@@ -63,9 +70,6 @@ class AggregateConfig:
         Gaussian sigma for the spread band; ``0`` disables.
     ddof : int
         Delta degrees of freedom for the std.
-    max_points : int
-        First-N row cap per run before interpolation; ``0`` means use all
-        rows (mapped to ``None`` at call time by :meth:`resolved_max_points`).
     gate_fraction : float
         Fraction of the selected run count required at a grid point for it to
         count as well-sampled (``min_runs = gate_fraction * n_runs``).
@@ -85,7 +89,6 @@ class AggregateConfig:
     smoothing: float = 5.0
     std_smoothing: float = 500.0
     ddof: int = 1
-    max_points: int = 0
     gate_fraction: float = 0.6
     show_band: bool = True
     show_runs: bool = False
@@ -94,10 +97,6 @@ class AggregateConfig:
     def make_grid(self) -> np.ndarray:
         """Return the evenly-spaced interpolation grid for these bounds."""
         return np.linspace(self.x_min, self.x_max, self.grid_size)
-
-    def resolved_max_points(self) -> int | None:
-        """``max_points`` as the reducer wants it — ``None`` when 0 (all rows)."""
-        return self.max_points if self.max_points > 0 else None
 
     def min_runs(self, n_runs: int) -> float:
         """Gate threshold in absolute run count for a group of ``n_runs``."""
@@ -147,15 +146,12 @@ class AggregateSettingsDialog(QDialog):
         self.smoothing = QDoubleSpinBox(decimals=1, minimum=0.0, maximum=10_000.0, singleStep=1.0)
         self.std_smoothing = QDoubleSpinBox(decimals=1, minimum=0.0, maximum=10_000.0, singleStep=10.0)
         self.ddof = QSpinBox(minimum=0, maximum=10)
-        self.max_points = QSpinBox(minimum=0, maximum=10_000_000, singleStep=500)
-        self.max_points.setSpecialValueText("all")  # shown when value == 0
         self.gate_fraction = QDoubleSpinBox(decimals=2, minimum=0.0, maximum=1.0, singleStep=0.05)
         stat_form.addRow("Statistic", self.statistic)
         stat_form.addRow("Trim (per tail)", self.trim)
         stat_form.addRow("Smoothing (central)", self.smoothing)
         stat_form.addRow("Smoothing (band)", self.std_smoothing)
         stat_form.addRow("ddof", self.ddof)
-        stat_form.addRow("Max rows / run", self.max_points)
         stat_form.addRow("Gate fraction", self.gate_fraction)
         layout.addWidget(stat_box)
 
@@ -185,7 +181,6 @@ class AggregateSettingsDialog(QDialog):
         self.smoothing.setValue(config.smoothing)
         self.std_smoothing.setValue(config.std_smoothing)
         self.ddof.setValue(config.ddof)
-        self.max_points.setValue(config.max_points)
         self.gate_fraction.setValue(config.gate_fraction)
         self.show_band.setChecked(config.show_band)
         self.show_extrapolated.setChecked(config.show_extrapolated)
@@ -202,7 +197,6 @@ class AggregateSettingsDialog(QDialog):
             smoothing=self.smoothing.value(),
             std_smoothing=self.std_smoothing.value(),
             ddof=self.ddof.value(),
-            max_points=self.max_points.value(),
             gate_fraction=self.gate_fraction.value(),
             show_band=self.show_band.isChecked(),
             show_extrapolated=self.show_extrapolated.isChecked(),

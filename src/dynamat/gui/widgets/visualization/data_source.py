@@ -12,6 +12,12 @@ single file into a pandas ``DataFrame`` and pairs every column with its
 ontology-resolved series metadata (label / unit / quantity kind), producing
 a :class:`PlotDataSource`.
 
+A processed file is read up to the test's response end
+(``dyn:hasResponseEndIndex``, the operator's end of the specimen response,
+set on the SHPB alignment page; 2026-12-10): the file keeps the whole
+segment, the plots show the response the analysis kept.  Raw files are
+the recording and are never cut.
+
 The data model is deliberately a *single* loaded source per call, but the
 Visualize widget keeps a ``list[PlotDataSource]``: the multi-file step
 (overlaying several experiments) is then purely additive — it loads more
@@ -24,7 +30,8 @@ Consumes the ``dyn:SeriesType`` enumeration indirectly through
 which resolves each CSV/parquet column name (``dyn:hasDefaultColumnName``,
 with ``{analysis_method}`` expanded to ``_1w`` / ``_3w`` variants) to its
 ``series_type`` URI, ``unit`` URI, ``quantity_kind`` URI, and
-``legend_name``.
+``legend_name``.  Reads ``dyn:hasResponseEndIndex`` from the test TTL
+(:mod:`dynamat.mechanical.shpb.io.response_end`).
 
 Related Modules
 ---------------
@@ -45,6 +52,7 @@ import pandas as pd
 from rdflib import Graph, URIRef
 
 from ....config import config
+from ....mechanical.shpb.io import response_end as RE
 from ....mechanical.shpb.io.series_config import (
     get_series_metadata,
     get_simulation_series_metadata,
@@ -365,7 +373,8 @@ def load_source(
         The discovered entry to load from.
     kind : str
         ``"raw"`` or ``"processed"``.  For ``"processed"`` the parquet file
-        is preferred (faster, typed); CSV is the fallback.
+        is preferred (faster, typed); CSV is the fallback; its rows stop
+        at the test's response end when the test TTL records one.
     ontology_manager : OntologyManager
         Shared manager used to resolve column -> series metadata.
 
@@ -398,7 +407,11 @@ def load_source(
 
     # Per-series relative uncertainty from the saved test TTL (specimen-folder
     # top level, named after the test id), keyed by column name.
-    rel_unc = load_series_uncertainty(path.parents[1] / f"{test.test_id}.ttl")
+    test_ttl = path.parents[1] / f"{test.test_id}.ttl"
+    rel_unc = load_series_uncertainty(test_ttl)
+    if kind == "processed":
+        # The response the analysis kept (the file holds the whole segment).
+        df = RE.cut_frame(df, RE.response_end_for_ttl(test_ttl))
 
     return PlotDataSource(
         specimen_id=test.specimen_id,

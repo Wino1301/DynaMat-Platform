@@ -333,7 +333,7 @@ dyn:hasKLinear rdf:type owl:DatatypeProperty ,
                gui:hasDisplayName "K Linear" ;
                gui:hasFormGroup "AlignmentConfig" ;
                gui:hasGroupOrder 1 ;
-               gui:hasDisplayOrder 2 ;
+               gui:hasDisplayOrder 3 ;
                gui:hasDefaultValue 0.35 .
 
 
@@ -514,13 +514,21 @@ dyn:hasCenteredSegmentPoints rdf:type owl:DatatypeProperty ,
                                       owl:FunctionalProperty ;
                              rdfs:domain dyn:AlignmentParams ;
                              rdfs:range xsd:integer ;
-                             rdfs:comment "Number of points used for centered pulse segments (n_points parameter): a plain copy of the segment length the analysis used (dyn:hasSegmentPoints on dyn:SegmentationParams keeps its computed / operator pair). Older records carry only this one."@en ;
-                             rdfs:label "Centered Segment Points"@en ;
-                             gui:hasDisplayName "Segment Points" ;
-                             gui:hasFormGroup "AlignmentConfig" ;
-                             gui:hasGroupOrder 1 ;
-                             gui:hasDisplayOrder 3 ;
-                             gui:hasDefaultValue 25000 .
+                             rdfs:comment "Number of points used for centered pulse segments (n_points parameter): a plain copy of the segment length the analysis used (dyn:hasSegmentPoints on dyn:SegmentationParams keeps its computed / operator pair), set by every alignment (dynamat.mechanical.shpb.pipeline), so it is also the frame dyn:hasResponseEndIndex was set in. Output property, not shown in forms since 2026-12-10 (before, the alignment page's editable field could store a stale value over the length used). Older records carry only this one."@en ;
+                             rdfs:label "Centered Segment Points"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasResponseEndIndex
+dyn:hasResponseEndIndex rdf:type owl:DatatypeProperty ,
+                                 owl:FunctionalProperty ;
+                        rdfs:domain dyn:AlignmentParams ;
+                        rdfs:range xsd:integer ;
+                        rdfs:comment "Where the analysed specimen response ends: a sample index on the incident segment, the aligned frame of dyn:hasFrontIndex (the alignment never shifts the incident, so one index ends all three pulses). Exclusive, as a dyn:PulseWindow end: the response is the samples before it, from t = 0. Set by the operator on the alignment page to leave out the unloading, or the points after a failure, that the analysis should not use; absent, the response is the whole segment. The processed series keep the whole segment; every consumer reads the response up to this index: the results page's plots and numbers, the trust card's metrics (except TailTruncation, which judges the segment, and the science window, which keeps its fractions of the pulse and ends here when earlier), acceptance checks 11 and 12, the Visualize tab, the calibration loader's loading window, the forward solver's comparison and the LS-DYNA boundary curve and end time. It moves with the windows and shifts (an index on the segment); a different segment length clears it (dyn:hasCenteredSegmentPoints is the length it was set in). Not used on elastic bar-on-bar tests (no specimen)."@en ;
+                        rdfs:label "Response End Index"@en ;
+                        gui:hasDisplayName "Response End (sample)" ;
+                        gui:hasFormGroup "AlignmentConfig" ;
+                        gui:hasGroupOrder 1 ;
+                        gui:hasDisplayOrder 2 .
 
 
 ###  https://dynamat.utep.edu/ontology#hasFrontThreshold

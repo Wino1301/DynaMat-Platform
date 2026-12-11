@@ -61,8 +61,8 @@ _MAX_PREPARED_QUERIES = 256
 # (packrat eviction) or ``TypeError: <lambda>() missing 1 required
 # positional argument`` (parse-action reentrancy).  The
 # ``ParserElement.enable_packrat(None, force=True)`` call in
-# ``dynamat/__main__.py`` only addresses the first of those, and only
-# when the process was started through ``__main__``.  Module-level, not
+# ``dynamat/cli.py`` only addresses the first of those, and only
+# when the process was started through ``dynamat.cli``.  Module-level, not
 # per-instance, because the races are in pyparsing's process-global
 # state — separate SPARQLExecutor objects would still collide.
 _PREPARE_LOCK = threading.Lock()
@@ -200,7 +200,7 @@ class SPARQLExecutor:
             # iteration feeding it are both under the lock — an unlocked
             # ``next(iter(cache))`` eviction is itself the race that
             # broke pyparsing's packrat cache under a QThread (see the
-            # ParserElement note in ``dynamat/__main__.py``).
+            # ParserElement note in ``dynamat/cli.py``).
             if len(self._prepared_cache) >= _MAX_PREPARED_QUERIES:
                 self._prepared_cache.pop(next(iter(self._prepared_cache)), None)
             self._prepared_cache[prefixed_query] = prepared

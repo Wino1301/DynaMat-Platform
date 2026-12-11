@@ -1,6 +1,6 @@
-"""Tests for ``dynamat.__main__`` CLI entry point.
+"""Tests for ``dynamat.cli``, the command line behind ``dynamat.__main__``.
 
-``__main__`` owns argument parsing and the non-GUI side commands
+``cli`` owns argument parsing and the non-GUI side commands
 (``--check-ontology``, ``--validate``, ``--info``, ``--nogui``) for the
 ``python -m dynamat``
 / ``dynamat`` console script.  The GUI bootstrap lives in
@@ -37,6 +37,11 @@ Validates that:
   width on a cylinder (``gui:specimen_c005``) and a mass stored off its
   ``dyn:hasUnit`` each exit 1, reported under their file.
 - ``main(["--nogui"])`` returns 0 with the documented CLI banner.
+- Without a loadable PyQt6: importing ``dynamat.cli`` loads no Qt and no
+  ``dynamat.gui`` module (fresh interpreter, PyQt6 blocked), so every side
+  command still runs; a GUI launch exits 1 with the error and a pointer to
+  the README's troubleshooting section on stderr; ``show_system_info``
+  prints ``not loadable (...)`` in place of the Qt version.
 - ``main()`` catches KeyboardInterrupt and returns 0.
 - ``main()`` catches generic exceptions, logs them, and returns 1.
 - ``--show-paths`` prints the resolved data locations and any active
@@ -44,6 +49,8 @@ Validates that:
   write the machine-local ``paths.json`` (with ``"default"`` reverting
   to the platformdirs location) and short-circuit before
   ``ensure_directories``.
+- ``--set-update`` writes ``auto_update`` next to the other settings and
+  ``--show-paths`` reports it (on unless the machine chose off).
 """
 
 from __future__ import annotations
@@ -56,13 +63,14 @@ from pathlib import Path
 
 import pytest
 
-from dynamat import __main__ as cli_mod
+from dynamat import cli as cli_mod
 from dynamat import config as config_mod
-from dynamat.__main__ import (
+from dynamat.cli import (
     main,
     set_data_path,
     set_solver_settings_cli,
     set_sync_cli,
+    set_update_cli,
     setup_logging,
     show_data_paths,
     show_system_info,
@@ -314,6 +322,14 @@ class TestShowSystemInfo:
         assert "Ontology directory" in out
         assert "Virtual environment" in out
 
+    def test_reports_qt_that_does_not_load(self, capsys, monkeypatch):
+        """A broken PyQt6 is reported in place of the version, not raised."""
+        monkeypatch.setitem(sys.modules, "PyQt6.QtCore", None)
+        show_system_info()
+        out = capsys.readouterr().out
+        assert "PyQt6 version: not loadable (" in out
+        assert "Project root" in out
+
 
 # ============================================================================
 # main() dispatch
@@ -387,6 +403,41 @@ class TestMainDispatch:
         out = capsys.readouterr().out
         assert "Error" in out
         assert "synthetic" in out
+
+    def test_gui_launch_without_qt_exits_one_with_help(
+        self, capsys, isolated_log_dir, monkeypatch,
+    ):
+        # A PyQt6 that does not load ("DLL load failed while importing
+        # QtGui" in a conda env on Windows, 2026-12-10): the launch must say
+        # so and fail, not fall back to a silent command-line banner (exit 0).
+        monkeypatch.setitem(sys.modules, "PyQt6.QtWidgets", None)
+        monkeypatch.setattr(sys, "argv", ["dynamat"])
+        result = main()
+        assert result == 1
+        err = capsys.readouterr().err
+        assert "PyQt6 failed to load" in err
+        assert "If the window does not open" in err
+
+
+class TestSideCommandsWithoutQt:
+    """Every side command must run on a machine whose PyQt6 does not load."""
+
+    def test_importing_cli_loads_no_qt(self):
+        """``import dynamat.cli`` succeeds with PyQt6 blocked and loads no GUI module."""
+        code = (
+            "import sys\n"
+            "sys.modules['PyQt6'] = None\n"
+            "import dynamat.cli\n"
+            "gui = sorted(m for m in sys.modules if m.startswith('dynamat.gui'))\n"
+            "assert not gui, gui\n"
+            "print('ok')\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True, text=True, timeout=180,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().endswith("ok")
 
 
 # ============================================================================
@@ -775,8 +826,34 @@ class TestSyncOptIn:
         assert sync_off_notice(explicit_off=False) is None
 
 
+class TestUpdateSetting:
+
+    def test_set_update_on_off_default(self, capsys, isolated_pointer):
+        Config.set_sync_enabled(True)
+        assert Config.auto_update_setting() is None
+        set_update_cli("off")
+        assert Config.auto_update_setting() is False
+        set_update_cli("on")
+        assert Config.auto_update_setting() is True
+        set_update_cli("default")
+        assert Config.auto_update_setting() is None
+        assert Config.sync_setting() is True  # sibling keys survive
+
+    def test_main_set_update_then_show_paths(self, capsys, isolated_pointer, monkeypatch):
+        show_data_paths()
+        assert "auto_update = on" in capsys.readouterr().out
+        monkeypatch.setattr(sys, "argv", ["dynamat", "--set-update", "off"])
+        assert main() == 0
+        show_data_paths()
+        assert "auto_update = false" in capsys.readouterr().out
+
+    def test_no_update_is_accepted(self, isolated_log_dir, monkeypatch):
+        monkeypatch.setattr(sys, "argv", ["dynamat", "--no-update", "--nogui"])
+        assert main() == 0
+
+
 class TestPackratCacheHardening:
-    """``dynamat.__main__`` claims pyparsing's packrat cache unbounded.
+    """``dynamat.cli`` claims pyparsing's packrat cache unbounded.
 
     ``matplotlib._mathtext`` calls ``ParserElement.enablePackrat()`` at
     import time, installing a process-global size-128 ``_FifoCache``.
@@ -788,7 +865,7 @@ class TestPackratCacheHardening:
     ``RuntimeError: dictionary changed size during iteration`` and kill
     the export.
 
-    Importing ``dynamat.__main__`` must therefore win the race for the
+    Importing ``dynamat.cli`` must therefore win the race for the
     cache with ``enable_packrat(None)``, whose ``_UnboundedCache.set_``
     is a bare item assignment with no eviction scan.
     """

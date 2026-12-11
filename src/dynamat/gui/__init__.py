@@ -46,12 +46,23 @@ the subpackages always load in the one order known to work (see
 ``_EAGER_ORDER``).  Accessing any single symbol therefore materialises
 the whole GUI, exactly as the previous eager facade did — the win is
 that non-GUI importers never trigger it at all.
+
+The one thing importing the package does do is
+:func:`dynamat._windows_icu.prefer_system_icu`: in a conda environment on
+Windows it loads Windows' ICU so that PyQt6, imported by any submodule
+later, does not pick up conda's copy.  Elsewhere it is a no-op.
 """
 
 from __future__ import annotations
 
 import importlib
 from typing import Any
+
+from dynamat._windows_icu import prefer_system_icu
+
+# Before any PyQt6 import below this package: in a conda env on Windows,
+# Qt would otherwise load conda's ICU and fail to import.
+prefer_system_icu()
 
 # Order matters: .app -> .main_window pulls in the widgets package
 # (via .widgets.analysis.shpb) before .dependencies tries to import

@@ -462,7 +462,7 @@ Pair it with lazy acquisition at the consumer (see `SpecimenFormWidget.instance_
   - `dynamat.mechanical.shpb` — SHPB core + I/O + metrics
   - `dynamat.models.calibration.pinn` — calibration pipeline (via `CalibrationExperimentLoader`)
   - `dynamat.gui.widgets.analysis` — wizard export gates (`InputContract`, re-exported by `analysis.shared`)
-  - `dynamat.__main__` — `--check-ontology` (loads the manager) and `--validate` (`validate_data_tree`)
+  - `dynamat.cli` — `--check-ontology` (loads the manager) and `--validate` (`validate_data_tree`)
 
 ## See Also
 

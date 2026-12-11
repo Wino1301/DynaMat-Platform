@@ -191,7 +191,7 @@ class OntologyFormBuilder:
       :class:`~dynamat.gui.core.form_contract.FormContractError`
       instead of becoming an error form.
     - Build failures are surfaced through four channels: (1) a traceback
-      logged to the configured handlers (see ``__main__.py`` —
+      logged to the configured handlers (see ``dynamat/cli.py`` —
       ``dynamat.log`` + stdout), (2) the ``_form_errors`` counter
       accessible via :meth:`get_statistics`, (3) a red error widget
       returned to the caller in place of the form, and (4) the

@@ -6,7 +6,7 @@ object with a ``graph`` attribute, which is all
 :func:`validate_data_tree` reads), so each test controls exactly which
 result fires and where it must be attributed. The real-ontology cases
 (a typed corridor missing ``qudt:upperBound``; a cross-file
-``dyn:forMaterial`` reference) live in ``tests/test_main.py`` beside the
+``dyn:forMaterial`` reference) live in ``tests/test_cli.py`` beside the
 CLI dispatch they exercise.
 
 Validates that:

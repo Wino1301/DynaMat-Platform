@@ -16,6 +16,7 @@ Related Modules
   :func:`main` must export before ``QApplication`` is constructed
 - :mod:`dynamat.ontology.manager` — supplies the ontology singleton
 - :mod:`dynamat.config` — global configuration (paths, plot backend)
+- :mod:`dynamat.updater` — its ``launch_notice`` is shown on the main window
 """
 
 import logging
@@ -27,6 +28,7 @@ from typing import Optional
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import QApplication, QStyleFactory
 
+from .. import updater
 from ..config import Config
 from ..ontology import OntologyManager
 from . import view_settings
@@ -272,6 +274,8 @@ class DynaMatApp(QApplication):
         geometry — so :func:`_relaunch` never returns in that case.
         """
         window = self.create_main_window()
+        if updater.launch_notice is not None:
+            window.show_update_notice(updater.launch_notice)
         exit_code = self.exec()
 
         if getattr(window, "restart_requested", False):

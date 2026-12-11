@@ -2,8 +2,8 @@
 #
 # Cross-platform conda env spec (Windows / Linux / macOS). Channels
 # in priority order. Major-version pins only; let the solver pick the
-# patch. Heavy numeric + Qt + PyTorch+CUDA stack via conda; the few
-# remaining project-specific deps go through pip at the bottom.
+# patch. Heavy numeric + PyTorch+CUDA stack via conda; Qt (PyQt6) and
+# the few remaining project-specific deps go through pip at the bottom.
 #
 # Create / update:
 #     conda env create -f environment.yml
@@ -39,12 +39,18 @@ dependencies:
   - scipy>=1.15
   - pandas>=2.0
 
-  # --- GUI (Qt 6 + PyQt6 bindings + WebEngine for Plotly widget) ---
-  - pyqt>=6.7
-  - qtwebengine
+  # --- GUI: Qt comes from pip only (PyQt6 + PyQt6-WebEngine, below) ---
+  # Conda's `pyqt` has no WebEngine bindings, so `pip install -e .`
+  # replaced its PyQt6 with pip's anyway, leaving conda's Qt packages
+  # orphaned in the env.  Pip's Qt 6.12+ links Windows' own ICU, which
+  # the env's conda ICU (Library\bin, needed by harfbuzz and MKL) shadows:
+  # "DLL load failed while importing QtCore" (reproduced 2026-12-10).
+  # dynamat._windows_icu loads Windows' copy first.
 
   # --- Plotting ---
-  - matplotlib>=3.10
+  # matplotlib-base, not matplotlib: conda-forge's matplotlib package pulls
+  # PySide6 and a conda Qt.  The Qt backend still works with pip's PyQt6.
+  - matplotlib-base>=3.10
   - plotly>=6.0
 
   # --- Ontology / config ---
@@ -65,6 +71,9 @@ dependencies:
   - pip:
       # Project-specific Python deps that are cleaner on PyPI than
       # conda-forge for our platforms.
+      # Qt: the wheels bundle their own matching Qt DLLs (see GUI note).
+      - PyQt6>=6.7
+      - PyQt6-WebEngine>=6.7
       - pyshacl>=0.23
       - scikit-image>=0.24
       - trimesh>=4.0

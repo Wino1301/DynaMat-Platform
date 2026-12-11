@@ -795,9 +795,10 @@ class VisualizationWidget(QWidget):
         1-wave strain integral saturates and then sits at its maximum for the
         rest of the recording (the unloading drift), so the column's max — or
         any high percentile — reflects that plateau, not the useful loading
-        range.  Untangling it needs ``max_points``, which is campaign-specific
-        and lives in the dialog.  We open at the conventional ``[0, 0.8]`` and
-        let the user set the bound and row cap there.
+        range.  Each test's response end (``dyn:hasResponseEndIndex``) cuts
+        that tail where the source is read; a test without one keeps it.  We
+        open at the conventional ``[0, 0.8]`` and let the user set the bound
+        there.
         """
         return AggregateConfig()
 
@@ -873,7 +874,7 @@ class VisualizationWidget(QWidget):
                 runs, grid, x_col=gx, y_col=gy,
                 statistic=cfg.statistic, smoothing=cfg.smoothing,
                 std_smoothing=cfg.std_smoothing, ddof=cfg.ddof,
-                trim=cfg.trim, max_points=cfg.resolved_max_points(),
+                trim=cfg.trim,
             )
             mask = gating_mask(result, cfg.min_runs(len(runs)))
             tag = "sim" if kind_group == "simulation" else "exp"

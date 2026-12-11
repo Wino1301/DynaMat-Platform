@@ -250,6 +250,12 @@ def extract_metrics_inputs(state, ontology_manager) -> dict:
     consume display-unit arrays.  This is the same broken roundtrip
     that motivated commit ``05b0f70`` — keep
     ``state.calculation_results_si`` populated.
+
+    The arrays are the whole segment; ``response_end_idx`` is the
+    operator's end of the response
+    (:func:`~dynamat.mechanical.shpb.pipeline.response_end`), and the
+    evaluator cuts them there (keeping the whole transmitted trace for
+    ``TailTruncation``).
     """
     from dynamat.ontology.query import extract_numeric_value
 
@@ -393,7 +399,7 @@ def extract_metrics_inputs(state, ontology_manager) -> dict:
 
     # Pulse boundaries: front index (t=0) + the incident pulse points in
     # effect (the operator's when set, else the computed 2L/C; 2026-10-19).
-    from ..pipeline import effective_pulse_points
+    from ..pipeline import effective_pulse_points, response_end
 
     pulse_start_idx = 0
     pulse_end_idx = len(stress_1w) if stress_1w is not None else 0
@@ -527,6 +533,7 @@ def extract_metrics_inputs(state, ontology_manager) -> dict:
         'striker_velocity': striker_velocity,
         'striker_velocity_unc': striker_velocity_unc,
         'transmitted_end_idx': transmitted_end_idx,
+        'response_end_idx': response_end(state),
     }
 
 

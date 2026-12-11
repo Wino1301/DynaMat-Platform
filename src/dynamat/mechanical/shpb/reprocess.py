@@ -48,7 +48,7 @@ Related Modules
   builder this mirrors (voltage input); shares the SI-conversion conventions
 - :mod:`dynamat.mechanical.shpb.core.stress_strain` — owns the uncertainty model
   and :data:`SHPB_PROVENANCE_RULES`
-- :mod:`dynamat.__main__` — exposes this via ``dynamat --reprocess``
+- :mod:`dynamat.cli` — exposes this via ``dynamat --reprocess``
 """
 from __future__ import annotations
 

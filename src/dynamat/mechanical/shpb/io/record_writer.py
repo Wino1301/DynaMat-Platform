@@ -402,7 +402,8 @@ def alignment_graph(state: Any, *, writer: InstanceWriter, ontology_manager: Ont
 
     The ``dyn:AlignmentParams`` instance from ``state.alignment_form_data``
     (the inputs: weights, k-linear, the t = 0 threshold, the centred
-    segment length) and, through
+    segment length, the operator's response end
+    ``dyn:hasResponseEndIndex`` when one is set on a specimen test) and, through
     :func:`~dynamat.mechanical.shpb.io.shift_search.add_alignment_triples`,
     its requested box and region, the shifts and front index on the test
     (placeholder ``dyn:_val_equipment``), and the
@@ -418,14 +419,18 @@ def alignment_graph(state: Any, *, writer: InstanceWriter, ontology_manager: Ont
     """
     from dynamat.gui.parsers import rdf_core
 
-    from ..pipeline import computed_settings
+    from ..pipeline import computed_settings, response_end
     from . import operator_values as OV
+    from . import response_end as RE
     from . import shift_search as SS
 
     if not state.alignment_form_data:
         return None
     inputs = {k: v for k, v in state.alignment_form_data.items()
-              if k not in SS.NON_INPUT_ALIGNMENT_PROPERTIES and k != OV.FRONT_THRESHOLD}
+              if k not in SS.NON_INPUT_ALIGNMENT_PROPERTIES and k not in (OV.FRONT_THRESHOLD, RE.RESPONSE_END)}
+    end = response_end(state)   # none on an elastic test, nor a 0 ("full segment")
+    if end is not None:
+        inputs[RE.RESPONSE_END] = end
     graph = graph_from_form_data(inputs, f"{DYN_NS}AlignmentParams",
                                  ALIGNMENT_PLACEHOLDER, writer=writer, ontology_manager=ontology_manager)
     ns = writer.ns_manager

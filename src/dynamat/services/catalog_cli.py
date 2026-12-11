@@ -33,7 +33,7 @@ Related Modules
 - :mod:`dynamat.services.catalog` -- the save service
 - :mod:`dynamat.services.cli` -- the ``dynamat specimen`` command, whose
   file reader this one shares
-- :mod:`dynamat.__main__` -- dispatches ``dynamat catalog ...`` here
+- :mod:`dynamat.cli` -- dispatches ``dynamat catalog ...`` here
 
 Notes
 -----
