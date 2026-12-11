@@ -17,7 +17,8 @@ Preparation of the first public release.
 - `dynamat --set-sync on|off|default` and `dynamat --sync` to opt in to multi-machine data sync.
 - `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, issue and pull request templates.
 - A documentation import lint (`tools/check_readme_imports.py`) in CI, and a `tools/README.md` index.
-- SHPB response end (`dyn:hasResponseEndIndex`): the operator marks where the specimen response ends, as a sample on the incident segment, on the alignment page or with `dynamat shpb analyze --response-end N`. The stored series keep the whole segment; the results page, the trust card, the acceptance checks, the run report, the Visualize tab, the PINN calibration loader, the forward solver, the LS-DYNA boundary curve and run end, and the sim-vs-experiment overlay read the response up to it.
+- SHPB response end (`dyn:hasResponseEndIndex`): the operator marks where the specimen response ends, as a sample on the incident segment, on the alignment page or with `dynamat shpb analyze --response-end N`. The stored series keep the whole segment; the results page, the trust card, the acceptance checks, the run report, the Visualize tab, the PINN calibration loader, the shot predictor's recorded tests, the LS-DYNA boundary curve and run end, and the sim-vs-experiment overlay read the response up to it.
+- SHPB shot predictor (Analysis), in place of the Forward Solver tab: plans a shot from a launch pressure, striker velocity, incident-bar stress, applied specimen stress, peak strain or momentum trap gap, using the gun's recorded shots and a calibration card, its network or a catalog power law; sets a recorded test beside the plans; and predicts a material's recorded tests four ways. Nothing is saved.
 
 ### Changed
 
@@ -38,5 +39,6 @@ Preparation of the first public release.
 
 ### Removed
 
+- The Forward Solver tab, which needed a trained network, typed bar values and a known velocity; the shot predictor replaces it.
 - Ad-hoc test scripts under `tools/` that duplicated the pytest suite; one-shot data migrations moved to `tools/migrations/`.
 - The Autodyn post-processing scripts under `src/postprocessing/`, which were unrelated to the platform and now live in their own repository.

@@ -17,6 +17,9 @@ Ontology Terms
   — ``qudt:QuantityValue``, converted from its own ``qudt:unit``
 - ``dyn:hasTestDate`` — orders the shots
 - ``dyn:performedOn`` — the specimen of a test
+- ``dyn:hasAlignmentParams`` / ``dyn:hasResponseEndIndex`` — the
+  operator's end of a test's response (:attr:`RecordedTest.response_end`),
+  read from the record beside its processed file
 
 Related Modules
 ---------------
@@ -24,6 +27,7 @@ Related Modules
   shared with the consensus.
 - :mod:`.pulse` — the plateau, rise and fall of each signal.
 - :mod:`.launch` — learns from the shots.
+- :mod:`dynamat.mechanical.shpb.io.response_end` — reads the response end.
 
 Notes
 -----
@@ -44,6 +48,7 @@ import pandas as pd
 from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF
 
+from dynamat.mechanical.shpb.io.response_end import response_end_for_processed
 from dynamat.ontology.consensus.measured_tests import MeasuredTestIndex
 from dynamat.ontology.core.namespace_manager import NamespaceManager
 
@@ -105,6 +110,17 @@ class RecordedTest:
     pressure: float | None
     processed: Path
     trap_gap: float | None = None
+
+    @property
+    def response_end(self) -> int | None:
+        """The operator's end of the response (``dyn:hasResponseEndIndex``).
+
+        The processed rows before it are the response; ``None``: the whole
+        segment.  Read from the record beside :attr:`processed` at each
+        call (its alignment is a node of its own, which the record index
+        does not keep).
+        """
+        return response_end_for_processed(self.processed)
 
     def read_signals(
         self, om: "OntologyManager", columns: Sequence[str] = (),

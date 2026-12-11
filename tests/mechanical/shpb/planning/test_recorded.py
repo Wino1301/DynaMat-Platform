@@ -217,6 +217,42 @@ class TestRecordedShot:
         assert shot.travel.to_fall == pytest.approx(planned.to_fall, rel=0.01)
         assert shot.travel.whole == pytest.approx(planned.whole, rel=0.01)
 
+    def test_read_up_to_the_response_end(self, campaign):
+        """The measurement stops at the operator's end; the loading is read whole."""
+        om, history, root = campaign
+        source = root / "PT_S05" / "processed" / "PT_S05_SHPBTest_processed.parquet"
+        time = pd.read_parquet(source)["time_windowed"].to_numpy() * 1e-3
+        end = time.size // 2
+        # A node of its own, as the record writer lays the alignment out.
+        align = "dyn:PT_End_SHPBTest_alignment"
+        write_specimen(root / "PT_End", "PT_End")
+        write_test(root / "PT_End", "PT_End", 45.0 * PSI, None,
+                   extra=f"    dyn:hasAlignmentParams {align} ;\n")
+        record = root / "PT_End" / "PT_End_SHPBTest.ttl"
+        record.write_text(record.read_text(encoding="utf-8") + (
+            f"\n{align} a dyn:AlignmentParams ;\n"
+            f"    dyn:hasResponseEndIndex {end} .\n"), encoding="utf-8")
+        pd.read_parquet(source).to_parquet(
+            root / "PT_End" / "processed" / "PT_End_SHPBTest_processed.parquet")
+        om.bump_disk_reload_count()
+        by_id = {t.test_id: t for t in _tests(om, history, root)}
+        whole, cut = by_id["PT_S05_SHPBTest"], by_id["PT_End_SHPBTest"]
+        assert (whole.response_end, cut.response_end) == (None, end)
+
+        shot, full = (read_recorded_shot(om, t, [root]) for t in (cut, whole))
+        response = shot.response
+        series = (response.time, response.strain, response.strain_rate, response.stress,
+                  response.incident, response.reflected, response.transmitted)
+        assert {len(s) for s in series} == {np.count_nonzero(time[:end] >= 0.0)}
+        assert response.time[-1] == pytest.approx(time[end - 1])
+        assert shot.peak_strain < full.peak_strain
+        assert (shot.velocity, shot.travel) == (full.velocity, full.travel)
+
+        material, law = flow_stress(om, "dyn:PT_NoCard")
+        solved = compare_test(om, history, cut, material, law, methods=("measured_pulse",),
+                              specimen_roots=[root]).predictions["measured_pulse"]
+        assert solved.time[-1] == pytest.approx(response.time[-1], rel=1e-6)
+
     def test_a_file_without_the_bar_pulses(self, campaign):
         om, history, root = campaign
         test = _tests(om, history, root)[0]

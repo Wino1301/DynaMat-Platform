@@ -46,6 +46,14 @@ velocity is ``2 c eps / share`` from the plateau of the incident pulse
 ``rho c^2 eps``, the same as a plan's ``share rho c V / 2``, its bar-end
 travel integrated as a plan's (:func:`.pulse.bar_end_travel`).  Its bar
 pulses are turned positive-compressive, the solver's sign.
+
+**A measurement ends at the operator's response end**
+(``dyn:hasResponseEndIndex``, :attr:`.history.RecordedTest.response_end`):
+the specimen's strain, rate and stress and the three bar pulses stop
+there, so do the peaks, the errors and the ``measured_pulse`` solve.  The
+incident pulse is the loading and is read whole for the velocity, the
+bar-end travel and the ``measured_pulse`` input, as a specimen that fails
+mid-pulse does not stop the striker.
 """
 
 from __future__ import annotations
@@ -130,7 +138,7 @@ class Comparison:
     test : RecordedTest
         The test.
     measured : Trajectory
-        What was measured, from the start of loading.
+        What was measured, from the start of loading to the response end.
     velocity : float or None
         Striker velocity from the recorded pulse, m/s.
     predictions : dict[Method, Response]
@@ -175,8 +183,8 @@ class RecordedShot:
     test : RecordedTest
         The test; its ``pressure`` is the launch pressure.
     response : Trajectory
-        What was measured from the start of loading, with all three bar
-        pulses (its ``stress`` is in MPa).
+        What was measured from the start of loading to the response end,
+        with all three bar pulses (its ``stress`` is in MPa).
     bar : BarConfig
         The bars it was fired on.
     specimen : SpecimenGeometry
@@ -187,8 +195,8 @@ class RecordedShot:
     incident_stress, applied_stress : float or None
         Pa, as a plan's; ``None`` with the velocity.
     travel : BarEndTravel or None
-        How far the recorded pulse moved the incident bar's impact end, m;
-        ``None`` with the velocity.
+        How far the whole recorded incident pulse moved the incident bar's
+        impact end, m; ``None`` with the velocity.
     warnings : tuple[str, ...]
         What the record lacks, as sentences for the user.
     """
@@ -236,7 +244,7 @@ class RecordedShot:
 def read_measured(
     om: "OntologyManager", test: RecordedTest, pulses: bool = False,
 ) -> Trajectory:
-    """Return what *test* measured, from the start of loading on.
+    """Return what *test* measured, from the start of loading to its response end.
 
     Parameters
     ----------
@@ -252,6 +260,13 @@ def read_measured(
     ValueError
         If the processed file cannot be read or holds no response.
     """
+    return _read_test(om, test, pulses)[0]
+
+
+def _read_test(
+    om: "OntologyManager", test: RecordedTest, pulses: bool,
+) -> tuple[Trajectory, MeasuredPulse]:
+    """:func:`read_measured`, and the whole incident pulse from ``t = 0`` (the loading)."""
     columns = [_STRAIN, _RATE, _STRESS, *((_REFLECTED, _TRANSMITTED) if pulses else ())]
     try:
         time, incident, frame = test.read_signals(om, columns)
@@ -261,18 +276,20 @@ def read_measured(
             "The processed file cannot be read or lacks the windowed signals: "
             "analyse the test again.") from exc
     loaded = time >= 0.0
+    # The response is the rows before the operator's end (exclusive).
+    kept = loaded & (np.arange(time.size) < (test.response_end or time.size))
     strain, rate, stress = (
-        np.abs(frame[name].to_numpy()[loaded]) for name in (_STRAIN, _RATE, _STRESS))
+        np.abs(frame[name].to_numpy()[kept]) for name in (_STRAIN, _RATE, _STRESS))
     if not (strain.size and strain.max() > 0.0 and stress.max() > 0.0):
         raise ValueError("The processed file holds no specimen response.")
-    incident = incident[loaded]
     others = {}
     if pulses:
         # The incident pulse is compressive whatever sign the file gives it.
-        sign = -1.0 if incident[np.argmax(np.abs(incident))] < 0.0 else 1.0
-        others = {"reflected": sign * frame[_REFLECTED].to_numpy()[loaded],
-                  "transmitted": sign * frame[_TRANSMITTED].to_numpy()[loaded]}
-    return Trajectory(time[loaded], strain, rate, stress, np.abs(incident), **others)
+        sign = -1.0 if incident[loaded][np.argmax(np.abs(incident[loaded]))] < 0.0 else 1.0
+        others = {"reflected": sign * frame[_REFLECTED].to_numpy()[kept],
+                  "transmitted": sign * frame[_TRANSMITTED].to_numpy()[kept]}
+    return (Trajectory(time[kept], strain, rate, stress, np.abs(incident[kept]), **others),
+            MeasuredPulse(time[loaded], np.abs(incident[loaded])))
 
 
 def read_recorded_shot(
@@ -296,11 +313,11 @@ def read_recorded_shot(
         If the processed file cannot be read, or the bar or the specimen
         lacks a value (:class:`.catalog.MissingCatalogValue`).
     """
-    measured = read_measured(om, test, pulses=True)
+    measured, loading = _read_test(om, test, pulses=True)
     bar = read_bar(om, test.bar)
     specimen = read_specimen(om, test.specimen, specimen_roots)
     warnings = [] if test.pressure else ["The record has no launch pressure."]
-    pulse = measure_incident_pulse(measured.time, measured.incident)
+    pulse = measure_incident_pulse(loading.time, loading.strain)
     velocity = stress = applied = travel = None
     if pulse is None:
         warnings.append("The incident pulse has no plateau to read the velocity from.")
@@ -308,7 +325,7 @@ def read_recorded_shot(
         velocity = 2.0 * bar.wave_speed * pulse.strain / trap_share(test.trap)
         stress = bar.density * bar.wave_speed ** 2 * pulse.strain
         applied = stress * bar.area / specimen.area
-        travel = bar_end_travel(measured.time, measured.incident, bar.wave_speed)
+        travel = bar_end_travel(loading.time, loading.strain, bar.wave_speed)
     return RecordedShot(test, measured, bar, specimen, velocity, stress, applied,
                         travel, tuple(warnings))
 
@@ -365,7 +382,7 @@ def compare_test(
     ValueError
         If the test's signals cannot be read.
     """
-    measured = read_measured(om, test)
+    measured, loading = _read_test(om, test, pulses=False)
     predictions: dict[Method, Response] = {}
     skipped: dict[Method, str] = {}
     shot = velocity = None
@@ -381,8 +398,8 @@ def compare_test(
             predictions["measured_pulse"] = shpb_predict(
                 source, read_bar(om, test.bar),
                 read_specimen(om, test.specimen, specimen_roots), material,
-                measured_pulse=MeasuredPulse(measured.time, measured.incident),
-                t_span=(float(measured.time[0]), float(measured.time[-1])))
+                measured_pulse=loading,
+                t_span=(float(loading.time[0]), float(measured.time[-1])))
         except ValueError as exc:
             skipped["measured_pulse"] = str(exc)
     if "from_pressure" in methods:

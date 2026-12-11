@@ -37,6 +37,8 @@ catalog ────────── power_law ─ PowerLaw ─┴─ any Stre
 
 `read_recorded_shot` gives a recorded test in a plan's terms instead, to set beside plans: velocity `2 c ε / share` from the incident plateau (as the launch history reads it), incident stress `ρ c² ε` (a plan's `share ρ c V / 2`), applied stress, peak strain and stress, mean strain rate, bar-end travel, and the three bar pulses turned positive-compressive, the solver's sign; with the momentum trap gap on record.
 
+Both read a test up to the operator's response end (`dyn:hasResponseEndIndex`, `RecordedTest.response_end`), as every consumer of a record does (`dynamat.mechanical.shpb.io.response_end`): the measured strain, rate, stress and bar pulses, their peaks and the errors stop there, and so does the `measured_pulse` solve. The incident pulse is the loading and is read whole for the velocity, the bar-end travel and the `measured_pulse` input.
+
 ## The Momentum Trap Gap
 
 With a tailored gap (`dyn:hasMomentumTrapTailoredDistance`, between the cap and the incident momentum trap) the trap closes once the incident bar's impact end has moved by the gap. The end moves at the particle velocity `c ε(t)`, so `bar_end_travel` integrates `u(t) = c ∫ ε dt` over a pulse, planned or recorded:
@@ -95,7 +97,7 @@ Recorded shots:
 
 Recorded tests:
 - `list_specimens(om, material) -> list[SpecimenRef]`, `read_specimen(om, uri) -> SpecimenGeometry`
-- `LaunchHistory.tests(specimens) -> list[RecordedTest]` — the analysed tests of those specimens, each with the trap gap on record
+- `LaunchHistory.tests(specimens) -> list[RecordedTest]` — the analysed tests of those specimens, each with the trap gap and the response end on record
 - `compare_test(om, history, test, material, source, methods=METHODS) -> Comparison` — measurement, predictions, errors, and why a method was skipped
 - `comparison_table(om, comparisons) -> pandas.DataFrame` — one row per test, for a table or a CSV file
 - `read_recorded_shot(om, test) -> RecordedShot` — the test as a plan describes a shot (same attribute names as `Shot`; `response` is the measurement with all three bar pulses)
