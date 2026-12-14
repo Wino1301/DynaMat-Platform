@@ -538,12 +538,19 @@ class PlotlyPlotWidget(BasePlotWidget):
         """
         Clear all traces from a subplot (or all subplots).
 
+        The bands, reference lines and spans go with them only when all
+        subplots are cleared: plotly keeps no record of their subplot.
+
         Args:
             subplot_idx: Specific subplot to clear, or None for all
         """
         if subplot_idx is None:
             # Clear all traces
             self.fig.data = []
+            self.fig.layout.shapes = ()
+            if self.get_subplot_count() == 1:
+                # The labels of reference lines; in a grid also the titles.
+                self.fig.layout.annotations = ()
             self._traces.clear()
         else:
             # Clear only traces from specific subplot

@@ -9,7 +9,8 @@ calls. Embeds a ``FigureCanvasQTAgg`` plus optional
 multi-panel subplot layouts, ``fill_between`` for uncertainty
 bands, font / line / grid styling driven by :class:`PlottingConfig`,
 and named matplotlib style presets via
-:meth:`apply_style_preset`. Always available — no optional
+:meth:`apply_style_preset`. The toolbar exports the plotted data to
+CSV (:meth:`open_export_dialog`). Always available — no optional
 dependencies beyond matplotlib itself.
 
 Ontology Terms
@@ -26,19 +27,23 @@ Related Modules
 ---------------
 - :mod:`dynamat.gui.widgets.plotting.base_plot_widget` — abstract
   interface implemented here
+- :mod:`dynamat.gui.widgets.plotting.figure_export` — reads the
+  figure's data for the CSV export
 - :mod:`dynamat.gui.widgets.plotting.plot_widget_factory` — factory
   that picks this widget when ``Config.PLOT_BACKEND == "matplotlib"``
   or when plotly is unavailable
 """
 
 import logging
+import re
+from pathlib import Path
 from typing import Dict, List, Optional, Any, Union, Tuple
 import uuid
 
 import numpy as np
 
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QToolBar, QSizePolicy
+    QFileDialog, QMessageBox, QWidget, QVBoxLayout, QHBoxLayout, QToolBar, QSizePolicy
 )
 from PyQt6.QtCore import pyqtSignal, Qt
 from PyQt6.QtGui import QAction
@@ -47,6 +52,7 @@ from PyQt6.QtGui import QAction
 import matplotlib
 matplotlib.use('QtAgg')  # Set backend before importing pyplot
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
+from matplotlib.artist import Artist
 from matplotlib.figure import Figure
 from matplotlib.axes import Axes
 
@@ -55,8 +61,13 @@ from rdflib import URIRef
 from .base_plot_widget import BasePlotWidget
 from .plotting_config import PlottingConfig
 from .data_series_widget import DataSeriesWidget
+from .figure_export import Band, read_figure
 
 logger = logging.getLogger(__name__)
+
+#: File types of the export dialog; the choice says which points are written.
+_VISIBLE_FILTER = "CSV, visible range (*.csv)"
+_ALL_FILTER = "CSV, all points (*.csv)"
 
 
 class MatplotlibPlotWidget(BasePlotWidget):
@@ -114,6 +125,12 @@ class MatplotlibPlotWidget(BasePlotWidget):
         # Axes list for subplots
         self._axes: List[Axes] = []
 
+        # Bands, reference lines and spans by artist, with their subplot:
+        # they have no trace ID, but go when the traces are cleared.
+        self._decorations: Dict[Artist, int] = {}
+        # Arrays behind the bands, for the export (the artist keeps an outline)
+        self._bands: Dict[Artist, Band] = {}
+
         # Setup UI
         self._setup_ui(show_toolbar)
 
@@ -137,6 +154,10 @@ class MatplotlibPlotWidget(BasePlotWidget):
         if show_toolbar:
             self.toolbar = NavigationToolbar2QT(self.canvas, self)
             self.toolbar.addSeparator()
+            export_action = QAction("CSV", self)
+            export_action.setToolTip("Export the plotted data to a CSV file")
+            export_action.triggered.connect(self.open_export_dialog)
+            self.toolbar.addAction(export_action)
             settings_action = QAction("\u2699", self)
             settings_action.setToolTip("Plot Settings")
             settings_action.triggered.connect(self.open_settings_dialog)
@@ -450,6 +471,10 @@ class MatplotlibPlotWidget(BasePlotWidget):
         """
         Clear all traces from a subplot (or all subplots).
 
+        The bands, reference lines and spans drawn through this widget go
+        with them; labels, title and limits stay (:meth:`clear` drops
+        those too).
+
         Args:
             subplot_idx: Specific subplot to clear, or None for all
         """
@@ -463,7 +488,19 @@ class MatplotlibPlotWidget(BasePlotWidget):
         for trace_id in to_remove:
             del self._traces[trace_id]
 
+        for artist, idx in list(self._decorations.items()):
+            if subplot_idx is None or idx == subplot_idx:
+                artist.remove()
+                del self._decorations[artist]
+                self._bands.pop(artist, None)
+
         logger.debug(f"Cleared {len(to_remove)} traces")
+
+    def _decorate(self, artist: Artist, subplot_idx: Optional[int]) -> None:
+        """Remember *artist*, so that :meth:`clear_traces` removes it."""
+        self._decorations[artist] = (
+            subplot_idx if subplot_idx is not None else self._active_subplot
+        )
 
     # =========================================================================
     # Reference Lines
@@ -500,13 +537,15 @@ class MatplotlibPlotWidget(BasePlotWidget):
         ax = self._get_ax(subplot_idx)
 
         if orientation.lower() in ('h', 'horizontal'):
-            ax.axhline(y=value, color=color, linestyle=linestyle,
-                      linewidth=linewidth, alpha=alpha, label=label)
+            line = ax.axhline(y=value, color=color, linestyle=linestyle,
+                              linewidth=linewidth, alpha=alpha, label=label)
         elif orientation.lower() in ('v', 'vertical'):
-            ax.axvline(x=value, color=color, linestyle=linestyle,
-                      linewidth=linewidth, alpha=alpha, label=label)
+            line = ax.axvline(x=value, color=color, linestyle=linestyle,
+                              linewidth=linewidth, alpha=alpha, label=label)
         else:
             logger.warning(f"Unknown orientation: {orientation}")
+            return
+        self._decorate(line, subplot_idx)
 
     def add_horizontal_span(
         self,
@@ -518,7 +557,7 @@ class MatplotlibPlotWidget(BasePlotWidget):
     ):
         """Add a horizontal span (shaded region)."""
         ax = self._get_ax(subplot_idx)
-        ax.axhspan(ymin, ymax, color=color, alpha=alpha)
+        self._decorate(ax.axhspan(ymin, ymax, color=color, alpha=alpha), subplot_idx)
 
     def add_vertical_span(
         self,
@@ -530,7 +569,7 @@ class MatplotlibPlotWidget(BasePlotWidget):
     ):
         """Add a vertical span (shaded region)."""
         ax = self._get_ax(subplot_idx)
-        ax.axvspan(xmin, xmax, color=color, alpha=alpha)
+        self._decorate(ax.axvspan(xmin, xmax, color=color, alpha=alpha), subplot_idx)
 
     # =========================================================================
     # Fill Between (Uncertainty Bands)
@@ -568,7 +607,9 @@ class MatplotlibPlotWidget(BasePlotWidget):
             kwargs['color'] = color
         if label:
             kwargs['label'] = label
-        ax.fill_between(x, y_low, y_high, **kwargs)
+        band = ax.fill_between(x, y_low, y_high, **kwargs)
+        self._decorate(band, subplot_idx)
+        self._bands[band] = (x, y_low, y_high)
 
     # =========================================================================
     # Multi-Panel Support
@@ -585,7 +626,7 @@ class MatplotlibPlotWidget(BasePlotWidget):
         Note:
             This clears all existing traces and creates new axes.
         """
-        self._traces.clear()
+        self._forget_artists()
         self._axis_config.clear()
         self._create_subplots(rows, cols)
         logger.debug(f"Configured {rows}x{cols} subplot layout")
@@ -850,10 +891,86 @@ class MatplotlibPlotWidget(BasePlotWidget):
 
     def clear(self):
         """Clear all content from all subplots."""
-        self._traces.clear()
+        self._forget_artists()
         for ax in self._axes:
             ax.clear()
         self._axis_config.clear()
+
+    def _forget_artists(self) -> None:
+        """Drop the records of what is drawn; the axes are being emptied."""
+        self._traces.clear()
+        self._decorations.clear()
+        self._bands.clear()
+
+    # =========================================================================
+    # Data Export
+    # =========================================================================
+
+    def export_data(self, filepath: Union[str, Path], visible_only: bool = True) -> List[str]:
+        """
+        Write the data the figure shows to a CSV file.
+
+        Covers everything on the figure, also what a page drew straight on
+        the axes; see :mod:`.figure_export` for the columns.
+
+        Args:
+            filepath: Output file path
+            visible_only: Only what lies within the current axis limits;
+                False writes every point
+
+        Returns:
+            Kinds of artists on the plot that the file leaves out; normally
+            empty
+
+        Raises:
+            ValueError: The figure shows no data
+            OSError: The file could not be written
+        """
+        table = read_figure(self.figure, self._bands, visible_only=visible_only)
+        if not table.columns:
+            raise ValueError("The plot shows no data to export.")
+        table.write_csv(filepath)
+        logger.info(f"Exported {len(table.columns)} columns to: {filepath}")
+        return table.skipped
+
+    def open_export_dialog(self) -> None:
+        """Ask for a file and export the plotted data to it.
+
+        Warns first when a plotted material is export controlled
+        (``controlled_materials``); the user may go on.
+        """
+        names = self.controlled_materials()
+        if names:
+            QMessageBox.warning(
+                self, "Export-controlled material",
+                f"Export controlled: {', '.join(names)}.\n\n"
+                "The exported file will hold data of this material. Keep it out "
+                "of the synced data folder, and do not share or publish it "
+                "without clearance.",
+            )
+
+        title = re.sub(r"[^\w.-]+", "_", self._axes[0].get_title()).strip("_.")
+        # The folder the toolbar's own "save the figure" starts in and updates.
+        folder = Path(matplotlib.rcParams["savefig.directory"]).expanduser()
+        path, chosen = QFileDialog.getSaveFileName(
+            self, "Export the plotted data", str(folder / f"{title or 'plot_data'}.csv"),
+            f"{_VISIBLE_FILTER};;{_ALL_FILTER}",
+        )
+        if not path:
+            return
+        matplotlib.rcParams["savefig.directory"] = str(Path(path).parent)
+        try:
+            skipped = self.export_data(path, visible_only=chosen != _ALL_FILTER)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Not exported", str(exc))
+            return
+        if skipped:
+            QMessageBox.information(
+                self, "Exported in part",
+                f"Saved to {path}.\n\nNot in the file: {', '.join(sorted(set(skipped)))}.",
+            )
+        elif self.toolbar is not None:
+            self.toolbar.set_message(f"Exported to {Path(path).name}")
 
     # =========================================================================
     # Event Handlers
