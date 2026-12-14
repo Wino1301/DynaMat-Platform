@@ -14,7 +14,8 @@ overlay against time, and a specimen's experimental and simulated stress-strain
 curves overlay on one axis (sim drawn dashed). A "Show uncertainty" toggle
 shades each experiment series' relative standard uncertainty (from the saved
 test TTL) as a `y +/- |y|*u` ribbon, and an "Aggregate" action reduces a
-material's repeats to a median + spread band via `dynamat.analysis`. The
+material's repeats to a median + spread band via `dynamat.analysis`. "Export
+Data" writes the curves in view to a CSV file (see the plotting README). The
 platform's existing plotting stack does the rendering and settings dialog, so
 this widget is mostly orchestration: discovery, file load, the X/Y selectors,
 and a redraw callback over a `list[PlotDataSource]`.

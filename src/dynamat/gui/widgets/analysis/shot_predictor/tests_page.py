@@ -44,7 +44,9 @@ from dynamat.mechanical.shpb.planning import (
     METHODS, Comparison, LaunchHistory, Method, RecordedTest, compare_test,
     comparison_table,
 )
-from dynamat.ontology.query.export_control import is_material_export_controlled
+from dynamat.ontology.query.export_control import (
+    export_controlled_names, is_material_export_controlled,
+)
 
 from .display import Units, describe_error, instance_items, number_item
 from .material_bar import FlowChoice
@@ -176,7 +178,7 @@ class TestsPage(QWidget):
             ("Stress-strain", "True strain", "True stress (MPa)"),
             ("Incident pulse", "Time (µs)", "Incident strain"),
             ("Strain", "Time (µs)", "True strain"),
-        ))
+        ), self._controlled_materials)
         lower = QWidget()
         rows = QVBoxLayout(lower)
         rows.setContentsMargins(0, 0, 0, 0)
@@ -398,6 +400,11 @@ class TestsPage(QWidget):
     # ------------------------------------------------------------------
     # Plots
     # ------------------------------------------------------------------
+
+    def _controlled_materials(self) -> list[str]:
+        """The material of the predictions, when it is export controlled."""
+        return export_controlled_names(
+            self._om, [self._choice.material] if self._choice else [])
 
     def _draw(self) -> None:
         """Plot the first selected test that was predicted."""

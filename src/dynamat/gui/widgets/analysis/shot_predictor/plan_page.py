@@ -62,6 +62,7 @@ from dynamat.mechanical.shpb.planning import (
     typical_ramps,
 )
 from dynamat.models.calibration.pinn.forward.inputs import SpecimenGeometry
+from dynamat.ontology.query.export_control import export_controlled_names
 
 from .display import (
     Units, describe_error, fill_combo, instance_items, number_item,
@@ -143,6 +144,7 @@ class Plan:
     labels: tuple[str, str, str, str]   # material, striker, shaper, size
     shot: Shot | RecordedShot
     source: str                         # flow stress, or the recorded test
+    material: str                       # URI, "" when none was chosen
 
     @property
     def recorded(self) -> bool:
@@ -294,7 +296,7 @@ class PlanPage(QWidget):
             ("Stress-strain", "True strain", "True stress (MPa)"),
             ("Bar pulses", "Time (µs)", "Bar stress (MPa)"),
             ("Strain rate", "True strain", "True strain rate (1/s)"),
-        ))
+        ), self._controlled_materials)
         lower = QWidget()
         rows = QVBoxLayout(lower)
         rows.setContentsMargins(0, 0, 0, 0)
@@ -531,7 +533,7 @@ class PlanPage(QWidget):
 
     def _add(self, choice: FlowChoice, labels: tuple[str, str, str, str], shot: Shot) -> None:
         self._count += 1
-        self._add_row(Plan(self._count, labels, shot, choice.name))
+        self._add_row(Plan(self._count, labels, shot, choice.name, choice.material))
 
     # ------------------------------------------------------------------
     # Recorded tests
@@ -547,8 +549,8 @@ class PlanPage(QWidget):
         if not tests:
             return
         choice = self._flow()
-        material = ("" if choice is None
-                    else self._om.namespace_manager.extract_local_name(choice.material))
+        uri = "" if choice is None else choice.material
+        material = self._om.namespace_manager.extract_local_name(uri) if uri else ""
         names = {uri: label for cls in ("dyn:StrikerBar", "dyn:PulseShaper")
                  for label, uri in instance_items(self._om, cls)}
 
@@ -568,7 +570,7 @@ class PlanPage(QWidget):
                 labels = (material, name(shot.test.striker), name(shot.test.shaper),
                           self._size_label(shot))
                 self._add_row(Plan(self._count, labels, shot,
-                                   f"Measured, {_short(shot.test.test_id)}"),
+                                   f"Measured, {_short(shot.test.test_id)}", uri),
                               keep_selection=True)
 
         self._runner.run("recorded", "Reading the recorded test ...", read, add)
@@ -653,6 +655,14 @@ class PlanPage(QWidget):
         for row in sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True):
             self.table.removeRow(row)
         self._draw()
+
+    def _controlled_materials(self) -> list[str]:
+        """Export-controlled materials of the selected rows."""
+        plans = self.selected_plans()
+        local_name = self._om.namespace_manager.extract_local_name
+        return export_controlled_names(
+            self._om, [plan.material for plan in plans],
+            specimens=[local_name(p.shot.test.specimen) for p in plans if p.recorded])
 
     def _draw(self) -> None:
         """Plot the selected rows over each other."""

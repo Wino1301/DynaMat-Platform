@@ -10,14 +10,19 @@ Validates that:
   group never mixes the experiment / sim column schemas (the mix is what
   crashed ``aggregate_by_interp``).
 - Different materials stay in different groups; first-seen order is preserved.
+- The export-controlled materials named before a data export come from the
+  loaded specimens; a file opened from the restricted tree counts by itself.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 
+import dynamat.config as config_mod
+from dynamat.gui.widgets.visualization import visualization_widget as widget_module
 from dynamat.gui.widgets.visualization.data_source import PlotDataSource
 from dynamat.gui.widgets.visualization.visualization_widget import VisualizationWidget
 
@@ -31,6 +36,30 @@ def _src(specimen_id: str, kind: str) -> PlotDataSource:
         dataframe=pd.DataFrame({"a": [0.0]}),
         run_name="SimRun_001" if kind == "simulation" else None,
     )
+
+
+class TestControlledMaterials:
+    """What the data export warns about."""
+
+    def _names(self, sources):
+        widget = SimpleNamespace(ontology_manager=object(), _sources=sources)
+        return VisualizationWidget._controlled_materials(widget)
+
+    def test_by_specimen(self, monkeypatch):
+        monkeypatch.setattr(
+            widget_module, "export_controlled_names",
+            lambda _om, specimens: ["Secret"] if "DYNML-SCX-0001" in specimens else [])
+        assert self._names([_src("DYNML-SCX-0001", "raw")]) == ["Secret"]
+        assert self._names([_src("DYNML-A356-0001", "raw")]) == []
+
+    def test_a_file_of_the_restricted_tree(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(config_mod.config, "RESTRICTED_DATA_DIR", tmp_path)
+        monkeypatch.setattr(
+            widget_module, "export_controlled_names", lambda _om, specimens: [])
+        source = _src("curve", "processed")
+        assert self._names([source]) == []
+        source.path = tmp_path / "calibration" / "curve.csv"
+        assert self._names([source]) == ["curve.csv"]
 
 
 class TestAggregateGroups:
