@@ -1645,6 +1645,11 @@ class _FEASubForm(QWidget):
                 try:
                     self.preview_panel.update_from_npz(
                         npz_paths[0], extra_summary_lines=extras,
+                        material_uris=[
+                            self._resolved_chain.batch_uri,
+                            self._resolved_chain.phase1_material_uri,
+                            self._resolved_chain.phase2_material_uri,
+                        ],
                     )
                 except Exception as exc:
                     logger.warning("Preview render failed: %s", exc)

@@ -74,6 +74,8 @@ from PyQt6.QtWidgets import (
 )
 
 from ....analysis import aggregate_by_interp, gating_mask
+from ....config import config
+from ....ontology.query.export_control import export_controlled_names
 # NOTE: ``create_plot_widget`` / ``plot_aggregate_band`` are imported at
 # their call sites, not here.  ``main_window`` imports this widget at
 # module level, so a top-level ``from ..plotting import ...`` forces the
@@ -271,14 +273,22 @@ class VisualizationWidget(QWidget):
         self.settings_btn.clicked.connect(self._on_settings)
         self.save_btn = QPushButton("Save Image…")
         self.save_btn.clicked.connect(self._on_save_image)
+        self.export_btn = QPushButton("Export Data…")
+        self.export_btn.setToolTip("Write the plotted curves to a CSV file")
         controls.addWidget(self.settings_btn)
         controls.addWidget(self.save_btn)
+        controls.addWidget(self.export_btn)
         layout.addLayout(controls)
 
         # Deferred — see the module-header note on the plotting import.
         from ..plotting import create_plot_widget
 
         self.plot = create_plot_widget(self.ontology_manager, self.qudt_manager)
+        self.plot.controlled_materials = self._controlled_materials
+        if hasattr(self.plot, "open_export_dialog"):
+            self.export_btn.clicked.connect(self.plot.open_export_dialog)
+        else:
+            self.export_btn.setEnabled(False)       # plotly has no data export
         layout.addWidget(self.plot, stretch=1)
 
         return panel
@@ -767,6 +777,20 @@ class VisualizationWidget(QWidget):
         )
         if path_str:
             self.plot.save_figure(path_str)
+
+    def _controlled_materials(self) -> list[str]:
+        """Export-controlled materials among the loaded sources.
+
+        A file opened from the restricted tree whose name gives no specimen
+        is named itself.
+        """
+        names = export_controlled_names(
+            self.ontology_manager, specimens=[s.specimen_id for s in self._sources])
+        restricted = config.RESTRICTED_DATA_DIR.resolve()
+        return names or sorted({
+            source.path.name for source in self._sources
+            if source.path.resolve().is_relative_to(restricted)
+        })
 
     def _show_placeholder(self, message: str) -> None:
         """Clear the plot and show *message* as the axis title."""

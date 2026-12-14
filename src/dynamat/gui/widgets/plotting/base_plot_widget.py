@@ -29,7 +29,7 @@ Related Modules
 """
 
 import logging
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
@@ -85,6 +85,10 @@ class BasePlotWidget(QWidget):
     resolver : SeriesMetadataResolver
         Shared resolver. Subclasses reuse this rather than building
         their own.
+    controlled_materials : callable returning list of str
+        Names the export-controlled materials now plotted, for the warning
+        before their data is exported. The owner of the plot sets it; the
+        default names none.
     traceClicked : pyqtSignal[str, float, float]
         Emitted with ``(trace_id, x, y)`` on click.
     rangeSelected : pyqtSignal[float, float]
@@ -164,6 +168,9 @@ class BasePlotWidget(QWidget):
 
         # Axis configuration per subplot
         self._axis_config: Dict[int, Dict[str, str]] = {}
+
+        # Export-controlled materials now plotted; the owner knows them
+        self.controlled_materials: Callable[[], List[str]] = list
 
     # =========================================================================
     # Methods to be implemented by subclasses
@@ -285,6 +292,8 @@ class BasePlotWidget(QWidget):
     def clear_traces(self, subplot_idx: int = None):
         """
         Clear all traces from a subplot (or all subplots).
+
+        Their bands, and the reference lines and spans, go with them.
 
         Args:
             subplot_idx: Specific subplot to clear, or None for all
@@ -543,7 +552,8 @@ class BasePlotWidget(QWidget):
             still fire per their flags.
         clear : bool, optional
             If True (default), :meth:`clear_traces` runs on
-            ``subplot_idx`` before any specs are drawn.
+            ``subplot_idx`` before any specs are drawn. It also removes
+            the reference lines: add those after this call.
         grid : bool, optional
             If True (default), :meth:`enable_grid` runs after specs are
             drawn.

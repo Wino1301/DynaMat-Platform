@@ -16,7 +16,7 @@ Related Modules
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 from PyQt6.QtWidgets import QTabWidget, QWidget
@@ -48,12 +48,16 @@ class PlotTabs(QTabWidget):
         For the plot widgets.
     plots : Iterable of (str, str, str)
         Tab title, x label and y label of each plot.
+    controlled_materials : callable returning list of str
+        Names the export-controlled materials now plotted, for the warning
+        before a plot's data is exported.
     parent : QWidget or None, optional
         Qt parent.
     """
 
     def __init__(
         self, om: Any, plots: Iterable[tuple[str, str, str]],
+        controlled_materials: Callable[[], list[str]],
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -63,6 +67,7 @@ class PlotTabs(QTabWidget):
             plot.setMinimumHeight(_MIN_HEIGHT)
             plot.set_xlabel(x_label)
             plot.set_ylabel(y_label)
+            plot.controlled_materials = controlled_materials
             self.addTab(plot, title)
             self.plots.append(plot)
         self.draw(*([] for _ in self.plots))

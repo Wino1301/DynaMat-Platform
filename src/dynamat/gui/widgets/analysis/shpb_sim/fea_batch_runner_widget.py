@@ -232,6 +232,7 @@ class FEABatchRunnerWidget(QWidget):
                 self.ontology_manager, self.ontology_manager.qudt_manager,
                 show_toolbar=True, parent=panel,
             )
+            self._plot.controlled_materials = self._controlled_materials
             v.addWidget(self._plot, stretch=1)
         except Exception as exc:
             logger.error("Could not create comparison plot widget: %s", exc, exc_info=True)
@@ -408,6 +409,13 @@ class FEABatchRunnerWidget(QWidget):
     def _on_row_clicked(self, row: int, _col: int) -> None:
         if 0 <= row < len(self._rows):
             self._plot_specimen(self._rows[row].specimen_id)
+
+    def _controlled_materials(self) -> list[str]:
+        """The plotted specimen's material, when it is export controlled."""
+        from .....ontology.query import export_controlled_names
+
+        return export_controlled_names(
+            self.ontology_manager, specimens=[self._current_plot_specimen])
 
     def _plot_specimen(self, specimen_id: str) -> None:
         """Overlay the specimen's experimental + simulated true stress-strain."""

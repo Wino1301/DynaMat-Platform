@@ -327,6 +327,39 @@ class TestPlanPage:
         assert page.table.rowCount() == 0
 
 
+@pytest.fixture
+def controlled(tab):
+    """Flag the campaign's material as export controlled."""
+    flag = (URIRef(DYN + "PT_NoCard"), URIRef(DYN + "isExportControlled"), Literal(True))
+    tab._om.graph.add(flag)
+    yield
+    tab._om.graph.remove(flag)
+
+
+class TestExportWarning:
+    """Every plot names the controlled material it shows, for its data export."""
+
+    def test_planned_and_recorded_rows(self, tab, finish, controlled):
+        page = tab.plan_page
+        names = page.plots.plots[0].controlled_materials
+        assert names() == []                            # nothing plotted
+        _predict(tab, finish, "Launch pressure", 40.0)
+        assert names() == ["PT_NoCard"]
+        choose(page.specimen_combo, page.specimen_combo.itemData(1).rsplit("#", 1)[-1])
+        page.recorded_button.click()
+        finish(tab.runner)
+        assert len(page.selected_plans()) == 2
+        assert names() == ["PT_NoCard"]
+
+    def test_recorded_tests_page(self, tab, finish, controlled):
+        page = tab.tests_page
+        names = page.plots.plots[0].controlled_materials
+        assert names() == []
+        page.compare(page.tests()[:1])
+        finish(tab.runner)
+        assert names() == ["PT_NoCard"]
+
+
 class TestTestsPage:
     def test_compare_all(self, tab, finish):
         page = tab.tests_page

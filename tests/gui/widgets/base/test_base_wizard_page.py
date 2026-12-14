@@ -764,6 +764,19 @@ class TestCreatePlot:
         # Layout received the widget
         assert layout.count() == 1
 
+    def test_the_plot_can_ask_for_its_controlled_materials(self, page, state, monkeypatch):
+        """The warning before a data export reads the state at that moment."""
+        plot = QLabel("fake plot")
+        monkeypatch.setattr(
+            "dynamat.gui.widgets.plotting.create_plot_widget", lambda *a, **kw: plot)
+        monkeypatch.setattr(
+            "dynamat.ontology.query.export_controlled_names",
+            lambda _om, uris: [uri for uri in uris if uri == "dyn:Secret"])
+        page._create_plot(layout=QVBoxLayout())
+        assert plot.controlled_materials() == []        # no material yet
+        state.material_uri = "dyn:Secret"
+        assert plot.controlled_materials() == ["dyn:Secret"]
+
     def test_factory_failure_inserts_placeholder_label(self, page, monkeypatch):
         def _bad_factory(*a, **kw):
             raise RuntimeError("backend missing")

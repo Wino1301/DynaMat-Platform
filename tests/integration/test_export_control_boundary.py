@@ -76,6 +76,7 @@ from dynamat.ontology.query.export_control import (
     calibration_root_for_material,
     controlled_material_codes,
     controlled_material_uris,
+    export_controlled_names,
     individuals_dir_for_flag,
     is_material_export_controlled,
     lattice_designs_root_for_materials,
@@ -220,6 +221,23 @@ def test_step_2_controlled_enumeration(stub_om):
     """Enumeration helpers surface exactly the flagged material + its code."""
     assert controlled_material_uris(stub_om) == [CONTROLLED_URI]
     assert controlled_material_codes(stub_om) == ["FCX"]
+
+
+def test_step_2_names_for_the_plot_warning(stub_om):
+    """Materials, batches and specimens resolve to the material's name, once.
+
+    A specimen counts by its ID, its URI local name or a file named after
+    it; a code that merely starts like a controlled one does not.
+    """
+    assert export_controlled_names(
+        stub_om, [None, OPEN_URI, CONTROLLED_URI, f"{DYN}Batch_OPN_001"],
+        specimens=["DYNML-FCX-0001"],
+    ) == ["FakeControlledAlloy"]
+    assert export_controlled_names(stub_om, [f"{DYN}Batch_FCX_001"]) == ["Batch_FCX_001"]
+    for name in ("DYNML_FCX_0001", "DYNML-FCX-0001_SHPBTest_raw"):
+        assert export_controlled_names(stub_om, specimens=[name]) == ["FakeControlledAlloy"]
+    assert export_controlled_names(
+        stub_om, specimens=[None, "DYNML-FCXA356-0001", "DYNML-OPN-0001", "ELASTIC_1"]) == []
 
 
 def test_step_3_specimen_root_routing(stub_om, routed_roots):

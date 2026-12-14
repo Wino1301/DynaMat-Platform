@@ -971,8 +971,7 @@ class TestResponseEndField:
     def test_one_end_line_however_often_the_end_moves(self, page, fresh_state):
         """Each step of the spin box redraws both plots: one end line and one t = 0 line, not one per step.
 
-        ``plot_traces`` clears the traces only; the page clears the plot
-        (reference lines too) before each redraw.
+        ``plot_traces`` removes the reference lines with the traces.
         """
         inc = _ramp_incident()
         fresh_state.aligned_pulses = {"incident": inc, "transmitted": 0.5 * inc, "reflected": -0.5 * inc}

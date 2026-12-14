@@ -20,6 +20,8 @@ Validates that:
   (``incident`` / ``transmitted`` / ``reflected``) in order.
 - Each pulse label defaults to the supplied ``default_text``
   argument (``"Not detected"`` by default).
+- :meth:`_plotted_materials` names the specimen's material, and none on
+  an elastic test.
 - The default group-box title is ``"Results"``; a custom title
   forwards to :meth:`BaseWizardPage._create_group_box`.
 """
@@ -79,6 +81,18 @@ def page(qtbot, ontology_manager):
     p = _DummyPage(state=state, ontology_manager=ontology_manager)
     qtbot.addWidget(p)
     return p
+
+
+# ============================================================================
+# _plotted_materials
+# ============================================================================
+
+def test_plotted_material_is_the_specimens(page):
+    uri = "https://dynamat.utep.edu/ontology#Al6061_T6"
+    page.state.specimen_data = {"https://dynamat.utep.edu/ontology#hasMaterial": uri}
+    assert page._plotted_materials() == [uri]
+    page.state.specimen_data = None                     # elastic: no specimen
+    assert page._controlled_materials() == []
 
 
 # ============================================================================
