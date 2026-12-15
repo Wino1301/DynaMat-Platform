@@ -96,6 +96,10 @@ _SUMMARY_KEYS: tuple[str, ...] = (
     "surface_backbone_strain_share",
     "surface_forward_bias_share",
     "surface_forward_bias_mpa",
+    "surface_solver_rmse_mpa",
+    "surface_solver_fast_rmse_ratio",
+    "surface_solver_early_rate_trend",
+    "surface_solver_late_rate_trend",
     "RMSE_median",
     "CCC_median",
 )

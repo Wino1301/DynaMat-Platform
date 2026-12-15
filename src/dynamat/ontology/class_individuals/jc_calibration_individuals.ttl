@@ -17,10 +17,10 @@
 # DynaMat Platform - JC Calibration Individual Instances
 # For ontology/class_individuals/jc_calibration_individuals.ttl
 #
-# 50 individuals:
+# 54 individuals:
 #   - 2 CalibrationMethod individuals (PINN, SimplifiedFit)
 #   - 5 DQV Dimensions (quality assessment categories)
-#   - 31 DQV Metrics (28 single-run + 3 ensemble)
+#   - 35 DQV Metrics (32 single-run + 3 ensemble)
 #   - 4 SurfacePhysicalityProfiles (JC 2026-08-14, 2026-11-06 and 2026-11-12 superseded, 2026-11-25; the ZA profile lives in
 #     za_calibration_individuals.ttl)
 #   - 7 SeriesType individuals (PINN output series)
@@ -156,7 +156,7 @@ dyn:AdequacyConcordanceMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     dqv:inDimension dyn:EnsembleRobustnessDimension .
 
 #################################################################
-#    DQV Metrics — Surface Physicality (16)
+#    DQV Metrics — Surface Physicality (23)
 #
 #    Computed by evaluate_surface_gate on the run's export-snapshot
 #    checkpoint over the full battery grid (assessment.run_battery),
@@ -259,6 +259,28 @@ dyn:SurfaceForwardBiasMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     dqv:inDimension dyn:SurfacePhysicalityDimension ;
     qudt:hasQuantityKind qkdv:Stress ;
     qudt:unit unit:MegaPA .
+
+dyn:SurfaceSolverRMSEMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Forward Solver RMSE"@en ;
+    rdfs:comment "Median over tests of the forward solver's RMSE against the test: each test re-solved from rest at T_room at its own mean in-window rate (the Forward Predictions page's per-test rate), with the solver's own adiabatic heating and elastic cap, and compared on its in-window points on the gate mesh's strain span (from max(window start, 0.02)).  Unlike the assessment RMSE, which evaluates the network on the measured trajectory with the measured T*, this is what the forward problem delivers.  Report-only.  Added 2026-12-14 from the operator's reading of the Al7075-T6 scaling-form pilot (Arm 2, runs 291-310): the solver should predict each rate's curve, and at the higher rates it falls short.  Arm 2 reads 15.2-19.0 MPa."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension ;
+    qudt:hasQuantityKind qkdv:Stress ;
+    qudt:unit unit:MegaPA .
+
+dyn:SurfaceSolverFastRMSERatioMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Forward Solver Fast-Test RMSE Ratio"@en ;
+    rdfs:comment "Median forward-solver RMSE (dyn:SurfaceSolverRMSEMetric's per-test RMSE) of the tests at or above the 75th percentile of mean rate, over that of the rest.  Above 1 when the solver predicts the fast tests worse.  Report-only.  Added 2026-12-14.  The fast quartile on Al7075-T6 starts at 1647 /s; c5, Arm 1 and Arm 2 all read 1.0-1.9 (medians 1.51, 1.54, 1.58), so on those campaigns it describes the data and the model form more than the run."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
+
+dyn:SurfaceSolverEarlyRateTrendMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Forward Solver Early Rate Trend"@en ;
+    rdfs:comment "How much further the forward solver falls below the data at the fastest test than at the slowest, early in strain, as a fraction of the median observed stress.  Per test, the mean of sigma_solver - sigma_obs over its points in the first third of the gate mesh's strain span (ε 0.020-0.116 on Al7075-T6); then the least-squares slope of that on ln(rate) times the tests' ln-rate span.  Negative when the solver falls short at high rate.  Report-only.  Added 2026-12-14.  Arm 2 reads -0.040 to -0.086 (-27 to -58 MPa); across c5, Arm 1 and Arm 2 it correlates 0.99 with the head's C, because the collapsed network's rate response is the head's.  Read it with dyn:SurfaceSolverLateRateTrendMetric: a run that closes the early gap by raising C overshoots late."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
+
+dyn:SurfaceSolverLateRateTrendMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Forward Solver Late Rate Trend"@en ;
+    rdfs:comment "As dyn:SurfaceSolverEarlyRateTrendMetric, over the remaining two-thirds of the gate mesh's strain span; tests with no point there are left out of the fit.  Positive when the solver overshoots at high rate.  Report-only.  Added 2026-12-14.  Arm 2 reads -0.008 to +0.037.  Early and late together show the separable rate term's limit: the data's rate sensitivity is larger early in strain than late, and one C cannot carry both."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
 
 dyn:SurfaceGateMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     rdfs:label "Surface Gate"@en ;

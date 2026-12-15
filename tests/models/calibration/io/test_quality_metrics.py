@@ -38,7 +38,7 @@ class TestTable:
     def test_each_key_and_metric_once(self):
         keys = [key for key, _uri in QUALITY_METRICS]
         uris = [uri for _key, uri in QUALITY_METRICS]
-        assert len(set(keys)) == len(keys) == 25
+        assert len(set(keys)) == len(keys) == 29
         assert len(set(uris)) == len(uris)
 
     def test_every_metric_is_declared(self):

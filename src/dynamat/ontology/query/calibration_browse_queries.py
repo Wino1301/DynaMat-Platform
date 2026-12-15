@@ -155,6 +155,10 @@ _BROWSE_METRIC_MAP: dict[str, str] = {
     "SurfaceBackboneStrainShareMetric": "surface_backbone_strain_share",
     "SurfaceForwardBiasShareMetric":    "surface_forward_bias_share",
     "SurfaceForwardBiasMetric":         "surface_forward_bias_mpa",
+    "SurfaceSolverRMSEMetric":          "surface_solver_rmse_mpa",
+    "SurfaceSolverFastRMSERatioMetric": "surface_solver_fast_rmse_ratio",
+    "SurfaceSolverEarlyRateTrendMetric": "surface_solver_early_rate_trend",
+    "SurfaceSolverLateRateTrendMetric": "surface_solver_late_rate_trend",
     "SurfaceGateMetric":           "surface_gate",
 }
 

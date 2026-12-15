@@ -70,7 +70,7 @@ EPS_RANGE = (0.0, 0.5)
 RATE_RANGE = (100.0, 4000.0)
 TSTAR_RANGE = (0.0, 1.0)
 
-#: The nineteen keys every gate result carries.
+#: The twenty-three keys every gate result carries.
 _GATE_KEYS = (
     "rate_inversions", "max_inversion_depth_mpa", "rate_spread_frac",
     "f_eps_monotone", "f_rate_fall", "f_temp_ratio", "f_temp_rebound",
@@ -79,6 +79,8 @@ _GATE_KEYS = (
     "delta_strain_reversal", "delta_band_crossings", "delta_knee_share",
     "backbone_rate_share", "backbone_strain_share",
     "forward_bias_share", "forward_bias_mpa",
+    "solver_rmse_mpa", "solver_fast_rmse_ratio",
+    "solver_early_rate_trend", "solver_late_rate_trend",
     "gate_passed",
 )
 
@@ -765,7 +767,9 @@ class TestForwardBias:
         for key in _GATE_KEYS:
             if key.startswith("forward_bias") or key == "gate_passed":
                 continue
-            assert result[key] == pytest.approx(clean[key], abs=1e-9), key
+            assert result[key] == pytest.approx(
+                clean[key], abs=1e-9, nan_ok=True,
+            ), key
 
     def test_over_prediction_fails_too(self):
         rates = (1000.0, 2000.0, 4000.0)
@@ -812,6 +816,154 @@ class TestForwardBias:
             parameter_layer=_Head({r: -300.0 for r in rates}, tail=0.2),
         )
         assert result["forward_bias_share"] == 0.0
+
+
+#: Thermal properties the forward solver needs (Al7075-T6's).  The stub
+#: datasets above carry none, so every other test reads ``solver_*`` NaN.
+_THERMAL = {
+    "density": 2810.0, "specific_heat": 960.0,
+    "melting_point": 908.0, "T_room": 293.0,
+}
+
+#: Last strain of the solver comparison's early band on the stub traces:
+#: the first third of the gate span, 0.02 (mesh floor) to 0.4.
+_EARLY_END = 0.02 + (0.4 - 0.02) / 3.0
+
+_SOLVER_KEYS = (
+    "solver_rmse_mpa", "solver_fast_rmse_ratio",
+    "solver_early_rate_trend", "solver_late_rate_trend",
+)
+
+
+def _t_flat_network() -> SeparableNetwork:
+    """A clean surface whose ``f_temp`` is flat.
+
+    The solver integrates its own adiabatic heating, which no stub trace
+    reproduces; with a flat thermal branch the heating cannot move the
+    curve, so the solver's prediction is exactly the network at T* = 0.
+    """
+    return _network(f_temp=(1.0, 0.0))
+
+
+def _solver_dataset(net, rates, *, offset=0.0, early_bump=None):
+    """Traces whose observed stress is what the solver should predict.
+
+    ``offset`` (MPa) is added to every point; ``early_bump`` maps a rate
+    to MPa added at strains up to :data:`_EARLY_END` only.  A positive
+    value puts the data *above* the solver.
+    """
+    tests = []
+    for rate in rates:
+        trace = _test_stub(rate)
+        n = trace.strain.size
+        with torch.no_grad():
+            sigma = net(
+                torch.tensor(trace.strain, dtype=torch.float32),
+                torch.full((n,), rate, dtype=torch.float32),
+                torch.zeros(n, dtype=torch.float32),
+            ).numpy().astype(np.float64).reshape(-1)
+        sigma = sigma + offset
+        if early_bump and rate in early_bump:
+            sigma = sigma + early_bump[rate] * (trace.strain <= _EARLY_END)
+        trace.stress = sigma
+        tests.append(trace)
+    dataset = _dataset(*tests)
+    for name, value in _THERMAL.items():
+        setattr(dataset, name, value)
+    return dataset
+
+
+def _observed_median(dataset) -> float:
+    """Median observed stress on the 0.02-floored span, as the gate reads it."""
+    return float(np.median(np.concatenate(
+        [t.stress[t.strain >= 0.02] for t in dataset.tests],
+    )))
+
+
+class TestSolverRateFidelity:
+    """The forward-solver readings: report-only, banded by strain, trended on rate.
+
+    Three tests at 1000, 2000 and 4000 /s sit evenly in ``ln(rate)``, so
+    a least-squares trend across them is exactly the fastest test's
+    band bias minus the slowest's.
+    """
+
+    RATES = (1000.0, 2000.0, 4000.0)
+
+    def test_without_thermal_properties_nothing_is_measured(self):
+        result = evaluate_surface_gate(_network(), _observed_dataset())
+        for key in _SOLVER_KEYS:
+            assert np.isnan(result[key]), key
+        assert result["gate_passed"] == 1.0
+
+    def test_data_on_the_solver_reads_zero(self):
+        net = _t_flat_network()
+        result = evaluate_surface_gate(net, _solver_dataset(net, self.RATES))
+        assert result["solver_rmse_mpa"] == pytest.approx(0.0, abs=1e-3)
+        assert result["solver_early_rate_trend"] == pytest.approx(0.0, abs=1e-4)
+        assert result["solver_late_rate_trend"] == pytest.approx(0.0, abs=1e-4)
+
+    def test_a_uniform_miss_has_rmse_but_no_rate_trend(self):
+        """Off by the same amount at every rate: an offset, not a rate defect."""
+        net = _t_flat_network()
+        result = evaluate_surface_gate(
+            net, _solver_dataset(net, self.RATES, offset=-0.5),
+        )
+        assert result["solver_rmse_mpa"] == pytest.approx(0.5, abs=1e-3)
+        assert result["solver_fast_rmse_ratio"] == pytest.approx(1.0, abs=1e-2)
+        assert result["solver_early_rate_trend"] == pytest.approx(0.0, abs=1e-4)
+        assert result["solver_late_rate_trend"] == pytest.approx(0.0, abs=1e-4)
+
+    def test_fast_test_above_the_solver_early_reads_a_negative_early_trend(self):
+        """The Al7075-T6 pattern: the solver falls short at high rate, early in strain."""
+        net = _t_flat_network()
+        dataset = _solver_dataset(net, self.RATES, early_bump={4000.0: 0.6})
+        result = evaluate_surface_gate(net, dataset)
+        assert result["solver_early_rate_trend"] == pytest.approx(
+            -0.6 / _observed_median(dataset), rel=1e-2,
+        )
+        assert result["solver_late_rate_trend"] == pytest.approx(0.0, abs=1e-4)
+        assert result["solver_fast_rmse_ratio"] > 10.0
+
+    def test_report_only_the_verdict_and_every_gated_value_are_unchanged(self):
+        net = _t_flat_network()
+        clean = evaluate_surface_gate(net, _solver_dataset(net, self.RATES))
+        short = evaluate_surface_gate(
+            net, _solver_dataset(net, self.RATES, early_bump={4000.0: 2.0}),
+        )
+        assert short["solver_early_rate_trend"] < -0.3
+        for key in _GATE_KEYS:
+            if key in _SOLVER_KEYS:
+                continue
+            assert short[key] == pytest.approx(
+                clean[key], abs=1e-9, nan_ok=True,
+            ), key
+
+    def test_a_failed_solve_reads_nan_and_keeps_the_verdict(self, monkeypatch):
+        from dynamat.models.calibration.pinn.forward import solver
+
+        net = _t_flat_network()
+        dataset = _solver_dataset(net, self.RATES)
+        verdict = evaluate_surface_gate(net, dataset)["gate_passed"]
+
+        def _diverge(*_args, **_kwargs):
+            raise RuntimeError("solver diverged")
+
+        monkeypatch.setattr(solver, "constitutive_predict_multi", _diverge)
+        result = evaluate_surface_gate(net, dataset)
+        for key in _SOLVER_KEYS:
+            assert np.isnan(result[key]), key
+        assert result["gate_passed"] == verdict
+
+    def test_a_test_ending_inside_the_early_band_is_left_out_of_the_late_fit(self):
+        net = _t_flat_network()
+        dataset = _solver_dataset(net, self.RATES, early_bump={4000.0: 0.6})
+        short = _solver_dataset(net, (1500.0,)).tests[0]
+        short.w_point = (short.strain <= 0.1).astype(float)
+        dataset.tests.append(short)
+        result = evaluate_surface_gate(net, dataset)
+        assert np.isfinite(result["solver_late_rate_trend"])
+        assert result["solver_late_rate_trend"] == pytest.approx(0.0, abs=1e-4)
 
 
 class TestOntologyProfileSync:
@@ -1391,6 +1543,10 @@ _SURFACE_URIS = (
     "dyn:SurfaceBackboneStrainShareMetric",
     "dyn:SurfaceForwardBiasShareMetric",
     "dyn:SurfaceForwardBiasMetric",
+    "dyn:SurfaceSolverRMSEMetric",
+    "dyn:SurfaceSolverFastRMSERatioMetric",
+    "dyn:SurfaceSolverEarlyRateTrendMetric",
+    "dyn:SurfaceSolverLateRateTrendMetric",
     "dyn:SurfaceGateMetric",
 )
 
@@ -1418,6 +1574,10 @@ class TestDqvThreading:
             "surface_backbone_strain_share": 0.90,
             "surface_forward_bias_share": 0.0,
             "surface_forward_bias_mpa": 12.0,
+            "surface_solver_rmse_mpa": 16.2,
+            "surface_solver_fast_rmse_ratio": 1.59,
+            "surface_solver_early_rate_trend": -0.072,
+            "surface_solver_late_rate_trend": 0.022,
             "surface_gate_passed": 1.0,
         }
         uris = {m["metric_uri"] for m in quality_measurements(summary)}

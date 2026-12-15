@@ -21,7 +21,7 @@ Names, for the writers and readers:
   ``dyn:MeanBiasMetric`` / ``dyn:MaxAbsErrorMetric`` /
   ``dyn:ResidualAutocorrDataMetric`` -- the six fit-quality metrics every
   card states.
-- ``dyn:Surface*Metric`` (19) -- the Surface Physicality gate's criteria and
+- ``dyn:Surface*Metric`` (23) -- the Surface Physicality gate's criteria and
   verdict (``dyn:SurfaceGateMetric``), stated by PINN cards; see
   :mod:`dynamat.models.calibration.pinn.assessment.surface_gate`.
 - ``dqv:computedOn`` -- on a validation measurement, the run's
@@ -77,6 +77,10 @@ QUALITY_METRICS: tuple[tuple[str, str], ...] = FIT_QUALITY_METRICS + (
     ("surface_backbone_strain_share",   "dyn:SurfaceBackboneStrainShareMetric"),
     ("surface_forward_bias_share",      "dyn:SurfaceForwardBiasShareMetric"),
     ("surface_forward_bias_mpa",        "dyn:SurfaceForwardBiasMetric"),
+    ("surface_solver_rmse_mpa",         "dyn:SurfaceSolverRMSEMetric"),
+    ("surface_solver_fast_rmse_ratio",  "dyn:SurfaceSolverFastRMSERatioMetric"),
+    ("surface_solver_early_rate_trend", "dyn:SurfaceSolverEarlyRateTrendMetric"),
+    ("surface_solver_late_rate_trend",  "dyn:SurfaceSolverLateRateTrendMetric"),
     ("surface_gate_passed",             "dyn:SurfaceGateMetric"),
 )
 
