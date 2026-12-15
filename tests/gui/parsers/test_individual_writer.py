@@ -451,6 +451,7 @@ class TestReadIndividualDataBounds:
         dimensionless = data[DYN_NS + "hasJCHardeningExponent"]
         assert dimensionless == {
             "pattern": "bounds", "lower_bound": 0.01, "upper_bound": 1.0,
+            "role": "Specified",
         }
 
 
@@ -470,6 +471,7 @@ class TestReadIndividualDataQuantityValue:
             "value": 2700.0,
             "unit": str(UNIT["KiloGM-PER-M3"]),
             "quantity_kind": str(QKDV.Density),
+            "role": "Measured",
         }
         assert "reference_unit" not in density
 
