@@ -419,31 +419,36 @@ dyn:MetalJCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
     rdfs:comment "Level 1 fallback bounds for all metals. Wide ranges suitable for initial optimization."@en ;
     dyn:hasMaterialClass dyn:Metal ;
     dyn:hasJCYieldStrength [
-        a dyn:BoundsQuantityValue ;
+        a dyn:BoundsQuantityValue,
+            dyn:SpecifiedValue ;
         qudt:lowerBound "30.0"^^xsd:double ;
         qudt:upperBound "2000.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea
     ] ;
     dyn:hasHardeningConstant [
-        a dyn:BoundsQuantityValue ;
+        a dyn:BoundsQuantityValue,
+            dyn:SpecifiedValue ;
         qudt:lowerBound "50.0"^^xsd:double ;
         qudt:upperBound "3000.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea
     ] ;
     dyn:hasJCHardeningExponent [
-        a dyn:BoundsQuantityValue ;
+        a dyn:BoundsQuantityValue,
+            dyn:SpecifiedValue ;
         qudt:lowerBound "0.01"^^xsd:double ;
         qudt:upperBound "1.0"^^xsd:double
     ] ;
     dyn:hasStrainRateCoefficient [
-        a dyn:BoundsQuantityValue ;
+        a dyn:BoundsQuantityValue,
+            dyn:SpecifiedValue ;
         qudt:lowerBound "0.001"^^xsd:double ;
         qudt:upperBound "0.15"^^xsd:double
     ] ;
     dyn:hasThermalSofteningCoefficient [
-        a dyn:BoundsQuantityValue ;
+        a dyn:BoundsQuantityValue,
+            dyn:SpecifiedValue ;
         qudt:lowerBound "0.3"^^xsd:double ;
         qudt:upperBound "2.5"^^xsd:double
     ] .
