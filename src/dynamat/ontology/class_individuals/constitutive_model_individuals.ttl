@@ -9,9 +9,11 @@
 # DynaMat Platform - Constitutive Model Foundation Individuals
 # For ontology/class_individuals/constitutive_model_individuals.ttl
 #
-# The ontology mirror of the Python constitutive-model registry
+# The ontology mirror of the Python flow-stress models
 # (dynamat.models.constitutive).  Two vocabularies:
 #   - dyn:ConstitutiveModel individuals: the flow-stress model families.
+#     Johnson-Cook and Zerilli-Armstrong are calibrated (registry models);
+#     power-law hardening is read from a material's catalog values.
 #   - dyn:CrystalStructure individuals: the material descriptor that
 #     resolves the Zerilli-Armstrong calibration variant (FCC vs BCC; HCP
 #     has none).
@@ -28,6 +30,10 @@ dyn:JohnsonCook rdf:type owl:NamedIndividual, dyn:ConstitutiveModel ;
 dyn:ZerilliArmstrong rdf:type owl:NamedIndividual, dyn:ConstitutiveModel ;
     rdfs:label "Zerilli-Armstrong"@en ;
     rdfs:comment "Dislocation-mechanics-based flow-stress model (LS-DYNA *MAT_MODIFIED_ZERILLI_ARMSTRONG, MAT_065). Crystal-structure-dependent: the FCC and BCC branches differ structurally and are selected by dyn:hasCrystalStructure on the calibrated material. FEA deliverable: LS-DYNA MAT_065."@en .
+
+dyn:PowerLawHardening rdf:type owl:NamedIndividual, dyn:ConstitutiveModel ;
+    rdfs:label "Power-law hardening"@en ;
+    rdfs:comment "Strain hardening alone: sigma = sigma_y + K*eps^n, with no effect of strain rate or temperature. Three values on the dyn:Material: dyn:hasYieldStrength (sigma_y), dyn:hasHardeningConstant (K) and dyn:hasHardeningExponent (n), where eps is true strain. For predictions on a material without a calibrated card; it is not calibrated by the platform and has no parameter card."@en .
 
 #################################################################
 #    Crystal Structure individuals

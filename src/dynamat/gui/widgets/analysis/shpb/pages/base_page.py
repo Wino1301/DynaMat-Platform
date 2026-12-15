@@ -11,6 +11,11 @@ All generic wizard infrastructure (layout helpers, plot factory, form
 save/restore, SHACL validation chain, dialog conveniences) is
 inherited.
 
+Ontology Terms
+--------------
+- ``dyn:hasMaterial`` — the specimen's material, for the warning before
+  an export-controlled plot is exported
+
 Related Modules
 ---------------
 - :mod:`dynamat.gui.widgets.base.base_wizard_page` — supplies
@@ -24,6 +29,7 @@ from typing import Optional, TYPE_CHECKING
 from PyQt6.QtWidgets import QGroupBox, QGridLayout, QLabel
 
 from ....base.base_wizard_page import BaseWizardPage
+from ..constants import DYN_NS
 
 if TYPE_CHECKING:
     from ..state.analysis_state import SHPBAnalysisState
@@ -59,6 +65,10 @@ class BaseSHPBPage(BaseWizardPage):
         parent=None
     ):
         super().__init__(state, ontology_manager, qudt_manager, parent)
+
+    def _plotted_materials(self) -> list[str | None]:
+        """The specimen's material; none on an elastic test."""
+        return [(self.state.specimen_data or {}).get(f"{DYN_NS}hasMaterial")]
 
     @staticmethod
     def _voltage_ylabel(plot_widget) -> None:

@@ -1040,8 +1040,8 @@ class AlignmentPage(BaseSHPBPage):
                 signals, default_x=time, x_series_uri='dyn:Time',
             ))
             self._voltage_ylabel(self.aligned_plot)
-            # Reference line at t = 0 (added after plot_traces; the
-            # latter doesn't manage reference lines).
+            # Reference line at t = 0 (added after plot_traces, which
+            # removes the previous one with the traces).
             self.aligned_plot.add_reference_line(
                 orientation='v', value=0.0,
                 color='k', linestyle='--', linewidth=1, alpha=0.5,

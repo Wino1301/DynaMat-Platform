@@ -16,6 +16,8 @@ Validates that:
   ``dyn:hasSHPBCompressionTest`` contains the class name) is not parsed.
 - ``MeasuredTestIndex`` reads a file once, again when it changed, picks up
   a new file, forgets a deleted one, and survives an unreadable one.
+- A caller's own predicates replace the consensus's, and ``files`` says
+  which file each graph came from (the shot planner needs both).
 - Through ``ConsensusRunner``: count then run reads each file once, and a
   re-analysed test's new value is the one aggregated.
 """
@@ -26,12 +28,14 @@ import os
 from pathlib import Path
 
 import pytest
-from rdflib import Graph, Namespace, URIRef
+from rdflib import RDF, Graph, Namespace, URIRef
 from rdflib.compare import isomorphic
 
 from dynamat.config import config
 from dynamat.ontology.consensus import ConsensusRunner, consensus_runner, measured_tests
-from dynamat.ontology.consensus.measured_tests import MeasuredTestIndex, read_tests
+from dynamat.ontology.consensus.measured_tests import (
+    CONSENSUS_PREDICATES, MeasuredTestIndex, read_tests,
+)
 
 DYN = Namespace("https://dynamat.utep.edu/ontology#")
 QUDT = Namespace("http://qudt.org/schema/qudt/")
@@ -109,6 +113,9 @@ _WHOLE_FILE = {
         _PREFIXES + "dyn:Bar dyn:hasMaterial dyn:C350 .\n\n" + _test_ttl()),
     "value in a labelled node": (
         _PREFIXES + "_:b0 a qudt:QuantityValue ;\n    qudt:numericValue 21.0 .\n\n" + _test_ttl(rise="_:b0")),
+    "launch pressure in a labelled node": (
+        _PREFIXES + "_:b1 a qudt:QuantityValue ;\n    qudt:numericValue 30.0 .\n\n"
+        + _test_ttl(extra="    dyn:hasStrikerLaunchPressure _:b1 ;\n")),
     "value in a named node": (
         _PREFIXES + "dyn:Rise qudt:numericValue 21.0 .\n\n" + _test_ttl(rise="dyn:Rise")),
     "second statement about the test": (
@@ -131,7 +138,8 @@ class TestReadTests:
                              ids=[*_SHORT_PATH, *_WHOLE_FILE])
     def test_same_facts_as_a_full_parse(self, tmp_path, text):
         path = _write(tmp_path / "t.ttl", text)
-        full = measured_tests._read_facts(Graph().parse(path, format="turtle"))
+        full = measured_tests._read_facts(
+            Graph().parse(path, format="turtle"), CONSENSUS_PREDICATES)
         assert len(full) >= 4
         assert isomorphic(read_tests(path), full)
 
@@ -176,7 +184,7 @@ def reads(monkeypatch) -> list[str]:
     """Names of the files read, in order."""
     names: list[str] = []
     original = measured_tests.read_tests
-    monkeypatch.setattr(measured_tests, "read_tests", lambda p: names.append(p.name) or original(p))
+    monkeypatch.setattr(measured_tests, "read_tests", lambda p, *a: names.append(p.name) or original(p, *a))
     return names
 
 
@@ -235,6 +243,16 @@ class TestMeasuredTestIndex:
         assert reads.count("e5.ttl") == 1
         _write(path, _PREFIXES + _test_ttl(50.0, "E5"))
         assert _rise_times(index.tests([root])) == [20.0, 21.0, 22.0, 50.0]
+
+    def test_files_names_where_each_graph_came_from(self, root):
+        _write(root / "S1" / "specimen.ttl", _PREFIXES + "dyn:S1 a dyn:Specimen .\n")
+        files = MeasuredTestIndex().files([root])
+        assert [path.name for path in files] == ["e0.ttl", "e1.ttl", "e2.ttl"]
+        assert _rise_times([files[root / "E1" / "e1.ttl"]]) == [21.0]
+
+    def test_a_callers_own_predicates(self, root):
+        graph = MeasuredTestIndex(frozenset({DYN.hasTestID})).tests([root])[0]
+        assert {p for p in graph.predicates(DYN.E0)} == {RDF.type, DYN.hasTestID}
 
     def test_missing_root_and_loose_files(self, root, tmp_path):
         _write(root / "loose.ttl", _PREFIXES + _test_ttl(1.0, "Loose"))

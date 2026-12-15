@@ -24,6 +24,8 @@ Related Modules
 - :mod:`.johnson_cook` — single-source JC equation + :data:`JOHNSON_COOK`.
 - :mod:`.zerilli_armstrong` — ZA FCC/BCC descriptors (bounds metadata; P4 stress).
 - :mod:`.registry` — key → model lookup.
+- :mod:`.stress_source` — what a forward solver asks for flow stress.
+- :mod:`.power_law` — the stress source for a material without a card.
 
 Public API
 ----------
@@ -34,6 +36,7 @@ Public API
 - :func:`jc_stress_np`, :func:`jc_stress_torch`
 - :func:`get_model`, :func:`available_models`, :func:`register_model`,
   :func:`models_for_family`
+- :class:`StressSource`, :class:`FlowLaw`, :class:`PowerLaw`
 
 Notes
 -----
@@ -69,6 +72,8 @@ from .registry import (
     models_for_family,
     register_model,
 )
+from .power_law import PowerLaw
+from .stress_source import FlowLaw, StressSource
 
 __all__ = [
     "ConstitutiveModel",
@@ -90,4 +95,7 @@ __all__ = [
     "get_model",
     "register_model",
     "models_for_family",
+    "StressSource",
+    "FlowLaw",
+    "PowerLaw",
 ]

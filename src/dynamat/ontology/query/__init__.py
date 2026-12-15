@@ -62,6 +62,7 @@ from .export_control import (
     calibration_root_for_material,
     controlled_material_codes,
     controlled_material_uris,
+    export_controlled_names,
     individuals_dir_for_flag,
     is_material_export_controlled,
     lattice_designs_root_for_materials,
@@ -135,6 +136,7 @@ __all__ = [
     "individuals_dir_for_flag",
     "controlled_material_uris",
     "controlled_material_codes",
+    "export_controlled_names",
     # Delete-flow referential integrity
     "ReferenceIndex",
     "Referrer",

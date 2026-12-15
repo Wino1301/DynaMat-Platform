@@ -419,6 +419,7 @@ class BaseWizardPage(QWizardPage):
             plot = create_plot_widget(
                 self.ontology_manager, self.qudt_manager, show_toolbar=True
             )
+            plot.controlled_materials = self._controlled_materials
             if tab_widget is not None:
                 tab_widget.addTab(plot, tab_name or label)
             elif layout is not None:
@@ -432,6 +433,16 @@ class BaseWizardPage(QWizardPage):
             elif layout is not None:
                 layout.addWidget(fallback)
             return None
+
+    def _plotted_materials(self) -> list[str | None]:
+        """URIs of the materials this page plots, read from the state."""
+        return [getattr(self.state, "material_uri", None)]
+
+    def _controlled_materials(self) -> list[str]:
+        """Names of the plotted materials that are export controlled."""
+        from dynamat.ontology.query import export_controlled_names
+
+        return export_controlled_names(self.ontology_manager, self._plotted_materials())
 
     def _create_splitter_layout(self, sizes=None):
         """Create horizontal splitter with left params and right plot frames.

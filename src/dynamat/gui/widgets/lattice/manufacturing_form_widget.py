@@ -237,7 +237,14 @@ class _VoxelPreviewPanel(QWidget):
         self.ttl_edit: QPlainTextEdit | None = None
         self.summary_edit: QPlainTextEdit | None = None
         self.placeholder: QLabel | None = None
+        self._material_uris: list[str | None] = []     # of the rendered model
         self._build_ui()
+
+    def _controlled_materials(self) -> list[str]:
+        """Export-controlled materials of the rendered model."""
+        from ....ontology.query import export_controlled_names
+
+        return export_controlled_names(self.ontology_manager, self._material_uris)
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -282,6 +289,8 @@ class _VoxelPreviewPanel(QWidget):
             layout.addWidget(err, stretch=1)
             return
 
+        for plot in (self.cross_plot, self.longitudinal_plot):
+            plot.controlled_materials = self._controlled_materials
         self.tabs.addTab(self.cross_plot, "Cross-sectional view")
         self.tabs.addTab(self.longitudinal_plot, "Longitudinal view")
 
@@ -341,6 +350,7 @@ class _VoxelPreviewPanel(QWidget):
         npz_path: Path,
         *,
         extra_summary_lines: list[str] | None = None,
+        material_uris: list[str | None] | None = None,
     ) -> None:
         """Load *npz_path* and render both tabs' figures.
 
@@ -360,6 +370,9 @@ class _VoxelPreviewPanel(QWidget):
         extra_summary_lines : list of str or None, keyword-only, optional
             Appended to the Summary tab below the standard VoxelResult
             stats.
+        material_uris : list of (str or None) or None, keyword-only, optional
+            The model's batch or materials; exporting a figure's data warns
+            when one is export controlled.
         """
         if (not _MATPLOTLIB_AVAILABLE
                 or self.cross_plot is None or self.longitudinal_plot is None):
@@ -385,6 +398,7 @@ class _VoxelPreviewPanel(QWidget):
 
         self._render_cross_section(phases, nz, Path(npz_path).stem)
         self._render_longitudinal(phases, ny)
+        self._material_uris = list(material_uris or [])
         self.cross_plot.canvas.draw_idle()
         self.longitudinal_plot.canvas.draw_idle()
         self._update_summary(result, npz_path, extra_lines=extra_summary_lines)
@@ -1419,7 +1433,10 @@ class _ManufacturingSubForm(QWidget):
         npz_candidates = list(activity_folder.glob("*.npz"))
         if npz_candidates:
             try:
-                self.preview_panel.update_from_npz(npz_candidates[0])
+                self.preview_panel.update_from_npz(
+                    npz_candidates[0],
+                    material_uris=[self.batch_combo.currentData()],
+                )
             except Exception as exc:
                 logger.warning(
                     "Failed to render preview from %s: %s",
@@ -1690,6 +1707,7 @@ class _ManufacturingSubForm(QWidget):
                 self.preview_panel.update_from_npz(
                     Path(str(npz_entries[0])),
                     extra_summary_lines=extras,
+                    material_uris=[payload.batch_uri],
                 )
             except Exception as exc:
                 logger.warning("Preview render failed: %s", exc, exc_info=True)

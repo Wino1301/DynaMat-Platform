@@ -363,6 +363,15 @@ class TestClearTraces:
         assert widget._traces == {}
         assert list(widget.fig.data) == []
 
+    def test_bands_lines_and_spans_go_with_the_traces(self, widget):
+        x = np.array([0.0, 1.0])
+        widget.fill_between(x, x, x + 1.0)
+        widget.add_reference_line("v", 0.5, label="here")
+        widget.add_horizontal_span(0.1, 0.2)
+        widget.clear_traces()
+        assert not widget.fig.data
+        assert not widget.fig.layout.shapes and not widget.fig.layout.annotations
+
     def test_clears_only_specified_subplot(self, qtbot, ontology_manager, qudt_manager):
         w = PlotlyPlotWidget(ontology_manager, qudt_manager)
         qtbot.addWidget(w)

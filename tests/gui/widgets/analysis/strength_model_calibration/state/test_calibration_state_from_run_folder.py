@@ -31,6 +31,10 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
     DYN_NS,
     METHOD_PINN,
 )
+from dynamat.gui.widgets.analysis.strength_model_calibration.state._run_folder_loader import (
+    ensemble_member_dirs,
+    network_checkpoint,
+)
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
     CalibrationState,
 )
@@ -685,6 +689,71 @@ class TestEnsembleHappyPath:
         )
         assert state.pinn_form_data is not None
         assert state.pinn_form_data[f"{DYN_NS}hasLearningRate"] == pytest.approx(0.001)
+
+
+class TestNetworkCheckpoint:
+    """The network behind a run's card (the Shot Predictor's network option).
+
+    A single-seed card names its checkpoint with ``export_snapshot``; an
+    ensemble stands for its median member, named by ``median_seed_index``
+    into ``per_seed`` and found back by its seed.
+    """
+
+    @staticmethod
+    def _seed_members(ensemble_dir, seeds):
+        members = sorted((ensemble_dir.parent.parent / "single_seed").iterdir())
+        for member, seed in zip(members, seeds, strict=True):
+            (member / "training_card.json").write_text(json.dumps({"seed": seed}))
+        return members
+
+    @staticmethod
+    def _ensemble_card(ensemble_dir, card):
+        (ensemble_dir / "training_card.json").write_text(json.dumps(card))
+
+    def test_single_seed_uses_the_snapshot_its_card_names(self, tmp_path):
+        run = tmp_path / "PINN_A356_002"
+        run.mkdir()
+        (run / "checkpoint_final.pt").touch()
+        # A card older than the snapshot choice was exported from the last one.
+        assert network_checkpoint(run, is_ensemble=False).name == "checkpoint_final.pt"
+        (run / "training_card.json").write_text(json.dumps({"export_snapshot": "best_clean"}))
+        with pytest.raises(ValueError, match="checkpoint_best_clean.pt"):
+            network_checkpoint(run, is_ensemble=False)
+        (run / "checkpoint_best_clean.pt").touch()
+        assert network_checkpoint(run, is_ensemble=False).name == "checkpoint_best_clean.pt"
+
+    def test_a_fit_has_no_network(self, tmp_path):
+        run = tmp_path / "JCFIT_A356_001"
+        run.mkdir()
+        with pytest.raises(ValueError, match="no trained network"):
+            network_checkpoint(run, is_ensemble=False)
+
+    def test_members_are_the_card_s(self, ensemble_run_folder):
+        members = self._seed_members(ensemble_run_folder, (7, 8, 9))
+        assert set(ensemble_member_dirs(ensemble_run_folder)) == set(members)
+
+    def test_an_ensemble_reads_its_median_member(self, ensemble_run_folder):
+        members = self._seed_members(ensemble_run_folder, (7, 8, 9))
+        (members[1] / "checkpoint_best_clean.pt").touch()
+        # per_seed is in training order, not folder order.
+        self._ensemble_card(ensemble_run_folder, {
+            "median_seed_index": 2,
+            "per_seed": [{"seed": 9, "export_snapshot": "final"},
+                         {"seed": 7, "export_snapshot": "final"},
+                         {"seed": 8, "export_snapshot": "best_clean"}],
+        })
+        assert network_checkpoint(ensemble_run_folder, is_ensemble=True) == (
+            members[1] / "checkpoint_best_clean.pt")
+
+    def test_an_ensemble_without_its_median_member(self, ensemble_run_folder):
+        self._seed_members(ensemble_run_folder, (7, 8, 9))
+        self._ensemble_card(ensemble_run_folder, {"per_seed": [{"seed": 7}]})
+        with pytest.raises(ValueError, match="does not name its median member"):
+            network_checkpoint(ensemble_run_folder, is_ensemble=True)
+        self._ensemble_card(ensemble_run_folder, {
+            "median_seed_index": 0, "per_seed": [{"seed": 99}]})
+        with pytest.raises(ValueError, match="seed 99"):
+            network_checkpoint(ensemble_run_folder, is_ensemble=True)
 
 
 class TestEnsembleDqvMetricNameContract:

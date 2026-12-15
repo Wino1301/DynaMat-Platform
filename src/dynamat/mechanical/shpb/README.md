@@ -4,13 +4,14 @@ Split Hopkinson Pressure Bar analysis — pulse detection, stress-strain computa
 
 ## Role in the Platform
 
-`dynamat.mechanical.shpb` packages the platform's high-strain-rate compression analysis pipeline.  Three subpackages divide responsibility along the I/O ↔ analysis ↔ assessment seams:
+`dynamat.mechanical.shpb` packages the platform's high-strain-rate compression analysis pipeline.  Three subpackages divide responsibility along the I/O ↔ analysis ↔ assessment seams, and a fourth plans the next shot:
 
 | Subpackage | README | Purpose |
 |---|---|---|
 | `core/` | [`core/README.md`](core/README.md) | Pure-Python signal processing — pulse detection (`PulseDetector`), multi-criteria alignment (`PulseAligner`), 1-wave + 3-wave stress-strain computation with uncertainty propagation (`StressStrainCalculator`), Tukey tapering (`TukeyWindow`), pulse-characteristic theory (`PulseCharacteristics`).  No RDF or Qt coupling. |
 | `io/` | [`io/README.md`](io/README.md) | Bridges between raw CSV / RDF and the `core` pipeline.  `SpecimenLoader` queries specimens + equipment; `build_calculator` assembles a configured `StressStrainCalculator` with unit-aware SI conversion; `build_series_graph` writes the windowed + processed `dyn:DataSeries` graph; `CSVDataHandler` validates raw signal CSVs. |
 | `metrics/` | [`metrics/README.md`](metrics/README.md) | Multi-stage DQV trust-card scoring built on `core` calculator output.  `evaluate_all` produces a `MetricsResult` carrying 40 of the 41 `dqv:Metric` individuals across nine stages (critical pre-check → signal quality → preconditions → equilibrium → science window → conservation → sanity → posttest → annotations; counts in `ontology/class_individuals/metrics_individuals.ttl`).  `evaluate_elastic` covers the bar-on-bar calibration path. |
+| `planning/` | [`planning/README.md`](planning/README.md) | Before the test: from a pressure, a velocity, a stress or a strain to the whole shot and its predicted response.  Learns pressure to velocity from the recorded shots (`fit_launch`) and solves with any flow-stress source (`plan_shot`). |
 
 The package is **dual-mode**: notebooks consume `core` directly with plain numpy inputs (no ontology required), and the SHPB wizard drives the full `io → core → metrics` round-trip via the ontology-backed assembly helpers.
 
@@ -63,6 +64,7 @@ None at the package facade level.  Each subpackage declares its own URI inventor
 - **`core/`** — none directly; all calculator inputs/outputs are plain numpy arrays + Python floats.  Detection / alignment / segmentation parameter URIs and `dyn:SeriesType` mappings are owned by the wizard pages and `io.series_config` respectively.
 - **`io/`** — reads specimen / equipment / material / gauge individuals via `SHPBDomainQueries`; writes `dyn:DataSeries` + `dyn:AnalysisFile` instances with full provenance triples (`dyn:derivedFrom`, `qudt:relativeStandardUncertainty`).
 - **`metrics/`** — materialises `dyn:Metric_*` measurement BNodes, `dyn:hasScienceWindow*` scalars, and `dqv:hasQualityMeasurement` / `dqv:hasQualityAnnotation` BNode lists through `metrics.bridge` at form-data assembly time.
+- **`planning/`** — reads the launch conditions of every `dyn:SHPBCompression` and the bars', strikers' and materials' catalog values; writes nothing.
 
 ## Public API
 
@@ -134,7 +136,7 @@ metrics_result = evaluate_all(**inputs)
 form_data = metrics_result_to_form_data(metrics_result, ontology_manager=om)
 ```
 
-See the three subpackage READMEs for the full per-symbol API reference.
+See the subpackage READMEs for the full per-symbol API reference.
 
 ## Dependencies
 
@@ -158,7 +160,7 @@ See the three subpackage READMEs for the full per-symbol API reference.
 - **Cycle-free cold imports.**  `io.calculator_builder` and `io.results_graph_builder` defer their `dynamat.ontology` / `dynamat.gui.parsers` imports inside the public function bodies — top-level package imports run during the wizard's boot sequence before `OntologyManager` is fully initialised, and a module-level import would close a cycle through `ontology/__init__.py`'s eager gui-chain load.  Keep the deferred-import pattern in any new io helpers that need the ontology façade.
 - **Provenance is canonical at `core.stress_strain.SHPB_PROVENANCE_RULES`.**  The 42-entry `dict[str, ProvenanceRule]` table (with `kind` / `sources` / `unc_channel` fields per entry) is the single source of truth for the chain-of-derivation graph and the relative-uncertainty channel selection.  `io.results_graph_builder` consumes it directly when assembling `dyn:derivedFrom` and `qudt:relativeStandardUncertainty` triples on processed `dyn:DataSeries` instances.  The previous partial maps (`SHPB_DERIVATION_MAP` + `UNCERTAINTY_KEY_MAP` in `series_config.py`) were deleted in commit `f319d54`; do not reintroduce per-purpose lookup tables.
 - **Single source for the Taylor-Quinney coefficient.**  `TAYLOR_QUINNEY_BETA = 0.9` lives in `metrics/thresholds.py` and is consumed by `core.StressStrainCalculator` (Tier-2 thermal default) and by `metrics.stage_6_sanity.calculate_adiabatic_temperature_rise`.  Change the threshold once and both layers pick it up.  This is the only `core → metrics` import — `thresholds.py` is pure-constants with zero imports of its own, so no cycle risk.
-- **The response end (`dyn:hasResponseEndIndex`, 2026-12-10).**  The operator's end of the specimen response: an exclusive sample index on the incident segment, set in the alignment page's first group (after the t = 0 threshold) or with `dynamat shpb analyze --response-end N`.  The aligner never shifts the incident, so one index ends all three aligned pulses, and the end moves with the windows and shifts.  The processed files keep the whole segment (25 000 points); every consumer reads the response up to the end through one helper module, `io.response_end` (the state's view: `pipeline.response_end` / `response_results`): the results page's plots and numbers, the trust card (every metric but `TailTruncation`; the science window keeps its 15/85 % of the whole pulse and ends at the response end when that comes first), checks 11 and 12, the run summary and dashboard, the Visualize tab, the PINN loader's loading and assessment windows, the forward solver's measured-mode integration, the LS-DYNA boundary curve and run end, and the sim-vs-experiment overlay.  `dyn:hasCenteredSegmentPoints` (set by every alignment, no longer a form field) is the segment length the end was set in: an alignment in another length clears it (`pipeline._finish_alignment`), shifts that change under it are flagged.  Absent or 0: the whole segment.  Never on an elastic test.
+- **The response end (`dyn:hasResponseEndIndex`, 2026-12-10).**  The operator's end of the specimen response: an exclusive sample index on the incident segment, set in the alignment page's first group (after the t = 0 threshold) or with `dynamat shpb analyze --response-end N`.  The aligner never shifts the incident, so one index ends all three aligned pulses, and the end moves with the windows and shifts.  The processed files keep the whole segment (25 000 points); every consumer reads the response up to the end through one helper module, `io.response_end` (the state's view: `pipeline.response_end` / `response_results`): the results page's plots and numbers, the trust card (every metric but `TailTruncation`; the science window keeps its 15/85 % of the whole pulse and ends at the response end when that comes first), checks 11 and 12, the run summary and dashboard, the Visualize tab, the PINN loader's loading and assessment windows, the shot predictor's recorded tests (their response, bar pulses and measured-pulse solve; the velocity and bar-end travel read the whole incident pulse), the LS-DYNA boundary curve and run end, and the sim-vs-experiment overlay.  `dyn:hasCenteredSegmentPoints` (set by every alignment, no longer a form field) is the segment length the end was set in: an alignment in another length clears it (`pipeline._finish_alignment`), shifts that change under it are flagged.  Absent or 0: the whole segment.  Never on an elastic test.
 - **`utils/` does not exist.**  A previous `mechanical/shpb/utils/` subpackage (containing `SHPBReanalyzer`) was deleted as commit 0 of the SHPB doc pass (`a6f28df`); the notebook that demonstrated it (`notebooks/shpb/SHPB_Reanalysis_Example.ipynb`) was removed in the pre-publication sweep.  Headless recomputation now lives in `reprocess.reprocess_specimen`.
 
 ## See Also
@@ -166,6 +168,7 @@ See the three subpackage READMEs for the full per-symbol API reference.
 - [`core/README.md`](core/README.md) — signal-processing API reference + per-formula notes.
 - [`io/README.md`](io/README.md) — ontology bridge + SI round-trip pattern.
 - [`metrics/README.md`](metrics/README.md) — DQV trust-card scoring + per-stage metric inventory.
+- [`planning/README.md`](planning/README.md) — shot planning: launch curve, pulse shape, response.
 - `src/dynamat/gui/widgets/analysis/shpb/` — SHPB wizard pages (production driver).
 - `src/dynamat/ontology/query/shpb_domain_queries.py` — SHPB-specific batch ontology queries.
 - `notebooks/shpb/SHPB_Analysis.ipynb` — interactive walk-through of the standalone pipeline.

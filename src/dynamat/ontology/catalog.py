@@ -163,6 +163,30 @@ _URI_UNSAFE = re.compile(r"[^A-Za-z0-9_]")
 # Small helpers
 # ============================================================================
 
+def own_values(value: Any) -> list[Any]:
+    """
+    A catalog field's values without the ``"Consensus"`` ones.
+
+    A field may hold the entry's own value beside the one
+    ``ConsensusRunner`` aggregated from the tests (a steel's wave speed).
+    The user edits the former; the latter is read-only.
+
+    Parameters
+    ----------
+    value : Any
+        One value or a list of them, measurements as dicts.
+
+    Returns
+    -------
+    list of Any
+        Empty for ``None`` and for a field that holds only Consensus
+        values.
+    """
+    return [v for v in (value if isinstance(value, list) else [value])
+            if v is not None
+            and not (isinstance(v, Mapping) and v.get("source") == CONSENSUS_SOURCE)]
+
+
 def class_local_name(class_uri: str) -> str:
     """Local name of a class URI (``#`` fragment, ``prefix:`` form or bare name)."""
     if "#" in class_uri:

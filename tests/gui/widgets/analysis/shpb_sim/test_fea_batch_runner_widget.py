@@ -21,6 +21,8 @@ Validates that:
 - Outcomes without a bundle TTL (``Failed`` / ``Skipped`` → ``ttl_path is
   None``) are excluded.
 - No push happens at all when no run wrote a bundle.
+- The comparison plot names the plotted specimen's material when it is
+  export controlled.
 - The push message reports the run count and the widget's ``main_window``
   is forwarded unchanged.
 """
@@ -66,6 +68,16 @@ def push_spy(monkeypatch):
     spy = Mock()
     monkeypatch.setattr(fea_batch_runner_widget, "push_saved_paths", spy)
     return spy
+
+
+def test_the_plotted_specimen_gives_the_controlled_material(widget, monkeypatch):
+    """For the warning before the comparison plot's data is exported."""
+    asked = Mock(return_value=["Secret"])
+    monkeypatch.setattr("dynamat.ontology.query.export_controlled_names", asked)
+    widget.ontology_manager = object()
+    widget._current_plot_specimen = "DYNML-SCX-0001"
+    assert widget._controlled_materials() == ["Secret"]
+    asked.assert_called_once_with(widget.ontology_manager, specimens=["DYNML-SCX-0001"])
 
 
 class TestOnFinishedPush:

@@ -22,8 +22,8 @@ Ontology Terms
 - ``dyn:isExportControlled`` — boolean flag on ``dyn:Material``
   (material_class.ttl); the routing root for everything here.
 - ``dyn:hasMaterialCode`` — read by :func:`controlled_material_codes`
-  so the boundary validator can match specimen folder names
-  (``DYNML-{code}-{NNNNN}``) against controlled materials.
+  (for the boundary validator) and :func:`export_controlled_names` to match
+  specimen names (``DYNML-{code}-{NNNNN}``) against controlled materials.
 - ``dyn:hasMaterial`` / ``dyn:hasDesignMaterial`` /
   ``dyn:hasPhase1Material`` / ``dyn:hasPhase2Material`` — the one-hop
   material links walked (predicate-agnostically) by
@@ -41,6 +41,8 @@ Related Modules
 - :mod:`dynamat.ontology.consensus.consensus_runner` — routes consensus
   writes for flagged entries to the restricted individuals file
   (through :mod:`dynamat.ontology.catalog`).
+- :mod:`dynamat.gui.widgets.plotting` — a plot's data export warns with
+  :func:`export_controlled_names` when a plotted material is flagged.
 - ``tools/validate_export_boundary.py`` — standalone leak check over
   the syncable tree; consumes :func:`controlled_material_uris` /
   :func:`controlled_material_codes`.
@@ -48,12 +50,14 @@ Related Modules
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from rdflib import Literal, URIRef
 
 from dynamat.config import config
+from dynamat.sync.specimen_ids import SPECIMEN_ID_PREFIX
 
 if TYPE_CHECKING:
     from dynamat.ontology.manager import OntologyManager
@@ -333,3 +337,46 @@ def controlled_material_codes(ontology_manager: "OntologyManager") -> list[str]:
             continue
         codes.add(str(code))
     return sorted(codes)
+
+
+def export_controlled_names(
+    ontology_manager: "OntologyManager",
+    uris: Iterable[str | None] = (),
+    specimens: Iterable[str | None] = (),
+) -> list[str]:
+    """
+    Name the export-controlled materials behind some displayed data.
+
+    For telling the user, not for routing: a plot warns with it before its
+    data is written to a file of the user's choice.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Loaded ontology, used to read the flags.
+    uris : iterable of (str or None), optional
+        Materials, or individuals that link to one (see
+        :func:`references_export_controlled_material`).
+    specimens : iterable of (str or None), optional
+        Specimen IDs or their URI local names (``DYNML_{code}_{NNNN}``), or
+        names that start with one, such as a data file's.
+
+    Returns
+    -------
+    list of str
+        Local names of the controlled *uris*, then of the materials of
+        the controlled *specimens*, each once; empty when nothing is
+        controlled.
+    """
+    ns = ontology_manager.namespace_manager
+    names = [ns.extract_local_name(uri) for uri in uris
+             if references_export_controlled_material(ontology_manager, uri)]
+    ids = tuple(name.replace("_", "-") for name in specimens if name)
+    if ids:
+        code_predicate = ns.resolve_prefixed_uri(_MATERIAL_CODE_PREFIXED)
+        for uri in controlled_material_uris(ontology_manager):
+            code = ontology_manager.graph.value(URIRef(uri), code_predicate)
+            prefix = f"{SPECIMEN_ID_PREFIX}-{code}-".replace("_", "-")
+            if code is not None and any(i.startswith(prefix) for i in ids):
+                names.append(ns.extract_local_name(uri))
+    return list(dict.fromkeys(names))

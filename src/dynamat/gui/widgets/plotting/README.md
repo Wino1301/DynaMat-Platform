@@ -28,6 +28,11 @@ Backends:
 - `PlotlyPlotWidget` — optional (requires `plotly` + `PyQtWebEngine`); embeds `QWebEngineView`
 - `DataSeriesPlotWidget` — backwards-compat alias for `MatplotlibPlotWidget`
 
+Data export (matplotlib backend):
+- `MatplotlibPlotWidget.export_data(path, visible_only=True)` — what the figure shows, as a CSV table; returns the kinds of artists it had to leave out (normally none)
+- `MatplotlibPlotWidget.open_export_dialog()` — the toolbar's "CSV" button: asks for a file (the file type picks visible range or all points) and warns first when a plotted material is export controlled
+- `BasePlotWidget.controlled_materials` — callable naming those materials; whoever creates the plot sets it (`BaseWizardPage._create_plot` does, from `_plotted_materials()`)
+
 Side primitives:
 - `PlottingConfig` — style dataclass (figure / line / font / legend / grid)
 - `TraceSpec` — declarative per-trace dataclass consumed by `BasePlotWidget.plot_traces` for batch panel rendering
@@ -76,8 +81,9 @@ plot.enable_grid()
 plot.enable_legend()
 plot.refresh()
 
-# Export
+# Export the picture, or the data in view
 plot.save_figure("stress_strain.png", dpi=300)
+plot.export_data("stress_strain.csv")
 
 # Multi-panel layout
 plot.configure_subplot(1, 3)
@@ -209,13 +215,34 @@ print(get_available_backends())          # ['matplotlib'] or ['matplotlib', 'plo
 print(is_backend_available("plotly"))    # False if PyQtWebEngine missing
 ```
 
+### The exported table
+
+Each series has its own columns, `<series> | <axis label>`, because traces need not share their x values; shorter columns end in blank cells.
+
+| On the plot | Columns |
+|---|---|
+| trace, reference line | x, y |
+| uncertainty band, shaded span | x, y low, y high |
+| bars, histogram | name (or from / to), value, error-bar low / high |
+| heatmap | x, y, value; one row per cell |
+| other filled area | x, y of its outline |
+
+A band without a legend entry is called `<its trace> band`. Series of a figure with several panels start with `panel N: `. A blank row inside a trace is a break in its line. To draw it again:
+
+```python
+import pandas as pd, matplotlib.pyplot as plt
+
+table = pd.read_csv("stress_strain.csv")
+plt.plot(table["1-wave | Strain"], table["1-wave | Stress (MPa)"])
+```
+
 ## Dependencies
 
 - **Upstream**:
   - `PyQt6` — Qt 6 widgets + `QtWebEngineWidgets` (for plotly only)
   - `matplotlib` — required for the matplotlib backend (always)
   - `plotly` + `PyQtWebEngine` + `kaleido` — required for the plotly backend (optional)
-  - `numpy` — array support
+  - `numpy` — array support; `pandas` — writes the data export (imported on use)
   - `dynamat.config` — `Config.PLOT_BACKEND`
   - `dynamat.ontology` — `OntologyManager`
   - `dynamat.ontology.qudt` — `QUDTManager`
@@ -231,6 +258,9 @@ print(is_backend_available("plotly"))    # False if PyQtWebEngine missing
 - **`__init__.py` is a lazy ([PEP 562](https://peps.python.org/pep-0562/)) facade, and that is load-bearing.** Every re-export materialises on first attribute access, so importing this package costs nothing by itself. It sits on the *startup* path — `specimen_form` → `widgets` → `forms` → `base` → `base_wizard_page` → here — and the eager facade pulled matplotlib, plotly, and (via `aggregate_band` → `dynamat.analysis`) pandas + pyarrow before the main window could paint, for a stack the landing screen never draws with. Measured at ~590 ms of a ~2.75 s `import specimen_form`. Pinned by `tests/gui/test_lazy_facade.py::TestPlottingFacadeIsLazy`; `dynamat/gui/__init__.py` and `dynamat/gui/parsers/__init__.py` are lazy for the same reason.
 - **Do not import plotting symbols at module scope from anything on the startup path.** `from ...plotting import plot_aggregate_band` at module level defeats the facade — `from ... import` forces resolution immediately, so the submodule (and its pandas/matplotlib) loads anyway. Import inside the function that plots. Five call sites already follow this: `base_wizard_page._create_plot`, `visualization_widget` (×2), `_aggregate_overlay.render_aggregate`, `residual_overlay_page._render_single_overlay`, `model_browser_page._on_compute_predictions`.
 - **`BasePlotWidget` is an orchestrator, not a backend.** Don't instantiate it directly — pyshacl will succeed but every rendering call will raise `NotImplementedError`. Use `create_plot_widget` or instantiate one of the concrete subclasses.
+- **The export reads the figure, not the tracked traces.** Pages draw heatmaps, bars and lines straight on the axes, and the toolbar zooms and edits a plot afterwards; `figure_export.read_figure` walks the artists, so all of that is in the file. The visible range keeps the point beyond each edge, so a line still reaches the edge. Not in the file: colours, axis limits and scales, text. Bands are the one thing the widget remembers for it (`_bands`), since matplotlib keeps only their outline.
+- **`clear_traces` (and so `plot_traces`) also removes the bands, reference lines and spans** drawn through the widget, so add reference lines *after* `plot_traces`. Artists drawn straight on the axes stay until `clear()`. Plotly does the same only when all subplots are cleared.
+- **A new plot outside `BaseWizardPage._create_plot` must set `controlled_materials` itself**, or its data export never warns; `dynamat.ontology.query.export_controlled_names` turns material URIs or specimen IDs into the names.
 - **Plotly is optional.** `PlotlyPlotWidget` resolves to `None` when its submodule cannot be imported; consumers should branch on `if PlotlyPlotWidget is None`. The factory transparently falls back to matplotlib when plotly is unavailable. Note this degradation applies *only* to names in `_OPTIONAL` — every other unresolvable name still raises `AttributeError`, so a typo fails loudly instead of silently binding `None`.
 - **`Config.PLOT_BACKEND` is read at widget construction time.** Changing it after the widget is built has no effect on existing instances. Pass `backend=...` to override per call site.
 - **Ontology-driven labels rely on `dyn:`SeriesType`` having quantity-kind + unit.** Series types missing these annotations fall back to title-cased local names (e.g. `dyn:Strain` → `"Strain"` with no unit). Add `dyn:hasQuantityKind` / `dyn:hasSeriesUnit` to fix.

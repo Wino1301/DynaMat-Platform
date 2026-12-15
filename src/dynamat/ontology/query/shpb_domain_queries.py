@@ -238,8 +238,9 @@ class SHPBDomainQueries:
         Handles ``qudt:QuantityValue`` BNodes via SPARQL ``COALESCE``.
         Returns ``None`` when the property is absent.  A property with
         several values (a catalog entry's Literature value beside its
-        Consensus one) yields the value of the best ``dc:source``
-        (:func:`~dynamat.ontology.query.quantity_helpers.source_rank`);
+        Consensus one) yields the value ranked first by its role, then its
+        ``dc:source``
+        (:func:`~dynamat.ontology.query.quantity_helpers.measurement_rank`);
         :meth:`get_property_uncertainty` and
         :meth:`get_property_with_metadata` pick the same node.
 

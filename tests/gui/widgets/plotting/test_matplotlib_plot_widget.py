@@ -27,7 +27,13 @@ Validates that:
   ``_traces`` + removes the matplotlib line; returns False on
   unknown ID without raising.
 - ``clear_traces``: drops all when ``subplot_idx is None``; drops
-  per-subplot otherwise.
+  per-subplot otherwise; bands, reference lines and spans go with the
+  traces, so redrawing with ``plot_traces`` leaves one of each.
+- ``export_data`` writes what is drawn, bands included, also axes a page
+  made itself; it refuses an empty plot.
+- ``open_export_dialog``: the file type chosen decides between the visible
+  range and all points; an export-controlled material brings a warning and
+  the export goes on; cancelling writes nothing; a failure is shown.
 - ``add_reference_line``: dispatches to ``axhline`` /
   ``axvline`` for 'h'/'horizontal' / 'v'/'vertical'; unknown
   orientation warns + does nothing.
@@ -62,15 +68,18 @@ from typing import Any, Optional
 
 import matplotlib
 import numpy as np
+import pandas as pd
 import pytest
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+from PyQt6.QtWidgets import QFileDialog, QMessageBox
 
 from dynamat.gui.widgets.plotting.matplotlib_plot_widget import (
     DataSeriesPlotWidget,
     MatplotlibPlotWidget,
 )
 from dynamat.gui.widgets.plotting.plotting_config import PlottingConfig
+from dynamat.gui.widgets.plotting.trace_spec import TraceSpec
 
 
 @pytest.fixture
@@ -298,6 +307,36 @@ class TestClearTraces:
         assert len(remaining) == 1
         assert not any(info["subplot_idx"] == 0
                        for info in w._traces.values())
+
+
+    @staticmethod
+    def _counts(ax):
+        return len(ax.lines), len(ax.collections), len(ax.patches)
+
+    def test_bands_lines_and_spans_go_with_the_traces(self, widget):
+        """Redrawing used to stack a new band and reference line each time."""
+        x = np.linspace(0.0, 1.0, 5)
+        for _ in range(3):
+            widget.plot_traces([TraceSpec(x=x, y=x, uncertainty=(x - 0.1, x + 0.1))])
+            widget.add_reference_line("v", 0.5)
+            widget.add_horizontal_span(0.1, 0.2)
+            assert self._counts(widget._axes[0]) == (2, 1, 1)
+        widget.clear_traces()
+        assert self._counts(widget._axes[0]) == (0, 0, 0)
+        assert widget._decorations == {} and widget._bands == {}
+
+    def test_another_subplot_keeps_its_lines(self, widget):
+        widget.configure_subplot(1, 2)
+        for idx in (0, 1):
+            widget.add_reference_line("v", 0.5, subplot_idx=idx)
+        widget.clear_traces(subplot_idx=0)
+        assert [len(ax.lines) for ax in widget._axes] == [0, 1]
+
+    def test_clearing_twice_after_clear_is_safe(self, widget):
+        widget.add_reference_line("v", 0.5)
+        widget.clear()
+        widget.clear_traces()
+        assert widget._decorations == {}
 
 
 # ============================================================================
@@ -603,6 +642,101 @@ class TestRefreshSaveClear:
         widget.clear()
         assert widget._traces == {}
         assert widget._axis_config == {}
+
+
+# ============================================================================
+# Data export
+# ============================================================================
+
+class TestExport:
+
+    @pytest.fixture
+    def asked(self, monkeypatch, tmp_path):
+        """Answer the export's dialogs; returns what was shown."""
+        shown = {"file_type": "CSV, visible range (*.csv)", "path": tmp_path / "out.csv",
+                 "boxes": []}
+
+        def choose(_parent, _title, suggested, filters):
+            shown.update(suggested=suggested, filters=filters.split(";;"))
+            return (str(shown["path"]), shown["file_type"]) if shown["path"] else ("", "")
+
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", choose)
+        for kind in ("warning", "information"):
+            monkeypatch.setattr(
+                QMessageBox, kind,
+                lambda _p, title, text, *a, _kind=kind: shown["boxes"].append((title, text)))
+        monkeypatch.setitem(matplotlib.rcParams, "savefig.directory", str(tmp_path))
+        return shown
+
+    def test_the_toolbar_offers_it(self, widget, asked):
+        widget.add_trace(np.array([0.0, 1.0]), np.array([0.0, 1.0]), label="a")
+        action, = (a for a in widget.toolbar.actions() if a.text() == "CSV")
+        action.trigger()
+        assert list(pd.read_csv(asked["path"]).columns) == ["a | x", "a | y"]
+        assert asked["boxes"] == []
+
+    def test_bands_are_written_as_they_were_given(self, widget, tmp_path):
+        x = np.array([0.0, 0.2, 0.1])
+        widget.plot_traces([TraceSpec(
+            x=x, y=x, label="a", uncertainty=(x - 1.0, x + 1.0),
+            uncertainty_style={"label": "spread"})])
+        assert widget.export_data(tmp_path / "out.csv") == []
+        table = pd.read_csv(tmp_path / "out.csv")
+        assert table["spread | x"].tolist() == [0.0, 0.2, 0.1]
+        assert table["spread | y high"].tolist() == [1.0, 1.2, 1.1]
+
+    def test_axes_a_page_made_itself_are_exported(self, widget, tmp_path):
+        """The manufacturing preview replaces the widget's axes."""
+        widget.figure.clear()
+        for ax in widget.figure.subplots(1, 2):
+            ax.imshow([[1.0, 2.0]])
+        widget.export_data(tmp_path / "out.csv")
+        assert "panel 2: map 1 | value" in pd.read_csv(tmp_path / "out.csv").columns
+
+    def test_an_empty_plot_is_refused(self, widget, tmp_path):
+        with pytest.raises(ValueError, match="no data"):
+            widget.export_data(tmp_path / "out.csv")
+        assert not (tmp_path / "out.csv").exists()
+
+    def test_the_file_type_chooses_the_points(self, widget, asked):
+        widget.add_trace(np.arange(10.0), np.arange(10.0), label="a")
+        widget.set_xlim(2.5, 5.5)
+        widget.open_export_dialog()
+        assert len(pd.read_csv(asked["path"])) == 5
+        asked["file_type"] = asked["filters"][1]
+        widget.open_export_dialog()
+        assert len(pd.read_csv(asked["path"])) == 10
+
+    def test_the_title_suggests_the_name(self, widget, asked):
+        widget.set_title("σ vs ε: DYNML-A356-0001 / run 2")
+        widget.open_export_dialog()
+        assert asked["suggested"].endswith("σ_vs_ε_DYNML-A356-0001_run_2.csv")
+
+    def test_a_controlled_material_warns_and_goes_on(self, widget, asked):
+        widget.add_trace(np.array([0.0, 1.0]), np.array([0.0, 1.0]))
+        widget.controlled_materials = lambda: ["SecretAlloy"]
+        widget.open_export_dialog()
+        (title, text), = asked["boxes"]
+        assert title == "Export-controlled material" and "SecretAlloy" in text
+        assert asked["path"].exists()
+
+    def test_cancelling_writes_nothing(self, widget, asked, tmp_path):
+        widget.add_trace(np.array([0.0, 1.0]), np.array([0.0, 1.0]))
+        asked["path"] = None
+        widget.open_export_dialog()
+        assert list(tmp_path.iterdir()) == [] and asked["boxes"] == []
+
+    def test_a_file_that_cannot_be_written_is_shown(self, widget, asked, tmp_path):
+        widget.add_trace(np.array([0.0, 1.0]), np.array([0.0, 1.0]))
+        asked["path"] = tmp_path / "missing" / "out.csv"
+        widget.open_export_dialog()
+        assert asked["boxes"][0][0] == "Not exported"
+
+    def test_what_is_left_out_is_named(self, widget, asked):
+        widget.add_trace(np.array([0.0, 1.0]), np.array([0.0, 1.0]))
+        widget.get_axes().scatter([0.5], [0.5])
+        widget.open_export_dialog()
+        assert "PathCollection" in asked["boxes"][0][1]
 
 
 # ============================================================================

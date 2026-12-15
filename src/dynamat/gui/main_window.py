@@ -748,7 +748,7 @@ class MainWindow(QMainWindow):
                  "Derive a versioned parameter-bounds card via an unbounded reference fit"),
             ]),
             ("fea_batch_runner", "FEA Batch Runner", "Assemble + solve LS-DYNA SHPB simulations for selected specimens"),
-            ("shpb_forward", "Forward Solver", "Predict SHPB pulses from a calibrated PINN model (Level-2 forward solver)"),
+            ("shot_predictor", "Shot Predictor", "Plan SHPB shots: pressure, velocity, stress or strain in, the others out"),
             ("visualize", "Visualize", "View and analyze test data"),
             ("inspect", "Inspect", "Browse saved TTL metadata as a navigable graph"),
         ]
@@ -1006,8 +1006,8 @@ class MainWindow(QMainWindow):
                 self._show_bounds_derivation_activity()
             elif activity_id == "fea_batch_runner":
                 self._show_fea_batch_runner_activity()
-            elif activity_id == "shpb_forward":
-                self._show_shpb_forward_activity()
+            elif activity_id == "shot_predictor":
+                self._show_shot_predictor_activity()
             elif activity_id == "visualize":
                 self._show_visualize_activity()
             elif activity_id == "inspect":
@@ -1100,29 +1100,27 @@ class MainWindow(QMainWindow):
         self.content_widget.show()
         self.content_layout.addWidget(self.content_widget)
 
-    def _show_shpb_forward_activity(self):
-        """Show the SHPB Forward Solver (Level-2 wave-mechanics) widget."""
-        self.content_title.setText("SHPB Forward Solver")
+    def _show_shot_predictor_activity(self):
+        """Show the SHPB Shot Predictor widget."""
+        self.content_title.setText("SHPB Shot Predictor")
 
-        if "shpb_forward" not in self.activity_widgets:
+        if "shot_predictor" not in self.activity_widgets:
             try:
-                logger.info("Creating SHPB Forward Solver widget")
-                from .widgets.analysis.shpb_forward import ShpbForwardSolverWidget
-                widget = ShpbForwardSolverWidget(
-                    self.ontology_manager, main_window=self, parent=None,
-                )
-                self.activity_widgets["shpb_forward"] = widget
+                logger.info("Creating SHPB Shot Predictor widget")
+                from .widgets.analysis.shot_predictor import ShotPredictorWidget
+                self.activity_widgets["shot_predictor"] = ShotPredictorWidget(
+                    self.ontology_manager)
             except Exception as e:
                 logger.error(
-                    "Failed to create SHPB Forward Solver widget: %s", e,
+                    "Failed to create SHPB Shot Predictor widget: %s", e,
                     exc_info=True,
                 )
-                error_label = QLabel(f"Error loading SHPB Forward Solver:\n{str(e)}")
+                error_label = QLabel(f"Error loading SHPB Shot Predictor:\n{str(e)}")
                 error_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 error_label.setStyleSheet("color: red; font-size: 12px;")
-                self.activity_widgets["shpb_forward"] = error_label
+                self.activity_widgets["shot_predictor"] = error_label
 
-        self.content_widget = self.activity_widgets["shpb_forward"]
+        self.content_widget = self.activity_widgets["shot_predictor"]
         self.content_widget.show()
         self.content_layout.addWidget(self.content_widget)
 
@@ -1381,7 +1379,7 @@ class MainWindow(QMainWindow):
             "mechanical": "Mechanical Test",
             "calibration": "Calibration",
             "fea_batch_runner": "FEA Batch Runner",
-            "shpb_forward": "Forward Solver",
+            "shot_predictor": "Shot Predictor",
             "visualize": "Visualize",
             "inspect": "Inspect",
         }
