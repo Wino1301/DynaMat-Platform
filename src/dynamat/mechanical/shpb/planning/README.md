@@ -107,7 +107,7 @@ Catalog:
 - `bar_family` — the material and diameter striker and bar must share
 - `read_bar`, `read_material`, `read_yield_strength`, `material_of`, `read_si` — raise `MissingCatalogValue` naming what is absent
 - `card_law(run, material) -> FlowLaw` — a calibration run's card, any registry model
-- `power_laws(om, material_uri) -> list[CatalogPowerLaw]` — `sigma_y + K * eps**n` from the catalog, one per reference that gives K and n, best source first; each says where its yield strength came from
+- `power_laws(om, material_uri) -> list[CatalogPowerLaw]` — `sigma_y + K * eps**n` from the catalog, one per reference that gives K and n, best-ranked value first (role, then source); each says where its yield strength came from
 - `power_law(om, material_uri, reference=None) -> PowerLaw` — one of them (default: the first), for a material without a card; pair it with `read_material(..., heating=False)`, which needs no thermal values
 
 ## Usage

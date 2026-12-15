@@ -632,7 +632,10 @@ class InputContract:
         :func:`~dynamat.ontology.generated_shapes.build_unit_conformance_shapes`
         over it: one shape per measurement property, holding a stored
         ``qudt:QuantityValue`` to the property's ``dyn:hasUnit`` and
-        ``qudt:hasQuantityKind``.  A graph with no such annotations (a
+        ``qudt:hasQuantityKind``, and the role shapes of
+        :func:`~dynamat.ontology.generated_shapes.build_value_role_shapes`
+        (the roles a property's values may play).
+        A graph with no such annotations (a
         test fixture) is used as is, uncopied.  The copy is built once
         per contract (about 0.15 s for the shipped ontology) and never
         written back to the ontology graph, where form code reads
@@ -641,9 +644,11 @@ class InputContract:
         if self._shapes_graph is None:
             from dynamat.ontology.generated_shapes import (  # lazy: only when validating
                 build_unit_conformance_shapes,
+                build_value_role_shapes,
             )
 
             generated = build_unit_conformance_shapes(self.ontology_graph)
+            generated += build_value_role_shapes(self.ontology_graph)
             if len(generated) == 0:
                 self._shapes_graph = self.ontology_graph
             else:

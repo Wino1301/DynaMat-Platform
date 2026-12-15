@@ -21,9 +21,10 @@ STEEL = "https://dynamat.utep.edu/ontology#PT_Steel"
 REFERENCED = "https://dynamat.utep.edu/ontology#PT_Referenced"
 
 
-def _value(value: float, unit: str, source: str, citation: str = "") -> str:
+def _value(value: float, unit: str, source: str, citation: str = "", role: str = "") -> str:
     cited = f' ; dc:bibliographicCitation "{citation}"' if citation else ""
-    return (f'[ a qudt:QuantityValue ; dc:source "{source}"{cited} ; '
+    typed = f", dyn:{role}Value" if role else ""
+    return (f'[ a qudt:QuantityValue{typed} ; dc:source "{source}"{cited} ; '
             f'qudt:numericValue "{value}"^^xsd:double ; qudt:unit unit:{unit} ]')
 
 
@@ -123,6 +124,20 @@ class TestPowerLaw:
         assert power_law(planner_catalog, uri, "Paper (2001)") == paper.law
         with pytest.raises(ValueError, match="no power law of Other"):
             power_law(planner_catalog, uri, "Other")
+
+    def test_the_role_ranks_before_the_source(self, planner_catalog, referenced):
+        """A fitted (Determined) K before a Specified one of a better source,
+        as ``get_property_value`` reads it."""
+        uri = referenced(
+            ("hasYieldStrength", _value(300.0, "MegaPA", "Literature", "Paper", "Measured")),
+            ("hasHardeningConstant", _value(900.0, "MegaPA", "User", "Deck", "Specified")),
+            ("hasHardeningExponent", _value(0.4, "UNITLESS", "User", "Deck", "Determined")),
+            ("hasHardeningConstant", _value(1000.0, "MegaPA", "Literature", "Paper", "Determined")),
+            ("hasHardeningExponent", _value(0.5, "UNITLESS", "Literature", "Paper", "Determined")),
+        )
+        assert [law.reference for law in power_laws(planner_catalog, uri)] == ["Paper", "Deck"]
+        read = planner_catalog.shpb_queries.get_property_value(uri, "dyn:hasHardeningConstant")
+        assert read == pytest.approx(1000.0)
 
     def test_a_note_after_a_semicolon_is_not_the_reference(self, planner_catalog, referenced):
         uri = referenced(

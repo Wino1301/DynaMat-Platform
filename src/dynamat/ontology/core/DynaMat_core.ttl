@@ -77,6 +77,52 @@ dyn:BoundsQuantityValue rdf:type owl:Class ;
     rdfs:comment "A closed interval (corridor) of a quantity: a blank node carrying qudt:lowerBound and qudt:upperBound (xsd:double), with an optional qudt:unit and qudt:hasQuantityKind. Used for calibration parameter bounds (dyn:JCParameterBounds / dyn:ZAParameterBounds), applicability conditions and derivation ranges. Design decision: a SIBLING of qudt:QuantityValue, not a subclass. dyn:QuantityValueShape targets the class qudt:QuantityValue and requires exactly one qudt:numericValue; a subclass would be swept into that target by the input contract's manual subclass closure and every corridor would fail validation. Corridors are validated by dyn:BoundsQuantityValueShape instead. Platform extension: QUDT 3.5.2 declares qudt:lowerBound and qudt:upperBound as owl:AnnotationProperty in its datatype schema, not as data properties of QuantityValue; this class is the platform's own anchor for reusing them on a measured interval."@en .
 
 
+#################################################################
+#    Value roles: what question a stored value answers
+#################################################################
+#
+# A stored value (a qudt:QuantityValue point or a dyn:BoundsQuantityValue
+# corridor) is also typed with the role it plays, after the PMD Core
+# Ontology's split of what was intended from what was observed and what
+# was worked out: a set point, target, tolerance, nominal rating or
+# operator choice is Specified; an instrument or hand reading is
+# Measured; a value computed from other data by a stated method is
+# Determined.  One property can hold values of several roles (the striker
+# velocity read at the laser gate beside the one the incident pulse
+# gives), all about the same quantity.  The property's dyn:hasValueRole
+# names the role of a value entered for it; dyn:hasValueRoleOrder lists
+# the roles it can hold, in the order readers take them.
+#
+# The role classes are siblings of qudt:QuantityValue, not subclasses,
+# for the reason dyn:BoundsQuantityValue gives: a subclass would be swept
+# into dyn:QuantityValueShape's target by the input contract's subclass
+# closure, and a corridor carries a role too.  The correspondences to
+# PMDco, IAO and EMMO are skos mappings in alignment/value_roles_alignment.ttl,
+# a separate graph the platform does not load.
+
+###  https://dynamat.utep.edu/ontology#SpecifiedValue
+dyn:SpecifiedValue rdf:type owl:Class ;
+    rdfs:label "Specified Value"@en ;
+    rdfs:comment "A value that states what should hold: a set point (launch pressure, furnace temperature), a target, a tolerance, a nominal rating from a manufacturer (gauge factor, stock diameter), a value assumed by convention, a design or model setting, or an analysis parameter the operator chose. Counterpart of the PMDco specification datum (PMD_0060009); see alignment/value_roles_alignment.ttl."@en ;
+    rdfs:seeAlso <https://w3id.org/pmd/co/PMD_0060009> .
+
+###  https://dynamat.utep.edu/ontology#MeasuredValue
+dyn:MeasuredValue rdf:type owl:Class ;
+    rdfs:label "Measured Value"@en ;
+    rdfs:comment "A value read from an instrument or by hand: a caliper dimension, a mass, the laser gate's striker velocity, a tape distance, a calibration step read on the amplifier, or a property value a publication reports as measured. Counterpart of the IAO measurement datum (IAO_0000109); see alignment/value_roles_alignment.ttl."@en ;
+    rdfs:seeAlso <http://purl.obolibrary.org/obo/IAO_0000109> .
+
+###  https://dynamat.utep.edu/ontology#DeterminedValue
+dyn:DeterminedValue rdf:type owl:Class ;
+    rdfs:label "Determined Value"@en ;
+    rdfs:comment "A value worked out from other data by a stated method: the pulse characteristics from the striker and bars, a cross-section from a diameter, a wave speed from a gauge distance and a lag, a consensus over tests, a fitted constitutive parameter, an analysis parameter the algorithm chose. A value the platform computes names its activity (prov:wasGeneratedBy) and, where they are values, its inputs (prov:wasDerivedFrom). Counterpart of the PMDco calculation datum (PMD_0025035); see alignment/value_roles_alignment.ttl."@en ;
+    rdfs:seeAlso <https://w3id.org/pmd/co/PMD_0025035> .
+
+[ rdf:type owl:AllDisjointClasses ;
+  owl:members ( dyn:SpecifiedValue dyn:MeasuredValue dyn:DeterminedValue )
+] .
+
+
 ###  https://dynamat.utep.edu/ontology#hasUser
 dyn:hasUser rdf:type owl:ObjectProperty ;
             rdfs:subPropertyOf prov:wasAssociatedWith ;

@@ -63,6 +63,9 @@ Writes:
   (emitted when the payload carries ``edot_ref``).
 - ``dyn:hasApplicabilityCondition`` / ``dyn:hasAnalysisFile`` /
   ``dyn:hasFilePath``.
+- ``dyn:DeterminedValue`` / ``dyn:SpecifiedValue`` — value roles: the
+  fitted parameters and the applicability corridors are determined,
+  the reference strain rate is specified.
 - 33 ``dyn:has*`` PINN hyperparameter properties (full list in
   :meth:`CalibrationTTLWriter._load_hyperparameter_schema`).
 - ``rdfs:label``.
@@ -144,6 +147,7 @@ from dynamat.gui.parsers.rdf_core import (
 )
 from dynamat.models.constitutive import JOHNSON_COOK, ConstitutiveModel
 from dynamat.ontology.query.binding_helpers import bind_literal, bind_uri, finalize
+from dynamat.ontology.value_roles import DETERMINED, SPECIFIED
 
 if TYPE_CHECKING:
     from dynamat.models.calibration.pinn.core.config import TrainingConfig
@@ -551,6 +555,7 @@ class CalibrationTTLWriter:
             if param_name in jc_params:
                 bnode = self._jc_param_qv(
                     g, jc_params[param_name], unit, qk, se.get(param_name),
+                    role=DETERMINED,
                 )
                 flag = flags.get(param_name)
                 if flag:
@@ -697,17 +702,23 @@ class CalibrationTTLWriter:
         unit_uri: str | URIRef,
         quantity_kind_uri: str | URIRef | None,
         uncertainty: float | None,
+        *,
+        role: str,
     ) -> BNode:
         """Build a JC-parameter ``qudt:QuantityValue`` BNode.
 
         Thin wrapper around
         :func:`dynamat.gui.parsers.rdf_core.create_quantity_value`
         that filters NaN uncertainties (which would otherwise
-        serialise as a ``"NaN"`` literal).
+        serialise as a ``"NaN"`` literal).  The writer passes no
+        property, so the value role is given here: ``"Determined"`` for
+        a fitted parameter, ``"Specified"`` for the reference strain
+        rate the run was set to.
         """
         value_dict: dict[str, Any] = {
             "value": float(value),
             "unit": str(unit_uri),
+            "role": role,
         }
         if quantity_kind_uri is not None:
             value_dict["quantity_kind"] = str(quantity_kind_uri)
@@ -738,6 +749,7 @@ class CalibrationTTLWriter:
             return
         bnode = self._jc_param_qv(
             graph, float(edot_ref), "unit:PER-SEC", "qkdv:StrainRate", None,
+            role=SPECIFIED,
         )
         graph.add((card_uri, self._ns.DYN.hasReferenceStrainRate, bnode))
 
@@ -1069,6 +1081,8 @@ class CalibrationTTLWriter:
         value_dict: dict[str, Any] = {
             "lower_bound": cond["lower"],
             "upper_bound": cond["upper"],
+            # The span of the data the run was calibrated on.
+            "role": DETERMINED,
         }
         if "quantity_kind" in cond:
             value_dict["quantity_kind"] = cond["quantity_kind"]

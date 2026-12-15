@@ -426,3 +426,39 @@ class TestFormOptions:
         result = _save(om, _cylinder(**{"dyn:hasSpecimenID": "DYNML-SVCA-0502"}),
                        dry_run=False, sync_manager=hub, claim=False)
         assert result.written and result.claim == "not_attempted" and hub.calls == []
+
+
+class TestValueRole:
+    """A measurement dict may carry its value role (as a loaded form value does)."""
+
+    @staticmethod
+    def _roles(graph: Graph, node: URIRef, prop: str) -> set:
+        value = graph.value(node, URIRef(prop))
+        return set(graph.objects(value, RDF.type)) - {URIRef(QUDT + "QuantityValue")}
+
+    def test_role_is_stored_exported_and_kept_on_update(self, om):
+        result = _save(om, _cylinder(**{
+            "dyn:hasSpecimenID": "DYNML-SVCA-0110",
+            "dyn:hasOriginalDiameter": {"value": 6.35, "unit": "unit:MilliM", "role": "Specified"},
+        }), dry_run=False)
+        assert result.ok and result.written, (result.errors, result.gate_violations)
+        graph = _graph(result.ttl_path)
+        node = URIRef(DYN + "DYNML_SVCA_0110")
+        assert self._roles(graph, node, DYN + "hasOriginalDiameter") == {URIRef(DYN + "SpecifiedValue")}
+        assert self._roles(graph, node, DYN + "hasOriginalHeight") == {URIRef(DYN + "MeasuredValue")}
+        assert self._roles(graph, node, CROSS_SECTION) == {URIRef(DYN + "DeterminedValue")}
+
+        exported = specimen_values("DYNML-SVCA-0110", ontology_manager=om)
+        assert exported["dyn:hasOriginalDiameter"]["role"] == "Specified"
+        again = save_specimen(exported, USER, mode="update", ontology_manager=om, dry_run=False)
+        assert again.ok and again.written, (again.errors, again.gate_violations)
+        graph = _graph(again.ttl_path)
+        assert self._roles(graph, node, DYN + "hasOriginalDiameter") == {URIRef(DYN + "SpecifiedValue")}
+
+    def test_a_role_the_property_does_not_hold_is_refused(self, om):
+        """An original diameter is measured or specified (a nominal size), never determined."""
+        result = _save(om, _cylinder(**{
+            "dyn:hasOriginalDiameter": {"value": 6.35, "unit": "unit:MilliM", "role": "Determined"},
+        }))
+        assert any("hasOriginalDiameter" in e and "is not one this property holds" in e
+                   for e in result.errors), result.errors

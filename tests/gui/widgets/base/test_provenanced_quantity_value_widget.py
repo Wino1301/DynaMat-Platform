@@ -369,3 +369,57 @@ class TestComputedSource:
         assert computed.source() is None
         assert computed.source_combo.currentIndex() == 0
         assert COMPUTED_SOURCE not in _combo_data(computed)
+
+
+# ============================================================================
+# Role combo
+# ============================================================================
+
+class TestRoleCombo:
+    """The catalog value's role is the user's choice among the property's roles."""
+
+    def _material_modulus(self, qtbot):
+        w = _make_widget(qtbot)
+        w.setRoleChoices(("Measured", "Determined", "Specified"), "Measured")
+        return w
+
+    def test_opens_on_the_entry_role(self, qtbot):
+        w = self._material_modulus(qtbot)
+        assert [w.role_combo.itemData(i) for i in range(w.role_combo.count())] == [
+            "Measured", "Determined", "Specified"]
+        assert w.role() == "Measured"
+        w.setValue(200.0)
+        assert w.getData()["role"] == "Measured"
+
+    def test_unconfigured_widget_derives_the_role(self, qtbot):
+        w = _make_widget(qtbot)
+        assert w.role() is None
+
+    def test_choice_round_trips_and_survives_a_hand_edit(self, qtbot):
+        w = self._material_modulus(qtbot)
+        w.setData({"value": 193.0, "unit": "http://qudt.org/vocab/unit/MilliM",
+                   "role": "Specified", "source": "Literature"})
+        assert w.role() == "Specified"
+        qtbot.keyClick(w.value_spinbox, Qt.Key.Key_Up)
+        assert w.role() == "Specified"
+
+    def test_loaded_value_without_role_shows_the_entry_role(self, qtbot):
+        w = self._material_modulus(qtbot)
+        w.setRole("Determined")
+        w.setData({"value": 193.0, "unit": "http://qudt.org/vocab/unit/MilliM",
+                   "source": "Literature"})
+        assert w.role() == "Measured"
+
+    def test_consensus_is_determined_and_locks_the_combo(self, qtbot):
+        w = self._material_modulus(qtbot)
+        w.setData({"value": 4941.5, "unit": "http://qudt.org/vocab/unit/MilliM",
+                   "source": "Consensus"})
+        assert w.role() == "Determined"
+        assert w.role_combo.currentData() == "Determined"
+        assert not w.role_combo.isEnabled()
+
+    def test_stored_role_outside_the_property_stays_visible(self, qtbot):
+        w = _make_widget(qtbot)
+        w.setRoleChoices(("Specified",), "Specified")
+        w.setRole("Measured")
+        assert w.role() == "Measured"

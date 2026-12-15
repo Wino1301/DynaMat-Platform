@@ -229,3 +229,28 @@ dyn:BoundsQuantityValueShape a sh:NodeShape ;
             }
         """ ;
     ] .
+
+
+# =============================================================================
+# DynaMat Platform - Value Role SHACL Shape
+# =============================================================================
+#
+# A stored value plays one role: dyn:SpecifiedValue, dyn:MeasuredValue or
+# dyn:DeterminedValue (DynaMat_core.ttl, after the PMDco split of what was
+# intended, observed and worked out).  The classes are declared disjoint
+# in OWL; this shape enforces it under the save gate's inference='none'.
+# Which roles a property allows is generated from the property annotations
+# (dyn:hasValueRole / dyn:hasValueRoleOrder, generated_shapes.py).
+# =============================================================================
+
+dyn:ValueRoleShape a sh:NodeShape ;
+    rdfs:comment "A stored value carries at most one role class." ;
+    sh:targetClass dyn:SpecifiedValue , dyn:MeasuredValue , dyn:DeterminedValue ;
+    sh:property [
+        sh:path rdf:type ;
+        sh:qualifiedValueShape [ sh:in ( dyn:SpecifiedValue dyn:MeasuredValue dyn:DeterminedValue ) ] ;
+        sh:qualifiedMaxCount 1 ;
+        sh:name "Value Role" ;
+        sh:message "A value plays one role: it is typed with more than one of dyn:SpecifiedValue, dyn:MeasuredValue and dyn:DeterminedValue." ;
+        sh:severity sh:Violation ;
+    ] .

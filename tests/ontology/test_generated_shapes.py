@@ -1,4 +1,4 @@
-"""Tests for dynamat.ontology.generated_shapes (canonical storage-unit shapes).
+"""Tests for dynamat.ontology.generated_shapes (storage-unit and value-role shapes).
 
 ``dyn:hasUnit`` is a measurement property's canonical storage unit and
 ``qudt:hasQuantityKind`` its kind; ``build_unit_conformance_shapes``
@@ -17,6 +17,13 @@ Validates that:
   corridor are left alone.
 - At the gate (``InputContract.from_ontology_manager``): a specimen
   diameter stored in inches is rejected, the same diameter in mm passes.
+- ``build_value_role_shapes``: a shape refusing the roles a property
+  does not hold (none when it holds all three); an untyped value passes;
+  values of several roles, and several values of one role, pass (how
+  many values a property holds is not a role matter).
+- At the gate: a measured specimen height passes, a determined one is
+  rejected by its generated role shape, a value typed with two roles by
+  ``dyn:ValueRoleShape``.
 """
 
 from __future__ import annotations
@@ -29,6 +36,7 @@ from rdflib.namespace import OWL, RDF, RDFS, XSD
 from dynamat.ontology.generated_shapes import (
     GENERATED_SHAPES_NS,
     build_unit_conformance_shapes,
+    build_value_role_shapes,
     storage_unit_annotations,
 )
 from dynamat.ontology.input_contract import InputContract
@@ -156,3 +164,107 @@ class TestAtTheGate:
         contract = InputContract.from_ontology_manager(ontology_manager)
         report = contract.validate_graph(self._specimen(UNIT.MilliM, 6.35), merge_ontology=False)
         assert self._unit_errors(report) == []
+
+
+# ── Value roles ──────────────────────────────────────────────────────────
+
+_ROLE_TBOX = """
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+dyn:hasOne a owl:ObjectProperty ; dyn:hasValueRole dyn:MeasuredValue .
+dyn:hasPair a owl:ObjectProperty ; dyn:hasValueRole dyn:SpecifiedValue ;
+    dyn:hasValueRoleOrder ( dyn:SpecifiedValue dyn:DeterminedValue ) .
+dyn:hasFunctionalPair a owl:ObjectProperty , owl:FunctionalProperty ;
+    dyn:hasValueRole dyn:MeasuredValue ;
+    dyn:hasValueRoleOrder ( dyn:MeasuredValue dyn:SpecifiedValue ) .
+dyn:hasAll a owl:ObjectProperty ; dyn:hasValueRole dyn:MeasuredValue ;
+    dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:MeasuredValue dyn:SpecifiedValue ) .
+"""
+
+
+@pytest.fixture(scope="module")
+def role_shapes() -> Graph:
+    g = Graph()
+    g.parse(data=_ROLE_TBOX, format="turtle")
+    return build_value_role_shapes(g)
+
+
+def _valued(prop, *role_classes) -> Graph:
+    """One subject with one QV per given role class (None: an untyped QV)."""
+    g = Graph()
+    for cls in role_classes:
+        node = BNode()
+        g.add((DYN.S, prop, node))
+        g.add((node, RDF.type, QUDT.QuantityValue))
+        if cls is not None:
+            g.add((node, RDF.type, cls))
+    return g
+
+
+class TestValueRoleShapes:
+    """``build_value_role_shapes``: the roles a property's values may play."""
+
+    def test_shapes_only_where_they_constrain(self, role_shapes):
+        names = sorted(str(s).removeprefix(str(GENERATED_SHAPES_NS))
+                       for s in role_shapes.subjects(RDF.type, SH.NodeShape))
+        # hasAll allows every role: no shape.
+        assert names == ["role_hasFunctionalPair", "role_hasOne", "role_hasPair"]
+
+    def test_allowed_role_passes(self, role_shapes):
+        assert _violations(_valued(DYN.hasOne, DYN.MeasuredValue), role_shapes) == []
+
+    def test_untyped_value_passes(self, role_shapes):
+        assert _violations(_valued(DYN.hasOne, None), role_shapes) == []
+
+    @pytest.mark.parametrize("cls", [DYN.SpecifiedValue, DYN.DeterminedValue])
+    def test_other_role_is_a_violation(self, role_shapes, cls):
+        assert _violations(_valued(DYN.hasOne, cls), role_shapes) == [
+            (str(GENERATED_SHAPES_NS["role_hasOne"]), str(SH.Violation))]
+
+    def test_values_of_several_roles_pass(self, role_shapes):
+        both = _valued(DYN.hasPair, DYN.SpecifiedValue, DYN.DeterminedValue)
+        assert _violations(both, role_shapes) == []
+
+    def test_several_values_of_one_role_pass(self, role_shapes):
+        # How many values a property holds is not a role matter: a pulse
+        # shaper holds one Consensus (determined) rise time per bar system.
+        twice = _valued(DYN.hasPair, DYN.DeterminedValue, DYN.DeterminedValue)
+        assert _violations(twice, role_shapes) == []
+
+
+class TestValueRolesAtTheGate:
+
+    def _height(self, *role_classes):
+        g = Graph()
+        s = DYN.GS_RoleSpecimen
+        g.add((s, RDF.type, DYN.Specimen))
+        node = BNode()
+        g.add((s, DYN.hasOriginalHeight, node))
+        g.add((node, RDF.type, QUDT.QuantityValue))
+        for cls in role_classes:
+            g.add((node, RDF.type, cls))
+        g.add((node, QUDT.numericValue, Literal(6.35, datatype=XSD.double)))
+        g.add((node, QUDT.unit, UNIT.MilliM))
+        g.add((node, QUDT.hasQuantityKind, QKDV.Length))
+        return g
+
+    def _role_errors(self, report):
+        return sorted(v.source_shape or "" for v in report.errors
+                      if (v.source_shape or "").startswith(str(GENERATED_SHAPES_NS["role"])))
+
+    def test_measured_height_passes(self, ontology_manager):
+        contract = InputContract.from_ontology_manager(ontology_manager)
+        report = contract.validate_graph(self._height(DYN.MeasuredValue), merge_ontology=False)
+        assert self._role_errors(report) == []
+
+    def test_determined_height_is_rejected(self, ontology_manager):
+        contract = InputContract.from_ontology_manager(ontology_manager)
+        report = contract.validate_graph(self._height(DYN.DeterminedValue), merge_ontology=False)
+        assert self._role_errors(report) == [str(GENERATED_SHAPES_NS["role_hasOriginalHeight"])]
+
+    def test_a_value_plays_one_role(self, ontology_manager):
+        contract = InputContract.from_ontology_manager(ontology_manager)
+        report = contract.validate_graph(
+            self._height(DYN.MeasuredValue, DYN.DeterminedValue), merge_ontology=False)
+        # dyn:ValueRoleShape's property shape is a blank node: match its message.
+        assert [v for v in report.errors if "A value plays one role" in (v.message or "")]

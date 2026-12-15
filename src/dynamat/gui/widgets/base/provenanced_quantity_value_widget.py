@@ -27,6 +27,14 @@ spinbox / combo / uncertainty attributes.
 
 Ontology Terms
 --------------
+- ``dyn:SpecifiedValue`` / ``dyn:MeasuredValue`` / ``dyn:DeterminedValue``
+  — the value role, picked in the role combo among the property's roles
+  (``dyn:hasValueRoleOrder``, set by the widget factory through
+  :meth:`setRoleChoices`); it opens on the property's
+  ``dyn:hasValueRole``.  A spec-sheet rating is Specified, a handbook's
+  measured property Measured, a value computed from others Determined.
+  A ``"Consensus"`` or ``"Computed"`` value is Determined whatever the
+  combo shows (the combo follows and locks).
 - ``dc:source`` — value category.  User-selectable values are
   "Literature" / "User" / "Experimental".  "Consensus" is reserved for
   values produced by :class:`~dynamat.ontology.consensus.ConsensusRunner`
@@ -93,8 +101,11 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from collections.abc import Sequence
+
 from ....ontology.catalog import SOURCE_CATEGORIES as _CATALOG_SOURCE_CATEGORIES
 from ....ontology.types import COMPUTED_SOURCE
+from ....ontology.value_roles import ROLES, SOURCE_ROLES, role_class
 from .quantity_value_widget import QuantityValueWidget
 from .uncertainty_spinbox import UncertaintySpinBox
 
@@ -207,6 +218,25 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
         prov_row.setContentsMargins(0, 0, 0, 0)
         prov_row.setSpacing(5)
 
+        role_label = QLabel("Role:")
+        role_label.setToolTip("Value role — what the value is")
+        prov_row.addWidget(role_label, 0)
+
+        # Blank until the factory names the property's roles
+        # (setRoleChoices): a blank role is derived by the writer.
+        self.role_combo = QComboBox()
+        self.role_combo.addItem("", "")
+        for role in ROLES:
+            self.role_combo.addItem(role, role)
+        self.role_combo.setMinimumWidth(100)
+        self.role_combo.setToolTip(
+            "Specified: a set point, nominal rating or spec-sheet value; "
+            "Measured: an instrument or hand reading; "
+            "Determined: worked out from other values"
+        )
+        prov_row.addWidget(self.role_combo, 0)
+        self._entry_role: str | None = None
+
         src_label = QLabel("Source:")
         src_label.setToolTip("dc:source — value category")
         prov_row.addWidget(src_label, 0)
@@ -258,13 +288,34 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
 
         self.source_combo.currentTextChanged.connect(self._on_source_changed)
         self.source_combo.currentTextChanged.connect(self.dataChanged.emit)
+        self.role_combo.currentIndexChanged.connect(self.dataChanged.emit)
         self.citation_edit.textChanged.connect(self.citationChanged.emit)
         self.citation_edit.textChanged.connect(self.dataChanged.emit)
 
     def _on_source_changed(self, text: str) -> None:
-        """Emit sourceChanged and apply the Consensus lock."""
+        """Emit sourceChanged, apply the Consensus lock, follow a source that fixes the role."""
         self.sourceChanged.emit(text)
         self._apply_consensus_lock(text == "Consensus")
+        fixed = SOURCE_ROLES.get(self.source() or "")
+        if fixed is not None:
+            self._select_role(fixed)
+        self._refresh_role_combo_enabled()
+
+    def _select_role(self, role: str) -> None:
+        """Select *role* in the role combo, adding it when the property does not list it."""
+        idx = self.role_combo.findData(role)
+        if idx < 0:
+            # A stored role the property does not list: keep it visible
+            # (the save gate reports it) rather than silently changing it.
+            self.role_combo.addItem(role, role)
+            idx = self.role_combo.count() - 1
+        self.role_combo.setCurrentIndex(idx)
+
+    def _refresh_role_combo_enabled(self) -> None:
+        """The role combo is editable unless read-only, disabled, or fixed by the source."""
+        self.role_combo.setEnabled(
+            self.isEnabled() and not self._read_only
+            and (self.source() or "") not in SOURCE_ROLES)
 
     def _apply_consensus_lock(self, locked: bool) -> None:
         """Disable every editable control when the source reads Consensus.
@@ -286,6 +337,7 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
         self.unit_combobox.setEnabled(not readonly)
         self.uncertainty_spinbox.setReadOnly(readonly)
         self.citation_edit.setReadOnly(readonly)
+        self._refresh_role_combo_enabled()
         # Source combo itself stays editable so the user can flip out
         # of Consensus only via the deliberate "Override consensus" path
         # if one ever lands.  For now the user can simply re-select
@@ -340,6 +392,64 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
         if computed_idx >= 0:
             self.source_combo.removeItem(computed_idx)
         self.source_combo.setEnabled(self.isEnabled() and not self._read_only)
+
+    # The role is the user's choice in the combo: a hand edit of the
+    # value keeps it.
+    _HAND_EDIT_CLEARS_ROLE = False
+
+    def role(self) -> str | None:
+        """Return the role combo's role; Determined for a Consensus / Computed value.
+
+        See Also
+        --------
+        MeasurementWidget.role : Base slot; here the combo is the slot.
+        """
+        fixed = SOURCE_ROLES.get(self.source() or "")
+        if fixed is not None:
+            return fixed
+        return self.role_combo.currentData() or None
+
+    def setRole(self, role: str | None) -> None:
+        """Select *role* in the combo; ``None`` selects the property's entry role.
+
+        See Also
+        --------
+        MeasurementWidget.setRole : Base slot.
+        """
+        role = role or None
+        if role is not None:
+            role_class(role)  # validates the word
+        self._select_role(role or self._entry_role or "")
+
+    def setRoleChoices(self, roles: Sequence[str], entry: str | None) -> None:
+        """
+        Offer the property's roles in the combo and open on its entry role.
+
+        Parameters
+        ----------
+        roles : sequence of str
+            The property's ``dyn:hasValueRoleOrder`` (its entry role
+            alone when it has no list); empty offers every role.
+        entry : str or None
+            The property's ``dyn:hasValueRole``.  ``None`` keeps a blank
+            item (the writer derives the role).
+
+        Notes
+        -----
+        A role selected before the call is kept when still offered.
+        """
+        current = self.role_combo.currentData() or None
+        self.role_combo.blockSignals(True)
+        try:
+            self.role_combo.clear()
+            if entry is None:
+                self.role_combo.addItem("", "")
+            for role in (tuple(roles) or ROLES):
+                self.role_combo.addItem(role, role)
+            self._entry_role = entry
+        finally:
+            self.role_combo.blockSignals(False)
+        self.setRole(current if current in (tuple(roles) or ROLES) else None)
 
     def setContributor(self, contributor_uri: str | None) -> None:
         """Stamp the contributor URI and refresh the label.
@@ -461,6 +571,7 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
             not readonly and self.source() != COMPUTED_SOURCE
         )
         self.citation_edit.setReadOnly(readonly)
+        self._refresh_role_combo_enabled()
 
     def setEnabled(self, enabled: bool) -> None:
         """Enable / disable every sub-widget including provenance row.
@@ -472,3 +583,4 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
             enabled and self.source() != COMPUTED_SOURCE
         )
         self.citation_edit.setEnabled(enabled)
+        self._refresh_role_combo_enabled()

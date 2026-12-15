@@ -91,6 +91,17 @@ Notes
   in an allow-list in
   ``tests/gui/widgets/base/test_measurement_widget.py``, so a new
   point-only site fails that test until it is classified.
+- **The value role travels with the value.**  :meth:`role` /
+  :meth:`setRole` are shared by every member: :meth:`getData` reports
+  ``role`` when it is set and :meth:`setData` restores it from a loaded
+  dict (a dict without ``role`` clears it, so a population-rule copy
+  takes the target property's role), so a stored
+  ``dyn:DeterminedValue`` round-trips load, save instead of coming back
+  with the property's entry role.  On the point value a hand edit of
+  the value clears it too (a value the user typed is the entry role's,
+  as it is no longer the engine's ``"Computed"``); the catalog's
+  :class:`ProvenancedQuantityValueWidget` shows it in a role combo
+  instead.
 - **``dataChanged`` versus the value-bearing signals.** ``dataChanged``
   fires whenever anything :meth:`MeasurementWidget.getData` reports
   changes, including the provenance row of
@@ -110,6 +121,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QComboBox, QWidget
 
 from ....ontology.core.namespace_manager import NamespaceManager
+from ....ontology.value_roles import role_class
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +178,10 @@ class MeasurementWidget(QWidget):
     """
 
     DATA_PATTERN: ClassVar[str] = ""
+
+    # Value role getData reports (None: the writer derives it); set per
+    # instance by setRole.
+    _role: str | None = None
 
     unitChanged = pyqtSignal(str)
     dataChanged = pyqtSignal()
@@ -414,6 +430,42 @@ class MeasurementWidget(QWidget):
             If no unit has that symbol; the selection is left unchanged.
         """
         self.unit_combobox.setCurrentIndex(self._unit_symbol_index(unit_symbol))
+
+    # ------------------------------------------------------------------
+    # Value role
+    # ------------------------------------------------------------------
+
+    def role(self) -> str | None:
+        """Return the value role :meth:`getData` reports, or ``None``."""
+        return self._role
+
+    def setRole(self, role: str | None) -> None:
+        """
+        Set the value role :meth:`getData` reports.
+
+        Parameters
+        ----------
+        role : str or None
+            ``"Specified"``, ``"Measured"`` or ``"Determined"``
+            (:mod:`dynamat.ontology.value_roles`), the role class the
+            writer types the stored value with; ``None`` or ``""``
+            clears it, and the writer then derives the role (the
+            property's ``dyn:hasValueRole``, or Determined for a
+            ``"Computed"`` value).  Emits ``dataChanged`` when it
+            changes.
+
+        Raises
+        ------
+        ValueError
+            If *role* is not a role word.
+        """
+        role = role or None
+        if role is not None:
+            role_class(role)  # validates the word
+        if role == self._role:
+            return
+        self._role = role
+        self.dataChanged.emit()
 
     # ------------------------------------------------------------------
     # Whole-widget data

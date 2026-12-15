@@ -237,7 +237,7 @@ class BoundsQuantityValueWidget(MeasurementWidget):
             are included only when the property has a unit combo
             (omitted for truly dimensionless corridors, matching
             :func:`rdf_core.create_bounds_quantity_value`'s optional
-            unit emit).
+            unit emit); ``role`` only when :meth:`role` is set.
         """
         data: dict[str, Any] = {
             "lower_bound": self.getLowerBound(),
@@ -248,6 +248,9 @@ class BoundsQuantityValueWidget(MeasurementWidget):
         if self.available_units:
             data["unit"] = self.getUnit()
             data["unit_symbol"] = self.getUnitSymbol()
+        role = self.role()
+        if role:
+            data["role"] = role
         return data
 
     def setData(self, data: dict[str, Any]) -> None:
@@ -257,8 +260,9 @@ class BoundsQuantityValueWidget(MeasurementWidget):
         Parameters
         ----------
         data : dict
-            Recognises ``lower_bound`` / ``upper_bound`` and one of
-            ``unit`` (full URI or ``unit:`` CURIE) / ``unit_symbol``.
+            Recognises ``lower_bound`` / ``upper_bound``, one of
+            ``unit`` (full URI or ``unit:`` CURIE) / ``unit_symbol``,
+            and ``role`` (:meth:`setRole`; absent clears it).
 
         Raises
         ------
@@ -274,13 +278,15 @@ class BoundsQuantityValueWidget(MeasurementWidget):
             self.setUpperBound(float(data["upper_bound"]))
         if unit_index is not None:
             self.unit_combobox.setCurrentIndex(unit_index)
+        self.setRole(data.get("role"))
 
     def clear(self) -> None:
-        """Reset to the default 0 ≤ 1 corridor and select the first unit."""
+        """Reset to the default 0 ≤ 1 corridor, select the first unit, clear the role."""
         self.lower_spinbox.setValue(0.0)
         self.upper_spinbox.setValue(1.0)
         if self.unit_combobox.count() > 0:
             self.unit_combobox.setCurrentIndex(0)
+        self.setRole(None)
 
     # ------------------------------------------------------------------
     # Range / read-only / enabled

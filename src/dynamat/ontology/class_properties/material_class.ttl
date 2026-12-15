@@ -39,7 +39,9 @@ dyn:hasElasticModulus rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 1 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
-    rdfs:comment "Young's modulus of elasticity"@en .
+    rdfs:comment "Young's modulus of elasticity"@en ;
+    dyn:hasValueRole dyn:MeasuredValue ;
+    dyn:hasValueRoleOrder ( dyn:MeasuredValue dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 dyn:hasPoissonsRatio rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Material ;
@@ -52,7 +54,9 @@ dyn:hasPoissonsRatio rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 2 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Poisson's ratio"@en .
+    rdfs:comment "Poisson's ratio"@en ;
+    dyn:hasValueRole dyn:MeasuredValue ;
+    dyn:hasValueRoleOrder ( dyn:MeasuredValue dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 dyn:hasShearModulus rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Material ;
@@ -65,7 +69,9 @@ dyn:hasShearModulus rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 3 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
-    rdfs:comment "Shear modulus G. Consumed by the Zerilli-Armstrong card (LS-DYNA MAT_065 G field) and its temperature-scaling ratio mu(T)/mu(293)."@en .
+    rdfs:comment "Shear modulus G. Consumed by the Zerilli-Armstrong card (LS-DYNA MAT_065 G field) and its temperature-scaling ratio mu(T)/mu(293)."@en ;
+    dyn:hasValueRole dyn:MeasuredValue ;
+    dyn:hasValueRoleOrder ( dyn:MeasuredValue dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 # Abstract material parent (gray-zone split — see the dyn:hasJC* child
 # below). Material individuals carry this directly; calibration cards and
@@ -83,7 +89,9 @@ dyn:hasYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 2 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
-    rdfs:comment "Yield strength of a material; sigma_y of the power law sigma = sigma_y + K*eps^n (dyn:PowerLawHardening). Abstract parent of model-specific calibrated values (Johnson-Cook A via dyn:hasJCYieldStrength); Zerilli-Armstrong's athermal C1 will add dyn:hasZAYieldStrength under the same parent, so consensus over a material's yield strength never pools values from different constitutive models."@en .
+    rdfs:comment "Yield strength of a material; sigma_y of the power law sigma = sigma_y + K*eps^n (dyn:PowerLawHardening). Abstract parent of model-specific calibrated values (Johnson-Cook A via dyn:hasJCYieldStrength); Zerilli-Armstrong's athermal C1 will add dyn:hasZAYieldStrength under the same parent, so consensus over a material's yield strength never pools values from different constitutive models."@en ;
+    dyn:hasValueRole dyn:MeasuredValue ;
+    dyn:hasValueRoleOrder ( dyn:MeasuredValue dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 dyn:hasJCYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:subPropertyOf dyn:hasYieldStrength ;
@@ -99,7 +107,9 @@ dyn:hasJCYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 2 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
-    rdfs:comment "Johnson-Cook A parameter (athermal yield stress) on a JCParameterCard, or its (lower, upper) corridor on a JCParameterBounds. Subproperty of dyn:hasYieldStrength so the value reads as a yield strength for parent-spanning queries while consensus stays scoped to the JC child."@en .
+    rdfs:comment "Johnson-Cook A parameter (athermal yield stress) on a JCParameterCard, or its (lower, upper) corridor on a JCParameterBounds. Subproperty of dyn:hasYieldStrength so the value reads as a yield strength for parent-spanning queries while consensus stays scoped to the JC child."@en ;
+    dyn:hasValueRole dyn:DeterminedValue ;
+    dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 dyn:hasZAYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:subPropertyOf dyn:hasYieldStrength ;
@@ -115,7 +125,9 @@ dyn:hasZAYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 2 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
-    rdfs:comment "Zerilli-Armstrong C1 parameter (athermal stress component / yield floor, MAT_065) on a ZAParameterCard or its corridor on a ZAParameterBounds. Subproperty of dyn:hasYieldStrength — shares the material parent with the JC A parameter while consensus stays scoped to the ZA child."@en .
+    rdfs:comment "Zerilli-Armstrong C1 parameter (athermal stress component / yield floor, MAT_065) on a ZAParameterCard or its corridor on a ZAParameterBounds. Subproperty of dyn:hasYieldStrength — shares the material parent with the JC A parameter while consensus stays scoped to the ZA child."@en ;
+    dyn:hasValueRole dyn:DeterminedValue ;
+    dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 dyn:hasHardeningConstant rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
@@ -130,7 +142,9 @@ dyn:hasHardeningConstant rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 3 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
-    rdfs:comment "Stress factor of the strain-hardening term, in MPa. On a dyn:Material: K of the power law sigma = sigma_y + K*eps^n (dyn:PowerLawHardening), fitted together with the yield strength and exponent of the same entry; K of sigma = K*eps^n (no yield term) is a different value. On a JCParameterCard: the Johnson-Cook B parameter, which has the same role in (A + B*eps^n); on a JCParameterBounds: its corridor."@en .
+    rdfs:comment "Stress factor of the strain-hardening term, in MPa. On a dyn:Material: K of the power law sigma = sigma_y + K*eps^n (dyn:PowerLawHardening), fitted together with the yield strength and exponent of the same entry; K of sigma = K*eps^n (no yield term) is a different value. On a JCParameterCard: the Johnson-Cook B parameter, which has the same role in (A + B*eps^n); on a JCParameterBounds: its corridor."@en ;
+    dyn:hasValueRole dyn:DeterminedValue ;
+    dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 # Abstract material parent (gray-zone split — see the dyn:hasJC* child below).
 dyn:hasHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
@@ -144,7 +158,8 @@ dyn:hasHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 4 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Strain-hardening exponent of a material; n of the power law sigma = sigma_y + K*eps^n (dyn:PowerLawHardening). Abstract parent of model-specific calibrated values (Johnson-Cook n via dyn:hasJCHardeningExponent); Zerilli-Armstrong's BCC n / FCC m strain exponent will add dyn:hasZAHardeningExponent under the same parent."@en .
+    rdfs:comment "Strain-hardening exponent of a material; n of the power law sigma = sigma_y + K*eps^n (dyn:PowerLawHardening). Abstract parent of model-specific calibrated values (Johnson-Cook n via dyn:hasJCHardeningExponent); Zerilli-Armstrong's BCC n / FCC m strain exponent will add dyn:hasZAHardeningExponent under the same parent."@en ;
+    dyn:hasValueRole dyn:DeterminedValue .
 
 dyn:hasJCHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:subPropertyOf dyn:hasHardeningExponent ;
@@ -160,7 +175,9 @@ dyn:hasJCHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 4 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Johnson-Cook n parameter (strain-hardening exponent) on a JCParameterCard, or its corridor on a JCParameterBounds. Subproperty of dyn:hasHardeningExponent so consensus stays scoped to the JC child."@en .
+    rdfs:comment "Johnson-Cook n parameter (strain-hardening exponent) on a JCParameterCard, or its corridor on a JCParameterBounds. Subproperty of dyn:hasHardeningExponent so consensus stays scoped to the JC child."@en ;
+    dyn:hasValueRole dyn:DeterminedValue ;
+    dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 dyn:hasZAHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:subPropertyOf dyn:hasHardeningExponent ;
@@ -176,7 +193,9 @@ dyn:hasZAHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 4 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Zerilli-Armstrong strain-hardening exponent (MAT_065) — n on the BCC branch (N>0), m on the FCC branch (N=0). On a ZAParameterCard or its corridor on a ZAParameterBounds. Subproperty of dyn:hasHardeningExponent."@en .
+    rdfs:comment "Zerilli-Armstrong strain-hardening exponent (MAT_065) — n on the BCC branch (N>0), m on the FCC branch (N=0). On a ZAParameterCard or its corridor on a ZAParameterBounds. Subproperty of dyn:hasHardeningExponent."@en ;
+    dyn:hasValueRole dyn:DeterminedValue ;
+    dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 dyn:hasStrainRateCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
@@ -191,7 +210,9 @@ dyn:hasStrainRateCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 5 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Strain rate coefficient (Johnson-Cook C parameter)"@en .
+    rdfs:comment "Strain rate coefficient (Johnson-Cook C parameter)"@en ;
+    dyn:hasValueRole dyn:DeterminedValue ;
+    dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 dyn:hasThermalSofteningCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
@@ -206,7 +227,9 @@ dyn:hasThermalSofteningCoefficient rdf:type owl:ObjectProperty, owl:FunctionalPr
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 6 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Thermal softening coefficient (Johnson-Cook m parameter)"@en .
+    rdfs:comment "Thermal softening coefficient (Johnson-Cook m parameter)"@en ;
+    dyn:hasValueRole dyn:DeterminedValue ;
+    dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 dyn:hasTaylorQuinneyCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Material ;
@@ -219,7 +242,9 @@ dyn:hasTaylorQuinneyCoefficient rdf:type owl:ObjectProperty, owl:FunctionalPrope
     gui:hasGroupOrder 6 ;
     gui:hasDisplayOrder 4 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Fraction of plastic work converted to heat (typically 0.9 for metals)"@en .
+    rdfs:comment "Fraction of plastic work converted to heat (typically 0.9 for metals)"@en ;
+    dyn:hasValueRole dyn:SpecifiedValue ;
+    dyn:hasValueRoleOrder ( dyn:MeasuredValue dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 # dyn:hasCharacterization (Material -> CharacterizationTest link) removed.
 # Wrong workflow direction — tests link to specimens which link to
@@ -311,7 +336,9 @@ dyn:hasDensity rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 1 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:GM-PER-CentiM3" ;
-    rdfs:comment "Material density"@en .
+    rdfs:comment "Material density"@en ;
+    dyn:hasValueRole dyn:MeasuredValue ;
+    dyn:hasValueRoleOrder ( dyn:MeasuredValue dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 dyn:hasMeltingPoint rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Material ;
@@ -324,7 +351,9 @@ dyn:hasMeltingPoint rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 1 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:DEG_C" ;
-    rdfs:comment "Melting temperature of the material"@en .
+    rdfs:comment "Melting temperature of the material"@en ;
+    dyn:hasValueRole dyn:MeasuredValue ;
+    dyn:hasValueRoleOrder ( dyn:MeasuredValue dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 dyn:hasThermalConductivity rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Material ;
@@ -337,7 +366,9 @@ dyn:hasThermalConductivity rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 2 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:W-PER-M-K" ;
-    rdfs:comment "Thermal conductivity coefficient"@en .
+    rdfs:comment "Thermal conductivity coefficient"@en ;
+    dyn:hasValueRole dyn:MeasuredValue ;
+    dyn:hasValueRoleOrder ( dyn:MeasuredValue dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 dyn:hasSpecificHeat rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Material ;
@@ -350,7 +381,9 @@ dyn:hasSpecificHeat rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 3 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:J-PER-KiloGM-K" ;
-    rdfs:comment "Specific heat capacity"@en .
+    rdfs:comment "Specific heat capacity"@en ;
+    dyn:hasValueRole dyn:MeasuredValue ;
+    dyn:hasValueRoleOrder ( dyn:MeasuredValue dyn:DeterminedValue dyn:SpecifiedValue ) .
 
 dyn:hasWaveSpeed rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:Material ;
@@ -363,7 +396,9 @@ dyn:hasWaveSpeed rdf:type owl:ObjectProperty ;
     gui:hasDisplayOrder 1 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:M-PER-SEC" ;
-    rdfs:comment "Elastic wave propagation speed in material, calculated as C_bar = sqrt(E/ρ). Critical for SHPB bar characterization and pulse timing calculations."@en .
+    rdfs:comment "Elastic wave propagation speed in material, calculated as C_bar = sqrt(E/ρ). Critical for SHPB bar characterization and pulse timing calculations."@en ;
+    dyn:hasValueRole dyn:MeasuredValue ;
+    dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:MeasuredValue dyn:SpecifiedValue ) .
 
 #################################################################
 #    Data Properties - Alloy and Composition

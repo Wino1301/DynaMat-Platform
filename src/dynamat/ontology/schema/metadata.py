@@ -188,6 +188,17 @@ class PropertyMetadata:
         ``dyn:hasUnit`` default.
     default_value : Any or None
         Initial widget value from ``gui:hasDefaultValue``.
+    value_role : str or None
+        ``dyn:hasValueRole`` of a measurement property as a role word
+        (``"Specified"`` / ``"Measured"`` / ``"Determined"``,
+        :mod:`dynamat.ontology.value_roles`): the role of a value
+        entered in the field.
+    value_role_order : tuple of str
+        ``dyn:hasValueRoleOrder``: the roles the property can hold, in
+        read order (the entry role alone when the property has no list;
+        empty for a property that is not a measurement).  The catalog's
+        :class:`ProvenancedQuantityValueWidget` offers these in its role
+        combo.
     """
     uri: str
     name: str
@@ -219,6 +230,10 @@ class PropertyMetadata:
     compatible_units: List[UnitInfo] | None = field(default_factory=list)
     is_measurement_property: bool = False
     default_value: Any | None = None
+
+    # Value roles (dyn:hasValueRole / dyn:hasValueRoleOrder)
+    value_role: str | None = None
+    value_role_order: tuple[str, ...] = ()
 
     def __post_init__(self):
         """Normalise the data type, back-fill ``display_name``, and trim enumeration values."""

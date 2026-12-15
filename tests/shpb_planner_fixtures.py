@@ -82,13 +82,20 @@ dyn:PT_Sample a dyn:Material ;
 
 @pytest.fixture
 def planner_catalog(ontology_manager):
-    """The session's ``OntologyManager`` with the ``dyn:PT_*`` entries in it."""
+    """The session's ``OntologyManager`` with the ``dyn:PT_*`` entries in it.
+
+    The per-class instance lists are dropped on the way in and out: a list
+    another test asked for first has no ``dyn:PT_*`` entry, and one made here
+    would offer them to the tests after.
+    """
     added = Graph().parse(data=_CATALOG, format="turtle")
     for triple in added:
         ontology_manager.graph.add(triple)
+    ontology_manager.domain_queries.clear_caches()
     yield ontology_manager
     for triple in added:
         ontology_manager.graph.remove(triple)
+    ontology_manager.domain_queries.clear_caches()
 
 
 def write_specimen(folder, name, material="PT_NoCard", size=None):

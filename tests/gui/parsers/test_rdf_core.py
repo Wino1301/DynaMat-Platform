@@ -17,7 +17,9 @@ Validates that:
 - QuantityValue BNode creation normalises to the property's
   dyn:hasUnit when the ontology graph is supplied (also from a
   project-defined ``dyn:`` unit); raises on missing
-  unit; carries uncertainty / source / activity provenance.  The
+  unit; carries uncertainty / source / activity provenance; is typed
+  with its value role ("Computed" -> Determined, else explicit, else
+  the property's entry role; a corridor Specified where allowed).  The
   uncertainty is stored to 6 significant figures (also a tiny one, and
   after the storage-unit rescale); the value is not rounded.
 - Bounds QV creation types the node ``dyn:BoundsQuantityValue`` (never
@@ -325,6 +327,77 @@ class TestCreateQuantityValue:
         )
         assert float(g.value(bnode, QUDT.standardUncertainty)) == 0.0313580
         assert float(g.value(bnode, QUDT.numericValue)) == pytest.approx(25.4, rel=1e-12)
+
+
+class TestValueRole:
+    """``create_quantity_value`` types the node with its value role."""
+
+    _TBOX = """
+    @prefix dyn: <https://dynamat.utep.edu/ontology#> .
+    @prefix owl: <http://www.w3.org/2002/07/owl#> .
+    dyn:hasGate a owl:ObjectProperty ; dyn:hasValueRole dyn:MeasuredValue ;
+        dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:MeasuredValue dyn:SpecifiedValue ) .
+    dyn:hasFit a owl:ObjectProperty ; dyn:hasValueRole dyn:DeterminedValue ;
+        dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:SpecifiedValue ) .
+    dyn:hasSpan a owl:ObjectProperty ; dyn:hasValueRole dyn:DeterminedValue .
+    """
+
+    @pytest.fixture
+    def tbox(self):
+        g = Graph()
+        g.parse(data=self._TBOX, format="turtle")
+        return g
+
+    def _roles(self, g, bnode):
+        return set(g.objects(bnode, RDF.type)) - {QUDT.QuantityValue, DYN.BoundsQuantityValue}
+
+    def test_entry_role_of_the_property(self, tbox):
+        g = Graph()
+        bnode = rdf_core.create_quantity_value(
+            g, {'value': 12.0, 'unit': 'unit:M-PER-SEC'}, 'dyn:hasGate', tbox)
+        assert self._roles(g, bnode) == {DYN.MeasuredValue}
+
+    def test_explicit_role_wins(self, tbox):
+        g = Graph()
+        bnode = rdf_core.create_quantity_value(
+            g, {'value': 13.8, 'unit': 'unit:M-PER-SEC', 'role': 'Determined', 'source': 'User'},
+            'dyn:hasGate', tbox)
+        assert self._roles(g, bnode) == {DYN.DeterminedValue}
+
+    def test_computed_source_is_determined(self, tbox):
+        g = Graph()
+        bnode = rdf_core.create_quantity_value(
+            g, {'value': 13.8, 'unit': 'unit:M-PER-SEC', 'source': 'Computed'}, 'dyn:hasGate', tbox)
+        assert self._roles(g, bnode) == {DYN.DeterminedValue}
+
+    def test_unknown_role_is_refused(self, tbox):
+        with pytest.raises(ValueError, match="Unknown value role"):
+            rdf_core.create_quantity_value(
+                Graph(), {'value': 1.0, 'unit': 'unit:M', 'role': 'Derived'}, 'dyn:hasGate', tbox)
+
+    def test_nothing_decides_writes_no_role(self):
+        g = Graph()
+        bnode = rdf_core.create_quantity_value(g, {'value': 1.0, 'unit': 'unit:M'}, 'dyn:hasGate')
+        assert self._roles(g, bnode) == set()
+
+    def test_shipped_ontology(self, ontology_manager):
+        g = Graph()
+        bnode = rdf_core.create_quantity_value(
+            g, {'value': 6.35, 'unit': 'unit:MilliM'}, 'dyn:hasOriginalHeight',
+            ontology_manager.graph)
+        assert self._roles(g, bnode) == {DYN.MeasuredValue}
+
+    def test_corridor_is_specified_where_allowed(self, tbox):
+        g = Graph()
+        bnode = rdf_core.create_bounds_quantity_value(
+            g, {'lower_bound': 1.0, 'upper_bound': 5.0}, 'dyn:hasFit', tbox)
+        assert self._roles(g, bnode) == {DYN.SpecifiedValue}
+
+    def test_corridor_takes_the_entry_role_otherwise(self, tbox):
+        g = Graph()
+        bnode = rdf_core.create_bounds_quantity_value(
+            g, {'lower_bound': 1.0, 'upper_bound': 5.0}, 'dyn:hasSpan', tbox)
+        assert self._roles(g, bnode) == {DYN.DeterminedValue}
 
 
 # ── create_bounds_quantity_value ──────────────────────────────

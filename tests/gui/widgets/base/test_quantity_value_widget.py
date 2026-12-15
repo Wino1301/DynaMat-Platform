@@ -729,3 +729,55 @@ class TestSourceSlot:
         w.setSource(COMPUTED_SOURCE)
         w.setSource(COMPUTED_SOURCE)  # unchanged: no second emit
         assert len(fired) == 1
+
+
+class TestRoleSlot:
+    """The value role travels with the value (load, save)."""
+
+    @pytest.fixture
+    def w(self, qtbot):
+        w = QuantityValueWidget(
+            default_unit="http://qudt.org/vocab/unit/MilliM",
+            available_units=_length_units(),
+        )
+        qtbot.addWidget(w)
+        w.setValue(12.5)
+        return w
+
+    def test_no_role_by_default(self, w):
+        assert w.role() is None
+        assert "role" not in w.getData()
+
+    def test_set_data_round_trips_the_role(self, qtbot, w):
+        w.setData({"value": 3.0, "unit": "http://qudt.org/vocab/unit/MilliM",
+                   "role": "Determined"})
+        assert w.getData()["role"] == "Determined"
+        fresh = QuantityValueWidget(available_units=_length_units())
+        qtbot.addWidget(fresh)
+        fresh.setData(w.getData())
+        assert fresh.role() == "Determined"
+
+    def test_set_data_without_role_clears_it(self, w):
+        w.setRole("Determined")
+        w.setData({"value": 3.0, "unit": "http://qudt.org/vocab/unit/MilliM"})
+        assert w.role() is None
+
+    def test_user_edit_clears_the_role(self, qtbot, w):
+        """A value the user typed is the property's entry role's."""
+        w.setRole("Determined")
+        qtbot.keyClick(w.value_spinbox, Qt.Key.Key_Up)
+        assert w.role() is None
+
+    def test_programmatic_write_keeps_the_role(self, w):
+        w.setRole("Determined")
+        w.setValue(4.0)
+        assert w.role() == "Determined"
+
+    def test_unknown_role_is_refused(self, w):
+        with pytest.raises(ValueError):
+            w.setRole("Derived")
+
+    def test_clear_clears_the_role(self, w):
+        w.setRole("Measured")
+        w.clear()
+        assert w.role() is None

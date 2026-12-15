@@ -1101,6 +1101,9 @@ class WidgetFactory:
             quantity_kind=prop.quantity_kind,
             show_uncertainty=True,
         )
+        if widget_class is ProvenancedQuantityValueWidget:
+            # The role combo offers the property's roles (dyn:hasValueRoleOrder).
+            widget.setRoleChoices(prop.value_role_order, prop.value_role)
 
         if prop.description:
             widget.setToolTip(prop.description)

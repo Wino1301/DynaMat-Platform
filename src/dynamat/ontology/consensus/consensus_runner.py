@@ -37,9 +37,10 @@ first tagged write replaces a stored untagged (pooled) value.
 **An elastic test measures the bar wave speed only on independently
 measured gauges.**  Its speed is ``(d_inc + d_trs) / lag``; when either
 gauge's ``dyn:hasDistanceFromSpecimen`` was itself derived from test
-timing at an assumed speed (``dc:source`` in
-:data:`DERIVED_DISTANCE_SOURCES`: ``"Experimental"``, ``"Computed"``),
-the measured speed is that assumption returned, so the test is left out
+timing at an assumed speed (typed ``dyn:DeterminedValue``; a value
+written before roles: ``dc:source`` in :data:`DERIVED_DISTANCE_SOURCES`,
+``"Experimental"`` or ``"Computed"``), the measured speed is that
+assumption returned, so the test is left out
 of the wave-speed consensus (it still counts for the pulse-shaper rise
 time, which no gauge distance enters).  Ruled 2026-10-26, for the
 June 2026 sessions whose distances were recovered from the ST1018
@@ -64,6 +65,7 @@ Ontology Terms
 - ``dyn:forIncidentBar`` — tags each per-bar-system rise-time Consensus
   value with the incident bar its tests used (``dyn:hasIncidentBar``)
 - ``qudt:QuantityValue`` — BNode pattern for the consensus value written back
+- ``dyn:DeterminedValue`` — value role of the consensus value written back
 - ``qudt:numericValue`` — numeric payload of the consensus BNode
 - ``qudt:standardUncertainty`` — the contributing tests' sample standard deviation (the standard error of the weighted mean is only logged)
 - ``qudt:unit`` — ``unit:M-PER-SEC`` (wave speed) or ``unit:MicroSEC`` (rise time)
@@ -103,6 +105,8 @@ from rdflib.term import Node
 from ...config import config
 from .. import turtle_text
 from ..catalog import individual_output_path, locate_individual_file
+from ..query.quantity_helpers import preferred_measurement
+from ..value_roles import DETERMINED, role_of_node
 from .aggregation import ConsensusResult, inverse_variance_weighted_mean
 from .measured_tests import MeasuredTestIndex
 
@@ -120,8 +124,12 @@ PROV = Namespace("http://www.w3.org/ns/prov#")
 DC = Namespace("http://purl.org/dc/terms/")
 
 #: ``dc:source`` values of a gauge distance derived from test data (an
-#: elastic shot's timing at an assumed wave speed).  An elastic test on such
-#: a gauge does not count toward the wave-speed consensus.
+#: elastic shot's timing at an assumed wave speed), read on a distance
+#: written before value roles; a typed one says so by
+#: ``dyn:DeterminedValue``.  An elastic test on such a gauge does not
+#: count toward the wave-speed consensus.  The words go when the stored
+#: tree is backfilled with roles (the 8 pulse-lag distances become
+#: Determined).
 DERIVED_DISTANCE_SOURCES = frozenset({"Experimental", "Computed"})
 
 # rdflib's layout: a statement's predicates at 4 spaces, the lines of a
@@ -559,22 +567,33 @@ class ConsensusRunner:
         return False
 
     def _derived_gauge_distance(self, g: Graph, test_subj: URIRef) -> tuple[str, str] | None:
-        """``(gauge, source)`` of the first of the test's gauges whose distance is derived, else ``None``.
+        """``(gauge, why)`` of the first of the test's gauges whose distance is derived, else ``None``.
 
         The gauge's ``dyn:hasDistanceFromSpecimen`` is read from the
-        ontology graph (the catalog entry), else from the test file.
+        ontology graph (the catalog entry), else from the test file; of
+        several, the one the readers take (a measured distance before a
+        determined one, :func:`preferred_measurement`).  It is derived
+        when typed ``dyn:DeterminedValue`` (*why* ``"Determined"``) or,
+        written before roles, when its ``dc:source`` is in
+        :data:`DERIVED_DISTANCE_SOURCES` (*why* the source word).
         """
         for prop in (DYN.hasIncidentStrainGauge, DYN.hasTransmissionStrainGauge):
             gauge = g.value(test_subj, prop)
             if gauge is None:
                 continue
             for graph in ((self.om.graph, g) if self.om else (g,)):
-                distance = graph.value(gauge, DYN.hasDistanceFromSpecimen)
-                if distance is not None:
-                    source = graph.value(distance, DC.source)
-                    if source is not None and str(source) in DERIVED_DISTANCE_SOURCES:
-                        return str(gauge), str(source)
-                    break
+                distances = list(graph.objects(gauge, DYN.hasDistanceFromSpecimen))
+                if not distances:
+                    continue
+                distance = (preferred_measurement(graph, distances, DYN.hasDistanceFromSpecimen)
+                            or distances[0])
+                role = role_of_node(graph, distance)
+                if role == DETERMINED:
+                    return str(gauge), role
+                source = graph.value(distance, DC.source)
+                if role is None and source is not None and str(source) in DERIVED_DISTANCE_SOURCES:
+                    return str(gauge), str(source)
+                break
         return None
 
     def _write_consensus(
@@ -622,6 +641,7 @@ class ConsensusRunner:
         property_ref = DYN[property_name]
         qv: list[tuple[URIRef, Node]] = [
             (RDF.type, QUDT.QuantityValue),
+            (RDF.type, DYN.DeterminedValue),
             (QUDT.numericValue, Literal(result.value, datatype=XSD.double)),
             (QUDT.unit, unit_uri),
             (QUDT.hasQuantityKind, qkdv_uri),

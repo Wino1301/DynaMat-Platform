@@ -17,6 +17,8 @@ Ontology Terms
   ``dyn:hasHardeningExponent`` — the power law of a material without a card
 - ``dc:source``, ``dc:bibliographicCitation`` — which values of these make
   one power law
+- ``dyn:hasValueRole``, ``dyn:hasValueRoleOrder`` — which of several
+  values ranks first
 - ``dyn:hasOriginalLength``, ``dyn:hasOriginalDiameter``,
   ``dyn:hasOriginalCrossSection`` — bar and striker geometry
 - ``dyn:hasReferenceStrainRate`` — read by the run listing, required here
@@ -54,7 +56,8 @@ from dynamat.models.constitutive import (
     FlowLaw, ModelContext, PowerLaw, StressSource, get_model,
 )
 from dynamat.ontology.query import extract_quantity_value_dict, is_quantity_value_bnode
-from dynamat.ontology.query.quantity_helpers import source_rank
+from dynamat.ontology.query.quantity_helpers import measurement_rank
+from dynamat.ontology.value_roles import entry_role, role_from, role_order
 
 if TYPE_CHECKING:
     from dynamat.gui.widgets.analysis.strength_model_calibration.widgets.calibration_browse_panel import (
@@ -252,7 +255,7 @@ class CatalogPowerLaw:
 @dataclass(frozen=True)
 class _Value:
     reference: str
-    order: tuple[int, str]      # as the other readers rank a property's values
+    order: tuple[int, int, int, str]    # measurement_rank: as every reader ranks
     si: float
 
 
@@ -265,10 +268,13 @@ def _reference(value: dict) -> str:
 def _catalog_values(om: "OntologyManager", uri: str, prop: str) -> list[_Value]:
     """Every value of *prop* on *uri*, in SI from its own unit, best first.
 
-    Ranked as :meth:`SHPBDomainQueries.get_property_value` ranks them, so
-    the first is the value every other reader takes.
+    Ranked by :func:`~dynamat.ontology.query.quantity_helpers.measurement_rank`
+    (the value role in the property's read order, then the source), as
+    :meth:`SHPBDomainQueries.get_property_value` ranks them, so the first
+    is the value every other reader takes.
     """
     subject = URIRef(str(om.namespace_manager.resolve_prefixed_uri(uri)))
+    roles, entry = role_order(om.graph, _DYN[prop]), entry_role(om.graph, _DYN[prop])
     found = []
     for node in om.graph.objects(subject, _DYN[prop]):
         if not is_quantity_value_bnode(om.graph, node):
@@ -279,7 +285,8 @@ def _catalog_values(om: "OntologyManager", uri: str, prop: str) -> list[_Value]:
         si = (om.domain_queries.convert_value_to_si(value["value"], value["unit"])
               if value.get("unit")
               else om.domain_queries.convert_property_to_si(value["value"], prop))
-        order = (source_rank(value.get("source")), str(value["value"]))
+        role = role_from(value.get("role"), value.get("source"), entry)
+        order = measurement_rank(role, value.get("source"), value["value"], roles)
         found.append(_Value(_reference(value), order, si))
     return sorted(found, key=lambda v: v.order)
 
@@ -287,8 +294,8 @@ def _catalog_values(om: "OntologyManager", uri: str, prop: str) -> list[_Value]:
 def power_laws(om: "OntologyManager", material_uri: str) -> list[CatalogPowerLaw]:
     """Return a material's power laws, one per reference that gives K and n.
 
-    In the order of their hardening constants: best-ranked source first
-    (:data:`~dynamat.ontology.query.quantity_helpers.SOURCE_PRECEDENCE`).
+    In the order of their hardening constants: best-ranked value first
+    (:func:`~dynamat.ontology.query.quantity_helpers.measurement_rank`).
 
     Raises
     ------

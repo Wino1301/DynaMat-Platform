@@ -421,7 +421,8 @@ dyn:hasFilterFrequency rdf:type owl:ObjectProperty ,
                        qudt:hasQuantityKind qkdv:Frequency ;
                        rdfs:comment "Cutoff frequency for applied filter"@en ;
                        rdfs:label "Filter Frequency"@en ;
-                       dyn:hasUnit "unit:HZ" .
+                       dyn:hasUnit "unit:HZ" ;
+                       dyn:hasValueRole dyn:SpecifiedValue .
 
 
 #################################################################
@@ -476,7 +477,8 @@ dyn:hasSamplingInterval rdf:type owl:ObjectProperty ,
                         qudt:hasQuantityKind qkdv:Time ;
                         rdfs:comment "Time interval between consecutive data points in the series"@en ;
                         rdfs:label "Sampling Interval"@en ;
-                        dyn:hasUnit "unit:MicroSEC" .
+                        dyn:hasUnit "unit:MicroSEC" ;
+                        dyn:hasValueRole dyn:DeterminedValue .
 
 
 #################################################################

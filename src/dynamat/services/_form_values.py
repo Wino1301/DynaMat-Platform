@@ -59,6 +59,15 @@ corridor (a field whose class shape makes it ``is_bounds``, e.g. a
 ``dyn:hasUnit``; both bounds ``0`` mean "not filled", a lower bound not
 below the upper is an error.  Outside catalog mode a bounds field is
 refused, as before.
+
+**Value role** (both modes): a measurement or corridor dict may carry
+``"role"`` (``"Specified"`` / ``"Measured"`` / ``"Determined"``,
+:mod:`dynamat.ontology.value_roles`), as the catalog editor's role
+combo and every form's loaded value do.  It must be one of the roles
+the property holds (``dyn:hasValueRoleOrder``, else its
+``dyn:hasValueRole``); without it the writer gives the entry role.
+:func:`json_value` exports it, so an export, update round trip keeps a
+stored Determined value Determined.
 """
 
 from __future__ import annotations
@@ -76,6 +85,7 @@ from dynamat.ontology.query.quantity_helpers import BOUNDS_PATTERN, QUANTITY_VAL
 from dynamat.ontology.rule_conformance import check_record
 from dynamat.ontology.rules.rule_evaluator import RuleEvaluator, RuleOutcome, widget_kind
 from dynamat.ontology.types import COMPUTED_SOURCE
+from dynamat.ontology.value_roles import ROLES, role_class
 
 if TYPE_CHECKING:
     from dynamat.ontology.manager import OntologyManager
@@ -94,14 +104,38 @@ MULTI_SEPARATOR = ";"
 
 #: Keys a catalog measurement dict may carry: the value itself, the
 #: provenance the caller states, and the read-back keys a form adds.
-_CATALOG_QV_KEYS = frozenset({"value", "unit", "uncertainty", "source", "citation"})
-_CATALOG_BOUNDS_KEYS = frozenset({"lower_bound", "upper_bound", "unit"})
+_CATALOG_QV_KEYS = frozenset({"value", "unit", "uncertainty", "source", "citation", "role"})
+_CATALOG_BOUNDS_KEYS = frozenset({"lower_bound", "upper_bound", "unit", "role"})
 _FORM_READBACK_KEYS = frozenset({"pattern", "unit_symbol", "quantity_kind"})
 #: Measurement provenance the catalog service stamps itself.
 _STAMPED_QV_KEYS = frozenset({"contributor", "created"})
 
 _TRUE_WORDS = frozenset({"true", "1", "yes", "y"})
 _FALSE_WORDS = frozenset({"false", "0", "no", "n"})
+
+
+def _take_role(meta: PropertyMetadata | None, raw: Any, data: dict[str, Any]) -> None:
+    """
+    Check a given value role and set it on *data*; drop an empty one.
+
+    Raises
+    ------
+    ValueError
+        If the role is not a role word, or not one the property holds.
+    """
+    given = raw.get("role") if isinstance(raw, Mapping) else None
+    role = str(given or "").strip()
+    data.pop("role", None)
+    if not role:
+        return
+    try:
+        role_class(role)
+    except ValueError:
+        raise ValueError(f"unknown role {role!r} ({' / '.join(ROLES)})") from None
+    held = tuple(getattr(meta, "value_role_order", ()) or ())
+    if held and role not in held:
+        raise ValueError(f"role {role!r} is not one this property holds ({' / '.join(held)})")
+    data["role"] = role
 
 
 def evaluator_for(om: OntologyManager) -> RuleEvaluator:
@@ -241,6 +275,7 @@ class FormValues:
             return None
         if not data["unit"]:
             raise ValueError("no unit given and the property declares no dyn:hasUnit")
+        _take_role(meta, raw, data)  # before the unit check, which runs the writer
         self._check_unit(prop, data)
         return data
 
@@ -252,7 +287,7 @@ class FormValues:
         unknown = sorted(set(raw) - _CATALOG_QV_KEYS - _FORM_READBACK_KEYS)
         if unknown:
             raise ValueError(f"unknown measurement key(s) {', '.join(unknown)} "
-                             f"(value, unit, uncertainty, source, citation)")
+                             f"(value, unit, uncertainty, source, citation, role)")
         data = {k: v for k, v in raw.items() if k in _CATALOG_QV_KEYS}
         for key in ("source", "citation"):
             text = str(data.pop(key, None) or "").strip()
@@ -270,7 +305,7 @@ class FormValues:
         unknown = sorted(set(raw) - _CATALOG_BOUNDS_KEYS - _FORM_READBACK_KEYS)
         if unknown:
             raise ValueError(f"unknown bounds key(s) {', '.join(unknown)} "
-                             f"(lower_bound, upper_bound, unit)")
+                             f"(lower_bound, upper_bound, unit, role)")
         if "lower_bound" not in raw or "upper_bound" not in raw:
             raise ValueError("a bounds corridor needs 'lower_bound' and 'upper_bound'")
         lower, upper = float(raw["lower_bound"]), float(raw["upper_bound"])
@@ -298,6 +333,7 @@ class FormValues:
         unit = storage or given
         if unit:
             data["unit"] = unit
+        _take_role(self.fields.get(prop), raw, data)
         return data
 
     def _check_unit(self, prop: str, data: dict[str, Any]) -> None:
@@ -473,6 +509,8 @@ def json_value(value: Any) -> Any:
         out = {"value": value.get("value"), "unit": curie(value.get("unit") or "")}
         if value.get("uncertainty"):
             out["uncertainty"] = value["uncertainty"]
+        if value.get("role"):
+            out["role"] = value["role"]
         return out
     if isinstance(value, (datetime, date)):
         return value.isoformat()

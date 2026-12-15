@@ -79,7 +79,8 @@ dyn:hasCellLengthA rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 3 ;
     gui:hasDisplayOrder 1 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Unit-cell period along the crystallographic a axis (mm). For orthorhombic topologies (gyroid, simple_cubic, BCC, FCC, schwarz_p) a is aligned with build-X. For monoclinic topologies (monoclinic_p, monoclinic_c) a is tilted from build-X by (90° − beta) — it is NOT a Cartesian axis. Together with hasCellLengthB / hasCellLengthC defines the topology's spatial frequency."@en .
+    rdfs:comment "Unit-cell period along the crystallographic a axis (mm). For orthorhombic topologies (gyroid, simple_cubic, BCC, FCC, schwarz_p) a is aligned with build-X. For monoclinic topologies (monoclinic_p, monoclinic_c) a is tilted from build-X by (90° − beta) — it is NOT a Cartesian axis. Together with hasCellLengthB / hasCellLengthC defines the topology's spatial frequency."@en ;
+    dyn:hasValueRole dyn:SpecifiedValue .
 
 dyn:hasCellLengthB rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:LatticeDesign ;
@@ -91,7 +92,8 @@ dyn:hasCellLengthB rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 3 ;
     gui:hasDisplayOrder 2 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Unit-cell period along the crystallographic b axis (mm). The b axis is the unique axis of monoclinic beta — it is always perpendicular to build-Z. Aligns with build-Y for every topology."@en .
+    rdfs:comment "Unit-cell period along the crystallographic b axis (mm). The b axis is the unique axis of monoclinic beta — it is always perpendicular to build-Z. Aligns with build-Y for every topology."@en ;
+    dyn:hasValueRole dyn:SpecifiedValue .
 
 dyn:hasCellLengthC rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:LatticeDesign ;
@@ -103,7 +105,8 @@ dyn:hasCellLengthC rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 3 ;
     gui:hasDisplayOrder 3 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Unit-cell period along the crystallographic c axis (mm). For orthorhombic topologies c aligns with build-Z. For monoclinic topologies (with no rotation applied) c is tilted from build-Z by (90° − beta)."@en .
+    rdfs:comment "Unit-cell period along the crystallographic c axis (mm). For orthorhombic topologies c aligns with build-Z. For monoclinic topologies (with no rotation applied) c is tilted from build-Z by (90° − beta)."@en ;
+    dyn:hasValueRole dyn:SpecifiedValue .
 
 dyn:hasMonoclinicAngle rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:LatticeDesign ;
@@ -115,7 +118,8 @@ dyn:hasMonoclinicAngle rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 2 ;
     dyn:hasUnit "unit:DEG" ;
-    rdfs:comment "Monoclinic angle between the crystallographic a and c axes, in degrees. 90° gives an orthorhombic cell (a, b, c all mutually perpendicular); other values shear the lattice in the ac plane (the b axis remains perpendicular to both). Surfaced only for monoclinic topologies — see gui:design_c003 / c004."@en .
+    rdfs:comment "Monoclinic angle between the crystallographic a and c axes, in degrees. 90° gives an orthorhombic cell (a, b, c all mutually perpendicular); other values shear the lattice in the ac plane (the b axis remains perpendicular to both). Surfaced only for monoclinic topologies — see gui:design_c003 / c004."@en ;
+    dyn:hasValueRole dyn:SpecifiedValue .
 
 dyn:hasOrientationH rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:LatticeDesign ;

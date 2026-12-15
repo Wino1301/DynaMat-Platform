@@ -28,6 +28,10 @@ Validates that:
   pair; :func:`user_shifts` is what a re-analysis keeps (an override, or
   a shift that is the operator's alone);
 - an elastic record carries no reflected box or shift;
+- the value roles: the chosen run's shifts (the search's output, no
+  ``dc:source``) are ``dyn:DeterminedValue``, not the shift's entry role
+  (Specified, the operator's); the test's ``"Computed"`` shift is
+  Determined and the operator's ``"User"`` shift Specified;
 - :func:`from_ensemble` marks a pinned axis ``User`` with no box on any
   pass, gives no method when nothing was searched, and keeps the spreads
   and the fitness at the precision the record stores them;
@@ -76,13 +80,13 @@ def _ensemble(first_t=(-12500, 4000), first_r=(-9000, -1000), shifts=(-12345, -4
     return EnsembleAlignment(shifts[0], shifts[1], seed, box_t, box_r, (p1, p2))
 
 
-def _written(record, form, *, elastic=False):
+def _written(record, form, *, elastic=False, ontology_graph=None):
     graph = Graph()
     graph.add((TEST, RDF.type, URIRef(DYN + "SHPBCompression")))
     graph.add((TEST, URIRef(DYN + "hasAlignmentParams"), ALIGN))
     graph.add((ALIGN, RDF.type, URIRef(DYN + "AlignmentParams")))
     SS.add_alignment_triples(graph, test_node=TEST, align_node=ALIGN, form=form, search=record,
-                             is_elastic=elastic, names=NAMES)
+                             is_elastic=elastic, names=NAMES, ontology_graph=ontology_graph)
     return graph
 
 
@@ -180,6 +184,35 @@ class TestRoundTrip:
         assert SS.read_shift_search(graph, TEST, is_elastic=True) == record
         assert SS.REFLECTED_SHIFT not in SS.read_box(graph, TEST, is_elastic=True)
         assert SS.replay_inputs(record, form, is_elastic=True) == ((-300, 300), (0, 0), 1)
+
+
+class TestValueRoles:
+    """The role each written shift is typed with."""
+
+    @staticmethod
+    def _roles(graph, node, prop):
+        from dynamat.ontology.value_roles import role_of_node
+
+        return sorted(role_of_node(graph, v) for v in graph.objects(node, URIRef(prop)))
+
+    def test_the_chosen_runs_shifts_are_determined(self, form):
+        record = SS.from_ensemble(_ensemble(), ensemble=True, fitness=0.5, front_index=1, is_elastic=False)
+        graph = _written(record, form)
+        for prop in (SS.TRANSMITTED_SHIFT, SS.REFLECTED_SHIFT):
+            assert self._roles(graph, NAMES["run"], prop) == ["Determined"]
+
+    def test_with_the_ontology_the_run_is_not_the_entry_role(self, ontology_manager, form):
+        from dynamat.ontology.value_roles import entry_role
+
+        assert entry_role(ontology_manager.graph, SS.TRANSMITTED_SHIFT) == "Specified"
+        record = SS.with_overrides(
+            SS.from_ensemble(_ensemble(), ensemble=True, fitness=0.5, front_index=1, is_elastic=False),
+            -12000, None, is_elastic=False)
+        graph = _written(record, form, ontology_graph=ontology_manager.graph)
+        assert self._roles(graph, NAMES["run"], SS.TRANSMITTED_SHIFT) == ["Determined"]
+        # the test: the search's shift and the operator's over it
+        assert self._roles(graph, TEST, SS.TRANSMITTED_SHIFT) == ["Determined", "Specified"]
+        assert self._roles(graph, TEST, SS.REFLECTED_SHIFT) == ["Determined"]
 
 
 class TestOperatorShifts:

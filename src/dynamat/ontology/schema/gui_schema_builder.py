@@ -30,6 +30,9 @@ Ontology Terms
 - ``dyn:isRequired`` / ``dyn:hasMinValue`` / ``dyn:hasMaxValue`` /
   ``dyn:hasUnit`` / ``dyn:hasWidgetType`` — extra GUI constraints
 - ``qudt:hasQuantityKind`` — measurement quantity kind (drives unit combo)
+- ``dyn:hasValueRole`` / ``dyn:hasValueRoleOrder`` — a measurement's
+  entry role and the roles it holds (``value_role`` /
+  ``value_role_order``)
 - ``owl:FunctionalProperty`` — marks single-valued properties
 
 Related Modules
@@ -76,6 +79,7 @@ from ..core import NamespaceManager
 from ..query import SPARQLExecutor
 from ..query.binding_helpers import bind_uri, finalize
 from ..qudt import QUDTManager
+from ..value_roles import entry_role, role_order
 from .metadata import ClassMetadata, PropertyMetadata, UnitInfo
 
 logger = logging.getLogger(__name__)
@@ -615,7 +619,9 @@ class GUISchemaBuilder:
                 min_value=float(result['minValue']) if result.get('minValue') else None,
                 max_value=float(result['maxValue']) if result.get('maxValue') else None,
                 group_order=int(result['groupOrder']),
-                default_value=result.get('defaultValue')
+                default_value=result.get('defaultValue'),
+                value_role=entry_role(self.sparql.graph, result['property']),
+                value_role_order=role_order(self.sparql.graph, result['property']),
             )
             
             # Set measurement property flag and units

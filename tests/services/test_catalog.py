@@ -349,7 +349,7 @@ class TestUpdate:
         assert values["uri"] == "dyn:SVCRT" and values["rdf:type"] == "dyn:SteelAlloy"
         assert values["dyn:hasDensity"] == {"value": 7.85, "unit": "unit:GM-PER-CentiM3",
                                             "uncertainty": 0.01, "source": "Literature",
-                                            "citation": "ASM Handbook"}
+                                            "citation": "ASM Handbook", "role": "Measured"}
 
         result = _save(om, None, values, mode="update", dry_run=False)
         assert result.written, (result.errors, result.gate_violations)
@@ -478,3 +478,69 @@ def test_import_loads_no_qt():
                             text=True, timeout=180)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip().endswith("ok")
+
+
+# ============================================================================
+# Value roles
+# ============================================================================
+
+class TestValueRole:
+    """A catalog value's role is the caller's pick among the property's roles."""
+
+    @staticmethod
+    def _role_classes(result, prop):
+        node = result.graph.value(URIRef(result.individual_uri), URIRef(DYN + prop))
+        return {o for o in result.graph.objects(node, RDF.type)} - {URIRef(QUDT + "QuantityValue")}
+
+    def test_given_role_types_the_value(self, om):
+        result = _save(om, "dyn:Material", _steel(
+            hasYieldStrength={"value": 300, "unit": "unit:MegaPA", "source": "Literature",
+                              "citation": "AISI 4140 spec sheet", "role": "Specified"}))
+        assert result.ok, (result.errors, result.gate_violations)
+        assert result.values[DYN + "hasYieldStrength"]["role"] == "Specified"
+        assert self._role_classes(result, "hasYieldStrength") == {URIRef(DYN + "SpecifiedValue")}
+        # No role given: the property's entry role.
+        assert self._role_classes(result, "hasDensity") == {URIRef(DYN + "MeasuredValue")}
+
+    def test_unknown_role_is_refused(self, om):
+        result = _save(om, "dyn:Material", _steel(
+            hasYieldStrength={"value": 300, "unit": "unit:MegaPA", "source": "User",
+                              "role": "Nominal"}))
+        assert any("unknown role 'Nominal'" in e for e in result.errors), result.errors
+
+    def test_a_role_the_property_does_not_hold_is_refused(self, om):
+        """The reference strain rate is a chosen convention: Specified only."""
+        result = _save(om, "dyn:JCParameterBounds", {
+            "hasTargetMaterial": "dyn:SvcAlloy",
+            "hasReferenceStrainRate": {"value": 1000, "unit": "unit:PER-SEC", "role": "Measured"},
+        })
+        assert any("is not one this property holds" in e for e in result.errors), result.errors
+
+    def test_corridor_takes_a_role(self, om):
+        # Its own material: test_bounds_card applies the SvcAlloy card.
+        _created(om, _steel("SVCROLEBND"))
+        result = _save(om, "dyn:JCParameterBounds", {
+            "hasTargetMaterial": "dyn:SVCROLEBND", "rdfs:label": "SVC role JC bounds",
+            "hasReferenceStrainRate": {"value": 1000, "unit": "unit:PER-SEC"},
+            "hasJCYieldStrength": {"lower_bound": 0.1, "upper_bound": 0.5, "unit": "unit:GigaPA",
+                                   "role": "Determined"},
+            "hasHardeningConstant": {"lower_bound": 100, "upper_bound": 800},
+            "hasJCHardeningExponent": {"lower_bound": 0.05, "upper_bound": 0.6},
+            "hasStrainRateCoefficient": {"lower_bound": 0, "upper_bound": 0.3},
+            "hasThermalSofteningCoefficient": {"lower_bound": 0.8, "upper_bound": 1.5},
+        })
+        assert result.ok, (result.errors, result.gate_violations)
+        assert result.values[DYN + "hasJCYieldStrength"]["role"] == "Determined"
+        roles = self._role_classes(result, "hasJCYieldStrength")
+        assert URIRef(DYN + "DeterminedValue") in roles
+        # No role given: a corridor is Specified where the property allows it.
+        assert URIRef(DYN + "SpecifiedValue") in self._role_classes(result, "hasHardeningConstant")
+
+    def test_export_update_keeps_the_role(self, om):
+        _created(om, _steel("SVCROLE", hasYieldStrength={
+            "value": 300, "unit": "unit:MegaPA", "source": "Literature", "role": "Specified"}))
+        values = individual_values("dyn:SVCROLE", ontology_manager=om)
+        assert values["dyn:hasYieldStrength"]["role"] == "Specified"
+        result = _save(om, None, values, mode="update")
+        assert result.ok, (result.errors, result.gate_violations)
+        assert self._role_classes(result, "hasYieldStrength") == {URIRef(DYN + "SpecifiedValue")}

@@ -35,6 +35,7 @@ Properties:
 
 Patterns:
 - `qudt:QuantityValue` — measurement BNode emitted by `rdf_core.create_quantity_value` whenever form data contains a `{'pattern': 'quantity_value', ...}` dict.
+- `dyn:SpecifiedValue` / `dyn:MeasuredValue` / `dyn:DeterminedValue` — the value role `rdf_core.create_quantity_value` and `create_bounds_quantity_value` also type the node with (2026-12-10): Determined for a `'source'` of `"Computed"` / `"Consensus"` (whatever `'role'` the dict carries: a widget's role from a loaded value does not describe the engine's refill), else the dict's `'role'`, else the property's `dyn:hasValueRole`; a corridor is Specified where the property allows it.  The rule is `dynamat.ontology.value_roles.write_role`.
 - `dqv:QualityMeasurement` + `dqv:QualityCertificate` — DQV pair built by `rdf_core.create_quality_measurement` and `rdf_core.create_quality_certificate` for science-trust cards.
 - `sh:Violation`, `sh:Warning`, `sh:Info` — SHACL severities split by the writers' shared save gate (`rdf_core.validate_graph`); only `sh:Violation` blocks the save.
 

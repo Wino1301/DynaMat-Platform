@@ -184,7 +184,9 @@ dyn:hasPulsePoints rdf:type owl:ObjectProperty ;
                    gui:hasFormGroup "DetectionConfig" ;
                    gui:hasGroupOrder 1 ;
                    gui:hasDisplayOrder 1 ;
-                   gui:hasDefaultValue 15000 .
+                   gui:hasDefaultValue 15000 ;
+                   dyn:hasValueRole dyn:SpecifiedValue ;
+                   dyn:hasValueRoleOrder ( dyn:SpecifiedValue dyn:DeterminedValue ) .
 
 
 ###  https://dynamat.utep.edu/ontology#hasKTrials
@@ -543,7 +545,9 @@ dyn:hasFrontThreshold rdf:type owl:ObjectProperty ;
                       gui:hasFormGroup "AlignmentConfig" ;
                       gui:hasGroupOrder 1 ;
                       gui:hasDisplayOrder 1 ;
-                      gui:hasDefaultValue 0.08 .
+                      gui:hasDefaultValue 0.08 ;
+                      dyn:hasValueRole dyn:SpecifiedValue ;
+                      dyn:hasValueRoleOrder ( dyn:SpecifiedValue dyn:DeterminedValue ) .
 
 
 ###  https://dynamat.utep.edu/ontology#hasFrontIndex
@@ -601,7 +605,9 @@ dyn:hasTransmittedShift rdf:type owl:ObjectProperty ;
                         qudt:hasQuantityKind qkdv:Dimensionless ;
                         dyn:hasUnit "unit:UNITLESS" ;
                         rdfs:comment "Shift of the transmitted pulse against the incident, in samples (positive = later). On dyn:SHPBCompression the shift the analysis applied, a qudt:QuantityValue with dc:source \"Computed\" (prov:wasGeneratedBy the dyn:ShiftSearchActivity, or the test itself for a stored shift re-applied without a search, a record written before 2026-10-16; qudt:standardUncertainty the last pass's standard deviation when an ensemble chose it) or \"User\" (set by hand: no search evidence). On dyn:AlignmentParams the requested pass-1 search box and on dyn:ShiftSearchPass the box that pass searched, both dyn:BoundsQuantityValue corridors (qudt:lowerBound / qudt:upperBound); a shift set by hand has no box (a corridor has lower < upper). On dyn:ShiftSearchRun the chosen run's shift. Replaces dyn:hasTransmittedShiftValue and dyn:hasTransmittedSearchMin / Max. On the test it is an operator value pair since 2026-10-19: the \"Computed\" shift is always recorded, and a \"User\" shift the operator set over it carries prov:wasDerivedFrom that computed value and is the one the analysis applied; equal values are stored once, as computed. Not functional for that reason: at most one value per source on the test (dyn:SHPBCompressionShape), one value everywhere else (the class shapes)."@en ;
-                        rdfs:label "Transmitted Shift"@en .
+                        rdfs:label "Transmitted Shift"@en ;
+                        dyn:hasValueRole dyn:SpecifiedValue ;
+                        dyn:hasValueRoleOrder ( dyn:SpecifiedValue dyn:DeterminedValue ) .
 
 
 ###  https://dynamat.utep.edu/ontology#hasReflectedShift
@@ -614,7 +620,9 @@ dyn:hasReflectedShift rdf:type owl:ObjectProperty ;
                       qudt:hasQuantityKind qkdv:Dimensionless ;
                       dyn:hasUnit "unit:UNITLESS" ;
                       rdfs:comment "Shift of the reflected pulse against the incident, in samples, in the same four places and shapes as dyn:hasTransmittedShift (on the test, the same computed / operator pair). Absent on an elastic bar-on-bar test (no reflected pulse). Replaces dyn:hasReflectedShiftValue and dyn:hasReflectedSearchMin / Max."@en ;
-                      rdfs:label "Reflected Shift"@en .
+                      rdfs:label "Reflected Shift"@en ;
+                      dyn:hasValueRole dyn:SpecifiedValue ;
+                      dyn:hasValueRoleOrder ( dyn:SpecifiedValue dyn:DeterminedValue ) .
 
 
 ###  https://dynamat.utep.edu/ontology#hasShiftSearchRegion
@@ -732,7 +740,8 @@ dyn:hasTransmittedShiftMedian rdf:type owl:ObjectProperty ,
                               qudt:hasQuantityKind qkdv:Dimensionless ;
                               dyn:hasUnit "unit:UNITLESS" ;
                               rdfs:comment "Median of the pass's runs' transmitted shifts (samples), with their standard deviation as qudt:standardUncertainty (the spread; the last pass's is the uncertainty of the chosen shift). Absent when the transmitted shift was set by hand."@en ;
-                              rdfs:label "Transmitted Shift Median"@en .
+                              rdfs:label "Transmitted Shift Median"@en ;
+                              dyn:hasValueRole dyn:DeterminedValue .
 
 
 ###  https://dynamat.utep.edu/ontology#hasReflectedShiftMedian
@@ -743,7 +752,8 @@ dyn:hasReflectedShiftMedian rdf:type owl:ObjectProperty ,
                             qudt:hasQuantityKind qkdv:Dimensionless ;
                             dyn:hasUnit "unit:UNITLESS" ;
                             rdfs:comment "Median of the pass's runs' reflected shifts (samples), with their standard deviation as qudt:standardUncertainty. Absent when the reflected shift was set by hand, and on an elastic test."@en ;
-                            rdfs:label "Reflected Shift Median"@en .
+                            rdfs:label "Reflected Shift Median"@en ;
+                            dyn:hasValueRole dyn:DeterminedValue .
 
 
 ###  https://dynamat.utep.edu/ontology#hasAgreeingRunCount
@@ -802,7 +812,9 @@ dyn:hasSegmentPoints rdf:type owl:ObjectProperty ;
                      gui:hasFormGroup "SegmentationConfig" ;
                      gui:hasGroupOrder 1 ;
                      gui:hasDisplayOrder 1 ;
-                     gui:hasDefaultValue 25000 .
+                     gui:hasDefaultValue 25000 ;
+                     dyn:hasValueRole dyn:SpecifiedValue ;
+                     dyn:hasValueRoleOrder ( dyn:SpecifiedValue dyn:DeterminedValue ) .
 
 
 ###  https://dynamat.utep.edu/ontology#hasSegmentThreshold

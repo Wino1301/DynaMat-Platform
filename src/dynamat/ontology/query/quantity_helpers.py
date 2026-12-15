@@ -23,6 +23,9 @@ Two jobs, both in the ontology layer so no reader has to import
    (SHPB re-analysis).  The readers are the inverse of
    :func:`dynamat.gui.parsers.rdf_core.create_quantity_value` /
    :func:`~dynamat.gui.parsers.rdf_core.create_bounds_quantity_value`.
+   When a property holds several values, :func:`preferred_measurement`
+   takes one by :func:`measurement_rank` (role in the property's read
+   order, then ``dc:source``, then value).
 2. **Tolerant scalar extractors.**  :func:`extract_numeric_value` and
    :func:`extract_uncertainty_value` take whatever a read path returned
    (a measurement dict, a bare float, a numeric string, an rdflib
@@ -45,6 +48,9 @@ Ontology Terms
 - ``dc:source``, ``prov:wasGeneratedBy``, ``dc:bibliographicCitation``,
   ``dc:contributor``, ``dc:created`` — optional provenance on a point
   value (``dc:`` is DCMI Terms, ``http://purl.org/dc/terms/``).
+- ``dyn:SpecifiedValue`` / ``dyn:MeasuredValue`` / ``dyn:DeterminedValue``
+  — the value role behind the ``role`` key; ``dyn:hasValueRoleOrder``
+  orders a property's values in :func:`preferred_measurement`.
 
 Related Modules
 ---------------
@@ -58,6 +64,8 @@ Related Modules
   delegate here.
 - :mod:`dynamat.gui.parsers.rdf_core` — writes the BNodes these
   functions read back.
+- :mod:`dynamat.ontology.value_roles` — the role vocabulary and the
+  legacy-value fallback (:func:`~dynamat.ontology.value_roles.stored_role`).
 - :mod:`dynamat.mechanical.shpb.io.rdf_helpers` — legacy SHPB-side
   wrapper; callers there delegate to :func:`extract_numeric_value`.
 
@@ -94,6 +102,8 @@ from rdflib.namespace import RDF
 from dynamat.config import config
 
 from ..types import QuantityValueDict
+from ..value_roles import entry_role as _entry_role
+from ..value_roles import role_of_node, role_order, role_rank, stored_role
 
 logger = logging.getLogger(__name__)
 
@@ -143,6 +153,51 @@ def source_rank(source: Any) -> int:
              else (*SOURCE_PRECEDENCE[1:], SOURCE_PRECEDENCE[0]))
     name = str(source) if source is not None else None
     return order.index(name) if name in order else len(order)
+
+
+def measurement_rank(
+    role: str | None,
+    source: Any,
+    value: Any,
+    order: tuple[str, ...],
+) -> tuple[int, int, int, str]:
+    """
+    Sort key of one of a property's values; the lowest is the one read.
+
+    The one precedence rule for a property holding several values,
+    shared by :func:`preferred_measurement` and
+    :class:`~dynamat.ontology.query.shpb_domain_queries.SHPBDomainQueries`
+    so every reader describes the same node:
+
+    1. a ``"Consensus"`` value goes last while
+       ``config.PREFER_CONSENSUS_VALUES`` is off;
+    2. the value's role, in the property's read order
+       (``dyn:hasValueRoleOrder``: the striker velocity the incident
+       pulse gives before the laser gate's);
+    3. its ``dc:source`` (:func:`source_rank`), among values of one role;
+    4. its numeric value as text, so the pick is deterministic.
+
+    Parameters
+    ----------
+    role : str or None
+        The value's role, legacy values included
+        (:func:`~dynamat.ontology.value_roles.stored_role`).
+    source : Any
+        The value's ``dc:source`` or ``None``.
+    value : Any
+        The value's ``qudt:numericValue`` (any form; compared as text).
+    order : tuple of str
+        The property's :func:`~dynamat.ontology.value_roles.role_order`;
+        empty ranks every role alike.
+
+    Returns
+    -------
+    tuple
+        ``(consensus demoted, role rank, source rank, value text)``.
+    """
+    demoted = int(not config.PREFER_CONSENSUS_VALUES and source is not None
+                  and str(source) == SOURCE_PRECEDENCE[0])
+    return (demoted, role_rank(role, order) if order else 0, source_rank(source), str(value))
 
 
 def extract_numeric_value(value: Any) -> float | None:
@@ -376,21 +431,25 @@ def extract_quantity_value_dict(
         The type is not re-checked; callers dispatch first, or use
         :func:`extract_measurement_dict`.
     include_provenance : bool, optional
-        Read the five provenance predicates (``dc:source``,
-        ``prov:wasGeneratedBy``, ``dc:bibliographicCitation``,
-        ``dc:contributor``, ``dc:created``).  Defaults to ``True``.
+        Read the value role and the five provenance predicates
+        (``dc:source``, ``prov:wasGeneratedBy``,
+        ``dc:bibliographicCitation``, ``dc:contributor``,
+        ``dc:created``).  Defaults to ``True``.
         :meth:`OntologyManager.get_individual_property_values` passes
         ``False``: a population rule copies the value into another
-        subject's form, and the source individual's provenance does not
-        describe that copy.
+        subject's form, and the source individual's provenance (and
+        role: the copy takes the target property's entry role on save)
+        does not describe that copy.
 
     Returns
     -------
     QuantityValueDict
         ``pattern`` (:data:`QUANTITY_VALUE_PATTERN`) always; ``value``
         (float), ``unit``, ``quantity_kind``, ``uncertainty`` (float),
-        ``source``, ``activity``, ``citation``, ``contributor`` and
-        ``created`` each only when the BNode carries the triple.
+        ``role``, ``source``, ``activity``, ``citation``, ``contributor``
+        and ``created`` each only when the BNode carries the triple
+        (``role`` when it is typed with a role class; a value written
+        before roles has none, and the writer derives it on save).
         ``unit`` is the ``qudt:unit`` object as stored (a full URI), not
         normalised.  ``created`` is the literal's Python value (a
         :class:`datetime.date` for ``xsd:date``), or the string form of
@@ -424,6 +483,9 @@ def extract_quantity_value_dict(
     if not include_provenance:
         return result
 
+    role = role_of_node(graph, node)
+    if role is not None:
+        result['role'] = role
     source = _first(graph, node, _DC.source)
     if source is not None:
         result['source'] = str(source)
@@ -444,7 +506,12 @@ def extract_quantity_value_dict(
     return result
 
 
-def extract_bounds_dict(graph: Graph, bnode: BNode) -> QuantityValueDict:
+def extract_bounds_dict(
+    graph: Graph,
+    bnode: BNode,
+    *,
+    include_role: bool = True,
+) -> QuantityValueDict:
     """
     Read a ``dyn:BoundsQuantityValue`` corridor BNode into a bounds dict.
 
@@ -462,14 +529,19 @@ def extract_bounds_dict(graph: Graph, bnode: BNode) -> QuantityValueDict:
         The bounds blank node (see :func:`is_bounds_bnode`).  The type
         is not re-checked, so an untyped legacy corridor reads the same
         as a typed one.
+    include_role : bool, optional
+        Read the corridor's value role (``'role'``).  Defaults to
+        ``True``; :func:`extract_measurement_dict` passes its
+        ``include_provenance``, so a corridor copied into another
+        subject's form takes that property's role on save.
 
     Returns
     -------
     QuantityValueDict
         ``pattern`` (:data:`BOUNDS_PATTERN`), ``lower_bound`` /
         ``upper_bound`` (float, each present when its first object is a
-        literal), and, only when the BNode carries them, ``unit`` and
-        ``quantity_kind``.  A dimensionless corridor has no ``qudt:unit``
+        literal), and, only when the BNode carries them, ``unit``,
+        ``quantity_kind`` and ``role``.  A dimensionless corridor has no ``qudt:unit``
         triple (the writer omits it), so the ``unit`` key is absent
         rather than ``UNITLESS``.
 
@@ -497,6 +569,10 @@ def extract_bounds_dict(graph: Graph, bnode: BNode) -> QuantityValueDict:
     quantity_kind = _first(graph, bnode, _QUDT.hasQuantityKind)
     if quantity_kind is not None:
         result['quantity_kind'] = str(quantity_kind)
+    if include_role:
+        role = role_of_node(graph, bnode)
+        if role is not None:
+            result['role'] = role
     return result
 
 
@@ -523,8 +599,9 @@ def extract_measurement_dict(
     node : Any
         Object of a property triple (any rdflib term).
     include_provenance : bool, optional
-        Forwarded to :func:`extract_quantity_value_dict`; ignored for a
-        corridor, which carries no provenance.
+        Forwarded to :func:`extract_quantity_value_dict`; for a corridor,
+        which carries no provenance, it decides whether the role is read
+        (``include_role``).
 
     Returns
     -------
@@ -534,7 +611,7 @@ def extract_measurement_dict(
         *node* is neither (a literal, a URI, another BNode shape).
     """
     if is_bounds_bnode(graph, node):
-        return extract_bounds_dict(graph, node)
+        return extract_bounds_dict(graph, node, include_role=include_provenance)
     if is_quantity_value_bnode(graph, node):
         return extract_quantity_value_dict(
             graph, node, include_provenance=include_provenance,
@@ -542,21 +619,33 @@ def extract_measurement_dict(
     return None
 
 
-def preferred_measurement(graph: Graph, objects: list[Any]) -> Any | None:
+def preferred_measurement(
+    graph: Graph,
+    objects: list[Any],
+    prop: Any = None,
+) -> Any | None:
     """
     The point value a reader takes from a property holding several.
 
-    A catalog property may carry more than one ``qudt:QuantityValue``
-    (a Literature value beside the Consensus one); the readers take one,
-    by :func:`source_rank`, then by numeric value so the pick is
+    A property may carry more than one ``qudt:QuantityValue`` (a
+    Literature value beside the Consensus one; a striker velocity the
+    incident pulse gives beside the laser gate's); the readers take one,
+    by :func:`measurement_rank`: the role in the property's read order,
+    then the ``dc:source``, then the numeric value so the pick is
     deterministic.
 
     Parameters
     ----------
     graph : rdflib.Graph
-        Graph holding the objects' triples.
+        Graph holding the objects' triples, and the property's
+        definition when *prop* is given.
     objects : list of Any
         The objects of one (subject, property) pair.
+    prop : rdflib.URIRef, optional
+        The property.  Its ``dyn:hasValueRoleOrder`` orders the roles and
+        its ``dyn:hasValueRole`` is the role of a value written before
+        roles that its ``dc:source`` does not fix; without it, every role
+        ranks alike.
 
     Returns
     -------
@@ -567,5 +656,8 @@ def preferred_measurement(graph: Graph, objects: list[Any]) -> Any | None:
     """
     if not objects or not all(is_quantity_value_bnode(graph, o) for o in objects):
         return None
-    return min(objects, key=lambda o: (source_rank(graph.value(o, _DC.source)),
-                                       str(graph.value(o, _QUDT.numericValue))))
+    order = role_order(graph, prop) if prop is not None else ()
+    entry = _entry_role(graph, prop) if prop is not None else None
+    return min(objects, key=lambda o: measurement_rank(
+        stored_role(graph, o, entry), graph.value(o, _DC.source),
+        graph.value(o, _QUDT.numericValue), order))

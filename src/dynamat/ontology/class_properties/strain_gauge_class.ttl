@@ -36,7 +36,8 @@ dyn:hasGaugeFactor rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Strain gauge sensitivity coefficient (dimensionless). Manufacturer tolerance (typically +/-0.3%) should be recorded as qudt:standardUncertainty on the QuantityValue blank node."@en .
+    rdfs:comment "Strain gauge sensitivity coefficient (dimensionless). Manufacturer tolerance (typically +/-0.3%) should be recorded as qudt:standardUncertainty on the QuantityValue blank node."@en ;
+    dyn:hasValueRole dyn:SpecifiedValue .
 
 
 ###  https://dynamat.utep.edu/ontology#hasGaugeResistance
@@ -51,7 +52,8 @@ dyn:hasGaugeResistance rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 2 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Nominal resistance of strain gauge"@en .
+    rdfs:comment "Nominal resistance of strain gauge"@en ;
+    dyn:hasValueRole dyn:SpecifiedValue .
 
 
 ###  https://dynamat.utep.edu/ontology#hasCalibrationVoltage
@@ -66,7 +68,9 @@ dyn:hasCalibrationVoltage rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 1 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Voltage used for strain gauge shunt calibration"@en .
+    rdfs:comment "Voltage used for strain gauge shunt calibration"@en ;
+    dyn:hasValueRole dyn:SpecifiedValue ;
+    dyn:hasValueRoleOrder ( dyn:MeasuredValue dyn:SpecifiedValue ) .
 
 
 ###  https://dynamat.utep.edu/ontology#hasCalibrationResistance
@@ -81,7 +85,8 @@ dyn:hasCalibrationResistance rdf:type owl:ObjectProperty, owl:FunctionalProperty
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 2 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Resistance of shunt calibration resistor"@en .
+    rdfs:comment "Resistance of shunt calibration resistor"@en ;
+    dyn:hasValueRole dyn:SpecifiedValue .
 
 
 ###  https://dynamat.utep.edu/ontology#hasDistanceFromSpecimen
@@ -96,7 +101,9 @@ dyn:hasDistanceFromSpecimen rdf:type owl:ObjectProperty, owl:FunctionalProperty 
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 3 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Distance from strain gauge to specimen interface on the bar. Its dc:source says how it was obtained: \"User\" for a direct measurement (tape, laser, read from the specimen end), \"Experimental\" for a distance derived from test data (the reflected-pulse lag of specimen tests or the incident-to-transmitted lag of an elastic shot, at an assumed bar wave speed; the citation names the method and the speed). An elastic test on a gauge with a derived distance does not count toward the bar wave-speed consensus: its measured speed would return the assumed one (ConsensusRunner, 2026-10-26)."@en .
+    rdfs:comment "Distance from strain gauge to specimen interface on the bar. Its dc:source says how it was obtained: \"User\" for a direct measurement (tape, laser, read from the specimen end), \"Experimental\" for a distance derived from test data (the reflected-pulse lag of specimen tests or the incident-to-transmitted lag of an elastic shot, at an assumed bar wave speed; the citation names the method and the speed). An elastic test on a gauge with a derived distance does not count toward the bar wave-speed consensus: its measured speed would return the assumed one (ConsensusRunner, 2026-10-26)."@en ;
+    dyn:hasValueRole dyn:MeasuredValue ;
+    dyn:hasValueRoleOrder ( dyn:MeasuredValue dyn:DeterminedValue ) .
 
 
 ###  https://dynamat.utep.edu/ontology#hasInstallationDate

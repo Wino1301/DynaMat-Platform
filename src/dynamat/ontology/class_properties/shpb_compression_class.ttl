@@ -159,7 +159,9 @@ dyn:hasStrikerVelocity rdf:type owl:ObjectProperty ,
                        gui:hasDisplayName "Striker Velocity" ;
                        gui:hasFormGroup "TestConditions" ;
                        gui:hasGroupOrder 5 ;
-                       gui:hasDisplayOrder 1 .
+                       gui:hasDisplayOrder 1 ;
+                       dyn:hasValueRole dyn:MeasuredValue ;
+                       dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:MeasuredValue dyn:SpecifiedValue ) .
 
 
 ###  https://dynamat.utep.edu/ontology#hasStrikerLaunchPressure
@@ -174,7 +176,9 @@ dyn:hasStrikerLaunchPressure rdf:type owl:ObjectProperty ,
                              gui:hasDisplayName "Striker Launch Pressure" ;
                              gui:hasFormGroup "TestConditions" ;
                              gui:hasGroupOrder 5 ;
-                             gui:hasDisplayOrder 2 .
+                             gui:hasDisplayOrder 2 ;
+                             dyn:hasValueRole dyn:SpecifiedValue ;
+                             dyn:hasValueRoleOrder ( dyn:MeasuredValue dyn:SpecifiedValue ) .
 
 
 ###  https://dynamat.utep.edu/ontology#hasBarrelOffset
@@ -189,7 +193,8 @@ dyn:hasBarrelOffset rdf:type owl:ObjectProperty ,
                     gui:hasDisplayName "Barrel Offset" ;
                     gui:hasFormGroup "TestConditions" ;
                     gui:hasGroupOrder 5 ;
-                    gui:hasDisplayOrder 3 .
+                    gui:hasDisplayOrder 3 ;
+                    dyn:hasValueRole dyn:MeasuredValue .
 
 
 ###  https://dynamat.utep.edu/ontology#hasMomentumTrapTailoredDistance
@@ -204,7 +209,8 @@ dyn:hasMomentumTrapTailoredDistance rdf:type owl:ObjectProperty ,
                                     gui:hasDisplayName "Momentum Trap Distance" ;
                                     gui:hasFormGroup "TestConditions" ;
                                     gui:hasGroupOrder 5 ;
-                                    gui:hasDisplayOrder 6 .
+                                    gui:hasDisplayOrder 6 ;
+                                    dyn:hasValueRole dyn:MeasuredValue .
 
 
 ###  https://dynamat.utep.edu/ontology#hasLubrication
@@ -246,7 +252,8 @@ dyn:hasPulseShaperFinalDiameter rdf:type owl:ObjectProperty ,
                                 gui:hasDisplayName "Shaper Final Diameter" ;
                                 gui:hasFormGroup "TestConditions" ;
                                 gui:hasGroupOrder 5 ;
-                                gui:hasDisplayOrder 9 .
+                                gui:hasDisplayOrder 9 ;
+                                dyn:hasValueRole dyn:MeasuredValue .
 
 
 ###  https://dynamat.utep.edu/ontology#hasPulseShaperFinalThickness
@@ -261,7 +268,8 @@ dyn:hasPulseShaperFinalThickness rdf:type owl:ObjectProperty ,
                                  gui:hasDisplayName "Shaper Final Thickness" ;
                                  gui:hasFormGroup "TestConditions" ;
                                  gui:hasGroupOrder 5 ;
-                                 gui:hasDisplayOrder 10 .
+                                 gui:hasDisplayOrder 10 ;
+                                 dyn:hasValueRole dyn:MeasuredValue .
 
 
 ###  https://dynamat.utep.edu/ontology#hasLaserGateDistance
@@ -276,7 +284,8 @@ dyn:hasLaserGateDistance rdf:type owl:ObjectProperty ,
                          gui:hasDisplayName "Laser Gate Distance" ;
                          gui:hasFormGroup "TestConditions" ;
                          gui:hasGroupOrder 5 ;
-                         gui:hasDisplayOrder 11 .
+                         gui:hasDisplayOrder 11 ;
+                         dyn:hasValueRole dyn:MeasuredValue .
 
 
 ###  https://dynamat.utep.edu/ontology#hasStopperDistance
@@ -291,7 +300,8 @@ dyn:hasStopperDistance rdf:type owl:ObjectProperty ,
                        gui:hasDisplayName "Stopper Distance" ;
                        gui:hasFormGroup "TestConditions" ;
                        gui:hasGroupOrder 5 ;
-                       gui:hasDisplayOrder 12 .
+                       gui:hasDisplayOrder 12 ;
+                       dyn:hasValueRole dyn:MeasuredValue .
 
 
 #################################################################
@@ -311,7 +321,8 @@ dyn:hasPulseDuration rdf:type owl:ObjectProperty ,
                      gui:hasFormGroup "PulseCharacteristics" ;
                      gui:hasGroupOrder 6 ;
                      gui:hasDisplayOrder 1 ;
-                     gui:isReadOnly true .
+                     gui:isReadOnly true ;
+                     dyn:hasValueRole dyn:DeterminedValue .
 
 
 ###  https://dynamat.utep.edu/ontology#hasPulseLength
@@ -327,7 +338,8 @@ dyn:hasPulseLength rdf:type owl:ObjectProperty ,
                    gui:hasFormGroup "PulseCharacteristics" ;
                    gui:hasGroupOrder 6 ;
                    gui:hasDisplayOrder 2 ;
-                   gui:isReadOnly true .
+                   gui:isReadOnly true ;
+                   dyn:hasValueRole dyn:DeterminedValue .
 
 
 ###  https://dynamat.utep.edu/ontology#hasPulseSpeed
@@ -343,7 +355,8 @@ dyn:hasPulseSpeed rdf:type owl:ObjectProperty ,
                   gui:hasFormGroup "PulseCharacteristics" ;
                   gui:hasGroupOrder 6 ;
                   gui:hasDisplayOrder 3 ;
-                  gui:isReadOnly true .
+                  gui:isReadOnly true ;
+                  dyn:hasValueRole dyn:DeterminedValue .
 
 
 ###  https://dynamat.utep.edu/ontology#hasPulseStrainAmplitude
@@ -359,7 +372,8 @@ dyn:hasPulseStrainAmplitude rdf:type owl:ObjectProperty ,
                             gui:hasFormGroup "PulseCharacteristics" ;
                             gui:hasGroupOrder 6 ;
                             gui:hasDisplayOrder 4 ;
-                            gui:isReadOnly true .
+                            gui:isReadOnly true ;
+                            dyn:hasValueRole dyn:DeterminedValue .
 
 
 ###  https://dynamat.utep.edu/ontology#hasPulseStressAmplitude
@@ -375,7 +389,8 @@ dyn:hasPulseStressAmplitude rdf:type owl:ObjectProperty ,
                             gui:hasFormGroup "PulseCharacteristics" ;
                             gui:hasGroupOrder 6 ;
                             gui:hasDisplayOrder 5 ;
-                            gui:isReadOnly true .
+                            gui:isReadOnly true ;
+                            dyn:hasValueRole dyn:DeterminedValue .
 
 
 ###  https://dynamat.utep.edu/ontology#hasPulseRiseTime
@@ -386,7 +401,8 @@ dyn:hasPulseRiseTime rdf:type owl:ObjectProperty ,
                      qudt:hasQuantityKind qkdv:Time ;
                      rdfs:comment "Time for pulse to rise from 10% to 85% of maximum amplitude"@en ;
                      rdfs:label "Pulse Rise Time"@en ;
-                     dyn:hasUnit "unit:MicroSEC" .
+                     dyn:hasUnit "unit:MicroSEC" ;
+                     dyn:hasValueRole dyn:DeterminedValue .
 
 
 ###  https://dynamat.utep.edu/ontology#hasMeasuredWaveSpeed
@@ -402,7 +418,8 @@ dyn:hasMeasuredWaveSpeed rdf:type owl:ObjectProperty ,
                          gui:hasFormGroup "PulseCharacteristics" ;
                          gui:hasGroupOrder 6 ;
                          gui:hasDisplayOrder 7 ;
-                         gui:isReadOnly true .
+                         gui:isReadOnly true ;
+                         dyn:hasValueRole dyn:DeterminedValue .
 
 
 # NOTE: dyn:hasSamplingInterval is defined in data_series_class.ttl

@@ -88,7 +88,8 @@ dyn:hasObservedVoidFraction rdf:type owl:ObjectProperty, owl:FunctionalProperty 
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 3 ;
     dyn:hasUnit "unit:UNITLESS" ;
-    rdfs:comment "Measured volume fraction of voids in this phase, in [0, 1]. Carries qudt:standardUncertainty for measurement error. FEA writers use this as the target for hasBulkFractionPhase1 / hasBulkFractionPhase2 on the FEA instance."@en .
+    rdfs:comment "Measured volume fraction of voids in this phase, in [0, 1]. Carries qudt:standardUncertainty for measurement error. FEA writers use this as the target for hasBulkFractionPhase1 / hasBulkFractionPhase2 on the FEA instance."@en ;
+    dyn:hasValueRole dyn:DeterminedValue .
 
 #################################################################
 #    Specimen-side link to batch

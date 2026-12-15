@@ -104,7 +104,8 @@ dyn:hasSimRunDuration rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 1 ;
     gui:isReadOnly true ;
     dyn:hasUnit "unit:SEC" ;
-    rdfs:comment "Wall-clock duration of the LS-DYNA solve, captured at write-time. Read-only; populated by the runner."@en .
+    rdfs:comment "Wall-clock duration of the LS-DYNA solve, captured at write-time. Read-only; populated by the runner."@en ;
+    dyn:hasValueRole dyn:MeasuredValue .
 
 dyn:hasMemoryAllocation rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SHPBSimulationActivity ;
@@ -116,4 +117,5 @@ dyn:hasMemoryAllocation rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 2 ;
     dyn:hasUnit "unit:GigaBYTE" ;
-    rdfs:comment "Memory allocated to the LS-DYNA solve (the run_dyna memory argument, GB). A solver-settings provenance stamp — does not affect the result; it is the requested allocation, not peak usage measured post-run."@en .
+    rdfs:comment "Memory allocated to the LS-DYNA solve (the run_dyna memory argument, GB). A solver-settings provenance stamp — does not affect the result; it is the requested allocation, not peak usage measured post-run."@en ;
+    dyn:hasValueRole dyn:SpecifiedValue .

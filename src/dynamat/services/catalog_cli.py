@@ -42,8 +42,10 @@ Notes
 (UTF-8, header row): one column per field, one row per entry, empty
 cells skipped.  A measurement column holds a number in the property's
 ``dyn:hasUnit``, or ``hasDensity [unit:GM-PER-CentiM3]`` gives the unit;
-``hasDensity.uncertainty`` / ``.source`` / ``.citation`` columns carry
-the rest.  A bounds corridor is ``hasJCYieldStrength.lower_bound`` /
+``hasDensity.uncertainty`` / ``.source`` / ``.citation`` / ``.role``
+columns carry the rest (``.role``: ``Specified`` / ``Measured`` /
+``Determined``, one the property holds; empty gives its entry role).
+A bounds corridor is ``hasJCYieldStrength.lower_bound`` /
 ``.upper_bound`` / ``.unit``.  ``rdf:type``, ``rdfs:label`` and
 ``rdfs:comment`` are columns too (``rdfs:label.lang`` for a language
 other than English).  Several values of a multi-valued field are
@@ -72,8 +74,8 @@ from typing import Any, TextIO
 logger = logging.getLogger(__name__)
 
 #: CSV column suffixes folded into a field's dict (``hasDensity.source``).
-CATALOG_SUBKEYS = ("uncertainty", "source", "citation", "lower_bound", "upper_bound",
-                   "unit", "lang")
+CATALOG_SUBKEYS = ("uncertainty", "source", "citation", "role", "lower_bound",
+                   "upper_bound", "unit", "lang")
 _TEXT_KEYS = ("rdfs:label", "rdfs:comment")
 
 
@@ -305,6 +307,9 @@ def _fields(class_uri: str | None, out: TextIO) -> int:
             notes.append("derived by the form rules (leave it out)")
         elif getattr(meta, "requires_provenance", False) and not meta.is_bounds:
             notes.append("source required")
+        if meta.value_role_order:
+            notes.append(f"role {meta.value_role} (holds {' / '.join(meta.value_role_order)})"
+                         if len(meta.value_role_order) > 1 else f"role {meta.value_role}")
         if meta.is_read_only and prop not in derived:
             notes.append("read-only (written by another tool)")
         print(f"  {curie(prop):40s} {kind:14s} {'; '.join(notes)}", file=out)

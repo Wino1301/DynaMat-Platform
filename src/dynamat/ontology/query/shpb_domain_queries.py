@@ -46,9 +46,12 @@ Properties:
   test → equipment / specimen links
 - ``qudt:numericValue``, ``qudt:standardUncertainty`` — QV BNode
   values unwrapped via SPARQL ``COALESCE``
-- ``dc:source`` — ranks a property's values when it holds several
-  (``"Consensus"`` / ``"User"`` / ``"Experimental"`` / ``"Literature"``);
-  the value, its uncertainty and its metadata come from the same node
+- ``dyn:SpecifiedValue`` / ``dyn:MeasuredValue`` / ``dyn:DeterminedValue``
+  and ``dyn:hasValueRoleOrder`` — rank a property's values when it holds
+  several, first by role in the property's read order
+- ``dc:source`` — then by source (``"Consensus"`` / ``"User"`` /
+  ``"Experimental"`` / ``"Literature"``); the value, its uncertainty and
+  its metadata come from the same node
 
 SPARQL Bindings
 ---------------
@@ -90,7 +93,8 @@ import logging
 from typing import Any, TYPE_CHECKING
 
 from .binding_helpers import bind_uri, finalize
-from .quantity_helpers import extract_numeric_value, extract_uncertainty_value, source_rank
+from ..value_roles import entry_role, role_from, role_of_class, role_order
+from .quantity_helpers import extract_numeric_value, extract_uncertainty_value, measurement_rank
 from .sparql_executor import SPARQLExecutor
 from ..core import NamespaceManager
 from ..qudt import QUDTManager
@@ -101,16 +105,23 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _preferred_row(rows: list[dict]) -> dict | None:
-    """The row of the value a reader takes: best ``source`` first, then by value.
+def _preferred_row(rows: list[dict], order: tuple[str, ...] = (),
+                   entry: str | None = None) -> dict | None:
+    """The row of the value a reader takes from a property holding several.
 
-    :func:`~dynamat.ontology.query.quantity_helpers.source_rank` for the
-    value, its uncertainty and its metadata alike, so the three readers
-    always describe the same ``qudt:QuantityValue`` node.
+    :func:`~dynamat.ontology.query.quantity_helpers.measurement_rank`
+    (the role in the property's read *order*, then ``source``, then
+    value) for the value, its uncertainty and its metadata alike, so
+    the three readers always describe the same ``qudt:QuantityValue``
+    node, the one :func:`~dynamat.ontology.query.quantity_helpers.preferred_measurement`
+    takes.  A row without ``roleType`` (a value written before roles)
+    takes the role its ``source`` fixes, else *entry*.
     """
     if not rows:
         return None
-    return min(rows, key=lambda row: (source_rank(row.get("source")), str(row.get("value"))))
+    return min(rows, key=lambda row: measurement_rank(
+        role_from(role_of_class(row.get("roleType")), row.get("source"), entry),
+        row.get("source"), row.get("value"), order))
 
 
 class SHPBDomainQueries:
@@ -205,6 +216,11 @@ class SHPBDomainQueries:
         self.qudt: QUDTManager = ontology_manager.qudt_manager
         logger.info("SHPB domain queries initialized")
 
+    def _role_order(self, prop: str) -> tuple[tuple[str, ...], str | None]:
+        """``(read order, entry role)`` of a property, for :func:`_preferred_row`."""
+        graph = self.ontology.graph
+        return role_order(graph, prop), entry_role(graph, prop)
+
     # ============================================================================
     # GENERIC PROPERTY QUERIES
     # ============================================================================
@@ -222,8 +238,9 @@ class SHPBDomainQueries:
         Handles ``qudt:QuantityValue`` BNodes via SPARQL ``COALESCE``.
         Returns ``None`` when the property is absent.  A property with
         several values (a catalog entry's Literature value beside its
-        Consensus one) yields the value of the best ``dc:source``
-        (:func:`~dynamat.ontology.query.quantity_helpers.source_rank`);
+        Consensus one) yields the value ranked first by its role, then its
+        ``dc:source``
+        (:func:`~dynamat.ontology.query.quantity_helpers.measurement_rank`);
         :meth:`get_property_uncertainty` and
         :meth:`get_property_with_metadata` pick the same node.
 
@@ -256,14 +273,18 @@ class SHPBDomainQueries:
         query = f"""
         PREFIX qudt: <http://qudt.org/schema/qudt/>
         PREFIX dc: <http://purl.org/dc/terms/>
-        SELECT ?value ?source WHERE {{
+        PREFIX dyn: <https://dynamat.utep.edu/ontology#>
+        SELECT ?value ?source ?roleType WHERE {{
             {ind_ref} {prop_ref} ?raw .
             OPTIONAL {{ ?raw qudt:numericValue ?qvValue }}
             OPTIONAL {{ ?raw dc:source ?source }}
+            OPTIONAL {{ ?raw a ?roleType .
+                       FILTER(?roleType IN (dyn:SpecifiedValue, dyn:MeasuredValue, dyn:DeterminedValue)) }}
             BIND(COALESCE(?qvValue, ?raw) AS ?value)
         }}
         """
-        row = _preferred_row(self.sparql.execute_query(query, bindings=finalize(bindings)))
+        row = _preferred_row(self.sparql.execute_query(query, bindings=finalize(bindings)),
+                             *self._role_order(prop))
         if row is None:
             return None
 
@@ -327,12 +348,15 @@ class SHPBDomainQueries:
         query = f"""
         PREFIX qudt: <http://qudt.org/schema/qudt/>
         PREFIX dc: <http://purl.org/dc/terms/>
-        SELECT ?value ?unit ?quantityKind ?source WHERE {{
+        PREFIX dyn: <https://dynamat.utep.edu/ontology#>
+        SELECT ?value ?unit ?quantityKind ?source ?roleType WHERE {{
             {ind_ref} {prop_ref} ?raw .
             OPTIONAL {{ ?raw qudt:numericValue ?qvValue }}
             OPTIONAL {{ ?raw qudt:unit ?qvUnit }}
             OPTIONAL {{ ?raw qudt:hasQuantityKind ?qvQK }}
             OPTIONAL {{ ?raw dc:source ?source }}
+            OPTIONAL {{ ?raw a ?roleType .
+                       FILTER(?roleType IN (dyn:SpecifiedValue, dyn:MeasuredValue, dyn:DeterminedValue)) }}
             BIND(COALESCE(?qvValue, ?raw) AS ?value)
             OPTIONAL {{ {prop_ref} <{self.ns.DYN}hasUnit> ?annotUnit }}
             OPTIONAL {{ {prop_ref} qudt:hasQuantityKind ?annotQK }}
@@ -340,7 +364,8 @@ class SHPBDomainQueries:
             BIND(COALESCE(?qvQK, ?annotQK) AS ?quantityKind)
         }}
         """
-        row = _preferred_row(self.sparql.execute_query(query, bindings=finalize(bindings)))
+        row = _preferred_row(self.sparql.execute_query(query, bindings=finalize(bindings)),
+                             *self._role_order(prop))
         if row is None:
             return None
 
@@ -403,15 +428,19 @@ class SHPBDomainQueries:
         query = f"""
         PREFIX qudt: <http://qudt.org/schema/qudt/>
         PREFIX dc: <http://purl.org/dc/terms/>
-        SELECT ?value ?unc ?source WHERE {{
+        PREFIX dyn: <https://dynamat.utep.edu/ontology#>
+        SELECT ?value ?unc ?source ?roleType WHERE {{
             {ind_ref} {prop_ref} ?raw .
             OPTIONAL {{ ?raw qudt:numericValue ?qvValue }}
             OPTIONAL {{ ?raw qudt:standardUncertainty ?unc }}
             OPTIONAL {{ ?raw dc:source ?source }}
+            OPTIONAL {{ ?raw a ?roleType .
+                       FILTER(?roleType IN (dyn:SpecifiedValue, dyn:MeasuredValue, dyn:DeterminedValue)) }}
             BIND(COALESCE(?qvValue, ?raw) AS ?value)
         }}
         """
-        row = _preferred_row(self.sparql.execute_query(query, bindings=finalize(bindings)))
+        row = _preferred_row(self.sparql.execute_query(query, bindings=finalize(bindings)),
+                             *self._role_order(prop))
         if row is None or row.get("unc") is None:
             return None
         return extract_uncertainty_value(row.get("unc"))

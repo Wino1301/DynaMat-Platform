@@ -210,3 +210,21 @@ class TestSignals:
         w = _make_widget(qtbot)
         with qtbot.waitSignal(w.dataChanged, timeout=500):
             w.setLowerBound(7.0)
+
+
+class TestRoleSlot:
+    """A corridor's value role round-trips load, save."""
+
+    def test_round_trip(self, qtbot):
+        w = _make_widget(qtbot)
+        w.setData({"lower_bound": 1.0, "upper_bound": 2.0, "role": "Specified"})
+        assert w.getData()["role"] == "Specified"
+
+    def test_absent_role_clears_it(self, qtbot):
+        w = _make_widget(qtbot)
+        w.setRole("Specified")
+        w.setData({"lower_bound": 1.0, "upper_bound": 2.0})
+        assert "role" not in w.getData()
+        w.setRole("Determined")
+        w.clear()
+        assert w.role() is None

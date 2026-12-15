@@ -537,7 +537,8 @@ class OntologyManager:
             - Several point values (a Literature value beside the
               Consensus one): the measurement dict of the one
               :func:`~dynamat.ontology.query.quantity_helpers.preferred_measurement`
-              takes, by ``dc:source`` (Consensus first while
+              takes, by the property's value-role order, then by
+              ``dc:source`` (Consensus first while
               ``config.PREFER_CONSENSUS_VALUES`` is on).
             - Any other multi-valued property: list of strings (a
               point-value BNode contributes its numeric value).
@@ -567,7 +568,8 @@ class OntologyManager:
                     measurement if measurement is not None
                     else _scalar_string(graph, objects[0])
                 )
-            elif (preferred := preferred_measurement(graph, objects)) is not None:
+            elif (preferred := preferred_measurement(
+                    graph, objects, URIRef(str(prop_uri)))) is not None:
                 # Several point values (a Literature value beside the
                 # Consensus one): the one every reader takes.
                 property_values[prop_uri] = extract_measurement_dict(

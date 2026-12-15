@@ -205,17 +205,25 @@ class TestJCParamQV:
         g = Graph()
         writer._ns.setup_graph_namespaces(g)
         bnode = writer._jc_param_qv(g, 250.0, "unit:MegaPA",
-                                     "qkdv:ForcePerArea", 5.0)
-        # qudt:QuantityValue type triple is added by create_quantity_value.
+                                     "qkdv:ForcePerArea", 5.0, role="Determined")
+        # qudt:QuantityValue type triple is added by create_quantity_value,
+        # with the value role the caller names.
         QUDT = writer._ns.QUDT
         types = list(g.objects(bnode, RDF.type))
         assert QUDT.QuantityValue in types
+        assert writer._ns.DYN.DeterminedValue in types
+
+    def test_role_is_required(self, writer):
+        # The writer passes no property, so no entry role can stand in.
+        g = Graph()
+        with pytest.raises(TypeError):
+            writer._jc_param_qv(g, 250.0, "unit:MegaPA", "qkdv:ForcePerArea", None)
 
     def test_numeric_value_triple_present(self, writer):
         g = Graph()
         writer._ns.setup_graph_namespaces(g)
         bnode = writer._jc_param_qv(g, 250.0, "unit:MegaPA",
-                                     "qkdv:ForcePerArea", None)
+                                     "qkdv:ForcePerArea", None, role="Determined")
         QUDT = writer._ns.QUDT
         values = list(g.objects(bnode, QUDT.numericValue))
         assert len(values) == 1
@@ -225,7 +233,7 @@ class TestJCParamQV:
         g = Graph()
         writer._ns.setup_graph_namespaces(g)
         bnode = writer._jc_param_qv(g, 250.0, "unit:MegaPA",
-                                     "qkdv:ForcePerArea", 5.0)
+                                     "qkdv:ForcePerArea", 5.0, role="Determined")
         QUDT = writer._ns.QUDT
         unc = list(g.objects(bnode, QUDT.standardUncertainty))
         assert len(unc) == 1
@@ -236,7 +244,7 @@ class TestJCParamQV:
         g = Graph()
         writer._ns.setup_graph_namespaces(g)
         bnode = writer._jc_param_qv(g, 250.0, "unit:MegaPA",
-                                     "qkdv:ForcePerArea", math.nan)
+                                     "qkdv:ForcePerArea", math.nan, role="Determined")
         QUDT = writer._ns.QUDT
         unc = list(g.objects(bnode, QUDT.standardUncertainty))
         assert unc == []
@@ -245,7 +253,7 @@ class TestJCParamQV:
         g = Graph()
         writer._ns.setup_graph_namespaces(g)
         bnode = writer._jc_param_qv(g, 250.0, "unit:MegaPA",
-                                     "qkdv:ForcePerArea", None)
+                                     "qkdv:ForcePerArea", None, role="Determined")
         QUDT = writer._ns.QUDT
         unc = list(g.objects(bnode, QUDT.standardUncertainty))
         assert unc == []
@@ -413,7 +421,8 @@ class TestWriteApplicabilityCondition:
         bnodes = list(g.objects(card, DYN.hasApplicabilityCondition))
         assert len(bnodes) == 1
         types = set(g.objects(bnodes[0], RDF.type))
-        assert types == {DYN.BoundsQuantityValue}
+        # The span of the calibration data: a determined value.
+        assert types == {DYN.BoundsQuantityValue, DYN.DeterminedValue}
         assert writer._ns.QUDT.QuantityValue not in types
 
     def test_bounds_triples_emitted(self, writer):

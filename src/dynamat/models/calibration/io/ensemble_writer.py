@@ -78,6 +78,7 @@ from typing import Any
 from rdflib import OWL, RDF, XSD, Graph, Literal
 
 from dynamat.models.constitutive import JOHNSON_COOK
+from dynamat.ontology.value_roles import DETERMINED
 from .ttl_writer import JC_PARAM_MAP, CalibrationTTLWriter  # noqa: F401  (JC_PARAM_MAP re-exported)
 
 logger = logging.getLogger(__name__)
@@ -334,6 +335,7 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
             if param_name in jc_params:
                 bnode = self._jc_param_qv(
                     g, jc_params[param_name], unit, qk, se.get(param_name),
+                    role=DETERMINED,
                 )
                 flag = flags.get(param_name)
                 if flag:

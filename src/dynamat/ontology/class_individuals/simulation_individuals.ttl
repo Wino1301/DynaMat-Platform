@@ -62,13 +62,15 @@ dyn:JohnsonCook_Al6061 rdf:type owl:NamedIndividual, dyn:MaterialModel ;
     dyn:hasValidationStatus "Validated"@en ;
     # Johnson-Cook Parameters (density, elastic modulus, A, B, C, n, m)
     dyn:hasDensity [
-        a qudt:QuantityValue ;
+        a qudt:QuantityValue,
+            dyn:MeasuredValue ;
         qudt:numericValue "2700.0"^^xsd:double ;
         qudt:unit unit:KiloGM-PER-M3 ;
         qudt:hasQuantityKind qkdv:Density
     ] ;
     dyn:hasElasticModulus [
-        a qudt:QuantityValue ;
+        a qudt:QuantityValue,
+            dyn:MeasuredValue ;
         qudt:numericValue "68900.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea
@@ -87,13 +89,15 @@ dyn:JohnsonCook_SS316L rdf:type owl:NamedIndividual, dyn:MaterialModel ;
     dyn:hasValidationStatus "Validated"@en ;
     # Johnson-Cook Parameters
     dyn:hasDensity [
-        a qudt:QuantityValue ;
+        a qudt:QuantityValue,
+            dyn:MeasuredValue ;
         qudt:numericValue "8000.0"^^xsd:double ;
         qudt:unit unit:KiloGM-PER-M3 ;
         qudt:hasQuantityKind qkdv:Density
     ] ;
     dyn:hasElasticModulus [
-        a qudt:QuantityValue ;
+        a qudt:QuantityValue,
+            dyn:MeasuredValue ;
         qudt:numericValue "200000.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea
@@ -113,13 +117,15 @@ dyn:Elastic_Al6061 rdf:type owl:NamedIndividual, dyn:MaterialModel ;
     dyn:hasValidationStatus "Validated"@en ;
     # Elastic Parameters
     dyn:hasDensity [
-        a qudt:QuantityValue ;
+        a qudt:QuantityValue,
+            dyn:MeasuredValue ;
         qudt:numericValue "2700.0"^^xsd:double ;
         qudt:unit unit:KiloGM-PER-M3 ;
         qudt:hasQuantityKind qkdv:Density
     ] ;
     dyn:hasElasticModulus [
-        a qudt:QuantityValue ;
+        a qudt:QuantityValue,
+            dyn:MeasuredValue ;
         qudt:numericValue "68900.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea
@@ -133,13 +139,15 @@ dyn:Elastic_SS316L rdf:type owl:NamedIndividual, dyn:MaterialModel ;
     dyn:hasValidationStatus "Validated"@en ;
     # Elastic Parameters
     dyn:hasDensity [
-        a qudt:QuantityValue ;
+        a qudt:QuantityValue,
+            dyn:MeasuredValue ;
         qudt:numericValue "8000.0"^^xsd:double ;
         qudt:unit unit:KiloGM-PER-M3 ;
         qudt:hasQuantityKind qkdv:Density
     ] ;
     dyn:hasElasticModulus [
-        a qudt:QuantityValue ;
+        a qudt:QuantityValue,
+            dyn:MeasuredValue ;
         qudt:numericValue "200000.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea
@@ -153,13 +161,15 @@ dyn:Elastic_SteelC350 rdf:type owl:NamedIndividual, dyn:MaterialModel ;
     dyn:hasValidationStatus "Validated"@en ;
     # Elastic Parameters
     dyn:hasDensity [
-        a qudt:QuantityValue ;
+        a qudt:QuantityValue,
+            dyn:MeasuredValue ;
         qudt:numericValue "7870.0"^^xsd:double ;
         qudt:unit unit:KiloGM-PER-M3 ;
         qudt:hasQuantityKind qkdv:Density
     ] ;
     dyn:hasElasticModulus [
-        a qudt:QuantityValue ;
+        a qudt:QuantityValue,
+            dyn:MeasuredValue ;
         qudt:numericValue "200000.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea

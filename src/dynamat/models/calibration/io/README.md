@@ -39,6 +39,7 @@ Both TTL writers **require** an `OntologyManager` at construction (Decision 8 of
 - `dyn:AnalysisFile` — referenced CSV outputs with `dyn:hasFilePath`.
 - `qudt:QuantityValue` — every point measurement (parameter values, reference strain rate).
 - `dyn:BoundsQuantityValue` — the `dyn:hasApplicabilityCondition` corridor BNode (`qudt:lowerBound` / `qudt:upperBound`); a sibling of `qudt:QuantityValue`, not a subclass.
+- `dyn:DeterminedValue` / `dyn:SpecifiedValue` — value roles: the fitted parameters and the applicability corridors are determined, the reference strain rate is specified.  The writer passes no property to `rdf_core`, so `_jc_param_qv` takes the role as a required argument.
 
 **Properties** (per-seed activity):
 - `dyn:hasMethod`, `dyn:hasSeed`, `dyn:usedJCBounds`, `dyn:hasCalibrationConfig`, `dyn:hasHyperparameterConfig`, `dyn:hasMeasurementCriterion`, `dyn:hasAssessmentCriterion`, `dyn:hasMetric`, `dyn:hasOperator` (the criterion node's comparison-operator string), `dyn:hasThreshold`, `dyn:hasAnnotation`, `dyn:hasRequired`, `dyn:hasMinStressThreshold`, `dyn:hasMinStrainThreshold`, `dyn:hasStressDropFraction`, `dyn:hasSpecimenBatchFilter`.

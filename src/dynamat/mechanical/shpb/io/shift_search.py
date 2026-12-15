@@ -61,6 +61,10 @@ Ontology Terms
   (``dyn:BoundsQuantityValue``) on the inputs and passes, value
   (``qudt:QuantityValue``, ``unit:UNITLESS``, ``qkdv:Dimensionless``) on
   the test and the chosen run
+- ``dyn:DeterminedValue`` -- the role of the chosen run's shifts (the
+  search's output; they carry no ``dc:source``); the test's shifts take
+  theirs from their source (``"Computed"`` Determined, ``"User"`` the
+  operator's, Specified)
 - ``dyn:hasShiftSearchRegion`` -- ``dyn:ToeSearchRegion`` /
   ``dyn:GeometricSearchRegion`` / ``dyn:GivenSearchRegion``
 - ``dyn:ShiftSearchActivity`` / ``dyn:hasShiftSearch`` /
@@ -571,6 +575,7 @@ def add_alignment_triples(
     """
     from dynamat.gui.parsers import rdf_core
     from dynamat.ontology.types import COMPUTED_SOURCE, USER_SOURCE
+    from dynamat.ontology.value_roles import DETERMINED
 
     axes = ("transmitted",) if is_elastic else ("transmitted", "reflected")
 
@@ -583,12 +588,14 @@ def add_alignment_triples(
         graph.add((node, URIRef(prop), bnode))
 
     def value(node: URIRef, prop: str, number: float, *, uncertainty: float | None = None,
-              source: str | None = None, activity: URIRef | None = None) -> Any:
+              source: str | None = None, activity: URIRef | None = None, role: str | None = None) -> Any:
         qv: dict[str, Any] = {"value": float(number), "unit": UNITLESS, "quantity_kind": DIMENSIONLESS}
         if uncertainty is not None:
             qv["uncertainty"] = float(uncertainty)
         if source is not None:
             qv["source"] = source
+        if role is not None:
+            qv["role"] = role
         if activity is not None:
             qv["activity"] = str(activity)
         bnode = rdf_core.create_quantity_value(graph, qv, property_uri=prop,
@@ -666,7 +673,9 @@ def add_alignment_triples(
         graph.add((run, _D["hasFitnessValue"], Literal(float(search.fitness), datatype=XSD.double)))
     for axis, number in (("transmitted", search.shift_t), ("reflected", search.shift_r)):
         if axis in axes:
-            value(run, SHIFT_PROPERTIES[axis], number)
+            # The search's output, with no source word to say so: without the
+            # role it would take the shift's entry role (the operator's).
+            value(run, SHIFT_PROPERTIES[axis], number, role=DETERMINED)
 
 
 # ============================================================================
