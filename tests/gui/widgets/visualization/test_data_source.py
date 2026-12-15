@@ -14,6 +14,8 @@ Validates that:
   subfolders and attaches them to the specimen's TestFiles.
 - ``load_sim_source`` reads a SimRun CSV, tags it ``simulation`` with the run
   name, and resolves base columns to their ontology series types.
+- ``test_values`` takes a test's values from its records and from its
+  curve up to the response end, whatever is missing or unreadable.
 """
 
 from __future__ import annotations
@@ -229,6 +231,75 @@ class TestUncertaintyOf:
         )
         assert src.uncertainty_of("true_stress_1w") == 0.03
         assert src.uncertainty_of("strain_1w") is None
+
+
+class TestTestValues:
+
+    _TTL = """@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
+dyn:DYNML_SS316_0009_SHPBTest dyn:hasAlignmentParams [ dyn:hasResponseEndIndex 4 ] ;
+    dyn:hasStrikerVelocity [ a qudt:QuantityValue ; qudt:numericValue 20.0 ; qudt:unit unit:M-PER-SEC ] .
+"""
+    _SPECIMEN_TTL = """@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+dyn:DYNML_SS316_0009 a dyn:Specimen ; dyn:hasMaterial dyn:SS316 .
+"""
+    # Before time zero, loading, loading, below 80 % of the peak, after the response.
+    _ROWS = """time_windowed,true_strain_3w,true_stress_1w,true_strain_rate_3w
+-1,0.00,0,9000
+0,0.01,400,1000
+1,0.02,500,2000
+2,0.03,100,10
+3,0.90,900,10
+"""
+
+    @staticmethod
+    def _by_name(values):
+        return {key[1].rsplit("#")[-1]: value for key, value in values.items()}
+
+    @pytest.fixture
+    def folder(self, tmp_path):
+        folder = tmp_path / "DYNML-SS316-0009"
+        (folder / "processed").mkdir(parents=True)
+        (folder / "DYNML_SS316_0009_SHPBTest.ttl").write_text(self._TTL, encoding="utf-8")
+        (folder / "DYNML-SS316-0009_specimen.ttl").write_text(self._SPECIMEN_TTL, encoding="utf-8")
+        (folder / "processed" / "p.csv").write_text(self._ROWS, encoding="utf-8")
+        return folder
+
+    def _test(self, folder, **files):
+        return ds.TestFiles(
+            specimen_id="DYNML-SS316-0009", test_id="DYNML_SS316_0009_SHPBTest", **files)
+
+    def test_records_and_curve(self, folder, ontology_manager):
+        test = self._test(folder, processed_csv=folder / "processed" / "p.csv")
+        assert self._by_name(ds.test_values(test, ontology_manager)) == {
+            "hasStrikerVelocity": 20.0, "hasMaterial": "SS316",
+            "mean_strain_rate": 1500.0, "peak_stress": 500.0, "max_strain": 0.02}
+
+    def test_records_only(self, folder, ontology_manager):
+        test = self._test(folder, raw_csv=folder / "raw" / "r.csv")
+        assert set(self._by_name(ds.test_values(test, ontology_manager))) == {
+            "hasStrikerVelocity", "hasMaterial"}
+
+    def test_simulation_only(self, folder, ontology_manager):
+        csv = folder / "DYNML-SS316-0009_SimRun_001" / "processed" / "s.csv"
+        test = ds.TestFiles(
+            specimen_id="DYNML-SS316-0009", test_id="DYNML-SS316-0009", sim_csvs=(csv,))
+        assert self._by_name(ds.test_values(test, ontology_manager)) == {"hasMaterial": "SS316"}
+
+    def test_unreadable_files(self, folder, ontology_manager):
+        (folder / "DYNML_SS316_0009_SHPBTest.ttl").write_text("not turtle", encoding="utf-8")
+        (folder / "processed" / "p.csv").write_text("", encoding="utf-8")
+        test = self._test(folder, processed_csv=folder / "processed" / "p.csv")
+        assert self._by_name(ds.test_values(test, ontology_manager)) == {"hasMaterial": "SS316"}
+
+    def test_a_saved_record_is_read_again(self, folder, ontology_manager):
+        test = self._test(folder, raw_csv=folder / "raw" / "r.csv")
+        ds.test_values(test, ontology_manager)
+        ttl = folder / "DYNML_SS316_0009_SHPBTest.ttl"
+        ttl.write_text(self._TTL.replace("20.0", "21.25"), encoding="utf-8")
+        values = self._by_name(ds.test_values(test, ontology_manager))
+        assert values["hasStrikerVelocity"] == 21.25
 
 
 class TestLoadSourceResponseEnd:

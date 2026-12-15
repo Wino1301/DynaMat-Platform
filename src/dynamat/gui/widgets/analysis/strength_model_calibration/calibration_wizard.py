@@ -7,7 +7,8 @@ with ``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb``:
   1. DQV Setup — material, manufacturing filter, DQV gates, JC bounds preview,
      CalibrationConfig form (loader data-window knobs).
   2. Dataset Exploration — split layout (Load + manifest on the left,
-     three rate-coded preview tabs on the right: Stress-Strain,
+     three preview tabs on the right, colored by strain rate or
+     another value that differs between the tests: Stress-Strain,
      Adiabatic Heating, Loading Windows).
   3. Training Configuration — method (PINN or SimplifiedFit), hyperparameters,
      ensemble toggle, live progress.

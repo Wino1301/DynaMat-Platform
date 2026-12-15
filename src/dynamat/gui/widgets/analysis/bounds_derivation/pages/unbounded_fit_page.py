@@ -54,11 +54,9 @@ from PyQt6.QtWidgets import (
 )
 
 from ....base.base_wizard_page import BaseWizardPage
+from ....plotting import value_colors
 from ...strength_model_calibration.constants import (
     MODEL_JOHNSON_COOK, MODEL_ZERILLI_ARMSTRONG,
-)
-from ...strength_model_calibration.pages.dataset_exploration_page import (
-    DatasetExplorationPage,
 )
 from ..workers import BoundsFitWorker
 
@@ -731,8 +729,9 @@ class UnboundedFitPage(BaseWizardPage):
         if self._fit_edot_ref:
             ctx = replace(ctx, edot_ref=float(self._fit_edot_ref))
         tests = ds.tests
-        mean_rates = [float(np.mean(np.abs(t.strain_rate))) for t in tests]
-        colors = DatasetExplorationPage._rate_colors(mean_rates)
+        colors = value_colors([
+            float(np.mean(np.abs(t.strain_rate[t.assessment_mask]))) for t in tests
+        ])
 
         self._plot.clear()
         for t, c in zip(tests, colors):

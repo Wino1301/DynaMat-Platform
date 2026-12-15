@@ -17,6 +17,12 @@ relative standard uncertainty (read from the saved test TTL) as a
 rendering and the settings dialog, so this widget is mostly orchestration:
 discovery, file load, the X/Y selectors, and a redraw callback.
 
+"Color by" colors the curves by a value that differs between the selected
+tests (strain rate, striker velocity, material, ...; see
+:mod:`dynamat.ontology.query.comparison_fields`) instead of one color per
+curve.  The value belongs to the test, so its raw, processed and simulated
+curves share a color, and several Y columns are told apart by line style.
+
 The internal state is a ``list[PlotDataSource]`` (one per selected test x
 checked kind x chosen sim run).  Simulation curves use the ontology's *base*
 series-type column names (``true_stress``, not ``true_stress_1w``), so they
@@ -75,6 +81,7 @@ from PyQt6.QtWidgets import (
 
 from ....analysis import aggregate_by_interp, gating_mask
 from ....config import config
+from ....ontology.query.comparison_fields import differing_fields
 from ....ontology.query.export_control import export_controlled_names
 # NOTE: ``create_plot_widget`` / ``plot_aggregate_band`` are imported at
 # their call sites, not here.  ``main_window`` imports this widget at
@@ -121,6 +128,12 @@ _AGG_COLORS = (
     "tab:blue", "tab:red", "tab:green", "tab:olive", "tab:purple",
     "tab:orange", "tab:brown", "tab:cyan", "tab:pink", "tab:gray",
 )
+# Line styles of the Y columns while color stands for a value; the dashed
+# one is the simulations'.
+_COLUMN_STYLES = ("-", ":", "-.")
+# Most curves the plot's own legend lists while color stands for a value:
+# with more, their colors no longer say which is which and it hides them.
+_MAX_LEGEND_CURVES = 8
 
 
 class VisualizationWidget(QWidget):
@@ -236,6 +249,14 @@ class VisualizationWidget(QWidget):
         self.y_list.itemChanged.connect(self._on_y_item_changed)
         layout.addWidget(self.y_list, stretch=1)
 
+        # Deferred — see the module-header note on the plotting import.
+        from ..plotting import ColorByCombo
+
+        layout.addWidget(QLabel("Color by"))
+        self.color_combo = ColorByCombo(plain="One color per curve")
+        self.color_combo.fieldChanged.connect(self._redraw)
+        layout.addWidget(self.color_combo)
+
         self.uncertainty_check = QCheckBox("Show uncertainty (±)")
         self.uncertainty_check.setToolTip(
             "Shade each series' relative standard uncertainty (from the saved "
@@ -281,7 +302,7 @@ class VisualizationWidget(QWidget):
         layout.addLayout(controls)
 
         # Deferred — see the module-header note on the plotting import.
-        from ..plotting import create_plot_widget
+        from ..plotting import ColorByLegend, create_plot_widget
 
         self.plot = create_plot_widget(self.ontology_manager, self.qudt_manager)
         self.plot.controlled_materials = self._controlled_materials
@@ -290,6 +311,8 @@ class VisualizationWidget(QWidget):
         else:
             self.export_btn.setEnabled(False)       # plotly has no data export
         layout.addWidget(self.plot, stretch=1)
+        self.color_legend = ColorByLegend(parent=panel)
+        layout.addWidget(self.color_legend)
 
         return panel
 
@@ -427,6 +450,7 @@ class VisualizationWidget(QWidget):
         wanted_runs = self._selected_runs()
         sources: list[ds.PlotDataSource] = []
         for test in tests:
+            n_before = len(sources)
             if "raw" in kinds and test.has_raw:
                 self._try_load(sources, test, "raw")
             if "processed" in kinds and test.has_processed:
@@ -436,13 +460,27 @@ class VisualizationWidget(QWidget):
                     tag = self._run_tag(test.specimen_id, csv)
                     if not wanted_runs or tag in wanted_runs:
                         self._try_load_sim(sources, test.specimen_id, csv)
+            if loaded := sources[n_before:]:
+                values = ds.test_values(test, self.ontology_manager)
+                for source in loaded:
+                    source.values = values
         if not sources:
             self._sources = []
             self._show_placeholder("No data for the selected specimen(s) / kind(s).")
             return
+        self._show_sources(sources)
+
+    def _show_sources(self, sources: list[ds.PlotDataSource]) -> None:
+        """Make *sources* the loaded ones and draw them."""
+        # Deferred — see the module-header note on the plotting import.
+        from ..plotting.color_by import CATEGORY_COLORS
+
         self._sources = sources
         self._index_series(sources)
         self._populate_selectors(self._union_columns(sources))
+        self.color_combo.set_fields(differing_fields(
+            self.ontology_manager, [source.values for source in sources],
+            max_categories=len(CATEGORY_COLORS)))
         self._redraw()
 
     def _try_load(
@@ -513,10 +551,7 @@ class VisualizationWidget(QWidget):
         self.specimen_list.blockSignals(True)
         self.specimen_list.clearSelection()
         self.specimen_list.blockSignals(False)
-        self._sources = [source]
-        self._index_series([source])
-        self._populate_selectors(source.columns)
-        self._redraw()
+        self._show_sources([source])
 
     # ----------------------------------------------------- axis selectors
     def _unit_symbol(self, unit_uri: str | None) -> str | None:
@@ -624,12 +659,18 @@ class VisualizationWidget(QWidget):
         if not x_sel or not y_sels:
             return
 
+        # Deferred — see the module-header note on the plotting import.
+        from ..plotting import field_colors
+
+        field = self.color_combo.field()
+        self.color_legend.show_field(field)
+        value_colors = field_colors(field) if field else None
         multi_source = len(self._sources) > 1
         show_unc = self.uncertainty_check.isChecked()
         trace_count = 0
         color_idx = 0
         self.plot.clear()
-        for source in self._sources:
+        for i, source in enumerate(self._sources):
             # Resolve the selected columns to this source's own columns — by
             # name when present, else by shared series type (so a sim source
             # contributes true_stress for an experiment's true_stress_1w pick).
@@ -637,16 +678,23 @@ class VisualizationWidget(QWidget):
             if x_col is None:
                 continue
             x_meta = source.column_meta.get(x_col, {})
-            style = "--" if source.kind == "simulation" else "-"
-            for y_sel in y_sels:
+            for column_idx, y_sel in enumerate(y_sels):
                 y_col = self._column_for(source, y_sel)
                 if y_col is None:
                     continue
                 y_meta = source.column_meta.get(y_col, {})
-                # Assign an explicit colour only when shading uncertainty, so
-                # the ribbon matches its trace; otherwise let the backend cycle.
-                color = _AGG_COLORS[color_idx % len(_AGG_COLORS)] if show_unc else None
-                color_idx += 1
+                label = self._trace_label(source, y_col, multi_source)
+                style = "--" if source.kind == "simulation" else "-"
+                if field:
+                    color = value_colors[i]
+                    label = field.tag(label, i)
+                    if style == "-":
+                        style = _COLUMN_STYLES[column_idx % len(_COLUMN_STYLES)]
+                else:
+                    # An explicit color only when shading uncertainty, so the
+                    # ribbon matches its trace; else the backend cycles.
+                    color = _AGG_COLORS[color_idx % len(_AGG_COLORS)] if show_unc else None
+                    color_idx += 1
                 self.plot.add_ontology_trace(
                     source.dataframe[x_col].to_numpy(),
                     source.dataframe[y_col].to_numpy(),
@@ -657,14 +705,15 @@ class VisualizationWidget(QWidget):
                     analysis_method=y_meta.get("analysis_method"),
                     linestyle=style,
                     color=color,
-                    label=self._trace_label(source, y_col, multi_source),
+                    label=label,
                 )
                 if show_unc:
                     self._draw_uncertainty_band(source, x_col, y_col, color)
                 trace_count += 1
 
         self._apply_axis_labels(x_sel, y_sels)
-        self.plot.enable_legend(trace_count > 1)
+        self.plot.enable_legend(
+            trace_count > 1 and (field is None or trace_count <= _MAX_LEGEND_CURVES))
         self.plot.refresh()
 
     def _draw_uncertainty_band(
@@ -796,6 +845,8 @@ class VisualizationWidget(QWidget):
         """Clear the plot and show *message* as the axis title."""
         self.x_combo.clear()
         self.y_list.clear()
+        self.color_combo.set_fields([])
+        self.color_legend.show_field(None)
         self.plot.clear()
         self.plot.set_title(message)
         self.plot.refresh()
@@ -873,6 +924,7 @@ class VisualizationWidget(QWidget):
 
         grid = cfg.make_grid()
         self.plot.clear()
+        self.color_legend.show_field(None)      # a band stands for a material
         drawn = 0
         color_idx = 0
         for material, kind_group, srcs in self._aggregate_groups(self._sources):
