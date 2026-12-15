@@ -40,6 +40,7 @@ Side primitives:
 - `SeriesMetadataResolver` — `dyn:`SeriesType`` URI → axis label / legend / unit symbol
 - `DataSeriesWidget` — URI-keyed numpy storage container (no UI)
 - `ColormapLegend` — horizontal matplotlib-colormap strip widget with min/max value labels; companion to plots whose traces are rate-coded by a scalar quantity (backend-agnostic — the underlying plot widgets have no portable colorbar API across matplotlib/plotly)
+- `ColorByCombo` / `ColorByLegend` / `field_colors(field)` — let the user choose the value the curves are colored by: the selector, the key under the plot (a strip for a number, named swatches for a category, gray for "not recorded"), and one color per curve. `value_colors(values)` colors plain numbers the same way. The choices are `ComparisonField` objects from `ontology.query.comparison_fields`
 
 Residual-overlay helpers (added 2026-05-16 for the calibration wizard's residual / checkpoint / forward-validation pages):
 - `plot_residual_overlay_arrays(plot, *, strain, sigma_obs, sigma_nn, sigma_model, in_window=None, title=None, analytic_label="Model", …) -> bool` — core renderer; clears the canvas, draws σ_obs (black solid) / σ_NN (blue solid) / the analytic constitutive surface (red dashed, legend `analytic_label`), brackets the loading window with two vertical reference lines. `sigma_model` is model-agnostic (Johnson-Cook or Zerilli-Armstrong); callers pass the model's display name as `analytic_label`.
@@ -176,6 +177,30 @@ container_layout.addWidget(plot)
 container_layout.addWidget(legend)
 legend.set_range(50.0, 8000.0)   # called once data lands
 ```
+
+Curves colored by a value the user chooses (the calibration Dataset page
+and the Visualize tab):
+
+```python
+from dynamat.gui.widgets.plotting import ColorByCombo, ColorByLegend, field_colors
+from dynamat.gui.widgets.plotting.color_by import CATEGORY_COLORS
+from dynamat.ontology.query import differing_fields, record_values
+
+combo = ColorByCombo(plain="One color per curve")   # without `plain` there is always a value
+legend = ColorByLegend()                            # hidden until show_field gets a field
+records = [record_values(om, graph, test_uri, specimen_uri) for ...]
+combo.set_fields(differing_fields(om, records, max_categories=len(CATEGORY_COLORS)))
+combo.fieldChanged.connect(redraw)                  # only when the user changes it
+
+# in redraw():
+field = combo.field()                               # None: plain colors
+legend.show_field(field)
+for i, color in enumerate(field_colors(field)):     # one per record, in order
+    plot.add_trace(x[i], y[i], color=color, label=field.tag(name[i], i))   # "SS316-0040, 21.7 m/s"
+```
+
+The name with the value is what a CSV export writes over the curve's
+columns, so a reader of the table can color the curves again.
 
 Residual-overlay primitive (consumed by the calibration wizard's Page 6
 *Residual Overlay*, Page 7 *Checkpoint Progression* tabs, and any future

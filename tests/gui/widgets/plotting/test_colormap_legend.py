@@ -172,6 +172,13 @@ class TestGradientPixmap:
             pm = ColormapLegend._make_gradient_pixmap(name)
             assert not pm.isNull()
 
+    def test_part_of_a_colormap(self):
+        whole = ColormapLegend._make_gradient_pixmap("plasma").toImage()
+        part = ColormapLegend._make_gradient_pixmap("plasma", (0.0, 0.5)).toImage()
+        last = ColormapLegend.GRADIENT_WIDTH - 1
+        assert part.pixel(0, 0) == whole.pixel(0, 0)
+        assert part.pixel(last, 0) != whole.pixel(last, 0)
+
     def test_unknown_colormap_raises(self):
         with pytest.raises(KeyError):
             ColormapLegend._make_gradient_pixmap("definitely_not_a_cmap_xyz")
