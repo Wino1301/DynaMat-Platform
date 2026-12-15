@@ -1691,7 +1691,7 @@ class CalibrationExperimentLoader:
         return (True, None, metrics, annotations)
 
     @staticmethod
-    def _detect_loading_window(
+    def detect_loading_window(
         stress: np.ndarray,
         time_s: np.ndarray,
         stress_drop_fraction: float = 0.80,
@@ -1757,14 +1757,14 @@ class CalibrationExperimentLoader:
         response_end: Optional[int],
     ) -> Tuple[int, int, int]:
         """
-        :meth:`_detect_loading_window` on the response the operator kept.
+        :meth:`detect_loading_window` on the response the operator kept.
 
         Parameters
         ----------
         stress, time_s : array-like
             The whole processed series (the aligned segment).
         stress_drop_fraction : float
-            As :meth:`_detect_loading_window`.
+            As :meth:`detect_loading_window`.
         response_end : int or None
             ``dyn:hasResponseEndIndex`` (exclusive), ``None`` for the whole
             segment.
@@ -1778,7 +1778,7 @@ class CalibrationExperimentLoader:
         """
         stress = np.asarray(stress)
         n_response = len(stress) if response_end is None else min(int(response_end), len(stress))
-        i_start, i_end = cls._detect_loading_window(
+        i_start, i_end = cls.detect_loading_window(
             stress[:n_response], np.asarray(time_s)[:n_response], stress_drop_fraction,
         )
         return i_start, i_end, n_response
@@ -1801,7 +1801,7 @@ class CalibrationExperimentLoader:
         Parameters
         ----------
         i_start, i_end : int
-            Inclusive bounds from :meth:`_detect_loading_window`.
+            Inclusive bounds from :meth:`detect_loading_window`.
         science_window : tuple of (int, int) or None
             Trust-card window from :meth:`_get_science_window`.  ``None``
             (no trust card) returns *i_start* unchanged.
