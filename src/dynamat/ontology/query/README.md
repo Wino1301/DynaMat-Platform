@@ -4,7 +4,7 @@ SPARQL execution, domain helpers, instance indexing, and calibration data assemb
 
 ## Role in the Platform
 
-The query layer sits above `core/` (graph + namespace manager) and `cache/` (metadata cache) and gives the GUI, SHPB pipeline, and PINN trainer a domain-specific query API that avoids writing SPARQL at the call site.  Eight concerns live here:
+The query layer sits above `core/` (graph + namespace manager) and `cache/` (metadata cache) and gives the GUI, SHPB pipeline, and PINN trainer a domain-specific query API that avoids writing SPARQL at the call site.  Nine concerns live here:
 
 1. **Low-level execution** (`SPARQLExecutor`) — runs SPARQL against the main ontology graph with automatic `PREFIX` injection from `NamespaceManager`, always-on compiled-query memoisation, and opt-in result caching.  `OntologyManager.reload_ontology()` / `clear_caches()` invalidate the result cache automatically; the compiled-query cache is graph-independent and needs no invalidation.  See the two cache bullets under *Notes / Gotchas*.
 2. **Domain queries** (`DomainQueries`) — wraps the executor with material / specimen / test / series-type lookups that callers use as ordinary Python method calls.  Delegates URI resolution to `NamespaceManager` and unit-symbol lookups to `QUDTManager`.  Also hosts a small unit-resolution façade (`get_property_unit`, `get_property_quantity_kind`, `convert_property_to_si`, `convert_property_from_si`, plus the kind-level `get_si_unit_for_quantity_kind` / `find_compositional_unit`) backed by a lazy `PropertyUnitResolver` — single instantiation site shared by every consumer that needs SI conversion against `dyn:hasUnit`.
@@ -14,6 +14,7 @@ The query layer sits above `core/` (graph + namespace manager) and `cache/` (met
 6. **Calibration datasets** (`CalibrationExperimentLoader`) — bridges the ontology (specimen catalog + test instances + DQV trust cards + JC bounds) and the PINN trainer by assembling a self-contained `CalibrationDataset` per material.
 7. **Form-field defaults** (`form_defaults`) — `class_defaults(om, class_uri)` reads every form property's `gui:hasDefaultValue`, typed as its widget reads it back (a measurement becomes a `QuantityValueDict` in the property's `dyn:hasUnit`); `link_defaults(graph, link_property)` reads the per-link overrides an object property declares as a blank-node `gui:hasDefaultValue` (`dyn:hasReflectedDetectionParams` -> `dyn:TensilePolarity`); `sub_record_defaults` merges the two.  For code that builds no widget from the ontology: the SHPB raw-data page's hand-built DAQ fields, the detection page's per-pulse defaults, the headless SHPB service.  Import from the submodule (not re-exported).
 8. **Reverse references** (`ReferenceIndex`) — answers *who points at this URI?* for `prov:used`, `prov:hadMember` and `dyn:usedDesign` over a set of TTL roots, refreshed by file mtime on every lookup.  One shared instance per root set via `OntologyManager.get_reference_index(roots)`; backs the delete guards.
+9. **Telling tests apart** (`comparison_fields`) — `record_values` / `curve_values` read one test's values (its test and specimen records with the inherited batch values, and its curve in the loading window) and `differing_fields` lists those that differ between several tests as `ComparisonField` objects, named, ordered and converted by the ontology (`gui:hasDisplayName`, `gui:hasGroupOrder`, `dyn:hasUnit`).  Qt-free; the plots' "Color by" selector is its consumer.  A property added to the ontology with a form name shows up there without a code change.
 
 The forward-looking storage architecture (TTL + SQLite + Parquet/HDF5) is documented in [`hybrid_storage_architecture.md`](hybrid_storage_architecture.md) co-located in this directory.  Phase 2 is realised today via the in-memory rdflib index; SQLite remains a planned migration.
 
@@ -51,6 +52,7 @@ Classes:
 - `SHPBDomainQueries` — SHPB-specialised batch queries (bar / specimen / material / gauge property lookups)
 - `InstanceQueryBuilder` — in-memory TTL index with lazy full-load
 - `CalibrationExperimentLoader` — PINN dataset builder
+- `ComparisonField` — one value for each of several tests (`label`, `values`, `names` of a category, `tag(name, i)`); built by `differing_fields(om, records, max_categories=..., always=...)`
 - `ReferenceIndex` — mtime-refreshed reverse-reference index over TTL roots (`refresh()` → `RefreshSummary`, `referrers(predicate, targets)` → `list[Referrer]`); obtain the shared one with `OntologyManager.get_reference_index`
 
 Dataclasses (returned by `CalibrationExperimentLoader.load`):

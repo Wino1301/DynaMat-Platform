@@ -119,6 +119,7 @@ dynamat/ontology/
 │   ├── domain_queries.py
 │   ├── instance_query_builder.py
 │   ├── quantity_helpers.py          # The single measurement-BNode reader + scalar coercion
+│   ├── comparison_fields.py         # Values that tell loaded tests apart ("Color by")
 │   ├── reference_index.py           # mtime-refreshed reverse-reference index (delete guards)
 │   └── calibration_experiment_loader.py
 │

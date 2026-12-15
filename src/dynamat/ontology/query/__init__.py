@@ -25,6 +25,8 @@ Submodules
   datasets from SHPB tests.
 - :mod:`.calibration_browse_queries` — discover past calibration
   runs on disk for the Model Browser launcher.
+- :mod:`.comparison_fields` — the values that tell a set of loaded
+  tests apart, for coloring their curves.
 - :mod:`.batch_inheritance` — canonical set of predicates owned by
   ``dyn:SpecimenBatchID`` and inherited by linked specimens; helpers
   for strip-on-export and merge-on-read.
@@ -55,6 +57,13 @@ from .calibration_experiment_loader import (
     TestData,
     TestManifestEntry,
     resolve_surface_tstar_ref,
+)
+from .comparison_fields import (
+    MEAN_STRAIN_RATE,
+    ComparisonField,
+    curve_values,
+    differing_fields,
+    record_values,
 )
 from .domain_queries import DomainQueries, discover_elastic_tests
 from .export_control import (
@@ -119,6 +128,12 @@ __all__ = [
     "TestManifestEntry",
     "ParameterBounds",
     "resolve_surface_tstar_ref",
+    # Values that tell loaded tests apart
+    "ComparisonField",
+    "MEAN_STRAIN_RATE",
+    "curve_values",
+    "differing_fields",
+    "record_values",
     # Calibration browse / discovery
     "CalibrationBrowseQueries",
     # Specimen -> SpecimenBatchID inheritance
