@@ -56,6 +56,7 @@ import os
 import shutil
 import signal
 import subprocess
+import tempfile
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -86,6 +87,10 @@ _LFS_CONCURRENT_TRANSFERS = 32
 # (missing executable, OS error) — distinct from any code git itself
 # emits, so callers can tell "git absent" from "git ran and failed".
 _NO_GIT_RC = 127
+
+# A past folder time (2001-09-09) for the untracked-cache probe: far enough
+# back that any change of the folder's time shows at once.
+_PROBE_MTIME = 1_000_000_000
 
 # Specimen bundles live at ``specimens/<ID>/<ID>_specimen.ttl``; a newly
 # added file matching this suffix marks a newly synced specimen.
@@ -400,6 +405,28 @@ class SyncManager:
             return True
         return self._run("fsmonitor--daemon", "start").ok
 
+    def _untracked_cache_ok(self) -> bool:
+        """
+        Whether git's untracked cache can be trusted on this volume.
+
+        The cache skips every folder whose modification time has not
+        changed.  On exFAT a folder keeps its time when a file is added to
+        it, so ``git status`` never reports the new file and a saved test
+        looks synced when it is not.  Tries it on a throwaway folder
+        inside ``.git`` (same volume, never listed by git): the folder is
+        dated back, gets a file, and must change its time.  A folder that
+        cannot be probed counts as not trusted.
+        """
+        try:
+            with tempfile.TemporaryDirectory(dir=self.repo_dir / ".git") as probe:
+                os.utime(probe, (_PROBE_MTIME, _PROBE_MTIME))
+                before = os.stat(probe).st_mtime_ns
+                (Path(probe) / "new").touch()
+                return os.stat(probe).st_mtime_ns != before
+        except OSError as exc:
+            logger.debug("Untracked-cache probe failed in %s: %s", self.repo_dir, exc)
+            return False
+
     def configure_fast_status(self) -> bool:
         """
         Enable git's filesystem monitor + untracked cache on the repo.
@@ -419,6 +446,12 @@ class SyncManager:
         (``git config --unset core.fsmonitor``) after moving the repo to
         a supported volume to opt back in.
 
+        ``core.untrackedCache`` follows :meth:`_untracked_cache_ok`, checked
+        on every call (about 0.1 s): ``true`` where a folder's time follows
+        its contents, ``false`` elsewhere.  A ``true`` left by an earlier
+        version on such a volume is corrected, because there it hides new
+        files from :meth:`is_dirty` and the exit save skips them.
+
         Idempotent and local-only, safe to call on every launch.
         Returns ``True`` when the repo is configured (now or already),
         ``False`` when there is no git or the directory is not a repo.
@@ -433,8 +466,14 @@ class SyncManager:
             return False
         if self._run("rev-parse", "--is-inside-work-tree").stdout.strip() != "true":
             return False
-        if self._run("config", "--get", "core.untrackedCache").stdout.strip().lower() != "true":
-            self._run("config", "core.untrackedCache", "true")
+        wanted = "true" if self._untracked_cache_ok() else "false"
+        if self._run("config", "--get", "core.untrackedCache").stdout.strip().lower() != wanted:
+            if wanted == "false":
+                logger.info(
+                    "Folder times do not follow new files on %s; pinning "
+                    "core.untrackedCache=false", self.repo_dir,
+                )
+            self._run("config", "core.untrackedCache", wanted)
         fsmonitor = self._run("config", "--get", "core.fsmonitor").stdout.strip().lower()
         if fsmonitor == "false":
             return True

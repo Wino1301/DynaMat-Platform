@@ -24,6 +24,7 @@ Covers
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -178,6 +179,9 @@ class TestStatus:
         monkeypatch.setattr(
             SyncManager, "_fsmonitor_daemon_ok", lambda self: True
         )
+        monkeypatch.setattr(
+            SyncManager, "_untracked_cache_ok", lambda self: True
+        )
         clone = clone_factory("alice", "Alice", "alice@example.com")
         mgr = SyncManager(clone)
         assert mgr.configure_fast_status() is True
@@ -206,7 +210,6 @@ class TestStatus:
         mgr = SyncManager(clone)
         assert mgr.configure_fast_status() is True
         assert _git(clone, "config", "--get", "core.fsmonitor").strip() == "false"
-        assert _git(clone, "config", "--get", "core.untrackedCache").strip() == "true"
         assert len(probes) == 1
         # false is final: second call neither re-probes nor re-enables
         assert mgr.configure_fast_status() is True
@@ -227,6 +230,54 @@ class TestStatus:
         mgr = SyncManager(clone)
         assert mgr.configure_fast_status() is True
         assert _git(clone, "config", "--get", "core.fsmonitor").strip() == "false"
+
+    def test_untracked_cache_off_where_folder_times_stand_still(
+        self, clone_factory, monkeypatch
+    ):
+        """A new test stays visible where a folder keeps its time (exFAT).
+
+        Reproduces 2026-12-15: the cache, switched on by an earlier launch,
+        hid nine saved tests from ``is_dirty``.  The volume is played by
+        restoring the folder's time after the save.
+        """
+        monkeypatch.setattr(
+            SyncManager, "_fsmonitor_daemon_ok", lambda self: False
+        )
+        monkeypatch.setattr(
+            SyncManager, "_untracked_cache_ok", lambda self: False
+        )
+        clone = clone_factory("alice", "Alice", "alice@example.com")
+        mgr = SyncManager(clone)
+        _git(clone, "config", "core.untrackedCache", "true")
+        specimens = clone / "specimens"
+        old = 1_000_000_000
+        os.utime(specimens, (old, old))
+        assert mgr.is_dirty() is False  # fills the cache
+        _specimen(clone, "DYNML-TEST-0009")
+        os.utime(specimens, (old, old))
+        assert mgr.is_dirty() is False  # the defect: the new test is hidden
+
+        assert mgr.configure_fast_status() is True
+        assert _git(clone, "config", "--get", "core.untrackedCache").strip() == "false"
+        assert mgr.is_dirty() is True
+
+    @pytest.mark.parametrize("follows", [True, False])
+    def test_untracked_cache_probe(self, clone_factory, monkeypatch, follows):
+        """The probe reads whether a new file moves its folder's time."""
+        clone = clone_factory("alice", "Alice", "alice@example.com")
+        real_touch = Path.touch
+
+        def _touch(self, *args, **kwargs):
+            real_touch(self, *args, **kwargs)
+            when = 1_500_000_000 if follows else 1_000_000_000
+            os.utime(self.parent, (when, when))
+
+        monkeypatch.setattr(Path, "touch", _touch)
+        assert SyncManager(clone)._untracked_cache_ok() is follows
+        assert _git(clone, "status", "--porcelain").strip() == ""
+
+    def test_untracked_cache_probe_without_git_dir(self, tmp_path):
+        assert SyncManager(tmp_path)._untracked_cache_ok() is False
 
     def test_configure_fast_status_not_a_repo(self, tmp_path):
         (tmp_path / "plain").mkdir()
