@@ -23,6 +23,8 @@ Validates that:
 - value roles: the parameter corridors and the reference strain rate
   are specified, the derivation spans determined;
 - slot allocation counts per family and never reuses an occupied slot;
+- every window setting reaches the activity TTL, the equilibrium switch
+  included;
 - the writer rejects partial and inverted corridors before touching disk;
 - ``mark_superseded`` flips a folder card out of active selection.
 """
@@ -285,6 +287,21 @@ class TestRoundTrip:
         assert record["corridors"]["C"] == [0.04, 0.08]
         assert record["sigma_bootstrap"]["A"] == 17.0
         assert record["window_settings"]["stress_drop_fraction"] == 0.99
+
+    def test_window_settings_on_the_activity(self, tmp_path):
+        from rdflib import Graph, Namespace
+
+        dyn = Namespace(DYN)
+        folder = self._write(tmp_path, window_settings={
+            "stress_drop_fraction": 0.9, "min_stress_threshold": None,
+            "min_strain_threshold": 0.03, "equilibrium_gated_start": True})
+        g = Graph()
+        g.parse(folder / "JCBOUNDS_SS316_001_derivation_activity.ttl", format="turtle")
+        cfg = next(g.objects(None, dyn.hasCalibrationConfig))
+        assert g.value(cfg, dyn.hasStressDropFraction).toPython() == 0.9
+        assert g.value(cfg, dyn.hasMinStrainThreshold).toPython() == 0.03
+        assert g.value(cfg, dyn.hasMinStressThreshold) is None
+        assert g.value(cfg, dyn.hasEquilibriumGatedStart).toPython() is True
 
     def test_corridors_are_typed(self, tmp_path):
         from rdflib import Graph, Namespace

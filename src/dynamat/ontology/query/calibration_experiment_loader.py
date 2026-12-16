@@ -420,6 +420,11 @@ class CalibrationDataset:
         activity TTL.
     quality_assessment_criteria : dict or None
         DQV annotation gates actually applied.
+    load_settings : dict or None
+        The material, filters and data window this dataset was loaded
+        with (:meth:`CalibrationExperimentLoader.resolve_settings`), so a
+        caller can tell when its own settings have moved on since.
+        ``None`` on a dataset not built by the loader.
     """
 
     material_uri: str
@@ -465,6 +470,9 @@ class CalibrationDataset:
     # Criteria config actually applied (for recording on activity TTL)
     quality_measurement_criteria: Optional[Dict[str, tuple]] = None
     quality_assessment_criteria: Optional[Dict[str, bool]] = None
+
+    # What load() was asked for, defaults filled in
+    load_settings: Optional[Dict[str, Any]] = None
 
     # What :meth:`with_exclusions` thinned this dataset from; read it
     # through :attr:`as_loaded`.
@@ -823,6 +831,62 @@ class CalibrationExperimentLoader:
     # Public API
     # ------------------------------------------------------------------
 
+    @classmethod
+    def resolve_settings(
+        cls,
+        material_uri: str,
+        batch_uris: Optional[List[str]] = None,
+        quality_measurement_criteria: Optional[Dict[str, tuple]] = None,
+        quality_assessment_criteria: Optional[Dict[str, bool]] = None,
+        stress_drop_fraction: Optional[float] = None,
+        min_stress_threshold: Optional[float] = None,
+        min_strain_threshold: Optional[float] = None,
+        equilibrium_gated_start: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """
+        The settings that decide what :meth:`load` returns, in one comparable form.
+
+        Two requests that load the same data resolve to equal dicts: an
+        unset value becomes the default :meth:`load` uses, an empty filter
+        is no filter, and the batch order does not count.
+
+        Parameters
+        ----------
+        material_uri : str
+            Full material URI.
+        batch_uris, quality_measurement_criteria, quality_assessment_criteria : optional
+            As :meth:`load`.
+        stress_drop_fraction, min_stress_threshold, min_strain_threshold : float, optional
+            As :meth:`load`; ``None`` is the default of each.
+        equilibrium_gated_start : bool, optional
+            As :meth:`load`; ``None`` is ``False``.
+
+        Returns
+        -------
+        dict
+            One entry per parameter, under the parameter's name.
+
+        Notes
+        -----
+        The model family and the bounds card are left out: they change
+        through :meth:`rebind_model`, without a new load.
+        """
+        return {
+            "material_uri": material_uri,
+            "batch_uris": sorted(batch_uris) if batch_uris else None,
+            "quality_measurement_criteria": {
+                uri: tuple(gate) for uri, gate in (quality_measurement_criteria or {}).items()
+            },
+            "quality_assessment_criteria": dict(quality_assessment_criteria or {}),
+            "stress_drop_fraction": float(
+                cls.DEFAULT_STRESS_DROP_FRACTION if stress_drop_fraction is None
+                else stress_drop_fraction
+            ),
+            "min_stress_threshold": float(min_stress_threshold or 0.0),
+            "min_strain_threshold": float(min_strain_threshold or 0.0),
+            "equilibrium_gated_start": bool(equilibrium_gated_start),
+        }
+
     def load(
         self,
         material_uri: str,
@@ -962,8 +1026,6 @@ class CalibrationExperimentLoader:
             specimen_scan_dirs = (Path(specimens_dir),)
         else:
             specimen_scan_dirs = config.specimen_roots()
-        drop_frac = (stress_drop_fraction if stress_drop_fraction is not None
-                     else self.DEFAULT_STRESS_DROP_FRACTION)
 
         # QUDT converter for unit conversions (replaces hardcoded factors)
         converter = QUDTConverter(self.om.qudt_manager)
@@ -991,6 +1053,18 @@ class CalibrationExperimentLoader:
         resolved_batch_uris = None
         if batch_uris:
             resolved_batch_uris = [self._resolve_uri(u) for u in batch_uris]
+
+        settings = self.resolve_settings(
+            material_full,
+            batch_uris=resolved_batch_uris,
+            quality_measurement_criteria=quality_measurement_criteria,
+            quality_assessment_criteria=quality_assessment_criteria,
+            stress_drop_fraction=stress_drop_fraction,
+            min_stress_threshold=min_stress_threshold,
+            min_strain_threshold=min_strain_threshold,
+            equilibrium_gated_start=equilibrium_gated_start,
+        )
+        drop_frac = settings["stress_drop_fraction"]
 
         # 2. Discover tests via SPARQL
         test_rows = self._discover_tests(material_full, resolved_batch_uris)
@@ -1212,6 +1286,7 @@ class CalibrationExperimentLoader:
             T_star_range=T_star_range,
             quality_measurement_criteria=quality_measurement_criteria,
             quality_assessment_criteria=quality_assessment_criteria,
+            load_settings=settings,
         )
 
     def rebind_model(

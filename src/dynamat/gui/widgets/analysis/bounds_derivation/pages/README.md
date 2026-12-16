@@ -56,6 +56,8 @@ wizard.addPage(BoundsExportPage(*args))
 
 - **The setup page drops the Parameter Bounds preview on purpose.** This workflow authors the corridor rather than consuming one, so showing the currently-active card there would invite reading it as an input.
 - **`UnboundedFitPage.initializePage` loads defaults once.** The `_defaults_loaded` guard is what makes stepping back from Export non-destructive — re-entry leaves the operator's corridor edits alone.
+- **A fit belongs to the dataset it ran on** (`BoundsState.fit_dataset`). A new load or an Include toggle replaces `state.dataset`; `fit_is_stale()` then blocks Next, and the page keeps the old fit's own tables and plot on screen, marked, instead of drawing it over the new data.
+- **The fit overlay shows the loading window only**, observed and fitted curves both (`w_point > 0`). Until 2026-12-15 it drew whole records, with the model extrapolated over them, which read as a fit that ignored the window.
 - **Finish is gated on a successful write.** Leaving without writing is what Cancel is for; the export page validates the corridor set before touching disk, and `write_bounds_derivation` validates again on its own.
 - **The exploration page keeps the adiabatic and loading-window tabs** even though a derivation does not train: the `T*` envelope recorded on the card comes from the same in-window data those views visualise.
 

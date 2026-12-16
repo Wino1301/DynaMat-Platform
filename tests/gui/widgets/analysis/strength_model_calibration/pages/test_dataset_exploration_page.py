@@ -67,6 +67,10 @@ Validates that:
   has no ``zorder``.
 - ``_render_dataset`` drops a stale highlight and refreshes the
   manifest cache / rendered-dataset handle.
+- Settings edited after the load block Next and are named in the status
+  line on entry; a saved run being browsed is never blocked.
+- A test whose whole window is gated away is drawn grey on the Loading
+  Windows tab and named in the summary.
 """
 
 from __future__ import annotations
@@ -1086,6 +1090,70 @@ class TestValidatePage:
             tests=[SimpleNamespace(test_id="T1")],
         )
         assert page.validatePage() is True
+
+
+class TestSettingsChangedSinceLoad:
+    """A window edited after the load reaches nothing until a reload."""
+
+    @pytest.fixture
+    def edited(self, page, fresh_state):
+        from dynamat.ontology.query import CalibrationExperimentLoader
+
+        fresh_state.material_uri = _uri("Ti6Al4V_G5")
+        fresh_state.dataset = _make_dataset(
+            manifest_entries=[_make_manifest_entry()], tests=[_make_test_data("T1")])
+        fresh_state.dataset.load_settings = CalibrationExperimentLoader.resolve_settings(
+            **fresh_state.dataset_request())
+        assert page.validatePage() is True
+        fresh_state.calibration_config_form_data = {
+            f"{DYN_NS}hasStressDropFraction": 0.9, f"{DYN_NS}hasEquilibriumGatedStart": True}
+        return page
+
+    def test_blocks_next_and_names_the_change(self, edited, monkeypatch):
+        warnings: list = []
+        monkeypatch.setattr(edited, "show_warning", lambda title, msg: warnings.append((title, msg)))
+        assert edited.validatePage() is False
+        title, text = warnings[0]
+        assert title == "Settings Changed"
+        assert "drop fraction 0.8 -> 0.9" in text
+        assert "start at equilibrium off -> on" in text
+
+    def test_status_says_so_on_entry(self, edited, monkeypatch):
+        said: list = []
+        monkeypatch.setattr(edited, "set_status", lambda msg, is_error=False: said.append((msg, is_error)))
+        edited.initializePage()
+        assert "Click Load Data" in said[-1][0] and said[-1][1] is True
+
+    def test_a_browsed_run_is_not_blocked(self, edited):
+        edited._view_mode_active = True
+        assert edited.validatePage() is True
+
+
+class TestEmptyWindow:
+    """Included, but the gates left it no points: it must not look used."""
+
+    @pytest.fixture
+    def dataset(self):
+        empty = _make_test_data("T_empty")
+        empty.w_point = np.zeros_like(empty.w_point)
+        return _make_dataset(
+            [_make_manifest_entry("T1"), _make_manifest_entry("T_empty")],
+            tests=[_make_test_data("T1"), empty])
+
+    def test_drawn_grey_only(self, page, dataset):
+        page._plots = {"loading_windows": MagicMock()}
+        page._color_combo = ColorByCombo()
+        page._offer_color_fields(dataset)
+        page._render_plots(dataset)
+        calls = page._plots["loading_windows"].add_trace.call_args_list
+        colored = [c for c in calls if c.kwargs["color"] != "lightgrey"]
+        assert [c.kwargs["label"].split(",")[0] for c in colored] == ["T1"]
+        assert any(len(c.args[0]) == 50 for c in calls if c.kwargs["color"] == "lightgrey")
+
+    def test_named_in_the_summary(self, page, dataset):
+        page._summary_label = QLabel()
+        page._refresh_summary(dataset)
+        assert "1 included but with no points in the loading window: T_empty" in page._summary_label.text()
 
 
 # ============================================================================

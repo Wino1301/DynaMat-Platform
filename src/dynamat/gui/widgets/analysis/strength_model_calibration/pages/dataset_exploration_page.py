@@ -65,6 +65,7 @@ Writes:
 
 import logging
 
+import numpy as np
 from PyQt6.QtWidgets import (
     QVBoxLayout, QLabel, QPushButton,
     QHBoxLayout, QTableWidget, QTableWidgetItem,
@@ -100,6 +101,18 @@ _COL_INCLUDE = 4
 # Manifest column carrying the exclusion reason, rewritten in place when
 # a checkbox toggles so the table never has to be rebuilt mid-edit.
 _COL_REASON = 5
+
+# How the "settings changed" message names each loader setting.
+_SETTING_LABELS = {
+    "material_uri": "material",
+    "batch_uris": "specimen batches",
+    "quality_measurement_criteria": "metric gates",
+    "quality_assessment_criteria": "assessment gates",
+    "stress_drop_fraction": "loading window drop fraction",
+    "min_stress_threshold": "minimum stress",
+    "min_strain_threshold": "minimum strain",
+    "equilibrium_gated_start": "start at equilibrium",
+}
 
 
 class DatasetExplorationPage(BaseWizardPage):
@@ -287,6 +300,36 @@ class DatasetExplorationPage(BaseWizardPage):
         # still valid — render it.
         if self.state.has_dataset():
             self._render_dataset(self.state.dataset)
+            stale = self._stale_settings_text()
+            if stale:
+                self.set_status(
+                    f"Settings changed since this load ({stale}). "
+                    "Click Load Data to apply them.",
+                    is_error=True,
+                )
+
+    def _stale_settings_text(self) -> str:
+        """Name the settings edited since the dataset was loaded.
+
+        Returns
+        -------
+        str
+            Comma-separated, with the old and new value of a number or a
+            switch; empty when the dataset is current.  Always empty in
+            view mode: a saved run is shown as it was calibrated, and its
+            Load Data button is hidden.
+        """
+        if self._view_mode_active:
+            return ""
+        bits = []
+        for key, (loaded, now) in self.state.settings_changed_since_load().items():
+            label = _SETTING_LABELS[key]
+            if isinstance(now, bool):
+                label += f" {'on' if loaded else 'off'} -> {'on' if now else 'off'}"
+            elif isinstance(now, float):
+                label += f" {loaded:g} -> {now:g}"
+            bits.append(label)
+        return ", ".join(bits)
 
     def _refresh_gate_summary(self) -> None:
         """Update the gate-summary header from the state Page 1 just populated."""
@@ -322,29 +365,12 @@ class DatasetExplorationPage(BaseWizardPage):
         self.show_progress(indeterminate=True)
         self.set_status("Loading data...")
 
-        # Pull the data-window thresholds out of the DQV Setup page's
-        # CalibrationConfig form data (keyed by full ``dyn:`` URI).
-        # Falling back to ``None`` lets the loader use its declared
-        # default for each missing key — same behaviour the page had
-        # before the data-window knobs landed on Page 1.
-        cfg = self.state.calibration_config_form_data or {}
-        DYN_PREFIX = f"{DYN_NS}"
-        stress_drop = cfg.get(f"{DYN_PREFIX}hasStressDropFraction")
-        min_stress = cfg.get(f"{DYN_PREFIX}hasMinStressThreshold")
-        min_strain = cfg.get(f"{DYN_PREFIX}hasMinStrainThreshold")
-        eq_start = cfg.get(f"{DYN_PREFIX}hasEquilibriumGatedStart")
-
+        # Material, filters and data window, from Page 1.  A setting left
+        # unset is ``None``: the loader uses its declared default.
         self._worker = DataLoaderWorker(
             self.ontology_manager,
-            self.state.material_uri,
+            **self.state.dataset_request(),
             model_family=self.state.model_family,
-            quality_measurement_criteria=self.state.quality_measurement_criteria,
-            quality_assessment_criteria=self.state.quality_assessment_criteria,
-            stress_drop_fraction=stress_drop,
-            min_stress_threshold=min_stress,
-            min_strain_threshold=min_strain,
-            equilibrium_gated_start=eq_start,
-            batch_uris=self.state.batch_uris,
             bounds_uri=self.state.selected_bounds_uri,
             parent=self,
         )
@@ -502,7 +528,13 @@ class DatasetExplorationPage(BaseWizardPage):
             bits.append(f"{n_gated} excluded by gates")
         if n_manual:
             bits.append(f"{n_manual} excluded by you")
-        self._summary_label.setText(f"{', '.join(bits)} ({n_total} total)")
+        text = f"{', '.join(bits)} ({n_total} total)"
+        # An included test whose whole window is gated away gives the fit
+        # and the trainer nothing; say so, the table still shows it checked.
+        empty = [t.test_id for t in dataset.tests if not np.any(t.w_point > 0)]
+        if empty:
+            text += f"\n{len(empty)} included but with no points in the loading window: {', '.join(empty)}"
+        self._summary_label.setText(text)
         self._summary_label.setStyleSheet(
             "color: green;" if n_included > 0 else "color: red;"
         )
@@ -765,8 +797,6 @@ class DatasetExplorationPage(BaseWizardPage):
         after its test and the value it is colored by, so a data export
         carries what the colors stood for.
         """
-        import numpy as np
-
         tests = dataset.tests
         for plot in self._plots.values():
             if plot:
@@ -847,17 +877,8 @@ class DatasetExplorationPage(BaseWizardPage):
                 # loading_end, which the loader fixes before applying the
                 # min-stress / min-strain gates and never updates.  Using
                 # the raw bounds drew the window as if the gates were not
-                # set.  Falls back to the raw bounds only when no mask is
-                # present; with the gates disabled the two coincide.
-                w_point = getattr(test, "w_point", None)
-                w = np.asarray(w_point) if w_point is not None else np.empty(0)
-                in_window = np.flatnonzero(w > 0)
-                if in_window.size:
-                    i_s = int(in_window[0])
-                    i_e = int(in_window[-1])
-                else:
-                    i_s = max(int(getattr(test, "loading_start", 0)), 0)
-                    i_e = min(int(getattr(test, "loading_end", n - 1)), n - 1)
+                # set.  With the gates disabled the two coincide.
+                in_window = np.flatnonzero(np.asarray(test.w_point) > 0)
 
                 lw, alpha = self._trace_style(test.test_id, 1.3, 0.9)
                 # The gray preamble / tail dims with its own test so a
@@ -869,6 +890,15 @@ class DatasetExplorationPage(BaseWizardPage):
                         and test.test_id != self._highlight_test_id)
                     else 0.6
                 )
+
+                # The gates left this test nothing: all of it is excluded.
+                if not in_window.size:
+                    p3.add_trace(
+                        strain, stress,
+                        color="lightgrey", linewidth=0.8, alpha=gray_alpha,
+                    )
+                    continue
+                i_s, i_e = int(in_window[0]), int(in_window[-1])
 
                 # Excluded preamble + tail in gray (drawn first so the
                 # loading window slice paints on top)
@@ -922,9 +952,23 @@ class DatasetExplorationPage(BaseWizardPage):
         remedy for "the gates rejected everything" is on the previous
         page, but the remedy for "you unchecked everything" is right
         here, and pointing the user at the wrong one wastes a round trip.
+
+        A dataset loaded under other settings is blocked too: the next
+        pages would compute on the old window and the export record the
+        new one.
         """
         if not self.state.has_dataset():
             self.show_warning("No Data", "Please load experiment data before continuing.")
+            return False
+
+        stale = self._stale_settings_text()
+        if stale:
+            self.show_warning(
+                "Settings Changed",
+                "These settings changed after the data was loaded, so the "
+                f"loaded tests do not use them yet:\n\n{stale}\n\n"
+                "Click Load Data to apply them.",
+            )
             return False
 
         if len(self.state.dataset.tests) == 0:

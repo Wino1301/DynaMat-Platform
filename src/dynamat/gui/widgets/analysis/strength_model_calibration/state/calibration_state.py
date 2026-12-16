@@ -344,6 +344,48 @@ class CalibrationState:
         """Whether Page 2's data-loader has produced a dataset."""
         return self.dataset is not None
 
+    def dataset_request(self) -> dict[str, Any]:
+        """What Page 1 asks the loader for: material, filters and data window.
+
+        Returns
+        -------
+        dict
+            Keyword arguments of
+            :meth:`CalibrationExperimentLoader.resolve_settings`; ``None``
+            where Page 1 sets nothing.
+        """
+        return {
+            "material_uri": self.material_uri,
+            "batch_uris": self.batch_uris,
+            "quality_measurement_criteria": self.quality_measurement_criteria,
+            "quality_assessment_criteria": self.quality_assessment_criteria,
+            "stress_drop_fraction": self.get_config_value("hasStressDropFraction"),
+            "min_stress_threshold": self.get_config_value("hasMinStressThreshold"),
+            "min_strain_threshold": self.get_config_value("hasMinStrainThreshold"),
+            "equilibrium_gated_start": self.get_config_value("hasEquilibriumGatedStart"),
+        }
+
+    def settings_changed_since_load(self) -> dict[str, tuple[Any, Any]]:
+        """Page 1 settings the loaded dataset was not built with.
+
+        The dataset keeps the window and filters of its own load, so a
+        setting edited afterwards reaches nothing downstream until the
+        data is loaded again, while the export would record it.
+
+        Returns
+        -------
+        dict
+            ``{setting: (loaded, now)}``, keyed as :meth:`dataset_request`.
+            Empty when the dataset is current, when none is loaded, and
+            when it does not say how it was loaded.
+        """
+        loaded = self.dataset.load_settings if self.dataset is not None else None
+        if loaded is None:
+            return {}
+        from dynamat.ontology.query import CalibrationExperimentLoader
+        now = CalibrationExperimentLoader.resolve_settings(**self.dataset_request())
+        return {key: (loaded[key], now[key]) for key in now if loaded[key] != now[key]}
+
     def has_training_result(self) -> bool:
         """Whether Page 3's training worker has produced a result."""
         return self.training_result is not None
