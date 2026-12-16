@@ -46,7 +46,7 @@ instance (written by :class:`InstanceWriter`, not this module):
 - ``dyn:hasPulseStressAmplitude`` ← ``pulse_stress_amplitude``
 - ``dyn:hasPulsePoints`` ← ``pulse_points``
 - ``dyn:hasMeasuredWaveSpeed`` ← :func:`calculate_measured_wave_speed`
-  (return value)
+  (return value; stored on a ``dyn:isEchoUnusable`` bar's elastic tests)
 
 Related Modules
 ---------------
@@ -430,8 +430,10 @@ def calculate_measured_wave_speed(
     ``(d_incident + d_transmitted) / (t_transmitted - t_incident)``, the
     arrivals from :func:`segment_arrival` on each pulse's segment (the
     peak walked back to 10 %), mapped to the raw trace by the segments'
-    raw starts.  The one measurement of an elastic test: the stored
-    ``dyn:hasMeasuredWaveSpeed`` and acceptance check 2.
+    raw starts.  Acceptance check 2 of every elastic test, and the stored
+    ``dyn:hasMeasuredWaveSpeed`` of one whose transmission bar's echo is
+    unusable (``dyn:isEchoUnusable``); any other test stores the echo
+    speed (:mod:`~dynamat.mechanical.shpb.core.bar_echo`).
 
     Parameters
     ----------
