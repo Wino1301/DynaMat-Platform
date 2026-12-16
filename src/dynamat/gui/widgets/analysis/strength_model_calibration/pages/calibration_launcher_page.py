@@ -93,6 +93,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from .....sync_ui import push_saved_paths
 from ....base.base_wizard_page import BaseWizardPage
 from ..constants import (
     MATERIAL_URI,
@@ -918,6 +919,7 @@ class CalibrationLauncherPage(BaseWizardPage):
 
         ordered = sorted(runs, key=lambda s: not s.is_ensemble)
         deleted: list[str] = []
+        deleted_dirs: list[Path] = []
         failures: list[tuple[str, str]] = []
         for summary in ordered:
             run_dir = Path(summary.run_dir)
@@ -930,9 +932,14 @@ class CalibrationLauncherPage(BaseWizardPage):
                 failures.append((summary.run_name, str(e)))
                 continue
             deleted.append(summary.run_name)
+            deleted_dirs.append(run_dir)
             logger.info("CalibrationLauncherPage: deleted run %s", run_dir)
 
         if deleted:
+            what = deleted[0] if len(deleted) == 1 else f"{len(deleted)} runs"
+            push_saved_paths(
+                self.get_main_window(), f"calibration: delete {what}", deleted_dirs,
+            )
             self.ontology_manager.bump_disk_reload_count()
             # Re-query the panel for the current material so the rows drop.
             self.refresh_runs()

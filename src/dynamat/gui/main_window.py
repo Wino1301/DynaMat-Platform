@@ -1571,7 +1571,8 @@ class MainWindow(QMainWindow):
             return
         # Make git status fast (fsmonitor + untracked cache) so the
         # ignored multi-GB processed/ tree is not re-scanned on every
-        # dirty check.  Idempotent; cheap when already configured.
+        # dirty check, each only where the drive supports it.  Idempotent;
+        # cheap when already configured.
         self.sync_manager.configure_fast_status()
         # Calibration artefacts are many small LFS blobs, so pushes are
         # bound by per-object round trips; raise transfer concurrency.

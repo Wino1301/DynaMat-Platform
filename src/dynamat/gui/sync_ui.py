@@ -204,11 +204,13 @@ def start_background_sync(
 
 def push_saved_paths(main_window: object, message: str, paths: list) -> None:
     """
-    Forward just-saved data-tree paths to the window's hub-sync helper.
+    Forward just-saved or just-deleted data-tree paths to the window's
+    hub-sync helper.
 
-    The shared entry point every form save handler calls to push the
-    file(s) it just wrote — so a save reaches the hub immediately instead
-    of waiting for app exit (see :meth:`MainWindow.push_data_change`,
+    The shared entry point every form save and delete handler calls to
+    push the file(s) it just wrote or removed (with any file whose link
+    to them it edited) — so the change reaches the hub immediately
+    instead of waiting for app exit (see :meth:`MainWindow.push_data_change`,
     which commits + pushes in the background, fail-soft, and drops paths
     outside the synced tree).
 

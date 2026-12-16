@@ -7,7 +7,7 @@ In-app git synchronization for the syncable user-data tree (Gitea hub).
 <!-- TODO: verify intent — drafted from module docstrings + the prior README. -->
 Keeps the local `dynamat-data` working copy in step with the Gitea hub
 **without exposing git to the user** (roadmap Track 0): pull on launch,
-commit + push on save/exit, and automatic rebase-reconcile of clean
+commit + push on save/delete, and automatic rebase-reconcile of clean
 divergence. The core (`SyncManager`) is Qt-free and fail-soft so it stays
 unit-testable against throwaway repos; the GUI layer (`gui/sync_ui.py`,
 `MainWindow`) consumes its structured reports and owns the push triggers.
@@ -51,7 +51,7 @@ from dynamat.sync import SyncManager
 mgr = SyncManager()                       # repo_dir defaults to Config.USER_DATA_DIR
 status = mgr.status()                     # local posture, no network
 report = mgr.pull()                       # ff-only pull + "N new specimens from X"
-report = mgr.sync_out("save: DYNML-...")  # commit touched bundles, pull --rebase, push
+report = mgr.sync_out("save: DYNML-...")  # commit touched bundles, rebase if the hub moved, push
 if report.conflict:                       # overlapping edit — needs human reconcile
     mgr.reconcile()
 ```
@@ -72,11 +72,13 @@ if report.conflict:                       # overlapping edit — needs human rec
 ## Notes / Gotchas
 
 - **Qt-free + fail-soft.** No PyQt import. Every method returns a `SyncReport`; a missing `git`, an unreachable hub, or a rejected fast-forward becomes `ok=False`, never an exception. An offline hub must not interrupt lab work — "saved locally" is a normal outcome.
-- **Divergence is reconciled by rebase, never merge.** A diverged `pull --ff-only` returns `conflict=True`; `reconcile()` replays local commits onto the hub tip (`pull --rebase`) and republishes. Clean non-overlapping divergence resolves with no human involvement; only an **overlapping edit** (same file both sides) aborts (working tree left clean) and returns `conflict=True`. Detection keys on git's divergence *message* (`"not possible to fast-forward"`), never a loose token a repo path could contain.
+- **Divergence is reconciled by rebase, never merge.** A diverged `pull --ff-only` returns `conflict=True`; `reconcile()` replays local commits onto the hub tip (`fetch` + `rebase`) and republishes. Clean non-overlapping divergence resolves with no human involvement; only an **overlapping edit** (same file both sides) aborts (working tree left clean) and returns `conflict=True`. Detection keys on git's divergence *message* (`"not possible to fast-forward"`), never a loose token a repo path could contain.
+- **Uncommitted changes do not hold a push back (2026-12-15).** `push()` fetches and rebases only when the hub holds commits the clone lacks; `git rebase` refuses a working tree with uncommitted changes, so one stray edit used to keep every later save local, reported as an unreachable hub. With hub work to integrate *and* uncommitted changes the report says so (`ok=False, conflict=False`); the exit commit plus the next launch's reconcile then publish it. No autostash: a stash that does not re-apply leaves conflict markers in the data files.
+- **`commit(paths=...)` takes deleted paths.** The removal is staged; a deleted path git never tracked (an ignored `processed/` file) is skipped, because one unmatched pathspec makes `git add` refuse all of them.
 - **Credential/TLS-agnostic.** The self-signed hub cert and the push token live in the machine's ambient git config (set up once per `tools/gitea/README.md`); this module shells out to `git` and inherits them. **It never handles secrets.**
 - **Export-controlled data** (`Config.RESTRICTED_DATA_DIR`) is a sibling *outside* `USER_DATA_DIR` and is structurally invisible to every git command here — the sync boundary is the filesystem boundary.
 - **New-specimen detection** keys off the `specimens/<ID>/<ID>_specimen.ttl` filename convention, not an ontology query.
-- **Push triggers live in the GUI, not here** (`MainWindow` / `sync_ui.py`): pull-on-launch (+ retry stranded pushes / auto-reconcile), push-on-save (synchronous forms + async generator success slots + SimRun bundles + completed calibrations), and a blocking push-on-exit flush.
+- **Push triggers live in the GUI, not here** (`MainWindow` / `sync_ui.py`): pull-on-launch (+ retry stranded pushes / auto-reconcile), push-on-save (synchronous forms + async generator success slots + SimRun bundles + completed calibrations), and push-on-delete (every delete surface, with the specimen TTL whose link it dropped). Exit only commits what is left; the next launch publishes it.
 - **Opt-in, off by default.** A fresh install never syncs its data tree (the launch-time update of the *code* checkout is separate: `dynamat.updater`), and the toolbar shows no hub read-out. Turn sync on per machine with `dynamat --set-sync on` (writes `"sync_enabled": true` to the machine-local `paths.json`, read into `Config.SYNC_ENABLED` at import) or per session with `dynamat --sync`; `--no-sync` overrides a machine-level opt-in for one session, and a non-empty `DYNAMAT_NO_SYNC` environment variable (test suite, CI) vetoes every opt-in. When sync is off but the data tree is a git clone with a remote and nobody recorded a choice, launch logs a one-line notice pointing at `--set-sync`; `--set-sync off` silences it.
 - **One specimen-ID allocator (2026-10-13).** `specimen_ids.next_specimen_sequence` is the only next-ID computation: the form's generated ID (through `GenerationEngine`) and its contested-ID renumber both call it; the renumber used to carry its own copy, which matched whole folder names only (`^DYNML-{code}-(\d+)$`), so a renamed-aside `DYNML-X-0007-old` folder did not count and its number could be proposed again. Matching is start-anchored and case-insensitive; a missing root counts as empty, any other `OSError` propagates. The ID is local until the hub accepts the push. The claim mapping (accepted push = `confirmed`, rebase conflict = `contested`, anything else = `provisional`, sync off or restricted tree = `local`) and the renumber path live here too, so the form (async, badge on the ID widget, renumber on the user's yes) and the headless save service (synchronous, renumber only with `renumber=True`, at most 3 rounds) cannot drift. The allocator is not sync-gated.
 - **`reconcile` is not sync-gated.** `rename_specimen` / `rename_calibration_run` / `rewrite_referrers` are the platform's rename engine (specimen-ID change, calibration-run renumber) and run with sync off.

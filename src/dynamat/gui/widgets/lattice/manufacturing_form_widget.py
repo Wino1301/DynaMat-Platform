@@ -2238,6 +2238,10 @@ class ManufacturingFormWidget(QWidget):
             QMessageBox.critical(self, "Delete Failed", str(exc))
             return
 
+        push_saved_paths(
+            self.main_window, f"manufacturing model: delete {model_dir.name}", [model_dir],
+        )
+
         self.ontology_manager.bump_disk_reload_count()
         sub._loaded_model_uri = None
         sub._loaded_bundle_path = None
