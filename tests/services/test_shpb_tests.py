@@ -124,7 +124,7 @@ CONDITIONS = {
     "hasStrikerLaunchPressure": {"value": 75, "unit": "unit:PSI", "uncertainty": 1},
     "hasBarrelOffset": {"value": 0.75, "unit": "unit:IN"},
     "hasPulseShaper": "PulseShaper_CU101_3mm_381um",
-    "hasLubrication": True,
+    "hasLubricationCondition": "Lubrication_Both",
 }
 
 
@@ -287,6 +287,7 @@ class TestSetup:
         ({"hasMeasuredWaveSpeed": 4950}, "written by the analysis"),
         ({"hasTestType": "ElasticTest"}, "has no specimen"),
         ({"hasSurfaceRoughness": 1}, "is not a SHPB test form field"),
+        ({"hasLubrication": True}, "dyn:hasLubrication is not a SHPB test form field"),  # off the form 2026-12-16
     ])
     def test_refusals(self, om, folder, extra, fragment):
         result = _save(om, {**CONDITIONS, **extra})
@@ -1044,7 +1045,7 @@ ELASTIC_CONDITIONS = {
     "hasTransmissionBar": "TransmissionBar_SC350_6ft_0375in",
     "hasStrikerVelocity": {"value": 20.0, "uncertainty": 0.01},
     "hasStrikerLaunchPressure": {"value": 40, "unit": "unit:PSI", "uncertainty": 0.01},
-    "hasLubrication": True,
+    "hasLubricationCondition": "Lubrication_Both",
 }
 _C = 4953.321                         # conftest C350 wave speed (m/s)
 _DT_S = 12.5e-9

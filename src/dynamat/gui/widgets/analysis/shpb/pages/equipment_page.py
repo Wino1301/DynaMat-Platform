@@ -43,8 +43,8 @@ Ontology Terms
   ``dyn:hasBarrelOffset`` / ``dyn:hasLubricationCondition`` /
   ``dyn:hasPulseShaperFinalDiameter`` / ``dyn:hasPulseShaperFinalThickness`` /
   ``dyn:hasLaserGateDistance`` / ``dyn:hasStopperDistance`` — test
-  conditions (``dyn:hasLubrication``, the deprecated boolean, stays on
-  the form until the stored records are migrated)
+  conditions (``dyn:hasLubrication``, the deprecated boolean, left the
+  form on 2026-12-16, when the stored records were migrated)
 - ``dyn:hasPulseDuration`` / ``dyn:hasPulseLength`` /
   ``dyn:hasPulseStrainAmplitude`` / ``dyn:hasPulseStressAmplitude`` /
   ``dyn:hasPulseSpeed`` — computed by :class:`PulseCharacteristics`
@@ -157,7 +157,6 @@ class EquipmentPage(BaseSHPBPage):
         "dyn:hasStrikerVelocity",
         "dyn:hasStrikerLaunchPressure",
         "dyn:hasBarrelOffset",
-        "dyn:hasLubrication",
         "dyn:hasLubricationCondition",
         "dyn:hasPulseShaperFinalDiameter",
         "dyn:hasPulseShaperFinalThickness",
