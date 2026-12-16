@@ -27,7 +27,7 @@ alone, as the writer leaves it.
 
 The write is surgical: the statement, rendered by
 :func:`dynamat.gui.parsers.rdf_core.save_graph` under the file's own
-prefixes, is appended to the file's text, and the result must parse to
+prefixes (a missing one is added), is appended to the file's text, and the result must parse to
 the stored graph plus exactly the new triples before it is written (a
 whole re-serialization reorders the blank nodes of most records).  A
 record that already states its echo speed is left alone.
@@ -79,13 +79,15 @@ _SRC = Path(__file__).resolve().parents[2] / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from rdflib import Graph, Namespace, URIRef  # noqa: E402
+from rdflib import Graph, Literal, Namespace, URIRef  # noqa: E402
 from rdflib.compare import isomorphic  # noqa: E402
 from rdflib.namespace import RDF  # noqa: E402
 
 from dynamat.config import config  # noqa: E402
 from dynamat.ontology.consensus import is_echo_unusable  # noqa: E402
-from dynamat.ontology.turtle_text import prefix_map  # noqa: E402
+from dynamat.ontology.turtle_text import (  # noqa: E402
+    Spelling, apply_edits, file_newline, prefix_edits, prefix_map,
+)
 
 logger = logging.getLogger("backfill_echo_speed")
 
@@ -145,7 +147,7 @@ def _measure(path: Path, graph: Graph, test: URIRef, om, specimen_loader) -> tup
     from dynamat.mechanical.shpb.pipeline import AnalysisState, measure_raw_dt_ms, resolve_raw_column
 
     state = AnalysisState()
-    if not TestTTLLoader(qudt_manager=getattr(om, "qudt_manager", None)).load(path, state):
+    if not TestTTLLoader(qudt_manager=getattr(om, "qudt_manager", None), ontology_graph=om.graph).load(path, state):
         raise ValueError("the record did not load")
     if state.raw_df is None:
         raise ValueError("no raw CSV")
@@ -167,8 +169,8 @@ def _measure(path: Path, graph: Graph, test: URIRef, om, specimen_loader) -> tup
     return measure_test_echo(state), stored, state.sampling_interval
 
 
-def render_statement(bar: URIRef, test: URIRef, echo, has_length_unc: bool, text: str, om) -> str:
-    """The ``<bar> dyn:hasEchoSpeed [ ... ] .`` statement under *text*'s prefixes, as the writer would make it."""
+def echo_statement(bar: URIRef, test: URIRef, echo, has_length_unc: bool, om) -> Graph:
+    """The triples of ``<bar> dyn:hasEchoSpeed [ ... ]``, as the writer would make them."""
     from dynamat.gui.parsers import rdf_core
     from dynamat.ontology.types import COMPUTED_SOURCE
 
@@ -176,29 +178,56 @@ def render_statement(bar: URIRef, test: URIRef, echo, has_length_unc: bool, text
           'source': COMPUTED_SOURCE, 'activity': str(test)}
     if has_length_unc:
         qv['uncertainty'] = echo.uncertainty
-    scratch = Graph()
-    node = rdf_core.create_quantity_value(scratch, qv, property_uri=str(DYN.hasEchoSpeed),
+    statement = Graph()
+    node = rdf_core.create_quantity_value(statement, qv, property_uri=str(DYN.hasEchoSpeed),
                                           ontology_graph=om.graph, ns_manager=om.namespace_manager)
-    scratch.add((bar, DYN.hasEchoSpeed, node))
+    statement.add((bar, DYN.hasEchoSpeed, node))
+    return statement
+
+
+def append_statement(text: str, graph: Graph, statement: Graph) -> str:
+    """
+    *text* with *statement* appended as its last statement.
+
+    Rendered by the writers' serializer under the file's own prefixes (a
+    missing one is added to its prefix block), in the file's line endings.
+
+    Raises
+    ------
+    ValueError
+        When the result does not parse to the stored *graph* (of *text*)
+        plus *statement*'s triples and nothing else.
+    """
+    from dynamat.gui.parsers import rdf_core
+
+    newline = file_newline(text)
+    spelling = Spelling(text)
+    for triple in statement:
+        for term in triple:
+            iri = term.datatype if isinstance(term, Literal) else term
+            if isinstance(iri, URIRef):
+                spelling.iri(iri)
+    text = apply_edits(text, prefix_edits(text, spelling, newline))
     block = Graph(bind_namespaces="none")
     for label, iri in prefix_map(text).items():
         block.bind(label, iri, override=True, replace=True)
-    for triple in scratch:
+    for triple in statement:
         block.add(triple)
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "block.ttl"
         rdf_core.save_graph(block, out)
         rendered = out.read_text(encoding="utf-8")
-    body = "\n".join(line for line in rendered.splitlines() if not line.startswith("@prefix"))
-    return body.strip("\n") + "\n"
-
-
-def splice(text: str, statement: str) -> str:
-    """*text* with *statement* appended as its last statement, in the file's line endings."""
-    newline = "\r\n" if "\r\n" in text else "\n"
+        added = Graph().parse(out, format="turtle")          # as serialized: the writers round a computed value
+    body = "\n".join(line for line in rendered.splitlines() if not line.startswith("@prefix")).strip("\n")
     tail = text[len(text.rstrip("\r\n")):] or newline
-    block = statement.replace("\n", newline)
-    return text.rstrip("\r\n") + newline * 2 + block.rstrip("\r\n") + tail
+    new_text = text.rstrip("\r\n") + newline * 2 + body.replace("\n", newline) + tail
+
+    expected = Graph()
+    for triple in (*graph, *added):
+        expected.add(triple)
+    if not isomorphic(Graph().parse(data=new_text, format="turtle"), expected):
+        raise ValueError("the spliced text does not parse to the record plus the statement")
+    return new_text
 
 
 def bar_uri(text: str) -> str:
@@ -211,7 +240,7 @@ def bar_uri(text: str) -> str:
 def plan_record(root: Path, path: Path, om, specimen_loader, bars: set[str] | None = None) -> RecordPlan:
     """Read one record and decide what the backfill adds (only on *bars*, when given)."""
     plan = RecordPlan(path=str(path), root=str(root))
-    text = path.read_bytes().decode("utf-8")   # not read_text: it turns CRLF into LF, and splice keeps the file's endings
+    text = path.read_bytes().decode("utf-8")   # not read_text: it turns CRLF into LF, and the file keeps its endings
     graph = Graph()
     graph.parse(data=text, format="turtle")
     test = next(iter(graph.subjects(RDF.type, DYN.SHPBCompression)), None)
@@ -252,22 +281,12 @@ def plan_record(root: Path, path: Path, om, specimen_loader, bars: set[str] | No
     plan.speed, plan.uncertainty = echo.speed, echo.uncertainty
     plan.correlation, plan.lag_us = echo.correlation, echo.lag * 1e6
     length_unc = om.graph.value(om.graph.value(bar, DYN.hasOriginalLength), QUDT.standardUncertainty)
-    statement = render_statement(bar, test, echo, length_unc is not None, text, om)
-    new_text = splice(text, statement)
-    expected = Graph()
-    for triple in graph:
-        expected.add(triple)
-    added = Graph()
-    added.parse(data="".join(f"@prefix {k}: <{v}> .\n" for k, v in prefix_map(text).items()) + statement,
-                format="turtle")
-    for triple in added:
-        expected.add(triple)
-    after = Graph()
-    after.parse(data=new_text, format="turtle")
-    if not isomorphic(after, expected):
-        plan.status, plan.reason = "error", "the spliced text does not parse to the record plus the statement"
+    try:
+        plan.statement = append_statement(text, graph, echo_statement(bar, test, echo, length_unc is not None, om))
+    except ValueError as exc:
+        plan.status, plan.reason = "error", str(exc)
         return plan
-    plan.status, plan.statement = "add", new_text
+    plan.status = "add"
     return plan
 
 

@@ -874,6 +874,63 @@ class TestResponseEnd:
         assert choices["alignment"]["hasResponseEndIndex"] == 15000
 
 
+class TestStrikerVelocityBackfill:
+    """``tools/migrations/backfill_striker_velocity.py`` on the fixture's record, written before 2026-12-15."""
+
+    @pytest.fixture
+    def tool(self, monkeypatch):
+        import importlib
+
+        monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "tools" / "migrations"))
+        return importlib.import_module("backfill_striker_velocity")
+
+    @pytest.fixture
+    def stored(self, analysed_record):
+        """The record with its raw CSV, in CRLF."""
+        (analysed_record / "raw").mkdir()
+        shutil.copy(RAW_CSV, analysed_record / "raw" / RAW_CSV.name)
+        ttl = analysed_record / f"{TEST_ID}.ttl"
+        text = ttl.read_text(encoding="utf-8").replace("\r\n", "\n")
+        ttl.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+        return ttl
+
+    def _plan(self, tool, om, ttl, **kwargs):
+        from dynamat.mechanical.shpb.io.specimen_loader import SpecimenLoader
+
+        return tool.plan_record(ttl.parents[1], ttl, om, SpecimenLoader(om), **kwargs)
+
+    def test_states_what_a_re_export_states_and_once(self, om, tool, stored):
+        before = stored.read_bytes()
+        plan = self._plan(tool, om, stored)
+        assert (plan.status, plan.reason) == ("add", "")
+        assert stored.read_bytes() == before                                  # a plan writes nothing
+        assert plan.gate == pytest.approx(21.69) and plan.ratio == pytest.approx(1.46, abs=0.02)
+
+        assert tool.apply([plan]) == 1
+        after = stored.read_bytes()
+        body = before[before.index(b"\r\n\r\n"):]
+        assert body.rstrip(b"\r\n") in after and b"\n" not in after.replace(b"\r\n", b"")
+        assert b"@prefix prov:" in after and b"@prefix prov:" not in before   # the legacy record bound none
+        graph = Graph().parse(stored, format="turtle")
+        node = next(n for n in graph.objects(URIRef(DYN + TEST_ID), URIRef(DYN + "hasStrikerVelocity"))
+                    if (n, RDF.type, URIRef(DYN + "DeterminedValue")) in graph)
+        assert graph.value(node, URIRef("http://www.w3.org/ns/prov#wasGeneratedBy")) == URIRef(DYN + TEST_ID)
+        assert self._plan(tool, om, stored).status == "present"
+
+        again = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                      run_search_checks=False)
+        assert again.ok, _messages(again)
+        assert _velocities(again.record.graph)["DeterminedValue"] == [pytest.approx(plan.velocity, rel=1e-5)]
+
+    def test_left_out(self, om, tool, stored):
+        plan = self._plan(tool, om, stored, skip=frozenset({TEST_ID}))
+        assert (plan.status, plan.reason) == ("skip", "left out (--skip)")
+
+    def test_a_setup_record_has_no_pulse(self, om, tool, setup_record):
+        plan = self._plan(tool, om, setup_record / f"{TEST_ID}.ttl")
+        assert (plan.status, plan.reason) == ("skip", "not analysed (setup record)")
+
+
 class TestOntologyGraphUntouched:
     """A save reads its own specimen record, never the specimen tree, and writes nothing to ``om.graph``.
 
