@@ -33,7 +33,8 @@ Toggling re-derives ``state.dataset`` from the pristine load through
 :meth:`CalibrationDataset.with_exclusions`, so the normalisation
 ranges follow the surviving tests and every downstream page sees only
 the kept set.  Gate-excluded rows are locked: their arrays were never
-loaded, and overturning a gate belongs on Page 1.  The resulting URI
+loaded, and overturning a gate belongs on Page 1.  So is every row while
+a saved run is browsed (view mode).  The resulting URI
 set is recorded as ``dyn:hasExcludedTest`` and replayed on
 Load / Fork / Continue.
 
@@ -132,15 +133,11 @@ class DatasetExplorationPage(BaseWizardPage):
         # ``state.dataset`` so the plots can never disagree with the
         # manifest rows the user is clicking.  Equal to ``state.dataset``
         # — the *derived* dataset, with the user's exclusions applied.
+        # Its ``as_loaded`` is the pristine load every toggle re-derives
+        # from: the dataset carries it, so it can be neither lost nor
+        # another load's when the page is re-entered or the launcher
+        # swaps in a past run.
         self._rendered_dataset = None
-        # Pristine loader output, before any manual exclusion.  Every
-        # checkbox toggle re-derives ``state.dataset`` from this rather
-        # than from the previously derived one, which is what makes
-        # re-checking a test possible: the derived dataset no longer
-        # carries the dropped test's arrays, this one still does.  Also
-        # the authority on which rows are checkable at all — a row whose
-        # test is missing here failed a gate and cannot be re-admitted.
-        self._full_dataset = None
         # ``test_id`` of the manifest row currently selected, or None.
         # Consumed by :meth:`_render_plots` to pick per-trace styling.
         self._highlight_test_id: str | None = None
@@ -368,7 +365,6 @@ class DatasetExplorationPage(BaseWizardPage):
         """
         self.hide_progress()
         self._load_btn.setEnabled(True)
-        self._full_dataset = dataset
         derived = dataset.with_exclusions(self.state.excluded_test_uris)
         self.state.dataset = derived
         self._render_dataset(derived)
@@ -401,9 +397,6 @@ class DatasetExplorationPage(BaseWizardPage):
         self._reset_selection()
         self._rendered_dataset = dataset
         self._manifest_cache = list(dataset.manifest)
-        # A row may only be re-checked if the pristine load still holds
-        # its arrays.  Gate-excluded tests never enter that set, which is
-        # what locks them out of manual re-inclusion.
         checkable = self._reinstatable_test_uris()
         self._populating = True
         self._manifest_table.setRowCount(0)
@@ -432,23 +425,22 @@ class DatasetExplorationPage(BaseWizardPage):
         self._render_plots(dataset)
 
     def _reinstatable_test_uris(self) -> set:
-        """URIs the user may still toggle back on.
+        """URIs the user may toggle.
 
-        A manual exclusion is only reversible while the pristine load
-        still carries the test's arrays, so this is exactly the pristine
-        included set.  Everything else — a DQV-gate rejection, a missing
-        CSV, a test outside the batch filter — is locked: those rows are
-        not the operator's call to overturn, and the arrays to reinstate
-        them were never loaded.
+        Exactly the tests the pristine load holds.  Everything else — a
+        DQV-gate rejection, a missing CSV, a test outside the batch
+        filter — is locked: those rows are not the operator's call to
+        overturn, and the arrays to reinstate them were never loaded.
 
         Returns
         -------
         set of str
-            Empty before the first load, which renders every row locked.
+            Empty in view mode: a saved run is shown with the tests it was
+            calibrated on, which its results belong to.
         """
-        if self._full_dataset is None:
+        if self._view_mode_active:
             return set()
-        return {t.test_uri for t in self._full_dataset.tests}
+        return {t.test_uri for t in self._rendered_dataset.as_loaded.tests}
 
     @staticmethod
     def _build_include_item(entry, checkable: bool) -> QTableWidgetItem:
@@ -475,6 +467,11 @@ class DatasetExplorationPage(BaseWizardPage):
         if checkable:
             flags |= Qt.ItemFlag.ItemIsUserCheckable
             item.setToolTip("Uncheck to drop this test from the training set.")
+        elif entry.included or entry.excluded_by_user:
+            item.setToolTip(
+                "A saved run is shown with the tests it was calibrated on. "
+                "Fork it to change them."
+            )
         else:
             item.setForeground(Qt.GlobalColor.red)
             item.setToolTip(
@@ -530,17 +527,15 @@ class DatasetExplorationPage(BaseWizardPage):
         """
         if self._populating or item.column() != _COL_INCLUDE:
             return
-        if self._full_dataset is None:
-            return
         self._apply_exclusions()
 
     def _apply_exclusions(self) -> None:
         """Re-derive ``state.dataset`` from the pristine load + the checkboxes.
 
-        Always re-derives from :attr:`_full_dataset` rather than from
-        the currently rendered dataset, so a re-checked test comes back
-        with its arrays intact and the normalisation ranges land where a
-        fresh load of the same test set would put them.
+        Always re-derives from the pristine load rather than from the
+        currently rendered dataset, so a re-checked test comes back with
+        its arrays intact and the normalisation ranges land where a fresh
+        load of the same test set would put them.
 
         The table is *not* rebuilt: rows keep their order and the reason
         cells are rewritten in place.  Rebuilding mid-edit would reset
@@ -548,8 +543,11 @@ class DatasetExplorationPage(BaseWizardPage):
         """
         excluded = self._collect_excluded_uris()
         self.state.excluded_test_uris = excluded or None
-        derived = self._full_dataset.with_exclusions(excluded)
-        self.state.dataset = derived
+        derived = self._rendered_dataset.as_loaded.with_exclusions(excluded)
+        # A model change that found no bounds dropped the dataset from the
+        # state until the next load; a toggle must not bring it back.
+        if self.state.has_dataset():
+            self.state.dataset = derived
         self._rendered_dataset = derived
         self._manifest_cache = list(derived.manifest)
 
@@ -735,11 +733,9 @@ class DatasetExplorationPage(BaseWizardPage):
         dataset : CalibrationDataset
             The rendered dataset.  The pristine load it came from is read
             instead, so an Include toggle changes neither the list nor a
-            category's color; a past run opened from disk has none here.
+            category's color.
         """
-        tests, loaded = dataset.tests, self._full_dataset
-        if loaded and {test.test_uri for test in tests} <= self._reinstatable_test_uris():
-            tests = loaded.tests
+        tests = dataset.as_loaded.tests
         self._color_tests = [test.test_uri for test in tests]
         om = self.ontology_manager
         records = [
@@ -904,7 +900,6 @@ class DatasetExplorationPage(BaseWizardPage):
         self._reset_selection()
         self._manifest_cache = []
         self._rendered_dataset = None
-        self._full_dataset = None
         if self._manifest_table:
             self._populating = True
             self._manifest_table.setRowCount(0)

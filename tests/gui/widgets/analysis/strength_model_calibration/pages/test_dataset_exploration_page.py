@@ -27,6 +27,9 @@ Validates that:
 - The curves are colored by strain rate until the user chooses another
   value; the rate is the table's, over the assessment window, not the
   mean of the whole file (2026-12-15).
+- The Include boxes stay usable when the page is entered again and for a
+  run swapped in by the launcher; they are locked while a saved run is
+  browsed.
 - A color choice redraws the plots, names the curves and titles the plot;
   an Include toggle rescales a number but keeps a category's colors.
 - ``_on_load_data`` early-returns with a warning when no material is
@@ -595,9 +598,8 @@ class TestRenderDataset:
 def _seed_loaded_page(page, monkeypatch, gate_excluded=True):
     """Drive a page through a load of 2 good tests (+1 gate-excluded).
 
-    Goes through ``_on_data_loaded`` rather than ``_render_dataset`` so
-    ``_full_dataset`` is staged the way the real load path stages it —
-    that handle is what makes rows checkable at all.
+    Goes through ``_on_data_loaded`` rather than ``_render_dataset``, the
+    way the real load path does.
     """
     monkeypatch.setattr(page, "_render_plots", lambda ds: None)
     monkeypatch.setattr(page, "hide_progress", lambda: None)
@@ -634,15 +636,14 @@ class TestIncludeCheckboxFlags:
             item = page._manifest_table.item(row, 4)
             assert item.flags() & Qt.ItemFlag.ItemIsUserCheckable
 
-    def test_rows_are_locked_before_any_load(self, page, monkeypatch):
-        """Browsing a saved run offers no pristine arrays to reinstate."""
-        _seed_manifest_widgets(page)
-        monkeypatch.setattr(page, "_render_plots", lambda ds: None)
-        page._render_dataset(
-            _make_dataset([_make_manifest_entry()], tests=[_make_test_data()])
-        )
-        item = page._manifest_table.item(0, 4)
-        assert not (item.flags() & Qt.ItemFlag.ItemIsUserCheckable)
+    def test_rows_are_locked_while_browsing_a_saved_run(self, page, monkeypatch):
+        """Its results belong to the tests it was calibrated on."""
+        page.set_view_mode(True)
+        _seed_loaded_page(page, monkeypatch)
+        items = [page._manifest_table.item(row, 4) for row in range(3)]
+        assert not any(i.flags() & Qt.ItemFlag.ItemIsUserCheckable for i in items)
+        # The reason given is the saved run, except where a gate is to blame.
+        assert ["saved run" in i.toolTip() for i in items] == [True, True, False]
 
 
 class TestIncludeToggle:
@@ -713,6 +714,50 @@ class TestIncludeToggle:
         assert fresh_state.dataset.strain_rate_range == pytest.approx(
             (1000.0, 1000.0)
         )
+
+
+class TestIncludeAfterReentry:
+    """The boxes locked after Back + Next until the next load (2026-12-15)."""
+
+    @staticmethod
+    def _checkable(page):
+        table = page._manifest_table
+        return [bool(table.item(row, 4).flags() & Qt.ItemFlag.ItemIsUserCheckable)
+                for row in range(table.rowCount())]
+
+    def test_back_and_next(self, page, fresh_state, monkeypatch):
+        _seed_loaded_page(page, monkeypatch)
+        _seed_gate_widgets(page)
+        page._initialized = True
+        page._manifest_table.item(1, 4).setCheckState(Qt.CheckState.Unchecked)
+
+        page.initializePage()
+
+        assert self._checkable(page) == [True, True, False]
+        assert page._manifest_table.item(1, 4).checkState() == Qt.CheckState.Unchecked
+        page._manifest_table.item(1, 4).setCheckState(Qt.CheckState.Checked)
+        assert [t.test_id for t in fresh_state.dataset.tests] == ["T1", "T2"]
+
+    def test_another_run_in_the_same_page(self, page, fresh_state, monkeypatch):
+        """A forked run brings its own excluded tests, not the last load's."""
+        _seed_loaded_page(page, monkeypatch)
+        forked = _make_dataset(
+            [_make_manifest_entry("T8"), _make_manifest_entry("T9")],
+            tests=[_make_test_data("T8"), _make_test_data("T9")],
+        ).with_exclusions([_uri("T9")])
+        fresh_state.dataset = forked
+        page._render_dataset(forked)
+        assert self._checkable(page) == [True, True]
+        page._manifest_table.item(1, 4).setCheckState(Qt.CheckState.Checked)
+        assert [t.test_id for t in fresh_state.dataset.tests] == ["T8", "T9"]
+
+    def test_a_dropped_dataset_stays_dropped(self, page, fresh_state, monkeypatch):
+        """The next page drops it when the new model has no bounds."""
+        _seed_loaded_page(page, monkeypatch)
+        fresh_state.dataset = None
+        page._manifest_table.item(1, 4).setCheckState(Qt.CheckState.Unchecked)
+        assert fresh_state.dataset is None
+        assert fresh_state.excluded_test_uris == [_uri("T2")]
 
 
 class TestExclusionsSurviveReload:

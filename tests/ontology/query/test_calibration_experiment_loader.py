@@ -423,6 +423,33 @@ class TestWithExclusions:
         assert src.strain_range == (0.0, 0.5)
         assert all(not e.excluded_by_user for e in src.manifest)
 
+    def test_remembers_what_was_loaded(self):
+        src = self._dataset()
+        assert src.as_loaded is src
+        once = src.with_exclusions(["http://x/T1"])
+        assert once.as_loaded is src
+        assert once.with_exclusions(["http://x/T2"]).as_loaded is src
+
+    def test_rebind_reaches_the_load_behind_it(self, monkeypatch):
+        """Re-checking a test after a model change must keep the new model."""
+        from types import SimpleNamespace
+        loader = CalibrationExperimentLoader.__new__(CalibrationExperimentLoader)
+        model = SimpleNamespace(key="za_fcc", family="zerilli_armstrong")
+        bounds = ParameterBounds(bounds={}, source_uri="http://x/card")
+        for name, value in {
+            "_resolve_uri": "http://x/SS316", "_resolve_model": model,
+            "_resolve_bounds": bounds, "_extract_reference_strain_rate": 0.5,
+            "_extract_surface_tstar_ref": 0.06,
+        }.items():
+            monkeypatch.setattr(loader, name, lambda *a, _v=value, **k: _v)
+
+        thinned = self._dataset().with_exclusions(["http://x/T2"])
+        loader.rebind_model(thinned, "zerilli_armstrong")
+        for ds in (thinned, thinned.as_loaded.with_exclusions([])):
+            assert (ds.model, ds.jc_bounds) == (model, bounds)
+            assert (ds.edot_ref, ds.surface_tstar_ref) == (0.5, 0.06)
+        assert len(thinned.tests) == 1 and len(thinned.as_loaded.tests) == 2
+
     def test_manifest_order_and_length_preserved(self):
         """GUI tables index rows against manifest order — it must hold."""
         src = self._dataset()
@@ -1066,6 +1093,7 @@ class TestExtractSurfaceTstarRef:
         )
         ds = SimpleNamespace(material_uri=_TS_DYN + "SS316", material_name="SS316",
                              surface_tstar_ref=0.10)
+        ds.as_loaded = ds
         loader.rebind_model(ds, "zerilli_armstrong")
         assert ds.surface_tstar_ref == pytest.approx(0.06)
 
