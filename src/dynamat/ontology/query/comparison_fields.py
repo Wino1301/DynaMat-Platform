@@ -311,7 +311,7 @@ def _read(
     named = shared.value(prop, GUI.hasDisplayName) is not None
     unit = str(shared.value(prop, DYN.hasUnit) or "")
 
-    if (node := preferred_measurement(graph, objects)) is not None:
+    if (node := preferred_measurement(graph, objects, prop, shared)) is not None:
         if not named and (not unit or _is_unitless(unit)):
             return None
         return _in_unit(ontology_manager, extract_measurement_dict(graph, node), unit)

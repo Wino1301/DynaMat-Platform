@@ -556,6 +556,26 @@ class TestQuantityValueIndexFormat:
         # qudt_manager isn't seeded by the lightweight fixture.
         assert "MilliM" in cell or "mm" in cell
 
+    @pytest.mark.parametrize("gate, pulse", [(21.7, 20.9), (20.9, 21.7)])
+    def test_of_two_striker_velocities_the_determined_one(self, query_builder, tmp_path, gate, pulse):
+        """The property's read order, not whichever the parser met last."""
+        path = tmp_path / "T1" / "T1_SHPBTest.ttl"
+        path.parent.mkdir()
+        values = ", ".join(
+            f'[ a qudt:QuantityValue, dyn:{role} ; qudt:numericValue "{value}"^^xsd:double ; qudt:unit unit:M-PER-SEC ]'
+            for value, role in ((gate, "MeasuredValue"), (pulse, "DeterminedValue")))
+        path.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix qudt: <http://qudt.org/schema/qudt/> .\n"
+            "@prefix unit: <http://qudt.org/vocab/unit/> .\n"
+            "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n"
+            f"dyn:T1 a dyn:SHPBCompression ; dyn:hasStrikerVelocity {values} .\n")
+        test_class = "https://dynamat.utep.edu/ontology#SHPBCompression"
+        velocity = "https://dynamat.utep.edu/ontology#hasStrikerVelocity"
+        query_builder.scan_and_index(tmp_path, test_class, "*_SHPBTest.ttl")
+        (row,) = query_builder.find_all_instances(test_class, display_properties=[velocity])
+        assert str(pulse) in row[velocity]
+
     def test_formatter_handles_missing_unit(self, query_builder):
         """A QV dict with no unit URI renders as just the number."""
         out = query_builder._format_quantity_value_dict({

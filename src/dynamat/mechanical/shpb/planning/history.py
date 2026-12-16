@@ -25,7 +25,8 @@ Related Modules
 ---------------
 - :mod:`dynamat.ontology.consensus.measured_tests` — the record reader,
   shared with the consensus.
-- :mod:`.pulse` — the plateau, rise and fall of each signal.
+- :mod:`dynamat.mechanical.shpb.core.incident_pulse` — the plateau, rise and
+  fall of each signal, and the velocity the plateau gives.
 - :mod:`.launch` — learns from the shots.
 - :mod:`dynamat.mechanical.shpb.io.response_end` — reads the response end.
 
@@ -48,6 +49,9 @@ import pandas as pd
 from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF
 
+from dynamat.mechanical.shpb.core.incident_pulse import (
+    IncidentPulse, measure_incident_pulse, striker_velocity, trap_share,
+)
 from dynamat.mechanical.shpb.io.response_end import response_end_for_processed, test_ttl_of_processed
 from dynamat.ontology.consensus.measured_tests import MeasuredTestIndex
 from dynamat.ontology.core.namespace_manager import NamespaceManager
@@ -55,7 +59,6 @@ from dynamat.ontology.payload_checksum import check_saved_file
 
 from .catalog import Family, MissingCatalogValue, bar_family, read_bar, read_si
 from .launch import LaunchShot
-from .pulse import IncidentPulse, measure_incident_pulse, trap_share
 
 if TYPE_CHECKING:
     from dynamat.ontology.manager import OntologyManager
@@ -284,7 +287,7 @@ class LaunchHistory:
             shaper=_uri_or_none(graph.value(test, DYN.hasPulseShaper)),
             pressure=pressure,
             striker_length=striker_length,
-            velocity=2.0 * wave_speed * pulse.strain / share,
+            velocity=striker_velocity(pulse.strain, wave_speed, share),
             rise_time=pulse.rise_time,
             fall_time=pulse.fall_time,
         )

@@ -173,6 +173,7 @@ from dynamat.ontology.query.quantity_helpers import (
     QUANTITY_VALUE_PATTERN,
     extract_measurement_dict,
 )
+from dynamat.ontology.value_roles import is_own_determination
 
 from ._kwarg_helpers import _extract_kwarg
 from .calculation_engine import CalculationEngine
@@ -388,7 +389,9 @@ class RuleOutcome:
 # Pure helpers
 # ============================================================================
 
-def record_values(graph: Graph, subject: URIRef | BNode) -> dict[str, Any]:
+def record_values(
+    graph: Graph, subject: URIRef | BNode, ontology_graph: Graph | None = None,
+) -> dict[str, Any]:
     """
     Read one record's property values the way the form loads them.
 
@@ -398,6 +401,12 @@ def record_values(graph: Graph, subject: URIRef | BNode) -> dict[str, Any]:
         Graph holding the record (and its measurement blank nodes).
     subject : rdflib.URIRef or rdflib.BNode
         The record node.
+    ontology_graph : rdflib.Graph, optional
+        Graph holding the property definitions.  Given, the record's own
+        determination of something it also reads is left out
+        (:func:`~dynamat.ontology.value_roles.is_own_determination`: a
+        striker velocity from the incident pulse), as no form field or
+        rule input holds it.
 
     Returns
     -------
@@ -414,6 +423,8 @@ def record_values(graph: Graph, subject: URIRef | BNode) -> dict[str, Any]:
     collected: dict[str, list[Any]] = defaultdict(list)
     for predicate, obj in graph.predicate_objects(subject):
         if predicate == RDF.type:
+            continue
+        if ontology_graph is not None and is_own_determination(graph, subject, obj, predicate, ontology_graph):
             continue
         if isinstance(obj, URIRef):
             value: Any = str(obj)

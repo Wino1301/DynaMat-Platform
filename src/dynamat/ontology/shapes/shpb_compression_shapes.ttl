@@ -196,9 +196,27 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     # Required by test type: see dyn:StrikerVelocityRequiredConstraint.
     sh:property [
         sh:path dyn:hasStrikerVelocity ;
-        sh:maxCount 1 ;
+        sh:maxCount 2 ;
         sh:node dyn:QuantityValueShape ;
-        sh:message "Striker velocity is one quantity value" ;
+        sh:message "A striker velocity is a quantity value: the gate reading and, on an analysed test, the one its incident pulse gives" ;
+        sh:severity sh:Violation ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasStrikerVelocity ;
+        sh:qualifiedValueShape [ sh:class dyn:DeterminedValue ] ; sh:qualifiedMaxCount 1 ;
+        sh:message "At most one striker velocity from the incident pulse (dyn:DeterminedValue)" ;
+        sh:severity sh:Violation ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasStrikerVelocity ;
+        sh:qualifiedValueShape [ sh:not [ sh:class dyn:DeterminedValue ] ] ; sh:qualifiedMaxCount 1 ;
+        sh:message "At most one striker velocity reading" ;
+        sh:severity sh:Violation ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasStrikerVelocity ;
+        sh:or ( [ sh:not [ sh:class dyn:DeterminedValue ] ] dyn:ComputedQuantityValueShape ) ;
+        sh:message "A determined striker velocity is the analysis's: it carries dc:source \"Computed\" and prov:wasGeneratedBy the test. Enter the gate reading as Measured." ;
         sh:severity sh:Violation ;
     ] ;
 
@@ -1045,6 +1063,9 @@ dyn:ReflectedDetectionRequiredConstraint a sh:NodeShape ;
 # shot whose velocity was not recorded is still a valid record: a warning,
 # and the pulse strain / stress amplitudes are not derived (ruled
 # 2026-10-23, ELASTIC_SHPB 2026-10-06 shot 122).  Applies at both stages.
+# The velocity asked for is the reading: the one the analysis states from
+# the incident pulse (dyn:DeterminedValue, 2026-12-15) does not stand in
+# for it.
 # sh:sparql for the reason given on dyn:ReflectedDetectionRequiredConstraint;
 # two shapes because the severity is the shape's.
 dyn:StrikerVelocityRequiredConstraint a sh:NodeShape ;
@@ -1052,7 +1073,7 @@ dyn:StrikerVelocityRequiredConstraint a sh:NodeShape ;
     sh:severity sh:Violation ;
     sh:sparql [
         a sh:SPARQLConstraint ;
-        sh:message "Striker velocity is required (needed for strain rate characterization)" ;
+        sh:message "Striker velocity is required: enter the gate reading (needed for strain rate characterization)" ;
         sh:prefixes [
             sh:declare [
                 sh:prefix "dyn" ;
@@ -1063,7 +1084,10 @@ dyn:StrikerVelocityRequiredConstraint a sh:NodeShape ;
             SELECT ?this WHERE {
                 ?this a dyn:SHPBCompression .
                 FILTER NOT EXISTS { ?this dyn:hasTestType dyn:ElasticTest }
-                FILTER NOT EXISTS { ?this dyn:hasStrikerVelocity ?v }
+                FILTER NOT EXISTS {
+                    ?this dyn:hasStrikerVelocity ?v .
+                    FILTER NOT EXISTS { ?v a dyn:DeterminedValue }
+                }
             }
         """ ;
     ] .
@@ -1084,7 +1108,10 @@ dyn:ElasticStrikerVelocityConstraint a sh:NodeShape ;
             SELECT ?this WHERE {
                 ?this a dyn:SHPBCompression ;
                       dyn:hasTestType dyn:ElasticTest .
-                FILTER NOT EXISTS { ?this dyn:hasStrikerVelocity ?v }
+                FILTER NOT EXISTS {
+                    ?this dyn:hasStrikerVelocity ?v .
+                    FILTER NOT EXISTS { ?v a dyn:DeterminedValue }
+                }
             }
         """ ;
     ] .

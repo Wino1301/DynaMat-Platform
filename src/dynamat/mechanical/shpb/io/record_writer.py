@@ -59,6 +59,9 @@ Ontology Terms
 - ``dyn:hasPulseRiseTime`` (on the test) / ``dyn:hasEchoSpeed`` (on its
   transmission bar) -- ``dc:source "Computed"`` + ``prov:wasGeneratedBy``
   the test
+- ``dyn:hasStrikerVelocity`` (on the test) -- the one its incident pulse
+  gives, a ``dyn:DeterminedValue`` stamped the same way, beside the gate
+  reading of the equipment form
 - ``dyn:isEchoUnusable`` (the transmission bar's catalog entry) -- its tests
   state no echo speed, its elastic tests a ``dyn:hasMeasuredWaveSpeed`` (the
   10 % front speed); any other re-exported record drops a stored one
@@ -796,12 +799,14 @@ def add_measured_pulse_properties(
     final: Graph, test_node: URIRef, state: Any, *, ontology_manager: OntologyManager, ns_manager: Any,
 ) -> None:
     """
-    Attach ``dyn:hasPulseRiseTime`` to the test and its measurement of the
-    transmission bar's wave speed, replacing any value already there.
+    Attach ``dyn:hasPulseRiseTime`` to the test, the striker velocity its
+    incident pulse gives and its measurement of the transmission bar's wave
+    speed, replacing any value already there.
 
     The rise time is the DSI metric's ``rise_time_s`` (incident 10-85 %),
-    with the sampling interval as its uncertainty; the bar's speed is its
-    echo speed (:func:`add_echo_speed`, every test).  Every QV carries
+    with the sampling interval as its uncertainty; the velocity is
+    :func:`add_striker_velocity`'s, the bar's speed its echo speed
+    (:func:`add_echo_speed`), both on every test.  Every QV carries
     ``dc:source "Computed"`` and ``prov:wasGeneratedBy`` the test.
 
     A front-based ``dyn:hasMeasuredWaveSpeed`` the page graphs carry from
@@ -830,10 +835,95 @@ def add_measured_pulse_properties(
             _remove_values(final, test_node, _DYN.hasPulseRiseTime)
             final.add((test_node, _DYN.hasPulseRiseTime, node))
 
+    add_striker_velocity(final, test_node, state, ontology_manager=ontology_manager, ns_manager=ns_manager)
     _remove_values(final, test_node, _DYN.hasMeasuredWaveSpeed)
     add_echo_speed(final, test_node, state, ontology_manager=ontology_manager, ns_manager=ns_manager)
     if state.is_elastic and _echo_unusable(state, ontology_manager):
         add_front_wave_speed(final, test_node, state, ontology_manager=ontology_manager, ns_manager=ns_manager)
+
+
+def measure_striker_velocity(state: Any) -> tuple[float, float | None]:
+    """
+    The striker velocity *state*'s incident pulse gives, and its uncertainty, m/s.
+
+    ``V = 2 c strain / share`` from the plateau of the analysed incident
+    pulse (:mod:`dynamat.mechanical.shpb.core.incident_pulse`), read whole
+    (past the operator's response end too: that end is the specimen's).
+    The wave speed is the incident bar's; the share is two thirds when the
+    momentum trap is closed at impact.  The uncertainty is the analysis's
+    for bar velocities (wave speed and gauge calibration), ``None`` when
+    the analysis has none.
+
+    Returns
+    -------
+    tuple of (float, float or None)
+
+    Raises
+    ------
+    ValueError
+        No analysed incident pulse, a pulse without a plateau, no bar wave
+        speed, or a striker of another material or diameter than the
+        incident bar (the pulse is then not half the striker's velocity).
+    """
+    from dynamat.mechanical.shpb.core.incident_pulse import (
+        measure_incident_pulse, striker_velocity, trap_share,
+    )
+
+    results = getattr(state, "calculation_results_si", None) or {}
+    time, strain = results.get("time_windowed"), results.get("incident_windowed")
+    if time is None or strain is None:
+        raise ValueError("no analysed incident pulse")
+    equipment = state.equipment_properties or {}
+    bar, striker = equipment.get("incident_bar") or {}, equipment.get("striker_bar") or {}
+    if not bar.get("wave_speed"):
+        raise ValueError("no incident bar wave speed")
+    unlike = [name for name, key in (("material", "material_uri"), ("diameter", "diameter"))
+              if not bar.get(key) or bar[key] != striker.get(key)]
+    if unlike:
+        raise ValueError(f"the striker and the incident bar are not of one known {' and '.join(unlike)}")
+    pulse = measure_incident_pulse(time, strain)
+    if pulse is None:
+        raise ValueError("the incident pulse has no plateau")
+    trap = (state.equipment_form_data or {}).get(f"{DYN_NS}hasMomentumTrap")
+    velocity = striker_velocity(pulse.strain, bar["wave_speed"], trap_share(trap))
+    relative = results.get("relative_uncertainty_velocity")
+    return velocity, velocity * float(relative) if relative else None
+
+
+def add_striker_velocity(
+    final: Graph, test_node: URIRef, state: Any, *, ontology_manager: OntologyManager, ns_manager: Any,
+) -> None:
+    """
+    State the striker velocity the test's incident pulse gives, beside the gate reading.
+
+    A second ``dyn:hasStrikerVelocity`` of the test
+    (:func:`measure_striker_velocity`), ``dc:source "Computed"`` (typed
+    ``dyn:DeterminedValue``) and ``prov:wasGeneratedBy`` the test.  One the
+    test stated before is replaced; the reading the equipment form holds
+    is not touched.  A velocity that cannot be determined is logged and
+    leaves the reading alone: it never blocks the export.
+    """
+    from dynamat.gui.parsers import rdf_core
+    from dynamat.ontology.types import COMPUTED_SOURCE
+
+    for node in list(final.objects(test_node, _DYN.hasStrikerVelocity)):
+        if final.value(node, _PROV.wasGeneratedBy) == test_node:
+            final.remove((test_node, _DYN.hasStrikerVelocity, node))
+            rdf_core.remove_bnode_tree(final, node)
+    try:
+        velocity, uncertainty = measure_striker_velocity(state)
+    except ValueError as exc:
+        logger.info("Striker velocity not determined from the incident pulse: %s", exc)
+        return
+    qv = {'value': velocity, 'unit': 'unit:M-PER-SEC', 'quantity_kind': 'qkdv:Velocity',
+          'source': COMPUTED_SOURCE, 'activity': str(test_node)}
+    if uncertainty is not None:
+        qv['uncertainty'] = uncertainty
+    node = rdf_core.create_quantity_value(
+        final, qv, property_uri=f"{DYN_NS}hasStrikerVelocity",
+        ontology_graph=ontology_manager.graph, ns_manager=ns_manager)
+    final.add((test_node, _DYN.hasStrikerVelocity, node))
+    logger.info("Striker velocity %.2f m/s from the incident pulse", velocity)
 
 
 def _echo_unusable(state: Any, ontology_manager: OntologyManager) -> bool:

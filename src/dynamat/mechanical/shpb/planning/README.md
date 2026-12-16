@@ -92,7 +92,6 @@ Recorded shots:
 - `LaunchHistory(om, roots=None).family(striker) -> list[LaunchShot]` — every shot with a striker of the same material and diameter
 - `fit_launch(family, striker, striker_length, on=None) -> LaunchCurve | None`
 - `typical_ramps(family, striker, shaper, on=None) -> PulseRamps | None`
-- `measure_incident_pulse(time, strain) -> IncidentPulse | None`, `trap_share(trap) -> float`, `trap_closed(trap) -> bool`
 - `bar_end_travel(time, strain, wave_speed) -> BarEndTravel | None` — the momentum trap's gap
 
 Recorded tests:
@@ -158,8 +157,8 @@ print(result.strain_error("from_pressure"), result.skipped)
 
 ## Notes / Gotchas
 
-- **Velocity comes from the pulse, not the laser.** `dyn:hasStrikerVelocity` depends on the gate's distance from the bar end, which early records do not hold. The plateau strain gives `V = 2 c * plateau`. `pulse.py` is the only place that says so.
-- **A closed momentum trap takes a third of the pulse.** The records show it (see `pulse.py`), and `LaunchHistory` corrects for it. A plan for a closed trap must set `ShotSetup.pulse_share = trap_share(trap)`; the default is a trap with a gap, or none.
+- **Velocity comes from the pulse, not the laser.** The gate's `dyn:hasStrikerVelocity` depends on its distance from the bar end, which early records do not hold. The plateau strain gives `V = 2 c * plateau` (`core/incident_pulse.py`), which an analysed test also states in its record (a `dyn:DeterminedValue`); the planner measures it from the processed signals, with the ramps.
+- **A closed momentum trap takes a third of the pulse.** The records show it (see `core/incident_pulse.py`), and `LaunchHistory` corrects for it. A plan for a closed trap must set `ShotSetup.pulse_share = trap_share(trap)`; the default is a trap with a gap, or none.
 - **A recorded travel is not exact enough to tell whether a trap closed.** One in five recorded gaps is a little wider than the whole travel measured on its pulse (median 0.94 times it, 5 % of them above 1.05), within what gauge calibration, wave speed and the window's ends allow; so nothing warns about it. Six records hold gaps far from their pulse's travel: DYNML_A356_0006-0009 hold 0.15 mm (their neighbours 1.50; the pulses moved the bar end 1.7 mm), ELASTIC_SHPB_20260410_0002 holds 10 mm (2.4 mm moved) and DYNML_A356_0027 1.35 mm (0.82 mm moved). Measured 2026-12-10.
 - **The launch curve follows the gun.** `P0` comes from the whole family, the scale from the striker's last 20 shots. To compare a recorded test with its prediction, pass `on=<test date>` and leave the test out of `family`: SS316 tests from 2025 predicted with today's gun read 6 % slow and 16 % low in peak strain, with the gun of their date 0.4 % and 2 %.
 - **Accuracy on SS316** (25 tests, each predicted from its pressure alone with itself left out, medians): velocity -0.4 %, peak true strain -1.7 % (typical error 7 %), peak true stress +2.0 % (typical error 4 %) with the JC ensemble card; the ZA card is the same within 1 %. Measured 2026-12-08. The card was calibrated on most of these tests (not 0001, 0028, 0036, 0039-0041), so this mostly checks the launch curve, the pulse and the solver, not the card.

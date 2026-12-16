@@ -12,9 +12,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from dynamat.mechanical.shpb.planning import (
-    LaunchCurve, PulseRamps, ShotSetup, plan_shot, trap_share,
-)
+from dynamat.mechanical.shpb.core.incident_pulse import trap_share
+from dynamat.mechanical.shpb.planning import LaunchCurve, PulseRamps, ShotSetup, plan_shot
 from dynamat.models.calibration.pinn.forward.inputs import (
     BarConfig, MaterialProperties, SpecimenGeometry,
 )

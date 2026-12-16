@@ -83,6 +83,7 @@ from dynamat.ontology.query.quantity_helpers import (
     extract_quantity_value_dict,
     is_quantity_value_bnode,
 )
+from dynamat.ontology.value_roles import is_own_determination
 
 if TYPE_CHECKING:
     from dynamat.ontology.qudt import QUDTManager
@@ -236,6 +237,10 @@ class TestTTLLoader:
         such as ``dyn:hasSamplingInterval`` → microseconds.  When omitted,
         those extractions fall back to the raw numeric value in the TTL
         with no unit conversion applied.
+    ontology_graph : rdflib.Graph
+        Graph holding the property definitions: it tells the striker
+        velocity the gate read, which the form holds, from the one the
+        record's own analysis took from the incident pulse.
 
     Attributes
     ----------
@@ -265,7 +270,8 @@ class TestTTLLoader:
     # Surfaced 2026-05-18 while writing the test_ttl_loader test pass.
     __test__ = False
 
-    def __init__(self, qudt_manager: "QUDTManager | None" = None) -> None:
+    def __init__(self, qudt_manager: "QUDTManager | None" = None, *, ontology_graph: Graph) -> None:
+        self._ontology_graph = ontology_graph
         self._graph: Graph | None = None
         self._test_uri: URIRef | None = None
         self._specimen_dir: Path | None = None
@@ -463,7 +469,11 @@ class TestTTLLoader:
     def _load_equipment_form_data(self, state: SHPBStateLike) -> None:
         """Extract direct properties of SHPBCompression as equipment form data.
 
-        Excludes sub-instance link predicates and rdf:type.
+        Excludes sub-instance link predicates, rdf:type and the analysis's
+        own determination of a value the form reads
+        (:func:`~dynamat.ontology.value_roles.is_own_determination`: the
+        striker velocity from the incident pulse; a re-export determines
+        it again).
         """
         form_data = {}
         for pred, obj in self._graph.predicate_objects(self._test_uri):
@@ -504,6 +514,8 @@ class TestTTLLoader:
             ):
                 continue
 
+            if is_own_determination(self._graph, self._test_uri, obj, pred, self._ontology_graph):
+                continue
             form_data[pred_str] = self._python_value(obj)
 
         if form_data:

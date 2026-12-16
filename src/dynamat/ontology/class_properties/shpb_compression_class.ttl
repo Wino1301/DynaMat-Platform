@@ -148,12 +148,13 @@ dyn:hasPulseShaper rdf:type owl:ObjectProperty ,
 #################################################################
 
 ###  https://dynamat.utep.edu/ontology#hasStrikerVelocity
-dyn:hasStrikerVelocity rdf:type owl:ObjectProperty ,
-                                owl:FunctionalProperty ;
+# Not functional (2026-12-15): an analysed test holds the gate reading and
+# the velocity its incident pulse gives.
+dyn:hasStrikerVelocity rdf:type owl:ObjectProperty ;
                        rdfs:domain dyn:SHPBCompression ;
                        rdfs:range qudt:QuantityValue ;
                        qudt:hasQuantityKind qkdv:Velocity ;
-                       rdfs:comment "Impact velocity of striker bar"@en ;
+                       rdfs:comment "Velocity of the striker bar at impact. As a dyn:MeasuredValue, the laser gate's reading, taken some distance before the incident bar, where the striker may still accelerate. As a dyn:DeterminedValue, what the plateau strain of the recorded incident pulse gives, V = 2 c strain (the bar gets two thirds of the pulse when the momentum trap is closed), stated by the test's own analysis (prov:wasGeneratedBy the test). Readers take the determined one first; the form and the velocity consistency check hold the reading."@en ;
                        rdfs:label "Striker Velocity"@en ;
                        dyn:hasUnit "unit:M-PER-SEC" ;
                        gui:hasDisplayName "Striker Velocity" ;

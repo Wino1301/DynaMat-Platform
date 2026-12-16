@@ -796,7 +796,7 @@ class _SHPBSave:
                 f"(edit it at the analysis stage)")
             return {}
         self._stored = (graph, node)
-        values = record_values(graph, node)
+        values = record_values(graph, node, self.om.graph)
         return {prop: value for prop, value in values.items() if prop in self.form.fields}
 
     def _state(self, specimen_uri: str | None) -> AnalysisState:

@@ -163,7 +163,7 @@ class TestReadersAgree:
         # Point values only: TestTTLLoader._python_value has no corridor
         # branch (SHPB test TTLs carry no bounds), so C is not compared
         # on the corridor fixtures.
-        loader = TestTTLLoader(qudt_manager=None)
+        loader = TestTTLLoader(qudt_manager=None, ontology_graph=Graph())
         loader._graph = graph
         assert loader._python_value(_object(graph, POINT)) == _shared(graph, POINT)
 

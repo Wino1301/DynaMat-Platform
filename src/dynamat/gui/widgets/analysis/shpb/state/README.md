@@ -45,7 +45,7 @@ state.specimen_uri = "https://dynamat.utep.edu/ontology#DYNML_A356_0001"
 
 # Re-hydrate from a prior test TTL (used by the specimen-selection page's
 # "Load Previous Test" flow)
-loader = TestTTLLoader(qudt_manager=qudt_manager)
+loader = TestTTLLoader(qudt_manager=qudt_manager, ontology_graph=ontology_manager.graph)
 loader.load(ttl_path, state)
 ```
 

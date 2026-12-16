@@ -392,7 +392,7 @@ class SpecimenSelectionPage(SpecimenSelectionPageBase):
             self.show_warning("File Not Found", f"Test file not found: {ttl_path}")
             return None
 
-        loader = TestTTLLoader(qudt_manager=self.qudt_manager)
+        loader = TestTTLLoader(qudt_manager=self.qudt_manager, ontology_graph=self.ontology_manager.graph)
         success = loader.load(ttl_path, self.state)
 
         if success:
@@ -451,7 +451,7 @@ class SpecimenSelectionPage(SpecimenSelectionPageBase):
             )
             return None
 
-        loader = TestTTLLoader(qudt_manager=self.qudt_manager)
+        loader = TestTTLLoader(qudt_manager=self.qudt_manager, ontology_graph=self.ontology_manager.graph)
         success = loader.load(ttl_path, self.state)
 
         if success:

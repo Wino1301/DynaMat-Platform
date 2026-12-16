@@ -203,7 +203,7 @@ def check_rule_conformance(
         classes = evaluator.governed_classes(types)
         if not classes:
             continue
-        values = record_values(data_graph, node)
+        values = record_values(data_graph, node, evaluator.ontology_manager.graph)
         for class_uri in classes:
             try:
                 outcome = evaluator.evaluate(class_uri, values)

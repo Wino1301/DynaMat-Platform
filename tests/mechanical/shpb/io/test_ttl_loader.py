@@ -78,6 +78,7 @@ from dynamat.mechanical.shpb.io.ttl_loader import CONSENSUS_EXCLUSION_FIELDS, Te
 DYN = Namespace("https://dynamat.utep.edu/ontology#")
 QUDT_NS = Namespace("http://qudt.org/schema/qudt/")
 UNIT = Namespace("http://qudt.org/vocab/unit/")
+PROV_NS = Namespace("http://www.w3.org/ns/prov#")
 
 
 # ============================================================================
@@ -85,13 +86,13 @@ UNIT = Namespace("http://qudt.org/vocab/unit/")
 # ============================================================================
 
 @pytest.fixture
-def loader(qudt_manager) -> TestTTLLoader:
-    return TestTTLLoader(qudt_manager=qudt_manager)
+def loader(qudt_manager, ontology_manager) -> TestTTLLoader:
+    return TestTTLLoader(qudt_manager=qudt_manager, ontology_graph=ontology_manager.graph)
 
 
 @pytest.fixture
-def loader_no_qudt() -> TestTTLLoader:
-    return TestTTLLoader(qudt_manager=None)
+def loader_no_qudt(ontology_manager) -> TestTTLLoader:
+    return TestTTLLoader(qudt_manager=None, ontology_graph=ontology_manager.graph)
 
 
 @pytest.fixture
@@ -194,6 +195,29 @@ class TestEquipmentFormData:
         # detection links, the files, the computed rise time and the old
         # stamps back through the equipment page as if typed there.
         assert f"https://dynamat.utep.edu/ontology#{local}" not in loaded_state.equipment_form_data
+
+
+    @pytest.mark.parametrize("with_reading", [True, False])
+    def test_the_gate_reading_not_the_pulses_velocity(self, loader, with_reading):
+        """The form shows what was entered; the analysis determines its own again."""
+        graph, test = Graph(), DYN.T1
+        for value, role in ((20.0, DYN.MeasuredValue), (19.0, DYN.DeterminedValue)):
+            if role == DYN.MeasuredValue and not with_reading:
+                continue
+            node = BNode()
+            graph.add((test, DYN.hasStrikerVelocity, node))
+            graph.add((node, RDF.type, QUDT_NS.QuantityValue))
+            graph.add((node, RDF.type, role))
+            graph.add((node, QUDT_NS.numericValue, Literal(value)))
+            graph.add((node, QUDT_NS.unit, UNIT["M-PER-SEC"]))
+            if role == DYN.DeterminedValue:
+                graph.add((node, PROV_NS.wasGeneratedBy, test))
+        graph.add((test, DYN.hasTestDate, Literal("2026-12-15")))
+        loader._graph, loader._test_uri = graph, test
+        state = SHPBAnalysisState()
+        loader._load_equipment_form_data(state)
+        held = state.equipment_form_data.get(str(DYN.hasStrikerVelocity))
+        assert (held and held["value"]) == (20.0 if with_reading else None)
 
 
 class TestSegmentationFormData:

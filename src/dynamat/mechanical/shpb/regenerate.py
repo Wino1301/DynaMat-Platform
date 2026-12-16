@@ -547,7 +547,8 @@ def regenerate_specimen(
 
     try:
         state = RegenState()
-        loader = TestTTLLoader(qudt_manager=getattr(ontology_manager, "qudt_manager", None))
+        loader = TestTTLLoader(qudt_manager=getattr(ontology_manager, "qudt_manager", None),
+                               ontology_graph=ontology_manager.graph)
         if not loader.load(test_ttl, state):
             result.skipped = "test TTL failed to parse"
             return result
@@ -587,7 +588,7 @@ def regenerate_specimen(
         if state.equipment_properties is None:
             result.skipped = "equipment could not be resolved"
             return result
-        result.wave_speed_from_catalog = not _use_recorded_wave_speed(state)
+        result.wave_speed_from_catalog = not use_recorded_wave_speed(state)
 
         pulses = ('incident', 'transmitted') if state.is_elastic else (
             'incident', 'transmitted', 'reflected'
@@ -642,7 +643,7 @@ def regenerate_specimen(
     return result
 
 
-def _use_recorded_wave_speed(state: AnalysisState) -> bool:
+def use_recorded_wave_speed(state: AnalysisState) -> bool:
     """Give the incident bar the wave speed of the record; ``False`` when it has none."""
     speed = form_number(state.equipment_form_data, 'hasPulseSpeed')
     if not speed:

@@ -56,11 +56,11 @@ from PyQt6.QtWidgets import (
 
 from dynamat.gui.widgets.base.tasks import TaskRunner
 from dynamat.gui.widgets.plotting import TraceSpec
+from dynamat.mechanical.shpb.core.incident_pulse import trap_closed
 from dynamat.mechanical.shpb.planning import (
     LaunchCurve, LaunchHistory, MissingCatalogValue, PulseRamps, RecordedShot,
     RecordedTest, Shot, SpecimenRef, Target, bar_family, fit_launch, plan_shot,
-    prepare_setup, read_recorded_shot, read_si, read_specimen, trap_closed,
-    typical_ramps,
+    prepare_setup, read_recorded_shot, read_si, read_specimen, typical_ramps,
 )
 from dynamat.models.calibration.pinn.forward.inputs import SpecimenGeometry
 from dynamat.ontology.query.export_control import export_controlled_names

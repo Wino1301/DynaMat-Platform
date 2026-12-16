@@ -42,6 +42,7 @@ from dynamat.ontology.value_roles import (
     ROLES,
     SPECIFIED,
     entry_role,
+    is_own_determination,
     literature_role,
     role_class,
     role_of_node,
@@ -54,6 +55,7 @@ from dynamat.ontology.value_roles import (
 DYN = Namespace("https://dynamat.utep.edu/ontology#")
 DC = Namespace("http://purl.org/dc/terms/")
 QUDT = Namespace("http://qudt.org/schema/qudt/")
+PROV = Namespace("http://www.w3.org/ns/prov#")
 
 _ALIGNMENT = Path(ontology_pkg.__file__).parent / "alignment" / "value_roles_alignment.ttl"
 
@@ -194,6 +196,27 @@ class TestWriteRole:
     def test_corridor_is_specified_where_allowed(self, tbox):
         assert write_role({}, tbox, DYN.hasFit, corridor=True) == SPECIFIED
         assert write_role({}, tbox, DYN.hasRange, corridor=True) == DETERMINED
+
+
+class TestIsOwnDetermination:
+    """A record's result for a quantity it also reads: no form or rule input."""
+
+    @pytest.mark.parametrize("prop, role_cls, activity, own", [
+        ("hasMany", DYN.DeterminedValue, DYN.T1, True),
+        ("hasMany", DYN.MeasuredValue, DYN.T1, False),       # the reading
+        ("hasMany", DYN.DeterminedValue, DYN.T2, False),     # another record's result
+        ("hasMany", DYN.DeterminedValue, None, False),       # a result nobody claims
+        ("hasFit", DYN.DeterminedValue, DYN.T1, False),      # a derived field of the form
+    ])
+    def test_rule(self, tbox, prop, role_cls, activity, own):
+        g = Graph()
+        node = _node(g, role_cls=role_cls)
+        if activity is not None:
+            g.add((node, PROV.wasGeneratedBy, activity))
+        assert is_own_determination(g, DYN.T1, node, DYN[prop], tbox) is own
+
+    def test_a_plain_number_is_a_reading(self, tbox):
+        assert is_own_determination(Graph(), DYN.T1, Literal(20.0), DYN.hasMany, tbox) is False
 
 
 def _measurement_properties(g: Graph) -> set[URIRef]:
