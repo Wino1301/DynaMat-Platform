@@ -9,7 +9,8 @@ Pins the validate-and-save contract of :class:`CSVDataHandler`:
 - The "extra columns" branch warns but does not raise.
 - :meth:`save_to_csv` writes UTF-8, comma-delimited, ``%.6f`` floats,
   with header, no index, and creates parent dirs if missing.
-- The CSV roundtrip preserves the wrapped DataFrame.
+- The CSV roundtrip preserves the wrapped DataFrame, and gives
+  :func:`round_raw_signals` output back bit for bit.
 
 Validates that:
 - Missing required columns raise ValueError.
@@ -25,7 +26,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from dynamat.mechanical.shpb.io.csv_data_handler import CSVDataHandler
+from dynamat.mechanical.shpb.io.csv_data_handler import CSVDataHandler, round_raw_signals
 
 
 # ============================================================================
@@ -208,6 +209,17 @@ class TestSaveToCSV:
         for field in second.split(','):
             decimals = field.split('.')[-1]
             assert len(decimals) == 6, f"Expected 6 decimals, got: {field!r}"
+
+    def test_rounded_signals_are_what_the_stored_file_gives_back(self, valid_df, tmp_path):
+        """Bit for bit, so a first analysis can be repeated from the stored file."""
+        rng = np.random.default_rng(0)
+        recorded = valid_df.assign(incident=rng.uniform(-5, 5, len(valid_df)),
+                                   transmitted=rng.uniform(-1e-3, 1e-3, len(valid_df)))
+        rounded = round_raw_signals(recorded)
+        CSVDataHandler(rounded).save_to_csv(tmp_path / "raw.csv")
+        stored = pd.read_csv(tmp_path / "raw.csv")
+        assert (stored.to_numpy() == rounded.to_numpy()).all()
+        assert not (stored["incident"] == recorded["incident"]).any()
 
     def test_roundtrip_preserves_shape(self, handler, tmp_path):
         out = tmp_path / "out.csv"

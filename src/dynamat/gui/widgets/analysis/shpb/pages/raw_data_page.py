@@ -60,6 +60,7 @@ from ....base.property_display import PropertyDisplayWidget, PropertyDisplayConf
 from ....base.quantity_value_widget import QuantityValueWidget
 from ..constants import DYN_NS
 from dynamat.ontology.query.form_defaults import class_defaults
+from dynamat.mechanical.shpb.io.csv_data_handler import round_raw_signals
 from dynamat.mechanical.shpb.io.record_writer import raw_data_graph
 
 logger = logging.getLogger(__name__)
@@ -578,13 +579,15 @@ class RawDataPage(BaseSHPBPage):
     def _on_data_loaded(self, data: dict) -> None:
         """Bridge RawDataLoaderWidget data_loaded signal to analysis state.
 
-        Normalizes each mapped column to its series metadata default unit.
+        Normalizes each mapped column to its series metadata default unit
+        and rounds it to the decimals the stored raw CSV keeps.
         """
         df = data['dataframe'].copy()
         column_mapping = data['column_mapping']
         unit_mapping = data.get('unit_mapping', {})
 
         self._normalize_units(df, column_mapping, unit_mapping)
+        df = round_raw_signals(df)
 
         self.state.raw_df = df
         self.state.csv_file_path = data['file_path']
@@ -629,6 +632,7 @@ class RawDataPage(BaseSHPBPage):
             unit_mapping = data.get('unit_mapping', {})
 
             self._normalize_units(df, column_mapping, unit_mapping)
+            df = round_raw_signals(df)
 
             self.state.raw_df = df
             self.state.csv_file_path = data['file_path']

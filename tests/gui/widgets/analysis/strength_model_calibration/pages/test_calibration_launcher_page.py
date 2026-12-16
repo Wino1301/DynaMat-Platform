@@ -1012,6 +1012,10 @@ class _StubWizard:
         self.propagate_calls = 0
         self.view_mode_calls: list[bool] = []
         self.next_calls = 0
+        self.input_check_shown_after_next = 0
+
+    def _show_input_check(self):
+        self.input_check_shown_after_next = self.next_calls
 
     def _propagate_state_to_pages(self):
         self.propagate_calls += 1

@@ -74,6 +74,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt
 
 from ....base.base_wizard_page import BaseWizardPage
+from ......ontology.payload_checksum import DIFFERS, shorten_names
 from ......ontology.query.comparison_fields import (
     MEAN_STRAIN_RATE,
     curve_values,
@@ -248,6 +249,7 @@ class DatasetExplorationPage(BaseWizardPage):
 
         self._summary_label = QLabel("No data loaded")
         self._summary_label.setStyleSheet("color: gray;")
+        self._summary_label.setWordWrap(True)
         tg.addWidget(self._summary_label)
         lp.addWidget(table_group, stretch=1)
 
@@ -516,7 +518,9 @@ class DatasetExplorationPage(BaseWizardPage):
         Splits the excluded count by cause: a gate rejection and a
         hand-drop mean different things to anyone reading the run back,
         and the operator should be able to see at a glance how much of
-        the thinning was their own doing.
+        the thinning was their own doing.  Then one line each for processed
+        files that are not the ones their test was saved with, and for a
+        reopened run's input files that changed since.
         """
         n_total = len(dataset.manifest)
         n_included = len(dataset.tests)
@@ -528,13 +532,19 @@ class DatasetExplorationPage(BaseWizardPage):
             bits.append(f"{n_gated} excluded by gates")
         if n_manual:
             bits.append(f"{n_manual} excluded by you")
-        text = f"{', '.join(bits)} ({n_total} total)"
+        lines = [f"{', '.join(bits)} ({n_total} total)"]
         # An included test whose whole window is gated away gives the fit
         # and the trainer nothing; say so, the table still shows it checked.
         empty = [t.test_id for t in dataset.tests if not np.any(t.w_point > 0)]
         if empty:
-            text += f"\n{len(empty)} included but with no points in the loading window: {', '.join(empty)}"
-        self._summary_label.setText(text)
+            lines.append(f"{len(empty)} included but with no points in the loading window: {', '.join(empty)}")
+        changed = [t.specimen_id for t in dataset.tests if t.file_status == DIFFERS]
+        if changed:
+            lines.append(f"{len(changed)} processed files changed after their test was saved: "
+                         f"{shorten_names(changed)}")
+        if self.state.input_check is not None:      # opened from a saved run
+            lines.append(self.state.input_check.summary())
+        self._summary_label.setText("\n".join(lines))
         self._summary_label.setStyleSheet(
             "color: green;" if n_included > 0 else "color: red;"
         )

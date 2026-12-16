@@ -1057,6 +1057,25 @@ class TestWriteParameterCardParentLink:
 
 class TestWriteActivity:
 
+    def test_used_files_beside_the_used_tests(self, writer, ontology_manager, tmp_path):
+        """One ``prov:Usage`` per file read, ``prov:used`` unchanged, and the gate takes it."""
+        from dynamat.ontology.input_contract import get_cached_contract
+        from dynamat.ontology.payload_checksum import read_used_files
+
+        files = {
+            "https://dynamat.utep.edu/ontology#DYNML_A356_0001_SHPBTest_processed_csv": "a" * 64}
+        out = tmp_path / "activity.ttl"
+        writer.write_activity({
+            "created_by": _CREATOR, "activity_id": "TestActivity_Files", "method": "PINN",
+            "test_uris": ["dyn:DYNML_A356_0001_SHPBTest"], "used_files": files}, out)
+        g = Graph().parse(out, format="turtle")
+        DYN, PROV = writer._ns.DYN, writer._ns.PROV
+        activity = DYN["TestActivity_Files"]
+        assert list(g.objects(activity, PROV.used)) == [DYN["DYNML_A356_0001_SHPBTest"]]
+        assert read_used_files(g, activity) == files
+        report = get_cached_contract(ontology_manager).validate_graph(g, merge_ontology=False)
+        assert not [v for v in report.violations if "hecksum" in str(v.message) or "Usage" in str(v.message)]
+
     def test_returns_same_path(self, writer, tmp_path):
         out = tmp_path / "activity.ttl"
         data = {"created_by": _CREATOR,

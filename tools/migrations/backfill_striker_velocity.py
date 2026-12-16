@@ -13,16 +13,16 @@ the striker velocity its incident pulse gives, beside the gate's reading::
 
 This tool adds that statement to the records written before.  Each record
 is replayed as stored (the raw CSV, the windows and shifts it applied, the
-resolved bars: no detection, no search) through the pipeline's own
-calculation, and the statement is the writer's own
+bar wave speed it used; no detection, no search) through the pipeline's
+own calculation, and the statement is the writer's own
 (:func:`dynamat.mechanical.shpb.io.record_writer.add_striker_velocity`).
 Nothing else of the record changes: no new stamps, no new files, and the
 gate's reading stays as it is.
 
 The write is surgical, as ``backfill_echo_speed.py``'s: the statement is
 appended to the file's text (a missing prefix is added), and the result
-must parse to the stored graph plus exactly the new triples.  A record that already states its
-determined velocity is left alone.
+must parse to the stored graph plus exactly the new triples.  A record
+that already states its determined velocity is left alone.
 
 The report sets the pulse's velocity beside the gate's, by system and
 trap, and lists the records whose ratio is far from their group's median.
@@ -42,6 +42,8 @@ Usage
 Ontology Terms
 --------------
 - ``dyn:hasStrikerVelocity`` -- the statement added (a ``dyn:DeterminedValue``)
+- ``dyn:hasPulseSpeed`` -- the wave speed of the stored analysis (the
+  catalog's where a record has none)
 - ``dyn:hasMomentumTrap`` -- the closed trap takes a third of the pulse
 - ``dyn:SHPBCompression`` -- the records backfilled
 - ``prov:wasGeneratedBy`` / ``dc:source`` -- the value's test and ``"Computed"``
@@ -104,6 +106,7 @@ def _replay(path: Path, graph: Graph, test: URIRef, om, specimen_loader):
     """The record's analysis as stored, recalculated: the state the writer reads the pulse from."""
     from dynamat.mechanical.shpb import pipeline as P
     from dynamat.mechanical.shpb.io import TestTTLLoader, resolve_equipment
+    from dynamat.mechanical.shpb.regenerate import use_recorded_wave_speed
 
     state = P.AnalysisState()
     if not TestTTLLoader(qudt_manager=om.qudt_manager, ontology_graph=om.graph).load(path, state):
@@ -127,6 +130,7 @@ def _replay(path: Path, graph: Graph, test: URIRef, om, specimen_loader):
         specimen_loader=specimen_loader)
     if state.equipment_properties is None:
         raise ValueError("the equipment did not resolve")
+    use_recorded_wave_speed(state)
     pulses = ("incident", "transmitted") if state.is_elastic else P.SPECIMEN_PULSES
     state.pulse_windows.update(P.effective_windows(state, pulses))
     P.segment_pulses(state, pulses)

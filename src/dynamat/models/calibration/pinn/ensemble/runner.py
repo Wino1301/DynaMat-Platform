@@ -1002,6 +1002,7 @@ class EnsembleRunner:
             "model": getattr(self.dataset, "model", None),
             "material_uri": self.dataset.material_uri,
             "test_uris": [t.test_uri for t in self.dataset.tests],
+            "used_files": self.dataset.used_files() if hasattr(self.dataset, "used_files") else {},
             "card_uri": f"dyn:{card_id}",
             # CalibrationConfig + HyperparameterConfig BNodes —
             # required by JCCalibrationActivityShape (minCount 1 each).
@@ -1363,6 +1364,7 @@ class EnsembleRunner:
             "model": getattr(self.dataset, "model", None),
             "material_uri": self.dataset.material_uri,
             "test_uris": [t.test_uri for t in self.dataset.tests],
+            "used_files": self.dataset.used_files() if hasattr(self.dataset, "used_files") else {},
             # The *effective* stage — what every seed actually served
             # when they agree, the requested one when they don't.  See
             # EnsembleResult.effective_snapshot_stage; recording the

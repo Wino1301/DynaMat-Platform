@@ -9,6 +9,9 @@ expects, that the values are finite numerics, and that the time
 column is monotonically increasing — then write the validated
 DataFrame back to disk in the canonical CSV format
 (UTF-8, comma-delimited, ``%.6f`` float precision).
+:func:`round_raw_signals` brings a recording to that same precision when
+it is loaded, so an analysis uses exactly the numbers the stored file
+holds and can be repeated from it.
 
 Pure data-quality work — no RDF coupling, no Qt, no transformation
 of the underlying signals.  The wizard's raw-data page constructs
@@ -37,7 +40,34 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from .processed_files import CSV_LINE_END
+
 logger = logging.getLogger(__name__)
+
+# Decimals of the stored raw CSV: 1 uV for the gauges, 1 ns for the time (ms).
+RAW_DECIMALS = 6
+
+
+def round_raw_signals(frame: pd.DataFrame) -> pd.DataFrame:
+    """Round a recording to the decimals the stored raw CSV keeps.
+
+    Applied where a recording enters the analysis, after its unit
+    conversion.  Without it a first analysis uses digits the stored file
+    does not have, and :mod:`dynamat.mechanical.shpb.regenerate` cannot
+    give its processed file back (the work-hardening rate, a derivative,
+    moves by up to 1e-3).
+
+    Parameters
+    ----------
+    frame : pandas.DataFrame
+        Raw columns, in the units they are stored in.
+
+    Returns
+    -------
+    pandas.DataFrame
+        A rounded copy; columns that are not numbers are left alone.
+    """
+    return frame.round(RAW_DECIMALS)
 
 
 class CSVDataHandler:
@@ -181,7 +211,9 @@ class CSVDataHandler:
         """Save the DataFrame to *output_path* in canonical SHPB raw-CSV format.
 
         Format: UTF-8 encoding, comma delimiter, header row included,
-        six-decimal-place float precision (``float_format='%.6f'``).
+        six-decimal-place float precision (``float_format='%.6f'``), CRLF
+        line endings on every operating system, so the same signals always
+        give the same file checksum.
         The parent directory is created if missing.
 
         Parameters
@@ -210,7 +242,8 @@ class CSVDataHandler:
                 output_path,
                 index=False,
                 encoding='utf-8',
-                float_format='%.6f'
+                float_format=f'%.{RAW_DECIMALS}f',
+                lineterminator=CSV_LINE_END,
             )
 
             file_size = output_path.stat().st_size

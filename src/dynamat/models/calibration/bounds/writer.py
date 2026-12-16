@@ -16,7 +16,8 @@ Serialises one bounds derivation into its folder under
   :class:`dyn:BoundsDerivationActivity`: method ``dyn:UnboundedFit``,
   window settings on a ``dyn:CalibrationConfig`` BNode,
   ``dyn:hasProposalSigmaMultiplier``, the operator (``dyn:hasUser``),
-  the creation stamps, ``prov:used`` per included test.
+  the creation stamps, ``prov:used`` per included test and the checksum of
+  each file read (``prov:qualifiedUsage``).
 - ``<Folder>_derivation_card.json`` — the numeric record: fitted
   theta +/- sigma (Jacobian AND bootstrap), rms, replicate settings,
   full test manifest, proposed vs authored corridors.
@@ -75,6 +76,7 @@ from rdflib import OWL, RDF, XSD, BNode, Graph, Literal, Namespace, URIRef
 
 from dynamat.config import Config
 from dynamat.models.constitutive import ConstitutiveModel
+from dynamat.ontology.payload_checksum import write_used_files
 
 if TYPE_CHECKING:
     from .engine import UnboundedFitResult
@@ -359,9 +361,11 @@ def write_bounds_derivation(
         for batch in batches:
             a.add((cfg, DYN.hasSpecimenBatchFilter, URIRef(batch)))
         a.add((activity_uri, DYN.hasCalibrationConfig, cfg))
-    for row in (test_manifest or []):
-        if row.get("included"):
-            a.add((activity_uri, PROV.used, URIRef(row["test_uri"])))
+    used = [row for row in (test_manifest or []) if row.get("included")]
+    for row in used:
+        a.add((activity_uri, PROV.used, URIRef(row["test_uri"])))
+    write_used_files(a, activity_uri, {
+        row["file_uri"]: row["file_checksum"] for row in used if row.get("file_checksum")})
     activity_path = folder / f"{folder_name}_derivation_activity.ttl"
     a.serialize(destination=str(activity_path), format="turtle")
 

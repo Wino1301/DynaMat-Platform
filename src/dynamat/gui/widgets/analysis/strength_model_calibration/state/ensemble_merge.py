@@ -105,7 +105,7 @@ Public API
 from __future__ import annotations
 
 import logging
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Sequence
@@ -363,6 +363,17 @@ def check_mergeable(
             f"No surface-gate record on {', '.join(ungated)} (exported "
             f"before the gate landed, or gate not evaluable). Rebuild the "
             f"run's assessment to certify it before trusting the ensemble."
+        )
+
+    versions: dict[str, set[str]] = defaultdict(set)
+    for identity in identities:
+        for file_uri, checksum in identity.used_files:
+            versions[file_uri].add(checksum)
+    changed = sum(len(checksums) > 1 for checksums in versions.values())
+    if changed:
+        warnings.append(
+            f"{changed} of {len(versions)} input files changed between the "
+            f"members' runs: they were not all trained on the same curves."
         )
 
     if allow_mismatch:

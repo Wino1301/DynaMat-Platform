@@ -128,10 +128,12 @@ def read_incident_velocity(processed_parquet: str | Path) -> IncidentVelocity:
     import pandas as pd
 
     from dynamat.mechanical.shpb.io import response_end as RE
+    from dynamat.ontology.payload_checksum import check_saved_file
 
     path = Path(processed_parquet)
     if not path.exists():
         raise FileNotFoundError(f"Processed parquet not found: {path}")
+    check_saved_file(path, RE.test_ttl_of_processed(path))
 
     df = pd.read_parquet(path)
     for column in (_TIME_COLUMN, _VELOCITY_COLUMN):

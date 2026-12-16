@@ -34,6 +34,8 @@ Ontology Terms
   ``dyn:hasIncidentDAQConfig`` / ``dyn:hasTransmissionDAQConfig`` and
   hydrated into ``state.daq_config`` so re-exports preserve the
   SHACL-required clipping-detection metadata
+- ``dyn:hasChecksum`` — on the raw ``dyn:AnalysisFile``, compared with the
+  CSV when it is loaded (:attr:`TestTTLLoader.raw_file_status`)
 - ``dyn:ScienceTrustCard`` + ``dqv:QualityMeasurement`` — DQV trust
   card extracted into ``state.metrics_form_data``
 - ``dyn:hasTransmittedShift`` / ``dyn:hasReflectedShift`` /
@@ -76,6 +78,7 @@ import pandas as pd
 from rdflib import Graph, Namespace, Literal, URIRef, BNode
 from rdflib.namespace import RDF
 
+from dynamat.ontology.payload_checksum import NOT_RECORDED, FileStatus, check_file
 from dynamat.ontology.query.quantity_helpers import (
     extract_quantity_value_dict,
     is_quantity_value_bnode,
@@ -241,6 +244,9 @@ class TestTTLLoader:
 
     Attributes
     ----------
+    raw_file_status : {"same", "differs", "not recorded", "missing"}
+        The raw CSV against the checksum on the record, after :meth:`load`.
+        Only reported: a file that differs is loaded all the same.
     _graph : rdflib.Graph or None
         The parsed TTL, set by :meth:`load`.
     _test_uri : rdflib.URIRef or None
@@ -269,6 +275,7 @@ class TestTTLLoader:
         self._graph: Graph | None = None
         self._test_uri: URIRef | None = None
         self._specimen_dir: Path | None = None
+        self.raw_file_status: FileStatus = NOT_RECORDED
         self._converter = None
         if qudt_manager is not None:
             from dynamat.ontology.qudt import QUDTConverter
@@ -374,6 +381,7 @@ class TestTTLLoader:
             return
 
         # Load CSV
+        self.raw_file_status = check_file(csv_path, self._graph)
         try:
             state.raw_df = pd.read_csv(csv_path)
             state.csv_file_path = csv_path

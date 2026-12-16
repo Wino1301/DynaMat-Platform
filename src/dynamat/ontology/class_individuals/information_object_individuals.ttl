@@ -162,6 +162,6 @@ dyn:Activity_DataArchival rdf:type owl:NamedIndividual, dyn:ProvenanceActivity ;
 #     dyn:hasDataQuality dyn:DataQuality_Excellent ;
 #     dyn:hasValidationStatus dyn:ValidationStatus_Validated ;
 #     dyn:hasProcessingSoftware dyn:MATLAB_R2024a ;
-#     dyn:hasChecksum "a1b2c3d4e5f6..."@en ;
+#     dyn:hasChecksum "a1b2c3d4e5f6..."^^xsd:string ;
 #     dyn:hasChecksumAlgorithm dyn:SHA256_Checksum ;
 

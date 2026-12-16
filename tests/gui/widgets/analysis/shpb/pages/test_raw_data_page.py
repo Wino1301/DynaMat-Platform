@@ -38,7 +38,8 @@ Validates that:
   sampling_interval / total_samples).
 - ``_on_data_loaded``:
   - Copies the supplied DataFrame to ``state.raw_df`` (not the
-    same object — protects the loader's internal frame).
+    same object — protects the loader's internal frame), rounded to
+    the decimals the stored raw CSV keeps.
   - Populates ``csv_file_path`` / ``column_mapping`` /
     ``unit_mapping`` / ``total_samples`` from the signal payload.
   - Computes ``state.sampling_interval`` via
@@ -356,6 +357,21 @@ class TestOnDataLoaded:
         assert fresh_state.raw_df is not payload["dataframe"]
         pd.testing.assert_frame_equal(fresh_state.raw_df, payload["dataframe"])
 
+    @pytest.mark.parametrize("entry", ["_on_data_loaded", "_save_to_state"])
+    def test_signals_are_rounded_as_they_are_stored(self, page, fresh_state, tmp_path, monkeypatch, entry):
+        """Both ways into the state, as the headless loader does (2026-12-15)."""
+        monkeypatch.setattr(page, "_normalize_units", lambda df, cm, um: None)
+        payload = self._make_payload(tmp_path)
+        if entry == "_on_data_loaded":
+            page._on_data_loaded(payload)
+        else:
+            monkeypatch.setattr(page, "_loader", SimpleNamespace(get_data=lambda: payload), raising=False)
+            monkeypatch.setattr(page, "_save_gauge_selection", lambda: None)
+            monkeypatch.setattr(page, "_save_daq_config", lambda: None)
+            page._save_to_state()
+        assert fresh_state.raw_df["Incident (V)"].tolist() == [0.0, 0.333333, 0.666667, 1.0]
+        assert payload["dataframe"]["Incident (V)"].iloc[1] == 1 / 3
+
     def test_populates_column_mapping(self, page, fresh_state, tmp_path, monkeypatch):
         monkeypatch.setattr(page, "_normalize_units", lambda df, cm, um: None)
         payload = self._make_payload(tmp_path)
@@ -422,15 +438,17 @@ class TestOnDataLoaded:
 
         def _spy(df, cm, um):
             captured.append((df, cm, um))
+            df["Incident (V)"] *= 2.0
 
         monkeypatch.setattr(page, "_normalize_units", _spy)
         payload = self._make_payload(tmp_path)
         page._on_data_loaded(payload)
         assert len(captured) == 1
-        # The DataFrame passed to _normalize_units is the same object that
-        # lands on state (page's copy), not the loader's original.
-        assert captured[0][0] is fresh_state.raw_df
+        # What _normalize_units converts is what lands on state (rounded to
+        # the stored decimals); the loader's original is not touched.
         assert captured[0][0] is not payload["dataframe"]
+        assert fresh_state.raw_df["Incident (V)"].iloc[-1] == 2.0
+        assert payload["dataframe"]["Incident (V)"].iloc[-1] == 1.0
 
 
 # ============================================================================

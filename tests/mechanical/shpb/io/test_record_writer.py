@@ -21,6 +21,8 @@ Validates that:
   ``om.graph``;
 - ``link_test_to_specimen`` warns and returns ``False`` without a
   specimen TTL;
+- ``set_pulse_speed`` replaces the rounded ``dyn:hasPulseSpeed`` by the bar
+  wave speed the analysis used, which keeps every digit in the saved file;
 - ``add_measured_pulse_properties`` stamps the rise time and, on a bar
   whose echo is unusable (``dyn:isEchoUnusable``), an elastic test's front
   speed, replaces a prior value, and the stamped QVs pass the gate; on any
@@ -316,6 +318,41 @@ class TestLinkTestToSpecimen:
 # Measured pulse properties (finding H9)
 # ============================================================================
 
+
+class TestPulseSpeed:
+    """``dyn:hasPulseSpeed`` is the speed the analysis used, with every digit (2026-12-15)."""
+
+    SPEED = 4923.970707188033
+
+    def _set(self, final, writer, ontology_manager, **bar):
+        tr.set_pulse_speed(final, DYN.T_0001, _state(equipment_properties={"incident_bar": bar}),
+                           ontology_manager=ontology_manager, ns_manager=writer.ns_manager)
+
+    def test_replaces_the_rounded_value_and_survives_the_file(self, writer, ontology_manager, tmp_path):
+        from dynamat.gui.parsers import rdf_core
+
+        numeric = URIRef("http://qudt.org/schema/qudt/numericValue")
+        final, rounded = Graph(), BNode()
+        rdf_core.setup_namespaces(final, writer.ns_manager)
+        final.add((DYN.T_0001, DYN.hasPulseSpeed, rounded))
+        final.add((rounded, numeric, Literal(4923.971)))
+        self._set(final, writer, ontology_manager, wave_speed=self.SPEED, wave_speed_unc=3.5)
+        assert not list(final.predicate_objects(rounded))
+
+        rdf_core.save_graph(final, tmp_path / "t.ttl", exact=tr._pulse_speed_values(final, DYN.T_0001))
+        stored = Graph().parse(tmp_path / "t.ttl", format="turtle")
+        (node,) = stored.objects(DYN.T_0001, DYN.hasPulseSpeed)
+        assert stored.value(node, numeric) == Literal(self.SPEED, datatype=XSD.double)
+        assert stored.value(node, _DCT.source) == _COMPUTED
+        assert stored.value(node, _PROV.wasGeneratedBy) == DYN.T_0001
+        assert (node, RDF.type, DYN.DeterminedValue) in stored
+        assert float(stored.value(node, URIRef("http://qudt.org/schema/qudt/standardUncertainty"))) == 3.5
+
+    def test_without_a_bar_speed_the_record_is_left_alone(self, writer, ontology_manager):
+        final = Graph()
+        final.add((DYN.T_0001, DYN.hasPulseSpeed, BNode()))
+        self._set(final, writer, ontology_manager, wave_speed=None)
+        assert len(final) == 1
 
 
 @pytest.fixture

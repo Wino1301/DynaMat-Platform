@@ -43,12 +43,20 @@ from ......config import config
 from ......ontology.query import discover_elastic_tests
 from ..constants import DYN_NS
 from ......mechanical.shpb.io import TestTTLLoader
+from ......ontology.payload_checksum import DIFFERS
 from .....sync_ui import push_saved_paths
 
 logger = logging.getLogger(__name__)
 
 # Sentinel URI prefix for elastic test entries injected into the specimen table
 _ELASTIC_URI_PREFIX = f"{DYN_NS}ELASTIC_"
+
+
+def _raw_file_notice(loader: TestTTLLoader) -> str:
+    """What to add to the load message when the raw CSV is not the recorded one."""
+    if loader.raw_file_status == DIFFERS:
+        return ". The raw file changed after this test was saved"
+    return ""
 
 
 class SpecimenSelectionPage(SpecimenSelectionPageBase):
@@ -388,7 +396,7 @@ class SpecimenSelectionPage(SpecimenSelectionPageBase):
         success = loader.load(ttl_path, self.state)
 
         if success:
-            self.set_status(f"Loaded elastic test: {test_id}")
+            self.set_status(f"Loaded elastic test: {test_id}" + _raw_file_notice(loader))
             self.logger.info(f"Loaded previous elastic test from {ttl_path}")
             return True
 
@@ -447,7 +455,7 @@ class SpecimenSelectionPage(SpecimenSelectionPageBase):
         success = loader.load(ttl_path, self.state)
 
         if success:
-            self.set_status("Loaded previous test parameters")
+            self.set_status("Loaded previous test parameters" + _raw_file_notice(loader))
             self.logger.info(f"Loaded previous test from {ttl_path}")
             return True
         else:

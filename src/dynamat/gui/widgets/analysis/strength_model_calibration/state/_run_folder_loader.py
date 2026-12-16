@@ -41,6 +41,8 @@ Reads only -- no triples are emitted:
   ``dyn:hasAssessmentCriterion`` / ``dyn:hasSpecimenBatchFilter`` /
   ``dyn:hasExcludedTest``.
 - ``prov:hadMember`` for ensemble->seed card linkage.
+- ``prov:qualifiedUsage`` -- the input files the run recorded, compared
+  with those on disk (:func:`_check_inputs`).
 
 Related Modules
 ---------------
@@ -75,6 +77,8 @@ from typing import TYPE_CHECKING, Any
 
 from rdflib import Graph, URIRef
 from rdflib.namespace import RDF, RDFS, XSD
+
+from dynamat.ontology.payload_checksum import RunInputCheck, compare_run_inputs, read_used_files
 
 from ..constants import DYN_NS, METHOD_PINN, METHOD_SIMPLIFIED_FIT
 
@@ -193,6 +197,8 @@ class RunIdentity:
         when it is a degenerate outcome, ``None`` when the card predates
         the gate (or the gate could not evaluate).  The ensemble merge
         blocks ``0.0`` members and warns on ``None``.
+    used_files : tuple of (str, str)
+        Each input file the run recorded and its checksum when read.
     """
 
     run_dir: Path
@@ -213,6 +219,8 @@ class RunIdentity:
     # contract keep constructing.  ``None`` reads as "unrecorded", which
     # the merge treats as its own value, not as False.
     random_constitutive_init: bool | None = None
+    # Empty for a run written before checksums were recorded.
+    used_files: tuple[tuple[str, str], ...] = ()
 
 
 def _as_sorted_pairs(mapping: Any) -> tuple:
@@ -306,6 +314,7 @@ def read_run_identity(run_dir: Path) -> RunIdentity:
         random_constitutive_init=_read_random_constitutive_init(
             activity_graph, activity_uri,
         ),
+        used_files=tuple(sorted(read_used_files(activity_graph, activity_uri).items())),
     )
 
 
@@ -518,6 +527,7 @@ def _load_single_seed(
         batch_uris=batch_uris, excluded_test_uris=excluded_test_uris,
         bounds_uri=used_bounds_uri,
     )
+    input_check = _check_inputs(activity_graph, activity_uri, dataset, run_dir.name)
     # dataset.model is the crystal-structure-resolved variant — the canonical
     # model for the activity; fall back to the card-detected model when the
     # dataset doesn't carry one (e.g. a pre-model dataset).
@@ -551,6 +561,7 @@ def _load_single_seed(
         calibration_config_form_data=config_form_data,
         selected_bounds_uri=used_bounds_uri,
         dataset=dataset,
+        input_check=input_check,
         ensemble_enabled=False,
         ensemble_size=5,
         pinn_form_data=pinn_form_data,
@@ -644,6 +655,7 @@ def _load_ensemble(
         batch_uris=batch_uris, excluded_test_uris=excluded_test_uris,
         bounds_uri=used_bounds_uri,
     )
+    input_check = _check_inputs(activity_graph, activity_uri, dataset, run_dir.name)
     model = getattr(dataset, "model", None) or run_model
     ctx = _ctx_from_dataset(dataset)
 
@@ -690,6 +702,7 @@ def _load_ensemble(
         calibration_config_form_data=config_form_data,
         selected_bounds_uri=used_bounds_uri,
         dataset=dataset,
+        input_check=input_check,
         ensemble_enabled=True,
         ensemble_size=resolved_size,
         pinn_form_data=pinn_form_data,
@@ -1315,6 +1328,20 @@ def _reload_dataset(
     if excluded_test_uris:
         dataset = dataset.with_exclusions(excluded_test_uris)
     return dataset
+
+
+def _check_inputs(activity_graph, activity_uri, dataset, run_name) -> RunInputCheck:
+    """Compare the files the run recorded with the files just reloaded.
+
+    Logs one line when some changed.  A run written before checksums were
+    recorded has nothing to compare, and is not reported here.
+    """
+    recorded = read_used_files(activity_graph, activity_uri)
+    current = dataset.used_files() if hasattr(dataset, "used_files") else {}
+    check = compare_run_inputs(recorded, current)
+    if check.recorded and not check.ok:
+        logger.warning("%s: %s", run_name, check.summary())
+    return check
 
 
 def _reconstruct_training_config(

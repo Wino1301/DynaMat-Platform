@@ -78,13 +78,16 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Collection
 from datetime import date, datetime
+from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.compare import isomorphic
 from rdflib.namespace import OWL, RDF, RDFS, XSD
+from rdflib.plugins.serializers.turtle import TurtleSerializer
 
 from ...ontology import turtle_text, value_roles
 from ...ontology.core.precision import round_significant
@@ -1272,9 +1275,26 @@ _STRING_LITERAL_PATTERN = re.compile(
 )
 
 
-def save_graph(graph: Graph, output_path: Path) -> None:
+class _ExactTurtleSerializer(TurtleSerializer):
+    """rdflib's Turtle, but the doubles in *exact* keep every digit."""
+
+    def __init__(self, graph: Graph, exact: Collection[Literal]) -> None:
+        super().__init__(graph)
+        self._exact = frozenset(exact)
+
+    def label(self, node, position):
+        """Write an exact double in full; see :meth:`TurtleSerializer.label`."""
+        if isinstance(node, Literal) and node in self._exact:
+            return f'"{float(node)!r}"^^xsd:double'
+        return super().label(node, position)
+
+
+def save_graph(graph: Graph, output_path: Path, *, exact: Collection[Literal] = ()) -> None:
     """
     Serialise *graph* to Turtle with explicit ``xsd:double`` datatypes.
+
+    rdflib writes a double with 7 significant digits (4923.970707188033
+    becomes ``4923.971``).  The doubles in *exact* are written in full.
 
     rdflib's default Turtle serialiser emits bare decimal literals
     (e.g. ``10.5``) which downstream SHACL shapes and numeric-column
@@ -1289,6 +1309,9 @@ def save_graph(graph: Graph, output_path: Path) -> None:
         Graph to serialise.
     output_path : pathlib.Path
         Destination file.  Parent directory must already exist.
+    exact : collection of rdflib.Literal, optional
+        ``xsd:double`` literals of *graph* to keep every digit of: a value
+        something is recomputed from later.
 
     Raises
     ------
@@ -1296,7 +1319,9 @@ def save_graph(graph: Graph, output_path: Path) -> None:
         If the file cannot be written.
     """
     try:
-        ttl_content = graph.serialize(format='turtle')
+        buffer = BytesIO()
+        _ExactTurtleSerializer(graph, exact).serialize(buffer, encoding='utf-8')
+        ttl_content = buffer.getvalue().decode('utf-8')
 
         # Mask string-literal spans so the datatype-promotion regexes below
         # never edit a number inside quoted text.  The placeholder carries

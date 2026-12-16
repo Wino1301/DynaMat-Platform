@@ -619,7 +619,7 @@ with h5py.File('raw/test_2024-01-15_raw.h5', 'r') as f:
 🟠 **Status**: Partial — processed data lives as **CSV** today; Parquet / HDF5 remain forward-looking.
 **What shipped**:
 - Each specimen's `processed/` subdirectory holds one CSV per test (columns: `time_windowed`, `true_strain_3w`, `true_stress_1w`, `true_strain_rate_3w`, `adiabatic_temp_rise_1w`, …).
-- `CalibrationExperimentLoader._load_csv()` reads them into numpy arrays via the stdlib `csv` module.
+- `CalibrationExperimentLoader` reads each file once, hashes those bytes and parses them into numpy arrays (`_parse_csv`, stdlib `csv` module).
 - TTL files reference the CSVs via `dyn:hasAnalysisFile` / `dyn:hasFilePath`.
 
 **When to migrate to Parquet / HDF5** (the design below still applies):
