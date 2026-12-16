@@ -1731,6 +1731,7 @@ class _FEASubForm(QWidget):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
+        push_paths = [folder]
         try:
             rdf_core.safe_delete_path(folder)
             if self._specimen_folder and self._specimen_id and self._specimen_uri:
@@ -1742,10 +1743,15 @@ class _FEASubForm(QWidget):
                     f"{_DYN_NS}hasModel", model_uri,
                     self.ontology_manager.namespace_manager,
                 )
+                push_paths.append(specimen_ttl)
         except Exception as exc:
             logger.error("Failed to delete model: %s", exc, exc_info=True)
             QMessageBox.critical(self, "Delete Failed", str(exc))
             return
+
+        push_saved_paths(
+            self._find_main_window(), f"fea model: delete {folder.name}", push_paths,
+        )
 
         self.ontology_manager.bump_disk_reload_count()
         self._edit_target = None

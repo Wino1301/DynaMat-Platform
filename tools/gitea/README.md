@@ -312,7 +312,8 @@ On launch the app pulls (`git pull --ff-only`) and shows a toolbar indicator
 (`Hub: up to date` / `offline` / `reconcile needed`). It pushes on three
 triggers: **on launch**, if an earlier push failed against an unreachable hub;
 **on save**, as each data-tree write is validated and persisted; and **on
-exit**, a final flush.
+delete**, for anything deleted in the app. Closing the app commits whatever is
+left without pushing; the next launch publishes it.
 
 When local and hub history have **diverged**, launch auto-reconciles by
 *rebasing* local commits onto the hub and republishing. Divergence is never
@@ -333,7 +334,8 @@ surfaces as a conflict for a human. Details: `src/dynamat/sync/README.md`.
 | LFS files contain `version https://git-lfs.github.com/...` | `git lfs pull` was not run, or `git-lfs` is not installed. |
 | Sync hangs on VPN; TLS handshake takes ~10 s | **Hub-side fix, not yours** — the hub's adapter MTU must be lowered (1300) so its packets fit the VPN tunnel. Report it to the admin; no per-client configuration exists for this. |
 | Hub unreachable — times out, never handshakes | Check what `<HUB-HOST>` resolves to **before** assuming the service is down. The hub has been healthy while an address change left clients unable to route to it. |
-| `git status` is slow in the data tree | `git config core.fsmonitor true` and `git config core.untrackedCache true`. The app sets these on launch. |
+| `git status` is slow in the data tree | `git config core.fsmonitor true` and `git config core.untrackedCache true`. The app sets these on launch, each only where the drive supports it. |
+| New tests are missing from `git status` and never sync (data tree on an exFAT drive) | `core.untrackedCache` is on, and exFAT folders keep their time when a file is added. `git config core.untrackedCache false`; the app does this on launch. |
 
 ---
 

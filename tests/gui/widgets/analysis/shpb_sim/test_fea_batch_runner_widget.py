@@ -165,9 +165,12 @@ class TestDeleteSimRun:
         )
         w._append_log = Mock()
         w._plot_specimen = Mock()
+        w.main_window = object()
         return w
 
-    def test_delete_calls_safe_delete_and_unlink(self, del_widget, tmp_path, monkeypatch):
+    def test_delete_calls_safe_delete_and_unlink(
+        self, del_widget, push_spy, tmp_path, monkeypatch,
+    ):
         sdir = tmp_path / "DYNML-SS316-0001"
         run = sdir / "DYNML-SS316-0001_SimRun_001"
         run.mkdir(parents=True)
@@ -206,6 +209,11 @@ class TestDeleteSimRun:
         )]
         del_widget.ontology_manager.bump_disk_reload_count.assert_called_once()
         del_widget._plot_specimen.assert_called_once_with("DYNML-SS316-0001")
+        # The run folder, and the specimen TTL that lost its link.
+        push_spy.assert_called_once_with(
+            del_widget.main_window, "sim: delete DYNML-SS316-0001_SimRun_001",
+            [run, sdir / "DYNML-SS316-0001_specimen.ttl"],
+        )
 
     def test_no_current_specimen_is_noop(self, del_widget, monkeypatch):
         del_widget._current_plot_specimen = None

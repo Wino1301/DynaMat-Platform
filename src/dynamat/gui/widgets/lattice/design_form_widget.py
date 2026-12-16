@@ -619,6 +619,8 @@ class LatticeDesignFormWidget(QWidget):
             QMessageBox.critical(self, "Delete Failed", str(exc))
             return
 
+        push_saved_paths(self.main_window, f"design: delete {name}", [ttl_path])
+
         self.ontology_manager.bump_disk_reload_count()
         sub.clear()
         if self.preview_edit is not None:

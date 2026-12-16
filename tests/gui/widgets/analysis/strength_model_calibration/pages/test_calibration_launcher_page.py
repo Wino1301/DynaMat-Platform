@@ -602,9 +602,12 @@ class TestDeleteRuns:
         self._stub_blockers(monkeypatch, [])
         self._accept(monkeypatch)
         calls = self._capture_deletes(monkeypatch)
+        push = MagicMock()
+        monkeypatch.setattr(CLP, "push_saved_paths", push)
         p._on_delete_clicked()
         assert calls == [Path(s.run_dir) for s in runs]
         stub_om.bump_disk_reload_count.assert_called_once()
+        push.assert_called_once_with(None, "calibration: delete 3 runs", calls)
 
     def test_multi_delete_needs_the_second_confirmation(
         self, qtbot, state, stub_om, monkeypatch,
@@ -708,12 +711,16 @@ class TestDeleteRuns:
         self._stub_blockers(monkeypatch, [])
         self._accept(monkeypatch)
         calls = self._capture_deletes(monkeypatch, failing={"run1"})
+        push = MagicMock()
+        monkeypatch.setattr(CLP, "push_saved_paths", push)
         errors: list = []
         monkeypatch.setattr(p, "show_error", lambda *a, **kw: errors.append(a))
         p._on_delete_clicked()
         assert calls == [Path(s.run_dir) for s in runs]     # all attempted
         assert errors and errors[0][0] == "Delete Incomplete"
         assert "Deleted 2 run(s); 1 could not" in errors[0][1]
+        # The two that went are pushed; the one still on disk is not.
+        assert [d.name for d in push.call_args.args[2]] == ["run0", "run2"]
         stub_om.bump_disk_reload_count.assert_called_once()
 
     def test_total_failure_skips_the_reload(

@@ -14,6 +14,8 @@ Validates that:
   opened until the wizard was reset.
 - "Delete Selected Test" takes a test's own files on a specimen row, never
   the specimen folder, and deletes a folder only for an elastic row.
+- A delete hands the removed files, and the specimen TTL whose link it
+  dropped, to the hub push; a failed delete pushes nothing.
 - A new elastic test starts without an earlier pick's loaded test, resumes
   the one already under way, and clears the table selection.
 """
@@ -26,7 +28,9 @@ from unittest.mock import MagicMock
 import pandas as pd
 import pytest
 
+from dynamat.gui.parsers import rdf_core
 from dynamat.gui.widgets.analysis.shpb.constants import DYN_NS
+from dynamat.gui.widgets.analysis.shpb.pages import specimen_selection_page
 from dynamat.gui.widgets.analysis.shpb.pages.specimen_selection_page import (
     SpecimenSelectionPage,
 )
@@ -161,6 +165,59 @@ class TestDeleteFolderOnlyForAnElasticRow:
         page._delete_selected_test()
         assert asked == []
         assert page.warnings == ["No Test Selected"]
+
+
+class TestDeleteIsPushed:
+
+    @pytest.fixture
+    def pushed(self, page, monkeypatch) -> list[tuple]:
+        """Accept the delete, remove nothing, record the push."""
+        calls: list[tuple] = []
+        monkeypatch.setattr("dynamat.ontology.query.calibrations_using_tests", lambda *_a: [])
+        monkeypatch.setattr(page, "_confirm_test_delete", lambda *_a: True)
+        monkeypatch.setattr(rdf_core, "safe_delete_path", lambda _p: True)
+        monkeypatch.setattr(rdf_core, "remove_triple", lambda *_a: True)
+        monkeypatch.setattr(specimen_selection_page.QMessageBox, "information", lambda *_a: None)
+        monkeypatch.setattr(
+            specimen_selection_page, "push_saved_paths",
+            lambda window, message, paths: calls.append((window, message, [p.name for p in paths])),
+        )
+        return calls
+
+    @pytest.fixture
+    def picked_test(self, page, specimen_row, monkeypatch):
+        folder = Path(specimen_row["file_path"]).parent
+        (folder / "raw").mkdir()
+        (folder / "raw" / "DYNML_AL7075T6_0018_SHPBTest_raw.csv").write_text("", encoding="utf-8")
+        monkeypatch.setattr(page, "_find_test_ttl",
+                            lambda _uri: folder / "DYNML_AL7075T6_0018_SHPBTest.ttl")
+        page._on_selection_changed(specimen_row)
+
+    def test_specimen_test(self, page, picked_test, pushed):
+        page._delete_selected_test()
+        assert pushed == [(
+            page._wizard_stub.main_window,
+            "shpb test: delete DYNML_AL7075T6_0018_SHPBTest",
+            ["DYNML_AL7075T6_0018_SHPBTest.ttl",
+             "DYNML_AL7075T6_0018_SHPBTest_raw.csv",
+             f"{_SPECIMEN_ID}_specimen.ttl"],
+        )]
+
+    def test_elastic_test(self, page, elastic_row, pushed):
+        page._on_selection_changed(elastic_row)
+        page._delete_selected_test()
+        assert pushed == [(
+            page._wizard_stub.main_window, f"shpb test: delete {_ELASTIC_ID}", [_ELASTIC_ID],
+        )]
+
+    def test_a_failed_delete_pushes_nothing(self, page, picked_test, pushed, monkeypatch):
+        def _in_use(_path):
+            raise OSError("in use by another process")
+
+        monkeypatch.setattr(rdf_core, "safe_delete_path", _in_use)
+        page._delete_selected_test()
+        assert pushed == []
+        assert page.warnings == ["Delete Failed"]
 
 
 # ============================================================================
