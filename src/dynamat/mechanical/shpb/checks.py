@@ -88,8 +88,8 @@ no specimen, no reflected wave) run the same numbers with these
 substitutions: check 2 measures the bar wave speed from the incident ->
 transmitted arrivals, ``(d_inc + d_trs) / (t_transmitted - t_incident)``
 (:func:`~dynamat.mechanical.shpb.core.pulse_characteristics.calculate_measured_wave_speed`,
-the function that computes the record's ``dyn:hasMeasuredWaveSpeed``, so
-the check shows the stored value), in the same band (around the incident
+the function behind the ``dyn:hasMeasuredWaveSpeed`` a record stores on a
+bar whose echo is unusable), in the same band (around the incident
 bar material's wave speed); checks 7 and 8 are ``n/a`` (the v2 estimators are
 three-pulse rules); check 9 judges the transmission coefficient ``TC``
 (the calibration certificate's value) with the trust card's own band

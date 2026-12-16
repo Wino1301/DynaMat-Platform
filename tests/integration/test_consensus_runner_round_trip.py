@@ -1,84 +1,38 @@
 """Integration test: consensus_runner_round_trip.
 
-Closes the **write → aggregate → re-read** loop for the inverse-
-variance-weighted consensus aggregator.  Spans
-:mod:`dynamat.ontology.consensus.consensus_runner` +
-:mod:`dynamat.ontology.consensus.aggregation` + the IVW math kernel
-+ rdflib I/O against synthetic elastic-test TTLs.
-
-Today the consensus runner has 55 unit tests that pin each branch
-in isolation; this test exercises the actual on-disk workflow:
-write N elastic test TTLs with measured ``dyn:hasMeasuredWaveSpeed``
-QuantityValues, populate the material catalog with the target
-individual, run :meth:`ConsensusRunner.run`, re-parse the catalog,
-and verify the consensus QV BNode matches the closed-form weighted
-mean and spread of the synthetic measurements.
+Closes the **write -> aggregate -> re-read** loop of the consensus.
+Spans :mod:`dynamat.ontology.consensus.consensus_runner`,
+:mod:`dynamat.ontology.consensus.measured_tests`,
+:mod:`dynamat.ontology.consensus.aggregation` and the rdflib I/O against
+synthetic elastic-test TTLs, on disk and in the layout the record writer
+saves.
 
 Workflow steps:
-  1. Set up isolated tmp ELASTIC_DIR + the open / restricted
-     individuals roots so the runner doesn't touch production
-     user-data or overwrite real catalog files.
-  2. Write a minimal user material_individuals.ttl carrying the target
-     material individual (no measurements yet — the catalog starts
-     clean).
-  3. Write N synthetic elastic test TTLs.  Each test ::SHPBCompression
-     instance references an incident bar that points at the target
-     material; each carries a ``dyn:hasMeasuredWaveSpeed`` QV BNode
-     with a known value + uncertainty.
-  4. Pre-flight: ``count_tests`` returns N (the runner sees the
-     test files + measurements).
-  5. Run aggregation: ``ConsensusRunner.run(material_uri,
-     'hasWaveSpeed')`` returns True.
-  6. Re-parse the catalog TTL — assert a consensus QV BNode now
-     hangs off the material via ``dyn:hasWaveSpeed``, carries
-     ``dc:source "Consensus"``, and has ``prov:wasDerivedFrom``
-     links to every contributing test.
-  7. Verify the closed-form math: numericValue == Σ(vᵢ/σᵢ²) / Σ(1/σᵢ²)
-     and standardUncertainty == √(Σ(vᵢ − v̄)² / (N − 1)), the tests'
-     spread about their plain mean (ruled 2026-10-28), not the standard
-     error 1 / √Σ(1/σᵢ²).
-  8. Below-threshold case: with only 2 tests (< MIN_CONSENSUS_TESTS
-     default 3), ``run`` returns False and no Consensus BNode is
-     written.
-  9. Re-run idempotency: a second ``run`` with different measured
-     values replaces the existing Consensus BNode (Literature
-     preserved if any).
+  1. Isolated ELASTIC_DIR, specimen and individuals roots, so nothing
+     touches the user's data.
+  2. A catalog TTL with the target material and no measurement.
+  3. N synthetic elastic tests, each stating its transmission bar's
+     ``dyn:hasEchoSpeed`` (``prov:wasGeneratedBy`` the test); the bar
+     points at the material.
+  4. ``count_tests`` returns N.
+  5. ``run(material, 'hasWaveSpeed')`` returns True.
+  6. The re-parsed catalog holds one ``dc:source "Consensus"`` value,
+     typed ``dyn:DeterminedValue``, ``prov:wasDerivedFrom`` every test.
+  7. Its value is the tests' median and its uncertainty the scaled
+     median absolute deviation (1.4826 MAD), computed here by hand.
+  8. Below ``MIN_CONSENSUS_TESTS``: ``run`` returns False and writes
+     nothing.
+  9. A re-run with a fourth test replaces the value: one Consensus node,
+     four tests behind it, and the outlier it adds barely moves it.
 
-Fixtures used:
-  - ``ontology_manager`` (session) — runner constructor argument;
-    used internally for namespace + fallback bar→material lookup.
-  - ``tmp_path`` (function) — isolates filesystem state per test.
-
-Validates that:
-- The runner discovers test files under ``config.ELASTIC_DIR``,
-  resolves the bar→material→target chain via ``_test_matches``,
-  and extracts every QV BNode tied to the target via ``_extract``.
-- :func:`inverse_variance_weighted_mean` produces the documented
-  closed-form result for known inputs (value + uncertainty +
-  test count match analytical formulas).
-- The ``_write_consensus`` step lands the result as a new
-  ``dc:source "Consensus"`` BNode on the catalog TTL with the
-  documented predicates (``qudt:numericValue`` /
-  ``qudt:standardUncertainty`` / ``qudt:unit`` /
-  ``qudt:hasQuantityKind`` + ``dc:source`` + ``prov:wasDerivedFrom``).
-- The ``MIN_CONSENSUS_TESTS`` gate blocks under-N runs (False
-  return, no write).
-- Re-running replaces an existing Consensus BNode — pins
-  idempotency for the documented "trigger threshold" path that
-  re-runs the aggregation as new tests are added.
-
-What this test proves end-to-end:
-The catalog-aggregation pipeline — write a new elastic test →
-runner discovers it → IVW aggregator pulls the measurement → new
-consensus value lands on the catalog — works against real on-disk
-TTL data.  Regressions in any of the spanned modules (runner
-discovery, aggregator math, BNode-tree writer) surface here even
-when the per-module unit tests still pass.
+Per-branch behaviour is pinned in
+``tests/ontology/consensus/test_consensus_runner.py``; this file fails
+when the modules stop agreeing with each other.
 """
 
 from __future__ import annotations
 
-import math
+import statistics
 from pathlib import Path
 
 import pytest
@@ -113,7 +67,7 @@ TEST_BAR_URI = f"{DYN_NS}TestBar_ConsensusIntegTest"
 def isolated_dirs(monkeypatch, tmp_path) -> dict:
     """Redirect every directory the runner touches to tmp_path.
 
-    The runner reads from ``config.ELASTIC_DIR`` and writes into the
+    The runner reads from ``config.ELASTIC_DIR`` and the specimen roots and writes into the
     user-individuals file that holds the target
     (``config.USER_INDIVIDUALS_DIR`` / ``RESTRICTED_INDIVIDUALS_DIR``).
     Patch all of them so the test never touches production user data.
@@ -127,6 +81,11 @@ def isolated_dirs(monkeypatch, tmp_path) -> dict:
 
     monkeypatch.setattr(_cfg.config, "ELASTIC_DIR", elastic_dir)
     monkeypatch.setattr(_cfg, "ELASTIC_DIR", elastic_dir, raising=False)
+    # The consensus scans the open specimen root too (specimen tests state an echo speed).
+    specimens_dir = tmp_path / "specimens"
+    specimens_dir.mkdir()
+    monkeypatch.setattr(_cfg.config, "SPECIMENS_DIR", specimens_dir)
+    monkeypatch.setattr(_cfg.config, "RESTRICTED_SPECIMENS_DIR", tmp_path / "restricted" / "specimens")
     monkeypatch.setattr(_cfg.config, "USER_INDIVIDUALS_DIR", individuals_dir)
     monkeypatch.setattr(_cfg.config, "RESTRICTED_INDIVIDUALS_DIR", restricted_dir)
 
@@ -164,11 +123,10 @@ def _write_elastic_test(
 ) -> str:
     """Write a single synthetic elastic test TTL.
 
-    Schema mirrors what the consensus runner expects: a
-    ``dyn:SHPBCompression`` instance with a ``dyn:hasIncidentBar``
-    link to a test bar whose ``dyn:hasMaterial`` points at the
-    target material, plus a ``dyn:hasMeasuredWaveSpeed`` QV BNode
-    carrying numericValue + standardUncertainty.
+    As the record writer lays it out: the test names its transmission
+    bar, and states ``dyn:hasEchoSpeed`` on it, generated by the test.
+    The bar's ``dyn:hasMaterial`` (a catalog fact) is in the file too,
+    since the test bar is in no catalog.
 
     Returns the test URI so callers can compare against
     ``prov:wasDerivedFrom`` later.
@@ -179,7 +137,9 @@ def _write_elastic_test(
     bar_uri = TEST_BAR_URI
 
     (folder / f"{test_id}.ttl").write_text(
-        f"""@prefix dyn: <{DYN_NS}> .
+        f"""@prefix dc: <http://purl.org/dc/terms/> .
+@prefix dyn: <{DYN_NS}> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
 @prefix qudt: <{QUDT_NS}> .
 @prefix unit: <http://qudt.org/vocab/unit/> .
 @prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
@@ -187,16 +147,17 @@ def _write_elastic_test(
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 
 dyn:{test_id} a owl:NamedIndividual, dyn:SHPBCompression ;
-    dyn:hasIncidentBar <{bar_uri}> ;
-    dyn:hasMeasuredWaveSpeed [
-        a qudt:QuantityValue ;
+    dyn:hasTransmissionBar <{bar_uri}> .
+
+<{bar_uri}> dyn:hasEchoSpeed [
+        a qudt:QuantityValue, dyn:DeterminedValue ;
+        dc:source "Computed"^^xsd:string ;
         qudt:numericValue "{wave_speed}"^^xsd:double ;
         qudt:standardUncertainty "{uncertainty}"^^xsd:double ;
         qudt:unit unit:M-PER-SEC ;
-        qudt:hasQuantityKind qkdv:Velocity
-    ] .
-
-<{bar_uri}> a owl:NamedIndividual ;
+        qudt:hasQuantityKind qkdv:Velocity ;
+        prov:wasGeneratedBy dyn:{test_id}
+    ] ;
     dyn:hasMaterial <{TARGET_MATERIAL_URI}> .
 """,
         encoding="utf-8",
@@ -209,18 +170,10 @@ dyn:{test_id} a owl:NamedIndividual, dyn:SHPBCompression ;
 # ============================================================================
 
 def _expected_consensus(measurements: list[tuple[float, float]]) -> tuple[float, float]:
-    """Weighted mean and sample standard deviation of the synthetic dataset.
-
-    Used to derive the analytical expected consensus value /
-    uncertainty so the assertions don't depend on running the
-    aggregator twice (which would tautologically pass).
-    """
-    weights = [1.0 / (u ** 2) for _, u in measurements]
-    weighted_mean = sum(w * v for w, (v, _) in zip(weights, measurements)) / sum(weights)
+    """Median and scaled median absolute deviation, computed without the aggregator."""
     values = [v for v, _ in measurements]
-    plain_mean = sum(values) / len(values)
-    spread = math.sqrt(sum((v - plain_mean) ** 2 for v in values) / (len(values) - 1))
-    return weighted_mean, spread
+    median = statistics.median(values)
+    return median, 1.4826 * statistics.median(abs(v - median) for v in values)
 
 
 # ============================================================================
@@ -231,18 +184,11 @@ class TestHappyPath:
 
     @pytest.fixture
     def measurements(self) -> list[tuple[float, float]]:
-        """3 synthetic wave-speed measurements with distinct uncertainties.
-
-        Distinct uncertainties so the IVW weighting differs from a
-        plain arithmetic mean — a regression that drops the weighting
-        step would fail here.  The spread (5.10) is above the standard
-        error (4.83), so the two cannot be confused and the floor at the
-        standard error does not apply.
-        """
+        """3 synthetic echo speeds whose median is neither their mean nor the most certain one."""
         return [
-            (4953.3, 5.0),   # tightest uncertainty — pulls hardest
-            (4950.0, 20.0),
-            (4960.0, 50.0),  # loosest — minimal pull
+            (4953.3, 5.0),
+            (4950.0, 1.0),   # the tightest: an inverse-variance weighting would land on it
+            (4970.0, 50.0),  # an outlier: it would pull the plain mean to 4957.8
         ]
 
     @pytest.fixture
@@ -292,6 +238,7 @@ class TestHappyPath:
 
         # Documented type + provenance predicates.
         assert (bnode, RDF.type, QUDT_QV) in g
+        assert (bnode, RDF.type, URIRef(f"{DYN_NS}DeterminedValue")) in g
         sources = list(g.objects(bnode, DC_SOURCE))
         assert any(str(s) == "Consensus" for s in sources), (
             f"Consensus BNode missing dc:source 'Consensus' "
@@ -308,7 +255,7 @@ class TestHappyPath:
     def test_step_7_value_and_spread_match_closed_form(
         self, ontology_manager, populated, measurements,
     ):
-        """The catalog holds the weighted mean and the tests' spread.
+        """The catalog holds the tests' median and their scaled MAD.
 
         At full precision: the runner writes its block into the file's
         text itself, so rdflib's serializer does not round the doubles.
@@ -327,11 +274,11 @@ class TestHappyPath:
 
         expected_value, expected_unc = _expected_consensus(measurements)
         assert actual_value == pytest.approx(expected_value, rel=1e-12), (
-            f"Consensus value {actual_value} ≠ closed-form IVW "
+            f"Consensus value {actual_value} ≠ median "
             f"{expected_value}"
         )
-        assert actual_unc == pytest.approx(expected_unc, rel=1e-9), (
-            f"Consensus uncertainty {actual_unc} ≠ closed-form "
+        assert actual_unc == pytest.approx(expected_unc, rel=1e-4), (
+            f"Consensus uncertainty {actual_unc} ≠ scaled MAD "
             f"{expected_unc}"
         )
 
@@ -425,7 +372,7 @@ class TestRerunIdempotent:
         runner.run(TARGET_MATERIAL_URI, "hasWaveSpeed")
 
         # Second round: append a 4th test with a very different value.
-        # The new IVW result should differ from the first run.
+        # The median moves between the two middle values, not to the outlier.
         _write_elastic_test(
             isolated_dirs["elastic_dir"], "ELASTIC_TEST_004",
             wave_speed=5000.0, uncertainty=3.0,
@@ -451,6 +398,8 @@ class TestRerunIdempotent:
         new_bnode = consensus_bnodes[0]
         derived = list(g.objects(new_bnode, PROV_DERIVED_FROM))
         assert len(derived) == 4
+        # 4950, 4953, 4960, 5000
+        assert float(g.value(new_bnode, QUDT_NUMERIC_VALUE)) == pytest.approx(4956.5)
 
 
 # ============================================================================

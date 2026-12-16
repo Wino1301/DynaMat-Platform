@@ -53,8 +53,8 @@ Ontology Terms
   five pulse QuantityValue nodes: ``"Computed"`` and the test
   (``dyn:_val_equipment`` here, renamed to the test URI at export)
 - ``dyn:hasMeasuredWaveSpeed`` — rendered in the PulseCharacteristics
-  group; on an elastic test the export page recomputes it from the
-  raw signals and replaces the form value
+  group; the export recomputes it for an elastic test on a
+  ``dyn:isEchoUnusable`` bar and drops it on any other test
 - ``dyn:hasTestTemperature`` / ``dyn:hasHeatingRate`` /
   ``dyn:hasTemperatureStabilizationTime`` — optional
   high-temperature test conditions, inherited from

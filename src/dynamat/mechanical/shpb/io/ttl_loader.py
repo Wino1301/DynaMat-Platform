@@ -99,6 +99,15 @@ OA = Namespace("http://www.w3.org/ns/oa#")
 # Target unit for state.sampling_interval (SHPB-native timescale)
 _SAMPLING_INTERVAL_TARGET_UNIT = str(UNIT.MicroSEC)
 
+#: The export page's consensus exclusions (2026-12-10): one flag per
+#: consensus a test informs, and the reason they share.  Export form data,
+#: never equipment form data.
+CONSENSUS_EXCLUSION_FIELDS = (
+    f"{DYN_NS}isExcludedFromEchoSpeedConsensus",
+    f"{DYN_NS}isExcludedFromRiseTimeConsensus",
+    f"{DYN_NS}hasConsensusExclusionReason",
+)
+
 # Properties on SHPBCompression that are not equipment form data: links to
 # sub-instances, values the export computes, and the provenance stamps the
 # writer sets.  Until 2026-10-13 the per-pulse detection links, the
@@ -121,7 +130,8 @@ _SUB_INSTANCE_PREDICATES = {
     f"{DYN_NS}performedOn",
     # Computed by the export from the analysed signal, and its timestamp.
     # (dyn:hasMeasuredWaveSpeed stays: a read-only field of the elastic
-    # equipment form, recomputed on every export.)
+    # equipment form; the export recomputes it on a dyn:isEchoUnusable bar
+    # and drops it on any other.)
     f"{DYN_NS}hasPulseRiseTime",
     f"{DYN_NS}hasAnalysisTimestamp",
     # The alignment's results and its shift search (alignment form data and
@@ -481,6 +491,8 @@ class TestTTLLoader:
                 # New DQV fields
                 f"{DYN_NS}isAssessmentOverridden",
                 f"{DYN_NS}hasOverrideReason",
+                # Consensus exclusions (export page, 2026-12-10)
+                *CONSENSUS_EXCLUSION_FIELDS,
             ):
                 continue
 
@@ -680,6 +692,12 @@ class TestTTLLoader:
         override_reason = self._get_literal(self._test_uri, DYN.hasOverrideReason)
         if override_reason is not None:
             form_data[f"{DYN_NS}hasOverrideReason"] = str(override_reason)
+
+        # Consensus exclusions (export page, 2026-12-10)
+        for field in CONSENSUS_EXCLUSION_FIELDS:
+            value = self._get_literal(self._test_uri, URIRef(field))
+            if value is not None:
+                form_data[field] = str(value) if field.endswith("Reason") else bool(value)
 
         # Legacy validity fields (backward compat with old TTL files)
         if not override_flag:

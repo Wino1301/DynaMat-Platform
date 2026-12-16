@@ -1,13 +1,33 @@
 """
-Inverse-variance weighted mean aggregation for consensus values.
+Median aggregation for consensus values.
 
-The consensus value is the inverse-variance weighted mean; its
-uncertainty is the sample standard deviation of the contributing tests,
-the spread one test shows about the mean (ruled 2026-10-28).  The
-standard error of the weighted mean (``1 / sqrt(sum of weights)``) is
-kept beside it: it assumes the tests are independent and their reported
-uncertainties complete, and on the C350 elastics it came out about 30
-times smaller than their observed spread (0.54 vs 15.5 m/s).
+The consensus value is the median of the contributing tests; its
+uncertainty is their scaled median absolute deviation (MAD), or the
+median's standard error when the MAD is zero (ruled 2026-12-10).
+
+- **Why the median.** A consensus gathers every test that informs it
+  (on the C350 bars, 260 echo speeds; on one copper shaper, 174 rise
+  times), and a few far-off tests must not move it.  The median ignores
+  how far they are; the inverse-variance weighted mean it replaced
+  (2026-10-28 to 2026-12-10) followed them.
+- **Why the scaled MAD.** It describes how much one test scatters, as
+  the standard deviation does (ruled 2026-10-28: the spread of the
+  tests, not the precision of the consensus), and like the median it
+  ignores outliers: ``1.4826 * median(|x - median|)`` equals the
+  standard deviation for normal scatter, and up to half the tests can
+  be far off without moving it.  Paired with the median, the standard
+  deviation would give a value outliers cannot move but an error bar
+  they can.
+- **Zero MAD.** When more than half the tests hold the same value the
+  MAD is zero though the others scatter; the median's standard error
+  (``1.2533 * SD / sqrt(n)``, kept as :attr:`ConsensusResult.standard_error`)
+  is stated instead.  It is not a floor under every MAD: it comes from
+  the standard deviation, so one far-off test raises it (42 echo speeds
+  4900-4940 m/s and one at 9000: standard error 122 m/s, MAD 15.6 m/s),
+  and a floor would hand the error bar back to the outliers.
+
+On the C350 echo speeds of 2026-12-10 (260 tests): median 4918.9 m/s,
+scaled MAD 7.6 m/s, SD 10.0 m/s, standard error of the median 0.78 m/s.
 
 Role
 ----
@@ -18,12 +38,12 @@ results with TTL I/O and ``qudt:QuantityValue`` BNode construction.
 
 Ontology Terms
 --------------
-None — this module is pure numerics. Ontology coupling lives in
+None -- this module is pure numerics. Ontology coupling lives in
 :mod:`dynamat.ontology.consensus.consensus_runner`.
 
 Related Modules
 ---------------
-- :mod:`dynamat.ontology.consensus.consensus_runner` — caller; wraps this
+- :mod:`dynamat.ontology.consensus.consensus_runner` -- caller; wraps this
   aggregator with TTL I/O and ``qudt:QuantityValue`` BNode construction.
 """
 
@@ -31,14 +51,20 @@ from __future__ import annotations
 
 import math
 import statistics
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+
+#: Scales the MAD to the standard deviation of normal scatter (1 / Phi^-1(3/4)).
+MAD_TO_SD = 1.4826
+
+#: Ratio of the median's standard error to the mean's for normal scatter (sqrt(pi / 2)).
+MEDIAN_SE_FACTOR = math.sqrt(math.pi / 2)
 
 
 @dataclass(frozen=True)
 class ConsensusResult:
     """
-    Result of an inverse-variance weighted aggregation.
+    Result of a median aggregation.
 
     Consumed only by :class:`ConsensusRunner` today, which serializes the
     result as a ``qudt:QuantityValue`` BNode with ``dc:source "Consensus"``
@@ -47,82 +73,63 @@ class ConsensusResult:
     Attributes
     ----------
     value : float
-        Weighted mean of the measurements.
+        Median of the measurements.
     uncertainty : float
-        Sample standard deviation of the measurements about their plain
-        mean, never below :attr:`standard_error` (the reported
-        uncertainty itself when only one remains).
+        The scaled MAD (:data:`MAD_TO_SD` times the median absolute
+        deviation), or :attr:`standard_error` when the MAD is zero: the
+        spread of one test, written as ``qudt:standardUncertainty``.
     standard_error : float
-        Standard error of the weighted mean, ``1 / sqrt(sum of weights)``.
+        Standard error of the median, ``1.2533 * SD / sqrt(n)``: the
+        precision of the consensus value itself (logged, not written).
     n_tests : int
-        Number of contributing measurements.
+        Number of measurements aggregated.
     test_uris : list of str
-        URIs of the contributing test instances.
-
-    See Also
-    --------
-    inverse_variance_weighted_mean : Factory that produces this result.
-    dynamat.ontology.consensus.consensus_runner.ConsensusRunner :
-        Serializes a ``ConsensusResult`` into catalog TTL.
+        URIs of the contributing tests, in input order.
     """
 
     value: float
     uncertainty: float
     standard_error: float
     n_tests: int
-    test_uris: List[str] = field(default_factory=list)
+    test_uris: list[str] = field(default_factory=list)
 
 
-def inverse_variance_weighted_mean(
-    measurements: List[Tuple[float, float, str]],
+def median_consensus(
+    measurements: Sequence[tuple[float, str]],
     min_tests: int = 3,
-) -> Optional[ConsensusResult]:
+) -> ConsensusResult | None:
     """
-    Compute an inverse-variance weighted mean from test measurements.
-
-    Inverse-variance weighting is chosen so that tests with smaller
-    reported uncertainty contribute more to the consensus — higher
-    confidence inputs pull the mean proportionally harder.  The
-    ``min_tests`` gate prevents a consensus being published before enough
-    independent measurements have been collected.
+    The median of *measurements*, with the scaled MAD as its uncertainty.
 
     Parameters
     ----------
-    measurements : list of (value, uncertainty, test_uri)
-        Each entry is a measured value with its standard uncertainty and
-        the URI of the test that produced it.  Entries with uncertainty
-        ``<= 0`` are silently skipped.
+    measurements : sequence of (value, test_uri)
+        One measured value per test; non-finite values are dropped.
     min_tests : int, optional
-        Minimum number of valid measurements required.  Returns ``None``
-        if fewer valid measurements exist.  Defaults to ``3``.
+        Fewest measurements aggregated (default 3).
 
     Returns
     -------
     ConsensusResult or None
-        The weighted mean with the tests' sample standard deviation as
-        its uncertainty (and the standard error beside it), or ``None``
-        if fewer than *min_tests* valid measurements remain after
-        filtering.
+        ``None`` when fewer than *min_tests* finite values remain.
+
+    Examples
+    --------
+    >>> r = median_consensus([(10.0, "a"), (11.0, "b"), (12.0, "c"), (13.0, "d")])
+    >>> r.value, round(r.uncertainty, 4), round(r.standard_error, 4)
+    (11.5, 1.4826, 0.809)
     """
-    valid = [(v, u, uri) for v, u, uri in measurements if u > 0]
-
-    if len(valid) < min_tests:
+    kept = [(float(value), uri) for value, uri in measurements if math.isfinite(value)]
+    if len(kept) < min_tests:
         return None
-
-    weights = [1.0 / (u ** 2) for _, u, _ in valid]
-    total_weight = sum(weights)
-
-    weighted_mean = sum(w * v for w, (v, _, _) in zip(weights, valid)) / total_weight
-    standard_error = 1.0 / math.sqrt(total_weight)
-    values = [v for v, _, _ in valid]
-    # Never below the standard error: tests that agree exactly would
-    # otherwise claim a zero uncertainty, which readers take as none.
-    spread = max(statistics.stdev(values), standard_error) if len(values) > 1 else valid[0][1]
-
+    values = [value for value, _ in kept]
+    median = statistics.median(values)
+    mad = MAD_TO_SD * statistics.median(abs(value - median) for value in values)
+    standard_error = MEDIAN_SE_FACTOR * statistics.stdev(values) / math.sqrt(len(values))
     return ConsensusResult(
-        value=weighted_mean,
-        uncertainty=spread,
+        value=median,
+        uncertainty=mad if mad > 0 else standard_error,
         standard_error=standard_error,
-        n_tests=len(valid),
-        test_uris=[uri for _, _, uri in valid],
+        n_tests=len(kept),
+        test_uris=[uri for _, uri in kept],
     )

@@ -50,6 +50,8 @@ Validates that:
   legacy ``state.shift_search``; a record in the 2026-10-16 schema loads
   its box, region and search back equal; no result reaches the equipment
   or alignment form data.
+- The export page's consensus exclusions load into the export form data,
+  flags as booleans, and never reach the equipment form data.
 - All three ``PulseDetectionParams`` are classified — by URI suffix,
   and by the polarity / applied-series fallback, both of which read
   values stored as URIs rather than bare strings.
@@ -70,7 +72,7 @@ from rdflib.namespace import RDF
 from dynamat.gui.widgets.analysis.shpb.state.analysis_state import (
     SHPBAnalysisState,
 )
-from dynamat.mechanical.shpb.io.ttl_loader import TestTTLLoader
+from dynamat.mechanical.shpb.io.ttl_loader import CONSENSUS_EXCLUSION_FIELDS, TestTTLLoader
 
 
 DYN = Namespace("https://dynamat.utep.edu/ontology#")
@@ -281,6 +283,29 @@ class TestAlignmentFormData:
         # the results and the search link never reach the equipment form
         assert not any(k.endswith(("Shift", "hasShiftSearch", "hasFrontIndex"))
                        for k in state.equipment_form_data)
+
+
+class TestConsensusExclusions:
+    """One flag per consensus a test informs, and their reason (the export page, 2026-12-10)."""
+
+    def test_load_into_the_export_form_data(self, loader, ss316_0040_test_ttl, tmp_path):
+        graph = Graph().parse(ss316_0040_test_ttl, format="turtle")
+        test = DYN["DYNML_SS316_0040_SHPBTest"]
+        stored = {str(DYN.isExcludedFromEchoSpeedConsensus): True,
+                  str(DYN.isExcludedFromRiseTimeConsensus): False,
+                  str(DYN.hasConsensusExclusionReason): "gauge drift"}
+        assert tuple(stored) == CONSENSUS_EXCLUSION_FIELDS
+        for prop, value in stored.items():
+            graph.add((test, URIRef(prop), Literal(value)))
+        ttl = tmp_path / ss316_0040_test_ttl.name
+        graph.serialize(ttl, format="turtle")
+        state = SHPBAnalysisState()
+        assert loader.load(ttl, state) is True
+        assert {k: state.export_form_data[k] for k in stored} == stored
+        assert not set(stored) & set(state.equipment_form_data)
+
+    def test_absent_when_the_record_has_none(self, loaded_state):
+        assert not set(CONSENSUS_EXCLUSION_FIELDS) & set(loaded_state.export_form_data or {})
 
 
 class TestRetiredTukeyVocabulary:

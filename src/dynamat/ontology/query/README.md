@@ -207,5 +207,5 @@ elastic = discover_elastic_tests(config.ELASTIC_DIR)
 - `src/dynamat/ontology/core/README.md` — sibling module (graph + namespace manager)
 - `src/dynamat/ontology/cache/README.md` — sibling module (metadata cache)
 - `src/dynamat/ontology/qudt/README.md` — sibling module (units + conversion)
-- `src/dynamat/ontology/consensus/README.md` — sibling module (inverse-variance aggregation)
+- `src/dynamat/ontology/consensus/README.md` — sibling module (the tests' median)
 - `memory/project_sparql_fstring_hardening.md` — tracked hardening task

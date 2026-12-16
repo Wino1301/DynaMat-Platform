@@ -4,7 +4,8 @@ Consensus runner — query test TTL files, aggregate, and write consensus.
 Role
 ----
 Workflow layer of the consensus pipeline.  Scans elastic and specimen
-test directories for measured properties, delegates aggregation to
+test directories for measured properties, delegates aggregation (the
+median, with the scaled MAD as its uncertainty) to
 :mod:`dynamat.ontology.consensus.aggregation`, and writes the result as
 a consensus ``qudt:QuantityValue`` BNode on the target catalog
 individual.  The literature BNode (``dc:source "Literature"``) is never
@@ -23,8 +24,37 @@ under the package's ``class_individuals/`` tree: consensus is
 lab-derived data and the code repository is mirrored publicly.
 The write is surgical: only the target's Consensus ``[ ... ]`` block
 changes in the file (see :meth:`ConsensusRunner._write_consensus`).
-Specimen scanning covers both specimen roots so tests on restricted
-specimens contribute to their material's (restricted) consensus.
+A target written to the open root reads the open trees only (the
+elastic tests and the open specimen root): its ``prov:wasDerivedFrom``
+names every contributing test, and a restricted test's ID must not
+reach a file that syncs.  A controlled target also reads the restricted
+specimen root.  (Until 2026-12-10 the rise time read both roots for any
+shaper.)
+
+**Three consensus properties** (2026-12-10):
+
+- ``dyn:hasEchoSpeed`` on a bar: the tests' echo speeds measured on it
+  (each test states ``<its transmission bar> dyn:hasEchoSpeed [ ...
+  prov:wasGeneratedBy <test> ]`` in its own record).
+- ``dyn:hasWaveSpeed`` on a material: the same echo speeds, of every
+  bar made of the material.  A bar whose echo is unusable
+  (``dyn:isEchoUnusable`` in the catalog, since 2026-12-15: the DCS
+  ST4140 bars) contributes instead the front-based
+  ``dyn:hasMeasuredWaveSpeed``, (d_inc + d_trs) / lag, of its elastic
+  tests with a greased joint: the front crosses the joint, and the 13
+  DCS tests greased on the striker side only read 128 m/s low.  A test
+  on a gauge whose ``dyn:hasDistanceFromSpecimen`` was worked out from
+  test timing at an assumed speed (``dyn:DeterminedValue``; on a value
+  written before roles a ``dc:source`` in
+  :data:`DERIVED_DISTANCE_SOURCES`) does not count either: its front
+  speed returns that assumption (ruled 2026-10-26).  No distance enters
+  an echo speed.  Until 2026-12-10 every material read the front speed.
+- ``dyn:hasRiseTime`` on a pulse shaper: the tests' ``dyn:hasPulseRiseTime``.
+
+**A test can be kept out** by its operator (the SHPB export page):
+``dyn:isExcludedFromEchoSpeedConsensus`` keeps its echo speed out of the
+bar's and the material's consensus, ``dyn:isExcludedFromRiseTimeConsensus``
+its rise time out of the shaper's.  The values stay in the record.
 
 **A pulse shaper's rise time is kept per bar system** (since
 2026-11-20): the rise time depends on the bars the shaper is used on, so
@@ -34,41 +64,39 @@ Tests that name no incident bar pool into one untagged value (the
 pre-2026-11-20 shape).  When every contributing test names a bar, the
 first tagged write replaces a stored untagged (pooled) value.
 
-**An elastic test measures the bar wave speed only on independently
-measured gauges.**  Its speed is ``(d_inc + d_trs) / lag``; when either
-gauge's ``dyn:hasDistanceFromSpecimen`` was itself derived from test
-timing at an assumed speed (typed ``dyn:DeterminedValue``; a value
-written before roles: ``dc:source`` in :data:`DERIVED_DISTANCE_SOURCES`,
-``"Experimental"`` or ``"Computed"``), the measured speed is that
-assumption returned, so the test is left out
-of the wave-speed consensus (it still counts for the pulse-shaper rise
-time, which no gauge distance enters).  Ruled 2026-10-26, for the
-June 2026 sessions whose distances were recovered from the ST1018
-reflected lags and the elastic lags.
-
 Ontology Terms
 --------------
 - ``dyn:SHPBCompression`` — test class scanned as the source of measured values
-- ``dyn:hasMeasuredWaveSpeed`` — measured wave-speed value read from each test
+- ``dyn:hasEchoSpeed`` — a test's echo speed, stated on its transmission
+  bar (``prov:wasGeneratedBy`` the test); also the consensus target
+  property on bar individuals
+- ``dyn:isEchoUnusable`` — on a bar: its tests' echoes are not counted, its
+  elastic tests' front speeds are
+- ``dyn:hasMeasuredWaveSpeed`` — an elastic test's 10 % front speed (bars
+  with an unusable echo only)
+- ``dyn:hasLubricationCondition`` — whether the front crossed a greased joint
+- ``dyn:hasIncidentStrainGauge`` / ``dyn:hasTransmissionStrainGauge`` and
+  ``dyn:hasDistanceFromSpecimen`` — that test's gauges and, in their
+  catalog entries, whether their distances were measured
 - ``dyn:hasPulseRiseTime`` — measured rise-time value read from each test
 - ``dyn:hasWaveSpeed`` — consensus target property on material individuals
 - ``dyn:hasRiseTime`` — consensus target property on pulse-shaper individuals
-- ``dyn:Material`` / ``dyn:PulseShaper`` — catalog classes of the two targets;
-  name the canonical user file the consensus is written to
-- ``dyn:hasIncidentBar`` — traversed to resolve a test's bar for material matching
+- ``dyn:Material`` / ``dyn:Bar`` / ``dyn:PulseShaper`` — catalog classes of
+  the three targets; name the canonical user file the consensus is written to
+- ``dyn:hasTransmissionBar`` — the bar a test's echo speed is measured on
+- ``dyn:hasIncidentBar`` — a test's bar system (the per-bar rise time)
 - ``dyn:hasMaterial`` — links bar to material; lives in the ontology graph, not the test file
-- ``dyn:hasIncidentStrainGauge`` / ``dyn:hasTransmissionStrainGauge`` and
-  ``dyn:hasDistanceFromSpecimen`` — an elastic test's gauges and their
-  distances, whose ``dc:source`` decides whether the test measures the
-  wave speed (catalog entries; the ontology graph)
+- ``dyn:isExcludedFromEchoSpeedConsensus`` /
+  ``dyn:isExcludedFromRiseTimeConsensus`` — the operator keeps a test out
+- ``prov:wasGeneratedBy`` — ties an echo-speed value to its test
 - ``dyn:hasPulseShaper`` — links test to pulse shaper for rise-time matching
 - ``dyn:forIncidentBar`` — tags each per-bar-system rise-time Consensus
   value with the incident bar its tests used (``dyn:hasIncidentBar``)
 - ``qudt:QuantityValue`` — BNode pattern for the consensus value written back
 - ``dyn:DeterminedValue`` — value role of the consensus value written back
 - ``qudt:numericValue`` — numeric payload of the consensus BNode
-- ``qudt:standardUncertainty`` — the contributing tests' sample standard deviation (the standard error of the weighted mean is only logged)
-- ``qudt:unit`` — ``unit:M-PER-SEC`` (wave speed) or ``unit:MicroSEC`` (rise time)
+- ``qudt:standardUncertainty`` — the contributing tests' scaled MAD; the median's standard error when the MAD is 0
+- ``qudt:unit`` — ``unit:M-PER-SEC`` (wave and echo speed) or ``unit:MicroSEC`` (rise time)
 - ``qudt:hasQuantityKind`` — ``qkdv:Velocity`` or ``qkdv:Time``
 - ``dc:source`` — provenance marker; only ``"Consensus"`` BNodes are replaced
 - ``prov:wasDerivedFrom`` — link from consensus BNode to each contributing test URI
@@ -79,7 +107,8 @@ Related Modules
 - :mod:`dynamat.ontology.consensus.measured_tests` — reads the test files,
   each once and again only when it changed.
 - :mod:`dynamat.config` — supplies ``ELASTIC_DIR``, ``specimen_roots()``,
-  the user/restricted individuals dirs, and ``MIN_CONSENSUS_TESTS``.
+  the user/restricted individuals dirs, ``MIN_CONSENSUS_TESTS`` and
+  ``CONSENSUS_INDEX_CACHE`` (the index's file, across sessions).
 - :mod:`dynamat.ontology.catalog` — ``locate_individual_file`` (the
   stored entry) and ``individual_output_path`` (the class's canonical
   file, export-control routed): the target-file rules, shared with the
@@ -95,7 +124,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, List, Tuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.compare import isomorphic
@@ -107,7 +136,7 @@ from .. import turtle_text
 from ..catalog import individual_output_path, locate_individual_file
 from ..query.quantity_helpers import preferred_measurement
 from ..value_roles import DETERMINED, role_of_node
-from .aggregation import ConsensusResult, inverse_variance_weighted_mean
+from .aggregation import ConsensusResult, median_consensus
 from .measured_tests import MeasuredTestIndex
 
 if TYPE_CHECKING:
@@ -123,36 +152,39 @@ UNIT = Namespace("http://qudt.org/vocab/unit/")
 PROV = Namespace("http://www.w3.org/ns/prov#")
 DC = Namespace("http://purl.org/dc/terms/")
 
-#: ``dc:source`` values of a gauge distance derived from test data (an
-#: elastic shot's timing at an assumed wave speed), read on a distance
-#: written before value roles; a typed one says so by
-#: ``dyn:DeterminedValue``.  An elastic test on such a gauge does not
-#: count toward the wave-speed consensus.  The words go when the stored
-#: tree is backfilled with roles (the 8 pulse-lag distances become
-#: Determined).
-DERIVED_DISTANCE_SOURCES = frozenset({"Experimental", "Computed"})
-
 # rdflib's layout: a statement's predicates at 4 spaces, the lines of a
 # ``[ ... ]`` object under them at 12.  Used only when the file has no
 # block of its own to copy the indent from.
 _NESTED_INDENT = " " * 8
 _STATEMENT_BLOCK_INDENT = " " * 12
 
-# Consensus property name -> the measured property read from each test,
-# the consensus value's unit and quantity kind, and the catalog class of
-# the target individual, which names its canonical user file through
+# Consensus property name -> what each test contributes ("bar_speed": the
+# echo speed it states on its transmission bar, or its front speed when that
+# bar's echo is unusable; "rise_time": its dyn:hasPulseRiseTime), the flag that keeps a test out, the consensus
+# value's unit and quantity kind, and the catalog class of the target
+# individual, which names its canonical user file through
 # ``catalog.individuals_filename`` (Material -> material_individuals.ttl,
-# PulseShaper -> pulse_shaper_individuals.ttl).
+# Bar -> bar_individuals.ttl, PulseShaper -> pulse_shaper_individuals.ttl).
 _PROPERTY_CONFIG = {
     "hasWaveSpeed": {
-        "measured_prop": DYN.hasMeasuredWaveSpeed,
+        "measured": "bar_speed",
+        "excluded_by": DYN.isExcludedFromEchoSpeedConsensus,
         "unit": UNIT["M-PER-SEC"],
         "quantity_kind": QKDV.Velocity,
         "catalog_class": str(DYN.Material),
         "per_bar_system": False,
     },
+    "hasEchoSpeed": {
+        "measured": "bar_speed",
+        "excluded_by": DYN.isExcludedFromEchoSpeedConsensus,
+        "unit": UNIT["M-PER-SEC"],
+        "quantity_kind": QKDV.Velocity,
+        "catalog_class": str(DYN.Bar),
+        "per_bar_system": False,
+    },
     "hasRiseTime": {
-        "measured_prop": DYN.hasPulseRiseTime,
+        "measured": "rise_time",
+        "excluded_by": DYN.isExcludedFromRiseTimeConsensus,
         "unit": UNIT.MicroSEC,
         "quantity_kind": QKDV.Time,
         "catalog_class": str(DYN.PulseShaper),
@@ -164,19 +196,41 @@ _PROPERTY_CONFIG = {
 #: Tags a per-bar-system Consensus value with its incident bar.
 BAR_SYSTEM_TAG = DYN.forIncidentBar
 
-# What every runner reads of the test files.  Process-wide, not on a runner:
-# a new one is built after each saved test.
-_TESTS = MeasuredTestIndex()
+# Elastic tests whose bar joint was greased: the only ones whose front speed
+# counts (a dry joint delays the front; a test that states no condition does
+# not say).
+_GREASED_JOINT = frozenset({DYN.Lubrication_Both, DYN.Lubrication_BetweenBars})
 
-#: One aggregable measurement: (value, uncertainty, test URI, incident bar URI or None).
-_Measurement = Tuple[float, float, str, "str | None"]
+#: ``dc:source`` values of a gauge distance derived from test data (pulse
+#: lags at an assumed wave speed), read on a distance written before value
+#: roles; a typed one says so by ``dyn:DeterminedValue``.
+DERIVED_DISTANCE_SOURCES = frozenset({"Experimental", "Computed"})
+
+# What every runner reads of the test files.  Process-wide, not on a runner:
+# a new one is built after each saved test.  Kept on disk between sessions
+# (config.CONSENSUS_INDEX_CACHE), so a fresh process reads only the files
+# that changed since.
+_TESTS = MeasuredTestIndex(cache_file=config.CONSENSUS_INDEX_CACHE)
+
+
+def is_echo_unusable(graph: Graph, bar: Node) -> bool:
+    """Whether *bar*'s catalog entry in *graph* says its echo is unusable (``dyn:isEchoUnusable true``)."""
+    return graph.value(bar, DYN.isEchoUnusable) == Literal(True)
+
+
+class _Measurement(NamedTuple):
+    """One test's contribution to a consensus."""
+
+    value: float
+    test: str
+    bar_system: str | None   # the test's incident bar (the per-bar rise time)
 
 
 class ConsensusRunner:
     """
     Query test files, aggregate measured values, write consensus QV BNodes.
 
-    Workflow wrapper around :func:`inverse_variance_weighted_mean`.
+    Workflow wrapper around :func:`median_consensus`.
     Handles all TTL I/O: discovering tests that reference a target
     catalog individual, extracting measured ``qudt:QuantityValue`` BNodes
     from each test file, feeding values to the aggregator, and
@@ -198,7 +252,7 @@ class ConsensusRunner:
 
     See Also
     --------
-    dynamat.ontology.consensus.aggregation.inverse_variance_weighted_mean :
+    dynamat.ontology.consensus.aggregation.median_consensus :
         The math kernel this class wraps.
     """
 
@@ -217,14 +271,15 @@ class ConsensusRunner:
         offering a consensus button) and for the export-page trigger
         threshold ``n >= MIN_CONSENSUS_TESTS and n % CONSENSUS_TRIGGER_INTERVAL
         == 0`` — both rely on this count matching what
-        :func:`inverse_variance_weighted_mean` would consume.
+        :func:`median_consensus` would consume.
 
         Parameters
         ----------
         individual_uri : str
-            Full URI of the target individual (material or pulse shaper).
+            Full URI of the target individual (material, bar or pulse shaper).
         property_name : str
-            Consensus property name (``"hasWaveSpeed"`` or ``"hasRiseTime"``).
+            Consensus property name (``"hasWaveSpeed"``, ``"hasEchoSpeed"``
+            or ``"hasRiseTime"``).
         bar_system : str or None, optional
             Incident bar URI: count only the tests on that bar (the
             per-bar-system rise time); ``None`` counts every test.
@@ -232,12 +287,8 @@ class ConsensusRunner:
         Returns
         -------
         int
-            Number of tests with an aggregable measured value for the
-            property. A measurement is aggregable when its
-            ``qudt:standardUncertainty`` is present and > 0 — non-positive
-            uncertainties are filtered upstream in
-            :meth:`_collect_measurements` so the count matches what the
-            aggregator would actually consume.
+            Number of tests with a measured value for the property that
+            their operator did not exclude (:meth:`_scan`).
         """
         return len(self._collect_measurements(individual_uri, property_name, bar_system))
 
@@ -248,7 +299,7 @@ class ConsensusRunner:
         Run consensus aggregation for one property and write the result.
 
         Collects measurements, invokes
-        :func:`inverse_variance_weighted_mean` with the platform-wide
+        :func:`median_consensus` with the platform-wide
         ``config.MIN_CONSENSUS_TESTS`` gate, and — on success — replaces
         any existing ``dc:source "Consensus"`` BNode on the catalog
         individual with the new value.  Any ``dc:source "Literature"``
@@ -257,16 +308,16 @@ class ConsensusRunner:
         Parameters
         ----------
         individual_uri : str
-            Full URI of the target catalog individual (material or
+            Full URI of the target catalog individual (material, bar or
             pulse shaper).
         property_name : str
             Consensus property name; must be a key of ``_PROPERTY_CONFIG``
-            (``"hasWaveSpeed"`` or ``"hasRiseTime"``).
+            (``"hasWaveSpeed"``, ``"hasEchoSpeed"`` or ``"hasRiseTime"``).
         bar_system : str or None, optional
             For a per-bar-system property (the rise time): the incident
             bar whose Consensus value to update; ``None`` updates every
             bar system with enough tests (and the untagged value of the
-            tests that name no bar).  Ignored for the wave speed.
+            tests that name no bar).  Ignored for the wave and echo speeds.
 
         Returns
         -------
@@ -284,22 +335,22 @@ class ConsensusRunner:
 
         scanned = self._scan(individual_uri, property_name)
         if cfg["per_bar_system"]:
-            groups: dict[str | None, list[Tuple[float, float, str]]] = {}
-            for value, unc, test, bar in scanned:
-                groups.setdefault(bar, []).append((value, unc, test))
+            groups: dict[str | None, list[tuple[float, str]]] = {}
+            for m in scanned:
+                groups.setdefault(m.bar_system, []).append((m.value, m.test))
             if bar_system is not None:
                 groups = {bar_system: groups.get(bar_system, [])}
             # A stored untagged (pooled) value is superseded once every
             # test names its bar: the first tagged write replaces it.
-            replace_untagged = not any(bar is None for *_, bar in scanned)
+            replace_untagged = not any(m.bar_system is None for m in scanned)
         else:
-            groups = {None: [m[:3] for m in scanned]}
+            groups = {None: [(m.value, m.test) for m in scanned]}
             replace_untagged = False
 
         target_file = None
         written = False
         for bar, measurements in sorted(groups.items(), key=lambda item: item[0] or ""):
-            result = inverse_variance_weighted_mean(
+            result = median_consensus(
                 measurements,
                 min_tests=config.MIN_CONSENSUS_TESTS,
             )
@@ -338,8 +389,8 @@ class ConsensusRunner:
                 f"Consensus written: {property_name} on "
                 f"{individual_uri.split('#')[-1]}{where} = "
                 f"{result.value:.4f} +/- {result.uncertainty:.4f} "
-                f"(N={result.n_tests}; standard error of the mean "
-                f"{result.standard_error:.4f})"
+                f"(median and scaled MAD, N={result.n_tests}; standard error "
+                f"of the median {result.standard_error:.4f})"
             )
         return written
 
@@ -441,160 +492,127 @@ class ConsensusRunner:
 
     def _collect_measurements(
         self, individual_uri: str, property_name: str, bar_system: str | None = None,
-    ) -> List[Tuple[float, float, str]]:
-        """Aggregable ``(value, uncertainty, test URI)`` measurements, of one bar system when given.
+    ) -> list[_Measurement]:
+        """The measurements of :meth:`_scan`, of one bar system when given.
 
         *bar_system* (an incident bar URI) keeps the tests on that bar
-        only; ``None`` keeps every test.  See :meth:`_scan`.
+        only; ``None`` keeps every test.
         """
-        return [(value, unc, test) for value, unc, test, bar in self._scan(individual_uri, property_name)
-                if bar_system is None or bar == bar_system]
+        return [m for m in self._scan(individual_uri, property_name)
+                if bar_system is None or m.bar_system == bar_system]
 
-    def _scan(self, individual_uri: str, property_name: str) -> List[_Measurement]:
-        """Return the aggregable measured QV values of the stored tests.
+    def _scan(self, individual_uri: str, property_name: str) -> list[_Measurement]:
+        """Return the stored tests' measurements for the target.
 
         The tests come from the shared :class:`MeasuredTestIndex`, so a
         scan re-reads only the files that changed since the last one.
-        ``_extract`` extracts every QV BNode tied to the target
-        individual; this method then drops any measurement with
-        non-positive uncertainty so the returned list is exactly what
-        :func:`inverse_variance_weighted_mean` will keep. Filtering here
-        — at the integration boundary both :meth:`count_tests` and
-        :meth:`run` share — guarantees that ``count_tests`` matches the
-        aggregable count, not the raw extracted count.
-
-        Returns list of (value, uncertainty, test_uri, incident bar URI
-        or ``None``) tuples.
+        The trees read are the elastic tests and the open specimen root,
+        plus the restricted specimen root when the target is controlled
+        (:meth:`_is_controlled`): an open target's consensus names its
+        tests, and no restricted test may be named in a file that syncs.
+        A test its operator excluded from this consensus
+        (``_PROPERTY_CONFIG[...]["excluded_by"]``) contributes nothing.
+        Both :meth:`count_tests` and :meth:`run` go through here, so the
+        trigger's count is what the aggregation consumes.
         """
         cfg = _PROPERTY_CONFIG.get(property_name)
         if cfg is None:
             return []
-
-        measured_prop = cfg["measured_prop"]
-
-        # Determine which directories to scan
-        if property_name == "hasWaveSpeed":
-            scan_dirs = [config.ELASTIC_DIR]
-        else:
-            # Rise time: elastic + specimen tests (both specimen roots —
-            # tests on export-controlled specimens contribute too; the
-            # write side routes their consensus to the restricted file).
-            scan_dirs = [config.ELASTIC_DIR, *config.specimen_roots()]
-
-        measurements: List[_Measurement] = []
+        open_root, restricted_root = config.specimen_roots()
+        scan_dirs = [config.ELASTIC_DIR, open_root]
+        if self._is_controlled(individual_uri, cfg["catalog_class"]):
+            scan_dirs.append(restricted_root)
+        measurements: list[_Measurement] = []
         for tests in _TESTS.tests(scan_dirs):
-            measurements.extend(self._extract(tests, individual_uri, property_name, measured_prop))
+            measurements.extend(self._extract(tests, individual_uri, property_name))
+        return measurements
 
-        # Drop non-aggregable measurements (uncertainty <= 0). Matches the
-        # filter inside ``inverse_variance_weighted_mean``; pre-filtering
-        # here lets ``count_tests`` report the count that ``run`` will act on.
-        return [m for m in measurements if m[1] > 0]
-
-    def _extract(
-        self,
-        g: Graph,
-        individual_uri: str,
-        property_name: str,
-        measured_prop: URIRef,
-    ) -> List[_Measurement]:
-        """The relevant measurements of one test file's graph (with each test's incident bar)."""
-        results: List[_Measurement] = []
-
-        for test_subj in g.subjects(RDF.type, DYN.SHPBCompression):
-            # Check if this test references the target individual
-            if not self._test_matches(g, test_subj, individual_uri, property_name):
+    def _extract(self, g: Graph, individual_uri: str, property_name: str) -> list[_Measurement]:
+        """The measurements one test file's graph contributes to the target."""
+        cfg = _PROPERTY_CONFIG[property_name]
+        target = URIRef(individual_uri)
+        results: list[_Measurement] = []
+        for test in g.subjects(RDF.type, DYN.SHPBCompression):
+            if g.value(test, cfg["excluded_by"]) == Literal(True):
+                logger.debug("%s excluded from the %s consensus by its operator", test, property_name)
                 continue
-
-            # Extract the measured QV BNode
-            qv_bnode = g.value(test_subj, measured_prop)
-            if qv_bnode is None:
-                continue
-
-            value = g.value(qv_bnode, QUDT.numericValue)
-            unc = g.value(qv_bnode, QUDT.standardUncertainty)
-
+            if cfg["measured"] == "bar_speed":
+                node = self._bar_speed_node(g, test, target, property_name)
+            else:
+                node = g.value(test, DYN.hasPulseRiseTime) if g.value(test, DYN.hasPulseShaper) == target else None
+            value = g.value(node, QUDT.numericValue) if node is not None else None
             if value is None:
                 continue
-
             try:
                 val_f = float(value.toPython())
-                unc_f = float(unc.toPython()) if unc is not None else 0.0
             except (TypeError, ValueError) as e:
-                logger.debug(f"Skipping {test_subj}: {e}")
+                logger.debug(f"Skipping {test}: {e}")
                 continue
-
-            bar = g.value(test_subj, DYN.hasIncidentBar)
-            results.append((val_f, unc_f, str(test_subj), str(bar) if bar is not None else None))
-
+            bar = g.value(test, DYN.hasIncidentBar)
+            results.append(_Measurement(val_f, str(test), str(bar) if bar is not None else None))
         return results
 
-    def _test_matches(
-        self,
-        g: Graph,
-        test_subj: URIRef,
-        individual_uri: str,
-        property_name: str,
-    ) -> bool:
-        """Check if a test instance references the target individual."""
-        target = URIRef(individual_uri)
+    def _bar_speed_node(self, g: Graph, test: URIRef, target: URIRef, property_name: str) -> Node | None:
+        """The speed value *test* measured on its transmission bar, when it informs *target*.
 
-        if property_name == "hasWaveSpeed":
-            # Test -> hasIncidentBar -> bar -> hasMaterial -> target material
-            inc_bar = g.value(test_subj, DYN.hasIncidentBar)
-            if inc_bar is None:
-                return False
-
-            # The bar's hasMaterial triple may be in the ontology graph,
-            # not in the test file.  Check both.
-            bar_material = g.value(inc_bar, DYN.hasMaterial)
-            if bar_material is None and self.om:
-                bar_material = self.om.graph.value(inc_bar, DYN.hasMaterial)
-
-            if bar_material is None or bar_material != target:
-                return False
-            derived = self._derived_gauge_distance(g, test_subj)
-            if derived is not None:
-                logger.info("%s left out of the wave-speed consensus: %s's distance is derived (%s)",
-                            test_subj, *derived)
-                return False
-            return True
-
-        elif property_name == "hasRiseTime":
-            # Test -> hasPulseShaper -> target shaper
-            shaper = g.value(test_subj, DYN.hasPulseShaper)
-            return shaper is not None and shaper == target
-
-        return False
-
-    def _derived_gauge_distance(self, g: Graph, test_subj: URIRef) -> tuple[str, str] | None:
-        """``(gauge, why)`` of the first of the test's gauges whose distance is derived, else ``None``.
-
-        The gauge's ``dyn:hasDistanceFromSpecimen`` is read from the
-        ontology graph (the catalog entry), else from the test file; of
-        several, the one the readers take (a measured distance before a
-        determined one, :func:`preferred_measurement`).  It is derived
-        when typed ``dyn:DeterminedValue`` (*why* ``"Determined"``) or,
-        written before roles, when its ``dc:source`` is in
-        :data:`DERIVED_DISTANCE_SOURCES` (*why* the source word).
+        ``dyn:hasEchoSpeed`` informs the bar itself; ``dyn:hasWaveSpeed``
+        the bar's material, whose ``dyn:hasMaterial`` triple is read from
+        the test file when it states it, else from the ontology graph.
+        The value is the echo speed the test states on the bar.  A bar
+        whose echo is unusable (:func:`is_echo_unusable`) gets no
+        echo-speed consensus, and informs its material with the test's
+        front speed when the joint was greased (``_GREASED_JOINT``) and
+        both gauge distances were measured (:meth:`_derived_gauge`).
         """
-        for prop in (DYN.hasIncidentStrainGauge, DYN.hasTransmissionStrainGauge):
-            gauge = g.value(test_subj, prop)
-            if gauge is None:
-                continue
-            for graph in ((self.om.graph, g) if self.om else (g,)):
-                distances = list(graph.objects(gauge, DYN.hasDistanceFromSpecimen))
-                if not distances:
-                    continue
-                distance = (preferred_measurement(graph, distances, DYN.hasDistanceFromSpecimen)
-                            or distances[0])
-                role = role_of_node(graph, distance)
-                if role == DETERMINED:
-                    return str(gauge), role
-                source = graph.value(distance, DC.source)
-                if role is None and source is not None and str(source) in DERIVED_DISTANCE_SOURCES:
-                    return str(gauge), str(source)
-                break
+        bar = g.value(test, DYN.hasTransmissionBar)
+        if bar is None:
+            return None
+        if property_name == "hasWaveSpeed":
+            material = g.value(bar, DYN.hasMaterial)
+            if material is None and self.om:
+                material = self.om.graph.value(bar, DYN.hasMaterial)
+            if material != target:
+                return None
+        elif bar != target:
+            return None
+        if self.om and is_echo_unusable(self.om.graph, bar):
+            if property_name != "hasWaveSpeed" or g.value(test, DYN.hasLubricationCondition) not in _GREASED_JOINT:
+                return None
+            derived = self._derived_gauge(g, test)
+            if derived is not None:
+                logger.info("%s left out of the wave-speed consensus: %s's distance was derived, not measured",
+                            test, derived)
+                return None
+            return g.value(test, DYN.hasMeasuredWaveSpeed)
+        for node in g.objects(bar, DYN.hasEchoSpeed):
+            if g.value(node, PROV.wasGeneratedBy) == test:
+                return node
         return None
+
+    def _derived_gauge(self, g: Graph, test: URIRef) -> Node | None:
+        """The first of *test*'s gauges whose catalog distance was derived from test data, else ``None``.
+
+        Of several distances the one the readers take
+        (:func:`preferred_measurement`: a measured one before a
+        determined one).
+        """
+        catalog = self.om.graph
+        for prop in (DYN.hasIncidentStrainGauge, DYN.hasTransmissionStrainGauge):
+            gauge = g.value(test, prop)
+            distances = list(catalog.objects(gauge, DYN.hasDistanceFromSpecimen)) if gauge is not None else []
+            if not distances:
+                continue
+            distance = preferred_measurement(catalog, distances, DYN.hasDistanceFromSpecimen) or distances[0]
+            role = role_of_node(catalog, distance)
+            if role == DETERMINED or (
+                    role is None and str(catalog.value(distance, DC.source)) in DERIVED_DISTANCE_SOURCES):
+                return gauge
+        return None
+
+    def _is_controlled(self, individual_uri: str, catalog_class: str) -> bool:
+        """The target's consensus is routed to the restricted root (:meth:`_resolve_target_file`)."""
+        canonical = individual_output_path(self.om, catalog_class, self._stored_fields(URIRef(individual_uri)))
+        return canonical.parent == config.RESTRICTED_INDIVIDUALS_DIR
 
     def _write_consensus(
         self,

@@ -13,9 +13,15 @@ Validates that:
 - Module constant ``SHPB_COMPRESSION_URI`` resolves to
   ``dyn:SHPBCompression`` full URI.
 - Class contracts: REQUIRES is the 10-URI documented input
-  contract; PROVIDES is the documented ``isAssessmentOverridden``
-  + ``hasCalibrationCertificate`` + the two export-time recomputes
-  (``hasMeasuredWaveSpeed``, ``hasPulseRiseTime``).
+  contract; PROVIDES is the documented ``isAssessmentOverridden``, the
+  consensus exclusions and their reason, ``hasCalibrationCertificate``
+  and the two export-time measurements (``hasEchoSpeed``,
+  ``hasPulseRiseTime``).
+- The consensus group: one box per consensus the test informs, the same
+  fields the loader reads; a checked box is written as ``True`` with the
+  shared reason, an unchecked one is not written; the reason shows only
+  while a box is checked; a loaded record's boxes open checked and a
+  fresh analysis's clear.
 - Construction: title 'Export Test', subtitle non-empty;
   ``id_form_widget`` and ``_form_builder`` start ``None``.
 - Report conversion: the page has no private copy; it calls
@@ -68,6 +74,7 @@ from rdflib import Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
 from dynamat.gui.widgets.analysis.shpb.constants import DYN_NS
+from dynamat.mechanical.shpb.io.ttl_loader import CONSENSUS_EXCLUSION_FIELDS
 from dynamat.gui.widgets.analysis.shpb.pages.export_page import (
     SHPB_COMPRESSION_URI,
     _SUPPRESSED_ID_PROPERTIES,
@@ -159,8 +166,11 @@ class TestClassContracts:
     def test_provides(self):
         assert set(ExportPage.PROVIDES) == {
             "dyn:isAssessmentOverridden",
+            "dyn:isExcludedFromEchoSpeedConsensus",
+            "dyn:isExcludedFromRiseTimeConsensus",
+            "dyn:hasConsensusExclusionReason",
             "dyn:hasCalibrationCertificate",
-            "dyn:hasMeasuredWaveSpeed",
+            "dyn:hasEchoSpeed",
             "dyn:hasPulseRiseTime",
         }
 
@@ -216,6 +226,11 @@ class TestExportLivesInTheWriter:
 # ============================================================================
 
 class TestValidatePageAssembly:
+
+    @pytest.fixture(autouse=True)
+    def no_exclusions(self, page):
+        """The consensus boxes' stand-in: the page is built without its UI here."""
+        page._exclusion_checks = {}
 
     def test_stores_override_flag_in_export_form_data(
         self, page, fresh_state, monkeypatch,
@@ -493,6 +508,52 @@ class TestCollectExportFormData:
         data = built_page._collect_export_form_data()
         assert data[f"{DYN_NS}isAssessmentOverridden"] is True
         assert data[f"{DYN_NS}hasOverrideReason"] == "expert override"
+
+
+# ============================================================================
+# Consensus exclusions
+# ============================================================================
+
+_ECHO_FLAG = f"{DYN_NS}isExcludedFromEchoSpeedConsensus"
+_RISE_FLAG = f"{DYN_NS}isExcludedFromRiseTimeConsensus"
+_REASON = f"{DYN_NS}hasConsensusExclusionReason"
+
+
+class TestConsensusExclusions:
+
+    def _collected(self, page):
+        return {k: v for k, v in page._collect_export_form_data().items() if k in (_ECHO_FLAG, _RISE_FLAG, _REASON)}
+
+    def test_one_box_per_field_the_loader_reads(self, built_page):
+        assert (*built_page._exclusion_checks, _REASON) == CONSENSUS_EXCLUSION_FIELDS
+
+    def test_unchecked_writes_nothing(self, built_page):
+        built_page._exclusion_reason.setText("typed, then unchecked")
+        assert self._collected(built_page) == {}
+
+    def test_one_box_leaves_the_other_consensus_alone(self, built_page):
+        built_page._exclusion_checks[_RISE_FLAG].setChecked(True)
+        built_page._exclusion_reason.setText("  shaper reused  ")
+        assert self._collected(built_page) == {_RISE_FLAG: True, _REASON: "shaper reused"}
+
+    def test_the_reason_shows_while_a_box_is_checked(self, built_page):
+        assert built_page._exclusion_reason.isHidden() and built_page._exclusion_reason_label.isHidden()
+        built_page._exclusion_checks[_ECHO_FLAG].setChecked(True)
+        assert not built_page._exclusion_reason.isHidden() and not built_page._exclusion_reason_label.isHidden()
+        built_page._exclusion_checks[_ECHO_FLAG].setChecked(False)
+        assert built_page._exclusion_reason.isHidden()
+
+    def test_a_loaded_record_opens_with_its_choices(self, built_page, fresh_state):
+        stored = {_ECHO_FLAG: True, _REASON: "gauge drift"}
+        fresh_state._loaded_from_previous, fresh_state.export_form_data = True, dict(stored)
+        built_page.initializePage()
+        assert self._collected(built_page) == stored and not built_page._exclusion_reason.isHidden()
+
+    def test_a_fresh_analysis_opens_clear(self, built_page):
+        """The page object outlives an analysis: the last test's choices must not carry over."""
+        built_page._set_exclusions({_ECHO_FLAG: True, _RISE_FLAG: True, _REASON: "the last test's"})
+        built_page.initializePage()
+        assert self._collected(built_page) == {} and built_page._exclusion_reason.text() == ""
 
 
 # ============================================================================

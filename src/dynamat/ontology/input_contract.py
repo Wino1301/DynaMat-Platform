@@ -93,6 +93,7 @@ Public API
 - :class:`ValidationViolation`
 - :func:`get_cached_contract`
 - :func:`augment_with_external_types`
+- :func:`record_subjects`
 """
 
 from __future__ import annotations
@@ -277,8 +278,13 @@ def augment_with_external_types(
     """Inject minimal ``rdf:type`` stubs for catalog URIs referenced from ``data_graph``.
 
     For every URI that appears as an **object** in ``data_graph`` but
-    isn't itself a subject in ``data_graph``, look up its ``rdf:type``
-    triples in ``ontology_graph`` and add them to the returned graph.
+    is not typed there, look up its ``rdf:type`` triples in
+    ``ontology_graph`` and add them to the returned graph.  A referenced
+    URI the record also states something about (a test's
+    ``dyn:hasEchoSpeed`` on its transmission bar) is stubbed too; until
+    2026-12-10 any subject was skipped, which no stored record told
+    apart (none had an untyped IRI subject).  :func:`record_subjects`
+    keeps such a node out of the gate's scope.
     Callers feed the augmented graph to
     :meth:`InputContract.validate_graph` with ``merge_ontology=False``
     so SHACL has just enough type information to resolve
@@ -312,18 +318,44 @@ def augment_with_external_types(
     SHPB validates a single in-memory graph rather than a tree of
     on-disk files.
     """
-    data_subjects = {str(s) for s in data_graph.subjects()}
     augmented = Graph()
     for triple in data_graph:
         augmented.add(triple)
     for _, _, obj in data_graph:
         if not isinstance(obj, URIRef):
             continue
-        if str(obj) in data_subjects:
+        if (obj, RDF.type, None) in data_graph:
             continue
         for type_obj in ontology_graph.objects(obj, RDF.type):
             augmented.add((obj, RDF.type, type_obj))
     return augmented
+
+
+def record_subjects(data_graph: Graph) -> set[str]:
+    """
+    The subjects a record owns: its blank nodes and the IRIs it types.
+
+    An IRI the record states something about without typing it is a
+    node defined elsewhere that the record refers to: a test's
+    ``dyn:hasEchoSpeed`` value on its transmission bar, a catalog entry.
+    It stays out of the gate's scope (its creation stamps and its other
+    properties are its own record's), while the value node the record
+    states is a blank node and is validated.  On the stored data tree of
+    2026-12-10 (1215 files) no record had an untyped IRI subject before
+    the echo-speed statements.
+
+    Parameters
+    ----------
+    data_graph : rdflib.Graph
+        One record (a save) or one record chunk (``dynamat --validate``).
+
+    Returns
+    -------
+    set of str
+        Subjects to report results for (``scope_subjects``).
+    """
+    return {str(s) for s in set(data_graph.subjects())
+            if not isinstance(s, URIRef) or (s, RDF.type, None) in data_graph}
 
 
 # ----------------------------------------------------------------------

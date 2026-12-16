@@ -280,8 +280,8 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
 
     # Computed-value provenance (review finding H9, 2026-10-09). The wizard
     # computes all seven pulse values (equipment page: duration, length,
-    # speed, strain and stress amplitude; export page: rise time and
-    # measured wave speed) and stamps each QV with dc:source "Computed"
+    # speed, strain and stress amplitude; export: rise time and, on a
+    # dyn:isEchoUnusable bar, an elastic test's measured wave speed) and stamps each QV with dc:source "Computed"
     # and prov:wasGeneratedBy the test. dyn:ComputedQuantityValueShape
     # (qudt_shapes.ttl) requires both, and applies only to a value that is
     # present: a test without dyn:hasPulseSpeed is not touched. These are
@@ -341,6 +341,10 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasDataSeries ; sh:class dyn:DataSeries ] ;
     sh:property [ sh:path dyn:hasPulseShaper ; sh:maxCount 1 ] ;
     sh:property [ sh:path dyn:isAssessmentOverridden ; sh:maxCount 1 ; sh:datatype xsd:boolean ] ;
+    # The operator's consensus exclusions (export page, since 2026-12-10).
+    sh:property [ sh:path dyn:isExcludedFromEchoSpeedConsensus ; sh:maxCount 1 ; sh:datatype xsd:boolean ] ;
+    sh:property [ sh:path dyn:isExcludedFromRiseTimeConsensus ; sh:maxCount 1 ; sh:datatype xsd:boolean ] ;
+    sh:property [ sh:path dyn:hasConsensusExclusionReason ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
     # Pulse detection params — three named link properties (writer emits one per pulse type).
     # Each links to a dyn:PulseDetectionParams instance whose internal fields are validated
     # by PulseDetectionParamsShape (class-targeted, runs automatically).
@@ -1087,3 +1091,31 @@ dyn:ElasticStrikerVelocityConstraint a sh:NodeShape ;
 
 
 ###  Generated for DynaMat Platform SHPB compression validation
+
+
+# =============================================================================
+# Echo speed values (dyn:hasEchoSpeed, since 2026-12-10)
+# =============================================================================
+#
+# A bar's echo speed is either one test's measurement, stated in the test's
+# record about its transmission bar (dc:source "Computed", prov:wasGeneratedBy
+# the test), or the Consensus of those on the bar's catalog entry
+# (dc:source "Consensus", prov:wasDerivedFrom the tests). Targeted on the value
+# itself: the bar is a catalog entry the test record only refers to, so the
+# record's gate does not validate the bar (record_writer.validation_scope),
+# but it does validate the value node the record states.
+dyn:EchoSpeedValueShape a sh:NodeShape ;
+    sh:targetObjectsOf dyn:hasEchoSpeed ;
+    rdfs:comment "An echo speed is computed by one test (dyn:ComputedQuantityValueShape) or is the Consensus of such values." ;
+    sh:or (
+        dyn:ComputedQuantityValueShape
+        [ sh:path dc:source ; sh:hasValue "Consensus"^^xsd:string ]
+        [ sh:path dc:source ; sh:hasValue "Consensus" ]
+    ) ;
+    sh:message "An echo speed must be computed by a test (dc:source \"Computed\" and prov:wasGeneratedBy the test) or be the bar's Consensus (dc:source \"Consensus\"). Re-export the test." .
+
+dyn:EchoUnusableShape a sh:NodeShape ;
+    sh:targetSubjectsOf dyn:isEchoUnusable ;
+    rdfs:comment "A bar says once whether its echo is unusable." ;
+    sh:property [ sh:path dyn:isEchoUnusable ; sh:maxCount 1 ; sh:datatype xsd:boolean ;
+        sh:message "Echo Unusable must be a single true / false value." ] .
